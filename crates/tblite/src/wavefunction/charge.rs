@@ -2,7 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/wavefunction/charge.f90
 
-use crate::env::Real;
+use mctc::env::Real;
 use ndarray::{Array1, Array2};
 
 /// Shell charges

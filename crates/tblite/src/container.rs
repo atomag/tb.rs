@@ -1,8 +1,25 @@
 //! Container types for storing interactions
 //!
 //! Provides list/vector container for storing interactions and iteration support.
+//! Also provides a cache type for restart data.
 
 use std::iter::IntoIterator;
+
+/// Restart data cache for interaction containers
+#[derive(Debug, Clone, Default)]
+pub struct ContainerCache {
+    /// Label identifying this contribution
+    pub label: Option<String>,
+    /// Actual restart data (opaque)
+    pub raw: Option<Box<dyn std::any::Any>>,
+}
+
+impl ContainerCache {
+    /// Create a new empty container cache
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
 
 /// Container type for storing interaction data
 #[derive(Debug, Clone)]

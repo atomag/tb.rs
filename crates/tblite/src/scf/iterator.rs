@@ -1,8 +1,8 @@
 use ndarray::Array2;
 use crate::error::Result;
-use crate::structure::Structure;
+use mctc::io::Structure;
 use crate::basis::BasisSet;
-use crate::hamiltonian::CoreHamiltonian;
+use crate::xtb::h0::CoreHamiltonian;
 use crate::wavefunction::Wavefunction;
 use crate::scf::solver::solve_generalized_eigenvalue;
 use crate::scf::mixer::{Mixer, PulayMixer, LinearMixer};

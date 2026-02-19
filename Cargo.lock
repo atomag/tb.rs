@@ -262,6 +262,7 @@ name = "dftd4"
 version = "0.1.0"
 dependencies = [
  "mctc",
+ "nalgebra",
  "ndarray 0.16.1",
  "ndarray-linalg",
  "num-traits",

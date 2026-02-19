@@ -3,7 +3,7 @@
 //! Reference: tblite/src/tblite/xtb/singlepoint.f90
 
 use crate::calculator::Calculator;
-use crate::env::{Error, Real, Result};
+use mctc::env::{Error, Real, Result};
 use crate::results::Results;
 use crate::wavefunction::Wavefunction;
 use mctc::io::Structure;
@@ -41,6 +41,7 @@ pub fn xtb_singlepoint(
     let scf_result = run_scf(mol, calc, wfn, &accuracy)?;
 
     // 4. Compute total energy
+    let scf_energy = scf_result.energy;
     let total_energy = classical_energy + scf_energy;
 
     // 5. Optionally compute gradient

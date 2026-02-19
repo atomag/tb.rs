@@ -2,7 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/integral/dipole.f90
 
-use crate::env::Real;
+use mctc::env::Real;
 use ndarray::Array2;
 
 /// Dipole integral type

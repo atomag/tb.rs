@@ -6,7 +6,7 @@
 //! and construction for GFN methods.
 
 use crate::basis::BasisSet;
-use crate::env::{Error, Real, Result};
+use mctc::env::{Error, Real, Result};
 use crate::xtb::spec::{BondType, HamiltonianSpec};
 use mctc::io::{Element, Structure};
 use ndarray::{Array1, Array2, Array3, Array4};

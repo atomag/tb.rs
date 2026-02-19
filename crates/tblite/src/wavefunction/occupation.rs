@@ -1,5 +1,5 @@
 use ndarray::{Array1, Array2};
-use mctc_io::element::Element;
+use mctc::io::Element;
 
 /// Compute occupation numbers for a given set of orbitals
 pub fn get_occupation(

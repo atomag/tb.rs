@@ -1,8 +1,8 @@
-use mctc_structure::Structure;
+use mctc::io::Structure;
 use ndarray::{Array1, Array2};
-use mctc_io::element::Element;
+use mctc::io::Element;
 
-use super::type::RepulsionType;
+use super::r#type::RepulsionType;
 use crate::xtb::gfn2::Gfn2Parameters;
 
 pub struct EffectiveRepulsion {

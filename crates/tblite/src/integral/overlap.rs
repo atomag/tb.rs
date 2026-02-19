@@ -8,6 +8,9 @@ const PI: Real = std::f64::consts::PI;
 use ndarray::Array2;
 use crate::basis::r#type::{BasisSet, Cgto};
 
+/// Overlap integral type
+pub type OverlapIntegrals = Array2<Real>;
+
 // Maximum angular momentum supported
 const MAXL: usize = 6;
 const MAXL2: usize = MAXL * 2;
@@ -319,17 +322,17 @@ pub fn compute_overlap(basis: &BasisSet, structure: &Structure) -> Result<Array2
     let mut stmp = vec![0.0; MSAO[basis.maxl] * MSAO[basis.maxl]];
 
     // Loop over atom pairs
-    for iat in 0..structure.nat {
-        let izp = structure.id[iat];
+    for iat in 0..structure.natoms {
+        let izp = structure.elements[iat].atomic_number() as usize;
         let is = basis.ish_at[iat];
-        for jat in 0..structure.nat {
-            let jzp = structure.id[jat];
+        for jat in 0..structure.natoms {
+            let jzp = structure.elements[jat].atomic_number() as usize;
             let js = basis.ish_at[jat];
 
             let vec = [
-                structure.xyz[0][iat] - structure.xyz[0][jat],
-                structure.xyz[1][iat] - structure.xyz[1][jat],
-                structure.xyz[2][iat] - structure.xyz[2][jat],
+                structure.positions[iat].x - structure.positions[jat].x,
+                structure.positions[iat].y - structure.positions[jat].y,
+                structure.positions[iat].z - structure.positions[jat].z,
             ];
             let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
 

@@ -2,7 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/wavefunction/density.f90
 
-use crate::env::Real;
+use mctc::env::Real;
 use ndarray::Array2;
 
 /// Density matrix type

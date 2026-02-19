@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Read;
+use std::io::Write;
 use std::path::Path;
 
 /// Parameter set struct
@@ -73,7 +74,8 @@ impl Parameters {
     #[cfg(feature = "serde")]
     pub fn save_to_toml<P: AsRef<Path>>(&self, path: P) -> Result<(), Box<dyn std::error::Error>> {
         let file = File::create(path)?;
-        toml::to_writer_pretty(file, self)?;
+        let toml_str = toml::to_string_pretty(self)?;
+        file.write_all(toml_str.as_bytes())?;
         Ok(())
     }
 }

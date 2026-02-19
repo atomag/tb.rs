@@ -1,6 +1,6 @@
 use super::*;
-use mctc_io::element::Element;
-use mctc_io::structure::Structure;
+use mctc::io::Element;
+use mctc::io::Structure;
 
 #[test]
 fn test_wavefunction_initialization() {

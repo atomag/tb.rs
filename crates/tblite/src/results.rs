@@ -2,7 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/results.f90
 
-use crate::env::Real;
+use mctc::env::Real;
 use ndarray::Array2;
 
 /// Results from a single-point calculation

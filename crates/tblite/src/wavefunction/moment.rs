@@ -2,7 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/wavefunction/moment.f90
 
-use crate::env::Real;
+use mctc::env::Real;
 use ndarray::{Array2, Array3};
 
 /// Compute dipole moments

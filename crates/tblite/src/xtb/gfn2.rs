@@ -5,7 +5,7 @@
 //! This module implements the GFN2-xTB method as described in:
 //! Grimme, S.; Bannwarth, C.; Shushkov, P. J. Chem. Theory Comput. 2017, 13, 1989-2009
 
-use crate::env::Real;
+use mctc::env::Real;
 use crate::xtb::param::XtbParameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
 use mctc::io::Element;

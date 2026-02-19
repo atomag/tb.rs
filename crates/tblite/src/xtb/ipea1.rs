@@ -2,7 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/xtb/ipea1.f90
 
-use crate::env::{Error, Real, Result};
+use mctc::env::{Error, Real, Result};
 use crate::xtb::param::XtbParameters;
 
 /// IPEA1-xTB method parameters

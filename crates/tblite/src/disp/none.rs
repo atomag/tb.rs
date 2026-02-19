@@ -4,7 +4,7 @@ use ndarray::Array2;
 use crate::context::Context;
 use crate::disp::r#type::DispersionType;
 use crate::results::Results;
-use crate::structure::Structure;
+use mctc::io::Structure;
 use crate::wavefunction::Wavefunction;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +38,7 @@ impl DispersionType for NoDispersion {
         structure: &Structure,
         _wavefunction: &Wavefunction,
     ) -> Result<Array2<f64>, crate::error::Error> {
-        let nat = structure.nat();
+        let nat = structure.natoms;
         Ok(Array2::zeros((nat, 3)))
     }
 
@@ -48,7 +48,7 @@ impl DispersionType for NoDispersion {
         structure: &Structure,
         _wavefunction: &Wavefunction,
     ) -> Result<Array1<f64>, crate::error::Error> {
-        let nat = structure.nat();
+        let nat = structure.natoms;
         Ok(Array1::zeros(nat))
     }
 }
