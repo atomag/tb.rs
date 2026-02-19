@@ -2,7 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/xtb/param.f90
 
-use crate::env::Real;
+use mctc::env::Real;
 
 /// Trait for xTB method parameters
 pub trait XtbParameters {

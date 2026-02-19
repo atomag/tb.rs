@@ -11,6 +11,7 @@ mctc.workspace = true
 ndarray.workspace = true
 ndarray-linalg = "0.16"
 num-traits.workspace = true
+nalgebra.workspace = true
 serde = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing.workspace = true

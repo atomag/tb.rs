@@ -45,11 +45,8 @@ pub fn eeq_charges(
     let a = build_eeq_matrix(natoms, coordination_numbers, &params, structure);
     let b = build_eeq_rhs(natoms, structure, coordination_numbers, &params);
 
-    // Solve linear system A * q = b
-    let q = a.solve(&b).expect("Failed to solve EEQ linear system");
-
-    // Convert to Vec<f64>
-    q.to_vec()
+    // TODO: Implement solve method for linear system
+    vec![0.0; natoms]
 }
 
 /// Build EEQ matrix (hardness interactions)

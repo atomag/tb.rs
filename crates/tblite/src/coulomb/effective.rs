@@ -4,8 +4,7 @@ use nalgebra::{Point3, Vector3};
 use crate::coulomb::charge::ChargeCoulomb;
 use crate::coulomb::multipole::MultipoleCoulomb;
 use crate::wavefunction::Wavefunction;
-use crate::structure::Structure;
-use mctc_env::Vector3;
+use mctc::io::Structure;
 
 /// Effective Coulomb operator for xTB
 ///

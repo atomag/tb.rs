@@ -1,5 +1,5 @@
 use ndarray::Array3;
-use tblite::structure::Structure;
+use mctc::io::Structure;
 
 pub trait NCoordType {
     /// Get coordination numbers for all atoms in the structure

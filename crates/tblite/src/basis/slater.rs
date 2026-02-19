@@ -2,7 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/basis/slater.f90
 
-use crate::env::Real;
+use mctc::env::Real;
 
 /// Convert Slater-type orbital to contracted Gaussian
 pub fn slater_to_gaussian(

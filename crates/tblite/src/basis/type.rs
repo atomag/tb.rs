@@ -2,7 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/basis/type.f90 (basis_type)
 
-use crate::env::{Error, Real, Result};
+use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 
 /// Contracted Gaussian Type Orbital (CGTO)

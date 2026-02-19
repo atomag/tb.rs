@@ -16,9 +16,9 @@ pub struct Gfn1NCoord {
 impl Gfn1NCoord {
     /// Create a new GFN1 coordination number evaluator
     pub fn new(structure: &Structure) -> Self {
-        let mut rcov = Vec::with_capacity(structure.atoms.len());
-        for &z in &structure.numbers {
-            rcov.push(covalent_radius(z as usize));
+        let mut rcov = Vec::with_capacity(structure.natoms);
+        for e in &structure.elements {
+            rcov.push(covalent_radius(e.atomic_number() as usize));
         }
 
         Self {
@@ -32,13 +32,14 @@ impl Gfn1NCoord {
 impl NCoordType for Gfn1NCoord {
     /// Get coordination numbers for all atoms in the structure
     fn get_cn(&self, structure: &Structure) -> Vec<Real> {
-        let n = structure.atoms.len();
+        let n = structure.natoms;
         let mut cn = vec![0.0; n];
+        let distances = structure.distance_matrix();
 
         for i in 0..n {
             for j in 0..n {
                 if i != j {
-                    let r = structure.distance(i, j);
+                    let r = distances[[i, j]];
                     let rc = self.rcov[i] + self.rcov[j];
                     cn[i] += exp::cn_exp(r, rc, self.kcn);
                 }
@@ -50,20 +51,21 @@ impl NCoordType for Gfn1NCoord {
 
     /// Get coordination number derivatives with respect to atomic positions
     fn get_cn_derivative(&self, structure: &Structure) -> Array3<Real> {
-        let n = structure.atoms.len();
+        let n = structure.natoms;
         let mut dcn = Array3::zeros((n, n, 3));
+        let distances = structure.distance_matrix();
 
         for i in 0..n {
             for j in 0..n {
                 if i != j {
-                    let r = structure.distance(i, j);
+                    let r = distances[[i, j]];
                     let rc = self.rcov[i] + self.rcov[j];
                     let dcn_dr = exp::cn_exp_derivative(r, rc, self.kcn);
 
                     // Calculate distance vector derivative
-                    let dx = structure.atoms.positions[[i, 0]] - structure.atoms.positions[[j, 0]];
-                    let dy = structure.atoms.positions[[i, 1]] - structure.atoms.positions[[j, 1]];
-                    let dz = structure.atoms.positions[[i, 2]] - structure.atoms.positions[[j, 2]];
+                    let dx = structure.positions[i].x - structure.positions[j].x;
+                    let dy = structure.positions[i].y - structure.positions[j].y;
+                    let dz = structure.positions[i].z - structure.positions[j].z;
 
                     if r > 1e-10 {
                         dcn[[i, j, 0]] = dcn_dr * dx / r;
@@ -81,18 +83,19 @@ impl NCoordType for Gfn1NCoord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mctc::io::Atom;
+    use mctc::io::Element;
+    use nalgebra::Point3;
 
     #[test]
     fn test_gfn1_cn_h2o() {
         // Create H2O molecule
-        let mut structure = Structure::new(3, 0);
-        structure.atoms.positions = ndarray::arr3(&[
-            [0.0, 0.0, 0.0],    // O
-            [0.96, 0.0, 0.0],   // H1
-            [-0.48, 0.83, 0.0], // H2
-        ]);
-        structure.numbers = vec![8, 1, 1];
+        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),    // O
+            Point3::new(0.96, 0.0, 0.0),   // H1
+            Point3::new(-0.48, 0.83, 0.0), // H2
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
 
         let ncoord = Gfn1NCoord::new(&structure);
         let cn = ncoord.get_cn(&structure);

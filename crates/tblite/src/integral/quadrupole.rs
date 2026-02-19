@@ -2,7 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/integral/quadrupole.f90
 
-use crate::env::Real;
+use mctc::env::Real;
 use ndarray::Array2;
 
 /// Quadrupole integral type (xx, xy, xz, yy, yz, zz)

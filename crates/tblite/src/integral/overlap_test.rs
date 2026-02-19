@@ -3,20 +3,20 @@ mod tests {
     use super::*;
     use crate::basis::type::{BasisSet, Cgto};
     use mctc::io::Structure;
+    use mctc::io::Element;
     use ndarray::Array2;
+    use nalgebra::Point3;
 
     #[test]
     fn test_s_s_overlap() {
         // Test case: H-H molecule at various distances
         // Create a simple structure with two H atoms
-        let mut structure = Structure::default();
-        structure.nat = 2;
-        structure.xyz = [
-            vec![0.0, 0.0, 0.0],
-            vec![0.74, 0.0, 0.0],
-            vec![0.0, 0.0, 0.0],
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.74, 0.0, 0.0),
         ];
-        structure.id = vec![1, 1];
+        let structure = Structure::new(elements, positions).unwrap();
 
         // Create a minimal basis set with s orbitals
         let basis = BasisSet {

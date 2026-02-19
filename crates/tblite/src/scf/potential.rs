@@ -1,45 +1,39 @@
-use ndarray::Array1;
-use crate::hamiltonian::CoreHamiltonian;
-use crate::structure::Structure;
+use ndarray::{Array1, Array2, Array4};
 
 /// SCF potential container
-pub struct ScfPotential {
-    /// Coulomb potential from charges
-    pub coulomb: Array1<f64>,
-    /// Exchange-correlation potential (for DFT, not xTB)
-    pub xc: Option<Array1<f64>>,
-    /// External field potential
-    pub external: Option<Array1<f64>>,
+#[derive(Debug, Default)]
+pub struct Potential {
+    /// Shell potentials per spin [nspin, nsh]
+    pub vsh: Vec<Array1<f64>>,
+    /// Atomic potentials per spin [nspin, nat]
+    pub vat: Vec<Array1<f64>>,
+    /// Derivative of shell potentials w.r. to atomic positions [nspin, 3, nat, nsh]
+    pub dvshdr: Vec<Array4<f64>>,
+    /// Derivative of shell potentials w.r. to cell vectors [nspin, 3, nat, nsh]
+    pub dvshdL: Vec<Array4<f64>>,
+    /// Derivative of atomic potentials w.r. to atomic positions [nspin, 3, nat, nat]
+    pub dvatdr: Vec<Array4<f64>>,
+    /// Derivative of atomic potentials w.r. to cell vectors [nspin, 3, nat, nat]
+    pub dvatdL: Vec<Array4<f64>>,
 }
 
-impl ScfPotential {
-    /// Build potential from density and Hamiltonian
-    pub fn from_density(
-        density: &ndarray::Array2<f64>,
-        hamiltonian: &CoreHamiltonian,
-        structure: &Structure,
-    ) -> Self {
-        // For xTB, the Coulomb potential is simplified using point charges or multipoles
-        // This is a placeholder implementation - actual xTB potential calculation is more complex
-        let nao = density.nrows();
-        let coulomb = Array1::zeros(nao);
+impl Potential {
+    /// Create new empty potential
+    pub fn new(nspin: usize, nsh: usize, nat: usize) -> Self {
+        let vsh = vec![Array1::zeros(nsh); nspin];
+        let vat = vec![Array1::zeros(nat); nspin];
+        let dvshdr = vec![Array4::zeros((3, nat, nsh)); nspin];
+        let dvshdL = vec![Array4::zeros((3, nat, nsh)); nspin];
+        let dvatdr = vec![Array4::zeros((3, nat, nat)); nspin];
+        let dvatdL = vec![Array4::zeros((3, nat, nat)); nspin];
 
         Self {
-            coulomb,
-            xc: None,
-            external: None,
+            vsh,
+            vat,
+            dvshdr,
+            dvshdL,
+            dvatdr,
+            dvatdL,
         }
-    }
-
-    /// Total potential as 1D array for potential mixing
-    pub fn to_vector(&self) -> Array1<f64> {
-        // For xTB, we only use Coulomb potential for mixing
-        self.coulomb.clone()
-    }
-
-    /// Update from mixed vector
-    pub fn from_vector(&mut self, vector: &Array1<f64>) {
-        // For xTB, we only update the Coulomb potential
-        self.coulomb = vector.clone();
     }
 }

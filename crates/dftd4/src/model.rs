@@ -7,8 +7,6 @@
 
 use mctc::env::Real;
 use mctc::io::Structure;
-use crate::param::elements;
-use crate::charges::EeqParameters;
 
 /// D4 charge model options
 pub enum D4QMod {
@@ -66,7 +64,7 @@ impl D4Model {
     /// Create a new D4 model instance from a molecular structure
     pub fn new(structure: &Structure, qmod: Option<D4QMod>) -> Self {
         let qmod = qmod.unwrap_or(D4QMod::Eeq);
-        let nid = structure.nid; // Number of unique elements
+        let nid = structure.elements.iter().map(|e| e.atomic_number()).collect::<std::collections::HashSet<_>>().len(); // Number of unique elements
 
         // Initialize fields
         let mut model = Self {
@@ -100,7 +98,7 @@ impl D4Model {
         coordination_numbers: &[Real],
         charges: &[Real],
     ) -> Vec<Real> {
-        let nat = structure.atoms.len();
+        let nat = structure.natoms;
         let mut alpha = vec![0.0; nat];
 
         // TODO: Implement polarizability calculation
@@ -114,7 +112,7 @@ impl D4Model {
         coordination_numbers: &[Real],
         charges: &[Real],
     ) -> Vec<Vec<Real>> {
-        let nat = structure.atoms.len();
+        let nat = structure.natoms;
         let mut c6 = vec![vec![0.0; nat]; nat];
 
         // TODO: Implement C6 coefficient calculation
@@ -128,7 +126,7 @@ impl D4Model {
         coordination_numbers: &[Real],
         charges: &[Real],
     ) -> Vec<Vec<Real>> {
-        let nat = structure.atoms.len();
+        let nat = structure.natoms;
         let mut c8 = vec![vec![0.0; nat]; nat];
 
         // TODO: Implement C8 coefficient calculation
@@ -138,24 +136,23 @@ impl D4Model {
 
 /// Charge scaling function for D4 model
 fn zeta(ga: Real, gc: Real, qref: Real, qmod: Real) -> Real {
-    use libm::exp;
     if qmod < 0.0 {
-        exp(ga)
+        (ga).exp()
     } else {
-        exp(ga * (1.0 - exp(gc * (1.0 - qref / qmod))))
+        (ga * (1.0 - (gc * (1.0 - qref / qmod)).exp())).exp()
     }
 }
 
 /// Weighting function for coordination number interpolation
 fn weight_cn(wf: Real, cn: Real, ref_cn: Real) -> Real {
-    use libm::exp;
-    exp(-wf * (cn - ref_cn).powi(2))
+    (-wf * (cn - ref_cn).powi(2)).exp()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mctc::io::{Atom, Structure};
+    use mctc::io::{Structure, Element};
+    use nalgebra::Point3;
 
     #[test]
     fn test_zeta_function() {
@@ -192,11 +189,12 @@ mod tests {
     #[test]
     fn test_new_model() {
         // Test creating a new D4 model
-        let atoms = vec![
-            Atom::new(1, [0.0, 0.0, 0.0]),
-            Atom::new(1, [0.74, 0.0, 0.0]),
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.74, 0.0, 0.0),
         ];
-        let structure = Structure::new(atoms, None, None);
+        let structure = Structure::new(elements, positions).unwrap();
         let model = D4Model::new(&structure, Some(D4QMod::Eeq));
 
         assert_eq!(model.ncoup, 1);

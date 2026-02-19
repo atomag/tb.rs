@@ -2,7 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/basis/cgto.f90
 
-use crate::env::Real;
+use mctc::env::Real;
 
 /// Contracted Gaussian Type Orbital
 #[derive(Debug, Clone)]

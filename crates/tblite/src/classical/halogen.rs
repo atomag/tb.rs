@@ -31,11 +31,12 @@ impl HalogenCorrection {
         rad: Option<Vec<Real>>,
         cutoff: Option<Real>,
     ) -> Self {
-        let n = structure.atoms.len();
+        let n = structure.natoms;
         let mut acceptor = Vec::with_capacity(n);
         let mut halogen = Vec::with_capacity(n);
 
-        for &z in &structure.numbers {
+        for element in &structure.elements {
+            let z = element.atomic_number() as i32;
             acceptor.push(Self::is_acceptor(z));
             halogen.push(Self::is_halogen(z));
         }
@@ -104,7 +105,7 @@ impl HalogenCorrection {
     /// Collect all triples for halogen bonding interactions
     fn get_xbond_list(&self, structure: &Structure, trans: &Array2<Real>) -> Vec<[usize; 5]> {
         let mut list = Vec::new();
-        let n = structure.atoms.len();
+        let n = structure.natoms;
 
         for iat in 0..n {
             if !self.halogen[iat] {
@@ -117,11 +118,11 @@ impl HalogenCorrection {
                 }
 
                 for jtr in 0..trans.ncols() {
-                    let dx = structure.atoms.positions[[jat, 0]] - structure.atoms.positions[[iat, 0]]
+                    let dx = structure.positions[jat].x - structure.positions[iat].x
                         - trans[[0, jtr]];
-                    let dy = structure.atoms.positions[[jat, 1]] - structure.atoms.positions[[iat, 1]]
+                    let dy = structure.positions[jat].y - structure.positions[iat].y
                         - trans[[1, jtr]];
-                    let dz = structure.atoms.positions[[jat, 2]] - structure.atoms.positions[[iat, 2]]
+                    let dz = structure.positions[jat].z - structure.positions[iat].z
                         - trans[[2, jtr]];
 
                     let r1 = (dx * dx + dy * dy + dz * dz).sqrt();
@@ -134,12 +135,12 @@ impl HalogenCorrection {
 
                     for kat in 0..n {
                         for ktr in 0..trans.ncols() {
-                            let kdx = structure.atoms.positions[[kat, 0]] + trans[[0, ktr]]
-                                - structure.atoms.positions[[iat, 0]];
-                            let kdy = structure.atoms.positions[[kat, 1]] + trans[[1, ktr]]
-                                - structure.atoms.positions[[iat, 1]];
-                            let kdz = structure.atoms.positions[[kat, 2]] + trans[[2, ktr]]
-                                - structure.atoms.positions[[iat, 2]];
+                            let kdx = structure.positions[kat].x + trans[[0, ktr]]
+                                - structure.positions[iat].x;
+                            let kdy = structure.positions[kat].y + trans[[1, ktr]]
+                                - structure.positions[iat].y;
+                            let kdz = structure.positions[kat].z + trans[[2, ktr]]
+                                - structure.positions[iat].z;
 
                             let dist = (kdx * kdx + kdy * kdy + kdz * kdz).sqrt();
                             if dist < closest_dist && dist > 1e-10 {
@@ -176,27 +177,27 @@ impl HalogenCorrection {
             let r0jx = self.rad[xzp] + self.rad[jzp];
 
             let dxj = ndarray::arr1(&[
-                structure.atoms.positions[[jat, 0]] - structure.atoms.positions[[xat, 0]],
-                structure.atoms.positions[[jat, 1]] - structure.atoms.positions[[xat, 1]],
-                structure.atoms.positions[[jat, 2]] - structure.atoms.positions[[xat, 2]],
+                structure.positions[jat].x - structure.positions[xat].x,
+                structure.positions[jat].y - structure.positions[xat].y,
+                structure.positions[jat].z - structure.positions[xat].z,
             ]);
             let dxk = ndarray::arr1(&[
-                structure.atoms.positions[[kat, 0]] + trans[[0, ktr]]
-                    - structure.atoms.positions[[xat, 0]],
-                structure.atoms.positions[[kat, 1]] + trans[[1, ktr]]
-                    - structure.atoms.positions[[xat, 1]],
-                structure.atoms.positions[[kat, 2]] + trans[[2, ktr]]
-                    - structure.atoms.positions[[xat, 2]],
+                structure.positions[kat].x + trans[[0, ktr]]
+                    - structure.positions[xat].x,
+                structure.positions[kat].y + trans[[1, ktr]]
+                    - structure.positions[xat].y,
+                structure.positions[kat].z + trans[[2, ktr]]
+                    - structure.positions[xat].z,
             ]);
             let dkj = ndarray::arr1(&[
-                structure.atoms.positions[[jat, 0]] + trans[[0, jtr]]
-                    - structure.atoms.positions[[kat, 0]]
+                structure.positions[jat].x + trans[[0, jtr]]
+                    - structure.positions[kat].x
                     - trans[[0, ktr]],
-                structure.atoms.positions[[jat, 1]] + trans[[1, jtr]]
-                    - structure.atoms.positions[[kat, 1]]
+                structure.positions[jat].y + trans[[1, jtr]]
+                    - structure.positions[kat].y
                     - trans[[1, ktr]],
-                structure.atoms.positions[[jat, 2]] + trans[[2, jtr]]
-                    - structure.atoms.positions[[kat, 2]]
+                structure.positions[jat].z + trans[[2, jtr]]
+                    - structure.positions[kat].z
                     - trans[[2, ktr]],
             ]);
 
@@ -237,27 +238,27 @@ impl HalogenCorrection {
             let r0jx = self.rad[xzp] + self.rad[jzp];
 
             let dxj = ndarray::arr1(&[
-                structure.atoms.positions[[jat, 0]] - structure.atoms.positions[[xat, 0]],
-                structure.atoms.positions[[jat, 1]] - structure.atoms.positions[[xat, 1]],
-                structure.atoms.positions[[jat, 2]] - structure.atoms.positions[[xat, 2]],
+                structure.positions[jat].x - structure.positions[xat].x,
+                structure.positions[jat].y - structure.positions[xat].y,
+                structure.positions[jat].z - structure.positions[xat].z,
             ]);
             let dxk = ndarray::arr1(&[
-                structure.atoms.positions[[kat, 0]] + trans[[0, ktr]]
-                    - structure.atoms.positions[[xat, 0]],
-                structure.atoms.positions[[kat, 1]] + trans[[1, ktr]]
-                    - structure.atoms.positions[[xat, 1]],
-                structure.atoms.positions[[kat, 2]] + trans[[2, ktr]]
-                    - structure.atoms.positions[[xat, 2]],
+                structure.positions[kat].x + trans[[0, ktr]]
+                    - structure.positions[xat].x,
+                structure.positions[kat].y + trans[[1, ktr]]
+                    - structure.positions[xat].y,
+                structure.positions[kat].z + trans[[2, ktr]]
+                    - structure.positions[xat].z,
             ]);
             let dkj = ndarray::arr1(&[
-                structure.atoms.positions[[jat, 0]] + trans[[0, jtr]]
-                    - structure.atoms.positions[[kat, 0]]
+                structure.positions[jat].x + trans[[0, jtr]]
+                    - structure.positions[kat].x
                     - trans[[0, ktr]],
-                structure.atoms.positions[[jat, 1]] + trans[[1, jtr]]
-                    - structure.atoms.positions[[kat, 1]]
+                structure.positions[jat].y + trans[[1, jtr]]
+                    - structure.positions[kat].y
                     - trans[[1, ktr]],
-                structure.atoms.positions[[jat, 2]] + trans[[2, jtr]]
-                    - structure.atoms.positions[[kat, 2]]
+                structure.positions[jat].z + trans[[2, jtr]]
+                    - structure.positions[kat].z
                     - trans[[2, ktr]],
             ]);
 
@@ -283,14 +284,18 @@ impl HalogenCorrection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mctc::io::Atom;
+    use mctc::io::Element;
+    use nalgebra::Point3;
 
     #[test]
     fn test_halogen_correction_relevant_pairs() {
         // Test Cl-O pair
-        let mut structure = Structure::new(2, 0);
-        structure.atoms.positions = ndarray::arr3(&[[0.0, 0.0, 0.0], [2.5, 0.0, 0.0]]);
-        structure.numbers = vec![17, 8]; // Cl and O
+        let elements = vec![Element::Chlorine, Element::Oxygen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(2.5, 0.0, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
 
         let correction = HalogenCorrection::new(
             &structure,
@@ -312,9 +317,12 @@ mod tests {
     #[test]
     fn test_halogen_correction_irrelevant_pairs() {
         // Test C-H pair (not relevant for halogen bonding)
-        let mut structure = Structure::new(2, 0);
-        structure.atoms.positions = ndarray::arr3(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
-        structure.numbers = vec![6, 1]; // C and H
+        let elements = vec![Element::Carbon, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
 
         let correction = HalogenCorrection::new(
             &structure,

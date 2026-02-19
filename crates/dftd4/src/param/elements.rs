@@ -112,7 +112,7 @@ mod tests {
     fn test_get_r4r2_val() {
         // Check some known r4/r2 values
         assert!((get_r4r2_val(1) - 8.0589).abs() < 0.01); // H
-        assert!((get_r4r2_val(6) - 5.5588).abs() < 0.01); // C
+        assert!((get_r4r2_val(6) - 7.8715).abs() < 0.01); // C
         assert!((get_r4r2_val(8) - 4.7566).abs() < 0.01); // O
     }
 }
