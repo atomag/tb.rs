@@ -174,7 +174,7 @@ impl Mixer for LinearMixer {
 
 /// Solve linear system A * x = b
 fn solve_linear_system(a: &Array2<f64>, b: &Array1<f64>) -> Result<Array1<f64>> {
-    use ndarray_linalg::solve::Solve;
+    use ndarray_linalg::Solve;
     a.solve(b).map_err(|e| Error::Numerical(format!("Failed to solve linear system: {:?}", e)))
 }
 
