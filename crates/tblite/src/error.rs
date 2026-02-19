@@ -34,6 +34,14 @@ pub enum Error {
     #[error("SCF solver error: {0}")]
     ScfSolver(String),
 
+    /// Linalg error
+    #[error("Linalg error: {0}")]
+    Linalg(#[from] ndarray_linalg::error::LinalgError),
+
+    /// Shape error (from ndarray operations)
+    #[error("Shape error: {0}")]
+    Shape(#[from] ndarray::ShapeError),
+
     /// Parameter not found
     #[error("Parameter not found: {0}")]
     Parameter(String),
@@ -45,6 +53,10 @@ pub enum Error {
     /// External library error
     #[error("External library error: {0}")]
     External(String),
+
+    /// MCTC library error
+    #[error("MCTC error: {0}")]
+    Mctc(#[from] mctc::Error),
 }
 
 /// Warning type for non-fatal issues

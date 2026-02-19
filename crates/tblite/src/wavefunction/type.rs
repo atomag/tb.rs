@@ -40,9 +40,36 @@ pub struct Wavefunction {
     pub qpat: Vec<Array2<f64>>,    // Atomic quadrupoles [5, nat] per spin
 }
 
+impl Default for Wavefunction {
+    fn default() -> Self {
+        // Create a minimal wavefunction for testing
+        Self {
+            kt: 0.0,
+            nocc: 0.0,
+            nuhf: 0.0,
+            nspin: 1,
+            nel: vec![0.0],
+            n0at: vec![0.0; 1],
+            n0sh: vec![0.0; 1],
+            density: vec![Array2::zeros((1, 1))],
+            coeff: vec![Array2::eye(1)],
+            emo: vec![Array1::zeros(1)],
+            focc: vec![Array1::zeros(1)],
+            qat: vec![Array1::zeros(1)],
+            qsh: vec![Array1::zeros(1)],
+            dqatdr: vec![Array3::zeros((3, 1, 1))],
+            dqatdL: vec![Array3::zeros((3, 1, 1))],
+            dqshdr: vec![Array3::zeros((3, 1, 1))],
+            dqshdL: vec![Array3::zeros((3, 1, 1))],
+            dpat: vec![Array2::zeros((3, 1))],
+            qpat: vec![Array2::zeros((5, 1))],
+        }
+    }
+}
+
 impl Wavefunction {
     /// Create new wavefunction from basis and structure
-    pub fn new(basis: &BasisSet, structure: &Structure) -> Result<Self, Box<dyn Error>> {
+    pub fn new(basis: &BasisSet, structure: &Structure) -> crate::error::Result<Self> {
         let nao = basis.size();
         let nat = structure.natoms;
         let nsh = basis.nsh();
@@ -75,6 +102,12 @@ impl Wavefunction {
         })
     }
 
+    /// Initialize wavefunction with structure
+    pub fn initialize(&mut self, structure: &Structure) -> crate::error::Result<()> {
+        self.initialize_occupation(structure.nelectrons(), 1);
+        Ok(())
+    }
+
     /// Initialize occupation numbers based on electron count
     pub fn initialize_occupation(&mut self, n_electrons: usize, nspin: usize) {
         self.nspin = nspin;
@@ -91,7 +124,7 @@ impl Wavefunction {
 
         // Initialize occupation arrays
         self.density = vec![Array2::zeros(self.density[0].dim()); self.nspin];
-        self.coeff = vec![Array2::eye(self.coeff[0].dim()); self.nspin];
+        self.coeff = vec![Array2::eye(self.coeff[0].nrows()); self.nspin];
         self.emo = vec![Array1::zeros(self.emo[0].dim()); self.nspin];
         self.focc = vec![Array1::zeros(self.focc[0].dim()); self.nspin];
         self.qat = vec![Array1::zeros(self.qat[0].dim()); self.nspin];
@@ -116,7 +149,7 @@ impl Wavefunction {
 
     /// Compute density matrix from coefficients and occupation
     pub fn update_density(&mut self) {
-        for (ispin, (c, f, p)) in self.coeff.iter().zip(&self.focc).zip(&mut self.density).enumerate() {
+        for (ispin, ((c, f), p)) in self.coeff.iter().zip(&self.focc).zip(&mut self.density).enumerate() {
             let nao = c.nrows();
             let diag_f = Array2::from_diag(&f);
             *p = c.dot(&diag_f).dot(&c.t());
@@ -125,8 +158,8 @@ impl Wavefunction {
 
     /// Compute Mulliken charges
     pub fn compute_charges(&mut self, overlap: &Array2<f64>) {
-        let basis = todo!(); // Need to pass basis or store in wavefunction
-        let structure = todo!(); // Need to pass structure or store in wavefunction
+        let basis: crate::basis::BasisSet = todo!(); // Need to pass basis or store in wavefunction
+        let structure: mctc::io::Structure = todo!(); // Need to pass structure or store in wavefunction
 
         for (ispin, (p, qat)) in self.density.iter().zip(&mut self.qat).enumerate() {
             let ps = p.dot(overlap);
@@ -169,8 +202,8 @@ impl Wavefunction {
     /// Find Fermi level for given electron count and temperature
     fn find_fermi_level(&self, energies: &Array1<f64>, n_electrons: f64, temperature: f64) -> f64 {
         // Simple bisection method
-        let mut emin = energies.iter().min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)).unwrap();
-        let mut emax = energies.iter().max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)).unwrap();
+        let mut emin = *energies.iter().min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)).unwrap();
+        let mut emax = *energies.iter().max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)).unwrap();
 
         let mut fermi = (emin + emax) / 2.0;
         let mut sum = self.sum_fd_occupations(energies, fermi, temperature);

@@ -73,7 +73,7 @@ impl Parameters {
     /// Save parameters to a TOML file
     #[cfg(feature = "serde")]
     pub fn save_to_toml<P: AsRef<Path>>(&self, path: P) -> Result<(), Box<dyn std::error::Error>> {
-        let file = File::create(path)?;
+        let mut file = File::create(path)?;
         let toml_str = toml::to_string_pretty(self)?;
         file.write_all(toml_str.as_bytes())?;
         Ok(())
@@ -90,7 +90,7 @@ impl Default for Parameters {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tempfile"))]
 mod tests {
     use super::*;
     use tempfile::NamedTempFile;

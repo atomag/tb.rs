@@ -27,3 +27,4 @@ tempfile = { workspace = true, optional = true }
 [features]
 default = ["serde"]
 serde = ["dep:serde", "serde_json", "toml"]
+tempfile = ["dep:tempfile"]

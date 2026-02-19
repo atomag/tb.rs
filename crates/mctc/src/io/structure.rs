@@ -98,6 +98,21 @@ pub struct Structure {
     pub num_unpaired: usize,
 }
 
+impl Default for Structure {
+    fn default() -> Self {
+        Self {
+            natoms: 0,
+            elements: Vec::new(),
+            positions: Vec::new(),
+            lattice: None,
+            periodic: PeriodicBoundary::None,
+            charges: None,
+            total_charge: 0.0,
+            num_unpaired: 0,
+        }
+    }
+}
+
 impl Structure {
     /// Create a new molecular structure
     pub fn new(

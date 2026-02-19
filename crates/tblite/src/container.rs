@@ -6,12 +6,21 @@
 use std::iter::IntoIterator;
 
 /// Restart data cache for interaction containers
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct ContainerCache {
     /// Label identifying this contribution
     pub label: Option<String>,
     /// Actual restart data (opaque)
     pub raw: Option<Box<dyn std::any::Any>>,
+}
+
+impl Clone for ContainerCache {
+    fn clone(&self) -> Self {
+        Self {
+            label: self.label.clone(),
+            raw: None, // We can't clone dyn Any, so reset to None
+        }
+    }
 }
 
 impl ContainerCache {

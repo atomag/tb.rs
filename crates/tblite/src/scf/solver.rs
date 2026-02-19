@@ -1,14 +1,6 @@
 use ndarray::{Array1, Array2};
-use ndarray_linalg::UPLO;
-use thiserror::Error;
-
-#[derive(Error, Debug)]
-pub enum Error {
-    #[error("Numerical error: {0}")]
-    Numerical(String),
-    #[error("Linalg error: {0}")]
-    Linalg(#[from] ndarray_linalg::error::LinalgError),
-}
+use ndarray_linalg::{UPLO, Eigh};
+use crate::error::Error;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -25,10 +17,10 @@ pub fn solve_generalized_eigenvalue(
     // dsygv: Generalized symmetric-definite eigenvalue problem
 
     // In Rust with ndarray-linalg:
-    use ndarray_linalg::eigh::Eigh;
+    use ndarray_linalg::Eigh;
 
     // Convert to column-major for LAPACK
-    let (eigenvalues, (_, eigenvectors)) = (hamiltonian, overlap)
+    let (eigenvalues, (eigvec1, _)) = (hamiltonian.to_owned(), overlap.to_owned())
         .eigh(UPLO::Upper)?;
 
     // Sort by eigenvalue
@@ -39,9 +31,9 @@ pub fn solve_generalized_eigenvalue(
         indices.iter().map(|&i| eigenvalues[i]).collect()
     );
 
-    let mut sorted_eigenvectors = Array2::zeros(eigenvectors.raw_dim());
+    let mut sorted_eigenvectors = Array2::zeros(eigvec1.raw_dim());
     for (new_i, &old_i) in indices.iter().enumerate() {
-        sorted_eigenvectors.column_mut(new_i).assign(&eigenvectors.column(old_i));
+        sorted_eigenvectors.column_mut(new_i).assign(&eigvec1.column(old_i));
     }
 
     Ok((sorted_eigenvalues, sorted_eigenvectors))
@@ -54,7 +46,7 @@ pub fn check_orthonormality(
     overlap: &Array2<f64>,
 ) -> f64 {
     let ct_s_c = coeffs.t().dot(overlap).dot(coeffs);
-    let identity = Array2::eye(ct_s_c.nrows());
+    let identity: Array2<f64> = Array2::eye(ct_s_c.nrows());
     (ct_s_c - identity).mapv(|x| x.abs()).sum()
 }
 

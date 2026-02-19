@@ -312,16 +312,18 @@ mod tests {
     fn test_selfenergy() {
         let mut h0 = CoreHamiltonian::new_gfn2(&Structure::default(), &BasisSet::default()).unwrap();
         h0.selfenergy[[0, 0]] = -10.0;
-        h0.element_map = vec![Element::H];
-        assert_eq!(h0.get_selfenergy(Element::H, 0), -10.0);
+        h0.element_map = vec![Element::Hydrogen];
+        let h0: &dyn HamiltonianSpec = &h0;
+        assert_eq!(h0.get_selfenergy(Element::Hydrogen, 0), -10.0);
     }
 
     #[test]
     fn test_cn_shift() {
         let mut h0 = CoreHamiltonian::new_gfn2(&Structure::default(), &BasisSet::default()).unwrap();
         h0.kcn[[0, 0]] = 2.5;
-        h0.element_map = vec![Element::H];
-        assert_eq!(h0.get_cnshift(4.0, Element::H, 0), 10.0);
+        h0.element_map = vec![Element::Hydrogen];
+        let h0: &dyn HamiltonianSpec = &h0;
+        assert_eq!(h0.get_cnshift(4.0, Element::Hydrogen, 0), 10.0);
     }
 
     #[test]
@@ -329,8 +331,9 @@ mod tests {
         let mut h0 = CoreHamiltonian::new_gfn2(&Structure::default(), &BasisSet::default()).unwrap();
         h0.kq1[[0, 0]] = 1.0;
         h0.kq2[[0, 0]] = 0.5;
-        h0.element_map = vec![Element::H];
-        assert_eq!(h0.get_q1shift(2.0, Element::H, 0), 2.0);
-        assert_eq!(h0.get_q2shift(2.0, Element::H, 0), 2.0);
+        h0.element_map = vec![Element::Hydrogen];
+        let h0: &dyn HamiltonianSpec = &h0;
+        assert_eq!(h0.get_q1shift(2.0, Element::Hydrogen, 0), 2.0);
+        assert_eq!(h0.get_q2shift(2.0, Element::Hydrogen, 0), 2.0);
     }
 }

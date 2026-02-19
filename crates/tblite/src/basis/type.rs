@@ -79,6 +79,25 @@ impl Shell {
         // This is a placeholder - implement actual maximum integral calculation
         1.0
     }
+
+    /// Get functions in this shell (placeholder implementation)
+    pub fn functions(&self) -> Vec<BasisFunction> {
+        // For each angular momentum, there are 2l + 1 basis functions
+        let l = self.cgto.angular;
+        let nbf = 2 * l + 1;
+        (0..nbf)
+            .map(|i| BasisFunction {
+                index: i, // This is a dummy index! Will be wrong in real use!
+            })
+            .collect()
+    }
+}
+
+/// Basis function representation (placeholder)
+#[derive(Debug, Clone, Copy)]
+pub struct BasisFunction {
+    /// Index of basis function in AO list
+    pub index: usize,
 }
 
 /// Basis set information
@@ -119,6 +138,27 @@ pub struct BasisSet {
 
     /// CGTOs per shell and species [mshell, ntyp]
     pub cgtos: Vec<Vec<Cgto>>,
+}
+
+impl Default for BasisSet {
+    fn default() -> Self {
+        Self {
+            maxl: 0,
+            nsh: 0,
+            nao: 0,
+            intcut: 1e-10,
+            min_alpha: 0.1,
+            nsh_id: Vec::new(),
+            nsh_at: Vec::new(),
+            nao_sh: Vec::new(),
+            iao_sh: Vec::new(),
+            ish_at: Vec::new(),
+            ao2at: Vec::new(),
+            ao2sh: Vec::new(),
+            sh2at: Vec::new(),
+            cgtos: Vec::new(),
+        }
+    }
 }
 
 impl BasisSet {
@@ -308,6 +348,24 @@ impl BasisSet {
     /// Get maximum number of shells per element
     pub fn max_shell_per_element(&self) -> usize {
         self.maxl + 1  // s, p, d... up to maxl
+    }
+
+    /// Get shells on a specific atom (iat is 0-based)
+    pub fn get_atom_shells(&self, iat: usize) -> Vec<Shell> {
+        let is = self.ish_at[iat];
+        let nsh = self.nsh_at[iat];
+        (0..nsh)
+            .map(|ish| {
+                // For now, since cgtos is [mshell, ntyp] - we need to figure out which cgto to use
+                // This is a placeholder implementation!
+                Shell::new(Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.0],
+                    coefficients: vec![1.0],
+                })
+            })
+            .collect()
     }
 }
 

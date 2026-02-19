@@ -139,11 +139,11 @@ impl PeriodicMesh {
                     let y = j as f64 / grid_dims[1] as f64;
                     let z = k as f64 / grid_dims[2] as f64;
 
-                    let coords = x * lattice.slice(s![0, ..])
-                        + y * lattice.slice(s![1, ..])
-                        + z * lattice.slice(s![2, ..]);
+                    let coords: ndarray::Array1<f64> = x * lattice.slice(s![0, ..]).to_owned()
+                        + y * lattice.slice(s![1, ..]).to_owned()
+                        + z * lattice.slice(s![2, ..]).to_owned();
 
-                    points.push(GridPoint::new(coords[0], coords[1], coords[2], index));
+                    points.push(GridPoint::new(coords[0usize], coords[1usize], coords[2usize], index));
                     index += 1;
                 }
             }
