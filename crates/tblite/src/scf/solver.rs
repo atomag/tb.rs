@@ -25,11 +25,11 @@ pub fn solve_generalized_eigenvalue(
     // dsygv: Generalized symmetric-definite eigenvalue problem
 
     // In Rust with ndarray-linalg:
-    use ndarray_linalg::*;
+    use ndarray_linalg::eigh::Eigh;
 
     // Convert to column-major for LAPACK
-    let (eigenvalues, eigenvectors) = (hamiltonian, overlap)
-        .eigvalsh(UPLO::Upper)?;
+    let (eigenvalues, (_, eigenvectors)) = (hamiltonian, overlap)
+        .eigh(UPLO::Upper)?;
 
     // Sort by eigenvalue
     let mut indices: Vec<usize> = (0..eigenvalues.len()).collect();

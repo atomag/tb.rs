@@ -87,24 +87,24 @@ impl PeriodicMesh {
         let b = lattice.slice(s![1, ..]).to_owned();
         let c = lattice.slice(s![2, ..]).to_owned();
 
-        let volume = a[0] * (b[1] * c[2] - b[2] * c[1])
-            + a[1] * (b[2] * c[0] - b[0] * c[2])
-            + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        let volume = a[0usize] * (b[1usize] * c[2usize] - b[2usize] * c[1usize])
+            + a[1usize] * (b[2usize] * c[0usize] - b[0usize] * c[2usize])
+            + a[2usize] * (b[0usize] * c[1usize] - b[1usize] * c[0usize]);
 
         let bxc = array![
-            b[1] * c[2] - b[2] * c[1],
-            b[2] * c[0] - b[0] * c[2],
-            b[0] * c[1] - b[1] * c[0],
+            b[1usize] * c[2usize] - b[2usize] * c[1usize],
+            b[2usize] * c[0usize] - b[0usize] * c[2usize],
+            b[0usize] * c[1usize] - b[1usize] * c[0usize],
         ];
         let cxa = array![
-            c[1] * a[2] - c[2] * a[1],
-            c[2] * a[0] - c[0] * a[2],
-            c[0] * a[1] - c[1] * a[0],
+            c[1usize] * a[2usize] - c[2usize] * a[1usize],
+            c[2usize] * a[0usize] - c[0usize] * a[2usize],
+            c[0usize] * a[1usize] - c[1usize] * a[0usize],
         ];
         let axb = array![
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
+            a[1usize] * b[2usize] - a[2usize] * b[1usize],
+            a[2usize] * b[0usize] - a[0usize] * b[2usize],
+            a[0usize] * b[1usize] - a[1usize] * b[0usize],
         ];
 
         let mut reciprocal = Array2::zeros((3, 3));

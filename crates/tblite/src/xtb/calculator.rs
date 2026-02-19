@@ -7,6 +7,7 @@ use mctc::env::{Error, Real, Result};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
+use crate::calculator::{Calculator, SinglePointResult};
 
 /// xTB Calculator containing all components for calculation
 ///
@@ -87,6 +88,32 @@ impl XtbCalculator {
 
     /// Get number of shells
     pub fn nsh(&self) -> usize {
+        self.basis.nsh()
+    }
+}
+
+impl Calculator for XtbCalculator {
+    fn single_point(
+        &self,
+        structure: &Structure,
+        wfn: Option<&Wavefunction>,
+    ) -> Result<SinglePointResult> {
+        todo!()
+    }
+
+    fn compute_classical_energy(&self, structure: &Structure) -> Result<Real> {
+        todo!()
+    }
+
+    fn method_name(&self) -> &str {
+        &self.method
+    }
+
+    fn nao(&self) -> usize {
+        self.basis.nao()
+    }
+
+    fn nsh(&self) -> usize {
         self.basis.nsh()
     }
 }

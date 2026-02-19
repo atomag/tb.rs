@@ -116,8 +116,8 @@ impl ThirdOrderInteraction {
                     let factor = 2.0 * q * self.hubbard_derivs[izp][ish];
                     for ixyz in 0..3 {
                         for jat in 0..structure.natoms {
-                            pot.dvshdr[0][ixyz][jat][ii + ish] += factor * dqdr[ixyz][jat][ii + ish];
-                            pot.dvshdL[0][ixyz][jat][ii + ish] += factor * dqdL[ixyz][jat][ii + ish];
+                            pot.dvshdr[0][(ixyz, jat, ii + ish)] += factor * dqdr[(ixyz, jat, ii + ish)];
+                            pot.dvshdL[0][(ixyz, jat, ii + ish)] += factor * dqdL[(ixyz, jat, ii + ish)];
                         }
                     }
                 }
@@ -132,8 +132,8 @@ impl ThirdOrderInteraction {
                 let factor = 2.0 * q * self.hubbard_derivs[izp][0];
                 for ixyz in 0..3 {
                     for jat in 0..structure.natoms {
-                        pot.dvatdr[0][ixyz][jat][iat] += factor * dqdr[ixyz][jat][iat];
-                        pot.dvatdL[0][ixyz][jat][iat] += factor * dqdL[ixyz][jat][iat];
+                        pot.dvatdr[0][(ixyz, jat, iat)] += factor * dqdr[(ixyz, jat, iat)];
+                        pot.dvatdL[0][(ixyz, jat, iat)] += factor * dqdL[(ixyz, jat, iat)];
                     }
                 }
             }
