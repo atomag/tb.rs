@@ -111,7 +111,7 @@ impl Wavefunction {
 
     /// Get number of electrons from density matrix
     pub fn electron_count(&self) -> f64 {
-        self.density.iter().map(|p| p.trace().unwrap()).sum()
+        self.density.iter().map(|p| p.diag().sum()).sum()
     }
 
     /// Compute density matrix from coefficients and occupation
