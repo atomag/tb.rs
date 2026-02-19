@@ -59,7 +59,50 @@ impl DispersionType for D3Dispersion {
         structure: &Structure,
         _wavefunction: &Wavefunction,
     ) -> Result<f64, crate::error::Error> {
-        let energy = 0.0; // TODO: Implement D3 energy calculation
+        // Calculate distance matrix
+        let nat = structure.natoms;
+        let mut distances = Array2::zeros((nat, nat));
+        for i in 0..nat {
+            for j in 0..nat {
+                if i != j {
+                    let dx = structure.atoms[i].position[0] - structure.atoms[j].position[0];
+                    let dy = structure.atoms[i].position[1] - structure.atoms[j].position[1];
+                    let dz = structure.atoms[i].position[2] - structure.atoms[j].position[2];
+                    distances[[i, j]] = (dx.powi(2) + dy.powi(2) + dz.powi(2)).sqrt();
+                }
+            }
+        }
+
+        // Get covalent radii for each atom (from mctc data?)
+        let mut rcov = vec![0.0; nat];
+        for i in 0..nat {
+            let atomic_number = structure.atoms[i].element.atomic_number() as usize;
+            // TODO: Get covalent radius for atomic number (from mctc::data::covrad?)
+            rcov[i] = 1.0; // Temporary placeholder
+        }
+
+        // Calculate coordination numbers
+        let cn = mctc::ncoord::calculate_cn_matrix(&distances, &rcov, mctc::ncoord::exp::cn_exp);
+
+        // TODO: Get reference C6 coefficients (from s-dftd3 reference data)
+        let mut c6 = Array2::zeros((nat, nat));
+        for i in 0..nat {
+            for j in 0..nat {
+                c6[[i, j]] = 100.0; // Temporary placeholder
+            }
+        }
+
+        // Calculate dispersion energy
+        let mut energy = 0.0;
+        for i in 0..nat {
+            for j in i+1..nat {
+                let r = distances[[i, j]];
+                let r0 = 1.0; // Temporary placeholder for vdW radius
+                let e = dftd4::damping::compute_damped_c6(self.params.damping, r, r0, c6[[i, j]]);
+                energy += e;
+            }
+        }
+
         Ok(energy)
     }
 

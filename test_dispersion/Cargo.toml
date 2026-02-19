@@ -1,0 +1,11 @@
+
+[package]
+name = "test_dispersion"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+mctc = { path = "../crates/mctc" }
+dftd4 = { path = "../crates/dftd4" }
+tblite = { path = "../crates/tblite" }
+nalgebra = "0.33"

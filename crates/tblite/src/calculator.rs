@@ -1,0 +1,73 @@
+//! Calculator trait and implementation
+//!
+//! Reference: tblite/src/tblite/xtb/calculator.f90
+
+use crate::env::{Real, Result};
+use crate::results::Results;
+use crate::wavefunction::Wavefunction;
+use mctc::io::Structure;
+
+/// Calculator trait for quantum chemistry methods
+///
+/// This trait defines the interface for all calculation methods
+/// including GFN1-xTB, GFN2-xTB, and IPEA1-xTB.
+pub trait Calculator {
+    /// Perform a single-point energy calculation
+    fn single_point(
+        &self,
+        structure: &Structure,
+        wfn: Option<&Wavefunction>,
+    ) -> Result<SinglePointResult>;
+
+    /// Compute classical energy (pre-SCF)
+    fn compute_classical_energy(&self, structure: &Structure) -> Result<Real>;
+
+    /// Get the method name
+    fn method_name(&self) -> &str;
+
+    /// Get the number of basis functions
+    fn nao(&self) -> usize;
+
+    /// Get the number of shells
+    fn nsh(&self) -> usize;
+}
+
+/// Result from a single-point calculation
+#[derive(Debug, Clone)]
+pub struct SinglePointResult {
+    /// Total energy
+    pub energy: Real,
+    /// Classical energy component
+    pub classical_energy: Real,
+    /// SCF electronic energy
+    pub scf_energy: Real,
+    /// Wavefunction
+    pub wfn: Wavefunction,
+    /// Detailed results
+    pub results: Results,
+    /// Convergence status
+    pub converged: bool,
+    /// Number of SCF iterations
+    pub iterations: usize,
+}
+
+/// Calculator builder for creating calculators
+pub struct CalculatorBuilder;
+
+impl CalculatorBuilder {
+    /// Create a GFN2-xTB calculator
+    pub fn gfn2(structure: &Structure) -> Result<Box<dyn Calculator>> {
+        use crate::xtb::calculator::XtbCalculator;
+
+        let calc = XtbCalculator::new_gfn2(structure)?;
+        Ok(Box::new(calc))
+    }
+
+    /// Create a GFN1-xTB calculator
+    pub fn gfn1(structure: &Structure) -> Result<Box<dyn Calculator>> {
+        use crate::xtb::calculator::XtbCalculator;
+
+        let calc = XtbCalculator::new_gfn1(structure)?;
+        Ok(Box::new(calc))
+    }
+}
