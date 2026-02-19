@@ -1,0 +1,50 @@
+[workspace]
+members = [
+    "crates/mctc",
+    "crates/dftd4",
+    "crates/tblite",
+    "app",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["ctb.rs contributors"]
+license = "Apache-2.0"
+repository = "https://github.com/grimme-lab/ctb.rs"
+
+[workspace.dependencies]
+# Linear algebra
+ndarray = { version = "0.16" }
+ndarray-linalg = "0.16"
+lapacke = "0.5"
+blas-src = { version = "0.10", features = ["openblas"] }
+
+# Numerical
+nalgebra = { version = "0.33", default-features = false, features = ["std"] }
+libm = "0.2"
+num-traits = "0.2"
+num-complex = "0.4"
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+
+# Error handling
+thiserror = "1.0"
+anyhow = "1.0"
+
+# Logging
+tracing = "0.1"
+log = "0.4"
+
+# Testing
+criterion = { version = "0.5", features = ["html_reports"] }
+tempfile = "3.0"
+
+# Internal dependencies
+mctc = { path = "crates/mctc" }
+dftd4 = { path = "crates/dftd4" }
+tblite = { path = "crates/tblite" }

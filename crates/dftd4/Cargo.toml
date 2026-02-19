@@ -1,0 +1,20 @@
+[package]
+name = "dftd4"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "DFT-D4 dispersion correction library"
+
+[dependencies]
+mctc.workspace = true
+ndarray.workspace = true
+ndarray-linalg = "0.16"
+num-traits.workspace = true
+serde = { workspace = true, optional = true }
+thiserror.workspace = true
+tracing.workspace = true
+
+[features]
+default = ["serde"]
+serde = ["dep:serde"]
