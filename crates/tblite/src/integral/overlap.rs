@@ -27,7 +27,7 @@ const SDIM: [usize; MAXL + 1] = [1, 4, 9, 16, 25, 36, 49];
 
 // Angular momentum mapPIng for Cartesian Gaussians
 // x (+1), y (-1), z (0) in [-1, 0, 1] sorting
-const LX: [[usize; 84]; 3] = [
+const LX: [[usize; 252]; 3] = [
     // x-component
     [
         0,

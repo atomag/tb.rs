@@ -3,7 +3,8 @@
 //! Reference: tblite/src/tblite/xtb/singlepoint.f90
 
 use crate::calculator::Calculator;
-use mctc::env::{Error, Real, Result};
+use mctc::env::Real;
+use crate::error::{Error, Result};
 use crate::results::Results;
 use crate::wavefunction::Wavefunction;
 use mctc::io::Structure;

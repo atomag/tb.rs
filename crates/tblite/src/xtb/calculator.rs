@@ -3,7 +3,8 @@
 //! Reference: tblite/src/tblite/xtb/calculator.f90
 
 use crate::basis::BasisSet;
-use mctc::env::{Error, Real, Result};
+use mctc::env::Real;
+use crate::error::{Error, Result};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;

@@ -43,7 +43,7 @@ pub trait DispersionType {
         Ok(Results {
             energy,
             gradient: Some(gradient),
-            potential: Some(potential),
+            potential: Some(potential.into_raw_vec()),
             ..Results::default()
         })
     }

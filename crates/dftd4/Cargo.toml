@@ -9,7 +9,7 @@ description = "DFT-D4 dispersion correction library"
 [dependencies]
 mctc.workspace = true
 ndarray.workspace = true
-ndarray-linalg = "0.16"
+ndarray-linalg.workspace = true
 num-traits.workspace = true
 nalgebra.workspace = true
 serde = { workspace = true, optional = true }

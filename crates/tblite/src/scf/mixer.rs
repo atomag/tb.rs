@@ -106,7 +106,7 @@ impl Mixer for PulayMixer {
                 Ok(coeffs) => {
                     self.mixed = Array1::zeros(self.mixed.len());
                     for (i, c) in coeffs.iter().enumerate() {
-                        self.mixed += c * &self.vectors[i];
+                        self.mixed = self.mixed.clone() + *c * &self.vectors[i];
                     }
                 }
                 Err(_) => {
@@ -174,8 +174,9 @@ impl Mixer for LinearMixer {
 
 /// Solve linear system A * x = b
 fn solve_linear_system(a: &Array2<f64>, b: &Array1<f64>) -> Result<Array1<f64>> {
+    // Use ndarray-linalg's solve_into method
     use ndarray_linalg::Solve;
-    a.solve(b).map_err(|e| Error::Numerical(format!("Failed to solve linear system: {:?}", e)))
+    a.solve_into(b.clone()).map_err(|e| Error::Numerical(format!("Failed to solve linear system: {:?}", e)))
 }
 
 #[cfg(test)]
@@ -216,7 +217,7 @@ mod tests {
         let v1 = array![1.0, 0.0];
         let e1 = array![0.5, 0.1];
         mixer.add(&v1, &e1);
-        let mixed1 = mixer.get_mixed();
+        let _mixed1 = mixer.get_mixed();
 
         let v2 = array![2.0, 0.0];
         let e2 = array![0.3, 0.05];

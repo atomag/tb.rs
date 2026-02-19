@@ -29,12 +29,12 @@ impl EffectiveCoulomb {
     /// Compute total Coulomb energy
     pub fn energy(&self, wfn: &Wavefunction, structure: &Structure) -> f64 {
         // Sum charge-charge interactions
-        let mut energy = self.charge.energy(&wfn.qat[0], &structure.positions);
+        let mut energy = self.charge.energy(wfn.qat[0].as_slice().unwrap(), &structure.positions);
 
         // Add multipole contributions if available
         if let Some(ref mp) = self.multipole {
             energy += mp.total_multipole_energy(
-                &wfn.qat[0],
+                wfn.qat[0].as_slice().unwrap(),
                 &(0..structure.natoms).map(|j| {
                     Vector3::new(wfn.dpat[0][(0, j)], wfn.dpat[0][(1, j)], wfn.dpat[0][(2, j)])
                 }).collect::<Vec<_>>(),
@@ -47,7 +47,7 @@ impl EffectiveCoulomb {
 
     /// Get Coulomb potential at each atom for SCF
     pub fn potential(&self, wfn: &Wavefunction, structure: &Structure) -> Array1<f64> {
-        let pot_vec = self.charge.potential(&wfn.qat[0], &structure.positions);
+        let pot_vec = self.charge.potential(wfn.qat[0].as_slice().unwrap(), &structure.positions);
         Array1::from_vec(pot_vec)
     }
 }

@@ -253,7 +253,7 @@ fn compute_scf_energy(
     hamiltonian: &CoreHamiltonian,
 ) -> Result<f64> {
     // SCF energy formula: E = 0.5 * sum(D * (H0 + F))
-    let h0 = Array2::eye(fock.nrows()); // Placeholder
+    let h0: Array2<f64> = Array2::eye(fock.nrows()); // Placeholder
     let sum = density * (&h0 + fock);
     Ok(0.5 * sum.sum())
 }
