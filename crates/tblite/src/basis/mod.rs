@@ -6,4 +6,4 @@ pub mod slater;
 pub mod cgto;
 pub mod r#type;
 
-pub use r#type::BasisSet;
+pub use r#type::{BasisSet, Shell};

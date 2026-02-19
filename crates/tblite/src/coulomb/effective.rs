@@ -35,8 +35,8 @@ impl EffectiveCoulomb {
         if let Some(ref mp) = self.multipole {
             energy += mp.total_multipole_energy(
                 &wfn.qat[0],
-                &wfn.dpat.iter().map(|d| {
-                    Vector3::new(d[0], d[1], d[2])
+                &(0..structure.natoms).map(|j| {
+                    Vector3::new(wfn.dpat[0][(0, j)], wfn.dpat[0][(1, j)], wfn.dpat[0][(2, j)])
                 }).collect::<Vec<_>>(),
                 &structure.positions,
             );
