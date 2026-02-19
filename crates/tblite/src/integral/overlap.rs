@@ -342,8 +342,8 @@ pub fn compute_overlap(basis: &BasisSet, structure: &Structure) -> Result<Array2
                     let jj = basis.iao_sh[js + jsh];
 
                     // Get CGTOs for these shells
-                    let cgtoi = &basis.cgtos[ish + basis.nsh_id[izp]];
-                    let cgtoj = &basis.cgtos[jsh + basis.nsh_id[jzp]];
+                    let cgtoi = &basis.cgtos[ish * basis.nsh_id.len() + izp][0];
+                    let cgtoj = &basis.cgtos[jsh * basis.nsh_id.len() + jzp][0];
 
                     // Compute overlap between these CGTOs
                     let s = overlap_cgto(cgtoj, cgtoi, r2, &vec, basis.intcut);
