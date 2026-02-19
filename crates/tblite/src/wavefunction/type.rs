@@ -1,11 +1,12 @@
-use ndarray::{Array1, Array2, Array4};
+use ndarray::{Array1, Array2, Array3};
+use ndarray_linalg::trace::Trace;
 use mctc::io::Structure;
 use mctc::io::Element;
 use crate::basis::BasisSet;
 use std::result::Result;
 use std::error::Error;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Wavefunction {
     // Temperature and electron count
     pub kt: f64,              // Electronic temperature (Fermi-Dirac)
@@ -29,10 +30,10 @@ pub struct Wavefunction {
     pub qsh: Vec<Array1<f64>>,     // Shell charges [nsh] per spin
 
     // Charge derivatives
-    pub dqatdr: Vec<Array4<f64>>,   // Derivative of atomic charge w.r. to positions [nspin, 3, nat, nat]
-    pub dqatdL: Vec<Array4<f64>>,   // Derivative of atomic charge w.r. to cell vectors [nspin, 3, nat, nat]
-    pub dqshdr: Vec<Array4<f64>>,   // Derivative of shell charge w.r. to positions [nspin, 3, nat, nsh]
-    pub dqshdL: Vec<Array4<f64>>,   // Derivative of shell charge w.r. to cell vectors [nspin, 3, nat, nsh]
+    pub dqatdr: Vec<Array3<f64>>,   // Derivative of atomic charge w.r. to positions [nspin, 3, nat, nat]
+    pub dqatdL: Vec<Array3<f64>>,   // Derivative of atomic charge w.r. to cell vectors [nspin, 3, nat, nat]
+    pub dqshdr: Vec<Array3<f64>>,   // Derivative of shell charge w.r. to positions [nspin, 3, nat, nsh]
+    pub dqshdL: Vec<Array3<f64>>,   // Derivative of shell charge w.r. to cell vectors [nspin, 3, nat, nsh]
 
     // Multipole moments
     pub dpat: Vec<Array2<f64>>,     // Atomic dipoles [3, nat] per spin
@@ -44,7 +45,7 @@ impl Wavefunction {
     pub fn new(basis: &BasisSet, structure: &Structure) -> Result<Self, Box<dyn Error>> {
         let nao = basis.size();
         let nat = structure.natoms;
-        let nsh = basis.shells.len();
+        let nsh = basis.nsh();
 
         Ok(Self {
             kt: 0.0,
@@ -64,10 +65,10 @@ impl Wavefunction {
             qat: vec![Array1::zeros(nat)],
             qsh: vec![Array1::zeros(nsh)],
 
-            dqatdr: vec![Array4::zeros((3, nat, nat))],
-            dqatdL: vec![Array4::zeros((3, nat, nat))],
-            dqshdr: vec![Array4::zeros((3, nat, nsh))],
-            dqshdL: vec![Array4::zeros((3, nat, nsh))],
+            dqatdr: vec![Array3::zeros((3, nat, nat))],
+            dqatdL: vec![Array3::zeros((3, nat, nat))],
+            dqshdr: vec![Array3::zeros((3, nat, nsh))],
+            dqshdL: vec![Array3::zeros((3, nat, nsh))],
 
             dpat: vec![Array2::zeros((3, nat))],
             qpat: vec![Array2::zeros((5, nat))],
@@ -95,10 +96,10 @@ impl Wavefunction {
         self.focc = vec![Array1::zeros(self.focc[0].dim()); self.nspin];
         self.qat = vec![Array1::zeros(self.qat[0].dim()); self.nspin];
         self.qsh = vec![Array1::zeros(self.qsh[0].dim()); self.nspin];
-        self.dqatdr = vec![Array4::zeros(self.dqatdr[0].dim()); self.nspin];
-        self.dqatdL = vec![Array4::zeros(self.dqatdL[0].dim()); self.nspin];
-        self.dqshdr = vec![Array4::zeros(self.dqshdr[0].dim()); self.nspin];
-        self.dqshdL = vec![Array4::zeros(self.dqshdL[0].dim()); self.nspin];
+        self.dqatdr = vec![Array3::zeros(self.dqatdr[0].dim()); self.nspin];
+        self.dqatdL = vec![Array3::zeros(self.dqatdL[0].dim()); self.nspin];
+        self.dqshdr = vec![Array3::zeros(self.dqshdr[0].dim()); self.nspin];
+        self.dqshdL = vec![Array3::zeros(self.dqshdL[0].dim()); self.nspin];
         self.dpat = vec![Array2::zeros(self.dpat[0].dim()); self.nspin];
         self.qpat = vec![Array2::zeros(self.qpat[0].dim()); self.nspin];
     }

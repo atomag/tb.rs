@@ -6,7 +6,7 @@ use mctc::env::Real;
 use ndarray::Array2;
 
 /// Results from a single-point calculation
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Results {
     /// Total energy
     pub energy: Real,
@@ -22,6 +22,10 @@ pub struct Results {
     pub homo_lumo_gap: Option<Real>,
     /// Dipole moment [3]
     pub dipole: Option<[Real; 3]>,
+    /// Gradient [natoms, 3]
+    pub gradient: Option<Array2<Real>>,
+    /// Potential [natoms]
+    pub potential: Option<Vec<Real>>,
     /// Convergence info
     pub converged: bool,
     /// Number of SCF iterations
@@ -39,6 +43,8 @@ impl Results {
             density: None,
             homo_lumo_gap: None,
             dipole: None,
+            gradient: None,
+            potential: None,
             converged: false,
             scf_iterations: 0,
         }

@@ -61,6 +61,26 @@ impl Cgto {
     }
 }
 
+/// Shell containing Gaussian basis functions
+#[derive(Debug, Clone)]
+pub struct Shell {
+    /// Contracted Gaussian Type Orbital for this shell
+    pub cgto: Cgto,
+}
+
+impl Shell {
+    /// Create new shell from CGTO
+    pub fn new(cgto: Cgto) -> Self {
+        Self { cgto }
+    }
+
+    /// Get maximum integral value for screening (placeholder implementation)
+    pub fn max_integral(&self) -> f64 {
+        // This is a placeholder - implement actual maximum integral calculation
+        1.0
+    }
+}
+
 /// Basis set information
 ///
 /// Reference: tblite/src/tblite/basis/type.f90 (basis_type)
@@ -102,6 +122,11 @@ pub struct BasisSet {
 }
 
 impl BasisSet {
+    /// Get size of basis set (number of atomic orbitals)
+    pub fn size(&self) -> usize {
+        self.nao
+    }
+
     /// Create GFN2-xTB basis set
     ///
     /// Reference: tblite/src/tblite/xtb/gfn2.f90
@@ -187,7 +212,7 @@ impl BasisSet {
                     coefficients: vec![0.1, 0.5, 0.4],
                 };
                 cgto.normalize();
-                cgtos[(ish - 1) * ntyp + isp] = cgto;
+                cgtos[(ish - 1) * ntyp + isp].push(cgto);
             }
         }
 
@@ -311,6 +336,14 @@ mod tests {
             basis.nao, 7,
             "Water molecule H2O should have 7 atomic orbitals (H:1s, H:1s, O:1s+2s+2p)"
         );
+        println!("BasisSet nao: {}", basis.nao);
+        println!("BasisSet nsh: {}", basis.nsh);
+        println!("BasisSet nsh_id: {:?}", basis.nsh_id);
+        println!("BasisSet cgtos len: {}", basis.cgtos.len());
+        println!("BasisSet cgtos: {:?}", basis.cgtos);
+        for i in 0..basis.cgtos.len() {
+            println!("cgtos[{}]: {:?}", i, &basis.cgtos[i]);
+        }
     }
 
     #[test]
