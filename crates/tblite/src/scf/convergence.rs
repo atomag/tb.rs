@@ -39,6 +39,15 @@ pub enum ConvergenceStatus {
     MaxIterationsReached,
 }
 
+impl ConvergenceStatus {
+    /// Check if convergence status indicates fully converged
+    pub fn is_fully_converged(&self) -> bool {
+        *self == ConvergenceStatus::FullyConverged ||
+        *self == ConvergenceStatus::EnergyConverged ||
+        *self == ConvergenceStatus::DensityConverged
+    }
+}
+
 /// Check SCF convergence
 pub fn check_convergence(
     energy: f64,

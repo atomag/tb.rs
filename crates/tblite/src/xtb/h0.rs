@@ -8,6 +8,7 @@
 use crate::basis::BasisSet;
 use mctc::env::{Error, Real, Result};
 use crate::xtb::spec::{BondType, HamiltonianSpec};
+use crate::xtb::gfn2::Gfn2Parameters;
 use mctc::io::{Element, Structure};
 use ndarray::{Array1, Array2, Array3, Array4};
 
@@ -74,22 +75,85 @@ impl CoreHamiltonian {
         let ntyp = unique_elements.len();
         let mshell = basis.max_shell_per_element();
 
-        // Allocate arrays
-        let selfenergy = Array2::zeros((mshell, ntyp));
-        let kcn = Array2::zeros((mshell, ntyp));
-        let kcn_en = Array2::zeros((mshell, ntyp));
-        let kq1 = Array2::zeros((mshell, ntyp));
-        let kq2 = Array2::zeros((mshell, ntyp));
-        let hscale = Array4::zeros((mshell, mshell, ntyp, ntyp));
-        let shpoly = Array2::zeros((mshell, ntyp));
-        let rad = Array1::zeros(ntyp);
-        let refocc = Array2::zeros((mshell, ntyp));
-        let ksig = Array2::ones((ntyp, ntyp));
-        let kpi = Array2::ones((ntyp, ntyp));
-        let kdel = Array2::ones((ntyp, ntyp));
+        let params = Gfn2Parameters::default();
 
-        // TODO: Populate with actual GFN2 parameters
-        // This requires loading from parameter files
+        // Allocate arrays
+        let mut selfenergy = Array2::zeros((mshell, ntyp));
+        let mut kcn = Array2::zeros((mshell, ntyp));
+        let mut kcn_en = Array2::zeros((mshell, ntyp));
+        let mut kq1 = Array2::zeros((mshell, ntyp));
+        let mut kq2 = Array2::zeros((mshell, ntyp));
+        let mut hscale = Array4::zeros((mshell, mshell, ntyp, ntyp));
+        let mut shpoly = Array2::zeros((mshell, ntyp));
+        let mut rad = Array1::zeros(ntyp);
+        let mut refocc = Array2::zeros((mshell, ntyp));
+        let mut ksig = Array2::ones((ntyp, ntyp));
+        let mut kpi = Array2::ones((ntyp, ntyp));
+        let mut kdel = Array2::ones((ntyp, ntyp));
+
+        // Populate parameters from Gfn2Parameters
+        for (type_idx, &element) in unique_elements.iter().enumerate() {
+            let z = element.atomic_number() as usize;
+
+            // Populate selfenergy
+            for shell in 0..mshell {
+                if shell < params.selfenergy[z].len() {
+                    selfenergy[[shell, type_idx]] = params.selfenergy[z][shell];
+                }
+            }
+
+            // Populate kcn
+            for shell in 0..mshell {
+                if shell < params.kcn[z].len() {
+                    kcn[[shell, type_idx]] = params.kcn[z][shell];
+                }
+            }
+
+            // Populate kq1 and kq2 (charge shifts)
+            for shell in 0..mshell {
+                if shell < params.kq1[z].len() {
+                    kq1[[shell, type_idx]] = params.kq1[z][shell];
+                }
+                if shell < params.kq2[z].len() {
+                    kq2[[shell, type_idx]] = params.kq2[z][shell];
+                }
+            }
+
+            // Populate shpoly
+            for shell in 0..mshell {
+                if shell < params.shpoly[z].len() {
+                    shpoly[[shell, type_idx]] = params.shpoly[z][shell];
+                }
+            }
+
+            // Populate refocc
+            for shell in 0..mshell {
+                if shell < params.refocc[z].len() {
+                    refocc[[shell, type_idx]] = params.refocc[z][shell];
+                }
+            }
+
+            // Populate hscale (element-element specific)
+            for (other_type_idx, &other_element) in unique_elements.iter().enumerate() {
+                let other_z = other_element.atomic_number() as usize;
+
+                for shell_i in 0..mshell {
+                    for shell_j in 0..mshell {
+                        if shell_i < params.hscale[z][other_z].len()
+                            && shell_j < params.hscale[z][other_z][shell_i].len()
+                        {
+                            hscale[[shell_i, shell_j, type_idx, other_type_idx]] =
+                                params.hscale[z][other_z][shell_i][shell_j];
+                        }
+                    }
+                }
+
+                // Populate diatomic scaling
+                ksig[[type_idx, other_type_idx]] = params.ksig[z][other_z];
+                kpi[[type_idx, other_type_idx]] = params.kpi[z][other_z];
+                kdel[[type_idx, other_type_idx]] = params.kdel[z][other_z];
+            }
+        }
 
         Ok(Self {
             ntyp,

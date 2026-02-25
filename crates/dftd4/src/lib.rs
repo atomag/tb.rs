@@ -7,8 +7,10 @@
 pub mod damping;
 pub mod charges;
 pub mod model;
+pub mod ncoord;
 pub mod param;
 
 pub use damping::RationalDampingParameters;
 pub use model::D4Model;
 pub use model::D4QMod;
+pub use ncoord::get_coordination_number;
