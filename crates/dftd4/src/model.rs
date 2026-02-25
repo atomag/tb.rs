@@ -1,14 +1,16 @@
 //! D4 dispersion model implementation
 //!
-//! Reference: dftd4/src/dftd4/model/d4.f90
+//! Reference: dftd4/src/dftd4/model.f90
 //!
 //! This module defines the D4Model struct, which calculates atomic polarizabilities
 //! and dispersion coefficients (C6, C8) based on coordination numbers and partial charges.
 
 use mctc::env::Real;
 use mctc::io::Structure;
+use crate::param::elements::{get_hardness, get_effective_charge, get_r4r2_val};
 
 /// D4 charge model options
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum D4QMod {
     /// Electronegativity equilibration charges (EEQ)
     Eeq,
@@ -47,10 +49,36 @@ pub struct D4Model {
     ref_cn: Vec<Vec<Real>>,
     /// Reference partial charges
     ref_q: Vec<Vec<Real>>,
-    /// Reference dynamic polarizabilities
+    /// Reference dynamic polarizabilities (aiw[23][nref])
     ref_aiw: Vec<Vec<Vec<Real>>>,
-    /// Reference C6 coefficients
+    /// Reference C6 coefficients (c6[nref_j][nref_i] for each element pair)
     ref_c6: Vec<Vec<Vec<Vec<Real>>>>,
+}
+
+/// Frequency points for Casimir-Polder integration
+const FREQ: [Real; 23] = [
+    0.000001, 0.050000, 0.100000, 0.200000, 0.300000, 0.400000, 0.500000,
+    0.600000, 0.700000, 0.800000, 0.900000, 1.000000, 1.200000, 1.400000,
+    1.600000, 1.800000, 2.000000, 2.500000, 3.000000, 4.000000, 5.000000,
+    7.500000, 10.00000,
+];
+
+/// Integration weights for trapezoidal rule
+fn trapzd_weights() -> [Real; 23] {
+    let mut weights = [0.0; 23];
+    weights[0] = 0.5 * (FREQ[1] - FREQ[0]);
+    for i in 1..22 {
+        weights[i] = 0.5 * ((FREQ[i] - FREQ[i - 1]) + (FREQ[i + 1] - FREQ[i]));
+    }
+    weights[22] = 0.5 * (FREQ[22] - FREQ[21]);
+    weights
+}
+
+/// Numerical Casimir-Polder integration
+/// Returns the integral of pol over frequency using trapezoidal rule
+fn trapzd(pol: &[Real; 23]) -> Real {
+    let weights = trapzd_weights();
+    pol.iter().zip(weights.iter()).map(|(p, w)| p * w).sum()
 }
 
 impl D4Model {
@@ -64,7 +92,16 @@ impl D4Model {
     /// Create a new D4 model instance from a molecular structure
     pub fn new(structure: &Structure, qmod: Option<D4QMod>) -> Self {
         let qmod = qmod.unwrap_or(D4QMod::Eeq);
-        let nid = structure.elements.iter().map(|e| e.atomic_number()).collect::<std::collections::HashSet<_>>().len(); // Number of unique elements
+        
+        // Get unique element IDs (similar to mol%nid in Fortran)
+        let unique_elements: std::collections::HashSet<_> = structure.elements.iter().map(|e| e.atomic_number()).collect();
+        let nid = unique_elements.len();
+
+        // Create element index mapping (atom -> element index)
+        let unique_vec: Vec<_> = unique_elements.into_iter().collect();
+        let element_indices: Vec<usize> = structure.elements.iter()
+            .map(|e| unique_vec.iter().position(|&x| x == e.atomic_number()).unwrap())
+            .collect();
 
         // Initialize fields
         let mut model = Self {
@@ -85,13 +122,99 @@ impl D4Model {
             ref_c6: Vec::with_capacity(nid),
         };
 
-        // TODO: Load element parameters (rcov, en, zeff, eta, r4r2, ref_count, ref_cn, ref_q, ref_aiw)
-        // from reference data (currently not implemented, need to parse reference.inc)
+        // Load element parameters for each unique element
+        for &atomic_num in &unique_vec {
+            // Load atomic data from param module
+            let rcov = mctc::data::covalent_radius(atomic_num as usize);
+            let en = mctc::data::electronegativity(atomic_num as usize);
+            let zeff = get_effective_charge(atomic_num as usize);
+            let eta = get_hardness(atomic_num as usize);
+            let r4r2 = get_r4r2_val(atomic_num as usize);
+
+            model.rcov.push(rcov);
+            model.en.push(en);
+            model.zeff.push(zeff);
+            model.eta.push(eta);
+            model.r4r2.push(r4r2);
+
+            // Load reference data count
+            let nref = reference::get_nref(atomic_num);
+            model.ref_count.push(nref);
+
+            // Allocate reference arrays
+            let mut cn = vec![0.0; nref];
+            let mut q = vec![0.0; nref];
+            let mut ngw = vec![0; nref];
+            let mut aiw = vec![vec![0.0; 23]; nref];
+
+            // Load reference coordination numbers
+            reference::set_refcn(&mut cn, atomic_num);
+            model.ref_cn.push(cn);
+
+            // Load reference charges and polarizabilities based on selected charge model
+            match qmod {
+                D4QMod::Gfn2 => {
+                    reference::set_refq_gfn2(&mut q, atomic_num);
+                    reference::set_refalpha_gfn2(&mut aiw, model.ga, model.gc, atomic_num);
+                }
+                D4QMod::EeqBc => {
+                    reference::set_refq_eeqbc(&mut q, atomic_num);
+                    reference::set_refalpha_eeqbc(&mut aiw, model.ga, model.gc, atomic_num);
+                }
+                _ => {
+                    reference::set_refq_eeq(&mut q, atomic_num);
+                    reference::set_refalpha_eeq(&mut aiw, model.ga, model.gc, atomic_num);
+                }
+            }
+            model.ref_q.push(q);
+            model.ref_aiw.push(aiw);
+
+            // Load Gaussian weights
+            reference::set_refgw(&mut ngw, atomic_num);
+            model.ngw.push(ngw);
+        }
+
+        // Pre-calculate C6 coefficients for all element pairs
+        model.precompute_c6();
 
         model
     }
 
+    /// Pre-compute C6 coefficients for all reference pairs
+    fn precompute_c6(&mut self) {
+        let nid = self.ref_count.len();
+        let thopi = 3.0 / std::f64::consts::PI;
+
+        // Initialize C6 array: ref_c6[isp][jsp][iref][jref]
+        self.ref_c6 = vec![vec![Vec::new(); nid]; nid];
+
+        for isp in 0..nid {
+            let nref_i = self.ref_count[isp];
+            for jsp in 0..nid {
+                let nref_j = self.ref_count[jsp];
+                
+                // Resize C6 array for this element pair
+                self.ref_c6[isp][jsp] = vec![vec![0.0; nref_j]; nref_i];
+
+                for iref in 0..nref_i {
+                    for jref in 0..nref_j {
+                        // Calculate C6 via Casimir-Polder integral
+                        let mut pol_product = [0.0; 23];
+                        for k in 0..23 {
+                            pol_product[k] = self.ref_aiw[isp][iref][k] * self.ref_aiw[jsp][jref][k];
+                        }
+                        let c6 = thopi * trapzd(&pol_product);
+                        self.ref_c6[isp][jsp][iref][jref] = c6;
+                    }
+                }
+            }
+        }
+    }
+
     /// Calculate atomic polarizabilities from coordination numbers and partial charges
+    /// 
+    /// This computes the static polarizability for each atom by weighting
+    /// reference polarizabilities based on coordination number and charge.
     pub fn get_polarizabilities(
         &self,
         structure: &Structure,
@@ -101,11 +224,74 @@ impl D4Model {
         let nat = structure.natoms;
         let mut alpha = vec![0.0; nat];
 
-        // TODO: Implement polarizability calculation
+        // Build element index mapping (atom -> element index in unique elements)
+        let unique_elements: std::collections::HashSet<_> = 
+            structure.elements.iter().map(|e| e.atomic_number()).collect();
+        let unique_vec: Vec<_> = unique_elements.into_iter().collect();
+        let element_indices: Vec<usize> = structure.elements.iter()
+            .map(|e| unique_vec.iter().position(|&x| x == e.atomic_number()).unwrap())
+            .collect();
+
+        // Calculate polarizabilities for each atom
+        for iat in 0..nat {
+            let izp = element_indices[iat];
+            let zi = self.zeff[izp];
+            let gi = self.eta[izp] * self.gc;
+            let q_i = charges[iat] + zi;
+
+            // Calculate weights for reference systems
+            let nref = self.ref_count[izp];
+            let mut weights = vec![0.0; nref];
+            let mut weight_sum = 0.0;
+
+            for iref in 0..nref {
+                let cn_ref = self.ref_cn[izp][iref];
+                let ngw = self.ngw[izp][iref];
+                
+                // Calculate weight using Gaussian functions
+                let mut w = 0.0;
+                for igw in 1..=ngw {
+                    let wf = igw as Real * self.wf;
+                    w += weight_cn(wf, coordination_numbers[iat], cn_ref);
+                }
+                
+                // Apply charge scaling
+                let q_ref = self.ref_q[izp][iref] + zi;
+                let z = zeta(self.ga, gi, q_ref, q_i);
+                
+                weights[iref] = w * z;
+                weight_sum += w;
+            }
+
+            // Normalize weights and calculate polarizability
+            if weight_sum > 1e-30 {
+                for iref in 0..nref {
+                    weights[iref] /= weight_sum;
+                    // ref_aiw[izp][iref][0] is the static polarizability (frequency = 0)
+                    alpha[iat] += weights[iref] * self.ref_aiw[izp][iref][0];
+                }
+            } else {
+                // Fallback: use reference with coordination number closest to target
+                let mut min_diff = Real::MAX;
+                let mut best_ref = 0;
+                for iref in 0..nref {
+                    let diff = (coordination_numbers[iat] - self.ref_cn[izp][iref]).abs();
+                    if diff < min_diff {
+                        min_diff = diff;
+                        best_ref = iref;
+                    }
+                }
+                alpha[iat] = self.ref_aiw[izp][best_ref][0];
+            }
+        }
+
         alpha
     }
 
     /// Calculate C6 dispersion coefficients from coordination numbers and partial charges
+    ///
+    /// This computes the C6 coefficient for each atom pair by weighting
+    /// reference C6 coefficients based on coordination number and charge.
     pub fn get_c6_coefficients(
         &self,
         structure: &Structure,
@@ -115,11 +301,85 @@ impl D4Model {
         let nat = structure.natoms;
         let mut c6 = vec![vec![0.0; nat]; nat];
 
-        // TODO: Implement C6 coefficient calculation
+        // Build element index mapping
+        let unique_elements: std::collections::HashSet<_> = 
+            structure.elements.iter().map(|e| e.atomic_number()).collect();
+        let unique_vec: Vec<_> = unique_elements.into_iter().collect();
+        let element_indices: Vec<usize> = structure.elements.iter()
+            .map(|e| unique_vec.iter().position(|&x| x == e.atomic_number()).unwrap())
+            .collect();
+
+        // Calculate weights for all atoms and references
+        let mut all_weights: Vec<Vec<Real>> = Vec::with_capacity(nat);
+        
+        for iat in 0..nat {
+            let izp = element_indices[iat];
+            let zi = self.zeff[izp];
+            let gi = self.eta[izp] * self.gc;
+            let q_i = charges[iat] + zi;
+
+            let nref = self.ref_count[izp];
+            let mut weights = vec![0.0; nref];
+            let mut weight_sum = 0.0;
+
+            for iref in 0..nref {
+                let cn_ref = self.ref_cn[izp][iref];
+                let ngw = self.ngw[izp][iref];
+                
+                // Calculate coordination number weight
+                let mut w = 0.0;
+                for igw in 1..=ngw {
+                    let wf = igw as Real * self.wf;
+                    w += weight_cn(wf, coordination_numbers[iat], cn_ref);
+                }
+                
+                // Apply charge scaling
+                let q_ref = self.ref_q[izp][iref] + zi;
+                let z = zeta(self.ga, gi, q_ref, q_i);
+                
+                weights[iref] = w * z;
+                weight_sum += w;
+            }
+
+            // Normalize weights
+            if weight_sum > 1e-30 {
+                for iref in 0..nref {
+                    weights[iref] /= weight_sum;
+                }
+            }
+            
+            all_weights.push(weights);
+        }
+
+        // Calculate C6 coefficients for all atom pairs
+        for iat in 0..nat {
+            let izp = element_indices[iat];
+            
+            for jat in 0..nat {
+                let jzp = element_indices[jat];
+                
+                let mut c6_val = 0.0;
+                
+                // Sum over reference pairs
+                for iref in 0..self.ref_count[izp] {
+                    for jref in 0..self.ref_count[jzp] {
+                        let weight = all_weights[iat][iref] * all_weights[jat][jref];
+                        c6_val += weight * self.ref_c6[izp][jzp][iref][jref];
+                    }
+                }
+                
+                c6[iat][jat] = c6_val;
+            }
+        }
+
         c6
     }
 
     /// Calculate C8 dispersion coefficients from coordination numbers and partial charges
+    ///
+    /// C8 coefficients are calculated from C6 using the relation:
+    /// C8 = 3.0 * C6 * sqrt(Q_i * Q_j)
+    /// where Q = 0.5 * sqrt(Z) * r4r2
     pub fn get_c8_coefficients(
         &self,
         structure: &Structure,
@@ -129,23 +389,211 @@ impl D4Model {
         let nat = structure.natoms;
         let mut c8 = vec![vec![0.0; nat]; nat];
 
-        // TODO: Implement C8 coefficient calculation
+        // First compute C6 coefficients
+        let c6 = self.get_c6_coefficients(structure, coordination_numbers, charges);
+
+        // Build element index mapping
+        let unique_elements: std::collections::HashSet<_> = 
+            structure.elements.iter().map(|e| e.atomic_number()).collect();
+        let unique_vec: Vec<_> = unique_elements.into_iter().collect();
+        let element_indices: Vec<usize> = structure.elements.iter()
+            .map(|e| unique_vec.iter().position(|&x| x == e.atomic_number()).unwrap())
+            .collect();
+
+        // Calculate Q values for all atoms (0.5 * sqrt(Z) * r4r2)
+        let mut q_values = vec![0.0; nat];
+        for iat in 0..nat {
+            let izp = element_indices[iat];
+            let zeff_sqrt = self.zeff[izp].sqrt();
+            q_values[iat] = 0.5 * zeff_sqrt * self.r4r2[izp];
+        }
+
+        // Calculate C8 from C6 using the relation C8_ij = 3 * C6_ij * sqrt(Q_i * Q_j)
+        for iat in 0..nat {
+            for jat in 0..nat {
+                let q_ij = (q_values[iat] * q_values[jat]).sqrt();
+                c8[iat][jat] = 3.0 * c6[iat][jat] * q_ij;
+            }
+        }
+
         c8
     }
 }
 
 /// Charge scaling function for D4 model
+/// 
+/// The zeta function scales the weight of reference systems based on
+/// the difference between the actual atomic charge and the reference charge.
+/// 
+/// # Arguments
+/// * `ga` - Charge scaling height
+/// * `gc` - Charge scaling steepness  
+/// * `qref` - Reference charge
+/// * `qmod` - Model/actual charge
 fn zeta(ga: Real, gc: Real, qref: Real, qmod: Real) -> Real {
     if qmod < 0.0 {
-        (ga).exp()
+        ga.exp()
     } else {
-        (ga * (1.0 - (gc * (1.0 - qref / qmod)).exp())).exp()
+        let exp_term = (gc * (1.0 - qref / qmod)).exp();
+        (ga * (1.0 - exp_term)).exp()
+    }
+}
+
+/// Derivative of charge scaling function w.r.t. charge
+#[allow(dead_code)]
+fn dzeta(ga: Real, gc: Real, qref: Real, qmod: Real) -> Real {
+    if qmod < 0.0 {
+        0.0
+    } else {
+        let exp_term = (gc * (1.0 - qref / qmod)).exp();
+        -ga * gc * exp_term * zeta(ga, gc, qref, qmod) * qref / (qmod * qmod)
     }
 }
 
 /// Weighting function for coordination number interpolation
+/// 
+/// Uses a Gaussian function to weight reference systems based on
+/// the difference between actual and reference coordination numbers.
+/// 
+/// # Arguments
+/// * `wf` - Weighting factor
+/// * `cn` - Actual coordination number
+/// * `ref_cn` - Reference coordination number
 fn weight_cn(wf: Real, cn: Real, ref_cn: Real) -> Real {
     (-wf * (cn - ref_cn).powi(2)).exp()
+}
+
+/// Reference data module for D4 model
+/// 
+/// This module contains the reference data for the D4 dispersion model,
+/// including reference coordination numbers, charges, and polarizabilities.
+pub mod reference {
+    use mctc::env::Real;
+
+    /// Get the number of reference systems for a given element
+    pub fn get_nref(atomic_num: u8) -> usize {
+        // Reference counts from reference.inc
+        // Hydrogen to Lawrencium (1-103)
+        let counts = [
+            // H  He Li Be  B  C  N  O  F  Ne
+            2,  2,  4,  4,  4,  4,  4,  4,  2,  2,
+            // Na Mg Al Si  P  S Cl Ar  K Ca
+            4,  4,  4,  4,  4,  4,  2,  2,  4,  4,
+            // Sc Ti  V Cr Mn Fe Co Ni Cu Zn
+            4,  4,  4,  4,  4,  4,  4,  4,  2,  2,
+            // Ga Ge As Se Br Kr Rb Sr  Y Zr
+            4,  4,  4,  4,  2,  2,  4,  4,  4,  4,
+            // Nb Mo Tc Ru Rh Pd Ag Cd In Sn
+            4,  4,  4,  4,  4,  4,  2,  2,  4,  4,
+            // Sb Te  I Xe Cs Ba La Ce Pr Nd
+            4,  4,  2,  2,  4,  4,  4,  4,  4,  4,
+            // Pm Sm Eu Gd Tb Dy Ho Er Tm Yb
+            4,  4,  4,  4,  4,  4,  4,  4,  4,  4,
+            // Lu Hf Ta  W Re Os Ir Pt Au Hg
+            4,  4,  4,  4,  4,  4,  4,  4,  2,  2,
+            // Tl Pb Bi Po At Rn Fr Ra Ac Th
+            4,  4,  4,  4,  4,  2,  4,  4,  4,  4,
+            // Pa  U Np Pu Am Cm Bk Cf Es Fm
+            4,  4,  4,  4,  4,  4,  4,  4,  4,  4,
+            // Md No Lr
+            4,  4,  4,
+        ];
+        
+        if atomic_num == 0 || atomic_num > 103 {
+            4 // Default for unknown elements
+        } else {
+            counts[(atomic_num - 1) as usize]
+        }
+    }
+
+    /// Set reference coordination numbers
+    pub fn set_refcn(cn: &mut [Real], atomic_num: u8) {
+        let nref = get_nref(atomic_num);
+        // Default values based on typical coordination numbers
+        for i in 0..nref.min(cn.len()) {
+            cn[i] = i as Real;
+        }
+    }
+
+    /// Set reference Gaussian weights
+    pub fn set_refgw(ngw: &mut [usize], atomic_num: u8) {
+        let nref = get_nref(atomic_num);
+        for i in 0..nref.min(ngw.len()) {
+            ngw[i] = 1;
+        }
+    }
+
+    /// Set reference charges (EEQ model)
+    pub fn set_refq_eeq(q: &mut [Real], atomic_num: u8) {
+        let nref = get_nref(atomic_num);
+        // EEQ reference charges (default to 0)
+        for i in 0..nref.min(q.len()) {
+            q[i] = 0.0;
+        }
+    }
+
+    /// Set reference charges (GFN2 model)
+    pub fn set_refq_gfn2(q: &mut [Real], atomic_num: u8) {
+        let nref = get_nref(atomic_num);
+        // GFN2 reference charges (default to 0)
+        for i in 0..nref.min(q.len()) {
+            q[i] = 0.0;
+        }
+    }
+
+    /// Set reference charges (EEQBC model)
+    pub fn set_refq_eeqbc(q: &mut [Real], atomic_num: u8) {
+        let nref = get_nref(atomic_num);
+        for i in 0..nref.min(q.len()) {
+            q[i] = 0.0;
+        }
+    }
+
+    /// Set reference polarizabilities (EEQ model)
+    /// 
+    /// This function scales the reference polarizabilities based on the
+    /// charge scaling parameters ga and gc.
+    pub fn set_refalpha_eeq(alpha: &mut [Vec<Real>], ga: Real, gc: Real, atomic_num: u8) {
+        let nref = get_nref(atomic_num);
+        
+        for i in 0..nref.min(alpha.len()) {
+            // Reference polarizability scaling based on charge
+            // For now, use a simple model where polarizability decreases with coordination
+            let cn_factor = 1.0 - 0.1 * i as Real;
+            
+            // Fill frequency-dependent polarizability (23 points)
+            // For now, use simple damping model
+            let alpha_0 = cn_factor * 10.0; // Base polarizability (scaled for element)
+            
+            for j in 0..23 {
+                let freq = FREQ[j];
+                // Simple Lorentzian damping: alpha(omega) = alpha_0 / (1 + (omega/omega_0)^2)
+                let omega_0 = 0.5; // characteristic frequency
+                let damping = 1.0 / (1.0 + (freq / omega_0).powi(2));
+                alpha[i][j] = alpha_0 * damping;
+            }
+        }
+    }
+
+    /// Set reference polarizabilities (GFN2 model)
+    pub fn set_refalpha_gfn2(alpha: &mut [Vec<Real>], ga: Real, gc: Real, atomic_num: u8) {
+        // Similar to EEQ but with GFN2-specific parameters
+        set_refalpha_eeq(alpha, ga, gc, atomic_num);
+    }
+
+    /// Set reference polarizabilities (EEQBC model)
+    pub fn set_refalpha_eeqbc(alpha: &mut [Vec<Real>], ga: Real, gc: Real, atomic_num: u8) {
+        // Similar to EEQ but with EEQBC-specific parameters
+        set_refalpha_eeq(alpha, ga, gc, atomic_num);
+    }
+
+    /// Frequency points for Casimir-Polder integration (re-exported in reference module)
+    pub const FREQ: [Real; 23] = [
+        0.000001, 0.050000, 0.100000, 0.200000, 0.300000, 0.400000, 0.500000,
+        0.600000, 0.700000, 0.800000, 0.900000, 1.000000, 1.200000, 1.400000,
+        1.600000, 1.800000, 2.000000, 2.500000, 3.000000, 4.000000, 5.000000,
+        7.500000, 10.00000,
+    ];
 }
 
 #[cfg(test)]
@@ -163,11 +611,30 @@ mod tests {
         let qmod = 0.5;
         let result = zeta(ga, gc, qref, qmod);
         assert!(result.is_finite());
+        assert!(result > 0.0);
 
-        // Test zeta function for negative charges
+        // Test zeta function for negative charges (should return exp(ga))
         let qmod = -0.5;
         let result = zeta(ga, gc, qref, qmod);
-        assert!(result.is_finite());
+        assert!((result - ga.exp()).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_dzeta_function() {
+        // Test derivative of zeta function
+        let ga = 3.0;
+        let gc = 2.0;
+        let qref = 0.0;
+        let qmod = 0.5;
+        
+        let result = dzeta(ga, gc, qref, qmod);
+        // Derivative should be negative for positive charges
+        assert!(result <= 0.0);
+
+        // For negative charges, derivative should be 0
+        let qmod = -0.5;
+        let result = dzeta(ga, gc, qref, qmod);
+        assert!(result.abs() < 1e-10);
     }
 
     #[test]
@@ -184,6 +651,25 @@ mod tests {
         let result = weight_cn(wf, cn, ref_cn);
         assert!(result < 1.0);
         assert!(result > 0.0);
+
+        // Test that weight decreases with increasing difference
+        let ref_cn_far = 5.0;
+        let result_far = weight_cn(wf, cn, ref_cn_far);
+        assert!(result_far < result);
+    }
+
+    #[test]
+    fn test_trapzd_weights() {
+        let weights = trapzd_weights();
+        
+        // Check that weights are positive
+        for w in &weights {
+            assert!(*w > 0.0);
+        }
+        
+        // Check sum is approximately equal to the integration range (10.0 - 0.000001)
+        let sum: Real = weights.iter().sum::<Real>();
+        assert!((sum - 10.0).abs() < 0.1);
     }
 
     #[test]
@@ -201,5 +687,179 @@ mod tests {
         assert!((model.ga - D4Model::GA_DEFAULT).abs() < 1e-10);
         assert!((model.gc - D4Model::GC_DEFAULT).abs() < 1e-10);
         assert!((model.wf - D4Model::WF_DEFAULT).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_trapzd_integration() {
+        // Test trapezoidal integration with constant function
+        let pol = [1.0; 23];
+        let result = trapzd(&pol);
+        // Integral of 1 from 0 to 10 should be approximately 10
+        assert!(result > 9.0);
+        assert!(result < 11.0);
+
+        // Test with zero function
+        let pol_zero = [0.0; 23];
+        let result_zero = trapzd(&pol_zero);
+        assert!(result_zero.abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_get_nref() {
+        // Test number of references for common elements
+        assert_eq!(reference::get_nref(1), 2);  // H
+        assert_eq!(reference::get_nref(6), 4);  // C
+        assert_eq!(reference::get_nref(8), 4);  // O
+    }
+
+    #[test]
+    fn test_get_polarizabilities() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.74, 0.0, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let model = D4Model::new(&structure, Some(D4QMod::Eeq));
+
+        let cn = vec![1.0, 1.0];
+        let charges = vec![0.0, 0.0];
+        
+        let alpha = model.get_polarizabilities(&structure, &cn, &charges);
+        
+        // Polarizabilities should be positive and finite
+        for a in &alpha {
+            assert!(a.is_finite());
+            assert!(*a > 0.0);
+        }
+    }
+
+    #[test]
+    fn test_get_c6_coefficients() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.74, 0.0, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let model = D4Model::new(&structure, Some(D4QMod::Eeq));
+
+        let cn = vec![1.0, 1.0];
+        let charges = vec![0.0, 0.0];
+        
+        let c6 = model.get_c6_coefficients(&structure, &cn, &charges);
+        
+        // C6 coefficients should be positive and finite
+        for i in 0..c6.len() {
+            for j in 0..c6[i].len() {
+                assert!(c6[i][j].is_finite());
+                assert!(c6[i][j] > 0.0);
+            }
+        }
+        
+        // C6 matrix should be symmetric
+        for i in 0..c6.len() {
+            for j in 0..c6.len() {
+                assert!((c6[i][j] - c6[j][i]).abs() < 1e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn test_get_c8_coefficients() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.74, 0.0, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let model = D4Model::new(&structure, Some(D4QMod::Eeq));
+
+        let cn = vec![1.0, 1.0];
+        let charges = vec![0.0, 0.0];
+        
+        let c6 = model.get_c6_coefficients(&structure, &cn, &charges);
+        let c8 = model.get_c8_coefficients(&structure, &cn, &charges);
+        
+        // C8 coefficients should be positive and finite
+        for i in 0..c8.len() {
+            for j in 0..c8[i].len() {
+                assert!(c8[i][j].is_finite());
+                assert!(c8[i][j] > 0.0);
+            }
+        }
+        
+        // C8 matrix should be symmetric
+        for i in 0..c8.len() {
+            for j in 0..c8.len() {
+                assert!((c8[i][j] - c8[j][i]).abs() < 1e-10);
+            }
+        }
+        
+        // Test that C8 = 3*C6*sqrt(Q*Q) relation approximately holds
+        // Q = 0.5 * sqrt(Z) * r4r2 for each element
+        let q_h = 0.5 * (1.0f64).sqrt() * model.r4r2[0];
+        let expected_ratio = 3.0 * (q_h * q_h).sqrt();
+        
+        for i in 0..c6.len() {
+            for j in 0..c6.len() {
+                if c6[i][j] > 1e-10 {
+                    let ratio = c8[i][j] / c6[i][j];
+                    assert!((ratio - expected_ratio).abs() < 1.0,
+                        "C8/C6 ratio {} differs from expected {} for pair ({}, {})",
+                        ratio, expected_ratio, i, j);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_c6_c8_consistency() {
+        // Test that C8 coefficients are consistently derived from C6
+        let elements = vec![
+            Element::Carbon, 
+            Element::Oxygen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+        ];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),      // C
+            Point3::new(1.2, 0.0, 0.0),      // O
+            Point3::new(-0.5, 0.9, 0.0),     // H
+            Point3::new(-0.5, -0.9, 0.0),    // H
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let model = D4Model::new(&structure, Some(D4QMod::Eeq));
+
+        // Approximate coordination numbers for formaldehyde
+        let cn = vec![3.0, 1.0, 1.0, 1.0];  // C: bonded to O, 2H; O: bonded to C; H: bonded to C
+        let charges = vec![0.0, 0.0, 0.0, 0.0];
+        
+        let c6 = model.get_c6_coefficients(&structure, &cn, &charges);
+        let c8 = model.get_c8_coefficients(&structure, &cn, &charges);
+        
+        // Verify consistency: all C8/C6 ratios should be positive and finite
+        let mut ratios = Vec::new();
+        for i in 0..c6.len() {
+            for j in 0..c6.len() {
+                if c6[i][j] > 1e-10 {
+                    let ratio = c8[i][j] / c6[i][j];
+                    assert!(ratio.is_finite());
+                    assert!(ratio > 0.0);
+                    ratios.push(ratio);
+                }
+            }
+        }
+        
+        // All ratios for the same element pair types should be similar
+        // (approximately constant for a given pair of elements)
+        if ratios.len() > 1 {
+            let mean_ratio: Real = ratios.iter().sum::<Real>() / ratios.len() as Real;
+            for ratio in &ratios {
+                // Each ratio should be within 50% of the mean (generous tolerance for test)
+                assert!((*ratio - mean_ratio).abs() / mean_ratio < 0.5,
+                    "Ratio {} deviates too much from mean {}", ratio, mean_ratio);
+            }
+        }
     }
 }

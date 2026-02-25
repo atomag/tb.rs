@@ -12,7 +12,7 @@ use mctc::io::Structure;
 ///
 /// This trait defines the interface for all calculation methods
 /// including GFN1-xTB, GFN2-xTB, and IPEA1-xTB.
-pub trait Calculator {
+pub trait Calculator: std::any::Any {
     /// Perform a single-point energy calculation
     fn single_point(
         &self,
@@ -31,6 +31,9 @@ pub trait Calculator {
 
     /// Get the number of shells
     fn nsh(&self) -> usize;
+
+    /// Convert to Any for downcasting
+    fn as_any(&self) -> &dyn std::any::Any;
 }
 
 /// Result from a single-point calculation

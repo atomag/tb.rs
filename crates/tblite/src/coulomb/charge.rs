@@ -1,6 +1,7 @@
 use nalgebra::{Point3, Vector3};
 
 /// Coulomb interaction between atomic charges
+#[derive(Debug, Clone)]
 pub struct ChargeCoulomb {
     /// Cutoff radius for direct sum
     pub cutoff: f64,

@@ -113,13 +113,39 @@ fn run_scf(
     wfn: &mut Wavefunction,
     accuracy: &AccuracySettings,
 ) -> Result<ScfResult> {
-    // Placeholder for actual SCF implementation
-    // This will call the SCF module functions
+    use crate::scf::iterator::scf_iterate;
+    use crate::scf::iterator::ScfSettings;
+
+    // Create SCF settings from accuracy
+    let scf_settings = ScfSettings {
+        convergence: crate::scf::convergence::ConvergenceCriteria {
+            max_iter: accuracy.max_iterations,
+            energy: accuracy.energy_threshold,
+            density: accuracy.density_threshold,
+            diis_error: 1e-3,
+        },
+        ..ScfSettings::default()
+    };
+
+    // For XtbCalculator, we need to downcast to access the h0 and basis
+    let xtb_calc = calc.as_any()
+        .downcast_ref::<crate::xtb::calculator::XtbCalculator>()
+        .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
+
+    let scf_result = scf_iterate(
+        mol,
+        &xtb_calc.basis,
+        &xtb_calc.h0,
+        &scf_settings,
+    )?;
+
+    // Update wavefunction
+    *wfn = scf_result.wavefunction;
 
     Ok(ScfResult {
-        converged: true,
-        iterations: 1,
-        energy: 0.0,
+        converged: scf_result.status.is_fully_converged(),
+        iterations: scf_result.iterations,
+        energy: scf_result.energy,
     })
 }
 

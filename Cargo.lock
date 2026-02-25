@@ -252,6 +252,7 @@ dependencies = [
 name = "dftd4"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "mctc",
  "nalgebra",
  "ndarray",

@@ -57,6 +57,19 @@ impl D4Dispersion {
     pub fn default(structure: &Structure) -> Self {
         Self::new(D4Parameters::default(), structure, None)
     }
+
+    /// Create D4 dispersion from GFN2 parameters
+    pub fn from_gfn2(params: &crate::xtb::gfn2::Gfn2Parameters) -> Self {
+        // Use default parameters for now
+        // In a full implementation, would convert GFN2 params to D4 params
+        let d4_params = D4Parameters::default();
+        // Create a dummy structure - this is a placeholder
+        // In practice, the structure should be passed in or the method signature changed
+        let elements = vec![mctc::io::Element::Hydrogen];
+        let positions = vec![nalgebra::Point3::new(0.0, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+        Self::new(d4_params, &structure, None)
+    }
 }
 
 impl DispersionType for D4Dispersion {

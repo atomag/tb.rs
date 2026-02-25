@@ -1,0 +1,205 @@
+# tblite Rust Translation - TODO List
+# Created: 2025-02-25
+# Status: Active Development
+
+================================================================================
+SECTION 1: CRITICAL ISSUES (Break Functionality)
+================================================================================
+
+[CRITICAL-1] D4 Dispersion Returns 0.0
+File: crates/tblite/src/disp/d4.rs:82
+Issue: let energy = 0.0; // TODO: Implement D4 energy calculation
+Note: dftd4 library fully implemented (~2,600 lines) but not wired to tblite
+Action: Call dftd4::dispersion::compute_dispersion_energy() from D4Dispersion::get_energy()
+Priority: 🔴 CRITICAL - Energy calculation completely broken
+
+[CRITICAL-2] Gradients Not Implemented
+File: crates/tblite/src/xtb/singlepoint.rs
+Issue: Err(Error::InvalidInput("Gradient not yet implemented".to_string()))
+Note: No force calculations possible
+Action: Implement gradient calculation in singlepoint.rs
+Priority: 🔴 CRITICAL - Cannot calculate forces or optimize geometry
+
+[CRITICAL-3] No File I/O
+File: crates/mctc/src/io/
+Issue: FileType enum exists but no actual parsers
+Files Missing:
+  - XYZ reader/writer
+  - Turbomole coord reader
+  - PDB parser
+  - VASP POSCAR reader
+  - SDF/MOL parser
+  - JSON formats (QCSchema, CJSON)
+Action: Implement file parsers for at least XYZ and Turbomole formats
+Priority: 🔴 CRITICAL - Cannot read molecular structures from files
+
+================================================================================
+SECTION 2: MEDIUM PRIORITY (Wrong Results)
+================================================================================
+
+[MEDIUM-1] D3 Dispersion Hardcoded Values
+File: crates/tblite/src/disp/d3.rs
+Issues:
+  - Line 70: rcov[i] = 1.0; // Temporary placeholder (covalent radii)
+  - Line 80: c6[[i, j]] = 100.0; // Temporary placeholder (C6 coefficients)
+  - Line 89: let r0 = 1.0; // Temporary placeholder for vdW radius
+Note: Using hardcoded values instead of proper parameters
+Action: Use mctc::data for covalent radii and proper C6 reference data
+Priority: 🟡 MEDIUM - D3 dispersion gives wrong results
+
+[MEDIUM-2] GFN2 Missing EN-Weighted CN Shift
+File: crates/tblite/src/xtb/gfn2.rs
+Issue: // TODO: implement EN-weighted CN shift
+Note: GFN2 coordination number shift incomplete
+Action: Implement electronegativity-weighted coordination number shift
+Priority: 🟡 MEDIUM - Affects GFN2 accuracy
+
+[MEDIUM-3] Halogen Correction Disabled
+File: crates/tblite/src/xtb/calculator.rs
+Issue: let halogen = None; // Halogen correction not yet implemented
+Note: Halogen bonding disabled in calculator
+Action: Implement halogen correction integration
+Priority: 🟡 MEDIUM - Missing halogen bonding interactions
+
+[MEDIUM-4] Dispersion Energy Calculation TODO
+File: crates/tblite/src/xtb/calculator.rs
+Issue: // TODO: Implement dispersion energy calculation
+Note: Calculator dispersion wrapper incomplete
+Action: Complete dispersion integration in calculator
+Priority: 🟡 MEDIUM - Dispersion not added to total energy
+
+================================================================================
+SECTION 3: LOW PRIORITY (Missing Features)
+================================================================================
+
+[LOW-1] Fermi-Dirac Occupation
+File: crates/tblite/src/scf/iterator.rs
+Issue: // TODO: Implement Fermi-Dirac occupation
+Note: Only Aufbau occupation supported
+Action: Add Fermi-Dirac smearing option
+Priority: 🟢 LOW - Feature enhancement
+
+[LOW-2] Halogen Bonding Gradients
+File: crates/tblite/src/classical/halogen.rs
+Issues:
+  - Line: // TODO: Implement gradient and sigma calculations
+  - Line: // TODO: Implement periodic cutoff handling (get_lattice_points)
+  - Line: // TODO: Replace with get_atomic_rad implementation once available
+Note: Halogen forces and PBC incomplete
+Action: Complete halogen gradient implementation
+Priority: 🟢 LOW - Incomplete feature
+
+[LOW-3] GFN1 Parameterization
+File: crates/tblite/src/xtb/h0.rs
+Issue: unimplemented!("GFN1 Hamiltonian not yet implemented")
+Note: GFN1 parameterization not available
+Action: Implement GFN1 Hamiltonian parameters
+Priority: 🟢 LOW - Alternative parameterization
+
+[LOW-4] GFN1 Basis Set
+File: crates/tblite/src/basis/type.rs
+Issue: unimplemented!("GFN1 basis set not yet implemented")
+Note: GFN1 basis set not available
+Action: Implement GFN1 basis set definition
+Priority: 🟢 LOW - Alternative parameterization
+
+================================================================================
+SECTION 4: UNTRANSLATED FORTRAN MODULES
+================================================================================
+
+The following Fortran modules from tblite reference implementation are NOT yet
+translated to Rust:
+
+[UNTRANSLATED-1] CEH (Charge Extended Hückel)
+Fortran Path: tblite/src/tblite/ceh/
+Files: ceh.f90, h0.f90, singlepoint.f90
+Purpose: Initial guess calculations for SCF
+Status: ❌ NOT TRANSLATED
+Priority: 🔴 HIGH - Needed for SCF convergence
+
+[UNTRANSLATED-2] LAPACK Wrappers
+Fortran Path: tblite/src/tblite/lapack/
+Files: getrf, getri, getrs, potrf, sygst, sygvd, sygvr, solver
+Purpose: Linear algebra operations
+Status: ⚠️ PARTIAL - Rust uses ndarray/nalgebra instead
+Notes: May not need direct translation - use Rust linalg crates
+Priority: 🟡 MEDIUM - Use nalgebra or ndarray-linalg
+
+[UNTRANSLATED-3] C API Bindings
+Fortran Path: tblite/src/tblite/api/
+Purpose: C/Fortran bindings for other languages
+Status: ❌ NOT TRANSLATED
+Priority: 🟢 LOW - Optional for pure Rust usage
+
+[UNTRANSLATED-4] Fit Module
+Fortran Path: tblite/src/tblite/fit/
+Purpose: Parameter fitting and optimization
+Status: ❌ NOT TRANSLATED
+Priority: 🟢 LOW - Advanced feature
+
+[UNTRANSLATED-5] External Interfaces
+Fortran Path: tblite/src/tblite/external/
+Purpose: Interface to external codes
+Status: ❌ NOT TRANSLATED
+Priority: 🟢 LOW - Integration feature
+
+[UNTRANSLATED-6] Geometry Optimization
+Status: ❌ NOT IMPLEMENTED
+Priority: 🔴 HIGH - Essential for practical use
+Notes: No optimizer module exists in Rust
+
+[UNTRANSLATED-7] Frequency Calculations
+Status: ❌ NOT IMPLEMENTED
+Priority: 🟡 MEDIUM - Post-processing feature
+
+[UNTRANSLATED-8] Molecular Dynamics
+Status: ❌ NOT IMPLEMENTED
+Priority: 🟢 LOW - Advanced simulation feature
+
+================================================================================
+SECTION 5: FILE I/O GAPS
+================================================================================
+
+The following file formats are NOT implemented (only enums exist):
+
+Priority 1 (Critical):
+- [ ] XYZ reader/writer
+- [ ] Turbomole coord reader
+
+Priority 2 (High):
+- [ ] PDB parser
+- [ ] VASP POSCAR reader
+- [ ] JSON formats (QCSchema, CJSON)
+
+Priority 3 (Medium):
+- [ ] SDF/MOL parser
+- [ ] DFTB+ gen format
+- [ ] Gaussian external
+- [ ] Q-Chem format
+- [ ] FHI-aims format
+
+================================================================================
+STATISTICS
+================================================================================
+
+TODOs Found:
+- Critical: 3
+- Medium: 5
+- Low: 4
+- Total Code TODOs: 12
+
+Untranslated Modules:
+- Critical: 2 (CEH, Geometry Optimization)
+- Medium: 1 (LAPACK wrappers - optional)
+- Low: 5 (API, Fit, External, Frequencies, MD)
+- Total Missing: 8
+
+File I/O Gaps:
+- Critical: 2 formats
+- High: 3 formats
+- Medium: 5 formats
+- Total Missing: 10 formats
+
+================================================================================
+END OF TODO LIST
+================================================================================

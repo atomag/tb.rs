@@ -72,6 +72,23 @@ impl HalogenCorrection {
         matches!(num, 7 | 8 | 15 | 16) // N, O, P, S
     }
 
+    /// Get energy for halogen bonding interactions
+    pub fn get_energy(
+        &self,
+        structure: &Structure,
+    ) -> Real {
+        let mut energies = vec![0.0; structure.natoms];
+        let trans = ndarray::arr2(&[[0.0, 0.0, 0.0]]);
+
+        let list = self.get_xbond_list(structure, &trans);
+        if list.is_empty() {
+            return 0.0;
+        }
+
+        self.get_xbond_energy(structure, &trans, &list, &mut energies);
+        energies.iter().sum()
+    }
+
     /// Evaluate classical interaction for energy and gradient
     pub fn get_engrad(
         &self,

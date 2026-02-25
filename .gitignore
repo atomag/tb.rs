@@ -2,3 +2,6 @@
 target/
 **/target/
 .DS_Store
+tblite*/
+mctc-lib/
+dftd4/

@@ -1,0 +1,3 @@
+[[bin]]
+name = "test_integrals"
+path = "src/bin/test_integrals.rs"
