@@ -1,7 +1,7 @@
 //! Environment module for error handling and system configuration
 
-mod error;
 mod accuracy;
+mod error;
 
-pub use error::{Error, Result};
 pub use accuracy::{Accuracy, Real};
+pub use error::{Error, Result};

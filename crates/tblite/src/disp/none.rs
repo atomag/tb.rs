@@ -4,8 +4,8 @@ use ndarray::Array2;
 use crate::context::Context;
 use crate::disp::r#type::DispersionType;
 use crate::results::Results;
-use mctc::io::Structure;
 use crate::wavefunction::Wavefunction;
+use mctc::io::Structure;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoDispersion;

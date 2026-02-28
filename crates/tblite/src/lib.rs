@@ -39,15 +39,21 @@ pub mod ncoord;
 pub mod repulsion;
 
 // Classical corrections
+pub mod blas;
 pub mod classical;
 
 // Additional utilities
-pub mod container;
-pub mod param;
-pub mod output;
 pub mod adjlist;
+pub mod api;
+pub mod ceh;
+pub mod container;
 pub mod cutoff;
+pub mod external;
+pub mod fit;
+pub mod lapack;
 pub mod mesh;
+pub mod output;
+pub mod param;
 pub mod post_process;
 
 // Public API

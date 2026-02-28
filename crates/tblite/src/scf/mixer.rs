@@ -1,15 +1,6 @@
-use ndarray::{Array1, Array2, s};
-use thiserror::Error;
-
-#[derive(Error, Debug)]
-pub enum Error {
-    #[error("Numerical error: {0}")]
-    Numerical(String),
-    #[error("Linalg error: {0}")]
-    Linalg(#[from] ndarray_linalg::error::LinalgError),
-}
-
-pub type Result<T> = std::result::Result<T, Error>;
+use crate::error::Result;
+use crate::lapack;
+use ndarray::{s, Array1, Array2};
 
 /// Mixer trait for SCF convergence acceleration
 pub trait Mixer {
@@ -43,7 +34,7 @@ pub struct PulayMixer {
 impl PulayMixer {
     pub fn new(dim: usize, max_vectors: usize, damping: f64) -> Self {
         Self {
-            max_vectors,
+            max_vectors: max_vectors.max(1),
             vectors: Vec::with_capacity(max_vectors),
             errors: Vec::with_capacity(max_vectors),
             damping,
@@ -75,7 +66,7 @@ impl PulayMixer {
         rhs[n] = 1.0;
 
         // Solve linear system B * c = rhs
-        let coeffs = solve_linear_system(&b, &rhs)?;
+        let coeffs = lapack::solve_linear(&b, &rhs)?;
 
         // Return only the first n coefficients (exclude Lagrange multiplier)
         Ok(coeffs.slice(s![..n]).to_owned())
@@ -90,9 +81,11 @@ impl Mixer for PulayMixer {
             self.errors.remove(0);
         }
 
-        // Apply damping if specified
-        let damped_vector = if self.damping > 0.0 && !self.vectors.is_empty() {
-            (1.0 - self.damping) * &self.vectors[self.vectors.len() - 1] + self.damping * vector
+        // Fortran Broyden first step updates as q <- q + alpha*dq.
+        // Here vector is q_new and error is dq = q_new - q_old, so:
+        // q_old + alpha*dq = q_new - (1-alpha)*dq.
+        let damped_vector = if self.damping < 1.0 {
+            vector - (1.0 - self.damping) * error
         } else {
             vector.clone()
         };
@@ -143,6 +136,7 @@ impl Mixer for PulayMixer {
 pub struct LinearMixer {
     alpha: f64,
     previous: Array1<f64>,
+    initialized: bool,
 }
 
 impl LinearMixer {
@@ -150,12 +144,19 @@ impl LinearMixer {
         Self {
             alpha,
             previous: Array1::zeros(dim),
+            initialized: false,
         }
     }
 }
 
 impl Mixer for LinearMixer {
     fn add(&mut self, vector: &Array1<f64>, _error: &Array1<f64>) {
+        if !self.initialized {
+            self.previous = vector.clone();
+            self.initialized = true;
+            return;
+        }
+
         self.previous = (1.0 - self.alpha) * &self.previous + self.alpha * vector;
     }
 
@@ -169,16 +170,11 @@ impl Mixer for LinearMixer {
 
     fn reset(&mut self) {
         self.previous.fill(0.0);
+        self.initialized = false;
     }
 }
 
 /// Solve linear system A * x = b
-fn solve_linear_system(a: &Array2<f64>, b: &Array1<f64>) -> Result<Array1<f64>> {
-    // Use ndarray-linalg's solve_into method
-    use ndarray_linalg::Solve;
-    a.solve_into(b.clone()).map_err(|e| Error::Numerical(format!("Failed to solve linear system: {:?}", e)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +203,39 @@ mod tests {
 
         let error = mixer.get_error();
         assert!(error > 0.0);
+    }
+
+    #[test]
+    fn test_pulay_first_step_matches_broyden_damping_form() {
+        let mut mixer = PulayMixer::new(2, 4, 0.4);
+        let q_new = array![1.0, 0.5];
+        let dq = array![0.5, 0.2];
+
+        mixer.add(&q_new, &dq);
+        let mixed = mixer.get_mixed();
+
+        // q_old + alpha*dq with q_old = q_new - dq
+        let expected = &q_new - 0.6 * &dq;
+        assert!((mixed[0] - expected[0]).abs() < 1e-12);
+        assert!((mixed[1] - expected[1]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_pulay_mixer_respects_history_limit() {
+        let mut mixer = PulayMixer::new(2, 2, 0.3);
+        let v1 = array![0.0, 0.0];
+        let e1 = array![0.1, 0.1];
+        let v2 = array![1.0, 0.0];
+        let e2 = array![0.05, 0.05];
+        let v3 = array![1.2, 0.1];
+        let e3 = array![0.01, 0.02];
+
+        mixer.add(&v1, &e1);
+        mixer.add(&v2, &e2);
+        mixer.add(&v3, &e3);
+
+        assert_eq!(mixer.vectors.len(), 2);
+        assert_eq!(mixer.errors.len(), 2);
     }
 
     #[test]

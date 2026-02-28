@@ -2,6 +2,21 @@
 
 This is a Rust implementation of the extended tight-binding methods from the tblite library.
 
+## CRITICAL: No Simplifications Allowed
+
+**ALL algorithms MUST match the Fortran tblite reference implementation exactly.**
+
+Simplifications are **strictly forbidden** and will be reverted. Any change that:
+- Reduces algorithmic complexity vs Fortran
+- Omits terms or approximates formulas
+- Changes boundary conditions or cutoffs
+- Combines separate calculations into simplified forms
+- Skips convergence or accuracy checks
+
+**is automatically rejected** unless documented as a performance enhancement that preserves numerical accuracy.
+
+See: `todo.txt` SECTION 0 for current simplifications that MUST be fixed.
+
 ## Project Structure
 
 The project is organized as a Cargo workspace with the following crates:

@@ -36,7 +36,7 @@ pub enum Error {
 
     /// Linalg error
     #[error("Linalg error: {0}")]
-    Linalg(#[from] ndarray_linalg::error::LinalgError),
+    Linalg(String),
 
     /// Shape error (from ndarray operations)
     #[error("Shape error: {0}")]

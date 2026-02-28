@@ -5,13 +5,13 @@
 //!
 //! Reference: tblite/src/tblite/scf/potential.f90
 
-use ndarray::{Array1, Array2, Array3, Array4, s};
 use mctc::env::Real;
 use mctc::io::Structure;
+use ndarray::{s, Array1, Array2, Array3, Array4};
 
 use crate::basis::BasisSet;
-use crate::integral::IntegralStorage;
 use crate::error::Result;
+use crate::integral::IntegralStorage;
 
 /// Type of potential contribution
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,12 +44,7 @@ pub struct Potential {
 
 impl Potential {
     /// Create a new potential object
-    pub fn new(
-        mol: &Structure,
-        bas: &BasisSet,
-        nspin: usize,
-        grad: bool,
-    ) -> Self {
+    pub fn new(mol: &Structure, bas: &BasisSet, nspin: usize, grad: bool) -> Self {
         let nat = mol.natoms;
         let nsh = bas.nsh;
         let nao = bas.nao;
@@ -98,21 +93,24 @@ impl Potential {
         self.vqp.fill(0.0);
 
         if self.grad {
-            if let Some(ref mut dvatdr) = self.dvatdr { dvatdr.fill(0.0); }
-            if let Some(ref mut dvatdL) = self.dvatdL { dvatdL.fill(0.0); }
-            if let Some(ref mut dvshdr) = self.dvshdr { dvshdr.fill(0.0); }
-            if let Some(ref mut dvshdL) = self.dvshdL { dvshdL.fill(0.0); }
+            if let Some(ref mut dvatdr) = self.dvatdr {
+                dvatdr.fill(0.0);
+            }
+            if let Some(ref mut dvatdL) = self.dvatdL {
+                dvatdL.fill(0.0);
+            }
+            if let Some(ref mut dvshdr) = self.dvshdr {
+                dvshdr.fill(0.0);
+            }
+            if let Some(ref mut dvshdL) = self.dvshdL {
+                dvshdL.fill(0.0);
+            }
         }
     }
 }
 
 /// Create a new potential object (convenience function)
-pub fn new_potential(
-    mol: &Structure,
-    bas: &BasisSet,
-    nspin: usize,
-    grad: bool,
-) -> Potential {
+pub fn new_potential(mol: &Structure, bas: &BasisSet, nspin: usize, grad: bool) -> Potential {
     Potential::new(mol, bas, nspin, grad)
 }
 
@@ -160,7 +158,7 @@ pub fn build_coulomb_potential(
 ) -> Potential {
     let nat = structure.natoms;
     let nspin = 1;
-    
+
     let mut vat = Array2::zeros((nat, nspin));
     for iat in 0..nat {
         let mut pot_val = 0.0;
@@ -169,7 +167,7 @@ pub fn build_coulomb_potential(
         }
         vat[[iat, 0]] = pot_val;
     }
-    
+
     Potential {
         grad: false,
         nspin,
@@ -203,8 +201,12 @@ impl PotentialBuilder {
         }
     }
 
-    pub fn potential(&self) -> &Potential { &self.potential }
-    pub fn potential_mut(&mut self) -> &mut Potential { &mut self.potential }
+    pub fn potential(&self) -> &Potential {
+        &self.potential
+    }
+    pub fn potential_mut(&mut self) -> &mut Potential {
+        &mut self.potential
+    }
 
     pub fn add_coulomb(&mut self, coulomb_pot: &Potential) {
         self.potential.vat += &coulomb_pot.vat;
@@ -238,8 +240,12 @@ impl PotentialBuilder {
         }
     }
 
-    pub fn build(self) -> Potential { self.potential }
-    pub fn types(&self) -> &[PotentialType] { &self.types }
+    pub fn build(self) -> Potential {
+        self.potential
+    }
+    pub fn types(&self) -> &[PotentialType] {
+        &self.types
+    }
 }
 
 #[cfg(test)]
@@ -250,10 +256,7 @@ mod tests {
 
     fn create_h2_structure() -> Structure {
         let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(1.4, 0.0, 0.0),
-        ];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)];
         Structure::new(elements, positions).unwrap()
     }
 
@@ -262,7 +265,7 @@ mod tests {
         let structure = create_h2_structure();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let pot = Potential::new(&structure, &basis, 1, false);
-        
+
         assert_eq!(pot.nat, 2);
         assert_eq!(pot.nsh, basis.nsh);
         assert_eq!(pot.nao, basis.nao);
@@ -275,10 +278,10 @@ mod tests {
         let structure = create_h2_structure();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let mut pot = Potential::new(&structure, &basis, 1, false);
-        
+
         pot.vat[[0, 0]] = 1.0;
         pot.reset();
-        
+
         assert!(pot.vat.iter().all(|&x| x == 0.0));
     }
 
@@ -287,9 +290,9 @@ mod tests {
         let mut h1 = Array3::from_elem((2, 2, 2), 0.0);
         h1[[0, 0, 0]] = 2.0;
         h1[[0, 0, 1]] = 0.5;
-        
+
         magnet_to_updown(&mut h1);
-        
+
         assert!((h1[[0, 0, 0]] - 1.25).abs() < 1e-10);
         assert!((h1[[0, 0, 1]] - 0.75).abs() < 1e-10);
     }
@@ -298,13 +301,10 @@ mod tests {
     fn test_build_coulomb_potential() {
         let structure = create_h2_structure();
         let charges = vec![0.5, -0.5];
-        let gamma = Array2::from_shape_vec((2, 2), vec![
-            0.5, 0.3,
-            0.3, 0.5,
-        ]).unwrap();
-        
+        let gamma = Array2::from_shape_vec((2, 2), vec![0.5, 0.3, 0.3, 0.5]).unwrap();
+
         let pot = build_coulomb_potential(&structure, &charges, &gamma);
-        
+
         assert!((pot.vat[[0, 0]] - 0.1).abs() < 1e-10);
         assert!((pot.vat[[1, 0]] + 0.1).abs() < 1e-10);
     }
@@ -315,7 +315,7 @@ mod tests {
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let builder = PotentialBuilder::new(&structure, &basis, 1, false);
         let pot = builder.build();
-        
+
         assert_eq!(pot.nat, 2);
         assert_eq!(pot.nspin, 1);
     }

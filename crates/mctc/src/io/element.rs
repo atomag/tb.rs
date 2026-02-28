@@ -126,6 +126,57 @@ pub enum Element {
 }
 
 impl Element {
+    pub const H: Self = Self::Hydrogen;
+    pub const He: Self = Self::Helium;
+    pub const Li: Self = Self::Lithium;
+    pub const Be: Self = Self::Beryllium;
+    pub const B: Self = Self::Boron;
+    pub const C: Self = Self::Carbon;
+    pub const N: Self = Self::Nitrogen;
+    pub const O: Self = Self::Oxygen;
+    pub const F: Self = Self::Fluorine;
+    pub const Ne: Self = Self::Neon;
+    pub const Na: Self = Self::Sodium;
+    pub const Mg: Self = Self::Magnesium;
+    pub const Al: Self = Self::Aluminium;
+    pub const Si: Self = Self::Silicon;
+    pub const P: Self = Self::Phosphorus;
+    pub const S: Self = Self::Sulfur;
+    pub const Cl: Self = Self::Chlorine;
+    pub const Ar: Self = Self::Argon;
+    pub const K: Self = Self::Potassium;
+    pub const Ca: Self = Self::Calcium;
+    pub const Sc: Self = Self::Scandium;
+    pub const Ti: Self = Self::Titanium;
+    pub const V: Self = Self::Vanadium;
+    pub const Cr: Self = Self::Chromium;
+    pub const Mn: Self = Self::Manganese;
+    pub const Fe: Self = Self::Iron;
+    pub const Co: Self = Self::Cobalt;
+    pub const Ni: Self = Self::Nickel;
+    pub const Cu: Self = Self::Copper;
+    pub const Zn: Self = Self::Zinc;
+    pub const Ga: Self = Self::Gallium;
+    pub const Ge: Self = Self::Germanium;
+    pub const As: Self = Self::Arsenic;
+    pub const Se: Self = Self::Selenium;
+    pub const Br: Self = Self::Bromine;
+    pub const Kr: Self = Self::Krypton;
+    pub const Rb: Self = Self::Rubidium;
+    pub const Sr: Self = Self::Strontium;
+    pub const Y: Self = Self::Yttrium;
+    pub const Zr: Self = Self::Zirconium;
+    pub const Nb: Self = Self::Niobium;
+    pub const Mo: Self = Self::Molybdenum;
+    pub const Tc: Self = Self::Technetium;
+    pub const Ru: Self = Self::Ruthenium;
+    pub const Rh: Self = Self::Rhodium;
+    pub const Pd: Self = Self::Palladium;
+    pub const Ag: Self = Self::Silver;
+    pub const Cd: Self = Self::Cadmium;
+    pub const I: Self = Self::Iodine;
+    pub const Rn: Self = Self::Radon;
+
     /// Get atomic number
     pub fn atomic_number(self) -> u8 {
         self as u8

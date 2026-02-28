@@ -48,6 +48,10 @@ pub const PAULING_EN: &[Real] = &[
 
 /// Get Pauling electronegativity for element
 pub fn electronegativity(atomic_number: usize) -> f64 {
+    if atomic_number == 0 {
+        return 2.0;
+    }
+
     PAULING_EN.get(atomic_number - 1).copied().unwrap_or(2.0)
 }
 

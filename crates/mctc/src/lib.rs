@@ -6,11 +6,11 @@
 //! - Coordination number calculations
 //! - Atomic data (radii, electronegativity)
 
+pub mod cutoff;
+pub mod data;
 pub mod env;
 pub mod io;
 pub mod ncoord;
-pub mod data;
-pub mod cutoff;
 
 pub use env::{Error, Result};
-pub use io::{Structure, Element};
+pub use io::{Element, Structure};

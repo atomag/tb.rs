@@ -77,16 +77,14 @@ impl Default for PostScfResults {
 }
 
 /// Calculate dipole moment from charges and coordinates
-pub fn calculate_dipole_moment(
-    charges: &[f64],
-    coordinates: &ArrayView2<f64>,
-) -> DipoleMoment {
+pub fn calculate_dipole_moment(charges: &[f64], coordinates: &ArrayView2<f64>) -> DipoleMoment {
     let mut dipole = DipoleMoment::default();
 
     for (i, &charge) in charges.iter().enumerate() {
-        dipole.x += charge * coordinates[(i, 0)];
-        dipole.y += charge * coordinates[(i, 1)];
-        dipole.z += charge * coordinates[(i, 2)];
+        // Use the chemistry sign convention for molecular dipoles.
+        dipole.x -= charge * coordinates[(i, 0)];
+        dipole.y -= charge * coordinates[(i, 1)];
+        dipole.z -= charge * coordinates[(i, 2)];
     }
 
     dipole
@@ -102,7 +100,10 @@ pub fn mulliken_analysis(
 
     for i in 0..dim {
         for j in 0..dim {
-            if let Some(pop_ij) = overlap_matrix.get((i, j)).and_then(|&s| density_matrix.get((i, j)).map(|&p| s * p)) {
+            if let Some(pop_ij) = overlap_matrix
+                .get((i, j))
+                .and_then(|&s| density_matrix.get((i, j)).map(|&p| s * p))
+            {
                 pop.orbital_populations[i][j] = pop_ij;
                 pop.charges[i] += pop_ij;
             }
@@ -177,7 +178,8 @@ fn calculate_overlap_sqrt(overlap: &ArrayView2<f64>) -> Array2<f64> {
             if i == j {
                 sqrt_s[(i, j)] = overlap[(i, j)].sqrt();
             } else {
-                sqrt_s[(i, j)] = overlap[(i, j)] / (overlap[(i, i)].sqrt() * overlap[(j, j)].sqrt());
+                sqrt_s[(i, j)] =
+                    overlap[(i, j)] / (overlap[(i, i)].sqrt() * overlap[(j, j)].sqrt());
             }
         }
     }
@@ -230,7 +232,8 @@ mod tests {
         let overlap = arr2(&[[1.0, 0.2], [0.2, 1.0]]);
         let coordinates = arr2(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
 
-        let results = PostScfResults::analyze(&density.view(), &overlap.view(), &coordinates.view());
+        let results =
+            PostScfResults::analyze(&density.view(), &overlap.view(), &coordinates.view());
 
         assert!(!results.population.charges.is_empty());
         assert!((results.dipole.x).abs() > 1e-12);

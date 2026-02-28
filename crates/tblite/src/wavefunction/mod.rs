@@ -2,14 +2,34 @@
 //!
 //! Reference: tblite/src/tblite/wavefunction/*.f90
 
-pub mod r#type;
-pub mod occupation;
-pub mod density;
+pub mod bondorder;
 pub mod charge;
+pub mod density;
+pub mod guess;
 pub mod moment;
+pub mod occupation;
+pub mod restart;
+pub mod spin;
+pub mod r#type;
+#[cfg(test)]
+mod tests;
 
-pub use r#type::Wavefunction;
-pub use occupation::{get_occupation, fermi_dirac, get_reference_occupation, get_nbasis};
+pub use bondorder::{
+    get_mayer_bond_orders, get_mayer_bond_orders_by_spin, get_mayer_bond_orders_uhf,
+};
+pub use charge::{compute_charges, AtomicCharges, ShellCharges};
 pub use density::{compute_density, DensityMatrix};
-pub use charge::{compute_charges, ShellCharges, AtomicCharges};
-pub use moment::{compute_dipoles, compute_quadrupoles};
+pub use guess::{
+    eeq_guess_atomic_charges, eeq_guess_shell_charges, sad_guess_atomic_charges, shell_partition,
+};
+pub use moment::{
+    compute_dipoles, compute_quadrupoles, compute_shell_multipoles, get_molecular_dipole_moment,
+    get_molecular_quadrupole_moment,
+};
+pub use occupation::{fermi_dirac, get_nbasis, get_occupation, get_reference_occupation};
+pub use restart::{build_restart_data, load_restart_data, save_wavefunction, RestartData};
+pub use r#type::Wavefunction;
+pub use spin::{
+    magnet_to_updown_1, magnet_to_updown_2, magnet_to_updown_3, magnet_to_updown_4,
+    updown_to_magnet_1, updown_to_magnet_2, updown_to_magnet_3, updown_to_magnet_4,
+};

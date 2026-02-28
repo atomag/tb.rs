@@ -42,9 +42,9 @@ pub enum ConvergenceStatus {
 impl ConvergenceStatus {
     /// Check if convergence status indicates fully converged
     pub fn is_fully_converged(&self) -> bool {
-        *self == ConvergenceStatus::FullyConverged ||
-        *self == ConvergenceStatus::EnergyConverged ||
-        *self == ConvergenceStatus::DensityConverged
+        *self == ConvergenceStatus::FullyConverged
+            || *self == ConvergenceStatus::EnergyConverged
+            || *self == ConvergenceStatus::DensityConverged
     }
 }
 

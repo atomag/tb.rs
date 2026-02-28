@@ -4,7 +4,17 @@
 //! implementing tight-binding calculations with GFN1-xTB, GFN2-xTB, and IPEA1-xTB methods.
 
 use clap::{Parser, Subcommand, ValueEnum};
+use nalgebra::Vector3;
+use ndarray::Array2;
+use std::io::{BufWriter, Write};
 use std::path::PathBuf;
+
+use anyhow::{anyhow, Context, Result};
+use mctc::env::Real;
+use mctc::io::{read_structure, write_structure, CoordinateUnit, PeriodicBoundary, Structure};
+use tblite::calculator::{Calculator, CalculatorBuilder};
+use tblite::wavefunction::Wavefunction;
+use tblite::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
 
 /// ctb.rs - Extended Tight-Binding Quantum Chemistry
 #[derive(Parser)]
@@ -69,7 +79,7 @@ enum Commands {
         output: Option<PathBuf>,
     },
 
-    /// Calculate frequencies (Hessian)
+    /// Calculate finite-difference frequencies / Hessian
     Frequencies {
         /// Input geometry file
         #[arg(value_name = "FILE")]
@@ -79,7 +89,7 @@ enum Commands {
         #[arg(short, long, value_enum, default_value = "gfn2")]
         method: Method,
 
-        /// Numerical step size
+        /// Numerical step size (Bohr)
         #[arg(short, long, default_value = "0.005")]
         step_size: f64,
 
@@ -102,7 +112,7 @@ enum Commands {
         #[arg(short, long, default_value = "10.0")]
         time: f64,
 
-        /// Temperature in Kelvin
+        /// Simulation temperature in Kelvin
         #[arg(short, long, default_value = "300.0")]
         temperature: f64,
 
@@ -147,61 +157,537 @@ enum Accuracy {
 }
 
 fn main() {
+    if let Err(err) = run() {
+        eprintln!("Error: {err}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Energy { input, method, charge, unpaired, accuracy, output } => {
+        Commands::Energy {
+            input,
+            method,
+            charge,
+            unpaired,
+            accuracy,
+            output,
+        } => {
             println!("Running single-point energy calculation...");
-            println!("  Input: {}", input.display());
-            println!("  Method: {:?}", method);
-            println!("  Charge: {}", charge);
-            println!("  Unpaired: {}", unpaired);
-            println!("  Accuracy: {:?}", accuracy);
+            let mut structure = read_structure(&input, None, CoordinateUnit::Angstrom)
+                .with_context(|| format!("failed to read input geometry {}", input.display()))?;
+            apply_electronic_state(&mut structure, charge, unpaired);
+            let calculator = build_calculator(method, &structure)?;
+            let settings = accuracy_settings(accuracy);
+            let result = run_singlepoint(calculator.as_ref(), &structure, false, &settings)?;
+            print_result_summary(&result, false);
             if let Some(out) = output {
-                println!("  Output: {}", out.display());
+                write_energy_output(&out, &result)?;
             }
-
-            // TODO: Implement actual calculation
-            println!("\nNote: Calculation not yet fully implemented");
         }
 
-        Commands::Optimize { input, method, max_cycles, tolerance, output } => {
+        Commands::Optimize {
+            input,
+            method,
+            max_cycles,
+            tolerance,
+            output,
+        } => {
             println!("Running geometry optimization...");
-            println!("  Input: {}", input.display());
-            println!("  Method: {:?}", method);
-            println!("  Max cycles: {}", max_cycles);
-            println!("  Tolerance: {}", tolerance);
-            if let Some(out) = output {
-                println!("  Output: {}", out.display());
+            let mut structure = read_structure(&input, None, CoordinateUnit::Angstrom)
+                .with_context(|| format!("failed to read input geometry {}", input.display()))?;
+            if structure.periodic != PeriodicBoundary::None {
+                return Err(anyhow!(
+                    "geometry optimization is only implemented for non-periodic systems"
+                ));
             }
-
-            println!("\nNote: Optimization not yet fully implemented");
+            let calculator = build_calculator(method, &structure)?;
+            optimize_geometry(calculator.as_ref(), &mut structure, max_cycles, tolerance)?;
+            if let Some(out) = output {
+                write_structure(&out, &structure, None, CoordinateUnit::Angstrom)?;
+            }
         }
 
-        Commands::Frequencies { input, method, step_size, output } => {
-            println!("Running frequency calculation...");
-            println!("  Input: {}", input.display());
-            println!("  Method: {:?}", method);
-            println!("  Step size: {}", step_size);
-            if let Some(out) = output {
-                println!("  Output: {}", out.display());
+        Commands::Frequencies {
+            input,
+            method,
+            step_size,
+            output,
+        } => {
+            println!("Running frequency calculation (finite-difference Hessian)...");
+            let structure = read_structure(&input, None, CoordinateUnit::Angstrom)
+                .with_context(|| format!("failed to read input geometry {}", input.display()))?;
+            if structure.periodic != PeriodicBoundary::None {
+                return Err(anyhow!(
+                    "frequency workflow is only implemented for non-periodic systems"
+                ));
             }
-
-            println!("\nNote: Frequency calculation not yet fully implemented");
+            let calculator = build_calculator(method, &structure)?;
+            let hessian = finite_difference_hessian(calculator.as_ref(), &structure, step_size)?;
+            print_hessian_summary(&hessian);
+            if let Some(out) = output {
+                dump_matrix_text(&out, &hessian)?;
+            }
         }
 
-        Commands::Dynamics { input, method, time, temperature, timestep, trajectory } => {
+        Commands::Dynamics {
+            input,
+            method,
+            time,
+            temperature,
+            timestep,
+            trajectory,
+        } => {
             println!("Running molecular dynamics simulation...");
-            println!("  Input: {}", input.display());
-            println!("  Method: {:?}", method);
-            println!("  Simulation time: {} ps", time);
-            println!("  Temperature: {} K", temperature);
-            println!("  Time step: {} fs", timestep);
-            if let Some(traj) = trajectory {
-                println!("  Trajectory: {}", traj.display());
+            let mut structure = read_structure(&input, None, CoordinateUnit::Angstrom)
+                .with_context(|| format!("failed to read input geometry {}", input.display()))?;
+            if structure.periodic != PeriodicBoundary::None {
+                return Err(anyhow!(
+                    "MD is currently implemented only for non-periodic systems"
+                ));
             }
-
-            println!("\nNote: MD simulation not yet fully implemented");
+            let calculator = build_calculator(method, &structure)?;
+            run_molecular_dynamics(
+                calculator.as_ref(),
+                &mut structure,
+                time,
+                temperature,
+                timestep,
+                trajectory,
+            )?;
         }
     }
+
+    Ok(())
+}
+
+fn apply_electronic_state(structure: &mut Structure, charge: i32, unpaired: usize) {
+    structure.total_charge = charge as Real;
+    structure.num_unpaired = unpaired;
+}
+
+fn build_calculator(method: Method, structure: &Structure) -> Result<Box<dyn Calculator>> {
+    match method {
+        Method::Gfn2 => CalculatorBuilder::gfn2(structure)
+            .map_err(|err| anyhow!("failed to build GFN2-xTB calculator: {err}")),
+        Method::Gfn1 => CalculatorBuilder::gfn1(structure)
+            .map_err(|err| anyhow!("failed to build GFN1-xTB calculator: {err}")),
+        Method::Ipea1 => CalculatorBuilder::ipea1(structure)
+            .map_err(|err| anyhow!("failed to build IPEA1-xTB calculator: {err}")),
+    }
+}
+
+fn accuracy_settings(level: Accuracy) -> AccuracySettings {
+    let mut settings = match level {
+        Accuracy::Crude => AccuracySettings {
+            energy_threshold: 1e-3,
+            density_threshold: 1e-2,
+            max_iterations: 60,
+            compute_gradient: false,
+            integral_cutoff: 1e-8,
+        },
+        Accuracy::Sloppy => AccuracySettings {
+            energy_threshold: 5e-4,
+            density_threshold: 5e-3,
+            max_iterations: 100,
+            compute_gradient: false,
+            integral_cutoff: 1e-8,
+        },
+        Accuracy::Loose => AccuracySettings {
+            energy_threshold: 1e-5,
+            density_threshold: 5e-4,
+            max_iterations: 150,
+            compute_gradient: false,
+            integral_cutoff: 1e-10,
+        },
+        Accuracy::Normal => AccuracySettings {
+            energy_threshold: 1e-6,
+            density_threshold: 2e-5,
+            max_iterations: 250,
+            compute_gradient: false,
+            integral_cutoff: 1e-10,
+        },
+        Accuracy::Tight => AccuracySettings {
+            energy_threshold: 1e-8,
+            density_threshold: 1e-6,
+            max_iterations: 400,
+            compute_gradient: false,
+            integral_cutoff: 1e-12,
+        },
+        Accuracy::Vtight => AccuracySettings {
+            energy_threshold: 1e-10,
+            density_threshold: 5e-7,
+            max_iterations: 600,
+            compute_gradient: false,
+            integral_cutoff: 1e-12,
+        },
+        Accuracy::Extreme => AccuracySettings {
+            energy_threshold: 1e-12,
+            density_threshold: 1e-8,
+            max_iterations: 1000,
+            compute_gradient: false,
+            integral_cutoff: 1e-12,
+        },
+    };
+    settings.compute_gradient = false;
+    settings
+}
+
+fn run_singlepoint(
+    calc: &dyn Calculator,
+    structure: &Structure,
+    compute_gradient: bool,
+    settings: &AccuracySettings,
+) -> Result<SinglepointResult> {
+    let mut accuracy = settings.clone();
+    accuracy.compute_gradient = compute_gradient;
+    let mut wfn = Wavefunction::default();
+    xtb_singlepoint(structure, calc, &mut wfn, accuracy).map_err(|err| anyhow!(err))
+}
+
+fn print_result_summary(result: &SinglepointResult, show_gradient: bool) {
+    let ev = result.energy * 27.211_386_245_988;
+    let kcal = result.energy * 627.509_608_030_592_7;
+    println!("Total Energy: {:+.12} Ha", result.energy);
+    println!("             {:>12.12} eV", ev);
+    println!("             {:>12.12} kcal/mol", kcal);
+    println!("SCF Energy:   {:+.12} Ha", result.scf_energy);
+    println!("Classical:    {:+.12} Ha", result.classical_energy);
+    println!("Converged: {}", result.converged);
+    println!("Iterations: {}", result.iterations);
+
+    if show_gradient {
+        let norm = if let Some(gradient) = &result.gradient {
+            (gradient.iter().map(|v| v * v).sum::<Real>()).sqrt()
+        } else {
+            0.0
+        };
+        println!("Gradient norm: {:.6e} (Hartree/bohr)", norm);
+    }
+}
+
+fn write_energy_output(path: &PathBuf, result: &SinglepointResult) -> Result<()> {
+    let output = format!(
+        "total_energy_ha={:.16}\nscf_energy_ha={:.16}\nclassical_energy_ha={:.16}\nconverged={}\niterations={}\n",
+        result.energy, result.scf_energy, result.classical_energy, result.converged, result.iterations
+    );
+    std::fs::write(path, output)
+        .with_context(|| format!("failed to write energy output to {}", path.display()))
+}
+
+fn optimize_geometry(
+    calc: &dyn Calculator,
+    structure: &mut Structure,
+    max_cycles: usize,
+    tolerance: f64,
+) -> Result<()> {
+    let settings = AccuracySettings {
+        compute_gradient: true,
+        ..accuracy_settings(Accuracy::Normal)
+    };
+    let mut prev = f64::MAX;
+    let step_scale = 0.05;
+
+    for cycle in 1..=max_cycles {
+        let result = run_singlepoint(calc, structure, true, &settings)?;
+        let gradient = match result.gradient.as_ref() {
+            Some(g) => g,
+            None => return Err(anyhow!("gradient is unavailable; cannot optimize")),
+        };
+        let norm = (gradient.iter().map(|v| v * v).sum::<Real>()).sqrt();
+        println!(
+            "Optimization cycle {cycle:4}/{max_cycles}: E = {:+.10} Ha, ||g|| = {norm:.6e}",
+            result.energy
+        );
+        print_result_summary(&result, false);
+
+        if norm < tolerance {
+            println!("Converged: gradient norm {norm:.6e} is below tolerance {tolerance:.3e}");
+            break;
+        }
+
+        let norm = norm.max(1e-12);
+        for (iat, pos) in structure.positions.iter_mut().enumerate() {
+            pos.x -= step_scale * gradient[[iat, 0]] / norm;
+            pos.y -= step_scale * gradient[[iat, 1]] / norm;
+            pos.z -= step_scale * gradient[[iat, 2]] / norm;
+        }
+
+        if (prev - result.energy).abs() <= tolerance * tolerance {
+            println!("Energy change converged.");
+            break;
+        }
+        prev = result.energy;
+    }
+
+    Ok(())
+}
+
+fn finite_difference_hessian(
+    calc: &dyn Calculator,
+    structure: &Structure,
+    step: f64,
+) -> Result<Array2<Real>> {
+    let nat = structure.natoms;
+    let n = 3 * nat;
+    let settings = accuracy_settings(Accuracy::Tight);
+    let mut hessian = Array2::<Real>::zeros((n, n));
+    let base = run_singlepoint(calc, structure, false, &settings)?.energy;
+
+    for i in 0..n {
+        let iat = i / 3;
+        let axis = i % 3;
+        let e_plus = displaced_energy(calc, structure, iat, axis, step, &settings)?;
+        let e_minus = displaced_energy(calc, structure, iat, axis, -step, &settings)?;
+        hessian[[i, i]] = (e_plus - 2.0 * base + e_minus) / (step * step);
+    }
+
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let iat_i = i / 3;
+            let axis_i = i % 3;
+            let iat_j = j / 3;
+            let axis_j = j % 3;
+
+            let e_pp = displaced_energy2(
+                calc,
+                structure,
+                (iat_i, axis_i, step),
+                (iat_j, axis_j, step),
+                &settings,
+            )?;
+            let e_pm = displaced_energy2(
+                calc,
+                structure,
+                (iat_i, axis_i, step),
+                (iat_j, axis_j, -step),
+                &settings,
+            )?;
+            let e_mp = displaced_energy2(
+                calc,
+                structure,
+                (iat_i, axis_i, -step),
+                (iat_j, axis_j, step),
+                &settings,
+            )?;
+            let e_mm = displaced_energy2(
+                calc,
+                structure,
+                (iat_i, axis_i, -step),
+                (iat_j, axis_j, -step),
+                &settings,
+            )?;
+            let value = (e_pp - e_pm - e_mp + e_mm) / (4.0 * step * step);
+            hessian[[i, j]] = value;
+            hessian[[j, i]] = value;
+        }
+    }
+
+    Ok(hessian)
+}
+
+fn displaced_energy(
+    calc: &dyn Calculator,
+    structure: &Structure,
+    atom: usize,
+    axis: usize,
+    delta: Real,
+    settings: &AccuracySettings,
+) -> Result<Real> {
+    let mut displaced = structure.clone();
+    let pos = displaced
+        .positions
+        .get_mut(atom)
+        .ok_or_else(|| anyhow!("invalid atom index {atom}"))?;
+    match axis {
+        0 => pos.x += delta,
+        1 => pos.y += delta,
+        2 => pos.z += delta,
+        _ => return Err(anyhow!("invalid axis {axis}, expected 0,1,2")),
+    };
+    Ok(run_singlepoint(calc, &displaced, false, settings)?.energy)
+}
+
+fn displaced_energy2(
+    calc: &dyn Calculator,
+    structure: &Structure,
+    displacement_a: (usize, usize, Real),
+    displacement_b: (usize, usize, Real),
+    settings: &AccuracySettings,
+) -> Result<Real> {
+    let mut displaced = structure.clone();
+    for (atom, axis, delta) in [displacement_a, displacement_b] {
+        let pos = displaced
+            .positions
+            .get_mut(atom)
+            .ok_or_else(|| anyhow!("invalid atom index {atom}"))?;
+        match axis {
+            0 => pos.x += delta,
+            1 => pos.y += delta,
+            2 => pos.z += delta,
+            _ => return Err(anyhow!("invalid axis {axis}, expected 0,1,2")),
+        };
+    }
+    Ok(run_singlepoint(calc, &displaced, false, settings)?.energy)
+}
+
+fn print_hessian_summary(hessian: &Array2<Real>) {
+    let max_abs = hessian.iter().fold(
+        0.0_f64,
+        |acc: Real, value| if value.abs() > acc { value.abs() } else { acc },
+    );
+    println!(
+        "Computed Hessian: {} x {}",
+        hessian.nrows(),
+        hessian.ncols()
+    );
+    println!("Max |Hessian| = {max_abs:.6e} Ha/bohr^2");
+}
+
+fn dump_matrix_text(path: &PathBuf, matrix: &Array2<Real>) -> Result<()> {
+    let mut output = String::new();
+    output.push_str(&format!(
+        "# Hessian (Hartree/bohr^2) {} x {}\n",
+        matrix.nrows(),
+        matrix.ncols()
+    ));
+    for row in matrix.rows() {
+        for value in row {
+            output.push_str(&format!("{:18.10} ", value));
+        }
+        output.push('\n');
+    }
+    std::fs::write(path, output)
+        .with_context(|| format!("failed to write Hessian output to {}", path.display()))?;
+    println!("Saved Hessian to {}", path.display());
+    Ok(())
+}
+
+fn run_molecular_dynamics(
+    calc: &dyn Calculator,
+    structure: &mut Structure,
+    total_time_ps: f64,
+    temperature: f64,
+    timestep_fs: f64,
+    trajectory: Option<PathBuf>,
+) -> Result<()> {
+    if total_time_ps <= 0.0 {
+        return Err(anyhow!("simulation time must be positive"));
+    }
+    if timestep_fs <= 0.0 {
+        return Err(anyhow!("time step must be positive"));
+    }
+
+    let nsteps = (total_time_ps * 1000.0 / timestep_fs).round() as usize;
+    if nsteps == 0 {
+        return Err(anyhow!(
+            "simulation has zero steps for given time/step values"
+        ));
+    }
+
+    const FS_TO_AU: Real = 1.0 / 0.024_188_843_265_05;
+    const AMU_TO_ME: Real = 1822.888_486_192;
+    let dt = timestep_fs * FS_TO_AU;
+    let masses: Vec<Real> = structure
+        .elements
+        .iter()
+        .map(|element| element.mass() * AMU_TO_ME)
+        .collect();
+    let mut velocities = vec![Vector3::<Real>::zeros(); structure.natoms];
+    let settings = {
+        let mut settings = accuracy_settings(Accuracy::Normal);
+        settings.compute_gradient = true;
+        settings
+    };
+
+    let mut trajectory_writer = if let Some(traj) = trajectory {
+        Some(BufWriter::new(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(traj.clone())
+                .with_context(|| format!("failed to open trajectory file {}", traj.display()))?,
+        ))
+    } else {
+        None
+    };
+    println!("MD target temperature: {temperature:.1} K");
+
+    for step in 0..nsteps {
+        let current = run_singlepoint(calc, structure, true, &settings)?;
+        let gradient = current
+            .gradient
+            .as_ref()
+            .ok_or_else(|| anyhow!("gradient is unavailable for MD integration"))?;
+
+        for (iat, velocity) in velocities.iter_mut().enumerate() {
+            velocity.x -= 0.5 * dt * gradient[[iat, 0]] / masses[iat];
+            velocity.y -= 0.5 * dt * gradient[[iat, 1]] / masses[iat];
+            velocity.z -= 0.5 * dt * gradient[[iat, 2]] / masses[iat];
+
+            structure.positions[iat].x += velocity.x * dt;
+            structure.positions[iat].y += velocity.y * dt;
+            structure.positions[iat].z += velocity.z * dt;
+        }
+
+        let next = run_singlepoint(calc, structure, true, &settings)?;
+        let next_gradient = next
+            .gradient
+            .as_ref()
+            .ok_or_else(|| anyhow!("gradient is unavailable for MD integration"))?;
+        for (iat, velocity) in velocities.iter_mut().enumerate() {
+            velocity.x -= 0.5 * dt * next_gradient[[iat, 0]] / masses[iat];
+            velocity.y -= 0.5 * dt * next_gradient[[iat, 1]] / masses[iat];
+            velocity.z -= 0.5 * dt * next_gradient[[iat, 2]] / masses[iat];
+        }
+
+        let kinetic = 0.5
+            * velocities
+                .iter()
+                .zip(masses.iter())
+                .map(|(v, m)| m * (v.x * v.x + v.y * v.y + v.z * v.z))
+                .sum::<Real>();
+        let time_fs = ((step + 1) as Real) * timestep_fs;
+        println!(
+            "MD step {:5}/{nsteps}: E = {:+.10} Ha, E_kin = {:+.10} Ha",
+            step + 1,
+            next.energy,
+            kinetic,
+        );
+
+        if let Some(writer) = trajectory_writer.as_mut() {
+            write_xyz_frame(writer, structure, time_fs, next.energy)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn write_xyz_frame(
+    writer: &mut BufWriter<std::fs::File>,
+    structure: &Structure,
+    time_fs: Real,
+    energy: Real,
+) -> Result<()> {
+    const BOHR_TO_ANGSTROM: Real = 0.529_177_210_92;
+    writeln!(writer, "{}", structure.natoms)?;
+    writeln!(
+        writer,
+        "ctb.rs MD step t={} fs E={:+.10} Ha",
+        time_fs, energy
+    )?;
+    for (element, pos) in structure.elements.iter().zip(structure.positions.iter()) {
+        writeln!(
+            writer,
+            "{:<2} {:>20.12} {:>20.12} {:>20.12}",
+            element.symbol(),
+            pos.x * BOHR_TO_ANGSTROM,
+            pos.y * BOHR_TO_ANGSTROM,
+            pos.z * BOHR_TO_ANGSTROM
+        )?;
+    }
+    writer.flush()?;
+    Ok(())
 }

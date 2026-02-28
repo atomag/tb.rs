@@ -1,43 +1,45 @@
-use ndarray::{Array1, Array2, Array3};
-use ndarray_linalg::trace::Trace;
-use mctc::io::Structure;
-use mctc::io::Element;
 use crate::basis::BasisSet;
-use std::result::Result;
-use std::error::Error;
+use crate::wavefunction::charge::compute_charges as compute_atomic_charges;
+use mctc::io::Structure;
+use ndarray::{Array1, Array2, Array3};
 
 #[derive(Debug, Clone)]
 pub struct Wavefunction {
     // Temperature and electron count
-    pub kt: f64,              // Electronic temperature (Fermi-Dirac)
-    pub nocc: f64,            // Number of occupied electrons
-    pub nuhf: f64,            // Number of unpaired electrons
-    pub nspin: usize,         // Number of spin channels (1=RHF, 2=UHF)
+    pub kt: f64,      // Electronic temperature (Fermi-Dirac)
+    pub nocc: f64,    // Number of occupied electrons
+    pub nuhf: f64,    // Number of unpaired electrons
+    pub nspin: usize, // Number of spin channels (1=RHF, 2=UHF)
 
     // Occupation
-    pub nel: Vec<f64>,        // Electrons per spin channel
-    pub n0at: Vec<f64>,       // Reference atomic occupations
-    pub n0sh: Vec<f64>,       // Reference shell occupations
+    pub nel: Vec<f64>,  // Electrons per spin channel
+    pub n0at: Vec<f64>, // Reference atomic occupations
+    pub n0sh: Vec<f64>, // Reference shell occupations
 
     // Density and orbitals
-    pub density: Vec<Array2<f64>>,  // Density matrix per spin [nao, nao]
-    pub coeff: Vec<Array2<f64>>,    // MO coefficients per spin [nao, nao]
+    pub density: Vec<Array2<f64>>, // Density matrix per spin [nao, nao]
+    pub coeff: Vec<Array2<f64>>,   // MO coefficients per spin [nao, nao]
     pub emo: Vec<Array1<f64>>,     // MO energies per spin [nao]
     pub focc: Vec<Array1<f64>>,    // Occupation numbers per spin [nao]
 
     // Charges
-    pub qat: Vec<Array1<f64>>,     // Atomic charges [nat] per spin
-    pub qsh: Vec<Array1<f64>>,     // Shell charges [nsh] per spin
+    pub qat: Vec<Array1<f64>>, // Atomic charges [nat] per spin
+    pub qsh: Vec<Array1<f64>>, // Shell charges [nsh] per spin
+    // Cached structure/basis mappings to avoid repeated construction.
+    pub ao_to_atom: Vec<usize>,
+    pub ao_to_shell: Vec<usize>,
+    // Nuclear charges as element atomic numbers (Z) for each atom.
+    pub atomic_numbers: Vec<f64>,
 
     // Charge derivatives
-    pub dqatdr: Vec<Array3<f64>>,   // Derivative of atomic charge w.r. to positions [nspin, 3, nat, nat]
-    pub dqatdL: Vec<Array3<f64>>,   // Derivative of atomic charge w.r. to cell vectors [nspin, 3, nat, nat]
-    pub dqshdr: Vec<Array3<f64>>,   // Derivative of shell charge w.r. to positions [nspin, 3, nat, nsh]
-    pub dqshdL: Vec<Array3<f64>>,   // Derivative of shell charge w.r. to cell vectors [nspin, 3, nat, nsh]
+    pub dqatdr: Vec<Array3<f64>>, // Derivative of atomic charge w.r. to positions [nspin, 3, nat, nat]
+    pub dqatdL: Vec<Array3<f64>>, // Derivative of atomic charge w.r. to cell vectors [nspin, 3, nat, nat]
+    pub dqshdr: Vec<Array3<f64>>, // Derivative of shell charge w.r. to positions [nspin, 3, nat, nsh]
+    pub dqshdL: Vec<Array3<f64>>, // Derivative of shell charge w.r. to cell vectors [nspin, 3, nat, nsh]
 
     // Multipole moments
-    pub dpat: Vec<Array2<f64>>,     // Atomic dipoles [3, nat] per spin
-    pub qpat: Vec<Array2<f64>>,    // Atomic quadrupoles [5, nat] per spin
+    pub dpat: Vec<Array2<f64>>, // Atomic dipoles [3, nat] per spin
+    pub qpat: Vec<Array2<f64>>, // Atomic quadrupoles [5, nat] per spin
 }
 
 impl Default for Wavefunction {
@@ -63,6 +65,9 @@ impl Default for Wavefunction {
             dqshdL: vec![Array3::zeros((3, 1, 1))],
             dpat: vec![Array2::zeros((3, 1))],
             qpat: vec![Array2::zeros((5, 1))],
+            ao_to_atom: Vec::new(),
+            ao_to_shell: Vec::new(),
+            atomic_numbers: vec![0.0],
         }
     }
 }
@@ -73,6 +78,11 @@ impl Wavefunction {
         let nao = basis.size();
         let nat = structure.natoms;
         let nsh = basis.nsh();
+        let atomic_numbers = structure
+            .elements
+            .iter()
+            .map(|element| element.atomic_number() as f64)
+            .collect::<Vec<_>>();
 
         Ok(Self {
             kt: 0.0,
@@ -99,6 +109,9 @@ impl Wavefunction {
 
             dpat: vec![Array2::zeros((3, nat))],
             qpat: vec![Array2::zeros((5, nat))],
+            ao_to_atom: basis.ao2at.clone(),
+            ao_to_shell: basis.ao2sh.clone(),
+            atomic_numbers,
         })
     }
 
@@ -149,34 +162,81 @@ impl Wavefunction {
 
     /// Compute density matrix from coefficients and occupation
     pub fn update_density(&mut self) {
-        for (ispin, ((c, f), p)) in self.coeff.iter().zip(&self.focc).zip(&mut self.density).enumerate() {
+        for (ispin, ((c, f), p)) in self
+            .coeff
+            .iter()
+            .zip(&self.focc)
+            .zip(&mut self.density)
+            .enumerate()
+        {
             let nao = c.nrows();
             let diag_f = Array2::from_diag(&f);
             *p = c.dot(&diag_f).dot(&c.t());
         }
     }
 
-    /// Compute Mulliken charges
+    /// Compute Mulliken charges.
+    ///
+    /// This method is non-panicking and uses cached basis/structure mappings created
+    /// in `Wavefunction::new`. If the cached metadata is unavailable or dimensions do
+    /// not align, partial results are zeroed and no panic is triggered.
     pub fn compute_charges(&mut self, overlap: &Array2<f64>) {
-        let basis: crate::basis::BasisSet = todo!(); // Need to pass basis or store in wavefunction
-        let structure: mctc::io::Structure = todo!(); // Need to pass structure or store in wavefunction
+        for ((p, qat), qsh) in self
+            .density
+            .iter()
+            .zip(self.qat.iter_mut())
+            .zip(self.qsh.iter_mut())
+        {
+            let mut shell_pop = vec![0.0; qsh.len()];
 
-        for (ispin, (p, qat)) in self.density.iter().zip(&mut self.qat).enumerate() {
+            if p.nrows() == 0 || p.ncols() == 0 || overlap.nrows() == 0 || overlap.ncols() == 0 {
+                qat.fill(0.0);
+                qsh.fill(0.0);
+                continue;
+            }
+
+            if p.nrows() != p.ncols()
+                || overlap.nrows() != overlap.ncols()
+                || p.ncols() != overlap.nrows()
+            {
+                qat.fill(0.0);
+                qsh.fill(0.0);
+                continue;
+            }
+
+            let atomic_pop = compute_atomic_charges(p, overlap, &self.ao_to_atom);
+            let n_atom = qat
+                .len()
+                .min(atomic_pop.len())
+                .min(self.atomic_numbers.len());
+            for iat in 0..n_atom {
+                qat[iat] = self.atomic_numbers[iat] - atomic_pop[iat];
+            }
+            if n_atom < qat.len() {
+                for iat in n_atom..qat.len() {
+                    qat[iat] = 0.0;
+                }
+            }
+
             let ps = p.dot(overlap);
-
-            for (iat, element) in structure.elements.iter().enumerate() {
-                let mut sum = 0.0;
-                let z = element.atomic_number() as f64;
-
-                // Get basis functions on this atom
-                let shells = basis.get_atom_shells(iat);
-                for sh in shells {
-                    for bf in sh.functions() {
-                        sum += ps[(bf.index, bf.index)];
+            let max_ao = ps.nrows().min(self.ao_to_atom.len());
+            for ao in 0..max_ao {
+                let ao_pop = ps[(ao, ao)];
+                if let Some(ish) = self.ao_to_shell.get(ao) {
+                    if *ish < shell_pop.len() {
+                        shell_pop[*ish] += ao_pop;
                     }
                 }
+            }
 
-                qat[iat] = z - sum;
+            let n_ref_shell = self.n0sh.len().min(shell_pop.len());
+            for ish in 0..qsh.len() {
+                let ref_charge = if ish < n_ref_shell {
+                    self.n0sh[ish]
+                } else {
+                    0.0
+                };
+                qsh[ish] = ref_charge - shell_pop.get(ish).copied().unwrap_or(0.0);
             }
         }
     }
@@ -202,8 +262,14 @@ impl Wavefunction {
     /// Find Fermi level for given electron count and temperature
     fn find_fermi_level(&self, energies: &Array1<f64>, n_electrons: f64, temperature: f64) -> f64 {
         // Simple bisection method
-        let mut emin = *energies.iter().min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)).unwrap();
-        let mut emax = *energies.iter().max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)).unwrap();
+        let mut emin = *energies
+            .iter()
+            .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+            .unwrap();
+        let mut emax = *energies
+            .iter()
+            .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+            .unwrap();
 
         let mut fermi = (emin + emax) / 2.0;
         let mut sum = self.sum_fd_occupations(energies, fermi, temperature);
@@ -231,7 +297,10 @@ impl Wavefunction {
 
     /// Sum of Fermi-Dirac occupations
     fn sum_fd_occupations(&self, energies: &Array1<f64>, fermi: f64, temperature: f64) -> f64 {
-        energies.iter().map(|&e| Self::fermi_dirac(e, fermi, temperature)).sum()
+        energies
+            .iter()
+            .map(|&e| Self::fermi_dirac(e, fermi, temperature))
+            .sum()
     }
 
     /// Fermi-Dirac distribution function

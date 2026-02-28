@@ -43,7 +43,10 @@ pub struct MeshParameters {
 impl MeshParameters {
     /// Create new meshing parameters
     pub fn new(resolution: f64, padding: f64) -> Self {
-        Self { resolution, padding }
+        Self {
+            resolution,
+            padding,
+        }
     }
 }
 
@@ -108,9 +111,15 @@ impl PeriodicMesh {
         ];
 
         let mut reciprocal = Array2::zeros((3, 3));
-        reciprocal.slice_mut(s![0, ..]).assign(&(2.0 * std::f64::consts::PI / volume * bxc));
-        reciprocal.slice_mut(s![1, ..]).assign(&(2.0 * std::f64::consts::PI / volume * cxa));
-        reciprocal.slice_mut(s![2, ..]).assign(&(2.0 * std::f64::consts::PI / volume * axb));
+        reciprocal
+            .slice_mut(s![0, ..])
+            .assign(&(2.0 * std::f64::consts::PI / volume * bxc));
+        reciprocal
+            .slice_mut(s![1, ..])
+            .assign(&(2.0 * std::f64::consts::PI / volume * cxa));
+        reciprocal
+            .slice_mut(s![2, ..])
+            .assign(&(2.0 * std::f64::consts::PI / volume * axb));
 
         reciprocal
     }
@@ -119,8 +128,9 @@ impl PeriodicMesh {
     fn calculate_grid_dims(lattice: &ArrayView2<f64>, params: &MeshParameters) -> [usize; 3] {
         let mut dims = [0; 3];
         for i in 0..3 {
-            let length = (lattice[(i, 0)].powi(2) + lattice[(i, 1)].powi(2) + lattice[(i, 2)].powi(2))
-                .sqrt();
+            let length =
+                (lattice[(i, 0)].powi(2) + lattice[(i, 1)].powi(2) + lattice[(i, 2)].powi(2))
+                    .sqrt();
             let grid_length = length + 2.0 * params.padding;
             dims[i] = (grid_length / params.resolution).ceil() as usize;
         }
@@ -143,7 +153,12 @@ impl PeriodicMesh {
                         + y * lattice.slice(s![1, ..]).to_owned()
                         + z * lattice.slice(s![2, ..]).to_owned();
 
-                    points.push(GridPoint::new(coords[0usize], coords[1usize], coords[2usize], index));
+                    points.push(GridPoint::new(
+                        coords[0usize],
+                        coords[1usize],
+                        coords[2usize],
+                        index,
+                    ));
                     index += 1;
                 }
             }

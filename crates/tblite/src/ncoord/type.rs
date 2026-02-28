@@ -1,5 +1,5 @@
-use ndarray::Array3;
 use mctc::io::Structure;
+use ndarray::Array3;
 
 pub trait NCoordType {
     /// Get coordination numbers for all atoms in the structure

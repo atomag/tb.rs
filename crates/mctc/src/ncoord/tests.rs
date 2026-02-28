@@ -3,9 +3,9 @@
 // These tests validate that our Rust implementations match the Fortran reference
 // values from mctc-lib and dftd4
 use crate::env::Real;
+use crate::ncoord::d4;
 use crate::ncoord::erf;
 use crate::ncoord::exp;
-use crate::ncoord::d4;
 
 // Test that at r = rc, all CN functions return exactly 0.5 (or 0.5 * en_factor for D4)
 #[test]

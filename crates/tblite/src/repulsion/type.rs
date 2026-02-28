@@ -1,6 +1,5 @@
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
-use mctc::io::Element;
 
 /// Trait for repulsion energy calculations
 pub trait RepulsionType {

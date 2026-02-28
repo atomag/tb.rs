@@ -147,7 +147,10 @@ pub const VDW_RADII: &[Real] = &[
 
 /// Get van der Waals radius for element
 pub fn vdw_radius(atomic_number: usize) -> f64 {
-    VDW_RADII.get(atomic_number - 1).copied().unwrap_or(3.0 * 1.889726)
+    VDW_RADII
+        .get(atomic_number - 1)
+        .copied()
+        .unwrap_or(3.0 * 1.889726)
 }
 
 #[cfg(test)]

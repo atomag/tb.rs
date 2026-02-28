@@ -7,9 +7,9 @@ license.workspace = true
 description = "DFT-D4 dispersion correction library"
 
 [dependencies]
+algebra.workspace = true
 mctc.workspace = true
 ndarray.workspace = true
-ndarray-linalg.workspace = true
 num-traits.workspace = true
 nalgebra.workspace = true
 libm.workspace = true

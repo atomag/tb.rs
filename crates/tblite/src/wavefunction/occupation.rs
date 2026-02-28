@@ -1,12 +1,12 @@
-use ndarray::{Array1, Array2};
 use mctc::io::Element;
+use ndarray::{Array1, Array2};
 
 /// Compute occupation numbers for a given set of orbitals
 pub fn get_occupation(
-    nao: usize,              // Number of atomic orbitals
-    nocc: f64,             // Number of occupied electrons
-    nuhf: f64,             // Number of unpaired electrons
-    nspin: usize,          // Number of spin channels
+    nao: usize,   // Number of atomic orbitals
+    nocc: f64,    // Number of occupied electrons
+    nuhf: f64,    // Number of unpaired electrons
+    nspin: usize, // Number of spin channels
 ) -> (Vec<f64>, Vec<Array1<f64>>) {
     let mut nel = Vec::with_capacity(nspin);
     let mut focc = Vec::with_capacity(nspin);

@@ -45,9 +45,10 @@ impl FileType {
             Some("poscar") | Some("contcar") => Ok(FileType::Poscar),
             Some("sdf") | Some("mol") => Ok(FileType::Sdf),
             Some("json") => Ok(FileType::Qcschema),
-            _ => Err(Error::FileFormat(
-                format!("Cannot determine file type for: {:?}", path)
-            )),
+            _ => Err(Error::FileFormat(format!(
+                "Cannot determine file type for: {:?}",
+                path
+            ))),
         }
     }
 

@@ -1,9 +1,8 @@
-use ndarray::Array1;
 use mctc::io::Structure;
 
-use crate::wavefunction::Wavefunction;
+use crate::scf::info::PotentialInfo;
 use crate::scf::potential::Potential;
-use crate::scf::info::ScfInfo;
+use crate::wavefunction::Wavefunction;
 
 /// Onsite third-order electrostatic interaction
 ///
@@ -32,23 +31,26 @@ impl ThirdOrderInteraction {
         hubbard_derivs: Vec<Vec<f64>>,
         nshell: Option<&[usize]>,
     ) -> Self {
-        let shell_resolved = nshell.is_some();
-
-        let (nsh_at, ish_at) = if let Some(nshell) = nshell {
+        let (shell_resolved, nsh_at, ish_at) = if let Some(nshell) = nshell {
             let mut nsh_at = Vec::with_capacity(structure.natoms);
             let mut ish_at = Vec::with_capacity(structure.natoms);
             let mut ind = 0;
+            let mut valid = true;
 
-            for (iat, element) in structure.elements.iter().enumerate() {
+            for element in &structure.elements {
                 let izp = element.atomic_number() as usize - 1; // Species index (0-based)
-                nsh_at.push(nshell[izp]);
+                let nsh = nshell.get(izp).copied().unwrap_or(0);
+                if nsh == 0 {
+                    valid = false;
+                }
+                nsh_at.push(nsh);
                 ish_at.push(ind);
-                ind += nshell[izp];
+                ind += nsh;
             }
 
-            (nsh_at, ish_at)
+            (valid, nsh_at, ish_at)
         } else {
-            (Vec::new(), Vec::new())
+            (false, Vec::new(), Vec::new())
         };
 
         Self {
@@ -61,79 +63,282 @@ impl ThirdOrderInteraction {
 
     /// Compute total third-order energy
     pub fn energy(&self, wfn: &Wavefunction, structure: &Structure, energies: &mut Vec<f64>) {
+        const ISPIN: usize = 0;
+        if wfn.qat.is_empty() {
+            return;
+        }
+        if ISPIN >= wfn.qat.len() {
+            return;
+        }
+
         if self.shell_resolved {
-            for iat in 0..structure.natoms {
+            if wfn.qsh.is_empty() {
+                return;
+            }
+            let qsh = &wfn.qsh[ISPIN];
+            let nat = structure
+                .natoms
+                .min(self.ish_at.len())
+                .min(self.nsh_at.len())
+                .min(qsh.len());
+
+            for iat in 0..nat {
                 let izp = structure.elements[iat].atomic_number() as usize - 1;
+                let derivs = match self.hubbard_derivs.get(izp) {
+                    Some(derivs) => derivs,
+                    None => continue,
+                };
                 let ii = self.ish_at[iat];
 
+                if ii >= qsh.len() {
+                    continue;
+                }
+
                 for ish in 0..self.nsh_at[iat] {
-                    let q = wfn.qsh[0][ii + ish];
-                    energies[iat] += q.powi(3) * self.hubbard_derivs[izp][ish] / 3.0;
+                    let sh = ii + ish;
+                    if sh >= qsh.len() || ish >= derivs.len() {
+                        continue;
+                    }
+                    let q = qsh[sh];
+                    if iat < energies.len() {
+                        energies[iat] += q.powi(3) * derivs[ish] / 3.0;
+                    }
                 }
             }
         } else {
+            if wfn.qat.is_empty() {
+                return;
+            }
+            if energies.len() == 0 {
+                return;
+            }
+            let qat = &wfn.qat[ISPIN];
+            let nat = energies.len().min(qat.len()).min(structure.natoms);
+
             for iat in 0..structure.natoms {
+                if iat >= nat {
+                    continue;
+                }
                 let izp = structure.elements[iat].atomic_number() as usize - 1;
-                let q = wfn.qat[0][iat];
-                energies[iat] += q.powi(3) * self.hubbard_derivs[izp][0] / 3.0;
+                let derivs = match self.hubbard_derivs.get(izp) {
+                    Some(derivs) => derivs,
+                    None => continue,
+                };
+                if derivs.is_empty() {
+                    continue;
+                }
+                let q = qat[iat];
+                energies[iat] += q.powi(3) * derivs[0] / 3.0;
             }
         }
     }
 
     /// Compute charge dependent potential shift from third-order interaction
     pub fn potential(&self, wfn: &Wavefunction, structure: &Structure, pot: &mut Potential) {
+        const ISPIN: usize = 0;
+        if pot.nspin == 0 {
+            return;
+        }
+        if ISPIN >= pot.nspin {
+            return;
+        }
+
         if self.shell_resolved {
-            for iat in 0..structure.natoms {
+            if wfn.qsh.is_empty() {
+                return;
+            }
+            let qsh = &wfn.qsh[ISPIN];
+            let nsh = pot.vsh.nrows();
+            let nat = structure
+                .natoms
+                .min(self.ish_at.len())
+                .min(self.nsh_at.len());
+
+            for iat in 0..nat {
                 let izp = structure.elements[iat].atomic_number() as usize - 1;
+                let derivs = match self.hubbard_derivs.get(izp) {
+                    Some(derivs) => derivs,
+                    None => continue,
+                };
                 let ii = self.ish_at[iat];
 
+                if ii >= qsh.len() {
+                    continue;
+                }
+
                 for ish in 0..self.nsh_at[iat] {
-                    let q = wfn.qsh[0][ii + ish];
-                    pot.vsh[0][ii + ish] += q.powi(2) * self.hubbard_derivs[izp][ish];
+                    let sh = ii + ish;
+                    if sh >= qsh.len() || sh >= nsh || ish >= derivs.len() {
+                        continue;
+                    }
+                    let q = qsh[sh];
+                    pot.vsh[[sh, ISPIN]] += q.powi(2) * derivs[ish];
                 }
             }
         } else {
+            if wfn.qat.is_empty() {
+                return;
+            }
+            let qat = &wfn.qat[ISPIN];
+            let nat = pot.vat.nrows().min(structure.natoms).min(qat.len());
+
             for iat in 0..structure.natoms {
+                if iat >= nat {
+                    continue;
+                }
                 let izp = structure.elements[iat].atomic_number() as usize - 1;
-                let q = wfn.qat[0][iat];
-                pot.vat[0][iat] += q.powi(2) * self.hubbard_derivs[izp][0];
+                let derivs = match self.hubbard_derivs.get(izp) {
+                    Some(derivs) => derivs,
+                    None => continue,
+                };
+                if derivs.is_empty() {
+                    continue;
+                }
+                let q = qat[iat];
+                pot.vat[[iat, ISPIN]] += q.powi(2) * derivs[0];
             }
         }
     }
 
     /// Compute gradient of charge dependent potential shift
-    pub fn potential_gradient(&self, wfn: &Wavefunction, structure: &Structure, pot: &mut Potential) {
+    pub fn potential_gradient(
+        &self,
+        wfn: &Wavefunction,
+        structure: &Structure,
+        pot: &mut Potential,
+    ) {
+        const ISPIN: usize = 0;
+        if pot.nspin == 0 {
+            return;
+        }
+        if ISPIN >= pot.nspin {
+            return;
+        }
+
         if self.shell_resolved {
-            for iat in 0..structure.natoms {
+            if wfn.qsh.is_empty() {
+                return;
+            }
+            let qsh = &wfn.qsh[ISPIN];
+            let dqdr = wfn.dqshdr.get(ISPIN);
+            let dqdl = wfn.dqshdL.get(ISPIN);
+            let mut dvshdr = pot.dvshdr.as_mut();
+            let mut dvshdl = pot.dvshdL.as_mut();
+
+            if dqdr.is_none() && dqdl.is_none() {
+                return;
+            }
+
+            let nat = structure
+                .natoms
+                .min(self.ish_at.len())
+                .min(self.nsh_at.len())
+                .min(qsh.len());
+
+            for iat in 0..nat {
                 let izp = structure.elements[iat].atomic_number() as usize - 1;
+                let derivs = match self.hubbard_derivs.get(izp) {
+                    Some(derivs) => derivs,
+                    None => continue,
+                };
                 let ii = self.ish_at[iat];
 
-                for ish in 0..self.nsh_at[iat] {
-                    let q = wfn.qsh[0][ii + ish];
-                    let dqdr = &wfn.dqshdr[0];
-                    let dqdL = &wfn.dqshdL[0];
+                if ii >= qsh.len() {
+                    continue;
+                }
 
-                    let factor = 2.0 * q * self.hubbard_derivs[izp][ish];
-                    for ixyz in 0..3 {
-                        for jat in 0..structure.natoms {
-                            pot.dvshdr[0][(ixyz, jat, ii + ish)] += factor * dqdr[(ixyz, jat, ii + ish)];
-                            pot.dvshdL[0][(ixyz, jat, ii + ish)] += factor * dqdL[(ixyz, jat, ii + ish)];
+                for ish in 0..self.nsh_at[iat] {
+                    let sh = ii + ish;
+                    if sh >= qsh.len() || ish >= derivs.len() {
+                        continue;
+                    }
+
+                    let factor = 2.0 * qsh[sh] * derivs[ish];
+
+                    if let (Some(dqdr), Some(dvshdr)) = (dqdr, dvshdr.as_mut()) {
+                        let (nxyz_q, nat_q, nsh_q) = dqdr.dim();
+                        let (nxyz_v, nat_v, nsh_v, nspin_v) = dvshdr.dim();
+                        if sh < nsh_q && sh < nsh_v && ISPIN < nspin_v {
+                            let nxyz = nxyz_q.min(nxyz_v);
+                            let nat = structure.natoms.min(nat_q).min(nat_v);
+                            for ixyz in 0..nxyz {
+                                for jat in 0..nat {
+                                    dvshdr[[ixyz, jat, sh, ISPIN]] +=
+                                        factor * dqdr[(ixyz, jat, sh)];
+                                }
+                            }
+                        }
+                    }
+
+                    if let (Some(dqdl), Some(dvshdl)) = (dqdl, dvshdl.as_mut()) {
+                        let (nxyz_q, ncol_q, nsh_q) = dqdl.dim();
+                        let (nxyz_v, ncol_v, nsh_v, nspin_v) = dvshdl.dim();
+                        if sh < nsh_q && sh < nsh_v && ISPIN < nspin_v {
+                            let nxyz = nxyz_q.min(nxyz_v);
+                            let ncol = ncol_q.min(ncol_v);
+                            for ixyz in 0..nxyz {
+                                for icol in 0..ncol {
+                                    dvshdl[[ixyz, icol, sh, ISPIN]] +=
+                                        factor * dqdl[(ixyz, icol, sh)];
+                                }
+                            }
                         }
                     }
                 }
             }
         } else {
-            for iat in 0..structure.natoms {
-                let izp = structure.elements[iat].atomic_number() as usize - 1;
-                let q = wfn.qat[0][iat];
-                let dqdr = &wfn.dqatdr[0];
-                let dqdL = &wfn.dqatdL[0];
+            if wfn.qat.is_empty() {
+                return;
+            }
+            let qat = &wfn.qat[ISPIN];
+            let dqatdr = wfn.dqatdr.get(ISPIN);
+            let dqatdl = wfn.dqatdL.get(ISPIN);
+            let mut dvatdr = pot.dvatdr.as_mut();
+            let mut dvatdl = pot.dvatdL.as_mut();
 
-                let factor = 2.0 * q * self.hubbard_derivs[izp][0];
-                for ixyz in 0..3 {
-                    for jat in 0..structure.natoms {
-                        pot.dvatdr[0][(ixyz, jat, iat)] += factor * dqdr[(ixyz, jat, iat)];
-                        pot.dvatdL[0][(ixyz, jat, iat)] += factor * dqdL[(ixyz, jat, iat)];
+            if dqatdr.is_none() && dqatdl.is_none() {
+                return;
+            }
+
+            for iat in 0..structure.natoms.min(qat.len()) {
+                let izp = structure.elements[iat].atomic_number() as usize - 1;
+                let derivs = match self.hubbard_derivs.get(izp) {
+                    Some(derivs) => derivs,
+                    None => continue,
+                };
+                if derivs.is_empty() {
+                    continue;
+                }
+
+                let factor = 2.0 * qat[iat] * derivs[0];
+
+                if let (Some(dqatdr), Some(dvatdr)) = (dqatdr, dvatdr.as_mut()) {
+                    let (nxyz_q, nat_q, nat2_q) = dqatdr.dim();
+                    let (nxyz_v, nat_v, nat2_v, nspin_v) = dvatdr.dim();
+                    if iat < nat2_q && iat < nat2_v && ISPIN < nspin_v {
+                        let nxyz = nxyz_q.min(nxyz_v);
+                        let nat = structure.natoms.min(nat_q).min(nat_v);
+                        for ixyz in 0..nxyz {
+                            for jat in 0..nat {
+                                dvatdr[[ixyz, jat, iat, ISPIN]] +=
+                                    factor * dqatdr[(ixyz, jat, iat)];
+                            }
+                        }
+                    }
+                }
+
+                if let (Some(dqatdl), Some(dvatdl)) = (dqatdl, dvatdl.as_mut()) {
+                    let (nxyz_q, ncol_q, nat_q) = dqatdl.dim();
+                    let (nxyz_v, ncol_v, nat_v, nspin_v) = dvatdl.dim();
+                    if iat < nat_q && iat < nat_v && ISPIN < nspin_v {
+                        let nxyz = nxyz_q.min(nxyz_v);
+                        let ncol = ncol_q.min(ncol_v);
+                        for ixyz in 0..nxyz {
+                            for icol in 0..ncol {
+                                dvatdl[[ixyz, icol, iat, ISPIN]] +=
+                                    factor * dqatdl[(ixyz, icol, iat)];
+                            }
+                        }
                     }
                 }
             }
@@ -141,11 +346,11 @@ impl ThirdOrderInteraction {
     }
 
     /// Get information about density dependent quantities used in the energy
-    pub fn variable_info(&self) -> ScfInfo {
+    pub fn variable_info(&self) -> PotentialInfo {
         if self.shell_resolved {
-            ScfInfo::shell_resolved()
+            PotentialInfo::shell_resolved()
         } else {
-            ScfInfo::atom_resolved()
+            PotentialInfo::atom_resolved()
         }
     }
 }
@@ -153,23 +358,17 @@ impl ThirdOrderInteraction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mctc::io::Structure;
-    use mctc::io::Element;
-    use nalgebra::Point3;
-    use crate::wavefunction::Wavefunction;
     use crate::basis::BasisSet;
+    use crate::wavefunction::Wavefunction;
+    use mctc::io::Element;
+    use mctc::io::Structure;
+    use nalgebra::Point3;
 
     #[test]
     fn test_third_order_creation() {
         // Create a simple structure with 2 hydrogen atoms
-        let elements = vec![
-            Element::Hydrogen,
-            Element::Hydrogen,
-        ];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(1.0, 0.0, 0.0),
-        ];
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
         let structure = Structure::new(elements, positions).unwrap();
 
         // Test atom-resolved third-order interaction
@@ -196,17 +395,11 @@ mod tests {
 
     #[test]
     fn test_third_order_energy() {
-        let elements = vec![
-            Element::Hydrogen,
-        ];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-        ];
+        let elements = vec![Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0)];
         let structure = Structure::new(elements, positions).unwrap();
 
-        let hubbard_derivs = vec![
-            vec![0.3],
-        ];
+        let hubbard_derivs = vec![vec![0.3]];
         let third_order = ThirdOrderInteraction::new(&structure, hubbard_derivs, None);
 
         // Create a simple wavefunction

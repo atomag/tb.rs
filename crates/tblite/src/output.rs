@@ -74,7 +74,13 @@ impl OutputFormatter {
     pub fn write(&self, text: &str) -> String {
         let indent = " ".repeat(self.indent);
         text.lines()
-            .map(|line| if line.is_empty() { "".to_string() } else { format!("{}{}", indent, line) })
+            .map(|line| {
+                if line.is_empty() {
+                    "".to_string()
+                } else {
+                    format!("{}{}", indent, line)
+                }
+            })
             .collect::<Vec<_>>()
             .join("\n")
     }

@@ -26,10 +26,7 @@ impl AdjacencyList {
     }
 
     /// Build adjacency list from coordinates and cutoff radius
-    pub fn from_coordinates(
-        coordinates: &ArrayView2<f64>,
-        cutoff: f64,
-    ) -> Self {
+    pub fn from_coordinates(coordinates: &ArrayView2<f64>, cutoff: f64) -> Self {
         let natoms = coordinates.shape()[0];
         let mut adjlist = Self::new(natoms);
 
@@ -140,11 +137,7 @@ mod tests {
 
     #[test]
     fn test_adjacency_list_distances() {
-        let coordinates = arr2(&[
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-        ]);
+        let coordinates = arr2(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
 
         let adjlist = AdjacencyList::from_coordinates(&coordinates.view(), 2.0);
 

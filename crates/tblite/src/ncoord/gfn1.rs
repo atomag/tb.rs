@@ -1,9 +1,9 @@
 use super::r#type::NCoordType;
-use mctc::io::Structure;
 use mctc::data::covalent_radius;
+use mctc::env::Real;
+use mctc::io::Structure;
 use mctc::ncoord::exp;
 use ndarray::Array3;
-use mctc::env::Real;
 
 /// GFN1 coordination number evaluator
 #[derive(Debug, Clone)]

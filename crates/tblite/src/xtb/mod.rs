@@ -8,16 +8,18 @@
 pub mod calculator;
 pub mod gfn1;
 pub mod gfn2;
-pub mod ipea1;
-pub mod spec;
+pub mod gfn2_basis_data;
 pub mod h0;
-pub mod singlepoint;
+pub mod ipea1;
 pub mod param;
+pub mod singlepoint;
+pub mod spec;
+pub mod stress;
 
 pub use calculator::XtbCalculator;
 pub use gfn1::Gfn1Parameters;
 pub use gfn2::Gfn2Parameters;
-pub use ipea1::Ipea1Parameters;
-pub use spec::HamiltonianSpec;
 pub use h0::CoreHamiltonian;
+pub use ipea1::Ipea1Parameters;
 pub use singlepoint::xtb_singlepoint;
+pub use spec::HamiltonianSpec;

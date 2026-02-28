@@ -24,6 +24,8 @@ pub struct Results {
     pub dipole: Option<[Real; 3]>,
     /// Gradient [natoms, 3]
     pub gradient: Option<Array2<Real>>,
+    /// Stress tensor [3, 3]
+    pub stress: Option<Array2<Real>>,
     /// Potential [natoms]
     pub potential: Option<Vec<Real>>,
     /// Convergence info
@@ -44,6 +46,7 @@ impl Results {
             homo_lumo_gap: None,
             dipole: None,
             gradient: None,
+            stress: None,
             potential: None,
             converged: false,
             scf_iterations: 0,
@@ -57,12 +60,12 @@ impl Results {
 
     /// Get energy in eV
     pub fn energy_ev(&self) -> Real {
-        self.energy * 27.211386245988  // Hartree to eV
+        self.energy * 27.211386245988 // Hartree to eV
     }
 
     /// Get energy in kcal/mol
     pub fn energy_kcal(&self) -> Real {
-        self.energy * 627.5096080305927  // Hartree to kcal/mol
+        self.energy * 627.5096080305927 // Hartree to kcal/mol
     }
 
     /// Get HOMO-LUMO gap in eV

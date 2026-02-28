@@ -8,11 +8,9 @@ description = "Light-weight tight-binding framework for extended tight-binding H
 
 [dependencies]
 mctc.workspace = true
+algebra.workspace = true
 dftd4.workspace = true
 ndarray.workspace = true
-ndarray-linalg.workspace = true
-lapacke.workspace = true
-blas-src.workspace = true
 num-traits.workspace = true
 num-complex.workspace = true
 serde = { workspace = true, optional = true }

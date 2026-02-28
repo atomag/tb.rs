@@ -56,11 +56,11 @@ pub struct Cutoffs {
 impl Default for Cutoffs {
     fn default() -> Self {
         Self {
-            twobody: 60.0,      // 60 Bohr ~ 31.7 Angstrom
-            threebody: 40.0,    // 40 Bohr ~ 21.2 Angstrom
-            dispersion: 50.0,   // 50 Bohr ~ 26.5 Angstrom
-            coulomb: 40.0,      // 40 Bohr ~ 21.2 Angstrom
-            overlap: 40.0,      // 40 Bohr ~ 21.2 Angstrom
+            twobody: 60.0,    // 60 Bohr ~ 31.7 Angstrom
+            threebody: 40.0,  // 40 Bohr ~ 21.2 Angstrom
+            dispersion: 50.0, // 50 Bohr ~ 26.5 Angstrom
+            coulomb: 40.0,    // 40 Bohr ~ 21.2 Angstrom
+            overlap: 40.0,    // 40 Bohr ~ 21.2 Angstrom
         }
     }
 }

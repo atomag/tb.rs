@@ -2,10 +2,10 @@
 //!
 //! Reference: tblite/src/tblite/xtb/calculator.f90
 
-use mctc::env::Real;
 use crate::error::{Error, Result};
 use crate::results::Results;
 use crate::wavefunction::Wavefunction;
+use mctc::env::Real;
 use mctc::io::Structure;
 
 /// Calculator trait for quantum chemistry methods
@@ -72,6 +72,14 @@ impl CalculatorBuilder {
         use crate::xtb::calculator::XtbCalculator;
 
         let calc = XtbCalculator::new_gfn1(structure)?;
+        Ok(Box::new(calc))
+    }
+
+    /// Create an IPEA1-xTB calculator
+    pub fn ipea1(structure: &Structure) -> Result<Box<dyn Calculator>> {
+        use crate::xtb::calculator::XtbCalculator;
+
+        let calc = XtbCalculator::new_ipea1(structure)?;
         Ok(Box::new(calc))
     }
 }
