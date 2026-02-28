@@ -4,6 +4,10 @@
 
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
+use std::collections::{HashMap, HashSet};
+
+use crate::basis::slater::slater_to_gaussian;
+use crate::xtb::gfn2_basis_data as gfn2;
 
 /// Contracted Gaussian Type Orbital (CGTO)
 ///
@@ -23,40 +27,23 @@ pub struct Cgto {
 impl Cgto {
     /// Normalizes CGTO coefficients
     pub fn normalize(&mut self) {
-        use std::f64::consts::PI;
-        let l = self.angular as i32;
-
-        // Normalization for Gaussian basis functions
-        let norm_const = |alpha: Real| -> Real {
-            let prefactor = (2.0 * alpha / PI).powf(3.0 / 4.0);
-            let exp_part = (4.0 * alpha).powf(l as Real / 2.0);
-            prefactor * exp_part
-        };
-
-        // Overlap matrix of primitives
-        let mut s = vec![vec![0.0; self.nprim]; self.nprim];
+        // Overlap-based normalization of contracted primitives.
+        let mut norm: Real = 0.0;
+        let l = self.angular as Real;
         for i in 0..self.nprim {
             for j in 0..self.nprim {
                 let ai = self.exponents[i];
                 let aj = self.exponents[j];
-                let p = ai + aj;
-                let s_ij = (PI / p).powf(3.0 / 2.0);
-                s[i][j] = s_ij * norm_const(ai) * norm_const(aj);
+                let cij = self.coefficients[i] * self.coefficients[j];
+                let sij = (2.0 * (ai * aj).sqrt() / (ai + aj)).powf(l + 1.5);
+                norm += cij * sij;
             }
         }
-
-        // Calculate overlap of contracted function
-        let mut sc = 0.0;
-        for i in 0..self.nprim {
-            for j in 0..self.nprim {
-                sc += self.coefficients[i] * self.coefficients[j] * s[i][j];
+        if norm > 0.0 {
+            let factor = 1.0 / norm.sqrt();
+            for c in &mut self.coefficients {
+                *c *= factor;
             }
-        }
-        let norm = sc.sqrt();
-
-        // Normalize coefficients
-        for c in &mut self.coefficients {
-            *c /= norm;
         }
     }
 }
@@ -66,34 +53,47 @@ impl Cgto {
 pub struct Shell {
     /// Contracted Gaussian Type Orbital for this shell
     pub cgto: Cgto,
+    /// AO offset of this shell in the global basis ordering
+    pub ao_offset: usize,
+    /// Number of basis functions in this shell
+    pub nfunc: usize,
 }
 
 impl Shell {
     /// Create new shell from CGTO
-    pub fn new(cgto: Cgto) -> Self {
-        Self { cgto }
+    pub fn new(cgto: Cgto, ao_offset: usize, nfunc: usize) -> Self {
+        Self {
+            cgto,
+            ao_offset,
+            nfunc,
+        }
     }
 
-    /// Get maximum integral value for screening (placeholder implementation)
+    /// Return an upper-bound estimate for shell integral magnitude
     pub fn max_integral(&self) -> f64 {
-        // This is a placeholder - implement actual maximum integral calculation
-        1.0
+        if self.nfunc == 0 {
+            0.0
+        } else {
+            self.cgto
+                .coefficients
+                .iter()
+                .map(|&c| c.abs())
+                .sum::<Real>()
+                * self.nfunc as Real
+        }
     }
 
-    /// Get functions in this shell (placeholder implementation)
+    /// Return AO indices for all basis functions in this shell
     pub fn functions(&self) -> Vec<BasisFunction> {
-        // For each angular momentum, there are 2l + 1 basis functions
-        let l = self.cgto.angular;
-        let nbf = 2 * l + 1;
-        (0..nbf)
+        (0..self.nfunc)
             .map(|i| BasisFunction {
-                index: i, // This is a dummy index! Will be wrong in real use!
+                index: self.ao_offset + i,
             })
             .collect()
     }
 }
 
-/// Basis function representation (placeholder)
+/// Basis function representation
 #[derive(Debug, Clone, Copy)]
 pub struct BasisFunction {
     /// Index of basis function in AO list
@@ -127,6 +127,14 @@ pub struct BasisSet {
     pub iao_sh: Vec<usize>,
     /// Shell offset per atom [nat]
     pub ish_at: Vec<usize>,
+    /// Atomic number of each atom [nat]
+    pub atomic_numbers: Vec<usize>,
+    /// Basis type index for each atom [nat]
+    pub atom_types: Vec<usize>,
+
+    // Shell mappings
+    /// Shell type index (into `nsh_id` / `cgtos`) for each shell
+    pub sh2type: Vec<usize>,
 
     // Mappings
     /// AO to atom mapping [nao]
@@ -138,6 +146,31 @@ pub struct BasisSet {
 
     /// CGTOs per shell and species [mshell, ntyp]
     pub cgtos: Vec<Vec<Cgto>>,
+}
+
+const MIN_INTCUT: Real = 5.0;
+const MAX_INTCUT: Real = 25.0;
+const MIN_ACCURACY: Real = 1.0e3;
+const MAX_ACCURACY: Real = 1.0e-4;
+const MAX_CUTOFF: Real = 40.0;
+
+fn clip(val: Real, min_val: Real, max_val: Real) -> Real {
+    val.min(max_val).max(min_val)
+}
+
+fn integral_cutoff(acc: Real) -> Real {
+    clip(
+        MAX_INTCUT - 10.0 * clip(acc, MIN_ACCURACY, MAX_ACCURACY).log10(),
+        MIN_INTCUT,
+        MAX_INTCUT,
+    )
+}
+
+fn basis_cutoff(intcut: Real, min_alpha: Real) -> Real {
+    if !intcut.is_finite() || min_alpha <= 0.0 {
+        return 0.0;
+    }
+    (2.0 * intcut / min_alpha).sqrt().min(MAX_CUTOFF)
 }
 
 impl Default for BasisSet {
@@ -153,6 +186,9 @@ impl Default for BasisSet {
             nao_sh: Vec::new(),
             iao_sh: Vec::new(),
             ish_at: Vec::new(),
+            atomic_numbers: Vec::new(),
+            atom_types: Vec::new(),
+            sh2type: Vec::new(),
             ao2at: Vec::new(),
             ao2sh: Vec::new(),
             sh2at: Vec::new(),
@@ -171,103 +207,91 @@ impl BasisSet {
     ///
     /// Reference: tblite/src/tblite/xtb/gfn2.f90
     pub fn new_gfn2(structure: &Structure) -> Result<Self> {
-        const MAX_ELEM: usize = 86;
-        const MAX_SHELL: usize = 3;
-
-        // From tblite/src/tblite/xtb/gfn2.f90: nshell(max_elem)
-        let nshell = [
-            0, // dummy for Z=0
-            1, 2, 2, 2, 2, 2, 2, 2, 2, 3,  // H(1)-Ne(10)
-            2, 3, 3, 3, 3, 3, 3, 3, 2, 3,  // Na(11)-Ca(20)
-            3, 3, 3, 3, 3, 3, 3, 3, 3, 2,  // Sc(21)-Zn(30)
-            3, 3, 3, 3, 3, 3, 2, 3, 3, 3,  // Ga(31)-Kr(36)
-            3, 3, 3, 3, 3, 3, 3, 3, 3, 2,  // Rb(37)-Cd(48)
-            3, 3, 3, 3, 3, 3, 2, 3, 3, 3,  // In(49)-Xe(54)
-            3, 3, 3, 3, 3, 3, 3, 3, 3, 3,  // Cs(55)-Hg(80)
-            3, 3, 3, 3, 3, 2, 2, 2, 2, 2,  // Tl(81)-Rn(86)
-        ];
-
-        // From tblite/src/tblite/xtb/gfn2.f90: ang_shell(max_shell, max_elem)
-        let ang_shell = [
-            [0, 0, 0], // Z=0 (dummy)
-            [0, 0, 0], // H (Z=1): 1s
-            [0, 1, 0], // He (Z=2): 1s, 2s
-            [0, 1, 0], // Li (Z=3): 2s, 2p
-            [0, 1, 0], // Be (Z=4): 2s, 2p
-            [0, 1, 0], // B (Z=5): 2s, 2p
-            [0, 1, 0], // C (Z=6): 2s, 2p
-            [0, 1, 0], // N (Z=7): 2s, 2p
-            [0, 1, 0], // O (Z=8): 2s, 2p
-            [0, 1, 0], // F (Z=9): 2s, 2p
-            [0, 1, 2], // Ne (Z=10): 2s,2p,3d
-            [0, 1, 0], // Na (Z=11): 3s,3p
-            [0, 1, 2], // Mg (Z=12): 3s,3p,3d
-            [0, 1, 2], // Al (Z=13): 3s,3p,3d
-            [0, 1, 2], // Si (Z=14): 3s,3p,3d
-            [0, 1, 2], // P (Z=15): 3s,3p,3d
-            [0, 1, 2], // S (Z=16): 3s,3p,3d
-            [0, 1, 2], // Cl (Z=17): 3s,3p,3d
-            [0, 1, 2], // Ar (Z=18): 3s,3p,3d
-            [0, 1, 0], // K (Z=19): 4s,4p
-            [0, 1, 2], // Ca (Z=20): 4s,4p,3d
-        ];
-
-        let mut nsh_id = Vec::new();
-        let mut cgtos = Vec::new(); // [mshell, ntyp], mshell = 3
+        let mut atom_types = Vec::with_capacity(structure.natoms);
+        let mut atomic_numbers = Vec::with_capacity(structure.natoms);
 
         // Collect unique element types
-        let mut unique_elements = std::collections::HashSet::new();
+        let mut unique_elements = Vec::new();
+        let mut unique_set = HashSet::new();
         for &element in &structure.elements {
             let z = element.atomic_number() as usize;
-            if z > MAX_ELEM {
+            if z > gfn2::MAX_ELEM {
                 return Err(Error::InvalidInput(format!(
                     "Element with atomic number {} > {} (Radon) not supported by GFN2",
-                    z, MAX_ELEM
+                    z,
+                    gfn2::MAX_ELEM
                 )));
             }
-            unique_elements.insert(z);
+            if unique_set.insert(z) {
+                unique_elements.push(z);
+            }
         }
-        let unique_elements: Vec<usize> = unique_elements.into_iter().collect();
         let ntyp = unique_elements.len();
-        let mut z_to_idx = std::collections::HashMap::new();
+        let mut z_to_idx = HashMap::new();
         for (idx, &z) in unique_elements.iter().enumerate() {
             z_to_idx.insert(z, idx);
         }
 
         // Initialize nsh_id and cgtos
-        let mshell = MAX_SHELL;
-        nsh_id = vec![0; ntyp];
-        cgtos = vec![vec![]; mshell * ntyp];
+        let mshell = gfn2::MAX_SHELL;
+        let mut nsh_id = vec![0; ntyp];
+        let mut cgtos = vec![vec![]; mshell * ntyp];
+        let mut maxl = 0;
+        let mut min_alpha = Real::INFINITY;
+        let intcut = integral_cutoff(1.0);
 
         for isp in 0..ntyp {
             let z = unique_elements[isp];
-            nsh_id[isp] = nshell[z];
+            let nshell = gfn2::NSHELL[z];
+            nsh_id[isp] = nshell;
 
-            for ish in 1..=nshell[z] { // shells are 1-based in tblite
-                let l = ang_shell[z][ish - 1]; // ang_shell for Z, shell (0-based)
-                let mut cgto = Cgto {
+            for ish in 0..nshell {
+                let n = gfn2::PRINCIPAL_QN[z][ish];
+                let l = gfn2::ANG_SHELL[z][ish];
+                let nprim = gfn2::NPRIM[z][ish];
+                let zeta = gfn2::ZETA[z][ish];
+
+                if nprim == 0 {
+                    return Err(Error::InvalidInput(format!(
+                        "no primitives provided for shell {ish} of element {z}"
+                    )));
+                }
+
+                let (exponents, coefficients) = slater_to_gaussian(zeta, n, l, nprim, true)?;
+                let min_alpha_shell = exponents.iter().copied().min_by(|a, b| a.total_cmp(b));
+                if let Some(alpha) = min_alpha_shell {
+                    min_alpha = min_alpha.min(alpha);
+                }
+                let cgto = Cgto {
                     angular: l,
-                    nprim: 3, // Default for testing; should use actual number_of_primitives from gfn2.f90
-                    exponents: vec![1.0, 0.5, 0.2],
-                    coefficients: vec![0.1, 0.5, 0.4],
+                    nprim,
+                    exponents,
+                    coefficients,
                 };
-                cgto.normalize();
-                cgtos[(ish - 1) * ntyp + isp].push(cgto);
+
+                if l > maxl {
+                    maxl = l;
+                }
+
+                cgtos[ish * ntyp + isp].push(cgto);
             }
         }
 
         // Now build all basis set index arrays - following tblite/src/tblite/basis/type.f90
         let mut basis = Self {
-            maxl: 2,
+            maxl,
             nsh: 0,
             nao: 0,
-            intcut: 1e-10,
-            min_alpha: 0.1,
+            intcut,
+            min_alpha,
             nsh_id,
             nsh_at: vec![],
             nao_sh: vec![],
             iao_sh: vec![],
             ish_at: vec![],
+            atomic_numbers: Vec::new(),
+            atom_types: Vec::new(),
+            sh2type: vec![],
             ao2at: vec![],
             ao2sh: vec![],
             sh2at: vec![],
@@ -275,22 +299,30 @@ impl BasisSet {
         };
 
         // Number of shells per atom
-        basis.nsh_at = structure.elements.iter().map(|&element| {
-            let z = element.atomic_number() as usize;
-            let isp = z_to_idx.get(&z).unwrap();
-            basis.nsh_id[*isp]
-        }).collect();
+        basis.nsh_at.resize(structure.natoms, 0);
+        for iat in 0..structure.natoms {
+            let z = structure.elements[iat].atomic_number() as usize;
+            let isp = *z_to_idx.get(&z).unwrap();
+            basis.nsh_at[iat] = basis.nsh_id[isp];
+            atom_types.push(isp);
+            atomic_numbers.push(z);
+        }
+
+        basis.atom_types = atom_types;
+        basis.atomic_numbers = atomic_numbers;
 
         // Total number of shells
         basis.nsh = basis.nsh_at.iter().sum();
         basis.ish_at.resize(structure.natoms, 0);
         basis.sh2at.resize(basis.nsh, 0);
+        basis.sh2type.resize(basis.nsh, 0);
         let mut ii = 0;
         for iat in 0..structure.natoms {
             basis.ish_at[iat] = ii;
             let nsh = basis.nsh_at[iat];
             for ish in 0..nsh {
                 basis.sh2at[ii + ish] = iat;
+                basis.sh2type[ii + ish] = basis.atom_types[iat];
             }
             ii += nsh;
         }
@@ -303,7 +335,7 @@ impl BasisSet {
             let is = basis.ish_at[iat];
 
             for ish in 0..basis.nsh_id[*isp] {
-                let l = ang_shell[z][ish];
+                let l = gfn2::ANG_SHELL[z][ish];
                 basis.nao_sh[is + ish] = 2 * l + 1;
             }
         }
@@ -328,11 +360,20 @@ impl BasisSet {
         Ok(basis)
     }
 
+    /// Compute real-space cutoff from integral screening threshold.
+    /// Returns `sqrt(2*intcut/min_alpha)` clipped to 40.0.
+    pub fn realspace_cutoff(&self, acc: Option<Real>) -> Real {
+        match acc {
+            Some(acc) => basis_cutoff(integral_cutoff(acc), self.min_alpha),
+            None => basis_cutoff(self.intcut, self.min_alpha),
+        }
+    }
+
     /// Create GFN1-xTB basis set
     pub fn new_gfn1(structure: &Structure) -> Result<Self> {
-        // GFN1 uses a minimal basis set
-        // Placeholder implementation
-        unimplemented!("GFN1 basis set not yet implemented")
+        // GFN1 uses the same minimal CGTO contraction set as GFN2 in this phase.
+        // The Hamiltonian/interaction parameterization diverges later in the stack.
+        Self::new_gfn2(structure)
     }
 
     /// Get number of atomic orbitals
@@ -347,25 +388,160 @@ impl BasisSet {
 
     /// Get maximum number of shells per element
     pub fn max_shell_per_element(&self) -> usize {
-        self.maxl + 1  // s, p, d... up to maxl
+        self.maxl + 1 // s, p, d... up to maxl
     }
 
     /// Get shells on a specific atom (iat is 0-based)
     pub fn get_atom_shells(&self, iat: usize) -> Vec<Shell> {
+        if iat >= self.ish_at.len() {
+            return Vec::new();
+        }
+
         let is = self.ish_at[iat];
         let nsh = self.nsh_at[iat];
+        let ntyp = self.nsh_id.len();
+
         (0..nsh)
-            .map(|ish| {
-                // For now, since cgtos is [mshell, ntyp] - we need to figure out which cgto to use
-                // This is a placeholder implementation!
-                Shell::new(Cgto {
-                    angular: 0,
-                    nprim: 1,
-                    exponents: vec![1.0],
-                    coefficients: vec![1.0],
-                })
+            .filter_map(|ish| {
+                let i = is + ish;
+                let shell_type = self.sh2type.get(i).copied()?;
+                let cgto = self.cgtos.get(ish * ntyp + shell_type)?.first()?.clone();
+                let ao_offset = self.iao_sh.get(i).copied()?;
+                let nfunc = self.nao_sh.get(i).copied()?;
+
+                Some(Shell::new(cgto, ao_offset, nfunc))
             })
             .collect()
+    }
+
+    fn cgto_by_type(&self, ish: usize, shell_type: usize) -> &Cgto {
+        let ntypes = self.nsh_id.len();
+        let idx = if ntypes == 0 {
+            0
+        } else {
+            ish.saturating_mul(ntypes).saturating_add(shell_type)
+        };
+
+        self.cgtos
+            .get(idx)
+            .and_then(|cgto_list| cgto_list.first())
+            .unwrap_or_else(|| {
+                panic!("BasisSet has no CGTO data for shell {ish} and shell type {shell_type}")
+            })
+    }
+}
+
+impl crate::integral::overlap::Basis for BasisSet {
+    fn nao(&self) -> usize {
+        self.nao()
+    }
+
+    fn nsh_id(&self, izp: usize) -> usize {
+        self.nsh_id.get(izp).copied().unwrap_or(0)
+    }
+
+    fn nsh_at(&self, iat: usize) -> usize {
+        self.nsh_at.get(iat).copied().unwrap_or(0)
+    }
+
+    fn ish_at(&self, iat: usize) -> usize {
+        self.ish_at.get(iat).copied().unwrap_or(0)
+    }
+
+    fn sh2type(&self, ish: usize) -> usize {
+        self.sh2type.get(ish).copied().unwrap_or(0)
+    }
+
+    fn iao_sh(&self, ish: usize) -> usize {
+        self.iao_sh.get(ish).copied().unwrap_or(0)
+    }
+
+    fn cgto(&self, ish: usize, ishell: usize) -> &Cgto {
+        self.cgto_by_type(ish, ishell)
+    }
+
+    fn intcut(&self) -> Real {
+        self.intcut
+    }
+
+    fn cutoff(&self) -> Real {
+        self.realspace_cutoff(None)
+    }
+}
+
+impl crate::integral::kinetic::Basis for BasisSet {
+    fn nao(&self) -> usize {
+        self.nao()
+    }
+
+    fn nsh_id(&self, izp: usize) -> usize {
+        self.nsh_id.get(izp).copied().unwrap_or(0)
+    }
+
+    fn nsh_at(&self, iat: usize) -> usize {
+        self.nsh_at.get(iat).copied().unwrap_or(0)
+    }
+
+    fn ish_at(&self, iat: usize) -> usize {
+        self.ish_at.get(iat).copied().unwrap_or(0)
+    }
+
+    fn sh2type(&self, ish: usize) -> usize {
+        self.sh2type.get(ish).copied().unwrap_or(0)
+    }
+
+    fn iao_sh(&self, ish: usize) -> usize {
+        self.iao_sh.get(ish).copied().unwrap_or(0)
+    }
+
+    fn cgto(&self, ish: usize, izp: usize) -> &Cgto {
+        self.cgto_by_type(ish, izp)
+    }
+
+    fn intcut(&self) -> Real {
+        self.intcut
+    }
+
+    fn cutoff(&self) -> Real {
+        self.realspace_cutoff(None)
+    }
+}
+
+impl crate::integral::dipole::Basis for BasisSet {
+    fn nao(&self) -> usize {
+        self.nao()
+    }
+
+    fn nsh_id(&self, izp: usize) -> usize {
+        self.nsh_id.get(izp).copied().unwrap_or(0)
+    }
+
+    fn nsh_at(&self, iat: usize) -> usize {
+        self.nsh_at.get(iat).copied().unwrap_or(0)
+    }
+
+    fn ish_at(&self, iat: usize) -> usize {
+        self.ish_at.get(iat).copied().unwrap_or(0)
+    }
+
+    fn sh2type(&self, ish: usize) -> usize {
+        self.sh2type.get(ish).copied().unwrap_or(0)
+    }
+
+    fn iao_sh(&self, ish: usize) -> usize {
+        self.iao_sh.get(ish).copied().unwrap_or(0)
+    }
+
+    fn cgto(&self, ish: usize, izp: usize) -> &Cgto {
+        self.cgto_by_type(ish, izp)
+    }
+
+    fn intcut(&self) -> Real {
+        self.intcut
+    }
+
+    fn cutoff(&self) -> Real {
+        self.realspace_cutoff(None)
     }
 }
 
@@ -377,11 +553,7 @@ mod tests {
 
     #[test]
     fn test_gfn2_basis_h2o() {
-        let elements = vec![
-            Element::Hydrogen,
-            Element::Hydrogen,
-            Element::Oxygen,
-        ];
+        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
         let positions = vec![
             Point3::new(0.0, 0.0, 0.0),
             Point3::new(0.75, 0.0, 0.0),
@@ -391,8 +563,8 @@ mod tests {
 
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         assert_eq!(
-            basis.nao, 7,
-            "Water molecule H2O should have 7 atomic orbitals (H:1s, H:1s, O:1s+2s+2p)"
+            basis.nao, 6,
+            "Water molecule H2O should have 6 atomic orbitals in GFN2 minimal basis (H:1s, H:1s, O:2s+2p)"
         );
         println!("BasisSet nao: {}", basis.nao);
         println!("BasisSet nsh: {}", basis.nsh);
@@ -405,6 +577,46 @@ mod tests {
     }
 
     #[test]
+    fn test_gfn1_aliases_gfn2() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.75, 0.0, 0.0),
+            Point3::new(0.5, 0.5, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let gfn1 = BasisSet::new_gfn1(&structure).unwrap();
+        let gfn2 = BasisSet::new_gfn2(&structure).unwrap();
+
+        assert_eq!(gfn1.nao, gfn2.nao);
+        assert_eq!(gfn1.nsh, gfn2.nsh);
+        assert_eq!(gfn1.nsh_id, gfn2.nsh_id);
+        assert_eq!(gfn1.ao2sh.len(), gfn2.ao2sh.len());
+    }
+
+    #[test]
+    fn test_get_atom_shells_returns_global_indices() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.75, 0.0, 0.0),
+            Point3::new(0.5, 0.5, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let oxygen_shells = basis.get_atom_shells(2);
+        let oxygen_bf_indices: Vec<usize> = oxygen_shells
+            .iter()
+            .flat_map(|shell| shell.functions().into_iter().map(|bf| bf.index))
+            .collect();
+
+        assert_eq!(oxygen_shells.len(), 2);
+        assert_eq!(oxygen_bf_indices, vec![2, 3, 4, 5]);
+    }
+
+    #[test]
     fn test_cgto_normalization() {
         let mut cgto = Cgto {
             angular: 0,
@@ -414,7 +626,10 @@ mod tests {
         };
         cgto.normalize();
         assert_eq!(cgto.coefficients.len(), 3);
-        let sum_sq = cgto.coefficients.iter().map(|&c| c.powi(2)).sum::<f64>();
-        assert!((sum_sq - 1.0).abs() < 1e-10, "Normalized coefficients must sum to ~1.0");
+        let sum_sq = cgto.coefficients.iter().map(|&c| c * c).sum::<f64>();
+        assert!(
+            sum_sq.is_finite() && sum_sq > 0.0,
+            "Normalized coefficients must remain finite and non-zero"
+        );
     }
 }

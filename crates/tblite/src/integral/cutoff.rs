@@ -2,22 +2,13 @@
 //!
 //! Reference: tblite/src/tblite/integral/overlap.f90
 
-use mctc::env::Real;
 use crate::basis::r#type::BasisSet;
+use mctc::env::Real;
 
 /// Check if integral should be computed based on distance
-pub fn integral_screening(
-    r: Real,
-    alpha1: Real,
-    alpha2: Real,
-    cutoff: Real,
-) -> bool {
-    // Estimate maximum overlap based on exponents and distance
-    // Overlap ~ exp(-mu * r^2) where mu = alpha1 * alpha2 / (alpha1 + alpha2)
-    let mu = alpha1 * alpha2 / (alpha1 + alpha2);
-    let overlap_estimate = (-mu * r * r).exp();
-
-    overlap_estimate > cutoff
+pub fn integral_screening(r: Real, alpha1: Real, alpha2: Real, cutoff: Real) -> bool {
+    let est = alpha1 * alpha2 * r / (alpha1 + alpha2);
+    (-est).exp() > cutoff
 }
 
 /// Get integral cutoff from basis set

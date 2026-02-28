@@ -1,7 +1,7 @@
-use mctc::io::Structure;
-use ndarray::Array2;
 use crate::container::ContainerCache;
 use mctc::env::Real;
+use mctc::io::Structure;
+use ndarray::Array2;
 
 /// Trait for classical corrections (halogen, hydrogen bonding, etc.)
 pub trait ClassicalType {

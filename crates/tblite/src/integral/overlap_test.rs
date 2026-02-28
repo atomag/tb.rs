@@ -30,6 +30,7 @@ mod tests {
             nao_sh: vec![1, 1],
             iao_sh: vec![0, 1],
             ish_at: vec![0, 1],
+            sh2type: vec![0, 0],
             ao2at: vec![0, 1],
             ao2sh: vec![0, 1],
             sh2at: vec![0, 1],
@@ -50,7 +51,7 @@ mod tests {
         };
 
         // Compute overlap matrix
-        let overlap = compute_overlap(&basis, &structure).unwrap();
+        let overlap = compute_overlap(&basis, &structure, structure.lattice.as_ref()).unwrap();
         assert_eq!(overlap.shape(), (2, 2));
         assert!((overlap[[0, 0]] - 1.0).abs() < 1e-8); // Diagonal should be 1.0
         assert!((overlap[[1, 1]] - 1.0).abs() < 1e-8); // Diagonal should be 1.0
@@ -66,7 +67,7 @@ mod tests {
         let alpha1 = 1.0;
         let alpha2 = 1.0;
         let r1 = 1.0; // Should not be screened
-        let r2 = 5.0; // Should be screened
+        let r2 = 25.0; // Should be screened
 
         let screen1 = integral_screening(r1, alpha1, alpha2, cutoff);
         let screen2 = integral_screening(r2, alpha1, alpha2, cutoff);

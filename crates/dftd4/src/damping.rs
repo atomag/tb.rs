@@ -92,6 +92,28 @@ pub fn bj_damping_factor(r: f64, r0: f64, a1: f64, a2: f64, order: u8) -> f64 {
     r_n / (r_n + r0_n)
 }
 
+/// Compute derivative of Becke-Johnson rational damping factor with respect to distance
+///
+/// # Arguments
+///
+/// * `r` - Interatomic distance
+/// * `r0` - Damping reference distance
+/// * `a1` - First damping parameter
+/// * `a2` - Second damping parameter
+/// * `order` - Dispersion order (6 for C6, 8 for C8)
+///
+/// # Returns
+///
+/// Derivative of damping factor with respect to r
+pub fn bj_damping_factor_deriv(r: f64, r0: f64, a1: f64, a2: f64, order: u8) -> f64 {
+    let n = order as i32;
+    let r0_damp = a1 * r0 + a2;
+    let r_n = r.powi(n);
+    let r0_n = r0_damp.powi(n);
+    let denom = r_n + r0_n;
+    n as f64 * r.powi(n - 1) * r0_n / (denom * denom)
+}
+
 /// Compute damped C6 dispersion contribution
 ///
 /// # Arguments

@@ -4,8 +4,9 @@
 //!
 //! This crate provides the DFT-D4 dispersion correction as used in tblite.
 
-pub mod damping;
 pub mod charges;
+pub mod damping;
+pub mod dispersion;
 pub mod model;
 pub mod ncoord;
 pub mod param;

@@ -2,10 +2,10 @@
 //!
 //! Reference: tblite/src/tblite/repulsion/*.f90
 
-pub mod r#type;
-pub mod effective;
 pub mod cutoff;
+pub mod effective;
+pub mod r#type;
 
-pub use r#type::RepulsionType;
+pub use cutoff::{schwartz_bound, screen_integral};
 pub use effective::EffectiveRepulsion;
-pub use cutoff::{screen_integral, schwartz_bound};
+pub use r#type::RepulsionType;

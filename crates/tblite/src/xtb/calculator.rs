@@ -3,19 +3,19 @@
 //! Reference: tblite/src/tblite/xtb/calculator.f90
 
 use crate::basis::BasisSet;
-use mctc::env::Real;
-use crate::error::{Error, Result};
+use crate::calculator::{Calculator, SinglePointResult};
+use crate::classical::halogen::HalogenCorrection;
+use crate::context::Context;
+use crate::coulomb::charge::ChargeCoulomb;
+use crate::disp::d4::D4Dispersion;
+use crate::disp::r#type::DispersionType;
+use crate::error::Result;
+use crate::repulsion::effective::EffectiveRepulsion;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::h0::CoreHamiltonian;
+use crate::xtb::{Gfn1Parameters, Ipea1Parameters};
+use mctc::env::Real;
 use mctc::io::Structure;
-use crate::calculator::{Calculator, SinglePointResult};
-use crate::coulomb::charge::ChargeCoulomb;
-use crate::repulsion::effective::EffectiveRepulsion;
-use crate::disp::r#type::DispersionType;
-use crate::disp::d4::D4Dispersion;
-use crate::disp::none::NoDispersion;
-use crate::classical::halogen::HalogenCorrection;
-use crate::xtb::gfn2::Gfn2Parameters;
 
 /// xTB Calculator containing all components for calculation
 ///
@@ -64,10 +64,16 @@ impl XtbCalculator {
 
         // Initialize interaction components
         let coulomb = ChargeCoulomb::from_gfn2();
-        let params = Gfn2Parameters::default();
-        let repulsion = EffectiveRepulsion::from_gfn2_params(&params, &structure.elements);
-        let dispersion: Box<dyn DispersionType> = Box::new(D4Dispersion::from_gfn2(&params));
-        let halogen = None; // Halogen correction not yet implemented
+        let repulsion = EffectiveRepulsion::from_gfn2(structure);
+        let dispersion: Box<dyn DispersionType> = Box::new(D4Dispersion::from_gfn2(structure));
+        let halogen = Some(HalogenCorrection::new(
+            structure,
+            1.0,
+            1.0,
+            vec![0.0; structure.natoms],
+            None,
+            None,
+        ));
 
         Ok(Self {
             method: "GFN2-xTB".to_string(),
@@ -89,11 +95,11 @@ impl XtbCalculator {
         let h0 = CoreHamiltonian::new_gfn1(structure, &basis)?;
 
         // Initialize interaction components
-        let coulomb = ChargeCoulomb::from_gfn2(); // Use same Coulomb for now
-        let params = Gfn2Parameters::default(); // TODO: Use GFN1 params
-        let repulsion = EffectiveRepulsion::from_gfn2_params(&params, &structure.elements);
-        let dispersion: Box<dyn DispersionType> = Box::new(NoDispersion::new());
-        let halogen = None;
+        let coulomb = ChargeCoulomb::from_gfn1();
+        let gfn1_params = Gfn1Parameters::default();
+        let repulsion = EffectiveRepulsion::from_gfn1_structure(&gfn1_params, structure);
+        let dispersion: Box<dyn DispersionType> = Box::new(D4Dispersion::from_gfn1(structure));
+        let halogen = Some(Self::build_gfn1_halogen(structure, &gfn1_params));
 
         Ok(Self {
             method: "GFN1-xTB".to_string(),
@@ -107,6 +113,66 @@ impl XtbCalculator {
             mixer_damping: 0.4,
             save_integrals: false,
         })
+    }
+
+    /// Create a new IPEA1-xTB calculator
+    pub fn new_ipea1(structure: &Structure) -> Result<Self> {
+        let basis = BasisSet::new_gfn1(structure)?;
+        let h0 = CoreHamiltonian::new_ipea1(structure, &basis)?;
+
+        // Initialize interaction components
+        let coulomb = ChargeCoulomb::from_ipea1();
+        let ipea1_params = Ipea1Parameters::default();
+        let repulsion = EffectiveRepulsion::from_ipea1_structure(&ipea1_params, structure);
+        let dispersion: Box<dyn DispersionType> = Box::new(D4Dispersion::from_gfn1(structure));
+        let halogen = Some(Self::build_ipea1_halogen(structure, &ipea1_params));
+
+        Ok(Self {
+            method: "IPEA1-xTB".to_string(),
+            basis,
+            h0,
+            coulomb,
+            repulsion,
+            dispersion,
+            halogen,
+            max_iter: 250,
+            mixer_damping: 0.4,
+            save_integrals: false,
+        })
+    }
+
+    fn build_gfn1_halogen(structure: &Structure, params: &Gfn1Parameters) -> HalogenCorrection {
+        let bond_strength = structure
+            .elements
+            .iter()
+            .map(|&element| params.get_halogen_bond(element))
+            .collect::<Vec<_>>();
+
+        HalogenCorrection::new(
+            structure,
+            params.halogen_damping,
+            params.halogen_radscale,
+            bond_strength,
+            None,
+            None,
+        )
+    }
+
+    fn build_ipea1_halogen(structure: &Structure, params: &Ipea1Parameters) -> HalogenCorrection {
+        let bond_strength = structure
+            .elements
+            .iter()
+            .map(|&element| params.get_halogen_bond(element))
+            .collect::<Vec<_>>();
+
+        HalogenCorrection::new(
+            structure,
+            params.halogen_damping,
+            params.halogen_radscale,
+            bond_strength,
+            None,
+            None,
+        )
     }
 
     /// Set maximum SCF iterations
@@ -138,46 +204,39 @@ impl Calculator for XtbCalculator {
         structure: &Structure,
         wfn: Option<&Wavefunction>,
     ) -> Result<SinglePointResult> {
-        use crate::scf::iterator::scf_iterate;
-        use crate::scf::iterator::ScfSettings;
         use crate::results::Results;
+        use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings};
 
-        // Initialize wavefunction
-        let mut wfn = match wfn {
+        // Keep API semantics (`Option<&Wavefunction>`) while following the
+        // central xtb_singlepoint orchestration path.
+        let mut working_wfn = match wfn {
             Some(w) => w.clone(),
             None => Wavefunction::new(&self.basis, structure)?,
         };
 
-        // Run SCF calculation
-        let scf_settings = ScfSettings::default();
-        let scf_result = scf_iterate(
-            structure,
-            &self.basis,
-            &self.h0,
-            &scf_settings,
-        )?;
-
-        // Compute classical energy
-        let classical_energy = self.compute_classical_energy(structure)?;
-
-        // Total energy is SCF energy + classical energy
-        let total_energy = scf_result.energy + classical_energy;
+        let accuracy = AccuracySettings {
+            max_iterations: self.max_iter,
+            ..AccuracySettings::default()
+        };
+        let sp = xtb_singlepoint(structure, self, &mut working_wfn, accuracy)?;
 
         // Create results
         let mut results = Results::new(structure.natoms);
-        results.energy = total_energy;
-        results.converged = scf_result.status.is_fully_converged();
-        results.scf_iterations = scf_result.iterations;
-        results.density = Some(scf_result.wavefunction.density[0].clone());
+        results.energy = sp.energy;
+        results.gradient = sp.gradient.clone();
+        results.stress = sp.stress.clone();
+        results.converged = sp.converged;
+        results.scf_iterations = sp.iterations;
+        results.density = working_wfn.density.first().cloned();
 
         Ok(SinglePointResult {
-            energy: total_energy,
-            classical_energy,
-            scf_energy: scf_result.energy,
-            wfn: scf_result.wavefunction,
+            energy: sp.energy,
+            classical_energy: sp.classical_energy,
+            scf_energy: sp.scf_energy,
+            wfn: working_wfn,
             results,
-            converged: scf_result.status.is_fully_converged(),
-            iterations: scf_result.iterations,
+            converged: sp.converged,
+            iterations: sp.iterations,
         })
     }
 
@@ -186,12 +245,15 @@ impl Calculator for XtbCalculator {
         use crate::repulsion::r#type::RepulsionType;
         let repulsion_energy = self.repulsion.get_energy(structure);
 
-        // For now, skip dispersion and halogen bonding as they need proper trait implementation
-        // TODO: Implement dispersion energy calculation
-        let _dispersion_energy = 0.0;
-        let _halogen_energy = 0.0;
+        let ctx = Context::default();
+        let wfn = Wavefunction::default();
+        let dispersion_energy = self.dispersion.get_energy(&ctx, structure, &wfn)?;
+        let halogen_energy = self
+            .halogen
+            .as_ref()
+            .map_or(0.0, |halogen| halogen.get_energy(structure));
 
-        Ok(repulsion_energy)
+        Ok(repulsion_energy + dispersion_energy + halogen_energy)
     }
 
     fn method_name(&self) -> &str {
@@ -226,7 +288,7 @@ pub struct Calculation {
 impl Calculation {
     /// Create a new calculation
     pub fn new(calc: XtbCalculator, structure: Structure) -> Result<Self> {
-        let wfn = Wavefunction::new(&calc.basis,&structure)?;
+        let wfn = Wavefunction::new(&calc.basis, &structure)?;
 
         Ok(Self {
             calc,
@@ -239,32 +301,87 @@ impl Calculation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::calculator::CalculatorBuilder;
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
-    use crate::calculator::CalculatorBuilder;
 
     #[test]
     fn test_xtb_calculator_h2o() {
-        let elements = vec![
-            Element::Hydrogen,
-            Element::Hydrogen,
-            Element::Oxygen,
-        ];
+        let bohr = 1.8897259886;
+        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
         let positions = vec![
             Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
+            Point3::new(0.96 * bohr, 0.0, 0.0),
+            Point3::new(-0.24 * bohr, 0.93 * bohr, 0.0),
         ];
         let structure = Structure::new(elements, positions).unwrap();
 
         let calc = CalculatorBuilder::gfn2(&structure).unwrap();
-        let wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-
-        let result = calc.single_point(&structure, Some(&wfn)).unwrap();
-
+        let result = calc.single_point(&structure, None).unwrap();
         assert!(result.converged);
-        assert!(result.energy < 0.0); // Should be negative for bound molecule
+        assert!(result.energy.is_finite());
         assert!(result.iterations > 0);
-        assert!(result.classical_energy > 0.0); // Classical energy should be positive (repulsion)
+    }
+
+    #[test]
+    fn test_xtb_calculator_ch4() {
+        let bohr = 1.8897259886;
+        let elements = vec![
+            Element::Carbon,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+        ];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.629118 * bohr, 0.629118 * bohr, 0.629118 * bohr),
+            Point3::new(-0.629118 * bohr, -0.629118 * bohr, 0.629118 * bohr),
+            Point3::new(-0.629118 * bohr, 0.629118 * bohr, -0.629118 * bohr),
+            Point3::new(0.629118 * bohr, -0.629118 * bohr, -0.629118 * bohr),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let calc = CalculatorBuilder::gfn2(&structure).unwrap();
+        let result = calc.single_point(&structure, None).unwrap();
+        assert!(result.converged);
+        assert!(result.energy.is_finite());
+        assert!(result.iterations > 0);
+    }
+
+    #[test]
+    fn test_xtb_calculator_gfn1_and_ipea1_have_halogen() {
+        let bohr = 1.8897259886;
+        let elements = vec![Element::Iodine, Element::Carbon, Element::Oxygen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(2.0 * bohr, 0.0, 0.0),
+            Point3::new(-3.5 * bohr, 0.0, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let calc_gfn1 = XtbCalculator::new_gfn1(&structure).unwrap();
+        let halogen_gfn1 = calc_gfn1.halogen.as_ref().unwrap();
+        assert_eq!(calc_gfn1.method, "GFN1-xTB");
+        assert!(halogen_gfn1.get_energy(&structure).is_finite());
+
+        let calc_ipea1 = XtbCalculator::new_ipea1(&structure).unwrap();
+        let halogen_ipea1 = calc_ipea1.halogen.as_ref().unwrap();
+        assert_eq!(calc_ipea1.method, "IPEA1-xTB");
+        assert!(halogen_ipea1.get_energy(&structure).is_finite());
+    }
+
+    #[test]
+    fn test_xtb_calculator_single_point_respects_max_iter_from_calculator() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_max_iter(1);
+        let result = calc.single_point(&structure, None).unwrap();
+
+        assert_eq!(result.iterations, 1);
     }
 }

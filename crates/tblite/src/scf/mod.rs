@@ -2,16 +2,16 @@
 //!
 //! Reference: tblite/src/tblite/scf/*.f90
 
-pub mod solver;
-pub mod mixer;
-pub mod potential;
-pub mod iterator;
 pub mod convergence;
 pub mod info;
+pub mod iterator;
+pub mod mixer;
+pub mod potential;
+pub mod solver;
 
-pub use solver::{solve_generalized_eigenvalue, check_orthonormality};
-pub use mixer::{Mixer, PulayMixer, LinearMixer};
-pub use potential::Potential;
-pub use iterator::{ScfSettings, ScfResult, scf_iterate};
-pub use convergence::{ConvergenceCriteria, ConvergenceStatus, check_convergence};
+pub use convergence::{check_convergence, ConvergenceCriteria, ConvergenceStatus};
 pub use info::ScfInfo;
+pub use iterator::{scf_iterate, ScfResult, ScfSettings};
+pub use mixer::{LinearMixer, Mixer, PulayMixer};
+pub use potential::Potential;
+pub use solver::{check_orthonormality, solve_generalized_eigenvalue};

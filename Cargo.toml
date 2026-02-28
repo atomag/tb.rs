@@ -3,6 +3,7 @@ members = [
     "crates/mctc",
     "crates/dftd4",
     "crates/tblite",
+    "crates/algebra",
     "app",
     "test_dispersion",
 ]
@@ -16,11 +17,9 @@ license = "Apache-2.0"
 repository = "https://github.com/grimme-lab/ctb.rs"
 
 [workspace.dependencies]
+algebra = { path = "crates/algebra" }
 # Linear algebra
 ndarray = { version = "0.16" }
-ndarray-linalg = "0.17"
-lapacke = "0.5"
-blas-src = { version = "0.10", features = ["openblas"] }
 
 # Numerical
 nalgebra = { version = "0.33", default-features = false, features = ["std"] }

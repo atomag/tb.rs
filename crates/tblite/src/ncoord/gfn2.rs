@@ -1,9 +1,9 @@
 use super::r#type::NCoordType;
-use mctc::io::Structure;
 use mctc::data::covalent_radius;
+use mctc::env::Real;
+use mctc::io::Structure;
 use mctc::ncoord::erf;
 use ndarray::Array3;
-use mctc::env::Real;
 
 /// GFN2 coordination number evaluator
 #[derive(Debug, Clone)]
@@ -90,10 +90,8 @@ mod tests {
     fn test_gfn2_cn_r_eq_rc() {
         // Test that CN is ~0.5 when r = rc
         let elements = vec![Element::Carbon, Element::Carbon];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(1.5, 0.0, 0.0),
-        ];
+        let rc = 2.0 * covalent_radius(Element::Carbon.atomic_number() as usize);
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(rc, 0.0, 0.0)];
         let structure = Structure::new(elements, positions).unwrap();
 
         let ncoord = Gfn2NCoord::new(&structure);

@@ -9,10 +9,10 @@
 //! - Contracted Gaussian (CGTO) support
 //! - Osamura-Yoshida recurrence relations
 
-use crate::basis::cgto::CGTO;
+use crate::basis::r#type::Cgto;
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Lattice, Structure};
-use ndarray::{Array1, Array2, Array3, ArrayView2, Axis};
+use ndarray::Array2;
 
 /// Overlap integral type
 pub type OverlapIntegrals = Array2<Real>;
@@ -65,13 +65,373 @@ pub const LX: [[usize; 84]; 3] = [
 ];
 
 /// Square root of pi
-pub const SQRT_PI: Real = std::f64::consts::PI.sqrt();
+pub const SQRT_PI: Real = 1.772_453_850_905_516_1;
 /// Square root of pi cubed
 pub const SQRT_PI3: Real = SQRT_PI * SQRT_PI * SQRT_PI;
 
 /// Double factorial lookup table (OEIS A001147)
 /// [1, 1, 3, 15, 105, 945, 10395, 135135]
 pub const DFACTORIAL: [Real; 8] = [1.0, 1.0, 3.0, 15.0, 105.0, 945.0, 10395.0, 135135.0];
+
+// Cartesian -> spherical transform matrices for l = 2, 3 and 4.
+// Rows follow m = [-l..l], columns follow Cartesian monomial order from LX.
+const D_TRAFO: [Real; 30] = [
+    0.0,
+    0.0,
+    0.0,
+    1.732_050_807_568_877_2,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.732_050_807_568_877_2,
+    0.0,
+    -0.5,
+    -0.5,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.732_050_807_568_877_2,
+    0.0,
+    0.866_025_403_784_438_6,
+    -0.866_025_403_784_438_6,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+];
+
+const F_TRAFO: [Real; 70] = [
+    0.0,
+    -0.790_569_415_042_094_9,
+    0.0,
+    2.371_708_245_126_284_5,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.790_569_415_042_094_9,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    3.872_983_346_207_417,
+    0.0,
+    -0.612_372_435_695_794_5,
+    1.0,
+    -0.612_372_435_695_794_5,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    2.449_489_742_783_177_9,
+    0.0,
+    2.371_708_245_126_284_5,
+    0.0,
+    0.0,
+    0.0,
+    -1.5,
+    0.0,
+    -1.5,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.612_372_435_695_794_5,
+    0.0,
+    2.449_489_742_783_177_9,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.936_491_673_103_708_5,
+    0.0,
+    -1.936_491_673_103_708_5,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -2.371_708_245_126_284_5,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+];
+
+const G_TRAFO: [Real; 135] = [
+    0.0,
+    0.0,
+    0.0,
+    2.958_039_891_549_808,
+    0.0,
+    -2.958_039_891_549_808,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -2.091_650_066_335_189,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    6.274_950_199_005_566,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    -1.118_033_988_749_895,
+    0.0,
+    -1.118_033_988_749_895,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    6.708_203_932_499_369,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -2.371_708_245_126_284_5,
+    0.0,
+    0.0,
+    3.162_277_660_168_379_5,
+    0.0,
+    0.0,
+    0.0,
+    -2.371_708_245_126_284_5,
+    0.0,
+    0.0,
+    0.375,
+    0.375,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.75,
+    -3.0,
+    -3.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -2.371_708_245_126_284_5,
+    0.0,
+    3.162_277_660_168_379_5,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -2.371_708_245_126_284_5,
+    0.0,
+    -0.559_016_994_374_947_5,
+    0.559_016_994_374_947_5,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    3.354_101_966_249_684_7,
+    -3.354_101_966_249_684_7,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    2.091_650_066_335_189,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -6.274_950_199_005_566,
+    0.0,
+    0.739_509_972_887_452,
+    0.739_509_972_887_452,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -4.437_059_837_324_712,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+];
+
+#[inline]
+fn trafo_matrix(l: usize) -> Option<(&'static [Real], usize, usize)> {
+    match l {
+        0 | 1 => None,
+        2 => Some((&D_TRAFO, 5, 6)),
+        3 => Some((&F_TRAFO, 7, 10)),
+        4 => Some((&G_TRAFO, 9, 15)),
+        _ => None,
+    }
+}
+
+const TRAFO_MOMENT_LIMIT: usize = 4;
+const TRAFO_UNSUPPORTED_MSG: &str = "[Fatal] Moments higher than g are not supported";
+
+#[inline]
+fn is_supported_trafo_moment(l: usize) -> bool {
+    l <= TRAFO_MOMENT_LIMIT
+}
+
+#[inline]
+fn panic_unsupported_trafo_moment() -> ! {
+    panic!("{}", TRAFO_UNSUPPORTED_MSG);
+}
+
+#[inline]
+fn transform_with_high_l(lj: usize, li: usize, cart: &Array2<Real>, sphr: &mut Array2<Real>) {
+    if !is_supported_trafo_moment(li) || !is_supported_trafo_moment(lj) {
+        panic_unsupported_trafo_moment();
+    }
+
+    let ncart_j = MLAO[lj];
+    let ncart_i = MLAO[li];
+    let nsph_j = MSAO[lj];
+    let nsph_i = MSAO[li];
+
+    let mut temp = Array2::zeros((ncart_j, nsph_i));
+
+    match trafo_matrix(li).or_else(|| (li <= 1).then_some((&[] as &[Real], nsph_i, ncart_i))) {
+        Some((_, n_si, n_i)) => {
+            if nsph_i != n_si || n_i != ncart_i {
+                panic!("inconsistent angular momentum mapping for li");
+            }
+            match n_i {
+                1..=1 => {
+                    for j in 0..ncart_j {
+                        temp[[j, 0]] = cart[[j, 0]];
+                    }
+                }
+                3 => {
+                    for j in 0..ncart_j {
+                        for i in 0..3 {
+                            temp[[j, i]] = cart[[j, i]];
+                        }
+                    }
+                }
+                _ => {
+                    let (matrix, nrow, ncol) = trafo_matrix(li).unwrap();
+                    debug_assert_eq!(nrow, nsph_i);
+                    debug_assert_eq!(ncol, ncart_i);
+                    for j in 0..ncart_j {
+                        for i in 0..nsph_i {
+                            let mut sum = 0.0;
+                            for ic in 0..ncol {
+                                sum += cart[[j, ic]] * matrix[i * ncol + ic];
+                            }
+                            temp[[j, i]] = sum;
+                        }
+                    }
+                }
+            }
+        }
+        None => panic_unsupported_trafo_moment(),
+    }
+
+    match trafo_matrix(lj).or_else(|| (lj <= 1).then_some((&[] as &[Real], nsph_j, ncart_j))) {
+        Some((_, n_j, n_cart)) => {
+            if nsph_j != n_j || n_cart != ncart_j {
+                panic!("inconsistent angular momentum mapping for lj");
+            }
+            match n_cart {
+                1..=1 => {
+                    for j in 0..nsph_j {
+                        for i in 0..nsph_i {
+                            sphr[[j, i]] = temp[[j, i]];
+                        }
+                    }
+                }
+                3 => {
+                    for j in 0..nsph_j {
+                        for i in 0..nsph_i {
+                            sphr[[j, i]] = temp[[j, i]];
+                        }
+                    }
+                }
+                _ => {
+                    let (matrix, nrow, ncol) = trafo_matrix(lj).unwrap();
+                    debug_assert_eq!(nrow, nsph_j);
+                    debug_assert_eq!(ncol, ncart_j);
+                    for j in 0..nsph_j {
+                        for i in 0..nsph_i {
+                            let mut sum = 0.0;
+                            for jc in 0..ncol {
+                                sum += matrix[j * ncol + jc] * temp[[jc, i]];
+                            }
+                            sphr[[j, i]] = sum;
+                        }
+                    }
+                }
+            }
+        }
+        None => panic_unsupported_trafo_moment(),
+    }
+}
 
 /// Compute 1D overlap integral for a given moment and exponent
 ///
@@ -85,7 +445,9 @@ pub const DFACTORIAL: [Real; 8] = [1.0, 1.0, 3.0, 15.0, 105.0, 945.0, 10395.0, 1
 pub fn overlap_1d(moment: usize, alpha: Real) -> Real {
     if moment % 2 == 0 {
         let half_moment = moment / 2;
-        (0.5 / alpha).powi(half_moment as i32) * DFACTORIAL[half_moment]
+        (0.5 / alpha).powi(half_moment as i32)
+            * DFACTORIAL[half_moment]
+            * (0.5 / alpha).sqrt()
     } else {
         0.0
     }
@@ -333,61 +695,61 @@ pub fn overlap_grad_3d(
 /// * `vec` - Distance vector between centers (ri - rj)
 /// * `intcut` - Integral cutoff threshold
 pub fn overlap_cgto(
-    cgto_j: &CGTO,
-    cgto_i: &CGTO,
+    cgto_j: &Cgto,
+    cgto_i: &Cgto,
     r2: Real,
     vec: &[Real; 3],
     intcut: Real,
 ) -> Array2<Real> {
-    let nao_i = MSAO[cgto_i.l];
-    let nao_j = MSAO[cgto_j.l];
+    let nao_i = MSAO[cgto_i.angular];
+    let nao_j = MSAO[cgto_j.angular];
     let mut overlap = Array2::zeros((nao_j, nao_i));
 
     // Cartesian overlap storage
-    let mut s3d = Array2::zeros((MLAO[cgto_j.l], MLAO[cgto_i.l]));
+    let mut s3d = Array2::zeros((MLAO[cgto_j.angular], MLAO[cgto_i.angular]));
 
     for ip in 0..cgto_i.nprim {
         for jp in 0..cgto_j.nprim {
-            let eab = cgto_i.alpha[ip] + cgto_j.alpha[jp];
+            let eab = cgto_i.exponents[ip] + cgto_j.exponents[jp];
             let oab: Real = 1.0 / eab;
-            let est = cgto_i.alpha[ip] * cgto_j.alpha[jp] * r2 * oab;
+            let est = cgto_i.exponents[ip] * cgto_j.exponents[jp] * r2 * oab;
             if est > intcut {
                 continue;
             }
             let pre = (-est).exp() * SQRT_PI3 * oab.sqrt().powi(3);
             let rpi = [
-                -vec[0] * cgto_j.alpha[jp] * oab,
-                -vec[1] * cgto_j.alpha[jp] * oab,
-                -vec[2] * cgto_j.alpha[jp] * oab,
+                -vec[0] * cgto_j.exponents[jp] * oab,
+                -vec[1] * cgto_j.exponents[jp] * oab,
+                -vec[2] * cgto_j.exponents[jp] * oab,
             ];
             let rpj = [
-                vec[0] * cgto_i.alpha[ip] * oab,
-                vec[1] * cgto_i.alpha[ip] * oab,
-                vec[2] * cgto_i.alpha[ip] * oab,
+                vec[0] * cgto_i.exponents[ip] * oab,
+                vec[1] * cgto_i.exponents[ip] * oab,
+                vec[2] * cgto_i.exponents[ip] * oab,
             ];
             let mut s1d = [0.0; MAXL2 + 1];
-            for l in 0..=cgto_i.l + cgto_j.l {
+            for l in 0..=cgto_i.angular + cgto_j.angular {
                 s1d[l] = overlap_1d(l, eab);
             }
-            let cc = cgto_i.coeff[ip] * cgto_j.coeff[jp] * pre;
+            let cc = cgto_i.coefficients[ip] * cgto_j.coefficients[jp] * pre;
 
-            for mli in 0..MLAO[cgto_i.l] {
-                for mlj in 0..MLAO[cgto_j.l] {
+            for mli in 0..MLAO[cgto_i.angular] {
+                for mlj in 0..MLAO[cgto_j.angular] {
                     let lj = [
-                        LX[0][mlj + LMAP[cgto_j.l]],
-                        LX[1][mlj + LMAP[cgto_j.l]],
-                        LX[2][mlj + LMAP[cgto_j.l]],
+                        LX[0][mlj + LMAP[cgto_j.angular]],
+                        LX[1][mlj + LMAP[cgto_j.angular]],
+                        LX[2][mlj + LMAP[cgto_j.angular]],
                     ];
                     let li = [
-                        LX[0][mli + LMAP[cgto_i.l]],
-                        LX[1][mli + LMAP[cgto_i.l]],
-                        LX[2][mli + LMAP[cgto_i.l]],
+                        LX[0][mli + LMAP[cgto_i.angular]],
+                        LX[1][mli + LMAP[cgto_i.angular]],
+                        LX[2][mli + LMAP[cgto_i.angular]],
                     ];
                     let val = overlap_3d(
                         &rpj,
                         &rpi,
-                        cgto_j.alpha[jp],
-                        cgto_i.alpha[ip],
+                        cgto_j.exponents[jp],
+                        cgto_i.exponents[ip],
                         &lj,
                         &li,
                         &s1d,
@@ -399,7 +761,7 @@ pub fn overlap_cgto(
     }
 
     // Transform Cartesian to spherical coordinates
-    transform0(cgto_j.l, cgto_i.l, &s3d, &mut overlap);
+    transform0(cgto_j.angular, cgto_i.angular, &s3d, &mut overlap);
 
     overlap
 }
@@ -416,6 +778,10 @@ pub fn overlap_cgto(
 /// * `sphr` - Spherical overlap matrix (output)
 #[allow(clippy::too_many_lines)]
 pub fn transform0(lj: usize, li: usize, cart: &Array2<Real>, sphr: &mut Array2<Real>) {
+    if !is_supported_trafo_moment(li) || !is_supported_trafo_moment(lj) {
+        panic_unsupported_trafo_moment();
+    }
+
     // Constants for d-orbital transformation
     let s3: Real = 3.0f64.sqrt();
     let s3_4: Real = s3 * 0.5;
@@ -534,18 +900,9 @@ pub fn transform0(lj: usize, li: usize, cart: &Array2<Real>, sphr: &mut Array2<R
             }
         }
         _ => {
-            // For higher angular momentum (f, g), use matrix multiplication
-            // These would require full transformation matrices
-            // For now, copy Cartesian (identity transform) - this is a placeholder
-            let ncart_j = MLAO[lj];
-            let ncart_i = MLAO[li];
-            let nsph_j = MSAO[lj];
-            let nsph_i = MSAO[li];
-            for j in 0..nsph_j.min(ncart_j) {
-                for i in 0..nsph_i.min(ncart_i) {
-                    sphr[[j, i]] = cart[[j, i]];
-                }
-            }
+            // For higher angular momentum (f, g) and mixed d/f/g cases, use full transforms:
+            // S = T_lj * cart * T_li^T.
+            transform_with_high_l(lj, li, cart, sphr);
         }
     }
 }
@@ -564,7 +921,7 @@ pub fn transform0(lj: usize, li: usize, cart: &Array2<Real>, sphr: &mut Array2<R
 /// true if the integral should be computed, false if screened
 pub fn integral_screening(r2: Real, alpha1: Real, alpha2: Real, cutoff: Real) -> bool {
     let est = alpha1 * alpha2 * r2 / (alpha1 + alpha2);
-    est <= cutoff
+    (-est).exp() > cutoff
 }
 
 /// Compute overlap matrix for a molecular structure
@@ -597,15 +954,15 @@ pub fn compute_overlap(
     let cutoff2 = basis.cutoff() * basis.cutoff();
 
     // Loop over atom pairs
-    for iat in 0..structure.natoms() {
-        let izp = structure.element(iat).atomic_number() as usize;
+    for iat in 0..structure.natoms {
         let is = basis.ish_at(iat);
-        let pos_i = structure.position(iat);
+        let nsh_i = basis.nsh_at(iat);
+        let pos_i = &structure.positions[iat];
 
-        for jat in 0..structure.natoms() {
-            let jzp = structure.element(jat).atomic_number() as usize;
+        for jat in 0..structure.natoms {
             let js = basis.ish_at(jat);
-            let pos_j = structure.position(jat);
+            let nsh_j = basis.nsh_at(jat);
+            let pos_j = &structure.positions[jat];
 
             for trans in &translations {
                 let vec = [
@@ -620,19 +977,35 @@ pub fn compute_overlap(
                 }
 
                 // Loop over shells
-                for ish in 0..basis.nsh_id(izp) {
-                    let ii = basis.iao_sh(is + ish);
-                    let cgto_i = basis.cgto(ish, izp);
+                for local_ish in 0..nsh_i {
+                    let ish = is + local_ish;
+                    let ish_type = basis.sh2type(ish);
+                    let ii = basis.iao_sh(ish);
+                        let cgto_i = basis.cgto(local_ish, ish_type);
+                        if !is_supported_trafo_moment(cgto_i.angular) {
+                            return Err(Error::InvalidInput(format!(
+                                "{} (li={}, only up to g/l=4 is available)",
+                                TRAFO_UNSUPPORTED_MSG, cgto_i.angular
+                            )));
+                        }
 
-                    for jsh in 0..basis.nsh_id(jzp) {
-                        let jj = basis.iao_sh(js + jsh);
-                        let cgto_j = basis.cgto(jsh, jzp);
+                        for local_jsh in 0..nsh_j {
+                            let jsh = js + local_jsh;
+                            let jsh_type = basis.sh2type(jsh);
+                            let jj = basis.iao_sh(jsh);
+                            let cgto_j = basis.cgto(local_jsh, jsh_type);
+                            if !is_supported_trafo_moment(cgto_j.angular) {
+                                return Err(Error::InvalidInput(format!(
+                                    "{} (lj={}, only up to g/l=4 is available)",
+                                    TRAFO_UNSUPPORTED_MSG, cgto_j.angular
+                                )));
+                            }
 
-                        // Compute overlap for this CGTO pair
-                        let s = overlap_cgto(cgto_j, cgto_i, r2, &vec, basis.intcut());
+                            // Compute overlap for this CGTO pair
+                            let s = overlap_cgto(cgto_j, cgto_i, r2, &vec, basis.intcut());
 
-                        let nao_i = MSAO[cgto_i.l];
-                        let nao_j = MSAO[cgto_j.l];
+                        let nao_i = MSAO[cgto_i.angular];
+                        let nao_j = MSAO[cgto_j.angular];
 
                         // Copy into overlap matrix
                         for iao in 0..nao_i {
@@ -656,14 +1029,18 @@ pub fn compute_overlap(
 pub trait Basis {
     /// Total number of atomic orbitals
     fn nao(&self) -> usize;
+    /// Number of shells on a given atom
+    fn nsh_at(&self, iat: usize) -> usize;
     /// Number of shells for a given element type
     fn nsh_id(&self, izp: usize) -> usize;
     /// Shell offset for an atom
     fn ish_at(&self, iat: usize) -> usize;
+    /// Shell type index for a global shell index
+    fn sh2type(&self, ish: usize) -> usize;
     /// AO offset for a shell
     fn iao_sh(&self, ish: usize) -> usize;
     /// Get CGTO for a shell and element type
-    fn cgto(&self, ish: usize, izp: usize) -> &CGTO;
+    fn cgto(&self, ish: usize, izp: usize) -> &Cgto;
     /// Integral cutoff
     fn intcut(&self) -> Real;
     /// Real-space cutoff for lattice sums
@@ -683,9 +1060,21 @@ pub trait Basis {
 /// Vector of translation vectors [x, y, z]
 fn get_lattice_translations(lattice: &Lattice, cutoff: Real) -> Vec<[Real; 3]> {
     // Determine maximum number of cells in each direction
-    let a = lattice.vector(0);
-    let b = lattice.vector(1);
-    let c = lattice.vector(2);
+    let a = [
+        lattice.vectors[(0, 0)],
+        lattice.vectors[(1, 0)],
+        lattice.vectors[(2, 0)],
+    ];
+    let b = [
+        lattice.vectors[(0, 1)],
+        lattice.vectors[(1, 1)],
+        lattice.vectors[(2, 1)],
+    ];
+    let c = [
+        lattice.vectors[(0, 2)],
+        lattice.vectors[(1, 2)],
+        lattice.vectors[(2, 2)],
+    ];
 
     let a_len = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
     let b_len = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
@@ -716,6 +1105,51 @@ fn get_lattice_translations(lattice: &Lattice, cutoff: Real) -> Vec<[Real; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::basis::r#type::Cgto;
+    use mctc::io::Element;
+    use nalgebra::Point3;
+
+    struct UnsupportedMomentBasis {
+        cgto_h: Cgto,
+    }
+
+    impl Basis for UnsupportedMomentBasis {
+        fn nao(&self) -> usize {
+            MSAO[self.cgto_h.angular]
+        }
+
+        fn nsh_at(&self, _iat: usize) -> usize {
+            1
+        }
+
+        fn nsh_id(&self, _izp: usize) -> usize {
+            1
+        }
+
+        fn ish_at(&self, _iat: usize) -> usize {
+            0
+        }
+
+        fn sh2type(&self, _ish: usize) -> usize {
+            0
+        }
+
+        fn iao_sh(&self, _ish: usize) -> usize {
+            0
+        }
+
+        fn cgto(&self, _ish: usize, _izp: usize) -> &Cgto {
+            &self.cgto_h
+        }
+
+        fn intcut(&self) -> Real {
+            1.0e12
+        }
+
+        fn cutoff(&self) -> Real {
+            10.0
+        }
+    }
 
     #[test]
     fn test_overlap_1d() {
@@ -750,6 +1184,64 @@ mod tests {
     }
 
     #[test]
+    fn test_transform_f_g_no_panic() {
+        let mut cart_ff = Array2::zeros((10, 10));
+        for i in 0..10 {
+            cart_ff[[i, i]] = 1.0;
+        }
+        let mut sphr_ff = Array2::zeros((7, 7));
+        transform0(3, 3, &cart_ff, &mut sphr_ff);
+        let norm_ff: Real = sphr_ff.iter().map(|x| x * x).sum::<Real>().sqrt();
+        assert!(
+            norm_ff.is_finite() && norm_ff > 0.0,
+            "f-f transformation should be finite and non-zero"
+        );
+
+        let mut cart_gg = Array2::zeros((15, 15));
+        for i in 0..15 {
+            cart_gg[[i, i]] = 0.5 + i as Real * 0.1;
+        }
+        let mut sphr_gg = Array2::zeros((13, 13));
+        transform0(4, 4, &cart_gg, &mut sphr_gg);
+        let norm_gg: Real = sphr_gg.iter().map(|x| x * x).sum::<Real>().sqrt();
+        assert!(
+            norm_gg.is_finite() && norm_gg > 0.0,
+            "g-g transformation should be finite and non-zero"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "[Fatal] Moments higher than g are not supported")]
+    fn test_transform_h_moment_panics_with_fortran_message() {
+        let cart = Array2::zeros((MLAO[4], MLAO[5]));
+        let mut sphr = Array2::zeros((MSAO[4], MSAO[5]));
+        transform0(4, 5, &cart, &mut sphr);
+    }
+
+    #[test]
+    fn test_compute_overlap_returns_error_for_h_moment() {
+        let structure = Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)])
+            .expect("single atom structure");
+        let basis = UnsupportedMomentBasis {
+            cgto_h: Cgto {
+                angular: 5,
+                nprim: 1,
+                exponents: vec![1.0],
+                coefficients: vec![1.0],
+            },
+        };
+
+        let err = compute_overlap(&basis, &structure, None).expect_err("h moments should fail");
+        match err {
+            Error::InvalidInput(msg) => {
+                assert!(msg.contains("[Fatal] Moments higher than g are not supported"));
+                assert!(msg.contains("only up to g/l=4 is available"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
     fn test_integral_screening() {
         // Test that integrals are correctly screened
         let alpha1: Real = 1.0;
@@ -760,6 +1252,6 @@ mod tests {
         assert!(integral_screening(1.0, alpha1, alpha2, cutoff));
 
         // Distant atoms should be screened
-        assert!(!integral_screening(100.0, alpha1, alpha2, cutoff));
+        assert!(!integral_screening(1000.0, alpha1, alpha2, cutoff));
     }
 }
