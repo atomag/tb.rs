@@ -313,3 +313,218 @@ SECTION 9: REMAINING UNTRANSLATED FEATURES
 - [ ] `crates/tblite/src/basis/ortho.rs`
 - [ ] Original Fortran: `basis/ortho.f90`
 - [ ] Rust implementation: not present
+
+================================================================================
+SECTION 0.b: DETAILED IMPLEMENTATION PLANS FOR FIXING CRITICAL SIMPLIFICATIONS
+================================================================================
+
+This section provides day-by-day implementation plans for each simplification fix.
+
+## FIX #1: D4 Dispersion Charge-Dependence and Self-Consistency
+**Estimated Time:** 5 working days  
+**Priority:** CRITICAL  
+**File:** `crates/tblite/src/disp/d4.rs`
+
+### Day 1: Add Cache Infrastructure
+- [ ] Add `D4Cache` struct with fields: cn (Vec<Real>), dcndr, dcndL (Array3<Real>)
+- [ ] Implement D4Cache::new(natoms) constructor
+- [ ] Implement `update()` method:
+  * Calculate coordination numbers using the call: get_coordination_number
+  * Calculate dCN/dr and dCN/dL derivatives
+  * Fill cache fields
+
+### Day 2: Implement Charge Weighting
+- [ ] Add method `weight_references_charge(structure, charges, include_derivatives)`
+- [ ] Formula for each reference atom: w_ref = C6_ref * exp(-alpha * q_i²)
+- [ ] Fill gwvec array: gwvec[iref, iat] = w_ref * charge_weight
+- [ ] If include_derivatives, fill dgwdq: dgwdq[iref, iat] = -2 * alpha * q_i * gwvec[iref, iat]
+- [ ] Tests: `test_weight_references_h2_different_charges()`
+
+### Day 3: Implement Dispersion Matrix
+- [ ] Add method `get_dispersion_matrix(structure, lattice_points, cutoff)`
+- [ ] Dimensions: dispmat[mref, nat, mref, nat]
+- [ ] For each atom pair (iat, jat):
+  * Get r4r2 = <r^4> / <r^2> for pair: rrj = 3 * r_ri * r_rj
+  * Get damping radius: r0_ij = a1 * sqrt(rrj) + a2
+  * For each translation:
+    - Calculate pair energy: edisp = s6 * t6 + s8 * rri * rj * t8
+    - t6 = 1 / (r^6 + r0_ij^6), t8 = rrj / (r^8 + r0_ij^8)
+  - Fill dispmat for all reference combinations
+- [ ] Tests: `test_dispersion_matrix_construction()`
+
+### Day 4: Implement Self-Consistent Energy
+- [ ] Add method `calculate_self_consistent_energy(nat)`
+- [ ] Matrix-vector: vvec = 0.5 * dispmat * gwvec
+- [ ] Elementwise: vvec *= gwvec
+- [ ] Energy = sum_i,j vvec[i,j]
+- [ ] Modify `get_energy()` to use self-consistent calculation
+- [ ] Integrate with SCF: update charges after each iteration
+- [ ] Tests: `test_self_consistent_scf_convergence()`
+
+### Day 5: Implement Gradient with CN Chain
+- [ ] Modify `get_gradient()` to use analytical calculation:
+  - Calculate dE/dCN and dE/dq from weight_references
+  - Call get_dispersion2() for gradients
+  - Add CN chain rule: gradient += dE/dCN * dCN/dr
+- [ ] Tests: `test_gradient_cn_derivative_chain()`
+
+## FIX #2: Coulomb Ewald Summation and Hubbard Parameters
+**Estimated Time:** 5.5 working days  
+**Priority:** CRITICAL  
+**Files:** `crates/tblite/src/coulomb/ewald.rs` (new), `crates/tblite/src/coulomb/effective.rs`
+
+### Day 1-2: Implement Ewald Summation (2 days)
+- [ ] Create `crates/tblite/src/coulomb/ewald.rs`
+- [ ] Add `EwaldSummation` struct:
+  * fields: alpha, cutoff_real, cutoff_recip, lattice, volume
+  * methods: new(lattice, alpha), energy(gradient), gradient(forces/self_correction)
+- [ ] Implement `get_direct_sum()`: sum over pairs, use erf damping, exclude self
+- [ ] Implement `get_reciprocal_sum()`: generate k-vectors, |S_k|^2, sum contributions
+- [ ] Implement `get_self_energy()`: - alpha/sqrt(pi) * sum(q_i^2)
+- [ ] Implement `gradient()`:
+  * Direct space: dE/dr = q_i q_j * [erfc(ar)/r^3 - 2*a/r^2 * erf(ar)/r] * r
+  * Reciprocal space: k vectors
+- [ ] Tests: `test_ewald_convergence()`, `test_ewald_vs_direct()`
+
+### Day 3: Add 4D Hubbard Array (1 day)
+- [ ] Update `EffectiveCoulomb` struct:
+  * Add `hubbard: Array4<Real>` for [mshell, mshell, mol%nid, mol%nid]
+  * Add `gexp: Real` for Coulomb kernel exponent
+  * Add `rcut: Real` for long-range cutoff
+- [ ] Implement `new_effective_coulomb()` that fills Hubbard array:
+  * For each element pair (i, j): hubbard[j,isp,i] = geometric_mean(hubb_ii, hubbard_jj)
+  * Fill shell dimension: hubbard[msh_i, msh_j, j, i, j]
+- [ ] Tests: `test_hubbard_4d_array()`, `test_hubbard_values()`
+
+### Day 4: Add Averaging Functions (0.5 day)
+- [ ] Add functions to coulomb module:
+  * `fn harmonic_average(gi, gj: Real) -> Real`
+  * `fn arithmetic_average(gi, gj: Real) -> Real`
+  * `fn geometric_average(gi, gj: Real) -> Real`
+- [ ] Update Coulomb construction to use averaging (default: harmonic)
+- [ ] Tests: `test_averaging_functions()`
+
+### Day 5: Integrate with get_coulomb_matrix (1 day)
+- [ ] Implement `get_coulomb_matrix(structure, wfn)` using 4D Hubbard array:
+  * For each shell pair (si, sj):
+    * Get Hubbard: hubbard(s_i_shell, s_j_shell, i_type, j_type)
+    * Calculate gamma = 1/sqrt(r² + (J_ij/g)²) * smooth_cutoff(r/rcut)
+    * Fill Coulomb matrix element amat[[si, sj]] += gamma
+  * Add support for periodic systems (Ewald not yet in this fix)
+- [ ] Tests: `test_coulomb_matrix_element-wise()`
+
+## FIX #3: Coulomb/Multipole - CN-Dependent Radii and Kernels
+**Estimated Time:** 3.5 working days  
+**Priority:** HIGH  
+**File:** `crates/tblite/src/coulomb/multipole.rs`
+
+### Day 1: Add Full Damping Parameters (0.5 day)
+- [ ] Update `MultipoleCoulomb` struct:
+  * Replace `damp: f64` with `kdmp3: f64`, `kdmp5: f64`
+  * Add `dkernel: Array1<Real>`, `qkernel: Array1<Real>` for on-site XC kernels
+  * Add `shift: Real`, `kexp: Real`, `rmax: Real`, `rad: Array1<Real>`
+  * Add `valence_cn: Array1<Real>`, `ncoord: Option<GfnCoordinationType>`
+- [ ] Tests: `test_dual_damping_parameters()`
+
+### Day 2: Implement CN-Dependent Radii (1 day)
+- [ ] Add `update_radii(&mut self, mol)`:
+  * Calculate valence CN using ncoord
+  * For each atom: r_iCN = r0 * (CN_i/CN_ref)^kexp + shift
+  * Clamp to rmax, minimum 0.1
+- [ ] Add `get_base_radius(element)` returning element-specific base radius
+- [ ] Tests: `test_cn_dependent_radii()`, `test_radii_h2o_system()`
+
+### Day 3: Implement On-Site Kernels (1 day)
+- [ ] Add `update_kernels(&mut self, wfn, mol)`:
+  * Calculate C5-like charge correction from element type and charge
+  * dkernel[iat] = base_dkernel * (1.0 - |charge|*0.1)
+  * qkernel[iat] = base_qkernel * (1.0 - |charge|*0.1)
+- [ ] Add `on_site_dipole_xc(dipole_mag, dipole)` returning sum dkernel[iat] * |d_i|²
+- [ ] Add `on_site_quadrupole_xc(quad)` returning sum qkernel[iat] * |Q_i|²
+- [ ] Tests: `test_on_site_kernels()`, `test_kernel_charge_dependence()`
+
+### Day 3.5: Implement Dual Damping Function (0.5 day)
+- [ ] Implement `dual_damping_function(iat, jat, r)` returning damping:
+  * Get rad_i and rad_j, calculate rad_mean = (rad_i * rad_j)^0.5
+  * Calculate normalized distance: r_norm = r / rad_mean
+  * For 1/r³ terms: damping = 1 - exp(-kdmp5 * r_norm) * (1 + kdmp5 * r_norm)
+  * For 1/r² terms: damping = 1 - exp(-kdmp3 * r_norm) * (1 + kdmp3*r_norm + 0.5*r_norm²)
+- [ ] Tests: `test_dual_damping_curves()`
+
+## FIX #4: Periodic Support - Wigner-Seitz Cell and Ewald Integration
+**Estimated Time:** 4 working days  
+**Priority:** CRITICAL  
+**Files:** `crates/tblite/src/wignerseitz.rs` (new), `crates/tblite/src/coulomb/ewald.rs` (extend)
+
+### Day 1: Implement Wigner-Seitz Cell Construction (2 days)
+- [ ] Create `crates/tblite/src/wignerseitz.rs`
+- [ ] Add `WignerSeitzCell` struct:
+  * fields: lattice, recip_lattice, volume, boundaries, neighbors
+  * boundary: `Plane { normal: Vector3<Real>, distance: Real }`
+- [ ] Implement `new_wignerseitz_cell(lattice)`:
+  * Generate boundary planes by bisecting lattice vectors to origin
+  * Build neighbor list
+- [ ] Implement `construct_boundaries()`:
+  * Generate lattice points within cutoff
+  * For each point: normal = point/2, distance = |point|/|normal|normal|
+  * Push to boundaries
+- [ ] Implement `build_neighbors()`: construct neighbor list with periodic images
+- [ ] Tests: `test_ws_boundary_planes()`, `test_ws_neighbor_list()`
+
+### Day 2: Minimum Image Convention (1 day)
+- [ ] Add `minimum_image(&self, r_vec)`:
+  * Generate all periodic images of r_vec (n cell in each direction)
+  * Find closest image to origin
+  * Return minimum distance image
+- [ ] Add `is_inside_cell(&self, point)`: check if point is inside all boundary planes
+- [ ] Tests: `test_minimum_image_convention()`
+
+### Day 3: Integrate with Ewald (1 day)
+- [ ] Update `ewald.rs` to use Wigner-Seitz:
+  * Add `with_wigner_seitz(lattice)` method
+  * Use WS volume instead of unit cell volume
+  - [ ] Update `get_ws_lattice_points(mol)` using WS cell boundaries
+- [ ] Tests: `test_ewald_with_ws(), `test_periodic_convergence()`
+
+## FIX #5: Hamiltonian Assembly - Distance Polynomial Verification
+**Estimated Time:** 1 working day  
+**Priority:** MEDIUM  
+**File:** `crates/tblite/src/xtb/h0.rs`
+
+### Day 1: Verify and Fix Distance Formula
+- [ ] Implement `get_distance_scaling(r2, rad_i, rad_j, shell_i, shell_j, type_i, type_j)`:
+  * Calculate: rr = (r^4)^(1/4) / (rad_i + rad_j)
+  * Calculate shpoly = (1 + h0%shpoly(i) * rr) * (1 + h0%shpoly(j) * rr)
+- [ ] Update `build_hamiltonian_with_distance_poly()` to call get_distance_scaling
+- [ ] Verify off-diagonal elements: hij = 0.5 * (ε_i + ε_j) * hscale * shpoly
+- [ ] Tests: `test_distance_polynomial_formula()`, `test_hamiltonian_offdiagonal()`
+
+## FIX #6: AdjacencyList - Translation Tracking
+**Estimated Time:** 1.5 working days  
+**Priority:** LOW-MEDIUM  
+**File:** `crates/tblite/src/adjlist.rs`
+
+### Day 1: Add Translation Tracking Data Structures (1 day)
+- [ ] Update `AdjacencyList` struct:
+  * Add `inl: Array1<usize` - offset index for flattening
+  * Add `nlat: Array1<usize>` - neighbor atom indices (flattened)
+  * Add `nltr: Array1<usize>` - translation vector indices (flattened)
+  * Add `translations: Vec<[Real; 3]>` - translation vectors
+  * Add `cutoff: Real` - cutoff radius
+- [ ] Implement `new(mol, cutoff)`:
+  * Generate translations via `generate_lattice_translations(lattice, cutoff)`
+  * Build all neighbors with translation tracking
+  * Construct inl offsets: inl[iat] = sum of neighbors for previous atoms
+  * Fill nlat, nltr arrays
+  * Tests: `test_adjacency_structure()`, `test_translation_indices()`
+
+### Day 1.5: Add Translation Access Methods (0.5 day)
+- [ ] Implement `neighbors_with_translations(iat)` returning (atom_index, translation_index)
+- [ ] Implement `get_translation(tr_idx)` to retrieve translation vector
+- [ ] Implement `all_neighbors(iat)` returning full neighbor list with translations
+- [ ] Update `neighbors()` and `are_neighbors()` to maintain backward compatibility
+- [ ] Tests: `test_translation_tracking()`, `test_periodic_neighbors()`
+
+================================================================================
+END OF SECTION 0.b
+================================================================================
