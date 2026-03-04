@@ -17,6 +17,7 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 thiserror.workspace = true
+anyhow.workspace = true
 tracing.workspace = true
 nalgebra.workspace = true
 libm.workspace = true

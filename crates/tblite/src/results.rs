@@ -32,6 +32,16 @@ pub struct Results {
     pub converged: bool,
     /// Number of SCF iterations
     pub scf_iterations: usize,
+    /// Solvation energy contribution (Hartree)
+    pub solvation_energy: Option<Real>,
+    /// Solvation model name
+    pub solvation_model: Option<String>,
+    /// Solvation state (electrostatic contribution)
+    pub solvation_energy_elec: Option<Real>,
+    /// Solvation state (CDS contribution)
+    pub solvation_energy_cds: Option<Real>,
+    /// Solvation state (CM5 contribution)
+    pub solvation_energy_cm5: Option<Real>,
 }
 
 impl Results {
@@ -50,6 +60,11 @@ impl Results {
             potential: None,
             converged: false,
             scf_iterations: 0,
+            solvation_energy: None,
+            solvation_model: None,
+            solvation_energy_elec: None,
+            solvation_energy_cds: None,
+            solvation_energy_cm5: None,
         }
     }
 
@@ -71,5 +86,22 @@ impl Results {
     /// Get HOMO-LUMO gap in eV
     pub fn gap_ev(&self) -> Option<Real> {
         self.homo_lumo_gap.map(|g| g * 27.211386245988)
+    }
+
+    /// Update results with solvation information
+    pub fn with_solvation(
+        mut self,
+        energy: Real,
+        model_name: String,
+        energy_elec: Option<Real>,
+        energy_cds: Option<Real>,
+        energy_cm5: Option<Real>,
+    ) -> Self {
+        self.solvation_energy = Some(energy);
+        self.solvation_model = Some(model_name);
+        self.solvation_energy_elec = energy_elec;
+        self.solvation_energy_cds = energy_cds;
+        self.solvation_energy_cm5 = energy_cm5;
+        self
     }
 }

@@ -5,10 +5,13 @@
 //! This module implements the GFN1-xTB, GFN2-xTB, and IPEA1-xTB
 //! parameterized tight-binding Hamiltonians.
 
+pub mod atomic_ref;
 pub mod calculator;
 pub mod gfn1;
 pub mod gfn2;
 pub mod gfn2_basis_data;
+pub mod gfn2_coulomb_data;
+pub mod gfn2_h0_data;
 pub mod h0;
 pub mod ipea1;
 pub mod param;

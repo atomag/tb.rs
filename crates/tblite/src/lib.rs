@@ -42,6 +42,9 @@ pub mod repulsion;
 pub mod blas;
 pub mod classical;
 
+// Solvation models
+pub mod solvation;
+
 // Additional utilities
 pub mod adjlist;
 pub mod api;
@@ -55,6 +58,7 @@ pub mod mesh;
 pub mod output;
 pub mod param;
 pub mod post_process;
+pub mod wignerseitz;
 
 // Public API
 pub use calculator::Calculator;

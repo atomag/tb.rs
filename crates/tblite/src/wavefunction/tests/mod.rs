@@ -152,8 +152,8 @@ fn test_spin_updown_magnet_roundtrip_2d() {
 
 #[test]
 fn test_mulliken_atomic_population_sum() {
-    let density = Array2::from_shape_vec((3, 3), vec![1.0, 0.1, 0.0, 0.1, 0.8, 0.0, 0.0, 0.0, 0.5])
-        .unwrap();
+    let density =
+        Array2::from_shape_vec((3, 3), vec![1.0, 0.1, 0.0, 0.1, 0.8, 0.0, 0.0, 0.0, 0.5]).unwrap();
     let overlap = Array2::eye(3);
     let ao_to_atom = vec![0, 0, 1];
 
@@ -271,7 +271,10 @@ fn test_save_wavefunction_json_restart_roundtrip() {
     assert_eq!(restart.elements, vec![1]);
     assert_eq!(restart.orbital_energies, vec![-0.7]);
     assert_eq!(restart.occupation_numbers, vec![1.0]);
-    assert_eq!(restart.unflatten_coefficients(), Array2::<f64>::eye(basis.nao()));
+    assert_eq!(
+        restart.unflatten_coefficients(),
+        Array2::<f64>::eye(basis.nao())
+    );
 }
 
 #[test]
@@ -354,8 +357,7 @@ fn test_mayer_bond_orders_rhf_matches_spin_channel_form() {
         get_mayer_bond_orders_by_spin(&[&density_alpha, &density_beta], &overlap, &ao_to_atom, 2)
             .unwrap();
     let bo_uhf =
-        get_mayer_bond_orders_uhf(&density_alpha, &density_beta, &overlap, &ao_to_atom, 2)
-            .unwrap();
+        get_mayer_bond_orders_uhf(&density_alpha, &density_beta, &overlap, &ao_to_atom, 2).unwrap();
 
     assert!((bo_rhf[[0, 1]] - bo_spin[[0, 1]]).abs() < 1e-12);
     assert!((bo_spin[[0, 1]] - bo_uhf[[0, 1]]).abs() < 1e-12);

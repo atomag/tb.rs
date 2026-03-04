@@ -27,6 +27,13 @@ impl CoordinateUnit {
     }
 }
 
+fn matrix_to_bohr(units: CoordinateUnit, matrix: Matrix3<Real>) -> Matrix3<Real> {
+    match units {
+        CoordinateUnit::Bohr => matrix,
+        CoordinateUnit::Angstrom => matrix * 1.889_725_988_6,
+    }
+}
+
 impl Default for CoordinateUnit {
     fn default() -> Self {
         Self::Angstrom
@@ -644,7 +651,7 @@ pub fn read_cif<R: io::Read>(reader: R, units: CoordinateUnit) -> Result<Structu
 
     let mut structure = read_points(elements, converted, units)?;
     if let Some(matrix) = lat_vec {
-        let lattice = Lattice::new(matrix);
+        let lattice = Lattice::new(matrix_to_bohr(units, matrix));
         structure = structure.with_lattice(lattice, PeriodicBoundary::Bulk);
     }
     Ok(structure)
@@ -870,7 +877,10 @@ pub fn read_poscar<R: io::Read>(reader: R, units: CoordinateUnit) -> Result<Stru
         vectors[2].y,
         vectors[2].z,
     ]);
-    Ok(structure.with_lattice(Lattice::new(lattice), PeriodicBoundary::Bulk))
+    Ok(structure.with_lattice(
+        Lattice::new(matrix_to_bohr(units, lattice)),
+        PeriodicBoundary::Bulk,
+    ))
 }
 
 /// Read a structure from an opened text reader using SDF format.
@@ -1241,7 +1251,10 @@ direct
         assert_eq!(structure.natoms, 2);
         assert_eq!(structure.elements[0].atomic_number(), 6);
         assert_eq!(structure.elements[1].atomic_number(), 1);
-        assert_eq!(structure.lattice.as_ref().unwrap().vectors[(0, 0)], 2.0);
+        assert!(
+            (structure.lattice.as_ref().unwrap().vectors[(0, 0)] - 2.0 * 1.889_725_988_6).abs()
+                < 1e-12
+        );
         assert_eq!(structure.periodic, PeriodicBoundary::Bulk);
         assert!((structure.positions[1].x - 1.889_725_988_6).abs() < 1e-12);
     }

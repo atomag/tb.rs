@@ -10,6 +10,5 @@ pub mod r#type;
 pub use d3::D3Dispersion;
 pub use d3::D3Parameters;
 pub use d4::D4Dispersion;
-pub use d4::D4Parameters;
 pub use none::NoDispersion;
 pub use r#type::DispersionType;

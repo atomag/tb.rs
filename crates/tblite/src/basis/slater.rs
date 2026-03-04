@@ -119,8 +119,8 @@ pub fn slater_to_gaussian(
 
         for (idx, coeff) in coefficients.iter_mut().enumerate() {
             let alpha = exponents[idx];
-            let factor =
-                (prefactor * alpha).powf(0.75) * (4.0 * alpha).powf(l as Real / 2.0) / norm.sqrt();
+            let factor = (prefactor * alpha).powf(0.75) * (4.0 * alpha).powf(l as Real / 2.0)
+                / DF_FACTORIAL[l].sqrt();
             *coeff *= factor;
         }
     }

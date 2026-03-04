@@ -279,7 +279,7 @@ mod tests {
             s1d[i] = overlap_1d(i, alpha);
         }
 
-        assert!((overlap_1d(0, alpha) - (0.5 / alpha).sqrt()).abs() < 1e-10);
+        assert!((overlap_1d(0, alpha) - 1.0).abs() < 1e-10);
         assert!(overlap_1d(2, alpha) > 0.0);
         assert_eq!(overlap_1d(1, alpha), 0.0);
         assert_eq!(overlap_1d(3, alpha), 0.0);

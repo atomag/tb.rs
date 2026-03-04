@@ -556,6 +556,12 @@ impl Element {
         }
     }
 
+    /// Get van der Waals radius (Bohr)
+    pub fn vdw_radius(self) -> Real {
+        use crate::data::vdw::vdw_radius;
+        vdw_radius(self.atomic_number() as usize)
+    }
+
     /// Get atomic mass in atomic units
     pub fn mass(self) -> Real {
         // From IUPAC data (simplified)

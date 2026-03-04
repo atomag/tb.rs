@@ -40,6 +40,10 @@ pub struct Wavefunction {
     // Multipole moments
     pub dpat: Vec<Array2<f64>>, // Atomic dipoles [3, nat] per spin
     pub qpat: Vec<Array2<f64>>, // Atomic quadrupoles [5, nat] per spin
+
+    // Energy-weighted density (X-matrix) for gradients and stress
+    // X_mu_nu = sum_i f_i * epsilon_i * C_mu_i * C_nu_i
+    pub xmat: Vec<Array2<f64>>, // Energy-weighted density per spin [nao, nao]
 }
 
 impl Default for Wavefunction {
@@ -65,6 +69,7 @@ impl Default for Wavefunction {
             dqshdL: vec![Array3::zeros((3, 1, 1))],
             dpat: vec![Array2::zeros((3, 1))],
             qpat: vec![Array2::zeros((5, 1))],
+            xmat: vec![Array2::zeros((1, 1))],
             ao_to_atom: Vec::new(),
             ao_to_shell: Vec::new(),
             atomic_numbers: vec![0.0],
@@ -109,6 +114,7 @@ impl Wavefunction {
 
             dpat: vec![Array2::zeros((3, nat))],
             qpat: vec![Array2::zeros((5, nat))],
+            xmat: vec![Array2::zeros((nao, nao))],
             ao_to_atom: basis.ao2at.clone(),
             ao_to_shell: basis.ao2sh.clone(),
             atomic_numbers,
@@ -148,6 +154,7 @@ impl Wavefunction {
         self.dqshdL = vec![Array3::zeros(self.dqshdL[0].dim()); self.nspin];
         self.dpat = vec![Array2::zeros(self.dpat[0].dim()); self.nspin];
         self.qpat = vec![Array2::zeros(self.qpat[0].dim()); self.nspin];
+        self.xmat = vec![Array2::zeros(self.xmat[0].dim()); self.nspin];
     }
 
     /// Check if wavefunction is initialized
@@ -172,6 +179,31 @@ impl Wavefunction {
             let nao = c.nrows();
             let diag_f = Array2::from_diag(&f);
             *p = c.dot(&diag_f).dot(&c.t());
+        }
+    }
+
+    /// Compute energy-weighted density matrix (X-matrix)
+    ///
+    /// X_mu_nu = sum_i f_i * epsilon_i * C_mu_i * C_nu_i
+    ///
+    /// This is used for gradient and stress tensor calculations.
+    pub fn update_energy_weighted_density(&mut self) {
+        for (ispin, (((c, f), e), x)) in self
+            .coeff
+            .iter()
+            .zip(&self.focc)
+            .zip(&self.emo)
+            .zip(&mut self.xmat)
+            .enumerate()
+        {
+            let nao = c.nrows();
+            // Create diagonal matrix of f_i * epsilon_i
+            let mut diag_fe = Array1::zeros(nao);
+            for i in 0..nao {
+                diag_fe[i] = f[i] * e[i];
+            }
+            let diag_fe_mat = Array2::from_diag(&diag_fe);
+            *x = c.dot(&diag_fe_mat).dot(&c.t());
         }
     }
 
@@ -210,7 +242,12 @@ impl Wavefunction {
                 .min(atomic_pop.len())
                 .min(self.atomic_numbers.len());
             for iat in 0..n_atom {
-                qat[iat] = self.atomic_numbers[iat] - atomic_pop[iat];
+                let ref_occ = if iat < self.n0at.len() && self.n0at[iat].is_finite() {
+                    self.n0at[iat]
+                } else {
+                    self.atomic_numbers[iat]
+                };
+                qat[iat] = ref_occ - atomic_pop[iat];
             }
             if n_atom < qat.len() {
                 for iat in n_atom..qat.len() {

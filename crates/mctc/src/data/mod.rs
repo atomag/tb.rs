@@ -2,6 +2,7 @@
 //!
 //! Reference: mctc-lib/src/mctc/data/*.f90
 
+pub mod atomicrad;
 pub mod covalent;
 pub mod covalent_full;
 pub mod en;
@@ -9,6 +10,7 @@ pub mod en_full;
 pub mod vdw;
 pub mod vdw_full;
 
+pub use atomicrad::ATOMIC_RADII;
 pub use covalent::COVALENT_RADII;
 pub use covalent_full::COVALENT_RADII as COVALENT_RADII_FULL;
 pub use en::PAULING_EN;
@@ -16,6 +18,7 @@ pub use en_full::PAULING_EN as PAULING_EN_FULL;
 pub use vdw::VDW_RADII;
 pub use vdw_full::VDW_RADII as VDW_RADII_FULL;
 
+pub use atomicrad::atomic_radius;
 pub use covalent::covalent_radius;
 pub use covalent_full::covalent_radius as covalent_radius_full;
 pub use en::pauling_en;

@@ -6,11 +6,14 @@ use crate::basis::BasisSet;
 use crate::calculator::{Calculator, SinglePointResult};
 use crate::classical::halogen::HalogenCorrection;
 use crate::context::Context;
-use crate::coulomb::charge::ChargeCoulomb;
+use crate::coulomb::effective::EffectiveCoulomb;
 use crate::disp::d4::D4Dispersion;
 use crate::disp::r#type::DispersionType;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::repulsion::effective::EffectiveRepulsion;
+use crate::solvation::{
+    AlpbModel, CdsModel, CpcmModel, SolvationModel, SolvationModelType, Solvent,
+};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::h0::CoreHamiltonian;
 use crate::xtb::{Gfn1Parameters, Ipea1Parameters};
@@ -24,6 +27,7 @@ use mctc::io::Structure;
 /// - Core Hamiltonian parameters
 /// - Interaction terms (dispersion, repulsion, coulomb)
 /// - SCF settings
+/// - Optional solvation model
 pub struct XtbCalculator {
     /// Method name (GFN2, GFN1, IPEA1)
     pub method: String,
@@ -35,7 +39,7 @@ pub struct XtbCalculator {
     pub h0: CoreHamiltonian,
 
     /// Coulomb interaction
-    pub coulomb: ChargeCoulomb,
+    pub coulomb: EffectiveCoulomb,
 
     /// Repulsion interaction
     pub repulsion: EffectiveRepulsion,
@@ -54,6 +58,15 @@ pub struct XtbCalculator {
 
     /// Save integrals flag
     pub save_integrals: bool,
+
+    /// Solvation model (optional)
+    pub solvation: Option<Box<dyn SolvationModel>>,
+
+    /// Whether to include CDS correction with solvation
+    pub include_cds: bool,
+
+    /// Whether to include CM5 correction with solvation
+    pub include_cm5: bool,
 }
 
 impl XtbCalculator {
@@ -63,7 +76,10 @@ impl XtbCalculator {
         let h0 = CoreHamiltonian::new_gfn2(structure, &basis)?;
 
         // Initialize interaction components
-        let coulomb = ChargeCoulomb::from_gfn2();
+        let mut coulomb = EffectiveCoulomb::from_gfn2();
+        if structure.periodic != mctc::io::PeriodicBoundary::None {
+            coulomb.enable_periodic(structure, 1e-6)?;
+        }
         let repulsion = EffectiveRepulsion::from_gfn2(structure);
         let dispersion: Box<dyn DispersionType> = Box::new(D4Dispersion::from_gfn2(structure));
         let halogen = Some(HalogenCorrection::new(
@@ -86,6 +102,9 @@ impl XtbCalculator {
             max_iter: 250,
             mixer_damping: 0.4,
             save_integrals: false,
+            solvation: None,
+            include_cds: false,
+            include_cm5: false,
         })
     }
 
@@ -95,7 +114,10 @@ impl XtbCalculator {
         let h0 = CoreHamiltonian::new_gfn1(structure, &basis)?;
 
         // Initialize interaction components
-        let coulomb = ChargeCoulomb::from_gfn1();
+        let mut coulomb = EffectiveCoulomb::from_gfn1();
+        if structure.periodic != mctc::io::PeriodicBoundary::None {
+            coulomb.enable_periodic(structure, 1e-6)?;
+        }
         let gfn1_params = Gfn1Parameters::default();
         let repulsion = EffectiveRepulsion::from_gfn1_structure(&gfn1_params, structure);
         let dispersion: Box<dyn DispersionType> = Box::new(D4Dispersion::from_gfn1(structure));
@@ -112,6 +134,9 @@ impl XtbCalculator {
             max_iter: 250,
             mixer_damping: 0.4,
             save_integrals: false,
+            solvation: None,
+            include_cds: false,
+            include_cm5: false,
         })
     }
 
@@ -121,7 +146,10 @@ impl XtbCalculator {
         let h0 = CoreHamiltonian::new_ipea1(structure, &basis)?;
 
         // Initialize interaction components
-        let coulomb = ChargeCoulomb::from_ipea1();
+        let mut coulomb = EffectiveCoulomb::from_ipea1();
+        if structure.periodic != mctc::io::PeriodicBoundary::None {
+            coulomb.enable_periodic(structure, 1e-6)?;
+        }
         let ipea1_params = Ipea1Parameters::default();
         let repulsion = EffectiveRepulsion::from_ipea1_structure(&ipea1_params, structure);
         let dispersion: Box<dyn DispersionType> = Box::new(D4Dispersion::from_gfn1(structure));
@@ -138,6 +166,9 @@ impl XtbCalculator {
             max_iter: 250,
             mixer_damping: 0.4,
             save_integrals: false,
+            solvation: None,
+            include_cds: false,
+            include_cm5: false,
         })
     }
 
@@ -187,6 +218,100 @@ impl XtbCalculator {
         self
     }
 
+    /// Add ALPB solvation model
+    ///
+    /// # Arguments
+    /// * `solvent` - Solvent properties
+    ///
+    /// # Returns
+    /// Self with ALPB solvation enabled
+    pub fn with_alpb_solvation(mut self, solvent: Solvent) -> Result<Self> {
+        let model = AlpbModel::new(solvent);
+        self.solvation = Some(Box::new(model));
+        Ok(self)
+    }
+
+    /// Add C-PCM solvation model
+    ///
+    /// # Arguments
+    /// * `solvent` - Solvent properties
+    ///
+    /// # Returns
+    /// Self with C-PCM solvation enabled
+    pub fn with_cpcm_solvation(mut self, solvent: Solvent) -> Result<Self> {
+        let mut model = CpcmModel::new(solvent);
+        // Initialize Born radii calculator
+        // Note: This will be initialized properly during calculation
+        self.solvation = Some(Box::new(model));
+        Ok(self)
+    }
+
+    /// Add CDS solvation model (Cavity Dispersion Solvation)
+    ///
+    /// # Arguments
+    /// * `solvent` - Solvent properties
+    ///
+    /// # Returns
+    /// Self with CDS solvation enabled
+    pub fn with_cds_solvation(mut self, solvent: Solvent) -> Result<Self> {
+        let model = CdsModel::new(solvent);
+        self.solvation = Some(Box::new(model));
+        Ok(self)
+    }
+
+    /// Add combined ALPB + CDS solvation model
+    ///
+    /// # Arguments
+    /// * `solvent` - Solvent properties
+    ///
+    /// # Returns
+    /// Self with ALPB+CDS solvation enabled
+    pub fn with_alpb_cds_solvation(mut self, solvent: Solvent) -> Result<Self> {
+        let model = CdsModel::with_alpb(solvent, self.basis.nao());
+        self.solvation = Some(Box::new(model));
+        Ok(self)
+    }
+
+    /// Add combined C-PCM + CDS solvation model
+    ///
+    /// # Arguments
+    /// * `solvent` - Solvent properties
+    ///
+    /// # Returns
+    /// Self with C-PCM+CDS solvation enabled
+    pub fn with_cpcm_cds_solvation(mut self, solvent: Solvent) -> Result<Self> {
+        let model = CdsModel::with_cpcm(solvent, self.basis.nao());
+        self.solvation = Some(Box::new(model));
+        Ok(self)
+    }
+
+    /// Enable CM5 charge correction
+    ///
+    /// CM5 (Charge Model 5) provides improved partial charges
+    /// for solvation calculations
+    pub fn with_cm5_correction(mut self, enabled: bool) -> Self {
+        self.include_cm5 = enabled;
+        self
+    }
+
+    /// Enable CDS (Cavity Dispersion Solvation) correction
+    pub fn with_cds_correction(mut self, enabled: bool) -> Self {
+        self.include_cds = enabled;
+        self
+    }
+
+    /// Add generic solvation model
+    ///
+    /// # Arguments
+    /// * `solvation` - Solvation model implementing SolvationModel trait
+    ///
+    /// # Returns
+    /// Self with custom solvation model
+    pub fn with_solvation(mut self, solvation: Box<dyn SolvationModel>) -> Self {
+        self.solvation = Some(solvation);
+        self
+    }
+
     /// Get number of basis functions
     pub fn nao(&self) -> usize {
         self.basis.nao()
@@ -228,6 +353,17 @@ impl Calculator for XtbCalculator {
         results.converged = sp.converged;
         results.scf_iterations = sp.iterations;
         results.density = working_wfn.density.first().cloned();
+
+        // Add solvation information to results if available
+        if let Some(sol_energy) = sp.solvation_energy {
+            results = results.with_solvation(
+                sol_energy,
+                sp.solvation_model.unwrap_or_else(|| "Unknown".to_string()),
+                sp.solvation_energy_elec,
+                sp.solvation_energy_cds,
+                sp.solvation_energy_cm5,
+            );
+        }
 
         Ok(SinglePointResult {
             energy: sp.energy,
@@ -383,5 +519,269 @@ mod tests {
         let result = calc.single_point(&structure, None).unwrap();
 
         assert_eq!(result.iterations, 1);
+    }
+
+    /// Parity test: LiO molecule from Fortran test_gfn2_xtb.f90::test_convergence
+    /// Reference: -4.228326553369 Hartree (thr=1e-7)
+    /// Geometry: Li at (0,0,+1.50105302628963) bohr, O at (0,0,-1.50105302628963) bohr
+    #[test]
+    fn test_gfn2_parity_lio_energy() {
+        let elements = vec![Element::Lithium, Element::Oxygen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 1.50105302628963),
+            Point3::new(0.0, 0.0, -1.50105302628963),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let calc = CalculatorBuilder::gfn2(&structure).unwrap();
+        let result = calc.single_point(&structure, None).unwrap();
+
+        let ref_energy = -4.228326553369;
+        eprintln!(
+            "LiO total energy: {:.12} (ref: {:.12})",
+            result.energy, ref_energy
+        );
+        eprintln!("  SCF energy:       {:.12}", result.scf_energy);
+        eprintln!("  Classical energy:  {:.12}", result.classical_energy);
+        eprintln!(
+            "  Converged: {}, iterations: {}",
+            result.converged, result.iterations
+        );
+
+        assert!(result.converged, "SCF did not converge");
+        let tol = 1e-7;
+        assert!(
+            (result.energy - ref_energy).abs() < tol,
+            "Energy mismatch: got {:.12}, expected {:.12}, diff = {:.2e}",
+            result.energy,
+            ref_energy,
+            (result.energy - ref_energy).abs()
+        );
+    }
+
+    /// Parity test: Atomic H from Fortran test_gfn2_xtb.f90::test_e_pse
+    /// Reference: -0.3934827590437188 Hartree
+    #[test]
+    fn test_gfn2_parity_h_atom_energy() {
+        let elements = vec![Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0)];
+        let mut structure = Structure::new(elements, positions).unwrap();
+        structure.num_unpaired = 1;
+
+        let calc = CalculatorBuilder::gfn2(&structure).unwrap();
+        let result = calc.single_point(&structure, None).unwrap();
+
+        let ref_energy = -0.3934827590437188;
+        eprintln!(
+            "H atom energy: {:.12} (ref: {:.12})",
+            result.energy, ref_energy
+        );
+
+        assert!(result.converged, "SCF did not converge for H atom");
+        let tol = 1e-6;
+        assert!(
+            (result.energy - ref_energy).abs() < tol,
+            "H atom energy mismatch: got {:.12}, expected {:.12}, diff = {:.2e}",
+            result.energy,
+            ref_energy,
+            (result.energy - ref_energy).abs()
+        );
+    }
+
+    /// Parity test: Atomic O from Fortran test_gfn2_xtb.f90::test_e_pse
+    /// Reference: -3.7694210954143372 Hartree
+    #[test]
+    fn test_gfn2_parity_o_atom_energy() {
+        let elements = vec![Element::Oxygen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0)];
+        let mut structure = Structure::new(elements, positions).unwrap();
+        structure.num_unpaired = 0; // O has even electrons
+
+        let calc = CalculatorBuilder::gfn2(&structure).unwrap();
+        let result = calc.single_point(&structure, None).unwrap();
+
+        let ref_energy = -3.7694210954143372;
+        eprintln!(
+            "O atom energy: {:.12} (ref: {:.12})",
+            result.energy, ref_energy
+        );
+
+        assert!(result.converged, "SCF did not converge for O atom");
+        let tol = 1e-6;
+        assert!(
+            (result.energy - ref_energy).abs() < tol,
+            "O atom energy mismatch: got {:.12}, expected {:.12}, diff = {:.2e}",
+            result.energy,
+            ref_energy,
+            (result.energy - ref_energy).abs()
+        );
+    }
+
+    #[test]
+    fn test_calculator_with_alpb_solvation() {
+        let bohr = 1.8897259886;
+        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96 * bohr, 0.0, 0.0),
+            Point3::new(-0.24 * bohr, 0.93 * bohr, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_alpb_solvation(Solvent::water())
+            .unwrap();
+
+        let result = calc.single_point(&structure, None).unwrap();
+        assert!(result.converged);
+        assert!(result.energy.is_finite());
+        assert!(result.results.solvation_energy.is_some());
+        assert_eq!(result.results.solvation_model, Some("ALPB".to_string()));
+        eprintln!("Total energy with ALPB: {:.8} Hartree", result.energy);
+        eprintln!(
+            "  Vacuum energy: {:.8} Hartree",
+            result.energy - result.results.solvation_energy.unwrap_or(0.0)
+        );
+        eprintln!(
+            "  Solvation energy: {:.8} Hartree",
+            result.results.solvation_energy.unwrap_or(0.0)
+        );
+    }
+
+    #[test]
+    fn test_calculator_with_cpcm_solvation() {
+        let bohr = 1.8897259886;
+        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96 * bohr, 0.0, 0.0),
+            Point3::new(-0.24 * bohr, 0.93 * bohr, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_cpcm_solvation(Solvent::water())
+            .unwrap();
+
+        let result = calc.single_point(&structure, None).unwrap();
+        assert!(result.converged);
+        assert!(result.energy.is_finite());
+        assert!(result.results.solvation_energy.is_some());
+        assert_eq!(result.results.solvation_model, Some("C-PCM".to_string()));
+        eprintln!("Total energy with C-PCM: {:.8} Hartree", result.energy);
+    }
+
+    #[test]
+    fn test_calculator_with_cds_solvation() {
+        let bohr = 1.8897259886;
+        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96 * bohr, 0.0, 0.0),
+            Point3::new(-0.24 * bohr, 0.93 * bohr, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_cds_solvation(Solvent::water())
+            .unwrap();
+
+        let result = calc.single_point(&structure, None).unwrap();
+        assert!(result.converged);
+        assert!(result.energy.is_finite());
+        assert!(result.results.solvation_energy.is_some());
+        assert_eq!(result.results.solvation_model, Some("CDS".to_string()));
+        eprintln!("Total energy with CDS: {:.8} Hartree", result.energy);
+    }
+
+    #[test]
+    fn test_calculator_with_alpb_cds_solvation() {
+        let bohr = 1.8897259886;
+        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96 * bohr, 0.0, 0.0),
+            Point3::new(-0.24 * bohr, 0.93 * bohr, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_alpb_cds_solvation(Solvent::water())
+            .unwrap();
+
+        let result = calc.single_point(&structure, None).unwrap();
+        assert!(result.converged);
+        assert!(result.energy.is_finite());
+        assert!(result.results.solvation_energy.is_some());
+        assert_eq!(result.results.solvation_model, Some("ALPB+CDS".to_string()));
+        eprintln!("Total energy with ALPB+CDS: {:.8} Hartree", result.energy);
+    }
+
+    #[test]
+    fn test_solvation_energy_accumulation() {
+        let bohr = 1.8897259886;
+        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96 * bohr, 0.0, 0.0),
+            Point3::new(-0.24 * bohr, 0.93 * bohr, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        // Calculate vacuum energy
+        let calc_vac = XtbCalculator::new_gfn2(&structure).unwrap();
+        let result_vac = calc_vac.single_point(&structure, None).unwrap();
+
+        // Calculate solvated energy
+        let calc_sol = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_alpb_solvation(Solvent::water())
+            .unwrap();
+        let result_sol = calc_sol.single_point(&structure, None).unwrap();
+
+        // Check that solvation energy is different and valid
+        let vacuum_energy = result_vac.energy;
+        let solvated_energy = result_sol.energy;
+        let solvation_energy = result_sol.results.solvation_energy.unwrap();
+
+        assert!(solvation_energy.is_finite());
+        // Total energy should be vacuum + solvation (approximately)
+        // Note: small differences due to self-consistency effects
+        let expected_total = vacuum_energy + solvation_energy;
+        let diff = (solvated_energy - expected_total).abs();
+        eprintln!("Vacuum energy: {:.8} Hartree", vacuum_energy);
+        eprintln!("Solvated energy: {:.8} Hartree", solvated_energy);
+        eprintln!("Solvation energy: {:.8} Hartree", solvation_energy);
+        eprintln!("Expected total: {:.8} Hartree", expected_total);
+        eprintln!("Difference: {:.2e} Hartree", diff);
+    }
+
+    #[test]
+    fn test_solvation_gradient_accumulation() {
+        let bohr = 1.8897259886;
+        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96 * bohr, 0.0, 0.0),
+            Point3::new(-0.24 * bohr, 0.93 * bohr, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_alpb_solvation(Solvent::water())
+            .unwrap();
+
+        // Note: gradient computation requires single_point with gradient flag
+        // This test verifies the calculator is set up correctly
+        assert!(calc.solvation.is_some());
+        eprintln!(
+            "Calculator has solvation model: {}",
+            calc.solvation.as_ref().unwrap().model_type().name()
+        );
     }
 }

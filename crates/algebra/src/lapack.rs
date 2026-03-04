@@ -205,6 +205,21 @@ pub fn eigenvalues(matrix: &Array2<Real>) -> Result<Array1<Real>> {
     Ok(to_array1(eigen.eigenvalues))
 }
 
+/// Compute symmetric eigenvalues and eigenvectors of a square matrix.
+///
+/// Returns (eigenvalues, eigenvectors) where eigenvectors are stored as columns.
+pub fn eigenvalues_eigenvectors(matrix: &Array2<Real>) -> Result<(Array1<Real>, Array2<Real>)> {
+    if matrix.nrows() != matrix.ncols() {
+        return Err(Error::InvalidInput(
+            "eigenvalues_eigenvectors: matrix must be square".to_string(),
+        ));
+    }
+
+    let matrix = to_matrix(matrix);
+    let eigen = SymmetricEigen::new(matrix);
+    Ok((to_array1(eigen.eigenvalues), to_array2(eigen.eigenvectors)))
+}
+
 /// Compute matrix inverse.
 pub fn invert(matrix: &Array2<Real>) -> Result<Array2<Real>> {
     if matrix.nrows() != matrix.ncols() {
@@ -254,8 +269,14 @@ pub fn solve_generalized_eigenvalue(
     let eigvecs = overlap_inv.transpose() * eigen.eigenvectors;
     let raw_eigenvalues = eigen.eigenvalues;
 
+    if raw_eigenvalues.iter().any(|value| !value.is_finite()) {
+        return Err(Error::Numerical(
+            "generalized_eigenvalue: non-finite eigenvalues encountered".to_string(),
+        ));
+    }
+
     let mut indices: Vec<usize> = (0..raw_eigenvalues.len()).collect();
-    indices.sort_by(|&i, &j| raw_eigenvalues[i].partial_cmp(&raw_eigenvalues[j]).unwrap());
+    indices.sort_by(|&i, &j| raw_eigenvalues[i].total_cmp(&raw_eigenvalues[j]));
 
     let sorted_eigenvalues =
         Array1::from_vec(indices.iter().map(|&i| raw_eigenvalues[i]).collect());
@@ -282,6 +303,26 @@ pub fn generalized_eigenvalues(
 mod tests {
     use super::*;
     use ndarray::array;
+
+    #[test]
+    fn test_eigenvalues_eigenvectors() {
+        // Test with a simple symmetric matrix
+        let matrix = array![[2.0, 0.0], [0.0, 5.0]];
+        let (vals, vecs) = eigenvalues_eigenvectors(&matrix).unwrap();
+
+        // Check eigenvalues (order might vary depending on nalgebra's implementation)
+        let mut vals_sorted = vals.to_vec();
+        vals_sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert!((vals_sorted[0] - 2.0).abs() < 1e-12);
+        assert!((vals_sorted[1] - 5.0).abs() < 1e-12);
+
+        // Check eigenvectors form orthogonal matrix
+        let identity = vecs.t().dot(&vecs);
+        assert!((identity[[0, 0]] - 1.0).abs() < 1e-12);
+        assert!((identity[[1, 1]] - 1.0).abs() < 1e-12);
+        assert!(identity[[0, 1]].abs() < 1e-12);
+        assert!(identity[[1, 0]].abs() < 1e-12);
+    }
 
     #[test]
     fn test_gemm_wrapper() {

@@ -1,0 +1,884 @@
+warning: associated constant `He` should have an upper case name
+   --> crates/mctc/src/io/element.rs:130:15
+    |
+130 |     pub const He: Self = Self::Helium;
+    |               ^^ help: convert the identifier to upper case: `HE`
+    |
+    = note: `#[warn(non_upper_case_globals)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: associated constant `Li` should have an upper case name
+   --> crates/mctc/src/io/element.rs:131:15
+    |
+131 |     pub const Li: Self = Self::Lithium;
+    |               ^^ help: convert the identifier to upper case (notice the capitalization): `LI`
+
+warning: associated constant `Be` should have an upper case name
+   --> crates/mctc/src/io/element.rs:132:15
+    |
+132 |     pub const Be: Self = Self::Beryllium;
+    |               ^^ help: convert the identifier to upper case: `BE`
+
+warning: associated constant `Ne` should have an upper case name
+   --> crates/mctc/src/io/element.rs:138:15
+    |
+138 |     pub const Ne: Self = Self::Neon;
+    |               ^^ help: convert the identifier to upper case: `NE`
+
+warning: associated constant `Na` should have an upper case name
+   --> crates/mctc/src/io/element.rs:139:15
+    |
+139 |     pub const Na: Self = Self::Sodium;
+    |               ^^ help: convert the identifier to upper case: `NA`
+
+warning: associated constant `Mg` should have an upper case name
+   --> crates/mctc/src/io/element.rs:140:15
+    |
+140 |     pub const Mg: Self = Self::Magnesium;
+    |               ^^ help: convert the identifier to upper case: `MG`
+
+warning: associated constant `Al` should have an upper case name
+   --> crates/mctc/src/io/element.rs:141:15
+    |
+141 |     pub const Al: Self = Self::Aluminium;
+    |               ^^ help: convert the identifier to upper case: `AL`
+
+warning: associated constant `Si` should have an upper case name
+   --> crates/mctc/src/io/element.rs:142:15
+    |
+142 |     pub const Si: Self = Self::Silicon;
+    |               ^^ help: convert the identifier to upper case (notice the capitalization): `SI`
+
+warning: associated constant `Cl` should have an upper case name
+   --> crates/mctc/src/io/element.rs:145:15
+    |
+145 |     pub const Cl: Self = Self::Chlorine;
+    |               ^^ help: convert the identifier to upper case: `CL`
+
+warning: associated constant `Ar` should have an upper case name
+   --> crates/mctc/src/io/element.rs:146:15
+    |
+146 |     pub const Ar: Self = Self::Argon;
+    |               ^^ help: convert the identifier to upper case: `AR`
+
+warning: associated constant `Ca` should have an upper case name
+   --> crates/mctc/src/io/element.rs:148:15
+    |
+148 |     pub const Ca: Self = Self::Calcium;
+    |               ^^ help: convert the identifier to upper case: `CA`
+
+warning: associated constant `Sc` should have an upper case name
+   --> crates/mctc/src/io/element.rs:149:15
+    |
+149 |     pub const Sc: Self = Self::Scandium;
+    |               ^^ help: convert the identifier to upper case (notice the capitalization): `SC`
+
+warning: associated constant `Ti` should have an upper case name
+   --> crates/mctc/src/io/element.rs:150:15
+    |
+150 |     pub const Ti: Self = Self::Titanium;
+    |               ^^ help: convert the identifier to upper case (notice the capitalization): `TI`
+
+warning: associated constant `Cr` should have an upper case name
+   --> crates/mctc/src/io/element.rs:152:15
+    |
+152 |     pub const Cr: Self = Self::Chromium;
+    |               ^^ help: convert the identifier to upper case: `CR`
+
+warning: associated constant `Mn` should have an upper case name
+   --> crates/mctc/src/io/element.rs:153:15
+    |
+153 |     pub const Mn: Self = Self::Manganese;
+    |               ^^ help: convert the identifier to upper case: `MN`
+
+warning: associated constant `Fe` should have an upper case name
+   --> crates/mctc/src/io/element.rs:154:15
+    |
+154 |     pub const Fe: Self = Self::Iron;
+    |               ^^ help: convert the identifier to upper case: `FE`
+
+warning: associated constant `Co` should have an upper case name
+   --> crates/mctc/src/io/element.rs:155:15
+    |
+155 |     pub const Co: Self = Self::Cobalt;
+    |               ^^ help: convert the identifier to upper case (notice the capitalization): `CO`
+
+warning: associated constant `Ni` should have an upper case name
+   --> crates/mctc/src/io/element.rs:156:15
+    |
+156 |     pub const Ni: Self = Self::Nickel;
+    |               ^^ help: convert the identifier to upper case (notice the capitalization): `NI`
+
+warning: associated constant `Cu` should have an upper case name
+   --> crates/mctc/src/io/element.rs:157:15
+    |
+157 |     pub const Cu: Self = Self::Copper;
+    |               ^^ help: convert the identifier to upper case (notice the capitalization): `CU`
+
+warning: associated constant `Zn` should have an upper case name
+   --> crates/mctc/src/io/element.rs:158:15
+    |
+158 |     pub const Zn: Self = Self::Zinc;
+    |               ^^ help: convert the identifier to upper case: `ZN`
+
+warning: associated constant `Ga` should have an upper case name
+   --> crates/mctc/src/io/element.rs:159:15
+    |
+159 |     pub const Ga: Self = Self::Gallium;
+    |               ^^ help: convert the identifier to upper case: `GA`
+
+warning: associated constant `Ge` should have an upper case name
+   --> crates/mctc/src/io/element.rs:160:15
+    |
+160 |     pub const Ge: Self = Self::Germanium;
+    |               ^^ help: convert the identifier to upper case: `GE`
+
+warning: associated constant `As` should have an upper case name
+   --> crates/mctc/src/io/element.rs:161:15
+    |
+161 |     pub const As: Self = Self::Arsenic;
+    |               ^^ help: convert the identifier to upper case (notice the capitalization): `AS`
+
+warning: associated constant `Se` should have an upper case name
+   --> crates/mctc/src/io/element.rs:162:15
+    |
+162 |     pub const Se: Self = Self::Selenium;
+    |               ^^ help: convert the identifier to upper case: `SE`
+
+warning: associated constant `Br` should have an upper case name
+   --> crates/mctc/src/io/element.rs:163:15
+    |
+163 |     pub const Br: Self = Self::Bromine;
+    |               ^^ help: convert the identifier to upper case: `BR`
+
+warning: associated constant `Kr` should have an upper case name
+   --> crates/mctc/src/io/element.rs:164:15
+    |
+164 |     pub const Kr: Self = Self::Krypton;
+    |               ^^ help: convert the identifier to upper case: `KR`
+
+warning: associated constant `Rb` should have an upper case name
+   --> crates/mctc/src/io/element.rs:165:15
+    |
+165 |     pub const Rb: Self = Self::Rubidium;
+    |               ^^ help: convert the identifier to upper case: `RB`
+
+warning: associated constant `Sr` should have an upper case name
+   --> crates/mctc/src/io/element.rs:166:15
+    |
+166 |     pub const Sr: Self = Self::Strontium;
+    |               ^^ help: convert the identifier to upper case: `SR`
+
+warning: associated constant `Zr` should have an upper case name
+   --> crates/mctc/src/io/element.rs:168:15
+    |
+168 |     pub const Zr: Self = Self::Zirconium;
+    |               ^^ help: convert the identifier to upper case: `ZR`
+
+warning: associated constant `Nb` should have an upper case name
+   --> crates/mctc/src/io/element.rs:169:15
+    |
+169 |     pub const Nb: Self = Self::Niobium;
+    |               ^^ help: convert the identifier to upper case: `NB`
+
+warning: associated constant `Mo` should have an upper case name
+   --> crates/mctc/src/io/element.rs:170:15
+    |
+170 |     pub const Mo: Self = Self::Molybdenum;
+    |               ^^ help: convert the identifier to upper case (notice the capitalization): `MO`
+
+warning: associated constant `Tc` should have an upper case name
+   --> crates/mctc/src/io/element.rs:171:15
+    |
+171 |     pub const Tc: Self = Self::Technetium;
+    |               ^^ help: convert the identifier to upper case (notice the capitalization): `TC`
+
+warning: associated constant `Ru` should have an upper case name
+   --> crates/mctc/src/io/element.rs:172:15
+    |
+172 |     pub const Ru: Self = Self::Ruthenium;
+    |               ^^ help: convert the identifier to upper case (notice the capitalization): `RU`
+
+warning: associated constant `Rh` should have an upper case name
+   --> crates/mctc/src/io/element.rs:173:15
+    |
+173 |     pub const Rh: Self = Self::Rhodium;
+    |               ^^ help: convert the identifier to upper case: `RH`
+
+warning: associated constant `Pd` should have an upper case name
+   --> crates/mctc/src/io/element.rs:174:15
+    |
+174 |     pub const Pd: Self = Self::Palladium;
+    |               ^^ help: convert the identifier to upper case: `PD`
+
+warning: associated constant `Ag` should have an upper case name
+   --> crates/mctc/src/io/element.rs:175:15
+    |
+175 |     pub const Ag: Self = Self::Silver;
+    |               ^^ help: convert the identifier to upper case: `AG`
+
+warning: associated constant `Cd` should have an upper case name
+   --> crates/mctc/src/io/element.rs:176:15
+    |
+176 |     pub const Cd: Self = Self::Cadmium;
+    |               ^^ help: convert the identifier to upper case: `CD`
+
+warning: associated constant `Rn` should have an upper case name
+   --> crates/mctc/src/io/element.rs:178:15
+    |
+178 |     pub const Rn: Self = Self::Radon;
+    |               ^^ help: convert the identifier to upper case: `RN`
+
+warning: `mctc` (lib) generated 38 warnings
+warning: unused import: `mctc::env::Real`
+ --> crates/dftd4/src/charges.rs:7:5
+  |
+7 | use mctc::env::Real;
+  |     ^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `ga`
+   --> crates/dftd4/src/model.rs:839:54
+    |
+839 |     pub fn set_refalpha_eeq(alpha: &mut [Vec<Real>], ga: Real, gc: Real, atomic_num: u8) {
+    |                                                      ^^ help: if this is intentional, prefix it with an underscore: `_ga`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `gc`
+   --> crates/dftd4/src/model.rs:839:64
+    |
+839 |     pub fn set_refalpha_eeq(alpha: &mut [Vec<Real>], ga: Real, gc: Real, atomic_num: u8) {
+    |                                                                ^^ help: if this is intentional, prefix it with an underscore: `_gc`
+
+warning: field `ncoup` is never read
+  --> crates/dftd4/src/model.rs:28:5
+   |
+26 | pub struct D4Model {
+   |            ------- field in this struct
+27 |     /// Number of atoms coupled by pairwise parameters
+28 |     ncoup: usize,
+   |     ^^^^^
+   |
+   = note: `D4Model` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dftd4` (lib) generated 4 warnings (run `cargo fix --lib -p dftd4` to apply 3 suggestions)
+   Compiling tblite v0.1.0 (/Users/boyu/code/ctb.rs/crates/tblite)
+error[E0432]: unresolved import `crate::basis::Cgto`
+ --> crates/tblite/src/xtb/singlepoint.rs:5:30
+  |
+5 | use crate::basis::{BasisSet, Cgto};
+  |                              ^^^^
+  |                              |
+  |                              no `Cgto` in `basis`
+  |                              help: a similar name exists in the module (notice the capitalization): `cgto`
+  |
+  = help: consider importing this struct instead:
+          crate::basis::r#type::Cgto
+
+warning: unused import: `Error`
+ --> crates/tblite/src/calculator.rs:5:20
+  |
+5 | use crate::error::{Error, Result};
+  |                    ^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Error`
+  --> crates/tblite/src/xtb/calculator.rs:12:20
+   |
+12 | use crate::error::{Error, Result};
+   |                    ^^^^^
+
+warning: unused import: `SolvationModelType`
+  --> crates/tblite/src/xtb/calculator.rs:19:81
+   |
+19 | use crate::solvation::{SolvationModel, Solvent, AlpbModel, CpcmModel, CdsModel, SolvationModelType};
+   |                                                                                 ^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `BasisSet`
+ --> crates/tblite/src/xtb/singlepoint.rs:5:20
+  |
+5 | use crate::basis::{BasisSet, Cgto};
+  |                    ^^^^^^^^
+
+warning: unused import: `crate::scf::potential::Potential`
+  --> crates/tblite/src/xtb/singlepoint.rs:12:5
+   |
+12 | use crate::scf::potential::Potential;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `self`
+ --> crates/tblite/src/integral/dipole.rs:7:5
+  |
+7 |     self, form_product, horizontal_shift, overlap_1d, transform0, LMAP, LX, MAXL, MAXL2, MLAO,
+  |     ^^^^
+
+warning: unused import: `Vector3`
+ --> crates/tblite/src/coulomb/charge.rs:1:24
+  |
+1 | use nalgebra::{Point3, Vector3};
+  |                        ^^^^^^^
+
+warning: unused import: `Array2`
+ --> crates/tblite/src/coulomb/charge.rs:2:15
+  |
+2 | use ndarray::{Array2, Array4};
+  |               ^^^^^^
+
+warning: unused import: `Point3`
+ --> crates/tblite/src/coulomb/effective.rs:1:16
+  |
+1 | use nalgebra::{Point3, Vector3};
+  |                ^^^^^^
+
+warning: unused imports: `Array2` and `Array4`
+ --> crates/tblite/src/coulomb/effective.rs:2:23
+  |
+2 | use ndarray::{Array1, Array2, Array4, Array2 as Array2_nd};
+  |                       ^^^^^^  ^^^^^^
+
+warning: unused imports: `Array1` and `Array3`
+ --> crates/tblite/src/coulomb/ewald.rs:8:15
+  |
+8 | use ndarray::{Array1, Array2, Array3};
+  |               ^^^^^^          ^^^^^^
+
+warning: unused import: `mctc::io::Structure`
+  --> crates/tblite/src/coulomb/ewald.rs:12:5
+   |
+12 | use mctc::io::Structure;
+   |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::wignerseitz::WignerSeitzCell`
+  --> crates/tblite/src/coulomb/ewald.rs:14:5
+   |
+14 | use crate::wignerseitz::WignerSeitzCell;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::integral::kinetic::compute_kinetic`
+ --> crates/tblite/src/scf/iterator.rs:5:5
+  |
+5 | use crate::integral::kinetic::compute_kinetic;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::integral::nuclear::compute_nuclear`
+ --> crates/tblite/src/scf/iterator.rs:6:5
+  |
+6 | use crate::integral::nuclear::compute_nuclear;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `Array1` and `s`
+  --> crates/tblite/src/scf/potential.rs:10:15
+   |
+10 | use ndarray::{s, Array1, Array2, Array3, Array4};
+   |               ^  ^^^^^^
+
+warning: unused import: `crate::error::Result`
+  --> crates/tblite/src/scf/potential.rs:13:5
+   |
+13 | use crate::error::Result;
+   |     ^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::integral::IntegralStorage`
+  --> crates/tblite/src/scf/potential.rs:14:5
+   |
+14 | use crate::integral::IntegralStorage;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `Array2`
+ --> crates/tblite/src/wavefunction/occupation.rs:2:23
+  |
+2 | use ndarray::{Array1, Array2};
+  |                       ^^^^^^
+
+warning: unused import: `Error`
+  --> crates/tblite/src/disp/d4.rs:14:20
+   |
+14 | use crate::error::{Error, Result};
+   |                    ^^^^^
+
+warning: unused import: `crate::results::Results`
+ --> crates/tblite/src/disp/none.rs:6:5
+  |
+6 | use crate::results::Results;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `mctc::io::Element`
+ --> crates/tblite/src/repulsion/cutoff.rs:2:5
+  |
+2 | use mctc::io::Element;
+  |     ^^^^^^^^^^^^^^^^^
+
+warning: unused import: `mctc::io::Structure`
+ --> crates/tblite/src/repulsion/cutoff.rs:3:5
+  |
+3 | use mctc::io::Structure;
+  |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `Array1` and `Array2`
+ --> crates/tblite/src/repulsion/cutoff.rs:4:15
+  |
+4 | use ndarray::{Array1, Array2};
+  |               ^^^^^^  ^^^^^^
+
+warning: unused import: `Error`
+   --> crates/tblite/src/solvation/mod.rs:144:17
+    |
+144 | use mctc::env::{Error, Real, Result};
+    |                 ^^^^^
+
+warning: unused import: `Array3`
+  --> crates/tblite/src/solvation/alpb.rs:55:31
+   |
+55 | use ndarray::{Array1, Array2, Array3};
+   |                               ^^^^^^
+
+warning: unused import: `coulomb_derivative`
+  --> crates/tblite/src/solvation/alpb.rs:59:79
+   |
+59 | use super::gradient::{BornRadiiDerivatives, calculate_born_radii_derivatives, coulomb_derivative};
+   |                                                                               ^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `Error`
+  --> crates/tblite/src/solvation/born.rs:65:17
+   |
+65 | use mctc::env::{Error, Real, Result};
+   |                 ^^^^^
+
+warning: unused import: `Error`
+  --> crates/tblite/src/solvation/cds.rs:63:17
+   |
+63 | use mctc::env::{Error, Real, Result};
+   |                 ^^^^^
+
+warning: unused import: `super::surface::atomic_volumes`
+  --> crates/tblite/src/solvation/cds.rs:70:5
+   |
+70 | use super::surface::atomic_volumes;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `check_translational_invariance` and `is_gradient_finite`
+  --> crates/tblite/src/solvation/cds.rs:71:130
+   |
+71 | ...rivatives, calculate_surface_derivatives, is_gradient_finite, check_translational_invariance};
+   |                                              ^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `generate_sphere_surface`
+  --> crates/tblite/src/solvation/cpcm.rs:66:46
+   |
+66 | use crate::solvation::lebedev::{LebedevGrid, generate_sphere_surface};
+   |                                              ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `calculate_born_radii_derivatives` and `coulomb_derivative`
+  --> crates/tblite/src/solvation/cpcm.rs:71:45
+   |
+71 | use super::gradient::{BornRadiiDerivatives, calculate_born_radii_derivatives, coulomb_derivative};
+   |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^
+
+warning: unnecessary parentheses around assigned value
+   --> crates/tblite/src/solvation/cpcm.rs:379:25
+    |
+379 |         let prefactor = (1.0 / epsilon - 1.0);
+    |                         ^                   ^
+    |
+    = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
+help: remove these parentheses
+    |
+379 -         let prefactor = (1.0 / epsilon - 1.0);
+379 +         let prefactor = 1.0 / epsilon - 1.0;
+    |
+
+warning: unused import: `Ix2`
+  --> crates/tblite/src/solvation/lebedev.rs:11:31
+   |
+11 | use ndarray::{Array1, Array2, Ix2};
+   |                               ^^^
+
+warning: unused import: `Error`
+ --> crates/tblite/src/solvation/surface.rs:8:17
+  |
+8 | use mctc::env::{Error, Real, Result};
+  |                 ^^^^^
+
+warning: unused import: `grid_size`
+  --> crates/tblite/src/solvation/surface.rs:14:65
+   |
+14 | use super::lebedev::{LebedevGrid, LebedevOrder, list_bisection, grid_size};
+   |                                                                 ^^^^^^^^^
+
+warning: unused import: `nalgebra::Point3`
+ --> crates/tblite/src/adjlist.rs:9:5
+  |
+9 | use nalgebra::Point3;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Error`
+ --> crates/tblite/src/cutoff.rs:8:17
+  |
+8 | use mctc::env::{Error, Real, Result};
+  |                 ^^^^^
+
+warning: unused import: `nalgebra::Point3`
+ --> crates/tblite/src/wignerseitz.rs:9:5
+  |
+9 | use nalgebra::Point3;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: use of deprecated method `ndarray::impl_methods::<impl ndarray::ArrayBase<S, D>>::into_shape`: Use `.into_shape_with_order()` or `.to_shape()`
+   --> crates/tblite/src/scf/iterator.rs:488:50
+    |
+488 |         let flat_density = total_density.clone().into_shape(total_density.len())?;
+    |                                                  ^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated method `ndarray::impl_methods::<impl ndarray::ArrayBase<S, D>>::into_shape`: Use `.into_shape_with_order()` or `.to_shape()`
+   --> crates/tblite/src/scf/iterator.rs:489:40
+    |
+489 |         let flat_error = error.clone().into_shape(error.len())?;
+    |                                        ^^^^^^^^^^
+
+warning: use of deprecated method `ndarray::impl_methods::<impl ndarray::ArrayBase<S, D>>::into_shape`: Use `.into_shape_with_order()` or `.to_shape()`
+   --> crates/tblite/src/scf/iterator.rs:492:45
+    |
+492 |         let mixed: Array2<f64> = mixed_flat.into_shape(total_density.raw_dim())?;
+    |                                             ^^^^^^^^^^
+
+warning: unused import: `std::io::Write`
+ --> crates/tblite/src/output.rs:6:5
+  |
+6 | use std::io::Write;
+  |     ^^^^^^^^^^^^^^
+
+warning: unused import: `SolvationModel`
+  --> crates/tblite/src/xtb/singlepoint.rs:16:24
+   |
+16 | use crate::solvation::{SolvationModel, Cm5Correction, Solvent};
+   |                        ^^^^^^^^^^^^^^
+
+warning: variable does not need to be mutable
+   --> crates/tblite/src/xtb/calculator.rs:231:13
+    |
+231 |         let mut model = CpcmModel::new(solvent);
+    |             ----^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates/tblite/src/xtb/h0.rs:103:13
+    |
+103 |         let mut kcn_en = Array2::zeros((mshell, ntyp));
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates/tblite/src/xtb/h0.rs:108:13
+    |
+108 |         let mut rad = Array1::zeros(ntyp);
+    |             ----^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates/tblite/src/xtb/h0.rs:211:13
+    |
+211 |         let mut kcn_en = Array2::zeros((mshell, ntyp));
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates/tblite/src/xtb/h0.rs:216:13
+    |
+216 |         let mut rad = Array1::zeros(ntyp);
+    |             ----^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates/tblite/src/xtb/h0.rs:319:13
+    |
+319 |         let mut kcn_en = Array2::zeros((mshell, ntyp));
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates/tblite/src/xtb/h0.rs:324:13
+    |
+324 |         let mut rad = Array1::zeros(ntyp);
+    |             ----^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: unused variable: `nao`
+   --> crates/tblite/src/xtb/h0.rs:812:13
+    |
+812 |         let nao = basis.nao();
+    |             ^^^ help: if this is intentional, prefix it with an underscore: `_nao`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `r2`
+   --> crates/tblite/src/xtb/h0.rs:844:21
+    |
+844 |                 let r2 = r * r;
+    |                     ^^ help: if this is intentional, prefix it with an underscore: `_r2`
+
+warning: variable does not need to be mutable
+  --> crates/tblite/src/xtb/singlepoint.rs:80:25
+   |
+80 |                     let mut cm5 = Cm5Correction::new(dummy_solvent, mol.natoms);
+   |                         ----^^^
+   |                         |
+   |                         help: remove this `mut`
+
+warning: unused variable: `norm`
+   --> crates/tblite/src/basis/slater.rs:110:13
+    |
+110 |         let norm = DF_FACTORIAL[l + 1];
+    |             ^^^^ help: if this is intentional, prefix it with an underscore: `_norm`
+
+warning: unused variable: `aj`
+   --> crates/tblite/src/integral/kinetic.rs:190:5
+    |
+190 |     aj: Real,
+    |     ^^ help: if this is intentional, prefix it with an underscore: `_aj`
+
+warning: unused variable: `ai`
+   --> crates/tblite/src/integral/kinetic.rs:191:5
+    |
+191 |     ai: Real,
+    |     ^^ help: if this is intentional, prefix it with an underscore: `_ai`
+
+warning: unused variable: `aj`
+   --> crates/tblite/src/integral/overlap.rs:639:5
+    |
+639 |     aj: Real,
+    |     ^^ help: if this is intentional, prefix it with an underscore: `_aj`
+
+warning: unused variable: `nat`
+   --> crates/tblite/src/coulomb/ewald.rs:199:13
+    |
+199 |         let nat = charges.len();
+    |             ^^^ help: if this is intentional, prefix it with an underscore: `_nat`
+
+warning: unused variable: `qi`
+   --> crates/tblite/src/coulomb/ewald.rs:444:17
+    |
+444 |             let qi = charges[iat];
+    |                 ^^ help: if this is intentional, prefix it with an underscore: `_qi`
+
+warning: unused variable: `positions`
+   --> crates/tblite/src/coulomb/ewald.rs:635:9
+    |
+635 |         positions: &[Point3<Real>],
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_positions`
+
+warning: unused variable: `tolerance`
+   --> crates/tblite/src/coulomb/ewald.rs:701:9
+    |
+701 |         tolerance: Real,
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_tolerance`
+
+warning: unused variable: `tolerance`
+   --> crates/tblite/src/coulomb/ewald.rs:717:9
+    |
+717 |         tolerance: Real,
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_tolerance`
+
+warning: unused variable: `hamiltonian`
+    --> crates/tblite/src/scf/iterator.rs:1421:5
+     |
+1421 |     hamiltonian: &CoreHamiltonian,
+     |     ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_hamiltonian`
+
+warning: unused variable: `z`
+    --> crates/tblite/src/scf/iterator.rs:1482:13
+     |
+1482 |         let z = element.atomic_number() as usize;
+     |             ^ help: if this is intentional, prefix it with an underscore: `_z`
+
+warning: unused variable: `ispin`
+   --> crates/tblite/src/wavefunction/type.rs:172:14
+    |
+172 |         for (ispin, ((c, f), p)) in self
+    |              ^^^^^ help: if this is intentional, prefix it with an underscore: `_ispin`
+
+warning: unused variable: `nao`
+   --> crates/tblite/src/wavefunction/type.rs:179:17
+    |
+179 |             let nao = c.nrows();
+    |                 ^^^ help: if this is intentional, prefix it with an underscore: `_nao`
+
+warning: unused variable: `ispin`
+   --> crates/tblite/src/wavefunction/type.rs:191:14
+    |
+191 |         for (ispin, (((c, f), e), x)) in self
+    |              ^^^^^ help: if this is intentional, prefix it with an underscore: `_ispin`
+
+warning: variable does not need to be mutable
+   --> crates/tblite/src/wavefunction/type.rs:284:13
+    |
+284 |         let mut fermi = self.find_fermi_level(energies, n_electrons, temperature);
+    |             ----^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: unused variable: `ispin`
+   --> crates/tblite/src/wavefunction/type.rs:287:14
+    |
+287 |         for (ispin, focc) in self.focc.iter_mut().enumerate() {
+    |              ^^^^^ help: if this is intentional, prefix it with an underscore: `_ispin`
+
+warning: unused variable: `max_atomic_num`
+   --> crates/tblite/src/disp/d3.rs:100:13
+    |
+100 |         let max_atomic_num = structure
+    |             ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_atomic_num`
+
+warning: unused variable: `vdw_i`
+   --> crates/tblite/src/disp/d3.rs:143:17
+    |
+143 |             let vdw_i = mctc::data::vdw_radius(zi as usize);
+    |                 ^^^^^ help: if this is intentional, prefix it with an underscore: `_vdw_i`
+
+warning: unused variable: `vdw_j`
+   --> crates/tblite/src/disp/d3.rs:148:21
+    |
+148 |                 let vdw_j = mctc::data::vdw_radius(zj as usize);
+    |                     ^^^^^ help: if this is intentional, prefix it with an underscore: `_vdw_j`
+
+warning: variable does not need to be mutable
+   --> crates/tblite/src/classical/halogen.rs:186:9
+    |
+186 |         mut sigma: Option<&mut Array2<Real>>,
+    |         ----^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: unused variable: `cache`
+   --> crates/tblite/src/classical/halogen.rs:183:9
+    |
+183 |         cache: &mut ContainerCache,
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_cache`
+
+warning: unused variable: `inl`
+   --> crates/tblite/src/solvation/born.rs:398:17
+    |
+398 |             let inl = list.inl()[iat];
+    |                 ^^^ help: if this is intentional, prefix it with an underscore: `_inl`
+
+warning: unused variable: `solvent`
+   --> crates/tblite/src/solvation/cds.rs:381:9
+    |
+381 |         solvent: &Solvent,
+    |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_solvent`
+
+warning: unused variable: `params`
+   --> crates/tblite/src/solvation/cds.rs:531:13
+    |
+531 |         let params = &self.parameters.repulsion;
+    |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_params`
+
+warning: unused variable: `solvent`
+   --> crates/tblite/src/solvation/cds.rs:566:9
+    |
+566 |         solvent: &Solvent,
+    |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_solvent`
+
+warning: unused variable: `solvent`
+   --> crates/tblite/src/solvation/cds.rs:659:13
+    |
+659 |         let solvent = &self.parameters.solvent;
+    |             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_solvent`
+
+warning: unused variable: `charge_derivs`
+   --> crates/tblite/src/solvation/cds.rs:860:9
+    |
+860 |         charge_derivs: Option<&Array2<Real>>,
+    |         ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_charge_derivs`
+
+warning: unused variable: `weight`
+   --> crates/tblite/src/solvation/cm5.rs:413:17
+    |
+413 |             let weight = valence_i / (coord_i.max(1.0));
+    |                 ^^^^^^ help: if this is intentional, prefix it with an underscore: `_weight`
+
+warning: unused variable: `coordination`
+   --> crates/tblite/src/solvation/cm5.rs:486:9
+    |
+486 |         coordination: &Array1<Real>,
+    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_coordination`
+
+warning: unused variable: `charges`
+   --> crates/tblite/src/solvation/cm5.rs:611:9
+    |
+611 |         charges: &Array1<Real>,
+    |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_charges`
+
+warning: unused variable: `charges`
+   --> crates/tblite/src/solvation/cpcm.rs:555:9
+    |
+555 |         charges: &Array1<Real>,
+    |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_charges`
+
+warning: unused variable: `potential`
+   --> crates/tblite/src/solvation/cpcm.rs:614:9
+    |
+614 |         potential: &Array1<Real>,
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_potential`
+
+warning: unused variable: `ds_dR`
+   --> crates/tblite/src/solvation/gradient.rs:336:31
+    |
+336 |             let (s_ij, ds_dr, ds_dR) = if born_params.use_obc {
+    |                               ^^^^^ help: if this is intentional, prefix it with an underscore: `_ds_dR`
+
+warning: unused variable: `charges`
+   --> crates/tblite/src/solvation/gradient.rs:539:5
+    |
+539 |     charges: &Array1<Real>,
+    |     ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_charges`
+
+warning: unused variable: `inl`
+   --> crates/tblite/src/solvation/surface.rs:228:17
+    |
+228 |             let inl = list.inl()[iat];
+    |                 ^^^ help: if this is intentional, prefix it with an underscore: `_inl`
+
+warning: unused variable: `nno`
+   --> crates/tblite/src/solvation/surface.rs:229:17
+    |
+229 |             let nno = list.num_neighbors(iat);
+    |                 ^^^ help: if this is intentional, prefix it with an underscore: `_nno`
+
+warning: unused variable: `inl`
+   --> crates/tblite/src/solvation/surface.rs:289:17
+    |
+289 |             let inl = list.inl()[iat];
+    |                 ^^^ help: if this is intentional, prefix it with an underscore: `_inl`
+
+warning: unused variable: `nno`
+   --> crates/tblite/src/solvation/surface.rs:290:17
+    |
+290 |             let nno = list.num_neighbors(iat);
+    |                 ^^^ help: if this is intentional, prefix it with an underscore: `_nno`
+
+warning: value assigned to `iws` is never read
+   --> crates/tblite/src/wignerseitz.rs:211:19
+    |
+211 |     let mut iws = 0;
+    |                   ^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+For more information about this error, try `rustc --explain E0432`.
+warning: `tblite` (lib) generated 94 warnings
+error: could not compile `tblite` (lib) due to 1 previous error; 94 warnings emitted

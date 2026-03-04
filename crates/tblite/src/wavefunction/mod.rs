@@ -10,9 +10,9 @@ pub mod moment;
 pub mod occupation;
 pub mod restart;
 pub mod spin;
-pub mod r#type;
 #[cfg(test)]
 mod tests;
+pub mod r#type;
 
 pub use bondorder::{
     get_mayer_bond_orders, get_mayer_bond_orders_by_spin, get_mayer_bond_orders_uhf,
@@ -27,8 +27,8 @@ pub use moment::{
     get_molecular_quadrupole_moment,
 };
 pub use occupation::{fermi_dirac, get_nbasis, get_occupation, get_reference_occupation};
-pub use restart::{build_restart_data, load_restart_data, save_wavefunction, RestartData};
 pub use r#type::Wavefunction;
+pub use restart::{build_restart_data, load_restart_data, save_wavefunction, RestartData};
 pub use spin::{
     magnet_to_updown_1, magnet_to_updown_2, magnet_to_updown_3, magnet_to_updown_4,
     updown_to_magnet_1, updown_to_magnet_2, updown_to_magnet_3, updown_to_magnet_4,

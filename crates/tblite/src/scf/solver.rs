@@ -1,6 +1,6 @@
 use crate::error::Error;
-use ndarray::{Array1, Array2};
 use nalgebra::{DMatrix, SymmetricEigen};
+use ndarray::{Array1, Array2};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -18,8 +18,17 @@ pub fn solve_generalized_eigenvalue(
     let s_sym = symmetrize(overlap);
 
     match crate::lapack::solve_generalized_eigenvalue(&h_sym, &s_sym) {
-        Ok(result) => Ok(result),
-        Err(primary_error) => solve_with_robust_overlap(&h_sym, &s_sym).map_err(|_| primary_error),
+        Ok((eigs, coeffs)) => {
+            let mut coeffs_norm = coeffs.clone();
+            if normalize_s_orthonormal(&mut coeffs_norm, &s_sym).is_ok() {
+                let ortho_err = check_orthonormality(&coeffs_norm, &s_sym);
+                if ortho_err.is_finite() && ortho_err < 1.0e-6 {
+                    return Ok((eigs, coeffs_norm));
+                }
+            }
+            solve_with_robust_overlap(&h_sym, &s_sym)
+        }
+        Err(_primary_error) => solve_with_robust_overlap(&h_sym, &s_sym),
     }
 }
 
@@ -80,7 +89,9 @@ fn solve_with_robust_overlap(
     eigenvalues = Array1::from_vec(sorted_values);
 
     for (new_i, &old_i) in indices.iter().enumerate() {
-        eigenvectors.column_mut(new_i).assign(&coeffs_array.column(old_i));
+        eigenvectors
+            .column_mut(new_i)
+            .assign(&coeffs_array.column(old_i));
     }
 
     normalize_s_orthonormal(&mut eigenvectors, &s_sym)?;
@@ -182,7 +193,11 @@ mod tests {
 
         let s_sym = (s.clone() + s.t()) * 0.5;
         let ortho = check_orthonormality(&eigvecs, &s_sym);
-        assert!(ortho < 1e-8, "symmetrized orthonormality check failed: {}", ortho);
+        assert!(
+            ortho < 1e-8,
+            "symmetrized orthonormality check failed: {}",
+            ortho
+        );
     }
 
     #[test]

@@ -12,6 +12,7 @@
 
 use crate::xtb::param::XtbParameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
+use mctc::data::pauling_en;
 use mctc::env::Real;
 use mctc::io::Element;
 
@@ -484,6 +485,50 @@ const IPEA1_HALOGEN_BOND_RAW: &[Real] = &[
     0.0,
 ];
 
+/// Get d-block row for an element
+fn get_dblock_row(zp: usize) -> usize {
+    if zp > 20 && zp < 30 {
+        1
+    } else if zp > 38 && zp < 48 {
+        2
+    } else if zp > 56 && zp < 80 {
+        3
+    } else {
+        0
+    }
+}
+
+/// Get pair parameter for two elements
+fn get_pair_param(jzp: usize, izp: usize) -> Real {
+    let kp = [1.1, 1.2, 1.2];
+
+    if izp == 1 && jzp == 1 {
+        0.96
+    } else if (izp == 5 && jzp == 1) || (izp == 1 && jzp == 5) {
+        0.95
+    } else if (izp == 7 && jzp == 1) || (izp == 1 && jzp == 7) {
+        1.04
+    } else if (izp == 28 && jzp == 1) || (izp == 1 && jzp == 28) {
+        0.90
+    } else if (izp == 75 && jzp == 1) || (izp == 1 && jzp == 75) {
+        0.80
+    } else if (izp == 78 && jzp == 1) || (izp == 1 && jzp == 78) {
+        0.80
+    } else if (izp == 15 && jzp == 5) || (izp == 5 && jzp == 15) {
+        0.97
+    } else if (izp == 14 && jzp == 7) || (izp == 7 && jzp == 14) {
+        1.01
+    } else {
+        let itr = get_dblock_row(izp);
+        let jtr = get_dblock_row(jzp);
+        if itr > 0 && jtr > 0 {
+            0.5 * (kp[itr - 1] + kp[jtr - 1])
+        } else {
+            1.0
+        }
+    }
+}
+
 impl Default for Ipea1Parameters {
     fn default() -> Self {
         let max_elem = 86;
@@ -505,6 +550,8 @@ impl Default for Ipea1Parameters {
         let mut ksig: Vec<Vec<Real>> = vec![vec![1.0; max_elem + 1]; max_elem + 1];
         let mut kpi: Vec<Vec<Real>> = vec![vec![1.0; max_elem + 1]; max_elem + 1];
         let mut kdel: Vec<Vec<Real>> = vec![vec![1.0; max_elem + 1]; max_elem + 1];
+        let mut kpair: Vec<Vec<Real>> = vec![vec![1.0; max_elem + 1]; max_elem + 1];
+        let mut valence: Vec<Vec<bool>> = vec![vec![false; max_shell]; max_elem + 1];
 
         for z in 1..=max_elem {
             let idx = z - 1;
@@ -513,11 +560,29 @@ impl Default for Ipea1Parameters {
             // Some translated parameter tables are shorter than 86 entries.
             halogen_bond[z] = IPEA1_HALOGEN_BOND_RAW.get(idx).copied().unwrap_or(0.0) * 0.1;
 
+            // Valence shell tracking: mark first shell of each angular momentum as valence
+            let mut ang_idx = [0; 3]; // s, p, d
+            for shell in 0..max_shell {
+                // Get angular momentum for this shell (based on shell index)
+                let ang = if shell == 0 {
+                    0
+                } else if shell == 1 {
+                    1
+                } else {
+                    2
+                };
+                valence[z][shell] = ang_idx[ang] == 0;
+                if valence[z][shell] {
+                    ang_idx[ang] = shell + 1;
+                }
+            }
+
             for shell in 0..max_shell {
                 let arr_idx = idx * 3 + shell;
                 selfenergy[z][shell] =
                     IPEA1_SELF_ENERGY_EV.get(arr_idx).copied().unwrap_or(0.0) * EV_TO_AU;
                 kcn[z][shell] = IPEA1_KCN_RAW.get(arr_idx).copied().unwrap_or(0.0);
+                // IPEA1 does NOT use kq1 and kq2 - they are correctly zero
                 kq1[z][shell] = 0.0;
                 kq2[z][shell] = 0.0;
                 shpoly[z][shell] = IPEA1_SHPOLY_RAW.get(arr_idx).copied().unwrap_or(0.0) * 0.01;
@@ -525,31 +590,58 @@ impl Default for Ipea1Parameters {
             }
         }
 
+        // Build kpair matrix
+        for i in 1..=max_elem {
+            for j in 1..=max_elem {
+                kpair[i][j] = get_pair_param(j, i);
+            }
+        }
+
         let kdiag: [Real; 5] = [2.15, 2.30, 2.0, 2.0, 2.0];
+        let kdiff: Real = 2.25;
+        let enscale: Real = -7.0e-3;
         let mut kshell = [[0.0; 3]; 3];
         for k in 0..3 {
             for l in 0..3 {
                 if (k == 0 && l == 1) || (l == 0 && k == 1) {
-                    kshell[k][l] = 2.08;
+                    kshell[k][l] = 2.25;
                 } else {
                     kshell[k][l] = (kdiag[l] + kdiag[k]) / 2.0;
                 }
             }
         }
 
+        // Build hscale matrix using full IPEA1 logic
         for i in 1..=max_elem {
             for j in 1..=max_elem {
+                // Get Pauling electronegativity difference squared
+                let en_i = pauling_en(i);
+                let en_j = pauling_en(j);
+                let den = (en_i - en_j) * (en_i - en_j);
+                let enp = 1.0 + enscale * den;
+
                 for si in 0..max_shell {
                     for sj in 0..max_shell {
-                        let mut scale = kshell[si][sj];
-                        if si == 0 && sj == 0 {
-                            scale *= 1.0;
-                        } else if (si == 0 && sj == 1) || (si == 1 && sj == 0) {
-                            scale = 2.08;
+                        let km: Real;
+
+                        if valence[i][si] && valence[j][sj] {
+                            // Both shells are valence: use full formula
+                            km = kpair[j][i] * kshell[sj][si] * enp;
+                        } else if valence[i][si] && !valence[j][sj] {
+                            // i valence, j non-valence
+                            km = 0.5 * (kshell[si][si] + kdiff);
+                        } else if !valence[i][si] && valence[j][sj] {
+                            // i non-valence, j valence
+                            km = 0.5 * (kshell[sj][sj] + kdiff);
+                        } else {
+                            // Both non-valence
+                            km = kdiff;
                         }
-                        hscale[i][j][si][sj] = scale;
+
+                        hscale[i][j][si][sj] = km;
                     }
                 }
+
                 ksig[i][j] = 1.0;
                 kpi[i][j] = 1.0;
                 kdel[i][j] = 1.0;
