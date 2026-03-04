@@ -23,6 +23,12 @@ pub enum PotentialType {
     Hamiltonian,
 }
 
+impl Default for PotentialType {
+    fn default() -> Self {
+        PotentialType::Coulomb
+    }
+}
+
 /// Container for density dependent potential-shifts
 #[derive(Debug, Clone)]
 pub struct Potential {

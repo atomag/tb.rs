@@ -279,12 +279,12 @@ impl HalogenCorrection {
 
                     for kat in 0..n {
                         for ktr in 0..trans.nrows() {
-                            let kdx =
-                                structure.positions[kat].x + trans[[ktr, 0]] - structure.positions[iat].x;
-                            let kdy =
-                                structure.positions[kat].y + trans[[ktr, 1]] - structure.positions[iat].y;
-                            let kdz =
-                                structure.positions[kat].z + trans[[ktr, 2]] - structure.positions[iat].z;
+                            let kdx = structure.positions[kat].x + trans[[ktr, 0]]
+                                - structure.positions[iat].x;
+                            let kdy = structure.positions[kat].y + trans[[ktr, 1]]
+                                - structure.positions[iat].y;
+                            let kdz = structure.positions[kat].z + trans[[ktr, 2]]
+                                - structure.positions[iat].z;
 
                             let dist = kdx * kdx + kdy * kdy + kdz * kdz;
                             if dist > 1e-10 && dist < closest_dist {
@@ -596,7 +596,7 @@ mod tests {
             Element::Oxygen,
         ];
         let positions = vec![
-            Point3::new(0.0, 0.0, 0.0), // Iodine at origin
+            Point3::new(0.0, 0.0, 0.0),        // Iodine at origin
             Point3::new(2.1 * bohr, 0.0, 0.0), // Carbon (bonded to I)
             Point3::new(0.0, 4.0 * bohr, 0.0), // Oxygen (potential acceptor)
         ];

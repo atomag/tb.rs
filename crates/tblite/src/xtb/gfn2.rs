@@ -7,6 +7,8 @@
 
 use crate::xtb::param::XtbParameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
+use crate::xtb::{gfn2_basis_data, gfn2_h0_data};
+use mctc::data::pauling_en;
 use mctc::env::Real;
 use mctc::io::Element;
 
@@ -58,6 +60,11 @@ pub struct Gfn2Parameters {
     pub ksig: Vec<Vec<Real>>, // [element_i][element_j]
     pub kpi: Vec<Vec<Real>>,
     pub kdel: Vec<Vec<Real>>,
+    // Hubbard parameters
+    /// Hubbard parameters [mshell, mshell, nid, nid]
+    pub hubbard: Vec<Vec<Vec<Vec<Real>>>>,
+    /// Hubbard exponent
+    pub gexp: Real,
 }
 
 /// Number of shells per element Z=1-86 (from Fortran nshell)
@@ -102,8 +109,23 @@ const REP_ZEFF: [Real; 86] = [
     102.368258, 132.896832, 52.301232, 81.771063, 128.133580,
 ];
 
-/// eV to Hartree conversion factor (from Fortran: 1.0_wp / 27.21138505_wp)
-const EV_TO_HARTREE: Real = 1.0 / 27.21138505;
+#[inline]
+fn gfn2_kdiag(l: usize) -> Real {
+    if l == 0 {
+        1.85
+    } else {
+        2.23
+    }
+}
+
+#[inline]
+fn gfn2_kshell(k: usize, l: usize) -> Real {
+    if (k == 2 && (l == 0 || l == 1)) || (l == 2 && (k == 0 || k == 1)) {
+        2.0
+    } else {
+        (gfn2_kdiag(l) + gfn2_kdiag(k)) * 0.5
+    }
+}
 
 impl Default for Gfn2Parameters {
     fn default() -> Self {
@@ -115,12 +137,19 @@ impl Default for Gfn2Parameters {
         let mut kcn = vec![vec![0.0; max_shell]; max_elem + 1];
         let kq1 = vec![vec![0.0; max_shell]; max_elem + 1];
         let kq2 = vec![vec![0.0; max_shell]; max_elem + 1];
-        let hscale = vec![vec![vec![vec![0.0; max_shell]; max_shell]; max_elem + 1]; max_elem + 1];
+        let mut hscale =
+            vec![vec![vec![vec![0.0; max_shell]; max_shell]; max_elem + 1]; max_elem + 1];
         let mut shpoly = vec![vec![0.0; max_shell]; max_elem + 1];
         let mut refocc = vec![vec![0.0; max_shell]; max_elem + 1];
         let ksig = vec![vec![1.0; max_elem + 1]; max_elem + 1];
         let kpi = vec![vec![1.0; max_elem + 1]; max_elem + 1];
         let kdel = vec![vec![1.0; max_elem + 1]; max_elem + 1];
+
+        // Initialize Hubbard parameters: [mshell, mshell, nid, nid]
+        let hubbard = vec![vec![vec![vec![0.0; max_elem + 1]; max_elem + 1]; max_shell]; max_shell];
+
+        // Hubbard exponent
+        let gexp = 2.0;
 
         // Generated GFN2-xTB parameters for Z=1-86
         // Self-energy parameters (in Hartree)
@@ -1077,6 +1106,48 @@ impl Default for Gfn2Parameters {
         refocc[65][0] = 2.0;
         refocc[65][1] = 6.0;
 
+        // Override with full Fortran-translated tables from local tblite source.
+        // This intentionally replaces any incomplete/legacy inline assignments above.
+        for z in 1..=max_elem {
+            for shell in 0..max_shell {
+                selfenergy[z][shell] = gfn2_h0_data::GFN2_SELFENERGY[z][shell] as Real;
+                kcn[z][shell] = gfn2_h0_data::GFN2_KCN[z][shell] as Real;
+                shpoly[z][shell] = gfn2_h0_data::GFN2_SHPOLY[z][shell] as Real;
+                refocc[z][shell] = gfn2_h0_data::GFN2_REFOCC[z][shell] as Real;
+            }
+        }
+
+        // Build hscale exactly in the Fortran form:
+        // hscale(jsh, ish, jzp, izp) = zij * kshell(jl, il) * (1 + enscale * (EN_i - EN_j)^2)
+        // with kpair = 1.0 for all pairs in GFN2.
+        let enscale = 0.02;
+        let wexp = 0.5;
+        for iz in 1..=max_elem {
+            let nsh_i = gfn2_basis_data::NSHELL[iz];
+            for jz in 1..=max_elem {
+                let nsh_j = gfn2_basis_data::NSHELL[jz];
+                let den = (pauling_en(iz) - pauling_en(jz)).powi(2);
+                let enp = 1.0 + enscale * den;
+
+                for ish in 0..nsh_i {
+                    let il = gfn2_basis_data::ANG_SHELL[iz][ish];
+                    let zeta_i = gfn2_basis_data::ZETA[iz][ish] as Real;
+                    for jsh in 0..nsh_j {
+                        let jl = gfn2_basis_data::ANG_SHELL[jz][jsh];
+                        let zeta_j = gfn2_basis_data::ZETA[jz][jsh] as Real;
+                        let denom = zeta_i + zeta_j;
+                        if denom <= 0.0 {
+                            continue;
+                        }
+                        let pref = 2.0 * (zeta_i * zeta_j).sqrt() / denom;
+                        let zij = pref.powf(wexp);
+                        let km = gfn2_kshell(jl, il) * enp;
+                        hscale[iz][jz][ish][jsh] = zij * km;
+                    }
+                }
+            }
+        }
+
         Self {
             s6: 1.0,
             s8: 2.7,
@@ -1101,6 +1172,8 @@ impl Default for Gfn2Parameters {
             ksig,
             kpi,
             kdel,
+            hubbard,
+            gexp,
         }
     }
 }
@@ -1327,7 +1400,12 @@ mod tests {
                 // Check that self-energy is non-zero
                 if val != 0.0 {
                     has_nonzero = true;
-                    assert!(val.is_finite(), "Element Z={} shell {} has invalid self-energy", z, shell);
+                    assert!(
+                        val.is_finite(),
+                        "Element Z={} shell {} has invalid self-energy",
+                        z,
+                        shell
+                    );
                 }
             }
 

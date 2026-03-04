@@ -1,11 +1,30 @@
 use nalgebra::{Point3, Vector3};
-use ndarray::Array1;
+use ndarray::{Array1, Array2, Array2 as Array2_nd, Array4};
 
 use crate::coulomb::charge::ChargeCoulomb;
+use crate::coulomb::ewald::{CoulombTerm, EwaldSummation};
 use crate::coulomb::multipole::MultipoleCoulomb;
 use crate::scf::potential::Potential;
 use crate::wavefunction::Wavefunction;
+use crate::wignerseitz::WignerSeitzCell;
+use crate::xtb::gfn2::Gfn2Parameters;
+use mctc::env::{Real, Result};
 use mctc::io::Structure;
+
+/// Harmonic average of two values
+pub fn harmonic_average(gi: Real, gj: Real) -> Real {
+    2.0 * gi * gj / (gi + gj)
+}
+
+/// Arithmetic average of two values
+pub fn arithmetic_average(gi: Real, gj: Real) -> Real {
+    0.5 * (gi + gj)
+}
+
+/// Geometric average of two values
+pub fn geometric_average(gi: Real, gj: Real) -> Real {
+    (gi * gj).sqrt()
+}
 
 /// Effective Coulomb operator for xTB
 ///
@@ -14,7 +33,11 @@ pub struct EffectiveCoulomb {
     pub charge: ChargeCoulomb,
     pub multipole: Option<MultipoleCoulomb>,
     /// Use multipole expansion for interactions beyond this distance
-    pub multipole_cutoff: f64,
+    pub multipole_cutoff: Real,
+    /// Ewald summation for periodic systems (None for non-periodic)
+    pub ewald: Option<EwaldSummation>,
+    /// Wigner-Seitz cell for neighbor listing in periodic systems
+    pub wignerseitz: Option<WignerSeitzCell>,
 }
 
 impl EffectiveCoulomb {
@@ -24,26 +47,200 @@ impl EffectiveCoulomb {
             charge: ChargeCoulomb::from_gfn2(),
             multipole: Some(MultipoleCoulomb::from_gfn2()),
             multipole_cutoff: 15.0, // Bohr
+            ewald: None,            // Initialize as None, set later if periodic
+            wignerseitz: None,
+        }
+    }
+
+    /// Create from GFN1 defaults.
+    pub fn from_gfn1() -> Self {
+        Self {
+            charge: ChargeCoulomb::from_gfn1(),
+            multipole: None,
+            multipole_cutoff: 15.0,
+            ewald: None,
+            wignerseitz: None,
+        }
+    }
+
+    /// Create from IPEA1 defaults.
+    pub fn from_ipea1() -> Self {
+        Self {
+            charge: ChargeCoulomb::from_ipea1(),
+            multipole: None,
+            multipole_cutoff: 15.0,
+            ewald: None,
+            wignerseitz: None,
+        }
+    }
+
+    /// Create from GFN2 parameters struct with full Hubbard initialization
+    pub fn from_gfn2_params(params: &Gfn2Parameters) -> Self {
+        let mut charge = ChargeCoulomb::from_gfn2();
+        charge.gexp = params.gexp;
+        charge.set_hubbard_parameters(params.hubbard.clone());
+        Self {
+            charge,
+            multipole: Some(MultipoleCoulomb::from_gfn2()),
+            multipole_cutoff: 15.0, // Bohr
+            ewald: None,
+            wignerseitz: None,
+        }
+    }
+
+    /// Create EffectiveCoulomb for periodic systems with Ewald summation
+    pub fn new_for_periodic(structure: &Structure, accuracy: Real) -> Result<Self> {
+        let mut this = Self::from_gfn2();
+
+        if let Some(ref lattice) = structure.lattice {
+            // Convert nalgebra Matrix3 to ndarray Array2 (columns as lattice vectors)
+            let mut lattice_arr = Array2_nd::zeros((3, 3));
+            for i in 0..3 {
+                for j in 0..3 {
+                    lattice_arr[(i, j)] = lattice.vectors[(i, j)];
+                }
+            }
+
+            // Initialize Ewald summation
+            let ewald = EwaldSummation::new(&lattice_arr, accuracy)?;
+            this.ewald = Some(ewald);
+
+            // Initialize Wigner-Seitz cell
+            let ws = WignerSeitzCell::new(structure)?;
+            this.wignerseitz = Some(ws);
+        }
+
+        Ok(this)
+    }
+
+    /// Enable periodic Ewald/Wigner-Seitz data on an existing Coulomb model.
+    pub fn enable_periodic(&mut self, structure: &Structure, accuracy: Real) -> Result<()> {
+        if let Some(ref lattice) = structure.lattice {
+            let mut lattice_arr = Array2_nd::zeros((3, 3));
+            for i in 0..3 {
+                for j in 0..3 {
+                    lattice_arr[(i, j)] = lattice.vectors[(i, j)];
+                }
+            }
+
+            self.ewald = Some(EwaldSummation::new(&lattice_arr, accuracy)?);
+            self.wignerseitz = Some(WignerSeitzCell::new(structure)?);
+        }
+        Ok(())
+    }
+
+    /// Compute Coulomb-only gradient dE/dR for the current model.
+    pub fn gradient(&self, charges: &[Real], positions: &[Point3<Real>]) -> Vec<Vector3<Real>> {
+        if let Some(ref ewald) = self.ewald {
+            if let Ok(forces) = ewald.compute_forces::<CoulombTerm>(charges, positions) {
+                // compute_forces returns -dE/dR; convert to gradient.
+                return forces.into_iter().map(|f| -f).collect();
+            }
+        }
+
+        self.charge
+            .gradient(charges, positions)
+            .into_iter()
+            .map(|g| Vector3::new(g.x, g.y, g.z))
+            .collect()
+    }
+
+    /// Compute Coulomb-only virial/stress-like tensor.
+    ///
+    /// For periodic Ewald this currently uses the standard virial from
+    /// coordinates and Coulomb gradients.
+    pub fn calculate_sigma(&self, charges: &[Real], positions: &[Point3<Real>]) -> Array2_nd<Real> {
+        if self.ewald.is_none() {
+            return self
+                .charge
+                .calculate_sigma(charges, positions)
+                .unwrap_or_else(|_| Array2_nd::zeros((3, 3)));
+        }
+
+        let grad = self.gradient(charges, positions);
+        let mut sigma = Array2_nd::zeros((3, 3));
+
+        for (r, g) in positions.iter().zip(grad.iter()) {
+            sigma[[0, 0]] += r.x * g.x;
+            sigma[[0, 1]] += r.x * g.y;
+            sigma[[0, 2]] += r.x * g.z;
+            sigma[[1, 0]] += r.y * g.x;
+            sigma[[1, 1]] += r.y * g.y;
+            sigma[[1, 2]] += r.y * g.z;
+            sigma[[2, 0]] += r.z * g.x;
+            sigma[[2, 1]] += r.z * g.y;
+            sigma[[2, 2]] += r.z * g.z;
+        }
+
+        sigma
+    }
+
+    /// Set Wigner-Seitz cell from a structure
+    pub fn set_wignerseitz(&mut self, structure: &Structure) -> Result<()> {
+        let ws = WignerSeitzCell::new(structure)?;
+        self.wignerseitz = Some(ws);
+        Ok(())
+    }
+
+    /// Set valence coordination numbers on the multipole Coulomb (if present)
+    pub fn set_valence_cn(&mut self, valence_cn: &[Real]) {
+        if let Some(ref mut mp) = self.multipole {
+            mp.set_valence_cn(valence_cn);
+        }
+    }
+
+    /// Set on-site XC kernels on the multipole Coulomb (if present)
+    pub fn set_kernels(&mut self, dkernel: &[Real], qkernel: &[Real]) {
+        if let Some(ref mut mp) = self.multipole {
+            mp.set_kernels(dkernel, qkernel);
         }
     }
 
     /// Compute total Coulomb energy
     pub fn energy(&self, wfn: &Wavefunction, structure: &Structure) -> f64 {
         // Sum charge-charge interactions
-        let mut energy = self
-            .charge
-            .energy(wfn.qat[0].as_slice().unwrap(), &structure.positions);
+        let energy = if let Some(ref ewald) = self.ewald {
+            // Use Ewald summation for periodic systems
+            match ewald.compute_energy::<CoulombTerm>(
+                wfn.qat[0].as_slice().unwrap_or(&[]),
+                &structure.positions,
+            ) {
+                Ok(e) => e,
+                Err(_) => {
+                    // Fall back to direct sum if Ewald fails
+                    self.charge
+                        .energy(wfn.qat[0].as_slice().unwrap_or(&[]), &structure.positions)
+                }
+            }
+        } else {
+            // Direct sum for non-periodic systems
+            self.charge
+                .energy(wfn.qat[0].as_slice().unwrap_or(&[]), &structure.positions)
+        };
 
         // Add multipole contributions if available
+        let mut total_energy = energy;
         if let Some(ref mp) = self.multipole {
-            energy += mp.multipole_correction_energy(
-                wfn.qat[0].as_slice().unwrap(),
+            total_energy += mp.multipole_correction_energy(
+                wfn.qat[0].as_slice().unwrap_or(&[]),
                 &(0..structure.natoms)
                     .map(|j| {
                         Vector3::new(
-                            wfn.dpat[0][(0, j)],
-                            wfn.dpat[0][(1, j)],
-                            wfn.dpat[0][(2, j)],
+                            wfn.dpat
+                                .get(0)
+                                .and_then(|d| d.get((0, j)))
+                                .copied()
+                                .unwrap_or(0.0),
+                            wfn.dpat
+                                .get(0)
+                                .and_then(|d| d.get((1, j)))
+                                .copied()
+                                .unwrap_or(0.0),
+                            wfn.dpat
+                                .get(0)
+                                .and_then(|d| d.get((2, j)))
+                                .copied()
+                                .unwrap_or(0.0),
                         )
                     })
                     .collect::<Vec<_>>(),
@@ -51,7 +248,7 @@ impl EffectiveCoulomb {
             );
         }
 
-        energy
+        total_energy
     }
 
     /// Get Coulomb potential at each atom for SCF
@@ -63,7 +260,15 @@ impl EffectiveCoulomb {
         }
 
         let charges = wfn.qat[0].as_slice().unwrap_or(&[]);
-        let base = self.charge.potential(charges, &structure.positions);
+        let base = if let Some(ref ewald) = self.ewald {
+            match ewald.compute_potential::<CoulombTerm>(charges, &structure.positions) {
+                Ok(p) => p,
+                Err(_) => self.charge.potential(charges, &structure.positions),
+            }
+        } else {
+            self.charge.potential(charges, &structure.positions)
+        };
+
         for (dst, src) in pot_vec.iter_mut().zip(base.iter()) {
             *dst += *src;
         }
@@ -121,7 +326,14 @@ impl EffectiveCoulomb {
         }
         let charges = wfn.qat[ispin].as_slice().unwrap_or(&[]);
 
-        let charge_pot = self.charge.potential(charges, &structure.positions);
+        let charge_pot = if let Some(ref ewald) = self.ewald {
+            match ewald.compute_potential::<CoulombTerm>(charges, &structure.positions) {
+                Ok(p) => p,
+                Err(_) => self.charge.potential(charges, &structure.positions),
+            }
+        } else {
+            self.charge.potential(charges, &structure.positions)
+        };
         for iat in 0..nat.min(charge_pot.len()) {
             pot.vat[[iat, ispin]] += charge_pot[iat];
         }
@@ -177,7 +389,8 @@ impl EffectiveCoulomb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nalgebra::{Point3, Vector3};
+    use mctc::io::{Element, Lattice, PeriodicBoundary};
+    use nalgebra::{Matrix3, Point3, Vector3};
 
     #[test]
     fn test_effective_coulomb_creation() {
@@ -192,7 +405,6 @@ mod tests {
     fn test_accumulate_potential_writes_container_terms() {
         use crate::basis::BasisSet;
         use crate::scf::potential::Potential;
-        use mctc::io::Element;
 
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
@@ -216,8 +428,6 @@ mod tests {
 
     #[test]
     fn test_energy_does_not_double_count_charge_charge_term() {
-        use mctc::io::Element;
-
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
@@ -235,5 +445,73 @@ mod tests {
             .energy(wfn.qat[0].as_slice().unwrap(), &structure.positions);
 
         assert!((energy - charge_only).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_new_for_periodic_creates_ewald() {
+        // Create a simple cubic lattice
+        let lattice_matrix = Matrix3::new(10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0);
+        let lattice = Lattice::new(lattice_matrix);
+
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
+        )
+        .unwrap()
+        .with_lattice(lattice, PeriodicBoundary::Bulk);
+
+        let result = EffectiveCoulomb::new_for_periodic(&structure, 1e-6);
+        assert!(result.is_ok());
+        let coulomb = result.unwrap();
+        assert!(coulomb.ewald.is_some());
+    }
+
+    #[test]
+    fn test_periodic_energy_calculation_completes() {
+        // Create a simple cubic lattice
+        let lattice_matrix = Matrix3::new(10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0);
+        let lattice = Lattice::new(lattice_matrix);
+
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
+        )
+        .unwrap()
+        .with_lattice(lattice, PeriodicBoundary::Bulk);
+
+        let coulomb = EffectiveCoulomb::new_for_periodic(&structure, 1e-4).unwrap();
+        let mut wfn = Wavefunction::default();
+        wfn.qat = vec![ndarray::Array1::from(vec![0.5, -0.5])];
+        wfn.dpat = vec![ndarray::Array2::zeros((3, 2))];
+
+        // This should not panic
+        let energy = coulomb.energy(&wfn, &structure);
+        assert!(energy.is_finite());
+
+        // Potential should also not panic
+        let pot = coulomb.potential(&wfn, &structure);
+        assert_eq!(pot.len(), 2);
+        assert!(pot[0].is_finite());
+        assert!(pot[1].is_finite());
+    }
+
+    #[test]
+    fn test_wignerseitz_initialization() {
+        // Create a simple cubic lattice
+        let lattice_matrix = Matrix3::new(10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0);
+        let lattice = Lattice::new(lattice_matrix);
+
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
+        )
+        .unwrap()
+        .with_lattice(lattice, PeriodicBoundary::Bulk);
+
+        let coulomb = EffectiveCoulomb::new_for_periodic(&structure, 1e-6).unwrap();
+        assert!(coulomb.wignerseitz.is_some());
+        let ws = coulomb.wignerseitz.unwrap();
+        assert_eq!(ws.nat, 2);
+        assert!(ws.ntr > 0);
     }
 }

@@ -10,6 +10,7 @@ use crate::scf::convergence::{check_convergence, ConvergenceCriteria, Convergenc
 use crate::scf::info::ScfInfo;
 use crate::scf::mixer::{LinearMixer, Mixer, PulayMixer};
 use crate::scf::potential::Potential;
+use crate::scf::shell_coulomb::{shell_coulomb_energy, shell_coulomb_potential};
 use crate::scf::solver::solve_generalized_eigenvalue;
 use crate::wavefunction::{
     compute_dipoles, eeq_guess_shell_charges, load_restart_data, RestartData, Wavefunction,
@@ -17,7 +18,7 @@ use crate::wavefunction::{
 use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
 use mctc::io::Structure;
 use nalgebra::Vector3;
-use ndarray::Array2;
+use ndarray::{Array1, Array2};
 
 /// Local adapter to expose `BasisSet` through the integral traits.
 struct IntegralBasisAdapter<'a> {
@@ -378,7 +379,23 @@ pub fn scf_iterate(
     hamiltonian: &CoreHamiltonian,
     settings: &ScfSettings,
 ) -> Result<ScfResult> {
-    let spin = validate_spin_occupation_model(structure)?;
+    scf_iterate_with_cn(structure, basis, hamiltonian, settings, None)
+}
+
+/// Run SCF iterations with optional precomputed coordination numbers.
+///
+/// The optional `cn` is used for the Fortran-style one-time shell selfenergy
+/// construction in H0 (CN-dependent shift in `get_selfenergy`).
+pub fn scf_iterate_with_cn(
+    structure: &Structure,
+    basis: &BasisSet,
+    hamiltonian: &CoreHamiltonian,
+    settings: &ScfSettings,
+    cn: Option<&[f64]>,
+) -> Result<ScfResult> {
+    let cn_vec = cn.map(|vals| vals.to_vec());
+    let target_electrons = reference_electron_count(hamiltonian, basis, structure);
+    let spin = validate_spin_occupation_model(structure, target_electrons)?;
     IntegralBasisAdapter::validate_for_structure(basis, structure)?;
 
     // Initialize SCF info tracking
@@ -386,20 +403,43 @@ pub fn scf_iterate(
 
     // Initialize mixer
     let mut mixer: Box<dyn Mixer> = match &settings.mixer {
-        MixerSettings::None => Box::new(LinearMixer::new(basis.nao(), 1.0)),
-        MixerSettings::Linear { alpha } => Box::new(LinearMixer::new(basis.nao(), *alpha)),
+        MixerSettings::None => Box::new(LinearMixer::new(basis.nsh(), 1.0)),
+        MixerSettings::Linear { alpha } => Box::new(LinearMixer::new(basis.nsh(), *alpha)),
         MixerSettings::Pulay {
             max_vectors,
             damping,
-        } => Box::new(PulayMixer::new(basis.nao(), *max_vectors, *damping)),
+        } => Box::new(PulayMixer::new(basis.nsh(), *max_vectors, *damping)),
     };
 
     // Initial guess
     let mut wfn = match &settings.initial_guess {
-        InitialGuess::Core => initial_guess_core(hamiltonian, basis, structure)?,
-        InitialGuess::Atomic => initial_guess_atomic(hamiltonian, basis, structure)?,
-        InitialGuess::Eeq => initial_guess_eeq(hamiltonian, basis, structure)?,
-        InitialGuess::Restart { path } => initial_guess_restart(path, basis, structure)?,
+        InitialGuess::Core => initial_guess_core(
+            hamiltonian,
+            basis,
+            structure,
+            spin,
+            target_electrons,
+            cn_vec.as_deref(),
+        )?,
+        InitialGuess::Atomic => initial_guess_atomic(
+            hamiltonian,
+            basis,
+            structure,
+            spin,
+            target_electrons,
+            cn_vec.as_deref(),
+        )?,
+        InitialGuess::Eeq => initial_guess_eeq(
+            hamiltonian,
+            basis,
+            structure,
+            spin,
+            target_electrons,
+            cn_vec.as_deref(),
+        )?,
+        InitialGuess::Restart { path } => {
+            initial_guess_restart(path, hamiltonian, basis, structure, spin, target_electrons)?
+        }
     };
 
     // Compute and cache one-electron multipole integrals for this SCF cycle.
@@ -407,17 +447,47 @@ pub fn scf_iterate(
     let overlap = &integral_bundle.overlap;
     let dipole_integrals = &integral_bundle.dipole;
 
+    // Build core Hamiltonian H0 once before SCF (Fortran: get_hamiltonian is called once).
+    let h0_matrix = build_core_hamiltonian(
+        hamiltonian,
+        basis,
+        structure,
+        &integral_bundle,
+        cn_vec.as_deref(),
+    )?;
+
+    if std::env::var("CTB_DEBUG_ENERGY").is_ok() {
+        eprintln!(
+            "  [scf] overlap diagonal: {:?}",
+            (0..overlap.nrows())
+                .map(|i| overlap[[i, i]])
+                .collect::<Vec<_>>()
+        );
+        eprintln!(
+            "  [scf] h0 diagonal: {:?}",
+            (0..h0_matrix.nrows())
+                .map(|i| h0_matrix[[i, i]])
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // Initialize SCC channels from current density if guess did not provide them.
+    refresh_total_charge_channels(&mut wfn, overlap);
+
     // SCF loop
     let mut energy_prev = 0.0;
     let mut density_prev = spin_summed_density(&wfn);
+    let mut qsh_prev: Array1<f64> = if wfn.qsh.is_empty() {
+        Array1::zeros(basis.nsh())
+    } else {
+        wfn.qsh[0].clone()
+    };
 
     for iter in 0..settings.convergence.max_iter {
-        // Update SCC charge channels from spin-summed density for Fock/potential assembly.
-        refresh_total_charge_channels(&mut wfn, overlap);
-
-        // Build Fock matrix (in xTB, this is the effective Hamiltonian)
-        let fock = build_fock_matrix(
+        // Build Fock matrix: H0 + V_SCC (density-dependent potential)
+        let fock = build_fock_from_h0(
             hamiltonian,
+            &h0_matrix,
             &wfn,
             overlap,
             structure,
@@ -442,21 +512,50 @@ pub fn scf_iterate(
         // Compute new density
         wfn.update_density();
         let total_density = spin_summed_density(&wfn);
+        refresh_total_charge_channels(&mut wfn, overlap);
 
-        // Compute energy
-        let energy = compute_scf_energy(&fock, &total_density, hamiltonian)?;
-
-        // Check convergence
-        let (status, delta_e, delta_p) = check_convergence(
-            energy,
-            energy_prev,
+        // Compute energy: E = tr(H0*D) + E_coulomb(charges) + E_3rd_order(charges)
+        // This matches Fortran: get_electronic_energy(h0, density) + coulomb%get_energy(q)
+        let energy = compute_scf_energy_fortran(
+            &h0_matrix,
             &total_density,
-            &density_prev,
-            &settings.convergence,
-        );
+            &wfn,
+            hamiltonian,
+            structure,
+            basis,
+        )?;
+
+        let delta_e = (energy - energy_prev).abs();
+        let density_delta = &total_density - &density_prev;
+        let mut delta_p = (density_delta.mapv(|x| x * x).sum() / density_delta.len() as f64).sqrt();
+
+        // Mix shell-resolved SCC charges for next iteration (Fortran-style SCC mixing)
+        // and use mixer error as the primary density criterion, matching Fortran logic.
+        if !wfn.qsh.is_empty() {
+            let qsh_new = wfn.qsh[0].clone();
+            let q_error = &qsh_new - &qsh_prev;
+            mixer.add(&qsh_new, &q_error);
+            delta_p = mixer.get_error();
+
+            let mixed_qsh = mixer.get_mixed();
+            if mixed_qsh.len() == wfn.qsh[0].len() {
+                wfn.qsh[0] = mixed_qsh;
+                recompute_atomic_charges_from_shell(&mut wfn, basis);
+            }
+            qsh_prev = wfn.qsh[0].clone();
+        }
+
+        let energy_converged = delta_e < settings.convergence.energy;
+        let density_converged = delta_p < settings.convergence.density;
+        let status = match (energy_converged, density_converged) {
+            (true, true) => ConvergenceStatus::FullyConverged,
+            (true, false) => ConvergenceStatus::EnergyConverged,
+            (false, true) => ConvergenceStatus::DensityConverged,
+            (false, false) => ConvergenceStatus::NotConverged,
+        };
 
         // Compute orbital gradient for diagnostics
-        let orbital_gradient = delta_p; // Use density RMSD as proxy for orbital gradient
+        let orbital_gradient = delta_p;
 
         let dipole = compute_density_dipole(&total_density, dipole_integrals);
 
@@ -471,18 +570,9 @@ pub fn scf_iterate(
             Some(dipole),
         );
 
-        // Mix density for next iteration
-        let error = &total_density - &density_prev;
-        let flat_density = total_density.clone().into_shape(total_density.len())?;
-        let flat_error = error.clone().into_shape(error.len())?;
-        mixer.add(&flat_density, &flat_error);
-        let mixed_flat = mixer.get_mixed();
-        let mixed = mixed_flat.into_shape(total_density.raw_dim())?;
-        redistribute_spin_density_from_total(&mut wfn, &mixed, spin);
-
         // Update for next iteration
         energy_prev = energy;
-        density_prev = mixed;
+        density_prev = total_density;
 
         // Check if converged
         match status {
@@ -492,11 +582,15 @@ pub fn scf_iterate(
                 let final_dipole = compute_density_dipole(&final_density, dipole_integrals);
                 scf_info.finalize(energy, &wfn, Some(final_dipole));
 
+                // Compute energy-weighted density for gradient/stress calculations
+                let mut wfn_final = wfn;
+                wfn_final.update_energy_weighted_density();
+
                 return Ok(ScfResult {
                     status,
                     iterations: iter + 1,
                     energy,
-                    wavefunction: wfn,
+                    wavefunction: wfn_final,
                     delta_e,
                     delta_p,
                     info: scf_info,
@@ -507,11 +601,15 @@ pub fn scf_iterate(
                 let final_dipole = compute_density_dipole(&final_density, dipole_integrals);
                 scf_info.finalize(energy, &wfn, Some(final_dipole));
 
+                // Compute energy-weighted density for gradient/stress calculations
+                let mut wfn_final = wfn;
+                wfn_final.update_energy_weighted_density();
+
                 return Ok(ScfResult {
                     status,
                     iterations: iter + 1,
                     energy,
-                    wavefunction: wfn,
+                    wavefunction: wfn_final,
                     delta_e,
                     delta_p,
                     info: scf_info,
@@ -526,11 +624,15 @@ pub fn scf_iterate(
     let final_dipole = compute_density_dipole(&final_density, dipole_integrals);
     scf_info.finalize(energy_prev, &wfn, Some(final_dipole));
 
+    // Compute energy-weighted density for gradient/stress calculations
+    let mut wfn_final = wfn;
+    wfn_final.update_energy_weighted_density();
+
     Ok(ScfResult {
         status: ConvergenceStatus::MaxIterationsReached,
         iterations: settings.convergence.max_iter,
         energy: energy_prev,
-        wavefunction: wfn,
+        wavefunction: wfn_final,
         delta_e: 0.0,
         delta_p: 0.0,
         info: scf_info,
@@ -545,8 +647,10 @@ struct SpinOccupation {
     nbeta: usize,
 }
 
-fn validate_spin_occupation_model(structure: &Structure) -> Result<SpinOccupation> {
-    let total_electrons = structure.nelectrons();
+fn validate_spin_occupation_model(
+    structure: &Structure,
+    total_electrons: usize,
+) -> Result<SpinOccupation> {
     let requested_unpaired = structure.num_unpaired;
 
     if requested_unpaired > total_electrons {
@@ -579,7 +683,11 @@ fn validate_spin_occupation_model(structure: &Structure) -> Result<SpinOccupatio
     })
 }
 
-fn apply_spin_occupation_to_wavefunction(wfn: &mut Wavefunction, spin: SpinOccupation, nocc: usize) {
+fn apply_spin_occupation_to_wavefunction(
+    wfn: &mut Wavefunction,
+    spin: SpinOccupation,
+    nocc: usize,
+) {
     wfn.nuhf = spin.nuhf as f64;
     wfn.initialize_occupation(nocc, spin.nspin);
 
@@ -615,7 +723,10 @@ fn refresh_total_charge_channels(wfn: &mut Wavefunction, overlap: &Array2<f64>) 
     let ps = total_density.dot(overlap);
 
     let mut atom_pop = vec![0.0; wfn.atomic_numbers.len()];
-    let max_ao = ps.nrows().min(wfn.ao_to_atom.len()).min(wfn.ao_to_shell.len());
+    let max_ao = ps
+        .nrows()
+        .min(wfn.ao_to_atom.len())
+        .min(wfn.ao_to_shell.len());
     for ao in 0..max_ao {
         let pop = ps[(ao, ao)];
         if let Some(iat) = wfn.ao_to_atom.get(ao) {
@@ -632,12 +743,45 @@ fn refresh_total_charge_channels(wfn: &mut Wavefunction, overlap: &Array2<f64>) 
 
     if !wfn.qat.is_empty() {
         for iat in 0..wfn.qat[0].len().min(wfn.atomic_numbers.len()) {
-            wfn.qat[0][iat] = wfn.atomic_numbers[iat] - atom_pop.get(iat).copied().unwrap_or(0.0);
+            let ref_occ = if iat < wfn.n0at.len() && wfn.n0at[iat].is_finite() {
+                wfn.n0at[iat]
+            } else {
+                wfn.atomic_numbers[iat]
+            };
+            wfn.qat[0][iat] = ref_occ - atom_pop.get(iat).copied().unwrap_or(0.0);
         }
     }
     if !wfn.qsh.is_empty() {
         for ish in 0..wfn.qsh[0].len().min(wfn.n0sh.len()) {
             wfn.qsh[0][ish] = wfn.n0sh[ish] - shell_pop.get(ish).copied().unwrap_or(0.0);
+        }
+    }
+
+    let qat0 = wfn.qat.first().cloned();
+    let qsh0 = wfn.qsh.first().cloned();
+    for ispin in 1..wfn.nspin {
+        if let (Some(dst), Some(src)) = (wfn.qat.get_mut(ispin), qat0.as_ref()) {
+            dst.assign(src);
+        }
+        if let (Some(dst), Some(src)) = (wfn.qsh.get_mut(ispin), qsh0.as_ref()) {
+            dst.assign(src);
+        }
+    }
+}
+
+fn recompute_atomic_charges_from_shell(wfn: &mut Wavefunction, basis: &BasisSet) {
+    if wfn.qsh.is_empty() || wfn.qat.is_empty() {
+        return;
+    }
+
+    if let Some(qat0) = wfn.qat.get_mut(0) {
+        qat0.fill(0.0);
+        let nsh = basis.sh2at.len().min(wfn.qsh[0].len());
+        for ish in 0..nsh {
+            let iat = basis.sh2at[ish];
+            if iat < qat0.len() {
+                qat0[iat] += wfn.qsh[0][ish];
+            }
         }
     }
 
@@ -684,14 +828,17 @@ fn compute_density_dipole(
     Vector3::new(dip[0], dip[1], dip[2])
 }
 
-fn build_integral_bundle_for_structure(
+/// Build integral bundle for structure (overlap, dipole, quadrupole)
+///
+/// Reference: tblite/src/tblite/scf/iterator.f90
+pub fn build_integral_bundle_for_structure(
     basis: &BasisSet,
     structure: &Structure,
 ) -> Result<HamiltonianIntegrals> {
-    let adapter = IntegralBasisAdapter::new(basis);
+    // BasisSet already implements overlap::Basis, dipole::Basis, etc.
     Ok(HamiltonianIntegrals {
-        overlap: compute_overlap(&adapter, structure, structure.lattice.as_ref())?,
-        dipole: compute_dipole(&adapter, structure, structure.lattice.as_ref())?,
+        overlap: compute_overlap(basis, structure, structure.lattice.as_ref())?,
+        dipole: compute_dipole(basis, structure, structure.lattice.as_ref())?,
         quadrupole: compute_quadrupole(basis, structure, structure.lattice.as_ref())?,
     })
 }
@@ -701,20 +848,22 @@ fn initial_guess_core(
     hamiltonian: &CoreHamiltonian,
     basis: &BasisSet,
     structure: &Structure,
+    spin: SpinOccupation,
+    target_electrons: usize,
+    cn: Option<&[f64]>,
 ) -> Result<Wavefunction> {
-    let spin = validate_spin_occupation_model(structure)?;
-
     // Compute overlap and core Hamiltonian matrix
     let integrals = build_integral_bundle_for_structure(basis, structure)?;
     let overlap = &integrals.overlap;
-    let h0 = build_core_hamiltonian(hamiltonian, basis, structure, &integrals)?;
+    let h0 = build_core_hamiltonian(hamiltonian, basis, structure, &integrals, cn)?;
 
     // Solve H0 * C = S * C * E
     let (energies, coeffs) = solve_generalized_eigenvalue(&h0, overlap)?;
 
     // Create wavefunction with these coefficients
     let mut wfn = Wavefunction::new(basis, structure)?;
-    apply_spin_occupation_to_wavefunction(&mut wfn, spin, structure.nelectrons());
+    initialize_reference_occupations(&mut wfn, hamiltonian, basis, structure);
+    apply_spin_occupation_to_wavefunction(&mut wfn, spin, target_electrons);
     for ispin in 0..wfn.nspin {
         wfn.coeff[ispin] = coeffs.clone();
         wfn.emo[ispin] = energies.clone();
@@ -734,12 +883,14 @@ fn initial_guess_atomic(
     hamiltonian: &CoreHamiltonian,
     basis: &BasisSet,
     structure: &Structure,
+    spin: SpinOccupation,
+    target_electrons: usize,
+    cn: Option<&[f64]>,
 ) -> Result<Wavefunction> {
-    let spin = validate_spin_occupation_model(structure)?;
-
     // Start with a wavefunction initialized to zero density
     let mut wfn = Wavefunction::new(basis, structure)?;
-    apply_spin_occupation_to_wavefunction(&mut wfn, spin, structure.nelectrons());
+    initialize_reference_occupations(&mut wfn, hamiltonian, basis, structure);
+    apply_spin_occupation_to_wavefunction(&mut wfn, spin, target_electrons);
 
     let nao = basis.nao();
     let mut total_density = ndarray::Array2::zeros((nao, nao));
@@ -801,7 +952,7 @@ fn initial_guess_atomic(
     let integrals = build_integral_bundle_for_structure(basis, structure)?;
     let overlap = &integrals.overlap;
     refresh_total_charge_channels(&mut wfn, overlap);
-    let fock = build_fock_matrix(hamiltonian, &wfn, overlap, structure, basis, &integrals)?;
+    let fock = build_fock_matrix(hamiltonian, &wfn, overlap, structure, basis, &integrals, cn)?;
 
     // Solve H * C = S * C * E to get orbital energies and coefficients
     let (energies, coeffs) = solve_generalized_eigenvalue(&fock, overlap)?;
@@ -826,11 +977,13 @@ fn initial_guess_eeq(
     hamiltonian: &CoreHamiltonian,
     basis: &BasisSet,
     structure: &Structure,
+    spin: SpinOccupation,
+    target_electrons: usize,
+    cn: Option<&[f64]>,
 ) -> Result<Wavefunction> {
-    let spin = validate_spin_occupation_model(structure)?;
-
     let mut wfn = Wavefunction::new(basis, structure)?;
-    apply_spin_occupation_to_wavefunction(&mut wfn, spin, structure.nelectrons());
+    initialize_reference_occupations(&mut wfn, hamiltonian, basis, structure);
+    apply_spin_occupation_to_wavefunction(&mut wfn, spin, target_electrons);
 
     let (qat, qsh) = eeq_guess_shell_charges(
         structure,
@@ -844,7 +997,7 @@ fn initial_guess_eeq(
 
     let integrals = build_integral_bundle_for_structure(basis, structure)?;
     let overlap = &integrals.overlap;
-    let fock = build_fock_matrix(hamiltonian, &wfn, overlap, structure, basis, &integrals)?;
+    let fock = build_fock_matrix(hamiltonian, &wfn, overlap, structure, basis, &integrals, cn)?;
     let (energies, coeffs) = solve_generalized_eigenvalue(&fock, overlap)?;
     for ispin in 0..wfn.nspin {
         wfn.coeff[ispin] = coeffs.clone();
@@ -886,6 +1039,7 @@ fn compute_atomic_density(
         basis,
         &atomic_structure,
         &atomic_integrals,
+        None,
     )?;
 
     // Solve atomic SCF
@@ -914,21 +1068,103 @@ fn compute_atomic_density(
     Ok(density)
 }
 
+fn initialize_reference_occupations(
+    wfn: &mut Wavefunction,
+    hamiltonian: &CoreHamiltonian,
+    basis: &BasisSet,
+    structure: &Structure,
+) {
+    for value in &mut wfn.n0at {
+        *value = 0.0;
+    }
+    for value in &mut wfn.n0sh {
+        *value = 0.0;
+    }
+
+    for iat in 0..structure.natoms {
+        let element = structure.elements[iat];
+        let type_i = hamiltonian
+            .element_map
+            .iter()
+            .position(|&e| e == element)
+            .unwrap_or(0);
+
+        let is = basis.ish_at[iat];
+        let nsh_local = basis
+            .nsh_at
+            .get(iat)
+            .copied()
+            .unwrap_or(0)
+            .min(hamiltonian.mshell);
+
+        let mut atom_ref = 0.0;
+        for local_ish in 0..nsh_local {
+            let ref_occ =
+                if local_ish < hamiltonian.refocc.nrows() && type_i < hamiltonian.refocc.ncols() {
+                    hamiltonian.refocc[[local_ish, type_i]]
+                } else {
+                    0.0
+                };
+            if is + local_ish < wfn.n0sh.len() {
+                wfn.n0sh[is + local_ish] = ref_occ;
+            }
+            atom_ref += ref_occ;
+        }
+        if iat < wfn.n0at.len() {
+            wfn.n0at[iat] = atom_ref;
+        }
+    }
+}
+
+fn reference_electron_count(
+    hamiltonian: &CoreHamiltonian,
+    basis: &BasisSet,
+    structure: &Structure,
+) -> usize {
+    let mut nocc = -structure.total_charge;
+
+    for iat in 0..structure.natoms {
+        let element = structure.elements[iat];
+        let type_i = hamiltonian
+            .element_map
+            .iter()
+            .position(|&e| e == element)
+            .unwrap_or(0);
+        let nsh_local = basis
+            .nsh_at
+            .get(iat)
+            .copied()
+            .unwrap_or(0)
+            .min(hamiltonian.mshell);
+
+        for local_ish in 0..nsh_local {
+            if local_ish < hamiltonian.refocc.nrows() && type_i < hamiltonian.refocc.ncols() {
+                nocc += hamiltonian.refocc[[local_ish, type_i]];
+            }
+        }
+    }
+
+    nocc.round().max(0.0) as usize
+}
+
 /// Initial guess from restart file
 ///
 /// Reads the wavefunction (MO coefficients, energies, and density)
 /// from a previous calculation saved to disk.
 fn initial_guess_restart(
     path: &str,
+    hamiltonian: &CoreHamiltonian,
     basis: &BasisSet,
     structure: &Structure,
+    spin: SpinOccupation,
+    target_electrons: usize,
 ) -> Result<Wavefunction> {
     let restart_data = load_restart_data(path)?;
     validate_restart_compatibility(&restart_data, basis, structure)?;
-    let spin = validate_spin_occupation_model(structure)?;
 
     let mut wfn = Wavefunction::new(basis, structure)?;
-    apply_spin_occupation_to_wavefunction(&mut wfn, spin, structure.nelectrons());
+    initialize_reference_occupations(&mut wfn, hamiltonian, basis, structure);
+    apply_spin_occupation_to_wavefunction(&mut wfn, spin, target_electrons);
 
     let coeffs = restart_data.unflatten_coefficients();
     for ispin in 0..wfn.nspin {
@@ -1003,23 +1239,85 @@ fn validate_restart_compatibility(
 }
 
 // Helper functions
+fn compute_shell_selfenergy_from_cn(
+    hamiltonian: &CoreHamiltonian,
+    basis: &BasisSet,
+    structure: &Structure,
+    cn: &[f64],
+) -> Result<Vec<f64>> {
+    if cn.len() < structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "coordination-number vector too short: cn={} natoms={}",
+            cn.len(),
+            structure.natoms
+        )));
+    }
+
+    let mut elements = Vec::with_capacity(basis.nsh);
+    let mut shells = Vec::with_capacity(basis.nsh);
+    let mut cn_shell = Vec::with_capacity(basis.nsh);
+    let mut shell_indices = Vec::with_capacity(basis.nsh);
+
+    for iat in 0..structure.natoms {
+        let element = structure.elements[iat];
+        let is = basis.ish_at[iat];
+        let nsh = basis.nsh_at[iat];
+        let cn_i = cn[iat];
+        for local_shell in 0..nsh {
+            let ish = is + local_shell;
+            elements.push(element);
+            shells.push(local_shell);
+            cn_shell.push(cn_i);
+            shell_indices.push(ish);
+        }
+    }
+
+    let values = hamiltonian.get_selfenergy_batch(
+        &elements,
+        &shells,
+        Some(&cn_shell),
+        None,
+        None,
+        None,
+        None,
+    );
+    let mut per_shell = vec![0.0; basis.nsh];
+    for (idx, &ish) in shell_indices.iter().enumerate() {
+        if ish < per_shell.len() && idx < values.len() {
+            per_shell[ish] = values[idx];
+        }
+    }
+
+    Ok(per_shell)
+}
+
 fn build_core_hamiltonian(
     hamiltonian: &CoreHamiltonian,
     basis: &BasisSet,
     structure: &Structure,
     integrals: &HamiltonianIntegrals,
+    cn: Option<&[f64]>,
 ) -> Result<Array2<f64>> {
-    // Base one-electron contribution.
-    let kinetic = compute_kinetic(
-        &IntegralBasisAdapter::new(basis),
+    // xTB Hamiltonian is built purely from overlap integrals scaled by self-energies
+    // and shell coupling factors. No explicit kinetic or nuclear integrals.
+    // Reference: tblite/src/tblite/xtb/h0.f90::get_hamiltonian
+    let shell_selfenergy = if let Some(cn_vals) = cn {
+        Some(compute_shell_selfenergy_from_cn(
+            hamiltonian,
+            basis,
+            structure,
+            cn_vals,
+        )?)
+    } else {
+        None
+    };
+    let assembled = hamiltonian.assemble_hamiltonian_with_shell_selfenergy(
+        None,
+        integrals.clone(),
         structure,
-        structure.lattice.as_ref(),
+        basis,
+        shell_selfenergy.as_deref(),
     )?;
-    let nuclear = compute_nuclear(basis, structure)?;
-    let base = kinetic + nuclear;
-
-    let assembled =
-        hamiltonian.assemble_hamiltonian(Some(&base), integrals.clone(), structure, basis)?;
     Ok(assembled.hamiltonian)
 }
 
@@ -1030,9 +1328,10 @@ fn build_fock_matrix(
     structure: &Structure,
     basis: &BasisSet,
     integrals: &HamiltonianIntegrals,
+    cn: Option<&[f64]>,
 ) -> Result<Array2<f64>> {
     // 1. Start with assembled core Hamiltonian.
-    let mut fock = build_core_hamiltonian(hamiltonian, basis, structure, integrals)?;
+    let mut fock = build_core_hamiltonian(hamiltonian, basis, structure, integrals, cn)?;
 
     // 2. Compute Mulliken charges from density matrix
     let charges = if !wfn.qat.is_empty() && wfn.qat[0].len() >= structure.natoms {
@@ -1045,16 +1344,7 @@ fn build_fock_matrix(
         compute_mulliken_charges(&wfn.density[0], overlap, basis, structure)
     };
 
-    // 3. Compute coordination numbers for each atom
-    let cn_calc = crate::ncoord::gfn2::Gfn2NCoord::new(structure);
-    let cn = <crate::ncoord::gfn2::Gfn2NCoord as crate::ncoord::r#type::NCoordType>::get_cn(
-        &cn_calc, structure,
-    );
-
-    // 4/5. Apply CN/charge-dependent shell shifts in batch form.
-    apply_batch_shell_shifts(&mut fock, hamiltonian, &charges, &cn, basis, structure);
-
-    // 7. Add density-dependent potential shifts in Fortran add_pot_to_h1 form.
+    // 3. Add density-dependent potential shifts in Fortran add_pot_to_h1 form.
     //    Here we map atom-resolved Coulomb potential to AO potential and add
     //    -S(mu,nu) * 0.5 * (v(mu) + v(nu)).
     let mut local_wfn = wfn.clone();
@@ -1077,7 +1367,10 @@ fn build_fock_matrix(
     Ok(fock)
 }
 
-fn build_scc_potential(
+/// Build SCC potential for electronic gradient/stress calculations
+///
+/// Reference: tblite/src/tblite/scf/iterator.f90
+pub fn build_scc_potential(
     hamiltonian: &CoreHamiltonian,
     wfn: &Wavefunction,
     structure: &Structure,
@@ -1085,8 +1378,12 @@ fn build_scc_potential(
 ) -> Potential {
     let mut potential = Potential::new(structure, basis, 1, false);
 
-    let effective = crate::coulomb::effective::EffectiveCoulomb::from_gfn2();
-    effective.accumulate_potential(wfn, structure, &mut potential);
+    // Fortran parity path: shell-resolved effective Coulomb v = A*qsh.
+    let vsh = shell_coulomb_potential(structure, basis, wfn);
+    let ncopy = basis.nsh.min(vsh.len());
+    for ish in 0..ncopy {
+        potential.vsh[[ish, 0]] += vsh[ish];
+    }
 
     // Build species/shell-resolved third-order term directly from Hamiltonian shell channels.
     let max_z = structure
@@ -1358,7 +1655,11 @@ fn apply_density_dependent_potential(
             for nu in 0..nao {
                 let mut shift = 0.0;
                 for ic in 0..3 {
-                    shift += dip[ic][[mu, nu]] * 0.5 * (vdp_ao[mu][ic] + vdp_ao[nu][ic]);
+                    // Fortran add_vmp_to_h1 mapping:
+                    // h(mu,nu) -= 0.5 * mp(mu,nu) * v(atom_of_nu)
+                    //          - 0.5 * mp(nu,mu) * v(atom_of_mu)
+                    shift += 0.5 * dip[ic][[mu, nu]] * vdp_ao[nu][ic]
+                        + 0.5 * dip[ic][[nu, mu]] * vdp_ao[mu][ic];
                 }
                 fock[[mu, nu]] -= shift;
             }
@@ -1369,7 +1670,8 @@ fn apply_density_dependent_potential(
             for nu in 0..nao {
                 let mut shift = 0.0;
                 for ic in 0..6 {
-                    shift += quad[ic][[mu, nu]] * 0.5 * (vqp_ao[mu][ic] + vqp_ao[nu][ic]);
+                    shift += 0.5 * quad[ic][[mu, nu]] * vqp_ao[nu][ic]
+                        + 0.5 * quad[ic][[nu, mu]] * vqp_ao[mu][ic];
                 }
                 fock[[mu, nu]] -= shift;
             }
@@ -1396,9 +1698,153 @@ fn compute_scf_energy(
     density: &Array2<f64>,
     hamiltonian: &CoreHamiltonian,
 ) -> Result<f64> {
-    // SCF energy formula: E = 0.5 * tr(D * (H0 + F))
+    // Legacy formula kept for backward compatibility in isolated tests.
     let sum = density * fock;
     Ok(0.5 * sum.sum())
+}
+
+/// Compute SCF energy matching Fortran decomposition:
+///   E = tr(H0 * D) + E_coulomb(charges) + E_3rd_order(charges)
+/// Reference: tblite/src/tblite/scf/iterator.f90::get_electronic_energy + coulomb%get_energy
+fn compute_scf_energy_fortran(
+    h0: &Array2<f64>,
+    density: &Array2<f64>,
+    wfn: &Wavefunction,
+    hamiltonian: &CoreHamiltonian,
+    structure: &Structure,
+    basis: &BasisSet,
+) -> Result<f64> {
+    // 1. Electronic energy: E_el = tr(H0 * D) = sum_mu sum_nu H0(nu,mu)*D(nu,mu)
+    let e_electronic = (&*h0 * density).sum();
+
+    // 2. Coulomb energy: 0.5 * qsh^T * A * qsh (shell-resolved effective Coulomb).
+    let e_coulomb = shell_coulomb_energy(structure, basis, wfn);
+
+    // 3. Third-order energy from shell charges
+    let e_3rd = compute_third_order_energy(hamiltonian, wfn, structure, basis);
+
+    if std::env::var("CTB_DEBUG_ENERGY").is_ok() {
+        eprintln!(
+            "  [energy] nao={} e_el={:.8} e_coul={:.8} e_3rd={:.8}",
+            h0.nrows(),
+            e_electronic,
+            e_coulomb,
+            e_3rd
+        );
+        eprintln!(
+            "  [energy] H0 diagonal: {:?}",
+            (0..h0.nrows()).map(|i| h0[[i, i]]).collect::<Vec<_>>()
+        );
+        eprintln!(
+            "  [energy] D  diagonal: {:?}",
+            (0..density.nrows())
+                .map(|i| density[[i, i]])
+                .collect::<Vec<_>>()
+        );
+    }
+
+    Ok(e_electronic + e_coulomb + e_3rd)
+}
+
+/// Compute third-order Coulomb energy: E_3 = 1/3 * sum_A Gamma_A * q_A^3
+fn compute_third_order_energy(
+    hamiltonian: &CoreHamiltonian,
+    wfn: &Wavefunction,
+    structure: &Structure,
+    basis: &BasisSet,
+) -> f64 {
+    if wfn.qat.is_empty() || wfn.qat[0].len() < structure.natoms {
+        return 0.0;
+    }
+
+    let max_z = structure
+        .elements
+        .iter()
+        .map(|e| e.atomic_number() as usize)
+        .max()
+        .unwrap_or(0);
+    if max_z == 0 {
+        return 0.0;
+    }
+
+    let mut energy = 0.0;
+    for iat in 0..structure.natoms {
+        let element = structure.elements[iat];
+        let z = element.atomic_number() as usize;
+        let type_i = hamiltonian
+            .element_map
+            .iter()
+            .position(|&e| e == element)
+            .unwrap_or(0);
+        if type_i >= hamiltonian.kq2.ncols() {
+            continue;
+        }
+
+        let is = basis.ish_at[iat];
+        let nsh = basis.nsh_at[iat].min(hamiltonian.mshell);
+
+        // Shell-resolved third-order: sum over shells
+        for local_ish in 0..nsh {
+            let ish = is + local_ish;
+            let gamma = hamiltonian.kq2[[local_ish, type_i]];
+            if gamma.abs() < 1e-15 {
+                continue;
+            }
+            let qsh = if !wfn.qsh.is_empty() && wfn.qsh[0].len() > ish {
+                wfn.qsh[0][ish]
+            } else {
+                0.0
+            };
+            energy += gamma * qsh.powi(3) / 3.0;
+        }
+    }
+
+    energy
+}
+
+/// Build Fock matrix from prebuilt H0 + density-dependent SCC potential.
+/// This avoids rebuilding H0 every iteration (matching Fortran flow).
+fn build_fock_from_h0(
+    hamiltonian: &CoreHamiltonian,
+    h0: &Array2<f64>,
+    wfn: &Wavefunction,
+    overlap: &Array2<f64>,
+    structure: &Structure,
+    basis: &BasisSet,
+    integrals: &HamiltonianIntegrals,
+) -> Result<Array2<f64>> {
+    let mut fock = h0.clone();
+
+    // Compute Mulliken charges from density matrix
+    let charges = if !wfn.qat.is_empty() && wfn.qat[0].len() >= structure.natoms {
+        wfn.qat[0]
+            .iter()
+            .take(structure.natoms)
+            .copied()
+            .collect::<Vec<_>>()
+    } else {
+        compute_mulliken_charges(&wfn.density[0], overlap, basis, structure)
+    };
+
+    // Build and apply density-dependent SCC potential
+    let mut local_wfn = wfn.clone();
+    if !local_wfn.qat.is_empty() {
+        for (dst, src) in local_wfn.qat[0].iter_mut().zip(charges.iter()) {
+            *dst = *src;
+        }
+    }
+    let potential = build_scc_potential(hamiltonian, &local_wfn, structure, basis);
+    apply_density_dependent_potential(
+        &mut fock,
+        overlap,
+        &potential,
+        basis,
+        structure,
+        Some(&integrals.dipole),
+        Some(&integrals.quadrupole),
+    );
+
+    Ok(fock)
 }
 
 /// Update occupation numbers using Fermi-Dirac smearing
@@ -1423,12 +1869,17 @@ fn update_fermi_occupation(wfn: &mut Wavefunction, temperature: f64) {
             continue;
         }
 
-        // Find Fermi level using bisection method
-        let fermi_level = find_fermi_level(energies, n_electrons, kt);
+        // In restricted (nspin=1) mode, each MO can host two electrons.
+        // For UHF (nspin=2), each spin-channel MO hosts one electron.
+        let occ_factor = if wfn.nspin == 1 { 2.0 } else { 1.0 };
+        let target = n_electrons / occ_factor;
+
+        // Find Fermi level using bisection method.
+        let fermi_level = find_fermi_level(energies, target, kt);
 
         // Update occupation numbers
         for i in 0..nao {
-            wfn.focc[ispin][i] = fermi_dirac(energies[i], fermi_level, kt);
+            wfn.focc[ispin][i] = occ_factor * fermi_dirac(energies[i], fermi_level, kt);
         }
     }
 }
@@ -1648,7 +2099,9 @@ mod tests {
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
 
-        let wfn = initial_guess_eeq(&h0, &basis, &structure).unwrap();
+        let target_electrons = reference_electron_count(&h0, &basis, &structure);
+        let spin = validate_spin_occupation_model(&structure, target_electrons).unwrap();
+        let wfn = initial_guess_eeq(&h0, &basis, &structure, spin, target_electrons, None).unwrap();
         let total_q: f64 = wfn.qat[0].iter().sum();
         assert!((total_q - structure.total_charge).abs() < 1e-8);
         assert_eq!(wfn.qsh[0].len(), basis.nsh());
@@ -1839,7 +2292,7 @@ mod tests {
         h0.shpoly[[0, 0]] = 0.25;
 
         let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
-        let assembled = build_core_hamiltonian(&h0, &basis, &structure, &integrals).unwrap();
+        let assembled = build_core_hamiltonian(&h0, &basis, &structure, &integrals, None).unwrap();
 
         let kinetic = compute_kinetic(
             &IntegralBasisAdapter::new(&basis),
@@ -1889,7 +2342,7 @@ mod tests {
         wfn.dpat[0].fill(0.0);
         wfn.qpat[0].fill(0.0);
 
-        let core = build_core_hamiltonian(&h0, &basis, &structure, &integrals).unwrap();
+        let core = build_core_hamiltonian(&h0, &basis, &structure, &integrals, None).unwrap();
         let fock = build_fock_matrix(
             &h0,
             &wfn,
@@ -1897,6 +2350,7 @@ mod tests {
             &structure,
             &basis,
             &integrals,
+            None,
         )
         .unwrap();
 

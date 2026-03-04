@@ -445,9 +445,7 @@ fn transform_with_high_l(lj: usize, li: usize, cart: &Array2<Real>, sphr: &mut A
 pub fn overlap_1d(moment: usize, alpha: Real) -> Real {
     if moment % 2 == 0 {
         let half_moment = moment / 2;
-        (0.5 / alpha).powi(half_moment as i32)
-            * DFACTORIAL[half_moment]
-            * (0.5 / alpha).sqrt()
+        (0.5 / alpha).powi(half_moment as i32) * DFACTORIAL[half_moment]
     } else {
         0.0
     }
@@ -807,14 +805,14 @@ pub fn transform0(lj: usize, li: usize, cart: &Array2<Real>, sphr: &mut Array2<R
             }
         }
         (2, 0 | 1) => {
-            // d-p transformation (dtrafo * cart)
+            // d-p transformation for transposed layout (cart * dtrafo^T on i-columns).
             let n_j = if lj == 0 { 1 } else { 3 };
             for j in 0..n_j {
-                sphr[[0, j]] = s3 * cart[[3, j]];
-                sphr[[1, j]] = s3 * cart[[5, j]];
-                sphr[[2, j]] = -0.5 * cart[[0, j]] - 0.5 * cart[[1, j]] + cart[[2, j]];
-                sphr[[3, j]] = s3 * cart[[4, j]];
-                sphr[[4, j]] = s3_4 * cart[[0, j]] - s3_4 * cart[[1, j]];
+                sphr[[j, 0]] = s3 * cart[[j, 3]];
+                sphr[[j, 1]] = s3 * cart[[j, 5]];
+                sphr[[j, 2]] = -0.5 * cart[[j, 0]] - 0.5 * cart[[j, 1]] + cart[[j, 2]];
+                sphr[[j, 3]] = s3 * cart[[j, 4]];
+                sphr[[j, 4]] = s3_4 * cart[[j, 0]] - s3_4 * cart[[j, 1]];
             }
         }
         (2, 2) => {
@@ -981,28 +979,28 @@ pub fn compute_overlap(
                     let ish = is + local_ish;
                     let ish_type = basis.sh2type(ish);
                     let ii = basis.iao_sh(ish);
-                        let cgto_i = basis.cgto(local_ish, ish_type);
-                        if !is_supported_trafo_moment(cgto_i.angular) {
+                    let cgto_i = basis.cgto(local_ish, ish_type);
+                    if !is_supported_trafo_moment(cgto_i.angular) {
+                        return Err(Error::InvalidInput(format!(
+                            "{} (li={}, only up to g/l=4 is available)",
+                            TRAFO_UNSUPPORTED_MSG, cgto_i.angular
+                        )));
+                    }
+
+                    for local_jsh in 0..nsh_j {
+                        let jsh = js + local_jsh;
+                        let jsh_type = basis.sh2type(jsh);
+                        let jj = basis.iao_sh(jsh);
+                        let cgto_j = basis.cgto(local_jsh, jsh_type);
+                        if !is_supported_trafo_moment(cgto_j.angular) {
                             return Err(Error::InvalidInput(format!(
-                                "{} (li={}, only up to g/l=4 is available)",
-                                TRAFO_UNSUPPORTED_MSG, cgto_i.angular
+                                "{} (lj={}, only up to g/l=4 is available)",
+                                TRAFO_UNSUPPORTED_MSG, cgto_j.angular
                             )));
                         }
 
-                        for local_jsh in 0..nsh_j {
-                            let jsh = js + local_jsh;
-                            let jsh_type = basis.sh2type(jsh);
-                            let jj = basis.iao_sh(jsh);
-                            let cgto_j = basis.cgto(local_jsh, jsh_type);
-                            if !is_supported_trafo_moment(cgto_j.angular) {
-                                return Err(Error::InvalidInput(format!(
-                                    "{} (lj={}, only up to g/l=4 is available)",
-                                    TRAFO_UNSUPPORTED_MSG, cgto_j.angular
-                                )));
-                            }
-
-                            // Compute overlap for this CGTO pair
-                            let s = overlap_cgto(cgto_j, cgto_i, r2, &vec, basis.intcut());
+                        // Compute overlap for this CGTO pair
+                        let s = overlap_cgto(cgto_j, cgto_i, r2, &vec, basis.intcut());
 
                         let nao_i = MSAO[cgto_i.angular];
                         let nao_j = MSAO[cgto_j.angular];
@@ -1157,7 +1155,7 @@ mod tests {
         let alpha: Real = 1.0;
 
         // Even moments should be non-zero
-        assert!((overlap_1d(0, alpha) - (0.5 / alpha).sqrt()).abs() < 1e-10);
+        assert!((overlap_1d(0, alpha) - 1.0).abs() < 1e-10);
         assert!(overlap_1d(2, alpha) > 0.0);
         assert!(overlap_1d(4, alpha) > 0.0);
 

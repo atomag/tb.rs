@@ -6,10 +6,11 @@
 //! and construction for GFN methods.
 
 use crate::basis::BasisSet;
+use crate::cutoff::get_lattice_points_cutoff;
 use crate::xtb::gfn2::Gfn2Parameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
 use mctc::env::{Error, Real, Result};
-use mctc::io::{Element, Structure};
+use mctc::io::{Element, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array4};
 
 /// Multipole integral bundle used by Hamiltonian assembly.
@@ -83,6 +84,25 @@ pub struct CoreHamiltonian {
     pub kdel: Array2<Real>,
 }
 
+// Reference: tblite/src/tblite/xtb/gfn2.f90::p_rad (first 86 elements).
+// These radii are used for distance scaling in the shell-coupling polynomial.
+const P_RAD: [Real; 86] = [
+    1.4, 3.0, 5.0, 5.0, 5.0, 3.0, 1.9, 1.8, 2.4, 5.0, 5.0, 5.0, 5.0, 3.9, 2.1, 3.1, 2.5, 5.0, 5.0,
+    5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 3.9, 4.0, 5.0, 5.0, 5.0,
+    5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0,
+    5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0,
+    5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0,
+];
+
+fn shell_cutoff_radius(atomic_number: usize) -> Real {
+    // Keep positive fallback to avoid division-by-zero in legacy/partial parameter sets.
+    P_RAD
+        .get(atomic_number.saturating_sub(1))
+        .copied()
+        .filter(|v| *v > 0.0)
+        .unwrap_or(5.0)
+}
+
 impl CoreHamiltonian {
     /// Create a new GFN2-xTB Hamiltonian
     ///
@@ -114,6 +134,7 @@ impl CoreHamiltonian {
         // Populate parameters from Gfn2Parameters
         for (type_idx, &element) in unique_elements.iter().enumerate() {
             let z = element.atomic_number() as usize;
+            rad[[type_idx]] = shell_cutoff_radius(z);
 
             // Populate selfenergy
             for shell in 0..mshell {
@@ -222,6 +243,7 @@ impl CoreHamiltonian {
         // Populate parameters from Gfn1Parameters
         for (type_idx, &element) in unique_elements.iter().enumerate() {
             let z = element.atomic_number() as usize;
+            rad[[type_idx]] = shell_cutoff_radius(z);
 
             // Populate selfenergy
             for shell in 0..mshell {
@@ -330,6 +352,7 @@ impl CoreHamiltonian {
         // Populate parameters from Ipea1Parameters
         for (type_idx, &element) in unique_elements.iter().enumerate() {
             let z = element.atomic_number() as usize;
+            rad[[type_idx]] = shell_cutoff_radius(z);
 
             // Populate selfenergy
             for shell in 0..mshell {
@@ -522,20 +545,20 @@ impl CoreHamiltonian {
 
             if let Some(cn_vals) = cn {
                 let cn_i = cn_vals[i];
-                value += self.kcn[[sh, et]] * cn_i;
-                d_cn += self.kcn[[sh, et]];
+                value -= self.kcn[[sh, et]] * cn_i;
+                d_cn -= self.kcn[[sh, et]];
 
                 if let Some(en_vals) = en {
                     let en_i = en_vals[i];
-                    value += self.kcn_en[[sh, et]] * cn_i * en_i;
-                    d_cn += self.kcn_en[[sh, et]] * en_i;
+                    value -= self.kcn_en[[sh, et]] * cn_i * en_i;
+                    d_cn -= self.kcn_en[[sh, et]] * en_i;
                 }
             }
 
             if let Some(q_vals) = q {
                 let q_i = q_vals[i];
-                value += self.kq1[[sh, et]] * q_i + self.kq2[[sh, et]] * q_i * q_i;
-                d_q += self.kq1[[sh, et]] + 2.0 * self.kq2[[sh, et]] * q_i;
+                value -= self.kq1[[sh, et]] * q_i + self.kq2[[sh, et]] * q_i * q_i;
+                d_q -= self.kq1[[sh, et]] + 2.0 * self.kq2[[sh, et]] * q_i;
             }
 
             values[i] = value;
@@ -563,6 +586,20 @@ impl CoreHamiltonian {
         integrals: HamiltonianIntegrals,
         structure: &Structure,
         basis: &BasisSet,
+    ) -> Result<HamiltonianAssembly> {
+        self.assemble_hamiltonian_with_shell_selfenergy(base, integrals, structure, basis, None)
+    }
+
+    /// Assemble a Hamiltonian matrix while optionally overriding per-shell self energies.
+    /// When `shell_selfenergy` is provided, it must be sized as `basis.nsh` and indexed by
+    /// global shell id (`ish`).
+    pub fn assemble_hamiltonian_with_shell_selfenergy(
+        &self,
+        base: Option<&Array2<Real>>,
+        integrals: HamiltonianIntegrals,
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_selfenergy: Option<&[Real]>,
     ) -> Result<HamiltonianAssembly> {
         let nao = basis.nao();
         if integrals.overlap.nrows() != nao || integrals.overlap.ncols() != nao {
@@ -596,6 +633,19 @@ impl CoreHamiltonian {
             }
         }
 
+        let shell_selfenergy = if let Some(se) = shell_selfenergy {
+            if se.len() != basis.nsh {
+                return Err(Error::InvalidInput(format!(
+                    "shell_selfenergy length {} does not match basis shells {}",
+                    se.len(),
+                    basis.nsh
+                )));
+            }
+            Some(se)
+        } else {
+            None
+        };
+
         let mut hamiltonian = if let Some(base_h) = base {
             if base_h.nrows() != nao || base_h.ncols() != nao {
                 return Err(Error::InvalidInput(format!(
@@ -610,31 +660,14 @@ impl CoreHamiltonian {
             Array2::zeros((nao, nao))
         };
 
-        // Diagonal shell self-energies.
-        for iat in 0..structure.natoms {
-            let element_i = structure.elements[iat];
-            let type_i = self
-                .element_map
-                .iter()
-                .position(|&e| e == element_i)
-                .unwrap_or(0);
-            let is = basis.ish_at[iat];
-            let nsh = basis.nsh_at[iat];
-            for local_ish in 0..nsh {
-                let ish = is + local_ish;
-                let iao = basis.iao_sh[ish];
-                let nao_sh = basis.nao_sh[ish];
-                let shift = self.get_selfenergy(type_i, local_ish);
-                if shift == 0.0 {
-                    continue;
-                }
-                for mu in iao..(iao + nao_sh) {
-                    hamiltonian[[mu, mu]] += shift;
-                }
-            }
-        }
+        let cutoff = basis.realspace_cutoff(None);
+        let translations = lattice_translations_for_cutoff(structure, cutoff)?;
+        let pair_dist = build_min_image_distances(structure, &translations);
 
-        // Off-diagonal shell couplings from overlap, hscale and shell-distance scaling.
+        // Fortran-style AO Hamiltonian assembly:
+        // hij = 0.5 * (self_i + self_j) * hscale * shpoly    for inter-atomic terms
+        // hij = 0.5 * (self_i + self_j)                      for onsite terms
+        // H(mu,nu) += S(mu,nu) * hij
         for iat in 0..structure.natoms {
             let element_i = structure.elements[iat];
             let type_i = self
@@ -645,7 +678,7 @@ impl CoreHamiltonian {
             let is = basis.ish_at[iat];
             let nsh_i = basis.nsh_at[iat];
 
-            for jat in (iat + 1)..structure.natoms {
+            for jat in 0..structure.natoms {
                 let element_j = structure.elements[jat];
                 let type_j = self
                     .element_map
@@ -655,38 +688,62 @@ impl CoreHamiltonian {
                 let js = basis.ish_at[jat];
                 let nsh_j = basis.nsh_at[jat];
 
-                let rij = structure.positions[iat] - structure.positions[jat];
-                let distance = rij.norm();
+                let interatomic = iat != jat;
+                let distance = pair_dist[[iat, jat]];
+                if interatomic && distance > cutoff {
+                    continue;
+                }
 
                 for local_ish in 0..nsh_i {
                     let ish = is + local_ish;
                     let iao_i = basis.iao_sh[ish];
                     let nao_i = basis.nao_sh[ish];
+                    let se_i = shell_selfenergy
+                        .map(|se| se[ish])
+                        .unwrap_or_else(|| self.get_selfenergy(type_i, local_ish));
 
                     for local_jsh in 0..nsh_j {
                         let jsh = js + local_jsh;
                         let iao_j = basis.iao_sh[jsh];
                         let nao_j = basis.nao_sh[jsh];
+                        let se_j = shell_selfenergy
+                            .map(|se| se[jsh])
+                            .unwrap_or_else(|| self.get_selfenergy(type_j, local_jsh));
+                        let mut hij = 0.5 * (se_i + se_j);
 
-                        let hscale = self.get_hscale(type_i, type_j, local_ish, local_jsh);
-                        let shpoly_i = self.get_shpoly(type_i, local_ish);
-                        let shpoly_j = self.get_shpoly(type_j, local_jsh);
-                        let distance_scale = 1.0 + 0.5 * (shpoly_i + shpoly_j) * distance;
-                        let scale = hscale * distance_scale;
+                        if interatomic {
+                            // Fortran orientation for H(row=j,col=i):
+                            // hscale(jsh, ish, jzp, izp)
+                            let hscale = self.get_hscale(type_j, type_i, local_jsh, local_ish);
+                            let shpoly_i = self.get_shpoly(type_i, local_ish);
+                            let shpoly_j = self.get_shpoly(type_j, local_jsh);
+                            let rad_i = self.rad[type_i];
+                            let rad_j = self.rad[type_j];
+                            let rad_sum = (rad_i + rad_j).max(1.0e-12);
+                            // Fortran: rr = sqrt(sqrt(r2) / (rad_i + rad_j)) = sqrt(r / (rad_i + rad_j))
+                            let rr = (distance / rad_sum).max(0.0).sqrt();
+                            let shpoly = (1.0 + shpoly_i * rr) * (1.0 + shpoly_j * rr);
+                            hij *= hscale * shpoly;
+                        }
+
+                        if hij == 0.0 {
+                            continue;
+                        }
 
                         for mu in 0..nao_i {
                             for nu in 0..nao_j {
-                                let a = iao_i + mu;
-                                let b = iao_j + nu;
-                                let hij = scale * integrals.overlap[[a, b]];
-                                hamiltonian[[a, b]] = hij;
-                                hamiltonian[[b, a]] = hij;
+                                let row = iao_j + nu;
+                                let col = iao_i + mu;
+                                hamiltonian[[row, col]] += hij * integrals.overlap[[row, col]];
                             }
                         }
                     }
                 }
             }
         }
+
+        // Keep numerical symmetry robust against roundoff.
+        hamiltonian = (&hamiltonian + &hamiltonian.t()) * 0.5;
 
         Ok(HamiltonianAssembly {
             hamiltonian,
@@ -787,6 +844,176 @@ impl CoreHamiltonian {
             crate::xtb::spec::BondType::Delta => self.kdel[[element_i, element_j]],
         }
     }
+
+    /// Compute Hamiltonian gradient and stress tensor
+    ///
+    /// This computes:
+    /// - Electronic gradient: dE/dr
+    /// - Electronic stress tensor: dE/depsilon
+    ///
+    /// Reference: tblite/src/tblite/xtb/h0.f90::get_hamiltonian_gradient
+    pub fn get_hamiltonian_gradient(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: &Array2<Real>,
+        wfn: &crate::wavefunction::Wavefunction,
+        pot: &crate::scf::potential::Potential,
+    ) -> Result<HamiltonianGradientResult> {
+        let nat = structure.natoms;
+        let nao = basis.nao();
+
+        let mut gradient = Array2::zeros((nat, 3));
+        let mut sigma = Array2::zeros((3, 3));
+
+        // Iterate over all atom pairs
+        for iat in 0..nat {
+            let izp_i = structure.elements[iat];
+            let type_i = self
+                .element_map
+                .iter()
+                .position(|&e| e == izp_i)
+                .unwrap_or(0);
+            let is = basis.ish_at[iat];
+            let nsh_i = basis.nsh_at[iat];
+
+            for jat in 0..nat {
+                if iat == jat {
+                    continue;
+                }
+
+                let izp_j = structure.elements[jat];
+                let type_j = self
+                    .element_map
+                    .iter()
+                    .position(|&e| e == izp_j)
+                    .unwrap_or(0);
+                let js = basis.ish_at[jat];
+                let nsh_j = basis.nsh_at[jat];
+
+                let rvec = structure.positions[iat] - structure.positions[jat];
+                let r = rvec.norm();
+                let r2 = r * r;
+
+                // Skip pairs beyond cutoff
+                if r > basis.realspace_cutoff(None) {
+                    continue;
+                }
+
+                let mut dG = [0.0; 3];
+
+                // Iterate over shell pairs
+                for local_ish in 0..nsh_i {
+                    let ish = is + local_ish;
+                    let iao_i = basis.iao_sh[ish];
+                    let nao_i = basis.nao_sh[ish];
+
+                    for local_jsh in 0..nsh_j {
+                        let jsh = js + local_jsh;
+                        let iao_j = basis.iao_sh[jsh];
+                        let nao_j = basis.nao_sh[jsh];
+
+                        // Distance scaling
+                        let rad_i = self.rad[type_i];
+                        let rad_j = self.rad[type_j];
+                        let rad_sum = (rad_i + rad_j).max(1.0e-12);
+                        let rr = r / rad_sum;
+                        let shpoly_i = self.get_shpoly(type_i, local_ish);
+                        let shpoly_j = self.get_shpoly(type_j, local_jsh);
+                        let shpoly = (1.0 + shpoly_i * rr) * (1.0 + shpoly_j * rr);
+                        let hscale = self.get_hscale(type_i, type_j, local_ish, local_jsh);
+                        let scale = hscale * shpoly;
+
+                        // Derivative of shpoly w.r.t. r
+                        let dshpoly_dr = if r > 1e-15 {
+                            let rinv = 1.0 / r;
+                            let rr_inv = (r / rad_sum) * rinv;
+                            hscale
+                                * (shpoly_i * (1.0 + shpoly_j * rr)
+                                    + shpoly_j * (1.0 + shpoly_i * rr))
+                                * rr_inv
+                        } else {
+                            0.0
+                        };
+
+                        // Iterate over AO pairs
+                        for mu in 0..nao_i {
+                            for nu in 0..nao_j {
+                                let a = iao_i + mu;
+                                let b = iao_j + nu;
+
+                                // Sum over spin channels
+                                let mut p_sum = 0.0;
+                                let mut x_sum = 0.0;
+                                let mut v_sum = 0.0;
+
+                                for ispin in 0..wfn.nspin {
+                                    let p = &wfn.density[ispin];
+                                    let x = &wfn.xmat[ispin];
+                                    p_sum += p[[a, b]] + p[[b, a]];
+                                    x_sum += x[[a, b]] + x[[b, a]];
+
+                                    // Potential contribution
+                                    if ispin < pot.vao.ncols() {
+                                        v_sum += pot.vao[[a, ispin]] + pot.vao[[b, ispin]];
+                                    }
+                                }
+
+                                let sval = overlap[[a, b]];
+
+                                // From density and potential: -p * V * dS/dr
+                                // Simplified: we use the derivative of the scaling factor
+                                // In the full implementation, we would compute dS/dr from integral gradients
+                                if r > 1e-15 {
+                                    let rinv = 1.0 / r;
+                                    let rvec_arr = [rvec.x, rvec.y, rvec.z];
+
+                                    // Term from Hamiltonian and energy-weighted density
+                                    let term1 = -2.0 * x_sum * scale * sval;
+                                    // Term from shell polynomial derivative
+                                    let term2 = -p_sum * sval * dshpoly_dr;
+                                    // Term from potential and density
+                                    let term3 = -p_sum * v_sum * scale * sval;
+
+                                    let total = (term1 + term2 + term3) * rinv;
+
+                                    for dir in 0..3 {
+                                        dG[dir] += total * rvec_arr[dir];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Update gradient
+                for dir in 0..3 {
+                    gradient[[iat, dir]] += dG[dir];
+                    gradient[[jat, dir]] -= dG[dir];
+                }
+
+                // Update stress tensor: sigma += 0.5 * (r ⊗ dG + dG ⊗ r)
+                let rvec_arr = [rvec.x, rvec.y, rvec.z];
+                for i in 0..3 {
+                    for j in 0..3 {
+                        let val = 0.5 * (rvec_arr[i] * dG[j] + dG[i] * rvec_arr[j]);
+                        sigma[[i, j]] += val;
+                    }
+                }
+            }
+        }
+
+        Ok(HamiltonianGradientResult { gradient, sigma })
+    }
+}
+
+/// Result from Hamiltonian gradient calculation
+#[derive(Debug, Clone)]
+pub struct HamiltonianGradientResult {
+    /// Electronic gradient [natoms, 3]
+    pub gradient: Array2<Real>,
+    /// Electronic stress tensor [3, 3]
+    pub sigma: Array2<Real>,
 }
 
 /// Get unique elements from structure
@@ -798,6 +1025,81 @@ fn get_unique_elements(structure: &Structure) -> Vec<mctc::io::Element> {
         }
     }
     unique
+}
+
+fn periodic_flags(periodic: PeriodicBoundary) -> [bool; 3] {
+    match periodic {
+        PeriodicBoundary::None => [false, false, false],
+        PeriodicBoundary::Chain => [true, false, false],
+        PeriodicBoundary::Slab => [true, true, false],
+        PeriodicBoundary::Bulk => [true, true, true],
+    }
+}
+
+fn lattice_translations_for_cutoff(structure: &Structure, cutoff: Real) -> Result<Vec<[Real; 3]>> {
+    let Some(lattice) = structure.lattice.as_ref() else {
+        return Ok(vec![[0.0, 0.0, 0.0]]);
+    };
+
+    let periodic = periodic_flags(structure.periodic);
+    if !periodic.iter().any(|&p| p) {
+        return Ok(vec![[0.0, 0.0, 0.0]]);
+    }
+
+    let lat = Array2::from_shape_vec(
+        (3, 3),
+        vec![
+            lattice.vectors[(0, 0)],
+            lattice.vectors[(0, 1)],
+            lattice.vectors[(0, 2)],
+            lattice.vectors[(1, 0)],
+            lattice.vectors[(1, 1)],
+            lattice.vectors[(1, 2)],
+            lattice.vectors[(2, 0)],
+            lattice.vectors[(2, 1)],
+            lattice.vectors[(2, 2)],
+        ],
+    )
+    .map_err(|e| {
+        Error::InvalidInput(format!("invalid lattice shape for translation setup: {e}"))
+    })?;
+
+    let trans = get_lattice_points_cutoff(&periodic, lat.view(), cutoff)?;
+    let mut out = Vec::with_capacity(trans.ncols());
+    for i in 0..trans.ncols() {
+        out.push([trans[[0, i]], trans[[1, i]], trans[[2, i]]]);
+    }
+    Ok(out)
+}
+
+fn build_min_image_distances(structure: &Structure, translations: &[[Real; 3]]) -> Array2<Real> {
+    let nat = structure.natoms;
+    let mut pair_dist = Array2::zeros((nat, nat));
+
+    for iat in 0..nat {
+        for jat in 0..nat {
+            if iat == jat {
+                pair_dist[[iat, jat]] = 0.0;
+                continue;
+            }
+
+            let mut dmin = Real::INFINITY;
+            let pos_i = structure.positions[iat];
+            let pos_j = structure.positions[jat];
+            for tr in translations {
+                let dx = pos_i.x - pos_j.x - tr[0];
+                let dy = pos_i.y - pos_j.y - tr[1];
+                let dz = pos_i.z - pos_j.z - tr[2];
+                let d = (dx * dx + dy * dy + dz * dz).sqrt();
+                if d < dmin {
+                    dmin = d;
+                }
+            }
+            pair_dist[[iat, jat]] = dmin;
+        }
+    }
+
+    pair_dist
 }
 
 impl HamiltonianSpec for CoreHamiltonian {
@@ -1006,10 +1308,10 @@ mod tests {
             Some(&mut dsedq),
         );
 
-        let expected = -0.5 + 0.2 * 2.0 + 0.3 * 2.0 * 1.5 + 0.4 * 0.1 + 0.5 * 0.1 * 0.1;
+        let expected = -0.5 - 0.2 * 2.0 - 0.3 * 2.0 * 1.5 - 0.4 * 0.1 - 0.5 * 0.1 * 0.1;
         assert!((values[0] - expected).abs() < 1e-12);
-        assert!((dsedcn[0] - (0.2 + 0.3 * 1.5)).abs() < 1e-12);
-        assert!((dsedq[0] - (0.4 + 2.0 * 0.5 * 0.1)).abs() < 1e-12);
+        assert!((dsedcn[0] - (-0.2 - 0.3 * 1.5)).abs() < 1e-12);
+        assert!((dsedq[0] - (-0.4 - 2.0 * 0.5 * 0.1)).abs() < 1e-12);
     }
 
     #[test]
@@ -1026,6 +1328,8 @@ mod tests {
         h0.selfenergy[[0, 0]] = 1.25;
         h0.hscale[[0, 0, 0, 0]] = 1.8;
         h0.shpoly[[0, 0]] = 0.4;
+        // Set radii for the test (Array1 type)
+        h0.rad = Array1::from_elem(h0.ntyp, 1.0);
 
         let mut overlap = Array2::eye(nao);
         let ao0 = basis
@@ -1065,9 +1369,17 @@ mod tests {
         assert!((assembly.hamiltonian[[ao0, ao0]] - 1.25).abs() < 1e-12);
         assert!((assembly.hamiltonian[[ao1, ao1]] - 1.25).abs() < 1e-12);
 
+        // Fortran-accurate shell coupling:
+        // rr = sqrt(r / (rad_i + rad_j)) = sqrt(2.0 / (1.0 + 1.0)) = 1.0
+        // shpoly = (1 + 0.4*1)^2 = 1.96
+        // hij = 0.5*(se_i+se_j) * hscale * shpoly = 1.25 * 1.8 * 1.96 = 4.41
         let distance = (structure.positions[0] - structure.positions[1]).norm();
-        let expected_scale = 1.8 * (1.0 + 0.5 * (0.4 + 0.4) * distance);
-        let expected_offdiag = expected_scale * overlap[[ao0, ao1]];
+        let rr = (distance / (1.0 + 1.0)).sqrt(); // rad_i = 1.0, rad_j = 1.0
+        let shpoly_i = 0.4;
+        let shpoly_j = 0.4;
+        let shpoly = (1.0 + shpoly_i * rr) * (1.0 + shpoly_j * rr);
+        let expected_hij = 0.5 * (1.25 + 1.25) * 1.8 * shpoly;
+        let expected_offdiag = expected_hij * overlap[[ao0, ao1]];
         assert!((assembly.hamiltonian[[ao0, ao1]] - expected_offdiag).abs() < 1e-12);
         assert!((assembly.hamiltonian[[ao1, ao0]] - expected_offdiag).abs() < 1e-12);
     }

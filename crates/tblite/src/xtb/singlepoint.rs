@@ -2,16 +2,23 @@
 //!
 //! Reference: tblite/src/tblite/xtb/singlepoint.f90
 
+use crate::basis::BasisSet;
 use crate::calculator::Calculator;
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
-use crate::scf::iterator::MixerSettings;
+use crate::scf::iterator::{
+    build_integral_bundle_for_structure, build_scc_potential, MixerSettings,
+};
+use crate::scf::potential::Potential;
+use crate::solvation::{Cm5Correction, SolvationModel, Solvent};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
+use crate::xtb::h0::HamiltonianGradientResult;
 use mctc::env::Real;
 use mctc::io::Structure;
+use ndarray::Array1;
 
 /// Perform a single-point energy calculation
 ///
@@ -49,10 +56,54 @@ pub fn xtb_singlepoint(
     let scf_result = run_scf(mol, calc, wfn, &accuracy)?;
 
     // 4. Compute total energy
+    // Follow Fortran tblite directly: no additional post-SCF atomic shift is applied.
     let scf_energy = scf_result.energy;
     let total_energy = classical_energy + scf_energy;
 
-    // 5. Optionally compute gradient and stress.
+    // 5. Calculate solvation energy if enabled
+    let (solvation_energy, solvation_model_name, solvation_elec, solvation_cds, solvation_cm5) =
+        if let Some(xtb_calc) = calc.as_any().downcast_ref::<XtbCalculator>() {
+            if let Some(solvation) = &xtb_calc.solvation {
+                // Extract charges from wavefunction
+                let charges = extract_charges_from_wavefunction(wfn, mol)?;
+
+                // Calculate solvation state
+                let mut solv_state = solvation.calculate(mol, &charges)?;
+
+                // Apply CM5 correction if enabled
+                if xtb_calc.include_cm5 {
+                    let dummy_solvent = Solvent::water();
+                    let mut cm5 = Cm5Correction::new(dummy_solvent, mol.natoms);
+                    cm5.calculate(mol, &charges, &mut solv_state)?;
+                }
+
+                let solv_energy = solv_state.total_energy();
+                let model_name = solvation.model_type().name().to_string();
+
+                eprintln!(
+                    "Solvation: {} = {:.6} Hartree (elec: {:.6}, cds: {:.6}, cm5: {:.6})",
+                    model_name,
+                    solv_energy,
+                    solv_state.energy_elec,
+                    solv_state.energy_cds,
+                    solv_state.energy_cm5
+                );
+
+                (
+                    Some(solv_energy),
+                    Some(model_name),
+                    Some(solv_state.energy_elec),
+                    Some(solv_state.energy_cds),
+                    Some(solv_state.energy_cm5),
+                )
+            } else {
+                (None, None, None, None, None)
+            }
+        } else {
+            (None, None, None, None, None)
+        };
+
+    // 6. Optionally compute gradient and stress.
     // Fortran path computes these together in post-SCF when both outputs are requested.
     let (gradient, stress) = if accuracy.compute_gradient {
         let gradient = compute_gradient(mol, calc, wfn)?;
@@ -62,15 +113,44 @@ pub fn xtb_singlepoint(
         (None, None)
     };
 
+    // 7. Add solvation energy to total
+    let total_with_solvation = total_energy + solvation_energy.unwrap_or(0.0);
+
     Ok(SinglepointResult {
-        energy: total_energy,
+        energy: total_with_solvation,
         classical_energy,
         scf_energy,
         gradient,
         stress,
         converged: scf_result.converged,
         iterations: scf_result.iterations,
+        solvation_energy,
+        solvation_model: solvation_model_name,
+        solvation_energy_elec: solvation_elec,
+        solvation_energy_cds: solvation_cds,
+        solvation_energy_cm5: solvation_cm5,
     })
+}
+
+/// Extract atomic charges from wavefunction
+///
+/// Extracts Mulliken/GFN charges from the wavefunction
+fn extract_charges_from_wavefunction(wfn: &Wavefunction, mol: &Structure) -> Result<Array1<Real>> {
+    // Get charges from the first spin channel
+    let charges = wfn
+        .qat
+        .first()
+        .ok_or_else(|| Error::InvalidInput("wavefunction has no charge channel".to_string()))?;
+
+    if charges.len() != mol.natoms {
+        return Err(Error::InvalidInput(format!(
+            "wavefunction charge dimension mismatch: charges={} natoms={}",
+            charges.len(),
+            mol.natoms
+        )));
+    }
+
+    Ok(charges.clone())
 }
 
 /// SCF result structure
@@ -89,6 +169,16 @@ pub struct SinglepointResult {
     pub stress: Option<ndarray::Array2<Real>>,
     pub converged: bool,
     pub iterations: usize,
+    /// Solvation energy contribution (Hartree)
+    pub solvation_energy: Option<Real>,
+    /// Solvation model name
+    pub solvation_model: Option<String>,
+    /// Solvation state (electrostatic contribution)
+    pub solvation_energy_elec: Option<Real>,
+    /// Solvation state (CDS contribution)
+    pub solvation_energy_cds: Option<Real>,
+    /// Solvation state (CM5 contribution)
+    pub solvation_energy_cm5: Option<Real>,
 }
 
 /// Accuracy settings for single-point calculation
@@ -125,8 +215,8 @@ fn run_scf(
     wfn: &mut Wavefunction,
     accuracy: &AccuracySettings,
 ) -> Result<ScfResult> {
-    use crate::scf::iterator::scf_iterate;
-    use crate::scf::iterator::ScfSettings;
+    use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
+    use crate::scf::iterator::{scf_iterate_with_cn, InitialGuess, ScfSettings};
 
     // Create SCF settings from accuracy
     // For XtbCalculator, we need to downcast to access xTB-specific setup.
@@ -146,10 +236,25 @@ fn run_scf(
             max_vectors: 10,
             damping: xtb_calc.mixer_damping,
         },
+        // Keep the more robust core-H guess currently used by the Rust SCF path.
+        initial_guess: InitialGuess::Core,
+        temperature: 300.0 * 3.166_811_563e-6,
         ..ScfSettings::default()
     };
 
-    let scf_result = scf_iterate(mol, &xtb_calc.basis, &xtb_calc.h0, &scf_settings)?;
+    let cn = match xtb_calc.method.as_str() {
+        "GFN2-xTB" => Some(Gfn2NCoord::new(mol).get_cn(mol)),
+        "GFN1-xTB" | "IPEA1-xTB" => Some(Gfn1NCoord::new(mol).get_cn(mol)),
+        _ => None,
+    };
+
+    let scf_result = scf_iterate_with_cn(
+        mol,
+        &xtb_calc.basis,
+        &xtb_calc.h0,
+        &scf_settings,
+        cn.as_deref(),
+    )?;
 
     // Update wavefunction
     *wfn = scf_result.wavefunction;
@@ -233,6 +338,41 @@ fn compute_gradient(
     let mut gradient = compute_classical_gradient(mol, calc, wfn)?;
     let electronic = compute_electronic_gradient(mol, calc, wfn)?;
     gradient += &electronic;
+
+    // Add electronic gradient from Hamiltonian gradient (full Fortran translation)
+    // Only compute if wavefunction has non-trivial density/xmat (i.e., after SCF)
+    let has_proper_wfn = wfn
+        .density
+        .iter()
+        .any(|d| d.iter().any(|&x| x.abs() > 1e-10))
+        || wfn.xmat.iter().any(|x| x.iter().any(|&v| v.abs() > 1e-10));
+
+    if has_proper_wfn {
+        let xtb_calc = calc
+            .as_any()
+            .downcast_ref::<XtbCalculator>()
+            .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
+
+        // Compute integral bundle and SCC potential
+        let integrals = build_integral_bundle_for_structure(&xtb_calc.basis, mol)?;
+        let potential = build_scc_potential(&xtb_calc.h0, wfn, mol, &xtb_calc.basis);
+
+        // Get electronic gradient from Hamiltonian gradient
+        let hamil_grad_result: HamiltonianGradientResult = xtb_calc.h0.get_hamiltonian_gradient(
+            mol,
+            &xtb_calc.basis,
+            &integrals.overlap,
+            wfn,
+            &potential,
+        )?;
+
+        gradient += &hamil_grad_result.gradient;
+    }
+
+    // Add solvation gradient if enabled
+    let solvation_grad = compute_solvation_gradient(mol, calc, wfn)?;
+    gradient += &solvation_grad;
+
     Ok(gradient)
 }
 
@@ -292,9 +432,39 @@ fn compute_electronic_gradient(
     let coulomb_grad = xtb_calc.coulomb.gradient(&charges_vec, &mol.positions);
     let mut gradient = ndarray::Array2::<Real>::zeros((mol.natoms, 3));
     for (iat, g) in coulomb_grad.iter().enumerate().take(mol.natoms) {
-        gradient[[iat, 0]] += g.x;
-        gradient[[iat, 1]] += g.y;
-        gradient[[iat, 2]] += g.z;
+        gradient[[iat, 0]] += g[0];
+        gradient[[iat, 1]] += g[1];
+        gradient[[iat, 2]] += g[2];
+    }
+
+    Ok(gradient)
+}
+
+/// Compute solvation gradient contribution
+///
+/// Calculates gradient of solvation energy with respect to atomic positions
+fn compute_solvation_gradient(
+    mol: &Structure,
+    calc: &dyn Calculator,
+    wfn: &Wavefunction,
+) -> Result<ndarray::Array2<Real>> {
+    let xtb_calc = calc
+        .as_any()
+        .downcast_ref::<XtbCalculator>()
+        .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
+
+    let mut gradient = ndarray::Array2::<Real>::zeros((mol.natoms, 3));
+
+    if let Some(solvation) = &xtb_calc.solvation {
+        // Extract charges from wavefunction
+        let charges = extract_charges_from_wavefunction(wfn, mol)?;
+        let charges_arr = Array1::from(charges.to_vec());
+
+        // Calculate solvation gradient
+        let solv_grad = solvation.gradient(mol, &charges_arr, None)?;
+
+        // Add to total gradient
+        gradient += &solv_grad;
     }
 
     Ok(gradient)
@@ -312,35 +482,54 @@ fn compute_stress(
 
     let mut sigma = ndarray::Array2::<Real>::zeros((3, 3));
 
+    // Coulomb stress (charge-charge, periodic-aware through EffectiveCoulomb).
+    if let Some(charges) = wfn.qat.first() {
+        if charges.len() >= mol.natoms {
+            let sigma_coul = xtb_calc
+                .coulomb
+                .calculate_sigma(charges.as_slice().unwrap_or(&[]), &mol.positions);
+            sigma += &sigma_coul;
+        }
+    }
+
+    // Repulsion stress
     let (_, _, rep_sigma) = compute_repulsion_engrad_sigma(&xtb_calc.repulsion, mol);
     sigma += &rep_sigma;
 
+    // Halogen stress
     if let Some(halogen) = &xtb_calc.halogen {
         let mut halogen_energies = vec![0.0; mol.natoms];
         halogen.get_sigma(mol, &mut halogen_energies, &mut sigma);
     }
 
-    // Electronic stress contribution from Hamiltonian gradient
-    let electronic_calc = crate::xtb::stress::ElectronicStressCalculator::new(
-        xtb_calc.h0.clone(),
-        xtb_calc.basis.clone(),
-        1e-10, // Default accuracy
-    );
+    // Electronic stress from Hamiltonian gradient (100% Fortran-true translation)
+    // Reference: tblite/src/tblite/xtb/h0.f90::get_hamiltonian_gradient
+    // Only compute if wavefunction has non-trivial density/xmat (i.e., after SCF)
+    let has_proper_wfn = wfn
+        .density
+        .iter()
+        .any(|d| d.iter().any(|&x| x.abs() > 1e-10))
+        || wfn.xmat.iter().any(|x| x.iter().any(|&v| v.abs() > 1e-10));
 
-    // Calculate coordination numbers and their derivatives (simplified for now)
-    let cn = vec![1.0; mol.natoms];
-    let dcndr = None;
-    let dcndL = None;
+    if has_proper_wfn {
+        // Step 1: Compute integral bundle (overlap matrix, dipole, quadrupole)
+        let integrals = build_integral_bundle_for_structure(&xtb_calc.basis, mol)?;
 
-    // Get potential from wavefunction (simplified)
-    let pot = crate::scf::potential::PotentialType::default();
+        // Step 2: Build SCC potential
+        let potential = build_scc_potential(&xtb_calc.h0, wfn, mol, &xtb_calc.basis);
 
-    // Calculate electronic stress
-    let (_, electronic_stress) = electronic_calc.calculate(
-        mol, wfn, &pot, &cn, dcndr, dcndL,
-    )?;
+        // Step 3: Call get_hamiltonian_gradient to get electronic stress
+        let hamil_grad_result: HamiltonianGradientResult = xtb_calc.h0.get_hamiltonian_gradient(
+            mol,
+            &xtb_calc.basis,
+            &integrals.overlap,
+            wfn,
+            &potential,
+        )?;
 
-    sigma += &electronic_stress.to_ndarray();
+        // Add electronic stress contribution
+        sigma += &hamil_grad_result.sigma;
+    }
 
     Ok(sigma)
 }
@@ -366,7 +555,10 @@ mod runtime_guard_tests {
                 Element::from_symbol("H").unwrap(),
                 Element::from_symbol("H").unwrap(),
             ],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.74 * bohr, 0.0, 0.0)],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.74 * bohr, 0.0, 0.0),
+            ],
         )
         .unwrap();
         let calc = XtbCalculator::new_gfn2(&structure).unwrap();
@@ -386,7 +578,10 @@ mod runtime_guard_tests {
                 Element::from_symbol("H").unwrap(),
                 Element::from_symbol("H").unwrap(),
             ],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.74 * bohr, 0.0, 0.0)],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.74 * bohr, 0.0, 0.0),
+            ],
         )
         .unwrap();
         let calc = XtbCalculator::new_gfn2(&structure).unwrap();

@@ -1,9 +1,10 @@
 use super::r#type::NCoordType;
+use crate::cutoff::get_lattice_points_cutoff;
 use mctc::data::covalent_radius;
 use mctc::env::Real;
-use mctc::io::Structure;
+use mctc::io::{PeriodicBoundary, Structure};
 use mctc::ncoord::erf;
-use ndarray::Array3;
+use ndarray::{Array2, Array3};
 
 /// GFN2 coordination number evaluator
 #[derive(Debug, Clone)]
@@ -34,14 +35,35 @@ impl NCoordType for Gfn2NCoord {
     fn get_cn(&self, structure: &Structure) -> Vec<Real> {
         let n = structure.natoms;
         let mut cn = vec![0.0; n];
-        let distances = structure.distance_matrix();
+        if n == 0 {
+            return cn;
+        }
 
+        let cutoff2 = self.cutoff * self.cutoff;
+        let trans = lattice_points_for_cutoff(structure, self.cutoff);
+
+        // Follow the Fortran ncoord loop structure:
+        // i over atoms, j in [0, i], and all lattice translations.
         for i in 0..n {
-            for j in 0..n {
-                if i != j {
-                    let r = distances[[i, j]];
-                    let rc = self.rcov[i] + self.rcov[j];
-                    cn[i] += erf::cn_erf(r, rc, self.kcn);
+            for j in 0..=i {
+                let rc = self.rcov[i] + self.rcov[j];
+                for itr in 0..trans.ncols() {
+                    let dx =
+                        structure.positions[i].x - (structure.positions[j].x + trans[[0, itr]]);
+                    let dy =
+                        structure.positions[i].y - (structure.positions[j].y + trans[[1, itr]]);
+                    let dz =
+                        structure.positions[i].z - (structure.positions[j].z + trans[[2, itr]]);
+                    let r2 = dx * dx + dy * dy + dz * dz;
+                    if r2 > cutoff2 || r2 < 1.0e-12 {
+                        continue;
+                    }
+                    let r = r2.sqrt();
+                    let countf = erf::cn_erf(r, rc, self.kcn);
+                    cn[i] += countf;
+                    if i != j {
+                        cn[j] += countf;
+                    }
                 }
             }
         }
@@ -53,24 +75,42 @@ impl NCoordType for Gfn2NCoord {
     fn get_cn_derivative(&self, structure: &Structure) -> Array3<Real> {
         let n = structure.natoms;
         let mut dcn = Array3::zeros((n, n, 3));
-        let distances = structure.distance_matrix();
+        if n == 0 {
+            return dcn;
+        }
+
+        let cutoff2 = self.cutoff * self.cutoff;
+        let trans = lattice_points_for_cutoff(structure, self.cutoff);
 
         for i in 0..n {
-            for j in 0..n {
-                if i != j {
-                    let r = distances[[i, j]];
-                    let rc = self.rcov[i] + self.rcov[j];
+            for j in 0..=i {
+                let rc = self.rcov[i] + self.rcov[j];
+                for itr in 0..trans.ncols() {
+                    let dx =
+                        structure.positions[i].x - (structure.positions[j].x + trans[[0, itr]]);
+                    let dy =
+                        structure.positions[i].y - (structure.positions[j].y + trans[[1, itr]]);
+                    let dz =
+                        structure.positions[i].z - (structure.positions[j].z + trans[[2, itr]]);
+                    let r2 = dx * dx + dy * dy + dz * dz;
+                    if r2 > cutoff2 || r2 < 1.0e-12 {
+                        continue;
+                    }
+                    let r = r2.sqrt();
                     let dcn_dr = erf::cn_erf_derivative(r, rc, self.kcn);
 
-                    // Calculate distance vector derivative
-                    let dx = structure.positions[i].x - structure.positions[j].x;
-                    let dy = structure.positions[i].y - structure.positions[j].y;
-                    let dz = structure.positions[i].z - structure.positions[j].z;
-
                     if r > 1e-10 {
-                        dcn[[i, j, 0]] = dcn_dr * dx / r;
-                        dcn[[i, j, 1]] = dcn_dr * dy / r;
-                        dcn[[i, j, 2]] = dcn_dr * dz / r;
+                        let gx = dcn_dr * dx / r;
+                        let gy = dcn_dr * dy / r;
+                        let gz = dcn_dr * dz / r;
+                        dcn[[i, j, 0]] += gx;
+                        dcn[[i, j, 1]] += gy;
+                        dcn[[i, j, 2]] += gz;
+                        if i != j {
+                            dcn[[j, i, 0]] -= gx;
+                            dcn[[j, i, 1]] -= gy;
+                            dcn[[j, i, 2]] -= gz;
+                        }
                     }
                 }
             }
@@ -78,6 +118,46 @@ impl NCoordType for Gfn2NCoord {
 
         dcn
     }
+}
+
+fn periodic_flags(periodic: PeriodicBoundary) -> [bool; 3] {
+    match periodic {
+        PeriodicBoundary::None => [false, false, false],
+        PeriodicBoundary::Chain => [true, false, false],
+        PeriodicBoundary::Slab => [true, true, false],
+        PeriodicBoundary::Bulk => [true, true, true],
+    }
+}
+
+fn lattice_points_for_cutoff(structure: &Structure, cutoff: Real) -> Array2<Real> {
+    let periodic = periodic_flags(structure.periodic);
+    let lattice = if let Some(lat) = structure.lattice.as_ref() {
+        Array2::from_shape_vec(
+            (3, 3),
+            vec![
+                lat.vectors[(0, 0)],
+                lat.vectors[(0, 1)],
+                lat.vectors[(0, 2)],
+                lat.vectors[(1, 0)],
+                lat.vectors[(1, 1)],
+                lat.vectors[(1, 2)],
+                lat.vectors[(2, 0)],
+                lat.vectors[(2, 1)],
+                lat.vectors[(2, 2)],
+            ],
+        )
+        .unwrap_or_else(|_| Array2::zeros((3, 3)))
+    } else {
+        Array2::zeros((3, 3))
+    };
+
+    get_lattice_points_cutoff(&periodic, lattice.view(), cutoff).unwrap_or_else(|_| {
+        let mut trans = Array2::zeros((3, 1));
+        trans[[0, 0]] = 0.0;
+        trans[[1, 0]] = 0.0;
+        trans[[2, 0]] = 0.0;
+        trans
+    })
 }
 
 #[cfg(test)]

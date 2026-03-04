@@ -572,7 +572,8 @@ impl EffectiveRepulsion {
     /// directly from a structure.
     pub fn get_engrad_sigma(&self, structure: &Structure) -> (Real, Array2<Real>, Array2<Real>) {
         let (positions, _, element_ids, trans) = structure_data(structure, self.params.cutoff);
-        let (energies, gradient, sigma) = self.gradient(positions.view(), &element_ids, trans.view());
+        let (energies, gradient, sigma) =
+            self.gradient(positions.view(), &element_ids, trans.view());
         (energies.sum(), gradient.t().to_owned(), sigma)
     }
 }

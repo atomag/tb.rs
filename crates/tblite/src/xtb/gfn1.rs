@@ -9,6 +9,7 @@
 
 use crate::xtb::param::XtbParameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
+use mctc::data::pauling_en;
 use mctc::env::Real;
 use mctc::io::Element;
 
@@ -116,6 +117,113 @@ const REP_ZEFF: [Real; 86] = [
     79.578302, 83.000000, 84.000000, 85.000000, 86.000000,
 ];
 
+/// Number of shells for each element (Z=1-86)
+const NSHELL: [usize; 86] = [
+    2, 1, 2, 2, 2, 2, 2, 2, 2, 3, 2, 2, 3, 3, 3, 3, 3, 3, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 3,
+    3, 3, 3, 3, 3, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 3, 3, 3, 3, 3, 3, 3, 2, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 3, 3, 3,
+];
+
+/// Angular momentum of each shell for each element (Z=1-86, max 3 shells)
+/// Layout: [z][shell] -> angular momentum (0=s, 1=p, 2=d)
+const ANG_SHELL: [[usize; 3]; 86] = [
+    // Z=1-10
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 1, 0],
+    [0, 1, 0],
+    [0, 1, 0],
+    [0, 1, 0],
+    [0, 1, 0],
+    [0, 1, 0],
+    [0, 1, 0],
+    [0, 1, 2],
+    // Z=11-20
+    [0, 1, 0],
+    [0, 1, 0],
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 1, 0],
+    [2, 0, 1],
+    // Z=21-30
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    // Z=31-40
+    [0, 1, 0],
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 1, 0],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    // Z=41-50
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [0, 1, 0],
+    // Z=51-60
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 1, 0],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    // Z=61-70
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    // Z=71-80
+    [2, 0, 1],
+    [2, 0, 1],
+    [2, 0, 1],
+    [0, 1, 0],
+    [0, 1, 0],
+    [0, 1, 0],
+    [0, 1, 0],
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 1, 2],
+    // Z=81-86
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 1, 2],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+];
+
 /// Self-energy values for each element and shell (converted from eV to Hartree)
 /// Layout: [element_1_shell_1, element_1_shell_2, element_1_shell_3, element_2_shell_1, ...]
 const SELF_ENERGY_EV: &[Real] = &[
@@ -206,6 +314,50 @@ const HALOGEN_BOND_RAW: &[Real] = &[
     0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
 ];
 
+/// Get d-block row for an element
+fn get_dblock_row(zp: usize) -> usize {
+    if zp > 20 && zp < 30 {
+        1
+    } else if zp > 38 && zp < 48 {
+        2
+    } else if zp > 56 && zp < 80 {
+        3
+    } else {
+        0
+    }
+}
+
+/// Get pair parameter for two elements
+fn get_pair_param(jzp: usize, izp: usize) -> Real {
+    let kp = [1.1, 1.2, 1.2];
+
+    if izp == 1 && jzp == 1 {
+        0.96
+    } else if (izp == 5 && jzp == 1) || (izp == 1 && jzp == 5) {
+        0.95
+    } else if (izp == 7 && jzp == 1) || (izp == 1 && jzp == 7) {
+        1.04
+    } else if (izp == 28 && jzp == 1) || (izp == 1 && jzp == 28) {
+        0.90
+    } else if (izp == 75 && jzp == 1) || (izp == 1 && jzp == 75) {
+        0.80
+    } else if (izp == 78 && jzp == 1) || (izp == 1 && jzp == 78) {
+        0.80
+    } else if (izp == 15 && jzp == 5) || (izp == 5 && jzp == 15) {
+        0.97
+    } else if (izp == 14 && jzp == 7) || (izp == 7 && jzp == 14) {
+        1.01
+    } else {
+        let itr = get_dblock_row(izp);
+        let jtr = get_dblock_row(jzp);
+        if itr > 0 && jtr > 0 {
+            0.5 * (kp[itr - 1] + kp[jtr - 1])
+        } else {
+            1.0
+        }
+    }
+}
+
 impl Default for Gfn1Parameters {
     fn default() -> Self {
         let max_elem = 86;
@@ -228,6 +380,8 @@ impl Default for Gfn1Parameters {
         let mut ksig: Vec<Vec<Real>> = vec![vec![1.0; max_elem + 1]; max_elem + 1];
         let mut kpi: Vec<Vec<Real>> = vec![vec![1.0; max_elem + 1]; max_elem + 1];
         let mut kdel: Vec<Vec<Real>> = vec![vec![1.0; max_elem + 1]; max_elem + 1];
+        let mut kpair: Vec<Vec<Real>> = vec![vec![1.0; max_elem + 1]; max_elem + 1];
+        let mut valence: Vec<Vec<bool>> = vec![vec![false; max_shell]; max_elem + 1];
 
         // Fill element-specific data
         for z in 1..=max_elem {
@@ -236,6 +390,24 @@ impl Default for Gfn1Parameters {
             rep_zeff[z] = REP_ZEFF[idx];
             // Some translated parameter tables are shorter than 86 entries.
             halogen_bond[z] = HALOGEN_BOND_RAW.get(idx).copied().unwrap_or(0.0) * 0.1;
+
+            // Valence shell tracking: mark first shell of each angular momentum as valence
+            // This uses the actual nshell and ang_shell data from Fortran reference
+            let n_sh = NSHELL[idx];
+            let mut ang_idx = [0; 3]; // s, p, d - track first occurrence of each ang mom
+            for shell in 0..max_shell {
+                if shell < n_sh {
+                    // Get angular momentum for this shell from ANG_SHELL table
+                    let ang = ANG_SHELL[idx][shell];
+                    valence[z][shell] = ang_idx[ang] == 0;
+                    if valence[z][shell] {
+                        ang_idx[ang] = shell + 1;
+                    }
+                } else {
+                    // For shells beyond nsh, mark as non-valence
+                    valence[z][shell] = false;
+                }
+            }
 
             for shell in 0..max_shell {
                 let arr_idx = idx * 3 + shell;
@@ -247,8 +419,7 @@ impl Default for Gfn1Parameters {
                 // CN coefficient (already in correct units)
                 kcn[z][shell] = KCN_RAW.get(arr_idx).copied().unwrap_or(0.0);
 
-                // For GFN1, kq1 and kq2 are derived from shell polynomials
-                // (simplified - in real impl would use proper formula)
+                // GFN1 does NOT use kq1 and kq2 - they are correctly zero
                 kq1[z][shell] = 0.0;
                 kq2[z][shell] = 0.0;
 
@@ -260,9 +431,18 @@ impl Default for Gfn1Parameters {
             }
         }
 
+        // Build kpair matrix
+        for i in 1..=max_elem {
+            for j in 1..=max_elem {
+                kpair[i][j] = get_pair_param(j, i);
+            }
+        }
+
         // Build kshell matrix from kdiag values
         // kshell(k, l) = merge(2.08, (kdiag[l] + kdiag[k])/2, (k==0 && l==1) || (l==0 && k==1))
         let kdiag: [Real; 5] = [1.85, 2.25, 2.0, 2.0, 2.0];
+        let kdiff: Real = 2.85;
+        let enscale: Real = -7.0e-3;
         let mut kshell = [[0.0; 3]; 3];
         for k in 0..3 {
             for l in 0..3 {
@@ -274,25 +454,34 @@ impl Default for Gfn1Parameters {
             }
         }
 
-        // Build hscale matrix
-        // For GFN1: hscale is computed using kshell, Pauling EN differences, and pair parameters
-        // Simplified: use kshell values with 1.0 as base
+        // Build hscale matrix using full GFN1 logic
         for i in 1..=max_elem {
             for j in 1..=max_elem {
+                // Get Pauling electronegativity difference squared
+                let en_i = pauling_en(i);
+                let en_j = pauling_en(j);
+                let den = (en_i - en_j) * (en_i - en_j);
+                let enp = 1.0 + enscale * den;
+
                 for si in 0..max_shell {
                     for sj in 0..max_shell {
-                        // Base scaling from kshell
-                        let mut scale = kshell[si][sj];
+                        let km: Real;
 
-                        // Apply GFN1 specific adjustments based on shell types
-                        // This is a simplified version - full impl would use EN differences
-                        if si == 0 && sj == 0 {
-                            scale *= 1.0; // s-s interaction
-                        } else if (si == 0 && sj == 1) || (si == 1 && sj == 0) {
-                            scale = 2.08; // s-p interaction (special case)
+                        if valence[i][si] && valence[j][sj] {
+                            // Both shells are valence: use full formula
+                            km = kpair[j][i] * kshell[sj][si] * enp;
+                        } else if valence[i][si] && !valence[j][sj] {
+                            // i valence, j non-valence
+                            km = 0.5 * (kshell[si][si] + kdiff);
+                        } else if !valence[i][si] && valence[j][sj] {
+                            // i non-valence, j valence
+                            km = 0.5 * (kshell[sj][sj] + kdiff);
+                        } else {
+                            // Both non-valence
+                            km = kdiff;
                         }
 
-                        hscale[i][j][si][sj] = scale;
+                        hscale[i][j][si][sj] = km;
                     }
                 }
 
@@ -944,7 +1133,11 @@ mod tests {
 
         // Hydrogen CN shift should remain finite.
         let shift = params.get_cnshift(cn, h, 0);
-        assert!(shift.is_finite(), "H CN shift should be finite, got {}", shift);
+        assert!(
+            shift.is_finite(),
+            "H CN shift should be finite, got {}",
+            shift
+        );
 
         // For elements with non-zero kcn, shift should be kcn * cn
         let c = Element::C;

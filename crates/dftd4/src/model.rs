@@ -8,6 +8,7 @@
 use crate::param::elements::{get_effective_charge, get_hardness, get_r4r2_val};
 use mctc::env::Real;
 use mctc::io::Structure;
+use ndarray;
 
 /// D4 charge model options
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -26,58 +27,35 @@ pub struct D4Model {
     /// Number of atoms coupled by pairwise parameters
     ncoup: usize,
     /// Charge scaling height
-    ga: Real,
+    pub ga: Real,
     /// Charge scaling steepness
-    gc: Real,
+    pub gc: Real,
     /// Weighting factor for CN interpolation
-    wf: Real,
+    pub wf: Real,
+    /// Unique element atomic numbers in the order used for internal arrays
+    pub unique_vec: Vec<u8>,
     /// Covalent radii for coordination number
-    rcov: Vec<Real>,
+    pub rcov: Vec<Real>,
     /// Electronegativity
-    en: Vec<Real>,
+    pub en: Vec<Real>,
     /// Effective nuclear charges
-    zeff: Vec<Real>,
+    pub zeff: Vec<Real>,
     /// Chemical hardness
-    eta: Vec<Real>,
+    pub eta: Vec<Real>,
     /// Expectation values for C8 extrapolation
-    r4r2: Vec<Real>,
-    /// Number of reference systems per element
-    ref_count: Vec<usize>,
+    pub r4r2: Vec<Real>,
+    /// Number of reference systems per element (Fortran: ref(:))
+    pub ref_count: Vec<usize>,
     /// Number of Gaussian weights for each reference
-    ngw: Vec<Vec<usize>>,
-    /// Reference coordination numbers
-    ref_cn: Vec<Vec<Real>>,
-    /// Reference partial charges
-    ref_q: Vec<Vec<Real>>,
-    /// Reference dynamic polarizabilities (aiw[23][nref])
-    ref_aiw: Vec<Vec<Vec<Real>>>,
-    /// Reference C6 coefficients (c6[nref_j][nref_i] for each element pair)
-    ref_c6: Vec<Vec<Vec<Vec<Real>>>>,
-}
-
-/// Frequency points for Casimir-Polder integration
-const FREQ: [Real; 23] = [
-    0.000001, 0.050000, 0.100000, 0.200000, 0.300000, 0.400000, 0.500000, 0.600000, 0.700000,
-    0.800000, 0.900000, 1.000000, 1.200000, 1.400000, 1.600000, 1.800000, 2.000000, 2.500000,
-    3.000000, 4.000000, 5.000000, 7.500000, 10.00000,
-];
-
-/// Integration weights for trapezoidal rule
-fn trapzd_weights() -> [Real; 23] {
-    let mut weights = [0.0; 23];
-    weights[0] = 0.5 * (FREQ[1] - FREQ[0]);
-    for i in 1..22 {
-        weights[i] = 0.5 * ((FREQ[i] - FREQ[i - 1]) + (FREQ[i + 1] - FREQ[i]));
-    }
-    weights[22] = 0.5 * (FREQ[22] - FREQ[21]);
-    weights
-}
-
-/// Numerical Casimir-Polder integration
-/// Returns the integral of pol over frequency using trapezoidal rule
-fn trapzd(pol: &[Real; 23]) -> Real {
-    let weights = trapzd_weights();
-    pol.iter().zip(weights.iter()).map(|(p, w)| p * w).sum()
+    pub ngw: Vec<Vec<usize>>,
+    /// Reference coordination numbers [mref, nid] (Fortran order)
+    pub cn: Vec<Vec<Real>>,
+    /// Reference partial charges [mref, nid] (Fortran order)
+    pub q: Vec<Vec<Real>>,
+    /// Reference dynamic polarizabilities (aiw[23][nref][nid]) (Fortran order)
+    pub aiw: Vec<Vec<Vec<Real>>>,
+    /// Reference C6 coefficients [isp][jsp][iref][jref] (Fortran: c6(iref,jref,isp,jsp))
+    pub c6: Vec<Vec<Vec<Vec<Real>>>>,
 }
 
 impl D4Model {
@@ -93,32 +71,24 @@ impl D4Model {
         let qmod = qmod.unwrap_or(D4QMod::Eeq);
 
         // Get unique element IDs (similar to mol%nid in Fortran)
-        let unique_elements: std::collections::HashSet<_> = structure
+        let mut unique_elements: std::collections::HashSet<_> = structure
             .elements
             .iter()
             .map(|e| e.atomic_number())
             .collect();
         let nid = unique_elements.len();
 
-        // Create element index mapping (atom -> element index)
-        let unique_vec: Vec<_> = unique_elements.into_iter().collect();
-        let element_indices: Vec<usize> = structure
-            .elements
-            .iter()
-            .map(|e| {
-                unique_vec
-                    .iter()
-                    .position(|&x| x == e.atomic_number())
-                    .unwrap()
-            })
-            .collect();
+        // Create element index mapping (atom -> element index), sorted by atomic number
+        let mut unique_vec: Vec<_> = unique_elements.drain().collect();
+        unique_vec.sort();
 
-        // Initialize fields
+        // Initialize fields - using Fortran-compatible names
         let mut model = Self {
             ncoup: 1,
             ga: Self::GA_DEFAULT,
             gc: Self::GC_DEFAULT,
             wf: Self::WF_DEFAULT,
+            unique_vec: unique_vec.clone(),
             rcov: Vec::with_capacity(nid),
             en: Vec::with_capacity(nid),
             zeff: Vec::with_capacity(nid),
@@ -126,10 +96,10 @@ impl D4Model {
             r4r2: Vec::with_capacity(nid),
             ref_count: Vec::with_capacity(nid),
             ngw: Vec::with_capacity(nid),
-            ref_cn: Vec::with_capacity(nid),
-            ref_q: Vec::with_capacity(nid),
-            ref_aiw: Vec::with_capacity(nid),
-            ref_c6: Vec::with_capacity(nid),
+            cn: Vec::with_capacity(nid),
+            q: Vec::with_capacity(nid),
+            aiw: Vec::with_capacity(nid),
+            c6: Vec::with_capacity(nid),
         };
 
         // Load element parameters for each unique element
@@ -151,75 +121,442 @@ impl D4Model {
             let nref = reference::get_nref(atomic_num);
             model.ref_count.push(nref);
 
-            // Allocate reference arrays
-            let mut cn = vec![0.0; nref];
-            let mut q = vec![0.0; nref];
+            // Load Gaussian weights first (needed for later)
             let mut ngw = vec![0; nref];
-            let mut aiw = vec![vec![0.0; 23]; nref];
-
-            // Load reference coordination numbers
-            reference::set_refcn(&mut cn, atomic_num);
-            model.ref_cn.push(cn);
-
-            // Load reference charges and polarizabilities based on selected charge model
-            match qmod {
-                D4QMod::Gfn2 => {
-                    reference::set_refq_gfn2(&mut q, atomic_num);
-                    reference::set_refalpha_gfn2(&mut aiw, model.ga, model.gc, atomic_num);
-                }
-                D4QMod::EeqBc => {
-                    reference::set_refq_eeqbc(&mut q, atomic_num);
-                    reference::set_refalpha_eeqbc(&mut aiw, model.ga, model.gc, atomic_num);
-                }
-                _ => {
-                    reference::set_refq_eeq(&mut q, atomic_num);
-                    reference::set_refalpha_eeq(&mut aiw, model.ga, model.gc, atomic_num);
-                }
-            }
-            model.ref_q.push(q);
-            model.ref_aiw.push(aiw);
-
-            // Load Gaussian weights
             reference::set_refgw(&mut ngw, atomic_num);
             model.ngw.push(ngw);
         }
 
-        // Pre-calculate C6 coefficients for all element pairs
-        model.precompute_c6();
+        // Calculate mref = max(ref_count)
+        let mref = *model.ref_count.iter().max().unwrap_or(&1);
+
+        // Allocate Fortran-style arrays: [mref, nid]
+        model.cn = vec![vec![0.0; nid]; mref];
+        model.q = vec![vec![0.0; nid]; mref];
+        model.aiw = vec![vec![vec![0.0; nid]; mref]; 23];
+
+        // Load reference data for each unique element
+        for (isp, &atomic_num) in unique_vec.iter().enumerate() {
+            let nref = model.ref_count[isp];
+
+            // Temporary arrays for this element
+            let mut cn_tmp = vec![0.0; nref];
+            let mut q_tmp = vec![0.0; nref];
+            let mut aiw_tmp = vec![vec![0.0; 23]; nref];
+
+            // Load reference coordination numbers
+            reference::set_refcn(&mut cn_tmp, atomic_num);
+            for iref in 0..nref {
+                model.cn[iref][isp] = cn_tmp[iref];
+            }
+
+            // Load reference charges and polarizabilities based on selected charge model
+            match qmod {
+                D4QMod::Gfn2 => {
+                    reference::set_refq_gfn2(&mut q_tmp, atomic_num);
+                    reference::set_refalpha_gfn2(&mut aiw_tmp, model.ga, model.gc, atomic_num);
+                }
+                D4QMod::EeqBc => {
+                    reference::set_refq_eeqbc(&mut q_tmp, atomic_num);
+                    reference::set_refalpha_eeqbc(&mut aiw_tmp, model.ga, model.gc, atomic_num);
+                }
+                _ => {
+                    reference::set_refq_eeq(&mut q_tmp, atomic_num);
+                    reference::set_refalpha_eeq(&mut aiw_tmp, model.ga, model.gc, atomic_num);
+                }
+            }
+
+            // Store in Fortran order
+            for iref in 0..nref {
+                model.q[iref][isp] = q_tmp[iref];
+                for k in 0..23 {
+                    model.aiw[k][iref][isp] = aiw_tmp[iref][k];
+                }
+            }
+        }
+
+        // Pre-calculate C6 coefficients for all element pairs in Fortran order
+        model.precompute_c6_fortran(mref, nid);
 
         model
     }
 
-    /// Pre-compute C6 coefficients for all reference pairs
-    fn precompute_c6(&mut self) {
-        let nid = self.ref_count.len();
+    /// Pre-compute C6 coefficients for all reference pairs (Fortran order)
+    ///
+    /// Fortran: c6(jref, iref, jsp, isp)
+    /// Rust: c6[isp][jsp][iref][jref] (transposed to match Rust's [][] indexing)
+    ///
+    /// Actually stored as: c6[mref][mref][nid][nid] in Fortran
+    /// We'll store as: Vec<Vec<Vec<Vec<Real>>>> where first index is isp
+    fn precompute_c6_fortran(&mut self, mref: usize, nid: usize) {
         let thopi = 3.0 / std::f64::consts::PI;
 
-        // Initialize C6 array: ref_c6[isp][jsp][iref][jref]
-        self.ref_c6 = vec![vec![Vec::new(); nid]; nid];
+        // Initialize C6 array in Fortran order: c6[iref][jref][isp][jsp]
+        // Wait, no: Fortran is c6(jref, iref, jsp, isp)
+        // Let's make it [isp][jsp][iref][jref] for easier Rust access
+        self.c6 = vec![vec![vec![vec![0.0; mref]; mref]; nid]; nid];
 
         for isp in 0..nid {
             let nref_i = self.ref_count[isp];
             for jsp in 0..nid {
                 let nref_j = self.ref_count[jsp];
 
-                // Resize C6 array for this element pair
-                self.ref_c6[isp][jsp] = vec![vec![0.0; nref_j]; nref_i];
-
                 for iref in 0..nref_i {
                     for jref in 0..nref_j {
                         // Calculate C6 via Casimir-Polder integral
                         let mut pol_product = [0.0; 23];
                         for k in 0..23 {
-                            pol_product[k] =
-                                self.ref_aiw[isp][iref][k] * self.ref_aiw[jsp][jref][k];
+                            pol_product[k] = self.aiw[k][iref][isp] * self.aiw[k][jref][jsp];
                         }
-                        let c6 = thopi * trapzd(&pol_product);
-                        self.ref_c6[isp][jsp][iref][jref] = c6;
+                        let c6_val = thopi * trapzd(&pol_product);
+
+                        // Store in both orders for symmetry
+                        self.c6[isp][jsp][iref][jref] = c6_val;
+                        self.c6[jsp][isp][jref][iref] = c6_val;
                     }
                 }
             }
         }
+    }
+
+    //==========================================================================
+    // Fortran-compatible methods for tblite integration
+    //==========================================================================
+
+    /// Get maximum reference count across all elements
+    pub fn get_max_ref(&self) -> usize {
+        *self.ref_count.iter().max().unwrap_or(&1)
+    }
+
+    /// Get number of references for a specific element index
+    pub fn get_ref_count(&self, element_idx: usize) -> usize {
+        if element_idx < self.ref_count.len() {
+            self.ref_count[element_idx]
+        } else {
+            0
+        }
+    }
+
+    /// Get reference C6 coefficient (Fortran-compatible)
+    ///
+    /// Fortran: c6(iref, jref, isp, jsp)
+    ///
+    /// Note: The Fortran code in d4.f90 uses:
+    ///   dispmat(iref, iat, jref, jat) = dE * disp%c6(iref, jref, izp, jzp)
+    ///
+    /// So we need to store in the order: [isp][jsp][iref][jref]
+    pub fn get_c6_ref(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
+        if isp < self.c6.len()
+            && jsp < self.c6[isp].len()
+            && iref < self.c6[isp][jsp].len()
+            && jref < self.c6[isp][jsp][iref].len()
+        {
+            self.c6[isp][jsp][iref][jref]
+        } else {
+            0.0
+        }
+    }
+
+    /// Generate weights for all reference systems (Fortran-compatible)
+    ///
+    /// Reference: dftd4/model.f90::weight_references
+    ///
+    /// # Arguments
+    /// * `structure` - Molecular structure
+    /// * `cn` - Coordination numbers [nat]
+    /// * `q` - Atomic charges [nat]
+    /// * `gwvec` - Output: weighted references [mref, nat]
+    /// * `gwdcn` - Output (optional): derivative w.r.t. CN [mref, nat]
+    /// * `gwdq` - Output (optional): derivative w.r.t. charge [mref, nat]
+    pub fn weight_references(
+        &self,
+        structure: &Structure,
+        cn: &[Real],
+        q: &[Real],
+        gwvec: &mut ndarray::Array2<Real>,
+        gwdcn: Option<&mut ndarray::Array2<Real>>,
+        gwdq: Option<&mut ndarray::Array2<Real>>,
+    ) {
+        let nat = structure.natoms;
+        let mref = gwvec.nrows();
+
+        // Get element indices
+        let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
+        let nid = unique_vec.len();
+
+        if gwdcn.is_some() && gwdq.is_some() {
+            // Full calculation with derivatives
+            let gwdcn = gwdcn.unwrap();
+            let gwdq = gwdq.unwrap();
+
+            gwvec.fill(0.0);
+            gwdcn.fill(0.0);
+            gwdq.fill(0.0);
+
+            for iat in 0..nat {
+                let izp = element_indices[iat];
+                if izp >= nid {
+                    continue;
+                }
+
+                let zi = self.zeff[izp];
+                let gi = self.eta[izp] * self.gc;
+
+                let mut norm = 0.0;
+                let mut dnorm = 0.0;
+
+                // First pass: compute norm
+                let nref_i = self.ref_count[izp];
+                for iref in 0..nref_i {
+                    let ngw_i = self.ngw[izp][iref];
+                    for igw in 1..=ngw_i {
+                        let wf = (igw as Real) * self.wf;
+                        let cn_ref = self.cn[iref][izp];
+                        let gw = weight_cn(wf, cn[iat], cn_ref);
+                        norm += gw;
+                        dnorm += 2.0 * wf * (cn_ref - cn[iat]) * gw;
+                    }
+                }
+
+                if norm > 1e-30 {
+                    norm = 1.0 / norm;
+                } else {
+                    norm = 0.0;
+                }
+
+                // Second pass: compute weights
+                for iref in 0..nref_i.min(mref) {
+                    let ngw_i = self.ngw[izp][iref];
+                    let mut expw = 0.0;
+                    let mut expd = 0.0;
+
+                    for igw in 1..=ngw_i {
+                        let wf = (igw as Real) * self.wf;
+                        let cn_ref = self.cn[iref][izp];
+                        let gw = weight_cn(wf, cn[iat], cn_ref);
+                        expw += gw;
+                        expd += 2.0 * wf * (cn_ref - cn[iat]) * gw;
+                    }
+
+                    let mut gwk = expw * norm;
+                    let mut dgwk = norm * (expd - expw * dnorm * norm);
+
+                    // Handle exceptional case (NaN/Inf)
+                    if !gwk.is_finite() {
+                        // Find reference with max CN
+                        let mut maxcn: Real = 0.0;
+                        let nref = self.ref_count[izp];
+                        for jref in 0..nref {
+                            maxcn = maxcn.max(self.cn[jref][izp]);
+                        }
+                        if (maxcn - self.cn[iref][izp]).abs() < 1e-12 {
+                            gwk = 1.0;
+                        } else {
+                            gwk = 0.0;
+                        }
+                        dgwk = 0.0;
+                    }
+
+                    // Apply charge scaling
+                    let q_ref = self.q[iref][izp] + zi;
+                    let q_mod = q[iat] + zi;
+
+                    let z = zeta(self.ga, gi, q_ref, q_mod);
+                    let dz = dzeta(self.ga, gi, q_ref, q_mod);
+
+                    gwvec[[iref, iat]] = gwk * z;
+                    gwdcn[[iref, iat]] = dgwk * z;
+                    gwdq[[iref, iat]] = gwk * dz;
+                }
+            }
+        } else {
+            // Just compute gwvec without derivatives
+            gwvec.fill(0.0);
+
+            for iat in 0..nat {
+                let izp = element_indices[iat];
+                if izp >= nid {
+                    continue;
+                }
+
+                let zi = self.zeff[izp];
+                let gi = self.eta[izp] * self.gc;
+
+                let mut norm = 0.0;
+
+                // First pass: compute norm
+                let nref_i = self.ref_count[izp];
+                for iref in 0..nref_i {
+                    let ngw_i = self.ngw[izp][iref];
+                    for igw in 1..=ngw_i {
+                        let wf = (igw as Real) * self.wf;
+                        let cn_ref = self.cn[iref][izp];
+                        norm += weight_cn(wf, cn[iat], cn_ref);
+                    }
+                }
+
+                if norm > 1e-30 {
+                    norm = 1.0 / norm;
+                } else {
+                    norm = 0.0;
+                }
+
+                // Second pass: compute weights
+                for iref in 0..nref_i.min(mref) {
+                    let ngw_i = self.ngw[izp][iref];
+                    let mut expw = 0.0;
+
+                    for igw in 1..=ngw_i {
+                        let wf = (igw as Real) * self.wf;
+                        let cn_ref = self.cn[iref][izp];
+                        expw += weight_cn(wf, cn[iat], cn_ref);
+                    }
+
+                    let mut gwk = expw * norm;
+
+                    // Handle exceptional case (NaN/Inf)
+                    if !gwk.is_finite() {
+                        // Find reference with max CN
+                        let mut maxcn: Real = 0.0;
+                        let nref = self.ref_count[izp];
+                        for jref in 0..nref {
+                            maxcn = maxcn.max(self.cn[jref][izp]);
+                        }
+                        if (maxcn - self.cn[iref][izp]).abs() < 1e-12 {
+                            gwk = 1.0;
+                        } else {
+                            gwk = 0.0;
+                        }
+                    }
+
+                    // Apply charge scaling
+                    let q_ref = self.q[iref][izp] + zi;
+                    let q_mod = q[iat] + zi;
+                    let z = zeta(self.ga, gi, q_ref, q_mod);
+
+                    gwvec[[iref, iat]] = gwk * z;
+                }
+            }
+        }
+    }
+
+    /// Calculate atomic C6 coefficients from reference weights
+    ///
+    /// Reference: dftd4/model.f90::get_atomic_c6
+    pub fn get_atomic_c6(
+        &self,
+        structure: &Structure,
+        gwvec: &ndarray::Array2<Real>,
+        gwdcn: Option<&ndarray::Array2<Real>>,
+        gwdq: Option<&ndarray::Array2<Real>>,
+        c6: &mut ndarray::Array2<Real>,
+        dc6dcn: Option<&mut ndarray::Array2<Real>>,
+        dc6dq: Option<&mut ndarray::Array2<Real>>,
+    ) {
+        let nat = structure.natoms;
+        let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
+        let nid = unique_vec.len();
+
+        if gwdcn.is_some() && gwdq.is_some() && dc6dcn.is_some() && dc6dq.is_some() {
+            let gwdcn = gwdcn.unwrap();
+            let gwdq = gwdq.unwrap();
+            let dc6dcn = dc6dcn.unwrap();
+            let dc6dq = dc6dq.unwrap();
+
+            c6.fill(0.0);
+            dc6dcn.fill(0.0);
+            dc6dq.fill(0.0);
+
+            for iat in 0..nat {
+                let izp = element_indices[iat];
+                if izp >= nid {
+                    continue;
+                }
+                let nref_i = self.ref_count[izp];
+
+                for jat in 0..=iat {
+                    let jzp = element_indices[jat];
+                    if jzp >= nid {
+                        continue;
+                    }
+                    let nref_j = self.ref_count[jzp];
+
+                    let mut dc6_val = 0.0;
+                    let mut dc6dcni_val = 0.0;
+                    let mut dc6dcnj_val = 0.0;
+                    let mut dc6dqi_val = 0.0;
+                    let mut dc6dqj_val = 0.0;
+
+                    for iref in 0..nref_i {
+                        for jref in 0..nref_j {
+                            let refc6 = self.c6[izp][jzp][iref][jref];
+                            let gw_i = gwvec[[iref, iat]];
+                            let gw_j = gwvec[[jref, jat]];
+
+                            dc6_val += gw_i * gw_j * refc6;
+                            dc6dcni_val += gwdcn[[iref, iat]] * gw_j * refc6;
+                            dc6dcnj_val += gw_i * gwdcn[[jref, jat]] * refc6;
+                            dc6dqi_val += gwdq[[iref, iat]] * gw_j * refc6;
+                            dc6dqj_val += gw_i * gwdq[[jref, jat]] * refc6;
+                        }
+                    }
+
+                    c6[[iat, jat]] = dc6_val;
+                    c6[[jat, iat]] = dc6_val;
+                    dc6dcn[[iat, jat]] = dc6dcni_val;
+                    dc6dcn[[jat, iat]] = dc6dcnj_val;
+                    dc6dq[[iat, jat]] = dc6dqi_val;
+                    dc6dq[[jat, iat]] = dc6dqj_val;
+                }
+            }
+        } else {
+            c6.fill(0.0);
+
+            for iat in 0..nat {
+                let izp = element_indices[iat];
+                if izp >= nid {
+                    continue;
+                }
+                let nref_i = self.ref_count[izp];
+
+                for jat in 0..=iat {
+                    let jzp = element_indices[jat];
+                    if jzp >= nid {
+                        continue;
+                    }
+                    let nref_j = self.ref_count[jzp];
+
+                    let mut dc6_val = 0.0;
+
+                    for iref in 0..nref_i {
+                        for jref in 0..nref_j {
+                            let refc6 = self.c6[izp][jzp][iref][jref];
+                            dc6_val += gwvec[[iref, iat]] * gwvec[[jref, jat]] * refc6;
+                        }
+                    }
+
+                    c6[[iat, jat]] = dc6_val;
+                    c6[[jat, iat]] = dc6_val;
+                }
+            }
+        }
+    }
+
+    /// Get element indices as separate arrays
+    fn get_element_indices_arrays(&self, structure: &Structure) -> (Vec<u8>, Vec<usize>) {
+        // Use the stored unique_vec from construction to maintain consistent ordering
+        let element_indices: Vec<usize> = structure
+            .elements
+            .iter()
+            .map(|e| {
+                self.unique_vec
+                    .iter()
+                    .position(|&x| x == e.atomic_number())
+                    .unwrap_or(0)
+            })
+            .collect();
+
+        (self.unique_vec.clone(), element_indices)
     }
 
     /// Calculate atomic polarizabilities from coordination numbers and partial charges
@@ -235,74 +572,35 @@ impl D4Model {
         let nat = structure.natoms;
         let mut alpha = vec![0.0; nat];
 
-        // Build element index mapping (atom -> element index in unique elements)
-        let unique_elements: std::collections::HashSet<_> = structure
-            .elements
-            .iter()
-            .map(|e| e.atomic_number())
-            .collect();
-        let unique_vec: Vec<_> = unique_elements.into_iter().collect();
-        let element_indices: Vec<usize> = structure
-            .elements
-            .iter()
-            .map(|e| {
-                unique_vec
-                    .iter()
-                    .position(|&x| x == e.atomic_number())
-                    .unwrap()
-            })
-            .collect();
+        // Get mref and allocate arrays
+        let mref = self.get_max_ref();
+        let mut gwvec = ndarray::Array2::zeros((mref, nat));
+
+        // First compute reference weights
+        self.weight_references(
+            structure,
+            coordination_numbers,
+            charges,
+            &mut gwvec,
+            None,
+            None,
+        );
+
+        // Build element index mapping
+        let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
+        let nid = unique_vec.len();
 
         // Calculate polarizabilities for each atom
         for iat in 0..nat {
             let izp = element_indices[iat];
-            let zi = self.zeff[izp];
-            let gi = self.eta[izp] * self.gc;
-            let q_i = charges[iat] + zi;
-
-            // Calculate weights for reference systems
-            let nref = self.ref_count[izp];
-            let mut weights = vec![0.0; nref];
-            let mut weight_sum = 0.0;
-
-            for iref in 0..nref {
-                let cn_ref = self.ref_cn[izp][iref];
-                let ngw = self.ngw[izp][iref];
-
-                // Calculate weight using Gaussian functions
-                let mut w = 0.0;
-                for igw in 1..=ngw {
-                    let wf = igw as Real * self.wf;
-                    w += weight_cn(wf, coordination_numbers[iat], cn_ref);
-                }
-
-                // Apply charge scaling
-                let q_ref = self.ref_q[izp][iref] + zi;
-                let z = zeta(self.ga, gi, q_ref, q_i);
-
-                weights[iref] = w * z;
-                weight_sum += w;
+            if izp >= nid {
+                continue;
             }
+            let nref_i = self.ref_count[izp];
 
-            // Normalize weights and calculate polarizability
-            if weight_sum > 1e-30 {
-                for iref in 0..nref {
-                    weights[iref] /= weight_sum;
-                    // ref_aiw[izp][iref][0] is the static polarizability (frequency = 0)
-                    alpha[iat] += weights[iref] * self.ref_aiw[izp][iref][0];
-                }
-            } else {
-                // Fallback: use reference with coordination number closest to target
-                let mut min_diff = Real::MAX;
-                let mut best_ref = 0;
-                for iref in 0..nref {
-                    let diff = (coordination_numbers[iat] - self.ref_cn[izp][iref]).abs();
-                    if diff < min_diff {
-                        min_diff = diff;
-                        best_ref = iref;
-                    }
-                }
-                alpha[iat] = self.ref_aiw[izp][best_ref][0];
+            for iref in 0..nref_i.min(mref) {
+                // aiw[0][iref][izp] is the static polarizability (frequency = 0)
+                alpha[iat] += gwvec[[iref, iat]] * self.aiw[0][iref][izp];
             }
         }
 
@@ -322,84 +620,28 @@ impl D4Model {
         let nat = structure.natoms;
         let mut c6 = vec![vec![0.0; nat]; nat];
 
-        // Build element index mapping
-        let unique_elements: std::collections::HashSet<_> = structure
-            .elements
-            .iter()
-            .map(|e| e.atomic_number())
-            .collect();
-        let unique_vec: Vec<_> = unique_elements.into_iter().collect();
-        let element_indices: Vec<usize> = structure
-            .elements
-            .iter()
-            .map(|e| {
-                unique_vec
-                    .iter()
-                    .position(|&x| x == e.atomic_number())
-                    .unwrap()
-            })
-            .collect();
+        // Get mref and allocate arrays
+        let mref = self.get_max_ref();
+        let mut gwvec = ndarray::Array2::zeros((mref, nat));
+        let mut c6_arr = ndarray::Array2::zeros((nat, nat));
 
-        // Calculate weights for all atoms and references
-        let mut all_weights: Vec<Vec<Real>> = Vec::with_capacity(nat);
+        // First compute reference weights
+        self.weight_references(
+            structure,
+            coordination_numbers,
+            charges,
+            &mut gwvec,
+            None,
+            None,
+        );
 
+        // Then compute atomic C6
+        self.get_atomic_c6(structure, &gwvec, None, None, &mut c6_arr, None, None);
+
+        // Convert to Vec<Vec<Real>>
         for iat in 0..nat {
-            let izp = element_indices[iat];
-            let zi = self.zeff[izp];
-            let gi = self.eta[izp] * self.gc;
-            let q_i = charges[iat] + zi;
-
-            let nref = self.ref_count[izp];
-            let mut weights = vec![0.0; nref];
-            let mut weight_sum = 0.0;
-
-            for iref in 0..nref {
-                let cn_ref = self.ref_cn[izp][iref];
-                let ngw = self.ngw[izp][iref];
-
-                // Calculate coordination number weight
-                let mut w = 0.0;
-                for igw in 1..=ngw {
-                    let wf = igw as Real * self.wf;
-                    w += weight_cn(wf, coordination_numbers[iat], cn_ref);
-                }
-
-                // Apply charge scaling
-                let q_ref = self.ref_q[izp][iref] + zi;
-                let z = zeta(self.ga, gi, q_ref, q_i);
-
-                weights[iref] = w * z;
-                weight_sum += w;
-            }
-
-            // Normalize weights
-            if weight_sum > 1e-30 {
-                for iref in 0..nref {
-                    weights[iref] /= weight_sum;
-                }
-            }
-
-            all_weights.push(weights);
-        }
-
-        // Calculate C6 coefficients for all atom pairs
-        for iat in 0..nat {
-            let izp = element_indices[iat];
-
             for jat in 0..nat {
-                let jzp = element_indices[jat];
-
-                let mut c6_val = 0.0;
-
-                // Sum over reference pairs
-                for iref in 0..self.ref_count[izp] {
-                    for jref in 0..self.ref_count[jzp] {
-                        let weight = all_weights[iat][iref] * all_weights[jat][jref];
-                        c6_val += weight * self.ref_c6[izp][jzp][iref][jref];
-                    }
-                }
-
-                c6[iat][jat] = c6_val;
+                c6[iat][jat] = c6_arr[[iat, jat]];
             }
         }
 
@@ -461,48 +703,75 @@ impl D4Model {
     }
 }
 
-/// Charge scaling function for D4 model
+//==========================================================================
+// Fortran-compatible helper functions (direct translation)
+//==========================================================================
+
+/// Weighting function for coordination number interpolation
 ///
-/// The zeta function scales the weight of reference systems based on
-/// the difference between the actual atomic charge and the reference charge.
+/// Fortran: weight_cn(wf, cn, cnref)
+///
+/// Formula: exp(-wf * (cn - cnref)^2)
+pub fn weight_cn(wf: Real, cn: Real, cnref: Real) -> Real {
+    (-wf * (cn - cnref).powi(2)).exp()
+}
+
+/// Charge scaling function
+///
+/// Fortran: zeta(a, c, qref, qmod)
 ///
 /// # Arguments
-/// * `ga` - Charge scaling height
-/// * `gc` - Charge scaling steepness  
-/// * `qref` - Reference charge
-/// * `qmod` - Model/actual charge
-fn zeta(ga: Real, gc: Real, qref: Real, qmod: Real) -> Real {
+/// * `a` - Charge scaling height (ga)
+/// * `c` - Charge scaling steepness (gc)
+/// * `qref` - Reference charge (+ zeff)
+/// * `qmod` - Model/actual charge (+ zeff)
+pub fn zeta(a: Real, c: Real, qref: Real, qmod: Real) -> Real {
     if qmod < 0.0 {
-        ga.exp()
+        a.exp()
     } else {
-        let exp_term = (gc * (1.0 - qref / qmod)).exp();
-        (ga * (1.0 - exp_term)).exp()
+        let exp_term = (c * (1.0 - qref / qmod)).exp();
+        (a * (1.0 - exp_term)).exp()
     }
 }
 
 /// Derivative of charge scaling function w.r.t. charge
-#[allow(dead_code)]
-fn dzeta(ga: Real, gc: Real, qref: Real, qmod: Real) -> Real {
+///
+/// Fortran: dzeta(a, c, qref, qmod)
+pub fn dzeta(a: Real, c: Real, qref: Real, qmod: Real) -> Real {
     if qmod < 0.0 {
         0.0
     } else {
-        let exp_term = (gc * (1.0 - qref / qmod)).exp();
-        -ga * gc * exp_term * zeta(ga, gc, qref, qmod) * qref / (qmod * qmod)
+        let exp_term = (c * (1.0 - qref / qmod)).exp();
+        -a * c * exp_term * zeta(a, c, qref, qmod) * qref / (qmod * qmod)
     }
 }
 
-/// Weighting function for coordination number interpolation
+/// Numerical Casimir-Polder integration (trapezoidal rule)
 ///
-/// Uses a Gaussian function to weight reference systems based on
-/// the difference between actual and reference coordination numbers.
-///
-/// # Arguments
-/// * `wf` - Weighting factor
-/// * `cn` - Actual coordination number
-/// * `ref_cn` - Reference coordination number
-fn weight_cn(wf: Real, cn: Real, ref_cn: Real) -> Real {
-    (-wf * (cn - ref_cn).powi(2)).exp()
+/// Fortran: trapzd(pol)
+pub fn trapzd(pol: &[Real; 23]) -> Real {
+    let weights = trapzd_weights();
+    pol.iter().zip(weights.iter()).map(|(p, w)| p * w).sum()
 }
+
+/// Trapezoidal integration weights
+fn trapzd_weights() -> [Real; 23] {
+    let freq = FREQ;
+    let mut weights = [0.0; 23];
+    weights[0] = 0.5 * (freq[1] - freq[0]);
+    for i in 1..22 {
+        weights[i] = 0.5 * ((freq[i] - freq[i - 1]) + (freq[i + 1] - freq[i]));
+    }
+    weights[22] = 0.5 * (freq[22] - freq[21]);
+    weights
+}
+
+/// Frequency points for Casimir-Polder integration (Fortran order)
+const FREQ: [Real; 23] = [
+    0.000001, 0.050000, 0.100000, 0.200000, 0.300000, 0.400000, 0.500000, 0.600000, 0.700000,
+    0.800000, 0.900000, 1.000000, 1.200000, 1.400000, 1.600000, 1.800000, 2.000000, 2.500000,
+    3.000000, 4.000000, 5.000000, 7.500000, 10.00000,
+];
 
 /// Reference data module for D4 model
 ///

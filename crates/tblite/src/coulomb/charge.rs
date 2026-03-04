@@ -1,16 +1,23 @@
-use nalgebra::{Point3, Vector3};
-use ndarray;
 use anyhow::Result;
+use mctc::env::Real;
+use nalgebra::{Point3, Vector3};
+use ndarray::{Array2, Array4};
 
 /// Coulomb interaction between atomic charges
 #[derive(Debug, Clone)]
 pub struct ChargeCoulomb {
     /// Cutoff radius for direct sum
-    pub cutoff: f64,
+    pub cutoff: Real,
     /// Damping parameter for short-range
-    pub damp: f64,
+    pub damp: Real,
     /// Average charge for reference
-    pub qref: f64,
+    pub qref: Real,
+    /// Long-range cutoff for Hubbard
+    pub rcut: Real,
+    /// Coulomb kernel exponent
+    pub gexp: Real,
+    /// 4D Hubbard parameter array [mshell, mshell, nid, nid]
+    pub hubbard: Option<Array4<Real>>,
 }
 
 impl ChargeCoulomb {
@@ -20,6 +27,9 @@ impl ChargeCoulomb {
             cutoff: 40.0, // Bohr
             damp: 2.0,
             qref: 0.0,
+            rcut: 10.0,    // Long-range cutoff (from Fortran: rcut=10.0_wp)
+            gexp: 2.0,     // Coulomb kernel exponent
+            hubbard: None, // 4D Hubbard array, populated later
         }
     }
 
@@ -29,6 +39,9 @@ impl ChargeCoulomb {
             cutoff: 40.0, // Bohr
             damp: 2.0,
             qref: 0.0,
+            rcut: 10.0, // Long-range cutoff
+            gexp: 2.0,
+            hubbard: None,
         }
     }
 
@@ -38,16 +51,65 @@ impl ChargeCoulomb {
             cutoff: 40.0, // Bohr
             damp: 2.0,
             qref: 0.0,
+            rcut: 10.0, // Long-range cutoff
+            gexp: 2.0,
+            hubbard: None,
         }
+    }
+
+    /// Set Hubbard parameters from nested Vec [mshell, mshell, nid, nid]
+    pub fn set_hubbard_parameters(&mut self, hubbard: Vec<Vec<Vec<Vec<Real>>>>) {
+        let mshell0 = hubbard.len();
+        if mshell0 == 0 {
+            self.hubbard = None;
+            return;
+        }
+        let mshell1 = hubbard[0].len();
+        if mshell1 == 0 {
+            self.hubbard = None;
+            return;
+        }
+        let nid0 = hubbard[0][0].len();
+        if nid0 == 0 {
+            self.hubbard = None;
+            return;
+        }
+        let nid1 = hubbard[0][0][0].len();
+        if nid1 == 0 {
+            self.hubbard = None;
+            return;
+        }
+
+        // Convert nested Vec to ndarray Array4
+        let mut array = Array4::zeros((mshell0, mshell1, nid0, nid1));
+        for m0 in 0..mshell0 {
+            for m1 in 0..mshell1 {
+                for i in 0..nid0 {
+                    for j in 0..nid1 {
+                        array[(m0, m1, i, j)] = hubbard[m0][m1][i][j];
+                    }
+                }
+            }
+        }
+        self.hubbard = Some(array);
     }
 
     /// Compute Coulomb energy from atomic charges
     pub fn energy(&self, charges: &[f64], coords: &[Point3<f64>]) -> f64 {
         let mut energy = 0.0;
+        let gamma_self = self.gamma_erf(0.0);
 
         for i in 0..charges.len() {
+            // On-site contribution (i=j): 0.5 * q_i * gamma_ii * q_i
+            energy += 0.5 * charges[i] * charges[i] * gamma_self;
+
             for j in (i + 1)..charges.len() {
                 let r_ij = (coords[i] - coords[j]).norm();
+
+                // Apply long-range cutoff
+                if r_ij > self.rcut {
+                    continue;
+                }
 
                 // Damped Coulomb interaction
                 let gamma = self.gamma_erf(r_ij);
@@ -73,14 +135,24 @@ impl ChargeCoulomb {
     /// Compute Coulomb potential at each atom
     pub fn potential(&self, charges: &[f64], coords: &[Point3<f64>]) -> Vec<f64> {
         let mut potential = vec![0.0; charges.len()];
+        let gamma_self = self.gamma_erf(0.0);
 
         for i in 0..charges.len() {
+            // On-site potential contribution A_ii * q_i
+            potential[i] += charges[i] * gamma_self;
+
             for j in 0..charges.len() {
                 if i == j {
                     continue;
                 }
 
                 let r_ij = (coords[i] - coords[j]).norm();
+
+                // Apply long-range cutoff
+                if r_ij > self.rcut {
+                    continue;
+                }
+
                 let gamma = self.gamma_erf(r_ij);
 
                 potential[i] += charges[j] * gamma;
@@ -168,12 +240,7 @@ impl ChargeCoulomb {
     }
 
     /// Calculate stress contribution from a single charge pair
-    fn sigma_pair_charge(
-        qi: f64,
-        qj: f64,
-        vec: [f64; 3],
-        r2: f64,
-    ) -> [[f64; 3]; 3] {
+    fn sigma_pair_charge(qi: f64, qj: f64, vec: [f64; 3], r2: f64) -> [[f64; 3]; 3] {
         let r = r2.sqrt();
         let inv_r3 = 1.0 / (r2 * r);
 
@@ -191,9 +258,9 @@ impl ChargeCoulomb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Result;
     use nalgebra::{Point3, Vector3};
     use ndarray;
-    use anyhow::Result;
 
     #[test]
     fn test_charge_charge_energy() {
@@ -205,6 +272,30 @@ mod tests {
 
         // Expected value for erf(2*1)/1 = erf(2) ≈ 0.9953
         assert!((energy - (-0.9953)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_rcut_truncates_long_range_interactions() {
+        let mut coulomb = ChargeCoulomb::from_gfn2();
+        coulomb.rcut = 5.0; // Set short cutoff for test
+        let charges = vec![1.0, -1.0];
+
+        // Distance within cutoff
+        let coords_close = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.0, 0.0, 0.0)];
+        let energy_close = coulomb.energy(&charges, &coords_close);
+        assert!(energy_close.abs() > 1e-10);
+
+        // Distance beyond cutoff
+        let coords_far = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(10.0, 0.0, 0.0)];
+        let energy_far = coulomb.energy(&charges, &coords_far);
+        assert!((energy_far - 0.0).abs() < 1e-12);
+
+        // Check potential also respects cutoff
+        let pot_close = coulomb.potential(&charges, &coords_close);
+        assert!(pot_close[0].abs() > 1e-10);
+
+        let pot_far = coulomb.potential(&charges, &coords_far);
+        assert!((pot_far[0] - 0.0).abs() < 1e-12);
     }
 
     #[test]

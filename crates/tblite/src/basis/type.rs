@@ -24,6 +24,17 @@ pub struct Cgto {
     pub coefficients: Vec<Real>,
 }
 
+impl Default for Cgto {
+    fn default() -> Self {
+        Self {
+            angular: 0,
+            nprim: 0,
+            exponents: Vec::new(),
+            coefficients: Vec::new(),
+        }
+    }
+}
+
 impl Cgto {
     /// Normalizes CGTO coefficients
     pub fn normalize(&mut self) {
@@ -155,7 +166,7 @@ const MAX_ACCURACY: Real = 1.0e-4;
 const MAX_CUTOFF: Real = 40.0;
 
 fn clip(val: Real, min_val: Real, max_val: Real) -> Real {
-    val.min(max_val).max(min_val)
+    val.max(min_val).min(max_val)
 }
 
 fn integral_cutoff(acc: Real) -> Real {
