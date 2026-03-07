@@ -1,6 +1,6 @@
 use super::r#type::NCoordType;
 use crate::cutoff::get_lattice_points_cutoff;
-use mctc::data::covalent_radius;
+use mctc::data::covalent_radius_full;
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use mctc::ncoord::exp;
@@ -17,9 +17,12 @@ pub struct Gfn1NCoord {
 impl Gfn1NCoord {
     /// Create a new GFN1 coordination number evaluator
     pub fn new(structure: &Structure) -> Self {
+        // tblite uses covalent_rad_d3 = (4/3) * covalent_rad_2009.
+        // For tblite parity use the full table (metals reduced by 10%).
+        let d3_scale = 4.0 / 3.0;
         let mut rcov = Vec::with_capacity(structure.natoms);
         for e in &structure.elements {
-            rcov.push(covalent_radius(e.atomic_number() as usize));
+            rcov.push(d3_scale * covalent_radius_full(e.atomic_number() as usize));
         }
 
         Self {

@@ -13,6 +13,7 @@ use anyhow::{anyhow, Context, Result};
 use mctc::env::Real;
 use mctc::io::{read_structure, write_structure, CoordinateUnit, PeriodicBoundary, Structure};
 use tblite::calculator::{Calculator, CalculatorBuilder};
+use tblite::scf::iterator::InitialGuess;
 use tblite::wavefunction::Wavefunction;
 use tblite::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
 
@@ -50,6 +51,10 @@ enum Commands {
         /// Accuracy level
         #[arg(short, long, value_enum, default_value = "normal")]
         accuracy: Accuracy,
+
+        /// SCF initial guess
+        #[arg(long, value_enum, default_value = "sad")]
+        guess: Guess,
 
         /// Output file
         #[arg(short, long, value_name = "FILE")]
@@ -156,6 +161,19 @@ enum Accuracy {
     Extreme,
 }
 
+/// Available SCF initial guesses
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum Guess {
+    /// Fortran-style SAD population guess
+    Sad,
+    /// Core Hamiltonian guess from H0 eigenvectors
+    Core,
+    /// Atomic density superposition
+    Atomic,
+    /// EEQ charge-initialized SCC guess
+    Eeq,
+}
+
 fn main() {
     if let Err(err) = run() {
         eprintln!("Error: {err}");
@@ -173,6 +191,7 @@ fn run() -> Result<()> {
             charge,
             unpaired,
             accuracy,
+            guess,
             output,
         } => {
             println!("Running single-point energy calculation...");
@@ -180,7 +199,8 @@ fn run() -> Result<()> {
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
             apply_electronic_state(&mut structure, charge, unpaired);
             let calculator = build_calculator(method, &structure)?;
-            let settings = accuracy_settings(accuracy);
+            let mut settings = accuracy_settings(accuracy);
+            settings.initial_guess = Some(map_initial_guess(guess));
             let result = run_singlepoint(calculator.as_ref(), &structure, false, &settings)?;
             print_result_summary(&result, false);
             if let Some(out) = output {
@@ -287,6 +307,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             max_iterations: 60,
             compute_gradient: false,
             integral_cutoff: 1e-8,
+            initial_guess: None,
         },
         Accuracy::Sloppy => AccuracySettings {
             energy_threshold: 5e-4,
@@ -294,6 +315,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             max_iterations: 100,
             compute_gradient: false,
             integral_cutoff: 1e-8,
+            initial_guess: None,
         },
         Accuracy::Loose => AccuracySettings {
             energy_threshold: 1e-5,
@@ -301,6 +323,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             max_iterations: 150,
             compute_gradient: false,
             integral_cutoff: 1e-10,
+            initial_guess: None,
         },
         Accuracy::Normal => AccuracySettings {
             energy_threshold: 1e-6,
@@ -308,6 +331,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             max_iterations: 250,
             compute_gradient: false,
             integral_cutoff: 1e-10,
+            initial_guess: None,
         },
         Accuracy::Tight => AccuracySettings {
             energy_threshold: 1e-8,
@@ -315,6 +339,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             max_iterations: 400,
             compute_gradient: false,
             integral_cutoff: 1e-12,
+            initial_guess: None,
         },
         Accuracy::Vtight => AccuracySettings {
             energy_threshold: 1e-10,
@@ -322,6 +347,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             max_iterations: 600,
             compute_gradient: false,
             integral_cutoff: 1e-12,
+            initial_guess: None,
         },
         Accuracy::Extreme => AccuracySettings {
             energy_threshold: 1e-12,
@@ -329,10 +355,20 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             max_iterations: 1000,
             compute_gradient: false,
             integral_cutoff: 1e-12,
+            initial_guess: None,
         },
     };
     settings.compute_gradient = false;
     settings
+}
+
+fn map_initial_guess(guess: Guess) -> InitialGuess {
+    match guess {
+        Guess::Sad => InitialGuess::Sad,
+        Guess::Core => InitialGuess::Core,
+        Guess::Atomic => InitialGuess::Atomic,
+        Guess::Eeq => InitialGuess::Eeq,
+    }
 }
 
 fn run_singlepoint(

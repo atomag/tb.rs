@@ -5,6 +5,7 @@
 use crate::basis::BasisSet;
 use crate::calculator::{Calculator, SinglePointResult};
 use crate::classical::halogen::HalogenCorrection;
+use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::coulomb::effective::EffectiveCoulomb;
 use crate::disp::d4::D4Dispersion;
@@ -16,7 +17,7 @@ use crate::solvation::{
 };
 use crate::wavefunction::Wavefunction;
 use crate::xtb::h0::CoreHamiltonian;
-use crate::xtb::{Gfn1Parameters, Ipea1Parameters};
+use crate::xtb::{Gfn1Parameters, Gfn2Parameters, Ipea1Parameters};
 use mctc::env::Real;
 use mctc::io::Structure;
 
@@ -76,7 +77,8 @@ impl XtbCalculator {
         let h0 = CoreHamiltonian::new_gfn2(structure, &basis)?;
 
         // Initialize interaction components
-        let mut coulomb = EffectiveCoulomb::from_gfn2();
+        let gfn2_params = Gfn2Parameters::default();
+        let mut coulomb = EffectiveCoulomb::from_gfn2_params(&gfn2_params);
         if structure.periodic != mctc::io::PeriodicBoundary::None {
             coulomb.enable_periodic(structure, 1e-6)?;
         }
@@ -382,8 +384,11 @@ impl Calculator for XtbCalculator {
         let repulsion_energy = self.repulsion.get_energy(structure);
 
         let ctx = Context::default();
-        let wfn = Wavefunction::default();
-        let dispersion_energy = self.dispersion.get_energy(&ctx, structure, &wfn)?;
+        let mut dcache = ContainerCache::new();
+        self.dispersion.update(structure, &mut dcache)?;
+        let dispersion_energy = self
+            .dispersion
+            .get_engrad_nonsc(&ctx, structure, &mut dcache)?;
         let halogen_energy = self
             .halogen
             .as_ref()

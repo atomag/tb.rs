@@ -5,6 +5,7 @@
 pub mod bondorder;
 pub mod charge;
 pub mod density;
+pub mod fermi;
 pub mod guess;
 pub mod moment;
 pub mod occupation;
@@ -19,6 +20,7 @@ pub use bondorder::{
 };
 pub use charge::{compute_charges, AtomicCharges, ShellCharges};
 pub use density::{compute_density, DensityMatrix};
+pub use fermi::{apply_fermi_occupation, fermi_dirac, get_aufbau_filling, get_fermi_filling};
 pub use guess::{
     eeq_guess_atomic_charges, eeq_guess_shell_charges, sad_guess_atomic_charges, shell_partition,
 };
@@ -26,7 +28,7 @@ pub use moment::{
     compute_dipoles, compute_quadrupoles, compute_shell_multipoles, get_molecular_dipole_moment,
     get_molecular_quadrupole_moment,
 };
-pub use occupation::{fermi_dirac, get_nbasis, get_occupation, get_reference_occupation};
+pub use occupation::{get_nbasis, get_occupation, get_reference_occupation};
 pub use r#type::Wavefunction;
 pub use restart::{build_restart_data, load_restart_data, save_wavefunction, RestartData};
 pub use spin::{

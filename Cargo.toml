@@ -17,7 +17,7 @@ license = "Apache-2.0"
 repository = "https://github.com/grimme-lab/ctb.rs"
 
 [workspace.dependencies]
-algebra = { path = "crates/algebra" }
+algebra = { path = "crates/algebra", default-features = false }
 # Linear algebra
 ndarray = { version = "0.16" }
 

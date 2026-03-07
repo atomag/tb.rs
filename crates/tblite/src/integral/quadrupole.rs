@@ -3,12 +3,14 @@
 //! Reference: tblite/src/tblite/integral/multipole.f90 (quadrupole part)
 
 use crate::basis::r#type::{BasisSet, Cgto};
+use crate::cutoff::get_lattice_points_cutoff;
 use crate::integral::overlap::{
     form_product, horizontal_shift, overlap_1d, transform0, LMAP, LX, MAXL, MAXL2, MLAO, MSAO,
 };
+use mctc::env::Error;
 use mctc::env::{Real, Result};
-use mctc::io::{Lattice, Structure};
-use ndarray::Array2;
+use mctc::io::{Lattice, PeriodicBoundary, Structure};
+use ndarray::{Array2, ArrayView2};
 
 /// Quadrupole integral type [6, nao, nao] for xx, xy, xz, yy, yz, zz components
 pub type QuadrupoleIntegrals = [Array2<Real>; 6];
@@ -122,9 +124,12 @@ fn quadrupole_cgto(
                     let mxz = moment_3d(&rpj, &rpi, &lj, &li, &s1d, &[1, 0, 1]);
                     let myz = moment_3d(&rpj, &rpi, &lj, &li, &s1d, &[0, 1, 1]);
 
-                    let px = rpj[0];
-                    let py = rpj[1];
-                    let pz = rpj[2];
+                    // Multipole operator is centered on the last AO index (`i`),
+                    // matching tblite's `multipole_3d` convention. The shift must
+                    // therefore use `rpi`, not `rpj`.
+                    let px = rpi[0];
+                    let py = rpi[1];
+                    let pz = rpi[2];
 
                     let xx = px * px * overlap + 2.0 * px * mx1 + mxx;
                     let yy = py * py * overlap + 2.0 * py * my1 + myy;
@@ -159,16 +164,18 @@ fn quadrupole_cgto(
         out[idx] = transformed;
     }
 
+    // Remove the Cartesian trace, matching tblite's spherical->Cartesian convention.
+    // Internal component order is [xx, xy, xz, yy, yz, zz].
     for j in 0..nao_j {
         for i in 0..nao_i {
-            let tr = 0.5 * (out[0][[j, i]] + out[2][[j, i]] + out[5][[j, i]]);
+            let tr = 0.5 * (out[0][[j, i]] + out[3][[j, i]] + out[5][[j, i]]);
 
-            out[0][[j, i]] = 1.5 * out[0][[j, i]] - tr;
-            out[1][[j, i]] = 1.5 * out[1][[j, i]];
-            out[2][[j, i]] = 1.5 * out[2][[j, i]] - tr;
-            out[3][[j, i]] = 1.5 * out[3][[j, i]];
-            out[4][[j, i]] = 1.5 * out[4][[j, i]];
-            out[5][[j, i]] = 1.5 * out[5][[j, i]] - tr;
+            out[0][[j, i]] = 1.5 * out[0][[j, i]] - tr; // xx
+            out[1][[j, i]] = 1.5 * out[1][[j, i]]; // xy
+            out[2][[j, i]] = 1.5 * out[2][[j, i]]; // xz
+            out[3][[j, i]] = 1.5 * out[3][[j, i]] - tr; // yy
+            out[4][[j, i]] = 1.5 * out[4][[j, i]]; // yz
+            out[5][[j, i]] = 1.5 * out[5][[j, i]] - tr; // zz
         }
     }
 
@@ -198,7 +205,9 @@ pub fn compute_quadrupole(
         Array2::zeros((nao, nao)),
     ];
 
-    let cutoff2 = basis.intcut * basis.intcut;
+    let cutoff = basis.realspace_cutoff(None);
+    let cutoff2 = cutoff * cutoff;
+    let translations = lattice_translations_for_cutoff(structure, cutoff)?;
     let ntypes = basis.nsh_id.len();
     let natoms = structure.natoms;
 
@@ -211,49 +220,51 @@ pub fn compute_quadrupole(
             let nsh_j = basis.nsh_at[jat];
             let pos_j = structure.positions[jat];
 
-            let vec = [
-                pos_i[0] - pos_j[0],
-                pos_i[1] - pos_j[1],
-                pos_i[2] - pos_j[2],
-            ];
-            let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+            for trans in &translations {
+                let vec = [
+                    pos_i[0] - pos_j[0] - trans[0],
+                    pos_i[1] - pos_j[1] - trans[1],
+                    pos_i[2] - pos_j[2] - trans[2],
+                ];
+                let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
 
-            if r2 > cutoff2 {
-                continue;
-            }
+                if r2 > cutoff2 {
+                    continue;
+                }
 
-            for ish in 0..nsh_i {
-                let i_shell = is + ish;
-                let i_type = basis.sh2type[i_shell];
-                let ii = basis.iao_sh[i_shell];
-                let cgto_i = basis
-                    .cgtos
-                    .get(ish * ntypes + i_type)
-                    .and_then(|shell| shell.first())
-                    .expect("basis internal CGTO missing");
-
-                for jsh in 0..nsh_j {
-                    let j_shell = js + jsh;
-                    let j_type = basis.sh2type[j_shell];
-                    let jj = basis.iao_sh[j_shell];
-                    let cgto_j = basis
+                for ish in 0..nsh_i {
+                    let i_shell = is + ish;
+                    let i_type = basis.sh2type[i_shell];
+                    let ii = basis.iao_sh[i_shell];
+                    let cgto_i = basis
                         .cgtos
-                        .get(jsh * ntypes + j_type)
+                        .get(ish * ntypes + i_type)
                         .and_then(|shell| shell.first())
                         .expect("basis internal CGTO missing");
 
-                    let q = quadrupole_cgto(cgto_j, cgto_i, r2, &vec, basis.intcut);
-                    let nao_i = MSAO[cgto_i.angular];
-                    let nao_j = MSAO[cgto_j.angular];
+                    for jsh in 0..nsh_j {
+                        let j_shell = js + jsh;
+                        let j_type = basis.sh2type[j_shell];
+                        let jj = basis.iao_sh[j_shell];
+                        let cgto_j = basis
+                            .cgtos
+                            .get(jsh * ntypes + j_type)
+                            .and_then(|shell| shell.first())
+                            .expect("basis internal CGTO missing");
 
-                    for iao in 0..nao_i {
-                        for jao in 0..nao_j {
-                            quadrupole[0][[jj + jao, ii + iao]] += q[0][[jao, iao]];
-                            quadrupole[1][[jj + jao, ii + iao]] += q[1][[jao, iao]];
-                            quadrupole[2][[jj + jao, ii + iao]] += q[2][[jao, iao]];
-                            quadrupole[3][[jj + jao, ii + iao]] += q[3][[jao, iao]];
-                            quadrupole[4][[jj + jao, ii + iao]] += q[4][[jao, iao]];
-                            quadrupole[5][[jj + jao, ii + iao]] += q[5][[jao, iao]];
+                        let q = quadrupole_cgto(cgto_j, cgto_i, r2, &vec, basis.intcut);
+                        let nao_i = MSAO[cgto_i.angular];
+                        let nao_j = MSAO[cgto_j.angular];
+
+                        for iao in 0..nao_i {
+                            for jao in 0..nao_j {
+                                quadrupole[0][[jj + jao, ii + iao]] += q[0][[jao, iao]];
+                                quadrupole[1][[jj + jao, ii + iao]] += q[1][[jao, iao]];
+                                quadrupole[2][[jj + jao, ii + iao]] += q[2][[jao, iao]];
+                                quadrupole[3][[jj + jao, ii + iao]] += q[3][[jao, iao]];
+                                quadrupole[4][[jj + jao, ii + iao]] += q[4][[jao, iao]];
+                                quadrupole[5][[jj + jao, ii + iao]] += q[5][[jao, iao]];
+                            }
                         }
                     }
                 }
@@ -261,7 +272,77 @@ pub fn compute_quadrupole(
         }
     }
 
+    if std::env::var("CTB_DEBUG_MPINTEGRALS").is_ok() {
+        let norm = quadrupole
+            .iter()
+            .flat_map(|m| m.iter())
+            .map(|v| v * v)
+            .sum::<f64>()
+            .sqrt();
+        let q11 = if nao > 0 {
+            // Internal order: [xx, xy, xz, yy, yz, zz]
+            // Print in Fortran order: [xx, xy, yy, xz, yz, zz]
+            [
+                quadrupole[0][[0, 0]],
+                quadrupole[1][[0, 0]],
+                quadrupole[3][[0, 0]],
+                quadrupole[2][[0, 0]],
+                quadrupole[4][[0, 0]],
+                quadrupole[5][[0, 0]],
+            ]
+        } else {
+            [0.0; 6]
+        };
+        eprintln!(
+            "DBG_MPINTEGRALS_QUAD {:.12} {:.12} {:.12} {:.12} {:.12} {:.12} {:.12}",
+            norm, q11[0], q11[1], q11[2], q11[3], q11[4], q11[5]
+        );
+    }
+
     Ok(quadrupole)
+}
+
+fn periodic_flags(periodic: PeriodicBoundary) -> [bool; 3] {
+    match periodic {
+        PeriodicBoundary::None => [false, false, false],
+        PeriodicBoundary::Chain => [true, false, false],
+        PeriodicBoundary::Slab => [true, true, false],
+        PeriodicBoundary::Bulk => [true, true, true],
+    }
+}
+
+fn lattice_translations_for_cutoff(structure: &Structure, cutoff: Real) -> Result<Vec<[Real; 3]>> {
+    let Some(lattice) = structure.lattice.as_ref() else {
+        return Ok(vec![[0.0, 0.0, 0.0]]);
+    };
+
+    let periodic = periodic_flags(structure.periodic);
+    if !periodic.iter().any(|&p| p) {
+        return Ok(vec![[0.0, 0.0, 0.0]]);
+    }
+
+    let lattice_arr = Array2::from_shape_vec(
+        (3, 3),
+        vec![
+            lattice.vectors[(0, 0)],
+            lattice.vectors[(0, 1)],
+            lattice.vectors[(0, 2)],
+            lattice.vectors[(1, 0)],
+            lattice.vectors[(1, 1)],
+            lattice.vectors[(1, 2)],
+            lattice.vectors[(2, 0)],
+            lattice.vectors[(2, 1)],
+            lattice.vectors[(2, 2)],
+        ],
+    )
+    .map_err(|e| Error::InvalidInput(format!("invalid lattice shape for translations: {e}")))?;
+
+    let dtrans = get_lattice_points_cutoff(&periodic, ArrayView2::from(&lattice_arr), cutoff)?;
+    let mut translations = Vec::with_capacity(dtrans.ncols());
+    for i in 0..dtrans.ncols() {
+        translations.push([dtrans[[0, i]], dtrans[[1, i]], dtrans[[2, i]]]);
+    }
+    Ok(translations)
 }
 
 #[cfg(test)]

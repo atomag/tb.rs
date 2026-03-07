@@ -8,7 +8,7 @@ description = "Light-weight tight-binding framework for extended tight-binding H
 
 [dependencies]
 mctc.workspace = true
-algebra.workspace = true
+algebra = { workspace = true, default-features = false }
 dftd4.workspace = true
 ndarray.workspace = true
 num-traits.workspace = true
@@ -22,11 +22,18 @@ tracing.workspace = true
 nalgebra.workspace = true
 libm.workspace = true
 tempfile = { workspace = true, optional = true }
+cubecl = { version = "0.10.0-pre.2", default-features = false, features = ["std"] }
+cubecl-cpu = { version = "0.10.0-pre.2", default-features = false, features = ["std"], optional = true }
+cubecl-cuda = { version = "0.10.0-pre.2", default-features = false, features = ["std"], optional = true }
+cubecl-wgpu = { version = "0.10.0-pre.2", default-features = false, features = ["std"], optional = true }
 
 [features]
-default = ["serde"]
+default = ["serde", "cubecl-runtime-cpu"]
 serde = ["dep:serde", "serde_json", "toml"]
 tempfile = ["dep:tempfile"]
+cubecl-runtime-cpu = ["dep:cubecl-cpu", "algebra/cubecl-runtime-cpu"]
+cubecl-runtime-cuda = ["dep:cubecl-cuda", "algebra/cubecl-runtime-cuda"]
+cubecl-runtime-wgpu = ["dep:cubecl-wgpu", "algebra/cubecl-runtime-wgpu"]
 
 [[example]]
 name = "simple_calc"

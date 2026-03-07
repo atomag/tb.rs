@@ -1,5 +1,7 @@
 use mctc::io::Element;
-use ndarray::{Array1, Array2};
+use ndarray::Array1;
+
+pub use crate::wavefunction::fermi::fermi_dirac;
 
 /// Compute occupation numbers for a given set of orbitals
 pub fn get_occupation(
@@ -61,11 +63,6 @@ pub fn get_occupation(
     }
 
     (nel, focc)
-}
-
-/// Fermi-Dirac smearing for finite temperature
-pub fn fermi_dirac(energy: f64, fermi_level: f64, kt: f64) -> f64 {
-    1.0 / (1.0 + ((energy - fermi_level) / kt).exp())
 }
 
 /// Get reference occupation for an element (for initial guess)

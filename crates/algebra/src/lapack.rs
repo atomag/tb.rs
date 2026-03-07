@@ -1,8 +1,56 @@
 //! LAPACK-oriented matrix operations.
 
+#[path = "lapack_cubecl.rs"]
+mod cubecl_backend;
+mod syevr;
+mod sygvr;
+
 use crate::{Error, Real, Result};
-use nalgebra::{DMatrix, DVector, SymmetricEigen};
+use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2};
+use std::cell::RefCell;
+
+/// Internal generalized-eigen solver variants.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GeneralizedEigenAlgorithm {
+    /// tblite/xTB parity path: Cholesky reduction followed by all-eigenpair solve.
+    Sygvr,
+    /// Divide-and-conquer generalized path.
+    ///
+    /// This is still an explicit alias of the reduced-standard `Sygvr` path until
+    /// a faithful `sygvd` translation exists.
+    Sygvd,
+}
+
+#[derive(Clone)]
+struct SygvrDebugState {
+    reduced_eigenvalues: Array1<Real>,
+    reduced_vectors: Array2<Real>,
+}
+
+thread_local! {
+    static LAST_SYGVR_DEBUG: RefCell<Option<SygvrDebugState>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn store_last_sygvr_reduced_solution(
+    reduced_eigenvalues: &Array1<Real>,
+    reduced_vectors: &Array2<Real>,
+) {
+    LAST_SYGVR_DEBUG.with(|slot| {
+        *slot.borrow_mut() = Some(SygvrDebugState {
+            reduced_eigenvalues: reduced_eigenvalues.to_owned(),
+            reduced_vectors: reduced_vectors.to_owned(),
+        });
+    });
+}
+
+pub fn take_last_sygvr_reduced_solution() -> Option<(Array1<Real>, Array2<Real>)> {
+    LAST_SYGVR_DEBUG.with(|slot| {
+        slot.borrow_mut()
+            .take()
+            .map(|state| (state.reduced_eigenvalues, state.reduced_vectors))
+    })
+}
 
 pub(crate) fn to_matrix(values: &Array2<Real>) -> DMatrix<Real> {
     let flat = values.iter().copied().collect::<Vec<_>>();
@@ -194,15 +242,8 @@ pub fn solve_linear_matrix(a: &Array2<Real>, b: &Array2<Real>) -> Result<Array2<
 
 /// Compute symmetric eigenvalues of a square matrix.
 pub fn eigenvalues(matrix: &Array2<Real>) -> Result<Array1<Real>> {
-    if matrix.nrows() != matrix.ncols() {
-        return Err(Error::InvalidInput(
-            "eigenvalues: matrix must be square".to_string(),
-        ));
-    }
-
-    let matrix = to_matrix(matrix);
-    let eigen = SymmetricEigen::new(matrix);
-    Ok(to_array1(eigen.eigenvalues))
+    let (eigenvalues, _) = eigenvalues_eigenvectors(matrix)?;
+    Ok(eigenvalues)
 }
 
 /// Compute symmetric eigenvalues and eigenvectors of a square matrix.
@@ -215,9 +256,10 @@ pub fn eigenvalues_eigenvectors(matrix: &Array2<Real>) -> Result<(Array1<Real>, 
         ));
     }
 
-    let matrix = to_matrix(matrix);
-    let eigen = SymmetricEigen::new(matrix);
-    Ok((to_array1(eigen.eigenvalues), to_array2(eigen.eigenvectors)))
+    let mut workspace = syevr::SyevrWorkspace::new(matrix.nrows())?;
+    let solved = syevr::solve_all_eigenpairs_upper(matrix, dlamch_safe_min(), &mut workspace)?;
+    let eigenvalues = solved.eigenvalues;
+    Ok((eigenvalues, solved.eigenvectors))
 }
 
 /// Compute matrix inverse.
@@ -235,59 +277,244 @@ pub fn invert(matrix: &Array2<Real>) -> Result<Array2<Real>> {
     Ok(to_array2(inverse))
 }
 
+pub(crate) fn symmetric_from_upper(matrix: &Array2<Real>) -> Array2<Real> {
+    let n = matrix.nrows();
+    let mut out = matrix.to_owned();
+    for j in 0..n {
+        for i in (j + 1)..n {
+            out[[i, j]] = out[[j, i]];
+        }
+    }
+    out
+}
+
+pub(crate) fn cholesky_upper_in_place(matrix: &mut Array2<Real>) -> Result<()> {
+    if matrix.nrows() != matrix.ncols() {
+        return Err(Error::InvalidInput(
+            "potrf: matrix must be square".to_string(),
+        ));
+    }
+
+    let n = matrix.nrows();
+    for j in 0..n {
+        let mut diag = matrix[[j, j]];
+        for k in 0..j {
+            let ukj = matrix[[k, j]];
+            diag -= ukj * ukj;
+        }
+        if !diag.is_finite() || diag <= 0.0 {
+            return Err(Error::Numerical(format!(
+                "potrf: overlap matrix is not SPD at column {}",
+                j
+            )));
+        }
+        let diag = diag.sqrt();
+        matrix[[j, j]] = diag;
+
+        for col in (j + 1)..n {
+            let mut value = matrix[[j, col]];
+            for k in 0..j {
+                value -= matrix[[k, j]] * matrix[[k, col]];
+            }
+            matrix[[j, col]] = value / diag;
+        }
+        for row in (j + 1)..n {
+            matrix[[row, j]] = 0.0;
+        }
+    }
+
+    Ok(())
+}
+
+pub(crate) fn solve_left_triangular(
+    triangular: &Array2<Real>,
+    rhs: &Array2<Real>,
+    upper: bool,
+    transposed: bool,
+) -> Result<Array2<Real>> {
+    if triangular.nrows() != triangular.ncols() {
+        return Err(Error::InvalidInput(
+            "trsm: triangular matrix must be square".to_string(),
+        ));
+    }
+    if rhs.nrows() != triangular.nrows() {
+        return Err(Error::InvalidInput(
+            "trsm: rhs row count does not match matrix size".to_string(),
+        ));
+    }
+
+    let n = triangular.nrows();
+    let nrhs = rhs.ncols();
+    let mut out = rhs.to_owned();
+
+    if upper {
+        if transposed {
+            for row in 0..n {
+                let diag = triangular[[row, row]];
+                if diag == 0.0 {
+                    return Err(Error::Numerical(
+                        "trsm: singular triangular matrix".to_string(),
+                    ));
+                }
+                for col in 0..nrhs {
+                    let mut value = out[[row, col]];
+                    for k in 0..row {
+                        value -= triangular[[k, row]] * out[[k, col]];
+                    }
+                    out[[row, col]] = value / diag;
+                }
+            }
+        } else {
+            for row_rev in 0..n {
+                let row = n - 1 - row_rev;
+                let diag = triangular[[row, row]];
+                if diag == 0.0 {
+                    return Err(Error::Numerical(
+                        "trsm: singular triangular matrix".to_string(),
+                    ));
+                }
+                for col in 0..nrhs {
+                    let mut value = out[[row, col]];
+                    for k in (row + 1)..n {
+                        value -= triangular[[row, k]] * out[[k, col]];
+                    }
+                    out[[row, col]] = value / diag;
+                }
+            }
+        }
+    } else {
+        if transposed {
+            for row_rev in 0..n {
+                let row = n - 1 - row_rev;
+                let diag = triangular[[row, row]];
+                if diag == 0.0 {
+                    return Err(Error::Numerical(
+                        "trsm: singular triangular matrix".to_string(),
+                    ));
+                }
+                for col in 0..nrhs {
+                    let mut value = out[[row, col]];
+                    for k in (row + 1)..n {
+                        value -= triangular[[k, row]] * out[[k, col]];
+                    }
+                    out[[row, col]] = value / diag;
+                }
+            }
+        } else {
+            for row in 0..n {
+                let diag = triangular[[row, row]];
+                if diag == 0.0 {
+                    return Err(Error::Numerical(
+                        "trsm: singular triangular matrix".to_string(),
+                    ));
+                }
+                for col in 0..nrhs {
+                    let mut value = out[[row, col]];
+                    for k in 0..row {
+                        value -= triangular[[row, k]] * out[[k, col]];
+                    }
+                    out[[row, col]] = value / diag;
+                }
+            }
+        }
+    }
+
+    Ok(out)
+}
+
+pub(crate) fn solve_left_upper_triangular(
+    upper: &Array2<Real>,
+    rhs: &Array2<Real>,
+    transposed: bool,
+) -> Result<Array2<Real>> {
+    solve_left_triangular(upper, rhs, true, transposed)
+}
+
+pub(crate) fn reduce_generalized_to_standard(
+    hamiltonian: &Array2<Real>,
+    overlap_cholesky_upper: &Array2<Real>,
+) -> Result<Array2<Real>> {
+    let left_solved = solve_left_upper_triangular(overlap_cholesky_upper, hamiltonian, true)?;
+    let reduced_t =
+        solve_left_upper_triangular(overlap_cholesky_upper, &left_solved.t().to_owned(), true)?;
+    let mut reduced = reduced_t.t().to_owned();
+    for j in 0..reduced.ncols() {
+        for i in (j + 1)..reduced.nrows() {
+            reduced[[i, j]] = reduced[[j, i]];
+        }
+    }
+    Ok(reduced)
+}
+
+pub(crate) fn dlamch_safe_min() -> Real {
+    let one = 1.0_f64;
+    let rnd = one;
+    let eps = if one != rnd {
+        f64::EPSILON
+    } else {
+        f64::EPSILON * 0.5
+    };
+    let tinyz = f64::MIN_POSITIVE;
+    let small = one / f64::MAX;
+    if small >= tinyz {
+        small * (one + eps)
+    } else {
+        tinyz
+    }
+}
+
 /// Solve generalized symmetric eigenvalue problem `H C = S C E`.
 pub fn solve_generalized_eigenvalue(
     hamiltonian: &Array2<Real>,
     overlap: &Array2<Real>,
 ) -> Result<(Array1<Real>, Array2<Real>)> {
-    if hamiltonian.nrows() != hamiltonian.ncols() || overlap.nrows() != overlap.ncols() {
-        return Err(Error::InvalidInput(
-            "generalized_eigenvalue: input matrices must be square".to_string(),
-        ));
+    solve_generalized_eigenvalue_with_algorithm(
+        hamiltonian,
+        overlap,
+        GeneralizedEigenAlgorithm::Sygvr,
+    )
+}
+
+/// Solve generalized symmetric eigenvalue problem with an explicit backend.
+pub fn solve_generalized_eigenvalue_with_algorithm(
+    hamiltonian: &Array2<Real>,
+    overlap: &Array2<Real>,
+    algorithm: GeneralizedEigenAlgorithm,
+) -> Result<(Array1<Real>, Array2<Real>)> {
+    match algorithm {
+        GeneralizedEigenAlgorithm::Sygvr => {
+            let mut solver = sygvr::SygvrSolver::new(hamiltonian.nrows())?;
+            solver.solve(hamiltonian, overlap)
+        }
+        GeneralizedEigenAlgorithm::Sygvd => {
+            let mut solver = sygvr::SygvrSolver::new(hamiltonian.nrows())?;
+            solver.solve(hamiltonian, overlap)
+        }
     }
-    if hamiltonian.nrows() != overlap.nrows() {
-        return Err(Error::InvalidInput(
-            "generalized_eigenvalue: Hamiltonian and overlap matrix dimensions mismatch"
-                .to_string(),
-        ));
-    }
+}
 
-    let h_matrix = to_matrix(hamiltonian);
-    let overlap_matrix = to_matrix(overlap);
+/// Explicit `sygvr`-style generalized solver.
+pub fn solve_generalized_eigenvalue_sygvr(
+    hamiltonian: &Array2<Real>,
+    overlap: &Array2<Real>,
+) -> Result<(Array1<Real>, Array2<Real>)> {
+    solve_generalized_eigenvalue_with_algorithm(
+        hamiltonian,
+        overlap,
+        GeneralizedEigenAlgorithm::Sygvr,
+    )
+}
 
-    let chol = overlap_matrix.cholesky().ok_or_else(|| {
-        Error::Numerical("generalized_eigenvalue: overlap matrix is not SPD".to_string())
-    })?;
-    let overlap_inv = chol.l().try_inverse().ok_or_else(|| {
-        Error::Numerical("generalized_eigenvalue: overlap matrix inversion failed".to_string())
-    })?;
-
-    let h_eff = &overlap_inv * h_matrix * overlap_inv.transpose();
-    let symmetrized = (&h_eff + h_eff.transpose()) * 0.5;
-    let eigen = SymmetricEigen::new(symmetrized);
-
-    let eigvecs = overlap_inv.transpose() * eigen.eigenvectors;
-    let raw_eigenvalues = eigen.eigenvalues;
-
-    if raw_eigenvalues.iter().any(|value| !value.is_finite()) {
-        return Err(Error::Numerical(
-            "generalized_eigenvalue: non-finite eigenvalues encountered".to_string(),
-        ));
-    }
-
-    let mut indices: Vec<usize> = (0..raw_eigenvalues.len()).collect();
-    indices.sort_by(|&i, &j| raw_eigenvalues[i].total_cmp(&raw_eigenvalues[j]));
-
-    let sorted_eigenvalues =
-        Array1::from_vec(indices.iter().map(|&i| raw_eigenvalues[i]).collect());
-    let mut sorted_eigenvectors = Array2::zeros(eigvecs.shape());
-    for (new_i, &old_i) in indices.iter().enumerate() {
-        sorted_eigenvectors
-            .column_mut(new_i)
-            .assign(&to_array2(eigvecs.clone()).column(old_i));
-    }
-
-    Ok((sorted_eigenvalues, sorted_eigenvectors))
+/// Explicit `sygvd`-style generalized solver.
+pub fn solve_generalized_eigenvalue_sygvd(
+    hamiltonian: &Array2<Real>,
+    overlap: &Array2<Real>,
+) -> Result<(Array1<Real>, Array2<Real>)> {
+    solve_generalized_eigenvalue_with_algorithm(
+        hamiltonian,
+        overlap,
+        GeneralizedEigenAlgorithm::Sygvd,
+    )
 }
 
 /// Wrapper for generalized symmetric eigenvalues only.
@@ -310,11 +537,8 @@ mod tests {
         let matrix = array![[2.0, 0.0], [0.0, 5.0]];
         let (vals, vecs) = eigenvalues_eigenvectors(&matrix).unwrap();
 
-        // Check eigenvalues (order might vary depending on nalgebra's implementation)
-        let mut vals_sorted = vals.to_vec();
-        vals_sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        assert!((vals_sorted[0] - 2.0).abs() < 1e-12);
-        assert!((vals_sorted[1] - 5.0).abs() < 1e-12);
+        assert!((vals[0] - 2.0).abs() < 1e-12);
+        assert!((vals[1] - 5.0).abs() < 1e-12);
 
         // Check eigenvectors form orthogonal matrix
         let identity = vecs.t().dot(&vecs);
@@ -322,6 +546,24 @@ mod tests {
         assert!((identity[[1, 1]] - 1.0).abs() < 1e-12);
         assert!(identity[[0, 1]].abs() < 1e-12);
         assert!(identity[[1, 0]].abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_eigenvalues_eigenvectors_uses_upper_triangle() {
+        let dirty = array![[3.0, 0.25], [999.0, 4.0]];
+        let clean = array![[3.0, 0.25], [0.25, 4.0]];
+
+        let (vals_dirty, vecs_dirty) = eigenvalues_eigenvectors(&dirty).unwrap();
+        let (vals_clean, vecs_clean) = eigenvalues_eigenvectors(&clean).unwrap();
+
+        for i in 0..vals_dirty.len() {
+            assert!((vals_dirty[i] - vals_clean[i]).abs() < 1e-12);
+        }
+        for i in 0..vecs_dirty.nrows() {
+            for j in 0..vecs_dirty.ncols() {
+                assert!((vecs_dirty[[i, j]] - vecs_clean[[i, j]]).abs() < 1e-10);
+            }
+        }
     }
 
     #[test]
@@ -369,5 +611,80 @@ mod tests {
         let (_vals, vecs) = solve_generalized_eigenvalue(&h, &s).unwrap();
         assert_eq!(vecs.nrows(), 2);
         assert_eq!(vecs.ncols(), 2);
+    }
+
+    #[test]
+    fn test_cholesky_upper_in_place() {
+        let mut s = array![[4.0, 2.0], [2.0, 5.0]];
+        cholesky_upper_in_place(&mut s).unwrap();
+
+        assert!((s[[0, 0]] - 2.0).abs() < 1e-12);
+        assert!((s[[0, 1]] - 1.0).abs() < 1e-12);
+        assert!((s[[1, 1]] - 2.0).abs() < 1e-12);
+        assert_eq!(s[[1, 0]], 0.0);
+    }
+
+    #[test]
+    fn test_solve_left_upper_triangular() {
+        let upper = array![[2.0, 1.0], [0.0, 3.0]];
+        let rhs = array![[5.0], [6.0]];
+        let solved = solve_left_upper_triangular(&upper, &rhs, false).unwrap();
+
+        assert!((solved[[0, 0]] - 1.5).abs() < 1e-12);
+        assert!((solved[[1, 0]] - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_solve_left_lower_triangular_transposed() {
+        let lower = array![[2.0, 0.0], [1.0, 3.0]];
+        let rhs = array![[5.0], [6.0]];
+        let solved = solve_left_triangular(&lower, &rhs, false, true).unwrap();
+
+        assert!((solved[[0, 0]] - 1.5).abs() < 1e-12);
+        assert!((solved[[1, 0]] - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_reduce_generalized_to_standard_matches_reference_formula() {
+        let h = array![[1.2, 0.3], [0.3, 2.1]];
+        let mut s = array![[1.5, 0.2], [0.2, 1.1]];
+        cholesky_upper_in_place(&mut s).unwrap();
+        let reduced = reduce_generalized_to_standard(&h, &s).unwrap();
+
+        let u = to_matrix(&s);
+        let hmat = to_matrix(&h);
+        let u_inv = u.try_inverse().unwrap();
+        let reference = u_inv.transpose() * hmat * u_inv;
+        let reference = to_array2(reference);
+
+        for i in 0..reduced.nrows() {
+            for j in 0..reduced.ncols() {
+                assert!(
+                    (reduced[[i, j]] - reference[[i, j]]).abs() < 1e-10,
+                    "mismatch at ({i},{j}): {} vs {}",
+                    reduced[[i, j]],
+                    reference[[i, j]]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_explicit_generalized_algorithms_match() {
+        let h = array![[1.0, 0.5], [0.5, 2.0]];
+        let s = array![[1.0, 0.2], [0.2, 1.0]];
+
+        let (vals_vr, vecs_vr) = solve_generalized_eigenvalue_sygvr(&h, &s).unwrap();
+        let (vals_vd, vecs_vd) = solve_generalized_eigenvalue_sygvd(&h, &s).unwrap();
+
+        assert_eq!(vals_vr.len(), vals_vd.len());
+        for i in 0..vals_vr.len() {
+            assert!((vals_vr[i] - vals_vd[i]).abs() < 1e-12);
+        }
+        for i in 0..vecs_vr.nrows() {
+            for j in 0..vecs_vr.ncols() {
+                assert!((vecs_vr[[i, j]].abs() - vecs_vd[[i, j]].abs()).abs() < 1e-10);
+            }
+        }
     }
 }

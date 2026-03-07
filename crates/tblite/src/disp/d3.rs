@@ -11,6 +11,7 @@ use nalgebra::Point3;
 use ndarray::Array1;
 use ndarray::Array2;
 
+use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::disp::r#type::DispersionType;
 use crate::wavefunction::Wavefunction;
@@ -213,10 +214,20 @@ impl D3Dispersion {
 }
 
 impl DispersionType for D3Dispersion {
+    fn get_engrad_nonsc(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> Result<f64, crate::error::Error> {
+        self.get_energy(ctx, structure, cache, &Wavefunction::default())
+    }
+
     fn get_energy(
         &self,
         _ctx: &Context,
         structure: &Structure,
+        _cache: &mut ContainerCache,
         _wavefunction: &Wavefunction,
     ) -> Result<f64, crate::error::Error> {
         let nat = structure.natoms;
@@ -261,6 +272,7 @@ impl DispersionType for D3Dispersion {
         &self,
         _ctx: &Context,
         structure: &Structure,
+        _cache: &mut ContainerCache,
         _wavefunction: &Wavefunction,
     ) -> Result<Array2<f64>, crate::error::Error> {
         let nat = structure.natoms;
@@ -315,6 +327,7 @@ impl DispersionType for D3Dispersion {
         &self,
         _ctx: &Context,
         structure: &Structure,
+        _cache: &mut ContainerCache,
         _wavefunction: &Wavefunction,
     ) -> Result<Array1<f64>, crate::error::Error> {
         let nat = structure.natoms;
@@ -540,8 +553,9 @@ mod tests {
         let d3 = D3Dispersion::from_gfn1(&structure);
         let ctx = Context::default();
         let wfn = Wavefunction::default();
+        let mut dcache = ContainerCache::new();
 
-        let energy = d3.get_energy(&ctx, &structure, &wfn).unwrap();
+        let energy = d3.get_energy(&ctx, &structure, &mut dcache, &wfn).unwrap();
 
         // D3 energy should be negative (attractive)
         assert!(energy < 0.0, "D3 energy should be negative, got {}", energy);
@@ -567,8 +581,9 @@ mod tests {
         let d3 = D3Dispersion::from_gfn1(&structure);
         let ctx = Context::default();
         let wfn = Wavefunction::default();
+        let mut dcache = ContainerCache::new();
 
-        let energy = d3.get_energy(&ctx, &structure, &wfn).unwrap();
+        let energy = d3.get_energy(&ctx, &structure, &mut dcache, &wfn).unwrap();
 
         // D3 energy should be negative (attractive)
         assert!(

@@ -3,12 +3,13 @@
 //! Reference: tblite/src/tblite/integral/dipole.f90
 
 use crate::basis::r#type::Cgto;
+use crate::cutoff::get_lattice_points_cutoff;
 use crate::integral::overlap::{
     self, form_product, horizontal_shift, overlap_1d, transform0, LMAP, LX, MAXL, MAXL2, MLAO,
     MSAO, SQRT_PI3,
 };
-use mctc::env::{Real, Result};
-use mctc::io::{Lattice, Structure};
+use mctc::env::{Error, Real, Result};
+use mctc::io::{Lattice, PeriodicBoundary, Structure};
 use ndarray::Array2;
 
 /// Dipole integral type [3, nao, nao] for x, y, z components
@@ -155,8 +156,8 @@ pub fn compute_dipole(
         Array2::zeros((nao, nao)),
     ];
 
-    let translations = if let Some(lat) = lattice {
-        get_lattice_translations(lat, basis.cutoff())
+    let translations = if lattice.is_some() {
+        get_lattice_translations(structure, basis.cutoff())?
     } else {
         vec![[0.0, 0.0, 0.0]]
     };
@@ -214,6 +215,29 @@ pub fn compute_dipole(
         }
     }
 
+    if std::env::var("CTB_DEBUG_MPINTEGRALS").is_ok() {
+        let norm = dipole
+            .iter()
+            .flat_map(|m| m.iter())
+            .map(|v| v * v)
+            .sum::<f64>()
+            .sqrt();
+        let d11 = if nao > 0 {
+            [dipole[0][[0, 0]], dipole[1][[0, 0]], dipole[2][[0, 0]]]
+        } else {
+            [0.0, 0.0, 0.0]
+        };
+        let d21 = if nao > 1 {
+            [dipole[0][[1, 0]], dipole[1][[1, 0]], dipole[2][[1, 0]]]
+        } else {
+            [0.0, 0.0, 0.0]
+        };
+        eprintln!(
+            "DBG_MPINTEGRALS_DIP {:.12} {:.12} {:.12} {:.12} {:.12} {:.12} {:.12}",
+            norm, d11[0], d11[1], d11[2], d21[0], d21[1], d21[2]
+        );
+    }
+
     Ok(dipole)
 }
 
@@ -239,46 +263,51 @@ pub trait Basis {
     fn cutoff(&self) -> Real;
 }
 
-fn get_lattice_translations(lattice: &Lattice, cutoff: Real) -> Vec<[Real; 3]> {
-    let a = [
-        lattice.vectors[(0, 0)],
-        lattice.vectors[(1, 0)],
-        lattice.vectors[(2, 0)],
-    ];
-    let b = [
-        lattice.vectors[(0, 1)],
-        lattice.vectors[(1, 1)],
-        lattice.vectors[(2, 1)],
-    ];
-    let c = [
-        lattice.vectors[(0, 2)],
-        lattice.vectors[(1, 2)],
-        lattice.vectors[(2, 2)],
-    ];
+fn periodic_flags(periodic: PeriodicBoundary) -> [bool; 3] {
+    match periodic {
+        PeriodicBoundary::None => [false, false, false],
+        PeriodicBoundary::Chain => [true, false, false],
+        PeriodicBoundary::Slab => [true, true, false],
+        PeriodicBoundary::Bulk => [true, true, true],
+    }
+}
 
-    let a_len = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-    let b_len = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
-    let c_len = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+fn get_lattice_translations(structure: &Structure, cutoff: Real) -> Result<Vec<[Real; 3]>> {
+    let Some(lattice) = structure.lattice.as_ref() else {
+        return Ok(vec![[0.0, 0.0, 0.0]]);
+    };
 
-    let na = ((cutoff / a_len) as usize) + 1;
-    let nb = ((cutoff / b_len) as usize) + 1;
-    let nc = ((cutoff / c_len) as usize) + 1;
-
-    let mut translations = Vec::new();
-
-    for i in -(na as isize)..=(na as isize) {
-        for j in -(nb as isize)..=(nb as isize) {
-            for k in -(nc as isize)..=(nc as isize) {
-                translations.push([
-                    i as Real * a[0] + j as Real * b[0] + k as Real * c[0],
-                    i as Real * a[1] + j as Real * b[1] + k as Real * c[1],
-                    i as Real * a[2] + j as Real * b[2] + k as Real * c[2],
-                ]);
-            }
-        }
+    let periodic = periodic_flags(structure.periodic);
+    if !periodic.iter().any(|&p| p) {
+        return Ok(vec![[0.0, 0.0, 0.0]]);
     }
 
-    translations
+    let lat = Array2::from_shape_vec(
+        (3, 3),
+        vec![
+            lattice.vectors[(0, 0)],
+            lattice.vectors[(0, 1)],
+            lattice.vectors[(0, 2)],
+            lattice.vectors[(1, 0)],
+            lattice.vectors[(1, 1)],
+            lattice.vectors[(1, 2)],
+            lattice.vectors[(2, 0)],
+            lattice.vectors[(2, 1)],
+            lattice.vectors[(2, 2)],
+        ],
+    )
+    .map_err(|e| {
+        Error::InvalidInput(format!(
+            "invalid lattice shape for dipole translations: {e}"
+        ))
+    })?;
+
+    let trans = get_lattice_points_cutoff(&periodic, lat.view(), cutoff)?;
+    let mut out = Vec::with_capacity(trans.ncols());
+    for i in 0..trans.ncols() {
+        out.push([trans[[0, i]], trans[[1, i]], trans[[2, i]]]);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

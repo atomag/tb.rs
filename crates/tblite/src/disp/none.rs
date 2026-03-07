@@ -1,6 +1,7 @@
 use ndarray::Array1;
 use ndarray::Array2;
 
+use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::disp::r#type::DispersionType;
 use crate::results::Results;
@@ -27,6 +28,7 @@ impl DispersionType for NoDispersion {
         &self,
         _ctx: &Context,
         _structure: &Structure,
+        _cache: &mut ContainerCache,
         _wavefunction: &Wavefunction,
     ) -> Result<f64, crate::error::Error> {
         Ok(0.0)
@@ -36,6 +38,7 @@ impl DispersionType for NoDispersion {
         &self,
         _ctx: &Context,
         structure: &Structure,
+        _cache: &mut ContainerCache,
         _wavefunction: &Wavefunction,
     ) -> Result<Array2<f64>, crate::error::Error> {
         let nat = structure.natoms;
@@ -46,6 +49,7 @@ impl DispersionType for NoDispersion {
         &self,
         _ctx: &Context,
         structure: &Structure,
+        _cache: &mut ContainerCache,
         _wavefunction: &Wavefunction,
     ) -> Result<Array1<f64>, crate::error::Error> {
         let nat = structure.natoms;

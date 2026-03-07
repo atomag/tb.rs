@@ -298,6 +298,7 @@ impl EffectiveCoulomb {
             mp.accumulate_potential(
                 charges,
                 &dipoles,
+                None,
                 &structure.positions,
                 &mut pot_vec,
                 None,
@@ -364,9 +365,46 @@ impl EffectiveCoulomb {
             let mut vat = vec![0.0; nat];
             let mut vdp = vec![[0.0; 3]; nat];
             let mut vqp = vec![[0.0; 6]; nat];
+            let quadrupoles = (0..nat)
+                .map(|iat| {
+                    [
+                        wfn.qpat
+                            .get(ispin)
+                            .and_then(|q| q.get((0, iat)))
+                            .copied()
+                            .unwrap_or(0.0),
+                        wfn.qpat
+                            .get(ispin)
+                            .and_then(|q| q.get((1, iat)))
+                            .copied()
+                            .unwrap_or(0.0),
+                        wfn.qpat
+                            .get(ispin)
+                            .and_then(|q| q.get((2, iat)))
+                            .copied()
+                            .unwrap_or(0.0),
+                        wfn.qpat
+                            .get(ispin)
+                            .and_then(|q| q.get((3, iat)))
+                            .copied()
+                            .unwrap_or(0.0),
+                        wfn.qpat
+                            .get(ispin)
+                            .and_then(|q| q.get((4, iat)))
+                            .copied()
+                            .unwrap_or(0.0),
+                        wfn.qpat
+                            .get(ispin)
+                            .and_then(|q| q.get((5, iat)))
+                            .copied()
+                            .unwrap_or(0.0),
+                    ]
+                })
+                .collect::<Vec<_>>();
             mp.accumulate_potential(
                 charges,
                 &dipoles,
+                Some(&quadrupoles),
                 &structure.positions,
                 &mut vat,
                 Some(&mut vdp),
@@ -436,7 +474,7 @@ mod tests {
         let mut wfn = Wavefunction::default();
         wfn.qat = vec![ndarray::Array1::from(vec![0.3, -0.3])];
         wfn.dpat = vec![ndarray::Array2::zeros((3, 2))];
-        wfn.qpat = vec![ndarray::Array2::zeros((5, 2))];
+        wfn.qpat = vec![ndarray::Array2::zeros((6, 2))];
 
         let eff = EffectiveCoulomb::from_gfn2();
         let energy = eff.energy(&wfn, &structure);

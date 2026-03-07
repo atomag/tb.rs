@@ -35,12 +35,12 @@ run_case() {
   (
     cd "$ROOT_DIR"
     DYLD_LIBRARY_PATH="$FORTRAN_LIB_DIR" \
-      "$FORTRAN_BIN" run "$input" --method gfn2 --json "$f_json" -s >"$f_log" 2>&1
+      "$FORTRAN_BIN" run "$input" --method gfn2 --guess sad --json "$f_json" -s >"$f_log" 2>&1
   )
 
   (
     cd "$ROOT_DIR"
-    "$RUST_BIN" energy "$input" --method gfn2 --output "$r_txt" >"$r_log" 2>&1
+    "$RUST_BIN" energy "$input" --method gfn2 --guess sad --output "$r_txt" >"$r_log" 2>&1
   )
 
   local f_energy

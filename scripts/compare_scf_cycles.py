@@ -1,0 +1,708 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from typing import Dict, Iterable, Tuple
+
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+RUST_BIN = ROOT_DIR / "target" / "debug" / "ctb"
+TBLITE_SOURCE_DIR = ROOT_DIR / "tblite"
+FORTRAN_BUILD_CANDIDATES = [
+    TBLITE_SOURCE_DIR / "build_shared",
+    TBLITE_SOURCE_DIR / "build_debug",
+    TBLITE_SOURCE_DIR / "build_local",
+    TBLITE_SOURCE_DIR / "_build",
+]
+
+ENERGY_FIELDS = [
+    "total",
+    "e_el",
+    "e_coul",
+    "e_3rd",
+    "e_disp",
+    "e_aes",
+    "e_axc",
+    "e_ts",
+]
+STATE_FIELDS = [
+    "qsh_norm",
+    "qsh1",
+    "qsh2",
+    "qsh_mag_norm",
+    "qsh_mag1",
+    "qsh_mag2",
+    "qat_norm",
+    "qat1",
+    "qat2",
+    "qat_mag_norm",
+    "qat_mag1",
+    "qat_mag2",
+    "dpat_norm",
+    "dpat_x",
+    "dpat_y",
+    "dpat_z",
+    "qpat_norm",
+    "qpat_xx",
+    "qpat_xy",
+]
+PROJECTOR_FIELDS = [
+    "fro",
+    "trace",
+    "p11",
+    "p12",
+    "p22",
+]
+REDUCED_EVAL_FIELDS = [
+    "e1",
+    "e2",
+    "e3",
+    "e4",
+    "homo_idx",
+    "lumo_idx",
+    "ehomo",
+    "elumo",
+]
+REDUCED_Y_FIELDS = [
+    "y11",
+    "y21",
+    "y31",
+    "y12",
+    "y22",
+    "y32",
+    "y1h",
+    "y2h",
+    "y3h",
+    "y1l",
+    "y2l",
+    "y3l",
+]
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Compare Rust and Fortran SCF cycles using machine-readable debug probes."
+    )
+    parser.add_argument("input", help="Input structure path")
+    parser.add_argument("--label", help="Display label for the report")
+    parser.add_argument("--method", default="gfn2", help="Method name (default: gfn2)")
+    parser.add_argument(
+        "--guess",
+        default="sad",
+        choices=["sad", "eeq"],
+        help="Initial guess used for both Rust and Fortran runs (default: sad)",
+    )
+    parser.add_argument(
+        "--output",
+        help="Optional report output path. Defaults to stdout.",
+    )
+    parser.add_argument(
+        "--fortran-build-dir",
+        help="Override the tblite build directory used for the reference binary.",
+    )
+    parser.add_argument(
+        "--rebuild-fortran",
+        action="store_true",
+        help="Rebuild the selected tblite build directory before running.",
+    )
+    parser.add_argument(
+        "--skip-rust-build",
+        action="store_true",
+        help="Use the existing Rust binary without rebuilding it.",
+    )
+    parser.add_argument(
+        "--keep-temp",
+        action="store_true",
+        help="Keep the temporary run directory and print its path.",
+    )
+    parser.add_argument(
+        "--tolerance",
+        type=float,
+        default=1.0e-9,
+        help="Absolute tolerance for reporting the first divergent field.",
+    )
+    parser.add_argument(
+        "--phase",
+        default="pre_mix",
+        choices=["pre_mix", "post_mix"],
+        help="SCF state phase to compare (default: pre_mix)",
+    )
+    parser.add_argument(
+        "--unpaired",
+        type=int,
+        default=0,
+        help="Explicit number of unpaired electrons for both Rust and Fortran runs.",
+    )
+    parser.add_argument(
+        "--fortran-solver",
+        choices=["gvd", "gvr"],
+        default="gvd",
+        help="tblite LAPACK solver used for the Fortran reference run (default: gvd)",
+    )
+    return parser.parse_args()
+
+
+def run(cmd: Iterable[str], *, cwd: Path, env: Dict[str, str] | None = None) -> None:
+    subprocess.run(list(cmd), cwd=cwd, env=env, check=True)
+
+
+def cmake_source_matches(build_dir: Path) -> bool:
+    cache_path = build_dir / "CMakeCache.txt"
+    if not cache_path.is_file():
+        return False
+    current = f"CMAKE_HOME_DIRECTORY:INTERNAL={TBLITE_SOURCE_DIR}"
+    return current in cache_path.read_text()
+
+
+def meson_source_matches(build_dir: Path) -> bool:
+    info_path = build_dir / "meson-info" / "meson-info.json"
+    if not info_path.is_file():
+        return False
+    data = json.loads(info_path.read_text())
+    return data.get("directories", {}).get("source") == str(TBLITE_SOURCE_DIR)
+
+
+def resolve_fortran_build_dir(override: str | None) -> Path:
+    candidates = [Path(override)] if override else FORTRAN_BUILD_CANDIDATES
+    for build_dir in candidates:
+        bin_path = build_dir / "app" / "tblite"
+        if not bin_path.is_file():
+            continue
+        if cmake_source_matches(build_dir) or meson_source_matches(build_dir):
+            return build_dir
+    tried = ", ".join(str(path) for path in candidates)
+    raise RuntimeError(f"no usable tblite build directory found in: {tried}")
+
+
+def rebuild_fortran(build_dir: Path) -> None:
+    if (build_dir / "CMakeCache.txt").is_file():
+        run(["cmake", "--build", str(build_dir)], cwd=ROOT_DIR)
+        return
+    if (build_dir / "meson-info" / "meson-info.json").is_file():
+        run(["ninja", "-C", str(build_dir)], cwd=ROOT_DIR)
+        return
+    raise RuntimeError(f"do not know how to rebuild {build_dir}")
+
+
+def read_keyed_debug(path: Path, prefix: str) -> Dict[int, Dict[str, float]]:
+    result: Dict[int, Dict[str, float]] = {}
+    pattern = re.compile(r"([A-Za-z0-9_]+)=\s*([^\s]+)")
+    for raw_line in path.read_text().splitlines():
+        line = raw_line.strip()
+        if not line.startswith(prefix + " "):
+            continue
+        fields: Dict[str, float] = {}
+        for match in pattern.finditer(line):
+            key, value = match.groups()
+            try:
+                if key == "iter":
+                    fields[key] = int(value)
+                else:
+                    fields[key] = float(value)
+            except ValueError as exc:
+                raise RuntimeError(f"failed to parse token '{token}' in line: {line}") from exc
+        if "iter" not in fields:
+            raise RuntimeError(f"missing iter field in line: {line}")
+        iter_idx = int(fields.pop("iter"))
+        result[iter_idx] = fields
+    return result
+
+
+def read_state_debug(path: Path, prefix: str, phase: str) -> Dict[int, Dict[str, float]]:
+    result: Dict[int, Dict[str, float]] = {}
+    pattern = re.compile(r"([A-Za-z0-9_]+)=\s*([^\s]+)")
+    for raw_line in path.read_text().splitlines():
+        line = raw_line.strip()
+        if not line.startswith(prefix + " "):
+            continue
+        fields: Dict[str, float] = {}
+        iter_idx: int | None = None
+        phase_value: str | None = None
+        for match in pattern.finditer(line):
+            key, value = match.groups()
+            if key == "iter":
+                iter_idx = int(value)
+            elif key == "phase":
+                phase_value = value
+            else:
+                fields[key] = float(value)
+        if iter_idx is None:
+            raise RuntimeError(f"missing iter field in line: {line}")
+        if phase_value != phase:
+            continue
+        result[iter_idx] = fields
+    return result
+
+
+def read_rust_total(path: Path) -> float:
+    for line in path.read_text().splitlines():
+        if line.startswith("total_energy_ha="):
+            return float(line.split("=", 1)[1])
+    raise RuntimeError(f"missing total_energy_ha in {path}")
+
+
+def read_fortran_total(path: Path) -> float:
+    data = json.loads(path.read_text())
+    return float(data["energy"])
+
+
+def format_num(value: float | None) -> str:
+    if value is None:
+        return ""
+    return f"{value:.12e}"
+
+
+def delta(a: float | None, b: float | None) -> float | None:
+    if a is None or b is None:
+        return None
+    return a - b
+
+
+def first_divergence(
+    rust_data: Dict[int, Dict[str, float]],
+    fortran_data: Dict[int, Dict[str, float]],
+    fields: Iterable[str],
+    tolerance: float,
+) -> Tuple[int, str, float] | None:
+    shared_iters = sorted(set(rust_data).intersection(fortran_data))
+    for iter_idx in shared_iters:
+        for field in fields:
+            rust_value = rust_data[iter_idx].get(field)
+            fortran_value = fortran_data[iter_idx].get(field)
+            if rust_value is None or fortran_value is None:
+                continue
+            diff = rust_value - fortran_value
+            if abs(diff) > tolerance:
+                return iter_idx, field, diff
+    return None
+
+
+def render_delta_table(
+    title: str,
+    rust_data: Dict[int, Dict[str, float]],
+    fortran_data: Dict[int, Dict[str, float]],
+    fields: Iterable[str],
+) -> str:
+    field_list = list(fields)
+    iters = sorted(set(rust_data).intersection(fortran_data))
+    lines = [f"## {title}", ""]
+    header = "| iter | " + " | ".join(f"d{field}" for field in field_list) + " |"
+    sep = "| ---: | " + " | ".join("---:" for _ in field_list) + " |"
+    lines.extend([header, sep])
+    for iter_idx in iters:
+        row = [str(iter_idx)]
+        for field in field_list:
+            rust_value = rust_data.get(iter_idx, {}).get(field)
+            fortran_value = fortran_data.get(iter_idx, {}).get(field)
+            row.append(format_num(delta(rust_value, fortran_value)))
+        lines.append("| " + " | ".join(row) + " |")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_cycle_detail(
+    title: str,
+    iter_idx: int,
+    rust_data: Dict[int, Dict[str, float]],
+    fortran_data: Dict[int, Dict[str, float]],
+    fields: Iterable[str],
+) -> str:
+    field_list = list(fields)
+    lines = [f"## {title} (iter {iter_idx})", ""]
+    lines.extend(
+        [
+            "| field | Rust | Fortran | Delta R-F |",
+            "| --- | ---: | ---: | ---: |",
+        ]
+    )
+    rust_iter = rust_data.get(iter_idx, {})
+    fortran_iter = fortran_data.get(iter_idx, {})
+    for field in field_list:
+        rust_value = rust_iter.get(field)
+        fortran_value = fortran_iter.get(field)
+        lines.append(
+            "| {field} | {rust} | {fortran} | {diff} |".format(
+                field=field,
+                rust=format_num(rust_value),
+                fortran=format_num(fortran_value),
+                diff=format_num(delta(rust_value, fortran_value)),
+            )
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def build_report(
+    *,
+    label: str,
+    input_path: str,
+    rust_total: float,
+    fortran_total: float,
+    rust_energy: Dict[int, Dict[str, float]],
+    fortran_energy: Dict[int, Dict[str, float]],
+    rust_state: Dict[int, Dict[str, float]],
+    fortran_state: Dict[int, Dict[str, float]],
+    rust_reduced_projector: Dict[int, Dict[str, float]],
+    fortran_reduced_projector: Dict[int, Dict[str, float]],
+    rust_ao_projector: Dict[int, Dict[str, float]],
+    fortran_ao_projector: Dict[int, Dict[str, float]],
+    rust_reduced_eval: Dict[int, Dict[str, float]],
+    fortran_reduced_eval: Dict[int, Dict[str, float]],
+    rust_reduced_y: Dict[int, Dict[str, float]],
+    fortran_reduced_y: Dict[int, Dict[str, float]],
+    state_phase: str,
+    tolerance: float,
+    temp_dir: Path | None,
+) -> str:
+    energy_div = first_divergence(rust_energy, fortran_energy, ENERGY_FIELDS, tolerance)
+    state_div = first_divergence(rust_state, fortran_state, STATE_FIELDS, tolerance)
+    reduced_projector_div = first_divergence(
+        rust_reduced_projector, fortran_reduced_projector, PROJECTOR_FIELDS, tolerance
+    )
+    ao_projector_div = first_divergence(
+        rust_ao_projector, fortran_ao_projector, PROJECTOR_FIELDS, tolerance
+    )
+    reduced_eval_div = first_divergence(
+        rust_reduced_eval, fortran_reduced_eval, REDUCED_EVAL_FIELDS, tolerance
+    )
+    reduced_y_div = first_divergence(
+        rust_reduced_y, fortran_reduced_y, REDUCED_Y_FIELDS, tolerance
+    )
+    rust_only_cycles = sorted(set(rust_energy).difference(fortran_energy))
+    fortran_only_cycles = sorted(set(fortran_energy).difference(rust_energy))
+    lines = [
+        f"# SCF Cycle Comparison ({label})",
+        "",
+        f"- Input: `{input_path}`",
+        f"- Final Rust total: `{rust_total:.12f} Ha`",
+        f"- Final Fortran total: `{fortran_total:.12f} Ha`",
+        f"- Final delta Rust-Fortran: `{(rust_total - fortran_total):+.12f} Ha`",
+        f"- State phase: `{state_phase}`",
+        f"- Parsed Rust cycles: `{len(rust_energy)}`",
+        f"- Parsed Fortran cycles: `{len(fortran_energy)}`",
+    ]
+    if rust_only_cycles:
+        lines.append(
+            f"- Rust-only cycles after pairing: `{rust_only_cycles[0]}..{rust_only_cycles[-1]}` "
+            f"({len(rust_only_cycles)} cycles)"
+        )
+    if fortran_only_cycles:
+        lines.append(
+            f"- Fortran-only cycles after pairing: `{fortran_only_cycles[0]}..{fortran_only_cycles[-1]}` "
+            f"({len(fortran_only_cycles)} cycles)"
+        )
+    if temp_dir is not None:
+        lines.append(f"- Temp dir: `{temp_dir}`")
+    if energy_div is None:
+        lines.append(f"- First energy divergence above `{tolerance:.1e}`: none")
+    else:
+        lines.append(
+            f"- First energy divergence above `{tolerance:.1e}`: iter `{energy_div[0]}`, "
+            f"field `{energy_div[1]}`, delta `{energy_div[2]:+.12e}`"
+        )
+    if state_div is None:
+        lines.append(f"- First state divergence above `{tolerance:.1e}`: none")
+    else:
+        lines.append(
+            f"- First state divergence above `{tolerance:.1e}`: iter `{state_div[0]}`, "
+            f"field `{state_div[1]}`, delta `{state_div[2]:+.12e}`"
+        )
+    if reduced_projector_div is None:
+        lines.append(f"- First reduced-projector divergence above `{tolerance:.1e}`: none")
+    else:
+        lines.append(
+            f"- First reduced-projector divergence above `{tolerance:.1e}`: iter `{reduced_projector_div[0]}`, "
+            f"field `{reduced_projector_div[1]}`, delta `{reduced_projector_div[2]:+.12e}`"
+        )
+    if reduced_eval_div is None:
+        lines.append(f"- First reduced-eval divergence above `{tolerance:.1e}`: none")
+    else:
+        lines.append(
+            f"- First reduced-eval divergence above `{tolerance:.1e}`: iter `{reduced_eval_div[0]}`, "
+            f"field `{reduced_eval_div[1]}`, delta `{reduced_eval_div[2]:+.12e}`"
+        )
+    if reduced_y_div is None:
+        lines.append(f"- First reduced-Y divergence above `{tolerance:.1e}`: none")
+    else:
+        lines.append(
+            f"- First reduced-Y divergence above `{tolerance:.1e}`: iter `{reduced_y_div[0]}`, "
+            f"field `{reduced_y_div[1]}`, delta `{reduced_y_div[2]:+.12e}`"
+        )
+    if ao_projector_div is None:
+        lines.append(f"- First AO-projector divergence above `{tolerance:.1e}`: none")
+    else:
+        lines.append(
+            f"- First AO-projector divergence above `{tolerance:.1e}`: iter `{ao_projector_div[0]}`, "
+            f"field `{ao_projector_div[1]}`, delta `{ao_projector_div[2]:+.12e}`"
+        )
+    lines.append("")
+    lines.append(render_delta_table("Energy Deltas", rust_energy, fortran_energy, ENERGY_FIELDS))
+    lines.append(render_delta_table("State Deltas", rust_state, fortran_state, STATE_FIELDS))
+    lines.append(
+        render_delta_table(
+            "Reduced Eigenvalue Deltas",
+            rust_reduced_eval,
+            fortran_reduced_eval,
+            REDUCED_EVAL_FIELDS,
+        )
+    )
+    lines.append(
+        render_delta_table(
+            "Reduced Y Deltas",
+            rust_reduced_y,
+            fortran_reduced_y,
+            REDUCED_Y_FIELDS,
+        )
+    )
+    lines.append(
+        render_delta_table(
+            "Reduced Projector Deltas",
+            rust_reduced_projector,
+            fortran_reduced_projector,
+            PROJECTOR_FIELDS,
+        )
+    )
+    lines.append(
+        render_delta_table(
+            "AO Projector Deltas",
+            rust_ao_projector,
+            fortran_ao_projector,
+            PROJECTOR_FIELDS,
+        )
+    )
+    if energy_div is not None:
+        lines.append(
+            render_cycle_detail(
+                "First Divergent Energy Snapshot",
+                energy_div[0],
+                rust_energy,
+                fortran_energy,
+                ENERGY_FIELDS,
+            )
+        )
+    if state_div is not None:
+        lines.append(
+            render_cycle_detail(
+                "First Divergent State Snapshot",
+                state_div[0],
+                rust_state,
+                fortran_state,
+                STATE_FIELDS,
+            )
+        )
+    if reduced_projector_div is not None:
+        lines.append(
+            render_cycle_detail(
+                "First Divergent Reduced Projector Snapshot",
+                reduced_projector_div[0],
+                rust_reduced_projector,
+                fortran_reduced_projector,
+                PROJECTOR_FIELDS,
+            )
+        )
+    if reduced_eval_div is not None:
+        lines.append(
+            render_cycle_detail(
+                "First Divergent Reduced Eigenvalue Snapshot",
+                reduced_eval_div[0],
+                rust_reduced_eval,
+                fortran_reduced_eval,
+                REDUCED_EVAL_FIELDS,
+            )
+        )
+    if reduced_y_div is not None:
+        lines.append(
+            render_cycle_detail(
+                "First Divergent Reduced Y Snapshot",
+                reduced_y_div[0],
+                rust_reduced_y,
+                fortran_reduced_y,
+                REDUCED_Y_FIELDS,
+            )
+        )
+    if ao_projector_div is not None:
+        lines.append(
+            render_cycle_detail(
+                "First Divergent AO Projector Snapshot",
+                ao_projector_div[0],
+                rust_ao_projector,
+                fortran_ao_projector,
+                PROJECTOR_FIELDS,
+            )
+        )
+    return "\n".join(lines).strip() + "\n"
+
+
+def main() -> int:
+    args = parse_args()
+    label = args.label or Path(args.input).stem
+    input_path = str(Path(args.input))
+    fortran_build_dir = resolve_fortran_build_dir(args.fortran_build_dir)
+    fortran_bin = fortran_build_dir / "app" / "tblite"
+    fortran_lib_dir = fortran_build_dir
+
+    if args.rebuild_fortran:
+        rebuild_fortran(fortran_build_dir)
+
+    if not args.skip_rust_build:
+        env = os.environ.copy()
+        env["RUSTFLAGS"] = "-Awarnings"
+        run(["cargo", "build", "-q", "-p", "ctb", "--bin", "ctb"], cwd=ROOT_DIR, env=env)
+
+    if not RUST_BIN.is_file():
+        raise RuntimeError(f"Rust binary not found: {RUST_BIN}")
+
+    temp_dir = Path(tempfile.mkdtemp(prefix="scf-cycle-"))
+
+    rust_log = temp_dir / "rust.log"
+    rust_out = temp_dir / "rust.txt"
+    fortran_log = temp_dir / "fortran.log"
+    fortran_json = temp_dir / "fortran.json"
+
+    try:
+        rust_env = os.environ.copy()
+        rust_env["CTB_DEBUG_ENERGY"] = "1"
+        rust_env["CTB_DEBUG_MULTIPOLE_ITER"] = "1"
+        rust_env["CTB_DEBUG_PROJECTOR"] = "1"
+        with rust_log.open("w") as handle:
+            rust_cmd = [
+                str(RUST_BIN),
+                "energy",
+                input_path,
+                "--method",
+                args.method,
+                "--guess",
+                args.guess,
+                "--output",
+                str(rust_out),
+            ]
+            if args.unpaired:
+                rust_cmd.extend(["--unpaired", str(args.unpaired)])
+            subprocess.run(
+                rust_cmd,
+                cwd=ROOT_DIR,
+                env=rust_env,
+                stdout=handle,
+                stderr=subprocess.STDOUT,
+                check=True,
+            )
+
+        fortran_env = os.environ.copy()
+        fortran_env["DYLD_LIBRARY_PATH"] = str(fortran_lib_dir)
+        fortran_env["TBLITE_DEBUG_SCF_CYCLE"] = "1"
+        fortran_env["TBLITE_DEBUG_PROJECTOR"] = "1"
+        with fortran_log.open("w") as handle:
+            fortran_cmd = [
+                str(fortran_bin),
+                "run",
+                input_path,
+                "--method",
+                args.method,
+                "--guess",
+                args.guess,
+                "--solver",
+                args.fortran_solver,
+                "--json",
+                str(fortran_json),
+            ]
+            if args.unpaired:
+                fortran_cmd.extend(["--spin", str(args.unpaired)])
+            subprocess.run(
+                fortran_cmd,
+                cwd=ROOT_DIR,
+                env=fortran_env,
+                stdout=handle,
+                stderr=subprocess.STDOUT,
+                check=True,
+            )
+
+        rust_energy = read_keyed_debug(rust_log, "DBG_SCF_ENERGY")
+        rust_state = read_state_debug(rust_log, "DBG_SCF_STATE", args.phase)
+        rust_reduced_eval = read_keyed_debug(rust_log, "DBG_SCF_REDUCED_EVAL")
+        rust_reduced_y = read_keyed_debug(rust_log, "DBG_SCF_REDUCED_Y")
+        rust_reduced_projector = read_keyed_debug(rust_log, "DBG_SCF_REDUCED_PROJECTOR")
+        rust_ao_projector = read_keyed_debug(rust_log, "DBG_SCF_AO_PROJECTOR")
+        fortran_energy = read_keyed_debug(fortran_log, "DBG_SCF_ENERGY")
+        fortran_state = read_state_debug(fortran_log, "DBG_SCF_STATE", args.phase)
+        fortran_reduced_eval = read_keyed_debug(fortran_log, "DBG_SCF_REDUCED_EVAL")
+        fortran_reduced_y = read_keyed_debug(fortran_log, "DBG_SCF_REDUCED_Y")
+        fortran_reduced_projector = read_keyed_debug(
+            fortran_log, "DBG_SCF_REDUCED_PROJECTOR"
+        )
+        fortran_ao_projector = read_keyed_debug(fortran_log, "DBG_SCF_AO_PROJECTOR")
+        if not rust_energy or not fortran_energy:
+            raise RuntimeError(
+                "missing DBG_SCF_ENERGY output; rebuild the relevant binary and rerun"
+            )
+        if not rust_state or not fortran_state:
+            raise RuntimeError(
+                "missing DBG_SCF_STATE output; rebuild the relevant binary and rerun"
+            )
+        if not rust_reduced_projector or not fortran_reduced_projector:
+            raise RuntimeError(
+                "missing DBG_SCF_REDUCED_PROJECTOR output; rebuild the relevant binary and rerun"
+            )
+        if not rust_reduced_eval or not fortran_reduced_eval:
+            raise RuntimeError(
+                "missing DBG_SCF_REDUCED_EVAL output; rebuild the relevant binary and rerun"
+            )
+        if not rust_reduced_y or not fortran_reduced_y:
+            raise RuntimeError(
+                "missing DBG_SCF_REDUCED_Y output; rebuild the relevant binary and rerun"
+            )
+        if not rust_ao_projector or not fortran_ao_projector:
+            raise RuntimeError(
+                "missing DBG_SCF_AO_PROJECTOR output; rebuild the relevant binary and rerun"
+            )
+
+        report = build_report(
+            label=label,
+            input_path=input_path,
+            rust_total=read_rust_total(rust_out),
+            fortran_total=read_fortran_total(fortran_json),
+            rust_energy=rust_energy,
+            fortran_energy=fortran_energy,
+            rust_state=rust_state,
+            fortran_state=fortran_state,
+            rust_reduced_eval=rust_reduced_eval,
+            fortran_reduced_eval=fortran_reduced_eval,
+            rust_reduced_y=rust_reduced_y,
+            fortran_reduced_y=fortran_reduced_y,
+            rust_reduced_projector=rust_reduced_projector,
+            fortran_reduced_projector=fortran_reduced_projector,
+            rust_ao_projector=rust_ao_projector,
+            fortran_ao_projector=fortran_ao_projector,
+            state_phase=args.phase,
+            tolerance=args.tolerance,
+            temp_dir=temp_dir if args.keep_temp else None,
+        )
+        if args.output:
+            output_path = Path(args.output)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text(report)
+        else:
+            sys.stdout.write(report)
+    finally:
+        if args.keep_temp:
+            print(f"kept temp dir: {temp_dir}", file=sys.stderr)
+        else:
+            for child in temp_dir.iterdir():
+                if child.is_file() or child.is_symlink():
+                    child.unlink()
+                else:
+                    raise RuntimeError(f"unexpected directory in temp dir: {child}")
+            temp_dir.rmdir()
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

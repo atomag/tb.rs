@@ -10,6 +10,7 @@ pub mod dispersion;
 pub mod model;
 pub mod ncoord;
 pub mod param;
+pub mod reference_data;
 
 pub use damping::RationalDampingParameters;
 pub use model::D4Model;

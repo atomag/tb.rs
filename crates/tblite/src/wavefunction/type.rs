@@ -1,5 +1,6 @@
 use crate::basis::BasisSet;
 use crate::wavefunction::charge::compute_charges as compute_atomic_charges;
+use crate::wavefunction::fermi::get_fermi_filling;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
 
@@ -39,7 +40,7 @@ pub struct Wavefunction {
 
     // Multipole moments
     pub dpat: Vec<Array2<f64>>, // Atomic dipoles [3, nat] per spin
-    pub qpat: Vec<Array2<f64>>, // Atomic quadrupoles [5, nat] per spin
+    pub qpat: Vec<Array2<f64>>, // Atomic quadrupoles [6, nat] per spin
 
     // Energy-weighted density (X-matrix) for gradients and stress
     // X_mu_nu = sum_i f_i * epsilon_i * C_mu_i * C_nu_i
@@ -68,7 +69,7 @@ impl Default for Wavefunction {
             dqshdr: vec![Array3::zeros((3, 1, 1))],
             dqshdL: vec![Array3::zeros((3, 1, 1))],
             dpat: vec![Array2::zeros((3, 1))],
-            qpat: vec![Array2::zeros((5, 1))],
+            qpat: vec![Array2::zeros((6, 1))],
             xmat: vec![Array2::zeros((1, 1))],
             ao_to_atom: Vec::new(),
             ao_to_shell: Vec::new(),
@@ -113,7 +114,7 @@ impl Wavefunction {
             dqshdL: vec![Array3::zeros((3, nat, nsh))],
 
             dpat: vec![Array2::zeros((3, nat))],
-            qpat: vec![Array2::zeros((5, nat))],
+            qpat: vec![Array2::zeros((6, nat))],
             xmat: vec![Array2::zeros((nao, nao))],
             ao_to_atom: basis.ao2at.clone(),
             ao_to_shell: basis.ao2sh.clone(),
@@ -285,63 +286,13 @@ impl Wavefunction {
         n_electrons: f64,
         temperature: f64,
     ) {
-        // Find Fermi level such that sum of FD occupations = n_electrons
-        let mut fermi = self.find_fermi_level(energies, n_electrons, temperature);
-
-        // Update occupation numbers
-        for (ispin, focc) in self.focc.iter_mut().enumerate() {
-            for (i, &e) in energies.iter().enumerate() {
-                focc[i] = Self::fermi_dirac(e, fermi, temperature);
+        let (_, occ, _) = get_fermi_filling(n_electrons, temperature, energies);
+        for focc in &mut self.focc {
+            focc.fill(0.0);
+            let ncopy = focc.len().min(occ.len());
+            for i in 0..ncopy {
+                focc[i] = occ[i];
             }
         }
-    }
-
-    /// Find Fermi level for given electron count and temperature
-    fn find_fermi_level(&self, energies: &Array1<f64>, n_electrons: f64, temperature: f64) -> f64 {
-        // Simple bisection method
-        let mut emin = *energies
-            .iter()
-            .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-            .unwrap();
-        let mut emax = *energies
-            .iter()
-            .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-            .unwrap();
-
-        let mut fermi = (emin + emax) / 2.0;
-        let mut sum = self.sum_fd_occupations(energies, fermi, temperature);
-
-        let tol = 1e-8;
-        let max_iter = 100;
-
-        for _ in 0..max_iter {
-            if (sum - n_electrons).abs() < tol {
-                return fermi;
-            }
-
-            if sum > n_electrons {
-                emax = fermi;
-            } else {
-                emin = fermi;
-            }
-
-            fermi = (emin + emax) / 2.0;
-            sum = self.sum_fd_occupations(energies, fermi, temperature);
-        }
-
-        fermi
-    }
-
-    /// Sum of Fermi-Dirac occupations
-    fn sum_fd_occupations(&self, energies: &Array1<f64>, fermi: f64, temperature: f64) -> f64 {
-        energies
-            .iter()
-            .map(|&e| Self::fermi_dirac(e, fermi, temperature))
-            .sum()
-    }
-
-    /// Fermi-Dirac distribution function
-    fn fermi_dirac(energy: f64, fermi_level: f64, kt: f64) -> f64 {
-        1.0 / (1.0 + ((energy - fermi_level) / kt).exp())
     }
 }
