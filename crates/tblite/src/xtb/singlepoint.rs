@@ -7,13 +7,13 @@ use crate::calculator::Calculator;
 use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::ncoord::{Gfn1NCoord, Gfn2NCoord};
-use crate::coulomb::{shell_coulomb_cache, shell_coulomb_gradient_sigma, TbliteMultipole};
+use crate::coulomb::{shell_coulomb_gradient_sigma, TbliteMultipole};
 use crate::error::{Error, Result};
 use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
 use crate::scf::iterator::{
-    build_integral_bundle_for_structure, build_scc_potential_with_coulomb,
-    scf_iterate_with_coulomb_model, InitialGuess, MixerSettings,
+    build_integral_bundle_for_structure, scf_iterate_with_coulomb_model, InitialGuess,
+    MixerSettings,
 };
 use crate::scf::potential::Potential;
 use crate::solvation::{Cm5Correction, SolvationModel, Solvent};
@@ -111,7 +111,7 @@ pub fn xtb_singlepoint(
     // 6. Optionally compute gradient and stress.
     // Fortran path computes these together in post-SCF when both outputs are requested.
     let (gradient, stress) = if accuracy.compute_gradient {
-        let derivs = compute_final_derivatives(mol, calc, wfn)?;
+        let derivs = compute_final_derivatives(mol, calc, wfn, &scf_result.final_potential)?;
         (Some(derivs.gradient), Some(derivs.sigma))
     } else {
         (None, None)
@@ -192,6 +192,7 @@ pub struct ScfResult {
     pub converged: bool,
     pub iterations: usize,
     pub energy: Real,
+    pub final_potential: Potential,
 }
 
 /// Single-point result structure
@@ -270,8 +271,8 @@ fn run_scf(
         density: accuracy.density_threshold,
         diis_error: 1e-3,
     };
-    scf_settings.mixer = MixerSettings::Pulay {
-        max_vectors: 10,
+    scf_settings.mixer = MixerSettings::Broyden {
+        memory: accuracy.max_iterations,
         damping: xtb_calc.mixer_damping,
     };
     if let Some(initial_guess) = accuracy.initial_guess.as_ref() {
@@ -303,6 +304,7 @@ fn run_scf(
         converged: scf_result.status.is_fully_converged(),
         iterations: scf_result.iterations,
         energy: scf_result.energy,
+        final_potential: scf_result.final_potential,
     })
 }
 
@@ -375,7 +377,8 @@ fn compute_gradient(
     calc: &dyn Calculator,
     wfn: &Wavefunction,
 ) -> Result<ndarray::Array2<Real>> {
-    Ok(compute_final_derivatives(mol, calc, wfn)?.gradient)
+    let potential = zero_final_potential(mol, calc, wfn)?;
+    Ok(compute_final_derivatives(mol, calc, wfn, &potential)?.gradient)
 }
 
 #[derive(Debug)]
@@ -391,11 +394,29 @@ struct CoordinationDerivatives {
     dcnd_l: Array3<Real>,
 }
 
+fn zero_final_potential(
+    mol: &Structure,
+    calc: &dyn Calculator,
+    wfn: &Wavefunction,
+) -> Result<Potential> {
+    let xtb_calc = calc
+        .as_any()
+        .downcast_ref::<XtbCalculator>()
+        .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
+    Ok(Potential::new(
+        mol,
+        &xtb_calc.basis,
+        wfn.nspin.max(1),
+        false,
+    ))
+}
+
 /// Compute the full post-SCF gradient and stress ladder in tblite order.
 fn compute_final_derivatives(
     mol: &Structure,
     calc: &dyn Calculator,
     wfn: &Wavefunction,
+    final_potential: &Potential,
 ) -> Result<FinalDerivativeResult> {
     let xtb_calc = calc
         .as_any()
@@ -497,39 +518,16 @@ fn compute_final_derivatives(
 
     if has_proper_wfn {
         let integrals = build_integral_bundle_for_structure(&xtb_calc.basis, mol)?;
-        let mut shell_cache = if xtb_calc.h0.is_gfn2() {
-            Some(shell_coulomb_cache(
-                &xtb_calc.coulomb,
-                mol,
-                &xtb_calc.basis,
-            )?)
-        } else {
-            None
-        };
-        let mut potential = build_scc_potential_with_coulomb(
-            &xtb_calc.h0,
-            wfn,
-            mol,
-            &xtb_calc.basis,
-            Some(&xtb_calc.coulomb),
-            shell_cache.as_mut(),
-            cn_slice,
-        )?;
-        let disp_potential = xtb_calc
-            .dispersion
-            .get_potential(&ctx, mol, &mut dcache, wfn)?;
-        add_atomic_potential_to_charge_channel(&mut potential, &disp_potential);
-        expand_charge_potential_to_ao(&mut potential, mol, &xtb_calc.basis);
         let (shell_selfenergy, dsedcn) =
             build_shell_cn_hamiltonian_terms(&xtb_calc.h0, mol, &xtb_calc.basis, cn_slice)?;
-        debug_print_h0_density_inputs_if_requested(wfn, &potential);
+        debug_print_h0_density_inputs_if_requested(wfn, final_potential);
 
         let hamil_grad_result: HamiltonianGradientResult = xtb_calc.h0.get_hamiltonian_gradient(
             mol,
             &xtb_calc.basis,
             &integrals.overlap,
             wfn,
-            &potential,
+            final_potential,
             &shell_selfenergy,
             &dsedcn,
         )?;
@@ -594,7 +592,8 @@ fn compute_stress(
     calc: &dyn Calculator,
     wfn: &Wavefunction,
 ) -> Result<ndarray::Array2<Real>> {
-    Ok(compute_final_derivatives(mol, calc, wfn)?.sigma)
+    let potential = zero_final_potential(mol, calc, wfn)?;
+    Ok(compute_final_derivatives(mol, calc, wfn, &potential)?.sigma)
 }
 
 fn compute_repulsion_engrad_sigma(
@@ -685,41 +684,6 @@ fn apply_cn_chain_rule(
             for col in 0..3 {
                 sigma[[row, col]] += coord.dcnd_l[[row, col, iat]] * d_edcn[iat];
             }
-        }
-    }
-}
-
-fn add_atomic_potential_to_charge_channel(potential: &mut Potential, vat: &Array1<Real>) {
-    if potential.vat.ncols() == 0 {
-        return;
-    }
-    let nat = potential.vat.nrows().min(vat.len());
-    for iat in 0..nat {
-        potential.vat[[iat, 0]] += vat[iat];
-    }
-}
-
-fn expand_charge_potential_to_ao(potential: &mut Potential, mol: &Structure, basis: &BasisSet) {
-    if potential.nspin == 0 {
-        return;
-    }
-    let ispin = 0;
-
-    for iat in 0..mol.natoms.min(potential.vat.nrows()) {
-        let phi = potential.vat[[iat, ispin]];
-        let is = basis.ish_at[iat];
-        let nsh = basis.nsh_at[iat];
-        for ish in is..(is + nsh) {
-            potential.vsh[[ish, ispin]] += phi;
-        }
-    }
-
-    for ish in 0..basis.nsh.min(potential.vsh.nrows()) {
-        let v_shell = potential.vsh[[ish, ispin]];
-        let iao = basis.iao_sh[ish];
-        let nbf = basis.nao_sh[ish];
-        for iao_local in 0..nbf {
-            potential.vao[[iao + iao_local, ispin]] += v_shell;
         }
     }
 }
@@ -939,7 +903,8 @@ mod runtime_guard_tests {
         let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
         wfn.qat[0] = ndarray::arr1(&[1.0, -1.0]);
 
-        let derivs = compute_final_derivatives(&structure, &calc, &wfn).unwrap();
+        let potential = zero_final_potential(&structure, &calc, &wfn).unwrap();
+        let derivs = compute_final_derivatives(&structure, &calc, &wfn, &potential).unwrap();
         assert_eq!(derivs.gradient.shape(), &[2, 3]);
         assert!(derivs.gradient.iter().any(|v| v.abs() > 1.0e-12));
     }

@@ -14,9 +14,9 @@ use crate::integral::kinetic::compute_kinetic;
 use crate::integral::nuclear::compute_nuclear;
 use crate::integral::overlap::compute_overlap;
 use crate::integral::quadrupole::compute_quadrupole;
-use crate::scf::convergence::{check_convergence, ConvergenceCriteria, ConvergenceStatus};
+use crate::scf::convergence::{ConvergenceCriteria, ConvergenceStatus};
 use crate::scf::info::ScfInfo;
-use crate::scf::mixer::{LinearMixer, Mixer, PulayMixer};
+use crate::scf::mixer::{BroydenMixer, LinearMixer, Mixer, PulayMixer};
 use crate::scf::potential::Potential;
 use crate::scf::shell_coulomb::{
     shell_coulomb_energy as legacy_shell_coulomb_energy,
@@ -336,6 +336,8 @@ pub enum MixerSettings {
     None,
     /// Linear mixing with fixed coefficient
     Linear { alpha: f64 },
+    /// tblite-style modified Broyden mixer
+    Broyden { memory: usize, damping: f64 },
     /// Pulay/DIIS mixer
     Pulay { max_vectors: usize, damping: f64 },
 }
@@ -358,8 +360,8 @@ impl Default for ScfSettings {
     fn default() -> Self {
         Self {
             convergence: ConvergenceCriteria::default(),
-            mixer: MixerSettings::Pulay {
-                max_vectors: 10,
+            mixer: MixerSettings::Broyden {
+                memory: ConvergenceCriteria::default().max_iter,
                 damping: 0.4,
             },
             initial_guess: InitialGuess::Sad,
@@ -380,6 +382,8 @@ pub struct ScfResult {
     pub energy: f64,
     /// Final wavefunction
     pub wavefunction: Wavefunction,
+    /// Exact density-dependent potential used to build the final-cycle Fock matrix
+    pub final_potential: Potential,
     /// Energy change in final iteration
     pub delta_e: f64,
     /// Density RMS in final iteration
@@ -473,6 +477,9 @@ pub fn scf_iterate_with_coulomb_model(
     let mut mixer: Box<dyn Mixer> = match &settings.mixer {
         MixerSettings::None => Box::new(LinearMixer::new(mixer_dim, 1.0)),
         MixerSettings::Linear { alpha } => Box::new(LinearMixer::new(mixer_dim, *alpha)),
+        MixerSettings::Broyden { memory, damping } => {
+            Box::new(BroydenMixer::new(mixer_dim, *memory, *damping))
+        }
         MixerSettings::Pulay {
             max_vectors,
             damping,
@@ -605,12 +612,17 @@ pub fn scf_iterate_with_coulomb_model(
 
     // SCF loop
     let mut energy_prev = 0.0;
-    let mut density_prev = spin_summed_density(&wfn);
-    let mut mixed_prev = pack_mixed_state(&wfn, basis, nat, mix_multipoles);
+    let mut last_potential = Potential::new(structure, basis, 1, false);
 
     for iter in 0..settings.convergence.max_iter {
+        if iter > 0 {
+            mixer.next()?;
+            let mixed = mixer.get();
+            unpack_mixed_state(&mut wfn, basis, nat, mix_multipoles, &mixed);
+        }
+
         // Build Fock matrix: H0 + V_SCC (density-dependent potential)
-        let fock = {
+        let (fock, cycle_potential) = {
             let dcache_mut = dcache.as_deref_mut();
             build_fock_from_h0(
                 hamiltonian,
@@ -627,7 +639,11 @@ pub fn scf_iterate_with_coulomb_model(
                 dcache_mut,
             )?
         };
+        last_potential = cycle_potential;
         debug_print_fock_if_requested(iter + 1, &fock);
+
+        let mixed_input = pack_mixed_state(&wfn, basis, nat, mix_multipoles);
+        mixer.set(&mixed_input);
 
         // Solve eigenvalue problem
         let (energies, coeffs) = solve_generalized_eigenvalue(&fock, overlap)?;
@@ -677,8 +693,6 @@ pub fn scf_iterate_with_coulomb_model(
         };
 
         let delta_e = (energy - energy_prev).abs();
-        let density_delta = &total_density - &density_prev;
-        let mut delta_p = (density_delta.mapv(|x| x * x).sum() / density_delta.len() as f64).sqrt();
 
         let label = format!("iter-{}-pre-mix", iter + 1);
         debug_print_atomic_multipoles_if_requested(
@@ -692,12 +706,8 @@ pub fn scf_iterate_with_coulomb_model(
         // Mixed-variable SCC update (tblite-style): shell charges and, for GFN2,
         // atom-resolved dipole/quadrupole channels are mixed in one vector.
         let mixed_new = pack_mixed_state(&wfn, basis, nat, mix_multipoles);
-        let mixed_err = &mixed_new - &mixed_prev;
-        mixer.add(&mixed_new, &mixed_err);
-        delta_p = mixer.get_error();
-        let mixed = mixer.get_mixed();
-        unpack_mixed_state(&mut wfn, basis, nat, mix_multipoles, &mixed);
-        mixed_prev = pack_mixed_state(&wfn, basis, nat, mix_multipoles);
+        mixer.diff(&mixed_new);
+        let delta_p = mixer.get_error();
         let label = format!("iter-{}-post-mix", iter + 1);
         debug_print_atomic_multipoles_if_requested(
             &wfn,
@@ -734,7 +744,6 @@ pub fn scf_iterate_with_coulomb_model(
 
         // Update for next iteration
         energy_prev = energy;
-        density_prev = total_density;
 
         // Check if converged
         match status {
@@ -760,6 +769,7 @@ pub fn scf_iterate_with_coulomb_model(
                     iterations: iter + 1,
                     energy,
                     wavefunction: wfn_final,
+                    final_potential: last_potential,
                     delta_e,
                     delta_p,
                     info: scf_info,
@@ -782,6 +792,7 @@ pub fn scf_iterate_with_coulomb_model(
                     iterations: iter + 1,
                     energy,
                     wavefunction: wfn_final,
+                    final_potential: last_potential,
                     delta_e,
                     delta_p,
                     info: scf_info,
@@ -806,6 +817,7 @@ pub fn scf_iterate_with_coulomb_model(
         iterations: settings.convergence.max_iter,
         energy: energy_prev,
         wavefunction: wfn_final,
+        final_potential: last_potential,
         delta_e: 0.0,
         delta_p: 0.0,
         info: scf_info,
@@ -2649,39 +2661,56 @@ fn apply_density_dependent_potential(
     dipole_integrals: Option<&[Array2<f64>; 3]>,
     quadrupole_integrals: Option<&[Array2<f64>; 6]>,
 ) {
-    let nao = basis.nao();
-    let mut vsh = vec![0.0; basis.nsh];
-    let mut vao = vec![0.0; nao];
-    let mut vdp_ao = vec![[0.0_f64; 3]; nao];
-    let mut vqp_ao = vec![[0.0_f64; 6]; nao];
-    let ispin = 0;
+    let mut prepared = potential.clone();
+    prepare_potential_for_fock(&mut prepared, basis, structure);
+    apply_prepared_density_dependent_potential(
+        fock,
+        overlap,
+        &prepared,
+        basis,
+        dipole_integrals,
+        quadrupole_integrals,
+    );
+}
 
-    // add_vat_to_vsh: expand atom-resolved potential to shells
+fn prepare_potential_for_fock(potential: &mut Potential, basis: &BasisSet, structure: &Structure) {
+    if potential.nspin == 0 {
+        return;
+    }
+    let ispin = 0usize;
+
     for iat in 0..structure.natoms.min(potential.vat.nrows()) {
         let phi = potential.vat[[iat, ispin]];
         let is = basis.ish_at[iat];
         let nsh = basis.nsh_at[iat];
         for ish in is..(is + nsh) {
-            vsh[ish] += phi;
+            potential.vsh[[ish, ispin]] += phi;
         }
     }
-    for ish in 0..basis.nsh.min(potential.vsh.nrows()) {
-        vsh[ish] += potential.vsh[[ish, ispin]];
-    }
 
-    // add_vsh_to_vao: expand shell-resolved potential to orbitals
-    for (ish, &v_shell) in vsh.iter().enumerate() {
+    for ish in 0..basis.nsh.min(potential.vsh.nrows()) {
+        let v_shell = potential.vsh[[ish, ispin]];
         let iao = basis.iao_sh[ish];
         let nbf = basis.nao_sh[ish];
         for iao_local in 0..nbf {
-            vao[iao + iao_local] += v_shell;
+            potential.vao[[iao + iao_local, ispin]] += v_shell;
         }
     }
-    for iao in 0..nao.min(potential.vao.nrows()) {
-        vao[iao] += potential.vao[[iao, ispin]];
-    }
+}
 
-    // Map atom-resolved multipole channels onto AOs using AO->atom ownership.
+fn apply_prepared_density_dependent_potential(
+    fock: &mut Array2<f64>,
+    overlap: &Array2<f64>,
+    potential: &Potential,
+    basis: &BasisSet,
+    dipole_integrals: Option<&[Array2<f64>; 3]>,
+    quadrupole_integrals: Option<&[Array2<f64>; 6]>,
+) {
+    let nao = basis.nao();
+    let mut vdp_ao = vec![[0.0_f64; 3]; nao];
+    let mut vqp_ao = vec![[0.0_f64; 6]; nao];
+    let ispin = 0usize;
+
     for iao in 0..nao.min(basis.ao2at.len()) {
         let iat = basis.ao2at[iao];
         if iat < potential.vdp.shape()[1] {
@@ -2696,22 +2725,18 @@ fn apply_density_dependent_potential(
         }
     }
 
-    // add_vao_to_h1: apply overlap-weighted AO potential shift
     for mu in 0..nao {
         for nu in 0..nao {
-            fock[[mu, nu]] -= overlap[[mu, nu]] * 0.5 * (vao[mu] + vao[nu]);
+            fock[[mu, nu]] -=
+                overlap[[mu, nu]] * 0.5 * (potential.vao[[mu, ispin]] + potential.vao[[nu, ispin]]);
         }
     }
 
-    // add_vdp_to_h1 / add_vqp_to_h1: multipole AO-pair shifts.
     if let Some(dip) = dipole_integrals {
         for mu in 0..nao {
             for nu in 0..nao {
                 let mut shift = 0.0;
                 for ic in 0..3 {
-                    // Fortran add_vmp_to_h1 mapping:
-                    // h(mu,nu) -= 0.5 * mp(mu,nu) * v(atom_of_nu)
-                    //          - 0.5 * mp(nu,mu) * v(atom_of_mu)
                     shift += 0.5 * dip[ic][[mu, nu]] * vdp_ao[nu][ic]
                         + 0.5 * dip[ic][[nu, mu]] * vdp_ao[mu][ic];
                 }
@@ -3152,7 +3177,7 @@ fn build_fock_from_h0(
     cn: Option<&[f64]>,
     dispersion: Option<&dyn DispersionType>,
     dcache: Option<&mut ContainerCache>,
-) -> Result<Array2<f64>> {
+) -> Result<(Array2<f64>, Potential)> {
     let mut fock = h0.clone();
 
     // Compute Mulliken charges from density matrix
@@ -3189,17 +3214,17 @@ fn build_fock_from_h0(
             potential.vat[[iat, 0]] += v;
         }
     }
-    apply_density_dependent_potential(
+    prepare_potential_for_fock(&mut potential, basis, structure);
+    apply_prepared_density_dependent_potential(
         &mut fock,
         overlap,
         &potential,
         basis,
-        structure,
         Some(&integrals.dipole),
         Some(&integrals.quadrupole),
     );
 
-    Ok(fock)
+    Ok((fock, potential))
 }
 
 #[cfg(test)]
