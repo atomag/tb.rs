@@ -90,7 +90,13 @@ pub fn get_effective_charge(atomic_number: usize) -> f64 {
 
 /// Get r4/r2 expectation value for element (a.u.)
 pub fn get_r4r2_val(atomic_number: usize) -> f64 {
-    R4_R2.get(atomic_number - 1).copied().unwrap_or(0.0)
+    let raw = R4_R2.get(atomic_number - 1).copied().unwrap_or(0.0);
+    if raw == 0.0 || atomic_number == 0 {
+        0.0
+    } else {
+        // Fortran parity: dftd4_data_r4r2 returns sqrt(0.5 * r4_over_r2 * sqrt(Z)).
+        (0.5 * raw * (atomic_number as f64).sqrt()).sqrt()
+    }
 }
 
 #[cfg(test)]
@@ -116,9 +122,9 @@ mod tests {
 
     #[test]
     fn test_get_r4r2_val() {
-        // Check some known r4/r2 values
-        assert!((get_r4r2_val(1) - 8.0589).abs() < 0.01); // H
-        assert!((get_r4r2_val(6) - 7.8715).abs() < 0.01); // C
-        assert!((get_r4r2_val(8) - 4.7566).abs() < 0.01); // O
+        // Check transformed d4 values from dftd4_data_r4r2 (sqrt_z_r4_over_r2)
+        assert!((get_r4r2_val(1) - 2.0073).abs() < 0.01); // H
+        assert!((get_r4r2_val(6) - 3.1054).abs() < 0.01); // C
+        assert!((get_r4r2_val(8) - 2.5934).abs() < 0.01); // O
     }
 }

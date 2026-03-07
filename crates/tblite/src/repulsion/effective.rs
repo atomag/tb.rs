@@ -278,8 +278,8 @@ pub fn create_repulsion_parameters(
     let mut kexp_mat = Array2::zeros((n_unique, n_unique));
     for i in 0..n_unique {
         for j in 0..n_unique {
-            // Light atoms (H=1, He=2) use kexp_light
-            let is_light = elements[i] <= 2 || elements[j] <= 2;
+            // Light exponents are used only for light-light pairs (H/He)
+            let is_light = elements[i] <= 2 && elements[j] <= 2;
             kexp_mat[[j, i]] = if is_light { kexp_light } else { kexp };
         }
     }

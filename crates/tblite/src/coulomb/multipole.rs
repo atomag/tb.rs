@@ -40,14 +40,14 @@ impl MultipoleCoulomb {
     /// Create for GFN2
     pub fn from_gfn2() -> Self {
         Self {
-            damp: 2.0,   // Backward-compatible
-            kdmp3: 4.0,  // Default for GFN2 dipole damping
-            kdmp5: 20.0, // Default for GFN2 quadrupole damping
+            damp: 2.0,  // Backward-compatible
+            kdmp3: 3.0, // Fortran GFN2 mp_dmp3
+            kdmp5: 4.0, // Fortran GFN2 mp_dmp5
             dkernel: Array1::zeros(0),
             qkernel: Array1::zeros(0),
-            shift: 2.0, // Base radius shift for GFN2
-            kexp: 1.0,  // Radius exponent for GFN2
-            rmax: 40.0, // Maximum radius for GFN2
+            shift: 1.2, // Fortran GFN2 mp_shift
+            kexp: 4.0,  // Fortran GFN2 mp_kexp
+            rmax: 5.0,  // Fortran GFN2 mp_rmax
             rad: Array1::zeros(0),
             valence_cn: Array1::zeros(0),
             max_order: 2, // Include quadrupole
@@ -143,7 +143,7 @@ impl MultipoleCoulomb {
     #[inline]
     fn get_dipole_xc(&self, i: usize, dipole: &Vector3<Real>) -> Real {
         if self.dkernel.len() > i {
-            -0.5 * self.dkernel[i] * dipole.norm_squared()
+            self.dkernel[i] * dipole.norm_squared()
         } else {
             0.0
         }
@@ -155,14 +155,15 @@ impl MultipoleCoulomb {
     #[inline]
     fn get_quadrupole_xc(&self, i: usize, quadrupole: &[Real; 6]) -> Real {
         if self.qkernel.len() > i {
-            // Traceless quadrupole norm
-            let q_sq = quadrupole[0] * quadrupole[0]  // xx²
-                     + quadrupole[3] * quadrupole[3]  // yy²
-                     + quadrupole[5] * quadrupole[5]  // zz²
-                     + 2.0 * quadrupole[1] * quadrupole[1]  // 2*xy²
-                     + 2.0 * quadrupole[2] * quadrupole[2]  // 2*xz²
-                     + 2.0 * quadrupole[4] * quadrupole[4]; // 2*yz²
-            -0.5 * self.qkernel[i] * q_sq
+            // Match Fortran get_kernel_energy scaling for quadrupoles:
+            // mpscale = [1, 2, 1, 2, 2, 1]
+            let q_sq = quadrupole[0] * quadrupole[0]
+                + 2.0 * quadrupole[1] * quadrupole[1]
+                + quadrupole[2] * quadrupole[2]
+                + 2.0 * quadrupole[3] * quadrupole[3]
+                + 2.0 * quadrupole[4] * quadrupole[4]
+                + quadrupole[5] * quadrupole[5];
+            self.qkernel[i] * q_sq
         } else {
             0.0
         }
@@ -529,6 +530,7 @@ impl MultipoleCoulomb {
         &self,
         charges: &[f64],
         dipoles: &[Vector3<f64>],
+        quadrupoles: Option<&[[f64; 6]]>,
         positions: &[Point3<f64>],
         vat: &mut [f64],
         mut vdp: Option<&mut [[f64; 3]]>,
@@ -608,11 +610,27 @@ impl MultipoleCoulomb {
         if let Some(vdp_ref) = vdp.as_deref_mut() {
             for i in 0..nat.min(vdp_ref.len()) {
                 if self.dkernel.len() > i {
-                    // -d/dμ [ -0.5 * dkernel * |μ|² ] = dkernel * μ
-                    vdp_ref[i][0] += self.dkernel[i] * dipoles[i][0];
-                    vdp_ref[i][1] += self.dkernel[i] * dipoles[i][1];
-                    vdp_ref[i][2] += self.dkernel[i] * dipoles[i][2];
+                    // Match Fortran get_kernel_potential: vm += 2 * kernel * mpat
+                    vdp_ref[i][0] += 2.0 * self.dkernel[i] * dipoles[i][0];
+                    vdp_ref[i][1] += 2.0 * self.dkernel[i] * dipoles[i][1];
+                    vdp_ref[i][2] += 2.0 * self.dkernel[i] * dipoles[i][2];
                 }
+            }
+        }
+        if let (Some(vqp_ref), Some(quads)) = (vqp.as_deref_mut(), quadrupoles) {
+            for i in 0..nat.min(vqp_ref.len()).min(quads.len()) {
+                if self.qkernel.len() <= i {
+                    continue;
+                }
+                // Match Fortran get_kernel_potential:
+                // vm += 2 * kernel * mpat * mpscale with mpscale=[1,2,1,2,2,1]
+                let k = 2.0 * self.qkernel[i];
+                vqp_ref[i][0] += k * quads[i][0];
+                vqp_ref[i][1] += 2.0 * k * quads[i][1];
+                vqp_ref[i][2] += k * quads[i][2];
+                vqp_ref[i][3] += 2.0 * k * quads[i][3];
+                vqp_ref[i][4] += 2.0 * k * quads[i][4];
+                vqp_ref[i][5] += k * quads[i][5];
             }
         }
     }
@@ -1006,8 +1024,8 @@ mod tests {
         let dipole = Vector3::new(1.0, 0.0, 0.0);
         let xc_energy = coulomb.get_dipole_xc(0, &dipole);
 
-        // -0.5 * 0.5 * (1²) = -0.25
-        assert!((xc_energy - (-0.25)).abs() < 1e-12);
+        // Fortran kernel form: +kernel * |mu|^2
+        assert!((xc_energy - 0.5).abs() < 1e-12);
     }
 
     #[test]
@@ -1022,8 +1040,8 @@ mod tests {
 
         let energy = coulomb.total_multipole_energy_with_cn(&charges, &dipoles, None, &positions);
 
-        // Should be dominated by on-site XC: -0.5*0.5*1 + -0.5*0.5*1 = -0.5
-        assert!((energy - (-0.5)).abs() < 1e-3);
+        // Should be dominated by on-site XC: 0.5*1 + 0.5*1 = 1.0
+        assert!((energy - 1.0).abs() < 1e-3);
     }
 
     #[test]
@@ -1042,6 +1060,7 @@ mod tests {
         coulomb.accumulate_potential(
             &charges,
             &dipoles,
+            None,
             &positions,
             &mut vat,
             Some(&mut vdp),

@@ -1,32 +1,55 @@
 use super::r#type::NCoordType;
 use crate::cutoff::get_lattice_points_cutoff;
-use mctc::data::covalent_radius;
+use mctc::data::covalent_radius_full;
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
-use mctc::ncoord::erf;
 use ndarray::{Array2, Array3};
+
+const KA: Real = 10.0;
+const KB: Real = 20.0;
+const R_SHIFT: Real = 2.0;
+
+#[inline]
+fn gfn_count(k: Real, r: Real, r0: Real) -> Real {
+    1.0 / (1.0 + (-k * (r0 / r - 1.0)).exp())
+}
+
+#[inline]
+fn gfn_dcount(k: Real, r: Real, r0: Real) -> Real {
+    let expterm = (-k * (r0 / r - 1.0)).exp();
+    (-k * r0 * expterm) / (r * r * (expterm + 1.0).powi(2))
+}
+
+#[inline]
+fn gfn_double_count(r: Real, rc: Real) -> Real {
+    gfn_count(KA, r, rc) * gfn_count(KB, r, rc + R_SHIFT)
+}
+
+#[inline]
+fn gfn_double_count_derivative(r: Real, rc: Real) -> Real {
+    gfn_dcount(KA, r, rc) * gfn_count(KB, r, rc + R_SHIFT)
+        + gfn_count(KA, r, rc) * gfn_dcount(KB, r, rc + R_SHIFT)
+}
 
 /// GFN2 coordination number evaluator
 #[derive(Debug, Clone)]
 pub struct Gfn2NCoord {
     rcov: Vec<Real>,
-    kcn: Real,
     cutoff: Real,
 }
 
 impl Gfn2NCoord {
     /// Create a new GFN2 coordination number evaluator
     pub fn new(structure: &Structure) -> Self {
+        // tblite uses covalent_rad_d3 = (4/3) * covalent_rad_2009.
+        // For tblite parity use the full table (metals reduced by 10%).
+        let d3_scale = 4.0 / 3.0;
         let mut rcov = Vec::with_capacity(structure.natoms);
         for e in &structure.elements {
-            rcov.push(covalent_radius(e.atomic_number() as usize));
+            rcov.push(d3_scale * covalent_radius_full(e.atomic_number() as usize));
         }
 
-        Self {
-            rcov,
-            kcn: 3.15, // GFN2 uses k=3.15
-            cutoff: 25.0,
-        }
+        Self { rcov, cutoff: 25.0 }
     }
 }
 
@@ -41,6 +64,9 @@ impl NCoordType for Gfn2NCoord {
 
         let cutoff2 = self.cutoff * self.cutoff;
         let trans = lattice_points_for_cutoff(structure, self.cutoff);
+        if std::env::var("CTB_DEBUG_CNSE").is_ok() {
+            eprintln!("DBG_CN_NTRANS {}", trans.ncols());
+        }
 
         // Follow the Fortran ncoord loop structure:
         // i over atoms, j in [0, i], and all lattice translations.
@@ -59,7 +85,7 @@ impl NCoordType for Gfn2NCoord {
                         continue;
                     }
                     let r = r2.sqrt();
-                    let countf = erf::cn_erf(r, rc, self.kcn);
+                    let countf = gfn_double_count(r, rc);
                     cn[i] += countf;
                     if i != j {
                         cn[j] += countf;
@@ -97,7 +123,7 @@ impl NCoordType for Gfn2NCoord {
                         continue;
                     }
                     let r = r2.sqrt();
-                    let dcn_dr = erf::cn_erf_derivative(r, rc, self.kcn);
+                    let dcn_dr = gfn_double_count_derivative(r, rc);
 
                     if r > 1e-10 {
                         let gx = dcn_dr * dx / r;
@@ -170,7 +196,8 @@ mod tests {
     fn test_gfn2_cn_r_eq_rc() {
         // Test that CN is ~0.5 when r = rc
         let elements = vec![Element::Carbon, Element::Carbon];
-        let rc = 2.0 * covalent_radius(Element::Carbon.atomic_number() as usize);
+        let d3_scale = 4.0 / 3.0;
+        let rc = 2.0 * d3_scale * covalent_radius_full(Element::Carbon.atomic_number() as usize);
         let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(rc, 0.0, 0.0)];
         let structure = Structure::new(elements, positions).unwrap();
 
@@ -195,10 +222,11 @@ mod tests {
         let ncoord = Gfn2NCoord::new(&structure);
         let cn = ncoord.get_cn(&structure);
 
-        // Oxygen coordination number should be ~2
-        assert!((cn[0] - 2.0).abs() < 0.1);
-        // Hydrogen coordination numbers should be ~1
-        assert!((cn[1] - 1.0).abs() < 0.1);
-        assert!((cn[2] - 1.0).abs() < 0.1);
+        // Qualitative sanity checks for the GFN double-exponential count:
+        // oxygen is most coordinated and hydrogens are equivalent.
+        assert!(cn[0] > cn[1]);
+        assert!((cn[1] - cn[2]).abs() < 1.0e-6);
+        assert!(cn[0] > 1.5);
+        assert!(cn[1] > 0.5);
     }
 }

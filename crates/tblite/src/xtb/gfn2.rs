@@ -5,6 +5,7 @@
 //! This module implements the GFN2-xTB method as described in:
 //! Grimme, S.; Bannwarth, C.; Shushkov, P. J. Chem. Theory Comput. 2017, 13, 1989-2009
 
+use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};
 use crate::xtb::param::XtbParameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
 use crate::xtb::{gfn2_basis_data, gfn2_h0_data};
@@ -146,7 +147,8 @@ impl Default for Gfn2Parameters {
         let kdel = vec![vec![1.0; max_elem + 1]; max_elem + 1];
 
         // Initialize Hubbard parameters: [mshell, mshell, nid, nid]
-        let hubbard = vec![vec![vec![vec![0.0; max_elem + 1]; max_elem + 1]; max_shell]; max_shell];
+        let mut hubbard =
+            vec![vec![vec![vec![0.0; max_elem + 1]; max_elem + 1]; max_shell]; max_shell];
 
         // Hubbard exponent
         let gexp = 2.0;
@@ -1143,6 +1145,33 @@ impl Default for Gfn2Parameters {
                         let zij = pref.powf(wexp);
                         let km = gfn2_kshell(jl, il) * enp;
                         hscale[iz][jz][ish][jsh] = zij * km;
+                    }
+                }
+            }
+        }
+
+        // Build shell-resolved Hubbard parameters exactly as tblite does for the
+        // effective Coulomb model:
+        // hardness(ish, isp) = hubbard_parameter(izp) * shell_hubbard(il, izp)
+        // with shell_hubbard = 1 + shell_hubbard_delta, then
+        // hubbard(jsh, ish, jzp, izp) = 0.5 * (hardness(ish, izp) + hardness(jsh, jzp)).
+        let mut shell_hardness = vec![vec![0.0; max_elem + 1]; max_shell];
+        for iz in 1..=max_elem {
+            let nsh = gfn2_basis_data::NSHELL[iz].min(max_shell);
+            for ish in 0..nsh {
+                let l = gfn2_basis_data::ANG_SHELL[iz][ish].min(2);
+                shell_hardness[ish][iz] =
+                    GFN2_HUBBARD_PARAMETER[iz] * (1.0 + GFN2_SHELL_HUBBARD_DELTA[iz][l]);
+            }
+        }
+        for iz in 1..=max_elem {
+            let nsh_i = gfn2_basis_data::NSHELL[iz].min(max_shell);
+            for jz in 1..=max_elem {
+                let nsh_j = gfn2_basis_data::NSHELL[jz].min(max_shell);
+                for ish in 0..nsh_i {
+                    for jsh in 0..nsh_j {
+                        hubbard[jsh][ish][jz][iz] =
+                            0.5 * (shell_hardness[ish][iz] + shell_hardness[jsh][jz]);
                     }
                 }
             }

@@ -4,12 +4,15 @@
 
 use crate::basis::BasisSet;
 use crate::calculator::Calculator;
+use crate::container::ContainerCache;
 use crate::context::Context;
+use crate::coulomb::shell_coulomb_cache;
 use crate::error::{Error, Result};
 use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
 use crate::scf::iterator::{
-    build_integral_bundle_for_structure, build_scc_potential, MixerSettings,
+    build_integral_bundle_for_structure, build_scc_potential_with_coulomb,
+    scf_iterate_with_coulomb_model, InitialGuess, MixerSettings,
 };
 use crate::scf::potential::Potential;
 use crate::solvation::{Cm5Correction, SolvationModel, Solvent};
@@ -49,11 +52,12 @@ pub fn xtb_singlepoint(
     }
     configure_wavefunction_spin_occupation(wfn, mol.nelectrons(), spin);
 
-    // 2. Calculate classical interactions (pre-SCF)
-    let classical_energy = calc.compute_classical_energy(mol)?;
+    // 2. Evaluate pre-SCF classical terms (Fortran get_engrad stage).
+    let mut dispersion_cache = ContainerCache::new();
+    let classical_energy = compute_classical_energy_prescf(mol, calc, &mut dispersion_cache)?;
 
-    // 3. Setup and run SCF
-    let scf_result = run_scf(mol, calc, wfn, &accuracy)?;
+    // 3. Setup and run SCF (including SC-coupled D4 potential + energy).
+    let scf_result = run_scf(mol, calc, wfn, &accuracy, Some(&mut dispersion_cache))?;
 
     // 4. Compute total energy
     // Follow Fortran tblite directly: no additional post-SCF atomic shift is applied.
@@ -132,6 +136,36 @@ pub fn xtb_singlepoint(
     })
 }
 
+fn compute_classical_energy_prescf(
+    mol: &Structure,
+    calc: &dyn Calculator,
+    dcache: &mut ContainerCache,
+) -> Result<Real> {
+    if let Some(xtb_calc) = calc.as_any().downcast_ref::<XtbCalculator>() {
+        let repulsion_energy = xtb_calc.repulsion.get_energy(mol);
+        let ctx = Context::default();
+        xtb_calc.dispersion.update(mol, dcache)?;
+        let dispersion_energy = xtb_calc.dispersion.get_engrad_nonsc(&ctx, mol, dcache)?;
+        let halogen_energy = xtb_calc
+            .halogen
+            .as_ref()
+            .map_or(0.0, |halogen| halogen.get_energy(mol));
+        if std::env::var("CTB_DEBUG_CLASSICAL").is_ok() {
+            eprintln!(
+                "DBG_CLASSICAL {:.12} {:.12} {:.12} {:.12} {:.12}",
+                repulsion_energy,
+                dispersion_energy,
+                halogen_energy,
+                repulsion_energy + dispersion_energy + halogen_energy,
+                0.0
+            );
+        }
+        Ok(repulsion_energy + dispersion_energy + halogen_energy)
+    } else {
+        calc.compute_classical_energy(mol)
+    }
+}
+
 /// Extract atomic charges from wavefunction
 ///
 /// Extracts Mulliken/GFN charges from the wavefunction
@@ -194,6 +228,8 @@ pub struct AccuracySettings {
     pub compute_gradient: bool,
     /// Integral cutoff
     pub integral_cutoff: Real,
+    /// Optional explicit SCF initial guess override
+    pub initial_guess: Option<InitialGuess>,
 }
 
 impl Default for AccuracySettings {
@@ -204,6 +240,7 @@ impl Default for AccuracySettings {
             max_iterations: 250,
             compute_gradient: false,
             integral_cutoff: 1e-10,
+            initial_guess: None,
         }
     }
 }
@@ -214,9 +251,10 @@ fn run_scf(
     calc: &dyn Calculator,
     wfn: &mut Wavefunction,
     accuracy: &AccuracySettings,
+    dcache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
     use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
-    use crate::scf::iterator::{scf_iterate_with_cn, InitialGuess, ScfSettings};
+    use crate::scf::iterator::ScfSettings;
 
     // Create SCF settings from accuracy
     // For XtbCalculator, we need to downcast to access xTB-specific setup.
@@ -225,22 +263,21 @@ fn run_scf(
         .downcast_ref::<crate::xtb::calculator::XtbCalculator>()
         .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
 
-    let scf_settings = ScfSettings {
-        convergence: crate::scf::convergence::ConvergenceCriteria {
-            max_iter: accuracy.max_iterations,
-            energy: accuracy.energy_threshold,
-            density: accuracy.density_threshold,
-            diis_error: 1e-3,
-        },
-        mixer: MixerSettings::Pulay {
-            max_vectors: 10,
-            damping: xtb_calc.mixer_damping,
-        },
-        // Keep the more robust core-H guess currently used by the Rust SCF path.
-        initial_guess: InitialGuess::Core,
-        temperature: 300.0 * 3.166_811_563e-6,
-        ..ScfSettings::default()
+    let mut scf_settings = ScfSettings::default();
+    scf_settings.convergence = crate::scf::convergence::ConvergenceCriteria {
+        max_iter: accuracy.max_iterations,
+        energy: accuracy.energy_threshold,
+        density: accuracy.density_threshold,
+        diis_error: 1e-3,
     };
+    scf_settings.mixer = MixerSettings::Pulay {
+        max_vectors: 10,
+        damping: xtb_calc.mixer_damping,
+    };
+    if let Some(initial_guess) = accuracy.initial_guess.as_ref() {
+        scf_settings.initial_guess = initial_guess.clone();
+    }
+    scf_settings.temperature = 300.0 * 3.166_811_563e-6;
 
     let cn = match xtb_calc.method.as_str() {
         "GFN2-xTB" => Some(Gfn2NCoord::new(mol).get_cn(mol)),
@@ -248,12 +285,15 @@ fn run_scf(
         _ => None,
     };
 
-    let scf_result = scf_iterate_with_cn(
+    let scf_result = scf_iterate_with_coulomb_model(
         mol,
         &xtb_calc.basis,
         &xtb_calc.h0,
+        Some(&xtb_calc.coulomb),
         &scf_settings,
         cn.as_deref(),
+        Some(xtb_calc.dispersion.as_ref()),
+        dcache,
     )?;
 
     // Update wavefunction
@@ -355,7 +395,24 @@ fn compute_gradient(
 
         // Compute integral bundle and SCC potential
         let integrals = build_integral_bundle_for_structure(&xtb_calc.basis, mol)?;
-        let potential = build_scc_potential(&xtb_calc.h0, wfn, mol, &xtb_calc.basis);
+        let mut shell_cache = if xtb_calc.h0.is_gfn2() {
+            Some(shell_coulomb_cache(
+                &xtb_calc.coulomb,
+                mol,
+                &xtb_calc.basis,
+            )?)
+        } else {
+            None
+        };
+        let potential = build_scc_potential_with_coulomb(
+            &xtb_calc.h0,
+            wfn,
+            mol,
+            &xtb_calc.basis,
+            Some(&xtb_calc.coulomb),
+            shell_cache.as_mut(),
+            None,
+        )?;
 
         // Get electronic gradient from Hamiltonian gradient
         let hamil_grad_result: HamiltonianGradientResult = xtb_calc.h0.get_hamiltonian_gradient(
@@ -393,7 +450,11 @@ fn compute_classical_gradient(
     gradient += &repulsion_grad;
 
     let ctx = Context::default();
-    let disp_grad = xtb_calc.dispersion.get_gradient(&ctx, mol, wfn)?;
+    let mut dcache = ContainerCache::new();
+    xtb_calc.dispersion.update(mol, &mut dcache)?;
+    let disp_grad = xtb_calc
+        .dispersion
+        .get_gradient(&ctx, mol, &mut dcache, wfn)?;
     gradient += &disp_grad;
 
     if let Some(halogen) = &xtb_calc.halogen {
@@ -516,7 +577,24 @@ fn compute_stress(
         let integrals = build_integral_bundle_for_structure(&xtb_calc.basis, mol)?;
 
         // Step 2: Build SCC potential
-        let potential = build_scc_potential(&xtb_calc.h0, wfn, mol, &xtb_calc.basis);
+        let mut shell_cache = if xtb_calc.h0.is_gfn2() {
+            Some(shell_coulomb_cache(
+                &xtb_calc.coulomb,
+                mol,
+                &xtb_calc.basis,
+            )?)
+        } else {
+            None
+        };
+        let potential = build_scc_potential_with_coulomb(
+            &xtb_calc.h0,
+            wfn,
+            mol,
+            &xtb_calc.basis,
+            Some(&xtb_calc.coulomb),
+            shell_cache.as_mut(),
+            None,
+        )?;
 
         // Step 3: Call get_hamiltonian_gradient to get electronic stress
         let hamil_grad_result: HamiltonianGradientResult = xtb_calc.h0.get_hamiltonian_gradient(

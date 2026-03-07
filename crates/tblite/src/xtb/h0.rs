@@ -7,8 +7,10 @@
 
 use crate::basis::BasisSet;
 use crate::cutoff::get_lattice_points_cutoff;
+use crate::integral::overlap::overlap_cgto;
 use crate::xtb::gfn2::Gfn2Parameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
+use mctc::data::atomic_radius;
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Element, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array4};
@@ -38,6 +40,9 @@ pub struct HamiltonianAssembly {
 /// Reference: tblite/src/tblite/xtb/h0.f90 (tb_hamiltonian type)
 #[derive(Debug, Clone)]
 pub struct CoreHamiltonian {
+    /// Internal method tag for behavior that differs by xTB flavor.
+    method: CoreMethod,
+
     /// Number of unique element types
     pub ntyp: usize,
     /// Maximum number of shells per element
@@ -82,6 +87,13 @@ pub struct CoreHamiltonian {
     pub kpi: Array2<Real>,
     /// Delta scaling [ntyp, ntyp]
     pub kdel: Array2<Real>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoreMethod {
+    Gfn2,
+    Gfn1,
+    Ipea1,
 }
 
 // Reference: tblite/src/tblite/xtb/gfn2.f90::p_rad (first 86 elements).
@@ -134,7 +146,7 @@ impl CoreHamiltonian {
         // Populate parameters from Gfn2Parameters
         for (type_idx, &element) in unique_elements.iter().enumerate() {
             let z = element.atomic_number() as usize;
-            rad[[type_idx]] = shell_cutoff_radius(z);
+            rad[[type_idx]] = atomic_radius(z);
 
             // Populate selfenergy
             for shell in 0..mshell {
@@ -145,8 +157,16 @@ impl CoreHamiltonian {
 
             // Populate kcn
             for shell in 0..mshell {
-                if shell < params.kcn[z].len() {
-                    kcn[[shell, type_idx]] = params.kcn[z][shell];
+                let idx = shell * ntyp + type_idx;
+                let ang = basis
+                    .cgtos
+                    .get(idx)
+                    .and_then(|shells| shells.first())
+                    .map(|cgto| cgto.angular);
+                if let Some(ang) = ang {
+                    if shell < basis.nsh_id[type_idx] && ang < params.kcn[z].len() {
+                        kcn[[shell, type_idx]] = params.kcn[z][ang];
+                    }
                 }
             }
 
@@ -162,15 +182,31 @@ impl CoreHamiltonian {
 
             // Populate shpoly
             for shell in 0..mshell {
-                if shell < params.shpoly[z].len() {
-                    shpoly[[shell, type_idx]] = params.shpoly[z][shell];
+                let idx = shell * ntyp + type_idx;
+                let ang = basis
+                    .cgtos
+                    .get(idx)
+                    .and_then(|shells| shells.first())
+                    .map(|cgto| cgto.angular);
+                if let Some(ang) = ang {
+                    if shell < basis.nsh_id[type_idx] && ang < params.shpoly[z].len() {
+                        shpoly[[shell, type_idx]] = params.shpoly[z][ang];
+                    }
                 }
             }
 
             // Populate refocc
             for shell in 0..mshell {
-                if shell < params.refocc[z].len() {
-                    refocc[[shell, type_idx]] = params.refocc[z][shell];
+                let idx = shell * ntyp + type_idx;
+                let ang = basis
+                    .cgtos
+                    .get(idx)
+                    .and_then(|shells| shells.first())
+                    .map(|cgto| cgto.angular);
+                if let Some(ang) = ang {
+                    if shell < basis.nsh_id[type_idx] && ang < params.refocc[z].len() {
+                        refocc[[shell, type_idx]] = params.refocc[z][ang];
+                    }
                 }
             }
 
@@ -197,6 +233,7 @@ impl CoreHamiltonian {
         }
 
         Ok(Self {
+            method: CoreMethod::Gfn2,
             ntyp,
             mshell,
             element_map: unique_elements,
@@ -306,6 +343,7 @@ impl CoreHamiltonian {
         }
 
         Ok(Self {
+            method: CoreMethod::Gfn1,
             ntyp,
             mshell,
             element_map: unique_elements,
@@ -415,6 +453,7 @@ impl CoreHamiltonian {
         }
 
         Ok(Self {
+            method: CoreMethod::Ipea1,
             ntyp,
             mshell,
             element_map: unique_elements,
@@ -431,6 +470,11 @@ impl CoreHamiltonian {
             kpi,
             kdel,
         })
+    }
+
+    /// Returns true when this Hamiltonian was constructed from GFN2 parameters.
+    pub fn is_gfn2(&self) -> bool {
+        matches!(self.method, CoreMethod::Gfn2)
     }
 
     /// Build Hamiltonian matrix from overlap and parameters
@@ -661,8 +705,9 @@ impl CoreHamiltonian {
         };
 
         let cutoff = basis.realspace_cutoff(None);
+        let cutoff2 = cutoff * cutoff;
         let translations = lattice_translations_for_cutoff(structure, cutoff)?;
-        let pair_dist = build_min_image_distances(structure, &translations);
+        let ntyp_basis = basis.nsh_id.len().max(1);
 
         // Fortran-style AO Hamiltonian assembly:
         // hij = 0.5 * (self_i + self_j) * hscale * shpoly    for inter-atomic terms
@@ -677,6 +722,7 @@ impl CoreHamiltonian {
                 .unwrap_or(0);
             let is = basis.ish_at[iat];
             let nsh_i = basis.nsh_at[iat];
+            let pos_i = structure.positions[iat];
 
             for jat in 0..structure.natoms {
                 let element_j = structure.elements[jat];
@@ -687,54 +733,93 @@ impl CoreHamiltonian {
                     .unwrap_or(0);
                 let js = basis.ish_at[jat];
                 let nsh_j = basis.nsh_at[jat];
+                let pos_j = structure.positions[jat];
 
-                let interatomic = iat != jat;
-                let distance = pair_dist[[iat, jat]];
-                if interatomic && distance > cutoff {
-                    continue;
-                }
+                for tr in &translations {
+                    let dx = pos_i.x - pos_j.x - tr[0];
+                    let dy = pos_i.y - pos_j.y - tr[1];
+                    let dz = pos_i.z - pos_j.z - tr[2];
+                    let r2 = dx * dx + dy * dy + dz * dz;
+                    if r2 > cutoff2 {
+                        continue;
+                    }
+                    let distance = r2.sqrt();
+                    let rvec = [dx, dy, dz];
 
-                for local_ish in 0..nsh_i {
-                    let ish = is + local_ish;
-                    let iao_i = basis.iao_sh[ish];
-                    let nao_i = basis.nao_sh[ish];
-                    let se_i = shell_selfenergy
-                        .map(|se| se[ish])
-                        .unwrap_or_else(|| self.get_selfenergy(type_i, local_ish));
+                    // In periodic systems, only (i == j, T = 0) is onsite.
+                    // Self-image terms (i == j, T != 0) are interatomic.
+                    let is_onsite = iat == jat
+                        && tr[0].abs() < 1.0e-12
+                        && tr[1].abs() < 1.0e-12
+                        && tr[2].abs() < 1.0e-12;
 
-                    for local_jsh in 0..nsh_j {
-                        let jsh = js + local_jsh;
-                        let iao_j = basis.iao_sh[jsh];
-                        let nao_j = basis.nao_sh[jsh];
-                        let se_j = shell_selfenergy
-                            .map(|se| se[jsh])
-                            .unwrap_or_else(|| self.get_selfenergy(type_j, local_jsh));
-                        let mut hij = 0.5 * (se_i + se_j);
+                    for local_ish in 0..nsh_i {
+                        let ish = is + local_ish;
+                        let iao_i = basis.iao_sh[ish];
+                        let nao_i = basis.nao_sh[ish];
+                        let se_i = shell_selfenergy
+                            .map(|se| se[ish])
+                            .unwrap_or_else(|| self.get_selfenergy(type_i, local_ish));
+                        let ish_type = basis.sh2type[ish];
+                        let idx_i = local_ish * ntyp_basis + ish_type;
+                        let cgto_i =
+                            basis
+                                .cgtos
+                                .get(idx_i)
+                                .and_then(|shells| shells.first())
+                                .ok_or_else(|| {
+                                    Error::InvalidInput(format!(
+                                        "missing CGTO for shell i: atom={iat} shell={local_ish} type={ish_type}"
+                                    ))
+                                })?;
 
-                        if interatomic {
-                            // Fortran orientation for H(row=j,col=i):
-                            // hscale(jsh, ish, jzp, izp)
-                            let hscale = self.get_hscale(type_j, type_i, local_jsh, local_ish);
-                            let shpoly_i = self.get_shpoly(type_i, local_ish);
-                            let shpoly_j = self.get_shpoly(type_j, local_jsh);
-                            let rad_i = self.rad[type_i];
-                            let rad_j = self.rad[type_j];
-                            let rad_sum = (rad_i + rad_j).max(1.0e-12);
-                            // Fortran: rr = sqrt(sqrt(r2) / (rad_i + rad_j)) = sqrt(r / (rad_i + rad_j))
-                            let rr = (distance / rad_sum).max(0.0).sqrt();
-                            let shpoly = (1.0 + shpoly_i * rr) * (1.0 + shpoly_j * rr);
-                            hij *= hscale * shpoly;
-                        }
+                        for local_jsh in 0..nsh_j {
+                            let jsh = js + local_jsh;
+                            let iao_j = basis.iao_sh[jsh];
+                            let nao_j = basis.nao_sh[jsh];
+                            let se_j = shell_selfenergy
+                                .map(|se| se[jsh])
+                                .unwrap_or_else(|| self.get_selfenergy(type_j, local_jsh));
+                            let jsh_type = basis.sh2type[jsh];
+                            let idx_j = local_jsh * ntyp_basis + jsh_type;
+                            let cgto_j = basis
+                                .cgtos
+                                .get(idx_j)
+                                .and_then(|shells| shells.first())
+                                .ok_or_else(|| {
+                                    Error::InvalidInput(format!(
+                                        "missing CGTO for shell j: atom={jat} shell={local_jsh} type={jsh_type}"
+                                    ))
+                                })?;
 
-                        if hij == 0.0 {
-                            continue;
-                        }
+                            let mut hij = 0.5 * (se_i + se_j);
 
-                        for mu in 0..nao_i {
-                            for nu in 0..nao_j {
-                                let row = iao_j + nu;
-                                let col = iao_i + mu;
-                                hamiltonian[[row, col]] += hij * integrals.overlap[[row, col]];
+                            if !is_onsite {
+                                // Fortran orientation for H(row=j,col=i):
+                                // hscale(jsh, ish, jzp, izp)
+                                let hscale = self.get_hscale(type_j, type_i, local_jsh, local_ish);
+                                let shpoly_i = self.get_shpoly(type_i, local_ish);
+                                let shpoly_j = self.get_shpoly(type_j, local_jsh);
+                                let rad_i = self.rad[type_i];
+                                let rad_j = self.rad[type_j];
+                                let rad_sum = (rad_i + rad_j).max(1.0e-12);
+                                // Fortran: rr = sqrt(sqrt(r2) / (rad_i + rad_j)) = sqrt(r / (rad_i + rad_j))
+                                let rr = (distance / rad_sum).max(0.0).sqrt();
+                                let shpoly = (1.0 + shpoly_i * rr) * (1.0 + shpoly_j * rr);
+                                hij *= hscale * shpoly;
+                            }
+
+                            if hij == 0.0 {
+                                continue;
+                            }
+
+                            let s = overlap_cgto(cgto_j, cgto_i, r2, &rvec, basis.intcut);
+                            for mu in 0..nao_i {
+                                for nu in 0..nao_j {
+                                    let row = iao_j + nu;
+                                    let col = iao_i + mu;
+                                    hamiltonian[[row, col]] += hij * s[[nu, mu]];
+                                }
                             }
                         }
                     }
@@ -1212,6 +1297,7 @@ impl HamiltonianSpec for CoreHamiltonian {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xtb::gfn2::Gfn2Parameters;
     use mctc::io::Element;
     use nalgebra::Point3;
     use ndarray::Array2;
@@ -1226,6 +1312,48 @@ mod tests {
         assert_eq!(h0.element_map.len(), 1);
         assert_eq!(h0.element_map[0], Element::Hydrogen);
         assert_eq!(h0.selfenergy.nrows(), 1);
+    }
+
+    #[test]
+    fn test_gfn2_rad_uses_atomic_radius_table() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Oxygen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+
+        for (type_idx, element) in h0.element_map.iter().enumerate() {
+            let z = element.atomic_number() as usize;
+            assert!((h0.rad[type_idx] - mctc::data::atomic_radius(z)).abs() < 1.0e-12);
+        }
+    }
+
+    #[test]
+    fn test_gfn2_shell_parameter_mapping_uses_angular_momentum() {
+        // Mn has local shell order (d, s, p), i.e. l=(2,0,1).
+        let structure =
+            Structure::new(vec![Element::Manganese], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let params = Gfn2Parameters::default();
+        let z = Element::Manganese.atomic_number() as usize;
+        let type_idx = h0
+            .element_map
+            .iter()
+            .position(|&e| e == Element::Manganese)
+            .unwrap();
+        let nsh = basis.nsh_id[type_idx];
+        let ntyp = basis.nsh_id.len();
+
+        for shell in 0..nsh {
+            let idx = shell * ntyp + type_idx;
+            let l = basis.cgtos[idx][0].angular;
+            assert!((h0.kcn[[shell, type_idx]] - params.kcn[z][l]).abs() < 1.0e-12);
+            assert!((h0.shpoly[[shell, type_idx]] - params.shpoly[z][l]).abs() < 1.0e-12);
+            assert!((h0.refocc[[shell, type_idx]] - params.refocc[z][l]).abs() < 1.0e-12);
+        }
     }
 
     #[test]

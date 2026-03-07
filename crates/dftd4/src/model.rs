@@ -105,7 +105,8 @@ impl D4Model {
         // Load element parameters for each unique element
         for &atomic_num in &unique_vec {
             // Load atomic data from param module
-            let rcov = mctc::data::covalent_radius(atomic_num as usize);
+            // Fortran dftd4 parity: get_covalent_rad = (4/3) * covalent_radius_2009.
+            let rcov = (4.0 / 3.0) * mctc::data::covalent_radius_full(atomic_num as usize);
             let en = mctc::data::electronegativity(atomic_num as usize);
             let zeff = get_effective_charge(atomic_num as usize);
             let eta = get_hardness(atomic_num as usize);
@@ -665,23 +666,9 @@ impl D4Model {
         // First compute C6 coefficients
         let c6 = self.get_c6_coefficients(structure, coordination_numbers, charges);
 
-        // Build element index mapping
-        let unique_elements: std::collections::HashSet<_> = structure
-            .elements
-            .iter()
-            .map(|e| e.atomic_number())
-            .collect();
-        let unique_vec: Vec<_> = unique_elements.into_iter().collect();
-        let element_indices: Vec<usize> = structure
-            .elements
-            .iter()
-            .map(|e| {
-                unique_vec
-                    .iter()
-                    .position(|&x| x == e.atomic_number())
-                    .unwrap()
-            })
-            .collect();
+        // Use the model's internal element ordering to keep C8 deterministic
+        // and consistent with all other reference-indexed arrays.
+        let (_, element_indices) = self.get_element_indices_arrays(structure);
 
         // Calculate Q values for all atoms (0.5 * sqrt(Z) * r4r2)
         let mut q_values = vec![0.0; nat];
@@ -780,119 +767,174 @@ const FREQ: [Real; 23] = [
 pub mod reference {
     use mctc::env::Real;
 
+    use crate::param::elements::{get_effective_charge, get_hardness};
+    use crate::reference_data::{
+        ALPHAIW, ASCALE, CLSH, CLSQ, HCOUNT, REFCN, REFCOVCN, REFH, REFN, REFQ, REFSYS, SECAIW,
+        SSCALE,
+    };
+
+    use super::zeta;
+
+    #[inline]
+    fn valid_atomic_num(atomic_num: u8) -> Option<usize> {
+        let num = atomic_num as usize;
+        if num > 0 && num < REFN.len() {
+            Some(num)
+        } else {
+            None
+        }
+    }
+
     /// Get the number of reference systems for a given element
     pub fn get_nref(atomic_num: u8) -> usize {
-        // Reference counts from reference.inc
-        // Hydrogen to Lawrencium (1-103)
-        let counts = [
-            // H  He Li Be  B  C  N  O  F  Ne
-            2, 2, 4, 4, 4, 4, 4, 4, 2, 2, // Na Mg Al Si  P  S Cl Ar  K Ca
-            4, 4, 4, 4, 4, 4, 2, 2, 4, 4, // Sc Ti  V Cr Mn Fe Co Ni Cu Zn
-            4, 4, 4, 4, 4, 4, 4, 4, 2, 2, // Ga Ge As Se Br Kr Rb Sr  Y Zr
-            4, 4, 4, 4, 2, 2, 4, 4, 4, 4, // Nb Mo Tc Ru Rh Pd Ag Cd In Sn
-            4, 4, 4, 4, 4, 4, 2, 2, 4, 4, // Sb Te  I Xe Cs Ba La Ce Pr Nd
-            4, 4, 2, 2, 4, 4, 4, 4, 4, 4, // Pm Sm Eu Gd Tb Dy Ho Er Tm Yb
-            4, 4, 4, 4, 4, 4, 4, 4, 4, 4, // Lu Hf Ta  W Re Os Ir Pt Au Hg
-            4, 4, 4, 4, 4, 4, 4, 4, 2, 2, // Tl Pb Bi Po At Rn Fr Ra Ac Th
-            4, 4, 4, 4, 4, 2, 4, 4, 4, 4, // Pa  U Np Pu Am Cm Bk Cf Es Fm
-            4, 4, 4, 4, 4, 4, 4, 4, 4, 4, // Md No Lr
-            4, 4, 4,
-        ];
-
-        if atomic_num == 0 || atomic_num > 103 {
-            4 // Default for unknown elements
-        } else {
-            counts[(atomic_num - 1) as usize]
-        }
+        valid_atomic_num(atomic_num).map_or(0, |num| REFN[num])
     }
 
-    /// Set reference coordination numbers
+    /// Set reference coordination numbers (Fortran: refcovcn)
     pub fn set_refcn(cn: &mut [Real], atomic_num: u8) {
-        let nref = get_nref(atomic_num);
-        // Default values based on typical coordination numbers
-        for i in 0..nref.min(cn.len()) {
-            cn[i] = i as Real;
+        cn.fill(0.0);
+        let Some(num) = valid_atomic_num(atomic_num) else {
+            return;
+        };
+        let nref = get_nref(atomic_num).min(cn.len());
+        for ir in 1..=nref {
+            cn[ir - 1] = REFCOVCN[ir][num];
         }
     }
 
-    /// Set reference Gaussian weights
+    /// Set number of gaussian weights (Fortran: set_refgw_num)
     pub fn set_refgw(ngw: &mut [usize], atomic_num: u8) {
-        let nref = get_nref(atomic_num);
-        for i in 0..nref.min(ngw.len()) {
-            ngw[i] = 1;
+        ngw.fill(1);
+        let Some(num) = valid_atomic_num(atomic_num) else {
+            return;
+        };
+
+        let nref = get_nref(atomic_num).min(ngw.len());
+        if nref == 0 {
+            return;
+        }
+
+        const MAX_CN: usize = 19;
+        let mut cnc = [0usize; MAX_CN + 1];
+        cnc[0] = 1;
+
+        for ir in 1..=nref {
+            let icn = REFCN[ir][num].round().clamp(0.0, MAX_CN as Real) as usize;
+            cnc[icn] += 1;
+        }
+
+        for ir in 1..=nref {
+            let icn = REFCN[ir][num].round().clamp(0.0, MAX_CN as Real) as usize;
+            let c = cnc[icn];
+            ngw[ir - 1] = c * (c + 1) / 2;
         }
     }
 
-    /// Set reference charges (EEQ model)
+    /// Set reference charges for EEQ model (Fortran: clsq)
     pub fn set_refq_eeq(q: &mut [Real], atomic_num: u8) {
-        let nref = get_nref(atomic_num);
-        // EEQ reference charges (default to 0)
-        for i in 0..nref.min(q.len()) {
-            q[i] = 0.0;
+        q.fill(0.0);
+        let Some(num) = valid_atomic_num(atomic_num) else {
+            return;
+        };
+        let nref = get_nref(atomic_num).min(q.len());
+        for ir in 1..=nref {
+            q[ir - 1] = CLSQ[ir][num];
         }
     }
 
-    /// Set reference charges (GFN2 model)
+    /// Set reference charges for GFN2 model (Fortran: refq)
     pub fn set_refq_gfn2(q: &mut [Real], atomic_num: u8) {
-        let nref = get_nref(atomic_num);
-        // GFN2 reference charges (default to 0)
-        for i in 0..nref.min(q.len()) {
-            q[i] = 0.0;
+        q.fill(0.0);
+        let Some(num) = valid_atomic_num(atomic_num) else {
+            return;
+        };
+        let nref = get_nref(atomic_num).min(q.len());
+        for ir in 1..=nref {
+            q[ir - 1] = REFQ[ir][num];
         }
     }
 
-    /// Set reference charges (EEQBC model)
+    /// EEQBC fallback currently matches EEQ references.
     pub fn set_refq_eeqbc(q: &mut [Real], atomic_num: u8) {
-        let nref = get_nref(atomic_num);
-        for i in 0..nref.min(q.len()) {
-            q[i] = 0.0;
-        }
+        set_refq_eeq(q, atomic_num);
     }
 
-    /// Set reference polarizabilities (EEQ model)
-    ///
-    /// This function scales the reference polarizabilities based on the
-    /// charge scaling parameters ga and gc.
+    /// Set reference polarizabilities for EEQ model (Fortran: set_refalpha_eeq_num)
     pub fn set_refalpha_eeq(alpha: &mut [Vec<Real>], ga: Real, gc: Real, atomic_num: u8) {
-        let nref = get_nref(atomic_num);
+        for row in alpha.iter_mut() {
+            for v in row.iter_mut() {
+                *v = 0.0;
+            }
+        }
 
-        for i in 0..nref.min(alpha.len()) {
-            // Reference polarizability scaling based on charge
-            // For now, use a simple model where polarizability decreases with coordination
-            let cn_factor = 1.0 - 0.1 * i as Real;
+        let Some(num) = valid_atomic_num(atomic_num) else {
+            return;
+        };
+        let nref = get_nref(atomic_num).min(alpha.len());
 
-            // Fill frequency-dependent polarizability (23 points)
-            // For now, use simple damping model
-            let alpha_0 = cn_factor * 10.0; // Base polarizability (scaled for element)
+        for ir in 1..=nref {
+            let isec = REFSYS[ir][num];
+            if isec == 0 {
+                continue;
+            }
 
-            for j in 0..23 {
-                let freq = FREQ[j];
-                // Simple Lorentzian damping: alpha(omega) = alpha_0 / (1 + (omega/omega_0)^2)
-                let omega_0 = 0.5; // characteristic frequency
-                let damping = 1.0 / (1.0 + (freq / omega_0).powi(2));
-                alpha[i][j] = alpha_0 * damping;
+            let iz = get_effective_charge(isec);
+            let hard = get_hardness(isec);
+            let qmod = CLSH[ir][num] + iz;
+
+            let z = zeta(ga, hard * gc, iz, qmod);
+            let sec_scale = SSCALE[isec];
+            let ascale = ASCALE[ir][num];
+            let hcount = HCOUNT[ir][num];
+
+            for k in 0..23 {
+                let aiw = sec_scale * SECAIW[k][isec] * z;
+                let val = ascale * (ALPHAIW[k][ir][num] - hcount * aiw);
+                alpha[ir - 1][k] = val.max(0.0);
             }
         }
     }
 
-    /// Set reference polarizabilities (GFN2 model)
+    /// Set reference polarizabilities for GFN2 model (Fortran: set_refalpha_gfn2_num)
     pub fn set_refalpha_gfn2(alpha: &mut [Vec<Real>], ga: Real, gc: Real, atomic_num: u8) {
-        // Similar to EEQ but with GFN2-specific parameters
-        set_refalpha_eeq(alpha, ga, gc, atomic_num);
+        for row in alpha.iter_mut() {
+            for v in row.iter_mut() {
+                *v = 0.0;
+            }
+        }
+
+        let Some(num) = valid_atomic_num(atomic_num) else {
+            return;
+        };
+        let nref = get_nref(atomic_num).min(alpha.len());
+
+        for ir in 1..=nref {
+            let isec = REFSYS[ir][num];
+            if isec == 0 {
+                continue;
+            }
+
+            let iz = get_effective_charge(isec);
+            let hard = get_hardness(isec);
+            let qmod = REFH[ir][num] + iz;
+
+            let z = zeta(ga, hard * gc, iz, qmod);
+            let sec_scale = SSCALE[isec];
+            let ascale = ASCALE[ir][num];
+            let hcount = HCOUNT[ir][num];
+
+            for k in 0..23 {
+                let aiw = sec_scale * SECAIW[k][isec] * z;
+                let val = ascale * (ALPHAIW[k][ir][num] - hcount * aiw);
+                alpha[ir - 1][k] = val.max(0.0);
+            }
+        }
     }
 
-    /// Set reference polarizabilities (EEQBC model)
+    /// EEQBC fallback currently matches EEQ references.
     pub fn set_refalpha_eeqbc(alpha: &mut [Vec<Real>], ga: Real, gc: Real, atomic_num: u8) {
-        // Similar to EEQ but with EEQBC-specific parameters
         set_refalpha_eeq(alpha, ga, gc, atomic_num);
     }
-
-    /// Frequency points for Casimir-Polder integration (re-exported in reference module)
-    pub const FREQ: [Real; 23] = [
-        0.000001, 0.050000, 0.100000, 0.200000, 0.300000, 0.400000, 0.500000, 0.600000, 0.700000,
-        0.800000, 0.900000, 1.000000, 1.200000, 1.400000, 1.600000, 1.800000, 2.000000, 2.500000,
-        3.000000, 4.000000, 5.000000, 7.500000, 10.00000,
-    ];
 }
 
 #[cfg(test)]
@@ -1002,9 +1044,9 @@ mod tests {
 
     #[test]
     fn test_get_nref() {
-        // Test number of references for common elements
+        // Test number of references for common elements (from tblite/dftd4 tables)
         assert_eq!(reference::get_nref(1), 2); // H
-        assert_eq!(reference::get_nref(6), 4); // C
+        assert_eq!(reference::get_nref(6), 7); // C
         assert_eq!(reference::get_nref(8), 4); // O
     }
 
@@ -1108,6 +1150,9 @@ mod tests {
     #[test]
     fn test_c6_c8_consistency() {
         // Test that C8 coefficients are consistently derived from C6
+        // on a per-pair basis:
+        //   C8_ij/C6_ij = 3 * sqrt(Q_i * Q_j)
+        //   Q_i = 0.5 * sqrt(zeff_i) * r4r2_i
         let elements = vec![
             Element::Carbon,
             Element::Oxygen,
@@ -1130,31 +1175,29 @@ mod tests {
         let c6 = model.get_c6_coefficients(&structure, &cn, &charges);
         let c8 = model.get_c8_coefficients(&structure, &cn, &charges);
 
-        // Verify consistency: all C8/C6 ratios should be positive and finite
-        let mut ratios = Vec::new();
+        let (_, element_indices) = model.get_element_indices_arrays(&structure);
+
+        // Verify consistency with the defining per-pair relation.
         for i in 0..c6.len() {
             for j in 0..c6.len() {
                 if c6[i][j] > 1e-10 {
                     let ratio = c8[i][j] / c6[i][j];
                     assert!(ratio.is_finite());
                     assert!(ratio > 0.0);
-                    ratios.push(ratio);
+                    let izp = element_indices[i];
+                    let jzp = element_indices[j];
+                    let qi = 0.5 * model.zeff[izp].sqrt() * model.r4r2[izp];
+                    let qj = 0.5 * model.zeff[jzp].sqrt() * model.r4r2[jzp];
+                    let expected_ratio = 3.0 * (qi * qj).sqrt();
+                    assert!(
+                        (ratio - expected_ratio).abs() < 1.0e-10,
+                        "Ratio {} differs from expected {} for pair ({}, {})",
+                        ratio,
+                        expected_ratio,
+                        i,
+                        j
+                    );
                 }
-            }
-        }
-
-        // All ratios for the same element pair types should be similar
-        // (approximately constant for a given pair of elements)
-        if ratios.len() > 1 {
-            let mean_ratio: Real = ratios.iter().sum::<Real>() / ratios.len() as Real;
-            for ratio in &ratios {
-                // Each ratio should be within 50% of the mean (generous tolerance for test)
-                assert!(
-                    (*ratio - mean_ratio).abs() / mean_ratio < 0.5,
-                    "Ratio {} deviates too much from mean {}",
-                    ratio,
-                    mean_ratio
-                );
             }
         }
     }

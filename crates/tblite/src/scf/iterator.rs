@@ -1,5 +1,13 @@
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
+use crate::container::ContainerCache;
+use crate::context::Context;
+use crate::coulomb::multipole_tblite::TbliteMultipole;
+use crate::coulomb::{
+    shell_coulomb_cache, shell_coulomb_energy as model_shell_coulomb_energy,
+    shell_coulomb_potential as model_shell_coulomb_potential, EffectiveCoulomb, ShellCoulombCache,
+};
+use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
 use crate::integral::dipole::compute_dipole;
 use crate::integral::kinetic::compute_kinetic;
@@ -10,15 +18,21 @@ use crate::scf::convergence::{check_convergence, ConvergenceCriteria, Convergenc
 use crate::scf::info::ScfInfo;
 use crate::scf::mixer::{LinearMixer, Mixer, PulayMixer};
 use crate::scf::potential::Potential;
-use crate::scf::shell_coulomb::{shell_coulomb_energy, shell_coulomb_potential};
+use crate::scf::shell_coulomb::{
+    shell_coulomb_energy as legacy_shell_coulomb_energy,
+    shell_coulomb_potential as legacy_shell_coulomb_potential,
+};
 use crate::scf::solver::solve_generalized_eigenvalue;
 use crate::wavefunction::{
-    compute_dipoles, eeq_guess_shell_charges, load_restart_data, RestartData, Wavefunction,
+    apply_fermi_occupation, compute_dipoles, eeq_guess_shell_charges, load_restart_data,
+    sad_guess_atomic_charges, shell_partition, updown_to_magnet_2, updown_to_magnet_3, RestartData,
+    Wavefunction,
 };
+use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_DERIVS, GFN2_SHELL_HUBBARD_DERIVS};
 use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
 use mctc::io::Structure;
 use nalgebra::Vector3;
-use ndarray::{Array1, Array2};
+use ndarray::{Array1, Array2, Array3};
 
 /// Local adapter to expose `BasisSet` through the integral traits.
 struct IntegralBasisAdapter<'a> {
@@ -328,9 +342,11 @@ pub enum MixerSettings {
 
 #[derive(Debug, Clone)]
 pub enum InitialGuess {
+    /// Fortran-style SAD population guess
+    Sad,
     /// Core Hamiltonian guess (H0 eigenvectors)
     Core,
-    /// Atomic superposition
+    /// Atomic density superposition
     Atomic,
     /// EEQ charge-initialized SCC guess
     Eeq,
@@ -346,7 +362,7 @@ impl Default for ScfSettings {
                 max_vectors: 10,
                 damping: 0.4,
             },
-            initial_guess: InitialGuess::Core,
+            initial_guess: InitialGuess::Sad,
             level_shift: None,
             temperature: 0.0,
         }
@@ -393,26 +409,81 @@ pub fn scf_iterate_with_cn(
     settings: &ScfSettings,
     cn: Option<&[f64]>,
 ) -> Result<ScfResult> {
+    scf_iterate_with_cn_dispersion(structure, basis, hamiltonian, settings, cn, None, None)
+}
+
+/// Run SCF iterations with optional precomputed coordination numbers and
+/// an optional dispersion container (Fortran `next_scf` parity path).
+pub fn scf_iterate_with_cn_dispersion(
+    structure: &Structure,
+    basis: &BasisSet,
+    hamiltonian: &CoreHamiltonian,
+    settings: &ScfSettings,
+    cn: Option<&[f64]>,
+    dispersion: Option<&dyn DispersionType>,
+    mut dcache: Option<&mut ContainerCache>,
+) -> Result<ScfResult> {
+    scf_iterate_with_coulomb_model(
+        structure,
+        basis,
+        hamiltonian,
+        None,
+        settings,
+        cn,
+        dispersion,
+        dcache,
+    )
+}
+
+pub fn scf_iterate_with_coulomb_model(
+    structure: &Structure,
+    basis: &BasisSet,
+    hamiltonian: &CoreHamiltonian,
+    coulomb: Option<&EffectiveCoulomb>,
+    settings: &ScfSettings,
+    cn: Option<&[f64]>,
+    dispersion: Option<&dyn DispersionType>,
+    mut dcache: Option<&mut ContainerCache>,
+) -> Result<ScfResult> {
     let cn_vec = cn.map(|vals| vals.to_vec());
+    if std::env::var("CTB_DEBUG_CNSE").is_ok() {
+        if let Some(cn_vals) = cn_vec.as_ref() {
+            let norm = cn_vals.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let c1 = cn_vals.first().copied().unwrap_or(0.0);
+            let c2 = cn_vals.get(1).copied().unwrap_or(0.0);
+            eprintln!("DBG_CN_NORM {:.12}", norm);
+            eprintln!("DBG_CN_12 {:.12} {:.12}", c1, c2);
+        } else {
+            eprintln!("DBG_CN_NORM 0.000000000000");
+            eprintln!("DBG_CN_12 0.000000000000 0.000000000000");
+        }
+    }
     let target_electrons = reference_electron_count(hamiltonian, basis, structure);
     let spin = validate_spin_occupation_model(structure, target_electrons)?;
     IntegralBasisAdapter::validate_for_structure(basis, structure)?;
+    let nat = structure.natoms;
+    let mix_multipoles = hamiltonian.is_gfn2() && nat > 0;
+    let mixer_block_dim = (basis.nsh() + if mix_multipoles { 9 * nat } else { 0 }).max(1);
+    let mixer_dim = (spin.nspin.max(1) * mixer_block_dim).max(1);
 
     // Initialize SCF info tracking
     let mut scf_info = ScfInfo::new(settings.convergence.max_iter);
 
     // Initialize mixer
     let mut mixer: Box<dyn Mixer> = match &settings.mixer {
-        MixerSettings::None => Box::new(LinearMixer::new(basis.nsh(), 1.0)),
-        MixerSettings::Linear { alpha } => Box::new(LinearMixer::new(basis.nsh(), *alpha)),
+        MixerSettings::None => Box::new(LinearMixer::new(mixer_dim, 1.0)),
+        MixerSettings::Linear { alpha } => Box::new(LinearMixer::new(mixer_dim, *alpha)),
         MixerSettings::Pulay {
             max_vectors,
             damping,
-        } => Box::new(PulayMixer::new(basis.nsh(), *max_vectors, *damping)),
+        } => Box::new(PulayMixer::new(mixer_dim, *max_vectors, *damping)),
     };
 
     // Initial guess
     let mut wfn = match &settings.initial_guess {
+        InitialGuess::Sad => {
+            initial_guess_sad(hamiltonian, basis, structure, spin, target_electrons)?
+        }
         InitialGuess::Core => initial_guess_core(
             hamiltonian,
             basis,
@@ -456,6 +527,52 @@ pub fn scf_iterate_with_cn(
         cn_vec.as_deref(),
     )?;
 
+    if std::env::var("CTB_DEBUG_H0INTS").is_ok() {
+        let ov_norm = integral_bundle
+            .overlap
+            .iter()
+            .map(|v| v * v)
+            .sum::<f64>()
+            .sqrt();
+        let dp_norm = integral_bundle
+            .dipole
+            .iter()
+            .flat_map(|m| m.iter())
+            .map(|v| v * v)
+            .sum::<f64>()
+            .sqrt();
+        let qp_norm = integral_bundle
+            .quadrupole
+            .iter()
+            .flat_map(|m| m.iter())
+            .map(|v| v * v)
+            .sum::<f64>()
+            .sqrt();
+        let h0_norm = h0_matrix.iter().map(|v| v * v).sum::<f64>().sqrt();
+        eprintln!(
+            "DBG_H0INTS_NORMS {:.12} {:.12} {:.12} {:.12}",
+            ov_norm, dp_norm, qp_norm, h0_norm
+        );
+        if h0_matrix.nrows() > 0 && h0_matrix.ncols() > 0 {
+            eprintln!(
+                "DBG_H0INTS_11 {:.12} {:.12} {:.12} {:.12}",
+                integral_bundle.overlap[[0, 0]],
+                integral_bundle.dipole[0][[0, 0]],
+                integral_bundle.quadrupole[0][[0, 0]],
+                h0_matrix[[0, 0]]
+            );
+        }
+        if h0_matrix.nrows() > 1 && h0_matrix.ncols() > 0 {
+            eprintln!(
+                "DBG_H0INTS_21 {:.12} {:.12} {:.12} {:.12}",
+                integral_bundle.overlap[[1, 0]],
+                integral_bundle.dipole[0][[1, 0]],
+                integral_bundle.quadrupole[0][[1, 0]],
+                h0_matrix[[1, 0]]
+            );
+        }
+    }
+
     if std::env::var("CTB_DEBUG_ENERGY").is_ok() {
         eprintln!(
             "  [scf] overlap diagonal: {:?}",
@@ -471,29 +588,45 @@ pub fn scf_iterate_with_cn(
         );
     }
 
-    // Initialize SCC channels from current density if guess did not provide them.
-    refresh_total_charge_channels(&mut wfn, overlap);
+    debug_print_atomic_multipoles_if_requested(
+        &wfn,
+        structure,
+        "iter-0-initial",
+        Some(0),
+        "initial",
+    );
+    let mut shell_cache = if hamiltonian.is_gfn2() {
+        coulomb
+            .map(|model| shell_coulomb_cache(model, structure, basis))
+            .transpose()?
+    } else {
+        None
+    };
 
     // SCF loop
     let mut energy_prev = 0.0;
     let mut density_prev = spin_summed_density(&wfn);
-    let mut qsh_prev: Array1<f64> = if wfn.qsh.is_empty() {
-        Array1::zeros(basis.nsh())
-    } else {
-        wfn.qsh[0].clone()
-    };
+    let mut mixed_prev = pack_mixed_state(&wfn, basis, nat, mix_multipoles);
 
     for iter in 0..settings.convergence.max_iter {
         // Build Fock matrix: H0 + V_SCC (density-dependent potential)
-        let fock = build_fock_from_h0(
-            hamiltonian,
-            &h0_matrix,
-            &wfn,
-            overlap,
-            structure,
-            basis,
-            &integral_bundle,
-        )?;
+        let fock = {
+            let dcache_mut = dcache.as_deref_mut();
+            build_fock_from_h0(
+                hamiltonian,
+                &h0_matrix,
+                &wfn,
+                overlap,
+                structure,
+                basis,
+                &integral_bundle,
+                coulomb,
+                shell_cache.as_mut(),
+                cn_vec.as_deref(),
+                dispersion,
+                dcache_mut,
+            )?
+        };
 
         // Solve eigenvalue problem
         let (energies, coeffs) = solve_generalized_eigenvalue(&fock, overlap)?;
@@ -506,44 +639,72 @@ pub fn scf_iterate_with_cn(
 
         // Update occupation numbers (if using Fermi-Dirac)
         if settings.temperature > 0.0 {
-            update_fermi_occupation(&mut wfn, settings.temperature);
+            apply_fermi_occupation(&mut wfn, settings.temperature);
         }
 
         // Compute new density
         wfn.update_density();
+        debug_print_projectors_if_requested(iter + 1, &wfn);
         let total_density = spin_summed_density(&wfn);
-        refresh_total_charge_channels(&mut wfn, overlap);
+        refresh_total_charge_channels(&mut wfn, overlap, basis);
+        refresh_atomic_multipole_channels(
+            &mut wfn,
+            basis,
+            &integral_bundle.dipole,
+            &integral_bundle.quadrupole,
+        );
 
         // Compute energy: E = tr(H0*D) + E_coulomb(charges) + E_3rd_order(charges)
         // This matches Fortran: get_electronic_energy(h0, density) + coulomb%get_energy(q)
-        let energy = compute_scf_energy_fortran(
-            &h0_matrix,
-            &total_density,
-            &wfn,
-            hamiltonian,
-            structure,
-            basis,
-        )?;
+        let energy = {
+            let dcache_mut = dcache.as_deref_mut();
+            compute_scf_energy_fortran(
+                iter + 1,
+                &h0_matrix,
+                &total_density,
+                &wfn,
+                hamiltonian,
+                structure,
+                basis,
+                coulomb,
+                shell_cache.as_mut(),
+                cn_vec.as_deref(),
+                settings.temperature,
+                dispersion,
+                dcache_mut,
+            )?
+        };
 
         let delta_e = (energy - energy_prev).abs();
         let density_delta = &total_density - &density_prev;
         let mut delta_p = (density_delta.mapv(|x| x * x).sum() / density_delta.len() as f64).sqrt();
 
-        // Mix shell-resolved SCC charges for next iteration (Fortran-style SCC mixing)
-        // and use mixer error as the primary density criterion, matching Fortran logic.
-        if !wfn.qsh.is_empty() {
-            let qsh_new = wfn.qsh[0].clone();
-            let q_error = &qsh_new - &qsh_prev;
-            mixer.add(&qsh_new, &q_error);
-            delta_p = mixer.get_error();
+        let label = format!("iter-{}-pre-mix", iter + 1);
+        debug_print_atomic_multipoles_if_requested(
+            &wfn,
+            structure,
+            &label,
+            Some(iter + 1),
+            "pre_mix",
+        );
 
-            let mixed_qsh = mixer.get_mixed();
-            if mixed_qsh.len() == wfn.qsh[0].len() {
-                wfn.qsh[0] = mixed_qsh;
-                recompute_atomic_charges_from_shell(&mut wfn, basis);
-            }
-            qsh_prev = wfn.qsh[0].clone();
-        }
+        // Mixed-variable SCC update (tblite-style): shell charges and, for GFN2,
+        // atom-resolved dipole/quadrupole channels are mixed in one vector.
+        let mixed_new = pack_mixed_state(&wfn, basis, nat, mix_multipoles);
+        let mixed_err = &mixed_new - &mixed_prev;
+        mixer.add(&mixed_new, &mixed_err);
+        delta_p = mixer.get_error();
+        let mixed = mixer.get_mixed();
+        unpack_mixed_state(&mut wfn, basis, nat, mix_multipoles, &mixed);
+        mixed_prev = pack_mixed_state(&wfn, basis, nat, mix_multipoles);
+        let label = format!("iter-{}-post-mix", iter + 1);
+        debug_print_atomic_multipoles_if_requested(
+            &wfn,
+            structure,
+            &label,
+            Some(iter + 1),
+            "post_mix",
+        );
 
         let energy_converged = delta_e < settings.convergence.energy;
         let density_converged = delta_p < settings.convergence.density;
@@ -577,6 +738,13 @@ pub fn scf_iterate_with_cn(
         // Check if converged
         match status {
             ConvergenceStatus::FullyConverged => {
+                debug_print_atomic_multipoles_if_requested(
+                    &wfn,
+                    structure,
+                    "converged",
+                    None,
+                    "final",
+                );
                 // Finalize SCF info
                 let final_density = spin_summed_density(&wfn);
                 let final_dipole = compute_density_dipole(&final_density, dipole_integrals);
@@ -597,6 +765,9 @@ pub fn scf_iterate_with_cn(
                 });
             }
             ConvergenceStatus::MaxIterationsReached => {
+                debug_print_atomic_multipoles_if_requested(
+                    &wfn, structure, "max-iter", None, "final",
+                );
                 let final_density = spin_summed_density(&wfn);
                 let final_dipole = compute_density_dipole(&final_density, dipole_integrals);
                 scf_info.finalize(energy, &wfn, Some(final_dipole));
@@ -620,6 +791,7 @@ pub fn scf_iterate_with_cn(
     }
 
     // Max iterations reached
+    debug_print_atomic_multipoles_if_requested(&wfn, structure, "max-iter", None, "final");
     let final_density = spin_summed_density(&wfn);
     let final_dipole = compute_density_dipole(&final_density, dipole_integrals);
     scf_info.finalize(energy_prev, &wfn, Some(final_dipole));
@@ -637,6 +809,471 @@ pub fn scf_iterate_with_cn(
         delta_p: 0.0,
         info: scf_info,
     })
+}
+
+fn debug_print_projectors_if_requested(iter: usize, wfn: &Wavefunction) {
+    if std::env::var("CTB_DEBUG_PROJECTOR").is_err() || wfn.nspin != 1 {
+        return;
+    }
+
+    let Some((reduced_eigenvalues, reduced_vectors)) = crate::lapack::take_last_sygvr_reduced_solution() else {
+        return;
+    };
+    let Some(coeffs) = wfn.coeff.first() else {
+        return;
+    };
+    let Some(focc) = wfn.focc.first() else {
+        return;
+    };
+
+    let mut reduced_vectors_dbg = reduced_vectors.clone();
+    canonicalize_vector_signs_debug(&mut reduced_vectors_dbg);
+
+    let (e1, e2, e3, e4, homo_idx, lumo_idx, ehomo, elumo) =
+        reduced_eigenvalue_snapshot(&reduced_eigenvalues, focc);
+    let (y11, y21, y31, y12, y22, y32, y1h, y2h, y3h, y1l, y2l, y3l) =
+        reduced_vector_snapshot(&reduced_vectors_dbg, focc);
+    let reduced_projector = build_projector_matrix(&reduced_vectors_dbg, focc);
+    let ao_projector = build_projector_matrix(coeffs, focc);
+    let (reduced_norm, reduced_trace, reduced_p11, reduced_p12, reduced_p22) =
+        matrix_snapshot(&reduced_projector);
+    let (ao_norm, ao_trace, ao_p11, ao_p12, ao_p22) = matrix_snapshot(&ao_projector);
+
+    eprintln!(
+        "DBG_SCF_REDUCED_EVAL iter={} e1={:.16e} e2={:.16e} e3={:.16e} e4={:.16e} homo_idx={:.1} lumo_idx={:.1} ehomo={:.16e} elumo={:.16e}",
+        iter, e1, e2, e3, e4, homo_idx, lumo_idx, ehomo, elumo
+    );
+    eprintln!(
+        "DBG_SCF_REDUCED_Y iter={} y11={:.16e} y21={:.16e} y31={:.16e} y12={:.16e} y22={:.16e} y32={:.16e} y1h={:.16e} y2h={:.16e} y3h={:.16e} y1l={:.16e} y2l={:.16e} y3l={:.16e}",
+        iter, y11, y21, y31, y12, y22, y32, y1h, y2h, y3h, y1l, y2l, y3l
+    );
+    eprintln!(
+        "DBG_SCF_REDUCED_PROJECTOR iter={} fro={:.16e} trace={:.16e} p11={:.16e} p12={:.16e} p22={:.16e}",
+        iter, reduced_norm, reduced_trace, reduced_p11, reduced_p12, reduced_p22
+    );
+    eprintln!(
+        "DBG_SCF_AO_PROJECTOR iter={} fro={:.16e} trace={:.16e} p11={:.16e} p12={:.16e} p22={:.16e}",
+        iter, ao_norm, ao_trace, ao_p11, ao_p12, ao_p22
+    );
+}
+
+fn build_projector_matrix(coeffs: &Array2<f64>, focc: &Array1<f64>) -> Array2<f64> {
+    let nocc = coeffs.ncols().min(focc.len());
+    if coeffs.nrows() == 0 || nocc == 0 {
+        return Array2::zeros((coeffs.nrows(), coeffs.nrows()));
+    }
+
+    let occ = focc.slice(ndarray::s![..nocc]).to_owned();
+    let coeffs = coeffs.slice(ndarray::s![.., ..nocc]).to_owned();
+    coeffs.dot(&Array2::from_diag(&occ)).dot(&coeffs.t())
+}
+
+fn reduced_eigenvalue_snapshot(
+    eigenvalues: &Array1<f64>,
+    focc: &Array1<f64>,
+) -> (f64, f64, f64, f64, f64, f64, f64, f64) {
+    let e1 = eigenvalues.get(0).copied().unwrap_or(0.0);
+    let e2 = eigenvalues.get(1).copied().unwrap_or(0.0);
+    let e3 = eigenvalues.get(2).copied().unwrap_or(0.0);
+    let e4 = eigenvalues.get(3).copied().unwrap_or(0.0);
+    let homo = last_occupied_index(focc, eigenvalues.len());
+    let lumo = homo.and_then(|idx| (idx + 1 < eigenvalues.len()).then_some(idx + 1));
+    let homo_idx = homo.map_or(0.0, |idx| (idx + 1) as f64);
+    let lumo_idx = lumo.map_or(0.0, |idx| (idx + 1) as f64);
+    let ehomo = homo.and_then(|idx| eigenvalues.get(idx)).copied().unwrap_or(0.0);
+    let elumo = lumo.and_then(|idx| eigenvalues.get(idx)).copied().unwrap_or(0.0);
+    (e1, e2, e3, e4, homo_idx, lumo_idx, ehomo, elumo)
+}
+
+fn reduced_vector_snapshot(
+    vectors: &Array2<f64>,
+    focc: &Array1<f64>,
+) -> (f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64) {
+    let homo = last_occupied_index(focc, vectors.ncols());
+    let lumo = homo.and_then(|idx| (idx + 1 < vectors.ncols()).then_some(idx + 1));
+    (
+        vector_entry(vectors, 0, 0),
+        vector_entry(vectors, 1, 0),
+        vector_entry(vectors, 2, 0),
+        vector_entry(vectors, 0, 1),
+        vector_entry(vectors, 1, 1),
+        vector_entry(vectors, 2, 1),
+        homo.map_or(0.0, |col| vector_entry(vectors, 0, col)),
+        homo.map_or(0.0, |col| vector_entry(vectors, 1, col)),
+        homo.map_or(0.0, |col| vector_entry(vectors, 2, col)),
+        lumo.map_or(0.0, |col| vector_entry(vectors, 0, col)),
+        lumo.map_or(0.0, |col| vector_entry(vectors, 1, col)),
+        lumo.map_or(0.0, |col| vector_entry(vectors, 2, col)),
+    )
+}
+
+fn canonicalize_vector_signs_debug(vectors: &mut Array2<f64>) {
+    for col in 0..vectors.ncols() {
+        let mut pivot_row = 0usize;
+        let mut pivot_abs = 0.0_f64;
+        for row in 0..vectors.nrows() {
+            let value_abs = vectors[[row, col]].abs();
+            if value_abs > pivot_abs {
+                pivot_abs = value_abs;
+                pivot_row = row;
+            }
+        }
+
+        if pivot_abs > 0.0 && vectors[[pivot_row, col]] < 0.0 {
+            for row in 0..vectors.nrows() {
+                vectors[[row, col]] = -vectors[[row, col]];
+            }
+        }
+    }
+}
+
+fn last_occupied_index(focc: &Array1<f64>, ncols: usize) -> Option<usize> {
+    let n = focc.len().min(ncols);
+    (0..n).rfind(|&idx| focc[idx].abs() > 1.0e-12)
+}
+
+fn vector_entry(vectors: &Array2<f64>, row: usize, col: usize) -> f64 {
+    vectors.get((row, col)).copied().unwrap_or(0.0)
+}
+
+fn matrix_snapshot(matrix: &Array2<f64>) -> (f64, f64, f64, f64, f64) {
+    let fro = matrix.iter().map(|value| value * value).sum::<f64>().sqrt();
+    let trace = matrix.diag().sum();
+    let p11 = matrix.get((0, 0)).copied().unwrap_or(0.0);
+    let p12 = matrix.get((0, 1)).copied().unwrap_or(0.0);
+    let p22 = matrix.get((1, 1)).copied().unwrap_or(0.0);
+    (fro, trace, p11, p12, p22)
+}
+
+fn debug_print_atomic_multipoles_if_requested(
+    wfn: &Wavefunction,
+    structure: &Structure,
+    label: &str,
+    iter: Option<usize>,
+    phase: &str,
+) {
+    let debug_full = std::env::var("CTB_DEBUG_MULTIPOLE").is_ok();
+    let debug_iter = std::env::var("CTB_DEBUG_MULTIPOLE_ITER").is_ok();
+    if !debug_full && !debug_iter {
+        return;
+    }
+
+    let nat = structure
+        .natoms
+        .min(wfn.dpat.first().map(|d| d.ncols()).unwrap_or(0))
+        .min(wfn.qpat.first().map(|q| q.ncols()).unwrap_or(0))
+        .min(wfn.qat.first().map(|q| q.len()).unwrap_or(0));
+    if nat == 0 {
+        return;
+    }
+
+    // Match Fortran TBLITE_DEBUG_MPSTATE diagnostics for direct term parity checks.
+    let mut qnorm2 = 0.0_f64;
+    let mut dnorm2 = 0.0_f64;
+    let mut qpnorm2 = 0.0_f64;
+    for iat in 0..nat {
+        let q = wfn
+            .qat
+            .get(0)
+            .and_then(|v| v.get(iat))
+            .copied()
+            .unwrap_or(0.0);
+        qnorm2 += q * q;
+
+        let dx = wfn
+            .dpat
+            .get(0)
+            .and_then(|d| d.get((0, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let dy = wfn
+            .dpat
+            .get(0)
+            .and_then(|d| d.get((1, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let dz = wfn
+            .dpat
+            .get(0)
+            .and_then(|d| d.get((2, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        dnorm2 += dx * dx + dy * dy + dz * dz;
+
+        // Internal order (xx,xy,xz,yy,yz,zz) -> Fortran (xx,xy,yy,xz,yz,zz)
+        let q_xx = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((0, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_xy = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((1, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_xz = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((2, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_yy = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((3, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_yz = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((4, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_zz = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((5, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        qpnorm2 +=
+            q_xx * q_xx + q_xy * q_xy + q_yy * q_yy + q_xz * q_xz + q_yz * q_yz + q_zz * q_zz;
+    }
+    eprintln!(
+        "DBG_MPSTATE_NORMS {:.12} {:.12} {:.12}",
+        qnorm2.sqrt(),
+        dnorm2.sqrt(),
+        qpnorm2.sqrt()
+    );
+    if nat > 0 {
+        let q = wfn
+            .qat
+            .get(0)
+            .and_then(|v| v.get(0))
+            .copied()
+            .unwrap_or(0.0);
+        let dx = wfn
+            .dpat
+            .get(0)
+            .and_then(|d| d.get((0, 0)))
+            .copied()
+            .unwrap_or(0.0);
+        let dy = wfn
+            .dpat
+            .get(0)
+            .and_then(|d| d.get((1, 0)))
+            .copied()
+            .unwrap_or(0.0);
+        let dz = wfn
+            .dpat
+            .get(0)
+            .and_then(|d| d.get((2, 0)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_xx = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((0, 0)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_xy = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((1, 0)))
+            .copied()
+            .unwrap_or(0.0);
+        eprintln!(
+            "DBG_MPSTATE_A1 {:.12} {:.12} {:.12} {:.12} {:.12} {:.12}",
+            q, dx, dy, dz, q_xx, q_xy
+        );
+    }
+
+    if let Some(iter) = iter {
+        let (qsh_norm, qsh1, qsh2) = shell_charge_debug_summary(wfn, 0);
+        let (qsh_mag_norm, qsh_mag1, qsh_mag2) = shell_charge_debug_summary(wfn, 1);
+        let qat_norm = qnorm2.sqrt();
+        let qat_mag_norm = wfn
+            .qat
+            .get(1)
+            .map(|q| q.iter().map(|v| v * v).sum::<f64>().sqrt())
+            .unwrap_or(0.0);
+        let qat1 = wfn
+            .qat
+            .get(0)
+            .and_then(|v| v.get(0))
+            .copied()
+            .unwrap_or(0.0);
+        let qat2 = wfn
+            .qat
+            .get(0)
+            .and_then(|v| v.get(1))
+            .copied()
+            .unwrap_or(0.0);
+        let qat_mag1 = wfn
+            .qat
+            .get(1)
+            .and_then(|v| v.get(0))
+            .copied()
+            .unwrap_or(0.0);
+        let qat_mag2 = wfn
+            .qat
+            .get(1)
+            .and_then(|v| v.get(1))
+            .copied()
+            .unwrap_or(0.0);
+        let dpat_x = wfn
+            .dpat
+            .get(0)
+            .and_then(|d| d.get((0, 0)))
+            .copied()
+            .unwrap_or(0.0);
+        let dpat_y = wfn
+            .dpat
+            .get(0)
+            .and_then(|d| d.get((1, 0)))
+            .copied()
+            .unwrap_or(0.0);
+        let dpat_z = wfn
+            .dpat
+            .get(0)
+            .and_then(|d| d.get((2, 0)))
+            .copied()
+            .unwrap_or(0.0);
+        let qpat_xx = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((0, 0)))
+            .copied()
+            .unwrap_or(0.0);
+        let qpat_xy = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((1, 0)))
+            .copied()
+            .unwrap_or(0.0);
+        eprintln!(
+            "DBG_SCF_STATE iter={} phase={} qsh_norm={:.16e} qsh1={:.16e} qsh2={:.16e} qsh_mag_norm={:.16e} qsh_mag1={:.16e} qsh_mag2={:.16e} qat_norm={:.16e} qat1={:.16e} qat2={:.16e} qat_mag_norm={:.16e} qat_mag1={:.16e} qat_mag2={:.16e} dpat_norm={:.16e} dpat_x={:.16e} dpat_y={:.16e} dpat_z={:.16e} qpat_norm={:.16e} qpat_xx={:.16e} qpat_xy={:.16e}",
+            iter,
+            phase,
+            qsh_norm,
+            qsh1,
+            qsh2,
+            qsh_mag_norm,
+            qsh_mag1,
+            qsh_mag2,
+            qat_norm,
+            qat1,
+            qat2,
+            qat_mag_norm,
+            qat_mag1,
+            qat_mag2,
+            dnorm2.sqrt(),
+            dpat_x,
+            dpat_y,
+            dpat_z,
+            qpnorm2.sqrt(),
+            qpat_xx,
+            qpat_xy
+        );
+    }
+
+    if !debug_full {
+        return;
+    }
+
+    eprintln!("  [multipole:{label}] atomic channels (Fortran q-order xx,xy,yy,xz,yz,zz)");
+    for iat in 0..nat {
+        let z = structure.elements[iat].atomic_number();
+        let q = wfn
+            .qat
+            .get(0)
+            .and_then(|v| v.get(iat))
+            .copied()
+            .unwrap_or(0.0);
+        let dx = wfn
+            .dpat
+            .get(0)
+            .and_then(|d| d.get((0, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let dy = wfn
+            .dpat
+            .get(0)
+            .and_then(|d| d.get((1, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let dz = wfn
+            .dpat
+            .get(0)
+            .and_then(|d| d.get((2, iat)))
+            .copied()
+            .unwrap_or(0.0);
+
+        // Internal order is (xx,xy,xz,yy,yz,zz); print in Fortran order.
+        let q_xx = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((0, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_xy = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((1, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_xz = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((2, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_yy = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((3, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_yz = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((4, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_zz = wfn
+            .qpat
+            .get(0)
+            .and_then(|m| m.get((5, iat)))
+            .copied()
+            .unwrap_or(0.0);
+
+        eprintln!(
+            "    atom {:>3} Z={:>2} q={:+.8} d=({:+.8},{:+.8},{:+.8}) q=({:+.8},{:+.8},{:+.8},{:+.8},{:+.8},{:+.8})",
+            iat + 1,
+            z,
+            q,
+            dx,
+            dy,
+            dz,
+            q_xx,
+            q_xy,
+            q_yy,
+            q_xz,
+            q_yz,
+            q_zz
+        );
+    }
+}
+
+fn shell_charge_debug_summary(wfn: &Wavefunction, channel: usize) -> (f64, f64, f64) {
+    let Some(qsh) = wfn.qsh.get(channel) else {
+        return (0.0, 0.0, 0.0);
+    };
+    let norm = qsh.iter().map(|q| q * q).sum::<f64>().sqrt();
+    let q1 = qsh.get(0).copied().unwrap_or(0.0);
+    let q2 = qsh.get(1).copied().unwrap_or(0.0);
+    (norm, q1, q2)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -717,54 +1354,289 @@ fn spin_summed_density(wfn: &Wavefunction) -> Array2<f64> {
     total
 }
 
-fn refresh_total_charge_channels(wfn: &mut Wavefunction, overlap: &Array2<f64>) {
-    let total_density = spin_summed_density(wfn);
-    let mut shell_pop = vec![0.0; wfn.n0sh.len()];
-    let ps = total_density.dot(overlap);
+fn refresh_total_charge_channels(wfn: &mut Wavefunction, overlap: &Array2<f64>, basis: &BasisSet) {
+    if wfn.qsh.is_empty() {
+        recompute_atomic_charges_from_shell(wfn, basis);
+        return;
+    }
 
-    let mut atom_pop = vec![0.0; wfn.atomic_numbers.len()];
-    let max_ao = ps
-        .nrows()
-        .min(wfn.ao_to_atom.len())
-        .min(wfn.ao_to_shell.len());
-    for ao in 0..max_ao {
-        let pop = ps[(ao, ao)];
-        if let Some(iat) = wfn.ao_to_atom.get(ao) {
-            if *iat < atom_pop.len() {
-                atom_pop[*iat] += pop;
+    let nsh = wfn.n0sh.len();
+    let nspin = wfn.nspin.min(wfn.density.len()).min(wfn.qsh.len());
+    let nao = overlap.nrows().min(overlap.ncols());
+    let mut qsh_channels = Array2::zeros((nsh, nspin.max(1)));
+
+    for ispin in 0..nspin {
+        let Some(density) = wfn.density.get(ispin) else {
+            continue;
+        };
+        if density.nrows() != nao || density.ncols() != nao {
+            continue;
+        }
+        let max_mu = nao.min(wfn.ao_to_shell.len());
+        for mu in 0..max_mu {
+            let ish = wfn.ao_to_shell[mu];
+            if ish >= nsh {
+                continue;
+            }
+            let mut pop = 0.0;
+            for nu in 0..nao {
+                pop += density[[nu, mu]] * overlap[[nu, mu]];
+            }
+            qsh_channels[[ish, ispin]] -= pop;
+        }
+    }
+
+    if nspin == 2 {
+        updown_to_magnet_2(&mut qsh_channels);
+    }
+    for ish in 0..nsh {
+        qsh_channels[[ish, 0]] += wfn.n0sh[ish];
+    }
+
+    for ispin in 0..wfn.qsh.len() {
+        if let Some(dst) = wfn.qsh.get_mut(ispin) {
+            dst.fill(0.0);
+            if ispin < qsh_channels.ncols() {
+                let ncopy = dst.len().min(qsh_channels.nrows());
+                for ish in 0..ncopy {
+                    dst[ish] = qsh_channels[[ish, ispin]];
+                }
             }
         }
-        if let Some(ish) = wfn.ao_to_shell.get(ao) {
-            if *ish < shell_pop.len() {
-                shell_pop[*ish] += pop;
+    }
+
+    recompute_atomic_charges_from_shell(wfn, basis);
+}
+
+fn refresh_atomic_multipole_channels(
+    wfn: &mut Wavefunction,
+    basis: &BasisSet,
+    dipole_integrals: &[Array2<f64>; 3],
+    quadrupole_integrals: &[Array2<f64>; 6],
+) {
+    let nat = wfn.n0at.len().max(wfn.atomic_numbers.len());
+    if nat == 0 || basis.nao() == 0 {
+        return;
+    }
+
+    let nspin = wfn
+        .nspin
+        .min(wfn.density.len())
+        .min(wfn.dpat.len())
+        .min(wfn.qpat.len());
+    let mut dpat_channels = Array3::zeros((3, nat, nspin.max(1)));
+    let mut qpat_channels = Array3::zeros((6, nat, nspin.max(1)));
+
+    for ispin in 0..nspin {
+        let Some(density) = wfn.density.get(ispin) else {
+            continue;
+        };
+        let dpat =
+            compute_mulliken_atomic_multipoles::<3>(density, dipole_integrals, &basis.ao2at, nat);
+        let qpat = compute_mulliken_atomic_multipoles::<6>(
+            density,
+            quadrupole_integrals,
+            &basis.ao2at,
+            nat,
+        );
+        for ic in 0..3 {
+            for iat in 0..nat {
+                dpat_channels[[ic, iat, ispin]] = dpat[[ic, iat]];
+            }
+        }
+        for ic in 0..6 {
+            for iat in 0..nat {
+                qpat_channels[[ic, iat, ispin]] = qpat[[ic, iat]];
             }
         }
     }
 
-    if !wfn.qat.is_empty() {
-        for iat in 0..wfn.qat[0].len().min(wfn.atomic_numbers.len()) {
-            let ref_occ = if iat < wfn.n0at.len() && wfn.n0at[iat].is_finite() {
-                wfn.n0at[iat]
-            } else {
-                wfn.atomic_numbers[iat]
-            };
-            wfn.qat[0][iat] = ref_occ - atom_pop.get(iat).copied().unwrap_or(0.0);
+    if nspin == 2 {
+        updown_to_magnet_3(&mut dpat_channels);
+        updown_to_magnet_3(&mut qpat_channels);
+    }
+
+    for ispin in 0..wfn.dpat.len() {
+        if let Some(dst) = wfn.dpat.get_mut(ispin) {
+            dst.fill(0.0);
+            if ispin < dpat_channels.shape()[2] {
+                let ncomp = dst.nrows().min(dpat_channels.shape()[0]);
+                let ncopy = dst.ncols().min(dpat_channels.shape()[1]);
+                for ic in 0..ncomp {
+                    for iat in 0..ncopy {
+                        dst[[ic, iat]] = dpat_channels[[ic, iat, ispin]];
+                    }
+                }
+            }
+        }
+        if let Some(dst) = wfn.qpat.get_mut(ispin) {
+            dst.fill(0.0);
+            if ispin < qpat_channels.shape()[2] {
+                let ncomp = dst.nrows().min(qpat_channels.shape()[0]);
+                let ncopy = dst.ncols().min(qpat_channels.shape()[1]);
+                for ic in 0..ncomp {
+                    for iat in 0..ncopy {
+                        dst[[ic, iat]] = qpat_channels[[ic, iat, ispin]];
+                    }
+                }
+            }
         }
     }
-    if !wfn.qsh.is_empty() {
-        for ish in 0..wfn.qsh[0].len().min(wfn.n0sh.len()) {
-            wfn.qsh[0][ish] = wfn.n0sh[ish] - shell_pop.get(ish).copied().unwrap_or(0.0);
+}
+
+fn compute_mulliken_atomic_multipoles<const N: usize>(
+    density: &Array2<f64>,
+    multipole_integrals: &[Array2<f64>; N],
+    ao_to_atom: &[usize],
+    nat: usize,
+) -> Array2<f64> {
+    let mut mpat = Array2::zeros((N, nat));
+    let nao = density.nrows();
+    if nao == 0
+        || density.ncols() != nao
+        || multipole_integrals
+            .iter()
+            .any(|m| m.nrows() != nao || m.ncols() != nao)
+    {
+        return mpat;
+    }
+
+    let max_mu = nao.min(ao_to_atom.len());
+    for mu in 0..max_mu {
+        let iat = ao_to_atom[mu];
+        if iat >= nat {
+            continue;
+        }
+        for nu in 0..nao {
+            let p = density[[nu, mu]];
+            for ic in 0..N {
+                mpat[[ic, iat]] -= p * multipole_integrals[ic][[nu, mu]];
+            }
         }
     }
 
-    let qat0 = wfn.qat.first().cloned();
-    let qsh0 = wfn.qsh.first().cloned();
-    for ispin in 1..wfn.nspin {
-        if let (Some(dst), Some(src)) = (wfn.qat.get_mut(ispin), qat0.as_ref()) {
-            dst.assign(src);
+    mpat
+}
+
+fn flatten_atomic_tensor(channel: Option<&Array2<f64>>, ncomp: usize, nat: usize) -> Array1<f64> {
+    let mut flat = Array1::zeros(ncomp * nat);
+    let Some(src) = channel else {
+        return flat;
+    };
+    let ncomp_eff = ncomp.min(src.nrows());
+    let nat_eff = nat.min(src.ncols());
+    for ic in 0..ncomp_eff {
+        for iat in 0..nat_eff {
+            flat[ic * nat + iat] = src[[ic, iat]];
         }
-        if let (Some(dst), Some(src)) = (wfn.qsh.get_mut(ispin), qsh0.as_ref()) {
-            dst.assign(src);
+    }
+    flat
+}
+
+fn unflatten_atomic_tensor(flat: &Array1<f64>, ncomp: usize, nat: usize, dst: &mut Array2<f64>) {
+    let ncomp_eff = ncomp.min(dst.nrows());
+    let nat_eff = nat.min(dst.ncols());
+    let len = flat.len();
+    for ic in 0..ncomp_eff {
+        for iat in 0..nat_eff {
+            let idx = ic * nat + iat;
+            if idx < len {
+                dst[[ic, iat]] = flat[idx];
+            }
+        }
+    }
+}
+
+fn pack_mixed_state(
+    wfn: &Wavefunction,
+    basis: &BasisSet,
+    nat: usize,
+    include_multipoles: bool,
+) -> Array1<f64> {
+    let nsh = basis.nsh();
+    let extra = if include_multipoles { 9 * nat } else { 0 };
+    let per_spin = nsh + extra;
+    let nspin = wfn.nspin.max(1);
+    let mut mixed = Array1::zeros(nspin * per_spin);
+
+    for ispin in 0..nspin {
+        let base = ispin * per_spin;
+        if let Some(qsh) = wfn.qsh.get(ispin) {
+            let ncopy = nsh.min(qsh.len());
+            for ish in 0..ncopy {
+                mixed[base + ish] = qsh[ish];
+            }
+        }
+
+        if include_multipoles {
+            let dflat = flatten_atomic_tensor(wfn.dpat.get(ispin), 3, nat);
+            let qflat = flatten_atomic_tensor(wfn.qpat.get(ispin), 6, nat);
+            let mut off = base + nsh;
+            for i in 0..dflat.len().min(3 * nat) {
+                mixed[off + i] = dflat[i];
+            }
+            off += 3 * nat;
+            for i in 0..qflat.len().min(6 * nat) {
+                mixed[off + i] = qflat[i];
+            }
+        }
+    }
+
+    mixed
+}
+
+fn unpack_mixed_state(
+    wfn: &mut Wavefunction,
+    basis: &BasisSet,
+    nat: usize,
+    include_multipoles: bool,
+    mixed: &Array1<f64>,
+) {
+    let nsh = basis.nsh();
+    let extra = if include_multipoles { 9 * nat } else { 0 };
+    let per_spin = nsh + extra;
+
+    for ispin in 0..wfn.qsh.len() {
+        if let Some(qsh) = wfn.qsh.get_mut(ispin) {
+            qsh.fill(0.0);
+            let base = ispin * per_spin;
+            if base >= mixed.len() {
+                continue;
+            }
+            let ncopy = nsh.min(qsh.len()).min(mixed.len() - base);
+            for ish in 0..ncopy {
+                qsh[ish] = mixed[base + ish];
+            }
+        }
+    }
+    recompute_atomic_charges_from_shell(wfn, basis);
+
+    if !include_multipoles {
+        return;
+    }
+
+    for ispin in 0..wfn.dpat.len() {
+        let base = ispin * per_spin;
+        let mut off = base + nsh;
+        if let Some(d) = wfn.dpat.get_mut(ispin) {
+            d.fill(0.0);
+            let mut dflat = Array1::zeros(3 * nat);
+            let ncopy = dflat.len().min(mixed.len().saturating_sub(off));
+            for i in 0..ncopy {
+                dflat[i] = mixed[off + i];
+            }
+            unflatten_atomic_tensor(&dflat, 3, nat, d);
+        }
+        off += 3 * nat;
+
+        if let Some(q) = wfn.qpat.get_mut(ispin) {
+            q.fill(0.0);
+            let mut qflat = Array1::zeros(6 * nat);
+            let ncopy = qflat.len().min(mixed.len().saturating_sub(off));
+            for i in 0..ncopy {
+                qflat[i] = mixed[off + i];
+            }
+            unflatten_atomic_tensor(&qflat, 6, nat, q);
         }
     }
 }
@@ -774,25 +1646,23 @@ fn recompute_atomic_charges_from_shell(wfn: &mut Wavefunction, basis: &BasisSet)
         return;
     }
 
-    if let Some(qat0) = wfn.qat.get_mut(0) {
-        qat0.fill(0.0);
-        let nsh = basis.sh2at.len().min(wfn.qsh[0].len());
-        for ish in 0..nsh {
-            let iat = basis.sh2at[ish];
-            if iat < qat0.len() {
-                qat0[iat] += wfn.qsh[0][ish];
+    let nspin = wfn.nspin.min(wfn.qat.len()).min(wfn.qsh.len());
+    for ispin in 0..wfn.qat.len() {
+        if let Some(qat) = wfn.qat.get_mut(ispin) {
+            qat.fill(0.0);
+            if ispin >= nspin {
+                continue;
             }
-        }
-    }
-
-    let qat0 = wfn.qat.first().cloned();
-    let qsh0 = wfn.qsh.first().cloned();
-    for ispin in 1..wfn.nspin {
-        if let (Some(dst), Some(src)) = (wfn.qat.get_mut(ispin), qat0.as_ref()) {
-            dst.assign(src);
-        }
-        if let (Some(dst), Some(src)) = (wfn.qsh.get_mut(ispin), qsh0.as_ref()) {
-            dst.assign(src);
+            let Some(qsh) = wfn.qsh.get(ispin) else {
+                continue;
+            };
+            let nsh = basis.sh2at.len().min(qsh.len());
+            for ish in 0..nsh {
+                let iat = basis.sh2at[ish];
+                if iat < qat.len() {
+                    qat[iat] += qsh[ish];
+                }
+            }
         }
     }
 }
@@ -843,6 +1713,26 @@ pub fn build_integral_bundle_for_structure(
     })
 }
 
+/// Initial guess from Fortran-style SAD populations.
+fn initial_guess_sad(
+    hamiltonian: &CoreHamiltonian,
+    basis: &BasisSet,
+    structure: &Structure,
+    spin: SpinOccupation,
+    target_electrons: usize,
+) -> Result<Wavefunction> {
+    let mut wfn = Wavefunction::new(basis, structure)?;
+    initialize_reference_occupations(&mut wfn, hamiltonian, basis, structure);
+    apply_spin_occupation_to_wavefunction(&mut wfn, spin, target_electrons);
+
+    let qat = sad_guess_atomic_charges(structure.natoms, structure.total_charge);
+    let qsh = shell_partition(&wfn.n0at, &wfn.n0sh, &basis.ish_at, &basis.nsh_at, &qat);
+    wfn.qat[0] = qat;
+    wfn.qsh[0] = qsh;
+
+    Ok(wfn)
+}
+
 /// Initial guess from core Hamiltonian
 fn initial_guess_core(
     hamiltonian: &CoreHamiltonian,
@@ -875,7 +1765,7 @@ fn initial_guess_core(
     Ok(wfn)
 }
 
-/// Initial guess from atomic densities (Superposition of Atomic Densities - SAD)
+/// Initial guess from an atomic density superposition.
 ///
 /// Constructs an initial density matrix by superposing pre-computed atomic densities.
 /// This provides a better initial guess than the core Hamiltonian for many systems.
@@ -951,7 +1841,7 @@ fn initial_guess_atomic(
     // This requires computing the Fock matrix from the initial density
     let integrals = build_integral_bundle_for_structure(basis, structure)?;
     let overlap = &integrals.overlap;
-    refresh_total_charge_channels(&mut wfn, overlap);
+    refresh_total_charge_channels(&mut wfn, overlap, basis);
     let fock = build_fock_matrix(hamiltonian, &wfn, overlap, structure, basis, &integrals, cn)?;
 
     // Solve H * C = S * C * E to get orbital energies and coefficients
@@ -1311,6 +2201,18 @@ fn build_core_hamiltonian(
     } else {
         None
     };
+    if std::env::var("CTB_DEBUG_CNSE").is_ok() {
+        if let Some(se) = shell_selfenergy.as_ref() {
+            let norm = se.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let s1 = se.first().copied().unwrap_or(0.0);
+            let s2 = se.get(1).copied().unwrap_or(0.0);
+            eprintln!("DBG_SHELL_SE_NORM {:.12}", norm);
+            eprintln!("DBG_SHELL_SE_12 {:.12} {:.12}", s1, s2);
+        } else {
+            eprintln!("DBG_SHELL_SE_NORM 0.000000000000");
+            eprintln!("DBG_SHELL_SE_12 0.000000000000 0.000000000000");
+        }
+    }
     let assembled = hamiltonian.assemble_hamiltonian_with_shell_selfenergy(
         None,
         integrals.clone(),
@@ -1353,7 +2255,7 @@ fn build_fock_matrix(
             *dst = *src;
         }
     }
-    let potential = build_scc_potential(hamiltonian, &local_wfn, structure, basis);
+    let potential = build_scc_potential(hamiltonian, &local_wfn, structure, basis, cn);
     apply_density_dependent_potential(
         &mut fock,
         overlap,
@@ -1375,69 +2277,169 @@ pub fn build_scc_potential(
     wfn: &Wavefunction,
     structure: &Structure,
     basis: &BasisSet,
+    cn: Option<&[f64]>,
 ) -> Potential {
+    build_scc_potential_with_coulomb(hamiltonian, wfn, structure, basis, None, None, cn)
+        .expect("legacy shell Coulomb path should not fail")
+}
+
+pub fn build_scc_potential_with_coulomb(
+    hamiltonian: &CoreHamiltonian,
+    wfn: &Wavefunction,
+    structure: &Structure,
+    basis: &BasisSet,
+    coulomb: Option<&EffectiveCoulomb>,
+    shell_cache: Option<&mut ShellCoulombCache>,
+    cn: Option<&[f64]>,
+) -> Result<Potential> {
     let mut potential = Potential::new(structure, basis, 1, false);
 
     // Fortran parity path: shell-resolved effective Coulomb v = A*qsh.
-    let vsh = shell_coulomb_potential(structure, basis, wfn);
+    let vsh = match (coulomb, shell_cache) {
+        (Some(_), Some(cache)) if hamiltonian.is_gfn2() => {
+            model_shell_coulomb_potential(cache, wfn)?
+        }
+        _ => legacy_shell_coulomb_potential(structure, basis, wfn),
+    };
     let ncopy = basis.nsh.min(vsh.len());
     for ish in 0..ncopy {
         potential.vsh[[ish, 0]] += vsh[ish];
     }
 
-    // Build species/shell-resolved third-order term directly from Hamiltonian shell channels.
+    // Build species/shell-resolved third-order term.
+    if hamiltonian.is_gfn2() {
+        if let Some((hubbard_derivs, nshell_by_z)) =
+            gfn2_shell_hubbard_derivs(structure, basis, hamiltonian.mshell)
+        {
+            let nshell_opt = if nshell_by_z.iter().any(|&n| n > 0) {
+                Some(nshell_by_z.as_slice())
+            } else {
+                None
+            };
+            let third_order = crate::coulomb::thirdorder::ThirdOrderInteraction::new(
+                structure,
+                hubbard_derivs,
+                nshell_opt,
+            );
+            third_order.potential(wfn, structure, &mut potential);
+        }
+    } else {
+        // Legacy path for non-GFN2 models.
+        let max_z = structure
+            .elements
+            .iter()
+            .map(|e| e.atomic_number() as usize)
+            .max()
+            .unwrap_or(0);
+        if max_z > 0 {
+            let mut hubbard_derivs = vec![vec![0.0_f64; hamiltonian.mshell]; max_z];
+            let mut nshell_by_z = vec![0usize; max_z];
+
+            for (iat, element) in structure.elements.iter().enumerate() {
+                let z = element.atomic_number() as usize;
+                if z == 0 || z > max_z {
+                    continue;
+                }
+                let type_i = hamiltonian
+                    .element_map
+                    .iter()
+                    .position(|&e| e == *element)
+                    .unwrap_or(0);
+                if type_i >= hamiltonian.kq2.ncols() {
+                    continue;
+                }
+
+                let nsh_local = basis
+                    .nsh_at
+                    .get(iat)
+                    .copied()
+                    .unwrap_or(0)
+                    .min(hamiltonian.mshell);
+                if nsh_local > 0 {
+                    nshell_by_z[z - 1] = nshell_by_z[z - 1].max(nsh_local);
+                }
+                for ish in 0..hamiltonian.mshell {
+                    hubbard_derivs[z - 1][ish] = hamiltonian.kq2[[ish, type_i]];
+                }
+            }
+
+            let nshell_opt = if nshell_by_z.iter().any(|&n| n > 0) {
+                Some(nshell_by_z.as_slice())
+            } else {
+                None
+            };
+            let third_order = crate::coulomb::thirdorder::ThirdOrderInteraction::new(
+                structure,
+                hubbard_derivs,
+                nshell_opt,
+            );
+            third_order.potential(wfn, structure, &mut potential);
+        }
+    }
+
+    // GFN2 anisotropic multipole (AES/AXC) potential terms.
+    if hamiltonian.is_gfn2() {
+        add_gfn2_multipole_potential_terms(wfn, structure, cn, &mut potential);
+    }
+
+    Ok(potential)
+}
+
+fn gfn2_shell_hubbard_derivs(
+    structure: &Structure,
+    basis: &BasisSet,
+    mshell: usize,
+) -> Option<(Vec<Vec<f64>>, Vec<usize>)> {
     let max_z = structure
         .elements
         .iter()
         .map(|e| e.atomic_number() as usize)
         .max()
         .unwrap_or(0);
-    if max_z > 0 {
-        let mut hubbard_derivs = vec![vec![0.0_f64; hamiltonian.mshell]; max_z];
-        let mut nshell_by_z = vec![0usize; max_z];
-
-        for (iat, element) in structure.elements.iter().enumerate() {
-            let z = element.atomic_number() as usize;
-            if z == 0 || z > max_z {
-                continue;
-            }
-            let type_i = hamiltonian
-                .element_map
-                .iter()
-                .position(|&e| e == *element)
-                .unwrap_or(0);
-            if type_i >= hamiltonian.kq2.ncols() {
-                continue;
-            }
-
-            let nsh_local = basis
-                .nsh_at
-                .get(iat)
-                .copied()
-                .unwrap_or(0)
-                .min(hamiltonian.mshell);
-            if nsh_local > 0 {
-                nshell_by_z[z - 1] = nshell_by_z[z - 1].max(nsh_local);
-            }
-            for ish in 0..hamiltonian.mshell {
-                hubbard_derivs[z - 1][ish] = hamiltonian.kq2[[ish, type_i]];
-            }
-        }
-
-        let nshell_opt = if nshell_by_z.iter().any(|&n| n > 0) {
-            Some(nshell_by_z.as_slice())
-        } else {
-            None
-        };
-        let third_order = crate::coulomb::thirdorder::ThirdOrderInteraction::new(
-            structure,
-            hubbard_derivs,
-            nshell_opt,
-        );
-        third_order.potential(wfn, structure, &mut potential);
+    if max_z == 0 || mshell == 0 {
+        return None;
     }
 
-    potential
+    let mut hubbard_derivs = vec![vec![0.0_f64; mshell]; max_z];
+    let mut nshell_by_z = vec![0usize; max_z];
+    let ntypes = basis.nsh_id.len();
+
+    for iat in 0..structure.natoms {
+        let z = structure.elements[iat].atomic_number() as usize;
+        if z == 0 || z > max_z {
+            continue;
+        }
+
+        let base = GFN2_HUBBARD_DERIVS.get(z).copied().unwrap_or(0.0);
+        let is = basis.ish_at.get(iat).copied().unwrap_or(0);
+        let nsh_local = basis.nsh_at.get(iat).copied().unwrap_or(0).min(mshell);
+        if nsh_local > 0 {
+            nshell_by_z[z - 1] = nshell_by_z[z - 1].max(nsh_local);
+        }
+
+        for local_ish in 0..nsh_local {
+            let ish = is + local_ish;
+            let shell_type = basis.sh2type.get(ish).copied().unwrap_or(0);
+            let idx = match local_ish
+                .checked_mul(ntypes)
+                .and_then(|v| v.checked_add(shell_type))
+            {
+                Some(v) => v,
+                None => continue,
+            };
+            let l = basis
+                .cgtos
+                .get(idx)
+                .and_then(|shells| shells.first())
+                .map(|cgto| cgto.angular)
+                .unwrap_or(0);
+            let l_idx = l.min(GFN2_SHELL_HUBBARD_DERIVS.len().saturating_sub(1));
+            let shell_factor = GFN2_SHELL_HUBBARD_DERIVS[l_idx];
+            hubbard_derivs[z - 1][local_ish] = base * shell_factor;
+        }
+    }
+
+    Some((hubbard_derivs, nshell_by_z))
 }
 
 /// Compute Mulliken charges from density matrix
@@ -1707,29 +2709,70 @@ fn compute_scf_energy(
 ///   E = tr(H0 * D) + E_coulomb(charges) + E_3rd_order(charges)
 /// Reference: tblite/src/tblite/scf/iterator.f90::get_electronic_energy + coulomb%get_energy
 fn compute_scf_energy_fortran(
+    iter: usize,
     h0: &Array2<f64>,
     density: &Array2<f64>,
     wfn: &Wavefunction,
     hamiltonian: &CoreHamiltonian,
     structure: &Structure,
     basis: &BasisSet,
+    coulomb: Option<&EffectiveCoulomb>,
+    shell_cache: Option<&mut ShellCoulombCache>,
+    cn: Option<&[f64]>,
+    kt: f64,
+    dispersion: Option<&dyn DispersionType>,
+    dcache: Option<&mut ContainerCache>,
 ) -> Result<f64> {
     // 1. Electronic energy: E_el = tr(H0 * D) = sum_mu sum_nu H0(nu,mu)*D(nu,mu)
     let e_electronic = (&*h0 * density).sum();
 
     // 2. Coulomb energy: 0.5 * qsh^T * A * qsh (shell-resolved effective Coulomb).
-    let e_coulomb = shell_coulomb_energy(structure, basis, wfn);
+    let e_coulomb = match (coulomb, shell_cache) {
+        (Some(_), Some(cache)) if hamiltonian.is_gfn2() => model_shell_coulomb_energy(cache, wfn)?,
+        _ => legacy_shell_coulomb_energy(structure, basis, wfn),
+    };
 
     // 3. Third-order energy from shell charges
     let e_3rd = compute_third_order_energy(hamiltonian, wfn, structure, basis);
+    let e_disp = if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
+        let ctx = Context::default();
+        dispersion.get_energy(&ctx, structure, dcache, wfn)?
+    } else {
+        0.0
+    };
+    let (e_aes, e_axc) = if hamiltonian.is_gfn2() {
+        compute_gfn2_multipole_energies(wfn, structure, cn)
+    } else {
+        (0.0, 0.0)
+    };
+    let e_entropy = electronic_entropy_correction(wfn, kt);
+    let total = e_electronic + e_coulomb + e_3rd + e_disp + e_aes + e_axc + e_entropy;
 
     if std::env::var("CTB_DEBUG_ENERGY").is_ok() {
         eprintln!(
-            "  [energy] nao={} e_el={:.8} e_coul={:.8} e_3rd={:.8}",
-            h0.nrows(),
+            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_3rd={:.16e} e_disp={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
+            iter,
+            total,
             e_electronic,
             e_coulomb,
-            e_3rd
+            e_3rd,
+            e_disp,
+            e_aes,
+            e_axc,
+            e_entropy
+        );
+        eprintln!(
+            "  [energy] iter={} nao={} total={:.8} e_el={:.8} e_coul={:.8} e_3rd={:.8} e_disp={:.8} e_aes={:.8} e_axc={:.8} e_ts={:.8}",
+            iter,
+            h0.nrows(),
+            total,
+            e_electronic,
+            e_coulomb,
+            e_3rd,
+            e_disp,
+            e_aes,
+            e_axc,
+            e_entropy
         );
         eprintln!(
             "  [energy] H0 diagonal: {:?}",
@@ -1743,7 +2786,215 @@ fn compute_scf_energy_fortran(
         );
     }
 
-    Ok(e_electronic + e_coulomb + e_3rd)
+    Ok(total)
+}
+
+fn electronic_entropy_correction(wfn: &Wavefunction, kt: f64) -> f64 {
+    if kt <= 0.0 {
+        return 0.0;
+    }
+
+    #[inline]
+    fn occ_log_term(occ: f64) -> f64 {
+        // Limit occ->0/1 is exactly zero and avoids log(0) instabilities.
+        if occ <= 1.0e-14 || occ >= 1.0 - 1.0e-14 {
+            0.0
+        } else {
+            occ * occ.ln() + (1.0 - occ) * (1.0 - occ).ln()
+        }
+    }
+
+    let mut sum = 0.0;
+    if wfn.nspin <= 1 {
+        if let Some(focc) = wfn.focc.first() {
+            for &f in focc.iter() {
+                let occ = (0.5 * f).clamp(0.0, 1.0);
+                // Restricted path corresponds to two identical spin channels.
+                sum += 2.0 * occ_log_term(occ);
+            }
+        }
+    } else {
+        for spin in 0..wfn.nspin.min(wfn.focc.len()) {
+            for &f in wfn.focc[spin].iter() {
+                let occ = f.clamp(0.0, 1.0);
+                sum += occ_log_term(occ);
+            }
+        }
+    }
+
+    sum * kt
+}
+
+fn add_gfn2_multipole_potential_terms(
+    wfn: &Wavefunction,
+    structure: &Structure,
+    cn: Option<&[f64]>,
+    potential: &mut Potential,
+) {
+    let ispin = 0usize;
+    let nat = structure
+        .natoms
+        .min(potential.vat.nrows())
+        .min(wfn.qat.get(ispin).map(|q| q.len()).unwrap_or(0));
+    if nat == 0 {
+        return;
+    }
+
+    let charges = gather_atomic_charges(wfn, nat, ispin);
+    let dipoles = gather_atomic_dipoles_fortran(wfn, nat, ispin);
+    let quadrupoles = gather_atomic_quadrupoles_fortran(wfn, nat, ispin);
+    let model = match TbliteMultipole::from_gfn2(structure, cn) {
+        Ok(model) => model,
+        Err(err) => {
+            if std::env::var("CTB_DEBUG_ENERGY").is_ok() {
+                eprintln!("  [multipole] failed to build tblite matrices for potential: {err}");
+            }
+            return;
+        }
+    };
+
+    let mut vat = vec![0.0_f64; nat];
+    let mut vdp = Array2::zeros((3, nat));
+    let mut vqp_fortran = Array2::zeros((6, nat));
+    model.accumulate_potential(
+        &charges,
+        &dipoles,
+        &quadrupoles,
+        &mut vat,
+        &mut vdp,
+        &mut vqp_fortran,
+    );
+
+    for iat in 0..nat {
+        potential.vat[[iat, ispin]] += vat[iat];
+        for ic in 0..3 {
+            potential.vdp[[ic, iat, ispin]] += vdp[[ic, iat]];
+        }
+        // Internal integral order is (xx, xy, xz, yy, yz, zz).
+        // tblite multipole kernels/matrices use (xx, xy, yy, xz, yz, zz).
+        potential.vqp[[0, iat, ispin]] += vqp_fortran[[0, iat]];
+        potential.vqp[[1, iat, ispin]] += vqp_fortran[[1, iat]];
+        potential.vqp[[2, iat, ispin]] += vqp_fortran[[3, iat]];
+        potential.vqp[[3, iat, ispin]] += vqp_fortran[[2, iat]];
+        potential.vqp[[4, iat, ispin]] += vqp_fortran[[4, iat]];
+        potential.vqp[[5, iat, ispin]] += vqp_fortran[[5, iat]];
+    }
+}
+
+fn compute_gfn2_multipole_energies(
+    wfn: &Wavefunction,
+    structure: &Structure,
+    cn: Option<&[f64]>,
+) -> (f64, f64) {
+    let ispin = 0usize;
+    let nat = structure
+        .natoms
+        .min(wfn.qat.get(ispin).map(|q| q.len()).unwrap_or(0));
+    if nat == 0 {
+        return (0.0, 0.0);
+    }
+
+    let charges = gather_atomic_charges(wfn, nat, ispin);
+    let dipoles = gather_atomic_dipoles_fortran(wfn, nat, ispin);
+    let quadrupoles = gather_atomic_quadrupoles_fortran(wfn, nat, ispin);
+    let model = match TbliteMultipole::from_gfn2(structure, cn) {
+        Ok(model) => model,
+        Err(err) => {
+            if std::env::var("CTB_DEBUG_ENERGY").is_ok() {
+                eprintln!("  [multipole] failed to build tblite matrices for energy: {err}");
+            }
+            return (0.0, 0.0);
+        }
+    };
+
+    model.energy_terms(&charges, &dipoles, &quadrupoles)
+}
+
+fn gather_atomic_charges(wfn: &Wavefunction, nat: usize, ispin: usize) -> Vec<f64> {
+    (0..nat)
+        .map(|iat| {
+            wfn.qat
+                .get(ispin)
+                .and_then(|q| q.get(iat))
+                .copied()
+                .unwrap_or(0.0)
+        })
+        .collect()
+}
+
+fn gather_atomic_dipoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> Array2<f64> {
+    let mut dpat = Array2::zeros((3, nat));
+    for iat in 0..nat {
+        dpat[[0, iat]] = wfn
+            .dpat
+            .get(ispin)
+            .and_then(|d| d.get((0, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        dpat[[1, iat]] = wfn
+            .dpat
+            .get(ispin)
+            .and_then(|d| d.get((1, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        dpat[[2, iat]] = wfn
+            .dpat
+            .get(ispin)
+            .and_then(|d| d.get((2, iat)))
+            .copied()
+            .unwrap_or(0.0);
+    }
+    dpat
+}
+
+fn gather_atomic_quadrupoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> Array2<f64> {
+    let mut qpat = Array2::zeros((6, nat));
+    for iat in 0..nat {
+        let q_xx = wfn
+            .qpat
+            .get(ispin)
+            .and_then(|q| q.get((0, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_xy = wfn
+            .qpat
+            .get(ispin)
+            .and_then(|q| q.get((1, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_xz = wfn
+            .qpat
+            .get(ispin)
+            .and_then(|q| q.get((2, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_yy = wfn
+            .qpat
+            .get(ispin)
+            .and_then(|q| q.get((3, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_yz = wfn
+            .qpat
+            .get(ispin)
+            .and_then(|q| q.get((4, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_zz = wfn
+            .qpat
+            .get(ispin)
+            .and_then(|q| q.get((5, iat)))
+            .copied()
+            .unwrap_or(0.0);
+
+        qpat[[0, iat]] = q_xx;
+        qpat[[1, iat]] = q_xy;
+        qpat[[2, iat]] = q_yy;
+        qpat[[3, iat]] = q_xz;
+        qpat[[4, iat]] = q_yz;
+        qpat[[5, iat]] = q_zz;
+    }
+    qpat
 }
 
 /// Compute third-order Coulomb energy: E_3 = 1/3 * sum_A Gamma_A * q_A^3
@@ -1757,6 +3008,40 @@ fn compute_third_order_energy(
         return 0.0;
     }
 
+    if hamiltonian.is_gfn2() {
+        let Some((hubbard_derivs, _)) =
+            gfn2_shell_hubbard_derivs(structure, basis, hamiltonian.mshell)
+        else {
+            return 0.0;
+        };
+
+        let mut energy = 0.0;
+        for iat in 0..structure.natoms {
+            let z = structure.elements[iat].atomic_number() as usize;
+            if z == 0 || z > hubbard_derivs.len() {
+                continue;
+            }
+
+            let is = basis.ish_at[iat];
+            let nsh = basis.nsh_at[iat].min(hamiltonian.mshell);
+            for local_ish in 0..nsh {
+                let ish = is + local_ish;
+                let gamma = hubbard_derivs[z - 1][local_ish];
+                if gamma.abs() < 1e-15 {
+                    continue;
+                }
+                let qsh = if !wfn.qsh.is_empty() && wfn.qsh[0].len() > ish {
+                    wfn.qsh[0][ish]
+                } else {
+                    0.0
+                };
+                energy += gamma * qsh.powi(3) / 3.0;
+            }
+        }
+        return energy;
+    }
+
+    // Legacy path for non-GFN2 models.
     let max_z = structure
         .elements
         .iter()
@@ -1770,7 +3055,6 @@ fn compute_third_order_energy(
     let mut energy = 0.0;
     for iat in 0..structure.natoms {
         let element = structure.elements[iat];
-        let z = element.atomic_number() as usize;
         let type_i = hamiltonian
             .element_map
             .iter()
@@ -1783,7 +3067,6 @@ fn compute_third_order_energy(
         let is = basis.ish_at[iat];
         let nsh = basis.nsh_at[iat].min(hamiltonian.mshell);
 
-        // Shell-resolved third-order: sum over shells
         for local_ish in 0..nsh {
             let ish = is + local_ish;
             let gamma = hamiltonian.kq2[[local_ish, type_i]];
@@ -1812,6 +3095,11 @@ fn build_fock_from_h0(
     structure: &Structure,
     basis: &BasisSet,
     integrals: &HamiltonianIntegrals,
+    coulomb: Option<&EffectiveCoulomb>,
+    shell_cache: Option<&mut ShellCoulombCache>,
+    cn: Option<&[f64]>,
+    dispersion: Option<&dyn DispersionType>,
+    dcache: Option<&mut ContainerCache>,
 ) -> Result<Array2<f64>> {
     let mut fock = h0.clone();
 
@@ -1833,7 +3121,22 @@ fn build_fock_from_h0(
             *dst = *src;
         }
     }
-    let potential = build_scc_potential(hamiltonian, &local_wfn, structure, basis);
+    let mut potential = build_scc_potential_with_coulomb(
+        hamiltonian,
+        &local_wfn,
+        structure,
+        basis,
+        coulomb,
+        shell_cache,
+        cn,
+    )?;
+    if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
+        let ctx = Context::default();
+        let disp_vat = dispersion.get_potential(&ctx, structure, dcache, &local_wfn)?;
+        for (iat, v) in disp_vat.iter().copied().enumerate().take(structure.natoms) {
+            potential.vat[[iat, 0]] += v;
+        }
+    }
     apply_density_dependent_potential(
         &mut fock,
         overlap,
@@ -1845,122 +3148,6 @@ fn build_fock_from_h0(
     );
 
     Ok(fock)
-}
-
-/// Update occupation numbers using Fermi-Dirac smearing
-///
-/// This function finds the Fermi level such that the sum of Fermi-Dirac
-/// occupations equals the number of electrons, then updates the
-/// occupation numbers in the wavefunction.
-fn update_fermi_occupation(wfn: &mut Wavefunction, temperature: f64) {
-    let kt = temperature;
-    if kt <= 0.0 {
-        // Zero temperature - use step function (already handled by initial guess)
-        return;
-    }
-
-    // Update for each spin channel
-    for ispin in 0..wfn.nspin {
-        let n_electrons = wfn.nel[ispin];
-        let energies = &wfn.emo[ispin];
-        let nao = energies.len();
-
-        if nao == 0 {
-            continue;
-        }
-
-        // In restricted (nspin=1) mode, each MO can host two electrons.
-        // For UHF (nspin=2), each spin-channel MO hosts one electron.
-        let occ_factor = if wfn.nspin == 1 { 2.0 } else { 1.0 };
-        let target = n_electrons / occ_factor;
-
-        // Find Fermi level using bisection method.
-        let fermi_level = find_fermi_level(energies, target, kt);
-
-        // Update occupation numbers
-        for i in 0..nao {
-            wfn.focc[ispin][i] = occ_factor * fermi_dirac(energies[i], fermi_level, kt);
-        }
-    }
-}
-
-/// Fermi-Dirac distribution function with overflow protection
-///
-/// f(e) = 1 / (1 + exp((e - mu) / kT))
-fn fermi_dirac(energy: f64, fermi_level: f64, kt: f64) -> f64 {
-    if kt <= 0.0 {
-        // Zero temperature - step function
-        if energy < fermi_level {
-            1.0
-        } else if energy > fermi_level {
-            0.0
-        } else {
-            0.5 // At the Fermi level
-        }
-    } else {
-        let x = (energy - fermi_level) / kt;
-
-        // Overflow protection for large positive x
-        if x > 500.0 {
-            0.0
-        // Underflow protection for large negative x
-        } else if x < -500.0 {
-            1.0
-        } else {
-            1.0 / (1.0 + x.exp())
-        }
-    }
-}
-
-/// Find the Fermi level such that sum of Fermi-Dirac occupations equals n_electrons
-///
-/// Uses the bisection method for robustness.
-fn find_fermi_level(energies: &ndarray::Array1<f64>, n_electrons: f64, kt: f64) -> f64 {
-    let nao = energies.len();
-    if nao == 0 || n_electrons <= 0.0 {
-        return 0.0;
-    }
-
-    // Sort energies to get bounds
-    let mut sorted_energies: Vec<f64> = energies.iter().cloned().collect();
-    sorted_energies.sort_by(|a, b| a.partial_cmp(b).unwrap());
-
-    let emin = sorted_energies[0] - 10.0 * kt - 1.0;
-    let emax = sorted_energies[nao - 1] + 10.0 * kt + 1.0;
-
-    let mut lower = emin;
-    let mut upper = emax;
-    let mut fermi = (lower + upper) / 2.0;
-
-    const TOL: f64 = 1e-10;
-    const MAX_ITER: usize = 1000;
-
-    for _ in 0..MAX_ITER {
-        let sum = sum_fd_occupations(energies, fermi, kt);
-        let diff = sum - n_electrons;
-
-        if diff.abs() < TOL {
-            break;
-        }
-
-        // Bisection
-        if diff > 0.0 {
-            // Too many electrons, raise Fermi level
-            upper = fermi;
-        } else {
-            // Too few electrons, lower Fermi level
-            lower = fermi;
-        }
-
-        fermi = (lower + upper) / 2.0;
-    }
-
-    fermi
-}
-
-/// Sum of Fermi-Dirac occupations for all orbitals
-fn sum_fd_occupations(energies: &ndarray::Array1<f64>, fermi: f64, kt: f64) -> f64 {
-    energies.iter().map(|&e| fermi_dirac(e, fermi, kt)).sum()
 }
 
 #[cfg(test)]
@@ -2083,6 +3270,147 @@ mod tests {
             }
             other => panic!("expected InvalidInput error, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn test_scf_default_initial_guess_is_fortran_sad() {
+        assert!(matches!(
+            ScfSettings::default().initial_guess,
+            InitialGuess::Sad
+        ));
+    }
+
+    #[test]
+    fn test_sad_initial_guess_keeps_neutral_step0_state_zero() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.758602, 0.0, 0.504284),
+                Point3::new(-0.758602, 0.0, 0.504284),
+            ],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+
+        let target_electrons = reference_electron_count(&h0, &basis, &structure);
+        let spin = validate_spin_occupation_model(&structure, target_electrons).unwrap();
+        let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
+
+        assert!(wfn.density[0].iter().all(|x| x.abs() < 1e-12));
+        assert!(wfn.qat[0].iter().all(|x| x.abs() < 1e-12));
+        assert!(wfn.qsh[0].iter().all(|x| x.abs() < 1e-12));
+        assert!(wfn.dpat[0].iter().all(|x| x.abs() < 1e-12));
+        assert!(wfn.qpat[0].iter().all(|x| x.abs() < 1e-12));
+
+        let mixed = pack_mixed_state(&wfn, &basis, structure.natoms, true);
+        assert!(mixed.iter().all(|x| x.abs() < 1e-12));
+    }
+
+    #[test]
+    fn test_sad_initial_guess_conserves_total_charge_and_shell_partition() {
+        let mut structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        structure.total_charge = 1.0;
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+
+        let target_electrons = reference_electron_count(&h0, &basis, &structure);
+        let spin = validate_spin_occupation_model(&structure, target_electrons).unwrap();
+        let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
+
+        let total_q: f64 = wfn.qat[0].iter().sum();
+        assert!((total_q - structure.total_charge).abs() < 1e-12);
+        assert!((wfn.qat[0][0] - 0.5).abs() < 1e-12);
+        assert!((wfn.qat[0][1] - 0.5).abs() < 1e-12);
+        assert_eq!(wfn.qsh[0].len(), basis.nsh());
+        assert!((wfn.qsh[0][basis.ish_at[0]] - 0.5).abs() < 1e-12);
+        assert!((wfn.qsh[0][basis.ish_at[1]] - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_refresh_total_charge_channels_matches_tblite_uhf_charge_magnetization() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        assert_eq!(
+            basis.nsh(),
+            2,
+            "expected one shell per H atom for this test"
+        );
+
+        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        wfn.initialize_occupation(2, 2);
+        wfn.n0sh = vec![1.0; basis.nsh()];
+        wfn.n0at = vec![1.0; structure.natoms];
+
+        let overlap = Array2::eye(basis.nao());
+        let ao0 = basis.iao_sh[basis.ish_at[0]];
+        let ao1 = basis.iao_sh[basis.ish_at[1]];
+        wfn.density[0][[ao0, ao0]] = 0.7;
+        wfn.density[0][[ao1, ao1]] = 0.2;
+        wfn.density[1][[ao0, ao0]] = 0.1;
+        wfn.density[1][[ao1, ao1]] = 0.4;
+
+        refresh_total_charge_channels(&mut wfn, &overlap, &basis);
+
+        assert!((wfn.qsh[0][0] - 0.2).abs() < 1.0e-12);
+        assert!((wfn.qsh[0][1] - 0.4).abs() < 1.0e-12);
+        assert!((wfn.qsh[1][0] + 0.6).abs() < 1.0e-12);
+        assert!((wfn.qsh[1][1] - 0.2).abs() < 1.0e-12);
+
+        assert!((wfn.qat[0][0] - 0.2).abs() < 1.0e-12);
+        assert!((wfn.qat[0][1] - 0.4).abs() < 1.0e-12);
+        assert!((wfn.qat[1][0] + 0.6).abs() < 1.0e-12);
+        assert!((wfn.qat[1][1] - 0.2).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_pack_unpack_mixed_state_roundtrips_all_spin_channels() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let nat = structure.natoms;
+
+        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        wfn.initialize_occupation(2, 2);
+        wfn.qsh[0] = Array1::from_vec(vec![0.2, 0.4]);
+        wfn.qsh[1] = Array1::from_vec(vec![-0.6, 0.2]);
+        wfn.dpat[0][[0, 0]] = 0.1;
+        wfn.dpat[0][[2, 1]] = 0.3;
+        wfn.dpat[1][[0, 0]] = -0.4;
+        wfn.dpat[1][[1, 1]] = 0.2;
+        wfn.qpat[0][[0, 0]] = 0.5;
+        wfn.qpat[0][[5, 1]] = -0.1;
+        wfn.qpat[1][[1, 0]] = -0.7;
+        wfn.qpat[1][[4, 1]] = 0.6;
+        recompute_atomic_charges_from_shell(&mut wfn, &basis);
+
+        let mixed = pack_mixed_state(&wfn, &basis, nat, true);
+        assert_eq!(mixed.len(), wfn.nspin * (basis.nsh() + 9 * nat));
+
+        let mut restored = Wavefunction::new(&basis, &structure).unwrap();
+        restored.initialize_occupation(2, 2);
+        unpack_mixed_state(&mut restored, &basis, nat, true, &mixed);
+
+        assert_eq!(restored.qsh[0], wfn.qsh[0]);
+        assert_eq!(restored.qsh[1], wfn.qsh[1]);
+        assert_eq!(restored.qat[0], wfn.qat[0]);
+        assert_eq!(restored.qat[1], wfn.qat[1]);
+        assert_eq!(restored.dpat[0], wfn.dpat[0]);
+        assert_eq!(restored.dpat[1], wfn.dpat[1]);
+        assert_eq!(restored.qpat[0], wfn.qpat[0]);
+        assert_eq!(restored.qpat[1], wfn.qpat[1]);
     }
 
     #[test]
@@ -2367,7 +3695,7 @@ mod tests {
         let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
         let structure = Structure::new(elements, positions).unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
         let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
 
         wfn.qat[0][0] = 0.3;
@@ -2376,208 +3704,52 @@ mod tests {
         wfn.qsh[0][1] = -0.3;
         wfn.dpat[0][(0, 1)] = 0.2;
 
-        // Force a non-zero third-order contribution for this focused coupling test.
-        h0.kq2[[0, 0]] = 0.5;
-
-        let pot = build_scc_potential(&h0, &wfn, &structure, &basis);
+        let pot = build_scc_potential(&h0, &wfn, &structure, &basis, None);
         let charge_only = crate::coulomb::charge::ChargeCoulomb::from_gfn2()
             .potential(&[0.3, -0.3], &structure.positions);
 
         assert!((pot.vat[[0, 0]] - charge_only[0]).abs() > 1e-6);
-        assert!(pot.vdp[[0, 0, 0]].abs() > 0.0);
         assert!(pot.vsh[[basis.ish_at[0], 0]].abs() > 0.0);
     }
 
-    // Fermi-Dirac occupation tests
     #[test]
-    fn test_fermi_dirac_function() {
-        // Test basic Fermi-Dirac distribution
-        let kt = 0.01; // Small temperature
+    fn test_compute_third_order_energy_gfn2_uses_shell_angular_mapping() {
+        // Mn shells are ordered (d, s, p), so this verifies shell->l mapping.
+        let structure =
+            Structure::new(vec![Element::Manganese], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
 
-        // Well below Fermi level (should be ~1)
-        let f1 = fermi_dirac(-0.1, 0.0, kt);
-        assert!(
-            f1 > 0.99,
-            "Expected occupation ~1 for energy well below Fermi level, got {}",
-            f1
-        );
-
-        // Well above Fermi level (should be ~0)
-        let f2 = fermi_dirac(0.1, 0.0, kt);
-        assert!(
-            f2 < 0.01,
-            "Expected occupation ~0 for energy well above Fermi level, got {}",
-            f2
-        );
-
-        // At Fermi level (should be 0.5)
-        let f3 = fermi_dirac(0.0, 0.0, kt);
-        assert!(
-            (f3 - 0.5).abs() < 1e-10,
-            "Expected occupation 0.5 at Fermi level, got {}",
-            f3
-        );
-    }
-
-    #[test]
-    fn test_fermi_dirac_overflow_protection() {
-        // Test overflow protection for large positive x
-        let f1 = fermi_dirac(1000.0, 0.0, 0.01);
-        assert_eq!(f1, 0.0, "Expected 0 for large positive energy difference");
-
-        // Test underflow protection for large negative x
-        let f2 = fermi_dirac(-1000.0, 0.0, 0.01);
-        assert_eq!(f2, 1.0, "Expected 1 for large negative energy difference");
-    }
-
-    #[test]
-    fn test_find_fermi_level() {
-        // Create a set of orbital energies
-        let energies = ndarray::Array1::from(vec![-1.0, -0.5, -0.2, 0.1, 0.5, 1.0]);
-        let kt = 0.01;
-
-        // Test for 2 electrons (should be between -0.5 and -0.2)
-        let n_electrons = 2.0;
-        let fermi = find_fermi_level(&energies, n_electrons, kt);
-        assert!(
-            fermi > -0.5 && fermi < 0.1,
-            "Fermi level should be between -0.5 and 0.1 for 2 electrons, got {}",
-            fermi
-        );
-
-        // Verify sum of occupations
-        let sum_occ: f64 = energies.iter().map(|&e| fermi_dirac(e, fermi, kt)).sum();
-        assert!(
-            (sum_occ - n_electrons).abs() < 1e-6,
-            "Sum of occupations should equal n_electrons, got {} vs {}",
-            sum_occ,
-            n_electrons
-        );
-    }
-
-    #[test]
-    fn test_find_fermi_level_degenerate() {
-        // Test with degenerate orbitals (same energy level)
-        let energies = ndarray::Array1::from(vec![-1.0, -0.5, -0.5, -0.5, 0.0, 0.5]);
-        let kt = 0.01;
-
-        // Test for 4 electrons (should partially fill the degenerate level)
-        let n_electrons = 4.0;
-        let fermi = find_fermi_level(&energies, n_electrons, kt);
-
-        // Sum of occupations should equal n_electrons
-        let sum_occ: f64 = energies.iter().map(|&e| fermi_dirac(e, fermi, kt)).sum();
-        assert!(
-            (sum_occ - n_electrons).abs() < 1e-6,
-            "Sum of occupations should equal n_electrons, got {} vs {}",
-            sum_occ,
-            n_electrons
-        );
-    }
-
-    #[test]
-    fn test_zero_temperature_limit() {
-        // At zero temperature, Fermi-Dirac becomes a step function
-        let energies = ndarray::Array1::from(vec![-1.0, -0.5, -0.2, 0.1, 0.5, 1.0]);
-        let kt = 1e-10; // Very small temperature
-
-        // For 4 electrons in this spinless occupation model, the first 4 orbitals are occupied.
-        let n_electrons = 4.0;
-        let fermi = find_fermi_level(&energies, n_electrons, kt);
-
-        // Check occupations
-        for (i, &e) in energies.iter().enumerate() {
-            let occ = fermi_dirac(e, fermi, kt);
-            if i < 4 {
-                assert!(
-                    occ > 0.999,
-                    "Orbital {} should be occupied, got occ = {}",
-                    i,
-                    occ
-                );
-            } else {
-                assert!(
-                    occ < 0.001,
-                    "Orbital {} should be unoccupied, got occ = {}",
-                    i,
-                    occ
-                );
-            }
+        wfn.qsh[0].fill(0.0);
+        let is = basis.ish_at[0];
+        let nsh = basis.nsh_at[0].min(h0.mshell);
+        for local_ish in 0..nsh {
+            wfn.qsh[0][is + local_ish] = 1.0 + local_ish as f64;
         }
-    }
 
-    #[test]
-    fn test_high_temperature_limit() {
-        // At very high temperature, all orbitals become equally occupied
-        let energies = ndarray::Array1::from(vec![-1.0, -0.5, 0.0, 0.5, 1.0]);
-        let kt = 100.0; // Very high temperature
+        let computed = compute_third_order_energy(&h0, &wfn, &structure, &basis);
+        let z = Element::Manganese.atomic_number() as usize;
+        let base = crate::xtb::gfn2_coulomb_data::GFN2_HUBBARD_DERIVS[z];
+        let ntypes = basis.nsh_id.len();
 
-        let n_electrons = 4.0;
-        let nao = energies.len() as f64;
-        let expected_occ = n_electrons / nao; // Equal occupation
-
-        let fermi = find_fermi_level(&energies, n_electrons, kt);
-
-        // Check that all occupations are approximately equal
-        for (i, &e) in energies.iter().enumerate() {
-            let occ = fermi_dirac(e, fermi, kt);
-            assert!(
-                (occ - expected_occ).abs() < 0.05,
-                "Orbital {} occupation {} should be close to expected {}",
-                i,
-                occ,
-                expected_occ
+        let mut expected = 0.0;
+        for local_ish in 0..nsh {
+            let ish = is + local_ish;
+            let shell_type = basis.sh2type[ish];
+            let idx = local_ish * ntypes + shell_type;
+            let l = basis.cgtos[idx][0].angular;
+            let l_idx = l.min(
+                crate::xtb::gfn2_coulomb_data::GFN2_SHELL_HUBBARD_DERIVS
+                    .len()
+                    .saturating_sub(1),
             );
-        }
-    }
-
-    #[test]
-    fn test_fermi_occupation_integration() {
-        // Integration test with a simple 4-orbital system
-        let energies = ndarray::Array1::from(vec![-2.0, -1.0, 0.0, 1.0, 2.0]);
-        let kt = 0.1;
-        let n_electrons = 4.0;
-
-        // Find Fermi level
-        let fermi = find_fermi_level(&energies, n_electrons, kt);
-
-        // Compute occupations
-        let mut occupations = Vec::new();
-        for &e in energies.iter() {
-            occupations.push(fermi_dirac(e, fermi, kt));
+            let shell_factor = crate::xtb::gfn2_coulomb_data::GFN2_SHELL_HUBBARD_DERIVS[l_idx];
+            let gamma = base * shell_factor;
+            let q = wfn.qsh[0][ish];
+            expected += gamma * q.powi(3) / 3.0;
         }
 
-        // Sum of occupations should equal n_electrons
-        let total: f64 = occupations.iter().sum();
-        assert!(
-            (total - n_electrons).abs() < 1e-10,
-            "Total occupation {} should equal n_electrons {}",
-            total,
-            n_electrons
-        );
-
-        // Occupations should decrease monotonically with energy
-        for i in 1..occupations.len() {
-            assert!(
-                occupations[i - 1] >= occupations[i],
-                "Occupations should decrease monotonically"
-            );
-        }
-
-        // Orbitals below Fermi level should be more than half occupied
-        // Orbitals above Fermi level should be less than half occupied
-        for (i, &e) in energies.iter().enumerate() {
-            if e < fermi {
-                assert!(
-                    occupations[i] > 0.5,
-                    "Orbital below Fermi level should be > 0.5 occupied"
-                );
-            } else if e > fermi {
-                assert!(
-                    occupations[i] < 0.5,
-                    "Orbital above Fermi level should be < 0.5 occupied"
-                );
-            }
-        }
+        assert!((computed - expected).abs() < 1.0e-12);
     }
 }
