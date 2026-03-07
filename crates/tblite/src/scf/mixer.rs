@@ -2,33 +2,210 @@ use crate::error::Result;
 use crate::lapack;
 use ndarray::{s, Array1, Array2};
 
-/// Mixer trait for SCF convergence acceleration
+/// Mixer trait for SCF convergence acceleration.
+///
+/// This mirrors tblite's mixer phase ordering:
+/// 1. `next()` prepares the next mixed iterate from the previously stored state
+/// 2. `get()` returns that mixed iterate to seed the current SCF cycle
+/// 3. `set()` stores the iterate used to build the current Fock matrix
+/// 4. `diff()` records the fresh post-diagonalization state and mixer residual
 pub trait Mixer {
-    /// Add a new density/potential vector to the mixer
-    fn add(&mut self, vector: &Array1<f64>, error: &Array1<f64>);
+    /// Advance the internal mixer state to the next iterate.
+    fn next(&mut self) -> Result<()>;
 
-    /// Get the mixed vector
-    fn get_mixed(&self) -> Array1<f64>;
+    /// Store the vector used as input for the current SCF cycle.
+    fn set(&mut self, vector: &Array1<f64>);
 
-    /// Get the DIIS error estimate
+    /// Store the fresh output state and residual against the stored input.
+    fn diff(&mut self, vector: &Array1<f64>);
+
+    /// Get the mixed vector prepared by `next()`.
+    fn get(&self) -> Array1<f64>;
+
+    /// Get the current mixer error estimate.
     fn get_error(&self) -> f64;
 
-    /// Reset the mixer
+    /// Reset the mixer state.
     fn reset(&mut self);
 }
 
-/// Pulay/DIIS mixer
+fn rms_norm(vector: &Array1<f64>) -> f64 {
+    if vector.is_empty() {
+        0.0
+    } else {
+        (vector.dot(vector) / vector.len() as f64).sqrt()
+    }
+}
+
+/// Modified Broyden mixer translated from tblite's `broyden.f90`.
+pub struct BroydenMixer {
+    ndim: usize,
+    memory: usize,
+    iter: usize,
+    damp: f64,
+    df: Array2<f64>,
+    u: Array2<f64>,
+    a: Array2<f64>,
+    dq: Array1<f64>,
+    dqlast: Array1<f64>,
+    qlast_in: Array1<f64>,
+    omega: Array1<f64>,
+    q_in: Array1<f64>,
+}
+
+impl BroydenMixer {
+    pub fn new(dim: usize, memory: usize, damping: f64) -> Self {
+        let memory = memory.max(1);
+        Self {
+            ndim: dim,
+            memory,
+            iter: 0,
+            damp: damping,
+            df: Array2::zeros((dim, memory)),
+            u: Array2::zeros((dim, memory)),
+            a: Array2::zeros((memory, memory)),
+            dq: Array1::zeros(dim),
+            dqlast: Array1::zeros(dim),
+            qlast_in: Array1::zeros(dim),
+            omega: Array1::zeros(memory),
+            q_in: Array1::zeros(dim),
+        }
+    }
+
+    fn update(&mut self) -> Result<()> {
+        const OMEGA0: f64 = 0.01;
+        const MINW: f64 = 1.0;
+        const MAXW: f64 = 100000.0;
+        const WFAC: f64 = 0.01;
+
+        let iter = self.iter;
+        if iter == 1 {
+            self.dqlast.assign(&self.dq);
+            self.qlast_in.assign(&self.q_in);
+            self.q_in = &self.q_in + &(self.damp * &self.dq);
+            return Ok(());
+        }
+
+        let itn = iter - 1;
+        let slot = (itn - 1) % self.memory;
+        let start = if itn > self.memory {
+            itn - self.memory + 1
+        } else {
+            1
+        };
+        let hist_len = self.memory.min(itn);
+
+        let dq_norm = self.dq.dot(&self.dq).sqrt();
+        let mut omega = if dq_norm > (WFAC / MAXW) {
+            WFAC / dq_norm
+        } else {
+            MAXW
+        };
+        if omega < MINW {
+            omega = MINW;
+        }
+        self.omega[slot] = omega;
+
+        let delta_df = &self.dq - &self.dqlast;
+        let mut inv = delta_df.dot(&delta_df).sqrt();
+        inv = inv.max(f64::EPSILON);
+        inv = 1.0 / inv;
+        for idx in 0..self.ndim {
+            self.df[[idx, slot]] = inv * delta_df[idx];
+        }
+
+        let mut beta = Array2::zeros((hist_len, hist_len));
+        let mut c = Array1::zeros(hist_len);
+
+        for j in start..=itn {
+            let i = (j - 1) % self.memory;
+            let df_i = self.df.column(i);
+            let df_slot = self.df.column(slot);
+            let a_is = df_i.dot(&df_slot);
+            self.a[[i, slot]] = a_is;
+            self.a[[slot, i]] = a_is;
+            c[i] = self.omega[i] * df_i.dot(&self.dq);
+        }
+
+        for j in start..=itn {
+            let i = (j - 1) % self.memory;
+            for row in 0..hist_len {
+                beta[[row, i]] = self.omega[row] * self.omega[i] * self.a[[row, i]];
+            }
+            beta[[i, i]] += OMEGA0 * OMEGA0;
+        }
+
+        let gamma = lapack::solve_linear(&beta, &c)?;
+
+        let q_before = self.q_in.clone();
+        let qlast = self.qlast_in.clone();
+        for idx in 0..self.ndim {
+            self.u[[idx, slot]] =
+                self.damp * self.df[[idx, slot]] + inv * (q_before[idx] - qlast[idx]);
+        }
+
+        self.dqlast.assign(&self.dq);
+        self.qlast_in.assign(&q_before);
+
+        self.q_in = &q_before + &(self.damp * &self.dq);
+        for j in start..=itn {
+            let i = (j - 1) % self.memory;
+            let coeff = self.omega[i] * gamma[i];
+            for idx in 0..self.ndim {
+                self.q_in[idx] -= coeff * self.u[[idx, i]];
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl Mixer for BroydenMixer {
+    fn next(&mut self) -> Result<()> {
+        self.iter += 1;
+        self.update()
+    }
+
+    fn set(&mut self, vector: &Array1<f64>) {
+        debug_assert_eq!(vector.len(), self.ndim);
+        self.q_in.assign(vector);
+    }
+
+    fn diff(&mut self, vector: &Array1<f64>) {
+        debug_assert_eq!(vector.len(), self.ndim);
+        self.dq = vector - &self.q_in;
+    }
+
+    fn get(&self) -> Array1<f64> {
+        self.q_in.clone()
+    }
+
+    fn get_error(&self) -> f64 {
+        rms_norm(&self.dq)
+    }
+
+    fn reset(&mut self) {
+        self.iter = 0;
+        self.df.fill(0.0);
+        self.u.fill(0.0);
+        self.a.fill(0.0);
+        self.dq.fill(0.0);
+        self.dqlast.fill(0.0);
+        self.qlast_in.fill(0.0);
+        self.omega.fill(0.0);
+        self.q_in.fill(0.0);
+    }
+}
+
+/// Pulay/DIIS mixer.
 pub struct PulayMixer {
-    /// Maximum number of vectors to keep
     max_vectors: usize,
-    /// Storage of previous vectors (densities or potentials)
     vectors: Vec<Array1<f64>>,
-    /// Storage of error vectors
     errors: Vec<Array1<f64>>,
-    /// Damping factor (0 = no damping, 1 = full new vector)
     damping: f64,
-    /// Mixed vector (output)
     mixed: Array1<f64>,
+    current_input: Array1<f64>,
+    latest_error: Array1<f64>,
 }
 
 impl PulayMixer {
@@ -39,183 +216,195 @@ impl PulayMixer {
             errors: Vec::with_capacity(max_vectors),
             damping,
             mixed: Array1::zeros(dim),
+            current_input: Array1::zeros(dim),
+            latest_error: Array1::zeros(dim),
         }
     }
 
-    /// Solve DIIS equations to find optimal mixing coefficients
     fn solve_diis_coefficients(&self) -> Result<Array1<f64>> {
         let n = self.errors.len();
-
-        // Build DIIS matrix B where B_ij = <e_i | e_j>
         let mut b = Array2::zeros((n + 1, n + 1));
         for i in 0..n {
             for j in 0..n {
                 b[[i, j]] = self.errors[i].dot(&self.errors[j]);
             }
         }
-
-        // Add constraint sum(c_i) = 1
         for i in 0..n {
             b[[i, n]] = 1.0;
             b[[n, i]] = 1.0;
         }
-        b[[n, n]] = 0.0;
 
-        // Build RHS vector
         let mut rhs = Array1::zeros(n + 1);
         rhs[n] = 1.0;
-
-        // Solve linear system B * c = rhs
         let coeffs = lapack::solve_linear(&b, &rhs)?;
-
-        // Return only the first n coefficients (exclude Lagrange multiplier)
         Ok(coeffs.slice(s![..n]).to_owned())
     }
 }
 
 impl Mixer for PulayMixer {
-    fn add(&mut self, vector: &Array1<f64>, error: &Array1<f64>) {
-        // If storage is full, remove oldest vector
+    fn next(&mut self) -> Result<()> {
+        if self.vectors.is_empty() {
+            self.mixed.fill(0.0);
+            return Ok(());
+        }
+
+        if self.vectors.len() >= 2 {
+            match self.solve_diis_coefficients() {
+                Ok(coeffs) => {
+                    self.mixed.fill(0.0);
+                    for (i, c) in coeffs.iter().enumerate() {
+                        self.mixed = &self.mixed + &(*c * &self.vectors[i]);
+                    }
+                }
+                Err(_) => {
+                    self.mixed.assign(self.vectors.last().expect("non-empty vectors"));
+                }
+            }
+        } else {
+            self.mixed.assign(self.vectors.last().expect("non-empty vectors"));
+        }
+        Ok(())
+    }
+
+    fn set(&mut self, vector: &Array1<f64>) {
+        debug_assert_eq!(vector.len(), self.current_input.len());
+        self.current_input.assign(vector);
+    }
+
+    fn diff(&mut self, vector: &Array1<f64>) {
+        debug_assert_eq!(vector.len(), self.current_input.len());
+        self.latest_error = vector - &self.current_input;
+
         if self.vectors.len() >= self.max_vectors {
             self.vectors.remove(0);
             self.errors.remove(0);
         }
 
-        // Fortran Broyden first step updates as q <- q + alpha*dq.
-        // Here vector is q_new and error is dq = q_new - q_old, so:
-        // q_old + alpha*dq = q_new - (1-alpha)*dq.
         let damped_vector = if self.damping < 1.0 {
-            vector - (1.0 - self.damping) * error
+            &self.current_input + &(self.damping * &self.latest_error)
         } else {
             vector.clone()
         };
-
         self.vectors.push(damped_vector);
-        self.errors.push(error.clone());
-
-        // Update mixed vector using DIIS
-        if self.vectors.len() >= 2 {
-            match self.solve_diis_coefficients() {
-                Ok(coeffs) => {
-                    self.mixed = Array1::zeros(self.mixed.len());
-                    for (i, c) in coeffs.iter().enumerate() {
-                        self.mixed = self.mixed.clone() + *c * &self.vectors[i];
-                    }
-                }
-                Err(_) => {
-                    // Fall back to simple mixing if DIIS fails
-                    self.mixed = self.vectors[self.vectors.len() - 1].clone();
-                }
-            }
-        } else {
-            self.mixed = self.vectors[0].clone();
-        }
+        self.errors.push(self.latest_error.clone());
     }
 
-    fn get_mixed(&self) -> Array1<f64> {
+    fn get(&self) -> Array1<f64> {
         self.mixed.clone()
     }
 
     fn get_error(&self) -> f64 {
-        if self.errors.is_empty() {
-            return 0.0;
-        }
-        // Return RMS norm of most recent error vector
-        let latest = &self.errors[self.errors.len() - 1];
-        (latest.dot(latest) / latest.len() as f64).sqrt()
+        rms_norm(&self.latest_error)
     }
 
     fn reset(&mut self) {
         self.vectors.clear();
         self.errors.clear();
         self.mixed.fill(0.0);
+        self.current_input.fill(0.0);
+        self.latest_error.fill(0.0);
     }
 }
 
-/// Simple linear mixer (for comparison/debugging)
+/// Simple linear mixer.
 pub struct LinearMixer {
     alpha: f64,
-    previous: Array1<f64>,
-    initialized: bool,
+    mixed: Array1<f64>,
+    current_input: Array1<f64>,
+    latest_error: Array1<f64>,
 }
 
 impl LinearMixer {
     pub fn new(dim: usize, alpha: f64) -> Self {
         Self {
             alpha,
-            previous: Array1::zeros(dim),
-            initialized: false,
+            mixed: Array1::zeros(dim),
+            current_input: Array1::zeros(dim),
+            latest_error: Array1::zeros(dim),
         }
     }
 }
 
 impl Mixer for LinearMixer {
-    fn add(&mut self, vector: &Array1<f64>, _error: &Array1<f64>) {
-        if !self.initialized {
-            self.previous = vector.clone();
-            self.initialized = true;
-            return;
-        }
-
-        self.previous = (1.0 - self.alpha) * &self.previous + self.alpha * vector;
+    fn next(&mut self) -> Result<()> {
+        self.mixed = &self.current_input + &(self.alpha * &self.latest_error);
+        Ok(())
     }
 
-    fn get_mixed(&self) -> Array1<f64> {
-        self.previous.clone()
+    fn set(&mut self, vector: &Array1<f64>) {
+        debug_assert_eq!(vector.len(), self.current_input.len());
+        self.current_input.assign(vector);
+    }
+
+    fn diff(&mut self, vector: &Array1<f64>) {
+        debug_assert_eq!(vector.len(), self.current_input.len());
+        self.latest_error = vector - &self.current_input;
+    }
+
+    fn get(&self) -> Array1<f64> {
+        self.mixed.clone()
     }
 
     fn get_error(&self) -> f64 {
-        0.0
+        rms_norm(&self.latest_error)
     }
 
     fn reset(&mut self) {
-        self.previous.fill(0.0);
-        self.initialized = false;
+        self.mixed.fill(0.0);
+        self.current_input.fill(0.0);
+        self.latest_error.fill(0.0);
     }
 }
 
-/// Solve linear system A * x = b
 #[cfg(test)]
 mod tests {
     use super::*;
     use ndarray::array;
 
     #[test]
-    fn test_pulay_mixer() {
-        let dim = 2;
-        let mut mixer = PulayMixer::new(dim, 3, 0.0);
+    fn test_broyden_first_step_matches_fortran_damping_form() {
+        let mut mixer = BroydenMixer::new(2, 8, 0.4);
+        let q_in = array![0.5, 0.3];
+        let q_out = array![1.0, 0.5];
 
-        // Simple convergence test
-        let v1 = array![1.0, 0.0];
-        let e1 = array![0.5, 0.1];
-        mixer.add(&v1, &e1);
+        mixer.set(&q_in);
+        mixer.diff(&q_out);
+        mixer.next().unwrap();
 
-        let v2 = array![1.1, 0.1];
-        let e2 = array![0.3, 0.05];
-        mixer.add(&v2, &e2);
+        let mixed = mixer.get();
+        let expected = &q_in + &(0.4 * (&q_out - &q_in));
+        assert!((mixed[0] - expected[0]).abs() < 1e-12);
+        assert!((mixed[1] - expected[1]).abs() < 1e-12);
+        assert!((mixer.get_error() - rms_norm(&(&q_out - &q_in))).abs() < 1e-12);
+    }
 
-        let v3 = array![1.05, 0.05];
-        let e3 = array![0.1, 0.02];
-        mixer.add(&v3, &e3);
+    #[test]
+    fn test_linear_mixer_phase_order() {
+        let mut mixer = LinearMixer::new(2, 0.5);
+        let q_in = array![1.0, 0.0];
+        let q_out = array![2.0, 0.2];
 
-        let mixed = mixer.get_mixed();
-        assert_eq!(mixed.len(), dim);
+        mixer.set(&q_in);
+        mixer.diff(&q_out);
+        mixer.next().unwrap();
 
-        let error = mixer.get_error();
-        assert!(error > 0.0);
+        let mixed = mixer.get();
+        assert!((mixed[0] - 1.5).abs() < 1e-12);
+        assert!((mixed[1] - 0.1).abs() < 1e-12);
     }
 
     #[test]
     fn test_pulay_first_step_matches_broyden_damping_form() {
         let mut mixer = PulayMixer::new(2, 4, 0.4);
-        let q_new = array![1.0, 0.5];
-        let dq = array![0.5, 0.2];
+        let q_in = array![0.5, 0.3];
+        let q_out = array![1.0, 0.5];
 
-        mixer.add(&q_new, &dq);
-        let mixed = mixer.get_mixed();
+        mixer.set(&q_in);
+        mixer.diff(&q_out);
+        mixer.next().unwrap();
 
-        // q_old + alpha*dq with q_old = q_new - dq
-        let expected = &q_new - 0.6 * &dq;
+        let mixed = mixer.get();
+        let expected = &q_in + &(0.4 * (&q_out - &q_in));
         assert!((mixed[0] - expected[0]).abs() < 1e-12);
         assert!((mixed[1] - expected[1]).abs() < 1e-12);
     }
@@ -223,51 +412,38 @@ mod tests {
     #[test]
     fn test_pulay_mixer_respects_history_limit() {
         let mut mixer = PulayMixer::new(2, 2, 0.3);
-        let v1 = array![0.0, 0.0];
-        let e1 = array![0.1, 0.1];
-        let v2 = array![1.0, 0.0];
-        let e2 = array![0.05, 0.05];
-        let v3 = array![1.2, 0.1];
-        let e3 = array![0.01, 0.02];
+        let q0 = array![0.0, 0.0];
+        let q1 = array![0.1, 0.1];
+        let q2 = array![1.0, 0.0];
+        let q3 = array![1.2, 0.1];
 
-        mixer.add(&v1, &e1);
-        mixer.add(&v2, &e2);
-        mixer.add(&v3, &e3);
+        mixer.set(&q0);
+        mixer.diff(&q1);
+        mixer.next().unwrap();
+
+        mixer.set(&mixer.get());
+        mixer.diff(&q2);
+        mixer.next().unwrap();
+
+        mixer.set(&mixer.get());
+        mixer.diff(&q3);
 
         assert_eq!(mixer.vectors.len(), 2);
         assert_eq!(mixer.errors.len(), 2);
     }
 
     #[test]
-    fn test_linear_mixer() {
-        let dim = 2;
-        let mut mixer = LinearMixer::new(dim, 0.5);
-
-        let v1 = array![1.0, 0.0];
-        let e1 = array![0.5, 0.1];
-        mixer.add(&v1, &e1);
-        let _mixed1 = mixer.get_mixed();
-
-        let v2 = array![2.0, 0.0];
-        let e2 = array![0.3, 0.05];
-        mixer.add(&v2, &e2);
-        let mixed2 = mixer.get_mixed();
-
-        // Should be average of previous and new
-        assert!((mixed2[0] - 1.5).abs() < 1e-10);
-        assert!((mixed2[1] - 0.0).abs() < 1e-10);
-    }
-
-    #[test]
     fn test_mixer_reset() {
-        let dim = 2;
-        let mut mixer = PulayMixer::new(dim, 3, 0.0);
-
-        let v1 = array![1.0, 0.0];
-        let e1 = array![0.5, 0.1];
-        mixer.add(&v1, &e1);
-
+        let mut mixer = BroydenMixer::new(2, 4, 0.4);
+        let q_in = array![0.5, 0.3];
+        let q_out = array![1.0, 0.5];
+        mixer.set(&q_in);
+        mixer.diff(&q_out);
+        mixer.next().unwrap();
         mixer.reset();
-        assert!(mixer.get_error() == 0.0);
+
+        assert_eq!(mixer.iter, 0);
+        assert_eq!(mixer.get_error(), 0.0);
+        assert!(mixer.get().iter().all(|v| v.abs() < 1e-12));
     }
 }

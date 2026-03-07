@@ -15,6 +15,6 @@ pub use info::ScfInfo;
 pub use iterator::{
     build_integral_bundle_for_structure, build_scc_potential, scf_iterate, ScfResult, ScfSettings,
 };
-pub use mixer::{LinearMixer, Mixer, PulayMixer};
+pub use mixer::{BroydenMixer, LinearMixer, Mixer, PulayMixer};
 pub use potential::Potential;
 pub use solver::{check_orthonormality, solve_generalized_eigenvalue};

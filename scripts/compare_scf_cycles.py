@@ -236,6 +236,17 @@ def rebuild_fortran(build_dir: Path) -> None:
     raise RuntimeError(f"do not know how to rebuild {build_dir}")
 
 
+def parse_debug_number(value: str) -> float:
+    normalized = value.replace("D", "E").replace("d", "e")
+    try:
+        return float(normalized)
+    except ValueError:
+        match = re.match(r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+))([+-]\d+)$", normalized)
+        if match:
+            return float(f"{match.group(1)}e{match.group(2)}")
+        raise
+
+
 def read_keyed_debug(path: Path, prefix: str) -> Dict[int, Dict[str, float]]:
     result: Dict[int, Dict[str, float]] = {}
     pattern = re.compile(r"([A-Za-z0-9_]+)=\s*([^\s]+)")
@@ -250,9 +261,9 @@ def read_keyed_debug(path: Path, prefix: str) -> Dict[int, Dict[str, float]]:
                 if key == "iter":
                     fields[key] = int(value)
                 else:
-                    fields[key] = float(value)
+                    fields[key] = parse_debug_number(value)
             except ValueError as exc:
-                raise RuntimeError(f"failed to parse token '{token}' in line: {line}") from exc
+                raise RuntimeError(f"failed to parse token '{value}' in line: {line}") from exc
         if "iter" not in fields:
             raise RuntimeError(f"missing iter field in line: {line}")
         iter_idx = int(fields.pop("iter"))
@@ -277,7 +288,7 @@ def read_state_debug(path: Path, prefix: str, phase: str) -> Dict[int, Dict[str,
             elif key == "phase":
                 phase_value = value
             else:
-                fields[key] = float(value)
+                fields[key] = parse_debug_number(value)
         if iter_idx is None:
             raise RuntimeError(f"missing iter field in line: {line}")
         if phase_value != phase:

@@ -258,6 +258,52 @@
       - `vdp_norm` diff `+4.37e-06`
       - `vqp_norm` diff `+1.31e-06`
     - Conclusion: the remaining TiO2 `after_hamiltonian` residual is not yet proven to be a pure `h0.rs` derivative bug; upstream SCF-state / potential drift is still part of the input to that stage.
+- Done: aligned the Rust SCF exit-state and final-potential semantics with tblite, following the reviewer diagnosis.
+  - Replaced the xTB default SCF mixer with a tblite-style modified Broyden implementation:
+    - Rust now has `MixerSettings::Broyden { memory, damping }` in `crates/tblite/src/scf/iterator.rs`.
+    - The mixer trait was reshaped to the tblite phase order in `crates/tblite/src/scf/mixer.rs`: `next -> get -> set -> diff -> get_error`.
+    - The xTB single-point path now uses `Broyden { memory: accuracy.max_iterations, damping: xtb_calc.mixer_damping }` in `crates/tblite/src/xtb/singlepoint.rs`.
+  - Fixed the SCF return-state bug:
+    - Rust no longer overwrites the converged `Wavefunction` with the mixed-next state before returning from `scf_iterate_with_coulomb_model`.
+    - The returned `wavefunction.qsh/dpat/qpat` now remain the raw current-cycle post-density values, matching tblite semantics.
+  - Fixed the post-SCF potential-rebuild mismatch:
+    - `ScfResult` now carries `final_potential`.
+    - `build_fock_from_h0` returns the exact `Potential` object used for the last SCF-cycle Fock.
+    - `compute_final_derivatives` now consumes that cached `final_potential` instead of rebuilding SCC/multipole channels from the returned `Wavefunction`.
+  - Also fixed a Fortran-debug parsing issue in `scripts/compare_scf_cycles.py` so omitted-`E` exponents like `4.0333151127286875-114` are handled correctly.
+  - Effect on cycle parity:
+    - `BF3` is now SCF-clean to the current probe tolerance:
+      - final total delta `-2.305e-09 Ha`
+      - no state, reduced-projector, or AO-projector divergences above `1e-9`
+    - `TiO2` improved materially but is not yet exact:
+      - final total delta `+4.3348624245709289e-08 Ha`
+      - first state divergence at `iter=1`: `qsh_norm = +4.101644890397e-08`
+      - first reduced-projector divergence at `iter=1`: `p11 = -8.277337260054e-09`
+      - first AO-projector divergence at `iter=1`: `fro = +1.892109668944e-08`
+    - This is a real improvement from the earlier `TiO2` `qsh_norm` drift at about `1.3e-07`, but it does not eliminate the remaining periodic residual.
+- Update: final-property parity after the Broyden/final-potential alignment.
+  - Re-ran `app/src/bin/parity_properties.rs` against `tblite run --json --grad` on:
+    - `tests/parity_systems/BF3.xyz`
+    - `tests/parity_systems/TiO2_rutile.poscar`
+  - New results:
+    - `BF3`
+      - final energy delta: `-2.3045743091643089e-09 Ha`
+      - gradient delta Frobenius norm: `2.4809103853510478e-09`
+      - virial/stress delta Frobenius norm: `7.4644628761147630e-09`
+      - Conclusion: `BF3` final energy, gradient, and stress are now effectively clean.
+    - `TiO2`
+      - final energy delta: `+4.3348624245709289e-08 Ha`
+      - gradient delta Frobenius norm: `1.1237896570299330e-05`
+      - virial/stress delta Frobenius norm: `1.2851589686939569e-03`
+      - Conclusion: `TiO2` improved only modestly in the final derivative path; the remaining periodic stress mismatch is still real.
+  - Updated H0-input probe on `TiO2` after those SCF-semantic fixes:
+    - `pmat_norm` diff `+2.4976998247439042e-08`
+    - `xmat_norm` diff `+1.7596158574662013e-07`
+    - `vao_norm` diff `-1.2873705124150092e-07`
+    - `vdp_norm` diff `-2.5065980679972455e-09`
+    - `vqp_norm` diff `-1.1263909166503439e-08`
+  - These are much smaller than the previous `1e-6` to `1e-5` H0-input deltas, so the reviewer’s diagnosis was correct: Pulay/final-state/final-potential semantics were part of the remaining force/stress problem.
+  - However, the `TiO2` H0 inputs are still not fully identical, so do not yet reopen `get_hamiltonian_gradient` as the sole remaining bug. The next target should start from the remaining periodic SCF-state / final-potential drift, not from a fresh Hamiltonian-derivative rewrite.
   - Do not reopen:
     - D4 non-SCF ATM theory for TiO2/BF3
     - post-SCF D4 pair-self-image omission in `get_dispersion2_derivs`
