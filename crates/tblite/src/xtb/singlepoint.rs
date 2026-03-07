@@ -6,20 +6,21 @@ use crate::basis::BasisSet;
 use crate::calculator::Calculator;
 use crate::container::ContainerCache;
 use crate::context::Context;
-use crate::ncoord::{Gfn1NCoord, Gfn2NCoord};
-use crate::coulomb::{shell_coulomb_gradient_sigma, TbliteMultipole};
+use crate::coulomb::{shell_coulomb_gradient_sigma, Multipole};
 use crate::error::{Error, Result};
+use crate::ncoord::{Gfn1NCoord, Gfn2NCoord};
 use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
 use crate::scf::iterator::{
-    build_integral_bundle_for_structure, scf_iterate_with_coulomb_model, InitialGuess,
-    MixerSettings,
+    scf_iterate_with_coulomb_model, InitialGuess, MixerSettings,
 };
 use crate::scf::potential::Potential;
 use crate::solvation::{Cm5Correction, SolvationModel, Solvent};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
-use crate::xtb::h0::HamiltonianGradientResult;
+use crate::xtb::h0::{
+    build_hamiltonian_derivative_context, HamiltonianGradientResult,
+};
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
@@ -111,7 +112,8 @@ pub fn xtb_singlepoint(
     // 6. Optionally compute gradient and stress.
     // Fortran path computes these together in post-SCF when both outputs are requested.
     let (gradient, stress) = if accuracy.compute_gradient {
-        let derivs = compute_final_derivatives(mol, calc, wfn, &scf_result.final_potential)?;
+        let derivs =
+            compute_final_derivatives(mol, calc, wfn, &scf_result.final_potential, &accuracy)?;
         (Some(derivs.gradient), Some(derivs.sigma))
     } else {
         (None, None)
@@ -378,7 +380,14 @@ fn compute_gradient(
     wfn: &Wavefunction,
 ) -> Result<ndarray::Array2<Real>> {
     let potential = zero_final_potential(mol, calc, wfn)?;
-    Ok(compute_final_derivatives(mol, calc, wfn, &potential)?.gradient)
+    Ok(compute_final_derivatives(
+        mol,
+        calc,
+        wfn,
+        &potential,
+        &AccuracySettings::default(),
+    )?
+    .gradient)
 }
 
 #[derive(Debug)]
@@ -417,6 +426,7 @@ fn compute_final_derivatives(
     calc: &dyn Calculator,
     wfn: &Wavefunction,
     final_potential: &Potential,
+    accuracy: &AccuracySettings,
 ) -> Result<FinalDerivativeResult> {
     let xtb_calc = calc
         .as_any()
@@ -447,9 +457,10 @@ fn compute_final_derivatives(
         debug_print_sigma_snapshot("halogen", &sigma);
     }
 
-    let (classical_disp_grad, classical_disp_sigma) = xtb_calc
-        .dispersion
-        .get_engrad_nonsc_sigma(&ctx, mol, &mut dcache)?;
+    let (classical_disp_grad, classical_disp_sigma) =
+        xtb_calc
+            .dispersion
+            .get_engrad_nonsc_sigma(&ctx, mol, &mut dcache)?;
     gradient += &classical_disp_grad;
     sigma += &classical_disp_sigma;
     debug_print_gradient_snapshot("dispersion", &gradient);
@@ -470,7 +481,7 @@ fn compute_final_derivatives(
             if nat > 0 {
                 let dipoles = gather_atomic_dipoles_fortran(wfn, nat, 0);
                 let quadrupoles = gather_atomic_quadrupoles_fortran(wfn, nat, 0);
-                let model = TbliteMultipole::from_gfn2(mol, cn_slice)?;
+                let model = Multipole::from_gfn2(mol, cn_slice)?;
                 let (mp_grad, mp_sigma) = model.gradient_sigma(
                     mol,
                     charges.as_slice().unwrap_or(&[]),
@@ -502,9 +513,10 @@ fn compute_final_derivatives(
     debug_print_gradient_snapshot("after_coulomb", &gradient);
     debug_print_sigma_snapshot("after_coulomb", &sigma);
 
-    let (disp_grad, disp_sigma) = xtb_calc
-        .dispersion
-        .get_gradient_sigma(&ctx, mol, &mut dcache, wfn)?;
+    let (disp_grad, disp_sigma) =
+        xtb_calc
+            .dispersion
+            .get_gradient_sigma(&ctx, mol, &mut dcache, wfn)?;
     gradient += &disp_grad;
     sigma += &disp_sigma;
     debug_print_gradient_snapshot("after_dispersion", &gradient);
@@ -517,17 +529,21 @@ fn compute_final_derivatives(
         || wfn.xmat.iter().any(|x| x.iter().any(|&v| v.abs() > 1e-10));
 
     if has_proper_wfn {
-        let integrals = build_integral_bundle_for_structure(&xtb_calc.basis, mol)?;
         let (shell_selfenergy, dsedcn) =
             build_shell_cn_hamiltonian_terms(&xtb_calc.h0, mol, &xtb_calc.basis, cn_slice)?;
-        debug_print_h0_density_inputs_if_requested(wfn, final_potential);
+        let deriv_context =
+            build_hamiltonian_derivative_context(mol, &xtb_calc.basis, accuracy.integral_cutoff)?;
+        let (pmat_cm, xmat_cm, potential_cm) =
+            build_h0_derivative_inputs(mol, &xtb_calc.basis, wfn, final_potential);
+        debug_print_h0_density_inputs_if_requested(&pmat_cm, &xmat_cm, &potential_cm);
 
         let hamil_grad_result: HamiltonianGradientResult = xtb_calc.h0.get_hamiltonian_gradient(
             mol,
+            &deriv_context,
             &xtb_calc.basis,
-            &integrals.overlap,
-            wfn,
-            final_potential,
+            &pmat_cm,
+            &xmat_cm,
+            &potential_cm,
             &shell_selfenergy,
             &dsedcn,
         )?;
@@ -593,7 +609,14 @@ fn compute_stress(
     wfn: &Wavefunction,
 ) -> Result<ndarray::Array2<Real>> {
     let potential = zero_final_potential(mol, calc, wfn)?;
-    Ok(compute_final_derivatives(mol, calc, wfn, &potential)?.sigma)
+    Ok(compute_final_derivatives(
+        mol,
+        calc,
+        wfn,
+        &potential,
+        &AccuracySettings::default(),
+    )?
+    .sigma)
 }
 
 fn compute_repulsion_engrad_sigma(
@@ -620,6 +643,74 @@ fn compute_coordination_derivatives(
         }
         _ => None,
     }
+}
+
+fn compute_weighted_density_channels(wfn: &Wavefunction) -> Vec<Array2<Real>> {
+    let mut xmat = Vec::with_capacity(wfn.coeff.len());
+    for ((coeff, occ), emo) in wfn.coeff.iter().zip(&wfn.focc).zip(&wfn.emo) {
+        let nao = coeff.nrows();
+        let mut diag_fe = Array1::zeros(nao);
+        for i in 0..nao {
+            diag_fe[i] = occ[i] * emo[i];
+        }
+        let diag_fe_mat = Array2::from_diag(&diag_fe);
+        xmat.push(coeff.dot(&diag_fe_mat).dot(&coeff.t()));
+    }
+    xmat
+}
+
+fn updown_channels_to_charge_magnet(channels: &mut [Array2<Real>]) {
+    if channels.len() != 2 {
+        return;
+    }
+    let up = channels[0].clone();
+    let down = channels[1].clone();
+    channels[0] = &up + &down;
+    channels[1] = &up - &down;
+}
+
+fn resize_potential_channels(
+    mol: &Structure,
+    basis: &BasisSet,
+    potential: &Potential,
+    nspin: usize,
+) -> Potential {
+    if potential.nspin == nspin {
+        return potential.clone();
+    }
+
+    let mut resized = Potential::new(mol, basis, nspin, potential.grad);
+    let ncopy = potential.nspin.min(nspin);
+    for spin in 0..ncopy {
+        resized.vat.column_mut(spin).assign(&potential.vat.column(spin));
+        resized.vsh.column_mut(spin).assign(&potential.vsh.column(spin));
+        resized.vao.column_mut(spin).assign(&potential.vao.column(spin));
+        resized
+            .vdp
+            .slice_mut(ndarray::s![.., .., spin])
+            .assign(&potential.vdp.slice(ndarray::s![.., .., spin]));
+        resized
+            .vqp
+            .slice_mut(ndarray::s![.., .., spin])
+            .assign(&potential.vqp.slice(ndarray::s![.., .., spin]));
+    }
+    resized
+}
+
+fn build_h0_derivative_inputs(
+    mol: &Structure,
+    basis: &BasisSet,
+    wfn: &Wavefunction,
+    final_potential: &Potential,
+) -> (Vec<Array2<Real>>, Vec<Array2<Real>>, Potential) {
+    let mut pmat = wfn.density.clone();
+    let mut xmat = compute_weighted_density_channels(wfn);
+    if wfn.nspin == 2 {
+        updown_channels_to_charge_magnet(&mut pmat);
+        updown_channels_to_charge_magnet(&mut xmat);
+    }
+    let potential = resize_potential_channels(mol, basis, final_potential, wfn.nspin.max(1));
+    (pmat, xmat, potential)
 }
 
 fn build_shell_cn_hamiltonian_terms(
@@ -713,11 +804,7 @@ fn gather_atomic_dipoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -
     dpat
 }
 
-fn gather_atomic_quadrupoles_fortran(
-    wfn: &Wavefunction,
-    nat: usize,
-    ispin: usize,
-) -> Array2<Real> {
+fn gather_atomic_quadrupoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> Array2<Real> {
     let mut qpat = Array2::zeros((6, nat));
     for iat in 0..nat {
         let q_xx = wfn
@@ -846,15 +933,16 @@ fn debug_print_sigma_snapshot(label: &str, sigma: &Array2<Real>) {
 }
 
 fn debug_print_h0_density_inputs_if_requested(
-    wfn: &Wavefunction,
+    density: &[Array2<Real>],
+    xmat: &[Array2<Real>],
     potential: &crate::scf::potential::Potential,
 ) {
     if !h0_density_debug_enabled() {
         return;
     }
 
-    let density = wfn.density.first();
-    let xmat = wfn.xmat.first();
+    let density = density.first();
+    let xmat = xmat.first();
     let density_norm = density
         .map(|m| m.iter().map(|v| v * v).sum::<Real>().sqrt())
         .unwrap_or(0.0);
@@ -904,7 +992,14 @@ mod runtime_guard_tests {
         wfn.qat[0] = ndarray::arr1(&[1.0, -1.0]);
 
         let potential = zero_final_potential(&structure, &calc, &wfn).unwrap();
-        let derivs = compute_final_derivatives(&structure, &calc, &wfn, &potential).unwrap();
+        let derivs = compute_final_derivatives(
+            &structure,
+            &calc,
+            &wfn,
+            &potential,
+            &AccuracySettings::default(),
+        )
+        .unwrap();
         assert_eq!(derivs.gradient.shape(), &[2, 3]);
         assert!(derivs.gradient.iter().any(|v| v.abs() > 1.0e-12));
     }
@@ -931,6 +1026,42 @@ mod runtime_guard_tests {
         assert_eq!(stress.shape(), &[3, 3]);
         assert!(stress.iter().all(|v| v.is_finite()));
         assert!(stress.iter().any(|v| v.abs() > 1.0e-12));
+    }
+
+    #[test]
+    fn test_build_h0_derivative_inputs_converts_uhf_to_charge_magnet() {
+        let structure = Structure::new(
+            vec![
+                Element::from_symbol("H").unwrap(),
+                Element::from_symbol("H").unwrap(),
+            ],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        wfn.nuhf = 0.0;
+        wfn.initialize_occupation(structure.nelectrons(), 2);
+        wfn.density[0][[0, 0]] = 1.5;
+        wfn.density[1][[0, 0]] = 0.5;
+        wfn.coeff[0][[0, 0]] = 1.0;
+        wfn.coeff[1][[0, 0]] = 1.0;
+        wfn.focc[0][0] = 3.0;
+        wfn.focc[1][0] = 1.0;
+        wfn.emo[0][0] = 1.0;
+        wfn.emo[1][0] = 1.0;
+
+        let potential = zero_final_potential(&structure, &calc, &wfn).unwrap();
+        let (pmat, xmat, pot) =
+            build_h0_derivative_inputs(&structure, &calc.basis, &wfn, &potential);
+
+        assert_eq!(pmat.len(), 2);
+        assert_eq!(xmat.len(), 2);
+        assert!((pmat[0][[0, 0]] - 2.0).abs() < 1.0e-12);
+        assert!((pmat[1][[0, 0]] - 1.0).abs() < 1.0e-12);
+        assert!((xmat[0][[0, 0]] - 4.0).abs() < 1.0e-12);
+        assert!((xmat[1][[0, 0]] - 2.0).abs() < 1.0e-12);
+        assert_eq!(pot.nspin, 2);
     }
 }
 

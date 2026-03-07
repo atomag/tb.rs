@@ -34,10 +34,10 @@ pub fn multipole_grad_cgto(
     vec: &[Real; 3],
     intcut: Real,
 ) -> (
-    Array2<Real>,          // stmp: Overlap integral
-    [Array2<Real>; 3],     // dtmp: Dipole integral
-    [Array2<Real>; 6],     // qtmp: Quadrupole integral
-    [Array2<Real>; 3],     // dstmp: Gradient of overlap (3 components)
+    Array2<Real>,           // stmp: Overlap integral
+    [Array2<Real>; 3],      // dtmp: Dipole integral
+    [Array2<Real>; 6],      // qtmp: Quadrupole integral
+    [Array2<Real>; 3],      // dstmp: Gradient of overlap (3 components)
     [[Array2<Real>; 3]; 3], // ddtmpi: Gradient of dipole (3x3 components for center i)
     [[Array2<Real>; 3]; 3], // ddtmpj: Gradient of dipole (3x3 components for center j)
     [[Array2<Real>; 6]; 3], // dqtmpi: Gradient of quadrupole (3x6 components for center i)
@@ -140,7 +140,11 @@ pub fn multipole_grad_cgto(
 
     for mli in 0..cart_cols {
         for mlj in 0..cart_rows {
-            let di = [d3dj[0][[mlj, mli]], d3dj[1][[mlj, mli]], d3dj[2][[mlj, mli]]];
+            let di = [
+                d3dj[0][[mlj, mli]],
+                d3dj[1][[mlj, mli]],
+                d3dj[2][[mlj, mli]],
+            ];
             let qi = [
                 q3dj[0][[mlj, mli]],
                 q3dj[1][[mlj, mli]],
@@ -149,7 +153,11 @@ pub fn multipole_grad_cgto(
                 q3dj[4][[mlj, mli]],
                 q3dj[5][[mlj, mli]],
             ];
-            let ds = [ds3d[0][[mlj, mli]], ds3d[1][[mlj, mli]], ds3d[2][[mlj, mli]]];
+            let ds = [
+                ds3d[0][[mlj, mli]],
+                ds3d[1][[mlj, mli]],
+                ds3d[2][[mlj, mli]],
+            ];
             let ddi = [
                 [
                     dd3dj[0][0][[mlj, mli]],
@@ -395,17 +403,11 @@ fn shift_operator(
         dqj[idir][0] = dqi[idir][0] - 2.0 * vec[0] * ddi[idir][0] + vec[0] * vec[0] * ds[idir];
         dqj[idir][2] = dqi[idir][2] - 2.0 * vec[1] * ddi[idir][1] + vec[1] * vec[1] * ds[idir];
         dqj[idir][5] = dqi[idir][5] - 2.0 * vec[2] * ddi[idir][2] + vec[2] * vec[2] * ds[idir];
-        dqj[idir][1] = dqi[idir][1]
-            - vec[0] * ddi[idir][1]
-            - vec[1] * ddi[idir][0]
+        dqj[idir][1] = dqi[idir][1] - vec[0] * ddi[idir][1] - vec[1] * ddi[idir][0]
             + vec[0] * vec[1] * ds[idir];
-        dqj[idir][3] = dqi[idir][3]
-            - vec[0] * ddi[idir][2]
-            - vec[2] * ddi[idir][0]
+        dqj[idir][3] = dqi[idir][3] - vec[0] * ddi[idir][2] - vec[2] * ddi[idir][0]
             + vec[0] * vec[2] * ds[idir];
-        dqj[idir][4] = dqi[idir][4]
-            - vec[1] * ddi[idir][2]
-            - vec[2] * ddi[idir][1]
+        dqj[idir][4] = dqi[idir][4] - vec[1] * ddi[idir][2] - vec[2] * ddi[idir][1]
             + vec[1] * vec[2] * ds[idir];
     }
 
@@ -514,10 +516,6 @@ mod tests {
     use super::*;
     use crate::basis::r#type::Cgto;
     use crate::integral::overlap::overlap_cgto;
-    use mctc::io::Element;
-    use mctc::io::Structure;
-    use nalgebra::Point3;
-
     /// Creates a minimal basis set for testing
     fn create_test_basis() -> (Cgto, Cgto) {
         // s orbital
@@ -539,6 +537,15 @@ mod tests {
         (cgto_s, cgto_p)
     }
 
+    fn create_test_d_cgto() -> Cgto {
+        Cgto {
+            angular: 2,
+            nprim: 1,
+            exponents: vec![0.8],
+            coefficients: vec![1.0],
+        }
+    }
+
     #[test]
     fn test_s_s_overlap_gradient() {
         let (cgto_s, _) = create_test_basis();
@@ -546,7 +553,8 @@ mod tests {
         let vec = [0.0, 0.0, 0.0];
         let intcut = 1e12;
 
-        let (stmp, _, _, dstmp, _, _, _, _) = multipole_grad_cgto(&cgto_s, &cgto_s, r2, &vec, intcut);
+        let (stmp, _, _, dstmp, _, _, _, _) =
+            multipole_grad_cgto(&cgto_s, &cgto_s, r2, &vec, intcut);
         let overlap = overlap_cgto(&cgto_s, &cgto_s, r2, &vec, intcut);
 
         // Match the overlap kernel on the same raw CGTO data.
@@ -565,7 +573,8 @@ mod tests {
         let vec = [1.0, 0.0, 0.0];
         let intcut = 1e12;
 
-        let (stmp, dtmp, _, dstmp, _, _, _, _) = multipole_grad_cgto(&cgto_p, &cgto_s, r2, &vec, intcut);
+        let (stmp, dtmp, _, dstmp, _, _, _, _) =
+            multipole_grad_cgto(&cgto_p, &cgto_s, r2, &vec, intcut);
 
         // Check overlap/dipole/gradient carry a nontrivial signal for this displaced pair.
         assert!(stmp.iter().any(|&x| x.abs() > 1e-8));
@@ -584,7 +593,8 @@ mod tests {
         let vec = [1.0, 0.0, 0.0];
         let intcut = 1e12;
 
-        let (stmp, dtmp, qtmp, _, _, _, _, _) = multipole_grad_cgto(&cgto_p, &cgto_p, r2, &vec, intcut);
+        let (stmp, dtmp, qtmp, _, _, _, _, _) =
+            multipole_grad_cgto(&cgto_p, &cgto_p, r2, &vec, intcut);
 
         // Check all integrals are computed
         assert!(stmp.iter().any(|&x| x.abs() > 1e-8));
@@ -600,7 +610,8 @@ mod tests {
         let intcut = 1e12;
 
         // Compute analytical gradient
-        let (stmp, _, _, dstmp, _, _, _, _) = multipole_grad_cgto(&cgto_s, &cgto_s, r * r, &vec, intcut);
+        let (stmp, _, _, dstmp, _, _, _, _) =
+            multipole_grad_cgto(&cgto_s, &cgto_s, r * r, &vec, intcut);
         let analytical = dstmp[0][[0, 0]];
 
         // Compute finite difference gradient
@@ -608,13 +619,46 @@ mod tests {
         let vec_plus = [r + h, 0.0, 0.0];
         let vec_minus = [r - h, 0.0, 0.0];
 
-        let (s_plus, _, _, _, _, _, _, _) = multipole_grad_cgto(&cgto_s, &cgto_s, (r + h) * (r + h), &vec_plus, intcut);
-        let (s_minus, _, _, _, _, _, _, _) = multipole_grad_cgto(&cgto_s, &cgto_s, (r - h) * (r - h), &vec_minus, intcut);
+        let (s_plus, _, _, _, _, _, _, _) =
+            multipole_grad_cgto(&cgto_s, &cgto_s, (r + h) * (r + h), &vec_plus, intcut);
+        let (s_minus, _, _, _, _, _, _, _) =
+            multipole_grad_cgto(&cgto_s, &cgto_s, (r - h) * (r - h), &vec_minus, intcut);
 
         let finite_diff = (s_plus[[0, 0]] - s_minus[[0, 0]]) / (2.0 * h);
 
         // Check if analytical and finite difference gradients agree
         assert!((analytical - finite_diff).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_d_shell_finite_difference_derivative_buffers() {
+        let (cgto_s, _) = create_test_basis();
+        let cgto_d = create_test_d_cgto();
+        let vec: [Real; 3] = [0.73, -0.41, 0.29];
+        let r2: Real = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+        let intcut = 1e12;
+
+        let (stmp, dtmp, qtmp, dstmp, _ddtmpi, ddtmpj, _dqtmpi, dqtmpj) =
+            multipole_grad_cgto(&cgto_s, &cgto_d, r2, &vec, intcut);
+
+        let h = 1e-5;
+        let vec_plus = [vec[0] + h, vec[1], vec[2]];
+        let vec_minus = [vec[0] - h, vec[1], vec[2]];
+        let (s_plus, d_plus, q_plus, _, _, _, _, _) =
+            multipole_grad_cgto(&cgto_s, &cgto_d, vec_plus[0] * vec_plus[0] + vec_plus[1] * vec_plus[1] + vec_plus[2] * vec_plus[2], &vec_plus, intcut);
+        let (s_minus, d_minus, q_minus, _, _, _, _, _) =
+            multipole_grad_cgto(&cgto_s, &cgto_d, vec_minus[0] * vec_minus[0] + vec_minus[1] * vec_minus[1] + vec_minus[2] * vec_minus[2], &vec_minus, intcut);
+
+        let fd_s = (s_plus[[0, 0]] - s_minus[[0, 0]]) / (2.0 * h);
+        let fd_d = (d_plus[0][[0, 0]] - d_minus[0][[0, 0]]) / (2.0 * h);
+        let fd_q = (q_plus[0][[0, 0]] - q_minus[0][[0, 0]]) / (2.0 * h);
+
+        assert!(stmp[[0, 0]].is_finite());
+        assert!(dtmp[0][[0, 0]].is_finite());
+        assert!(qtmp[0][[0, 0]].is_finite());
+        assert!((dstmp[0][[0, 0]] - fd_s).abs() < 1.0e-5);
+        assert!((ddtmpj[0][0][[0, 0]] - fd_d).abs() < 1.0e-5);
+        assert!((dqtmpj[0][0][[0, 0]] - fd_q).abs() < 1.0e-5);
     }
 
     #[test]

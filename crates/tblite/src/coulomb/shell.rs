@@ -288,7 +288,9 @@ pub fn shell_coulomb_gradient_sigma(
     let mut dadr = Array3::zeros((3, structure.natoms, basis.nsh));
     let mut dad_l = Array3::zeros((3, 3, basis.nsh));
     if structure.periodic != mctc::io::PeriodicBoundary::None {
-        accumulate_shell_coulomb_derivs_3d(model, structure, basis, hubbard, qsh, &mut dadr, &mut dad_l)?;
+        accumulate_shell_coulomb_derivs_3d(
+            model, structure, basis, hubbard, qsh, &mut dadr, &mut dad_l,
+        )?;
     } else {
         accumulate_shell_coulomb_derivs_0d(
             structure,
@@ -399,7 +401,9 @@ fn accumulate_shell_coulomb_derivs_0d(
                         [d_g[1] * vec[0], d_g[1] * vec[1], d_g[1] * vec[2]],
                         [d_g[2] * vec[0], d_g[2] * vec[1], d_g[2] * vec[2]],
                     ];
-                    accumulate_pair_coulomb_derivs(iat, jat, ish, jsh, qi, qsh[jsh], &d_g, &d_s, dadr, dad_l);
+                    accumulate_pair_coulomb_derivs(
+                        iat, jat, ish, jsh, qi, qsh[jsh], &d_g, &d_s, dadr, dad_l,
+                    );
                 }
             }
         }
@@ -418,7 +422,9 @@ fn accumulate_shell_coulomb_derivs_3d(
     let lattice = structure
         .lattice
         .as_ref()
-        .ok_or_else(|| Error::InvalidInput("periodic shell Coulomb requires a lattice".to_string()))?
+        .ok_or_else(|| {
+            Error::InvalidInput("periodic shell Coulomb requires a lattice".to_string())
+        })?
         .vectors;
     let lattice_arr = matrix3_to_array2(&lattice);
     let volume = lattice.determinant().abs();
@@ -433,8 +439,13 @@ fn accumulate_shell_coulomb_derivs_3d(
     let dir_cutoff = get_dir_cutoff(alpha, EWD_TOL);
     let rec_cutoff = get_rec_cutoff(alpha, volume, EWD_TOL);
     let periodic = [true, true, true];
-    let dtrans = crate::cutoff::get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff)
-        .map_err(|err| Error::External(format!("failed to build direct lattice translations: {err}")))?;
+    let dtrans =
+        crate::cutoff::get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff)
+            .map_err(|err| {
+                Error::External(format!(
+                    "failed to build direct lattice translations: {err}"
+                ))
+            })?;
     if std::env::var("CTB_DEBUG_DIR_TRANS").is_ok() {
         eprintln!("DBG_DIR_TRANS n={}", dtrans.ncols());
         for itr in 0..dtrans.ncols() {
@@ -453,8 +464,14 @@ fn accumulate_shell_coulomb_derivs_3d(
     })?;
     let rec = (2.0 * PI) * inv.transpose();
     let rec_arr = matrix3_to_array2(&rec);
-    let rtrans_full = crate::cutoff::get_lattice_points_cutoff(&periodic, rec_arr.view(), rec_cutoff)
-        .map_err(|err| Error::External(format!("failed to build reciprocal lattice translations: {err}")))?;
+    let rtrans_full =
+        crate::cutoff::get_lattice_points_cutoff(&periodic, rec_arr.view(), rec_cutoff).map_err(
+            |err| {
+                Error::External(format!(
+                    "failed to build reciprocal lattice translations: {err}"
+                ))
+            },
+        )?;
     let rtrans = if rtrans_full.ncols() > 1 {
         rtrans_full.slice(s![.., 1..]).to_owned()
     } else {
@@ -522,8 +539,14 @@ fn accumulate_shell_coulomb_derivs_3d(
                         let gam = shell_pair_hubbard(
                             hubbard, basis, structure, iat, jat, local_ish, local_jsh,
                         );
-                        let (dgd, dsd) =
-                            damat_dir_3d(vec, gam, model.charge.gexp, model.charge.rcut, alpha, &dtrans);
+                        let (dgd, dsd) = damat_dir_3d(
+                            vec,
+                            gam,
+                            model.charge.gexp,
+                            model.charge.rcut,
+                            alpha,
+                            &dtrans,
+                        );
                         let d_g = [
                             wsw * (dgd[0] + dgr[0]),
                             wsw * (dgd[1] + dgr[1]),
@@ -547,7 +570,9 @@ fn accumulate_shell_coulomb_derivs_3d(
                                 }
                             }
                         }
-                        accumulate_pair_coulomb_derivs(iat, jat, ish, jsh, qi, qsh[jsh], &d_g, &d_s, dadr, dad_l);
+                        accumulate_pair_coulomb_derivs(
+                            iat, jat, ish, jsh, qi, qsh[jsh], &d_g, &d_s, dadr, dad_l,
+                        );
                     }
                 }
             }
@@ -586,8 +611,14 @@ fn accumulate_shell_coulomb_derivs_3d(
                     let gam = shell_pair_hubbard(
                         hubbard, basis, structure, iat, iat, local_ish, local_jsh,
                     );
-                    let (_dgd, dsd) =
-                        damat_dir_3d(vec, gam, model.charge.gexp, model.charge.rcut, alpha, &dtrans);
+                    let (_dgd, dsd) = damat_dir_3d(
+                        vec,
+                        gam,
+                        model.charge.gexp,
+                        model.charge.rcut,
+                        alpha,
+                        &dtrans,
+                    );
                     let d_s = add_scaled_matrices(&dsd, &dsr, wsw);
                     if debug_split {
                         for ic in 0..3 {
@@ -605,11 +636,16 @@ fn accumulate_shell_coulomb_derivs_3d(
                 if qi.abs() < EWD_TOL {
                     continue;
                 }
-                let gam = shell_pair_hubbard(
-                    hubbard, basis, structure, iat, iat, local_ish, local_ish,
+                let gam =
+                    shell_pair_hubbard(hubbard, basis, structure, iat, iat, local_ish, local_ish);
+                let (_dgd, dsd) = damat_dir_3d(
+                    vec,
+                    gam,
+                    model.charge.gexp,
+                    model.charge.rcut,
+                    alpha,
+                    &dtrans,
                 );
-                let (_dgd, dsd) =
-                    damat_dir_3d(vec, gam, model.charge.gexp, model.charge.rcut, alpha, &dtrans);
                 let d_s = add_scaled_matrices(&dsd, &dsr, wsw);
                 if debug_split {
                     let qii = 0.5 * qi * qi;
@@ -996,8 +1032,7 @@ fn damat_dir_3d(
         let dcut = dsmooth(r1, rcut);
         let kernel = 1.0 / (r1.powf(gexp) + gam.powf(-gexp));
         let ko = kernel.powf(1.0 / gexp);
-        let gtmp = -r1.powf(gexp - 2.0) * kernel * ko * fcut
-            - (1.0 - fcut) / (r2 * r1)
+        let gtmp = -r1.powf(gexp - 2.0) * kernel * ko * fcut - (1.0 - fcut) / (r2 * r1)
             + dcut * (ko * r1 - 1.0) / r2;
         let atmp =
             -2.0 * alpha * (-r2 * alpha2).exp() / (sqrtpi * r2) + libm::erf(r1 * alpha) / (r2 * r1);
@@ -1066,8 +1101,7 @@ fn damat_rec_3d(
             dg[ic] -= sink * g[ic];
             for jc in 0..3 {
                 let delta = if ic == jc { 1.0 } else { 0.0 };
-                ds[ic][jc] += cosk
-                    * ((2.0 / g2 + 0.5 / alpha2) * g[ic] * g[jc] - delta);
+                ds[ic][jc] += cosk * ((2.0 / g2 + 0.5 / alpha2) * g[ic] * g[jc] - delta);
             }
         }
     }
@@ -1274,8 +1308,8 @@ mod tests {
     };
     use crate::xtb::calculator::XtbCalculator;
     use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};
-    use mctc::io::{read_structure, CoordinateUnit, PeriodicBoundary};
     use mctc::io::Element;
+    use mctc::io::{read_structure, CoordinateUnit, PeriodicBoundary};
     use nalgebra::{Matrix3, Point3, Vector3};
     use std::path::PathBuf;
 
@@ -1352,17 +1386,7 @@ mod tests {
     }
 
     fn strain_structure_xx(structure: &Structure, eps_xx: f64) -> Structure {
-        let strain = Matrix3::new(
-            1.0 + eps_xx,
-            0.0,
-            0.0,
-            0.0,
-            1.0,
-            0.0,
-            0.0,
-            0.0,
-            1.0,
-        );
+        let strain = Matrix3::new(1.0 + eps_xx, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
         let positions = structure
             .positions
             .iter()
@@ -1375,7 +1399,10 @@ mod tests {
             natoms: structure.natoms,
             elements: structure.elements.clone(),
             positions,
-            lattice: structure.lattice.as_ref().map(|lat| mctc::io::Lattice::new(strain * lat.vectors)),
+            lattice: structure
+                .lattice
+                .as_ref()
+                .map(|lat| mctc::io::Lattice::new(strain * lat.vectors)),
             periodic: structure.periodic,
             charges: structure.charges.clone(),
             total_charge: structure.total_charge,
@@ -1400,13 +1427,18 @@ mod tests {
             let atom = basis.sh2at[ish];
             let z = structure.elements[atom].atomic_number();
             wfn.qsh[0][ish] = if z == 8 {
-                if ish % 2 == 0 { 0.4 } else { -0.25 }
+                if ish % 2 == 0 {
+                    0.4
+                } else {
+                    -0.25
+                }
             } else {
                 0.0
             };
         }
 
-        let (_grad, sigma) = shell_coulomb_gradient_sigma(&calc.coulomb, &structure, &basis, &wfn).unwrap();
+        let (_grad, sigma) =
+            shell_coulomb_gradient_sigma(&calc.coulomb, &structure, &basis, &wfn).unwrap();
         let h = 1.0e-6;
         let strained_p = strain_structure_xx(&structure, h);
         let strained_m = strain_structure_xx(&structure, -h);
@@ -1440,7 +1472,9 @@ mod tests {
         let alpha = search_alpha_3d(&lattice_arr, volume).unwrap();
         let dir_cutoff = get_dir_cutoff(alpha, EWD_TOL);
         let periodic = [true, true, true];
-        let dtrans = crate::cutoff::get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff).unwrap();
+        let dtrans =
+            crate::cutoff::get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff)
+                .unwrap();
 
         let vec = [2.7950183218811087, -0.9601066099040636, 4.3404457952263273];
         let gamma_values = [0.451896, 0.4897891707648, 0.5276823415296];

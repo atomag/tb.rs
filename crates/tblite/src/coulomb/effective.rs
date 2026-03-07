@@ -1,9 +1,9 @@
 use nalgebra::{Point3, Vector3};
-use ndarray::{Array1, Array2, Array2 as Array2_nd, Array4};
+use ndarray::{Array1, Array2, Array2 as Array2_nd};
 
 use crate::coulomb::charge::ChargeCoulomb;
 use crate::coulomb::ewald::{CoulombTerm, EwaldSummation};
-use crate::coulomb::multipole::MultipoleCoulomb;
+use crate::coulomb::multipole::Multipole;
 use crate::scf::potential::Potential;
 use crate::wavefunction::Wavefunction;
 use crate::wignerseitz::WignerSeitzCell;
@@ -26,12 +26,87 @@ pub fn geometric_average(gi: Real, gj: Real) -> Real {
     (gi * gj).sqrt()
 }
 
+fn gather_atomic_dipoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> Array2<f64> {
+    let mut dpat = Array2::zeros((3, nat));
+    for iat in 0..nat {
+        dpat[[0, iat]] = wfn
+            .dpat
+            .get(ispin)
+            .and_then(|d| d.get((0, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        dpat[[1, iat]] = wfn
+            .dpat
+            .get(ispin)
+            .and_then(|d| d.get((1, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        dpat[[2, iat]] = wfn
+            .dpat
+            .get(ispin)
+            .and_then(|d| d.get((2, iat)))
+            .copied()
+            .unwrap_or(0.0);
+    }
+    dpat
+}
+
+fn gather_atomic_quadrupoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> Array2<f64> {
+    let mut qpat = Array2::zeros((6, nat));
+    for iat in 0..nat {
+        let q_xx = wfn
+            .qpat
+            .get(ispin)
+            .and_then(|q| q.get((0, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_xy = wfn
+            .qpat
+            .get(ispin)
+            .and_then(|q| q.get((1, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_xz = wfn
+            .qpat
+            .get(ispin)
+            .and_then(|q| q.get((2, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_yy = wfn
+            .qpat
+            .get(ispin)
+            .and_then(|q| q.get((3, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_yz = wfn
+            .qpat
+            .get(ispin)
+            .and_then(|q| q.get((4, iat)))
+            .copied()
+            .unwrap_or(0.0);
+        let q_zz = wfn
+            .qpat
+            .get(ispin)
+            .and_then(|q| q.get((5, iat)))
+            .copied()
+            .unwrap_or(0.0);
+
+        qpat[[0, iat]] = q_xx;
+        qpat[[1, iat]] = q_xy;
+        qpat[[2, iat]] = q_yy;
+        qpat[[3, iat]] = q_xz;
+        qpat[[4, iat]] = q_yz;
+        qpat[[5, iat]] = q_zz;
+    }
+    qpat
+}
+
 /// Effective Coulomb operator for xTB
 ///
 /// Combines charge and multipole interactions with appropriate damping
 pub struct EffectiveCoulomb {
     pub charge: ChargeCoulomb,
-    pub multipole: Option<MultipoleCoulomb>,
+    pub multipole: Option<Multipole>,
     /// Use multipole expansion for interactions beyond this distance
     pub multipole_cutoff: Real,
     /// Ewald summation for periodic systems (None for non-periodic)
@@ -42,10 +117,10 @@ pub struct EffectiveCoulomb {
 
 impl EffectiveCoulomb {
     /// Create from GFN2 parameters
-    pub fn from_gfn2() -> Self {
+    pub fn from_gfn2(structure: &Structure) -> Self {
         Self {
             charge: ChargeCoulomb::from_gfn2(),
-            multipole: Some(MultipoleCoulomb::from_gfn2()),
+            multipole: Multipole::from_gfn2(structure, None).ok(),
             multipole_cutoff: 15.0, // Bohr
             ewald: None,            // Initialize as None, set later if periodic
             wignerseitz: None,
@@ -75,13 +150,13 @@ impl EffectiveCoulomb {
     }
 
     /// Create from GFN2 parameters struct with full Hubbard initialization
-    pub fn from_gfn2_params(params: &Gfn2Parameters) -> Self {
+    pub fn from_gfn2_params(params: &Gfn2Parameters, structure: &Structure) -> Self {
         let mut charge = ChargeCoulomb::from_gfn2();
         charge.gexp = params.gexp;
         charge.set_hubbard_parameters(params.hubbard.clone());
         Self {
             charge,
-            multipole: Some(MultipoleCoulomb::from_gfn2()),
+            multipole: Multipole::from_gfn2(structure, None).ok(),
             multipole_cutoff: 15.0, // Bohr
             ewald: None,
             wignerseitz: None,
@@ -90,7 +165,7 @@ impl EffectiveCoulomb {
 
     /// Create EffectiveCoulomb for periodic systems with Ewald summation
     pub fn new_for_periodic(structure: &Structure, accuracy: Real) -> Result<Self> {
-        let mut this = Self::from_gfn2();
+        let mut this = Self::from_gfn2(structure);
 
         if let Some(ref lattice) = structure.lattice {
             // Convert nalgebra Matrix3 to ndarray Array2 (columns as lattice vectors)
@@ -182,20 +257,6 @@ impl EffectiveCoulomb {
         Ok(())
     }
 
-    /// Set valence coordination numbers on the multipole Coulomb (if present)
-    pub fn set_valence_cn(&mut self, valence_cn: &[Real]) {
-        if let Some(ref mut mp) = self.multipole {
-            mp.set_valence_cn(valence_cn);
-        }
-    }
-
-    /// Set on-site XC kernels on the multipole Coulomb (if present)
-    pub fn set_kernels(&mut self, dkernel: &[Real], qkernel: &[Real]) {
-        if let Some(ref mut mp) = self.multipole {
-            mp.set_kernels(dkernel, qkernel);
-        }
-    }
-
     /// Compute total Coulomb energy
     pub fn energy(&self, wfn: &Wavefunction, structure: &Structure) -> f64 {
         // Sum charge-charge interactions
@@ -221,31 +282,14 @@ impl EffectiveCoulomb {
         // Add multipole contributions if available
         let mut total_energy = energy;
         if let Some(ref mp) = self.multipole {
-            total_energy += mp.multipole_correction_energy(
-                wfn.qat[0].as_slice().unwrap_or(&[]),
-                &(0..structure.natoms)
-                    .map(|j| {
-                        Vector3::new(
-                            wfn.dpat
-                                .get(0)
-                                .and_then(|d| d.get((0, j)))
-                                .copied()
-                                .unwrap_or(0.0),
-                            wfn.dpat
-                                .get(0)
-                                .and_then(|d| d.get((1, j)))
-                                .copied()
-                                .unwrap_or(0.0),
-                            wfn.dpat
-                                .get(0)
-                                .and_then(|d| d.get((2, j)))
-                                .copied()
-                                .unwrap_or(0.0),
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-                &structure.positions,
-            );
+            let nat = structure
+                .natoms
+                .min(wfn.qat.first().map(|q| q.len()).unwrap_or(0));
+            let dipoles = gather_atomic_dipoles_fortran(wfn, nat, 0);
+            let quadrupoles = gather_atomic_quadrupoles_fortran(wfn, nat, 0);
+            let (e_aes, e_axc) =
+                mp.energy_terms(wfn.qat[0].as_slice().unwrap_or(&[]), &dipoles, &quadrupoles);
+            total_energy += e_aes + e_axc;
         }
 
         total_energy
@@ -274,36 +318,22 @@ impl EffectiveCoulomb {
         }
 
         if let Some(ref mp) = self.multipole {
-            let dipoles = (0..nat)
-                .map(|j| {
-                    Vector3::new(
-                        wfn.dpat
-                            .get(0)
-                            .and_then(|d| d.get((0, j)))
-                            .copied()
-                            .unwrap_or(0.0),
-                        wfn.dpat
-                            .get(0)
-                            .and_then(|d| d.get((1, j)))
-                            .copied()
-                            .unwrap_or(0.0),
-                        wfn.dpat
-                            .get(0)
-                            .and_then(|d| d.get((2, j)))
-                            .copied()
-                            .unwrap_or(0.0),
-                    )
-                })
-                .collect::<Vec<_>>();
+            let dipoles = gather_atomic_dipoles_fortran(wfn, nat, 0);
+            let quadrupoles = gather_atomic_quadrupoles_fortran(wfn, nat, 0);
+            let mut vat = vec![0.0; nat];
+            let mut vdp = Array2::zeros((3, nat));
+            let mut vqp = Array2::zeros((6, nat));
             mp.accumulate_potential(
                 charges,
                 &dipoles,
-                None,
-                &structure.positions,
-                &mut pot_vec,
-                None,
-                None,
+                &quadrupoles,
+                &mut vat,
+                &mut vdp,
+                &mut vqp,
             );
+            for (dst, src) in pot_vec.iter_mut().zip(vat.iter()) {
+                *dst += *src;
+            }
         }
 
         Array1::from_vec(pot_vec)
@@ -340,85 +370,31 @@ impl EffectiveCoulomb {
         }
 
         if let Some(ref mp) = self.multipole {
-            let dipoles = (0..nat)
-                .map(|iat| {
-                    Vector3::new(
-                        wfn.dpat
-                            .get(ispin)
-                            .and_then(|d| d.get((0, iat)))
-                            .copied()
-                            .unwrap_or(0.0),
-                        wfn.dpat
-                            .get(ispin)
-                            .and_then(|d| d.get((1, iat)))
-                            .copied()
-                            .unwrap_or(0.0),
-                        wfn.dpat
-                            .get(ispin)
-                            .and_then(|d| d.get((2, iat)))
-                            .copied()
-                            .unwrap_or(0.0),
-                    )
-                })
-                .collect::<Vec<_>>();
-
+            let dipoles = gather_atomic_dipoles_fortran(wfn, nat, ispin);
+            let quadrupoles = gather_atomic_quadrupoles_fortran(wfn, nat, ispin);
             let mut vat = vec![0.0; nat];
-            let mut vdp = vec![[0.0; 3]; nat];
-            let mut vqp = vec![[0.0; 6]; nat];
-            let quadrupoles = (0..nat)
-                .map(|iat| {
-                    [
-                        wfn.qpat
-                            .get(ispin)
-                            .and_then(|q| q.get((0, iat)))
-                            .copied()
-                            .unwrap_or(0.0),
-                        wfn.qpat
-                            .get(ispin)
-                            .and_then(|q| q.get((1, iat)))
-                            .copied()
-                            .unwrap_or(0.0),
-                        wfn.qpat
-                            .get(ispin)
-                            .and_then(|q| q.get((2, iat)))
-                            .copied()
-                            .unwrap_or(0.0),
-                        wfn.qpat
-                            .get(ispin)
-                            .and_then(|q| q.get((3, iat)))
-                            .copied()
-                            .unwrap_or(0.0),
-                        wfn.qpat
-                            .get(ispin)
-                            .and_then(|q| q.get((4, iat)))
-                            .copied()
-                            .unwrap_or(0.0),
-                        wfn.qpat
-                            .get(ispin)
-                            .and_then(|q| q.get((5, iat)))
-                            .copied()
-                            .unwrap_or(0.0),
-                    ]
-                })
-                .collect::<Vec<_>>();
+            let mut vdp = Array2::zeros((3, nat));
+            let mut vqp_fortran = Array2::zeros((6, nat));
             mp.accumulate_potential(
                 charges,
                 &dipoles,
-                Some(&quadrupoles),
-                &structure.positions,
+                &quadrupoles,
                 &mut vat,
-                Some(&mut vdp),
-                Some(&mut vqp),
+                &mut vdp,
+                &mut vqp_fortran,
             );
 
             for iat in 0..nat {
                 pot.vat[[iat, ispin]] += vat[iat];
                 for ic in 0..3 {
-                    pot.vdp[[ic, iat, ispin]] += vdp[iat][ic];
+                    pot.vdp[[ic, iat, ispin]] += vdp[[ic, iat]];
                 }
-                for ic in 0..6 {
-                    pot.vqp[[ic, iat, ispin]] += vqp[iat][ic];
-                }
+                pot.vqp[[0, iat, ispin]] += vqp_fortran[[0, iat]];
+                pot.vqp[[1, iat, ispin]] += vqp_fortran[[1, iat]];
+                pot.vqp[[2, iat, ispin]] += vqp_fortran[[3, iat]];
+                pot.vqp[[3, iat, ispin]] += vqp_fortran[[2, iat]];
+                pot.vqp[[4, iat, ispin]] += vqp_fortran[[4, iat]];
+                pot.vqp[[5, iat, ispin]] += vqp_fortran[[5, iat]];
             }
         }
     }
@@ -428,11 +404,16 @@ impl EffectiveCoulomb {
 mod tests {
     use super::*;
     use mctc::io::{Element, Lattice, PeriodicBoundary};
-    use nalgebra::{Matrix3, Point3, Vector3};
+    use nalgebra::{Matrix3, Point3};
 
     #[test]
     fn test_effective_coulomb_creation() {
-        let coulomb = EffectiveCoulomb::from_gfn2();
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
+        )
+        .unwrap();
+        let coulomb = EffectiveCoulomb::from_gfn2(&structure);
         assert!((coulomb.charge.cutoff - 40.0).abs() < 1e-8);
         assert!((coulomb.charge.damp - 2.0).abs() < 1e-8);
         assert!(coulomb.multipole.is_some());
@@ -456,7 +437,7 @@ mod tests {
         wfn.dpat[0][(0, 1)] = 0.1;
 
         let mut pot = Potential::new(&structure, &basis, 1, false);
-        EffectiveCoulomb::from_gfn2().accumulate_potential(&wfn, &structure, &mut pot);
+        EffectiveCoulomb::from_gfn2(&structure).accumulate_potential(&wfn, &structure, &mut pot);
 
         assert!(pot.vat[[0, 0]].is_finite());
         assert!(pot.vat[[1, 0]].is_finite());
@@ -476,7 +457,7 @@ mod tests {
         wfn.dpat = vec![ndarray::Array2::zeros((3, 2))];
         wfn.qpat = vec![ndarray::Array2::zeros((6, 2))];
 
-        let eff = EffectiveCoulomb::from_gfn2();
+        let eff = EffectiveCoulomb::from_gfn2(&structure);
         let energy = eff.energy(&wfn, &structure);
         let charge_only = eff
             .charge

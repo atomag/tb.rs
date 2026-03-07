@@ -78,7 +78,7 @@ impl XtbCalculator {
 
         // Initialize interaction components
         let gfn2_params = Gfn2Parameters::default();
-        let mut coulomb = EffectiveCoulomb::from_gfn2_params(&gfn2_params);
+        let mut coulomb = EffectiveCoulomb::from_gfn2_params(&gfn2_params, structure);
         if structure.periodic != mctc::io::PeriodicBoundary::None {
             coulomb.enable_periodic(structure, 1e-6)?;
         }

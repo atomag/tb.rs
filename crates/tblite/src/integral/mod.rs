@@ -5,8 +5,8 @@
 pub mod cutoff;
 pub mod dipole;
 pub mod kinetic;
-pub mod multipole_grad;
 pub mod multipole;
+pub mod multipole_grad;
 pub mod nuclear;
 pub mod overlap;
 pub mod quadrupole;

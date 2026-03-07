@@ -5,6 +5,7 @@
 //! This module implements the tight-binding Hamiltonian parameters
 //! and construction for GFN methods.
 
+use crate::adjlist::AdjacencyList;
 use crate::basis::BasisSet;
 use crate::cutoff::get_lattice_points_cutoff;
 use crate::integral::multipole_grad::multipole_grad_cgto;
@@ -941,9 +942,10 @@ impl CoreHamiltonian {
     pub fn get_hamiltonian_gradient(
         &self,
         structure: &Structure,
+        context: &HamiltonianDerivativeContext,
         basis: &BasisSet,
-        _overlap: &Array2<Real>,
-        wfn: &crate::wavefunction::Wavefunction,
+        pmat: &[Array2<Real>],
+        xmat: &[Array2<Real>],
         pot: &crate::scf::potential::Potential,
         shell_selfenergy: &[Real],
         dsedcn: &[Real],
@@ -952,10 +954,21 @@ impl CoreHamiltonian {
         let mut gradient = Array2::zeros((nat, 3));
         let mut sigma = Array2::zeros((3, 3));
         let mut d_edcn = Array1::zeros(nat);
-        let cutoff = basis.realspace_cutoff(None);
-        let cutoff2 = cutoff * cutoff;
-        let translations = lattice_translations_for_cutoff(structure, cutoff)?;
         let ntyp_basis = basis.nsh_id.len().max(1);
+        let nspin = pmat.len();
+        let charge_density = pmat.first().ok_or_else(|| {
+            Error::InvalidInput("missing charge density channels for Hamiltonian gradient".to_string())
+        })?;
+        let charge_xmat = xmat.first().ok_or_else(|| {
+            Error::InvalidInput(
+                "missing energy-weighted density channels for Hamiltonian gradient".to_string(),
+            )
+        })?;
+        if pot.nspin == 0 {
+            return Err(Error::InvalidInput(
+                "missing potential channels for Hamiltonian gradient".to_string(),
+            ));
+        }
 
         if shell_selfenergy.len() != basis.nsh || dsedcn.len() != basis.nsh {
             return Err(Error::InvalidInput(format!(
@@ -975,12 +988,15 @@ impl CoreHamiltonian {
             let is = basis.ish_at[iat];
             let nsh_i = basis.nsh_at[iat];
             let pos_i = structure.positions[iat];
+            let start = context.adjacency.inl()[iat];
+            let end = context.adjacency.inl()[iat + 1];
 
-            for jat in 0..=iat {
+            for idx in start..end {
+                let jat = context.adjacency.nlat()[idx];
+                let itr = context.adjacency.nltr()[idx];
                 if iat == jat {
                     continue;
                 }
-
                 let type_j = self
                     .element_map
                     .iter()
@@ -989,132 +1005,136 @@ impl CoreHamiltonian {
                 let js = basis.ish_at[jat];
                 let nsh_j = basis.nsh_at[jat];
                 let pos_j = structure.positions[jat];
+                let vec = [
+                    pos_i.x - pos_j.x - context.translations[[0, itr]],
+                    pos_i.y - pos_j.y - context.translations[[1, itr]],
+                    pos_i.z - pos_j.z - context.translations[[2, itr]],
+                ];
+                let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+                if r2 <= Real::EPSILON {
+                    continue;
+                }
 
-                for tr in &translations {
-                    let vec = [pos_i.x - pos_j.x - tr[0], pos_i.y - pos_j.y - tr[1], pos_i.z - pos_j.z - tr[2]];
-                    let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
-                    if r2 > cutoff2 || r2 < 1.0e-12 {
-                        continue;
-                    }
+                let rr =
+                    ((r2.sqrt()) / (self.rad[type_j] + self.rad[type_i]).max(1.0e-12)).sqrt();
 
-                    let rr = ((r2.sqrt()) / (self.rad[type_j] + self.rad[type_i]).max(1.0e-12)).sqrt();
+                for local_ish in 0..nsh_i {
+                    let ish = is + local_ish;
+                    let ii = basis.iao_sh[ish];
+                    let nao_i = basis.nao_sh[ish];
+                    let ish_type = basis.sh2type[ish];
+                    let idx_i = local_ish * ntyp_basis + ish_type;
+                    let cgto_i = basis
+                        .cgtos
+                        .get(idx_i)
+                        .and_then(|shells| shells.first())
+                        .ok_or_else(|| {
+                            Error::InvalidInput(format!(
+                                "missing CGTO for shell i: atom={iat} shell={local_ish} type={ish_type}"
+                            ))
+                        })?;
+                    let shpolyi = 1.0 + self.get_shpoly(type_i, local_ish) * rr;
 
-                    for local_ish in 0..nsh_i {
-                        let ish = is + local_ish;
-                        let ii = basis.iao_sh[ish];
-                        let nao_i = basis.nao_sh[ish];
-                        let ish_type = basis.sh2type[ish];
-                        let idx_i = local_ish * ntyp_basis + ish_type;
-                        let cgto_i = basis
+                    for local_jsh in 0..nsh_j {
+                        let jsh = js + local_jsh;
+                        let jj = basis.iao_sh[jsh];
+                        let nao_j = basis.nao_sh[jsh];
+                        let jsh_type = basis.sh2type[jsh];
+                        let idx_j = local_jsh * ntyp_basis + jsh_type;
+                        let cgto_j = basis
                             .cgtos
-                            .get(idx_i)
+                            .get(idx_j)
                             .and_then(|shells| shells.first())
                             .ok_or_else(|| {
                                 Error::InvalidInput(format!(
-                                    "missing CGTO for shell i: atom={iat} shell={local_ish} type={ish_type}"
+                                    "missing CGTO for shell j: atom={jat} shell={local_jsh} type={jsh_type}"
                                 ))
                             })?;
-                        let shpolyi = 1.0 + self.get_shpoly(type_i, local_ish) * rr;
 
-                        for local_jsh in 0..nsh_j {
-                            let jsh = js + local_jsh;
-                            let jj = basis.iao_sh[jsh];
-                            let nao_j = basis.nao_sh[jsh];
-                            let jsh_type = basis.sh2type[jsh];
-                            let idx_j = local_jsh * ntyp_basis + jsh_type;
-                            let cgto_j = basis
-                                .cgtos
-                                .get(idx_j)
-                                .and_then(|shells| shells.first())
-                                .ok_or_else(|| {
-                                    Error::InvalidInput(format!(
-                                        "missing CGTO for shell j: atom={jat} shell={local_jsh} type={jsh_type}"
-                                    ))
-                                })?;
+                        let (stmp, _dtmp, _qtmp, dstmp, ddtmpi, ddtmpj, dqtmpi, dqtmpj) =
+                            multipole_grad_cgto(cgto_j, cgto_i, r2, &vec, basis.intcut);
 
-                            let (stmp, _dtmp, _qtmp, dstmp, ddtmpi, ddtmpj, dqtmpi, dqtmpj) =
-                                multipole_grad_cgto(cgto_j, cgto_i, r2, &vec, basis.intcut);
+                        let shpolyj = 1.0 + self.get_shpoly(type_j, local_jsh) * rr;
+                        let shpoly = shpolyi * shpolyj;
+                        let dshpoly = (shpolyi * self.get_shpoly(type_j, local_jsh)
+                            + shpolyj * self.get_shpoly(type_i, local_ish))
+                            * 0.5
+                            * rr
+                            / r2;
+                        let dsv_scale = if shpoly.abs() > 1.0e-16 {
+                            dshpoly / shpoly
+                        } else {
+                            0.0
+                        };
+                        let dsv = [dsv_scale * vec[0], dsv_scale * vec[1], dsv_scale * vec[2]];
 
-                            let shpolyj = 1.0 + self.get_shpoly(type_j, local_jsh) * rr;
-                            let shpoly = shpolyi * shpolyj;
-                            let dshpoly = (shpolyi * self.get_shpoly(type_j, local_jsh)
-                                + shpolyj * self.get_shpoly(type_i, local_ish))
-                                * 0.5
-                                * rr
-                                / r2;
-                            let dsv_scale = if shpoly.abs() > 1.0e-16 {
-                                dshpoly / shpoly
-                            } else {
-                                0.0
-                            };
-                            let dsv = [dsv_scale * vec[0], dsv_scale * vec[1], dsv_scale * vec[2]];
+                        let hscale = self.get_hscale(type_j, type_i, local_jsh, local_ish);
+                        let hs = hscale * shpoly;
+                        let hij = 0.5 * (shell_selfenergy[ish] + shell_selfenergy[jsh]) * hs;
+                        let dhdcni = dsedcn[ish] * hs;
+                        let dhdcnj = dsedcn[jsh] * hs;
 
-                            let hscale = self.get_hscale(type_j, type_i, local_jsh, local_ish);
-                            let hs = hscale * shpoly;
-                            let hij = 0.5 * (shell_selfenergy[ish] + shell_selfenergy[jsh]) * hs;
-                            let dhdcni = dsedcn[ish] * hs;
-                            let dhdcnj = dsedcn[jsh] * hs;
+                        let mut d_g = [0.0; 3];
+                        let mut dcni = 0.0;
+                        let mut dcnj = 0.0;
 
-                            let mut d_g = [0.0; 3];
-                            let mut dcni = 0.0;
-                            let mut dcnj = 0.0;
+                        for iao in 0..nao_i {
+                            for jao in 0..nao_j {
+                                let row = jj + jao;
+                                let col = ii + iao;
 
-                            for iao in 0..nao_i {
-                                for jao in 0..nao_j {
-                                    let row = jj + jao;
-                                    let col = ii + iao;
-
-                                    for spin in 0..wfn.nspin {
-                                        let pij = wfn.density[spin][[row, col]];
-                                        let sval = -pij
-                                            * (pot.vao[[row, spin.min(pot.vao.ncols().saturating_sub(1))]]
-                                                + pot.vao[[col, spin.min(pot.vao.ncols().saturating_sub(1))]]);
-                                        for dir in 0..3 {
-                                            d_g[dir] += sval * dstmp[dir][[jao, iao]];
-                                        }
-                                    }
-
-                                    let pij = wfn.density[0][[row, col]];
-                                    let hpij = pij * hij;
-                                    let sval = 2.0 * hpij - 2.0 * wfn.xmat[0][[row, col]];
-
+                                for spin in 0..nspin.min(pot.nspin) {
+                                    let pij = pmat[spin][[row, col]];
+                                    let sval = -pij * (pot.vao[[row, spin]] + pot.vao[[col, spin]]);
                                     for dir in 0..3 {
-                                        let mut dd_i = 0.0;
-                                        let mut dd_j = 0.0;
-                                        for comp in 0..3 {
-                                            dd_i += ddtmpi[dir][comp][[jao, iao]] * pot.vdp[[comp, iat, 0]];
-                                            dd_j += ddtmpj[dir][comp][[jao, iao]] * pot.vdp[[comp, jat, 0]];
-                                        }
-                                        let mut dq_i = 0.0;
-                                        let mut dq_j = 0.0;
-                                        for comp in 0..6 {
-                                            dq_i += dqtmpi[dir][comp][[jao, iao]] * pot.vqp[[comp, iat, 0]];
-                                            dq_j += dqtmpj[dir][comp][[jao, iao]] * pot.vqp[[comp, jat, 0]];
-                                        }
-                                        d_g[dir] += sval * dstmp[dir][[jao, iao]]
-                                            + 2.0 * hpij * stmp[[jao, iao]] * dsv[dir]
-                                            - pij * dd_i
-                                            - pij * dd_j
-                                            - pij * dq_i
-                                            - pij * dq_j;
+                                        d_g[dir] += sval * dstmp[dir][[jao, iao]];
                                     }
-
-                                    dcni += dhdcni * pij * stmp[[jao, iao]];
-                                    dcnj += dhdcnj * pij * stmp[[jao, iao]];
                                 }
-                            }
 
-                            d_edcn[iat] += dcni;
-                            d_edcn[jat] += dcnj;
-                            for dir in 0..3 {
-                                gradient[[iat, dir]] += d_g[dir];
-                                gradient[[jat, dir]] -= d_g[dir];
-                            }
-                            for row in 0..3 {
-                                for col in 0..3 {
-                                    sigma[[row, col]] +=
-                                        0.5 * (vec[row] * d_g[col] + d_g[row] * vec[col]);
+                                let pij = charge_density[[row, col]];
+                                let hpij = pij * hij;
+                                let sval = 2.0 * hpij - 2.0 * charge_xmat[[row, col]];
+
+                                for dir in 0..3 {
+                                    let mut dd_i = 0.0;
+                                    let mut dd_j = 0.0;
+                                    for comp in 0..3 {
+                                        dd_i += ddtmpi[dir][comp][[jao, iao]]
+                                            * pot.vdp[[comp, iat, 0]];
+                                        dd_j += ddtmpj[dir][comp][[jao, iao]]
+                                            * pot.vdp[[comp, jat, 0]];
+                                    }
+                                    let mut dq_i = 0.0;
+                                    let mut dq_j = 0.0;
+                                    for comp in 0..6 {
+                                        dq_i += dqtmpi[dir][comp][[jao, iao]]
+                                            * pot.vqp[[comp, iat, 0]];
+                                        dq_j += dqtmpj[dir][comp][[jao, iao]]
+                                            * pot.vqp[[comp, jat, 0]];
+                                    }
+                                    d_g[dir] += sval * dstmp[dir][[jao, iao]]
+                                        + 2.0 * hpij * stmp[[jao, iao]] * dsv[dir]
+                                        - pij * dd_i
+                                        - pij * dd_j
+                                        - pij * dq_i
+                                        - pij * dq_j;
                                 }
+
+                                dcni += dhdcni * pij * stmp[[jao, iao]];
+                                dcnj += dhdcnj * pij * stmp[[jao, iao]];
+                            }
+                        }
+
+                        d_edcn[iat] += dcni;
+                        d_edcn[jat] += dcnj;
+                        for dir in 0..3 {
+                            gradient[[iat, dir]] += d_g[dir];
+                            gradient[[jat, dir]] -= d_g[dir];
+                        }
+                        for row in 0..3 {
+                            for col in 0..3 {
+                                sigma[[row, col]] +=
+                                    0.5 * (vec[row] * d_g[col] + d_g[row] * vec[col]);
                             }
                         }
                     }
@@ -1129,7 +1149,7 @@ impl CoreHamiltonian {
                 let ii = basis.iao_sh[ish];
                 let mut dcni = 0.0;
                 for iao in 0..basis.nao_sh[ish] {
-                    dcni += dsedcn[ish] * wfn.density[0][[ii + iao, ii + iao]];
+                    dcni += dsedcn[ish] * charge_density[[ii + iao, ii + iao]];
                 }
                 d_edcn[iat] += dcni;
             }
@@ -1152,6 +1172,57 @@ pub struct HamiltonianGradientResult {
     pub sigma: Array2<Real>,
     /// Derivative of the electronic energy with respect to coordination number [natoms]
     pub d_edcn: Array1<Real>,
+}
+
+/// Driver-owned periodic traversal objects for the H0 derivative path.
+#[derive(Debug, Clone)]
+pub struct HamiltonianDerivativeContext {
+    /// Cartesian lattice translation vectors [3, ntrans].
+    pub translations: Array2<Real>,
+    /// Reduced CSR adjacency map referencing `translations`.
+    pub adjacency: AdjacencyList,
+}
+
+pub(crate) fn build_hamiltonian_derivative_context(
+    structure: &Structure,
+    basis: &BasisSet,
+    accuracy: Real,
+) -> Result<HamiltonianDerivativeContext> {
+    let cutoff = basis.realspace_cutoff(Some(accuracy));
+    build_hamiltonian_derivative_context_with_cutoff(structure, cutoff)
+}
+
+pub(crate) fn build_hamiltonian_derivative_context_with_cutoff(
+    structure: &Structure,
+    cutoff: Real,
+) -> Result<HamiltonianDerivativeContext> {
+    let translations = if let Some(ref lattice) = structure.lattice {
+        let periodic = periodic_flags(structure.periodic);
+        let lattice_arr = Array2::from_shape_vec(
+            (3, 3),
+            lattice.vectors.as_slice().to_vec(),
+        )
+        .map_err(|err| Error::InvalidInput(format!("invalid lattice shape: {err}")))?;
+        get_lattice_points_cutoff(&periodic, lattice_arr.view(), cutoff)?
+    } else {
+        let mut trans = Array2::zeros((3, 1));
+        trans[[0, 0]] = 0.0;
+        trans[[1, 0]] = 0.0;
+        trans[[2, 0]] = 0.0;
+        trans
+    };
+
+    let adjacency = AdjacencyList::from_structure_with_cartesian_translations(
+        structure,
+        &translations,
+        cutoff,
+        false,
+    );
+
+    Ok(HamiltonianDerivativeContext {
+        translations,
+        adjacency,
+    })
 }
 
 /// Get unique elements from structure

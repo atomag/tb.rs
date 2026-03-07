@@ -257,11 +257,13 @@ impl Mixer for PulayMixer {
                     }
                 }
                 Err(_) => {
-                    self.mixed.assign(self.vectors.last().expect("non-empty vectors"));
+                    self.mixed
+                        .assign(self.vectors.last().expect("non-empty vectors"));
                 }
             }
         } else {
-            self.mixed.assign(self.vectors.last().expect("non-empty vectors"));
+            self.mixed
+                .assign(self.vectors.last().expect("non-empty vectors"));
         }
         Ok(())
     }
