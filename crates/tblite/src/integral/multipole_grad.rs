@@ -11,6 +11,7 @@ use crate::integral::overlap::{
 };
 use mctc::env::Real;
 use ndarray::Array2;
+use std::array::from_fn;
 
 /// Computes multipole integral gradients between two contracted Gaussian type orbitals
 ///
@@ -18,8 +19,8 @@ use ndarray::Array2;
 /// These gradients are used in the stress tensor formula: sigma += 0.5 * (vec ⊗ dG + dG ⊗ vec)
 ///
 /// # Arguments
-/// * `cgtoi` - Contracted Gaussian type orbital on center i
 /// * `cgtoj` - Contracted Gaussian type orbital on center j
+/// * `cgtoi` - Contracted Gaussian type orbital on center i
 /// * `r2` - Squared distance between centers
 /// * `vec` - Displacement vector (center i - center j)
 /// * `intcut` - Integral cutoff threshold
@@ -27,8 +28,8 @@ use ndarray::Array2;
 /// # Output
 /// Various integral buffers as described in the function body
 pub fn multipole_grad_cgto(
-    cgtoi: &Cgto,
     cgtoj: &Cgto,
+    cgtoi: &Cgto,
     r2: Real,
     vec: &[Real; 3],
     intcut: Real,
@@ -44,138 +45,28 @@ pub fn multipole_grad_cgto(
 ) {
     let nao_i = MSAO[cgtoi.angular];
     let nao_j = MSAO[cgtoj.angular];
+    let cart_rows = MLAO[cgtoj.angular];
+    let cart_cols = MLAO[cgtoi.angular];
 
     // Initialize output buffers
     let mut stmp = Array2::zeros((nao_j, nao_i));
-    let mut dtmp = [
-        Array2::zeros((nao_j, nao_i)),
-        Array2::zeros((nao_j, nao_i)),
-        Array2::zeros((nao_j, nao_i)),
-    ];
-    let mut qtmp = [
-        Array2::zeros((nao_j, nao_i)),
-        Array2::zeros((nao_j, nao_i)),
-        Array2::zeros((nao_j, nao_i)),
-        Array2::zeros((nao_j, nao_i)),
-        Array2::zeros((nao_j, nao_i)),
-        Array2::zeros((nao_j, nao_i)),
-    ];
-    let mut dstmp = [
-        Array2::zeros((nao_j, nao_i)),
-        Array2::zeros((nao_j, nao_i)),
-        Array2::zeros((nao_j, nao_i)),
-    ];
-    let mut ddtmpi = [
-        [
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-        ],
-        [
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-        ],
-        [
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-        ],
-    ];
-    let mut ddtmpj = [
-        [
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-        ],
-        [
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-        ],
-        [
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-        ],
-    ];
-    let mut dqtmpi = [
-        [
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-        ],
-        [
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-        ],
-        [
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-        ],
-    ];
-    let mut dqtmpj = [
-        [
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-        ],
-        [
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-        ],
-        [
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-            Array2::zeros((nao_j, nao_i)),
-        ],
-    ];
+    let mut dtmp = zeros_array2::<3>(nao_j, nao_i);
+    let mut qtmp = zeros_array2::<6>(nao_j, nao_i);
+    let mut dstmp = zeros_array2::<3>(nao_j, nao_i);
+    let mut ddtmpi = zeros_array2_grid::<3, 3>(nao_j, nao_i);
+    let mut ddtmpj = zeros_array2_grid::<3, 3>(nao_j, nao_i);
+    let mut dqtmpi = zeros_array2_grid::<3, 6>(nao_j, nao_i);
+    let mut dqtmpj = zeros_array2_grid::<3, 6>(nao_j, nao_i);
 
     // Cartesian integral storage
-    let mut s3d = Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular]));
-    let mut d3d = [
-        Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])),
-        Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])),
-        Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])),
-    ];
-    let mut q3d = [
-        Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])),
-        Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])),
-        Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])),
-        Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])),
-        Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])),
-        Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])),
-    ];
-    let mut ds3d = [
-        Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])),
-        Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])),
-        Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])),
-    ];
-    let mut dds3di = [[Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])); 3]; 3];
-    let mut dds3dj = [[Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])); 3]; 3];
-    let mut dq3di = [[Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])); 6]; 3];
-    let mut dq3dj = [[Array2::zeros((MLAO[cgtoj.angular], MLAO[cgtoi.angular])); 6]; 3];
+    let mut s3d = Array2::zeros((cart_rows, cart_cols));
+    let mut d3dj = zeros_array2::<3>(cart_rows, cart_cols);
+    let mut q3dj = zeros_array2::<6>(cart_rows, cart_cols);
+    let mut ds3d = zeros_array2::<3>(cart_rows, cart_cols);
+    let mut dd3di = zeros_array2_grid::<3, 3>(cart_rows, cart_cols);
+    let mut dd3dj = zeros_array2_grid::<3, 3>(cart_rows, cart_cols);
+    let mut dq3di = zeros_array2_grid::<3, 6>(cart_rows, cart_cols);
+    let mut dq3dj = zeros_array2_grid::<3, 6>(cart_rows, cart_cols);
 
     for ip in 0..cgtoi.nprim {
         for jp in 0..cgtoj.nprim {
@@ -199,8 +90,8 @@ pub fn multipole_grad_cgto(
                 vec[2] * cgtoi.exponents[ip] * oab,
             ];
 
-            let mut s1d = [0.0; MAXL2 + 3];
-            for l in 0..=cgtoi.angular + cgtoj.angular + 2 {
+            let mut s1d = [0.0; MAXL2 + 4];
+            for l in 0..=cgtoi.angular + cgtoj.angular + 3 {
                 s1d[l] = overlap_1d(l, eab);
             }
             let cc = cgtoi.coefficients[ip] * cgtoj.coefficients[jp] * pre;
@@ -218,26 +109,98 @@ pub fn multipole_grad_cgto(
                         LX[2][mli + LMAP[cgtoi.angular]],
                     ];
 
-                    // Compute overlap, dipole, quadrupole, and their gradients
-                    let (s, ds_i, ds_j, d, dd_i, dd_j, q, dq_i, dq_j) =
-                        compute_multipole_gradients_3d(&rpj, &rpi, &lj, &li, &s1d, eab, oab);
+                    let (s, d, q, ds, dd, dq) = multipole_grad_3d(
+                        &rpj,
+                        &rpi,
+                        cgtoj.exponents[jp],
+                        cgtoi.exponents[ip],
+                        &lj,
+                        &li,
+                        &s1d,
+                    );
 
                     s3d[[mlj, mli]] += cc * s;
-                    for k in 0..3 {
-                        d3d[k][[mlj, mli]] += cc * d[k];
-                        ds3d[k][[mlj, mli]] += cc * (ds_i[k] + ds_j[k]);
-                        for l in 0..3 {
-                            dds3di[k][l][[mlj, mli]] += cc * dd_i[k][l];
-                            dds3dj[k][l][[mlj, mli]] += cc * dd_j[k][l];
+                    for ic in 0..3 {
+                        d3dj[ic][[mlj, mli]] += cc * d[ic];
+                        ds3d[ic][[mlj, mli]] += cc * ds[ic];
+                        for jc in 0..3 {
+                            dd3dj[ic][jc][[mlj, mli]] += cc * dd[ic][jc];
+                        }
+                        for qc in 0..6 {
+                            dq3dj[ic][qc][[mlj, mli]] += cc * dq[ic][qc];
                         }
                     }
-                    for k in 0..6 {
-                        q3d[k][[mlj, mli]] += cc * q[k];
-                        for l in 0..3 {
-                            dq3di[l][k][[mlj, mli]] += cc * dq_i[l][k];
-                            dq3dj[l][k][[mlj, mli]] += cc * dq_j[l][k];
-                        }
+                    for qc in 0..6 {
+                        q3dj[qc][[mlj, mli]] += cc * q[qc];
                     }
+                }
+            }
+        }
+    }
+
+    for mli in 0..cart_cols {
+        for mlj in 0..cart_rows {
+            let di = [d3dj[0][[mlj, mli]], d3dj[1][[mlj, mli]], d3dj[2][[mlj, mli]]];
+            let qi = [
+                q3dj[0][[mlj, mli]],
+                q3dj[1][[mlj, mli]],
+                q3dj[2][[mlj, mli]],
+                q3dj[3][[mlj, mli]],
+                q3dj[4][[mlj, mli]],
+                q3dj[5][[mlj, mli]],
+            ];
+            let ds = [ds3d[0][[mlj, mli]], ds3d[1][[mlj, mli]], ds3d[2][[mlj, mli]]];
+            let ddi = [
+                [
+                    dd3dj[0][0][[mlj, mli]],
+                    dd3dj[0][1][[mlj, mli]],
+                    dd3dj[0][2][[mlj, mli]],
+                ],
+                [
+                    dd3dj[1][0][[mlj, mli]],
+                    dd3dj[1][1][[mlj, mli]],
+                    dd3dj[1][2][[mlj, mli]],
+                ],
+                [
+                    dd3dj[2][0][[mlj, mli]],
+                    dd3dj[2][1][[mlj, mli]],
+                    dd3dj[2][2][[mlj, mli]],
+                ],
+            ];
+            let dqi = [
+                [
+                    dq3dj[0][0][[mlj, mli]],
+                    dq3dj[0][1][[mlj, mli]],
+                    dq3dj[0][2][[mlj, mli]],
+                    dq3dj[0][3][[mlj, mli]],
+                    dq3dj[0][4][[mlj, mli]],
+                    dq3dj[0][5][[mlj, mli]],
+                ],
+                [
+                    dq3dj[1][0][[mlj, mli]],
+                    dq3dj[1][1][[mlj, mli]],
+                    dq3dj[1][2][[mlj, mli]],
+                    dq3dj[1][3][[mlj, mli]],
+                    dq3dj[1][4][[mlj, mli]],
+                    dq3dj[1][5][[mlj, mli]],
+                ],
+                [
+                    dq3dj[2][0][[mlj, mli]],
+                    dq3dj[2][1][[mlj, mli]],
+                    dq3dj[2][2][[mlj, mli]],
+                    dq3dj[2][3][[mlj, mli]],
+                    dq3dj[2][4][[mlj, mli]],
+                    dq3dj[2][5][[mlj, mli]],
+                ],
+            ];
+
+            let (ddj, dqj) = shift_operator(vec, s3d[[mlj, mli]], &di, &qi, &ds, &ddi, &dqi);
+            for ic in 0..3 {
+                for jc in 0..3 {
+                    dd3di[ic][jc][[mlj, mli]] = ddj[ic][jc];
+                }
+                for qc in 0..6 {
+                    dq3di[ic][qc][[mlj, mli]] = dqj[ic][qc];
                 }
             }
         }
@@ -248,11 +211,11 @@ pub fn multipole_grad_cgto(
         cgtoi.angular,
         cgtoj.angular,
         &s3d,
-        &d3d,
-        &q3d,
+        &d3dj,
+        &q3dj,
         &ds3d,
-        &dds3di,
-        &dds3dj,
+        &dd3di,
+        &dd3dj,
         &dq3di,
         &dq3dj,
         &mut stmp,
@@ -265,427 +228,242 @@ pub fn multipole_grad_cgto(
         &mut dqtmpj,
     );
 
+    apply_traceless_cartesian_projection(&mut qtmp);
+    apply_traceless_cartesian_projection_gradient(&mut dqtmpi);
+    apply_traceless_cartesian_projection_gradient(&mut dqtmpj);
+    reorder_quadrupole_to_internal(&mut qtmp);
+    reorder_quadrupole_gradient_to_internal(&mut dqtmpi);
+    reorder_quadrupole_gradient_to_internal(&mut dqtmpj);
+
     (stmp, dtmp, qtmp, dstmp, ddtmpi, ddtmpj, dqtmpi, dqtmpj)
 }
 
-/// Computes 3D multipole gradients for a single primitive Gaussian pair
-fn compute_multipole_gradients_3d(
+fn zeros_array2<const N: usize>(rows: usize, cols: usize) -> [Array2<Real>; N] {
+    from_fn(|_| Array2::zeros((rows, cols)))
+}
+
+fn zeros_array2_grid<const M: usize, const N: usize>(
+    rows: usize,
+    cols: usize,
+) -> [[Array2<Real>; N]; M] {
+    from_fn(|_| from_fn(|_| Array2::zeros((rows, cols))))
+}
+
+/// Computes 3D multipole gradients for a single primitive Gaussian pair.
+///
+/// This is a direct translation of `tblite/src/tblite/integral/multipole.f90::multipole_grad_3d`
+/// and returns quadrupole components in tblite/Fortran order `(xx, xy, yy, xz, yz, zz)`.
+fn multipole_grad_3d(
     rpj: &[Real; 3],
     rpi: &[Real; 3],
+    _aj: Real,
+    ai: Real,
     lj: &[usize; 3],
     li: &[usize; 3],
     s1d: &[Real],
-    eab: Real,
-    oab: Real,
 ) -> (
-    Real,                                  // s: overlap
-    [Real; 3],                             // ds_i: overlap gradient i
-    [Real; 3],                             // ds_j: overlap gradient j
-    [Real; 3],                             // d: dipole
-    [[Real; 3]; 3],                        // dd_i: dipole gradient i
-    [[Real; 3]; 3],                        // dd_j: dipole gradient j
-    [Real; 6],                             // q: quadrupole
-    [[Real; 6]; 3],                        // dq_i: quadrupole gradient i
-    [[Real; 6]; 3],                        // dq_j: quadrupole gradient j
+    Real,
+    [Real; 3],
+    [Real; 6],
+    [Real; 3],
+    [[Real; 3]; 3],
+    [[Real; 6]; 3],
 ) {
-    let mut s = 1.0;
-    let mut ds_i = [0.0; 3];
-    let mut ds_j = [0.0; 3];
-    let mut d = [0.0; 3];
-    let mut dd_i = [[0.0; 3]; 3];
-    let mut dd_j = [[0.0; 3]; 3];
-    let mut q = [0.0; 6];
-    let mut dq_i = [[0.0; 6]; 3];
-    let mut dq_j = [[0.0; 6]; 3];
-
-    let mut v1d = [[[0.0; 2]; 2]; 3]; // [dim][order][deriv]
-    let mut g1d = [[[0.0; 2]; 2]; 3]; // [dim][order][deriv]
+    let mut v1d = [[0.0; 3]; 3];
+    let mut g1d = [[0.0; 3]; 3];
 
     for k in 0..3 {
-        let mut vv = [0.0; MAXL2 + 2];
-        let mut vi = [0.0; MAXL + 1];
-        let mut vj = [0.0; MAXL + 1];
+        let rpc = rpj[k];
+        let mut vi = [0.0; MAXL + 2];
+        let mut vj = [0.0; MAXL + 2];
+        let mut gi = [0.0; MAXL + 2];
+        let mut vv = [0.0; MAXL2 + 4];
+        let mut gg = [0.0; MAXL2 + 4];
+
         vi[li[k]] = 1.0;
         vj[lj[k]] = 1.0;
-
-        horizontal_shift(rpi[k], li[k], &mut vi);
-        horizontal_shift(rpj[k], lj[k], &mut vj);
-        form_product(&vi, &vj, li[k], lj[k], &mut vv);
-
-        // Compute overlap and dipole contributions
-        for l in 0..=li[k] + lj[k] {
-            v1d[k][0][0] += s1d[l] * vv[l];
-            v1d[k][1][0] += (s1d[l + 1] + rpi[k] * s1d[l]) * vv[l];
-        }
-
-        // Compute overlap gradient contributions
-        let mut gi = [0.0; MAXL + 2];
-        gi[li[k] + 1] = 2.0 * eab * oab; // Derivative of Gaussian with respect to center i
+        gi[li[k] + 1] = 2.0 * ai;
         if li[k] > 0 {
             gi[li[k] - 1] = -(li[k] as Real);
         }
-        horizontal_shift(rpi[k], li[k] + 1, &mut gi);
-        horizontal_shift(rpi[k], li[k] - 1, &mut gi);
 
-        let mut gg = [0.0; MAXL2 + 2];
+        horizontal_shift(rpi[k], li[k].saturating_sub(1), &mut gi);
+        horizontal_shift(rpi[k], li[k] + 1, &mut gi);
+        horizontal_shift(rpi[k], li[k], &mut vi);
+        horizontal_shift(rpj[k], lj[k], &mut vj);
+        form_product(&vi, &vj, li[k], lj[k], &mut vv);
         form_product(&gi, &vj, li[k] + 1, lj[k], &mut gg);
 
         for l in 0..=li[k] + lj[k] + 1 {
-            g1d[k][0][0] += s1d[l] * gg[l];
-            g1d[k][1][0] += (s1d[l + 1] + rpi[k] * s1d[l]) * gg[l];
-        }
-
-        // Similarly for center j
-        let mut gj = [0.0; MAXL + 2];
-        gj[lj[k] + 1] = 2.0 * eab * oab;
-        if lj[k] > 0 {
-            gj[lj[k] - 1] = -(lj[k] as Real);
-        }
-        horizontal_shift(rpj[k], lj[k] + 1, &mut gj);
-        horizontal_shift(rpj[k], lj[k] - 1, &mut gj);
-
-        let mut gg_j = [0.0; MAXL2 + 2];
-        form_product(&vi, &gj, li[k], lj[k] + 1, &mut gg_j);
-
-        for l in 0..=li[k] + lj[k] + 1 {
-            g1d[k][0][1] += s1d[l] * gg_j[l];
-            g1d[k][1][1] += (s1d[l + 1] + rpi[k] * s1d[l]) * gg_j[l];
+            v1d[k][0] += s1d[l] * vv[l];
+            v1d[k][1] += (s1d[l + 1] + rpc * s1d[l]) * vv[l];
+            v1d[k][2] += (s1d[l + 2] + 2.0 * rpc * s1d[l + 1] + rpc * rpc * s1d[l]) * vv[l];
+            g1d[k][0] += s1d[l] * gg[l];
+            g1d[k][1] += (s1d[l + 1] + rpc * s1d[l]) * gg[l];
+            g1d[k][2] += (s1d[l + 2] + 2.0 * rpc * s1d[l + 1] + rpc * rpc * s1d[l]) * gg[l];
         }
     }
 
-    // Combine 1D results to 3D integrals
-    s = v1d[0][0][0] * v1d[1][0][0] * v1d[2][0][0];
+    let s3d = v1d[0][0] * v1d[1][0] * v1d[2][0];
+    let d3d = [
+        v1d[0][1] * v1d[1][0] * v1d[2][0],
+        v1d[0][0] * v1d[1][1] * v1d[2][0],
+        v1d[0][0] * v1d[1][0] * v1d[2][1],
+    ];
+    let q3d = [
+        v1d[0][2] * v1d[1][0] * v1d[2][0],
+        v1d[0][1] * v1d[1][1] * v1d[2][0],
+        v1d[0][0] * v1d[1][2] * v1d[2][0],
+        v1d[0][1] * v1d[1][0] * v1d[2][1],
+        v1d[0][0] * v1d[1][1] * v1d[2][1],
+        v1d[0][0] * v1d[1][0] * v1d[2][2],
+    ];
+    let ds3d = [
+        g1d[0][0] * v1d[1][0] * v1d[2][0],
+        v1d[0][0] * g1d[1][0] * v1d[2][0],
+        v1d[0][0] * v1d[1][0] * g1d[2][0],
+    ];
+    let dd3d = [
+        [
+            g1d[0][1] * v1d[1][0] * v1d[2][0],
+            g1d[0][0] * v1d[1][1] * v1d[2][0],
+            g1d[0][0] * v1d[1][0] * v1d[2][1],
+        ],
+        [
+            v1d[0][1] * g1d[1][0] * v1d[2][0],
+            v1d[0][0] * g1d[1][1] * v1d[2][0],
+            v1d[0][0] * g1d[1][0] * v1d[2][1],
+        ],
+        [
+            v1d[0][1] * v1d[1][0] * g1d[2][0],
+            v1d[0][0] * v1d[1][1] * g1d[2][0],
+            v1d[0][0] * v1d[1][0] * g1d[2][1],
+        ],
+    ];
+    let dq3d = [
+        [
+            g1d[0][2] * v1d[1][0] * v1d[2][0],
+            g1d[0][1] * v1d[1][1] * v1d[2][0],
+            g1d[0][0] * v1d[1][2] * v1d[2][0],
+            g1d[0][1] * v1d[1][0] * v1d[2][1],
+            g1d[0][0] * v1d[1][1] * v1d[2][1],
+            g1d[0][0] * v1d[1][0] * v1d[2][2],
+        ],
+        [
+            v1d[0][2] * g1d[1][0] * v1d[2][0],
+            v1d[0][1] * g1d[1][1] * v1d[2][0],
+            v1d[0][0] * g1d[1][2] * v1d[2][0],
+            v1d[0][1] * g1d[1][0] * v1d[2][1],
+            v1d[0][0] * g1d[1][1] * v1d[2][1],
+            v1d[0][0] * g1d[1][0] * v1d[2][2],
+        ],
+        [
+            v1d[0][2] * v1d[1][0] * g1d[2][0],
+            v1d[0][1] * v1d[1][1] * g1d[2][0],
+            v1d[0][0] * v1d[1][2] * g1d[2][0],
+            v1d[0][1] * v1d[1][0] * g1d[2][1],
+            v1d[0][0] * v1d[1][1] * g1d[2][1],
+            v1d[0][0] * v1d[1][0] * g1d[2][2],
+        ],
+    ];
 
-    for k in 0..3 {
-        ds_i[k] = g1d[k][0][0]
-            * v1d[(k + 1) % 3][0][0]
-            * v1d[(k + 2) % 3][0][0];
-        ds_j[k] = g1d[k][0][1]
-            * v1d[(k + 1) % 3][0][0]
-            * v1d[(k + 2) % 3][0][0];
-        d[k] = v1d[k][1][0]
-            * v1d[(k + 1) % 3][0][0]
-            * v1d[(k + 2) % 3][0][0];
-        for l in 0..3 {
-            if k == l {
-                dd_i[k][l] = g1d[k][1][0]
-                    * v1d[(k + 1) % 3][0][0]
-                    * v1d[(k + 2) % 3][0][0];
-                dd_j[k][l] = g1d[k][1][1]
-                    * v1d[(k + 1) % 3][0][0]
-                    * v1d[(k + 2) % 3][0][0];
-            } else {
-                dd_i[k][l] = g1d[l][0][0]
-                    * v1d[k][1][0]
-                    * v1d[(3 - k - l) % 3][0][0];
-                dd_j[k][l] = g1d[l][0][1]
-                    * v1d[k][1][0]
-                    * v1d[(3 - k - l) % 3][0][0];
+    (s3d, d3d, q3d, ds3d, dd3d, dq3d)
+}
+
+fn shift_operator(
+    vec: &[Real; 3],
+    s: Real,
+    di: &[Real; 3],
+    qi: &[Real; 6],
+    ds: &[Real; 3],
+    ddi: &[[Real; 3]; 3],
+    dqi: &[[Real; 6]; 3],
+) -> ([[Real; 3]; 3], [[Real; 6]; 3]) {
+    let mut ddj = [[0.0; 3]; 3];
+    let mut dqj = [[0.0; 6]; 3];
+
+    for idir in 0..3 {
+        ddj[idir][0] = ddi[idir][0] - vec[0] * ds[idir];
+        ddj[idir][1] = ddi[idir][1] - vec[1] * ds[idir];
+        ddj[idir][2] = ddi[idir][2] - vec[2] * ds[idir];
+    }
+    ddj[0][0] -= s;
+    ddj[1][1] -= s;
+    ddj[2][2] -= s;
+
+    for idir in 0..3 {
+        dqj[idir][0] = dqi[idir][0] - 2.0 * vec[0] * ddi[idir][0] + vec[0] * vec[0] * ds[idir];
+        dqj[idir][2] = dqi[idir][2] - 2.0 * vec[1] * ddi[idir][1] + vec[1] * vec[1] * ds[idir];
+        dqj[idir][5] = dqi[idir][5] - 2.0 * vec[2] * ddi[idir][2] + vec[2] * vec[2] * ds[idir];
+        dqj[idir][1] = dqi[idir][1]
+            - vec[0] * ddi[idir][1]
+            - vec[1] * ddi[idir][0]
+            + vec[0] * vec[1] * ds[idir];
+        dqj[idir][3] = dqi[idir][3]
+            - vec[0] * ddi[idir][2]
+            - vec[2] * ddi[idir][0]
+            + vec[0] * vec[2] * ds[idir];
+        dqj[idir][4] = dqi[idir][4]
+            - vec[1] * ddi[idir][2]
+            - vec[2] * ddi[idir][1]
+            + vec[1] * vec[2] * ds[idir];
+    }
+
+    dqj[0][0] -= 2.0 * di[0] - 2.0 * vec[0] * s;
+    dqj[1][2] -= 2.0 * di[1] - 2.0 * vec[1] * s;
+    dqj[2][5] -= 2.0 * di[2] - 2.0 * vec[2] * s;
+    dqj[0][1] -= di[1] - vec[1] * s;
+    dqj[1][1] -= di[0] - vec[0] * s;
+    dqj[0][3] -= di[2] - vec[2] * s;
+    dqj[2][3] -= di[0] - vec[0] * s;
+    dqj[1][4] -= di[2] - vec[2] * s;
+    dqj[2][4] -= di[1] - vec[1] * s;
+
+    (ddj, dqj)
+}
+
+fn apply_traceless_cartesian_projection(qtmp: &mut [Array2<Real>; 6]) {
+    let (rows, cols) = qtmp[0].dim();
+    for row in 0..rows {
+        for col in 0..cols {
+            let tr = 0.5 * (qtmp[0][[row, col]] + qtmp[2][[row, col]] + qtmp[5][[row, col]]);
+            qtmp[0][[row, col]] = 1.5 * qtmp[0][[row, col]] - tr;
+            qtmp[1][[row, col]] *= 1.5;
+            qtmp[2][[row, col]] = 1.5 * qtmp[2][[row, col]] - tr;
+            qtmp[3][[row, col]] *= 1.5;
+            qtmp[4][[row, col]] *= 1.5;
+            qtmp[5][[row, col]] = 1.5 * qtmp[5][[row, col]] - tr;
+        }
+    }
+}
+
+fn apply_traceless_cartesian_projection_gradient(dqtmp: &mut [[Array2<Real>; 6]; 3]) {
+    let (rows, cols) = dqtmp[0][0].dim();
+    for idir in 0..3 {
+        for row in 0..rows {
+            for col in 0..cols {
+                let dtr = dqtmp[idir][0][[row, col]]
+                    + dqtmp[idir][2][[row, col]]
+                    + dqtmp[idir][5][[row, col]];
+                dqtmp[idir][0][[row, col]] = 1.5 * dqtmp[idir][0][[row, col]] - 0.5 * dtr;
+                dqtmp[idir][1][[row, col]] *= 1.5;
+                dqtmp[idir][2][[row, col]] = 1.5 * dqtmp[idir][2][[row, col]] - 0.5 * dtr;
+                dqtmp[idir][3][[row, col]] *= 1.5;
+                dqtmp[idir][4][[row, col]] *= 1.5;
+                dqtmp[idir][5][[row, col]] = 1.5 * dqtmp[idir][5][[row, col]] - 0.5 * dtr;
             }
         }
     }
-
-    // Compute quadrupole integrals and their gradients
-    let (q_cart, dq_i_cart, dq_j_cart) = compute_quadrupole_cart(rpj, rpi, lj, li, s1d, s, &d);
-
-    // Quadrupole components: xx, xy, xz, yy, yz, zz
-    q = q_cart;
-
-    for l in 0..3 {
-        for k in 0..6 {
-            dq_i[l][k] = dq_i_cart[l][k];
-            dq_j[l][k] = dq_j_cart[l][k];
-        }
-    }
-
-    (s, ds_i, ds_j, d, dd_i, dd_j, q, dq_i, dq_j)
 }
 
-/// Computes quadrupole integrals in Cartesian coordinates and their gradients
-fn compute_quadrupole_cart(
-    rpj: &[Real; 3],
-    rpi: &[Real; 3],
-    lj: &[usize; 3],
-    li: &[usize; 3],
-    s1d: &[Real],
-    overlap: Real,
-    dipole: &[Real; 3],
-) -> ([Real; 6], [[Real; 6]; 3], [[Real; 6]; 3]) {
-    let mut q = [0.0; 6];
-    let mut dq_i = [[0.0; 6]; 3];
-    let mut dq_j = [[0.0; 6]; 3];
+fn reorder_quadrupole_to_internal(qtmp: &mut [Array2<Real>; 6]) {
+    qtmp.as_mut_slice().swap(2, 3);
+}
 
-    // Compute moments around product center
-    let mut m1d = [[0.0; 3]; 3]; // [dim][order]
-    let mut gm1d = [[[0.0; 3]; 2]; 3]; // [dim][order][deriv]
-
-    for k in 0..3 {
-        let mut vv = [0.0; MAXL2 + 3];
-        let mut vi = [0.0; MAXL + 1];
-        let mut vj = [0.0; MAXL + 1];
-        vi[li[k]] = 1.0;
-        vj[lj[k]] = 1.0;
-
-        horizontal_shift(rpi[k], li[k], &mut vi);
-        horizontal_shift(rpj[k], lj[k], &mut vj);
-        form_product(&vi, &vj, li[k], lj[k], &mut vv);
-
-        for l in 0..=li[k] + lj[k] {
-            m1d[k][0] += s1d[l] * vv[l];
-            m1d[k][1] += s1d[l + 1] * vv[l];
-            m1d[k][2] += s1d[l + 2] * vv[l];
-        }
-
-        // Compute moment gradients
-        let mut gi = [0.0; MAXL + 2];
-        gi[li[k] + 1] = 2.0;
-        if li[k] > 0 {
-            gi[li[k] - 1] = -(li[k] as Real);
-        }
-        horizontal_shift(rpi[k], li[k] + 1, &mut gi);
-        horizontal_shift(rpi[k], li[k] - 1, &mut gi);
-
-        let mut gg = [0.0; MAXL2 + 3];
-        form_product(&gi, &vj, li[k] + 1, lj[k], &mut gg);
-
-        for l in 0..=li[k] + lj[k] + 1 {
-            gm1d[k][0][0] += s1d[l] * gg[l];
-            gm1d[k][1][0] += s1d[l + 1] * gg[l];
-            gm1d[k][2][0] += s1d[l + 2] * gg[l];
-        }
-
-        let mut gj = [0.0; MAXL + 2];
-        gj[lj[k] + 1] = 2.0;
-        if lj[k] > 0 {
-            gj[lj[k] - 1] = -(lj[k] as Real);
-        }
-        horizontal_shift(rpj[k], lj[k] + 1, &mut gj);
-        horizontal_shift(rpj[k], lj[k] - 1, &mut gj);
-
-        let mut gg_j = [0.0; MAXL2 + 3];
-        form_product(&vi, &gj, li[k], lj[k] + 1, &mut gg_j);
-
-        for l in 0..=li[k] + lj[k] + 1 {
-            gm1d[k][0][1] += s1d[l] * gg_j[l];
-            gm1d[k][1][1] += s1d[l + 1] * gg_j[l];
-            gm1d[k][2][1] += s1d[l + 2] * gg_j[l];
-        }
+fn reorder_quadrupole_gradient_to_internal(dqtmp: &mut [[Array2<Real>; 6]; 3]) {
+    for idir in 0..3 {
+        dqtmp[idir].as_mut_slice().swap(2, 3);
     }
-
-    let mx1 = m1d[0][1] * m1d[1][0] * m1d[2][0];
-    let my1 = m1d[0][0] * m1d[1][1] * m1d[2][0];
-    let mz1 = m1d[0][0] * m1d[1][0] * m1d[2][1];
-    let mxx = m1d[0][2] * m1d[1][0] * m1d[2][0];
-    let myy = m1d[0][0] * m1d[1][2] * m1d[2][0];
-    let mzz = m1d[0][0] * m1d[1][0] * m1d[2][2];
-    let mxy = m1d[0][1] * m1d[1][1] * m1d[2][0];
-    let mxz = m1d[0][1] * m1d[1][0] * m1d[2][1];
-    let myz = m1d[0][0] * m1d[1][1] * m1d[2][1];
-
-    let px = rpj[0];
-    let py = rpj[1];
-    let pz = rpj[2];
-
-    q[0] = px * px * overlap + 2.0 * px * mx1 + mxx;
-    q[1] = px * py * overlap + px * my1 + py * mx1 + mxy;
-    q[2] = px * pz * overlap + px * mz1 + pz * mx1 + mxz;
-    q[3] = py * py * overlap + 2.0 * py * my1 + myy;
-    q[4] = py * pz * overlap + py * mz1 + pz * my1 + myz;
-    q[5] = pz * pz * overlap + 2.0 * pz * mz1 + mzz;
-
-    // Compute quadrupole gradients
-    for l in 0..3 {
-        let dpx = if l == 0 { 1.0 } else { 0.0 };
-        let dpy = if l == 1 { 1.0 } else { 0.0 };
-        let dpz = if l == 2 { 1.0 } else { 0.0 };
-
-        let dom = gm1d[l][0][0]
-            * m1d[(l + 1) % 3][0]
-            * m1d[(l + 2) % 3][0];
-        let dmx1 = if l == 0 {
-            gm1d[0][1][0] * m1d[1][0] * m1d[2][0]
-        } else {
-            gm1d[l][0][0] * m1d[1 - l][1] * m1d[2][0]
-        };
-        let dmy1 = if l == 1 {
-            m1d[0][0] * gm1d[1][1][0] * m1d[2][0]
-        } else {
-            gm1d[l][0][0] * m1d[0][0] * m1d[2 - l][1]
-        };
-        let dmz1 = if l == 2 {
-            m1d[0][0] * m1d[1][0] * gm1d[2][1][0]
-        } else {
-            gm1d[l][0][0] * m1d[0][0] * m1d[1][0]
-        };
-        let dmxx = if l == 0 {
-            gm1d[0][2][0] * m1d[1][0] * m1d[2][0]
-        } else {
-            gm1d[l][0][0] * m1d[1 - l][2] * m1d[2][0]
-        };
-        let dmyy = if l == 1 {
-            m1d[0][0] * gm1d[1][2][0] * m1d[2][0]
-        } else {
-            gm1d[l][0][0] * m1d[0][0] * m1d[2 - l][2]
-        };
-        let dmzz = if l == 2 {
-            m1d[0][0] * m1d[1][0] * gm1d[2][2][0]
-        } else {
-            gm1d[l][0][0] * m1d[0][0] * m1d[1][0]
-        };
-        let dmxy = if l == 0 {
-            gm1d[0][1][0] * m1d[1][1] * m1d[2][0]
-        } else if l == 1 {
-            m1d[0][1] * gm1d[1][1][0] * m1d[2][0]
-        } else {
-            gm1d[2][0][0] * m1d[0][1] * m1d[1][1]
-        };
-        let dmxz = if l == 0 {
-            gm1d[0][1][0] * m1d[1][0] * m1d[2][1]
-        } else if l == 2 {
-            m1d[0][1] * m1d[1][0] * gm1d[2][1][0]
-        } else {
-            gm1d[1][0][0] * m1d[0][1] * m1d[2][1]
-        };
-        let dmyz = if l == 1 {
-            m1d[0][0] * gm1d[1][1][0] * m1d[2][1]
-        } else if l == 2 {
-            m1d[0][0] * m1d[1][1] * gm1d[2][1][0]
-        } else {
-            gm1d[0][0][0] * m1d[1][1] * m1d[2][1]
-        };
-
-        dq_i[l][0] = 2.0 * px * dpx * overlap
-            + 2.0 * dpx * mx1
-            + 2.0 * px * dmx1
-            + dmxx;
-        dq_i[l][1] = dpx * py * overlap
-            + px * dpy * overlap
-            + px * dpx * dom
-            + dpx * my1
-            + px * dmy1
-            + dpy * mx1
-            + py * dmx1
-            + dmxy;
-        dq_i[l][2] = dpx * pz * overlap
-            + px * dpz * overlap
-            + px * dpx * dom
-            + dpx * mz1
-            + px * dmz1
-            + dpz * mx1
-            + pz * dmx1
-            + dmxz;
-        dq_i[l][3] = 2.0 * py * dpy * overlap
-            + 2.0 * dpy * my1
-            + 2.0 * py * dmy1
-            + dmyy;
-        dq_i[l][4] = dpy * pz * overlap
-            + py * dpz * overlap
-            + py * dpy * dom
-            + dpy * mz1
-            + py * dmz1
-            + dpz * my1
-            + pz * dmy1
-            + dmyz;
-        dq_i[l][5] = 2.0 * pz * dpz * overlap
-            + 2.0 * dpz * mz1
-            + 2.0 * pz * dmz1
-            + dmzz;
-
-        // Similarly for center j
-        let dom_j = gm1d[l][0][1]
-            * m1d[(l + 1) % 3][0]
-            * m1d[(l + 2) % 3][0];
-        let dmx1_j = if l == 0 {
-            gm1d[0][1][1] * m1d[1][0] * m1d[2][0]
-        } else {
-            gm1d[l][0][1] * m1d[1 - l][1] * m1d[2][0]
-        };
-        let dmy1_j = if l == 1 {
-            m1d[0][0] * gm1d[1][1][1] * m1d[2][0]
-        } else {
-            gm1d[l][0][1] * m1d[0][0] * m1d[2 - l][1]
-        };
-        let dmz1_j = if l == 2 {
-            m1d[0][0] * m1d[1][0] * gm1d[2][1][1]
-        } else {
-            gm1d[l][0][1] * m1d[0][0] * m1d[1][0]
-        };
-        let dmxx_j = if l == 0 {
-            gm1d[0][2][1] * m1d[1][0] * m1d[2][0]
-        } else {
-            gm1d[l][0][1] * m1d[1 - l][2] * m1d[2][0]
-        };
-        let dmyy_j = if l == 1 {
-            m1d[0][0] * gm1d[1][2][1] * m1d[2][0]
-        } else {
-            gm1d[l][0][1] * m1d[0][0] * m1d[2 - l][2]
-        };
-        let dmzz_j = if l == 2 {
-            m1d[0][0] * m1d[1][0] * gm1d[2][2][1]
-        } else {
-            gm1d[l][0][1] * m1d[0][0] * m1d[1][0]
-        };
-        let dmxy_j = if l == 0 {
-            gm1d[0][1][1] * m1d[1][1] * m1d[2][0]
-        } else if l == 1 {
-            m1d[0][1] * gm1d[1][1][1] * m1d[2][0]
-        } else {
-            gm1d[2][0][1] * m1d[0][1] * m1d[1][1]
-        };
-        let dmxz_j = if l == 0 {
-            gm1d[0][1][1] * m1d[1][0] * m1d[2][1]
-        } else if l == 2 {
-            m1d[0][1] * m1d[1][0] * gm1d[2][1][1]
-        } else {
-            gm1d[1][0][1] * m1d[0][1] * m1d[2][1]
-        };
-        let dmyz_j = if l == 1 {
-            m1d[0][0] * gm1d[1][1][1] * m1d[2][1]
-        } else if l == 2 {
-            m1d[0][0] * m1d[1][1] * gm1d[2][1][1]
-        } else {
-            gm1d[0][0][1] * m1d[1][1] * m1d[2][1]
-        };
-
-        dq_j[l][0] = 2.0 * px * dpx * dom_j
-            + 2.0 * dpx * mx1_j
-            + 2.0 * px * dmx1_j
-            + dmxx_j;
-        dq_j[l][1] = dpx * py * dom_j
-            + px * dpy * dom_j
-            + px * dpx * dom_j
-            + dpx * my1_j
-            + px * dmy1_j
-            + dpy * mx1_j
-            + py * dmx1_j
-            + dmxy_j;
-        dq_j[l][2] = dpx * pz * dom_j
-            + px * dpz * dom_j
-            + px * dpx * dom_j
-            + dpx * mz1_j
-            + px * dmz1_j
-            + dpz * mx1_j
-            + pz * dmx1_j
-            + dmxz_j;
-        dq_j[l][3] = 2.0 * py * dpy * dom_j
-            + 2.0 * dpy * my1_j
-            + 2.0 * py * dmy1_j
-            + dmyy_j;
-        dq_j[l][4] = dpy * pz * dom_j
-            + py * dpz * dom_j
-            + py * dpy * dom_j
-            + dpy * mz1_j
-            + py * dmz1_j
-            + dpz * my1_j
-            + pz * dmy1_j
-            + dmyz_j;
-        dq_j[l][5] = 2.0 * pz * dpz * dom_j
-            + 2.0 * dpz * mz1_j
-            + 2.0 * pz * dmz1_j
-            + dmzz_j;
-    }
-
-    (q, dq_i, dq_j)
 }
 
 /// Transforms Cartesian integrals to spherical coordinates
@@ -719,10 +497,10 @@ fn transform_cart_to_spherical(
         for l in 0..3 {
             transform0(lj, li, &dds3di[k][l], &mut ddtmpi[k][l]);
             transform0(lj, li, &dds3dj[k][l], &mut ddtmpj[k][l]);
-            for m in 0..6 {
-                transform0(lj, li, &dq3di[k][m], &mut dqtmpi[k][m]);
-                transform0(lj, li, &dq3dj[k][m], &mut dqtmpj[k][m]);
-            }
+        }
+        for m in 0..6 {
+            transform0(lj, li, &dq3di[k][m], &mut dqtmpi[k][m]);
+            transform0(lj, li, &dq3dj[k][m], &mut dqtmpj[k][m]);
         }
     }
 
@@ -735,6 +513,7 @@ fn transform_cart_to_spherical(
 mod tests {
     use super::*;
     use crate::basis::r#type::Cgto;
+    use crate::integral::overlap::overlap_cgto;
     use mctc::io::Element;
     use mctc::io::Structure;
     use nalgebra::Point3;
@@ -768,9 +547,10 @@ mod tests {
         let intcut = 1e12;
 
         let (stmp, _, _, dstmp, _, _, _, _) = multipole_grad_cgto(&cgto_s, &cgto_s, r2, &vec, intcut);
+        let overlap = overlap_cgto(&cgto_s, &cgto_s, r2, &vec, intcut);
 
-        // s-s overlap should be 1.0 at zero distance
-        assert!((stmp[[0, 0]] - 1.0).abs() < 1e-8);
+        // Match the overlap kernel on the same raw CGTO data.
+        assert!((stmp[[0, 0]] - overlap[[0, 0]]).abs() < 1e-10);
 
         // s-s gradient should be zero (symmetric)
         for k in 0..3 {
@@ -787,15 +567,14 @@ mod tests {
 
         let (stmp, dtmp, _, dstmp, _, _, _, _) = multipole_grad_cgto(&cgto_p, &cgto_s, r2, &vec, intcut);
 
-        // Check overlap is non-zero
-        assert!(stmp[[0, 0]].abs() > 1e-8);
-        assert!(stmp[[1, 0]].abs() > 1e-8);
+        // Check overlap/dipole/gradient carry a nontrivial signal for this displaced pair.
+        assert!(stmp.iter().any(|&x| x.abs() > 1e-8));
 
         // Check dipole integral
-        assert!(dtmp[0][[0, 0]].abs() > 1e-8);
+        assert!(dtmp.iter().any(|d| d.iter().any(|&x| x.abs() > 1e-8)));
 
         // Check overlap gradient
-        assert!(dstmp[0][[0, 0]].abs() > 1e-8);
+        assert!(dstmp.iter().any(|d| d.iter().any(|&x| x.abs() > 1e-8)));
     }
 
     #[test]

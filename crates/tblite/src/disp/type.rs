@@ -27,6 +27,15 @@ pub trait DispersionType {
         Ok(0.0)
     }
 
+    fn get_engrad_nonsc_sigma(
+        &self,
+        _ctx: &Context,
+        structure: &Structure,
+        _cache: &mut ContainerCache,
+    ) -> Result<(Array2<Real>, Array2<Real>), crate::error::Error> {
+        Ok((Array2::zeros((structure.natoms, 3)), Array2::zeros((3, 3))))
+    }
+
     fn get_energy(
         &self,
         ctx: &Context,
@@ -42,6 +51,17 @@ pub trait DispersionType {
         cache: &mut ContainerCache,
         wavefunction: &Wavefunction,
     ) -> Result<Array2<Real>, crate::error::Error>;
+
+    fn get_gradient_sigma(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+    ) -> Result<(Array2<Real>, Array2<Real>), crate::error::Error> {
+        let gradient = self.get_gradient(ctx, structure, cache, wavefunction)?;
+        Ok((gradient, Array2::zeros((3, 3))))
+    }
 
     fn get_potential(
         &self,

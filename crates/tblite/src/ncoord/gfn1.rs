@@ -31,6 +31,75 @@ impl Gfn1NCoord {
             cutoff: 25.0,
         }
     }
+
+    /// Get coordination numbers plus position and strain derivatives in tblite layout.
+    pub fn get_cn_with_derivatives(
+        &self,
+        structure: &Structure,
+    ) -> (Vec<Real>, Array3<Real>, Array3<Real>) {
+        let n = structure.natoms;
+        let mut cn = vec![0.0; n];
+        let mut dcndr = Array3::zeros((3, n, n));
+        let mut dcnd_l = Array3::zeros((3, 3, n));
+        if n == 0 {
+            return (cn, dcndr, dcnd_l);
+        }
+
+        let cutoff2 = self.cutoff * self.cutoff;
+        let trans = lattice_points_for_cutoff(structure, self.cutoff);
+
+        for i in 0..n {
+            for j in 0..=i {
+                let rc = self.rcov[i] + self.rcov[j];
+                for itr in 0..trans.ncols() {
+                    let dx =
+                        structure.positions[i].x - (structure.positions[j].x + trans[[0, itr]]);
+                    let dy =
+                        structure.positions[i].y - (structure.positions[j].y + trans[[1, itr]]);
+                    let dz =
+                        structure.positions[i].z - (structure.positions[j].z + trans[[2, itr]]);
+                    let r2 = dx * dx + dy * dy + dz * dz;
+                    if r2 > cutoff2 || r2 < 1.0e-12 {
+                        continue;
+                    }
+
+                    let r = r2.sqrt();
+                    let countf = exp::cn_exp(r, rc, self.kcn);
+                    let dcn_dr = exp::cn_exp_derivative(r, rc, self.kcn);
+                    let countd = if r > 1.0e-10 {
+                        [dcn_dr * dx / r, dcn_dr * dy / r, dcn_dr * dz / r]
+                    } else {
+                        [0.0; 3]
+                    };
+
+                    cn[i] += countf;
+                    if i != j {
+                        cn[j] += countf;
+                    }
+
+                    for cart in 0..3 {
+                        dcndr[[cart, i, i]] += countd[cart];
+                        dcndr[[cart, j, j]] -= countd[cart];
+                        dcndr[[cart, i, j]] += countd[cart];
+                        dcndr[[cart, j, i]] -= countd[cart];
+                    }
+
+                    let rij = [dx, dy, dz];
+                    for row in 0..3 {
+                        for col in 0..3 {
+                            let sigma = countd[row] * rij[col];
+                            dcnd_l[[row, col, i]] += sigma;
+                            if i != j {
+                                dcnd_l[[row, col, j]] += sigma;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        (cn, dcndr, dcnd_l)
+    }
 }
 
 impl NCoordType for Gfn1NCoord {

@@ -2,10 +2,10 @@ use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
 use crate::container::ContainerCache;
 use crate::context::Context;
-use crate::coulomb::multipole_tblite::TbliteMultipole;
 use crate::coulomb::{
     shell_coulomb_cache, shell_coulomb_energy as model_shell_coulomb_energy,
     shell_coulomb_potential as model_shell_coulomb_potential, EffectiveCoulomb, ShellCoulombCache,
+    TbliteMultipole,
 };
 use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
@@ -627,6 +627,7 @@ pub fn scf_iterate_with_coulomb_model(
                 dcache_mut,
             )?
         };
+        debug_print_fock_if_requested(iter + 1, &fock);
 
         // Solve eigenvalue problem
         let (energies, coeffs) = solve_generalized_eigenvalue(&fock, overlap)?;
@@ -816,7 +817,9 @@ fn debug_print_projectors_if_requested(iter: usize, wfn: &Wavefunction) {
         return;
     }
 
-    let Some((reduced_eigenvalues, reduced_vectors)) = crate::lapack::take_last_sygvr_reduced_solution() else {
+    let Some((reduced_matrix, reduced_eigenvalues, reduced_vectors)) =
+        crate::lapack::take_last_sygvr_reduced_solution()
+    else {
         return;
     };
     let Some(coeffs) = wfn.coeff.first() else {
@@ -833,12 +836,18 @@ fn debug_print_projectors_if_requested(iter: usize, wfn: &Wavefunction) {
         reduced_eigenvalue_snapshot(&reduced_eigenvalues, focc);
     let (y11, y21, y31, y12, y22, y32, y1h, y2h, y3h, y1l, y2l, y3l) =
         reduced_vector_snapshot(&reduced_vectors_dbg, focc);
+    let (hm_fro, hm_trace, hm11, hm12, hm22, hmhh, hmhl, hmll) =
+        reduced_matrix_snapshot(&reduced_matrix, focc);
     let reduced_projector = build_projector_matrix(&reduced_vectors_dbg, focc);
     let ao_projector = build_projector_matrix(coeffs, focc);
     let (reduced_norm, reduced_trace, reduced_p11, reduced_p12, reduced_p22) =
         matrix_snapshot(&reduced_projector);
     let (ao_norm, ao_trace, ao_p11, ao_p12, ao_p22) = matrix_snapshot(&ao_projector);
 
+    eprintln!(
+        "DBG_SCF_REDUCED_MATRIX iter={} fro={:.16e} trace={:.16e} h11={:.16e} h12={:.16e} h22={:.16e} hhh={:.16e} hhl={:.16e} hll={:.16e}",
+        iter, hm_fro, hm_trace, hm11, hm12, hm22, hmhh, hmhl, hmll
+    );
     eprintln!(
         "DBG_SCF_REDUCED_EVAL iter={} e1={:.16e} e2={:.16e} e3={:.16e} e4={:.16e} homo_idx={:.1} lumo_idx={:.1} ehomo={:.16e} elumo={:.16e}",
         iter, e1, e2, e3, e4, homo_idx, lumo_idx, ehomo, elumo
@@ -854,6 +863,18 @@ fn debug_print_projectors_if_requested(iter: usize, wfn: &Wavefunction) {
     eprintln!(
         "DBG_SCF_AO_PROJECTOR iter={} fro={:.16e} trace={:.16e} p11={:.16e} p12={:.16e} p22={:.16e}",
         iter, ao_norm, ao_trace, ao_p11, ao_p12, ao_p22
+    );
+}
+
+fn debug_print_fock_if_requested(iter: usize, fock: &Array2<f64>) {
+    if std::env::var("CTB_DEBUG_FOCK").is_err() {
+        return;
+    }
+
+    let (fro, trace, h11, h12, h22) = matrix_snapshot(fock);
+    eprintln!(
+        "DBG_SCF_FOCK iter={} fro={:.16e} trace={:.16e} h11={:.16e} h12={:.16e} h22={:.16e}",
+        iter, fro, trace, h11, h12, h22
     );
 }
 
@@ -880,8 +901,14 @@ fn reduced_eigenvalue_snapshot(
     let lumo = homo.and_then(|idx| (idx + 1 < eigenvalues.len()).then_some(idx + 1));
     let homo_idx = homo.map_or(0.0, |idx| (idx + 1) as f64);
     let lumo_idx = lumo.map_or(0.0, |idx| (idx + 1) as f64);
-    let ehomo = homo.and_then(|idx| eigenvalues.get(idx)).copied().unwrap_or(0.0);
-    let elumo = lumo.and_then(|idx| eigenvalues.get(idx)).copied().unwrap_or(0.0);
+    let ehomo = homo
+        .and_then(|idx| eigenvalues.get(idx))
+        .copied()
+        .unwrap_or(0.0);
+    let elumo = lumo
+        .and_then(|idx| eigenvalues.get(idx))
+        .copied()
+        .unwrap_or(0.0);
     (e1, e2, e3, e4, homo_idx, lumo_idx, ehomo, elumo)
 }
 
@@ -904,6 +931,31 @@ fn reduced_vector_snapshot(
         lumo.map_or(0.0, |col| vector_entry(vectors, 0, col)),
         lumo.map_or(0.0, |col| vector_entry(vectors, 1, col)),
         lumo.map_or(0.0, |col| vector_entry(vectors, 2, col)),
+    )
+}
+
+fn reduced_matrix_snapshot(
+    matrix: &Array2<f64>,
+    focc: &Array1<f64>,
+) -> (f64, f64, f64, f64, f64, f64, f64, f64) {
+    let homo = last_occupied_index(focc, matrix.ncols());
+    let lumo = homo.and_then(|idx| (idx + 1 < matrix.ncols()).then_some(idx + 1));
+    let trace = (0..matrix.nrows().min(matrix.ncols()))
+        .map(|idx| matrix[[idx, idx]])
+        .sum::<f64>();
+    let fro = matrix.iter().map(|value| value * value).sum::<f64>().sqrt();
+    (
+        fro,
+        trace,
+        matrix.get((0, 0)).copied().unwrap_or(0.0),
+        matrix.get((0, 1)).copied().unwrap_or(0.0),
+        matrix.get((1, 1)).copied().unwrap_or(0.0),
+        homo.and_then(|idx| matrix.get((idx, idx)).copied())
+            .unwrap_or(0.0),
+        homo.and_then(|h| lumo.and_then(|l| matrix.get((h, l)).copied()))
+            .unwrap_or(0.0),
+        lumo.and_then(|idx| matrix.get((idx, idx)).copied())
+            .unwrap_or(0.0),
     )
 }
 

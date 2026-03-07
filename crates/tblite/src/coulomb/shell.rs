@@ -8,7 +8,7 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 use mctc::io::Structure;
 use nalgebra::Matrix3;
-use ndarray::{s, Array1, Array2};
+use ndarray::{s, Array1, Array2, Array3};
 
 use crate::basis::BasisSet;
 use crate::coulomb::effective::EffectiveCoulomb;
@@ -265,6 +265,49 @@ pub fn shell_coulomb_energy(
     cache.energy(&wfn.qsh[0])
 }
 
+pub fn shell_coulomb_gradient_sigma(
+    model: &EffectiveCoulomb,
+    structure: &Structure,
+    basis: &BasisSet,
+    wfn: &Wavefunction,
+) -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
+    let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
+        Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
+    })?;
+    let Some(qsh) = wfn.qsh.first() else {
+        return Ok((Array2::zeros((structure.natoms, 3)), Array2::zeros((3, 3))));
+    };
+    if qsh.len() < basis.nsh {
+        return Err(Error::InvalidInput(format!(
+            "shell charge length {} is smaller than basis shell count {}",
+            qsh.len(),
+            basis.nsh
+        )));
+    }
+
+    let mut dadr = Array3::zeros((3, structure.natoms, basis.nsh));
+    let mut dad_l = Array3::zeros((3, 3, basis.nsh));
+    if structure.periodic != mctc::io::PeriodicBoundary::None {
+        accumulate_shell_coulomb_derivs_3d(model, structure, basis, hubbard, qsh, &mut dadr, &mut dad_l)?;
+    } else {
+        accumulate_shell_coulomb_derivs_0d(
+            structure,
+            basis,
+            hubbard,
+            model.charge.gexp,
+            qsh,
+            &mut dadr,
+            &mut dad_l,
+        );
+    }
+
+    let mut gradient = Array2::zeros((structure.natoms, 3));
+    let mut sigma = Array2::zeros((3, 3));
+    contract_shell_coulomb_derivs(qsh, &dadr, &dad_l, &mut gradient, &mut sigma);
+
+    Ok((gradient, sigma))
+}
+
 fn build_shell_coulomb_matrix(
     model: &EffectiveCoulomb,
     structure: &Structure,
@@ -295,7 +338,388 @@ fn build_shell_coulomb_matrix(
         );
     }
 
+    if std::env::var("CTB_DEBUG_SHELL_AMAT_FULL").is_ok() {
+        let nrow = amat.nrows();
+        let ncol = amat.ncols();
+        for i in 0..nrow {
+            let mut line = format!("DBG_SHELL_AMAT_ROW i={} ncol={}", i, ncol);
+            for j in 0..ncol {
+                line.push_str(&format!(" a{}={:.16e}", j, amat[[i, j]]));
+            }
+            eprintln!("{line}");
+        }
+    }
+
     Ok(amat)
+}
+
+fn accumulate_shell_coulomb_derivs_0d(
+    structure: &Structure,
+    basis: &BasisSet,
+    hubbard: &ndarray::Array4<f64>,
+    gexp: f64,
+    qsh: &Array1<f64>,
+    dadr: &mut Array3<f64>,
+    dad_l: &mut Array3<f64>,
+) {
+    for iat in 0..structure.natoms {
+        let ii = basis.ish_at[iat];
+        let nsh_i = basis.nsh_at[iat];
+        for jat in 0..iat {
+            let jj = basis.ish_at[jat];
+            let nsh_j = basis.nsh_at[jat];
+            let vec = [
+                structure.positions[iat].x - structure.positions[jat].x,
+                structure.positions[iat].y - structure.positions[jat].y,
+                structure.positions[iat].z - structure.positions[jat].z,
+            ];
+            let r1 = norm3(vec);
+            if r1 < EWD_TOL {
+                continue;
+            }
+            let rpow = r1.powf(gexp);
+            let r2 = r1 * r1;
+            for local_ish in 0..nsh_i {
+                let ish = ii + local_ish;
+                let qi = qsh[ish];
+                for local_jsh in 0..nsh_j {
+                    let jsh = jj + local_jsh;
+                    let qij = qi * qsh[jsh];
+                    if qij.abs() < EWD_TOL {
+                        continue;
+                    }
+                    let gam = shell_pair_hubbard(
+                        hubbard, basis, structure, iat, jat, local_ish, local_jsh,
+                    );
+                    let dtmp = 1.0 / (rpow + gam.powf(-gexp));
+                    let dcoeff = -r1.powf(gexp - 2.0) * dtmp * dtmp.powf(1.0 / gexp);
+                    let d_g = [dcoeff * vec[0], dcoeff * vec[1], dcoeff * vec[2]];
+                    let d_s = [
+                        [d_g[0] * vec[0], d_g[0] * vec[1], d_g[0] * vec[2]],
+                        [d_g[1] * vec[0], d_g[1] * vec[1], d_g[1] * vec[2]],
+                        [d_g[2] * vec[0], d_g[2] * vec[1], d_g[2] * vec[2]],
+                    ];
+                    accumulate_pair_coulomb_derivs(iat, jat, ish, jsh, qi, qsh[jsh], &d_g, &d_s, dadr, dad_l);
+                }
+            }
+        }
+    }
+}
+
+fn accumulate_shell_coulomb_derivs_3d(
+    model: &EffectiveCoulomb,
+    structure: &Structure,
+    basis: &BasisSet,
+    hubbard: &ndarray::Array4<f64>,
+    qsh: &Array1<f64>,
+    dadr: &mut Array3<f64>,
+    dad_l: &mut Array3<f64>,
+) -> crate::error::Result<()> {
+    let lattice = structure
+        .lattice
+        .as_ref()
+        .ok_or_else(|| Error::InvalidInput("periodic shell Coulomb requires a lattice".to_string()))?
+        .vectors;
+    let lattice_arr = matrix3_to_array2(&lattice);
+    let volume = lattice.determinant().abs();
+    if volume <= EWD_TOL {
+        return Ok(());
+    }
+
+    // Match tblite's Coulomb cache update path: shell Coulomb uses the
+    // cache-local `get_alpha(..., .false.)` result rather than the generic
+    // EwaldSummation search used elsewhere in Rust.
+    let alpha = search_alpha_3d(&lattice_arr, volume).unwrap_or(0.25);
+    let dir_cutoff = get_dir_cutoff(alpha, EWD_TOL);
+    let rec_cutoff = get_rec_cutoff(alpha, volume, EWD_TOL);
+    let periodic = [true, true, true];
+    let dtrans = crate::cutoff::get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff)
+        .map_err(|err| Error::External(format!("failed to build direct lattice translations: {err}")))?;
+    if std::env::var("CTB_DEBUG_DIR_TRANS").is_ok() {
+        eprintln!("DBG_DIR_TRANS n={}", dtrans.ncols());
+        for itr in 0..dtrans.ncols() {
+            eprintln!(
+                "DBG_DIR_TRANS_VEC itr={} x={:.16e} y={:.16e} z={:.16e}",
+                itr,
+                dtrans[[0, itr]],
+                dtrans[[1, itr]],
+                dtrans[[2, itr]],
+            );
+        }
+    }
+
+    let inv = lattice.try_inverse().ok_or_else(|| {
+        Error::InvalidInput("periodic shell Coulomb requires an invertible lattice".to_string())
+    })?;
+    let rec = (2.0 * PI) * inv.transpose();
+    let rec_arr = matrix3_to_array2(&rec);
+    let rtrans_full = crate::cutoff::get_lattice_points_cutoff(&periodic, rec_arr.view(), rec_cutoff)
+        .map_err(|err| Error::External(format!("failed to build reciprocal lattice translations: {err}")))?;
+    let rtrans = if rtrans_full.ncols() > 1 {
+        rtrans_full.slice(s![.., 1..]).to_owned()
+    } else {
+        Array2::zeros((3, 0))
+    };
+
+    let ws = WignerSeitzCell::new(structure).map_err(|err| {
+        Error::External(format!(
+            "failed to build Wigner-Seitz cell for shell Coulomb derivatives: {err}"
+        ))
+    })?;
+    let debug_split = std::env::var("CTB_DEBUG_SHELL_SIGMA_SPLIT").is_ok();
+    let debug_pair_vecs = std::env::var("CTB_DEBUG_SHELL_PAIR_VECS").is_ok();
+    let debug_pair_summary = std::env::var("CTB_DEBUG_SHELL_PAIR_SUMMARY").is_ok();
+    let mut pair_sigma = [[0.0_f64; 3]; 3];
+    let mut self_sigma = [[0.0_f64; 3]; 3];
+    let mut pair_dir_sigma = [[0.0_f64; 3]; 3];
+    let mut pair_rec_sigma = [[0.0_f64; 3]; 3];
+
+    for iat in 0..structure.natoms {
+        let ii = basis.ish_at[iat];
+        let nsh_i = basis.nsh_at[iat];
+
+        for jat in 0..iat {
+            let jj = basis.ish_at[jat];
+            let nsh_j = basis.nsh_at[jat];
+            let nimg = ws.nimg[[iat, jat]];
+            if nimg == 0 {
+                continue;
+            }
+            let wsw = 1.0 / nimg as f64;
+            let mut pair_dir_local = [[0.0_f64; 3]; 3];
+            let mut pair_total_local = [[0.0_f64; 3]; 3];
+
+            for img in 0..nimg {
+                let tr = ws.tridx[[img, iat, jat]];
+                let vec = [
+                    structure.positions[iat].x - structure.positions[jat].x - ws.trans[[0, tr]],
+                    structure.positions[iat].y - structure.positions[jat].y - ws.trans[[1, tr]],
+                    structure.positions[iat].z - structure.positions[jat].z - ws.trans[[2, tr]],
+                ];
+                if debug_pair_vecs {
+                    eprintln!(
+                        "DBG_SHELL_PAIR_VEC iat={} jat={} img={} tr={} nimg={} x={:.16e} y={:.16e} z={:.16e}",
+                        iat,
+                        jat,
+                        img,
+                        tr,
+                        nimg,
+                        vec[0],
+                        vec[1],
+                        vec[2],
+                    );
+                }
+                let (dgr, dsr) = damat_rec_3d(vec, volume, alpha, &rtrans);
+                for local_ish in 0..nsh_i {
+                    let ish = ii + local_ish;
+                    let qi = qsh[ish];
+                    for local_jsh in 0..nsh_j {
+                        let jsh = jj + local_jsh;
+                        let qij = qi * qsh[jsh];
+                        if qij.abs() < EWD_TOL {
+                            continue;
+                        }
+                        let gam = shell_pair_hubbard(
+                            hubbard, basis, structure, iat, jat, local_ish, local_jsh,
+                        );
+                        let (dgd, dsd) =
+                            damat_dir_3d(vec, gam, model.charge.gexp, model.charge.rcut, alpha, &dtrans);
+                        let d_g = [
+                            wsw * (dgd[0] + dgr[0]),
+                            wsw * (dgd[1] + dgr[1]),
+                            wsw * (dgd[2] + dgr[2]),
+                        ];
+                        let d_s = add_scaled_matrices(&dsd, &dsr, wsw);
+                        if debug_split {
+                            for ic in 0..3 {
+                                for jc in 0..3 {
+                                    pair_dir_sigma[ic][jc] += qij * wsw * dsd[ic][jc];
+                                    pair_rec_sigma[ic][jc] += qij * wsw * dsr[ic][jc];
+                                    pair_sigma[ic][jc] += qij * d_s[ic][jc];
+                                }
+                            }
+                        }
+                        if debug_pair_summary {
+                            for ic in 0..3 {
+                                for jc in 0..3 {
+                                    pair_dir_local[ic][jc] += qij * wsw * dsd[ic][jc];
+                                    pair_total_local[ic][jc] += qij * d_s[ic][jc];
+                                }
+                            }
+                        }
+                        accumulate_pair_coulomb_derivs(iat, jat, ish, jsh, qi, qsh[jsh], &d_g, &d_s, dadr, dad_l);
+                    }
+                }
+            }
+            if debug_pair_summary {
+                eprintln!(
+                    "DBG_SHELL_PAIR_SUMMARY iat={} jat={} nimg={} dir_fro={:.16e} dir_s11={:.16e} total_fro={:.16e} total_s11={:.16e}",
+                    iat,
+                    jat,
+                    nimg,
+                    matrix_frobenius3(&pair_dir_local),
+                    pair_dir_local[0][0],
+                    matrix_frobenius3(&pair_total_local),
+                    pair_total_local[0][0],
+                );
+            }
+        }
+
+        let nimg = ws.nimg[[iat, iat]];
+        if nimg == 0 {
+            continue;
+        }
+        let wsw = 1.0 / nimg as f64;
+        for img in 0..nimg {
+            let tr = ws.tridx[[img, iat, iat]];
+            let vec = [ws.trans[[0, tr]], ws.trans[[1, tr]], ws.trans[[2, tr]]];
+            let (_dgr, dsr) = damat_rec_3d(vec, volume, alpha, &rtrans);
+            for local_ish in 0..nsh_i {
+                let ish = ii + local_ish;
+                let qi = qsh[ish];
+                for local_jsh in 0..local_ish {
+                    let jsh = ii + local_jsh;
+                    let qij = qi * qsh[jsh];
+                    if qij.abs() < EWD_TOL {
+                        continue;
+                    }
+                    let gam = shell_pair_hubbard(
+                        hubbard, basis, structure, iat, iat, local_ish, local_jsh,
+                    );
+                    let (_dgd, dsd) =
+                        damat_dir_3d(vec, gam, model.charge.gexp, model.charge.rcut, alpha, &dtrans);
+                    let d_s = add_scaled_matrices(&dsd, &dsr, wsw);
+                    if debug_split {
+                        for ic in 0..3 {
+                            for jc in 0..3 {
+                                self_sigma[ic][jc] += qij * d_s[ic][jc];
+                            }
+                        }
+                    }
+                    accumulate_self_pair_coulomb_strain(jsh, ish, qsh[jsh], qi, &d_s, dad_l);
+                }
+
+                // Energy uses 0.5 * q^T A q, so the derivative of a diagonal
+                // shell term contributes 0.5 * q_i^2 * dA_ii. Off-diagonal
+                // shell pairs are already accumulated once in final form.
+                if qi.abs() < EWD_TOL {
+                    continue;
+                }
+                let gam = shell_pair_hubbard(
+                    hubbard, basis, structure, iat, iat, local_ish, local_ish,
+                );
+                let (_dgd, dsd) =
+                    damat_dir_3d(vec, gam, model.charge.gexp, model.charge.rcut, alpha, &dtrans);
+                let d_s = add_scaled_matrices(&dsd, &dsr, wsw);
+                if debug_split {
+                    let qii = 0.5 * qi * qi;
+                    for ic in 0..3 {
+                        for jc in 0..3 {
+                            self_sigma[ic][jc] += qii * d_s[ic][jc];
+                        }
+                    }
+                }
+                accumulate_self_diag_coulomb_strain(ish, qi, &d_s, dad_l);
+            }
+        }
+    }
+
+    if debug_split {
+        eprintln!(
+            "DBG_SHELL_SIGMA_SPLIT pair_fro={:.16e} pair_s11={:.16e} self_fro={:.16e} self_s11={:.16e}",
+            matrix_frobenius3(&pair_sigma),
+            pair_sigma[0][0],
+            matrix_frobenius3(&self_sigma),
+            self_sigma[0][0],
+        );
+        eprintln!(
+            "DBG_SHELL_SIGMA_PAIR_PARTS dir_fro={:.16e} dir_s11={:.16e} rec_fro={:.16e} rec_s11={:.16e}",
+            matrix_frobenius3(&pair_dir_sigma),
+            pair_dir_sigma[0][0],
+            matrix_frobenius3(&pair_rec_sigma),
+            pair_rec_sigma[0][0],
+        );
+    }
+
+    Ok(())
+}
+
+fn contract_shell_coulomb_derivs(
+    qsh: &Array1<f64>,
+    dadr: &Array3<f64>,
+    dad_l: &Array3<f64>,
+    gradient: &mut Array2<f64>,
+    sigma: &mut Array2<f64>,
+) {
+    let nat = gradient.nrows().min(dadr.shape()[1]);
+    let nsh = qsh.len().min(dadr.shape()[2]).min(dad_l.shape()[2]);
+    for ic in 0..3 {
+        for iat in 0..nat {
+            let mut total = 0.0;
+            for ish in 0..nsh {
+                total += dadr[[ic, iat, ish]] * qsh[ish];
+            }
+            gradient[[iat, ic]] += total;
+        }
+        for jc in 0..3 {
+            let mut total = 0.0;
+            for ish in 0..nsh {
+                total += dad_l[[ic, jc, ish]] * qsh[ish];
+            }
+            sigma[[ic, jc]] += 0.5 * total;
+        }
+    }
+}
+
+fn accumulate_pair_coulomb_derivs(
+    iat: usize,
+    jat: usize,
+    ish: usize,
+    jsh: usize,
+    qi: f64,
+    qj: f64,
+    d_g: &[f64; 3],
+    d_s: &[[f64; 3]; 3],
+    dadr: &mut Array3<f64>,
+    dad_l: &mut Array3<f64>,
+) {
+    for ic in 0..3 {
+        dadr[[ic, iat, jsh]] += d_g[ic] * qi;
+        dadr[[ic, jat, ish]] -= d_g[ic] * qj;
+        for jc in 0..3 {
+            dad_l[[ic, jc, jsh]] += d_s[ic][jc] * qi;
+            dad_l[[ic, jc, ish]] += d_s[ic][jc] * qj;
+        }
+    }
+}
+
+fn accumulate_self_pair_coulomb_strain(
+    jsh: usize,
+    ish: usize,
+    qj: f64,
+    qi: f64,
+    d_s: &[[f64; 3]; 3],
+    dad_l: &mut Array3<f64>,
+) {
+    for ic in 0..3 {
+        for jc in 0..3 {
+            dad_l[[ic, jc, jsh]] += d_s[ic][jc] * qi;
+            dad_l[[ic, jc, ish]] += d_s[ic][jc] * qj;
+        }
+    }
+}
+
+fn accumulate_self_diag_coulomb_strain(
+    ish: usize,
+    qi: f64,
+    d_s: &[[f64; 3]; 3],
+    dad_l: &mut Array3<f64>,
+) {
+    for ic in 0..3 {
+        for jc in 0..3 {
+            dad_l[[ic, jc, ish]] += d_s[ic][jc] * qi;
+        }
+    }
 }
 
 fn build_amat_0d(
@@ -369,12 +793,9 @@ fn build_amat_3d(
         return None;
     }
 
-    let alpha = model
-        .ewald
-        .as_ref()
-        .map(|ewald| ewald.alpha)
-        .or_else(|| search_alpha_3d(&lattice_arr, volume))
-        .unwrap_or(0.25);
+    // Match tblite's Coulomb cache update path for the shell-resolved
+    // matrix build as well.
+    let alpha = search_alpha_3d(&lattice_arr, volume).unwrap_or(0.25);
     let dir_cutoff = get_dir_cutoff(alpha, EWD_TOL);
     let rec_cutoff = get_rec_cutoff(alpha, volume, EWD_TOL);
 
@@ -393,10 +814,7 @@ fn build_amat_3d(
         Array2::zeros((3, 0))
     };
 
-    let ws = model
-        .wignerseitz
-        .clone()
-        .or_else(|| WignerSeitzCell::new(structure).ok())?;
+    let ws = WignerSeitzCell::new(structure).ok()?;
 
     let mut amat = Array2::zeros((basis.nsh, basis.nsh));
     let sqrtpi = PI.sqrt();
@@ -540,6 +958,61 @@ fn amat_dir_3d(
     value
 }
 
+fn dsmooth(r: f64, rcut: f64) -> f64 {
+    const OFFSET: f64 = 1.0;
+    if r < rcut - OFFSET || r > rcut {
+        0.0
+    } else {
+        let x = (r - (rcut - OFFSET)) / OFFSET;
+        (-30.0 * x.powi(4) + 60.0 * x.powi(3) - 30.0 * x.powi(2)) / OFFSET
+    }
+}
+
+fn damat_dir_3d(
+    rij: [f64; 3],
+    gam: f64,
+    gexp: f64,
+    rcut: f64,
+    alpha: f64,
+    trans: &Array2<f64>,
+) -> ([f64; 3], [[f64; 3]; 3]) {
+    let mut dg = [0.0; 3];
+    let mut ds = [[0.0; 3]; 3];
+    let alpha2 = alpha * alpha;
+    let sqrtpi = PI.sqrt();
+
+    for itr in 0..trans.ncols() {
+        let vec = [
+            rij[0] + trans[[0, itr]],
+            rij[1] + trans[[1, itr]],
+            rij[2] + trans[[2, itr]],
+        ];
+        let r1 = norm3(vec);
+        if r1 < EWD_TOL {
+            continue;
+        }
+        let r2 = r1 * r1;
+        let fcut = fsmooth(r1, rcut);
+        let dcut = dsmooth(r1, rcut);
+        let kernel = 1.0 / (r1.powf(gexp) + gam.powf(-gexp));
+        let ko = kernel.powf(1.0 / gexp);
+        let gtmp = -r1.powf(gexp - 2.0) * kernel * ko * fcut
+            - (1.0 - fcut) / (r2 * r1)
+            + dcut * (ko * r1 - 1.0) / r2;
+        let atmp =
+            -2.0 * alpha * (-r2 * alpha2).exp() / (sqrtpi * r2) + libm::erf(r1 * alpha) / (r2 * r1);
+        let coeff = gtmp + atmp;
+        for ic in 0..3 {
+            dg[ic] += coeff * vec[ic];
+            for jc in 0..3 {
+                ds[ic][jc] += coeff * vec[ic] * vec[jc];
+            }
+        }
+    }
+
+    (dg, ds)
+}
+
 fn amat_rec_3d(rij: [f64; 3], volume: f64, alpha: f64, trans: &Array2<f64>) -> f64 {
     let mut value = 0.0;
     if volume <= EWD_TOL || alpha <= 0.0 {
@@ -562,6 +1035,64 @@ fn amat_rec_3d(rij: [f64; 3], volume: f64, alpha: f64, trans: &Array2<f64>) -> f
     }
 
     value
+}
+
+fn damat_rec_3d(
+    rij: [f64; 3],
+    volume: f64,
+    alpha: f64,
+    trans: &Array2<f64>,
+) -> ([f64; 3], [[f64; 3]; 3]) {
+    let mut dg = [0.0; 3];
+    let mut ds = [[0.0; 3]; 3];
+    if volume <= EWD_TOL || alpha <= 0.0 {
+        return (dg, ds);
+    }
+
+    let fac = 4.0 * PI / volume;
+    let alpha2 = alpha * alpha;
+
+    for itr in 0..trans.ncols() {
+        let g = [trans[[0, itr]], trans[[1, itr]], trans[[2, itr]]];
+        let g2 = dot3(g, g);
+        if g2 < EWD_TOL {
+            continue;
+        }
+        let gv = dot3(rij, g);
+        let expk = fac * (-0.25 * g2 / alpha2).exp() / g2;
+        let cosk = gv.cos() * expk;
+        let sink = gv.sin() * expk;
+        for ic in 0..3 {
+            dg[ic] -= sink * g[ic];
+            for jc in 0..3 {
+                let delta = if ic == jc { 1.0 } else { 0.0 };
+                ds[ic][jc] += cosk
+                    * ((2.0 / g2 + 0.5 / alpha2) * g[ic] * g[jc] - delta);
+            }
+        }
+    }
+
+    (dg, ds)
+}
+
+fn add_scaled_matrices(lhs: &[[f64; 3]; 3], rhs: &[[f64; 3]; 3], scale: f64) -> [[f64; 3]; 3] {
+    let mut out = [[0.0; 3]; 3];
+    for ic in 0..3 {
+        for jc in 0..3 {
+            out[ic][jc] = scale * (lhs[ic][jc] + rhs[ic][jc]);
+        }
+    }
+    out
+}
+
+fn matrix_frobenius3(mat: &[[f64; 3]; 3]) -> f64 {
+    let mut total = 0.0;
+    for row in mat {
+        for val in row {
+            total += val * val;
+        }
+    }
+    total.sqrt()
 }
 
 fn search_alpha_3d(lattice: &Array2<f64>, volume: f64) -> Option<f64> {
@@ -743,8 +1274,10 @@ mod tests {
     };
     use crate::xtb::calculator::XtbCalculator;
     use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};
+    use mctc::io::{read_structure, CoordinateUnit, PeriodicBoundary};
     use mctc::io::Element;
-    use nalgebra::Point3;
+    use nalgebra::{Matrix3, Point3, Vector3};
+    use std::path::PathBuf;
 
     #[test]
     fn test_new_gfn2_coulomb_populates_hubbard_tensor() {
@@ -816,5 +1349,123 @@ mod tests {
         let new_energy = shell_coulomb_energy(&mut cache, &wfn).unwrap();
         let legacy_energy = legacy_shell_coulomb_energy(&structure, &basis, &wfn);
         assert!((new_energy - legacy_energy).abs() < 1.0e-12);
+    }
+
+    fn strain_structure_xx(structure: &Structure, eps_xx: f64) -> Structure {
+        let strain = Matrix3::new(
+            1.0 + eps_xx,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+        );
+        let positions = structure
+            .positions
+            .iter()
+            .map(|p| {
+                let v = strain * Vector3::new(p.x, p.y, p.z);
+                Point3::new(v[0], v[1], v[2])
+            })
+            .collect();
+        let mut strained = Structure {
+            natoms: structure.natoms,
+            elements: structure.elements.clone(),
+            positions,
+            lattice: structure.lattice.as_ref().map(|lat| mctc::io::Lattice::new(strain * lat.vectors)),
+            periodic: structure.periodic,
+            charges: structure.charges.clone(),
+            total_charge: structure.total_charge,
+            num_unpaired: structure.num_unpaired,
+        };
+        if strained.lattice.is_some() {
+            strained.periodic = PeriodicBoundary::Bulk;
+        }
+        strained
+    }
+
+    #[test]
+    fn test_periodic_shell_sigma_matches_finite_difference_tio2() {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let basis = calc.basis.clone();
+        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+
+        for ish in 0..basis.nsh {
+            let atom = basis.sh2at[ish];
+            let z = structure.elements[atom].atomic_number();
+            wfn.qsh[0][ish] = if z == 8 {
+                if ish % 2 == 0 { 0.4 } else { -0.25 }
+            } else {
+                0.0
+            };
+        }
+
+        let (_grad, sigma) = shell_coulomb_gradient_sigma(&calc.coulomb, &structure, &basis, &wfn).unwrap();
+        let h = 1.0e-6;
+        let strained_p = strain_structure_xx(&structure, h);
+        let strained_m = strain_structure_xx(&structure, -h);
+        let calc_p = XtbCalculator::new_gfn2(&strained_p).unwrap();
+        let calc_m = XtbCalculator::new_gfn2(&strained_m).unwrap();
+        let basis_p = calc_p.basis.clone();
+        let basis_m = calc_m.basis.clone();
+        assert_eq!(basis.nsh, basis_p.nsh);
+        assert_eq!(basis.nsh, basis_m.nsh);
+        let mut cache_p = ShellCoulombCache::new(&calc_p.coulomb, &strained_p, &basis_p).unwrap();
+        let mut cache_m = ShellCoulombCache::new(&calc_m.coulomb, &strained_m, &basis_m).unwrap();
+        let e_p = cache_p.energy(&wfn.qsh[0]).unwrap();
+        let e_m = cache_m.energy(&wfn.qsh[0]).unwrap();
+        let fd = (e_p - e_m) / (2.0 * h);
+        assert!(
+            (sigma[[0, 0]] - fd).abs() < 1.0e-5,
+            "analytic sigma_xx={} finite-diff={}",
+            sigma[[0, 0]],
+            fd
+        );
+    }
+
+    #[test]
+    fn test_damat_dir_3d_matches_finite_difference_for_tio2_oo_pair() {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let lattice = structure.lattice.as_ref().unwrap().vectors;
+        let lattice_arr = matrix3_to_array2(&lattice);
+        let volume = lattice.determinant().abs();
+        let alpha = search_alpha_3d(&lattice_arr, volume).unwrap();
+        let dir_cutoff = get_dir_cutoff(alpha, EWD_TOL);
+        let periodic = [true, true, true];
+        let dtrans = crate::cutoff::get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff).unwrap();
+
+        let vec = [2.7950183218811087, -0.9601066099040636, 4.3404457952263273];
+        let gamma_values = [0.451896, 0.4897891707648, 0.5276823415296];
+        let h = 1.0e-6;
+
+        for gamma in gamma_values {
+            let (_dg, ds) = damat_dir_3d(vec, gamma, 2.0, 10.0, alpha, &dtrans);
+            let mut dtrans_p = dtrans.clone();
+            let mut dtrans_m = dtrans.clone();
+            for itr in 0..dtrans.ncols() {
+                dtrans_p[[0, itr]] *= 1.0 + h;
+                dtrans_m[[0, itr]] *= 1.0 - h;
+            }
+            let vec_p = [vec[0] * (1.0 + h), vec[1], vec[2]];
+            let vec_m = [vec[0] * (1.0 - h), vec[1], vec[2]];
+            let e_p = amat_dir_3d(vec_p, gamma, 2.0, 10.0, alpha, &dtrans_p);
+            let e_m = amat_dir_3d(vec_m, gamma, 2.0, 10.0, alpha, &dtrans_m);
+            let fd = (e_p - e_m) / (2.0 * h);
+            assert!(
+                (ds[0][0] - fd).abs() < 1.0e-6,
+                "gamma={} analytic dS_xx={} finite-diff={}",
+                gamma,
+                ds[0][0],
+                fd
+            );
+        }
     }
 }
