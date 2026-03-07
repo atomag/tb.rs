@@ -85,7 +85,8 @@ pub fn solve_generalized_eigenvalue_sygvd(
     algebra_lapack::solve_generalized_eigenvalue_sygvd(hamiltonian, overlap).map_err(map_error)
 }
 
-pub(crate) fn take_last_sygvr_reduced_solution() -> Option<(Array1<Real>, Array2<Real>)> {
+pub(crate) fn take_last_sygvr_reduced_solution(
+) -> Option<(Array2<Real>, Array1<Real>, Array2<Real>)> {
     algebra_lapack::take_last_sygvr_reduced_solution()
 }
 

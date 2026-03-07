@@ -293,8 +293,18 @@ impl ElectronicStressCalculator {
         wfn: &crate::wavefunction::Wavefunction,
         pot: &crate::scf::potential::Potential,
     ) -> Result<HamiltonianGradientResult> {
+        let shell_selfenergy = vec![0.0; self.basis.nsh];
+        let dsedcn = vec![0.0; self.basis.nsh];
         self.h0
-            .get_hamiltonian_gradient(mol, &self.basis, overlap, wfn, pot)
+            .get_hamiltonian_gradient(
+                mol,
+                &self.basis,
+                overlap,
+                wfn,
+                pot,
+                &shell_selfenergy,
+                &dsedcn,
+            )
     }
 }
 

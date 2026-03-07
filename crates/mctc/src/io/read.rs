@@ -7,6 +7,9 @@ use crate::io::{Element, FileType, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3};
 use serde_json::Value;
 
+// Match mctc-lib's `aatoau = 1.0_wp / autoaa` conversion used by tblite.
+const BOHR_PER_ANGSTROM: Real = 1.0 / 0.529_177_210_903;
+
 /// Supported coordinate units for structure readers.
 #[derive(Clone, Copy)]
 pub enum CoordinateUnit {
@@ -19,7 +22,6 @@ pub enum CoordinateUnit {
 impl CoordinateUnit {
     /// Convert a coordinate value to the internal Bohr unit.
     fn to_bohr(self, value: Real) -> Real {
-        const BOHR_PER_ANGSTROM: Real = 1.889_725_988_6;
         match self {
             Self::Bohr => value,
             Self::Angstrom => value * BOHR_PER_ANGSTROM,
@@ -30,7 +32,7 @@ impl CoordinateUnit {
 fn matrix_to_bohr(units: CoordinateUnit, matrix: Matrix3<Real>) -> Matrix3<Real> {
     match units {
         CoordinateUnit::Bohr => matrix,
-        CoordinateUnit::Angstrom => matrix * 1.889_725_988_6,
+        CoordinateUnit::Angstrom => matrix * BOHR_PER_ANGSTROM,
     }
 }
 
@@ -1163,7 +1165,7 @@ mod tests {
         assert_eq!(structure.natoms, 2);
         assert_eq!(structure.elements[0].atomic_number(), 8);
         assert_eq!(structure.elements[1].atomic_number(), 1);
-        assert!((structure.positions[1].x - 0.96 * 1.889_725_988_6).abs() < 1e-12);
+        assert!((structure.positions[1].x - 0.96 * BOHR_PER_ANGSTROM).abs() < 1e-12);
     }
 
     #[test]

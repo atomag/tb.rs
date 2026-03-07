@@ -93,16 +93,19 @@ impl SyevrWorkspace {
         self.ensure_capacity(n);
 
         let matrix = symmetric_from_triangle(matrix, uplo);
-        let solved = self
-            .runtime
-            .symmetric_eigensystem(&matrix, matches!(jobz, Jobz::Vecs), abstol)?;
+        let solved =
+            self.runtime
+                .symmetric_eigensystem(&matrix, matches!(jobz, Jobz::Vecs), abstol)?;
         let indices = select_indices(solved.eigenvalues.as_slice().unwrap(), range)?;
         let m = indices.len();
 
-        self.work[0] = query_lwork(n, match uplo {
-            Uplo::Upper => 'U',
-            Uplo::Lower => 'L',
-        }) as Real;
+        self.work[0] = query_lwork(
+            n,
+            match uplo {
+                Uplo::Upper => 'U',
+                Uplo::Lower => 'L',
+            },
+        ) as Real;
         self.iwork[0] = query_liwork(n) as i32;
         self.isuppz.fill(0);
 

@@ -92,7 +92,11 @@ fn ensure_f64_support(client: &ComputeClient<ActiveRuntime>) -> Result<()> {
 
 fn safe_divisor(value: Real, pivmin: Real) -> Real {
     if value.abs() < pivmin {
-        if value < 0.0 { -pivmin } else { pivmin }
+        if value < 0.0 {
+            -pivmin
+        } else {
+            pivmin
+        }
     } else {
         value
     }
@@ -265,7 +269,11 @@ fn tridiagonal_matvec(diag: &[Real], offdiag: &[Real], vector: &[Real]) -> Vec<R
 }
 
 fn vector_norm(vector: &[Real]) -> Real {
-    vector.iter().map(|value| value * value).sum::<Real>().sqrt()
+    vector
+        .iter()
+        .map(|value| value * value)
+        .sum::<Real>()
+        .sqrt()
 }
 
 fn normalize_vector(vector: &mut [Real]) -> bool {
@@ -510,7 +518,11 @@ fn inverse_iteration_eigenvectors(
                 0.0
             } else {
                 let scale = (iter.div_ceil(2) as Real) * cluster_tol;
-                if iter % 2 == 0 { -scale } else { scale }
+                if iter % 2 == 0 {
+                    -scale
+                } else {
+                    scale
+                }
             };
             let shift = eigenvalue + perturb;
             let mut candidate = solve_shifted_tridiagonal(diag, offdiag, shift, &vector, pivmin);
@@ -551,7 +563,10 @@ fn inverse_iteration_eigenvectors(
     Ok((vectors, isuppz))
 }
 
-fn apply_orthogonal_basis(orthogonal: &Array2<Real>, tridiagonal_vectors: &Array2<Real>) -> Array2<Real> {
+fn apply_orthogonal_basis(
+    orthogonal: &Array2<Real>,
+    tridiagonal_vectors: &Array2<Real>,
+) -> Array2<Real> {
     orthogonal.dot(tridiagonal_vectors)
 }
 
@@ -591,7 +606,11 @@ impl SymmetricEigenRuntime {
             if compute_vectors {
                 vectors[[0, 0]] = 1.0;
             }
-            let isuppz = if compute_vectors { vec![1, 1] } else { Vec::new() };
+            let isuppz = if compute_vectors {
+                vec![1, 1]
+            } else {
+                Vec::new()
+            };
             return Ok(SymmetricEigenOutput {
                 eigenvalues: Array1::from_vec(vec![matrix[[0, 0]]]),
                 eigenvectors: vectors,
@@ -606,8 +625,12 @@ impl SymmetricEigenRuntime {
         let eigenvalues = Array1::from_vec(bisect_all_eigenvalues(&diag, &offdiag, abstol));
 
         let (eigenvectors, isuppz) = if compute_vectors {
-            let (tridiagonal_vectors, _tridiagonal_support) =
-                inverse_iteration_eigenvectors(&diag, &offdiag, eigenvalues.as_slice().unwrap(), abstol)?;
+            let (tridiagonal_vectors, _tridiagonal_support) = inverse_iteration_eigenvectors(
+                &diag,
+                &offdiag,
+                eigenvalues.as_slice().unwrap(),
+                abstol,
+            )?;
             let eigenvectors = apply_orthogonal_basis(&orthogonal, &tridiagonal_vectors);
             let isuppz = tridiagonal_support_intervals(&eigenvectors, abstol);
             (eigenvectors, isuppz)

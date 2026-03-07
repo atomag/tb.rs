@@ -114,6 +114,8 @@ pub struct DispersionCache {
     pub gwvec: Option<Array2<Real>>,
     /// Derivative of weighted references w.r.t. charge [mref, nat]
     pub dgwdq: Option<Array2<Real>>,
+    /// Debug-only counter for D4 SCF potential calls
+    pub debug_potential_calls: usize,
 }
 
 impl DispersionCache {
@@ -127,6 +129,7 @@ impl DispersionCache {
             vvec: None,
             gwvec: None,
             dgwdq: None,
+            debug_potential_calls: 0,
         }
     }
 
@@ -464,6 +467,260 @@ impl D4Dispersion {
         Ok(energy)
     }
 
+    /// Compute the non-self-consistent ATM contribution together with
+    /// its gradient, stress, and CN chain-rule term.
+    ///
+    /// Reference:
+    /// - tblite/src/tblite/disp/d4.f90::get_dispersion_nonsc
+    /// - tblite/subprojects/dftd4/src/dftd4/damping/atm.f90::get_atm_dispersion_derivs
+    fn compute_nonsc_gradient_sigma(
+        &self,
+        structure: &Structure,
+        d4_cache: &DispersionCache,
+    ) -> Result<(Real, Array2<Real>, Array2<Real>)> {
+        let nat = structure.natoms;
+        let mut gradient = Array2::zeros((nat, 3));
+        let mut sigma = Array2::zeros((3, 3));
+
+        if nat < 2 || self.param.s9.abs() < f64::EPSILON {
+            return Ok((0.0, gradient, sigma));
+        }
+
+        let mref = self.get_max_ref();
+        let q0 = vec![0.0; nat];
+        let mut gwvec = Array2::zeros((mref, nat));
+        let mut gwdcn = Array2::zeros((mref, nat));
+        let mut gwdq = Array2::zeros((mref, nat));
+        self.model.weight_references(
+            structure,
+            &d4_cache.cn,
+            &q0,
+            &mut gwvec,
+            Some(&mut gwdcn),
+            Some(&mut gwdq),
+        );
+
+        let mut c6 = Array2::zeros((nat, nat));
+        let mut dc6dcn = Array2::zeros((nat, nat));
+        let mut dc6dq = Array2::zeros((nat, nat));
+        self.model.get_atomic_c6(
+            structure,
+            &gwvec,
+            Some(&gwdcn),
+            Some(&gwdq),
+            &mut c6,
+            Some(&mut dc6dcn),
+            Some(&mut dc6dq),
+        );
+
+        let periodic = match structure.periodic {
+            mctc::io::PeriodicBoundary::None => [false, false, false],
+            mctc::io::PeriodicBoundary::Chain => [true, false, false],
+            mctc::io::PeriodicBoundary::Slab => [true, true, false],
+            mctc::io::PeriodicBoundary::Bulk => [true, true, true],
+        };
+        let lat_arr = if let Some(lat) = &structure.lattice {
+            let mut arr = ndarray::Array2::zeros((3, 3));
+            for i in 0..3 {
+                for j in 0..3 {
+                    arr[(i, j)] = lat.vectors[(i, j)];
+                }
+            }
+            arr
+        } else {
+            ndarray::Array2::eye(3)
+        };
+        let trans =
+            crate::cutoff::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.disp3)?;
+
+        let (energy, pair_gradient, pair_sigma, dedcn) =
+            self.get_atm_dispersion_derivs(structure, &trans, &c6, &dc6dcn, &dc6dq)?;
+        gradient += &pair_gradient;
+        sigma += &pair_sigma;
+
+        for iat in 0..nat {
+            for jat in 0..nat {
+                for cart in 0..3 {
+                    gradient[[iat, cart]] += dedcn[jat] * d4_cache.dcndr[[cart, iat, jat]];
+                }
+            }
+            for row in 0..3 {
+                for col in 0..3 {
+                    sigma[[row, col]] += d4_cache.dcndL[[row, col, iat]] * dedcn[iat];
+                }
+            }
+        }
+
+        Ok((energy, gradient, sigma))
+    }
+
+    fn get_atm_dispersion_derivs(
+        &self,
+        structure: &Structure,
+        trans: &Array2<Real>,
+        c6: &Array2<Real>,
+        dc6dcn: &Array2<Real>,
+        dc6dq: &Array2<Real>,
+    ) -> Result<(Real, Array2<Real>, Array2<Real>, Array1<Real>)> {
+        let nat = structure.natoms;
+        let mut energy = 0.0;
+        let mut gradient = Array2::zeros((nat, 3));
+        let mut sigma = Array2::zeros((3, 3));
+        let mut dedcn = Array1::zeros(nat);
+        if nat < 2 || self.param.s9.abs() < f64::EPSILON {
+            return Ok((energy, gradient, sigma, dedcn));
+        }
+
+        let cutoff2 = self.cutoff.disp3 * self.cutoff.disp3;
+        let ntrans = trans.shape()[1];
+        let element_indices = self.get_element_indices(structure);
+
+        for iat in 0..nat {
+            let izp = element_indices[iat];
+            let pos_i = structure.positions[iat];
+            for jat in 0..=iat {
+                let jzp = element_indices[jat];
+                let pos_j = structure.positions[jat];
+                let c6ij = c6[[jat, iat]];
+                let r0ij = self.param.a1
+                    * (3.0 * self.model.r4r2[jzp] * self.model.r4r2[izp]).sqrt()
+                    + self.param.a2;
+
+                for jtr in 0..ntrans {
+                    let vij = [
+                        pos_j.x + trans[[0, jtr]] - pos_i.x,
+                        pos_j.y + trans[[1, jtr]] - pos_i.y,
+                        pos_j.z + trans[[2, jtr]] - pos_i.z,
+                    ];
+                    let r2ij = dot3(vij, vij);
+                    if r2ij > cutoff2 || r2ij < f64::EPSILON {
+                        continue;
+                    }
+
+                    for kat in 0..=jat {
+                        let kzp = element_indices[kat];
+                        let pos_k = structure.positions[kat];
+                        let c6ik = c6[[kat, iat]];
+                        let c6jk = c6[[kat, jat]];
+                        let c9 = -self.param.s9 * (c6ij * c6ik * c6jk).abs().sqrt();
+                        let r0ik = self.param.a1
+                            * (3.0 * self.model.r4r2[kzp] * self.model.r4r2[izp]).sqrt()
+                            + self.param.a2;
+                        let r0jk = self.param.a1
+                            * (3.0 * self.model.r4r2[kzp] * self.model.r4r2[jzp]).sqrt()
+                            + self.param.a2;
+                        let r0 = r0ij * r0ik * r0jk;
+                        let triple = triple_scale(iat, jat, kat);
+
+                        for ktr in 0..ntrans {
+                            let vik = [
+                                pos_k.x + trans[[0, ktr]] - pos_i.x,
+                                pos_k.y + trans[[1, ktr]] - pos_i.y,
+                                pos_k.z + trans[[2, ktr]] - pos_i.z,
+                            ];
+                            let r2ik = dot3(vik, vik);
+                            if r2ik > cutoff2 || r2ik < f64::EPSILON {
+                                continue;
+                            }
+
+                            let vjk = [
+                                pos_k.x + trans[[0, ktr]] - pos_j.x - trans[[0, jtr]],
+                                pos_k.y + trans[[1, ktr]] - pos_j.y - trans[[1, jtr]],
+                                pos_k.z + trans[[2, ktr]] - pos_j.z - trans[[2, jtr]],
+                            ];
+                            let r2jk = dot3(vjk, vjk);
+                            if r2jk > cutoff2 || r2jk < f64::EPSILON {
+                                continue;
+                            }
+
+                            let r2 = r2ij * r2ik * r2jk;
+                            let r1 = r2.sqrt();
+                            let r3 = r2 * r1;
+                            let r5 = r3 * r2;
+                            let fdmp =
+                                1.0 / (1.0 + 6.0 * (r0 / r1).powf(self.param.alp / 3.0));
+                            let ang = 0.375
+                                * (r2ij + r2jk - r2ik)
+                                * (r2ij - r2jk + r2ik)
+                                * (-r2ij + r2jk + r2ik)
+                                / r5
+                                + 1.0 / r3;
+                            let rr = ang * fdmp;
+                            let dfdmp =
+                                -2.0 * self.param.alp * (r0 / r1).powf(self.param.alp / 3.0) * fdmp * fdmp;
+
+                            let dang_ij = -0.375
+                                * (r2ij.powi(3)
+                                    + r2ij.powi(2) * (r2jk + r2ik)
+                                    + r2ij * (3.0 * r2jk * r2jk + 2.0 * r2jk * r2ik + 3.0 * r2ik * r2ik)
+                                    - 5.0 * (r2jk - r2ik).powi(2) * (r2jk + r2ik))
+                                / r5;
+                            let dang_ik = -0.375
+                                * (r2ik.powi(3)
+                                    + r2ik.powi(2) * (r2jk + r2ij)
+                                    + r2ik * (3.0 * r2jk * r2jk + 2.0 * r2jk * r2ij + 3.0 * r2ij * r2ij)
+                                    - 5.0 * (r2jk - r2ij).powi(2) * (r2jk + r2ij))
+                                / r5;
+                            let dang_jk = -0.375
+                                * (r2jk.powi(3)
+                                    + r2jk.powi(2) * (r2ik + r2ij)
+                                    + r2jk * (3.0 * r2ik * r2ik + 2.0 * r2ik * r2ij + 3.0 * r2ij * r2ij)
+                                    - 5.0 * (r2ik - r2ij).powi(2) * (r2ik + r2ij))
+                                / r5;
+
+                            let pref_ij = c9 * (-dang_ij * fdmp + ang * dfdmp) / r2ij;
+                            let pref_ik = c9 * (-dang_ik * fdmp + ang * dfdmp) / r2ik;
+                            let pref_jk = c9 * (-dang_jk * fdmp + ang * dfdmp) / r2jk;
+                            let d_gij = [pref_ij * vij[0], pref_ij * vij[1], pref_ij * vij[2]];
+                            let d_gik = [pref_ik * vik[0], pref_ik * vik[1], pref_ik * vik[2]];
+                            let d_gjk = [pref_jk * vjk[0], pref_jk * vjk[1], pref_jk * vjk[2]];
+
+                            let d_e = rr * c9 * triple;
+                            energy -= d_e;
+
+                            for cart in 0..3 {
+                                gradient[[iat, cart]] -= d_gij[cart] + d_gik[cart];
+                                gradient[[jat, cart]] += d_gij[cart] - d_gjk[cart];
+                                gradient[[kat, cart]] += d_gik[cart] + d_gjk[cart];
+                            }
+
+                            for row in 0..3 {
+                                for col in 0..3 {
+                                    sigma[[row, col]] += triple
+                                        * (d_gij[row] * vij[col]
+                                            + d_gik[row] * vik[col]
+                                            + d_gjk[row] * vjk[col]);
+                                }
+                            }
+
+                            let c6ij_inv = 1.0 / c6ij;
+                            let c6ik_inv = 1.0 / c6ik;
+                            let c6jk_inv = 1.0 / c6jk;
+                            dedcn[iat] -= 0.5
+                                * d_e
+                                * (dc6dcn[[iat, jat]] * c6ij_inv + dc6dcn[[iat, kat]] * c6ik_inv);
+                            dedcn[jat] -= 0.5
+                                * d_e
+                                * (dc6dcn[[jat, iat]] * c6ij_inv + dc6dcn[[jat, kat]] * c6jk_inv);
+                            dedcn[kat] -= 0.5
+                                * d_e
+                                * (dc6dcn[[kat, iat]] * c6ik_inv + dc6dcn[[kat, jat]] * c6jk_inv);
+
+                            let _ = dc6dq[[iat, jat]] * c6ij_inv
+                                + dc6dq[[iat, kat]] * c6ik_inv
+                                + dc6dq[[jat, iat]] * c6ij_inv
+                                + dc6dq[[jat, kat]] * c6jk_inv
+                                + dc6dq[[kat, iat]] * c6ik_inv
+                                + dc6dq[[kat, jat]] * c6jk_inv;
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok((energy, gradient, sigma, dedcn))
+    }
+
     /// Update dispersion cache
     ///
     /// Reference: tblite/disp/d4.f90::update
@@ -514,6 +771,7 @@ impl D4Dispersion {
         d4_cache.cn = cn;
         d4_cache.dcndr = dcndr;
         d4_cache.dcndL = dcnd_l;
+        d4_cache.debug_potential_calls = 0;
 
         // Get lattice points for dispersion matrix
         let lattr_disp =
@@ -530,6 +788,8 @@ impl D4Dispersion {
                 dispmat,
             );
         }
+
+        debug_print_d4_cache_if_requested(d4_cache);
 
         Ok(())
     }
@@ -624,44 +884,52 @@ impl D4Dispersion {
             .collect()
     }
 
-    /// Calculate gradient from dispersion2 pairwise interactions
+    /// Calculate pairwise D4 derivatives from the rational damping expression.
     ///
-    /// Reference: tblite/disp/d4.f90::get_dispersion2
-    fn get_dispersion2_gradient(
+    /// Reference:
+    /// - tblite/subprojects/dftd4/src/dftd4/damping/rational.f90::get_dispersion_derivs
+    /// - tblite/src/tblite/disp/d4.f90::get_gradient
+    fn get_dispersion2_derivs(
         &self,
         structure: &Structure,
         cache: &DispersionCache,
-    ) -> Result<Array2<Real>> {
+        c6: &Array2<Real>,
+        dc6dcn: &Array2<Real>,
+        dc6dq: &Array2<Real>,
+    ) -> Result<(Array2<Real>, Array2<Real>, Array1<Real>)> {
         let nat = structure.natoms;
         let mut gradient = Array2::zeros((nat, 3));
+        let mut sigma = Array2::zeros((3, 3));
+        let mut dedcn = Array1::zeros(nat);
+        let debug_pair_split = d4_pair_split_debug_enabled();
+        let mut self_sigma = if debug_pair_split {
+            Some(Array2::zeros((3, 3)))
+        } else {
+            None
+        };
+        let mut cross_sigma = if debug_pair_split {
+            Some(Array2::zeros((3, 3)))
+        } else {
+            None
+        };
+        let mut self_dedcn = if debug_pair_split {
+            Some(Array1::zeros(nat))
+        } else {
+            None
+        };
+        let mut cross_dedcn = if debug_pair_split {
+            Some(Array1::zeros(nat))
+        } else {
+            None
+        };
 
         if nat < 2 {
-            return Ok(gradient);
+            return Ok((gradient, sigma, dedcn));
         }
-
-        let mref = self.get_max_ref();
 
         // Get element indices
         let element_indices = self.get_element_indices(structure);
         let nid = self.model.unique_vec.len();
-
-        // Allocate gwvec
-        let mut gwvec = Array2::zeros((mref, nat));
-
-        // Call weight_references
-        self.model.weight_references(
-            structure,
-            &cache.cn,
-            &vec![0.0; nat],
-            &mut gwvec,
-            None,
-            None,
-        );
-
-        // Get C6 coefficients
-        let mut c6 = ndarray::Array2::zeros((nat, nat));
-        self.model
-            .get_atomic_c6(structure, &gwvec, None, None, &mut c6, None, None);
 
         // Get lattice points
         let periodic = match structure.periodic {
@@ -693,23 +961,22 @@ impl D4Dispersion {
         let n_trans = lattr.shape()[1];
         let cutoff2 = self.cutoff.disp2 * self.cutoff.disp2;
 
-        // Calculate pairwise gradients
+        // Translate dftd4::rational::get_dispersion_derivs directly.
         for iat in 0..nat {
             let izp = element_indices[iat];
             if izp >= nid {
                 continue;
             }
 
-            for jat in 0..iat {
+            for jat in 0..=iat {
                 let jzp = element_indices[jat];
                 if jzp >= nid {
                     continue;
                 }
 
-                // Get r4r2 for this pair
                 let rrij = 3.0 * self.model.r4r2[izp] * self.model.r4r2[jzp];
                 let r0ij = self.param.a1 * rrij.sqrt() + self.param.a2;
-                let c6_ij = c6[[iat, jat]];
+                let c6ij = c6[[jat, iat]];
 
                 for jtr in 0..n_trans {
                     let pos_i = structure.positions[iat];
@@ -723,41 +990,87 @@ impl D4Dispersion {
                         continue;
                     }
 
-                    let r = r2.sqrt();
-                    let r6 = r.powi(6);
-                    let r8 = r.powi(8);
-                    let r06 = r0ij.powi(6);
-                    let r08 = r0ij.powi(8);
+                    let t6 = 1.0 / (r2.powi(3) + r0ij.powi(6));
+                    let t8 = 1.0 / (r2.powi(4) + r0ij.powi(8));
+                    let d6 = -6.0 * r2.powi(2) * t6 * t6;
+                    let d8 = -8.0 * r2.powi(3) * t8 * t8;
+                    let edisp = self.param.s6 * t6 + self.param.s8 * rrij * t8;
+                    let gdisp = self.param.s6 * d6 + self.param.s8 * rrij * d8;
 
-                    let t6 = 1.0 / (r6 + r06);
-                    let t8 = 1.0 / (r8 + r08);
+                    let d_g = [
+                        -c6ij * gdisp * vec_x,
+                        -c6ij * gdisp * vec_y,
+                        -c6ij * gdisp * vec_z,
+                    ];
 
-                    // Derivatives of damping functions
-                    let dt6dr = -6.0 * r.powi(5) * t6 * t6;
-                    let dt8dr = -8.0 * r.powi(7) * t8 * t8;
+                    let mut d_s = [[0.0; 3]; 3];
+                    for row in 0..3 {
+                        d_s[row][0] = 0.5 * d_g[row] * vec_x;
+                        d_s[row][1] = 0.5 * d_g[row] * vec_y;
+                        d_s[row][2] = 0.5 * d_g[row] * vec_z;
+                    }
 
-                    // Energy derivatives
-                    let dedr =
-                        -self.param.s6 * c6_ij * dt6dr - self.param.s8 * c6_ij * rrij * dt8dr;
+                    dedcn[iat] -= dc6dcn[[iat, jat]] * edisp;
+                    if let Some(ref mut values) = self_dedcn {
+                        if iat == jat {
+                            values[iat] -= dc6dcn[[iat, jat]] * edisp;
+                        } else {
+                            cross_dedcn.as_mut().unwrap()[iat] -= dc6dcn[[iat, jat]] * edisp;
+                        }
+                    }
+                    for row in 0..3 {
+                        for col in 0..3 {
+                            sigma[[row, col]] += d_s[row][col];
+                            if let Some(ref mut values) = self_sigma {
+                                if iat == jat {
+                                    values[[row, col]] += d_s[row][col];
+                                } else {
+                                    cross_sigma.as_mut().unwrap()[[row, col]] += d_s[row][col];
+                                }
+                            }
+                        }
+                    }
 
-                    // Chain rule to get gradient components
-                    let inv_r = 1.0 / r;
-                    let dedx = dedr * vec_x * inv_r;
-                    let dedy = dedr * vec_y * inv_r;
-                    let dedz = dedr * vec_z * inv_r;
-
-                    // Add to gradient: iat gets +dedr, jat gets -dedr
-                    gradient[[iat, 0]] += dedx;
-                    gradient[[iat, 1]] += dedy;
-                    gradient[[iat, 2]] += dedz;
-                    gradient[[jat, 0]] -= dedx;
-                    gradient[[jat, 1]] -= dedy;
-                    gradient[[jat, 2]] -= dedz;
+                    if iat != jat {
+                        dedcn[jat] -= dc6dcn[[jat, iat]] * edisp;
+                        if let Some(ref mut values) = cross_dedcn {
+                            values[jat] -= dc6dcn[[jat, iat]] * edisp;
+                        }
+                        gradient[[iat, 0]] += d_g[0];
+                        gradient[[iat, 1]] += d_g[1];
+                        gradient[[iat, 2]] += d_g[2];
+                        gradient[[jat, 0]] -= d_g[0];
+                        gradient[[jat, 1]] -= d_g[1];
+                        gradient[[jat, 2]] -= d_g[2];
+                        for row in 0..3 {
+                            for col in 0..3 {
+                                sigma[[row, col]] += d_s[row][col];
+                                if let Some(ref mut values) = cross_sigma {
+                                    values[[row, col]] += d_s[row][col];
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        Ok(gradient)
+        if debug_pair_split {
+            debug_print_d4_gradient_if_requested(
+                "pair_self",
+                &Array2::zeros((nat, 3)),
+                self_sigma.as_ref().unwrap(),
+                self_dedcn.as_ref(),
+            );
+            debug_print_d4_gradient_if_requested(
+                "pair_cross",
+                &gradient,
+                cross_sigma.as_ref().unwrap(),
+                cross_dedcn.as_ref(),
+            );
+        }
+
+        Ok((gradient, sigma, dedcn))
     }
 }
 
@@ -781,6 +1094,11 @@ fn triple_scale(ii: usize, jj: usize, kk: usize) -> Real {
     } else {
         0.5
     }
+}
+
+#[inline]
+fn dot3(a: [Real; 3], b: [Real; 3]) -> Real {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// Calculate the dispersion matrix
@@ -890,6 +1208,117 @@ pub fn get_dispersion_matrix(
     }
 }
 
+fn slice_norm(values: &[Real]) -> Real {
+    values.iter().map(|value| value * value).sum::<Real>().sqrt()
+}
+
+fn array2_norm(values: &Array2<Real>) -> Real {
+    values.iter().map(|value| value * value).sum::<Real>().sqrt()
+}
+
+fn array4_norm(values: &Array4<Real>) -> Real {
+    values.iter().map(|value| value * value).sum::<Real>().sqrt()
+}
+
+fn slice_value(values: &[Real], idx: usize) -> Real {
+    values.get(idx).copied().unwrap_or(0.0)
+}
+
+fn array2_value(values: &Array2<Real>, row: usize, col: usize) -> Real {
+    values.get((row, col)).copied().unwrap_or(0.0)
+}
+
+fn array4_value(values: &Array4<Real>, i: usize, j: usize, k: usize, l: usize) -> Real {
+    values.get((i, j, k, l)).copied().unwrap_or(0.0)
+}
+
+fn debug_print_d4_cache_if_requested(cache: &DispersionCache) {
+    if std::env::var_os("CTB_DEBUG_D4_CACHE").is_none() {
+        return;
+    }
+    let Some(dispmat) = cache.dispmat.as_ref() else {
+        return;
+    };
+    eprintln!(
+        "DBG_D4_CACHE iter=0 cn_norm={:.12e} cn1={:.12e} cn2={:.12e} dm_norm={:.12e} dm1111={:.12e} dm1112={:.12e} dm1121={:.12e} dm2222={:.12e}",
+        slice_norm(&cache.cn),
+        slice_value(&cache.cn, 0),
+        slice_value(&cache.cn, 1),
+        array4_norm(dispmat),
+        array4_value(dispmat, 0, 0, 0, 0),
+        array4_value(dispmat, 0, 0, 0, 1),
+        array4_value(dispmat, 0, 0, 1, 0),
+        array4_value(dispmat, 1, 1, 1, 1),
+    );
+}
+
+fn debug_print_d4_potential_if_requested(
+    iter: usize,
+    q: &[Real],
+    gwvec: &Array2<Real>,
+    dgwdq: &Array2<Real>,
+    vvec: &Array2<Real>,
+    potential: &Array1<Real>,
+) {
+    if std::env::var_os("CTB_DEBUG_D4_POT").is_none() {
+        return;
+    }
+    eprintln!(
+        "DBG_D4_POT iter={} q_norm={:.12e} q1={:.12e} q2={:.12e} gw_norm={:.12e} gw11={:.12e} gw21={:.12e} dq_norm={:.12e} dq11={:.12e} dq21={:.12e} vv_norm={:.12e} vv11={:.12e} vv21={:.12e} vat_norm={:.12e} vat1={:.12e} vat2={:.12e}",
+        iter,
+        slice_norm(q),
+        slice_value(q, 0),
+        slice_value(q, 1),
+        array2_norm(gwvec),
+        array2_value(gwvec, 0, 0),
+        array2_value(gwvec, 1, 0),
+        array2_norm(dgwdq),
+        array2_value(dgwdq, 0, 0),
+        array2_value(dgwdq, 1, 0),
+        array2_norm(vvec),
+        array2_value(vvec, 0, 0),
+        array2_value(vvec, 1, 0),
+        slice_norm(potential.as_slice().unwrap_or(&[])),
+        potential.get(0).copied().unwrap_or(0.0),
+        potential.get(1).copied().unwrap_or(0.0),
+    );
+}
+
+fn debug_print_d4_gradient_if_requested(
+    stage: &str,
+    gradient: &Array2<Real>,
+    sigma: &Array2<Real>,
+    dedcn: Option<&Array1<Real>>,
+) {
+    if std::env::var_os("CTB_DEBUG_D4_GRAD").is_none() {
+        return;
+    }
+
+    let dedcn_slice;
+    let dedcn_values = if let Some(values) = dedcn {
+        values.as_slice().unwrap_or(&[])
+    } else {
+        dedcn_slice = [];
+        &dedcn_slice
+    };
+
+    eprintln!(
+        "DBG_D4_GRAD stage={} grad_norm={:.12e} g11={:.12e} sigma_norm={:.12e} s11={:.12e} dedcn_norm={:.12e} dedcn1={:.12e} dedcn2={:.12e}",
+        stage,
+        array2_norm(gradient),
+        array2_value(gradient, 0, 0),
+        array2_norm(sigma),
+        array2_value(sigma, 0, 0),
+        slice_norm(dedcn_values),
+        slice_value(dedcn_values, 0),
+        slice_value(dedcn_values, 1),
+    );
+}
+
+fn d4_pair_split_debug_enabled() -> bool {
+    std::env::var_os("CTB_DEBUG_D4_PAIR_SPLIT").is_some()
+}
+
 //============================================================================
 // DispersionType Trait Implementation
 //============================================================================
@@ -909,6 +1338,18 @@ impl DispersionType for D4Dispersion {
         self.update_with_cache(structure, cache)?;
         let d4_cache = self.require_cache(cache)?;
         self.compute_nonsc_energy(structure, d4_cache)
+    }
+
+    fn get_engrad_nonsc_sigma(
+        &self,
+        _ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> Result<(Array2<Real>, Array2<Real>)> {
+        self.update_with_cache(structure, cache)?;
+        let d4_cache = self.require_cache(cache)?;
+        let (_energy, gradient, sigma) = self.compute_nonsc_gradient_sigma(structure, d4_cache)?;
+        Ok((gradient, sigma))
     }
 
     /// Evaluate selfconsistent energy of the dispersion correction
@@ -980,16 +1421,29 @@ impl DispersionType for D4Dispersion {
     /// Reference: tblite/disp/d4.f90::get_gradient
     fn get_gradient(
         &self,
-        _ctx: &Context,
+        ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
         wavefunction: &Wavefunction,
     ) -> Result<Array2<Real>> {
+        Ok(self
+            .get_gradient_sigma(ctx, structure, cache, wavefunction)?
+            .0)
+    }
+
+    fn get_gradient_sigma(
+        &self,
+        _ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+    ) -> Result<(Array2<Real>, Array2<Real>)> {
         let nat = structure.natoms;
         let mut gradient = Array2::zeros((nat, 3));
+        let mut sigma = Array2::zeros((3, 3));
 
         if nat < 2 {
-            return Ok(gradient);
+            return Ok((gradient, sigma));
         }
         let d4_cache = self.require_cache(cache)?;
 
@@ -1006,13 +1460,10 @@ impl DispersionType for D4Dispersion {
             vec![0.0; nat]
         };
 
-        // Allocate arrays
         let mut gwvec = Array2::zeros((mref, nat));
         let mut gwdcn = Array2::zeros((mref, nat));
         let mut dgwdq = Array2::zeros((mref, nat));
-        let mut vvec = Array2::zeros((mref, nat));
 
-        // Call weight_references with derivatives
         self.model.weight_references(
             structure,
             &d4_cache.cn,
@@ -1022,51 +1473,49 @@ impl DispersionType for D4Dispersion {
             Some(&mut dgwdq),
         );
 
-        if let Some(ref dispmat) = d4_cache.dispmat {
-            // Calculate vvec = dispmat * gwvec
-            vvec.fill(0.0);
-            for iref in 0..mref {
-                for iat in 0..nat {
-                    for jref in 0..mref {
-                        for jat in 0..nat {
-                            vvec[[iref, iat]] +=
-                                dispmat[[iref, iat, jref, jat]] * gwvec[[jref, jat]];
-                        }
-                    }
-                }
-            }
+        let mut c6 = Array2::zeros((nat, nat));
+        let mut dc6dcn = Array2::zeros((nat, nat));
+        let mut dc6dq = Array2::zeros((nat, nat));
+        self.model.get_atomic_c6(
+            structure,
+            &gwvec,
+            Some(&gwdcn),
+            Some(&dgwdq),
+            &mut c6,
+            Some(&mut dc6dcn),
+            Some(&mut dc6dq),
+        );
 
-            // Calculate dE/dCN = sum_ij vvec[i] * gwdcn[i] + vvec[j] * gwdcn[j]
-            let mut dedcn = vec![0.0; nat];
-            for iat in 0..nat {
-                for iref in 0..mref {
-                    dedcn[iat] += vvec[[iref, iat]] * gwdcn[[iref, iat]];
-                }
-            }
+        let (pair_gradient, pair_sigma, dedcn) =
+            self.get_dispersion2_derivs(structure, d4_cache, &c6, &dc6dcn, &dc6dq)?;
+        debug_print_d4_gradient_if_requested("pair", &pair_gradient, &pair_sigma, Some(&dedcn));
+        gradient += &pair_gradient;
+        sigma += &pair_sigma;
 
-            // Add CN derivative chain: dE/dr = sum_ij dedcn[i] * dcndr[i,j]
-            for iat in 0..nat {
-                for jat in 0..nat {
-                    for cart in 0..3 {
-                        gradient[[iat, cart]] += dedcn[jat] * d4_cache.dcndr[[cart, iat, jat]];
-                    }
-                }
-            }
+        let mut chain_gradient = Array2::zeros((nat, 3));
+        let mut chain_sigma = Array2::zeros((3, 3));
 
-            // Also add direct pair gradient from dispersion2
-            let pair_gradient = self.get_dispersion2_gradient(structure, d4_cache)?;
-            for iat in 0..nat {
+        for iat in 0..nat {
+            for jat in 0..nat {
                 for cart in 0..3 {
-                    gradient[[iat, cart]] += pair_gradient[[iat, cart]];
+                    let value = dedcn[jat] * d4_cache.dcndr[[cart, iat, jat]];
+                    chain_gradient[[iat, cart]] += value;
+                    gradient[[iat, cart]] += value;
                 }
             }
-
-            return Ok(gradient);
+            for row in 0..3 {
+                for col in 0..3 {
+                    let value = d4_cache.dcndL[[row, col, iat]] * dedcn[iat];
+                    chain_sigma[[row, col]] += value;
+                    sigma[[row, col]] += value;
+                }
+            }
         }
 
-        Err(Error::InvalidInput(
-            "D4 dispersion matrix cache not available after update".to_string(),
-        ))
+        debug_print_d4_gradient_if_requested("chain", &chain_gradient, &chain_sigma, Some(&dedcn));
+        debug_print_d4_gradient_if_requested("total", &gradient, &sigma, Some(&dedcn));
+
+        Ok((gradient, sigma))
     }
 
     /// Evaluate charge dependent potential shift from the dispersion correction
@@ -1101,6 +1550,8 @@ impl DispersionType for D4Dispersion {
         };
 
         if let Some(ref dispmat) = d4_cache.dispmat {
+            d4_cache.debug_potential_calls += 1;
+            let debug_iter = d4_cache.debug_potential_calls;
             // Allocate arrays
             let mut gwvec = Array2::zeros((mref, nat));
             let mut gwdcn = Array2::zeros((mref, nat));
@@ -1136,6 +1587,15 @@ impl DispersionType for D4Dispersion {
                     potential[iat] += vvec[[iref, iat]] * dgwdq[[iref, iat]];
                 }
             }
+
+            debug_print_d4_potential_if_requested(
+                debug_iter,
+                &q,
+                &gwvec,
+                &dgwdq,
+                &vvec,
+                &potential,
+            );
 
             return Ok(potential);
         }

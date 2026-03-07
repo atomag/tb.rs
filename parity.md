@@ -28,6 +28,59 @@
     - first AO-projector divergence at `iter=1`: `dfro = -9.286848889900e-08`
   - Conclusion: the remaining closed-shell drift is already present in the reduced occupied projector `Y f Y^T` before the AO backtransform. `C f C^T` is smaller but still nonzero downstream.
 
+## Simple Amplifier Cases
+- Add these fixtures when debugging the remaining closed-shell drift before going back to `TiO2` / `KMnO4`:
+  - `tests/parity_systems/H4_square.xyz`
+    - smallest closed-shell symmetric case in-tree with a stable nonzero reduced-projector drift
+    - latest `gvr` comparison: `dp11(iter=1) = +4.159280297955e-08`, final delta `-1.569e-09 Ha`
+  - `tests/parity_systems/BF3.xyz`
+    - best simple gas-phase reduced-projector amplifier found so far
+    - latest `gvr` comparison: `dp11(iter=1) = +1.468362977874e-07`, `dqsh_norm(iter=1) = -9.524165456298e-09`, final delta `-2.078e-09 Ha`
+    - use when checking reduced-space `eval` / `Y` / `Y f Y^T` with minimal downstream state noise
+  - `tests/parity_systems/CO2.xyz`
+    - simple linear control where `qsh` drift is large but reduced-projector drift is tiny
+    - latest `gvr` comparison: `dp22(iter=1) = -4.359794525399e-09`, `dqsh_norm(iter=1) = -1.003308802705e-07`, final delta `-1.174e-08 Ha`
+    - use when checking whether a candidate fix only moves the reduced projector or also the downstream shell-charge mapping
+  - `tests/parity_systems/SiH4.xyz`
+    - best simple gas-phase `qsh` amplifier found so far
+    - latest `gvr` comparison: `dp11(iter=1) = +3.258920000526e-08`, `dqsh_norm(iter=1) = -1.683944113040e-07`, final delta `-8.713e-09 Ha`
+    - use when checking density-to-shell / multipole update sensitivity on a simple tetrahedral closed-shell case
+- Reproduction helper:
+  - `scripts/run_cycle_parity_amplifiers.sh`
+  - writes one full `compare_scf_cycles.py` report per case into `reports/amplifier_cycle_cases/`
+
+## Heavy-Element Screen
+- `GFN2` does support heavy elements through `Z=86`, but in the current basis data the screened heavy cases still top out at `l=2`:
+  - `I`, `Xe`: `ANG_SHELL = [0, 1, 2]`, `PRINCIPAL_QN = [5, 5, 5]`
+  - `La`, `Ce`, `Yb`, `Lu`, `Pt`, `Au`: `ANG_SHELL = [2, 0, 1]`, `PRINCIPAL_QN = [5, 6, 6]`
+  - source: `crates/tblite/src/xtb/gfn2_basis_data.rs`
+- Interpretation:
+  - these heavy screens do test higher-`n` heavy p/d-shell handling and heavy-element parameter blocks
+  - they do **not** isolate explicit `f`-orbital integral handling in the current `GFN2` basis, because the checked basis shells for these elements are still only `s/p/d`
+- Added heavy-element fixtures:
+  - `tests/parity_systems/Xe.xyz`
+    - atomic control, exact total parity and no reduced-projector drift
+    - useful to show the heavy-element path itself is not universally broken
+  - `tests/parity_systems/I2.xyz`
+    - strong heavy diatomic amplifier
+    - latest `gvr` comparison: final delta `+7.4438808e-05 Ha`, `de1(iter=1) = +7.327479762287e-06`, `dqsh_norm(iter=1) = +5.466910088514e-08`
+  - `tests/parity_systems/XeF2.xyz`
+    - strong heavy p-block closed-shell amplifier
+    - latest `gvr` comparison: final delta `+2.3833579e-05 Ha`, `dp11(iter=1) = -1.920288197343e-07`, `dqsh_norm(iter=1) = -5.626549361981e-06`, `de1(iter=1) = +4.653020033385e-06`
+  - `tests/parity_systems/LaCl3.xyz`
+    - strongest rare-earth amplifier found so far
+    - latest `gvr` comparison: final delta `-2.76706827e-04 Ha`, `dp11(iter=1) = -2.280718157319e-07`, `dqsh_norm(iter=1) = +2.069268672855e-06`, `de1(iter=1) = -1.388259381385e-05`
+    - latest Fock/reduced-matrix split:
+      - first AO-Fock divergence at `iter=1`: `dfro = +5.468452032353e-05`, `dtrace = -4.954911466051e-04`, `dh11 = -1.321338026034e-05`
+      - first reduced-matrix divergence at `iter=1`: `dfro = -2.923291639965e+00`, `dtrace = -4.951851403288e-04`
+      - interpretation: the first bad object is already the AO Fock before diagonalization; do not reopen the reduced eigensolver as the primary LaCl3 root-cause target
+  - `tests/parity_systems/LuF3.xyz`
+    - second rare-earth closed-shell amplifier
+    - latest `gvr` comparison: final delta `+6.927702e-06 Ha`, `dp11(iter=1) = +1.848840820162e-07`, `dqsh_norm(iter=1) = -6.586421905652e-07`, `de1(iter=1) = +8.757560728823e-07`
+- Reproduction helper:
+  - `scripts/run_cycle_parity_heavy_cases.sh`
+  - writes one full `compare_scf_cycles.py` report per case into `reports/heavy_cycle_cases/`
+
 ## Do Not Repeat
 - Done: Fermi/Aufbau occupation parity is no longer the closed-shell blocker.
   - Rust now uses tblite-matched Aufbau/Fermi filling in `crates/tblite/src/wavefunction/fermi.rs`.
@@ -83,7 +136,132 @@
   - On both TiO2 and KMnO4, the first nontrivial mismatch is already present in the reduced occupied projector `Y f Y^T` at `iter=1`.
   - The AO projector `C f C^T` also differs at `iter=1`, but at a smaller scale than the reduced projector mismatch.
   - Conclusion: do not reopen “maybe it is only `trsm`/AO density reconstruction” as the primary hypothesis. The reduced-space solve/output is already implicated.
+- Done: aligning D4 species-ID ordering with tblite did not move the LaCl3 heavy-case divergence.
+  - Rust `crates/dftd4/src/model.rs` now preserves first-appearance species order to match `mctc-lib` / tblite instead of sorting unique atomic numbers.
+  - Verified on `LaCl3` with the cycle-comparison helper; the final delta and iter-1 reduced-matrix divergence stayed effectively unchanged.
+  - Conclusion: do not spend another round on D4 species ordering for LaCl3.
+- Done: direct AO-Fock comparison on `LaCl3` shows the first bad object is already the Fock before diagonalization.
+  - `scripts/compare_scf_cycles.py` now captures `DBG_SCF_FOCK` from both Rust and Fortran.
+  - Latest `LaCl3` `gvr` comparison:
+    - first AO-Fock divergence at `iter=1`: `dfro = +5.468452032353e-05`, `dtrace = -4.954911466051e-04`, `dh11 = -1.321338026034e-05`
+    - first reduced-matrix divergence at `iter=1`: `dfro = -2.923291639965e+00`
+    - first energy divergence at `iter=1`: `de_disp = -2.808432678220e-04 Ha`
+  - Conclusion: for `LaCl3`, do not reopen reduced-solver work as the first debugging target. Split the density-dependent potential/Fock assembly first, especially the dispersion contribution.
+- Done: the true heavy-case source for `LaCl3` was a Rust D4 data-table mismatch, not the eigensolver.
+  - Rust `crates/dftd4/src/param/elements.rs` was missing the `R4_R2` entries for `In-Xe`, `Cs-Ba`, `La-Yb`, and `Lu-Hg`, so heavy-element `r4r2` values were shifted onto the wrong atomic numbers.
+  - Code path:
+    - `crates/dftd4/src/model.rs` loads `self.r4r2` with `get_r4r2_val`.
+    - `tblite/src/tblite/disp/d4.f90::get_dispersion_matrix` and `crates/tblite/src/disp/d4.rs::get_dispersion_matrix` use `r4r2` in the D4 damping factor through `rrij = 3 * r4r2(i) * r4r2(j)`.
+    - The bad `r4r2` data corrupted the cached D4 `dispmat`, then `vvec`, then the AO Fock, then `E_disp`.
+  - Post-fix `LaCl3` rerun:
+    - final total delta improved from `-2.76706827e-04 Ha` to `-9.4e-11 Ha`
+    - first AO-Fock divergence at `iter=1` improved from `+5.468452032353e-05` to `+7.428708004298e-08`
+    - first `E_disp` divergence at `iter=1` improved from `-2.808432678220e-04 Ha` to `-3.603097139225e-10 Ha`
+  - Cross-checks after the same fix:
+    - `XeF2` final delta: `-5.72e-10 Ha`
+    - `I2` final delta: `+3.37e-10 Ha`
+    - `LuF3` improved substantially but still has a smaller residual: `-1.75e-08 Ha`
+  - Conclusion: do not reopen the heavy-element `LaCl3` divergence as a reduced-solver problem. The main bug was the Rust D4 `R4_R2` table.
+- Done: the remaining `LuF3` residual was not a heavy-element Coulomb or eigensolver bug; it was a truncated Angstrom->Bohr conversion in the Rust structure reader.
+  - Rust `crates/mctc/src/io/read.rs` used `1.889_725_988_6` for `CoordinateUnit::Angstrom`.
+  - tblite/mctc-lib uses the full `aatoau = 1.0_wp / autoaa` conversion in `tblite/subprojects/mctc-lib/src/mctc/io/convert.f90`, which evaluates to `1.8897261246257702...`.
+  - The constant mismatch is `1.360257702032186e-07 bohr / Angstrom`.
+  - On the `LuF3` geometry this implies a Lu-F distance drift of `2.788528289165981e-07 bohr`, which matches the shell-Coulomb `A`-matrix drift inferred from the off-diagonal Lu-F entries.
+  - Evidence after the fix:
+    - `DBG_SHELL_AMAT` now matches on `LuF3`:
+      - Rust: `3.024517970496 0.346452411380 0.490506705690`
+      - Fortran: `3.024517970498 0.346452411380 0.490506705690`
+    - `scripts/compare_scf_cycles.py tests/parity_systems/LuF3.xyz --method gfn2 --guess sad --phase pre_mix --fortran-build-dir tblite/build_debug --fortran-solver gvr --skip-rust-build`
+      - final total delta improved from `-1.75e-08 Ha` to `-5.45e-10 Ha`
+      - iter-1 energy deltas are now at `1e-10` scale
+  - Conclusion: do not reopen shell-Coulomb, mixed-shell Hubbard, or reduced-solver theories for `LuF3` unless a new residual appears after this reader fix.
 - Note: the remaining `H.xyz` state mismatch is only in the magnetization debug fields. That comes from a representation difference in the open-shell path, not from an energy-parity failure.
+- Done: final-property spot check on `TiO2` and `BF3` after the reader fix.
+  - Added `app/src/bin/parity_properties.rs` to dump Rust single-point final energy, gradient, and stress through the same `xtb_singlepoint` path used by the app.
+  - Compared against `tblite run --json --grad` on:
+    - `tests/parity_systems/TiO2_rutile.poscar`
+    - `tests/parity_systems/BF3.xyz`
+  - Results:
+    - `TiO2`
+      - final energy delta: `+2.5342121290350406e-08 Ha`
+      - gradient delta Frobenius norm: `9.9463272616518079e+00`
+      - virial/stress delta Frobenius norm: `5.6396700539785918e+01`
+    - `BF3`
+      - final energy delta: `-2.4257236219682454e-09 Ha`
+      - gradient delta Frobenius norm: `8.0347527938034755e+00`
+      - virial/stress delta Frobenius norm: `2.3963041348226213e+01`
+  - The mismatch is not a simple sign convention:
+    - `BF3` first nontrivial force component is `Rust +4.6384800978264344e+00` vs `Fortran -3.8648453007167002e-04`
+    - `BF3` first virial component is `Rust +1.6943004932790412e+01` vs `Fortran -1.4241993478253841e-03`
+  - Conclusion: final-energy parity is currently much better than final gradient/virial parity. Do not infer force/stress correctness from the small total-energy deltas on `TiO2` and `BF3`.
+- Done: contribution-level final-derivative probe on `TiO2`.
+  - Added `CTB_DEBUG_FINAL_DERIVS=1` in `crates/tblite/src/xtb/singlepoint.rs` and `TBLITE_DEBUG_FINAL_DERIVS=1` in `tblite/src/tblite/xtb/singlepoint.f90`.
+  - Reproduction:
+    - Rust: `CTB_DEBUG_FINAL_DERIVS=1 target/debug/parity_properties tests/parity_systems/TiO2_rutile.poscar --method gfn2 --guess sad`
+    - Fortran: `TBLITE_DEBUG_FINAL_DERIVS=1 tblite/build_debug/app/tblite run tests/parity_systems/TiO2_rutile.poscar --method gfn2 --guess sad --json /tmp/tio2_tblite.json --grad /tmp/tio2_tblite.grad -s`
+  - `TiO2` ladder:
+    - pre-SCF classical gradient is already close:
+      - Rust `classical_total fro=1.1428408931871479e-02`
+      - Fortran `dispersion fro=1.1485261990819850e-02`
+    - first big divergence is already the post-SCF Coulomb derivative bucket:
+      - Rust `after_coulomb grad fro=2.6994838934229909e-01`, `sigma fro=1.0636156689880587e+00`
+      - Fortran `after_coulomb grad fro=1.3439409213221318e-01`, `sigma fro=1.8480464833541006e+00`
+    - dominant blow-up is the Hamiltonian derivative:
+      - Rust `after_hamiltonian grad fro=9.9332013491197344e+00`, `sigma fro=5.6753676395984478e+01`
+      - Fortran `after_hamiltonian grad fro=1.5181024653548070e-01`, `sigma fro=9.3220058749947687e-01`
+    - tblite CN chain-rule addback is small for the force norm but real for stress:
+      - Fortran `after_hamiltonian -> after_cn_chain` changes gradient fro by `1.54e-04`
+      - Fortran `after_hamiltonian -> after_cn_chain` changes sigma fro by `1.23e-02`
+  - Code-level cause:
+    - Rust post-SCF Coulomb derivatives are not tblite-equivalent:
+      - Rust `compute_electronic_gradient` uses only `qat` through `EffectiveCoulomb::gradient` in `crates/tblite/src/xtb/singlepoint.rs` and `crates/tblite/src/coulomb/effective.rs`.
+      - Fortran uses `calc%coulomb%get_gradient(mol, ccache, wfn, gradient, sigma)` in `tblite/src/tblite/xtb/singlepoint.f90`, which differentiates the full shell-resolved Coulomb operator and periodic strain terms.
+    - Rust `CoreHamiltonian::get_hamiltonian_gradient` is still a simplified approximation, not a faithful translation:
+      - it differentiates only overlap scaling / shell-polynomial terms and a charge-only `vao` term in `crates/tblite/src/xtb/h0.rs`
+      - it does not implement tblite's `multipole_grad_cgto` path, `dstmp/ddtmp/dqtmp` contractions, `vdp/vqp` terms, neighbor-list translation loop, or `dEdcn` accumulation used by `tblite/src/tblite/xtb/h0.f90`
+    - Rust final stress assembly still omits whole tblite buckets:
+      - no post-SCF dispersion stress in `compute_stress`
+      - no CN strain-chain term equivalent to `gemv(dcndL, dEdcn, sigma, beta=1.0_wp)`
+  - Conclusion: for force/stress parity, do not reopen the eigensolver first. The primary blockers are the post-SCF Coulomb derivative path and the Hamiltonian gradient/stress translation.
+- Update: force/stress parity improved substantially after translating the missing tblite derivative pieces.
+  - Done: periodic shell-Coulomb stress sign fix.
+    - Rust `crates/tblite/src/coulomb/shell.rs::dsmooth` had the opposite sign from tblite.
+    - After fixing it, the shell-Coulomb TiO2 stress bucket moved close to Fortran.
+  - Done: pre-SCF classical D4 ATM gradient/stress hook.
+    - Rust `compute_final_derivatives` now includes the non-SCF D4 gradient/stress before the SCF derivative buckets, matching `tblite/src/tblite/xtb/singlepoint.f90`.
+    - This removed the old large diagonal stress offset that persisted from `repulsion` through `after_shell_coulomb`.
+  - Done: post-SCF periodic D4 pair-self-image fix.
+    - Root cause: Rust `crates/tblite/src/disp/d4.rs::get_dispersion2_derivs` used `for jat in 0..iat`, which dropped all `jat == iat` image terms.
+    - tblite/upstream uses the inclusive diagonal loop in `tblite/subprojects/dftd4/src/dftd4/damping/rational.f90::get_dispersion_derivs`.
+    - On TiO2 this showed up directly in the new `DBG_D4_GRAD` probe:
+      - Fortran `pair_self sigma_norm = 1.3322170169644964e-02`, `s11 = 7.0702445192455110e-03`
+      - Rust before fix `pair_self = 0`
+      - Rust after fix `pair_self sigma_norm = 1.332217772959e-02`, `s11 = 7.070248321792e-03`
+  - Current final-property spot check after those fixes:
+    - `TiO2`
+      - final energy delta: still `+2.53e-08 Ha` scale
+      - gradient delta Frobenius norm: `1.2060857114387450e-05`
+      - virial/stress delta Frobenius norm: `1.2719115024502376e-03`
+    - `BF3`
+      - final energy delta: still `-2.43e-09 Ha` scale
+      - gradient delta Frobenius norm: `1.2573980559285921e-06`
+      - virial/stress delta Frobenius norm: `3.7832115711530150e-06`
+  - Updated bucket diagnosis on `TiO2`:
+    - `after_dispersion` is now close between Rust and Fortran.
+    - The remaining stress mismatch is first introduced at `after_hamiltonian`, not in D4.
+  - H0-input probe result:
+    - Added `CTB_DEBUG_H0_DENSITY` / `TBLITE_DEBUG_H0_DENSITY` to print final `pmat`, `xmat/wdensity`, and Hamiltonian-potential inputs (`vao`, `vdp`, `vqp`) right before `get_hamiltonian_gradient`.
+    - Those inputs are already slightly different on TiO2 before the Hamiltonian derivative call:
+      - `pmat_norm` diff `+2.89e-06`
+      - `xmat_norm` diff `-1.01e-05`
+      - `vao_norm` diff `+7.61e-06`
+      - `vdp_norm` diff `+4.37e-06`
+      - `vqp_norm` diff `+1.31e-06`
+    - Conclusion: the remaining TiO2 `after_hamiltonian` residual is not yet proven to be a pure `h0.rs` derivative bug; upstream SCF-state / potential drift is still part of the input to that stage.
+  - Do not reopen:
+    - D4 non-SCF ATM theory for TiO2/BF3
+    - post-SCF D4 pair-self-image omission in `get_dispersion2_derivs`
+    - shell-Coulomb `dsmooth` sign
 
 ## Next Target: Density / Eigensolver
 - Density build formula appears equivalent:

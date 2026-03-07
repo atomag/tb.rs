@@ -7,6 +7,7 @@
 
 use crate::basis::BasisSet;
 use crate::cutoff::get_lattice_points_cutoff;
+use crate::integral::multipole_grad::multipole_grad_cgto;
 use crate::integral::overlap::overlap_cgto;
 use crate::xtb::gfn2::Gfn2Parameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
@@ -941,154 +942,204 @@ impl CoreHamiltonian {
         &self,
         structure: &Structure,
         basis: &BasisSet,
-        overlap: &Array2<Real>,
+        _overlap: &Array2<Real>,
         wfn: &crate::wavefunction::Wavefunction,
         pot: &crate::scf::potential::Potential,
+        shell_selfenergy: &[Real],
+        dsedcn: &[Real],
     ) -> Result<HamiltonianGradientResult> {
         let nat = structure.natoms;
-        let nao = basis.nao();
-
         let mut gradient = Array2::zeros((nat, 3));
         let mut sigma = Array2::zeros((3, 3));
+        let mut d_edcn = Array1::zeros(nat);
+        let cutoff = basis.realspace_cutoff(None);
+        let cutoff2 = cutoff * cutoff;
+        let translations = lattice_translations_for_cutoff(structure, cutoff)?;
+        let ntyp_basis = basis.nsh_id.len().max(1);
 
-        // Iterate over all atom pairs
+        if shell_selfenergy.len() != basis.nsh || dsedcn.len() != basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "shell derivative inputs do not match basis shells: selfenergy={} dsedcn={} nsh={}",
+                shell_selfenergy.len(),
+                dsedcn.len(),
+                basis.nsh
+            )));
+        }
+
         for iat in 0..nat {
-            let izp_i = structure.elements[iat];
             let type_i = self
                 .element_map
                 .iter()
-                .position(|&e| e == izp_i)
+                .position(|&e| e == structure.elements[iat])
                 .unwrap_or(0);
             let is = basis.ish_at[iat];
             let nsh_i = basis.nsh_at[iat];
+            let pos_i = structure.positions[iat];
 
-            for jat in 0..nat {
+            for jat in 0..=iat {
                 if iat == jat {
                     continue;
                 }
 
-                let izp_j = structure.elements[jat];
                 let type_j = self
                     .element_map
                     .iter()
-                    .position(|&e| e == izp_j)
+                    .position(|&e| e == structure.elements[jat])
                     .unwrap_or(0);
                 let js = basis.ish_at[jat];
                 let nsh_j = basis.nsh_at[jat];
+                let pos_j = structure.positions[jat];
 
-                let rvec = structure.positions[iat] - structure.positions[jat];
-                let r = rvec.norm();
-                let r2 = r * r;
+                for tr in &translations {
+                    let vec = [pos_i.x - pos_j.x - tr[0], pos_i.y - pos_j.y - tr[1], pos_i.z - pos_j.z - tr[2]];
+                    let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+                    if r2 > cutoff2 || r2 < 1.0e-12 {
+                        continue;
+                    }
 
-                // Skip pairs beyond cutoff
-                if r > basis.realspace_cutoff(None) {
-                    continue;
-                }
+                    let rr = ((r2.sqrt()) / (self.rad[type_j] + self.rad[type_i]).max(1.0e-12)).sqrt();
 
-                let mut dG = [0.0; 3];
+                    for local_ish in 0..nsh_i {
+                        let ish = is + local_ish;
+                        let ii = basis.iao_sh[ish];
+                        let nao_i = basis.nao_sh[ish];
+                        let ish_type = basis.sh2type[ish];
+                        let idx_i = local_ish * ntyp_basis + ish_type;
+                        let cgto_i = basis
+                            .cgtos
+                            .get(idx_i)
+                            .and_then(|shells| shells.first())
+                            .ok_or_else(|| {
+                                Error::InvalidInput(format!(
+                                    "missing CGTO for shell i: atom={iat} shell={local_ish} type={ish_type}"
+                                ))
+                            })?;
+                        let shpolyi = 1.0 + self.get_shpoly(type_i, local_ish) * rr;
 
-                // Iterate over shell pairs
-                for local_ish in 0..nsh_i {
-                    let ish = is + local_ish;
-                    let iao_i = basis.iao_sh[ish];
-                    let nao_i = basis.nao_sh[ish];
+                        for local_jsh in 0..nsh_j {
+                            let jsh = js + local_jsh;
+                            let jj = basis.iao_sh[jsh];
+                            let nao_j = basis.nao_sh[jsh];
+                            let jsh_type = basis.sh2type[jsh];
+                            let idx_j = local_jsh * ntyp_basis + jsh_type;
+                            let cgto_j = basis
+                                .cgtos
+                                .get(idx_j)
+                                .and_then(|shells| shells.first())
+                                .ok_or_else(|| {
+                                    Error::InvalidInput(format!(
+                                        "missing CGTO for shell j: atom={jat} shell={local_jsh} type={jsh_type}"
+                                    ))
+                                })?;
 
-                    for local_jsh in 0..nsh_j {
-                        let jsh = js + local_jsh;
-                        let iao_j = basis.iao_sh[jsh];
-                        let nao_j = basis.nao_sh[jsh];
+                            let (stmp, _dtmp, _qtmp, dstmp, ddtmpi, ddtmpj, dqtmpi, dqtmpj) =
+                                multipole_grad_cgto(cgto_j, cgto_i, r2, &vec, basis.intcut);
 
-                        // Distance scaling
-                        let rad_i = self.rad[type_i];
-                        let rad_j = self.rad[type_j];
-                        let rad_sum = (rad_i + rad_j).max(1.0e-12);
-                        let rr = r / rad_sum;
-                        let shpoly_i = self.get_shpoly(type_i, local_ish);
-                        let shpoly_j = self.get_shpoly(type_j, local_jsh);
-                        let shpoly = (1.0 + shpoly_i * rr) * (1.0 + shpoly_j * rr);
-                        let hscale = self.get_hscale(type_i, type_j, local_ish, local_jsh);
-                        let scale = hscale * shpoly;
+                            let shpolyj = 1.0 + self.get_shpoly(type_j, local_jsh) * rr;
+                            let shpoly = shpolyi * shpolyj;
+                            let dshpoly = (shpolyi * self.get_shpoly(type_j, local_jsh)
+                                + shpolyj * self.get_shpoly(type_i, local_ish))
+                                * 0.5
+                                * rr
+                                / r2;
+                            let dsv_scale = if shpoly.abs() > 1.0e-16 {
+                                dshpoly / shpoly
+                            } else {
+                                0.0
+                            };
+                            let dsv = [dsv_scale * vec[0], dsv_scale * vec[1], dsv_scale * vec[2]];
 
-                        // Derivative of shpoly w.r.t. r
-                        let dshpoly_dr = if r > 1e-15 {
-                            let rinv = 1.0 / r;
-                            let rr_inv = (r / rad_sum) * rinv;
-                            hscale
-                                * (shpoly_i * (1.0 + shpoly_j * rr)
-                                    + shpoly_j * (1.0 + shpoly_i * rr))
-                                * rr_inv
-                        } else {
-                            0.0
-                        };
+                            let hscale = self.get_hscale(type_j, type_i, local_jsh, local_ish);
+                            let hs = hscale * shpoly;
+                            let hij = 0.5 * (shell_selfenergy[ish] + shell_selfenergy[jsh]) * hs;
+                            let dhdcni = dsedcn[ish] * hs;
+                            let dhdcnj = dsedcn[jsh] * hs;
 
-                        // Iterate over AO pairs
-                        for mu in 0..nao_i {
-                            for nu in 0..nao_j {
-                                let a = iao_i + mu;
-                                let b = iao_j + nu;
+                            let mut d_g = [0.0; 3];
+                            let mut dcni = 0.0;
+                            let mut dcnj = 0.0;
 
-                                // Sum over spin channels
-                                let mut p_sum = 0.0;
-                                let mut x_sum = 0.0;
-                                let mut v_sum = 0.0;
+                            for iao in 0..nao_i {
+                                for jao in 0..nao_j {
+                                    let row = jj + jao;
+                                    let col = ii + iao;
 
-                                for ispin in 0..wfn.nspin {
-                                    let p = &wfn.density[ispin];
-                                    let x = &wfn.xmat[ispin];
-                                    p_sum += p[[a, b]] + p[[b, a]];
-                                    x_sum += x[[a, b]] + x[[b, a]];
-
-                                    // Potential contribution
-                                    if ispin < pot.vao.ncols() {
-                                        v_sum += pot.vao[[a, ispin]] + pot.vao[[b, ispin]];
+                                    for spin in 0..wfn.nspin {
+                                        let pij = wfn.density[spin][[row, col]];
+                                        let sval = -pij
+                                            * (pot.vao[[row, spin.min(pot.vao.ncols().saturating_sub(1))]]
+                                                + pot.vao[[col, spin.min(pot.vao.ncols().saturating_sub(1))]]);
+                                        for dir in 0..3 {
+                                            d_g[dir] += sval * dstmp[dir][[jao, iao]];
+                                        }
                                     }
-                                }
 
-                                let sval = overlap[[a, b]];
-
-                                // From density and potential: -p * V * dS/dr
-                                // Simplified: we use the derivative of the scaling factor
-                                // In the full implementation, we would compute dS/dr from integral gradients
-                                if r > 1e-15 {
-                                    let rinv = 1.0 / r;
-                                    let rvec_arr = [rvec.x, rvec.y, rvec.z];
-
-                                    // Term from Hamiltonian and energy-weighted density
-                                    let term1 = -2.0 * x_sum * scale * sval;
-                                    // Term from shell polynomial derivative
-                                    let term2 = -p_sum * sval * dshpoly_dr;
-                                    // Term from potential and density
-                                    let term3 = -p_sum * v_sum * scale * sval;
-
-                                    let total = (term1 + term2 + term3) * rinv;
+                                    let pij = wfn.density[0][[row, col]];
+                                    let hpij = pij * hij;
+                                    let sval = 2.0 * hpij - 2.0 * wfn.xmat[0][[row, col]];
 
                                     for dir in 0..3 {
-                                        dG[dir] += total * rvec_arr[dir];
+                                        let mut dd_i = 0.0;
+                                        let mut dd_j = 0.0;
+                                        for comp in 0..3 {
+                                            dd_i += ddtmpi[dir][comp][[jao, iao]] * pot.vdp[[comp, iat, 0]];
+                                            dd_j += ddtmpj[dir][comp][[jao, iao]] * pot.vdp[[comp, jat, 0]];
+                                        }
+                                        let mut dq_i = 0.0;
+                                        let mut dq_j = 0.0;
+                                        for comp in 0..6 {
+                                            dq_i += dqtmpi[dir][comp][[jao, iao]] * pot.vqp[[comp, iat, 0]];
+                                            dq_j += dqtmpj[dir][comp][[jao, iao]] * pot.vqp[[comp, jat, 0]];
+                                        }
+                                        d_g[dir] += sval * dstmp[dir][[jao, iao]]
+                                            + 2.0 * hpij * stmp[[jao, iao]] * dsv[dir]
+                                            - pij * dd_i
+                                            - pij * dd_j
+                                            - pij * dq_i
+                                            - pij * dq_j;
                                     }
+
+                                    dcni += dhdcni * pij * stmp[[jao, iao]];
+                                    dcnj += dhdcnj * pij * stmp[[jao, iao]];
+                                }
+                            }
+
+                            d_edcn[iat] += dcni;
+                            d_edcn[jat] += dcnj;
+                            for dir in 0..3 {
+                                gradient[[iat, dir]] += d_g[dir];
+                                gradient[[jat, dir]] -= d_g[dir];
+                            }
+                            for row in 0..3 {
+                                for col in 0..3 {
+                                    sigma[[row, col]] +=
+                                        0.5 * (vec[row] * d_g[col] + d_g[row] * vec[col]);
                                 }
                             }
                         }
                     }
                 }
-
-                // Update gradient
-                for dir in 0..3 {
-                    gradient[[iat, dir]] += dG[dir];
-                    gradient[[jat, dir]] -= dG[dir];
-                }
-
-                // Update stress tensor: sigma += 0.5 * (r ⊗ dG + dG ⊗ r)
-                let rvec_arr = [rvec.x, rvec.y, rvec.z];
-                for i in 0..3 {
-                    for j in 0..3 {
-                        let val = 0.5 * (rvec_arr[i] * dG[j] + dG[i] * rvec_arr[j]);
-                        sigma[[i, j]] += val;
-                    }
-                }
             }
         }
 
-        Ok(HamiltonianGradientResult { gradient, sigma })
+        for iat in 0..nat {
+            let is = basis.ish_at[iat];
+            for local_ish in 0..basis.nsh_at[iat] {
+                let ish = is + local_ish;
+                let ii = basis.iao_sh[ish];
+                let mut dcni = 0.0;
+                for iao in 0..basis.nao_sh[ish] {
+                    dcni += dsedcn[ish] * wfn.density[0][[ii + iao, ii + iao]];
+                }
+                d_edcn[iat] += dcni;
+            }
+        }
+
+        Ok(HamiltonianGradientResult {
+            gradient,
+            sigma,
+            d_edcn,
+        })
     }
 }
 
@@ -1099,6 +1150,8 @@ pub struct HamiltonianGradientResult {
     pub gradient: Array2<Real>,
     /// Electronic stress tensor [3, 3]
     pub sigma: Array2<Real>,
+    /// Derivative of the electronic energy with respect to coordination number [natoms]
+    pub d_edcn: Array1<Real>,
 }
 
 /// Get unique elements from structure

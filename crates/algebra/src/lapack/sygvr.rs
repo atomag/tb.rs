@@ -90,7 +90,11 @@ impl SygvrSolver {
         let reduced_eigenvalues = solved.eigenvalues.slice(s![..solved.m]).to_owned();
         let reduced_vectors = solved.eigenvectors.slice(s![.., ..solved.m]).to_owned();
         if std::env::var("CTB_DEBUG_PROJECTOR").is_ok() {
-            super::store_last_sygvr_reduced_solution(&reduced_eigenvalues, &reduced_vectors);
+            super::store_last_sygvr_reduced_solution(
+                &reduced,
+                &reduced_eigenvalues,
+                &reduced_vectors,
+            );
         }
         // Match tblite's `sygvr` backtransform dataflow: after staging `U^T` into the
         // opposite triangle of `hmat`, solve with the lower-triangular view and `trans='T'`.

@@ -24,6 +24,7 @@ pub enum GeneralizedEigenAlgorithm {
 
 #[derive(Clone)]
 struct SygvrDebugState {
+    reduced_matrix: Array2<Real>,
     reduced_eigenvalues: Array1<Real>,
     reduced_vectors: Array2<Real>,
 }
@@ -33,22 +34,28 @@ thread_local! {
 }
 
 pub(crate) fn store_last_sygvr_reduced_solution(
+    reduced_matrix: &Array2<Real>,
     reduced_eigenvalues: &Array1<Real>,
     reduced_vectors: &Array2<Real>,
 ) {
     LAST_SYGVR_DEBUG.with(|slot| {
         *slot.borrow_mut() = Some(SygvrDebugState {
+            reduced_matrix: reduced_matrix.to_owned(),
             reduced_eigenvalues: reduced_eigenvalues.to_owned(),
             reduced_vectors: reduced_vectors.to_owned(),
         });
     });
 }
 
-pub fn take_last_sygvr_reduced_solution() -> Option<(Array1<Real>, Array2<Real>)> {
+pub fn take_last_sygvr_reduced_solution() -> Option<(Array2<Real>, Array1<Real>, Array2<Real>)> {
     LAST_SYGVR_DEBUG.with(|slot| {
-        slot.borrow_mut()
-            .take()
-            .map(|state| (state.reduced_eigenvalues, state.reduced_vectors))
+        slot.borrow_mut().take().map(|state| {
+            (
+                state.reduced_matrix,
+                state.reduced_eigenvalues,
+                state.reduced_vectors,
+            )
+        })
     })
 }
 

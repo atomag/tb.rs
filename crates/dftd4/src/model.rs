@@ -70,17 +70,14 @@ impl D4Model {
     pub fn new(structure: &Structure, qmod: Option<D4QMod>) -> Self {
         let qmod = qmod.unwrap_or(D4QMod::Eeq);
 
-        // Get unique element IDs (similar to mol%nid in Fortran)
-        let mut unique_elements: std::collections::HashSet<_> = structure
-            .elements
-            .iter()
-            .map(|e| e.atomic_number())
-            .collect();
-        let nid = unique_elements.len();
-
-        // Create element index mapping (atom -> element index), sorted by atomic number
-        let mut unique_vec: Vec<_> = unique_elements.drain().collect();
-        unique_vec.sort();
+        // Match mctc-lib/tblite species IDs: first appearance order, not sorted order.
+        let mut unique_vec = Vec::new();
+        for atomic_num in structure.elements.iter().map(|e| e.atomic_number()) {
+            if !unique_vec.contains(&atomic_num) {
+                unique_vec.push(atomic_num);
+            }
+        }
+        let nid = unique_vec.len();
 
         // Initialize fields - using Fortran-compatible names
         let mut model = Self {
@@ -281,7 +278,7 @@ impl D4Model {
         let nat = structure.natoms;
         let mref = gwvec.nrows();
 
-        // Get element indices
+        // Get element indices in the same first-appearance species order used at construction.
         let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
         let nid = unique_vec.len();
 
@@ -319,11 +316,9 @@ impl D4Model {
                     }
                 }
 
-                if norm > 1e-30 {
-                    norm = 1.0 / norm;
-                } else {
-                    norm = 0.0;
-                }
+                // Match Fortran exactly: divide first and let the exceptional-value
+                // fallback below recover max-CN references for underflowed weights.
+                norm = 1.0 / norm;
 
                 // Second pass: compute weights
                 for iref in 0..nref_i.min(mref) {
@@ -396,11 +391,9 @@ impl D4Model {
                     }
                 }
 
-                if norm > 1e-30 {
-                    norm = 1.0 / norm;
-                } else {
-                    norm = 0.0;
-                }
+                // Match Fortran exactly: divide first and let the exceptional-value
+                // fallback below recover max-CN references for underflowed weights.
+                norm = 1.0 / norm;
 
                 // Second pass: compute weights
                 for iref in 0..nref_i.min(mref) {
@@ -1066,6 +1059,85 @@ mod tests {
         for a in &alpha {
             assert!(a.is_finite());
             assert!(*a > 0.0);
+        }
+    }
+
+    #[test]
+    fn test_unique_vec_preserves_first_species_appearance() {
+        let elements = vec![
+            Element::Lanthanum,
+            Element::Chlorine,
+            Element::Chlorine,
+            Element::Lanthanum,
+        ];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(0.0, 0.0, 1.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let model = D4Model::new(&structure, Some(D4QMod::Gfn2));
+
+        assert_eq!(model.unique_vec, vec![57, 17]);
+
+        let (_, element_indices) = model.get_element_indices_arrays(&structure);
+        assert_eq!(element_indices, vec![0, 1, 1, 0]);
+    }
+
+    #[test]
+    fn test_weight_references_uses_fortran_exceptional_fallback() {
+        let elements = vec![Element::Lanthanum];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+        let mut model = D4Model::new(&structure, Some(D4QMod::Gfn2));
+        let mref = model.get_max_ref();
+        let nref = model.ref_count[0];
+
+        // Force the CN interpolation weights to underflow so the Fortran
+        // exceptional-value fallback selects the max-CN reference.
+        model.wf = 1.0e6;
+        let cn = vec![1.0e6];
+        let q = vec![0.0];
+        let mut gwvec = ndarray::Array2::zeros((mref, 1));
+        let mut gwdcn = ndarray::Array2::zeros((mref, 1));
+        let mut gwdq = ndarray::Array2::zeros((mref, 1));
+        model.weight_references(
+            &structure,
+            &cn,
+            &q,
+            &mut gwvec,
+            Some(&mut gwdcn),
+            Some(&mut gwdq),
+        );
+
+        let max_idx = (0..nref)
+            .max_by(|&lhs, &rhs| {
+                model.cn[lhs][0]
+                    .partial_cmp(&model.cn[rhs][0])
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .unwrap();
+        let zi = model.zeff[0];
+        let gi = model.eta[0] * model.gc;
+        let q_ref = model.q[max_idx][0] + zi;
+        let q_mod = q[0] + zi;
+        let expected_gw = zeta(model.ga, gi, q_ref, q_mod);
+        let expected_dgwdq = dzeta(model.ga, gi, q_ref, q_mod);
+
+        for iref in 0..nref {
+            let gw = gwvec[[iref, 0]];
+            let dgwdcn = gwdcn[[iref, 0]];
+            let dgwdq_val = gwdq[[iref, 0]];
+            if iref == max_idx {
+                assert!((gw - expected_gw).abs() < 1e-12);
+                assert!((dgwdcn - 0.0).abs() < 1e-12);
+                assert!((dgwdq_val - expected_dgwdq).abs() < 1e-12);
+            } else {
+                assert!(gw.abs() < 1e-12);
+                assert!(dgwdcn.abs() < 1e-12);
+                assert!(dgwdq_val.abs() < 1e-12);
+            }
         }
     }
 
