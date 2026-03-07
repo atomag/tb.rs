@@ -14,7 +14,7 @@ pub use charge::ChargeCoulomb;
 pub use ctype::CoulombType;
 pub use effective::EffectiveCoulomb;
 pub use ewald::{CoulombTerm, DipoleDipoleTerm, EwaldSummation, EwaldTerm};
-pub use multipole::{MultipoleCoulomb, TbliteMultipole};
+pub use multipole::Multipole;
 pub use shell::{
     shell_coulomb_cache, shell_coulomb_energy, shell_coulomb_gradient_sigma,
     shell_coulomb_potential, ShellCoulombCache,

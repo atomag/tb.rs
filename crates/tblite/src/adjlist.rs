@@ -105,6 +105,52 @@ impl AdjacencyList {
         adjlist
     }
 
+    /// Build adjacency list from a structure and caller-supplied Cartesian translations.
+    ///
+    /// This mirrors tblite's `new_adjacency_list(mol, trans, cutoff, complete)` contract:
+    /// the caller owns the translation set and the adjacency list only stores neighbor/translation
+    /// indices into that exact ordering.
+    pub fn from_structure_with_cartesian_translations(
+        structure: &Structure,
+        trans: &Array2<Real>,
+        cutoff: Real,
+        complete: bool,
+    ) -> Self {
+        let natoms = structure.natoms;
+        let mut adjlist = Self::new(natoms);
+        adjlist.translations = vec![[0, 0, 0]; trans.ncols()];
+
+        let cutoff2 = cutoff * cutoff;
+        let self_tol = Real::EPSILON;
+
+        for i in 0..natoms {
+            let upper = if complete { natoms } else { i + 1 };
+            let pos_i = structure.positions[i];
+
+            for j in 0..upper {
+                let pos_j = structure.positions[j];
+
+                for itr in 0..trans.ncols() {
+                    let dx = pos_i.x - pos_j.x - trans[[0, itr]];
+                    let dy = pos_i.y - pos_j.y - trans[[1, itr]];
+                    let dz = pos_i.z - pos_j.z - trans[[2, itr]];
+                    let r2 = dx * dx + dy * dy + dz * dz;
+
+                    if r2 < self_tol || r2 > cutoff2 {
+                        continue;
+                    }
+
+                    adjlist.neighbors[i].push(j);
+                    adjlist.distances[i].push(r2.sqrt());
+                    adjlist.neighbor_tr[i].push(itr);
+                }
+            }
+        }
+
+        adjlist.build_index_arrays_periodic();
+        adjlist
+    }
+
     /// Build adjacency list for periodic systems
     fn build_periodic(&mut self, structure: &Structure, cutoff: Real, lattice: &mctc::io::Lattice) {
         let natoms = structure.natoms;
@@ -410,5 +456,26 @@ mod tests {
         assert_eq!(adjlist.translations().len(), 0);
         assert_eq!(adjlist.nltr().len(), 0);
         assert_eq!(adjlist.inl().len(), 4);
+    }
+
+    #[test]
+    fn test_adjacency_list_from_cartesian_translations_matches_reduced_map() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
+        )
+        .unwrap();
+        let mut trans = Array2::zeros((3, 1));
+        trans[[0, 0]] = 0.0;
+        trans[[1, 0]] = 0.0;
+        trans[[2, 0]] = 0.0;
+
+        let adjlist =
+            AdjacencyList::from_structure_with_cartesian_translations(&structure, &trans, 1.5, false);
+
+        assert_eq!(adjlist.num_neighbors(0), 0);
+        assert_eq!(adjlist.num_neighbors(1), 1);
+        assert_eq!(adjlist.nlat(), &[0]);
+        assert_eq!(adjlist.nltr(), &[0]);
     }
 }

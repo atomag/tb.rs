@@ -637,8 +637,7 @@ impl D4Dispersion {
                             let r1 = r2.sqrt();
                             let r3 = r2 * r1;
                             let r5 = r3 * r2;
-                            let fdmp =
-                                1.0 / (1.0 + 6.0 * (r0 / r1).powf(self.param.alp / 3.0));
+                            let fdmp = 1.0 / (1.0 + 6.0 * (r0 / r1).powf(self.param.alp / 3.0));
                             let ang = 0.375
                                 * (r2ij + r2jk - r2ik)
                                 * (r2ij - r2jk + r2ik)
@@ -646,25 +645,37 @@ impl D4Dispersion {
                                 / r5
                                 + 1.0 / r3;
                             let rr = ang * fdmp;
-                            let dfdmp =
-                                -2.0 * self.param.alp * (r0 / r1).powf(self.param.alp / 3.0) * fdmp * fdmp;
+                            let dfdmp = -2.0
+                                * self.param.alp
+                                * (r0 / r1).powf(self.param.alp / 3.0)
+                                * fdmp
+                                * fdmp;
 
                             let dang_ij = -0.375
                                 * (r2ij.powi(3)
                                     + r2ij.powi(2) * (r2jk + r2ik)
-                                    + r2ij * (3.0 * r2jk * r2jk + 2.0 * r2jk * r2ik + 3.0 * r2ik * r2ik)
+                                    + r2ij
+                                        * (3.0 * r2jk * r2jk
+                                            + 2.0 * r2jk * r2ik
+                                            + 3.0 * r2ik * r2ik)
                                     - 5.0 * (r2jk - r2ik).powi(2) * (r2jk + r2ik))
                                 / r5;
                             let dang_ik = -0.375
                                 * (r2ik.powi(3)
                                     + r2ik.powi(2) * (r2jk + r2ij)
-                                    + r2ik * (3.0 * r2jk * r2jk + 2.0 * r2jk * r2ij + 3.0 * r2ij * r2ij)
+                                    + r2ik
+                                        * (3.0 * r2jk * r2jk
+                                            + 2.0 * r2jk * r2ij
+                                            + 3.0 * r2ij * r2ij)
                                     - 5.0 * (r2jk - r2ij).powi(2) * (r2jk + r2ij))
                                 / r5;
                             let dang_jk = -0.375
                                 * (r2jk.powi(3)
                                     + r2jk.powi(2) * (r2ik + r2ij)
-                                    + r2jk * (3.0 * r2ik * r2ik + 2.0 * r2ik * r2ij + 3.0 * r2ij * r2ij)
+                                    + r2jk
+                                        * (3.0 * r2ik * r2ik
+                                            + 2.0 * r2ik * r2ij
+                                            + 3.0 * r2ij * r2ij)
                                     - 5.0 * (r2ik - r2ij).powi(2) * (r2ik + r2ij))
                                 / r5;
 
@@ -1209,15 +1220,27 @@ pub fn get_dispersion_matrix(
 }
 
 fn slice_norm(values: &[Real]) -> Real {
-    values.iter().map(|value| value * value).sum::<Real>().sqrt()
+    values
+        .iter()
+        .map(|value| value * value)
+        .sum::<Real>()
+        .sqrt()
 }
 
 fn array2_norm(values: &Array2<Real>) -> Real {
-    values.iter().map(|value| value * value).sum::<Real>().sqrt()
+    values
+        .iter()
+        .map(|value| value * value)
+        .sum::<Real>()
+        .sqrt()
 }
 
 fn array4_norm(values: &Array4<Real>) -> Real {
-    values.iter().map(|value| value * value).sum::<Real>().sqrt()
+    values
+        .iter()
+        .map(|value| value * value)
+        .sum::<Real>()
+        .sqrt()
 }
 
 fn slice_value(values: &[Real], idx: usize) -> Real {
@@ -1589,12 +1612,7 @@ impl DispersionType for D4Dispersion {
             }
 
             debug_print_d4_potential_if_requested(
-                debug_iter,
-                &q,
-                &gwvec,
-                &dgwdq,
-                &vvec,
-                &potential,
+                debug_iter, &q, &gwvec, &dgwdq, &vvec, &potential,
             );
 
             return Ok(potential);

@@ -304,6 +304,85 @@
     - `vqp_norm` diff `-1.1263909166503439e-08`
   - These are much smaller than the previous `1e-6` to `1e-5` H0-input deltas, so the reviewer’s diagnosis was correct: Pulay/final-state/final-potential semantics were part of the remaining force/stress problem.
   - However, the `TiO2` H0 inputs are still not fully identical, so do not yet reopen `get_hamiltonian_gradient` as the sole remaining bug. The next target should start from the remaining periodic SCF-state / final-potential drift, not from a fresh Hamiltonian-derivative rewrite.
+  - Done: aligned the Rust H0-derivative driver contract more closely with tblite for periodic runs.
+   - Rust now builds a `HamiltonianDerivativeContext` once from runtime accuracy and threads explicit `translations + adjacency_list` into `get_hamiltonian_gradient`, instead of regenerating a local cutoff/translation set inside `crates/tblite/src/xtb/h0.rs`.
+   - Rust now passes explicit `pmat` / `xmat` derivative inputs from `crates/tblite/src/xtb/singlepoint.rs`, and the derivative-input path now has a UHF charge/magnet regression guard.
+   - The SCC/final-potential path now preserves active spin-channel count instead of hard-wiring `Potential::new(..., 1, false)` in the SCF builder.
+  - Result of that driver refactor:
+   - `BF3` remained clean:
+     - final energy delta `-2.3045743091643089e-09 Ha`
+     - gradient delta Frobenius norm `2.4809103853510478e-09`
+     - virial/stress delta Frobenius norm `7.4644628761147630e-09`
+   - `TiO2` did not materially improve beyond the earlier Broyden/final-potential fix:
+     - final energy delta `+4.3348624245709289e-08 Ha`
+     - gradient delta Frobenius norm `1.1237896570299330e-05`
+     - virial/stress delta Frobenius norm `1.2851589686939569e-03`
+   - The `CTB_DEBUG_H0_DENSITY` / `TBLITE_DEBUG_H0_DENSITY` probe on `TiO2` stayed at the same post-Broyden scale:
+     - `pmat_norm` diff `+2.4976998247439042e-08`
+     - `xmat_norm` diff `+1.7596158574662013e-07`
+     - `vao_norm` diff `-1.2873705124150092e-07`
+     - `vdp_norm` diff `-2.5065980679972455e-09`
+     - `vqp_norm` diff `-1.1263909166503439e-08`
+   - The contribution ladder on `TiO2` still shows the first large remaining derivative mismatch at `after_hamiltonian`, not in the periodic traversal setup:
+     - `after_coulomb` Frobenius gaps: grad `+1.1518382331265897e-08`, sigma `+2.1531554983411638e-07`
+     - `after_dispersion` Frobenius gaps: grad `+1.1522393844609624e-08`, sigma `+2.1919822446037074e-07`
+     - `after_hamiltonian` Frobenius gaps: grad `-1.1773106159407298e-06`, sigma `+7.6657285327685904e-04`
+     - `after_cn_chain` Frobenius gaps: grad `-1.1778980939791683e-06`, sigma `+9.8453884529958740e-04`
+  - Conclusion:
+   - Do not spend another round only on periodic translation-list ownership or cutoff threading for the remaining closed-shell `TiO2` force/stress residual unless a new direct mismatch is found in those inputs.
+   - This refactor was still worth keeping because it aligns the Rust API with tblite and removes a real unrestricted-spin representation bug from the derivative entry path.
+  - Open-shell sanity status:
+   - `H.xyz --unpaired 1` is now clean on the final-property path:
+     - final energy delta `-2.7755575615628914e-14 Ha`
+     - gradient delta Frobenius norm `0.0`
+     - virial/stress delta Frobenius norm `0.0`
+   - `LiO.xyz --unpaired 1` is not a clean parity gate yet:
+     - Rust does not converge in 250 cycles (`total_energy_ha = -0.8156489546447352`)
+     - tblite also fails to converge in 250 cycles for the same setup
+     - use `LiO` as an SCF robustness / open-shell stress case, not as a final-property parity acceptance case
+  - Done: fixed the d-shell derivative recurrence bug in the shared 1D polynomial-product helper used by `multipole_grad_cgto`.
+   - Patched `crates/tblite/src/integral/overlap.rs` so the f-branch `d[4]` coefficient now matches tblite exactly instead of double-counting `a[2] * b[2]`.
+   - Patched the copied recurrence in `crates/tblite/src/integral/kinetic.rs` for consistency.
+   - Added regressions:
+     - direct f-branch recurrence checks in `overlap.rs` and `kinetic.rs`
+     - a d-shell finite-difference derivative-buffer check in `crates/tblite/src/integral/multipole_grad.rs` covering `dstmp`, `ddtmpj`, and `dqtmpj`
+  - Result after the recurrence fix:
+   - `BF3` stayed clean:
+     - final energy delta `-2.3045743091643090e-09 Ha`
+     - gradient delta Frobenius norm `2.4809103853510480e-09`
+     - virial/stress delta Frobenius norm `7.4644628761147630e-09`
+   - `TiO2` force/stress parity improved by about four orders of magnitude:
+     - final energy delta `+4.3348624245709290e-08 Ha`
+     - gradient delta Frobenius norm `1.1418996867705184e-07`
+     - virial/stress delta Frobenius norm `2.9692221295040420e-07`
+   - On `TiO2`, the remaining contribution-ladder gaps are now all small, including the old `after_hamiltonian` bucket:
+     - `after_coulomb` Frobenius gaps: grad `+1.1518382331265897e-08`, sigma `+2.1531554983411638e-07`
+     - `after_dispersion` Frobenius gaps: grad `+1.1522393844609624e-08`, sigma `+2.1919822446037074e-07`
+     - `after_hamiltonian` Frobenius gaps: grad `+9.6243426561670730e-09`, sigma `+1.4417711535763544e-07`
+     - `after_cn_chain` Frobenius gaps: grad `+1.0044765713645987e-08`, sigma `+1.5461628877222466e-07`
+  - Conclusion:
+   - The reviewer’s diagnosis was correct: the remaining closed-shell `TiO2` force/stress error was in the derivative-integral kernel consumed by `get_hamiltonian_gradient`, not in the outer Hamiltonian-derivative contraction itself.
+   - The driver-side fixes remain worth keeping, but they were not the last root cause.
+   - Do not reopen the d-shell derivative recurrence bug unless a new d-containing regression appears.
+  - Done: added a compact final-state probe for converged-property comparison (`DBG_FINAL_STATE`, `DBG_FINAL_QAT`, `DBG_FINAL_FRONTIER`) on both Rust and tblite.
+   - Primary comparison case: `tests/parity_systems/TiO2_rutile.poscar`
+   - `qat` is already close:
+     - charge-channel max abs diff `2.802841947424639e-07`
+     - charge-channel norm diff `2.6949796083641786e-07`
+     - spin-population channel is identically zero on both sides
+   - Molecular dipole summary is also close:
+     - dipole norm diff `6.495120050686864e-07`
+     - component diffs: `dx -1.605537969240345e-08`, `dy +7.792807350526232e-06`, `dz -8.716742787129306e-06`
+   - Frontier orbital indices and energies match tightly:
+     - HOMO index diff `0`
+     - LUMO index diff `0`
+     - HOMO energy diff `-2.8526395939865168e-08 Ha`
+     - LUMO energy diff `-1.0989957444085263e-08 Ha`
+     - gap diff `+1.7536438495779905e-08 Ha`
+   - One remaining probe-level mismatch is the raw RHF HOMO occupation:
+     - Rust prints `2.0`
+     - tblite prints `1.0`
+     - treat this as an exposed-wavefunction occupation-convention difference until proven otherwise; do not confuse it with a frontier-energy parity failure
   - Do not reopen:
     - D4 non-SCF ATM theory for TiO2/BF3
     - post-SCF D4 pair-self-image omission in `get_dispersion2_derivs`

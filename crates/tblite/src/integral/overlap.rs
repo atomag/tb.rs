@@ -542,7 +542,7 @@ pub fn form_product(a: &[Real], b: &[Real], la: usize, lb: usize, d: &mut [Real]
         if la != 0 && lb != 0 {
             d[2] += a[1] * b[1];
             d[3] += a[1] * b[2] + a[2] * b[1];
-            d[4] = a[2] * b[2] + a[1] * b[3] + a[3] * b[1];
+            d[4] = a[1] * b[3] + a[3] * b[1];
             if la > 1 && lb > 1 {
                 d[4] += a[2] * b[2];
                 d[5] = a[2] * b[3] + a[3] * b[2];
@@ -1183,6 +1183,22 @@ mod tests {
         horizontal_shift(0.5, 2, &mut cfs_d);
         assert!((cfs_d[0] - 0.25).abs() < 1e-10);
         assert!((cfs_d[1] - 1.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_form_product_f_branch_matches_tblite_recurrence() {
+        let a = [0.7, -1.2, 2.3, -0.4, 0.0];
+        let b = [-0.5, 1.1, 0.9, -1.7, 0.0];
+        let mut d = [0.0; 9];
+        form_product(&a, &b, 3, 3, &mut d);
+
+        let expected_d4 = a[1] * b[3] + a[3] * b[1] + a[2] * b[2];
+        let expected_d5 = a[2] * b[3] + a[3] * b[2];
+        let expected_d6 = a[3] * b[3];
+
+        assert!((d[4] - expected_d4).abs() < 1.0e-12);
+        assert!((d[5] - expected_d5).abs() < 1.0e-12);
+        assert!((d[6] - expected_d6).abs() < 1.0e-12);
     }
 
     #[test]

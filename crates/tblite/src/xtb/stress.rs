@@ -5,7 +5,10 @@
 //! This module implements the full stress tensor calculation.
 
 use crate::basis::BasisSet;
-use crate::xtb::h0::{CoreHamiltonian, HamiltonianGradientResult};
+use crate::xtb::h0::{
+    build_hamiltonian_derivative_context_with_cutoff, CoreHamiltonian,
+    HamiltonianGradientResult,
+};
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 
@@ -289,22 +292,23 @@ impl ElectronicStressCalculator {
     pub fn calculate(
         &self,
         mol: &Structure,
-        overlap: &ndarray::Array2<Real>,
         wfn: &crate::wavefunction::Wavefunction,
         pot: &crate::scf::potential::Potential,
     ) -> Result<HamiltonianGradientResult> {
         let shell_selfenergy = vec![0.0; self.basis.nsh];
         let dsedcn = vec![0.0; self.basis.nsh];
-        self.h0
-            .get_hamiltonian_gradient(
-                mol,
-                &self.basis,
-                overlap,
-                wfn,
-                pot,
-                &shell_selfenergy,
-                &dsedcn,
-            )
+        let context =
+            build_hamiltonian_derivative_context_with_cutoff(mol, self.basis.realspace_cutoff(None))?;
+        self.h0.get_hamiltonian_gradient(
+            mol,
+            &context,
+            &self.basis,
+            &wfn.density,
+            &wfn.xmat,
+            pot,
+            &shell_selfenergy,
+            &dsedcn,
+        )
     }
 }
 

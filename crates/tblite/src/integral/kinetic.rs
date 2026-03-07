@@ -148,7 +148,7 @@ fn form_product(a: &[Real], b: &[Real], la: usize, lb: usize, d: &mut [Real]) {
         if la != 0 && lb != 0 {
             d[2] += a[1] * b[1];
             d[3] += a[1] * b[2] + a[2] * b[1];
-            d[4] = a[2] * b[2] + a[1] * b[3] + a[3] * b[1];
+            d[4] = a[1] * b[3] + a[3] * b[1];
             if la > 1 && lb > 1 {
                 d[4] += a[2] * b[2];
                 d[5] = a[2] * b[3] + a[3] * b[2];
@@ -614,6 +614,15 @@ mod tests {
         let mut d = [0.0; 9];
         form_product(&a_p, &a_p, 1, 1, &mut d);
         assert!((d[2] - 1.0).abs() < 1e-10);
+
+        // f-branch recurrence must match tblite exactly.
+        let a_f = [0.7, -1.2, 2.3, -0.4, 0.0];
+        let b_f = [-0.5, 1.1, 0.9, -1.7, 0.0];
+        let mut d = [0.0; 9];
+        form_product(&a_f, &b_f, 3, 3, &mut d);
+        assert!((d[4] - (a_f[1] * b_f[3] + a_f[3] * b_f[1] + a_f[2] * b_f[2])).abs() < 1e-12);
+        assert!((d[5] - (a_f[2] * b_f[3] + a_f[3] * b_f[2])).abs() < 1e-12);
+        assert!((d[6] - (a_f[3] * b_f[3])).abs() < 1e-12);
     }
 
     #[test]

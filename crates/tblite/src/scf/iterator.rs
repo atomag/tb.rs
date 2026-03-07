@@ -4,8 +4,8 @@ use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::coulomb::{
     shell_coulomb_cache, shell_coulomb_energy as model_shell_coulomb_energy,
-    shell_coulomb_potential as model_shell_coulomb_potential, EffectiveCoulomb, ShellCoulombCache,
-    TbliteMultipole,
+    shell_coulomb_potential as model_shell_coulomb_potential, EffectiveCoulomb, Multipole,
+    ShellCoulombCache,
 };
 use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
@@ -612,7 +612,7 @@ pub fn scf_iterate_with_coulomb_model(
 
     // SCF loop
     let mut energy_prev = 0.0;
-    let mut last_potential = Potential::new(structure, basis, 1, false);
+    let mut last_potential = Potential::new(structure, basis, wfn.nspin.max(1), false);
 
     for iter in 0..settings.convergence.max_iter {
         if iter > 0 {
@@ -2356,7 +2356,7 @@ pub fn build_scc_potential_with_coulomb(
     shell_cache: Option<&mut ShellCoulombCache>,
     cn: Option<&[f64]>,
 ) -> Result<Potential> {
-    let mut potential = Potential::new(structure, basis, 1, false);
+    let mut potential = Potential::new(structure, basis, wfn.nspin.max(1), false);
 
     // Fortran parity path: shell-resolved effective Coulomb v = A*qsh.
     let vsh = match (coulomb, shell_cache) {
@@ -2920,7 +2920,7 @@ fn add_gfn2_multipole_potential_terms(
     let charges = gather_atomic_charges(wfn, nat, ispin);
     let dipoles = gather_atomic_dipoles_fortran(wfn, nat, ispin);
     let quadrupoles = gather_atomic_quadrupoles_fortran(wfn, nat, ispin);
-    let model = match TbliteMultipole::from_gfn2(structure, cn) {
+    let model = match Multipole::from_gfn2(structure, cn) {
         Ok(model) => model,
         Err(err) => {
             if std::env::var("CTB_DEBUG_ENERGY").is_ok() {
@@ -2974,7 +2974,7 @@ fn compute_gfn2_multipole_energies(
     let charges = gather_atomic_charges(wfn, nat, ispin);
     let dipoles = gather_atomic_dipoles_fortran(wfn, nat, ispin);
     let quadrupoles = gather_atomic_quadrupoles_fortran(wfn, nat, ispin);
-    let model = match TbliteMultipole::from_gfn2(structure, cn) {
+    let model = match Multipole::from_gfn2(structure, cn) {
         Ok(model) => model,
         Err(err) => {
             if std::env::var("CTB_DEBUG_ENERGY").is_ok() {
