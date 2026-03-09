@@ -118,6 +118,26 @@ pub struct DispersionCache {
     pub debug_potential_calls: usize,
 }
 
+/// Debug snapshot for a single SCC D4 evaluation at a fixed charge state.
+#[derive(Debug, Clone)]
+pub struct D4DebugState {
+    pub q: Array1<Real>,
+    pub gwvec: Array2<Real>,
+    pub gwdcn: Array2<Real>,
+    pub dgwdq: Array2<Real>,
+    pub c6: Array2<Real>,
+    pub dc6dcn: Array2<Real>,
+    pub dc6dq: Array2<Real>,
+    pub vvec: Array2<Real>,
+    pub vvec_eff: Array2<Real>,
+    pub vat: Array1<Real>,
+    pub pair_gradient: Array2<Real>,
+    pub pair_sigma: Array2<Real>,
+    pub dedcn: Array1<Real>,
+    pub chain_gradient: Array2<Real>,
+    pub chain_sigma: Array2<Real>,
+}
+
 impl DispersionCache {
     /// Create new empty dispersion cache
     pub fn new(natoms: usize) -> Self {
@@ -880,6 +900,93 @@ impl D4Dispersion {
         self.model.get_max_ref()
     }
 
+    /// Compute a debug snapshot for SCC D4 at an explicit atom-charge state.
+    pub fn debug_state_from_charge(
+        &self,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        q: &Array1<Real>,
+    ) -> Result<D4DebugState> {
+        let nat = structure.natoms;
+        if q.len() != nat {
+            return Err(Error::InvalidInput(format!(
+                "D4 explicit charge vector has length {}, expected {}",
+                q.len(),
+                nat
+            )));
+        }
+        self.update_with_cache(structure, cache)?;
+        let d4_cache = self.require_cache(cache)?;
+        let mref = self.get_max_ref();
+
+        let mut gwvec = Array2::zeros((mref, nat));
+        let mut gwdcn = Array2::zeros((mref, nat));
+        let mut dgwdq = Array2::zeros((mref, nat));
+        self.model.weight_references(
+            structure,
+            &d4_cache.cn,
+            q.as_slice().unwrap_or(&[]),
+            &mut gwvec,
+            Some(&mut gwdcn),
+            Some(&mut dgwdq),
+        );
+
+        let mut c6 = Array2::zeros((nat, nat));
+        let mut dc6dcn = Array2::zeros((nat, nat));
+        let mut dc6dq = Array2::zeros((nat, nat));
+        self.model.get_atomic_c6(
+            structure,
+            &gwvec,
+            Some(&gwdcn),
+            Some(&dgwdq),
+            &mut c6,
+            Some(&mut dc6dcn),
+            Some(&mut dc6dq),
+        );
+
+        let mut vvec = Array2::zeros((mref, nat));
+        if let Some(ref dispmat) = d4_cache.dispmat {
+            apply_dispmat_fortran(dispmat, &gwvec, 1.0, &mut vvec);
+        }
+        let vvec_eff = &vvec * &dgwdq;
+        let vat = vvec_eff.sum_axis(ndarray::Axis(0));
+
+        let (pair_gradient, pair_sigma, dedcn) =
+            self.get_dispersion2_derivs(structure, d4_cache, &c6, &dc6dcn, &dc6dq)?;
+        let mut chain_gradient = Array2::zeros((nat, 3));
+        let mut chain_sigma = Array2::zeros((3, 3));
+        for iat in 0..nat {
+            for jat in 0..nat {
+                for cart in 0..3 {
+                    chain_gradient[[iat, cart]] += dedcn[jat] * d4_cache.dcndr[[cart, iat, jat]];
+                }
+            }
+            for row in 0..3 {
+                for col in 0..3 {
+                    chain_sigma[[row, col]] += d4_cache.dcndL[[row, col, iat]] * dedcn[iat];
+                }
+            }
+        }
+
+        Ok(D4DebugState {
+            q: q.clone(),
+            gwvec,
+            gwdcn,
+            dgwdq,
+            c6,
+            dc6dcn,
+            dc6dq,
+            vvec,
+            vvec_eff,
+            vat,
+            pair_gradient,
+            pair_sigma,
+            dedcn,
+            chain_gradient,
+            chain_sigma,
+        })
+    }
+
     /// Get element indices for a structure
     fn get_element_indices(&self, structure: &Structure) -> Vec<usize> {
         structure
@@ -997,7 +1104,7 @@ impl D4Dispersion {
                     let vec_z = pos_i.z - (pos_j.z + lattr[[2, jtr]]);
 
                     let r2 = vec_x * vec_x + vec_y * vec_y + vec_z * vec_z;
-                    if r2 > cutoff2 || r2 < 1e-30 {
+                    if r2 > cutoff2 || r2 < f64::EPSILON {
                         continue;
                     }
 
@@ -1112,6 +1219,31 @@ fn dot3(a: [Real; 3], b: [Real; 3]) -> Real {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+#[inline]
+fn apply_dispmat_fortran(
+    dispmat: &Array4<Real>,
+    gwvec: &Array2<Real>,
+    alpha: Real,
+    vvec: &mut Array2<Real>,
+) {
+    let mref = dispmat.shape()[0];
+    let nat = dispmat.shape()[1];
+    vvec.fill(0.0);
+
+    // Match Fortran wrap_dgemv422 logical column order:
+    // J = jref + mref * jat, so jref varies fastest within each atom block.
+    for jat in 0..nat {
+        for jref in 0..mref {
+            let x = gwvec[[jref, jat]];
+            for iat in 0..nat {
+                for iref in 0..mref {
+                    vvec[[iref, iat]] += alpha * dispmat[[iref, iat, jref, jat]] * x;
+                }
+            }
+        }
+    }
+}
+
 /// Calculate the dispersion matrix
 ///
 /// Reference: tblite/disp/d4.f90::get_dispersion_matrix
@@ -1179,16 +1311,15 @@ pub fn get_dispersion_matrix(
                 let r2 = vec_x * vec_x + vec_y * vec_y + vec_z * vec_z;
 
                 // Fortran: if (r2 > cutoff2 .or. r2 < epsilon(1.0_wp)) cycle
-                if r2 > cutoff2 || r2 < 1e-30 {
+                if r2 > cutoff2 || r2 < f64::EPSILON {
                     continue;
                 }
 
                 // Fortran: t6 = 1.0_wp/(r2**3 + r0ij**6)
-                let r = r2.sqrt();
-                let t6 = 1.0 / (r.powi(6) + r0ij.powi(6));
+                let t6 = 1.0 / (r2.powi(3) + r0ij.powi(6));
 
                 // Fortran: t8 = 1.0_wp/(r2**4 + r0ij**8)
-                let t8 = 1.0 / (r.powi(8) + r0ij.powi(8));
+                let t8 = 1.0 / (r2.powi(4) + r0ij.powi(8));
 
                 // Fortran: edisp = param%s6*t6 + param%s8*rrij*t8
                 let edisp = param.s6 * t6 + param.s8 * rrij * t8;
@@ -1209,10 +1340,8 @@ pub fn get_dispersion_matrix(
                     dispmat[[iref, iat, jref, jat]] = dE * c6_ref;
 
                     // Fortran: dispmat(jref, jat, iref, iat) = dE * disp%c6(jref, iref, jzp, izp)
-                    if iat != jat {
-                        let c6_ref_sym = disp.get_c6_ref(jzp, izp, jref, iref);
-                        dispmat[[jref, jat, iref, iat]] = dE * c6_ref_sym;
-                    }
+                    let c6_ref_sym = disp.get_c6_ref(jzp, izp, jref, iref);
+                    dispmat[[jref, jat, iref, iat]] = dE * c6_ref_sym;
                 }
             }
         }
@@ -1304,6 +1433,42 @@ fn debug_print_d4_potential_if_requested(
         slice_norm(potential.as_slice().unwrap_or(&[])),
         potential.get(0).copied().unwrap_or(0.0),
         potential.get(1).copied().unwrap_or(0.0),
+    );
+}
+
+fn debug_print_d4_deriv_if_requested(
+    q: &Array1<Real>,
+    gwdcn: &Array2<Real>,
+    dc6dcn: &Array2<Real>,
+    dc6dq: &Array2<Real>,
+    dedcn: &Array1<Real>,
+    pair_sigma: &Array2<Real>,
+    chain_sigma: &Array2<Real>,
+) {
+    if std::env::var_os("CTB_DEBUG_D4_DERIV").is_none() {
+        return;
+    }
+    eprintln!(
+        "DBG_D4_DERIV q_norm={:.12e} q1={:.12e} q2={:.12e} gcn_norm={:.12e} gcn11={:.12e} gcn21={:.12e} dc6cn_norm={:.12e} dc611={:.12e} dc612={:.12e} dc621={:.12e} dc6q_norm={:.12e} dc6q11={:.12e} dedcn_norm={:.12e} dedcn1={:.12e} dedcn2={:.12e} pair_sigma_norm={:.12e} pair_s11={:.12e} chain_sigma_norm={:.12e} chain_s11={:.12e}",
+        slice_norm(q.as_slice().unwrap_or(&[])),
+        q.get(0).copied().unwrap_or(0.0),
+        q.get(1).copied().unwrap_or(0.0),
+        array2_norm(gwdcn),
+        array2_value(gwdcn, 0, 0),
+        array2_value(gwdcn, 1, 0),
+        array2_norm(dc6dcn),
+        array2_value(dc6dcn, 0, 0),
+        array2_value(dc6dcn, 0, 1),
+        array2_value(dc6dcn, 1, 0),
+        array2_norm(dc6dq),
+        array2_value(dc6dq, 0, 0),
+        slice_norm(dedcn.as_slice().unwrap_or(&[])),
+        dedcn.get(0).copied().unwrap_or(0.0),
+        dedcn.get(1).copied().unwrap_or(0.0),
+        array2_norm(pair_sigma),
+        array2_value(pair_sigma, 0, 0),
+        array2_norm(chain_sigma),
+        array2_value(chain_sigma, 0, 0),
     );
 }
 
@@ -1412,26 +1577,9 @@ impl DispersionType for D4Dispersion {
             .weight_references(structure, &d4_cache.cn, &q, &mut gwvec, None, None);
 
         if let Some(ref dispmat) = d4_cache.dispmat {
-            // Calculate energy: E = 0.5 * gwvec^T * dispmat * gwvec
-            let mut energy = 0.0;
-            for iref in 0..mref {
-                for iat in 0..nat {
-                    let gw_i = gwvec[[iref, iat]];
-                    if gw_i.abs() < 1e-30 {
-                        continue;
-                    }
-
-                    for jref in 0..mref {
-                        for jat in 0..nat {
-                            let gw_j = gwvec[[jref, jat]];
-                            let dm = dispmat[[iref, iat, jref, jat]];
-                            energy += 0.5 * gw_i * dm * gw_j;
-                        }
-                    }
-                }
-            }
-
-            return Ok(energy);
+            let mut vvec = Array2::zeros((mref, nat));
+            apply_dispmat_fortran(dispmat, &gwvec, 0.5, &mut vvec);
+            return Ok((&vvec * &gwvec).sum());
         }
 
         Err(Error::InvalidInput(
@@ -1508,7 +1656,6 @@ impl DispersionType for D4Dispersion {
             Some(&mut dc6dcn),
             Some(&mut dc6dq),
         );
-
         let (pair_gradient, pair_sigma, dedcn) =
             self.get_dispersion2_derivs(structure, d4_cache, &c6, &dc6dcn, &dc6dq)?;
         debug_print_d4_gradient_if_requested("pair", &pair_gradient, &pair_sigma, Some(&dedcn));
@@ -1537,6 +1684,15 @@ impl DispersionType for D4Dispersion {
 
         debug_print_d4_gradient_if_requested("chain", &chain_gradient, &chain_sigma, Some(&dedcn));
         debug_print_d4_gradient_if_requested("total", &gradient, &sigma, Some(&dedcn));
+        debug_print_d4_deriv_if_requested(
+            &Array1::from_vec(q),
+            &gwdcn,
+            &dc6dcn,
+            &dc6dq,
+            &dedcn,
+            &pair_sigma,
+            &chain_sigma,
+        );
 
         Ok((gradient, sigma))
     }
@@ -1591,28 +1747,16 @@ impl DispersionType for D4Dispersion {
                 Some(&mut dgwdq),
             );
 
-            // Calculate vvec = dispmat * gwvec
-            vvec.fill(0.0);
-            for iref in 0..mref {
-                for iat in 0..nat {
-                    for jref in 0..mref {
-                        for jat in 0..nat {
-                            vvec[[iref, iat]] +=
-                                dispmat[[iref, iat, jref, jat]] * gwvec[[jref, jat]];
-                        }
-                    }
-                }
-            }
-
-            // Calculate potential: vvec * dgwdq, summed over references
+            apply_dispmat_fortran(dispmat, &gwvec, 1.0, &mut vvec);
+            let vvec_eff = &vvec * &dgwdq;
             for iat in 0..nat {
                 for iref in 0..mref {
-                    potential[iat] += vvec[[iref, iat]] * dgwdq[[iref, iat]];
+                    potential[iat] += vvec_eff[[iref, iat]];
                 }
             }
 
             debug_print_d4_potential_if_requested(
-                debug_iter, &q, &gwvec, &dgwdq, &vvec, &potential,
+                debug_iter, &q, &gwvec, &dgwdq, &vvec_eff, &potential,
             );
 
             return Ok(potential);
@@ -1686,5 +1830,57 @@ mod tests {
 
         let mref = d4.get_max_ref();
         assert!(mref >= 2, "mref should be at least 2, got {}", mref);
+    }
+
+    #[test]
+    fn test_apply_dispmat_fortran_matches_flattened_fortran_gemv() {
+        let mut dispmat = Array4::zeros((2, 2, 2, 2));
+        let mut next = 1.0;
+        for jat in 0..2 {
+            for jref in 0..2 {
+                for iat in 0..2 {
+                    for iref in 0..2 {
+                        dispmat[[iref, iat, jref, jat]] = next;
+                        next += 1.0;
+                    }
+                }
+            }
+        }
+        let gwvec = Array2::from_shape_vec((2, 2), vec![0.25, -0.5, 1.5, 2.0]).unwrap();
+        let mut vvec = Array2::zeros((2, 2));
+        apply_dispmat_fortran(&dispmat, &gwvec, 0.5, &mut vvec);
+
+        let mut expected: Array2<Real> = Array2::zeros((2, 2));
+        for jat in 0..2 {
+            for jref in 0..2 {
+                let x = gwvec[[jref, jat]];
+                for iat in 0..2 {
+                    for iref in 0..2 {
+                        expected[[iref, iat]] += 0.5 * dispmat[[iref, iat, jref, jat]] * x;
+                    }
+                }
+            }
+        }
+
+        assert_eq!(vvec, expected);
+    }
+
+    #[test]
+    fn test_debug_state_from_charge_accepts_explicit_q() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.74, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+        let d4 = D4Dispersion::from_gfn2(&structure);
+        let mut cache = ContainerCache::new();
+        let q = Array1::from_vec(vec![0.1, -0.1]);
+        let state = d4
+            .debug_state_from_charge(&structure, &mut cache, &q)
+            .unwrap();
+
+        assert_eq!(state.q, q);
+        assert_eq!(state.gwvec.shape(), &[d4.get_max_ref(), 2]);
+        assert_eq!(state.dc6dcn.shape(), &[2, 2]);
+        assert_eq!(state.vat.len(), 2);
+        assert_eq!(state.dedcn.len(), 2);
     }
 }

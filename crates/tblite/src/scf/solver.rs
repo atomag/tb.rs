@@ -1,7 +1,14 @@
 use crate::error::Error;
+use crate::lapack::{
+    GeneralizedEigenAlgorithm, GeneralizedEigenSolver as LapackGeneralizedEigenSolver,
+};
 use ndarray::{Array1, Array2};
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+pub struct GeneralizedEigenSolver {
+    inner: LapackGeneralizedEigenSolver,
+}
 
 /// Solve generalized eigenvalue problem H*C = S*C*E
 ///
@@ -25,6 +32,34 @@ pub fn solve_generalized_eigenvalue(
         );
     }
     Ok((eigs, coeffs))
+}
+
+impl GeneralizedEigenSolver {
+    pub fn new(n: usize) -> Result<Self> {
+        Ok(Self {
+            inner: LapackGeneralizedEigenSolver::new(n, GeneralizedEigenAlgorithm::Sygvr)?,
+        })
+    }
+
+    pub fn solve(
+        &mut self,
+        hamiltonian: &Array2<f64>,
+        overlap: &Array2<f64>,
+    ) -> Result<(Array1<f64>, Array2<f64>)> {
+        let (eigs, coeffs) = self.inner.solve(hamiltonian, overlap)?;
+
+        if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
+            let ortho_err = check_orthonormality(&coeffs, overlap);
+            let first_eval = eigs.get(0).copied().unwrap_or(0.0);
+            eprintln!(
+                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} eval1={:.12e} n={}",
+                ortho_err,
+                first_eval,
+                coeffs.nrows()
+            );
+        }
+        Ok((eigs, coeffs))
+    }
 }
 
 /// Check orthonormality of MO coefficients

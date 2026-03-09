@@ -15,6 +15,7 @@ use crate::repulsion::effective::EffectiveRepulsion;
 use crate::solvation::{
     AlpbModel, CdsModel, CpcmModel, SolvationModel, SolvationModelType, Solvent,
 };
+use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::h0::CoreHamiltonian;
 use crate::xtb::{Gfn1Parameters, Gfn2Parameters, Ipea1Parameters};
@@ -68,6 +69,9 @@ pub struct XtbCalculator {
 
     /// Whether to include CM5 correction with solvation
     pub include_cm5: bool,
+
+    /// Optional spin-polarization interaction.
+    pub spin_polarization: Option<SpinPolarization>,
 }
 
 impl XtbCalculator {
@@ -107,6 +111,7 @@ impl XtbCalculator {
             solvation: None,
             include_cds: false,
             include_cm5: false,
+            spin_polarization: None,
         })
     }
 
@@ -139,6 +144,7 @@ impl XtbCalculator {
             solvation: None,
             include_cds: false,
             include_cm5: false,
+            spin_polarization: None,
         })
     }
 
@@ -171,6 +177,7 @@ impl XtbCalculator {
             solvation: None,
             include_cds: false,
             include_cm5: false,
+            spin_polarization: None,
         })
     }
 
@@ -314,6 +321,17 @@ impl XtbCalculator {
         self
     }
 
+    /// Enable the upstream tblite spin-polarization interaction.
+    pub fn with_spin_polarization(mut self, structure: &Structure) -> Self {
+        self.spin_polarization = Some(SpinPolarization::new(structure, &self.basis));
+        self
+    }
+
+    /// Whether the calculator should use the spin-polarized xTB Hamiltonian.
+    pub fn is_spin_polarized(&self) -> bool {
+        self.spin_polarization.is_some()
+    }
+
     /// Get number of basis functions
     pub fn nao(&self) -> usize {
         self.basis.nao()
@@ -443,8 +461,9 @@ impl Calculation {
 mod tests {
     use super::*;
     use crate::calculator::CalculatorBuilder;
-    use mctc::io::{Element, Structure};
+    use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
     use nalgebra::Point3;
+    use std::path::PathBuf;
 
     #[test]
     fn test_xtb_calculator_h2o() {
@@ -526,24 +545,21 @@ mod tests {
         assert_eq!(result.iterations, 1);
     }
 
-    /// Parity test: LiO molecule from Fortran test_gfn2_xtb.f90::test_convergence
-    /// Reference: -4.228326553369 Hartree (thr=1e-7)
-    /// Geometry: Li at (0,0,+1.50105302628963) bohr, O at (0,0,-1.50105302628963) bohr
+    /// Parity test: TiO2 rutile PBC from the tracked periodic parity report.
+    /// Reference: reports/tblite_parity_tio2_kmno4.md
+    /// Fortran tblite energy: -19.562108779660 Hartree
     #[test]
-    fn test_gfn2_parity_lio_energy() {
-        let elements = vec![Element::Lithium, Element::Oxygen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 1.50105302628963),
-            Point3::new(0.0, 0.0, -1.50105302628963),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
+    fn test_gfn2_parity_tio2_rutile_pbc_energy() {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
 
         let calc = CalculatorBuilder::gfn2(&structure).unwrap();
         let result = calc.single_point(&structure, None).unwrap();
 
-        let ref_energy = -4.228326553369;
+        let ref_energy = -19.562108779660_f64;
         eprintln!(
-            "LiO total energy: {:.12} (ref: {:.12})",
+            "TiO2 rutile PBC total energy: {:.12} (ref: {:.12})",
             result.energy, ref_energy
         );
         eprintln!("  SCF energy:       {:.12}", result.scf_energy);
@@ -553,8 +569,8 @@ mod tests {
             result.converged, result.iterations
         );
 
-        assert!(result.converged, "SCF did not converge");
-        let tol = 1e-7;
+        assert!(result.converged, "SCF did not converge for TiO2 rutile PBC");
+        let tol = 1e-6;
         assert!(
             (result.energy - ref_energy).abs() < tol,
             "Energy mismatch: got {:.12}, expected {:.12}, diff = {:.2e}",

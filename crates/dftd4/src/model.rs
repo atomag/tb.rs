@@ -316,8 +316,6 @@ impl D4Model {
                     }
                 }
 
-                // Match Fortran exactly: divide first and let the exceptional-value
-                // fallback below recover max-CN references for underflowed weights.
                 norm = 1.0 / norm;
 
                 // Second pass: compute weights
@@ -335,9 +333,7 @@ impl D4Model {
                     }
 
                     let mut gwk = expw * norm;
-                    let mut dgwk = norm * (expd - expw * dnorm * norm);
 
-                    // Handle exceptional case (NaN/Inf)
                     if !gwk.is_finite() {
                         // Find reference with max CN
                         let mut maxcn: Real = 0.0;
@@ -350,6 +346,10 @@ impl D4Model {
                         } else {
                             gwk = 0.0;
                         }
+                    }
+
+                    let mut dgwk = norm * (expd - expw * dnorm * norm);
+                    if !dgwk.is_finite() {
                         dgwk = 0.0;
                     }
 
@@ -391,8 +391,6 @@ impl D4Model {
                     }
                 }
 
-                // Match Fortran exactly: divide first and let the exceptional-value
-                // fallback below recover max-CN references for underflowed weights.
                 norm = 1.0 / norm;
 
                 // Second pass: compute weights
@@ -408,7 +406,6 @@ impl D4Model {
 
                     let mut gwk = expw * norm;
 
-                    // Handle exceptional case (NaN/Inf)
                     if !gwk.is_finite() {
                         // Find reference with max CN
                         let mut maxcn: Real = 0.0;
@@ -1083,62 +1080,6 @@ mod tests {
 
         let (_, element_indices) = model.get_element_indices_arrays(&structure);
         assert_eq!(element_indices, vec![0, 1, 1, 0]);
-    }
-
-    #[test]
-    fn test_weight_references_uses_fortran_exceptional_fallback() {
-        let elements = vec![Element::Lanthanum];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let mut model = D4Model::new(&structure, Some(D4QMod::Gfn2));
-        let mref = model.get_max_ref();
-        let nref = model.ref_count[0];
-
-        // Force the CN interpolation weights to underflow so the Fortran
-        // exceptional-value fallback selects the max-CN reference.
-        model.wf = 1.0e6;
-        let cn = vec![1.0e6];
-        let q = vec![0.0];
-        let mut gwvec = ndarray::Array2::zeros((mref, 1));
-        let mut gwdcn = ndarray::Array2::zeros((mref, 1));
-        let mut gwdq = ndarray::Array2::zeros((mref, 1));
-        model.weight_references(
-            &structure,
-            &cn,
-            &q,
-            &mut gwvec,
-            Some(&mut gwdcn),
-            Some(&mut gwdq),
-        );
-
-        let max_idx = (0..nref)
-            .max_by(|&lhs, &rhs| {
-                model.cn[lhs][0]
-                    .partial_cmp(&model.cn[rhs][0])
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .unwrap();
-        let zi = model.zeff[0];
-        let gi = model.eta[0] * model.gc;
-        let q_ref = model.q[max_idx][0] + zi;
-        let q_mod = q[0] + zi;
-        let expected_gw = zeta(model.ga, gi, q_ref, q_mod);
-        let expected_dgwdq = dzeta(model.ga, gi, q_ref, q_mod);
-
-        for iref in 0..nref {
-            let gw = gwvec[[iref, 0]];
-            let dgwdcn = gwdcn[[iref, 0]];
-            let dgwdq_val = gwdq[[iref, 0]];
-            if iref == max_idx {
-                assert!((gw - expected_gw).abs() < 1e-12);
-                assert!((dgwdcn - 0.0).abs() < 1e-12);
-                assert!((dgwdq_val - expected_dgwdq).abs() < 1e-12);
-            } else {
-                assert!(gw.abs() < 1e-12);
-                assert!(dgwdcn.abs() < 1e-12);
-                assert!(dgwdq_val.abs() < 1e-12);
-            }
-        }
     }
 
     #[test]

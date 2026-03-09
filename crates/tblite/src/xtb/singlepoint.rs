@@ -6,20 +6,21 @@ use crate::basis::BasisSet;
 use crate::calculator::Calculator;
 use crate::container::ContainerCache;
 use crate::context::Context;
-use crate::coulomb::{shell_coulomb_gradient_sigma, Multipole};
+use crate::coulomb::{shell_coulomb_gradient_sigma, Multipole, ThirdOrderInteraction};
 use crate::error::{Error, Result};
-use crate::ncoord::{Gfn1NCoord, Gfn2NCoord};
+use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
 use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
 use crate::scf::iterator::{
-    scf_iterate_with_coulomb_model, InitialGuess, MixerSettings,
+    build_scf_geometry_cache, gfn2_shell_hubbard_derivs, scf_iterate_with_coulomb_model,
+    InitialGuess, MixerSettings, ScfGeometryCache, ScfRuntime,
 };
 use crate::scf::potential::Potential;
-use crate::solvation::{Cm5Correction, SolvationModel, Solvent};
+use crate::solvation::{Cm5Correction, Solvent};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
 use crate::xtb::h0::{
-    build_hamiltonian_derivative_context, HamiltonianGradientResult,
+    build_hamiltonian_derivative_context, HamiltonianDerivativeContext, HamiltonianGradientResult,
 };
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -46,7 +47,11 @@ pub fn xtb_singlepoint(
     wfn: &mut Wavefunction,
     accuracy: AccuracySettings,
 ) -> Result<SinglepointResult> {
-    let spin = validate_spin_occupation_runtime(mol)?;
+    let xtb_calc = calc
+        .as_any()
+        .downcast_ref::<XtbCalculator>()
+        .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
+    let spin = validate_spin_occupation_runtime(mol, calculator_spin_polarized(calc))?;
 
     // 1. Initialize wavefunction if needed
     if !wfn.is_initialized() {
@@ -55,11 +60,21 @@ pub fn xtb_singlepoint(
     configure_wavefunction_spin_occupation(wfn, mol.nelectrons(), spin);
 
     // 2. Evaluate pre-SCF classical terms (Fortran get_engrad stage).
-    let mut dispersion_cache = ContainerCache::new();
-    let classical_energy = compute_classical_energy_prescf(mol, calc, &mut dispersion_cache)?;
+    let mut runtime = build_singlepoint_runtime(
+        mol,
+        xtb_calc,
+        accuracy.compute_gradient,
+        accuracy.integral_cutoff,
+    )?;
+    let classical_energy = prepare_classical_prescf(
+        mol,
+        xtb_calc,
+        accuracy.compute_gradient,
+        &mut runtime,
+    )?;
 
     // 3. Setup and run SCF (including SC-coupled D4 potential + energy).
-    let scf_result = run_scf(mol, calc, wfn, &accuracy, Some(&mut dispersion_cache))?;
+    let scf_result = run_scf(mol, calc, wfn, &accuracy, &mut runtime)?;
 
     // 4. Compute total energy
     // Follow Fortran tblite directly: no additional post-SCF atomic shift is applied.
@@ -67,53 +82,64 @@ pub fn xtb_singlepoint(
     let total_energy = classical_energy + scf_energy;
 
     // 5. Calculate solvation energy if enabled
-    let (solvation_energy, solvation_model_name, solvation_elec, solvation_cds, solvation_cm5) =
-        if let Some(xtb_calc) = calc.as_any().downcast_ref::<XtbCalculator>() {
-            if let Some(solvation) = &xtb_calc.solvation {
-                // Extract charges from wavefunction
-                let charges = extract_charges_from_wavefunction(wfn, mol)?;
+    let (
+        solvation_energy,
+        solvation_model_name,
+        solvation_elec,
+        solvation_cds,
+        solvation_cm5,
+        solvation_state,
+    ) =
+        if let Some(solvation) = &xtb_calc.solvation {
+            // Extract charges from wavefunction
+            let charges = wavefunction_charges(wfn, mol)?;
 
-                // Calculate solvation state
-                let mut solv_state = solvation.calculate(mol, &charges)?;
+            // Calculate solvation state
+            let mut solv_state = solvation.calculate(mol, charges)?;
 
-                // Apply CM5 correction if enabled
-                if xtb_calc.include_cm5 {
-                    let dummy_solvent = Solvent::water();
-                    let mut cm5 = Cm5Correction::new(dummy_solvent, mol.natoms);
-                    cm5.calculate(mol, &charges, &mut solv_state)?;
-                }
-
-                let solv_energy = solv_state.total_energy();
-                let model_name = solvation.model_type().name().to_string();
-
-                eprintln!(
-                    "Solvation: {} = {:.6} Hartree (elec: {:.6}, cds: {:.6}, cm5: {:.6})",
-                    model_name,
-                    solv_energy,
-                    solv_state.energy_elec,
-                    solv_state.energy_cds,
-                    solv_state.energy_cm5
-                );
-
-                (
-                    Some(solv_energy),
-                    Some(model_name),
-                    Some(solv_state.energy_elec),
-                    Some(solv_state.energy_cds),
-                    Some(solv_state.energy_cm5),
-                )
-            } else {
-                (None, None, None, None, None)
+            // Apply CM5 correction if enabled
+            if xtb_calc.include_cm5 {
+                let dummy_solvent = Solvent::water();
+                let cm5 = Cm5Correction::new(dummy_solvent, mol.natoms);
+                cm5.calculate(mol, charges, &mut solv_state)?;
             }
+
+            let solv_energy = solv_state.total_energy();
+            let model_name = solvation.model_type().name().to_string();
+
+            eprintln!(
+                "Solvation: {} = {:.6} Hartree (elec: {:.6}, cds: {:.6}, cm5: {:.6})",
+                model_name,
+                solv_energy,
+                solv_state.energy_elec,
+                solv_state.energy_cds,
+                solv_state.energy_cm5
+            );
+
+            (
+                Some(solv_energy),
+                Some(model_name),
+                Some(solv_state.energy_elec),
+                Some(solv_state.energy_cds),
+                Some(solv_state.energy_cm5),
+                Some(solv_state),
+            )
         } else {
-            (None, None, None, None, None)
+            (None, None, None, None, None, None)
         };
 
     // 6. Optionally compute gradient and stress.
     // Fortran path computes these together in post-SCF when both outputs are requested.
     let (gradient, stress) = if accuracy.compute_gradient {
-        let derivs =
-            compute_final_derivatives(mol, calc, wfn, &scf_result.final_potential, &accuracy)?;
+        let derivs = compute_final_derivatives(
+            mol,
+            calc,
+            wfn,
+            &scf_result.final_potential,
+            &accuracy,
+            solvation_state.as_ref(),
+            &mut runtime,
+        )?;
         (Some(derivs.gradient), Some(derivs.sigma))
     } else {
         (None, None)
@@ -138,40 +164,10 @@ pub fn xtb_singlepoint(
     })
 }
 
-fn compute_classical_energy_prescf(
-    mol: &Structure,
-    calc: &dyn Calculator,
-    dcache: &mut ContainerCache,
-) -> Result<Real> {
-    if let Some(xtb_calc) = calc.as_any().downcast_ref::<XtbCalculator>() {
-        let repulsion_energy = xtb_calc.repulsion.get_energy(mol);
-        let ctx = Context::default();
-        xtb_calc.dispersion.update(mol, dcache)?;
-        let dispersion_energy = xtb_calc.dispersion.get_engrad_nonsc(&ctx, mol, dcache)?;
-        let halogen_energy = xtb_calc
-            .halogen
-            .as_ref()
-            .map_or(0.0, |halogen| halogen.get_energy(mol));
-        if std::env::var("CTB_DEBUG_CLASSICAL").is_ok() {
-            eprintln!(
-                "DBG_CLASSICAL {:.12} {:.12} {:.12} {:.12} {:.12}",
-                repulsion_energy,
-                dispersion_energy,
-                halogen_energy,
-                repulsion_energy + dispersion_energy + halogen_energy,
-                0.0
-            );
-        }
-        Ok(repulsion_energy + dispersion_energy + halogen_energy)
-    } else {
-        calc.compute_classical_energy(mol)
-    }
-}
-
 /// Extract atomic charges from wavefunction
 ///
 /// Extracts Mulliken/GFN charges from the wavefunction
-fn extract_charges_from_wavefunction(wfn: &Wavefunction, mol: &Structure) -> Result<Array1<Real>> {
+fn wavefunction_charges<'a>(wfn: &'a Wavefunction, mol: &Structure) -> Result<&'a Array1<Real>> {
     // Get charges from the first spin channel
     let charges = wfn
         .qat
@@ -186,7 +182,7 @@ fn extract_charges_from_wavefunction(wfn: &Wavefunction, mol: &Structure) -> Res
         )));
     }
 
-    Ok(charges.clone())
+    Ok(charges)
 }
 
 /// SCF result structure
@@ -254,9 +250,8 @@ fn run_scf(
     calc: &dyn Calculator,
     wfn: &mut Wavefunction,
     accuracy: &AccuracySettings,
-    dcache: Option<&mut ContainerCache>,
+    runtime: &mut SinglepointRuntime,
 ) -> Result<ScfResult> {
-    use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
     use crate::scf::iterator::ScfSettings;
 
     // Create SCF settings from accuracy
@@ -281,23 +276,32 @@ fn run_scf(
         scf_settings.initial_guess = initial_guess.clone();
     }
     scf_settings.temperature = 300.0 * 3.166_811_563e-6;
-
-    let cn = match xtb_calc.method.as_str() {
-        "GFN2-xTB" => Some(Gfn2NCoord::new(mol).get_cn(mol)),
-        "GFN1-xTB" | "IPEA1-xTB" => Some(Gfn1NCoord::new(mol).get_cn(mol)),
-        _ => None,
-    };
+    let runtime_cn = runtime.cn.as_deref();
+    let shell_selfenergy = runtime.shell_selfenergy.as_deref();
+    let multipole = runtime.multipole.as_ref();
+    let third_order = runtime.third_order.as_ref();
+    let geometry = runtime.geometry.as_ref();
+    let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
 
     let scf_result = scf_iterate_with_coulomb_model(
         mol,
         &xtb_calc.basis,
         &xtb_calc.h0,
         Some(&xtb_calc.coulomb),
+        xtb_calc.spin_polarization.as_ref(),
         &scf_settings,
-        cn.as_deref(),
+        runtime_cn,
+        Some(ScfRuntime {
+            cn: runtime_cn,
+            shell_selfenergy,
+            multipole,
+            third_order,
+            geometry,
+        }),
         Some(xtb_calc.dispersion.as_ref()),
-        dcache,
+        Some(&mut dispersion_cache),
     )?;
+    runtime.dispersion_cache = dispersion_cache;
 
     // Update wavefunction
     *wfn = scf_result.wavefunction;
@@ -318,7 +322,17 @@ struct SpinOccupation {
     nbeta: usize,
 }
 
-fn validate_spin_occupation_runtime(mol: &Structure) -> Result<SpinOccupation> {
+fn calculator_spin_polarized(calc: &dyn Calculator) -> bool {
+    calc.as_any()
+        .downcast_ref::<XtbCalculator>()
+        .map(|xtb_calc| xtb_calc.is_spin_polarized())
+        .unwrap_or(false)
+}
+
+fn validate_spin_occupation_runtime(
+    mol: &Structure,
+    spin_polarized: bool,
+) -> Result<SpinOccupation> {
     let total_electrons = mol.nelectrons();
     let requested_unpaired = mol.num_unpaired;
 
@@ -342,7 +356,7 @@ fn validate_spin_occupation_runtime(mol: &Structure) -> Result<SpinOccupation> {
 
     let nalpha = (total_electrons + nuhf) / 2;
     let nbeta = (total_electrons - nuhf) / 2;
-    let nspin = if nuhf > 0 { 2 } else { 1 };
+    let nspin = if spin_polarized || nuhf > 0 { 2 } else { 1 };
 
     Ok(SpinOccupation {
         nspin,
@@ -360,34 +374,20 @@ fn configure_wavefunction_spin_occupation(
     wfn.nuhf = spin.nuhf as f64;
     wfn.initialize_occupation(total_electrons, spin.nspin);
 
-    wfn.focc[0].fill(0.0);
-    for i in 0..spin.nalpha.min(wfn.focc[0].len()) {
-        wfn.focc[0][i] = if spin.nspin == 1 { 2.0 } else { 1.0 };
+    for occ in &mut wfn.focc {
+        occ.fill(0.0);
     }
 
-    if spin.nspin == 2 && wfn.focc.len() > 1 {
+    for i in 0..spin.nalpha.min(wfn.focc[0].len()) {
+        wfn.focc[0][i] = 1.0;
+    }
+
+    if wfn.focc.len() > 1 {
         wfn.focc[1].fill(0.0);
         for i in 0..spin.nbeta.min(wfn.focc[1].len()) {
             wfn.focc[1][i] = 1.0;
         }
     }
-}
-
-/// Compute gradient
-fn compute_gradient(
-    mol: &Structure,
-    calc: &dyn Calculator,
-    wfn: &Wavefunction,
-) -> Result<ndarray::Array2<Real>> {
-    let potential = zero_final_potential(mol, calc, wfn)?;
-    Ok(compute_final_derivatives(
-        mol,
-        calc,
-        wfn,
-        &potential,
-        &AccuracySettings::default(),
-    )?
-    .gradient)
 }
 
 #[derive(Debug)]
@@ -398,11 +398,30 @@ struct FinalDerivativeResult {
 
 #[derive(Debug)]
 struct CoordinationDerivatives {
-    cn: Vec<Real>,
     dcndr: Array3<Real>,
     dcnd_l: Array3<Real>,
 }
 
+struct ClassicalPrescfResult {
+    energy: Real,
+    gradient: Option<Array2<Real>>,
+    sigma: Option<Array2<Real>>,
+}
+
+struct SinglepointRuntime {
+    cn: Option<Vec<Real>>,
+    coord: Option<CoordinationDerivatives>,
+    shell_selfenergy: Option<Vec<Real>>,
+    dsedcn: Option<Vec<Real>>,
+    multipole: Option<Multipole>,
+    third_order: Option<ThirdOrderInteraction>,
+    geometry: Option<ScfGeometryCache>,
+    derivative_context: Option<HamiltonianDerivativeContext>,
+    classical_prescf: Option<ClassicalPrescfResult>,
+    dispersion_cache: ContainerCache,
+}
+
+#[cfg(test)]
 fn zero_final_potential(
     mol: &Structure,
     calc: &dyn Calculator,
@@ -420,13 +439,188 @@ fn zero_final_potential(
     ))
 }
 
+fn build_singlepoint_runtime(
+    mol: &Structure,
+    calc: &XtbCalculator,
+    compute_derivatives: bool,
+    integral_cutoff: Real,
+) -> Result<SinglepointRuntime> {
+    let (cn, coord) = if compute_derivatives {
+        compute_coordination_derivatives(mol, calc)
+            .map(|(cn, coord)| (Some(cn), Some(coord)))
+            .unwrap_or((None, None))
+    } else {
+        (
+            match calc.method.as_str() {
+                "GFN2-xTB" => Some(Gfn2NCoord::new(mol).get_cn(mol)),
+                "GFN1-xTB" | "IPEA1-xTB" => Some(Gfn1NCoord::new(mol).get_cn(mol)),
+                _ => None,
+            },
+            None,
+        )
+    };
+    let cn_slice = cn.as_deref();
+
+    let (shell_selfenergy, dsedcn) =
+        build_shell_cn_hamiltonian_terms(&calc.h0, mol, &calc.basis, cn_slice)?;
+
+    let third_order = if calc.h0.is_gfn2() {
+        gfn2_shell_hubbard_derivs(mol, &calc.basis, calc.h0.mshell).map(
+            |(hubbard_derivs, nshell_by_z)| {
+                let nshell_opt = if nshell_by_z.iter().any(|&n| n > 0) {
+                    Some(nshell_by_z.as_slice())
+                } else {
+                    None
+                };
+                ThirdOrderInteraction::new(mol, hubbard_derivs, nshell_opt)
+            },
+        )
+    } else {
+        None
+    };
+
+    let multipole = if calc.h0.is_gfn2() {
+        Some(Multipole::from_gfn2(mol, cn_slice)?)
+    } else {
+        None
+    };
+    let geometry = Some(build_scf_geometry_cache(
+        &calc.h0,
+        &calc.basis,
+        mol,
+        cn_slice,
+        Some(shell_selfenergy.as_slice()),
+    )?);
+    let derivative_context = if compute_derivatives {
+        Some(build_hamiltonian_derivative_context(
+            mol,
+            &calc.basis,
+            integral_cutoff,
+        )?)
+    } else {
+        None
+    };
+
+    Ok(SinglepointRuntime {
+        cn,
+        coord,
+        shell_selfenergy: Some(shell_selfenergy),
+        dsedcn: Some(dsedcn),
+        multipole,
+        third_order,
+        geometry,
+        derivative_context,
+        classical_prescf: None,
+        dispersion_cache: ContainerCache::new(),
+    })
+}
+
+fn prepare_classical_prescf(
+    mol: &Structure,
+    calc: &XtbCalculator,
+    compute_derivatives: bool,
+    runtime: &mut SinglepointRuntime,
+) -> Result<Real> {
+    let needs_refresh = runtime
+        .classical_prescf
+        .as_ref()
+        .map(|cached| compute_derivatives && cached.gradient.is_none())
+        .unwrap_or(true);
+    if needs_refresh {
+        let ctx = Context::default();
+        let (repulsion_energy, repulsion_grad, repulsion_sigma) = if compute_derivatives {
+            compute_repulsion_engrad_sigma(&calc.repulsion, mol)
+        } else {
+            (
+                calc.repulsion.get_energy(mol),
+                Array2::zeros((mol.natoms, 3)),
+                Array2::zeros((3, 3)),
+            )
+        };
+        calc.dispersion.update(mol, &mut runtime.dispersion_cache)?;
+        let dispersion_energy =
+            calc.dispersion
+                .get_engrad_nonsc(&ctx, mol, &mut runtime.dispersion_cache)?;
+        let (dispersion_grad, dispersion_sigma) = if compute_derivatives {
+            calc.dispersion
+                .get_engrad_nonsc_sigma(&ctx, mol, &mut runtime.dispersion_cache)?
+        } else {
+            (
+                Array2::zeros((mol.natoms, 3)),
+                Array2::zeros((3, 3)),
+            )
+        };
+
+        let mut total_energy = repulsion_energy + dispersion_energy;
+        let mut total_grad =
+            compute_derivatives.then(|| repulsion_grad + &dispersion_grad);
+        let mut total_sigma =
+            compute_derivatives.then(|| repulsion_sigma + &dispersion_sigma);
+
+        if let Some(halogen) = &calc.halogen {
+            let mut halogen_energies = vec![0.0; mol.natoms];
+            let halogen_grad = compute_derivatives
+                .then(|| halogen.get_gradient(mol, &mut halogen_energies));
+            total_energy += halogen_energies.iter().sum::<Real>();
+            if compute_derivatives {
+                if let Some(total_grad) = total_grad.as_mut() {
+                    *total_grad += halogen_grad.as_ref().expect("halogen grad computed");
+                }
+                if let Some(total_sigma) = total_sigma.as_mut() {
+                    halogen.get_sigma(mol, &mut halogen_energies, total_sigma);
+                }
+            } else {
+                total_energy += halogen.get_energy(mol);
+            }
+        }
+
+        if std::env::var("CTB_DEBUG_CLASSICAL").is_ok() {
+            eprintln!(
+                "DBG_CLASSICAL {:.12} {:.12} {:.12} {:.12} {:.12}",
+                repulsion_energy,
+                dispersion_energy,
+                total_energy - repulsion_energy - dispersion_energy,
+                total_energy,
+                0.0
+            );
+        }
+
+        runtime.classical_prescf = Some(ClassicalPrescfResult {
+            energy: total_energy,
+            gradient: total_grad,
+            sigma: total_sigma,
+        });
+    }
+
+    Ok(runtime
+        .classical_prescf
+        .as_ref()
+        .map(|cached| cached.energy)
+        .unwrap_or(0.0))
+}
+
+fn ensure_classical_prescf<'a>(
+    mol: &Structure,
+    calc: &XtbCalculator,
+    compute_derivatives: bool,
+    runtime: &'a mut SinglepointRuntime,
+) -> Result<&'a ClassicalPrescfResult> {
+    prepare_classical_prescf(mol, calc, compute_derivatives, runtime)?;
+    runtime
+        .classical_prescf
+        .as_ref()
+        .ok_or_else(|| Error::InvalidInput("missing cached pre-SCF classical result".to_string()))
+}
+
 /// Compute the full post-SCF gradient and stress ladder in tblite order.
 fn compute_final_derivatives(
     mol: &Structure,
     calc: &dyn Calculator,
     wfn: &Wavefunction,
     final_potential: &Potential,
-    accuracy: &AccuracySettings,
+    _accuracy: &AccuracySettings,
+    solvation_state: Option<&crate::solvation::SolvationState>,
+    runtime: &mut SinglepointRuntime,
 ) -> Result<FinalDerivativeResult> {
     let xtb_calc = calc
         .as_any()
@@ -435,34 +629,19 @@ fn compute_final_derivatives(
 
     let mut gradient = ndarray::Array2::<Real>::zeros((mol.natoms, 3));
     let mut sigma = ndarray::Array2::<Real>::zeros((3, 3));
-    let coord = compute_coordination_derivatives(mol, xtb_calc);
-    let cn_slice = coord.as_ref().map(|data| data.cn.as_slice());
     let ctx = Context::default();
-    let mut dcache = ContainerCache::new();
-    xtb_calc.dispersion.update(mol, &mut dcache)?;
-
-    let (_repulsion_energy, repulsion_grad, repulsion_sigma) =
-        compute_repulsion_engrad_sigma(&xtb_calc.repulsion, mol);
-    gradient += &repulsion_grad;
-    sigma += &repulsion_sigma;
+    {
+        let classical = ensure_classical_prescf(mol, xtb_calc, true, runtime)?;
+        if let Some(classical_grad) = classical.gradient.as_ref() {
+            gradient += classical_grad;
+        }
+        if let Some(classical_sigma) = classical.sigma.as_ref() {
+            sigma += classical_sigma;
+        }
+    }
+    let coord = runtime.coord.as_ref();
     debug_print_gradient_snapshot("repulsion", &gradient);
     debug_print_sigma_snapshot("repulsion", &sigma);
-
-    if let Some(halogen) = &xtb_calc.halogen {
-        let mut halogen_energies = vec![0.0; mol.natoms];
-        let hal_grad = halogen.get_gradient(mol, &mut halogen_energies);
-        gradient += &hal_grad;
-        halogen.get_sigma(mol, &mut halogen_energies, &mut sigma);
-        debug_print_gradient_snapshot("halogen", &gradient);
-        debug_print_sigma_snapshot("halogen", &sigma);
-    }
-
-    let (classical_disp_grad, classical_disp_sigma) =
-        xtb_calc
-            .dispersion
-            .get_engrad_nonsc_sigma(&ctx, mol, &mut dcache)?;
-    gradient += &classical_disp_grad;
-    sigma += &classical_disp_sigma;
     debug_print_gradient_snapshot("dispersion", &gradient);
     debug_print_sigma_snapshot("dispersion", &sigma);
 
@@ -481,7 +660,9 @@ fn compute_final_derivatives(
             if nat > 0 {
                 let dipoles = gather_atomic_dipoles_fortran(wfn, nat, 0);
                 let quadrupoles = gather_atomic_quadrupoles_fortran(wfn, nat, 0);
-                let model = Multipole::from_gfn2(mol, cn_slice)?;
+                let model = runtime.multipole.as_ref().ok_or_else(|| {
+                    Error::InvalidInput("missing cached GFN2 multipole runtime".to_string())
+                })?;
                 let (mp_grad, mp_sigma) = model.gradient_sigma(
                     mol,
                     charges.as_slice().unwrap_or(&[]),
@@ -498,8 +679,9 @@ fn compute_final_derivatives(
         }
     } else if let Some(charges) = wfn.qat.first() {
         if charges.len() == mol.natoms {
-            let charges_vec = charges.to_vec();
-            let coulomb_grad = xtb_calc.coulomb.gradient(&charges_vec, &mol.positions);
+            let coulomb_grad = xtb_calc
+                .coulomb
+                .gradient(charges.as_slice().unwrap_or(&[]), &mol.positions);
             for (iat, g) in coulomb_grad.iter().enumerate().take(mol.natoms) {
                 gradient[[iat, 0]] += g[0];
                 gradient[[iat, 1]] += g[1];
@@ -516,7 +698,7 @@ fn compute_final_derivatives(
     let (disp_grad, disp_sigma) =
         xtb_calc
             .dispersion
-            .get_gradient_sigma(&ctx, mol, &mut dcache, wfn)?;
+            .get_gradient_sigma(&ctx, mol, &mut runtime.dispersion_cache, wfn)?;
     gradient += &disp_grad;
     sigma += &disp_sigma;
     debug_print_gradient_snapshot("after_dispersion", &gradient);
@@ -529,23 +711,28 @@ fn compute_final_derivatives(
         || wfn.xmat.iter().any(|x| x.iter().any(|&v| v.abs() > 1e-10));
 
     if has_proper_wfn {
-        let (shell_selfenergy, dsedcn) =
-            build_shell_cn_hamiltonian_terms(&xtb_calc.h0, mol, &xtb_calc.basis, cn_slice)?;
-        let deriv_context =
-            build_hamiltonian_derivative_context(mol, &xtb_calc.basis, accuracy.integral_cutoff)?;
         let (pmat_cm, xmat_cm, potential_cm) =
             build_h0_derivative_inputs(mol, &xtb_calc.basis, wfn, final_potential);
+        let shell_selfenergy = runtime.shell_selfenergy.as_deref().ok_or_else(|| {
+            Error::InvalidInput("missing cached shell selfenergy runtime".to_string())
+        })?;
+        let dsedcn = runtime.dsedcn.as_deref().ok_or_else(|| {
+            Error::InvalidInput("missing cached shell selfenergy derivative runtime".to_string())
+        })?;
         debug_print_h0_density_inputs_if_requested(&pmat_cm, &xmat_cm, &potential_cm);
+        let deriv_context = runtime.derivative_context.as_ref().ok_or_else(|| {
+            Error::InvalidInput("missing cached Hamiltonian derivative context".to_string())
+        })?;
 
         let hamil_grad_result: HamiltonianGradientResult = xtb_calc.h0.get_hamiltonian_gradient(
             mol,
-            &deriv_context,
+            deriv_context,
             &xtb_calc.basis,
             &pmat_cm,
             &xmat_cm,
             &potential_cm,
-            &shell_selfenergy,
-            &dsedcn,
+            shell_selfenergy,
+            dsedcn,
         )?;
 
         gradient += &hamil_grad_result.gradient;
@@ -565,7 +752,7 @@ fn compute_final_derivatives(
         }
     }
 
-    let solvation_grad = compute_solvation_gradient(mol, calc, wfn)?;
+    let solvation_grad = compute_solvation_gradient(mol, calc, wfn, solvation_state)?;
     gradient += &solvation_grad;
     debug_print_gradient_snapshot("final_total", &gradient);
     debug_print_sigma_snapshot("final_total", &sigma);
@@ -580,6 +767,7 @@ fn compute_solvation_gradient(
     mol: &Structure,
     calc: &dyn Calculator,
     wfn: &Wavefunction,
+    solvation_state: Option<&crate::solvation::SolvationState>,
 ) -> Result<ndarray::Array2<Real>> {
     let xtb_calc = calc
         .as_any()
@@ -589,12 +777,12 @@ fn compute_solvation_gradient(
     let mut gradient = ndarray::Array2::<Real>::zeros((mol.natoms, 3));
 
     if let Some(solvation) = &xtb_calc.solvation {
-        // Extract charges from wavefunction
-        let charges = extract_charges_from_wavefunction(wfn, mol)?;
-        let charges_arr = Array1::from(charges.to_vec());
-
-        // Calculate solvation gradient
-        let solv_grad = solvation.gradient(mol, &charges_arr, None)?;
+        let charges = wavefunction_charges(wfn, mol)?;
+        let solv_grad = if let Some(state) = solvation_state {
+            solvation.gradient_from_state(mol, charges, state, None)?
+        } else {
+            solvation.gradient(mol, charges, None)?
+        };
 
         // Add to total gradient
         gradient += &solv_grad;
@@ -603,18 +791,31 @@ fn compute_solvation_gradient(
     Ok(gradient)
 }
 
+#[cfg(test)]
 fn compute_stress(
     mol: &Structure,
     calc: &dyn Calculator,
     wfn: &Wavefunction,
 ) -> Result<ndarray::Array2<Real>> {
     let potential = zero_final_potential(mol, calc, wfn)?;
+    let xtb_calc = calc
+        .as_any()
+        .downcast_ref::<XtbCalculator>()
+        .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
+    let mut runtime = build_singlepoint_runtime(
+        mol,
+        xtb_calc,
+        true,
+        AccuracySettings::default().integral_cutoff,
+    )?;
     Ok(compute_final_derivatives(
         mol,
         calc,
         wfn,
         &potential,
         &AccuracySettings::default(),
+        None,
+        &mut runtime,
     )?
     .sigma)
 }
@@ -629,44 +830,34 @@ fn compute_repulsion_engrad_sigma(
 fn compute_coordination_derivatives(
     mol: &Structure,
     calc: &XtbCalculator,
-) -> Option<CoordinationDerivatives> {
+) -> Option<(Vec<Real>, CoordinationDerivatives)> {
     match calc.method.as_str() {
         "GFN2-xTB" => {
             let ncoord = Gfn2NCoord::new(mol);
             let (cn, dcndr, dcnd_l) = ncoord.get_cn_with_derivatives(mol);
-            Some(CoordinationDerivatives { cn, dcndr, dcnd_l })
+            Some((cn, CoordinationDerivatives { dcndr, dcnd_l }))
         }
         "GFN1-xTB" | "IPEA1-xTB" => {
             let ncoord = Gfn1NCoord::new(mol);
             let (cn, dcndr, dcnd_l) = ncoord.get_cn_with_derivatives(mol);
-            Some(CoordinationDerivatives { cn, dcndr, dcnd_l })
+            Some((cn, CoordinationDerivatives { dcndr, dcnd_l }))
         }
         _ => None,
     }
-}
-
-fn compute_weighted_density_channels(wfn: &Wavefunction) -> Vec<Array2<Real>> {
-    let mut xmat = Vec::with_capacity(wfn.coeff.len());
-    for ((coeff, occ), emo) in wfn.coeff.iter().zip(&wfn.focc).zip(&wfn.emo) {
-        let nao = coeff.nrows();
-        let mut diag_fe = Array1::zeros(nao);
-        for i in 0..nao {
-            diag_fe[i] = occ[i] * emo[i];
-        }
-        let diag_fe_mat = Array2::from_diag(&diag_fe);
-        xmat.push(coeff.dot(&diag_fe_mat).dot(&coeff.t()));
-    }
-    xmat
 }
 
 fn updown_channels_to_charge_magnet(channels: &mut [Array2<Real>]) {
     if channels.len() != 2 {
         return;
     }
-    let up = channels[0].clone();
-    let down = channels[1].clone();
-    channels[0] = &up + &down;
-    channels[1] = &up - &down;
+    for row in 0..channels[0].nrows() {
+        for col in 0..channels[0].ncols() {
+            let up = channels[0][[row, col]];
+            let down = channels[1][[row, col]];
+            channels[0][[row, col]] = up + down;
+            channels[1][[row, col]] = up - down;
+        }
+    }
 }
 
 fn resize_potential_channels(
@@ -682,9 +873,18 @@ fn resize_potential_channels(
     let mut resized = Potential::new(mol, basis, nspin, potential.grad);
     let ncopy = potential.nspin.min(nspin);
     for spin in 0..ncopy {
-        resized.vat.column_mut(spin).assign(&potential.vat.column(spin));
-        resized.vsh.column_mut(spin).assign(&potential.vsh.column(spin));
-        resized.vao.column_mut(spin).assign(&potential.vao.column(spin));
+        resized
+            .vat
+            .column_mut(spin)
+            .assign(&potential.vat.column(spin));
+        resized
+            .vsh
+            .column_mut(spin)
+            .assign(&potential.vsh.column(spin));
+        resized
+            .vao
+            .column_mut(spin)
+            .assign(&potential.vao.column(spin));
         resized
             .vdp
             .slice_mut(ndarray::s![.., .., spin])
@@ -704,7 +904,7 @@ fn build_h0_derivative_inputs(
     final_potential: &Potential,
 ) -> (Vec<Array2<Real>>, Vec<Array2<Real>>, Potential) {
     let mut pmat = wfn.density.clone();
-    let mut xmat = compute_weighted_density_channels(wfn);
+    let mut xmat = wfn.xmat.clone();
     if wfn.nspin == 2 {
         updown_channels_to_charge_magnet(&mut pmat);
         updown_channels_to_charge_magnet(&mut xmat);
@@ -761,7 +961,7 @@ fn apply_cn_chain_rule(
     coord: &CoordinationDerivatives,
     d_edcn: &Array1<Real>,
 ) {
-    let nat = d_edcn.len().min(coord.cn.len());
+    let nat = d_edcn.len();
     for iat in 0..gradient.nrows().min(coord.dcndr.dim().1) {
         for jat in 0..nat.min(coord.dcndr.dim().2) {
             for cart in 0..3 {
@@ -992,12 +1192,21 @@ mod runtime_guard_tests {
         wfn.qat[0] = ndarray::arr1(&[1.0, -1.0]);
 
         let potential = zero_final_potential(&structure, &calc, &wfn).unwrap();
+        let mut runtime = build_singlepoint_runtime(
+            &structure,
+            &calc,
+            true,
+            AccuracySettings::default().integral_cutoff,
+        )
+        .unwrap();
         let derivs = compute_final_derivatives(
             &structure,
             &calc,
             &wfn,
             &potential,
             &AccuracySettings::default(),
+            None,
+            &mut runtime,
         )
         .unwrap();
         assert_eq!(derivs.gradient.shape(), &[2, 3]);
@@ -1077,10 +1286,49 @@ mod tests {
         let mut structure =
             Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
         structure.num_unpaired = 1;
-        let spin = validate_spin_occupation_runtime(&structure).unwrap();
+        let spin = validate_spin_occupation_runtime(&structure, false).unwrap();
         assert_eq!(spin.nspin, 2);
         assert_eq!(spin.nalpha, 1);
         assert_eq!(spin.nbeta, 0);
+    }
+
+    #[test]
+    fn test_xtb_runtime_spin_polarized_even_electron_forces_two_spin_channels() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.8, 0.0, 0.0)],
+        )
+        .unwrap();
+        let spin = validate_spin_occupation_runtime(&structure, true).unwrap();
+        assert_eq!(spin.nspin, 2);
+        assert_eq!(spin.nalpha, 1);
+        assert_eq!(spin.nbeta, 1);
+    }
+
+    #[test]
+    fn test_xtb_configure_wavefunction_spin_occupation_rhf_writes_raw_channels() {
+        let structure = Structure::new(
+            vec![
+                Element::from_symbol("H").unwrap(),
+                Element::from_symbol("H").unwrap(),
+            ],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.8, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let spin = validate_spin_occupation_runtime(&structure, false).unwrap();
+
+        configure_wavefunction_spin_occupation(&mut wfn, structure.nelectrons(), spin);
+
+        assert_eq!(wfn.nspin, 1);
+        assert_eq!(wfn.nel, vec![1.0, 1.0]);
+        assert_eq!(wfn.focc.len(), 2);
+        assert!((wfn.focc[0].sum() - 1.0).abs() < 1.0e-12);
+        assert!((wfn.focc[1].sum() - 1.0).abs() < 1.0e-12);
+        assert_eq!(wfn.focc[0][0], 1.0);
+        assert_eq!(wfn.focc[1][0], 1.0);
+        assert_eq!(wfn.focc[0], wfn.focc[1]);
     }
 
     #[test]
