@@ -198,11 +198,12 @@ impl ScfInfo {
     ///
     /// Returns (HOMO energy, LUMO energy, gap) in Hartree
     fn compute_homo_lumo(&self, wavefunction: &Wavefunction) -> (f64, f64, f64) {
-        // Get number of electrons from first spin channel
-        let n_electrons = wavefunction.nel.first().copied().unwrap_or(0.0) as usize;
-
-        // For closed-shell RHF: n_occupied = n_electrons / 2
-        let n_occupied = n_electrons / 2;
+        let total_electrons = wavefunction.total_electrons() as usize;
+        let n_occupied = if wavefunction.nspin <= 1 {
+            total_electrons / 2
+        } else {
+            wavefunction.nel.first().copied().unwrap_or(0.0) as usize
+        };
 
         // Get orbital energies for first spin channel
         let energies = &wavefunction.emo[0];
@@ -365,15 +366,10 @@ mod tests {
     use crate::wavefunction::Wavefunction;
     use ndarray::Array1;
 
-    fn create_mock_wavefunction() -> Wavefunction {
-        // Create a minimal wavefunction for testing
-        Wavefunction::default()
-    }
-
     fn create_mock_wavefunction_8_electrons() -> Wavefunction {
         // Create a mock wavefunction with 8 electrons (like water)
         let mut wfn = Wavefunction::default();
-        wfn.nel = vec![8.0];
+        wfn.nel = vec![4.0, 4.0];
         wfn.emo = vec![Array1::from(vec![
             -0.8, -0.6, -0.4, -0.2, // Occupied (4 orbitals for 8 electrons)
             0.1, 0.3, 0.5, 0.7, // Virtual

@@ -5,9 +5,74 @@
 - Systems:
   - `tests/parity_systems/TiO2_rutile.poscar`
   - `tests/parity_systems/KMnO4.xyz`
+  - `tests/parity_systems/Fe3O4_magnetite_primitive.poscar`
 - Reference implementation: Fortran `tblite`
 
 ## Current Snapshot
+- Current branch status:
+  - `TiO2` and `KMnO4` are now aligned against Fortran `tblite` for total energy, force/gradient, stress/virial, and exposed final-state wavefunction probes.
+  - `Fe3O4` spin-polarized parity is now effectively aligned as well after fixing the shared `covalent_full` Angstrom-to-Bohr conversion used on the D4 CN path.
+- Latest accepted final-property parity:
+  - `TiO2`
+    - energy delta: `+4.3348624245709289e-08 Ha`
+    - max gradient component delta: `5.3498900684512130e-08`
+    - max stress/virial component delta: `1.8346731633922531e-07`
+    - final-state wavefunction:
+      - RHF HOMO occupation now matches Fortran at `1.0`
+      - HOMO/LUMO indices match
+      - frontier energies, charges, and dipole are all close
+  - `KMnO4`
+    - energy delta: `-1.3175771584883478e-09 Ha`
+    - max gradient component delta: `6.0354385031380353e-10`
+    - max stress/virial component delta: `2.9885483532332557e-09`
+    - final-state wavefunction:
+      - HOMO/LUMO indices match
+      - frontier occupations/energies, charges, and dipole are all close
+- Latest spin-polarized periodic parity:
+  - `Fe3O4_magnetite_primitive.poscar` with Rust `--unpaired 4 --spin-polarized` and Fortran `--spin 4 --spin-polarized`
+    - energy delta: `-2.1144046513654757e-09 Ha`
+    - max gradient component delta: `1.0168474340741993e-08`
+    - max stress/virial component delta: `5.3722092019370393e-07`
+    - final-state wavefunction:
+      - `nspin/nat/nao` match exactly: `2 / 14 / 86`
+      - `qat_charge_norm` delta: `2.98e-07`
+      - `qat_spin_norm` delta: `1.54e-06`
+      - dipole norm delta: `1.44e-06`
+      - frontier indices match exactly on both spins: `(53,54)` and `(47,48)`
+      - frontier energy deltas are `~1e-8 Ha`
+      - frontier occupation deltas are `~1e-9` or smaller
+- Runtime note from single-threaded Rust timing on `2026-03-09`:
+  - Command: `OMP_NUM_THREADS=1 CTB_DEBUG_SCF_TIMING=1 target/debug/parity_properties tests/parity_systems/Fe3O4_magnetite_primitive.poscar --method gfn2 --guess sad --unpaired 4 --spin-polarized`
+  - Measured SCF-loop wall time: `29204.597 ms` across `70` iterations, `2` spin channels, and `140` solver calls.
+  - `eigensolver.solve`: `26036.500 ms` total, `185.975 ms` per call, `89.15%` of measured SCF-loop wall time.
+  - `build_fock_from_h0`: `1136.053 ms` total, `16.229 ms` per iteration, `3.89%` of measured SCF-loop wall time.
+  - nested `build_scc_potential_with_coulomb`: `93.741 ms` total, `1.339 ms` per iteration, `0.32%` of measured SCF-loop wall time.
+  - remaining Fock-assembly work after SCC-potential build: `1042.312 ms` total, `14.890 ms` per iteration, `3.57%` of measured SCF-loop wall time.
+  - Conclusion: this is a runtime-cost result, not a parity-causality result. On the current Fe3O4 run, the repeated generalized eigensolve is decisively the main cost, while Fock/potential assembly is a distant second.
+- Current blocker summary:
+  - Resolved on `2026-03-09`: the first active `Fe3O4` mismatch was the truncated shared `covalent_full` Angstrom-to-Bohr conversion on the D4 CN path.
+  - Rust `crates/mctc/src/data/covalent_full.rs` now uses precise tblite-style `aatoau` and the heavy-element table was audited against bundled Fortran `covrad.f90`, including fixing the bad Tm multiplier transcription.
+  - Verification after the fix:
+    - `DBG_D4_CACHE` now matches Fortran to roundoff on `Fe3O4`
+    - identical-`q` `DBG_D4_DERIV` now matches Fortran to numerical noise on `gcn`, `dc6dcn`, `dc6q`, `dedcn`, `pair_sigma`, and `chain_sigma`
+    - full spin-polarized `Fe3O4` final-property parity is now at `~1e-9 Ha` energy, `~1e-8` max gradient component, and `~5e-7` max stress component
+  - The older notes below are kept as debugging provenance for how the root cause was isolated.
+  - The previous `weight_references` suspicion is now closed:
+    - Rust [model.rs](/Users/boyu/code/ctb.rs/crates/dftd4/src/model.rs#L269) and bundled Fortran [model.f90](/Users/boyu/code/ctb.rs/tblite/subprojects/dftd4/src/dftd4/model.f90#L416) are algebraically matched in the `weight_references` loop body.
+    - The first measured divergence is earlier, in the D4 coordination-number cache itself.
+    - `DBG_D4_CACHE` on `Fe3O4` proves Rust and Fortran do not enter `weight_references` with the same `cn`:
+      - Rust: `cn_norm=1.293167895358e1`, `cn1=2.929254287998e0`, `cn2=2.929254287998e0`
+      - Fortran: `cn_norm=1.2931683289836922e1`, `cn1=2.9292545986607927e0`, `cn2=2.9292545986607932e0`
+    - `OMP_NUM_THREADS=1` and `OMP_NUM_THREADS=8` give identical Fortran `DBG_D4_CACHE` output, so this is not an OpenMP reduction-order artifact.
+  - The next proven implementation mismatch is the D4 covalent-radius conversion on the CN input path:
+    - Rust D4 model construction uses [model.rs](/Users/boyu/code/ctb.rs/crates/dftd4/src/model.rs#L98), which pulls from [covalent_full.rs](/Users/boyu/code/ctb.rs/crates/mctc/src/data/covalent_full.rs#L5) with a preconverted `1.889726` Angstrom-to-Bohr factor.
+    - Bundled Fortran D4 uses [covrad.f90](/Users/boyu/code/ctb.rs/tblite/subprojects/dftd4/src/dftd4/data/covrad.f90#L35) with `aatoau`, while Rust structure readers already use the precise tblite-style Angstrom-to-Bohr conversion for geometry input.
+    - Holding geometry, translations, formulas, and `math.erf` fixed, the Fe3O4 CN reproduction splits exactly on that radius conversion:
+      - precise Fortran-style radii: `cn_norm=1.2931683289836924e1`, `cn1=2.9292545986607950e0`, `cn2=2.9292545986607932e0`
+      - truncated Rust-style radii: `cn_norm=1.2931678953576570e1`, `cn1=2.9292542879978969e0`, `cn2=2.9292542879978973e0`
+    - The truncated-radii values match the current Rust `DBG_D4_CACHE` output to roundoff, and the precise-radii values match Fortran to roundoff.
+    - That proves the first active `cn` mismatch on `Fe3O4` is the D4 radius conversion precision, not the CN algebra, translation generator, or `weight_references` loop body.
+- Historical notes below are kept for debugging provenance. The current source-of-truth for accepted parity is the snapshot above.
 - Total energy parity (`reports/tblite_parity_tio2_kmno4.md`)
   - TiO2: `+0.001714257796 Ha` (Rust - Fortran)
   - KMnO4: `+0.004780982920 Ha` (Rust - Fortran)
@@ -27,6 +92,63 @@
     - first reduced-projector divergence at `iter=1`: `dp11 = +1.793112472948e-07`
     - first AO-projector divergence at `iter=1`: `dfro = -9.286848889900e-08`
   - Conclusion: the remaining closed-shell drift is already present in the reduced occupied projector `Y f Y^T` before the AO backtransform. `C f C^T` is smaller but still nonzero downstream.
+
+## Spin-Polarized Periodic Status
+- Historical debugging log for the pre-fix Fe3O4 D4 investigation.
+  Current accepted status is the `Current Snapshot` section above.
+- Done: full raw-wavefunction parity for RHF/UHF-facing data.
+  - Rust restricted occupations now match tblite raw semantics instead of exposing collapsed `2.0` occupations in one channel.
+  - Restart/export and final-state probes now use tblite-like raw occupation data.
+- Done: explicit spin-polarization interaction port from Fortran `spin.f90`.
+  - Rust now has `--spin-polarized` support in the app, parity probe, and cycle-comparison tooling.
+  - `Fe3O4` converges in true spin-polarized mode and matches Fortran closely in energy, gradient, and exposed frontier/wavefunction state.
+- Open: `Fe3O4` periodic stress parity.
+  - Current final stress delta is still `6.095187576651284e-04`.
+  - The mismatch is almost purely diagonal and appears before the final Hamiltonian/CN tail finishes, which is consistent with a dispersion virial source rather than a frontier/spin-Hamiltonian source.
+- D4 split on `Fe3O4`:
+  - `pair` `s11` delta: `-9.126673440121302e-07`
+  - `chain` `s11` delta: `-7.019832728554221e-04`
+  - `total` `s11` delta: `-7.02895940269066e-04`
+  - `dedcn_norm` delta: `-3.095197311747677e-05`
+- Interpretation:
+  - The chain contraction itself is not the primary suspect:
+    - Rust chain add: [d4.rs](/Users/boyu/code/ctb.rs/crates/tblite/src/disp/d4.rs#L1531)
+    - pair-produced `dedcn`: [d4.rs](/Users/boyu/code/ctb.rs/crates/tblite/src/disp/d4.rs#L1024), [d4.rs](/Users/boyu/code/ctb.rs/crates/tblite/src/disp/d4.rs#L1046)
+  - The dominant residual is the SCC D4 pair derivative data that feeds the otherwise-correct `dcndL * dedcn` chain virial.
+  - The identical-`q` probe narrows that further:
+    - Fortran-final `q` replayed into Rust still gives materially different `gwdcn`, `dc6dcn`, `dedcn`, and `chain_sigma`.
+    - Therefore the first open `Fe3O4` divergence is upstream of `dedcn` accumulation and upstream of the chain contraction.
+    - `weight_references` is not the first mismatch. Its loop body matches bundled Fortran, but the `cn` cache it consumes is already different.
+    - `DBG_D4_CACHE` on `Fe3O4`:
+      - Rust: `cn_norm=1.293167895358e1`, `cn1=2.929254287998e0`, `cn2=2.929254287998e0`
+      - Fortran: `cn_norm=1.2931683289836922e1`, `cn1=2.9292545986607927e0`, `cn2=2.9292545986607932e0`
+    - This is not an OpenMP reduction artifact:
+      - Fortran `OMP_NUM_THREADS=1` and `OMP_NUM_THREADS=8` give identical `DBG_D4_CACHE` output on `Fe3O4`.
+    - The first proven implementation mismatch is the D4 covalent-radius conversion on the CN input path:
+      - Rust D4 model construction uses `crates/dftd4/src/model.rs`, which pulls from `crates/mctc/src/data/covalent_full.rs` with a preconverted `1.889726` Angstrom-to-Bohr factor
+      - bundled Fortran D4 uses `tblite/subprojects/dftd4/src/dftd4/data/covrad.f90` with `aatoau`
+    - The `Fe3O4` CN drift is reproducible from that mismatch alone:
+      - standalone reproduction with the active CN formula, exact Fe3O4 geometry, exact translation generator, and Python `math.erf`
+      - precise Fortran-style radii: `cn_norm=1.2931683289836924e1`, `cn1=2.9292545986607950e0`, `cn2=2.9292545986607932e0`
+      - truncated Rust-style radii: `cn_norm=1.2931678953576570e1`, `cn1=2.9292542879978969e0`, `cn2=2.9292542879978973e0`
+      - the truncated-radii values match the current Rust `DBG_D4_CACHE` output to roundoff, and the precise-radii values match Fortran to roundoff
+- Ruled out:
+  - not the explicit `spin.f90` port
+  - not the generic stress accumulator
+  - not the direct D4 chain virial contraction
+  - not the D4 potential / `vat` path
+    - `DBG_D4_POT` drift on `Fe3O4` is only about `1e-7` in `vat_norm`, far below the remaining chain-sigma error scale
+  - not the exceptional-weight fallback theory
+    - the bundled Fortran `dftd4` in this tree uses plain `norm = 1.0_wp / norm` in `weight_references`, not the newer `eps_norm / norm == 0` variant
+    - Rust was reverted back to that local-Fortran behavior, and `Fe3O4` identical-`q` results still did not move
+  - not the `weight_references` loop body
+    - line-by-line comparison of Rust `crates/dftd4/src/model.rs` against bundled Fortran `tblite/subprojects/dftd4/src/dftd4/model.f90` shows matching `norm`, `dnorm`, `gwk`, `dgwk`, `zeta`, and exceptional fallback logic
+  - not the SCF/eigensolver state path
+    - under identical final `q`, Rust still differs from Fortran in D4 derivative-only objects, so the residual is not being injected primarily by SCF-state drift
+
+## Next Targets
+- Done on `2026-03-09`: shared `covalent_full` now uses precise tblite-compatible `aatoau`, and the Fe3O4 parity ladder closed as expected.
+- If a new unrestricted-spin parity issue appears, start from the first mismatching observable again rather than reopening the resolved D4 radius-conversion theory.
 
 ## Simple Amplifier Cases
 - Add these fixtures when debugging the remaining closed-shell drift before going back to `TiO2` / `KMnO4`:
@@ -508,6 +630,8 @@
   - `./scripts/run_parity_tio2_kmno4.sh`
 - D4 parity report:
   - `./scripts/run_d4_parity_tio2_kmno4.sh`
+- Rust-only Fe3O4 SCF timing probe:
+  - `OMP_NUM_THREADS=1 CTB_DEBUG_SCF_TIMING=1 target/debug/parity_properties tests/parity_systems/Fe3O4_magnetite_primitive.poscar --method gfn2 --guess sad --unpaired 4 --spin-polarized`
 - Current cycle-level source-of-truth:
   - state/energy parity against default Fortran solver:
     - `scripts/compare_scf_cycles.py tests/parity_systems/TiO2_rutile.poscar --method gfn2 --guess sad --phase pre_mix --fortran-build-dir tblite/build_debug`

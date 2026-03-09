@@ -235,6 +235,10 @@ pub struct SolvationState {
     pub cm5_charges: Array1<Real>,
     /// Solute-solvent interface charges (for C-PCM)
     pub asc: Option<Array1<Real>>, // Apparent surface charges
+    /// Cached C-PCM surface data for gradient reuse.
+    pub cpcm_surface: Option<cpcm::SurfacePoints>,
+    /// Cached surface potential values for gradient reuse.
+    pub cpcm_potential: Option<Array1<Real>>,
 }
 
 impl SolvationState {
@@ -250,12 +254,23 @@ impl SolvationState {
             surface_areas: Array1::zeros(natoms),
             cm5_charges: Array1::zeros(natoms),
             asc: None,
+            cpcm_surface: None,
+            cpcm_potential: None,
         }
     }
 
     /// Total solvation energy
     pub fn total_energy(&self) -> Real {
         self.energy_elec + self.energy_cds + self.energy_cm5
+    }
+
+    /// Return cached Born radii only after an actual energy evaluation populated them.
+    pub(crate) fn born_radii_if_ready(&self) -> Option<&Array1<Real>> {
+        if !self.born_radii.is_empty() && self.born_radii.iter().all(|radius| *radius > 0.0) {
+            Some(&self.born_radii)
+        } else {
+            None
+        }
     }
 
     /// Reset all energies and intermediate values
@@ -268,6 +283,8 @@ impl SolvationState {
         self.surface_areas.fill(0.0);
         self.cm5_charges.fill(0.0);
         self.asc = None;
+        self.cpcm_surface = None;
+        self.cpcm_potential = None;
     }
 }
 
@@ -306,6 +323,18 @@ pub trait SolvationModel {
         charges: &Array1<Real>,
         charge_derivs: Option<&Array2<Real>>,
     ) -> Result<Array2<Real>>;
+
+    /// Calculate gradients while reusing a previously evaluated solvation state when available.
+    fn gradient_from_state(
+        &self,
+        structure: &Structure,
+        charges: &Array1<Real>,
+        state: &SolvationState,
+        charge_derivs: Option<&Array2<Real>>,
+    ) -> Result<Array2<Real>> {
+        let _ = state;
+        self.gradient(structure, charges, charge_derivs)
+    }
 }
 
 /// Compute the dielectric constant from solvent properties

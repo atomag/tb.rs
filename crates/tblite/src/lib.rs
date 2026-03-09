@@ -44,6 +44,7 @@ pub mod classical;
 
 // Solvation models
 pub mod solvation;
+pub mod spin;
 
 // Additional utilities
 pub mod adjlist;

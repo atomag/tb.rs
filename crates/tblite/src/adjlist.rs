@@ -470,8 +470,9 @@ mod tests {
         trans[[1, 0]] = 0.0;
         trans[[2, 0]] = 0.0;
 
-        let adjlist =
-            AdjacencyList::from_structure_with_cartesian_translations(&structure, &trans, 1.5, false);
+        let adjlist = AdjacencyList::from_structure_with_cartesian_translations(
+            &structure, &trans, 1.5, false,
+        );
 
         assert_eq!(adjlist.num_neighbors(0), 0);
         assert_eq!(adjlist.num_neighbors(1), 1);

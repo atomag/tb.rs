@@ -8,6 +8,10 @@ use ndarray::{Array1, Array2};
 
 pub use algebra_lapack::GeneralizedEigenAlgorithm;
 
+pub struct GeneralizedEigenSolver {
+    inner: algebra_lapack::GeneralizedEigenSolver,
+}
+
 /// Solve A * x = b for x.
 pub fn solve_linear(a: &Array2<Real>, b: &Array1<Real>) -> Result<Array1<Real>> {
     algebra_lapack::solve_linear(a, b).map_err(map_error)
@@ -83,6 +87,22 @@ pub fn solve_generalized_eigenvalue_sygvd(
     overlap: &Array2<Real>,
 ) -> Result<(Array1<Real>, Array2<Real>)> {
     algebra_lapack::solve_generalized_eigenvalue_sygvd(hamiltonian, overlap).map_err(map_error)
+}
+
+impl GeneralizedEigenSolver {
+    pub fn new(n: usize, algorithm: GeneralizedEigenAlgorithm) -> Result<Self> {
+        Ok(Self {
+            inner: algebra_lapack::GeneralizedEigenSolver::new(n, algorithm).map_err(map_error)?,
+        })
+    }
+
+    pub fn solve(
+        &mut self,
+        hamiltonian: &Array2<Real>,
+        overlap: &Array2<Real>,
+    ) -> Result<(Array1<Real>, Array2<Real>)> {
+        self.inner.solve(hamiltonian, overlap).map_err(map_error)
+    }
 }
 
 pub(crate) fn take_last_sygvr_reduced_solution(

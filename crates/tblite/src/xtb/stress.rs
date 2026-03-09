@@ -6,8 +6,7 @@
 
 use crate::basis::BasisSet;
 use crate::xtb::h0::{
-    build_hamiltonian_derivative_context_with_cutoff, CoreHamiltonian,
-    HamiltonianGradientResult,
+    build_hamiltonian_derivative_context_with_cutoff, CoreHamiltonian, HamiltonianGradientResult,
 };
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
@@ -297,8 +296,10 @@ impl ElectronicStressCalculator {
     ) -> Result<HamiltonianGradientResult> {
         let shell_selfenergy = vec![0.0; self.basis.nsh];
         let dsedcn = vec![0.0; self.basis.nsh];
-        let context =
-            build_hamiltonian_derivative_context_with_cutoff(mol, self.basis.realspace_cutoff(None))?;
+        let context = build_hamiltonian_derivative_context_with_cutoff(
+            mol,
+            self.basis.realspace_cutoff(None),
+        )?;
         self.h0.get_hamiltonian_gradient(
             mol,
             &context,

@@ -68,19 +68,21 @@ pub fn apply_fermi_occupation(wfn: &mut Wavefunction, temperature: f64) {
     }
 
     let nspin = wfn
-        .nspin
+        .raw_spin_channels()
         .min(wfn.nel.len())
-        .min(wfn.emo.len())
         .min(wfn.focc.len());
     for ispin in 0..nspin {
-        let occ_factor = if wfn.nspin == 1 { 2.0 } else { 1.0 };
-        let target = wfn.nel[ispin] / occ_factor;
-        let (_, occ, _) = get_fermi_filling(target, temperature, &wfn.emo[ispin]);
+        let emo_spin = if wfn.nspin == 1 { 0 } else { ispin };
+        let Some(emo) = wfn.emo.get(emo_spin) else {
+            continue;
+        };
+        let target = wfn.nel[ispin];
+        let (_, occ, _) = get_fermi_filling(target, temperature, emo);
         let dst = &mut wfn.focc[ispin];
         dst.fill(0.0);
         let ncopy = dst.len().min(occ.len());
         for i in 0..ncopy {
-            dst[i] = occ_factor * occ[i];
+            dst[i] = occ[i];
         }
     }
 }
@@ -260,6 +262,26 @@ mod tests {
         assert!((wfn.focc[0].sum() - 1.0).abs() < 1e-8);
         assert!(wfn.focc[0][0] > 0.999);
         assert!(wfn.focc[1].iter().all(|&x| x.abs() < 1e-12));
+    }
+
+    #[test]
+    fn test_apply_fermi_occupation_rhf_writes_two_raw_channels() {
+        let structure = Structure::new(
+            vec![Element::from_symbol("He").unwrap()],
+            vec![Point3::new(0.0, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        wfn.initialize_occupation(2, 1);
+        wfn.emo[0] = Array1::from(vec![-0.5, 0.2]);
+
+        apply_fermi_occupation(&mut wfn, 0.01);
+
+        assert_eq!(wfn.focc.len(), 2);
+        assert!((wfn.focc[0].sum() - 1.0).abs() < 1e-8);
+        assert!((wfn.focc[1].sum() - 1.0).abs() < 1e-8);
+        assert_eq!(wfn.focc[0], wfn.focc[1]);
     }
 
     #[test]

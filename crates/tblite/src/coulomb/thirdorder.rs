@@ -133,6 +133,58 @@ impl ThirdOrderInteraction {
         }
     }
 
+    /// Compute the total third-order energy without allocating per-atom storage.
+    pub fn total_energy(&self, wfn: &Wavefunction, structure: &Structure) -> f64 {
+        const ISPIN: usize = 0;
+        if self.shell_resolved {
+            let Some(qsh) = wfn.qsh.get(ISPIN) else {
+                return 0.0;
+            };
+            let nat = structure
+                .natoms
+                .min(self.ish_at.len())
+                .min(self.nsh_at.len());
+            let mut total = 0.0;
+            for iat in 0..nat {
+                let izp = structure.elements[iat].atomic_number() as usize - 1;
+                let Some(derivs) = self.hubbard_derivs.get(izp) else {
+                    continue;
+                };
+                let ii = self.ish_at[iat];
+                if ii >= qsh.len() {
+                    continue;
+                }
+                for ish in 0..self.nsh_at[iat] {
+                    let sh = ii + ish;
+                    if sh >= qsh.len() || ish >= derivs.len() {
+                        continue;
+                    }
+                    let q = qsh[sh];
+                    total += q.powi(3) * derivs[ish] / 3.0;
+                }
+            }
+            return total;
+        }
+
+        let Some(qat) = wfn.qat.get(ISPIN) else {
+            return 0.0;
+        };
+        let nat = structure.natoms.min(qat.len());
+        let mut total = 0.0;
+        for iat in 0..nat {
+            let izp = structure.elements[iat].atomic_number() as usize - 1;
+            let Some(derivs) = self.hubbard_derivs.get(izp) else {
+                continue;
+            };
+            let Some(&gamma) = derivs.first() else {
+                continue;
+            };
+            let q = qat[iat];
+            total += q.powi(3) * gamma / 3.0;
+        }
+        total
+    }
+
     /// Compute charge dependent potential shift from third-order interaction
     pub fn potential(&self, wfn: &Wavefunction, structure: &Structure, pot: &mut Potential) {
         const ISPIN: usize = 0;

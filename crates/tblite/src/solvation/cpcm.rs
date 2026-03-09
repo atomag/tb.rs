@@ -68,7 +68,7 @@ use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
 
-use super::gradient::{calculate_born_radii_derivatives, coulomb_derivative, BornRadiiDerivatives};
+use super::gradient::coulomb_derivative;
 
 type GridPoint = [Real; 3];
 
@@ -318,6 +318,62 @@ impl CpcmModel {
             atom_indices: atom_indices_array,
             radii: radii_array,
         })
+    }
+
+    fn populate_state(
+        &self,
+        structure: &Structure,
+        charges: &Array1<Real>,
+        state: &mut SolvationState,
+    ) -> Result<()> {
+        let born_calculator = self.born_calculator.as_ref().ok_or_else(|| {
+            Error::InvalidInput(
+                "Born radii calculator not initialized. Call initialize_born() first.".to_string(),
+            )
+        })?;
+        let born_radii = born_calculator.calculate(structure, Some(charges))?;
+        state.born_radii = born_radii.clone();
+
+        let surface = self.generate_surface_points(structure, &born_radii)?;
+        for atom_idx in 0..structure.natoms {
+            let mask = surface
+                .atom_indices
+                .mapv(|index| if index == atom_idx { 1.0 } else { 0.0 });
+            let area = surface
+                .areas
+                .iter()
+                .zip(mask.iter())
+                .map(|(surface_area, include)| surface_area * include)
+                .sum::<Real>();
+            state.surface_areas[atom_idx] = area;
+        }
+
+        if surface.positions.nrows() == 0 {
+            return Ok(());
+        }
+
+        let a_matrix = self.build_interaction_matrix(&surface, self.parameters.epsilon)?;
+        let potential = self.calculate_potential(&surface, charges, structure);
+        let pol_charges = self.solve_polarization_charges(
+            &a_matrix,
+            &potential,
+            self.parameters.tolerance,
+            self.parameters.max_iter,
+        )?;
+
+        let energy = potential
+            .iter()
+            .zip(pol_charges.iter())
+            .map(|(potential_value, apparent_charge)| 0.5 * potential_value * apparent_charge)
+            .sum();
+
+        state.energy_elec = energy;
+        state.energy = energy;
+        state.asc = Some(pol_charges);
+        state.cpcm_surface = Some(surface);
+        state.cpcm_potential = Some(potential);
+
+        Ok(())
     }
 
     /// Check if a surface point is buried by other atoms
@@ -650,69 +706,8 @@ impl SolvationModel for CpcmModel {
     }
 
     fn calculate(&self, structure: &Structure, charges: &Array1<Real>) -> Result<SolvationState> {
-        // Initialize state
         let mut state = SolvationState::new(structure.natoms, self.parameters.solvent.clone());
-
-        // Step 1: Calculate Born radii
-        let born_calculator = self.born_calculator.as_ref().ok_or_else(|| {
-            Error::InvalidInput(
-                "Born radii calculator not initialized. Call initialize_born() first.".to_string(),
-            )
-        })?;
-        let born_radii = born_calculator.calculate(structure, Some(charges))?;
-        state.born_radii = born_radii.clone();
-
-        // Step 2: Generate surface points
-        let surface = self.generate_surface_points(structure, &born_radii)?;
-
-        // Calculate atomic surface areas
-        for atom_idx in 0..structure.natoms {
-            let mask = surface
-                .atom_indices
-                .mapv(|x| if x == atom_idx { 1.0 } else { 0.0 });
-            let area = surface
-                .areas
-                .iter()
-                .zip(mask.iter())
-                .map(|(a, m)| a * m)
-                .sum::<Real>();
-            state.surface_areas[atom_idx] = area;
-        }
-
-        if surface.positions.nrows() == 0 {
-            return Ok(state);
-        }
-
-        // Step 3: Build interaction matrix
-        let a_matrix = self.build_interaction_matrix(&surface, self.parameters.epsilon)?;
-
-        // Step 4: Calculate potential at surface points
-        let potential = self.calculate_potential(&surface, charges, structure);
-
-        // Step 5: Solve for polarization charges
-        let pol_charges = self.solve_polarization_charges(
-            &a_matrix,
-            &potential,
-            self.parameters.tolerance,
-            self.parameters.max_iter,
-        )?;
-
-        // Store apparent surface charges for potential use in SCF
-        state.asc = Some(pol_charges.clone());
-
-        // Step 6: Calculate solvation energy
-        // G = 0.5 * sum(q_i * V_i) where q_i are polarization charges and V_i is potential
-        // This accounts for the interaction between the solute charges and the continuum
-        let mut energy = 0.0;
-        for i in 0..potential.len() {
-            energy += 0.5 * pol_charges[i] * potential[i];
-        }
-
-        // Convert from atomic units (electrostatic) to Hartree if needed
-        // The factor 1.0/4piepsilon0 = 1.0 in atomic units
-        state.energy_elec = energy;
-        state.energy = energy;
-
+        self.populate_state(structure, charges, &mut state)?;
         Ok(state)
     }
 
@@ -720,6 +715,17 @@ impl SolvationModel for CpcmModel {
         &self,
         structure: &Structure,
         charges: &Array1<Real>,
+        _charge_derivs: Option<&Array2<Real>>,
+    ) -> Result<Array2<Real>> {
+        let state = self.calculate(structure, charges)?;
+        self.gradient_from_state(structure, charges, &state, None)
+    }
+
+    fn gradient_from_state(
+        &self,
+        structure: &Structure,
+        charges: &Array1<Real>,
+        state: &SolvationState,
         _charge_derivs: Option<&Array2<Real>>,
     ) -> Result<Array2<Real>> {
         let natoms = structure.natoms;
@@ -731,36 +737,57 @@ impl SolvationModel for CpcmModel {
                 "Born radii calculator not initialized. Call initialize_born() first.".to_string(),
             )
         })?;
-        let (born_radii, born_radii_deriv_array) =
-            born_calculator.calculate_with_gradient(structure)?;
+        let born_radii_storage;
+        let born_radii = if let Some(cached_radii) = state.born_radii_if_ready() {
+            cached_radii
+        } else {
+            born_radii_storage = born_calculator.calculate(structure, Some(charges))?;
+            &born_radii_storage
+        };
 
         // Step 2: Generate surface points
-        let surface = self.generate_surface_points(structure, &born_radii)?;
+        let surface_storage;
+        let surface = if let Some(cached_surface) = state.cpcm_surface.as_ref() {
+            cached_surface
+        } else {
+            surface_storage = self.generate_surface_points(structure, born_radii)?;
+            &surface_storage
+        };
 
         if surface.npoints() == 0 {
             return Ok(gradient);
         }
 
         // Step 3: Calculate potential at surface points
-        let potential = self.calculate_potential(&surface, charges, structure);
-
-        // Step 4: Build interaction matrix
-        let a_matrix = self.build_interaction_matrix(&surface, self.parameters.epsilon)?;
-
-        // Step 5: Solve for polarization charges
-        let pol_charges = self.solve_polarization_charges(
-            &a_matrix,
-            &potential,
-            self.parameters.tolerance,
-            self.parameters.max_iter,
-        )?;
+        let potential_storage;
+        let potential = if let Some(cached_potential) = state.cpcm_potential.as_ref() {
+            cached_potential
+        } else {
+            potential_storage = self.calculate_potential(surface, charges, structure);
+            &potential_storage
+        };
+        let pol_charges_storage;
+        let pol_charges = if let Some(cached_asc) = state.asc.as_ref() {
+            cached_asc
+        } else {
+            pol_charges_storage = {
+                let a_matrix = self.build_interaction_matrix(surface, self.parameters.epsilon)?;
+                self.solve_polarization_charges(
+                    &a_matrix,
+                    potential,
+                    self.parameters.tolerance,
+                    self.parameters.max_iter,
+                )?
+            };
+            &pol_charges_storage
+        };
 
         // Step 6: Calculate gradient from polarization charge-potential interaction
         // G = 0.5 * sum_i q_i * V_i
         // dG/dR = 0.5 * [sum_i q_i * dV_i/dR + sum_i dq_i/dR * V_i]
 
         // Calculate potential derivatives
-        let pot_derivs = self.potential_derivatives(&surface, charges, structure)?;
+        let pot_derivs = self.potential_derivatives(surface, charges, structure)?;
 
         // Contribution: sum_i q_i * dV_i/dR
         for k in 0..natoms {

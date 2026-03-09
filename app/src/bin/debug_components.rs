@@ -1,6 +1,6 @@
 use mctc::io::{read_structure, CoordinateUnit};
+use tblite::container::ContainerCache;
 use tblite::context::Context;
-use tblite::disp::r#type::DispersionType;
 use tblite::repulsion::r#type::RepulsionType;
 use tblite::wavefunction::Wavefunction;
 use tblite::xtb::calculator::XtbCalculator;
@@ -14,11 +14,17 @@ fn main() {
     let path = std::path::Path::new(&args[1]);
     let structure = read_structure(path, None, CoordinateUnit::Angstrom).expect("read structure");
     let calc = XtbCalculator::new_gfn2(&structure).expect("new_gfn2");
+    let mut cache = ContainerCache::new();
 
     let rep = calc.repulsion.get_energy(&structure);
     let disp = calc
         .dispersion
-        .get_energy(&Context::default(), &structure, &Wavefunction::default())
+        .get_energy(
+            &Context::default(),
+            &structure,
+            &mut cache,
+            &Wavefunction::default(),
+        )
         .expect("dispersion");
     let hal = calc
         .halogen

@@ -1,3 +1,4 @@
+use super::r#type::Wavefunction;
 use mctc::io::Element;
 use ndarray::Array1;
 
@@ -10,57 +11,37 @@ pub fn get_occupation(
     nuhf: f64,    // Number of unpaired electrons
     nspin: usize, // Number of spin channels
 ) -> (Vec<f64>, Vec<Array1<f64>>) {
-    let mut nel = Vec::with_capacity(nspin);
-    let mut focc = Vec::with_capacity(nspin);
+    let raw_spin_channels = nspin.max(2);
+    let mut focc = Vec::with_capacity(raw_spin_channels);
+    let [alpha, beta] = Wavefunction::alpha_beta_electrons(nocc, nuhf);
+    let nel = vec![alpha, beta];
 
-    if nspin == 1 {
-        nel.push(nocc);
-        let mut occ = Array1::zeros(nao);
+    let mut alpha_occ = Array1::zeros(nao);
+    let mut beta_occ = Array1::zeros(nao);
 
-        let n_occ_orbs = (nocc / 2.0) as usize;
-        for i in 0..n_occ_orbs {
-            occ[i] = 2.0;
-        }
+    let n_alpha = alpha as usize;
+    let n_beta = beta as usize;
 
-        let remainder = nocc - (n_occ_orbs * 2) as f64;
-        if remainder > 0.0 && n_occ_orbs < nao {
-            occ[n_occ_orbs] = remainder;
-        }
-
-        focc.push(occ);
-    } else {
-        let alpha = (nocc + nuhf) / 2.0;
-        let beta = (nocc - nuhf) / 2.0;
-        nel.push(alpha);
-        nel.push(beta);
-
-        let mut alpha_occ = Array1::zeros(nao);
-        let mut beta_occ = Array1::zeros(nao);
-
-        let n_alpha = alpha as usize;
-        let n_beta = beta as usize;
-
-        for i in 0..n_alpha {
-            alpha_occ[i] = 1.0;
-        }
-
-        for i in 0..n_beta {
-            beta_occ[i] = 1.0;
-        }
-
-        let alpha_rem = alpha - n_alpha as f64;
-        if alpha_rem > 0.0 && n_alpha < nao {
-            alpha_occ[n_alpha] = alpha_rem;
-        }
-
-        let beta_rem = beta - n_beta as f64;
-        if beta_rem > 0.0 && n_beta < nao {
-            beta_occ[n_beta] = beta_rem;
-        }
-
-        focc.push(alpha_occ);
-        focc.push(beta_occ);
+    for i in 0..n_alpha.min(nao) {
+        alpha_occ[i] = 1.0;
     }
+
+    for i in 0..n_beta.min(nao) {
+        beta_occ[i] = 1.0;
+    }
+
+    let alpha_rem = alpha - n_alpha as f64;
+    if alpha_rem > 0.0 && n_alpha < nao {
+        alpha_occ[n_alpha] = alpha_rem;
+    }
+
+    let beta_rem = beta - n_beta as f64;
+    if beta_rem > 0.0 && n_beta < nao {
+        beta_occ[n_beta] = beta_rem;
+    }
+
+    focc.push(alpha_occ);
+    focc.push(beta_occ);
 
     (nel, focc)
 }

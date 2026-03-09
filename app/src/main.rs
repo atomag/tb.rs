@@ -12,9 +12,10 @@ use std::path::PathBuf;
 use anyhow::{anyhow, Context, Result};
 use mctc::env::Real;
 use mctc::io::{read_structure, write_structure, CoordinateUnit, PeriodicBoundary, Structure};
-use tblite::calculator::{Calculator, CalculatorBuilder};
+use tblite::calculator::Calculator;
 use tblite::scf::iterator::InitialGuess;
 use tblite::wavefunction::Wavefunction;
+use tblite::xtb::calculator::XtbCalculator;
 use tblite::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
 
 /// ctb.rs - Extended Tight-Binding Quantum Chemistry
@@ -47,6 +48,10 @@ enum Commands {
         /// Number of unpaired electrons
         #[arg(short = 'U', long, default_value = "0")]
         unpaired: usize,
+
+        /// Use the spin-polarized xTB Hamiltonian
+        #[arg(long)]
+        spin_polarized: bool,
 
         /// Accuracy level
         #[arg(short, long, value_enum, default_value = "normal")]
@@ -190,6 +195,7 @@ fn run() -> Result<()> {
             method,
             charge,
             unpaired,
+            spin_polarized,
             accuracy,
             guess,
             output,
@@ -198,7 +204,7 @@ fn run() -> Result<()> {
             let mut structure = read_structure(&input, None, CoordinateUnit::Angstrom)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
             apply_electronic_state(&mut structure, charge, unpaired);
-            let calculator = build_calculator(method, &structure)?;
+            let calculator = build_calculator(method, &structure, spin_polarized)?;
             let mut settings = accuracy_settings(accuracy);
             settings.initial_guess = Some(map_initial_guess(guess));
             let result = run_singlepoint(calculator.as_ref(), &structure, false, &settings)?;
@@ -223,7 +229,7 @@ fn run() -> Result<()> {
                     "geometry optimization is only implemented for non-periodic systems"
                 ));
             }
-            let calculator = build_calculator(method, &structure)?;
+            let calculator = build_calculator(method, &structure, false)?;
             optimize_geometry(calculator.as_ref(), &mut structure, max_cycles, tolerance)?;
             if let Some(out) = output {
                 write_structure(&out, &structure, None, CoordinateUnit::Angstrom)?;
@@ -244,7 +250,7 @@ fn run() -> Result<()> {
                     "frequency workflow is only implemented for non-periodic systems"
                 ));
             }
-            let calculator = build_calculator(method, &structure)?;
+            let calculator = build_calculator(method, &structure, false)?;
             let hessian = finite_difference_hessian(calculator.as_ref(), &structure, step_size)?;
             print_hessian_summary(&hessian);
             if let Some(out) = output {
@@ -268,7 +274,7 @@ fn run() -> Result<()> {
                     "MD is currently implemented only for non-periodic systems"
                 ));
             }
-            let calculator = build_calculator(method, &structure)?;
+            let calculator = build_calculator(method, &structure, false)?;
             run_molecular_dynamics(
                 calculator.as_ref(),
                 &mut structure,
@@ -288,14 +294,42 @@ fn apply_electronic_state(structure: &mut Structure, charge: i32, unpaired: usiz
     structure.num_unpaired = unpaired;
 }
 
-fn build_calculator(method: Method, structure: &Structure) -> Result<Box<dyn Calculator>> {
+fn build_calculator(
+    method: Method,
+    structure: &Structure,
+    spin_polarized: bool,
+) -> Result<Box<dyn Calculator>> {
     match method {
-        Method::Gfn2 => CalculatorBuilder::gfn2(structure)
-            .map_err(|err| anyhow!("failed to build GFN2-xTB calculator: {err}")),
-        Method::Gfn1 => CalculatorBuilder::gfn1(structure)
-            .map_err(|err| anyhow!("failed to build GFN1-xTB calculator: {err}")),
-        Method::Ipea1 => CalculatorBuilder::ipea1(structure)
-            .map_err(|err| anyhow!("failed to build IPEA1-xTB calculator: {err}")),
+        Method::Gfn2 => {
+            let calc = XtbCalculator::new_gfn2(structure)
+                .map_err(|err| anyhow!("failed to build GFN2-xTB calculator: {err}"))?;
+            let calc = if spin_polarized {
+                calc.with_spin_polarization(structure)
+            } else {
+                calc
+            };
+            Ok(Box::new(calc))
+        }
+        Method::Gfn1 => {
+            let calc = XtbCalculator::new_gfn1(structure)
+                .map_err(|err| anyhow!("failed to build GFN1-xTB calculator: {err}"))?;
+            let calc = if spin_polarized {
+                calc.with_spin_polarization(structure)
+            } else {
+                calc
+            };
+            Ok(Box::new(calc))
+        }
+        Method::Ipea1 => {
+            let calc = XtbCalculator::new_ipea1(structure)
+                .map_err(|err| anyhow!("failed to build IPEA1-xTB calculator: {err}"))?;
+            let calc = if spin_polarized {
+                calc.with_spin_polarization(structure)
+            } else {
+                calc
+            };
+            Ok(Box::new(calc))
+        }
     }
 }
 

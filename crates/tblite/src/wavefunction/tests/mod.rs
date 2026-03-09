@@ -33,7 +33,10 @@ fn test_wavefunction_initialization() {
     wfn.initialize_occupation(10, 1); // 10 electrons, RHF
     assert_eq!(wfn.nocc, 10.0);
     assert_eq!(wfn.nspin, 1);
-    assert!((wfn.nel[0] - 10.0).abs() < 1e-10);
+    assert_eq!(wfn.nel.len(), 2);
+    assert!((wfn.nel[0] - 5.0).abs() < 1e-10);
+    assert!((wfn.nel[1] - 5.0).abs() < 1e-10);
+    assert_eq!(wfn.focc.len(), 2);
 
     // Test initial density matrix is zero
     assert!(wfn.density[0].sum() < 1e-10);
@@ -46,10 +49,13 @@ fn test_wavefunction_initialization() {
 fn test_occupation_numbers() {
     // Test occupation numbers for 10 electrons, RHF
     let (nel, focc) = get_occupation(10, 10.0, 0.0, 1);
-    assert_eq!(nel.len(), 1);
-    assert!((nel[0] - 10.0).abs() < 1e-10);
-    assert_eq!(focc.len(), 1);
-    assert!(focc[0].iter().sum::<f64>() - 10.0 < 1e-10);
+    assert_eq!(nel.len(), 2);
+    assert!((nel[0] - 5.0).abs() < 1e-10);
+    assert!((nel[1] - 5.0).abs() < 1e-10);
+    assert_eq!(focc.len(), 2);
+    assert!((focc[0].iter().sum::<f64>() - 5.0).abs() < 1e-10);
+    assert!((focc[1].iter().sum::<f64>() - 5.0).abs() < 1e-10);
+    assert_eq!(focc[0], focc[1]);
 
     // Test occupation numbers for 10 electrons, UHF with 2 unpaired electrons
     let (nel, focc) = get_occupation(10, 10.0, 2.0, 2);
@@ -59,6 +65,28 @@ fn test_occupation_numbers() {
 
     let total = focc[0].iter().sum::<f64>() + focc[1].iter().sum::<f64>();
     assert!((total - 10.0).abs() < 1e-10);
+}
+
+#[test]
+fn test_rhf_density_uses_spin_sum_of_raw_occupations() {
+    let structure = Structure::new(
+        vec![Element::from_symbol("He").unwrap()],
+        vec![Point3::new(0.0, 0.0, 0.0)],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(2, 1);
+    wfn.coeff[0] = Array2::eye(basis.nao());
+    wfn.focc[0][0] = 1.0;
+    wfn.focc[1][0] = 1.0;
+    wfn.emo[0][0] = -0.5;
+
+    wfn.update_density();
+    wfn.update_energy_weighted_density();
+
+    assert!((wfn.density[0][[0, 0]] - 2.0).abs() < 1.0e-12);
+    assert!((wfn.xmat[0][[0, 0]] + 1.0).abs() < 1.0e-12);
 }
 
 #[test]
@@ -243,16 +271,31 @@ fn test_molecular_moment_helpers() {
 #[test]
 fn test_save_wavefunction_json_restart_roundtrip() {
     let structure = Structure::new(
-        vec![Element::from_symbol("H").unwrap()],
+        vec![Element::from_symbol("He").unwrap()],
         vec![[0.0, 0.0, 0.0].into()],
     )
     .unwrap();
     let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let nao = basis.nao();
     let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
     wfn.initialize_occupation(structure.nelectrons(), 1);
-    wfn.coeff[0] = Array2::eye(basis.nao());
-    wfn.emo[0] = Array1::from(vec![-0.7]);
-    wfn.focc[0] = Array1::from(vec![1.0]);
+    wfn.kt = 0.01;
+    wfn.n0at = vec![2.0];
+    wfn.n0sh = vec![1.0; basis.nsh()];
+    wfn.density[0] = Array2::<f64>::zeros((nao, nao));
+    wfn.density[0][[0, 0]] = 2.0;
+    wfn.coeff[0] = Array2::eye(nao);
+    let mut emo = Array1::zeros(nao);
+    emo[0] = -0.7;
+    wfn.emo[0] = emo;
+    let mut alpha = Array1::zeros(nao);
+    alpha[0] = 1.0;
+    wfn.focc[0] = alpha.clone();
+    wfn.focc[1] = alpha;
+    wfn.qat[0] = Array1::from(vec![0.0]);
+    wfn.qsh[0] = Array1::from(vec![0.0; basis.nsh()]);
+    wfn.dpat[0] = Array2::zeros((3, structure.natoms));
+    wfn.qpat[0] = Array2::zeros((6, structure.natoms));
 
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -265,16 +308,33 @@ fn test_save_wavefunction_json_restart_roundtrip() {
     let _ = fs::remove_file(&path);
 
     let restart: RestartData = serde_json::from_str(&payload).unwrap();
-    assert_eq!(restart.nat, 1);
-    assert_eq!(restart.n_ao, basis.nao());
-    assert_eq!(restart.n_mo, basis.nao());
-    assert_eq!(restart.elements, vec![1]);
-    assert_eq!(restart.orbital_energies, vec![-0.7]);
-    assert_eq!(restart.occupation_numbers, vec![1.0]);
+    assert!((restart.kt - 0.01).abs() < 1.0e-12);
+    assert_eq!(restart.nel, vec![1.0, 1.0]);
+    assert_eq!(restart.n0at, vec![2.0]);
+    assert_eq!(restart.n0sh, vec![1.0; basis.nsh()]);
+    let mut expected_mo_energies = vec![0.0; nao];
+    expected_mo_energies[0] = -0.7;
+    let mut expected_raw_occ = vec![0.0; nao];
+    expected_raw_occ[0] = 1.0;
+    let mut expected_density = vec![vec![0.0; nao]; nao];
+    expected_density[0][0] = 2.0;
+    assert_eq!(restart.emo, vec![expected_mo_energies]);
     assert_eq!(
-        restart.unflatten_coefficients(),
-        Array2::<f64>::eye(basis.nao())
+        restart.focc,
+        vec![expected_raw_occ.clone(), expected_raw_occ.clone()]
     );
+    assert_eq!(restart.density, vec![expected_density]);
+
+    let loaded = restart.to_wavefunction(&basis, &structure).unwrap();
+    assert_eq!(loaded.nspin, 1);
+    assert_eq!(loaded.focc.len(), 2);
+    assert_eq!(loaded.focc[0], Array1::from(expected_raw_occ.clone()));
+    assert_eq!(loaded.focc[1], Array1::from(expected_raw_occ));
+    assert_eq!(loaded.density[0], {
+        let mut density = Array2::<f64>::zeros((nao, nao));
+        density[[0, 0]] = 2.0;
+        density
+    });
 }
 
 #[test]
@@ -286,33 +346,34 @@ fn test_load_restart_npz_compatible_keys() {
     let path = std::env::temp_dir().join(format!("tblite_restart_npz_compat_{}.npz", unique));
 
     let payload = serde_json::json!({
-        "vec": [[1.0], [0.0]],
-        "emo": [-0.5, 0.4],
-        "focc": [2.0, 0.0],
-        "nel": 2,
-        "nao": 1,
-        "nmo": 2,
-        "nat": 1,
-        "at": [1]
+        "tblite0_kt": [0.0],
+        "tblite0_nel": [1.0, 1.0],
+        "tblite0_n0at": [1.0],
+        "tblite0_n0sh": [1.0],
+        "tblite0_density": [[[2.0]]],
+        "tblite0_coeff": [[[1.0]]],
+        "tblite0_emo": [[-0.5]],
+        "tblite0_focc": [[1.0], [1.0]],
+        "tblite0_qat": [[0.0]],
+        "tblite0_qsh": [[0.0]],
+        "tblite0_dpat": [[[0.0], [0.0], [0.0]]],
+        "tblite0_qpat": [[[0.0], [0.0], [0.0], [0.0], [0.0], [0.0]]]
     });
     fs::write(&path, serde_json::to_string_pretty(&payload).unwrap()).unwrap();
 
     let restart = load_restart_data(&path).unwrap();
     let _ = fs::remove_file(&path);
 
-    assert_eq!(restart.nat, 1);
-    assert_eq!(restart.elements, vec![1]);
-    assert_eq!(restart.n_electrons, 2);
-    assert_eq!(restart.n_ao, 1);
-    assert_eq!(restart.n_mo, 2);
-    assert_eq!(restart.orbital_energies, vec![-0.5, 0.4]);
-    assert_eq!(restart.occupation_numbers, vec![2.0, 0.0]);
+    assert_eq!(restart.nel, vec![1.0, 1.0]);
+    assert_eq!(restart.emo, vec![vec![-0.5]]);
+    assert_eq!(restart.focc, vec![vec![1.0], vec![1.0]]);
+    assert_eq!(restart.density, vec![vec![vec![2.0]]]);
 }
 
 #[test]
 fn test_save_wavefunction_npz_json_keyset() {
     let structure = Structure::new(
-        vec![Element::from_symbol("H").unwrap()],
+        vec![Element::from_symbol("He").unwrap()],
         vec![[0.0, 0.0, 0.0].into()],
     )
     .unwrap();
@@ -322,6 +383,7 @@ fn test_save_wavefunction_npz_json_keyset() {
     wfn.coeff[0] = Array2::eye(basis.nao());
     wfn.emo[0] = Array1::from(vec![-0.7]);
     wfn.focc[0] = Array1::from(vec![1.0]);
+    wfn.focc[1] = Array1::from(vec![1.0]);
 
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -334,14 +396,18 @@ fn test_save_wavefunction_npz_json_keyset() {
     let _ = fs::remove_file(&path);
     let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
 
-    assert!(value.get("vec").is_some());
-    assert!(value.get("emo").is_some());
-    assert!(value.get("focc").is_some());
-    assert!(value.get("nel").is_some());
-    assert!(value.get("nao").is_some());
-    assert!(value.get("nmo").is_some());
-    assert!(value.get("nat").is_some());
-    assert!(value.get("at").is_some());
+    assert!(value.get("tblite0_kt").is_some());
+    assert!(value.get("tblite0_nel").is_some());
+    assert!(value.get("tblite0_n0at").is_some());
+    assert!(value.get("tblite0_n0sh").is_some());
+    assert!(value.get("tblite0_density").is_some());
+    assert!(value.get("tblite0_coeff").is_some());
+    assert!(value.get("tblite0_emo").is_some());
+    assert!(value.get("tblite0_focc").is_some());
+    assert!(value.get("tblite0_qat").is_some());
+    assert!(value.get("tblite0_qsh").is_some());
+    assert!(value.get("tblite0_dpat").is_some());
+    assert!(value.get("tblite0_qpat").is_some());
 }
 
 #[test]

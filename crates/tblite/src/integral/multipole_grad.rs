@@ -644,10 +644,20 @@ mod tests {
         let h = 1e-5;
         let vec_plus = [vec[0] + h, vec[1], vec[2]];
         let vec_minus = [vec[0] - h, vec[1], vec[2]];
-        let (s_plus, d_plus, q_plus, _, _, _, _, _) =
-            multipole_grad_cgto(&cgto_s, &cgto_d, vec_plus[0] * vec_plus[0] + vec_plus[1] * vec_plus[1] + vec_plus[2] * vec_plus[2], &vec_plus, intcut);
-        let (s_minus, d_minus, q_minus, _, _, _, _, _) =
-            multipole_grad_cgto(&cgto_s, &cgto_d, vec_minus[0] * vec_minus[0] + vec_minus[1] * vec_minus[1] + vec_minus[2] * vec_minus[2], &vec_minus, intcut);
+        let (s_plus, d_plus, q_plus, _, _, _, _, _) = multipole_grad_cgto(
+            &cgto_s,
+            &cgto_d,
+            vec_plus[0] * vec_plus[0] + vec_plus[1] * vec_plus[1] + vec_plus[2] * vec_plus[2],
+            &vec_plus,
+            intcut,
+        );
+        let (s_minus, d_minus, q_minus, _, _, _, _, _) = multipole_grad_cgto(
+            &cgto_s,
+            &cgto_d,
+            vec_minus[0] * vec_minus[0] + vec_minus[1] * vec_minus[1] + vec_minus[2] * vec_minus[2],
+            &vec_minus,
+            intcut,
+        );
 
         let fd_s = (s_plus[[0, 0]] - s_minus[[0, 0]]) / (2.0 * h);
         let fd_d = (d_plus[0][[0, 0]] - d_minus[0][[0, 0]]) / (2.0 * h);

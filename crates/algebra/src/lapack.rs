@@ -22,6 +22,12 @@ pub enum GeneralizedEigenAlgorithm {
     Sygvd,
 }
 
+/// Reusable generalized-eigen solver workspace.
+pub struct GeneralizedEigenSolver {
+    algorithm: GeneralizedEigenAlgorithm,
+    solver: sygvr::SygvrSolver,
+}
+
 #[derive(Clone)]
 struct SygvrDebugState {
     reduced_matrix: Array2<Real>,
@@ -488,16 +494,8 @@ pub fn solve_generalized_eigenvalue_with_algorithm(
     overlap: &Array2<Real>,
     algorithm: GeneralizedEigenAlgorithm,
 ) -> Result<(Array1<Real>, Array2<Real>)> {
-    match algorithm {
-        GeneralizedEigenAlgorithm::Sygvr => {
-            let mut solver = sygvr::SygvrSolver::new(hamiltonian.nrows())?;
-            solver.solve(hamiltonian, overlap)
-        }
-        GeneralizedEigenAlgorithm::Sygvd => {
-            let mut solver = sygvr::SygvrSolver::new(hamiltonian.nrows())?;
-            solver.solve(hamiltonian, overlap)
-        }
-    }
+    let mut solver = GeneralizedEigenSolver::new(hamiltonian.nrows(), algorithm)?;
+    solver.solve(hamiltonian, overlap)
 }
 
 /// Explicit `sygvr`-style generalized solver.
@@ -522,6 +520,29 @@ pub fn solve_generalized_eigenvalue_sygvd(
         overlap,
         GeneralizedEigenAlgorithm::Sygvd,
     )
+}
+
+impl GeneralizedEigenSolver {
+    /// Create a reusable generalized-eigen solver workspace.
+    pub fn new(n: usize, algorithm: GeneralizedEigenAlgorithm) -> Result<Self> {
+        Ok(Self {
+            algorithm,
+            solver: sygvr::SygvrSolver::new(n)?,
+        })
+    }
+
+    /// Solve `H C = S C E` using the configured workspace.
+    pub fn solve(
+        &mut self,
+        hamiltonian: &Array2<Real>,
+        overlap: &Array2<Real>,
+    ) -> Result<(Array1<Real>, Array2<Real>)> {
+        match self.algorithm {
+            GeneralizedEigenAlgorithm::Sygvr | GeneralizedEigenAlgorithm::Sygvd => {
+                self.solver.solve(hamiltonian, overlap)
+            }
+        }
+    }
 }
 
 /// Wrapper for generalized symmetric eigenvalues only.

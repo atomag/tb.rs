@@ -4,6 +4,9 @@ use anyhow::{anyhow, Context, Result};
 use clap::{Parser, ValueEnum};
 use mctc::env::Real;
 use mctc::io::{read_structure, CoordinateUnit, Structure};
+use ndarray::{Array1, Array2};
+use tblite::container::ContainerCache;
+use tblite::disp::d4::{D4DebugState, D4Dispersion};
 use tblite::scf::iterator::InitialGuess;
 use tblite::wavefunction::{get_molecular_dipole_moment, Wavefunction};
 use tblite::xtb::calculator::XtbCalculator;
@@ -24,8 +27,17 @@ struct Cli {
     #[arg(short = 'U', long, default_value = "0")]
     unpaired: usize,
 
+    #[arg(long)]
+    spin_polarized: bool,
+
     #[arg(long, value_enum, default_value = "sad")]
     guess: Guess,
+
+    #[arg(long)]
+    dump_d4_state: bool,
+
+    #[arg(long, value_name = "FILE")]
+    d4_override_q_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -55,7 +67,14 @@ fn run() -> Result<()> {
     apply_electronic_state(&mut structure, cli.charge, cli.unpaired);
 
     let calc = match cli.method {
-        Method::Gfn2 => XtbCalculator::new_gfn2(&structure)?,
+        Method::Gfn2 => {
+            let calc = XtbCalculator::new_gfn2(&structure)?;
+            if cli.spin_polarized {
+                calc.with_spin_polarization(&structure)
+            } else {
+                calc
+            }
+        }
     };
 
     let mut wfn = Wavefunction::new(&calc.basis, &structure)?;
@@ -74,6 +93,14 @@ fn run() -> Result<()> {
     print_matrix("gradient", result.gradient.as_ref())?;
     print_matrix("stress", result.stress.as_ref())?;
     print_final_state(&structure, &wfn)?;
+    if cli.dump_d4_state {
+        print_d4_state(
+            &structure,
+            cli.method,
+            &wfn,
+            cli.d4_override_q_file.as_ref(),
+        )?;
+    }
 
     Ok(())
 }
@@ -204,6 +231,113 @@ fn print_dbg_vector(prefix: &str, label: &str, values: &ndarray::Array1<Real>) {
         .collect::<Vec<_>>()
         .join(" ");
     println!("{prefix} label={label} n={} {}", values.len(), data);
+}
+
+fn print_d4_state(
+    structure: &Structure,
+    method: Method,
+    wfn: &Wavefunction,
+    override_q_file: Option<&PathBuf>,
+) -> Result<()> {
+    let d4 = match method {
+        Method::Gfn2 => D4Dispersion::from_gfn2(structure),
+    };
+    let mut cache = ContainerCache::new();
+    let q = if let Some(path) = override_q_file {
+        parse_q_file(path, structure.natoms)?
+    } else {
+        wfn.qat
+            .first()
+            .cloned()
+            .unwrap_or_else(|| Array1::zeros(structure.natoms))
+    };
+    let state = d4.debug_state_from_charge(structure, &mut cache, &q)?;
+    print_d4_debug_state(&state);
+    Ok(())
+}
+
+fn parse_q_file(path: &PathBuf, nat: usize) -> Result<Array1<Real>> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read D4 override charge file {}", path.display()))?;
+    let values = raw
+        .split(|ch: char| ch.is_ascii_whitespace() || ch == ',' || ch == ';')
+        .filter(|token| !token.is_empty())
+        .map(|token| {
+            token.parse::<Real>().with_context(|| {
+                format!(
+                    "failed to parse charge value `{token}` in {}",
+                    path.display()
+                )
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if values.len() != nat {
+        return Err(anyhow!(
+            "D4 override charge file {} has {} values, expected {}",
+            path.display(),
+            values.len(),
+            nat
+        ));
+    }
+    Ok(Array1::from_vec(values))
+}
+
+fn print_d4_debug_state(state: &D4DebugState) {
+    let vat_norm = state.vat.iter().map(|x| x * x).sum::<Real>().sqrt();
+    let pair_sigma_norm = matrix_norm(&state.pair_sigma);
+    let chain_sigma_norm = matrix_norm(&state.chain_sigma);
+    println!(
+        "DBG_D4_POT q_norm={:.12e} q1={:.12e} q2={:.12e} gw_norm={:.12e} gw11={:.12e} gw21={:.12e} dq_norm={:.12e} dq11={:.12e} dq21={:.12e} vv_norm={:.12e} vv11={:.12e} vv21={:.12e} vat_norm={:.12e} vat1={:.12e} vat2={:.12e}",
+        vector_norm(&state.q),
+        state.q.get(0).copied().unwrap_or(0.0),
+        state.q.get(1).copied().unwrap_or(0.0),
+        matrix_norm(&state.gwvec),
+        matrix_value(&state.gwvec, 0, 0),
+        matrix_value(&state.gwvec, 1, 0),
+        matrix_norm(&state.dgwdq),
+        matrix_value(&state.dgwdq, 0, 0),
+        matrix_value(&state.dgwdq, 1, 0),
+        matrix_norm(&state.vvec_eff),
+        matrix_value(&state.vvec_eff, 0, 0),
+        matrix_value(&state.vvec_eff, 1, 0),
+        vat_norm,
+        state.vat.get(0).copied().unwrap_or(0.0),
+        state.vat.get(1).copied().unwrap_or(0.0),
+    );
+    println!(
+        "DBG_D4_DERIV q_norm={:.12e} q1={:.12e} q2={:.12e} gcn_norm={:.12e} gcn11={:.12e} gcn21={:.12e} dc6cn_norm={:.12e} dc611={:.12e} dc612={:.12e} dc621={:.12e} dc6q_norm={:.12e} dc6q11={:.12e} dedcn_norm={:.12e} dedcn1={:.12e} dedcn2={:.12e} pair_sigma_norm={:.12e} pair_s11={:.12e} chain_sigma_norm={:.12e} chain_s11={:.12e}",
+        vector_norm(&state.q),
+        state.q.get(0).copied().unwrap_or(0.0),
+        state.q.get(1).copied().unwrap_or(0.0),
+        matrix_norm(&state.gwdcn),
+        matrix_value(&state.gwdcn, 0, 0),
+        matrix_value(&state.gwdcn, 1, 0),
+        matrix_norm(&state.dc6dcn),
+        matrix_value(&state.dc6dcn, 0, 0),
+        matrix_value(&state.dc6dcn, 0, 1),
+        matrix_value(&state.dc6dcn, 1, 0),
+        matrix_norm(&state.dc6dq),
+        matrix_value(&state.dc6dq, 0, 0),
+        vector_norm(&state.dedcn),
+        state.dedcn.get(0).copied().unwrap_or(0.0),
+        state.dedcn.get(1).copied().unwrap_or(0.0),
+        pair_sigma_norm,
+        matrix_value(&state.pair_sigma, 0, 0),
+        chain_sigma_norm,
+        matrix_value(&state.chain_sigma, 0, 0),
+    );
+}
+
+fn matrix_norm(matrix: &Array2<Real>) -> Real {
+    matrix.iter().map(|x| x * x).sum::<Real>().sqrt()
+}
+
+fn vector_norm(vector: &Array1<Real>) -> Real {
+    vector.iter().map(|x| x * x).sum::<Real>().sqrt()
+}
+
+fn matrix_value(matrix: &Array2<Real>, row: usize, col: usize) -> Real {
+    matrix.get((row, col)).copied().unwrap_or(0.0)
 }
 
 fn frontier_indices(occupations: &ndarray::Array1<Real>) -> (Option<usize>, Option<usize>) {

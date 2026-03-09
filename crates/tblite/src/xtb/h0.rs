@@ -647,6 +647,23 @@ impl CoreHamiltonian {
         basis: &BasisSet,
         shell_selfenergy: Option<&[Real]>,
     ) -> Result<HamiltonianAssembly> {
+        self.assemble_hamiltonian_with_shell_selfenergy_ref(
+            base,
+            &integrals,
+            structure,
+            basis,
+            shell_selfenergy,
+        )
+    }
+
+    pub(crate) fn assemble_hamiltonian_with_shell_selfenergy_ref(
+        &self,
+        base: Option<&Array2<Real>>,
+        integrals: &HamiltonianIntegrals,
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_selfenergy: Option<&[Real]>,
+    ) -> Result<HamiltonianAssembly> {
         let nao = basis.nao();
         if integrals.overlap.nrows() != nao || integrals.overlap.ncols() != nao {
             return Err(Error::InvalidInput(format!(
@@ -834,7 +851,7 @@ impl CoreHamiltonian {
 
         Ok(HamiltonianAssembly {
             hamiltonian,
-            integrals,
+            integrals: integrals.clone(),
         })
     }
 
@@ -957,7 +974,9 @@ impl CoreHamiltonian {
         let ntyp_basis = basis.nsh_id.len().max(1);
         let nspin = pmat.len();
         let charge_density = pmat.first().ok_or_else(|| {
-            Error::InvalidInput("missing charge density channels for Hamiltonian gradient".to_string())
+            Error::InvalidInput(
+                "missing charge density channels for Hamiltonian gradient".to_string(),
+            )
         })?;
         let charge_xmat = xmat.first().ok_or_else(|| {
             Error::InvalidInput(
@@ -1015,8 +1034,7 @@ impl CoreHamiltonian {
                     continue;
                 }
 
-                let rr =
-                    ((r2.sqrt()) / (self.rad[type_j] + self.rad[type_i]).max(1.0e-12)).sqrt();
+                let rr = ((r2.sqrt()) / (self.rad[type_j] + self.rad[type_i]).max(1.0e-12)).sqrt();
 
                 for local_ish in 0..nsh_i {
                     let ish = is + local_ish;
@@ -1099,18 +1117,18 @@ impl CoreHamiltonian {
                                     let mut dd_i = 0.0;
                                     let mut dd_j = 0.0;
                                     for comp in 0..3 {
-                                        dd_i += ddtmpi[dir][comp][[jao, iao]]
-                                            * pot.vdp[[comp, iat, 0]];
-                                        dd_j += ddtmpj[dir][comp][[jao, iao]]
-                                            * pot.vdp[[comp, jat, 0]];
+                                        dd_i +=
+                                            ddtmpi[dir][comp][[jao, iao]] * pot.vdp[[comp, iat, 0]];
+                                        dd_j +=
+                                            ddtmpj[dir][comp][[jao, iao]] * pot.vdp[[comp, jat, 0]];
                                     }
                                     let mut dq_i = 0.0;
                                     let mut dq_j = 0.0;
                                     for comp in 0..6 {
-                                        dq_i += dqtmpi[dir][comp][[jao, iao]]
-                                            * pot.vqp[[comp, iat, 0]];
-                                        dq_j += dqtmpj[dir][comp][[jao, iao]]
-                                            * pot.vqp[[comp, jat, 0]];
+                                        dq_i +=
+                                            dqtmpi[dir][comp][[jao, iao]] * pot.vqp[[comp, iat, 0]];
+                                        dq_j +=
+                                            dqtmpj[dir][comp][[jao, iao]] * pot.vqp[[comp, jat, 0]];
                                     }
                                     d_g[dir] += sval * dstmp[dir][[jao, iao]]
                                         + 2.0 * hpij * stmp[[jao, iao]] * dsv[dir]
@@ -1198,11 +1216,8 @@ pub(crate) fn build_hamiltonian_derivative_context_with_cutoff(
 ) -> Result<HamiltonianDerivativeContext> {
     let translations = if let Some(ref lattice) = structure.lattice {
         let periodic = periodic_flags(structure.periodic);
-        let lattice_arr = Array2::from_shape_vec(
-            (3, 3),
-            lattice.vectors.as_slice().to_vec(),
-        )
-        .map_err(|err| Error::InvalidInput(format!("invalid lattice shape: {err}")))?;
+        let lattice_arr = Array2::from_shape_vec((3, 3), lattice.vectors.as_slice().to_vec())
+            .map_err(|err| Error::InvalidInput(format!("invalid lattice shape: {err}")))?;
         get_lattice_points_cutoff(&periodic, lattice_arr.view(), cutoff)?
     } else {
         let mut trans = Array2::zeros((3, 1));

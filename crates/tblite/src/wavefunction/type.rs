@@ -5,6 +5,7 @@ use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
 
 #[derive(Debug, Clone)]
+#[allow(non_snake_case)]
 pub struct Wavefunction {
     // Temperature and electron count
     pub kt: f64,      // Electronic temperature (Fermi-Dirac)
@@ -13,15 +14,15 @@ pub struct Wavefunction {
     pub nspin: usize, // Number of spin channels (1=RHF, 2=UHF)
 
     // Occupation
-    pub nel: Vec<f64>,  // Electrons per spin channel
+    pub nel: Vec<f64>,  // Raw alpha/beta electron counts
     pub n0at: Vec<f64>, // Reference atomic occupations
     pub n0sh: Vec<f64>, // Reference shell occupations
 
     // Density and orbitals
-    pub density: Vec<Array2<f64>>, // Density matrix per spin [nao, nao]
-    pub coeff: Vec<Array2<f64>>,   // MO coefficients per spin [nao, nao]
-    pub emo: Vec<Array1<f64>>,     // MO energies per spin [nao]
-    pub focc: Vec<Array1<f64>>,    // Occupation numbers per spin [nao]
+    pub density: Vec<Array2<f64>>, // Logical density channels [nao, nao]
+    pub coeff: Vec<Array2<f64>>,   // Logical MO coefficients [nao, nao]
+    pub emo: Vec<Array1<f64>>,     // Logical MO energies [nao]
+    pub focc: Vec<Array1<f64>>,    // Raw occupation channels [nao]
 
     // Charges
     pub qat: Vec<Array1<f64>>, // Atomic charges [nat] per spin
@@ -55,13 +56,13 @@ impl Default for Wavefunction {
             nocc: 0.0,
             nuhf: 0.0,
             nspin: 1,
-            nel: vec![0.0],
+            nel: vec![0.0, 0.0],
             n0at: vec![0.0; 1],
             n0sh: vec![0.0; 1],
             density: vec![Array2::zeros((1, 1))],
             coeff: vec![Array2::eye(1)],
             emo: vec![Array1::zeros(1)],
-            focc: vec![Array1::zeros(1)],
+            focc: vec![Array1::zeros(1), Array1::zeros(1)],
             qat: vec![Array1::zeros(1)],
             qsh: vec![Array1::zeros(1)],
             dqatdr: vec![Array3::zeros((3, 1, 1))],
@@ -96,14 +97,14 @@ impl Wavefunction {
             nuhf: 0.0,
             nspin: 1,
 
-            nel: vec![0.0],
+            nel: vec![0.0, 0.0],
             n0at: vec![0.0; nat],
             n0sh: vec![0.0; nsh],
 
             density: vec![Array2::zeros((nao, nao))],
             coeff: vec![Array2::eye(nao)],
             emo: vec![Array1::zeros(nao)],
-            focc: vec![Array1::zeros(nao)],
+            focc: vec![Array1::zeros(nao), Array1::zeros(nao)],
 
             qat: vec![Array1::zeros(nat)],
             qsh: vec![Array1::zeros(nsh)],
@@ -128,25 +129,51 @@ impl Wavefunction {
         Ok(())
     }
 
+    /// Number of raw occupation channels.
+    pub fn raw_spin_channels(&self) -> usize {
+        self.nspin.max(2)
+    }
+
+    /// Split total electrons into alpha/beta counts.
+    pub fn alpha_beta_electrons(n_electrons: f64, nuhf: f64) -> [f64; 2] {
+        [(n_electrons + nuhf) / 2.0, (n_electrons - nuhf) / 2.0]
+    }
+
+    /// Total electrons implied by the raw occupation counts.
+    pub fn total_electrons(&self) -> f64 {
+        self.nel.iter().sum()
+    }
+
+    /// Logical occupation vector for a density/eigenvalue channel.
+    pub fn logical_occupation(&self, ispin: usize) -> Option<Array1<f64>> {
+        if self.nspin == 1 {
+            if ispin != 0 {
+                return None;
+            }
+            return match (self.focc.first(), self.focc.get(1)) {
+                (Some(alpha), Some(beta)) if alpha.len() == beta.len() => Some(alpha + beta),
+                (Some(alpha), _) => Some(alpha.clone()),
+                _ => None,
+            };
+        }
+
+        self.focc.get(ispin).cloned()
+    }
+
     /// Initialize occupation numbers based on electron count
     pub fn initialize_occupation(&mut self, n_electrons: usize, nspin: usize) {
         self.nspin = nspin;
         self.nocc = n_electrons as f64;
+        let raw_spin_channels = self.raw_spin_channels();
 
-        // Initialize spin channels
-        if self.nspin == 1 {
-            self.nel = vec![n_electrons as f64];
-        } else {
-            let alpha = (n_electrons as f64 + self.nuhf) / 2.0;
-            let beta = (n_electrons as f64 - self.nuhf) / 2.0;
-            self.nel = vec![alpha, beta];
-        }
+        let [alpha, beta] = Self::alpha_beta_electrons(n_electrons as f64, self.nuhf);
+        self.nel = vec![alpha, beta];
 
-        // Initialize occupation arrays
+        // Logical channels track the solved spin problem. Raw occupations keep alpha/beta.
         self.density = vec![Array2::zeros(self.density[0].dim()); self.nspin];
         self.coeff = vec![Array2::eye(self.coeff[0].nrows()); self.nspin];
         self.emo = vec![Array1::zeros(self.emo[0].dim()); self.nspin];
-        self.focc = vec![Array1::zeros(self.focc[0].dim()); self.nspin];
+        self.focc = vec![Array1::zeros(self.focc[0].dim()); raw_spin_channels];
         self.qat = vec![Array1::zeros(self.qat[0].dim()); self.nspin];
         self.qsh = vec![Array1::zeros(self.qsh[0].dim()); self.nspin];
         self.dqatdr = vec![Array3::zeros(self.dqatdr[0].dim()); self.nspin];
@@ -170,16 +197,17 @@ impl Wavefunction {
 
     /// Compute density matrix from coefficients and occupation
     pub fn update_density(&mut self) {
-        for (ispin, ((c, f), p)) in self
-            .coeff
-            .iter()
-            .zip(&self.focc)
-            .zip(&mut self.density)
-            .enumerate()
-        {
-            let nao = c.nrows();
-            let diag_f = Array2::from_diag(&f);
-            *p = c.dot(&diag_f).dot(&c.t());
+        let nchannels = self.nspin.min(self.coeff.len()).min(self.density.len());
+        for ispin in 0..nchannels {
+            let Some(coeff) = self.coeff.get(ispin) else {
+                continue;
+            };
+            let Some(focc) = self.logical_occupation(ispin) else {
+                self.density[ispin].fill(0.0);
+                continue;
+            };
+            let diag_f = Array2::from_diag(&focc);
+            self.density[ispin] = coeff.dot(&diag_f).dot(&coeff.t());
         }
     }
 
@@ -189,22 +217,30 @@ impl Wavefunction {
     ///
     /// This is used for gradient and stress tensor calculations.
     pub fn update_energy_weighted_density(&mut self) {
-        for (ispin, (((c, f), e), x)) in self
-            .coeff
-            .iter()
-            .zip(&self.focc)
-            .zip(&self.emo)
-            .zip(&mut self.xmat)
-            .enumerate()
-        {
-            let nao = c.nrows();
+        let nchannels = self
+            .nspin
+            .min(self.coeff.len())
+            .min(self.emo.len())
+            .min(self.xmat.len());
+        for ispin in 0..nchannels {
+            let Some(coeff) = self.coeff.get(ispin) else {
+                continue;
+            };
+            let Some(emo) = self.emo.get(ispin) else {
+                continue;
+            };
+            let Some(focc) = self.logical_occupation(ispin) else {
+                self.xmat[ispin].fill(0.0);
+                continue;
+            };
+            let nao = coeff.nrows();
             // Create diagonal matrix of f_i * epsilon_i
             let mut diag_fe = Array1::zeros(nao);
             for i in 0..nao {
-                diag_fe[i] = f[i] * e[i];
+                diag_fe[i] = focc[i] * emo[i];
             }
             let diag_fe_mat = Array2::from_diag(&diag_fe);
-            *x = c.dot(&diag_fe_mat).dot(&c.t());
+            self.xmat[ispin] = coeff.dot(&diag_fe_mat).dot(&coeff.t());
         }
     }
 
@@ -286,8 +322,15 @@ impl Wavefunction {
         n_electrons: f64,
         temperature: f64,
     ) {
-        let (_, occ, _) = get_fermi_filling(n_electrons, temperature, energies);
-        for focc in &mut self.focc {
+        let targets = if self.nspin == 1 {
+            let [alpha, beta] = Self::alpha_beta_electrons(n_electrons, self.nuhf);
+            vec![alpha, beta]
+        } else {
+            self.nel.clone()
+        };
+
+        for (target, focc) in targets.into_iter().zip(self.focc.iter_mut()) {
+            let (_, occ, _) = get_fermi_filling(target, temperature, energies);
             focc.fill(0.0);
             let ncopy = focc.len().min(occ.len());
             for i in 0..ncopy {

@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unittest
 from typing import Dict, Iterable, Tuple
 
 
@@ -186,6 +187,11 @@ def parse_args() -> argparse.Namespace:
         help="Explicit number of unpaired electrons for both Rust and Fortran runs.",
     )
     parser.add_argument(
+        "--spin-polarized",
+        action="store_true",
+        help="Enable the spin-polarized xTB Hamiltonian for both Rust and Fortran runs.",
+    )
+    parser.add_argument(
         "--fortran-solver",
         choices=["gvd", "gvr"],
         default="gvd",
@@ -255,19 +261,23 @@ def read_keyed_debug(path: Path, prefix: str) -> Dict[int, Dict[str, float]]:
         if not line.startswith(prefix + " "):
             continue
         fields: Dict[str, float] = {}
+        spin_idx: int | None = None
         for match in pattern.finditer(line):
             key, value = match.groups()
             try:
                 if key == "iter":
                     fields[key] = int(value)
+                elif key == "spin":
+                    spin_idx = int(value)
                 else:
-                    fields[key] = parse_debug_number(value)
+                    field_name = f"spin{spin_idx}_{key}" if spin_idx is not None else key
+                    fields[field_name] = parse_debug_number(value)
             except ValueError as exc:
                 raise RuntimeError(f"failed to parse token '{value}' in line: {line}") from exc
         if "iter" not in fields:
             raise RuntimeError(f"missing iter field in line: {line}")
         iter_idx = int(fields.pop("iter"))
-        result[iter_idx] = fields
+        result.setdefault(iter_idx, {}).update(fields)
     return result
 
 
@@ -338,6 +348,49 @@ def first_divergence(
             if abs(diff) > tolerance:
                 return iter_idx, field, diff
     return None
+
+
+def resolve_spin_fields(
+    rust_data: Dict[int, Dict[str, float]],
+    fortran_data: Dict[int, Dict[str, float]],
+    base_fields: Iterable[str],
+) -> list[str]:
+    base_field_list = list(base_fields)
+    spin_prefixes = sorted(
+        {
+            key.split("_", 1)[0]
+            for dataset in (rust_data, fortran_data)
+            for fields in dataset.values()
+            for key in fields
+            if re.match(r"^spin\d+_", key)
+        }
+    )
+    if not spin_prefixes:
+        return base_field_list
+    return [f"{spin_prefix}_{field}" for spin_prefix in spin_prefixes for field in base_field_list]
+
+
+def present_spin_prefixes(data: Dict[int, Dict[str, float]]) -> set[str]:
+    return {
+        key.split("_", 1)[0]
+        for fields in data.values()
+        for key in fields
+        if re.match(r"^spin\d+_", key)
+    }
+
+
+def ensure_spin_resolved_entries(
+    label: str,
+    rust_data: Dict[int, Dict[str, float]],
+    fortran_data: Dict[int, Dict[str, float]],
+) -> None:
+    expected = {"spin0", "spin1"}
+    rust_spins = present_spin_prefixes(rust_data)
+    fortran_spins = present_spin_prefixes(fortran_data)
+    if rust_spins != expected:
+        raise RuntimeError(f"{label}: expected Rust spin-resolved entries {sorted(expected)}, got {sorted(rust_spins)}")
+    if fortran_spins != expected:
+        raise RuntimeError(f"{label}: expected Fortran spin-resolved entries {sorted(expected)}, got {sorted(fortran_spins)}")
 
 
 def render_delta_table(
@@ -425,25 +478,40 @@ def build_report(
     tolerance: float,
     temp_dir: Path | None,
 ) -> str:
+    reduced_projector_fields = resolve_spin_fields(
+        rust_reduced_projector, fortran_reduced_projector, PROJECTOR_FIELDS
+    )
+    reduced_matrix_fields = resolve_spin_fields(
+        rust_reduced_matrix, fortran_reduced_matrix, REDUCED_MATRIX_FIELDS
+    )
+    ao_projector_fields = resolve_spin_fields(
+        rust_ao_projector, fortran_ao_projector, PROJECTOR_FIELDS
+    )
+    reduced_eval_fields = resolve_spin_fields(
+        rust_reduced_eval, fortran_reduced_eval, REDUCED_EVAL_FIELDS
+    )
+    reduced_y_fields = resolve_spin_fields(
+        rust_reduced_y, fortran_reduced_y, REDUCED_Y_FIELDS
+    )
     energy_div = first_divergence(rust_energy, fortran_energy, ENERGY_FIELDS, tolerance)
     state_div = first_divergence(rust_state, fortran_state, STATE_FIELDS, tolerance)
     fock_div = first_divergence(rust_fock, fortran_fock, FOCK_FIELDS, tolerance)
     d4_cache_div = first_divergence(rust_d4_cache, fortran_d4_cache, D4_CACHE_FIELDS, tolerance)
     d4_pot_div = first_divergence(rust_d4_pot, fortran_d4_pot, D4_POT_FIELDS, tolerance)
     reduced_projector_div = first_divergence(
-        rust_reduced_projector, fortran_reduced_projector, PROJECTOR_FIELDS, tolerance
+        rust_reduced_projector, fortran_reduced_projector, reduced_projector_fields, tolerance
     )
     reduced_matrix_div = first_divergence(
-        rust_reduced_matrix, fortran_reduced_matrix, REDUCED_MATRIX_FIELDS, tolerance
+        rust_reduced_matrix, fortran_reduced_matrix, reduced_matrix_fields, tolerance
     )
     ao_projector_div = first_divergence(
-        rust_ao_projector, fortran_ao_projector, PROJECTOR_FIELDS, tolerance
+        rust_ao_projector, fortran_ao_projector, ao_projector_fields, tolerance
     )
     reduced_eval_div = first_divergence(
-        rust_reduced_eval, fortran_reduced_eval, REDUCED_EVAL_FIELDS, tolerance
+        rust_reduced_eval, fortran_reduced_eval, reduced_eval_fields, tolerance
     )
     reduced_y_div = first_divergence(
-        rust_reduced_y, fortran_reduced_y, REDUCED_Y_FIELDS, tolerance
+        rust_reduced_y, fortran_reduced_y, reduced_y_fields, tolerance
     )
     rust_only_cycles = sorted(set(rust_energy).difference(fortran_energy))
     fortran_only_cycles = sorted(set(fortran_energy).difference(rust_energy))
@@ -555,7 +623,7 @@ def build_report(
             "Reduced Matrix Deltas",
             rust_reduced_matrix,
             fortran_reduced_matrix,
-            REDUCED_MATRIX_FIELDS,
+            reduced_matrix_fields,
         )
     )
     lines.append(
@@ -563,7 +631,7 @@ def build_report(
             "Reduced Eigenvalue Deltas",
             rust_reduced_eval,
             fortran_reduced_eval,
-            REDUCED_EVAL_FIELDS,
+            reduced_eval_fields,
         )
     )
     lines.append(
@@ -571,7 +639,7 @@ def build_report(
             "Reduced Y Deltas",
             rust_reduced_y,
             fortran_reduced_y,
-            REDUCED_Y_FIELDS,
+            reduced_y_fields,
         )
     )
     lines.append(
@@ -579,7 +647,7 @@ def build_report(
             "Reduced Projector Deltas",
             rust_reduced_projector,
             fortran_reduced_projector,
-            PROJECTOR_FIELDS,
+            reduced_projector_fields,
         )
     )
     lines.append(
@@ -587,7 +655,7 @@ def build_report(
             "AO Projector Deltas",
             rust_ao_projector,
             fortran_ao_projector,
-            PROJECTOR_FIELDS,
+            ao_projector_fields,
         )
     )
     if energy_div is not None:
@@ -617,7 +685,7 @@ def build_report(
                 reduced_projector_div[0],
                 rust_reduced_projector,
                 fortran_reduced_projector,
-                PROJECTOR_FIELDS,
+                reduced_projector_fields,
             )
         )
     if reduced_matrix_div is not None:
@@ -627,7 +695,7 @@ def build_report(
                 reduced_matrix_div[0],
                 rust_reduced_matrix,
                 fortran_reduced_matrix,
-                REDUCED_MATRIX_FIELDS,
+                reduced_matrix_fields,
             )
         )
     if fock_div is not None:
@@ -667,7 +735,7 @@ def build_report(
                 reduced_eval_div[0],
                 rust_reduced_eval,
                 fortran_reduced_eval,
-                REDUCED_EVAL_FIELDS,
+                reduced_eval_fields,
             )
         )
     if reduced_y_div is not None:
@@ -677,7 +745,7 @@ def build_report(
                 reduced_y_div[0],
                 rust_reduced_y,
                 fortran_reduced_y,
-                REDUCED_Y_FIELDS,
+                reduced_y_fields,
             )
         )
     if ao_projector_div is not None:
@@ -687,10 +755,57 @@ def build_report(
                 ao_projector_div[0],
                 rust_ao_projector,
                 fortran_ao_projector,
-                PROJECTOR_FIELDS,
+                ao_projector_fields,
             )
         )
     return "\n".join(lines).strip() + "\n"
+
+
+class CompareScfCyclesParserTests(unittest.TestCase):
+    def test_read_keyed_debug_merges_spin_resolved_lines(self) -> None:
+        tmpdir = Path(tempfile.mkdtemp(prefix="compare-scf-cycles-test-"))
+        try:
+            log_path = tmpdir / "spin.log"
+            log_path.write_text(
+                "\n".join(
+                    [
+                        "DBG_SCF_REDUCED_EVAL iter=1 spin=0 e1=1.0 ehomo=2.0",
+                        "DBG_SCF_REDUCED_EVAL iter=1 spin=1 e1=3.0 ehomo=4.0",
+                    ]
+                )
+                + "\n"
+            )
+            parsed = read_keyed_debug(log_path, "DBG_SCF_REDUCED_EVAL")
+            self.assertEqual(parsed, {1: {"spin0_e1": 1.0, "spin0_ehomo": 2.0, "spin1_e1": 3.0, "spin1_ehomo": 4.0}})
+        finally:
+            log_path.unlink(missing_ok=True)
+            tmpdir.rmdir()
+
+    def test_resolve_spin_fields_preserves_rhf_shape(self) -> None:
+        fields = resolve_spin_fields({1: {"fro": 1.0}}, {1: {"fro": 1.0}}, PROJECTOR_FIELDS)
+        self.assertEqual(fields, PROJECTOR_FIELDS)
+
+    def test_resolve_spin_fields_expands_spin_resolved_shape(self) -> None:
+        fields = resolve_spin_fields(
+            {1: {"spin0_fro": 1.0, "spin1_fro": 2.0}},
+            {1: {"spin0_fro": 1.0, "spin1_fro": 2.0}},
+            PROJECTOR_FIELDS,
+        )
+        self.assertEqual(
+            fields,
+            [
+                "spin0_fro",
+                "spin0_trace",
+                "spin0_p11",
+                "spin0_p12",
+                "spin0_p22",
+                "spin1_fro",
+                "spin1_trace",
+                "spin1_p11",
+                "spin1_p12",
+                "spin1_p22",
+            ],
+        )
 
 
 def main() -> int:
@@ -741,6 +856,8 @@ def main() -> int:
             ]
             if args.unpaired:
                 rust_cmd.extend(["--unpaired", str(args.unpaired)])
+            if args.spin_polarized:
+                rust_cmd.append("--spin-polarized")
             subprocess.run(
                 rust_cmd,
                 cwd=ROOT_DIR,
@@ -773,6 +890,8 @@ def main() -> int:
             ]
             if args.unpaired:
                 fortran_cmd.extend(["--spin", str(args.unpaired)])
+            if args.spin_polarized:
+                fortran_cmd.append("--spin-polarized")
             subprocess.run(
                 fortran_cmd,
                 cwd=ROOT_DIR,

@@ -444,6 +444,28 @@ impl AlpbModel {
 
         gradient
     }
+
+    fn populate_state(
+        &self,
+        structure: &Structure,
+        charges: &Array1<Real>,
+        state: &mut SolvationState,
+    ) -> Result<()> {
+        let born_calculator = BornRadii::new(self.born_parameters.clone(), structure)?;
+        let born_radii = born_calculator.calculate(structure, None)?;
+        let radii = born_radii.mapv(|radius| radius * self.parameters.born_scaling);
+
+        let self_energy = self.calculate_self_energy(charges, &radii)?;
+        let pair_energy = self.calculate_pair_energy(structure, charges, &radii)?;
+        let factor = 0.5 * self.parameters.onsager_factor();
+        let energy_elec = -factor * (self_energy + pair_energy);
+
+        state.born_radii = radii;
+        state.energy_elec = energy_elec;
+        state.energy = energy_elec;
+
+        Ok(())
+    }
 }
 
 impl SolvationModel for AlpbModel {
@@ -457,27 +479,7 @@ impl SolvationModel for AlpbModel {
 
     fn calculate(&self, structure: &Structure, charges: &Array1<Real>) -> Result<SolvationState> {
         let mut state = SolvationState::new(structure.natoms, self.parameters.solvent.clone());
-
-        // 1. Create Born radii calculator for this structure
-        let born_calculator = BornRadii::new(self.born_parameters.clone(), structure)?;
-
-        // 2. Compute Born radii
-        let born_radii = born_calculator.calculate(structure, None)?;
-        let radii = born_radii.mapv(|r| r * self.parameters.born_scaling);
-        state.born_radii = radii.clone();
-
-        // 3. Calculate self-energy term
-        let self_energy = self.calculate_self_energy(charges, &radii)?;
-
-        // 4. Calculate pair interaction energy
-        let pair_energy = self.calculate_pair_energy(structure, charges, &radii)?;
-
-        // 5. Total ALPB electrostatic energy
-        let factor = 0.5 * self.parameters.onsager_factor();
-        let energy_elec = -factor * (self_energy + pair_energy);
-        state.energy_elec = energy_elec;
-        state.energy = energy_elec;
-
+        self.populate_state(structure, charges, &mut state)?;
         Ok(state)
     }
 
@@ -487,23 +489,40 @@ impl SolvationModel for AlpbModel {
         charges: &Array1<Real>,
         _charge_derivs: Option<&Array2<Real>>,
     ) -> Result<Array2<Real>> {
+        let state = self.calculate(structure, charges)?;
+        self.gradient_from_state(structure, charges, &state, None)
+    }
+
+    fn gradient_from_state(
+        &self,
+        structure: &Structure,
+        charges: &Array1<Real>,
+        state: &SolvationState,
+        _charge_derivs: Option<&Array2<Real>>,
+    ) -> Result<Array2<Real>> {
         let natoms = structure.natoms;
 
         // 1. Create Born radii calculator for this structure
         let born_calculator = BornRadii::new(self.born_parameters.clone(), structure)?;
 
-        // 2. Compute Born radii
-        let born_radii = born_calculator.calculate(structure, None)?;
-        let radii = born_radii.mapv(|r| r * self.parameters.born_scaling);
+        // Reuse Born radii from the energy path when available.
+        let radii_storage;
+        let radii = if let Some(cached_radii) = state.born_radii_if_ready() {
+            cached_radii
+        } else {
+            let born_radii = born_calculator.calculate(structure, None)?;
+            radii_storage = born_radii.mapv(|radius| radius * self.parameters.born_scaling);
+            &radii_storage
+        };
 
         // 3. Compute Born radii derivatives
         let born_derivs = calculate_born_radii_derivatives(structure, &born_calculator.parameters)?;
 
         // 4. Calculate self-energy gradient
-        let self_grad = self.self_energy_gradient(charges, &radii, &born_derivs);
+        let self_grad = self.self_energy_gradient(charges, radii, &born_derivs);
 
         // 5. Calculate pair energy gradient
-        let pair_grad = self.pair_energy_gradient(structure, charges, &radii, &born_derivs);
+        let pair_grad = self.pair_energy_gradient(structure, charges, radii, &born_derivs);
 
         // 6. Total gradient = dG/dR = -0.5 * onsager * (dG_self/dR + dG_pair/dR)
         // The factor -0.5 is already included in the onsager_factor
