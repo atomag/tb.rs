@@ -13,7 +13,7 @@ use crate::integral::dipole::compute_dipole;
 use crate::integral::overlap::compute_overlap;
 use crate::integral::quadrupole::compute_quadrupole;
 use crate::scf::convergence::{ConvergenceCriteria, ConvergenceStatus};
-use crate::scf::info::ScfInfo;
+use crate::scf::info::{PotentialInfo, Resolution, ScfInfo};
 use crate::scf::mixer::{BroydenMixer, LinearMixer, Mixer, PulayMixer};
 use crate::scf::potential::Potential;
 use crate::scf::shell_coulomb::{
@@ -41,12 +41,6 @@ struct IntegralBasisAdapter<'a> {
 }
 
 impl<'a> IntegralBasisAdapter<'a> {
-    #[cfg(test)]
-    fn new(basis: &'a BasisSet) -> Self {
-        let ntypes = basis.nsh_id.len();
-        Self { basis, ntypes }
-    }
-
     fn validate_for_structure(basis: &BasisSet, structure: &Structure) -> Result<()> {
         if basis.nsh_id.is_empty() {
             return Err(Error::Basis(
@@ -329,6 +323,8 @@ pub struct ScfSettings {
     pub level_shift: Option<f64>,
     /// Electronic temperature for smearing
     pub temperature: f64,
+    /// Optional in-memory restart wavefunction for SCF warm-starts.
+    pub restart_wfn: Option<Wavefunction>,
 }
 
 #[derive(Debug, Clone)]
@@ -368,6 +364,7 @@ impl Default for ScfSettings {
             initial_guess: InitialGuess::Sad,
             level_shift: None,
             temperature: 0.0,
+            restart_wfn: None,
         }
     }
 }
@@ -606,8 +603,13 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         validate_spin_occupation_model(structure, target_electrons, spin_polarization.is_some())?;
     IntegralBasisAdapter::validate_for_structure(basis, structure)?;
     let nat = structure.natoms;
-    let mix_multipoles = hamiltonian.is_gfn2() && nat > 0;
-    let mixer_block_dim = (basis.nsh() + if mix_multipoles { 9 * nat } else { 0 }).max(1);
+    let mixer_info = active_mixer_info(
+        coulomb,
+        runtime.and_then(|shared| shared.third_order),
+        spin_polarization,
+        dispersion,
+    );
+    let mixer_block_dim = mixer_dimension(basis, nat, mixer_info).max(1);
     let mixer_dim = (spin.nspin.max(1) * mixer_block_dim).max(1);
     let owned_geometry_cache;
     let geometry = if let Some(cache) = runtime.and_then(|shared| shared.geometry) {
@@ -642,36 +644,40 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     };
 
     // Initial guess
-    let mut wfn = match &settings.initial_guess {
-        InitialGuess::Sad => {
-            initial_guess_sad(hamiltonian, basis, structure, spin, target_electrons)?
-        }
-        InitialGuess::Core => initial_guess_core(
-            hamiltonian,
-            basis,
-            structure,
-            geometry,
-            spin,
-            target_electrons,
-        )?,
-        InitialGuess::Atomic => initial_guess_atomic(
-            hamiltonian,
-            basis,
-            structure,
-            geometry,
-            spin,
-            target_electrons,
-        )?,
-        InitialGuess::Eeq => initial_guess_eeq(
-            hamiltonian,
-            basis,
-            structure,
-            geometry,
-            spin,
-            target_electrons,
-        )?,
-        InitialGuess::Restart { path } => {
-            initial_guess_restart(path, hamiltonian, basis, structure, spin, target_electrons)?
+    let mut wfn = if let Some(restart_wfn) = settings.restart_wfn.as_ref() {
+        restart_wfn.clone()
+    } else {
+        match &settings.initial_guess {
+            InitialGuess::Sad => {
+                initial_guess_sad(hamiltonian, basis, structure, spin, target_electrons)?
+            }
+            InitialGuess::Core => initial_guess_core(
+                hamiltonian,
+                basis,
+                structure,
+                geometry,
+                spin,
+                target_electrons,
+            )?,
+            InitialGuess::Atomic => initial_guess_atomic(
+                hamiltonian,
+                basis,
+                structure,
+                geometry,
+                spin,
+                target_electrons,
+            )?,
+            InitialGuess::Eeq => initial_guess_eeq(
+                hamiltonian,
+                basis,
+                structure,
+                geometry,
+                spin,
+                target_electrons,
+            )?,
+            InitialGuess::Restart { path } => {
+                initial_guess_restart(path, hamiltonian, basis, structure, spin, target_electrons)?
+            }
         }
     };
 
@@ -767,7 +773,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         if iter > 0 {
             mixer.next()?;
             let mixed = mixer.get();
-            unpack_mixed_state(&mut wfn, basis, nat, mix_multipoles, &mixed);
+            unpack_mixed_state(&mut wfn, basis, nat, mixer_info, &mixed);
         }
 
         // Build Fock matrix: H0 + V_SCC (density-dependent potential)
@@ -797,7 +803,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             debug_print_fock_if_requested(iter + 1, fock);
         }
 
-        let mixed_input = pack_mixed_state(&wfn, basis, nat, mix_multipoles);
+        let mixed_input = pack_mixed_state(&wfn, basis, nat, mixer_info);
         mixer.set(&mixed_input);
 
         let debug_projectors_requested = std::env::var("CTB_DEBUG_PROJECTOR").is_ok();
@@ -876,7 +882,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
 
         // Mixed-variable SCC update (tblite-style): shell charges and, for GFN2,
         // atom-resolved dipole/quadrupole channels are mixed in one vector.
-        let mixed_new = pack_mixed_state(&wfn, basis, nat, mix_multipoles);
+        let mixed_new = pack_mixed_state(&wfn, basis, nat, mixer_info);
         mixer.diff(&mixed_new);
         let delta_p = mixer.get_error();
         let label = format!("iter-{}-post-mix", iter + 1);
@@ -1829,36 +1835,105 @@ fn unflatten_atomic_tensor(flat: &Array1<f64>, ncomp: usize, nat: usize, dst: &m
     }
 }
 
+fn active_mixer_info(
+    coulomb: Option<&EffectiveCoulomb>,
+    third_order: Option<&ThirdOrderInteraction>,
+    spin_polarization: Option<&SpinPolarization>,
+    dispersion: Option<&dyn DispersionType>,
+) -> PotentialInfo {
+    let mut info = PotentialInfo::default();
+    if let Some(model) = coulomb {
+        info = info.max(model.variable_info());
+    }
+    if let Some(model) = third_order {
+        info = info.max(model.variable_info());
+    }
+    if let Some(model) = spin_polarization {
+        info = info.max(model.variable_info());
+    }
+    if let Some(model) = dispersion {
+        info = info.max(model.variable_info());
+    }
+    info
+}
+
+fn mixer_dimension(basis: &BasisSet, nat: usize, info: PotentialInfo) -> usize {
+    let mut ndim = 0usize;
+    match info.charge {
+        Resolution::AtomResolved => ndim += nat,
+        Resolution::ShellResolved => ndim += basis.nsh(),
+        Resolution::NotUsed | Resolution::OrbitalResolved => {}
+    }
+    if info.dipole == Resolution::AtomResolved {
+        ndim += 3 * nat;
+    }
+    if info.quadrupole == Resolution::AtomResolved {
+        ndim += 6 * nat;
+    }
+    ndim
+}
+
 fn pack_mixed_state(
     wfn: &Wavefunction,
     basis: &BasisSet,
     nat: usize,
-    include_multipoles: bool,
+    info: PotentialInfo,
 ) -> Array1<f64> {
-    let nsh = basis.nsh();
-    let extra = if include_multipoles { 9 * nat } else { 0 };
-    let per_spin = nsh + extra;
+    let charge_dim = match info.charge {
+        Resolution::AtomResolved => nat,
+        Resolution::ShellResolved => basis.nsh(),
+        Resolution::NotUsed | Resolution::OrbitalResolved => 0,
+    };
+    let dipole_dim = if info.dipole == Resolution::AtomResolved {
+        3 * nat
+    } else {
+        0
+    };
+    let quadrupole_dim = if info.quadrupole == Resolution::AtomResolved {
+        6 * nat
+    } else {
+        0
+    };
+    let per_spin = (charge_dim + dipole_dim + quadrupole_dim).max(1);
     let nspin = wfn.nspin.max(1);
     let mut mixed = Array1::zeros(nspin * per_spin);
 
     for ispin in 0..nspin {
         let base = ispin * per_spin;
-        if let Some(qsh) = wfn.qsh.get(ispin) {
-            let ncopy = nsh.min(qsh.len());
-            for ish in 0..ncopy {
-                mixed[base + ish] = qsh[ish];
+        let mut off = base;
+        match info.charge {
+            Resolution::AtomResolved => {
+                if let Some(qat) = wfn.qat.get(ispin) {
+                    let ncopy = charge_dim.min(qat.len());
+                    for iat in 0..ncopy {
+                        mixed[off + iat] = qat[iat];
+                    }
+                }
+                off += charge_dim;
             }
+            Resolution::ShellResolved => {
+                if let Some(qsh) = wfn.qsh.get(ispin) {
+                    let ncopy = charge_dim.min(qsh.len());
+                    for ish in 0..ncopy {
+                        mixed[off + ish] = qsh[ish];
+                    }
+                }
+                off += charge_dim;
+            }
+            Resolution::NotUsed | Resolution::OrbitalResolved => {}
         }
 
-        if include_multipoles {
+        if dipole_dim > 0 {
             let dflat = flatten_atomic_tensor(wfn.dpat.get(ispin), 3, nat);
-            let qflat = flatten_atomic_tensor(wfn.qpat.get(ispin), 6, nat);
-            let mut off = base + nsh;
-            for i in 0..dflat.len().min(3 * nat) {
+            for i in 0..dflat.len().min(dipole_dim) {
                 mixed[off + i] = dflat[i];
             }
-            off += 3 * nat;
-            for i in 0..qflat.len().min(6 * nat) {
+            off += dipole_dim;
+        }
+
+        if quadrupole_dim > 0 {
+            let qflat = flatten_atomic_tensor(wfn.qpat.get(ispin), 6, nat);
+            for i in 0..qflat.len().min(quadrupole_dim) {
                 mixed[off + i] = qflat[i];
             }
         }
@@ -1871,54 +1946,87 @@ fn unpack_mixed_state(
     wfn: &mut Wavefunction,
     basis: &BasisSet,
     nat: usize,
-    include_multipoles: bool,
+    info: PotentialInfo,
     mixed: &Array1<f64>,
 ) {
-    let nsh = basis.nsh();
-    let extra = if include_multipoles { 9 * nat } else { 0 };
-    let per_spin = nsh + extra;
+    let charge_dim = match info.charge {
+        Resolution::AtomResolved => nat,
+        Resolution::ShellResolved => basis.nsh(),
+        Resolution::NotUsed | Resolution::OrbitalResolved => 0,
+    };
+    let dipole_dim = if info.dipole == Resolution::AtomResolved {
+        3 * nat
+    } else {
+        0
+    };
+    let quadrupole_dim = if info.quadrupole == Resolution::AtomResolved {
+        6 * nat
+    } else {
+        0
+    };
+    let per_spin = (charge_dim + dipole_dim + quadrupole_dim).max(1);
 
-    for ispin in 0..wfn.qsh.len() {
-        if let Some(qsh) = wfn.qsh.get_mut(ispin) {
-            qsh.fill(0.0);
-            let base = ispin * per_spin;
-            if base >= mixed.len() {
-                continue;
-            }
-            let ncopy = nsh.min(qsh.len()).min(mixed.len() - base);
-            for ish in 0..ncopy {
-                qsh[ish] = mixed[base + ish];
+    match info.charge {
+        Resolution::AtomResolved => {
+            for ispin in 0..wfn.qat.len() {
+                if let Some(qat) = wfn.qat.get_mut(ispin) {
+                    qat.fill(0.0);
+                    let base = ispin * per_spin;
+                    if base >= mixed.len() {
+                        continue;
+                    }
+                    let ncopy = charge_dim.min(qat.len()).min(mixed.len() - base);
+                    for iat in 0..ncopy {
+                        qat[iat] = mixed[base + iat];
+                    }
+                }
             }
         }
-    }
-    recompute_atomic_charges_from_shell(wfn, basis);
-
-    if !include_multipoles {
-        return;
+        Resolution::ShellResolved => {
+            for ispin in 0..wfn.qsh.len() {
+                if let Some(qsh) = wfn.qsh.get_mut(ispin) {
+                    qsh.fill(0.0);
+                    let base = ispin * per_spin;
+                    if base >= mixed.len() {
+                        continue;
+                    }
+                    let ncopy = charge_dim.min(qsh.len()).min(mixed.len() - base);
+                    for ish in 0..ncopy {
+                        qsh[ish] = mixed[base + ish];
+                    }
+                }
+            }
+            recompute_atomic_charges_from_shell(wfn, basis);
+        }
+        Resolution::NotUsed | Resolution::OrbitalResolved => {}
     }
 
     for ispin in 0..wfn.dpat.len() {
         let base = ispin * per_spin;
-        let mut off = base + nsh;
+        let mut off = base + charge_dim;
         if let Some(d) = wfn.dpat.get_mut(ispin) {
             d.fill(0.0);
-            let mut dflat = Array1::zeros(3 * nat);
-            let ncopy = dflat.len().min(mixed.len().saturating_sub(off));
-            for i in 0..ncopy {
-                dflat[i] = mixed[off + i];
+            if dipole_dim > 0 {
+                let mut dflat = Array1::zeros(dipole_dim);
+                let ncopy = dflat.len().min(mixed.len().saturating_sub(off));
+                for i in 0..ncopy {
+                    dflat[i] = mixed[off + i];
+                }
+                unflatten_atomic_tensor(&dflat, 3, nat, d);
             }
-            unflatten_atomic_tensor(&dflat, 3, nat, d);
         }
-        off += 3 * nat;
+        off += dipole_dim;
 
         if let Some(q) = wfn.qpat.get_mut(ispin) {
             q.fill(0.0);
-            let mut qflat = Array1::zeros(6 * nat);
-            let ncopy = qflat.len().min(mixed.len().saturating_sub(off));
-            for i in 0..ncopy {
-                qflat[i] = mixed[off + i];
+            if quadrupole_dim > 0 {
+                let mut qflat = Array1::zeros(quadrupole_dim);
+                let ncopy = qflat.len().min(mixed.len().saturating_sub(off));
+                for i in 0..ncopy {
+                    qflat[i] = mixed[off + i];
+                }
+                unflatten_atomic_tensor(&qflat, 6, nat, q);
             }
-            unflatten_atomic_tensor(&qflat, 6, nat, q);
         }
     }
 }
@@ -2602,12 +2710,8 @@ fn build_core_hamiltonian(
     let shell_selfenergy = if let Some(precomputed) = shell_selfenergy {
         Some(precomputed)
     } else if let Some(cn_vals) = cn {
-        owned_shell_selfenergy = compute_shell_selfenergy_from_cn(
-            hamiltonian,
-            basis,
-            structure,
-            cn_vals,
-        )?;
+        owned_shell_selfenergy =
+            compute_shell_selfenergy_from_cn(hamiltonian, basis, structure, cn_vals)?;
         Some(owned_shell_selfenergy.as_slice())
     } else {
         None
@@ -3264,7 +3368,16 @@ fn compute_gfn2_multipole_energies(
         &owned_model
     };
 
-    model.energy_terms(&charges, &dipoles, &quadrupoles)
+    let (e_aes, e_axc) = model.energy_terms(&charges, &dipoles, &quadrupoles);
+    if std::env::var("CTB_DEBUG_MULTIPOLE").is_ok() {
+        eprintln!(
+            "DBG_AESAXC {:.12} {:.12} {:.12}",
+            e_aes,
+            e_axc,
+            e_aes + e_axc
+        );
+    }
+    (e_aes, e_axc)
 }
 
 fn gather_atomic_charges(wfn: &Wavefunction, nat: usize, ispin: usize) -> Vec<f64> {
@@ -3555,8 +3668,6 @@ fn build_fock_from_h0<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::integral::kinetic::compute_kinetic;
-    use crate::integral::nuclear::compute_nuclear;
     use mctc::io::Element;
     use nalgebra::Point3;
 
@@ -3753,7 +3864,10 @@ mod tests {
         assert!(wfn.dpat[0].iter().all(|x| x.abs() < 1e-12));
         assert!(wfn.qpat[0].iter().all(|x| x.abs() < 1e-12));
 
-        let mixed = pack_mixed_state(&wfn, &basis, structure.natoms, true);
+        let info = PotentialInfo::shell_resolved()
+            .with_dipole(Resolution::AtomResolved)
+            .with_quadrupole(Resolution::AtomResolved);
+        let mixed = pack_mixed_state(&wfn, &basis, structure.natoms, info);
         assert!(mixed.iter().all(|x| x.abs() < 1e-12));
     }
 
@@ -3845,12 +3959,15 @@ mod tests {
         wfn.qpat[1][[4, 1]] = 0.6;
         recompute_atomic_charges_from_shell(&mut wfn, &basis);
 
-        let mixed = pack_mixed_state(&wfn, &basis, nat, true);
+        let info = PotentialInfo::shell_resolved()
+            .with_dipole(Resolution::AtomResolved)
+            .with_quadrupole(Resolution::AtomResolved);
+        let mixed = pack_mixed_state(&wfn, &basis, nat, info);
         assert_eq!(mixed.len(), wfn.nspin * (basis.nsh() + 9 * nat));
 
         let mut restored = Wavefunction::new(&basis, &structure).unwrap();
         restored.initialize_occupation(2, 2);
-        unpack_mixed_state(&mut restored, &basis, nat, true, &mixed);
+        unpack_mixed_state(&mut restored, &basis, nat, info, &mixed);
 
         assert_eq!(restored.qsh[0], wfn.qsh[0]);
         assert_eq!(restored.qsh[1], wfn.qsh[1]);
@@ -3860,6 +3977,64 @@ mod tests {
         assert_eq!(restored.dpat[1], wfn.dpat[1]);
         assert_eq!(restored.qpat[0], wfn.qpat[0]);
         assert_eq!(restored.qpat[1], wfn.qpat[1]);
+    }
+
+    #[test]
+    fn test_pack_unpack_mixed_state_atom_charge_only_uses_qat() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        wfn.initialize_occupation(2, 1);
+        wfn.qat[0] = Array1::from_vec(vec![0.25, -0.25]);
+        wfn.qsh[0] = Array1::from_vec(vec![9.0, 9.0]);
+
+        let info = PotentialInfo::atom_resolved();
+        let mixed = pack_mixed_state(&wfn, &basis, structure.natoms, info);
+        assert_eq!(mixed.len(), structure.natoms);
+        assert_eq!(mixed[0], 0.25);
+        assert_eq!(mixed[1], -0.25);
+
+        let mut restored = Wavefunction::new(&basis, &structure).unwrap();
+        restored.initialize_occupation(2, 1);
+        unpack_mixed_state(&mut restored, &basis, structure.natoms, info, &mixed);
+
+        assert_eq!(restored.qat[0], wfn.qat[0]);
+        assert!(restored.qsh[0].iter().all(|v| v.abs() < 1.0e-12));
+    }
+
+    #[test]
+    fn test_mixer_dimension_matches_tblite_channel_layout() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let nat = structure.natoms;
+
+        assert_eq!(
+            mixer_dimension(&basis, nat, PotentialInfo::atom_resolved()),
+            nat
+        );
+        assert_eq!(
+            mixer_dimension(&basis, nat, PotentialInfo::shell_resolved()),
+            basis.nsh()
+        );
+        assert_eq!(
+            mixer_dimension(
+                &basis,
+                nat,
+                PotentialInfo::shell_resolved()
+                    .with_dipole(Resolution::AtomResolved)
+                    .with_quadrupole(Resolution::AtomResolved),
+            ),
+            basis.nsh() + 9 * nat
+        );
     }
 
     #[test]
@@ -3875,8 +4050,7 @@ mod tests {
         .unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let geometry =
-            build_scf_geometry_cache(&h0, &basis, &structure, None, None).unwrap();
+        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None).unwrap();
 
         let target_electrons = reference_electron_count(&h0, &basis, &structure);
         let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();

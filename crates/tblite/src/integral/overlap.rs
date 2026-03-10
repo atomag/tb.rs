@@ -637,7 +637,7 @@ pub fn overlap_3d(
 pub fn overlap_grad_3d(
     rpj: &[Real; 3],
     rpi: &[Real; 3],
-    aj: Real,
+    _aj: Real,
     ai: Real,
     lj: &[usize; 3],
     li: &[usize; 3],

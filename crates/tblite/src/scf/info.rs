@@ -9,34 +9,72 @@ use crate::wavefunction::Wavefunction;
 use nalgebra::Vector3;
 use std::time::{Duration, Instant};
 
-/// Information about required potential data
-#[derive(Debug, Clone)]
-pub struct PotentialInfo {
-    /// Whether charge is atom-resolved or shell-resolved
-    pub charge_resolution: ChargeResolution,
+/// Resolution type for density-dependent SCF channels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Resolution {
+    /// Channel is not used by the active containers.
+    #[default]
+    NotUsed,
+    /// Atom-resolved channel.
+    AtomResolved,
+    /// Shell-resolved channel.
+    ShellResolved,
+    /// Orbital-resolved channel.
+    OrbitalResolved,
 }
 
-/// Charge resolution type for SCF information
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChargeResolution {
-    /// Atom-resolved charges
-    AtomResolved,
-    /// Shell-resolved charges
-    ShellResolved,
+/// Information about required potential data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PotentialInfo {
+    /// Resolution of the charge channel.
+    pub charge: Resolution,
+    /// Resolution of the dipole channel.
+    pub dipole: Resolution,
+    /// Resolution of the quadrupole channel.
+    pub quadrupole: Resolution,
 }
 
 impl PotentialInfo {
-    /// Create new potential info with atom-resolved charge
+    /// Create new potential info with atom-resolved charge.
     pub fn atom_resolved() -> Self {
         Self {
-            charge_resolution: ChargeResolution::AtomResolved,
+            charge: Resolution::AtomResolved,
+            ..Self::default()
         }
     }
 
-    /// Create new potential info with shell-resolved charge
+    /// Create new potential info with shell-resolved charge.
     pub fn shell_resolved() -> Self {
         Self {
-            charge_resolution: ChargeResolution::ShellResolved,
+            charge: Resolution::ShellResolved,
+            ..Self::default()
+        }
+    }
+
+    /// Set the charge resolution.
+    pub fn with_charge(mut self, charge: Resolution) -> Self {
+        self.charge = charge;
+        self
+    }
+
+    /// Set the dipole resolution.
+    pub fn with_dipole(mut self, dipole: Resolution) -> Self {
+        self.dipole = dipole;
+        self
+    }
+
+    /// Set the quadrupole resolution.
+    pub fn with_quadrupole(mut self, quadrupole: Resolution) -> Self {
+        self.quadrupole = quadrupole;
+        self
+    }
+
+    /// Merge two channel descriptions fieldwise.
+    pub fn max(self, other: Self) -> Self {
+        Self {
+            charge: self.charge.max(other.charge),
+            dipole: self.dipole.max(other.dipole),
+            quadrupole: self.quadrupole.max(other.quadrupole),
         }
     }
 }
@@ -384,6 +422,20 @@ mod tests {
         assert_eq!(info.iteration, 0);
         assert!(!info.converged);
         assert!(info.energy_history.is_empty());
+    }
+
+    #[test]
+    fn test_potential_info_max_merges_each_channel() {
+        let lhs = PotentialInfo::atom_resolved()
+            .with_dipole(Resolution::AtomResolved)
+            .with_quadrupole(Resolution::NotUsed);
+        let rhs = PotentialInfo::shell_resolved().with_quadrupole(Resolution::AtomResolved);
+
+        let merged = lhs.max(rhs);
+
+        assert_eq!(merged.charge, Resolution::ShellResolved);
+        assert_eq!(merged.dipole, Resolution::AtomResolved);
+        assert_eq!(merged.quadrupole, Resolution::AtomResolved);
     }
 
     #[test]

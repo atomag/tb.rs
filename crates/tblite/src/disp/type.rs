@@ -7,9 +7,14 @@ use mctc::io::Structure;
 use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::results::Results;
+use crate::scf::info::PotentialInfo;
 use crate::wavefunction::Wavefunction;
 
 pub trait DispersionType {
+    fn variable_info(&self) -> PotentialInfo {
+        PotentialInfo::default()
+    }
+
     fn update(
         &self,
         _structure: &Structure,

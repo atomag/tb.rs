@@ -90,15 +90,13 @@ pub struct D3Dispersion {
     c8_matrix: Vec<Vec<f64>>,
     /// R0 values for damping (geometric mean of vdW radii)
     r0_matrix: Vec<Vec<f64>>,
-    /// r4r2 values for C8 calculation
-    r4r2_values: Vec<f64>,
 }
 
 impl D3Dispersion {
     /// Create new D3 dispersion correction
     pub fn new(params: D3Parameters, structure: &Structure) -> Self {
         let nat = structure.natoms;
-        let max_atomic_num = structure
+        let _max_atomic_num = structure
             .elements
             .iter()
             .map(|e| e.atomic_number())
@@ -141,12 +139,12 @@ impl D3Dispersion {
         for i in 0..n_unique {
             let zi = unique_vec[i];
             let r4r2_i = r4r2_map[&zi];
-            let vdw_i = mctc::data::vdw_radius(zi as usize);
+            let _vdw_i = mctc::data::vdw_radius(zi as usize);
 
             for j in i..n_unique {
                 let zj = unique_vec[j];
                 let r4r2_j = r4r2_map[&zj];
-                let vdw_j = mctc::data::vdw_radius(zj as usize);
+                let _vdw_j = mctc::data::vdw_radius(zj as usize);
 
                 // Get C6 from D3 reference data
                 let c6 = get_d3_c6(zi, zj);
@@ -181,19 +179,11 @@ impl D3Dispersion {
             }
         }
 
-        // Store r4r2 values for each atom
-        let r4r2_values: Vec<f64> = structure
-            .elements
-            .iter()
-            .map(|e| r4r2_map.get(&e.atomic_number()).copied().unwrap_or(1.0))
-            .collect();
-
         Self {
             params,
             c6_matrix,
             c8_matrix,
             r0_matrix,
-            r4r2_values,
         }
     }
 

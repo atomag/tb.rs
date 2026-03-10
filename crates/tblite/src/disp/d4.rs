@@ -13,6 +13,7 @@ use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
+use crate::scf::info::PotentialInfo;
 use crate::wavefunction::Wavefunction;
 
 // Re-exports from dftd4
@@ -105,7 +106,7 @@ pub struct DispersionCache {
     /// Derivative of coordination number w.r.t. positions [3, nat, nat]
     pub dcndr: Array3<Real>,
     /// Derivative of coordination number w.r.t. lattice [3, 3, nat]
-    pub dcndL: Array3<Real>,
+    pub dcnd_l: Array3<Real>,
     /// Dispersion matrix [mref, nat, mref, nat]
     pub dispmat: Option<Array4<Real>>,
     /// Potential vectors [mref, nat]
@@ -144,7 +145,7 @@ impl DispersionCache {
         Self {
             cn: vec![0.0; natoms],
             dcndr: Array3::zeros((3, natoms, natoms)),
-            dcndL: Array3::zeros((3, 3, natoms)),
+            dcnd_l: Array3::zeros((3, 3, natoms)),
             dispmat: None,
             vvec: None,
             gwvec: None,
@@ -566,7 +567,7 @@ impl D4Dispersion {
             }
             for row in 0..3 {
                 for col in 0..3 {
-                    sigma[[row, col]] += d4_cache.dcndL[[row, col, iat]] * dedcn[iat];
+                    sigma[[row, col]] += d4_cache.dcnd_l[[row, col, iat]] * dedcn[iat];
                 }
             }
         }
@@ -801,7 +802,7 @@ impl D4Dispersion {
             self.get_coordination_number_with_derivatives(structure, &lattr)?;
         d4_cache.cn = cn;
         d4_cache.dcndr = dcndr;
-        d4_cache.dcndL = dcnd_l;
+        d4_cache.dcnd_l = dcnd_l;
         d4_cache.debug_potential_calls = 0;
 
         // Get lattice points for dispersion matrix
@@ -877,7 +878,7 @@ impl D4Dispersion {
 
         let mut cn = ndarray::Array1::zeros(nat);
         let mut dcndr = ndarray::Array3::zeros((3, nat, nat));
-        let mut dcndL = ndarray::Array3::zeros((3, 3, nat));
+        let mut dcnd_l = ndarray::Array3::zeros((3, 3, nat));
 
         dftd4::ncoord::get_coordination_number(
             nat,
@@ -889,10 +890,10 @@ impl D4Dispersion {
             &en,
             &mut cn,
             Some(&mut dcndr),
-            Some(&mut dcndL),
+            Some(&mut dcnd_l),
         );
 
-        Ok((cn.to_vec(), dcndr, dcndL))
+        Ok((cn.to_vec(), dcndr, dcnd_l))
     }
 
     /// Get maximum reference count
@@ -963,7 +964,7 @@ impl D4Dispersion {
             }
             for row in 0..3 {
                 for col in 0..3 {
-                    chain_sigma[[row, col]] += d4_cache.dcndL[[row, col, iat]] * dedcn[iat];
+                    chain_sigma[[row, col]] += d4_cache.dcnd_l[[row, col, iat]] * dedcn[iat];
                 }
             }
         }
@@ -1010,10 +1011,10 @@ impl D4Dispersion {
     fn get_dispersion2_derivs(
         &self,
         structure: &Structure,
-        cache: &DispersionCache,
+        _cache: &DispersionCache,
         c6: &Array2<Real>,
         dc6dcn: &Array2<Real>,
-        dc6dq: &Array2<Real>,
+        _dc6dq: &Array2<Real>,
     ) -> Result<(Array2<Real>, Array2<Real>, Array1<Real>)> {
         let nat = structure.natoms;
         let mut gradient = Array2::zeros((nat, 3));
@@ -1295,7 +1296,7 @@ pub fn get_dispersion_matrix(
             // Fortran: r0ij = param%a1 * sqrt(rrij) + param%a2
             let r0ij = param.a1 * rrij.sqrt() + param.a2;
 
-            let mut dE = 0.0;
+            let mut d_e = 0.0;
 
             // Fortran: do jtr = 1, size(trans, 2)
             let n_trans = trans.shape()[1];
@@ -1325,7 +1326,7 @@ pub fn get_dispersion_matrix(
                 let edisp = param.s6 * t6 + param.s8 * rrij * t8;
 
                 // Fortran: dE = dE - edisp
-                dE -= edisp;
+                d_e -= edisp;
             }
 
             // Fortran: do iref = 1, disp%ref(izp)
@@ -1337,11 +1338,11 @@ pub fn get_dispersion_matrix(
                 for jref in 0..nref_j.min(mref) {
                     // Fortran: dispmat(iref, iat, jref, jat) = dE * disp%c6(iref, jref, izp, jzp)
                     let c6_ref = disp.get_c6_ref(izp, jzp, iref, jref);
-                    dispmat[[iref, iat, jref, jat]] = dE * c6_ref;
+                    dispmat[[iref, iat, jref, jat]] = d_e * c6_ref;
 
                     // Fortran: dispmat(jref, jat, iref, iat) = dE * disp%c6(jref, iref, jzp, izp)
                     let c6_ref_sym = disp.get_c6_ref(jzp, izp, jref, iref);
-                    dispmat[[jref, jat, iref, iat]] = dE * c6_ref_sym;
+                    dispmat[[jref, jat, iref, iat]] = d_e * c6_ref_sym;
                 }
             }
         }
@@ -1512,6 +1513,10 @@ fn d4_pair_split_debug_enabled() -> bool {
 //============================================================================
 
 impl DispersionType for D4Dispersion {
+    fn variable_info(&self) -> PotentialInfo {
+        PotentialInfo::atom_resolved()
+    }
+
     fn update(&self, structure: &Structure, cache: &mut ContainerCache) -> Result<()> {
         self.update_with_cache(structure, cache)
     }
@@ -1675,7 +1680,7 @@ impl DispersionType for D4Dispersion {
             }
             for row in 0..3 {
                 for col in 0..3 {
-                    let value = d4_cache.dcndL[[row, col, iat]] * dedcn[iat];
+                    let value = d4_cache.dcnd_l[[row, col, iat]] * dedcn[iat];
                     chain_sigma[[row, col]] += value;
                     sigma[[row, col]] += value;
                 }
@@ -1818,7 +1823,7 @@ mod tests {
 
         assert_eq!(d4_cache.cn.len(), 2);
         assert_eq!(d4_cache.dcndr.shape(), &[3, 2, 2]);
-        assert_eq!(d4_cache.dcndL.shape(), &[3, 3, 2]);
+        assert_eq!(d4_cache.dcnd_l.shape(), &[3, 3, 2]);
     }
 
     #[test]

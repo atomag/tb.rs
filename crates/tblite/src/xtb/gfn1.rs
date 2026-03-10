@@ -913,7 +913,7 @@ mod tests {
         );
 
         // Neon: 2s2 2p6
-        let ne = Element::Ne;
+        let ne = Element::NE;
         assert!(
             (params.get_reference_occ(ne, 0) - 2.0).abs() < 1e-8,
             "Ne s-occ should be 2"
@@ -989,8 +989,8 @@ mod tests {
 
         // Test halogen bond strengths for halogens
         let f = Element::F;
-        let cl = Element::Cl;
-        let br = Element::Br;
+        let cl = Element::CL;
+        let br = Element::BR;
         let i = Element::I;
 
         // These should have non-zero halogen bond strength in GFN1
@@ -1018,26 +1018,26 @@ mod tests {
             // Create element from atomic number
             let element = match z {
                 1 => Element::H,
-                2 => Element::He,
-                3 => Element::Li,
+                2 => Element::HE,
+                3 => Element::LI,
                 6 => Element::C,
                 7 => Element::N,
                 8 => Element::O,
                 9 => Element::F,
-                10 => Element::Ne,
-                11 => Element::Na,
-                12 => Element::Mg,
-                13 => Element::Al,
-                14 => Element::Si,
+                10 => Element::NE,
+                11 => Element::NA,
+                12 => Element::MG,
+                13 => Element::AL,
+                14 => Element::SI,
                 15 => Element::P,
                 16 => Element::S,
-                17 => Element::Cl,
-                18 => Element::Ar,
+                17 => Element::CL,
+                18 => Element::AR,
                 19 => Element::K,
-                20 => Element::Ca,
-                35 => Element::Br,
+                20 => Element::CA,
+                35 => Element::BR,
                 53 => Element::I,
-                86 => Element::Rn,
+                86 => Element::RN,
                 _ => continue, // Skip elements not in the enum
             };
 
@@ -1055,16 +1055,16 @@ mod tests {
 
         // Test some transition metals
         let elements = [
-            (Element::Sc, "Sc"),
-            (Element::Ti, "Ti"),
+            (Element::SC, "Sc"),
+            (Element::TI, "Ti"),
             (Element::V, "V"),
-            (Element::Cr, "Cr"),
-            (Element::Mn, "Mn"),
-            (Element::Fe, "Fe"),
-            (Element::Co, "Co"),
-            (Element::Ni, "Ni"),
-            (Element::Cu, "Cu"),
-            (Element::Zn, "Zn"),
+            (Element::CR, "Cr"),
+            (Element::MN, "Mn"),
+            (Element::FE, "Fe"),
+            (Element::CO, "Co"),
+            (Element::NI, "Ni"),
+            (Element::CU, "Cu"),
+            (Element::ZN, "Zn"),
         ];
 
         for (element, name) in &elements {

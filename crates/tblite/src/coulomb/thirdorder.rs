@@ -275,7 +275,7 @@ impl ThirdOrderInteraction {
             let dqdr = wfn.dqshdr.get(ISPIN);
             let dqdl = wfn.dqshdL.get(ISPIN);
             let mut dvshdr = pot.dvshdr.as_mut();
-            let mut dvshdl = pot.dvshdL.as_mut();
+            let mut dvshdl = pot.dvsh_dl.as_mut();
 
             if dqdr.is_none() && dqdl.is_none() {
                 return;
@@ -346,7 +346,7 @@ impl ThirdOrderInteraction {
             let dqatdr = wfn.dqatdr.get(ISPIN);
             let dqatdl = wfn.dqatdL.get(ISPIN);
             let mut dvatdr = pot.dvatdr.as_mut();
-            let mut dvatdl = pot.dvatdL.as_mut();
+            let mut dvatdl = pot.dvat_dl.as_mut();
 
             if dqatdr.is_none() && dqatdl.is_none() {
                 return;

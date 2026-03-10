@@ -382,7 +382,7 @@ fn shift_operator(
     vec: &[Real; 3],
     s: Real,
     di: &[Real; 3],
-    qi: &[Real; 6],
+    _qi: &[Real; 6],
     ds: &[Real; 3],
     ddi: &[[Real; 3]; 3],
     dqi: &[[Real; 6]; 3],
@@ -610,7 +610,7 @@ mod tests {
         let intcut = 1e12;
 
         // Compute analytical gradient
-        let (stmp, _, _, dstmp, _, _, _, _) =
+        let (_stmp, _, _, dstmp, _, _, _, _) =
             multipole_grad_cgto(&cgto_s, &cgto_s, r * r, &vec, intcut);
         let analytical = dstmp[0][[0, 0]];
 

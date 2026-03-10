@@ -180,10 +180,10 @@ impl HalogenCorrection {
     pub fn get_engrad(
         &self,
         structure: &Structure,
-        cache: &mut ContainerCache,
+        _cache: &mut ContainerCache,
         energies: &mut Vec<Real>,
         gradient: Option<&mut Array2<Real>>,
-        mut sigma: Option<&mut Array2<Real>>,
+        sigma: Option<&mut Array2<Real>>,
     ) {
         let n_halogen = self.halogen.iter().filter(|&&x| x).count();
         let n_acceptor = self.acceptor.iter().filter(|&&x| x).count();
@@ -492,7 +492,7 @@ impl HalogenCorrection {
 mod tests {
     use super::*;
     use mctc::io::Element;
-    use nalgebra::{Matrix3, Point3, Vector3};
+    use nalgebra::{Matrix3, Point3};
 
     #[test]
     fn test_atomic_radius_lookup() {

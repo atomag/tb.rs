@@ -988,7 +988,7 @@ mod tests {
             (params.get_reference_occ(c, 1) - 2.0).abs() < 1e-8,
             "C p-occ should be 2"
         );
-        let ne = Element::Ne;
+        let ne = Element::NE;
         assert!(
             (params.get_reference_occ(ne, 0) - 2.0).abs() < 1e-8,
             "Ne s-occ should be 2"

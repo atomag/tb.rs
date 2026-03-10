@@ -25,6 +25,7 @@ pub enum D4QMod {
 #[derive(Debug)]
 pub struct D4Model {
     /// Number of atoms coupled by pairwise parameters
+    #[cfg(test)]
     ncoup: usize,
     /// Charge scaling height
     pub ga: Real,
@@ -81,6 +82,7 @@ impl D4Model {
 
         // Initialize fields - using Fortran-compatible names
         let mut model = Self {
+            #[cfg(test)]
             ncoup: 1,
             ga: Self::GA_DEFAULT,
             gc: Self::GC_DEFAULT,

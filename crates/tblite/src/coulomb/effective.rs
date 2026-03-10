@@ -4,6 +4,7 @@ use ndarray::{Array1, Array2, Array2 as Array2_nd};
 use crate::coulomb::charge::ChargeCoulomb;
 use crate::coulomb::ewald::{CoulombTerm, EwaldSummation};
 use crate::coulomb::multipole::Multipole;
+use crate::scf::info::{PotentialInfo, Resolution};
 use crate::scf::potential::Potential;
 use crate::wavefunction::Wavefunction;
 use crate::wignerseitz::WignerSeitzCell;
@@ -104,6 +105,7 @@ fn gather_atomic_quadrupoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usiz
 /// Effective Coulomb operator for xTB
 ///
 /// Combines charge and multipole interactions with appropriate damping
+#[derive(Debug, Clone)]
 pub struct EffectiveCoulomb {
     pub charge: ChargeCoulomb,
     pub multipole: Option<Multipole>,
@@ -116,6 +118,17 @@ pub struct EffectiveCoulomb {
 }
 
 impl EffectiveCoulomb {
+    /// Return the active SCF channels used by the Coulomb model.
+    pub fn variable_info(&self) -> PotentialInfo {
+        let mut info = PotentialInfo::shell_resolved();
+        if self.multipole.is_some() {
+            info = info
+                .with_dipole(Resolution::AtomResolved)
+                .with_quadrupole(Resolution::AtomResolved);
+        }
+        info
+    }
+
     /// Create from GFN2 parameters
     pub fn from_gfn2(structure: &Structure) -> Self {
         Self {

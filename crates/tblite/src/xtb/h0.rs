@@ -134,7 +134,7 @@ impl CoreHamiltonian {
         // Allocate arrays
         let mut selfenergy = Array2::zeros((mshell, ntyp));
         let mut kcn = Array2::zeros((mshell, ntyp));
-        let mut kcn_en = Array2::zeros((mshell, ntyp));
+        let kcn_en = Array2::zeros((mshell, ntyp));
         let mut kq1 = Array2::zeros((mshell, ntyp));
         let mut kq2 = Array2::zeros((mshell, ntyp));
         let mut hscale = Array4::zeros((mshell, mshell, ntyp, ntyp));
@@ -268,7 +268,7 @@ impl CoreHamiltonian {
         // Allocate arrays
         let mut selfenergy = Array2::zeros((mshell, ntyp));
         let mut kcn = Array2::zeros((mshell, ntyp));
-        let mut kcn_en = Array2::zeros((mshell, ntyp));
+        let kcn_en = Array2::zeros((mshell, ntyp));
         let mut kq1 = Array2::zeros((mshell, ntyp));
         let mut kq2 = Array2::zeros((mshell, ntyp));
         let mut hscale = Array4::zeros((mshell, mshell, ntyp, ntyp));
@@ -378,7 +378,7 @@ impl CoreHamiltonian {
         // Allocate arrays
         let mut selfenergy = Array2::zeros((mshell, ntyp));
         let mut kcn = Array2::zeros((mshell, ntyp));
-        let mut kcn_en = Array2::zeros((mshell, ntyp));
+        let kcn_en = Array2::zeros((mshell, ntyp));
         let mut kq1 = Array2::zeros((mshell, ntyp));
         let mut kq2 = Array2::zeros((mshell, ntyp));
         let mut hscale = Array4::zeros((mshell, mshell, ntyp, ntyp));
@@ -1216,8 +1216,12 @@ pub(crate) fn build_hamiltonian_derivative_context_with_cutoff(
 ) -> Result<HamiltonianDerivativeContext> {
     let translations = if let Some(ref lattice) = structure.lattice {
         let periodic = periodic_flags(structure.periodic);
-        let lattice_arr = Array2::from_shape_vec((3, 3), lattice.vectors.as_slice().to_vec())
-            .map_err(|err| Error::InvalidInput(format!("invalid lattice shape: {err}")))?;
+        let mut lattice_arr = Array2::zeros((3, 3));
+        for row in 0..3 {
+            for col in 0..3 {
+                lattice_arr[[row, col]] = lattice.vectors[(row, col)];
+            }
+        }
         get_lattice_points_cutoff(&periodic, lattice_arr.view(), cutoff)?
     } else {
         let mut trans = Array2::zeros((3, 1));
@@ -1294,36 +1298,6 @@ fn lattice_translations_for_cutoff(structure: &Structure, cutoff: Real) -> Resul
         out.push([trans[[0, i]], trans[[1, i]], trans[[2, i]]]);
     }
     Ok(out)
-}
-
-fn build_min_image_distances(structure: &Structure, translations: &[[Real; 3]]) -> Array2<Real> {
-    let nat = structure.natoms;
-    let mut pair_dist = Array2::zeros((nat, nat));
-
-    for iat in 0..nat {
-        for jat in 0..nat {
-            if iat == jat {
-                pair_dist[[iat, jat]] = 0.0;
-                continue;
-            }
-
-            let mut dmin = Real::INFINITY;
-            let pos_i = structure.positions[iat];
-            let pos_j = structure.positions[jat];
-            for tr in translations {
-                let dx = pos_i.x - pos_j.x - tr[0];
-                let dy = pos_i.y - pos_j.y - tr[1];
-                let dz = pos_i.z - pos_j.z - tr[2];
-                let d = (dx * dx + dy * dy + dz * dz).sqrt();
-                if d < dmin {
-                    dmin = d;
-                }
-            }
-            pair_dist[[iat, jat]] = dmin;
-        }
-    }
-
-    pair_dist
 }
 
 impl HamiltonianSpec for CoreHamiltonian {
@@ -1437,8 +1411,8 @@ impl HamiltonianSpec for CoreHamiltonian {
 mod tests {
     use super::*;
     use crate::xtb::gfn2::Gfn2Parameters;
-    use mctc::io::Element;
-    use nalgebra::Point3;
+    use mctc::io::{Element, Lattice, PeriodicBoundary};
+    use nalgebra::{Matrix3, Point3};
     use ndarray::Array2;
 
     #[test]
@@ -1649,5 +1623,32 @@ mod tests {
         let expected_offdiag = expected_hij * overlap[[ao0, ao1]];
         assert!((assembly.hamiltonian[[ao0, ao1]] - expected_offdiag).abs() < 1e-12);
         assert!((assembly.hamiltonian[[ao1, ao0]] - expected_offdiag).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_hamiltonian_derivative_context_preserves_column_lattice_vectors() {
+        let structure = Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)])
+            .unwrap()
+            .with_lattice(
+                Lattice::new(Matrix3::new(2.0, 0.5, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0)),
+                PeriodicBoundary::Bulk,
+            );
+
+        let ctx = build_hamiltonian_derivative_context_with_cutoff(&structure, 2.2).unwrap();
+        let mut has_pos_a = false;
+        let mut has_neg_a = false;
+        let mut has_wrong_a = false;
+        for itr in 0..ctx.translations.ncols() {
+            let tx = ctx.translations[[0, itr]];
+            let ty = ctx.translations[[1, itr]];
+            let tz = ctx.translations[[2, itr]];
+            has_pos_a |= (tx - 2.0).abs() < 1.0e-12 && ty.abs() < 1.0e-12 && tz.abs() < 1.0e-12;
+            has_neg_a |= (tx + 2.0).abs() < 1.0e-12 && ty.abs() < 1.0e-12 && tz.abs() < 1.0e-12;
+            has_wrong_a |=
+                (tx - 2.0).abs() < 1.0e-12 && (ty - 0.5).abs() < 1.0e-12 && tz.abs() < 1.0e-12;
+        }
+        assert!(has_pos_a);
+        assert!(has_neg_a);
+        assert!(!has_wrong_a);
     }
 }

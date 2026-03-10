@@ -7,11 +7,9 @@
 
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::{s, Array1, Array2, Array3, Array4};
+use ndarray::{Array2, Array3, Array4};
 
 use crate::basis::BasisSet;
-use crate::error::Result;
-use crate::integral::IntegralStorage;
 
 /// Type of potential contribution
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,9 +41,9 @@ pub struct Potential {
     pub vdp: Array3<Real>,
     pub vqp: Array3<Real>,
     pub dvatdr: Option<Array4<Real>>,
-    pub dvatdL: Option<Array4<Real>>,
+    pub dvat_dl: Option<Array4<Real>>,
     pub dvshdr: Option<Array4<Real>>,
-    pub dvshdL: Option<Array4<Real>>,
+    pub dvsh_dl: Option<Array4<Real>>,
 }
 
 impl Potential {
@@ -61,7 +59,7 @@ impl Potential {
         let vdp = Array3::zeros((3, nat, nspin));
         let vqp = Array3::zeros((6, nat, nspin));
 
-        let (dvatdr, dvatdL, dvshdr, dvshdL) = if grad {
+        let (dvatdr, dvat_dl, dvshdr, dvsh_dl) = if grad {
             (
                 Some(Array4::zeros((3, nat, nat, nspin))),
                 Some(Array4::zeros((3, 3, nat, nspin))),
@@ -84,9 +82,9 @@ impl Potential {
             vdp,
             vqp,
             dvatdr,
-            dvatdL,
+            dvat_dl,
             dvshdr,
-            dvshdL,
+            dvsh_dl,
         }
     }
 
@@ -102,14 +100,14 @@ impl Potential {
             if let Some(ref mut dvatdr) = self.dvatdr {
                 dvatdr.fill(0.0);
             }
-            if let Some(ref mut dvatdL) = self.dvatdL {
-                dvatdL.fill(0.0);
+            if let Some(ref mut dvat_dl) = self.dvat_dl {
+                dvat_dl.fill(0.0);
             }
             if let Some(ref mut dvshdr) = self.dvshdr {
                 dvshdr.fill(0.0);
             }
-            if let Some(ref mut dvshdL) = self.dvshdL {
-                dvshdL.fill(0.0);
+            if let Some(ref mut dvsh_dl) = self.dvsh_dl {
+                dvsh_dl.fill(0.0);
             }
         }
     }
@@ -186,9 +184,9 @@ pub fn build_coulomb_potential(
         vdp: Array3::zeros((3, nat, nspin)),
         vqp: Array3::zeros((6, nat, nspin)),
         dvatdr: None,
-        dvatdL: None,
+        dvat_dl: None,
         dvshdr: None,
-        dvshdL: None,
+        dvsh_dl: None,
     }
 }
 

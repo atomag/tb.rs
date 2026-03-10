@@ -655,11 +655,11 @@ pub fn repulsion_energy(
                 let r_kexp = r1.powf(kexp_ij);
                 let exp_term = (-alpha_ij * r_kexp).exp();
                 let r_rexp = r1.powf(rexp_ij);
-                let dE = zeff_ij * exp_term / r_rexp;
+                let d_e = zeff_ij * exp_term / r_rexp;
 
-                energies[iat] += 0.5 * dE;
+                energies[iat] += 0.5 * d_e;
                 if iat != jat {
-                    energies[jat] += 0.5 * dE;
+                    energies[jat] += 0.5 * d_e;
                 }
             }
         }
@@ -728,56 +728,56 @@ pub fn repulsion_gradient(
                 let r_kexp = r1.powf(kexp_ij);
                 let exp_term = (-alpha_ij * r_kexp).exp();
                 let r_rexp = r1.powf(rexp_ij);
-                let dE = zeff_ij * exp_term / r_rexp;
+                let d_e = zeff_ij * exp_term / r_rexp;
 
                 // Gradient calculation:
                 // dE/dr = E * (-alpha * kexp * r^(kexp-1) - rexp / r)
                 //       = E * (-alpha * kexp * r^kexp / r - rexp / r)
                 //       = -E/r * (alpha * kexp * r^kexp + rexp)
-                let dG_factor = -(alpha_ij * kexp_ij * r_kexp + rexp_ij) * dE / r2;
-                let dG_0 = dG_factor * rij_0;
-                let dG_1 = dG_factor * rij_1;
-                let dG_2 = dG_factor * rij_2;
+                let d_g_factor = -(alpha_ij * kexp_ij * r_kexp + rexp_ij) * d_e / r2;
+                let d_g_0 = d_g_factor * rij_0;
+                let d_g_1 = d_g_factor * rij_1;
+                let d_g_2 = d_g_factor * rij_2;
 
                 // Sigma tensor components (strain derivatives)
-                let dS_00 = dG_0 * rij_0;
-                let dS_01 = dG_0 * rij_1;
-                let dS_02 = dG_0 * rij_2;
-                let dS_10 = dG_1 * rij_0;
-                let dS_11 = dG_1 * rij_1;
-                let dS_12 = dG_1 * rij_2;
-                let dS_20 = dG_2 * rij_0;
-                let dS_21 = dG_2 * rij_1;
-                let dS_22 = dG_2 * rij_2;
+                let d_s_00 = d_g_0 * rij_0;
+                let d_s_01 = d_g_0 * rij_1;
+                let d_s_02 = d_g_0 * rij_2;
+                let d_s_10 = d_g_1 * rij_0;
+                let d_s_11 = d_g_1 * rij_1;
+                let d_s_12 = d_g_1 * rij_2;
+                let d_s_20 = d_g_2 * rij_0;
+                let d_s_21 = d_g_2 * rij_1;
+                let d_s_22 = d_g_2 * rij_2;
 
-                energies[iat] += 0.5 * dE;
+                energies[iat] += 0.5 * d_e;
                 if iat != jat {
-                    energies[jat] += 0.5 * dE;
-                    gradient[[0, iat]] += dG_0;
-                    gradient[[1, iat]] += dG_1;
-                    gradient[[2, iat]] += dG_2;
-                    gradient[[0, jat]] -= dG_0;
-                    gradient[[1, jat]] -= dG_1;
-                    gradient[[2, jat]] -= dG_2;
-                    sigma[[0, 0]] += dS_00;
-                    sigma[[0, 1]] += dS_01;
-                    sigma[[0, 2]] += dS_02;
-                    sigma[[1, 0]] += dS_10;
-                    sigma[[1, 1]] += dS_11;
-                    sigma[[1, 2]] += dS_12;
-                    sigma[[2, 0]] += dS_20;
-                    sigma[[2, 1]] += dS_21;
-                    sigma[[2, 2]] += dS_22;
+                    energies[jat] += 0.5 * d_e;
+                    gradient[[0, iat]] += d_g_0;
+                    gradient[[1, iat]] += d_g_1;
+                    gradient[[2, iat]] += d_g_2;
+                    gradient[[0, jat]] -= d_g_0;
+                    gradient[[1, jat]] -= d_g_1;
+                    gradient[[2, jat]] -= d_g_2;
+                    sigma[[0, 0]] += d_s_00;
+                    sigma[[0, 1]] += d_s_01;
+                    sigma[[0, 2]] += d_s_02;
+                    sigma[[1, 0]] += d_s_10;
+                    sigma[[1, 1]] += d_s_11;
+                    sigma[[1, 2]] += d_s_12;
+                    sigma[[2, 0]] += d_s_20;
+                    sigma[[2, 1]] += d_s_21;
+                    sigma[[2, 2]] += d_s_22;
                 } else {
-                    sigma[[0, 0]] += 0.5 * dS_00;
-                    sigma[[0, 1]] += 0.5 * dS_01;
-                    sigma[[0, 2]] += 0.5 * dS_02;
-                    sigma[[1, 0]] += 0.5 * dS_10;
-                    sigma[[1, 1]] += 0.5 * dS_11;
-                    sigma[[1, 2]] += 0.5 * dS_12;
-                    sigma[[2, 0]] += 0.5 * dS_20;
-                    sigma[[2, 1]] += 0.5 * dS_21;
-                    sigma[[2, 2]] += 0.5 * dS_22;
+                    sigma[[0, 0]] += 0.5 * d_s_00;
+                    sigma[[0, 1]] += 0.5 * d_s_01;
+                    sigma[[0, 2]] += 0.5 * d_s_02;
+                    sigma[[1, 0]] += 0.5 * d_s_10;
+                    sigma[[1, 1]] += 0.5 * d_s_11;
+                    sigma[[1, 2]] += 0.5 * d_s_12;
+                    sigma[[2, 0]] += 0.5 * d_s_20;
+                    sigma[[2, 1]] += 0.5 * d_s_21;
+                    sigma[[2, 2]] += 0.5 * d_s_22;
                 }
             }
         }

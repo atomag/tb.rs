@@ -12,6 +12,8 @@ use ndarray::Array2;
 use crate::calculator::Calculator;
 use crate::error::{Error, Result};
 use crate::wavefunction::Wavefunction;
+use crate::xtb::calculator::XtbCalculator;
+use crate::xtb::optimization::{xtb_optimize, OptimizationSettings as XtbOptimizationSettings};
 use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings};
 
 /// Settings for geometry optimization.
@@ -107,70 +109,32 @@ pub fn optimize(
     structure: &mut Structure,
     settings: &OptimizationSettings,
 ) -> Result<OptimizationResult> {
-    let accuracy = with_default_accuracy(true);
-    let mut previous_energy = f64::MAX;
-    let mut final_norm = f64::MAX;
-    let mut converged = false;
-    let mut converged_step = 0;
-
-    for step in 1..=settings.max_steps {
-        let mut wavefunction = Wavefunction::default();
-        let single = xtb_singlepoint(structure, calculator, &mut wavefunction, accuracy.clone())?;
-        let gradient = single
-            .gradient
-            .ok_or_else(|| Error::InvalidInput("missing gradient".to_string()))?;
-        let norm = gradient
-            .iter()
-            .map(|value| value * value)
-            .sum::<Real>()
-            .sqrt();
-        final_norm = norm;
-        converged_step = step;
-        if norm < settings.tolerance {
-            converged = true;
-            break;
-        }
-        let norm = norm.max(1e-12);
-        for (i, pos) in structure.positions.iter_mut().enumerate() {
-            let gx = gradient[[i, 0]] / norm;
-            let gy = gradient[[i, 1]] / norm;
-            let gz = gradient[[i, 2]] / norm;
-            let step_x = -settings.step_scale * gx;
-            let step_y = -settings.step_scale * gy;
-            let step_z = -settings.step_scale * gz;
-
-            pos.x += step_x
-                .max(-settings.max_displacement)
-                .min(settings.max_displacement);
-            pos.y += step_y
-                .max(-settings.max_displacement)
-                .min(settings.max_displacement);
-            pos.z += step_z
-                .max(-settings.max_displacement)
-                .min(settings.max_displacement);
-        }
-
-        let energy_change = (previous_energy - single.energy).abs();
-        if energy_change < settings.tolerance * settings.tolerance {
-            converged = true;
-            break;
-        }
-        previous_energy = single.energy;
-    }
-
-    let mut wavefunction = Wavefunction::default();
-    let final_single = xtb_singlepoint(
-        structure,
-        calculator,
-        &mut wavefunction,
-        with_default_accuracy(false),
-    )?;
+    let _xtb = calculator
+        .as_any()
+        .downcast_ref::<XtbCalculator>()
+        .ok_or_else(|| Error::InvalidInput("CEH optimize requires an XtbCalculator".to_string()))?;
+    let mut accuracy = with_default_accuracy(true);
+    accuracy.compute_gradient = true;
+    let xtb_settings = XtbOptimizationSettings {
+        max_cycles: settings.max_steps,
+        optimize_cell: structure.periodic != mctc::io::PeriodicBoundary::None,
+        max_atom_step: settings
+            .max_displacement
+            .min(settings.step_scale.max(1.0e-12)),
+        force_rms_tolerance: settings.tolerance,
+        force_max_tolerance: 2.0 * settings.tolerance,
+        cell_rms_tolerance: settings.tolerance,
+        cell_max_tolerance: 2.0 * settings.tolerance,
+        accuracy,
+        ..XtbOptimizationSettings::default()
+    };
+    let result = xtb_optimize(calculator, structure, &xtb_settings)?;
     Ok(OptimizationResult {
-        structure: structure.clone(),
-        converged,
-        steps: converged_step,
-        final_energy: final_single.energy,
-        final_gradient_norm: final_norm,
+        structure: result.structure,
+        converged: result.converged,
+        steps: result.cycles,
+        final_energy: result.final_singlepoint.energy,
+        final_gradient_norm: result.final_gradient_norm,
     })
 }
 

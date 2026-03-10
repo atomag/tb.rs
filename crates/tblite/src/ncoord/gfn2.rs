@@ -232,21 +232,13 @@ fn periodic_flags(periodic: PeriodicBoundary) -> [bool; 3] {
 fn lattice_points_for_cutoff(structure: &Structure, cutoff: Real) -> Array2<Real> {
     let periodic = periodic_flags(structure.periodic);
     let lattice = if let Some(lat) = structure.lattice.as_ref() {
-        Array2::from_shape_vec(
-            (3, 3),
-            vec![
-                lat.vectors[(0, 0)],
-                lat.vectors[(0, 1)],
-                lat.vectors[(0, 2)],
-                lat.vectors[(1, 0)],
-                lat.vectors[(1, 1)],
-                lat.vectors[(1, 2)],
-                lat.vectors[(2, 0)],
-                lat.vectors[(2, 1)],
-                lat.vectors[(2, 2)],
-            ],
-        )
-        .unwrap_or_else(|_| Array2::zeros((3, 3)))
+        let mut lattice = Array2::zeros((3, 3));
+        for row in 0..3 {
+            for col in 0..3 {
+                lattice[[row, col]] = lat.vectors[(row, col)];
+            }
+        }
+        lattice
     } else {
         Array2::zeros((3, 3))
     };
@@ -302,5 +294,34 @@ mod tests {
         assert!((cn[1] - cn[2]).abs() < 1.0e-6);
         assert!(cn[0] > 1.5);
         assert!(cn[1] > 0.5);
+    }
+
+    #[test]
+    fn test_lattice_points_for_cutoff_preserves_column_vectors() {
+        use mctc::io::{Lattice, PeriodicBoundary};
+        use nalgebra::Matrix3;
+
+        let structure = Structure::with_lattice(
+            Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap(),
+            Lattice::new(Matrix3::new(2.0, 0.5, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0)),
+            PeriodicBoundary::Bulk,
+        );
+
+        let trans = lattice_points_for_cutoff(&structure, 2.2);
+        let mut has_pos_a = false;
+        let mut has_neg_a = false;
+        let mut has_wrong_a = false;
+        for itr in 0..trans.ncols() {
+            let tx = trans[[0, itr]];
+            let ty = trans[[1, itr]];
+            let tz = trans[[2, itr]];
+            has_pos_a |= (tx - 2.0).abs() < 1.0e-12 && ty.abs() < 1.0e-12 && tz.abs() < 1.0e-12;
+            has_neg_a |= (tx + 2.0).abs() < 1.0e-12 && ty.abs() < 1.0e-12 && tz.abs() < 1.0e-12;
+            has_wrong_a |=
+                (tx - 2.0).abs() < 1.0e-12 && (ty - 0.5).abs() < 1.0e-12 && tz.abs() < 1.0e-12;
+        }
+        assert!(has_pos_a);
+        assert!(has_neg_a);
+        assert!(!has_wrong_a);
     }
 }

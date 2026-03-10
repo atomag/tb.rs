@@ -187,8 +187,8 @@ fn form_product(a: &[Real], b: &[Real], la: usize, lb: usize, d: &mut [Real]) {
 fn overlap_3d(
     rpj: &[Real; 3],
     rpi: &[Real; 3],
-    aj: Real,
-    ai: Real,
+    _aj: Real,
+    _ai: Real,
     lj: &[usize; 3],
     li: &[usize; 3],
     s1d: &[Real],

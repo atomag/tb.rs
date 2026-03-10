@@ -1,7 +1,7 @@
 use anyhow::Result;
 use mctc::env::Real;
-use nalgebra::{Point3, Vector3};
-use ndarray::{Array2, Array4};
+use nalgebra::Point3;
+use ndarray::Array4;
 
 /// Coulomb interaction between atomic charges
 #[derive(Debug, Clone)]
@@ -258,9 +258,7 @@ impl ChargeCoulomb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::Result;
-    use nalgebra::{Point3, Vector3};
-    use ndarray;
+    use nalgebra::Point3;
 
     #[test]
     fn test_charge_charge_energy() {
