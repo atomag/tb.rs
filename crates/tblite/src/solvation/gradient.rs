@@ -19,14 +19,14 @@ use super::born::BornParameters;
 pub struct BornRadiiDerivatives {
     /// dR_i/dr_j[k] for all i, j, k
     /// Shape: (natoms, natoms, 3)
-    pub dR_dr: Array3<Real>,
+    pub d_r_dr: Array3<Real>,
 }
 
 impl BornRadiiDerivatives {
     /// Create new Born radii derivatives with uninitialized values
     pub fn new(natoms: usize) -> Self {
         Self {
-            dR_dr: Array3::zeros((natoms, natoms, 3)),
+            d_r_dr: Array3::zeros((natoms, natoms, 3)),
         }
     }
 
@@ -37,35 +37,35 @@ impl BornRadiiDerivatives {
 
     /// Get the number of atoms
     pub fn natoms(&self) -> usize {
-        self.dR_dr.shape()[0]
+        self.d_r_dr.shape()[0]
     }
 
     /// Get derivative of R_i with respect to atom j's position
     pub fn get_derivative(&self, i: usize, j: usize) -> [Real; 3] {
         [
-            self.dR_dr[[i, j, 0]],
-            self.dR_dr[[i, j, 1]],
-            self.dR_dr[[i, j, 2]],
+            self.d_r_dr[[i, j, 0]],
+            self.d_r_dr[[i, j, 1]],
+            self.d_r_dr[[i, j, 2]],
         ]
     }
 
     /// Set derivative of R_i with respect to atom j's position
     pub fn set_derivative(&mut self, i: usize, j: usize, deriv: [Real; 3]) {
-        self.dR_dr[[i, j, 0]] = deriv[0];
-        self.dR_dr[[i, j, 1]] = deriv[1];
-        self.dR_dr[[i, j, 2]] = deriv[2];
+        self.d_r_dr[[i, j, 0]] = deriv[0];
+        self.d_r_dr[[i, j, 1]] = deriv[1];
+        self.d_r_dr[[i, j, 2]] = deriv[2];
     }
 
     /// Add to derivative of R_i with respect to atom j's position
     pub fn add_derivative(&mut self, i: usize, j: usize, deriv: [Real; 3]) {
-        self.dR_dr[[i, j, 0]] += deriv[0];
-        self.dR_dr[[i, j, 1]] += deriv[1];
-        self.dR_dr[[i, j, 2]] += deriv[2];
+        self.d_r_dr[[i, j, 0]] += deriv[0];
+        self.d_r_dr[[i, j, 1]] += deriv[1];
+        self.d_r_dr[[i, j, 2]] += deriv[2];
     }
 
     /// Get derivative value (for compatibility with CDS model)
     pub fn get(&self, i: usize, j: usize, d: usize) -> Real {
-        self.dR_dr[[i, j, d]]
+        self.d_r_dr[[i, j, d]]
     }
 }
 
@@ -77,7 +77,7 @@ impl BornRadiiDerivatives {
 pub struct SurfaceDerivatives {
     /// dA_i/dr_j[k] for all i, j, k
     /// Shape: (natoms, natoms, 3)
-    pub dA_dr: Array3<Real>,
+    pub d_a_dr: Array3<Real>,
     /// Simplified area gradients for CDS (natoms, 3)
     pub area_grad: Array2<Real>,
     /// Volume gradients for CDS (natoms, 3)
@@ -88,7 +88,7 @@ impl SurfaceDerivatives {
     /// Create new surface derivatives with uninitialized values
     pub fn new(natoms: usize) -> Self {
         Self {
-            dA_dr: Array3::zeros((natoms, natoms, 3)),
+            d_a_dr: Array3::zeros((natoms, natoms, 3)),
             area_grad: Array2::zeros((natoms, 3)),
             volume_grad: Array2::zeros((natoms, 3)),
         }
@@ -101,35 +101,35 @@ impl SurfaceDerivatives {
 
     /// Get the number of atoms
     pub fn natoms(&self) -> usize {
-        self.dA_dr.shape()[0]
+        self.d_a_dr.shape()[0]
     }
 
     /// Get derivative of A_i with respect to atom j's position
     pub fn get_derivative(&self, i: usize, j: usize) -> [Real; 3] {
         [
-            self.dA_dr[[i, j, 0]],
-            self.dA_dr[[i, j, 1]],
-            self.dA_dr[[i, j, 2]],
+            self.d_a_dr[[i, j, 0]],
+            self.d_a_dr[[i, j, 1]],
+            self.d_a_dr[[i, j, 2]],
         ]
     }
 
     /// Set derivative of A_i with respect to atom j's position
     pub fn set_derivative(&mut self, i: usize, j: usize, deriv: [Real; 3]) {
-        self.dA_dr[[i, j, 0]] = deriv[0];
-        self.dA_dr[[i, j, 1]] = deriv[1];
-        self.dA_dr[[i, j, 2]] = deriv[2];
+        self.d_a_dr[[i, j, 0]] = deriv[0];
+        self.d_a_dr[[i, j, 1]] = deriv[1];
+        self.d_a_dr[[i, j, 2]] = deriv[2];
     }
 
     /// Add to derivative of A_i with respect to atom j's position
     pub fn add_derivative(&mut self, i: usize, j: usize, deriv: [Real; 3]) {
-        self.dA_dr[[i, j, 0]] += deriv[0];
-        self.dA_dr[[i, j, 1]] += deriv[1];
-        self.dA_dr[[i, j, 2]] += deriv[2];
+        self.d_a_dr[[i, j, 0]] += deriv[0];
+        self.d_a_dr[[i, j, 1]] += deriv[1];
+        self.d_a_dr[[i, j, 2]] += deriv[2];
     }
 
     /// Get derivative value (for compatibility with CDS model)
     pub fn get(&self, i: usize, j: usize, d: usize) -> Real {
-        self.dA_dr[[i, j, d]]
+        self.d_a_dr[[i, j, d]]
     }
 }
 
@@ -163,17 +163,17 @@ impl SurfaceDerivatives {
 /// dS/dx = [6*x^5/(1+x^6)^2] * (1 - x/2)^2
 ///       + [x^6/(1+x^6)] * [-1/2 * 2*(1 - x/2)]
 ///       = 6*x^5*(1-x/2)^2/(1+x^6)^2 - x^6*(1-x/2)/(1+x^6)
-fn obc_descreening_derivative(r_ij: Real, R_i: Real) -> (Real, Real) {
-    if r_ij >= R_i {
+fn obc_descreening_derivative(r_ij: Real, r_i: Real) -> (Real, Real) {
+    if r_ij >= r_i {
         // Outside the descreening region, S = 1 (constant)
         return (0.0, 0.0);
     }
 
-    if R_i <= 0.0 {
+    if r_i <= 0.0 {
         return (0.0, 0.0);
     }
 
-    let x = r_ij / R_i;
+    let x = r_ij / r_i;
     let x2 = x * x;
     let x3 = x2 * x;
     let x4 = x3 * x;
@@ -203,10 +203,10 @@ fn obc_descreening_derivative(r_ij: Real, R_i: Real) -> (Real, Real) {
     let ds_dx = dterm1_dx * term2 + term1 * dterm2_dx;
 
     // Convert to derivatives w.r.t. r_ij and R_i
-    let ds_dr = ds_dx / R_i;
-    let ds_dR = -ds_dx * r_ij / (R_i * R_i);
+    let ds_dr = ds_dx / r_i;
+    let ds_d_r = -ds_dx * r_ij / (r_i * r_i);
 
-    (ds_dr, ds_dR)
+    (ds_dr, ds_d_r)
 }
 
 /// Distance vector and its derivative
@@ -330,10 +330,10 @@ pub fn calculate_born_radii_derivatives(
             let dr_drj = distance_vector_derivative(&pos_i, &pos_j, r_ij);
 
             // Descreening function and its derivatives
-            let (s_ij, ds_dr, ds_dR) = if born_params.use_obc {
-                let (ds_dr, ds_dR) = obc_descreening_derivative(r_ij, atomic_radii[i]);
+            let (s_ij, ds_dr, _ds_d_r) = if born_params.use_obc {
+                let (ds_dr, ds_d_r) = obc_descreening_derivative(r_ij, atomic_radii[i]);
                 let s_ij = obc_descreening_value(r_ij, atomic_radii[i]);
-                (s_ij, ds_dr, ds_dR)
+                (s_ij, ds_dr, ds_d_r)
             } else {
                 (1.0, 0.0, 0.0)
             };
@@ -396,29 +396,29 @@ pub fn calculate_surface_derivatives(
 
     for i in 0..natoms {
         let r_i = born_radii[i];
-        let dA_dR = 8.0 * std::f64::consts::PI * r_i; // d(4*pi*R^2)/dR = 8*pi*R
-        let dV_dR = 4.0 * std::f64::consts::PI * r_i * r_i; // d(4/3*pi*R^3)/dR = 4*pi*R^2
+        let d_a_d_r = 8.0 * std::f64::consts::PI * r_i; // d(4*pi*R^2)/dR = 8*pi*R
+        let d_v_d_r = 4.0 * std::f64::consts::PI * r_i * r_i; // d(4/3*pi*R^3)/dR = 4*pi*R^2
 
         // Compute simplified gradients for CDS (summing over all j contributions)
         for k in 0..natoms {
-            let dR_dr_k = [
+            let d_r_dr_k = [
                 born_derivs.get(i, k, 0),
                 born_derivs.get(i, k, 1),
                 born_derivs.get(i, k, 2),
             ];
-            sas_derivs.area_grad[[k, 0]] += dA_dR * dR_dr_k[0];
-            sas_derivs.area_grad[[k, 1]] += dA_dR * dR_dr_k[1];
-            sas_derivs.area_grad[[k, 2]] += dA_dR * dR_dr_k[2];
-            sas_derivs.volume_grad[[k, 0]] += dV_dR * dR_dr_k[0];
-            sas_derivs.volume_grad[[k, 1]] += dV_dR * dR_dr_k[1];
-            sas_derivs.volume_grad[[k, 2]] += dV_dR * dR_dr_k[2];
+            sas_derivs.area_grad[[k, 0]] += d_a_d_r * d_r_dr_k[0];
+            sas_derivs.area_grad[[k, 1]] += d_a_d_r * d_r_dr_k[1];
+            sas_derivs.area_grad[[k, 2]] += d_a_d_r * d_r_dr_k[2];
+            sas_derivs.volume_grad[[k, 0]] += d_v_d_r * d_r_dr_k[0];
+            sas_derivs.volume_grad[[k, 1]] += d_v_d_r * d_r_dr_k[1];
+            sas_derivs.volume_grad[[k, 2]] += d_v_d_r * d_r_dr_k[2];
         }
 
         // Also fill full dA_dr array for other uses
         for j in 0..natoms {
             for d in 0..3 {
-                let dR_dr = born_derivs.get(i, j, d);
-                sas_derivs.dA_dr[[i, j, d]] = dA_dR * dR_dr;
+                let d_r_dr = born_derivs.get(i, j, d);
+                sas_derivs.d_a_dr[[i, j, d]] = d_a_d_r * d_r_dr;
             }
         }
     }
@@ -463,16 +463,20 @@ pub fn calculate_sasa_derivatives(
 
     for i in 0..natoms {
         let r_i = born_radii[i];
-        let dA_dR = 8.0 * std::f64::consts::PI * r_i; // d(4*pi*R^2)/dR = 8*pi*R
+        let d_a_d_r = 8.0 * std::f64::consts::PI * r_i; // d(4*pi*R^2)/dR = 8*pi*R
 
         for j in 0..natoms {
             // Get Born radius derivative dR_i/dr_j
-            let dR_dr = born_derivs.get_derivative(i, j);
+            let d_r_dr = born_derivs.get_derivative(i, j);
 
             // Chain rule: dA_i/dr_j = dA_i/dR_i * dR_i/dr_j
-            let dA_dr = [dA_dR * dR_dr[0], dA_dR * dR_dr[1], dA_dR * dR_dr[2]];
+            let d_a_dr = [
+                d_a_d_r * d_r_dr[0],
+                d_a_d_r * d_r_dr[1],
+                d_a_d_r * d_r_dr[2],
+            ];
 
-            sas_derivs.set_derivative(i, j, dA_dr);
+            sas_derivs.set_derivative(i, j, d_a_dr);
         }
     }
 
@@ -482,12 +486,12 @@ pub fn calculate_sasa_derivatives(
 /// OBC descreening function value
 ///
 /// S_ij = (r_ij/R_i)^6 / (1 + (r_ij/R_i)^6) * (1 - r_ij/(2*R_i))^2
-fn obc_descreening_value(r_ij: Real, R_i: Real) -> Real {
-    if r_ij >= R_i || R_i <= 0.0 {
+fn obc_descreening_value(r_ij: Real, r_i: Real) -> Real {
+    if r_ij >= r_i || r_i <= 0.0 {
         return 1.0;
     }
 
-    let x = r_ij / R_i;
+    let x = r_ij / r_i;
     let x6 = x.powi(6);
 
     let term1 = x6 / (1.0 + x6);
@@ -533,7 +537,7 @@ pub fn is_gradient_finite(gradient: &Array2<Real>) -> bool {
 /// true if gradient sums to approximately zero, false otherwise
 pub fn check_translational_invariance(
     gradient: &Array2<Real>,
-    charges: &Array1<Real>,
+    _charges: &Array1<Real>,
     tolerance: Real,
 ) -> bool {
     let mut sum_grad = [0.0, 0.0, 0.0];
@@ -615,9 +619,9 @@ mod tests {
         let derivs = calculate_born_radii_derivatives(&structure, &params).unwrap();
 
         assert_eq!(derivs.natoms(), 3);
-        assert_eq!(derivs.dR_dr.shape()[0], 3);
-        assert_eq!(derivs.dR_dr.shape()[1], 3);
-        assert_eq!(derivs.dR_dr.shape()[2], 3);
+        assert_eq!(derivs.d_r_dr.shape()[0], 3);
+        assert_eq!(derivs.d_r_dr.shape()[1], 3);
+        assert_eq!(derivs.d_r_dr.shape()[2], 3);
     }
 
     #[test]
@@ -639,50 +643,50 @@ mod tests {
     fn test_surface_derivatives_dimensions() {
         let sas_derivs = SurfaceDerivatives::zeros(4);
         assert_eq!(sas_derivs.natoms(), 4);
-        assert_eq!(sas_derivs.dA_dr.shape()[0], 4);
-        assert_eq!(sas_derivs.dA_dr.shape()[1], 4);
-        assert_eq!(sas_derivs.dA_dr.shape()[2], 3);
+        assert_eq!(sas_derivs.d_a_dr.shape()[0], 4);
+        assert_eq!(sas_derivs.d_a_dr.shape()[1], 4);
+        assert_eq!(sas_derivs.d_a_dr.shape()[2], 3);
     }
 
     #[test]
     fn test_obc_descreening_derivative_sign() {
         // Test that derivatives have correct signs
         let r_ij = 0.5;
-        let R_i = 2.0;
+        let r_i = 2.0;
 
-        let (ds_dr, ds_dR) = obc_descreening_derivative(r_ij, R_i);
+        let (ds_dr, ds_d_r) = obc_descreening_derivative(r_ij, r_i);
 
         // ds/dr should be positive (function increases with distance)
         assert!(ds_dr > 0.0);
 
         // ds/dR should be negative (function decreases as radius increases)
-        assert!(ds_dR < 0.0);
+        assert!(ds_d_r < 0.0);
     }
 
     #[test]
     fn test_obc_descreening_derivative_outside() {
         // Test derivative outside descreening region
         let r_ij = 3.0;
-        let R_i = 2.0;
+        let r_i = 2.0;
 
-        let (ds_dr, ds_dR) = obc_descreening_derivative(r_ij, R_i);
+        let (ds_dr, ds_d_r) = obc_descreening_derivative(r_ij, r_i);
 
         // Derivatives should be zero outside the region
         assert!((ds_dr - 0.0).abs() < 1e-12);
-        assert!((ds_dR - 0.0).abs() < 1e-12);
+        assert!((ds_d_r - 0.0).abs() < 1e-12);
     }
 
     #[test]
     fn test_obc_descreening_derivative_at_boundary() {
         // Test derivative at the boundary r_ij = R_i
         let r_ij = 2.0;
-        let R_i = 2.0;
+        let r_i = 2.0;
 
-        let (ds_dr, ds_dR) = obc_descreening_derivative(r_ij, R_i);
+        let (ds_dr, ds_d_r) = obc_descreening_derivative(r_ij, r_i);
 
         // At the boundary, derivatives should be zero
         assert!((ds_dr - 0.0).abs() < 1e-12);
-        assert!((ds_dR - 0.0).abs() < 1e-12);
+        assert!((ds_d_r - 0.0).abs() < 1e-12);
     }
 
     #[test]
@@ -718,11 +722,11 @@ mod tests {
     #[test]
     fn test_obc_descreening_value() {
         // Test that descreening function is monotonic
-        let R_i = 2.0;
+        let r_i = 2.0;
 
-        let s1 = obc_descreening_value(0.5, R_i);
-        let s2 = obc_descreening_value(1.0, R_i);
-        let s3 = obc_descreening_value(1.5, R_i);
+        let s1 = obc_descreening_value(0.5, r_i);
+        let s2 = obc_descreening_value(1.0, r_i);
+        let s3 = obc_descreening_value(1.5, r_i);
 
         // Should increase with distance
         assert!(s1 < s2 && s2 < s3);
@@ -735,11 +739,11 @@ mod tests {
 
     #[test]
     fn test_obc_descreening_at_boundary() {
-        let R_i = 2.0;
+        let r_i = 2.0;
 
-        let s_inside = obc_descreening_value(1.9, R_i);
-        let s_at = obc_descreening_value(2.0, R_i);
-        let s_outside = obc_descreening_value(2.1, R_i);
+        let s_inside = obc_descreening_value(1.9, r_i);
+        let s_at = obc_descreening_value(2.0, r_i);
+        let s_outside = obc_descreening_value(2.1, r_i);
 
         // At and beyond boundary, should be 1.0
         assert!((s_at - 1.0).abs() < 1e-12);
@@ -760,9 +764,9 @@ mod tests {
 
         let sas_derivs = result.unwrap();
         assert_eq!(sas_derivs.natoms(), 2);
-        assert_eq!(sas_derivs.dA_dr.shape()[0], 2);
-        assert_eq!(sas_derivs.dA_dr.shape()[1], 2);
-        assert_eq!(sas_derivs.dA_dr.shape()[2], 3);
+        assert_eq!(sas_derivs.d_a_dr.shape()[0], 2);
+        assert_eq!(sas_derivs.d_a_dr.shape()[1], 2);
+        assert_eq!(sas_derivs.d_a_dr.shape()[2], 3);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! Reference: `tblite/src/tblite/spin.f90` and `tblite/src/tblite/data/spin.f90`.
 
 use crate::basis::BasisSet;
+use crate::scf::info::PotentialInfo;
 use crate::scf::potential::Potential;
 use crate::wavefunction::Wavefunction;
 use mctc::env::Real;
@@ -19,6 +20,11 @@ pub struct SpinPolarization {
 }
 
 impl SpinPolarization {
+    /// Return the active SCF channels used by the spin-polarization model.
+    pub fn variable_info(&self) -> PotentialInfo {
+        PotentialInfo::shell_resolved()
+    }
+
     /// Build the spin-polarization interaction from the structure and basis.
     pub fn new(structure: &Structure, basis: &BasisSet) -> Self {
         Self::with_scale(structure, basis, 1.0)

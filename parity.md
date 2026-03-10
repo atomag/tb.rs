@@ -11,7 +11,34 @@
 ## Current Snapshot
 - Current branch status:
   - `TiO2` and `KMnO4` are now aligned against Fortran `tblite` for total energy, force/gradient, stress/virial, and exposed final-state wavefunction probes.
+  - Correction on `2026-03-10`: the statement above is stale for the current branch after the `xtb_singlepoint` restart/initial-guess regression was fixed.
+  - Fresh post-fix `parity_properties` vs Fortran `tblite` check on `tests/parity_systems/TiO2_rutile.poscar`:
+    - energy delta: `-1.027e-12 Ha`
+    - max gradient component delta: `7.760e-08`
+    - max stress/virial component delta: `1.668e-01`
+  - Interpretation:
+    - `TiO2` total energy is back in parity on the current branch.
+    - `TiO2` gradient is close but not yet clean by the earlier accepted final-property standard.
+    - `TiO2` stress/virial is not in parity on the current branch and remains an active periodic derivative bug.
+  - Updated TiO2 derivative-bucket rerun on `2026-03-10` with current local binaries:
+    - Rust: `CTB_DEBUG_FINAL_DERIVS=1 target/debug/parity_properties tests/parity_systems/TiO2_rutile.poscar --method gfn2 --guess sad`
+    - Fortran: `TBLITE_DEBUG_FINAL_DERIVS=1 tblite/build_debug/app/tblite run tests/parity_systems/TiO2_rutile.poscar --method gfn2 --guess sad --json /tmp/tio2_tblite.json --grad /tmp/tio2_tblite.grad -s`
+    - The first large remaining stress mismatch is no longer at `after_hamiltonian`.
+    - It now appears at `after_multipole_coulomb`:
+      - Rust `s11 = -1.1284553959075869e+00`
+      - Fortran `s11 = -9.6164927834250236e-01`
+      - delta `-1.6680611756508458e-01`
+    - That offset persists through `after_dispersion`, `after_hamiltonian`, and `after_cn_chain`, so the current TiO2 stress problem is being seeded before the Hamiltonian-derivative bucket.
+    - Current working diagnosis:
+      - the active bug is in the periodic GFN2 multipole Coulomb stress path
+      - most likely inside `crates/tblite/src/coulomb/multipole.rs`, not the reduced solver or `get_hamiltonian_gradient`
+      - likely stress-only because final multipole state and periodic multipole-matrix probes are already close to Fortran
+      - strongest sub-suspects are the periodic virial assembly in `Multipole::accumulate_gradient_3d` and the CN strain chain term `dcnd_l * dEdr` in `Multipole::gradient_sigma`
   - `Fe3O4` spin-polarized parity is now effectively aligned as well after fixing the shared `covalent_full` Angstrom-to-Bohr conversion used on the D4 CN path.
+  - `LaCl3_crystal.poscar` is now aligned as well after fixing two remaining periodic row/column layout bugs:
+    - the GFNn CN translation helpers in `crates/tblite/src/ncoord/gfn1.rs` and `crates/tblite/src/ncoord/gfn2.rs`
+    - the Hamiltonian-derivative translation builder in `crates/tblite/src/xtb/h0.rs`
+    - current final-property parity: energy delta `+4.639844064513e-12 Ha`, max gradient component delta `4.674936132654e-11`, max stress/virial component delta `5.068689912235e-11`
 - Latest accepted final-property parity:
   - `TiO2`
     - energy delta: `+4.3348624245709289e-08 Ha`
@@ -196,6 +223,127 @@
       - first AO-Fock divergence at `iter=1`: `dfro = +5.468452032353e-05`, `dtrace = -4.954911466051e-04`, `dh11 = -1.321338026034e-05`
       - first reduced-matrix divergence at `iter=1`: `dfro = -2.923291639965e+00`, `dtrace = -4.951851403288e-04`
       - interpretation: the first bad object is already the AO Fock before diagonalization; do not reopen the reduced eigensolver as the primary LaCl3 root-cause target
+  - `tests/parity_systems/LaCl3_crystal.poscar`
+    - heavy periodic closed-shell regression case
+    - current accepted parity (`2026-03-09`):
+      - energy delta `+4.639844064513e-12 Ha`
+      - max gradient component delta `4.674936132654e-11`
+      - max stress/virial component delta `5.068689912235e-11`
+      - Rust converges in `20` iterations, matching tblite
+    - exact implementation fixes that closed the case:
+      1. periodic GFNn CN translation generation in `crates/tblite/src/ncoord/gfn1.rs` and `crates/tblite/src/ncoord/gfn2.rs`
+         - root cause: those helpers still built the `3x3` lattice with `Array2::from_shape_vec` fed by column-major vector data, which transposed non-orthogonal cells only in the CN path
+         - symptom on `LaCl3_crystal`: Rust `cn` and `mrad` drifted from tblite, which then biased the periodic multipole matrices
+      2. periodic Hamiltonian-derivative translation generation in `crates/tblite/src/xtb/h0.rs`
+         - root cause: `build_hamiltonian_derivative_context_with_cutoff` rebuilt the lattice translations from `lattice.vectors.as_slice()` in row-major order, again transposing the cell only in the H0 derivative traversal
+         - symptom on `LaCl3_crystal`: `after_multipole_coulomb` and `DBG_H0_DENSITY` already matched tblite, but the derivative diverged immediately at `after_hamiltonian`
+    - resolved debug chain for the final fix:
+      - `cn`, `mrad`, and periodic multipole matrix norms now match tblite to roundoff
+      - `after_shell_coulomb`, `after_multipole_coulomb`, and `DBG_H0_DENSITY` match tblite
+      - `after_hamiltonian` and final `after_cn_chain` now also match to roundoff
+    - historical mismatch notes below are kept for audit trail; they describe the pre-fix state before the two translation-layout fixes above
+    - exact status from the `2026-03-09` rerun:
+      - Rust total energy: `-30.4606715099130234 Ha`
+      - Fortran total energy: `-30.468565137307 Ha`
+      - Rust `classical_energy_ha = +0.0130690332159267`, which matches the Fortran `total - electronic` split to roundoff
+      - Therefore the full `+7.893627393734e-03 Ha` error sits inside the SCC electronic energy, not in the classical repulsion / pre-SCF periodic setup
+    - converged SCC energy decomposition at `iter=20`:
+      - Rust `scf_energy_ha = -30.4737405431289510`
+      - Fortran `electronic energy = -30.481634170522959`
+      - per-term Rust minus Fortran:
+        - `e_el`: `-2.354063521449e-02`
+        - `e_coul`: `-5.625353824730e-03`
+        - `e_3rd`: `+2.992494525367e-05`
+        - `e_disp`: `+2.167879122116e-05`
+        - `e_aes`: `+1.608588762291e-02`
+        - `e_axc`: `+2.092212507383e-02`
+      - interpretation:
+        - `e_3rd` and `e_disp` are already close
+        - the large residual is concentrated in the one-electron term plus the GFN2 multipole electrostatics (`AES/AXC`) and the shell/multipole Coulomb balance
+    - derivative-stage comparison from `TBLITE_DEBUG_FINAL_DERIVS=1` vs `CTB_DEBUG_FINAL_DERIVS=1`:
+      - after shell Coulomb:
+        - Rust / Fortran `s11`: `+1.0956030895801057e-01` / `+1.1080352429710859e-01`
+        - delta: `-1.243215339098e-03`
+      - after multipole Coulomb:
+        - Rust / Fortran `s11`: `-2.1184586447755260e-01` / `-2.6044875794227940e-01`
+        - delta: `+4.860289346473e-02`
+      - after Hamiltonian:
+        - Rust / Fortran `g11`: `-2.7099938087150988e-02` / `+9.5772317536403236e-05`
+        - delta: `-2.719571040469e-02`
+        - Rust / Fortran `s11`: `-6.0056517213798510e-01` / `-8.4090642843079488e-01`
+        - delta: `+2.403412562928e-01`
+      - final total:
+        - Rust / Fortran `g11`: `-2.7477306039320363e-02` / `+9.6144385529615264e-05`
+        - delta: `-2.757345042485e-02`
+        - Rust / Fortran `s11`: `-5.8784588722584541e-01` / `-8.3732988967640787e-01`
+        - delta: `+2.494840024506e-01`
+      - interpretation:
+        - shell Coulomb is relatively close
+        - the first large derivative drift appears in the periodic multipole Coulomb contribution
+        - the largest remaining derivative drift is injected in the Hamiltonian derivative accumulation, not in the already-fixed periodic cache setup
+    - current ranked suspect list for the remaining `LaCl3_crystal` gap:
+      1. Periodic GFN2 multipole energy/potential matrices in Rust are not numerically identical to tblite for this crystal
+         - evidence:
+           - gas-phase `LaCl3.xyz` is essentially exact, but the periodic crystal is not
+           - the largest converged SCC-term deltas are `e_aes` and `e_axc`
+         - Rust implementation bucket:
+           - `crates/tblite/src/coulomb/multipole.rs`
+           - `crates/tblite/src/scf/iterator.rs` via `compute_gfn2_multipole_energies`
+         - Fortran reference bucket:
+           - `tblite/src/tblite/coulomb/multipole.f90`
+      2. Periodic multipole potential channels (`vat/vdp/vqp`) used by the Hamiltonian derivative path are not equivalent to tblite
+         - evidence:
+           - derivative drift is still moderate after shell Coulomb, but becomes large after multipole Coulomb and then after Hamiltonian accumulation
+         - Rust implementation bucket:
+           - `crates/tblite/src/scf/iterator.rs` via `add_gfn2_multipole_potential_terms`
+           - `crates/tblite/src/xtb/singlepoint.rs` via `build_h0_derivative_inputs`
+         - Fortran reference bucket:
+           - `tblite/src/tblite/xtb/coulomb.f90::get_potential_gradient`
+      3. Quadrupole component ordering or scaling is still inconsistent in one periodic path
+         - evidence:
+           - Rust has explicit internal-vs-Fortran quadrupole reordering glue, which is correct in some paths but still a natural place for a remaining periodic-only mismatch
+           - a wrong `qpat/vqp` ordering would directly bias `e_aes`, `e_axc`, and the Hamiltonian derivative contractions
+         - Rust implementation bucket:
+           - `gather_atomic_quadrupoles_fortran` in `crates/tblite/src/scf/iterator.rs`
+           - `gather_atomic_quadrupoles_fortran` in `crates/tblite/src/xtb/singlepoint.rs`
+           - `potential.vqp` reordering in `add_gfn2_multipole_potential_terms`
+         - Fortran reference bucket:
+           - `tblite/src/tblite/coulomb/multipole.f90`
+           - `tblite/src/tblite/xtb/h0.f90`
+      4. Rust Hamiltonian derivative accumulation is not fully equivalent to tblite’s `multipole_grad_cgto` contraction path under periodic multipole potentials
+         - evidence:
+           - the largest derivative jump occurs at `after_hamiltonian`, not in the pre-SCF cache or the shell Coulomb stage
+           - final `g11` and `s11` are dominated by the Hamiltonian-stage delta
+         - Rust implementation bucket:
+           - `crates/tblite/src/xtb/singlepoint.rs`
+           - `crates/tblite/src/xtb/h0.rs`
+         - Fortran reference bucket:
+           - `tblite/src/tblite/xtb/h0.f90::get_hamiltonian_gradient`
+      5. The shell/multipole Coulomb split is still slightly inconsistent even though the total SCC loop converges
+         - evidence:
+           - converged `e_coul` still differs by `-5.625353824730e-03`
+           - shell Coulomb derivative output is close but not exact before multipole terms are added
+         - Rust implementation bucket:
+           - `crates/tblite/src/scf/iterator.rs::compute_scf_energy_fortran`
+           - `crates/tblite/src/coulomb/shell.rs`
+           - `crates/tblite/src/coulomb/effective.rs`
+         - Fortran reference bucket:
+           - `tblite/src/tblite/scf/iterator.f90`
+           - `tblite/src/tblite/xtb/coulomb.f90`
+      6. CN-chain derivative application is not the primary bug, but it can still contribute a smaller tail after the Hamiltonian mismatch is fixed
+         - evidence:
+           - the large error already exists before the final CN-chain stage
+           - the `after_hamiltonian -> after_cn_chain` step is much smaller than the `after_multipole_coulomb -> after_hamiltonian` jump
+         - Rust implementation bucket:
+           - `crates/tblite/src/xtb/singlepoint.rs::apply_cn_chain_rule`
+         - Fortran reference bucket:
+           - `tblite/src/tblite/xtb/h0.f90`
+    - ruled out for the current `LaCl3_crystal` gap:
+      - not the periodic lattice parsing/writing convention anymore
+      - not the GFNn CN lattice flattening anymore
+      - not the D4 / CN geometry-dependent cache anymore
+      - not the mixer state shape anymore
+      - not the SCF convergence policy anymore
   - `tests/parity_systems/LuF3.xyz`
     - second rare-earth closed-shell amplifier
     - latest `gvr` comparison: final delta `+6.927702e-06 Ha`, `dp11(iter=1) = +1.848840820162e-07`, `dqsh_norm(iter=1) = -6.586421905652e-07`, `de1(iter=1) = +8.757560728823e-07`
@@ -575,6 +723,25 @@
 - Pending: converged `E_AXC` parity.
 - Pending: converged `E_TS` parity.
 - Pending: force/stress parity (periodic).
+  - Current branch reality check:
+    - `BF3.xyz` remains effectively clean in final properties: energy `-2.256e-13 Ha`, max gradient component `3.667e-12`, max stress component `1.351e-11`.
+    - `TiO2_rutile.poscar` is not clean in final properties on the current branch: max gradient component `7.760e-08`, max stress component `1.668e-01`.
+  - `TiO2` stress checklist:
+    - Treat the old `after_hamiltonian` diagnosis as stale for the current branch.
+    - Start from `after_multipole_coulomb`; that is now the first large TiO2 stress divergence on current binaries.
+    - Split `Multipole::gradient_sigma` in `crates/tblite/src/coulomb/multipole.rs` into:
+      - raw periodic multipole sigma from `accumulate_gradient_3d`
+      - CN strain-chain addback `dcnd_l * dEdr`
+    - Compare those two pieces separately against Fortran on `TiO2_rutile.poscar`.
+    - If the raw periodic multipole sigma already diverges, inspect:
+      - `Multipole::accumulate_gradient_3d`
+      - `get_damat_sdq_rec_gradient_3d`
+      - `get_damat_sdq_dir_gradient_3d`
+      - periodic Wigner-Seitz image weighting / virial assembly
+    - If only the CN strain-chain piece diverges, inspect:
+      - periodic `dcnd_l` generation in `crates/tblite/src/ncoord/gfn2.rs`
+      - the `dEdr -> dcn/dL` contraction path inside `Multipole::gradient_sigma`
+    - Do not prioritize `CTB_DEBUG_H0_DENSITY`, `get_hamiltonian_gradient`, eigensolver drift, or periodic D4 virial for this TiO2 issue unless the multipole split disproves the current bucket diagnosis.
 
 ## SCF Term Definitions
 - `E_el`

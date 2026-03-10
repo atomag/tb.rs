@@ -2,7 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/xtb/calculator.f90
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::results::Results;
 use crate::wavefunction::Wavefunction;
 use mctc::env::Real;

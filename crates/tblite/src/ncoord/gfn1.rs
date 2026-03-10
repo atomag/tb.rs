@@ -204,21 +204,13 @@ fn periodic_flags(periodic: PeriodicBoundary) -> [bool; 3] {
 fn lattice_points_for_cutoff(structure: &Structure, cutoff: Real) -> Array2<Real> {
     let periodic = periodic_flags(structure.periodic);
     let lattice = if let Some(lat) = structure.lattice.as_ref() {
-        Array2::from_shape_vec(
-            (3, 3),
-            vec![
-                lat.vectors[(0, 0)],
-                lat.vectors[(0, 1)],
-                lat.vectors[(0, 2)],
-                lat.vectors[(1, 0)],
-                lat.vectors[(1, 1)],
-                lat.vectors[(1, 2)],
-                lat.vectors[(2, 0)],
-                lat.vectors[(2, 1)],
-                lat.vectors[(2, 2)],
-            ],
-        )
-        .unwrap_or_else(|_| Array2::zeros((3, 3)))
+        let mut lattice = Array2::zeros((3, 3));
+        for row in 0..3 {
+            for col in 0..3 {
+                lattice[[row, col]] = lat.vectors[(row, col)];
+            }
+        }
+        lattice
     } else {
         Array2::zeros((3, 3))
     };

@@ -31,7 +31,7 @@
 //!
 //! Reference: tblite/src/tblite/solvation/cds.f90
 
-use mctc::env::{Error, Real, Result};
+use mctc::env::{Real, Result};
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
 

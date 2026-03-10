@@ -8,7 +8,7 @@
 //! Reference: tblite/src/tblite/mesh/lebedev.f90
 
 use mctc::env::Real;
-use ndarray::{Array1, Array2, Ix2};
+use ndarray::{Array1, Array2};
 
 /// Available Lebedev-Laikov grid sizes (number of points for each grid order)
 pub const GRID_SIZE: [usize; 32] = [

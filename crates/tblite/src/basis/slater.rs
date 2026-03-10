@@ -107,7 +107,7 @@ pub fn slater_to_gaussian(
 
     if normalize {
         let prefactor = 2.0_f64 / std::f64::consts::PI;
-        let norm = DF_FACTORIAL[l + 1];
+        let _norm = DF_FACTORIAL[l + 1];
 
         for alpha in exponents.iter_mut() {
             if *alpha <= 0.0 {

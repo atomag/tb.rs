@@ -118,7 +118,7 @@ pub fn dump_param_api(path: &Path, param: &VpParam) -> Result<()> {
 }
 
 fn halogen_defaults() -> Vec<AtomicParameters> {
-    [Element::F, Element::Cl, Element::Br, Element::I]
+    [Element::F, Element::CL, Element::BR, Element::I]
         .into_iter()
         .map(|element| AtomicParameters {
             z: element.atomic_number() as u8,

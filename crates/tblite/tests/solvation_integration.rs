@@ -14,17 +14,16 @@
 //! 5. End-to-end integration (~200 lines)
 
 use mctc::env::Real;
-use mctc::io::{Element, PeriodicBoundary, Structure};
+use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use ndarray::{Array1, Array2};
 use std::time::Instant;
 
 use tblite::solvation::{
-    AlpbModel, AlpbParameters, CdsModel, CdsParameters, Cm5Correction, Cm5Parameters, CpcmModel,
-    CpcmParameters, SolvationModel, SolvationModelType, SolvationState, Solvent,
+    AlpbModel, AlpbParameters, CdsModel, Cm5Correction, CpcmModel, SolvationModel,
+    SolvationModelType, SolvationState, Solvent,
 };
 
-const ENERGY_TOLERANCE: Real = 1e-4;
 const CHARGE_TOLERANCE: Real = 1e-6;
 
 // ============================================================================
@@ -375,7 +374,7 @@ fn test_cds_repulsion() {
 fn test_cm5_water_charges() {
     let structure = create_water();
     let solvent = Solvent::water();
-    let mut cm5 = Cm5Correction::new(solvent.clone(), structure.natoms);
+    let cm5 = Cm5Correction::new(solvent.clone(), structure.natoms);
     let mut state = SolvationState::new(structure.natoms, solvent);
 
     let reference_charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
@@ -402,7 +401,7 @@ fn test_cm5_water_charges() {
 fn test_cm5_methanol_charges() {
     let structure = create_methanol();
     let solvent = Solvent::methanol();
-    let mut cm5 = Cm5Correction::new(solvent.clone(), structure.natoms);
+    let cm5 = Cm5Correction::new(solvent.clone(), structure.natoms);
     let mut state = SolvationState::new(structure.natoms, solvent);
 
     let reference_charges = Array1::from_vec(vec![0.0, 0.1, 0.1, 0.1, -0.6, 0.3]);
@@ -430,7 +429,7 @@ fn test_cm5_methanol_charges() {
 fn test_cm5_benzene_charges() {
     let structure = create_benzene();
     let solvent = Solvent::water();
-    let mut cm5 = Cm5Correction::new(solvent.clone(), structure.natoms);
+    let cm5 = Cm5Correction::new(solvent.clone(), structure.natoms);
     let mut state = SolvationState::new(structure.natoms, solvent);
 
     let reference_charges = approximate_charges(&structure);

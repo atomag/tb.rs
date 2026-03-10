@@ -52,10 +52,10 @@
 
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
-use ndarray::{Array1, Array2, Array3};
+use ndarray::{Array1, Array2};
 
 use super::born::{BornParameters, BornRadii};
-use super::gradient::{calculate_born_radii_derivatives, coulomb_derivative, BornRadiiDerivatives};
+use super::gradient::{calculate_born_radii_derivatives, BornRadiiDerivatives};
 use super::{SolvationModel, SolvationModelType, SolvationState, Solvent};
 
 /// ALPB model parameters
@@ -651,6 +651,25 @@ mod tests {
         // Gradient should be finite (no NaN or Inf)
         for &val in grad.iter() {
             assert!(val.is_finite(), "Gradient should be finite");
+        }
+    }
+
+    #[test]
+    fn test_alpb_gradient_from_cached_state_matches_direct_gradient() {
+        let solvent = Solvent::water();
+        let model = AlpbModel::new(solvent);
+        let structure = create_test_structure();
+        let charges = array![0.5, -0.5];
+
+        let state = model.calculate(&structure, &charges).unwrap();
+        let cached_gradient = model
+            .gradient_from_state(&structure, &charges, &state, None)
+            .unwrap();
+        let direct_gradient = model.gradient(&structure, &charges, None).unwrap();
+
+        assert_eq!(cached_gradient.shape(), direct_gradient.shape());
+        for (cached, direct) in cached_gradient.iter().zip(direct_gradient.iter()) {
+            assert!((cached - direct).abs() < 1e-10);
         }
     }
 

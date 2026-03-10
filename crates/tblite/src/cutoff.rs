@@ -4,7 +4,7 @@
 //!
 //! Reference: tblite/src/tblite/cutoff.f90
 
-use mctc::env::{Error, Real, Result};
+use mctc::env::{Real, Result};
 use ndarray::{Array2, ArrayView2};
 
 /// Cutoff type enumeration

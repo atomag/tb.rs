@@ -141,9 +141,11 @@
 //! - [`mod@lebedev`]: Lebedev spherical quadrature grids
 //! - [`mod@surface`]: Surface area and volume calculations
 
-use mctc::env::{Error, Real, Result};
+use mctc::env::{Real, Result};
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
+
+use crate::scf::info::PotentialInfo;
 
 pub mod alpb;
 pub mod born;
@@ -292,6 +294,11 @@ impl SolvationState {
 ///
 /// All solvation models must implement this trait to be used in calculations.
 pub trait SolvationModel {
+    /// Get information about density-dependent quantities coupled into SCF.
+    fn variable_info(&self) -> PotentialInfo {
+        PotentialInfo::default()
+    }
+
     /// Get the model type
     fn model_type(&self) -> SolvationModelType;
 

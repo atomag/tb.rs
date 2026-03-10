@@ -158,7 +158,7 @@ fn test_d4_cache_structure() {
     let structure = Structure::new(elements, positions).unwrap();
 
     let d4 = D4Dispersion::from_gfn2(&structure);
-    let mut cache = updated_cache(&d4, &structure);
+    let cache = updated_cache(&d4, &structure);
     let d4_cache = cache
         .raw
         .as_ref()
@@ -168,10 +168,10 @@ fn test_d4_cache_structure() {
     // Check cache structure
     assert_eq!(d4_cache.cn.len(), 3);
     assert_eq!(d4_cache.dcndr.shape(), &[3, 3, 3]);
-    assert_eq!(d4_cache.dcndL.shape(), &[3, 3, 3]);
+    assert_eq!(d4_cache.dcnd_l.shape(), &[3, 3, 3]);
 
     println!("Cache structure verified:");
     println!("  cn: {}", d4_cache.cn.len());
     println!("  dcndr: {:?}", d4_cache.dcndr.shape());
-    println!("  dcndL: {:?}", d4_cache.dcndL.shape());
+    println!("  dcndL: {:?}", d4_cache.dcnd_l.shape());
 }

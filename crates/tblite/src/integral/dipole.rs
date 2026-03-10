@@ -5,7 +5,7 @@
 use crate::basis::r#type::Cgto;
 use crate::cutoff::get_lattice_points_cutoff;
 use crate::integral::overlap::{
-    self, form_product, horizontal_shift, overlap_1d, transform0, LMAP, LX, MAXL, MAXL2, MLAO,
+    form_product, horizontal_shift, overlap_1d, transform0, LMAP, LX, MAXL, MAXL2, MLAO,
     MSAO, SQRT_PI3,
 };
 use mctc::env::{Error, Real, Result};
@@ -313,6 +313,7 @@ fn get_lattice_translations(structure: &Structure, cutoff: Real) -> Result<Vec<[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::integral::overlap;
 
     #[test]
     fn test_pair_order_identity_for_centered_dipole() {

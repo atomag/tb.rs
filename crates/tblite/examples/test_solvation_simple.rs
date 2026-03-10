@@ -1,5 +1,5 @@
 use tblite::solvation::{
-    AlpbModel, CdsModel, CpcmModel, SolvationModel, SolvationModelType, SolvationState, Solvent,
+    AlpbModel, CdsModel, CpcmModel, SolvationModel, SolvationState, Solvent,
 };
 
 fn main() {

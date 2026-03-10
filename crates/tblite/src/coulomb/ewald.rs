@@ -6,12 +6,10 @@
 //! systems using Ewald summation with real/reciprocal space splitting.
 
 use nalgebra::{Point3, Vector3};
-use ndarray::{Array1, Array2, Array3};
+use ndarray::Array2;
 
 use mctc::env::{Error, Real, Result};
-use mctc::io::Structure;
 
-use crate::wignerseitz::WignerSeitzCell;
 
 /// Ewald summation parameters and state
 #[derive(Debug, Clone)]
@@ -189,7 +187,7 @@ impl EwaldSummation {
             )));
         }
 
-        let nat = charges.len();
+        let _nat = charges.len();
 
         // Real-space sum
         let real_energy = self.real_space_sum::<T>(charges, positions)?;
@@ -420,7 +418,7 @@ impl EwaldSummation {
         let mut pot = vec![0.0; nat];
 
         for iat in 0..nat {
-            let qi = charges[iat];
+            let _qi = charges[iat];
             let pos_i = positions[iat];
 
             for jat in 0..nat {
@@ -633,7 +631,7 @@ impl EwaldSummation {
     }
 
     /// Estimate real-space truncation error
-    fn estimate_real_error(alpha: Real, a_min: Real, tolerance: Real) -> Result<Real> {
+    fn estimate_real_error(alpha: Real, a_min: Real, _tolerance: Real) -> Result<Real> {
         // Error ~ erfc(αr_cut) / r_cut
         // For a_min as cutoff
         let a_r = alpha * a_min;
@@ -648,7 +646,7 @@ impl EwaldSummation {
         alpha: Real,
         b_min: Real,
         volume: Real,
-        tolerance: Real,
+        _tolerance: Real,
     ) -> Result<Real> {
         // Error ~ exp(-k²/(4α²)) / (V k²)
         // For b_min as cutoff
@@ -807,7 +805,6 @@ impl EwaldSummation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nalgebra::Point3;
 
     #[test]
     fn test_ewald_new() {

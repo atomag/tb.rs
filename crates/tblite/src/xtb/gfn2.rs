@@ -69,6 +69,7 @@ pub struct Gfn2Parameters {
 }
 
 /// Number of shells per element Z=1-86 (from Fortran nshell)
+#[cfg(test)]
 const NSHELL: [usize; 86] = [
     1, 2, 2, 2, 2, 2, 2, 2, 2, 3, // H-Ne (1-10)
     2, 3, 3, 3, 3, 3, 3, 3, 2, 3, // Na-Ca (11-20)

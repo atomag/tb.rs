@@ -4,7 +4,6 @@
 //! and dftd4/src/dftd4/charges.f90
 
 use algebra::lapack;
-use mctc::env::Real;
 use mctc::io::Structure;
 use nalgebra::distance;
 use ndarray::{s, Array1, Array2};

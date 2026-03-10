@@ -424,11 +424,11 @@ fn build_cif_cell(vectors: (&Real, &Real, &Real, &Real, &Real, &Real)) -> Matrix
         / sg;
     let v3 = nalgebra::Vector3::new(v3x, v3y, v3z);
 
-    Matrix3::from_row_slice(&[
-        v1.x, v1.y, v1.z, //
-        v2.x, v2.y, v2.z, //
-        v3.x, v3.y, v3.z,
-    ])
+    Matrix3::new(
+        v1.x, v2.x, v3.x, //
+        v1.y, v2.y, v3.y, //
+        v1.z, v2.z, v3.z,
+    )
 }
 
 fn parse_line_tags(line: &str) -> Vec<String> {
@@ -868,17 +868,17 @@ pub fn read_poscar<R: io::Read>(reader: R, units: CoordinateUnit) -> Result<Stru
     // so default to hydrogen unless symbols are explicitly provided.
     // Keep current compatibility by requiring explicit symbols in parser callers for full correctness.
     let structure = read_points(elements, positions, units)?;
-    let lattice = Matrix3::from_row_slice(&[
+    let lattice = Matrix3::new(
         vectors[0].x,
-        vectors[0].y,
-        vectors[0].z, //
         vectors[1].x,
-        vectors[1].y,
-        vectors[1].z, //
         vectors[2].x,
+        vectors[0].y,
+        vectors[1].y,
         vectors[2].y,
+        vectors[0].z,
+        vectors[1].z,
         vectors[2].z,
-    ]);
+    );
     Ok(structure.with_lattice(
         Lattice::new(matrix_to_bohr(units, lattice)),
         PeriodicBoundary::Bulk,
@@ -1228,11 +1228,40 @@ C1 C 0.000 0.000 0.000
 H1 H 1.000 0.000 0.000
 ";
         let structure = read_cif(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
+        let scale = 1.0 / 0.529_177_210_903;
 
         assert_eq!(structure.natoms, 2);
         assert_eq!(structure.elements[0].atomic_number(), 6);
         assert_eq!(structure.elements[1].atomic_number(), 1);
-        assert!((structure.positions[1].x - 1.889_725_988_6).abs() < 1e-12);
+        assert!((structure.positions[1].x - scale).abs() < 1e-12);
+    }
+
+    #[test]
+    fn parse_cif_nonorthogonal_lattice_uses_column_vectors() {
+        let text = "data_test
+_cell_length_a 4.0
+_cell_length_b 5.0
+_cell_length_c 6.0
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 60
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+La1 La 0.0 0.0 0.0
+Cl1 Cl 0.5 0.5 0.0
+";
+        let structure = read_cif(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
+        let lattice = structure.lattice.as_ref().unwrap();
+        let scale = 1.0 / 0.529_177_210_903;
+
+        assert!((lattice.vectors[(0, 0)] - 4.0 * scale).abs() < 1e-12);
+        assert!((lattice.vectors[(1, 0)] - 0.0).abs() < 1e-12);
+        assert!((lattice.vectors[(0, 1)] - 2.5 * scale).abs() < 1e-12);
+        assert!((lattice.vectors[(1, 1)] - (5.0 * (3.0_f64).sqrt() / 2.0) * scale).abs() < 1e-12);
     }
 
     #[test]
@@ -1249,16 +1278,39 @@ direct
 0.5 0.0 0.0
 ";
         let structure = read_poscar(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
+        let scale = 1.0 / 0.529_177_210_903;
 
         assert_eq!(structure.natoms, 2);
         assert_eq!(structure.elements[0].atomic_number(), 6);
         assert_eq!(structure.elements[1].atomic_number(), 1);
-        assert!(
-            (structure.lattice.as_ref().unwrap().vectors[(0, 0)] - 2.0 * 1.889_725_988_6).abs()
-                < 1e-12
-        );
+        assert!((structure.lattice.as_ref().unwrap().vectors[(0, 0)] - 2.0 * scale).abs() < 1e-12);
         assert_eq!(structure.periodic, PeriodicBoundary::Bulk);
-        assert!((structure.positions[1].x - 1.889_725_988_6).abs() < 1e-12);
+        assert!((structure.positions[1].x - scale).abs() < 1e-12);
+    }
+
+    #[test]
+    fn parse_poscar_nonorthogonal_lattice_uses_column_vectors() {
+        let text = "Comment
+1.0
+4.0 0.0 0.0
+2.0 3.4641016151 0.0
+0.0 0.0 6.0
+La Cl
+1 1
+direct
+0.0 0.0 0.0
+0.5 0.5 0.0
+";
+        let structure = read_poscar(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
+        let lattice = structure.lattice.as_ref().unwrap();
+        let scale = 1.0 / 0.529_177_210_903;
+
+        assert!((lattice.vectors[(0, 0)] - 4.0 * scale).abs() < 1e-12);
+        assert!((lattice.vectors[(1, 0)] - 0.0).abs() < 1e-12);
+        assert!((lattice.vectors[(0, 1)] - 2.0 * scale).abs() < 1e-12);
+        assert!((lattice.vectors[(1, 1)] - 3.4641016151 * scale).abs() < 1e-12);
+        assert!((structure.positions[1].x - 3.0 * scale).abs() < 1e-12);
+        assert!((structure.positions[1].y - 1.73205080755 * scale).abs() < 1e-12);
     }
 
     #[test]

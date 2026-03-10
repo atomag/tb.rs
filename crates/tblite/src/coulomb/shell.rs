@@ -380,7 +380,7 @@ fn accumulate_shell_coulomb_derivs_0d(
                 continue;
             }
             let rpow = r1.powf(gexp);
-            let r2 = r1 * r1;
+            let _r2 = r1 * r1;
             for local_ish in 0..nsh_i {
                 let ish = ii + local_ish;
                 let qi = qsh[ish];

@@ -56,6 +56,7 @@ pub mod external;
 pub mod fit;
 pub mod lapack;
 pub mod mesh;
+pub mod optimize;
 pub mod output;
 pub mod param;
 pub mod post_process;

@@ -8,17 +8,14 @@
 //! - CM5 charge correction
 
 use mctc::env::Real;
-use mctc::io::{Element, PeriodicBoundary, Structure};
+use mctc::io::{Element, Structure};
 use nalgebra::Point3;
-use ndarray::{Array1, Array2};
+use ndarray::Array1;
 
 use tblite::solvation::{
     AlpbModel, CdsModel, Cm5Correction, CpcmModel, LebedevGrid, LebedevOrder, SolvationModel,
     SolvationModelType, SolvationState, Solvent,
 };
-
-const TOLERANCE: Real = 1e-6;
-const ENERGY_TOLERANCE: Real = 1e-4;
 
 /// Create a water molecule structure
 fn create_water_structure() -> Structure {
@@ -253,7 +250,7 @@ fn test_water_cm5_charges() {
     let solvent = Solvent::water();
     let natoms = structure.natoms;
 
-    let mut cm5 = Cm5Correction::new(solvent.clone(), natoms);
+    let cm5 = Cm5Correction::new(solvent.clone(), natoms);
     let mut state = SolvationState::new(natoms, solvent);
 
     // Use reference charges for water
@@ -350,7 +347,7 @@ fn test_methanol_solvation() {
     }
 
     // Test CM5 with methanol
-    let mut cm5 = Cm5Correction::new(solvent.clone(), natoms);
+    let cm5 = Cm5Correction::new(solvent.clone(), natoms);
     let mut state = SolvationState::new(natoms, solvent);
     let cm5_result = cm5.calculate(&structure, &charges, &mut state);
 
@@ -515,8 +512,8 @@ fn test_combined_solvation_models() {
     assert_eq!(cds_model.solvent().name, "Water");
 
     // Run calculations (may fail gracefully if not fully implemented)
-    let alpb_result = alpb_model.calculate(&structure, &charges);
-    let cpcm_result = cpcm_model.calculate(&structure, &charges);
+    let _alpb_result = alpb_model.calculate(&structure, &charges);
+    let _cpcm_result = cpcm_model.calculate(&structure, &charges);
     let cds_result = cds_model.calculate(&structure, &charges);
 
     // At least CDS should work
@@ -623,7 +620,7 @@ fn test_charge_conservation_across_models() {
 
     // ALPB should preserve charge conservation
     let alpb_model = AlpbModel::new(solvent.clone());
-    if let Ok(state) = alpb_model.calculate(&structure, &reference_charges) {
+    if let Ok(_state) = alpb_model.calculate(&structure, &reference_charges) {
         // ALPB doesn't modify charges, just uses them
         let sum: Real = reference_charges.iter().sum();
         assert!(sum.abs() < 1e-10);
@@ -646,7 +643,7 @@ fn test_charge_conservation_across_models() {
     }
 
     // CM5 should enforce charge conservation
-    let mut cm5 = Cm5Correction::new(solvent.clone(), structure.natoms);
+    let cm5 = Cm5Correction::new(solvent.clone(), structure.natoms);
     let mut state = { SolvationState::new(structure.natoms, solvent) };
     if cm5
         .calculate(&structure, &reference_charges, &mut state)
@@ -693,7 +690,7 @@ fn test_lebedev_grid_for_angular_momentum() {
     // Test automatic grid order selection
     let l_values = vec![(3, LebedevOrder::Order3), (5, LebedevOrder::Order5)];
 
-    for (l, expected_order) in l_values {
+    for (l, _expected_order) in l_values {
         let grid = LebedevGrid::for_angular_momentum(l);
         // Note: LebedevGrid doesn't expose order as a public field,
         // so just verify we can create it without panicking

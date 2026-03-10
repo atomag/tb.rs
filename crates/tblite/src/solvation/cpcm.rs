@@ -62,15 +62,11 @@
 //! Reference: tblite/src/tblite/solvation/cpcm.f90
 
 use crate::solvation::born::{BornParameters, BornRadii};
-use crate::solvation::lebedev::{generate_sphere_surface, LebedevGrid};
+use crate::solvation::lebedev::LebedevGrid;
 use crate::solvation::{SolvationModel, SolvationModelType, SolvationState, Solvent};
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
-
-use super::gradient::coulomb_derivative;
-
-type GridPoint = [Real; 3];
 
 /// C-PCM model parameters
 #[derive(Debug, Clone)]
@@ -150,6 +146,7 @@ impl CpcmModel {
     ///
     /// # Returns
     /// Value between 0 and 1
+    #[cfg(test)]
     fn switching_function(r: Real, r_inner: Real, r_outer: Real) -> Real {
         let width = r_outer - r_inner;
         if width <= 0.0 {
@@ -176,6 +173,7 @@ impl CpcmModel {
     ///
     /// # Returns
     /// 1 inside cavity, 0 outside, smooth transition near boundary
+    #[cfg(test)]
     fn cavity_function(r: Real, born_radius: Real, probe_radius: Real, width: Real) -> Real {
         if r < born_radius {
             1.0
@@ -198,6 +196,7 @@ impl CpcmModel {
     ///
     /// # Returns
     /// Gaussian value
+    #[cfg(test)]
     fn gaussian_surface(r: Real, center: Real, sigma: Real) -> Real {
         let x = (r - center) / sigma;
         (-0.5 * x * x).exp() / (sigma * (2.0 * std::f64::consts::PI).sqrt())
@@ -434,7 +433,7 @@ impl CpcmModel {
         let n_points = surface.positions.nrows();
         let mut a_matrix = Array2::zeros((n_points, n_points));
 
-        let prefactor = (1.0 / epsilon - 1.0);
+        let prefactor = 1.0 / epsilon - 1.0;
 
         for i in 0..n_points {
             // Self-interaction term
@@ -610,7 +609,7 @@ impl CpcmModel {
     fn potential_derivatives(
         &self,
         surface: &SurfacePoints,
-        charges: &Array1<Real>,
+        _charges: &Array1<Real>,
         structure: &Structure,
     ) -> Result<Array3<Real>> {
         let npoints = surface.npoints();
@@ -669,7 +668,6 @@ impl CpcmModel {
         structure: &Structure,
         charges: &Array1<Real>,
         pol_charges: &Array1<Real>,
-        potential: &Array1<Real>,
         surface: &SurfacePoints,
     ) -> Result<Array2<Real>> {
         let natoms = structure.natoms;
@@ -728,9 +726,6 @@ impl SolvationModel for CpcmModel {
         state: &SolvationState,
         _charge_derivs: Option<&Array2<Real>>,
     ) -> Result<Array2<Real>> {
-        let natoms = structure.natoms;
-        let mut gradient = Array2::zeros((natoms, 3));
-
         // Step 1: Calculate Born radii and their derivatives
         let born_calculator = self.born_calculator.as_ref().ok_or_else(|| {
             Error::InvalidInput(
@@ -755,7 +750,7 @@ impl SolvationModel for CpcmModel {
         };
 
         if surface.npoints() == 0 {
-            return Ok(gradient);
+            return Ok(Array2::zeros((structure.natoms, 3)));
         }
 
         // Step 3: Calculate potential at surface points
@@ -782,27 +777,7 @@ impl SolvationModel for CpcmModel {
             &pol_charges_storage
         };
 
-        // Step 6: Calculate gradient from polarization charge-potential interaction
-        // G = 0.5 * sum_i q_i * V_i
-        // dG/dR = 0.5 * [sum_i q_i * dV_i/dR + sum_i dq_i/dR * V_i]
-
-        // Calculate potential derivatives
-        let pot_derivs = self.potential_derivatives(surface, charges, structure)?;
-
-        // Contribution: sum_i q_i * dV_i/dR
-        for k in 0..natoms {
-            for d in 0..3 {
-                let mut grad_component = 0.0;
-
-                for point_idx in 0..surface.npoints() {
-                    grad_component += pol_charges[point_idx] * pot_derivs[[point_idx, k, d]];
-                }
-
-                gradient[[k, d]] = 0.5 * grad_component;
-            }
-        }
-
-        Ok(gradient)
+        self.cpcm_energy_gradient(structure, charges, pol_charges, surface)
     }
 }
 
@@ -1109,6 +1084,37 @@ mod tests {
         // Gradient should be finite (no NaN or Inf)
         for &val in grad.iter() {
             assert!(val.is_finite(), "Gradient should be finite");
+        }
+    }
+
+    #[test]
+    fn test_cpcm_gradient_from_cached_state_matches_direct_gradient() {
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
+        let structure = Structure {
+            natoms: 2,
+            elements: vec![Element::Oxygen, Element::Hydrogen],
+            positions,
+            lattice: None,
+            periodic: PeriodicBoundary::None,
+            charges: None,
+            total_charge: 0.0,
+            num_unpaired: 0,
+        };
+
+        let solvent = Solvent::water();
+        let mut model = CpcmModel::new(solvent);
+        model.initialize_born(&structure).unwrap();
+
+        let charges = Array1::from_vec(vec![-0.5, 0.5]);
+        let state = model.calculate(&structure, &charges).unwrap();
+        let cached_gradient = model
+            .gradient_from_state(&structure, &charges, &state, None)
+            .unwrap();
+        let direct_gradient = model.gradient(&structure, &charges, None).unwrap();
+
+        assert_eq!(cached_gradient.shape(), direct_gradient.shape());
+        for (cached, direct) in cached_gradient.iter().zip(direct_gradient.iter()) {
+            assert!((cached - direct).abs() < 1e-10);
         }
     }
 

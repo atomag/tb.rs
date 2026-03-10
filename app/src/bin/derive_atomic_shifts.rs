@@ -1,6 +1,6 @@
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
-use tblite::calculator::{Calculator, CalculatorBuilder};
+use tblite::calculator::CalculatorBuilder;
 
 fn main() {
     let uhf: [usize; 86] = [

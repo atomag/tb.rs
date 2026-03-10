@@ -7,7 +7,6 @@
 
 use mctc::env::Real;
 use mctc::io::Structure;
-use nalgebra::Point3;
 use ndarray::prelude::*;
 
 /// Adjacency list type with translation tracking for periodic systems
@@ -241,26 +240,6 @@ impl AdjacencyList {
         points
     }
 
-    /// Build index arrays (inl, nlat) from neighbors
-    fn build_index_arrays(&mut self) {
-        // Clear existing index arrays
-        self.nlat.clear();
-        self.nltr.clear();
-
-        let mut idx = 0;
-        self.inl[0] = 0;
-
-        for i in 0..self.natoms {
-            idx += self.neighbors[i].len();
-            self.inl[i + 1] = idx;
-
-            // Add to nlat
-            for &j in &self.neighbors[i] {
-                self.nlat.push(j);
-            }
-        }
-    }
-
     /// Build index arrays with translation tracking
     fn build_index_arrays_periodic(&mut self) {
         // Clear existing index arrays
@@ -349,8 +328,8 @@ impl Default for AdjacencyList {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mctc::io::{Element, Lattice, PeriodicBoundary};
-    use nalgebra::{Matrix3, Point3};
+    use mctc::io::Element;
+    use nalgebra::Point3;
 
     #[test]
     fn test_adjacency_list_basic() {

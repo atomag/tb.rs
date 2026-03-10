@@ -60,9 +60,8 @@
 //! Reference: tblite/src/tblite/solvation/born.f90
 
 use crate::adjlist::AdjacencyList;
-use crate::solvation::surface::atomic_volumes;
 use crate::solvation::Solvent;
-use mctc::env::{Error, Real, Result};
+use mctc::env::{Real, Result};
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
 
@@ -183,8 +182,6 @@ pub struct BornRadii {
     pub obc: [Real; 3],
     /// Atomic radii (van der Waals or other) - kept for backward compatibility
     pub atomic_radii: Array1<Real>,
-    /// Atomic volumes - kept for backward compatibility
-    atomic_volumes: Array1<Real>,
 }
 
 impl BornRadii {
@@ -228,8 +225,6 @@ impl BornRadii {
 
         // Backward compatibility fields
         let atomic_radii = Self::get_atomic_radii(structure, radius_scaling);
-        let atomic_volumes = atomic_volumes(&atomic_radii, structure)?;
-
         Ok(Self {
             parameters,
             vdwr,
@@ -239,7 +234,6 @@ impl BornRadii {
             born_scale,
             obc,
             atomic_radii,
-            atomic_volumes,
         })
     }
 
@@ -399,7 +393,7 @@ impl BornRadii {
         dpsitr.fill(0.0);
 
         for iat in 0..nat {
-            let inl = list.inl()[iat];
+            let _inl = list.inl()[iat];
             let neighbors = if let Some(n) = list.neighbors(iat) {
                 n
             } else {
@@ -695,19 +689,11 @@ impl BornRadii {
             .collect()
     }
 
-    /// Descreening function S_ij - kept for backward compatibility
-    fn descreening_function(&self, _i: usize, _j: usize, _r_ij: Real) -> Result<Real> {
-        // This is kept for backward compatibility
-        // The full implementation uses the compute_psi approach
-        Ok(1.0)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mctc::io::{Element, PeriodicBoundary};
-    use nalgebra::Point3;
 
     #[test]
     fn test_born_parameters_default() {

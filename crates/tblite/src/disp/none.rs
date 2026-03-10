@@ -4,7 +4,6 @@ use ndarray::Array2;
 use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::disp::r#type::DispersionType;
-use crate::results::Results;
 use crate::wavefunction::Wavefunction;
 use mctc::io::Structure;
 

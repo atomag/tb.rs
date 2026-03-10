@@ -2,7 +2,6 @@
 //
 // These tests validate that our Rust implementations match the Fortran reference
 // values from mctc-lib and dftd4
-use crate::env::Real;
 use crate::ncoord::d4;
 use crate::ncoord::erf;
 use crate::ncoord::exp;

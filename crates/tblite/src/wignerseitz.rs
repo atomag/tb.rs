@@ -5,7 +5,6 @@
 //! Provides construction of Wigner-Seitz cells for finding nearest neighbors
 //! in periodic boundary conditions.
 
-use nalgebra::Point3;
 use ndarray::{Array2, Array3};
 
 use mctc::env::{Error, Real, Result};

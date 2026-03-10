@@ -188,9 +188,9 @@ pub fn write_pdb<W: io::Write>(
 }
 
 fn lattice_parameters(lattice: &Matrix3<Real>) -> (Real, Real, Real, Real, Real, Real) {
-    let a_vec = Vector3::new(lattice[(0, 0)], lattice[(0, 1)], lattice[(0, 2)]);
-    let b_vec = Vector3::new(lattice[(1, 0)], lattice[(1, 1)], lattice[(1, 2)]);
-    let c_vec = Vector3::new(lattice[(2, 0)], lattice[(2, 1)], lattice[(2, 2)]);
+    let a_vec = Vector3::new(lattice[(0, 0)], lattice[(1, 0)], lattice[(2, 0)]);
+    let b_vec = Vector3::new(lattice[(0, 1)], lattice[(1, 1)], lattice[(2, 1)]);
+    let c_vec = Vector3::new(lattice[(0, 2)], lattice[(1, 2)], lattice[(2, 2)]);
 
     let a_len = a_vec.norm();
     let b_len = b_vec.norm();
@@ -303,9 +303,9 @@ pub fn write_poscar<W: io::Write>(
         writeln!(
             writer,
             "{:.16} {:.16} {:.16}",
-            lattice[(i, 0)],
-            lattice[(i, 1)],
-            lattice[(i, 2)]
+            lattice[(0, i)],
+            lattice[(1, i)],
+            lattice[(2, i)]
         )
         .map_err(Error::from)?;
     }
@@ -567,6 +567,29 @@ mod tests {
 
         assert_eq!(parsed.periodic, PeriodicBoundary::Bulk);
         assert_atoms_match(&structure, &parsed, 1e-9);
+    }
+
+    #[test]
+    fn write_and_read_poscar_nonorthogonal_lattice() {
+        let mut structure = bohr_structure();
+        let lattice = Matrix3::new(4.0, 2.0, 0.0, 0.0, 3.464_101_615_1, 0.0, 0.0, 0.0, 6.0);
+        let lattice = Lattice {
+            vectors: lattice,
+            reciprocal: Matrix3::identity(),
+            volume: lattice.determinant().abs(),
+        };
+        structure = structure.with_lattice(lattice, PeriodicBoundary::Bulk);
+
+        let mut buffer = Vec::new();
+        write_poscar(&mut buffer, &structure, CoordinateUnit::Bohr).unwrap();
+        let parsed = read::read_poscar(Cursor::new(buffer), CoordinateUnit::Bohr).unwrap();
+
+        assert_eq!(parsed.periodic, PeriodicBoundary::Bulk);
+        assert_atoms_match(&structure, &parsed, 1e-9);
+        let parsed_lattice = parsed.lattice.as_ref().unwrap();
+        assert!(
+            (parsed_lattice.vectors - structure.lattice.as_ref().unwrap().vectors).amax() < 1e-9
+        );
     }
 
     #[test]

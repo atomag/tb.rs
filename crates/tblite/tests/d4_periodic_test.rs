@@ -297,11 +297,3 @@ fn test_d4_potential() {
 //============================================================================
 // Reference Values (from Fortran tblite)
 //============================================================================
-
-/// Expected reference values from Fortran tblite
-mod reference_values {
-    use mctc::env::Real;
-
-    /// H2 at 1.4 Bohr, GFN2-xTB D4 energy
-    pub const H2_GFN2_D4_ENERGY: Real = -0.00002345; // Placeholder - update with actual value
-}

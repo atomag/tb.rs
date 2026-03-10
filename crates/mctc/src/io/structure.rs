@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn test_nelectrons_with_charge() {
-        let mut elements = vec![Element::Hydrogen, Element::Oxygen];
+        let elements = vec![Element::Hydrogen, Element::Oxygen];
         let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.96, 0.0, 0.0)];
 
         let mut structure = Structure::new(elements, positions).unwrap();

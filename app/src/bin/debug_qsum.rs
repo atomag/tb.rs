@@ -1,6 +1,6 @@
 use mctc::io::{read_structure, CoordinateUnit};
 use nalgebra::{DMatrix, SymmetricEigen};
-use tblite::calculator::{Calculator, CalculatorBuilder};
+use tblite::calculator::CalculatorBuilder;
 use tblite::scf::iterator::build_integral_bundle_for_structure;
 use tblite::scf::shell_coulomb::shell_coulomb_energy;
 use tblite::scf::solver::check_orthonormality;

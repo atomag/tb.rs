@@ -6,11 +6,11 @@
 //! Reference: tblite/src/tblite/solvation/surface.f90
 
 use mctc::data::vdw::VDW_RADII;
-use mctc::env::{Error, Real, Result};
+use mctc::env::{Real, Result};
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
 
-use super::lebedev::{grid_size, list_bisection, LebedevGrid, LebedevOrder};
+use super::lebedev::{list_bisection, LebedevGrid, LebedevOrder};
 use super::Solvent;
 use crate::adjlist::AdjacencyList;
 
@@ -227,8 +227,8 @@ impl SurfaceIntegrator {
 
         for iat in 0..nat {
             let rsas = self.vdwsa[iat];
-            let inl = list.inl()[iat];
-            let nno = list.num_neighbors(iat);
+            let _inl = list.inl()[iat];
+            let _nno = list.num_neighbors(iat);
 
             let mut sasai = 0.0;
             let xyza = [xyz[iat].x, xyz[iat].y, xyz[iat].z];
@@ -281,8 +281,8 @@ impl SurfaceIntegrator {
 
         for iat in 0..nat {
             let rsas = self.vdwsa[iat];
-            let inl = list.inl()[iat];
-            let nno = list.num_neighbors(iat);
+            let _inl = list.inl()[iat];
+            let _nno = list.num_neighbors(iat);
 
             let mut sasai = 0.0;
             let xyza = [xyz[iat].x, xyz[iat].y, xyz[iat].z];

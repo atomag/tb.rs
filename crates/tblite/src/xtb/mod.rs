@@ -7,6 +7,7 @@
 
 pub mod atomic_ref;
 pub mod calculator;
+pub mod fixture;
 pub mod gfn1;
 pub mod gfn2;
 pub mod gfn2_basis_data;
@@ -14,15 +15,24 @@ pub mod gfn2_coulomb_data;
 pub mod gfn2_h0_data;
 pub mod h0;
 pub mod ipea1;
+pub mod optimization;
 pub mod param;
 pub mod singlepoint;
 pub mod spec;
 pub mod stress;
 
 pub use calculator::XtbCalculator;
+pub use fixture::{
+    generate_singlepoint_fixture, generate_singlepoint_fixture_from_file, D4StateFixture,
+    FinalStateFixture, FixtureGuess, FixtureMethod, FrontierFixture, MatrixFixture,
+    SinglepointFixture, SinglepointFixtureRequest, SinglepointResultFixture, StructureFixture,
+};
+#[cfg(feature = "serde")]
+pub use fixture::{read_singlepoint_fixture_json, write_singlepoint_fixture_json};
 pub use gfn1::Gfn1Parameters;
 pub use gfn2::Gfn2Parameters;
 pub use h0::CoreHamiltonian;
 pub use ipea1::Ipea1Parameters;
+pub use optimization::{xtb_optimize, OptimizationResult, OptimizationSettings};
 pub use singlepoint::xtb_singlepoint;
 pub use spec::HamiltonianSpec;

@@ -1,7 +1,4 @@
 use crate::basis::Shell;
-use mctc::io::Element;
-use mctc::io::Structure;
-use ndarray::{Array1, Array2};
 
 /// Screen integrals based on Gaussian exponents and distance
 pub fn screen_integral(alpha1: f64, alpha2: f64, distance: f64, cutoff: f64) -> bool {

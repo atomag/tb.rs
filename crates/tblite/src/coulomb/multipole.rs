@@ -102,9 +102,31 @@ mod tblite_impl {
             }
 
             if std::env::var("CTB_DEBUG_MPMAT").is_ok() {
+                let mrad_norm = mrad.iter().map(|v| v * v).sum::<f64>().sqrt();
                 let sd_norm = amat_sd.iter().map(|v| v * v).sum::<f64>().sqrt();
                 let dd_norm = amat_dd.iter().map(|v| v * v).sum::<f64>().sqrt();
                 let sq_norm = amat_sq.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let cn_norm = cn
+                    .map(|vals| vals.iter().map(|v| v * v).sum::<f64>().sqrt())
+                    .unwrap_or(0.0);
+                eprintln!(
+                    "DBG_MPMAT_META mrad_norm={:.12} mrad1={:.12} mrad2={:.12}",
+                    mrad_norm,
+                    mrad.first().copied().unwrap_or(0.0),
+                    mrad.get(1).copied().unwrap_or(0.0)
+                );
+                eprint!("DBG_MPMAT_CN cn_norm={:.12}", cn_norm);
+                if let Some(vals) = cn {
+                    for value in vals.iter().take(nat) {
+                        eprint!(" {:.12}", value);
+                    }
+                }
+                eprintln!();
+                eprint!("DBG_MPMAT_MRAD");
+                for value in mrad.iter().take(nat) {
+                    eprint!(" {:.12}", value);
+                }
+                eprintln!();
                 eprintln!(
                     "DBG_MPMAT_NORMS {:.12} {:.12} {:.12}",
                     sd_norm, dd_norm, sq_norm
@@ -928,6 +950,16 @@ mod tblite_impl {
         let dtrans = get_dir_trans(&lattice_arr, alpha)?;
         let rtrans = get_rec_trans(&lattice, alpha, volume)?;
         let wsc = WignerSeitzCell::new(structure)?;
+        if std::env::var("CTB_DEBUG_MPMAT").is_ok() {
+            eprintln!(
+                "DBG_MPMAT_EWALD alpha={:.12} dtrans={} rtrans={} wsc_nimg11={} wsc_nimg12={}",
+                alpha,
+                dtrans.ncols(),
+                rtrans.ncols(),
+                wsc.nimg.get((0, 0)).copied().unwrap_or(0),
+                wsc.nimg.get((0, 1)).copied().unwrap_or(0)
+            );
+        }
 
         let nat = structure.natoms.min(rad.len());
         for iat in 0..nat {
@@ -1392,7 +1424,7 @@ mod tblite_impl {
             let sink = gv.sin() * expk;
             let dpiqj = dot3(vec, mi) * qj;
             let qidpj = dot3(vec, mj) * qi;
-            let factor = (2.0 / g2 + 0.5 / alpha2);
+            let factor = 2.0 / g2 + 0.5 / alpha2 ;
 
             for k in 0..3 {
                 dg[k] -= 2.0 * vec[k] * cosk * (dpiqj - qidpj);
@@ -1508,7 +1540,8 @@ mod tblite_impl {
             for k in 0..3 {
                 dg[k] += g_sd[k];
             }
-            ds = sym_outer_sigma(&vec, &g_sd);
+            let ds_sd = sym_outer_sigma(&vec, &g_sd);
+            add_scaled_sigma_to_array(&mut ds, &ds_sd, 1.0);
 
             let mut g_dd = [
                 -2.0 * fdmp5 * g5 * dpidpj * vec[0]
@@ -1546,7 +1579,8 @@ mod tblite_impl {
             for k in 0..3 {
                 dg[k] += g_dd[k];
             }
-            ds = sym_outer_sigma(&vec, &g_dd);
+            let ds_dd = sym_outer_sigma(&vec, &g_dd);
+            add_scaled_sigma_to_array(&mut ds, &ds_dd, 1.0);
 
             let eq = charge_quadrupole_scalar(qi, qj, &ti, &tj, &vec);
             let tj_vec = quadrupole_vector_contract(&tj, &vec);

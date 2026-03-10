@@ -16,6 +16,7 @@ use tblite::calculator::Calculator;
 use tblite::scf::iterator::InitialGuess;
 use tblite::wavefunction::Wavefunction;
 use tblite::xtb::calculator::XtbCalculator;
+use tblite::xtb::optimization::{xtb_optimize, OptimizationSettings};
 use tblite::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
 
 /// ctb.rs - Extended Tight-Binding Quantum Chemistry
@@ -76,13 +77,37 @@ enum Commands {
         #[arg(short, long, value_enum, default_value = "gfn2")]
         method: Method,
 
+        /// Charge of the system
+        #[arg(short, long, default_value = "0")]
+        charge: i32,
+
+        /// Number of unpaired electrons
+        #[arg(short = 'U', long, default_value = "0")]
+        unpaired: usize,
+
+        /// Use the spin-polarized xTB Hamiltonian
+        #[arg(long)]
+        spin_polarized: bool,
+
+        /// Accuracy level
+        #[arg(short, long, value_enum, default_value = "normal")]
+        accuracy: Accuracy,
+
+        /// SCF initial guess
+        #[arg(long, value_enum, default_value = "sad")]
+        guess: Guess,
+
         /// Maximum number of optimization cycles
-        #[arg(short, long, default_value = "100")]
+        #[arg(long, default_value = "100")]
         max_cycles: usize,
 
         /// Convergence threshold
         #[arg(short, long, default_value = "0.001")]
         tolerance: f64,
+
+        /// Keep the lattice fixed for periodic structures
+        #[arg(long)]
+        fixed_cell: bool,
 
         /// Output file
         #[arg(short, long, value_name = "FILE")]
@@ -217,20 +242,48 @@ fn run() -> Result<()> {
         Commands::Optimize {
             input,
             method,
+            charge,
+            unpaired,
+            spin_polarized,
+            accuracy,
+            guess,
             max_cycles,
             tolerance,
+            fixed_cell,
             output,
         } => {
             println!("Running geometry optimization...");
             let mut structure = read_structure(&input, None, CoordinateUnit::Angstrom)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
+            apply_electronic_state(&mut structure, charge, unpaired);
+            let calculator = build_calculator(method, &structure, spin_polarized)?;
+            let mut optimization = OptimizationSettings {
+                max_cycles,
+                optimize_cell: structure.periodic != PeriodicBoundary::None && !fixed_cell,
+                force_rms_tolerance: tolerance,
+                force_max_tolerance: 2.0 * tolerance,
+                cell_rms_tolerance: tolerance,
+                cell_max_tolerance: 2.0 * tolerance,
+                accuracy: accuracy_settings(accuracy),
+                ..OptimizationSettings::default()
+            };
+            optimization.accuracy.initial_guess = Some(map_initial_guess(guess));
+            let result = xtb_optimize(calculator.as_ref(), &mut structure, &optimization)
+                .map_err(|err| anyhow!(err))?;
+            println!(
+                "Optimization finished: converged={} cycles={} force_rms={:.6e} cell_rms={:.6e}",
+                result.converged,
+                result.cycles,
+                result.metrics.force_rms,
+                result.metrics.cell_gradient_rms
+            );
+            print_result_summary(&result.final_singlepoint, true);
             if structure.periodic != PeriodicBoundary::None {
-                return Err(anyhow!(
-                    "geometry optimization is only implemented for non-periodic systems"
-                ));
+                println!(
+                    "Cell gradient norm: {:.6e} (Hartree/bohr)",
+                    result.final_cell_gradient_norm
+                );
             }
-            let calculator = build_calculator(method, &structure, false)?;
-            optimize_geometry(calculator.as_ref(), &mut structure, max_cycles, tolerance)?;
             if let Some(out) = output {
                 write_structure(&out, &structure, None, CoordinateUnit::Angstrom)?;
             }
@@ -445,54 +498,6 @@ fn write_energy_output(path: &PathBuf, result: &SinglepointResult) -> Result<()>
     );
     std::fs::write(path, output)
         .with_context(|| format!("failed to write energy output to {}", path.display()))
-}
-
-fn optimize_geometry(
-    calc: &dyn Calculator,
-    structure: &mut Structure,
-    max_cycles: usize,
-    tolerance: f64,
-) -> Result<()> {
-    let settings = AccuracySettings {
-        compute_gradient: true,
-        ..accuracy_settings(Accuracy::Normal)
-    };
-    let mut prev = f64::MAX;
-    let step_scale = 0.05;
-
-    for cycle in 1..=max_cycles {
-        let result = run_singlepoint(calc, structure, true, &settings)?;
-        let gradient = match result.gradient.as_ref() {
-            Some(g) => g,
-            None => return Err(anyhow!("gradient is unavailable; cannot optimize")),
-        };
-        let norm = (gradient.iter().map(|v| v * v).sum::<Real>()).sqrt();
-        println!(
-            "Optimization cycle {cycle:4}/{max_cycles}: E = {:+.10} Ha, ||g|| = {norm:.6e}",
-            result.energy
-        );
-        print_result_summary(&result, false);
-
-        if norm < tolerance {
-            println!("Converged: gradient norm {norm:.6e} is below tolerance {tolerance:.3e}");
-            break;
-        }
-
-        let norm = norm.max(1e-12);
-        for (iat, pos) in structure.positions.iter_mut().enumerate() {
-            pos.x -= step_scale * gradient[[iat, 0]] / norm;
-            pos.y -= step_scale * gradient[[iat, 1]] / norm;
-            pos.z -= step_scale * gradient[[iat, 2]] / norm;
-        }
-
-        if (prev - result.energy).abs() <= tolerance * tolerance {
-            println!("Energy change converged.");
-            break;
-        }
-        prev = result.energy;
-    }
-
-    Ok(())
 }
 
 fn finite_difference_hessian(

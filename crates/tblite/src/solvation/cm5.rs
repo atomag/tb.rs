@@ -28,8 +28,8 @@
 //! Reference: tblite/src/tblite/solvation/cm5.f90
 
 use mctc::data::atomic_radius;
-use mctc::env::{Error, Real, Result};
-use mctc::io::{Element, Structure};
+use mctc::env::{Real, Result};
+use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
 
 use super::{SolvationState, Solvent};
@@ -279,6 +279,7 @@ impl Default for Cm5Correction {
 mod tests {
     use super::*;
     use crate::solvation::data::Solvent;
+    use mctc::io::Element;
     use nalgebra::Point3;
 
     #[test]

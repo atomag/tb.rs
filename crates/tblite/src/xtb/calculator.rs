@@ -10,14 +10,16 @@ use crate::context::Context;
 use crate::coulomb::effective::EffectiveCoulomb;
 use crate::disp::d4::D4Dispersion;
 use crate::disp::r#type::DispersionType;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::repulsion::effective::EffectiveRepulsion;
+use crate::scf::info::PotentialInfo;
 use crate::solvation::{
-    AlpbModel, CdsModel, CpcmModel, SolvationModel, SolvationModelType, Solvent,
+    AlpbModel, CdsModel, CpcmModel, SolvationModel, Solvent,
 };
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::h0::CoreHamiltonian;
+use crate::xtb::optimization::{xtb_optimize, OptimizationResult, OptimizationSettings};
 use crate::xtb::{Gfn1Parameters, Gfn2Parameters, Ipea1Parameters};
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -248,7 +250,7 @@ impl XtbCalculator {
     /// # Returns
     /// Self with C-PCM solvation enabled
     pub fn with_cpcm_solvation(mut self, solvent: Solvent) -> Result<Self> {
-        let mut model = CpcmModel::new(solvent);
+        let model = CpcmModel::new(solvent);
         // Initialize Born radii calculator
         // Note: This will be initialized properly during calculation
         self.solvation = Some(Box::new(model));
@@ -330,6 +332,30 @@ impl XtbCalculator {
     /// Whether the calculator should use the spin-polarized xTB Hamiltonian.
     pub fn is_spin_polarized(&self) -> bool {
         self.spin_polarization.is_some()
+    }
+
+    /// Return the active SCF channels for this calculator.
+    pub fn variable_info(&self) -> PotentialInfo {
+        let mut info = self
+            .coulomb
+            .variable_info()
+            .max(self.dispersion.variable_info());
+        if let Some(ref spin) = self.spin_polarization {
+            info = info.max(spin.variable_info());
+        }
+        if let Some(ref solvation) = self.solvation {
+            info = info.max(solvation.variable_info());
+        }
+        info
+    }
+
+    /// Run a geometry optimization with analytical gradients.
+    pub fn optimize(
+        &self,
+        structure: &mut Structure,
+        settings: &OptimizationSettings,
+    ) -> Result<OptimizationResult> {
+        xtb_optimize(self, structure, settings)
     }
 
     /// Get number of basis functions
