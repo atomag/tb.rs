@@ -130,6 +130,8 @@ const VDW_RADII_BONDI: &[Real] = &[
     2.83,
 ];
 
+const ANGSTROM_TO_BOHR: Real = 1.889_726_124_620_440_4;
+
 fn vdw_lookup(table: &[Real], atomic_number: usize) -> Real {
     if atomic_number == 0 || atomic_number > table.len() {
         MISSING_VDW
@@ -139,15 +141,30 @@ fn vdw_lookup(table: &[Real], atomic_number: usize) -> Real {
 }
 
 pub fn get_vdw_rad_d3(atomic_number: usize) -> Real {
-    vdw_lookup(&VDW_RADII_D3, atomic_number)
+    let r = vdw_lookup(&VDW_RADII_D3, atomic_number);
+    if r > 0.0 {
+        r * ANGSTROM_TO_BOHR
+    } else {
+        r
+    }
 }
 
 pub fn get_vdw_rad_cosmo(atomic_number: usize) -> Real {
-    vdw_lookup(&VDW_RADII_COSMO, atomic_number)
+    let r = vdw_lookup(&VDW_RADII_COSMO, atomic_number);
+    if r > 0.0 {
+        r * ANGSTROM_TO_BOHR
+    } else {
+        r
+    }
 }
 
 pub fn get_vdw_rad_bondi(atomic_number: usize) -> Real {
-    vdw_lookup(&VDW_RADII_BONDI, atomic_number)
+    let r = vdw_lookup(&VDW_RADII_BONDI, atomic_number);
+    if r > 0.0 {
+        r * ANGSTROM_TO_BOHR
+    } else {
+        r
+    }
 }
 
 /// Solvent properties for implicit solvation calculations
@@ -1085,9 +1102,9 @@ mod tests {
 
     #[test]
     fn test_vdw_radius_tables() {
-        assert!((get_vdw_rad_d3(1) - 1.09155).abs() < 1e-8);
-        assert!((get_vdw_rad_cosmo(8) - 1.7200).abs() < 1e-8);
-        assert!((get_vdw_rad_bondi(6) - 1.70).abs() < 1e-8);
+        assert!((get_vdw_rad_d3(1) - 1.09155 * ANGSTROM_TO_BOHR).abs() < 1e-8);
+        assert!((get_vdw_rad_cosmo(8) - 1.7200 * ANGSTROM_TO_BOHR).abs() < 1e-8);
+        assert!((get_vdw_rad_bondi(6) - 1.70 * ANGSTROM_TO_BOHR).abs() < 1e-8);
         assert!(get_vdw_rad_d3(0) < 0.0);
     }
 }

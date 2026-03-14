@@ -18,7 +18,7 @@ use crate::wavefunction::Wavefunction;
 const ZETA_P16: Real = 1.028;
 const ZETA_P16_O16: Real = ZETA_P16 / 16.0;
 const ALPHA_ALPB: Real = 0.571412;
-const BOHR_PER_ANGSTROM: Real = 1.889_725_988_6;
+const BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
 const ALPB_OFFSET_SCALE: Real = 0.1 * BOHR_PER_ANGSTROM;
 const ALPB_DESCREENING_LEN: usize = 94;
 

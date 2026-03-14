@@ -8,7 +8,7 @@ use std::path::Path;
 
 use super::{CoordinateUnit, Element, FileType, PeriodicBoundary, Structure};
 
-const BOHR_PER_ANGSTROM: Real = 1.889_725_988_6;
+const BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
 const ANGSTROM_PER_BOHR: Real = 1.0 / BOHR_PER_ANGSTROM;
 
 fn bohr_to_unit(value: Real, units: CoordinateUnit) -> Real {
@@ -544,15 +544,15 @@ mod tests {
     fn write_and_read_poscar() {
         let mut structure = bohr_structure();
         let lattice = Matrix3::new(
-            1.889_725_988_6,
+            1.889_726_124_620_440_4,
             0.0,
             0.0,
             0.0,
-            1.889_725_988_6,
+            1.889_726_124_620_440_4,
             0.0,
             0.0,
             0.0,
-            1.889_725_988_6,
+            1.889_726_124_620_440_4,
         );
         let lattice = Lattice {
             vectors: lattice,

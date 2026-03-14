@@ -18,7 +18,7 @@ use super::input::MethodFamily;
 use super::surface::SurfaceArea;
 use super::{SolvationModel, SolvationModelType, SolvationState, Solvent};
 
-const ANGSTROM_TO_BOHR: Real = 1.889726;
+const ANGSTROM_TO_BOHR: Real = 1.889_726_124_620_440_4;
 const KCAL_TO_AU: Real = 0.0015936014376406282;
 
 #[derive(Debug, Clone)]
@@ -116,7 +116,7 @@ impl CdsModel {
     fn cds_radius_bohr(atomic_number: usize) -> Real {
         let radius = get_vdw_rad_d3(atomic_number);
         if radius > 0.0 {
-            radius * ANGSTROM_TO_BOHR
+            radius
         } else {
             0.0
         }
@@ -1043,7 +1043,7 @@ mod tests {
         let structure = hydrogen_dimer();
         let model = CdsModel::water();
         let state = model.calculate(&structure, &array![0.0, 0.0]).unwrap();
-        let expected_radius = get_vdw_rad_d3(1) * ANGSTROM_TO_BOHR;
+        let expected_radius = get_vdw_rad_d3(1);
         let expected_probe = model.parameters.probe_radius * ANGSTROM_TO_BOHR;
         let expected_scale =
             1.0 / (4.0 * std::f64::consts::PI * (expected_radius + expected_probe).powi(2));

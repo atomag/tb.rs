@@ -8,7 +8,7 @@ use nalgebra::{Matrix3, Point3};
 use serde_json::Value;
 
 // Match mctc-lib's `aatoau = 1.0_wp / autoaa` conversion used by tblite.
-const BOHR_PER_ANGSTROM: Real = 1.0 / 0.529_177_210_903;
+const BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
 
 /// Supported coordinate units for structure readers.
 #[derive(Clone, Copy)]
@@ -1206,7 +1206,7 @@ ATOM      2  H1  HOH A   1       0.960   0.000   0.000  1.00  0.00          H
         assert_eq!(structure.natoms, 2);
         assert_eq!(structure.elements[0].atomic_number(), 8);
         assert_eq!(structure.elements[1].atomic_number(), 1);
-        assert!((structure.positions[1].x - 0.96 * 1.889_725_988_6).abs() < 1e-12);
+        assert!((structure.positions[1].x - 0.96 * 1.889_726_124_620_440_4).abs() < 1e-12);
     }
 
     #[test]
@@ -1228,7 +1228,7 @@ C1 C 0.000 0.000 0.000
 H1 H 1.000 0.000 0.000
 ";
         let structure = read_cif(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
-        let scale = 1.0 / 0.529_177_210_903;
+        let scale = 1.889_726_124_620_440_4;
 
         assert_eq!(structure.natoms, 2);
         assert_eq!(structure.elements[0].atomic_number(), 6);
@@ -1256,7 +1256,7 @@ Cl1 Cl 0.5 0.5 0.0
 ";
         let structure = read_cif(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
         let lattice = structure.lattice.as_ref().unwrap();
-        let scale = 1.0 / 0.529_177_210_903;
+        let scale = 1.889_726_124_620_440_4;
 
         assert!((lattice.vectors[(0, 0)] - 4.0 * scale).abs() < 1e-12);
         assert!((lattice.vectors[(1, 0)] - 0.0).abs() < 1e-12);
@@ -1278,7 +1278,7 @@ direct
 0.5 0.0 0.0
 ";
         let structure = read_poscar(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
-        let scale = 1.0 / 0.529_177_210_903;
+        let scale = 1.889_726_124_620_440_4;
 
         assert_eq!(structure.natoms, 2);
         assert_eq!(structure.elements[0].atomic_number(), 6);
@@ -1303,7 +1303,7 @@ direct
 ";
         let structure = read_poscar(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
         let lattice = structure.lattice.as_ref().unwrap();
-        let scale = 1.0 / 0.529_177_210_903;
+        let scale = 1.889_726_124_620_440_4;
 
         assert!((lattice.vectors[(0, 0)] - 4.0 * scale).abs() < 1e-12);
         assert!((lattice.vectors[(1, 0)] - 0.0).abs() < 1e-12);
