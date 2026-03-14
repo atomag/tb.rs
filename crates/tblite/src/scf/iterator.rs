@@ -24,7 +24,7 @@ use crate::scf::solver::{solve_generalized_eigenvalue, GeneralizedEigenSolver};
 use crate::spin::SpinPolarization;
 use crate::wavefunction::{
     apply_fermi_occupation, compute_dipoles, eeq_guess_shell_charges, load_restart_data,
-    sad_guess_atomic_charges, shell_partition, updown_to_magnet_2, updown_to_magnet_3, RestartData,
+    sad_guess_atomic_charges, shell_partition, updown_to_magnet_3, RestartData,
     Wavefunction,
 };
 use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_DERIVS, GFN2_SHELL_HUBBARD_DERIVS};
@@ -1698,58 +1698,8 @@ fn spin_summed_density(wfn: &Wavefunction) -> Array2<f64> {
     total
 }
 
-fn refresh_total_charge_channels(wfn: &mut Wavefunction, overlap: &Array2<f64>, basis: &BasisSet) {
-    if wfn.qsh.is_empty() {
-        recompute_atomic_charges_from_shell(wfn, basis);
-        return;
-    }
-
-    let nsh = wfn.n0sh.len();
-    let nspin = wfn.nspin.min(wfn.density.len()).min(wfn.qsh.len());
-    let nao = overlap.nrows().min(overlap.ncols());
-    let mut qsh_channels = Array2::zeros((nsh, nspin.max(1)));
-
-    for ispin in 0..nspin {
-        let Some(density) = wfn.density.get(ispin) else {
-            continue;
-        };
-        if density.nrows() != nao || density.ncols() != nao {
-            continue;
-        }
-        let max_mu = nao.min(wfn.ao_to_shell.len());
-        for mu in 0..max_mu {
-            let ish = wfn.ao_to_shell[mu];
-            if ish >= nsh {
-                continue;
-            }
-            let mut pop = 0.0;
-            for nu in 0..nao {
-                pop += density[[nu, mu]] * overlap[[nu, mu]];
-            }
-            qsh_channels[[ish, ispin]] -= pop;
-        }
-    }
-
-    if nspin == 2 {
-        updown_to_magnet_2(&mut qsh_channels);
-    }
-    for ish in 0..nsh {
-        qsh_channels[[ish, 0]] += wfn.n0sh[ish];
-    }
-
-    for ispin in 0..wfn.qsh.len() {
-        if let Some(dst) = wfn.qsh.get_mut(ispin) {
-            dst.fill(0.0);
-            if ispin < qsh_channels.ncols() {
-                let ncopy = dst.len().min(qsh_channels.nrows());
-                for ish in 0..ncopy {
-                    dst[ish] = qsh_channels[[ish, ispin]];
-                }
-            }
-        }
-    }
-
-    recompute_atomic_charges_from_shell(wfn, basis);
+fn refresh_total_charge_channels(wfn: &mut Wavefunction, overlap: &Array2<f64>, _basis: &BasisSet) {
+    wfn.compute_charges(overlap);
 }
 
 fn refresh_atomic_multipole_channels(
