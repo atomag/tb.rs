@@ -1424,7 +1424,7 @@ mod tblite_impl {
             let sink = gv.sin() * expk;
             let dpiqj = dot3(vec, mi) * qj;
             let qidpj = dot3(vec, mj) * qi;
-            let factor = 2.0 / g2 + 0.5 / alpha2 ;
+            let factor = 2.0 / g2 + 0.5 / alpha2;
 
             for k in 0..3 {
                 dg[k] -= 2.0 * vec[k] * cosk * (dpiqj - qidpj);
@@ -1540,8 +1540,8 @@ mod tblite_impl {
             for k in 0..3 {
                 dg[k] += g_sd[k];
             }
-            let ds_sd = sym_outer_sigma(&vec, &g_sd);
-            add_scaled_sigma_to_array(&mut ds, &ds_sd, 1.0);
+            // Match tblite's direct-space helper semantics exactly: the
+            // charge-dipole stress contribution is not carried forward here.
 
             let mut g_dd = [
                 -2.0 * fdmp5 * g5 * dpidpj * vec[0]
@@ -1579,8 +1579,7 @@ mod tblite_impl {
             for k in 0..3 {
                 dg[k] += g_dd[k];
             }
-            let ds_dd = sym_outer_sigma(&vec, &g_dd);
-            add_scaled_sigma_to_array(&mut ds, &ds_dd, 1.0);
+            ds = sym_outer_sigma(&vec, &g_dd);
 
             let eq = charge_quadrupole_scalar(qi, qj, &ti, &tj, &vec);
             let tj_vec = quadrupole_vector_contract(&tj, &vec);
@@ -1697,6 +1696,38 @@ mod tblite_impl {
             assert_eq!(vdp[[0, 1]], 12.0);
             assert_eq!(vdp[[2, 1]], 0.0);
             assert_eq!(vdp[[0, 0]], 0.0);
+        }
+
+        #[test]
+        fn test_direct_periodic_sd_only_does_not_contribute_sigma() {
+            let mut trans = Array2::zeros((3, 1));
+            trans[[0, 0]] = 1.2;
+            trans[[1, 0]] = -0.4;
+            trans[[2, 0]] = 0.7;
+
+            let (_de, dg, ds) = get_damat_sdq_dir_gradient_3d(
+                [0.3, -0.2, 0.1],
+                0.8,
+                -0.6,
+                [0.5, -0.1, 0.2],
+                [0.0, 0.0, 0.0],
+                [0.0; 6],
+                [0.0; 6],
+                1.7,
+                GFN2_MP_DMP3,
+                GFN2_MP_DMP5,
+                0.375,
+                &trans,
+            );
+
+            assert!(dg.iter().any(|value| value.abs() > 1.0e-12));
+            let sigma_norm = ds
+                .iter()
+                .flat_map(|row| row.iter())
+                .map(|value| value * value)
+                .sum::<f64>()
+                .sqrt();
+            assert!(sigma_norm < 1.0e-12);
         }
 
         #[test]

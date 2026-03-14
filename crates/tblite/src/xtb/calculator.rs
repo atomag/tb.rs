@@ -5,16 +5,18 @@
 use crate::basis::BasisSet;
 use crate::calculator::{Calculator, SinglePointResult};
 use crate::classical::halogen::HalogenCorrection;
-use crate::container::ContainerCache;
+use crate::container::{ContainerCache, InteractionList, InteractionType};
 use crate::context::Context;
 use crate::coulomb::effective::EffectiveCoulomb;
 use crate::disp::d4::D4Dispersion;
 use crate::disp::r#type::DispersionType;
 use crate::error::Result;
 use crate::repulsion::effective::EffectiveRepulsion;
+use crate::repulsion::r#type::RepulsionType;
 use crate::scf::info::PotentialInfo;
 use crate::solvation::{
-    AlpbModel, CdsModel, CpcmModel, SolvationModel, Solvent,
+    CdsInput, ElectrostaticInput, MethodFamily, ShiftInput, SolvationInput, SolvationModelType,
+    Solvent,
 };
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
@@ -24,14 +26,13 @@ use crate::xtb::{Gfn1Parameters, Gfn2Parameters, Ipea1Parameters};
 use mctc::env::Real;
 use mctc::io::Structure;
 
-/// xTB Calculator containing all components for calculation
+/// xTB Calculator containing all components for calculation.
 ///
 /// This is the main calculator structure that holds:
 /// - Basis set information
 /// - Core Hamiltonian parameters
-/// - Interaction terms (dispersion, repulsion, coulomb)
+/// - Interaction terms (dispersion, repulsion, coulomb, calculator-owned extras)
 /// - SCF settings
-/// - Optional solvation model
 pub struct XtbCalculator {
     /// Method name (GFN2, GFN1, IPEA1)
     pub method: String,
@@ -63,14 +64,14 @@ pub struct XtbCalculator {
     /// Save integrals flag
     pub save_integrals: bool,
 
-    /// Solvation model (optional)
-    pub solvation: Option<Box<dyn SolvationModel>>,
+    /// Additional calculator-owned interaction containers.
+    pub interactions: InteractionList,
 
-    /// Whether to include CDS correction with solvation
-    pub include_cds: bool,
+    /// Active solvation model type for reporting.
+    pub solvation_model_type: Option<SolvationModelType>,
 
-    /// Whether to include CM5 correction with solvation
-    pub include_cm5: bool,
+    /// Active solvation model label for reporting.
+    pub solvation_model_label: Option<String>,
 
     /// Optional spin-polarization interaction.
     pub spin_polarization: Option<SpinPolarization>,
@@ -110,9 +111,9 @@ impl XtbCalculator {
             max_iter: 250,
             mixer_damping: 0.4,
             save_integrals: false,
-            solvation: None,
-            include_cds: false,
-            include_cm5: false,
+            interactions: InteractionList::new(),
+            solvation_model_type: None,
+            solvation_model_label: None,
             spin_polarization: None,
         })
     }
@@ -143,9 +144,9 @@ impl XtbCalculator {
             max_iter: 250,
             mixer_damping: 0.4,
             save_integrals: false,
-            solvation: None,
-            include_cds: false,
-            include_cm5: false,
+            interactions: InteractionList::new(),
+            solvation_model_type: None,
+            solvation_model_label: None,
             spin_polarization: None,
         })
     }
@@ -176,9 +177,9 @@ impl XtbCalculator {
             max_iter: 250,
             mixer_damping: 0.4,
             save_integrals: false,
-            solvation: None,
-            include_cds: false,
-            include_cm5: false,
+            interactions: InteractionList::new(),
+            solvation_model_type: None,
+            solvation_model_label: None,
             spin_polarization: None,
         })
     }
@@ -217,6 +218,20 @@ impl XtbCalculator {
         )
     }
 
+    fn solvation_method_family(&self) -> MethodFamily {
+        MethodFamily::from_method_name(&self.method)
+    }
+
+    fn install_solvation_input(mut self, input: SolvationInput) -> Result<Self> {
+        let assembly = input.build_interactions()?;
+        for interaction in assembly.interactions {
+            self.interactions.push(interaction);
+        }
+        self.solvation_model_type = Some(assembly.model_type);
+        self.solvation_model_label = Some(assembly.model_label);
+        Ok(self)
+    }
+
     /// Set maximum SCF iterations
     pub fn with_max_iter(mut self, max_iter: usize) -> Self {
         self.max_iter = max_iter;
@@ -237,8 +252,9 @@ impl XtbCalculator {
     /// # Returns
     /// Self with ALPB solvation enabled
     pub fn with_alpb_solvation(mut self, solvent: Solvent) -> Result<Self> {
-        let model = AlpbModel::new(solvent);
-        self.solvation = Some(Box::new(model));
+        let input = SolvationInput::new(self.solvation_method_family())
+            .with_electrostatic(ElectrostaticInput::alpb(solvent));
+        self = self.install_solvation_input(input)?;
         Ok(self)
     }
 
@@ -250,10 +266,9 @@ impl XtbCalculator {
     /// # Returns
     /// Self with C-PCM solvation enabled
     pub fn with_cpcm_solvation(mut self, solvent: Solvent) -> Result<Self> {
-        let model = CpcmModel::new(solvent);
-        // Initialize Born radii calculator
-        // Note: This will be initialized properly during calculation
-        self.solvation = Some(Box::new(model));
+        let input = SolvationInput::new(self.solvation_method_family())
+            .with_electrostatic(ElectrostaticInput::cpcm(solvent));
+        self = self.install_solvation_input(input)?;
         Ok(self)
     }
 
@@ -265,8 +280,9 @@ impl XtbCalculator {
     /// # Returns
     /// Self with CDS solvation enabled
     pub fn with_cds_solvation(mut self, solvent: Solvent) -> Result<Self> {
-        let model = CdsModel::new(solvent);
-        self.solvation = Some(Box::new(model));
+        let input =
+            SolvationInput::new(self.solvation_method_family()).with_cds(CdsInput::new(solvent));
+        self = self.install_solvation_input(input)?;
         Ok(self)
     }
 
@@ -278,8 +294,10 @@ impl XtbCalculator {
     /// # Returns
     /// Self with ALPB+CDS solvation enabled
     pub fn with_alpb_cds_solvation(mut self, solvent: Solvent) -> Result<Self> {
-        let model = CdsModel::with_alpb(solvent, self.basis.nao());
-        self.solvation = Some(Box::new(model));
+        let input = SolvationInput::new(self.solvation_method_family())
+            .with_electrostatic(ElectrostaticInput::alpb(solvent.clone()))
+            .with_cds(CdsInput::new(solvent));
+        self = self.install_solvation_input(input)?;
         Ok(self)
     }
 
@@ -291,35 +309,30 @@ impl XtbCalculator {
     /// # Returns
     /// Self with C-PCM+CDS solvation enabled
     pub fn with_cpcm_cds_solvation(mut self, solvent: Solvent) -> Result<Self> {
-        let model = CdsModel::with_cpcm(solvent, self.basis.nao());
-        self.solvation = Some(Box::new(model));
+        let input = SolvationInput::new(self.solvation_method_family())
+            .with_electrostatic(ElectrostaticInput::cpcm(solvent.clone()))
+            .with_cds(CdsInput::new(solvent));
+        self = self.install_solvation_input(input)?;
         Ok(self)
     }
 
-    /// Enable CM5 charge correction
-    ///
-    /// CM5 (Charge Model 5) provides improved partial charges
-    /// for solvation calculations
-    pub fn with_cm5_correction(mut self, enabled: bool) -> Self {
-        self.include_cm5 = enabled;
-        self
+    /// Add shift-only solvation contribution.
+    pub fn with_shift_solvation(mut self, solvent: Solvent) -> Result<Self> {
+        let input = SolvationInput::new(self.solvation_method_family())
+            .with_shift(ShiftInput::new(self.solvation_method_family(), solvent));
+        self = self.install_solvation_input(input)?;
+        Ok(self)
     }
 
-    /// Enable CDS (Cavity Dispersion Solvation) correction
-    pub fn with_cds_correction(mut self, enabled: bool) -> Self {
-        self.include_cds = enabled;
-        self
+    /// Add canonical solvation input assembly.
+    pub fn with_solvation_input(mut self, input: SolvationInput) -> Result<Self> {
+        self = self.install_solvation_input(input)?;
+        Ok(self)
     }
 
-    /// Add generic solvation model
-    ///
-    /// # Arguments
-    /// * `solvation` - Solvation model implementing SolvationModel trait
-    ///
-    /// # Returns
-    /// Self with custom solvation model
-    pub fn with_solvation(mut self, solvation: Box<dyn SolvationModel>) -> Self {
-        self.solvation = Some(solvation);
+    /// Add a generic calculator-owned interaction.
+    pub fn with_interaction(mut self, interaction: Box<dyn InteractionType>) -> Self {
+        self.interactions.push(interaction);
         self
     }
 
@@ -343,8 +356,8 @@ impl XtbCalculator {
         if let Some(ref spin) = self.spin_polarization {
             info = info.max(spin.variable_info());
         }
-        if let Some(ref solvation) = self.solvation {
-            info = info.max(solvation.variable_info());
+        if !self.interactions.is_empty() {
+            info = info.max(self.interactions.variable_info());
         }
         info
     }
@@ -400,7 +413,7 @@ impl Calculator for XtbCalculator {
         results.scf_iterations = sp.iterations;
         results.density = working_wfn.density.first().cloned();
 
-        // Add solvation information to results if available
+        // Add aggregated interaction-owned solvation reporting data to results if available.
         if let Some(sol_energy) = sp.solvation_energy {
             results = results.with_solvation(
                 sol_energy,
@@ -408,6 +421,7 @@ impl Calculator for XtbCalculator {
                 sp.solvation_energy_elec,
                 sp.solvation_energy_cds,
                 sp.solvation_energy_cm5,
+                sp.solvation_energy_shift,
             );
         }
 
@@ -423,8 +437,6 @@ impl Calculator for XtbCalculator {
     }
 
     fn compute_classical_energy(&self, structure: &Structure) -> Result<Real> {
-        // Compute repulsion energy using the RepulsionType trait
-        use crate::repulsion::r#type::RepulsionType;
         let repulsion_energy = self.repulsion.get_energy(structure);
 
         let ctx = Context::default();
@@ -433,12 +445,17 @@ impl Calculator for XtbCalculator {
         let dispersion_energy = self
             .dispersion
             .get_engrad_nonsc(&ctx, structure, &mut dcache)?;
+        let mut icache = ContainerCache::new();
+        self.interactions.update(structure, &mut icache)?;
+        let interaction_energy =
+            self.interactions
+                .get_engrad_nonsc(&ctx, structure, &mut icache, None, None)?;
         let halogen_energy = self
             .halogen
             .as_ref()
             .map_or(0.0, |halogen| halogen.get_energy(structure));
 
-        Ok(repulsion_energy + dispersion_energy + halogen_energy)
+        Ok(repulsion_energy + dispersion_energy + halogen_energy + interaction_energy)
     }
 
     fn method_name(&self) -> &str {
@@ -487,9 +504,34 @@ impl Calculation {
 mod tests {
     use super::*;
     use crate::calculator::CalculatorBuilder;
+    use crate::container::ContainerCache;
+    use crate::context::Context;
     use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
     use nalgebra::Point3;
+    use ndarray::Array2;
     use std::path::PathBuf;
+
+    #[derive(Debug)]
+    struct DummyNonscInteraction {
+        energy: Real,
+    }
+
+    impl InteractionType for DummyNonscInteraction {
+        fn label(&self) -> &'static str {
+            "dummy nonsc interaction"
+        }
+
+        fn get_engrad_nonsc(
+            &self,
+            _ctx: &Context,
+            _structure: &Structure,
+            _cache: &mut ContainerCache,
+            _gradient: Option<&mut Array2<Real>>,
+            _sigma: Option<&mut Array2<Real>>,
+        ) -> Result<Real> {
+            Ok(self.energy)
+        }
+    }
 
     #[test]
     fn test_xtb_calculator_h2o() {
@@ -769,6 +811,62 @@ mod tests {
     }
 
     #[test]
+    fn test_calculator_with_shift_solvation() {
+        let bohr = 1.8897259886;
+        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96 * bohr, 0.0, 0.0),
+            Point3::new(-0.24 * bohr, 0.93 * bohr, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_shift_solvation(Solvent::water())
+            .unwrap();
+
+        let result = calc.single_point(&structure, None).unwrap();
+        assert!(result.converged);
+        assert!(result.energy.is_finite());
+        assert_eq!(result.results.solvation_model, Some("Shift".to_string()));
+        assert_eq!(result.results.solvation_energy_elec, Some(0.0));
+        assert_eq!(result.results.solvation_energy_cds, Some(0.0));
+        assert_eq!(result.results.solvation_energy_cm5, Some(0.0));
+        assert!(result.results.solvation_energy_shift.unwrap().is_finite());
+        assert_ne!(result.results.solvation_energy_shift, Some(0.0));
+    }
+
+    #[test]
+    fn test_calculator_with_solvation_input_shift_stack() {
+        let bohr = 1.8897259886;
+        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96 * bohr, 0.0, 0.0),
+            Point3::new(-0.24 * bohr, 0.93 * bohr, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let input = SolvationInput::new(MethodFamily::Gfn2)
+            .with_electrostatic(ElectrostaticInput::alpb(Solvent::water()))
+            .with_shift(ShiftInput::new(MethodFamily::Gfn2, Solvent::water()));
+
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_solvation_input(input)
+            .unwrap();
+
+        let result = calc.single_point(&structure, None).unwrap();
+        assert!(result.converged);
+        assert!(result.energy.is_finite());
+        assert_eq!(result.results.solvation_model, Some("ALPB".to_string()));
+        assert!(result.results.solvation_energy.unwrap().is_finite());
+        assert!(result.results.solvation_energy_elec.unwrap().abs() > 0.0);
+        assert!(result.results.solvation_energy_shift.unwrap().abs() > 0.0);
+    }
+
+    #[test]
     fn test_solvation_energy_accumulation() {
         let bohr = 1.8897259886;
         let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
@@ -790,7 +888,7 @@ mod tests {
             .unwrap();
         let result_sol = calc_sol.single_point(&structure, None).unwrap();
 
-        // Check that solvation energy is different and valid
+        // Check that interaction-owned solvation bookkeeping is different and valid.
         let vacuum_energy = result_vac.energy;
         let solvated_energy = result_sol.energy;
         let solvation_energy = result_sol.results.solvation_energy.unwrap();
@@ -823,12 +921,30 @@ mod tests {
             .with_alpb_solvation(Solvent::water())
             .unwrap();
 
-        // Note: gradient computation requires single_point with gradient flag
-        // This test verifies the calculator is set up correctly
-        assert!(calc.solvation.is_some());
-        eprintln!(
-            "Calculator has solvation model: {}",
-            calc.solvation.as_ref().unwrap().model_type().name()
-        );
+        assert_eq!(calc.interactions.len(), 1);
+        assert_eq!(calc.solvation_model_type, Some(SolvationModelType::Alpb));
+        assert_eq!(calc.solvation_model_label.as_deref(), Some("ALPB"));
+    }
+
+    #[test]
+    fn test_compute_classical_energy_includes_interaction_nonsc_contributions() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let base = XtbCalculator::new_gfn2(&structure).unwrap();
+        let base_energy = base.compute_classical_energy(&structure).unwrap();
+
+        let extra_energy = 0.125;
+        let with_interaction = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_interaction(Box::new(DummyNonscInteraction {
+                energy: extra_energy,
+            }));
+        let interaction_energy = with_interaction
+            .compute_classical_energy(&structure)
+            .unwrap();
+
+        assert!((interaction_energy - (base_energy + extra_energy)).abs() < 1e-12);
     }
 }

@@ -1,6 +1,6 @@
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
-use crate::container::ContainerCache;
+use crate::container::{ContainerCache, InteractionList};
 use crate::context::Context;
 use crate::coulomb::{
     shell_coulomb_cache, shell_coulomb_energy as model_shell_coulomb_energy,
@@ -403,6 +403,7 @@ pub(crate) struct ScfRuntime<'a> {
     pub multipole: Option<&'a Multipole>,
     pub third_order: Option<&'a ThirdOrderInteraction>,
     pub geometry: Option<&'a ScfGeometryCache>,
+    pub interactions: Option<&'a InteractionList>,
 }
 
 struct ScfScratch {
@@ -570,6 +571,7 @@ pub fn scf_iterate_with_cn_dispersion(
         None,
         dispersion,
         dcache,
+        None,
     )
 }
 
@@ -584,6 +586,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     runtime: Option<ScfRuntime<'a>>,
     dispersion: Option<&dyn DispersionType>,
     mut dcache: Option<&mut ContainerCache>,
+    mut icache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
     let cn_slice = runtime.and_then(|shared| shared.cn).or(cn);
     if std::env::var("CTB_DEBUG_CNSE").is_ok() {
@@ -608,6 +611,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         runtime.and_then(|shared| shared.third_order),
         spin_polarization,
         dispersion,
+        runtime.and_then(|shared| shared.interactions),
     );
     let mixer_block_dim = mixer_dimension(basis, nat, mixer_info).max(1);
     let mixer_dim = (spin.nspin.max(1) * mixer_block_dim).max(1);
@@ -779,6 +783,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         // Build Fock matrix: H0 + V_SCC (density-dependent potential)
         let (_, cycle_potential) = {
             let dcache_mut = dcache.as_deref_mut();
+            let icache_mut = icache.as_deref_mut();
             build_fock_from_h0(
                 hamiltonian,
                 h0_matrix,
@@ -794,6 +799,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                 runtime,
                 dispersion,
                 dcache_mut,
+                icache_mut,
                 timing.as_mut(),
                 &mut scratch,
             )?
@@ -850,6 +856,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         // This matches Fortran: get_electronic_energy(h0, density) + coulomb%get_energy(q)
         let energy = {
             let dcache_mut = dcache.as_deref_mut();
+            let icache_mut = icache.as_deref_mut();
             compute_scf_energy_fortran(
                 iter + 1,
                 h0_matrix,
@@ -866,6 +873,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                 settings.temperature,
                 dispersion,
                 dcache_mut,
+                icache_mut,
             )?
         };
 
@@ -1238,6 +1246,7 @@ fn debug_print_atomic_multipoles_if_requested(
 ) {
     let debug_full = std::env::var("CTB_DEBUG_MULTIPOLE").is_ok();
     let debug_iter = std::env::var("CTB_DEBUG_MULTIPOLE_ITER").is_ok();
+    let debug_state_full = std::env::var("CTB_DEBUG_SCF_STATE_FULL").is_ok();
     if !debug_full && !debug_iter {
         return;
     }
@@ -1284,7 +1293,7 @@ fn debug_print_atomic_multipoles_if_requested(
             .unwrap_or(0.0);
         dnorm2 += dx * dx + dy * dy + dz * dz;
 
-        // Internal order (xx,xy,xz,yy,yz,zz) -> Fortran (xx,xy,yy,xz,yz,zz)
+        // Quadrupole components are stored as (xx,xy,xz,yy,yz,zz).
         let q_xx = wfn
             .qpat
             .get(0)
@@ -1322,7 +1331,7 @@ fn debug_print_atomic_multipoles_if_requested(
             .copied()
             .unwrap_or(0.0);
         qpnorm2 +=
-            q_xx * q_xx + q_xy * q_xy + q_yy * q_yy + q_xz * q_xz + q_yz * q_yz + q_zz * q_zz;
+            q_xx * q_xx + q_xy * q_xy + q_xz * q_xz + q_yy * q_yy + q_yz * q_yz + q_zz * q_zz;
     }
     eprintln!(
         "DBG_MPSTATE_NORMS {:.12} {:.12} {:.12}",
@@ -1460,13 +1469,65 @@ fn debug_print_atomic_multipoles_if_requested(
             qpat_xx,
             qpat_xy
         );
+
+        if debug_state_full {
+            for (ispin, qsh) in wfn.qsh.iter().enumerate() {
+                for (idx, value) in qsh.iter().enumerate() {
+                    eprintln!(
+                        "DBG_SCF_QSH iter={} phase={} spin={} idx={} val={:.16e}",
+                        iter, phase, ispin, idx, value
+                    );
+                }
+            }
+
+            for (ispin, qat) in wfn.qat.iter().enumerate() {
+                for (idx, value) in qat.iter().enumerate() {
+                    eprintln!(
+                        "DBG_SCF_QAT iter={} phase={} spin={} idx={} val={:.16e}",
+                        iter, phase, ispin, idx, value
+                    );
+                }
+            }
+
+            for (ispin, dpat) in wfn.dpat.iter().enumerate() {
+                for iat in 0..dpat.ncols() {
+                    for comp in 0..dpat.nrows().min(3) {
+                        eprintln!(
+                            "DBG_SCF_DPAT iter={} phase={} spin={} comp={} atom={} val={:.16e}",
+                            iter,
+                            phase,
+                            ispin,
+                            comp,
+                            iat,
+                            dpat[[comp, iat]]
+                        );
+                    }
+                }
+            }
+
+            for (ispin, qpat) in wfn.qpat.iter().enumerate() {
+                for iat in 0..qpat.ncols() {
+                    for comp in 0..qpat.nrows().min(6) {
+                        eprintln!(
+                            "DBG_SCF_QPAT iter={} phase={} spin={} comp={} atom={} val={:.16e}",
+                            iter,
+                            phase,
+                            ispin,
+                            comp,
+                            iat,
+                            qpat[[comp, iat]]
+                        );
+                    }
+                }
+            }
+        }
     }
 
     if !debug_full {
         return;
     }
 
-    eprintln!("  [multipole:{label}] atomic channels (Fortran q-order xx,xy,yy,xz,yz,zz)");
+    eprintln!("  [multipole:{label}] atomic channels (q-order xx,xy,xz,yy,yz,zz)");
     for iat in 0..nat {
         let z = structure.elements[iat].atomic_number();
         let q = wfn
@@ -1494,7 +1555,7 @@ fn debug_print_atomic_multipoles_if_requested(
             .copied()
             .unwrap_or(0.0);
 
-        // Internal order is (xx,xy,xz,yy,yz,zz); print in Fortran order.
+        // Quadrupole components are stored as (xx,xy,xz,yy,yz,zz).
         let q_xx = wfn
             .qpat
             .get(0)
@@ -1540,12 +1601,7 @@ fn debug_print_atomic_multipoles_if_requested(
             dx,
             dy,
             dz,
-            q_xx,
-            q_xy,
-            q_yy,
-            q_xz,
-            q_yz,
-            q_zz
+            q_xx, q_xy, q_xz, q_yy, q_yz, q_zz
         );
     }
 }
@@ -1840,6 +1896,7 @@ fn active_mixer_info(
     third_order: Option<&ThirdOrderInteraction>,
     spin_polarization: Option<&SpinPolarization>,
     dispersion: Option<&dyn DispersionType>,
+    interactions: Option<&InteractionList>,
 ) -> PotentialInfo {
     let mut info = PotentialInfo::default();
     if let Some(model) = coulomb {
@@ -1853,6 +1910,9 @@ fn active_mixer_info(
     }
     if let Some(model) = dispersion {
         info = info.max(model.variable_info());
+    }
+    if let Some(models) = interactions {
+        info = info.max(models.variable_info());
     }
     info
 }
@@ -3165,6 +3225,7 @@ fn compute_scf_energy_fortran(
     kt: f64,
     dispersion: Option<&dyn DispersionType>,
     dcache: Option<&mut ContainerCache>,
+    icache: Option<&mut ContainerCache>,
 ) -> Result<f64> {
     // 1. Electronic energy: E_el = tr(H0 * D) = sum_mu sum_nu H0(nu,mu)*D(nu,mu)
     let e_electronic = (&*h0 * density).sum();
@@ -3187,6 +3248,14 @@ fn compute_scf_energy_fortran(
     } else {
         0.0
     };
+    let e_interactions = if let (Some(interactions), Some(icache)) =
+        (runtime.and_then(|shared| shared.interactions), icache)
+    {
+        let ctx = Context::default();
+        interactions.get_energy(&ctx, structure, icache, wfn)?
+    } else {
+        0.0
+    };
     let e_spin = spin_polarization
         .map(|interaction| interaction.get_energy(structure, wfn))
         .unwrap_or(0.0);
@@ -3201,24 +3270,33 @@ fn compute_scf_energy_fortran(
         (0.0, 0.0)
     };
     let e_entropy = electronic_entropy_correction(wfn, kt);
-    let total = e_electronic + e_coulomb + e_3rd + e_disp + e_spin + e_aes + e_axc + e_entropy;
+    let total = e_electronic
+        + e_coulomb
+        + e_3rd
+        + e_disp
+        + e_interactions
+        + e_spin
+        + e_aes
+        + e_axc
+        + e_entropy;
 
     if std::env::var("CTB_DEBUG_ENERGY").is_ok() {
         eprintln!(
-            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_3rd={:.16e} e_disp={:.16e} e_spin={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
+            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_3rd={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
             iter,
             total,
             e_electronic,
             e_coulomb,
             e_3rd,
             e_disp,
+            e_interactions,
             e_spin,
             e_aes,
             e_axc,
             e_entropy
         );
         eprintln!(
-            "  [energy] iter={} nao={} total={:.8} e_el={:.8} e_coul={:.8} e_3rd={:.8} e_disp={:.8} e_spin={:.8} e_aes={:.8} e_axc={:.8} e_ts={:.8}",
+            "  [energy] iter={} nao={} total={:.8} e_el={:.8} e_coul={:.8} e_3rd={:.8} e_disp={:.8} e_int={:.8} e_spin={:.8} e_aes={:.8} e_axc={:.8} e_ts={:.8}",
             iter,
             h0.nrows(),
             total,
@@ -3226,6 +3304,7 @@ fn compute_scf_energy_fortran(
             e_coulomb,
             e_3rd,
             e_disp,
+            e_interactions,
             e_spin,
             e_aes,
             e_axc,
@@ -3572,6 +3651,7 @@ fn build_fock_from_h0<'a>(
     runtime: Option<ScfRuntime<'_>>,
     dispersion: Option<&dyn DispersionType>,
     dcache: Option<&mut ContainerCache>,
+    icache: Option<&mut ContainerCache>,
     timing: Option<&mut ScfTimingSummary>,
     scratch: &'a mut ScfScratch,
 ) -> Result<(&'a [Array2<f64>], Potential)> {
@@ -3599,6 +3679,12 @@ fn build_fock_from_h0<'a>(
         for (iat, v) in disp_vat.iter().copied().enumerate().take(structure.natoms) {
             potential.vat[[iat, 0]] += v;
         }
+    }
+    if let (Some(interactions), Some(icache)) =
+        (runtime.and_then(|shared| shared.interactions), icache)
+    {
+        let ctx = Context::default();
+        interactions.get_potential(&ctx, structure, icache, wfn, &mut potential)?;
     }
     prepare_potential_for_fock(&mut potential, basis, structure);
     if wfn.nspin == 2 {
@@ -3668,8 +3754,52 @@ fn build_fock_from_h0<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::container::{ContainerCache, InteractionList, InteractionType};
+    use mctc::env::Real;
     use mctc::io::Element;
     use nalgebra::Point3;
+    use ndarray::Array1;
+
+    struct MockAtomPotentialSolvation {
+        vat: Array1<Real>,
+    }
+
+    impl MockAtomPotentialSolvation {
+        fn new(vat: Vec<Real>) -> Self {
+            Self {
+                vat: Array1::from_vec(vat),
+            }
+        }
+    }
+
+    impl InteractionType for MockAtomPotentialSolvation {
+        fn label(&self) -> &'static str {
+            "mock atom potential interaction"
+        }
+
+        fn variable_info(&self) -> PotentialInfo {
+            PotentialInfo::atom_resolved()
+        }
+
+        fn get_potential(
+            &self,
+            _ctx: &Context,
+            structure: &Structure,
+            _cache: &mut ContainerCache,
+            _wavefunction: &Wavefunction,
+            potential: &mut Potential,
+        ) -> Result<()> {
+            if self.vat.len() != structure.natoms {
+                return Err(Error::InvalidInput(
+                    "mock interaction vat dimension mismatch".to_string(),
+                ));
+            }
+            for (iat, value) in self.vat.iter().copied().enumerate().take(structure.natoms) {
+                potential.vat[[iat, 0]] += value;
+            }
+            Ok(())
+        }
+    }
 
     #[test]
     fn test_scf_iteration() {
@@ -4345,6 +4475,81 @@ mod tests {
 
         assert!((pot.vat[[0, 0]] - charge_only[0]).abs() > 1e-6);
         assert!(pot.vsh[[basis.ish_at[0], 0]].abs() > 0.0);
+    }
+
+    #[test]
+    fn test_build_fock_from_h0_injects_solvation_atom_potential() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.8, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let mut h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        h0.kcn.fill(0.0);
+        h0.kcn_en.fill(0.0);
+        h0.kq1.fill(0.0);
+        h0.kq2.fill(0.0);
+
+        let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
+        let h0_matrix =
+            build_core_hamiltonian(&h0, &basis, &structure, &integrals, None, None).unwrap();
+        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        wfn.qat[0].fill(0.0);
+        wfn.qsh[0].fill(0.0);
+        wfn.dpat[0].fill(0.0);
+        wfn.qpat[0].fill(0.0);
+
+        let mut interactions = InteractionList::new();
+        interactions.push(Box::new(MockAtomPotentialSolvation::new(vec![0.25, -0.10])));
+        let mut interaction_cache = ContainerCache::new();
+        let runtime = ScfRuntime {
+            cn: None,
+            shell_selfenergy: None,
+            multipole: None,
+            third_order: None,
+            geometry: None,
+            interactions: Some(&interactions),
+        };
+        let mut scratch = ScfScratch::new(basis.nao(), wfn.nspin);
+
+        let (spin_channels, potential) = build_fock_from_h0(
+            &h0,
+            &h0_matrix,
+            &wfn,
+            &integrals.overlap,
+            &structure,
+            &basis,
+            &integrals,
+            None,
+            None,
+            None,
+            None,
+            Some(runtime),
+            None,
+            None,
+            Some(&mut interaction_cache),
+            None,
+            &mut scratch,
+        )
+        .unwrap();
+
+        assert!((potential.vat[[0, 0]] - 0.25).abs() < 1.0e-12);
+        assert!((potential.vat[[1, 0]] + 0.10).abs() < 1.0e-12);
+
+        let ao0 = basis
+            .ao2at
+            .iter()
+            .position(|&at| at == 0)
+            .expect("atom 0 AO not found");
+        let ao1 = basis
+            .ao2at
+            .iter()
+            .position(|&at| at == 1)
+            .expect("atom 1 AO not found");
+
+        let delta00 = spin_channels[0][[ao0, ao0]] - h0_matrix[[ao0, ao0]];
+        let delta11 = spin_channels[0][[ao1, ao1]] - h0_matrix[[ao1, ao1]];
+        assert!(delta00 < -1.0e-8);
+        assert!(delta11 > 1.0e-8);
     }
 
     #[test]

@@ -16,7 +16,6 @@ use crate::scf::iterator::{
     InitialGuess, MixerSettings, ScfGeometryCache, ScfRuntime,
 };
 use crate::scf::potential::Potential;
-use crate::solvation::{Cm5Correction, Solvent};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
 use crate::xtb::h0::{
@@ -80,51 +79,8 @@ pub fn xtb_singlepoint(
     let scf_energy = scf_result.energy;
     let total_energy = classical_energy + scf_energy;
 
-    // 5. Calculate solvation energy if enabled
-    let (
-        solvation_energy,
-        solvation_model_name,
-        solvation_elec,
-        solvation_cds,
-        solvation_cm5,
-        solvation_state,
-    ) = if let Some(solvation) = &xtb_calc.solvation {
-        // Extract charges from wavefunction
-        let charges = wavefunction_charges(wfn, mol)?;
-
-        // Calculate solvation state
-        let mut solv_state = solvation.calculate(mol, charges)?;
-
-        // Apply CM5 correction if enabled
-        if xtb_calc.include_cm5 {
-            let dummy_solvent = Solvent::water();
-            let cm5 = Cm5Correction::new(dummy_solvent, mol.natoms);
-            cm5.calculate(mol, charges, &mut solv_state)?;
-        }
-
-        let solv_energy = solv_state.total_energy();
-        let model_name = solvation.model_type().name().to_string();
-
-        eprintln!(
-            "Solvation: {} = {:.6} Hartree (elec: {:.6}, cds: {:.6}, cm5: {:.6})",
-            model_name,
-            solv_energy,
-            solv_state.energy_elec,
-            solv_state.energy_cds,
-            solv_state.energy_cm5
-        );
-
-        (
-            Some(solv_energy),
-            Some(model_name),
-            Some(solv_state.energy_elec),
-            Some(solv_state.energy_cds),
-            Some(solv_state.energy_cm5),
-            Some(solv_state),
-        )
-    } else {
-        (None, None, None, None, None, None)
-    };
+    // 5. Aggregate interaction-owned solvation reporting data.
+    let solvation_summary = summarize_solvation_interactions(mol, xtb_calc, wfn, &mut runtime)?;
 
     // 6. Optionally compute gradient and stress.
     // Fortran path computes these together in post-SCF when both outputs are requested.
@@ -135,7 +91,6 @@ pub fn xtb_singlepoint(
             wfn,
             &scf_result.final_potential,
             &accuracy,
-            solvation_state.as_ref(),
             &mut runtime,
         )?;
         (Some(derivs.gradient), Some(derivs.sigma))
@@ -143,44 +98,21 @@ pub fn xtb_singlepoint(
         (None, None)
     };
 
-    // 7. Add solvation energy to total
-    let total_with_solvation = total_energy + solvation_energy.unwrap_or(0.0);
-
     Ok(SinglepointResult {
-        energy: total_with_solvation,
+        energy: total_energy,
         classical_energy,
         scf_energy,
         gradient,
         stress,
         converged: scf_result.converged,
         iterations: scf_result.iterations,
-        solvation_energy,
-        solvation_model: solvation_model_name,
-        solvation_energy_elec: solvation_elec,
-        solvation_energy_cds: solvation_cds,
-        solvation_energy_cm5: solvation_cm5,
+        solvation_energy: solvation_summary.energy,
+        solvation_model: solvation_summary.model,
+        solvation_energy_elec: solvation_summary.energy_elec,
+        solvation_energy_cds: solvation_summary.energy_cds,
+        solvation_energy_cm5: solvation_summary.energy_cm5,
+        solvation_energy_shift: solvation_summary.energy_shift,
     })
-}
-
-/// Extract atomic charges from wavefunction
-///
-/// Extracts Mulliken/GFN charges from the wavefunction
-fn wavefunction_charges<'a>(wfn: &'a Wavefunction, mol: &Structure) -> Result<&'a Array1<Real>> {
-    // Get charges from the first spin channel
-    let charges = wfn
-        .qat
-        .first()
-        .ok_or_else(|| Error::InvalidInput("wavefunction has no charge channel".to_string()))?;
-
-    if charges.len() != mol.natoms {
-        return Err(Error::InvalidInput(format!(
-            "wavefunction charge dimension mismatch: charges={} natoms={}",
-            charges.len(),
-            mol.natoms
-        )));
-    }
-
-    Ok(charges)
 }
 
 /// SCF result structure
@@ -211,6 +143,74 @@ pub struct SinglepointResult {
     pub solvation_energy_cds: Option<Real>,
     /// Solvation state (CM5 contribution)
     pub solvation_energy_cm5: Option<Real>,
+    /// Solvation state (shift contribution)
+    pub solvation_energy_shift: Option<Real>,
+}
+
+fn summarize_solvation_interactions(
+    mol: &Structure,
+    calc: &XtbCalculator,
+    wfn: &Wavefunction,
+    runtime: &mut SinglepointRuntime,
+) -> Result<SolvationSummary> {
+    if calc.interactions.is_empty() {
+        return Ok(SolvationSummary::default());
+    }
+
+    let ctx = Context::default();
+    let results = calc
+        .interactions
+        .get_results(&ctx, mol, &mut runtime.interaction_cache, wfn)?;
+
+    let mut summary = SolvationSummary {
+        model: calc.solvation_model_label.clone(),
+        ..SolvationSummary::default()
+    };
+    let mut has_solvation = false;
+
+    for result in results {
+        if let Some(value) = result.solvation_energy {
+            summary.energy = Some(summary.energy.unwrap_or(0.0) + value);
+            has_solvation = true;
+        }
+        if let Some(value) = result.solvation_energy_elec {
+            summary.energy_elec = Some(summary.energy_elec.unwrap_or(0.0) + value);
+            has_solvation = true;
+        }
+        if let Some(value) = result.solvation_energy_cds {
+            summary.energy_cds = Some(summary.energy_cds.unwrap_or(0.0) + value);
+            has_solvation = true;
+        }
+        if let Some(value) = result.solvation_energy_cm5 {
+            summary.energy_cm5 = Some(summary.energy_cm5.unwrap_or(0.0) + value);
+            has_solvation = true;
+        }
+        if let Some(value) = result.solvation_energy_shift {
+            summary.energy_shift = Some(summary.energy_shift.unwrap_or(0.0) + value);
+            has_solvation = true;
+        }
+    }
+
+    if summary.energy.is_none() {
+        let total = summary.energy_elec.unwrap_or(0.0)
+            + summary.energy_cds.unwrap_or(0.0)
+            + summary.energy_cm5.unwrap_or(0.0)
+            + summary.energy_shift.unwrap_or(0.0);
+        if has_solvation || total.abs() > 0.0 {
+            summary.energy = Some(total);
+        }
+    }
+
+    if !has_solvation && summary.energy.is_none() {
+        summary.model = None;
+    } else {
+        summary.energy_elec.get_or_insert(0.0);
+        summary.energy_cds.get_or_insert(0.0);
+        summary.energy_cm5.get_or_insert(0.0);
+        summary.energy_shift.get_or_insert(0.0);
+    }
+
+    Ok(summary)
 }
 
 /// Accuracy settings for single-point calculation
@@ -284,6 +284,7 @@ fn run_scf(
     let third_order = runtime.third_order.as_ref();
     let geometry = runtime.geometry.as_ref();
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
+    let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
 
     let mut coulomb_model = xtb_calc.coulomb.clone();
     if mol.periodic != mctc::io::PeriodicBoundary::None {
@@ -304,11 +305,14 @@ fn run_scf(
             multipole,
             third_order,
             geometry,
+            interactions: Some(&xtb_calc.interactions),
         }),
         Some(xtb_calc.dispersion.as_ref()),
         Some(&mut dispersion_cache),
+        Some(&mut interaction_cache),
     )?;
     runtime.dispersion_cache = dispersion_cache;
+    runtime.interaction_cache = interaction_cache;
 
     // Update wavefunction
     *wfn = scf_result.wavefunction;
@@ -463,6 +467,17 @@ struct SinglepointRuntime {
     derivative_context: Option<HamiltonianDerivativeContext>,
     classical_prescf: Option<ClassicalPrescfResult>,
     dispersion_cache: ContainerCache,
+    interaction_cache: ContainerCache,
+}
+
+#[derive(Debug, Default, Clone)]
+struct SolvationSummary {
+    model: Option<String>,
+    energy: Option<Real>,
+    energy_elec: Option<Real>,
+    energy_cds: Option<Real>,
+    energy_cm5: Option<Real>,
+    energy_shift: Option<Real>,
 }
 
 #[cfg(test)]
@@ -556,6 +571,7 @@ fn build_singlepoint_runtime(
         derivative_context,
         classical_prescf: None,
         dispersion_cache: ContainerCache::new(),
+        interaction_cache: ContainerCache::new(),
     })
 }
 
@@ -613,6 +629,17 @@ fn prepare_classical_prescf(
             }
         }
 
+        calc.interactions
+            .update(mol, &mut runtime.interaction_cache)?;
+        let interaction_energy = calc.interactions.get_engrad_nonsc(
+            &ctx,
+            mol,
+            &mut runtime.interaction_cache,
+            total_grad.as_mut(),
+            total_sigma.as_mut(),
+        )?;
+        total_energy += interaction_energy;
+
         if std::env::var("CTB_DEBUG_CLASSICAL").is_ok() {
             eprintln!(
                 "DBG_CLASSICAL {:.12} {:.12} {:.12} {:.12} {:.12}",
@@ -658,7 +685,6 @@ fn compute_final_derivatives(
     wfn: &Wavefunction,
     final_potential: &Potential,
     _accuracy: &AccuracySettings,
-    solvation_state: Option<&crate::solvation::SolvationState>,
     runtime: &mut SinglepointRuntime,
 ) -> Result<FinalDerivativeResult> {
     let xtb_calc = calc
@@ -743,6 +769,17 @@ fn compute_final_derivatives(
     debug_print_gradient_snapshot("after_dispersion", &gradient);
     debug_print_sigma_snapshot("after_dispersion", &sigma);
 
+    xtb_calc.interactions.get_gradient(
+        &ctx,
+        mol,
+        &mut runtime.interaction_cache,
+        wfn,
+        &mut gradient,
+        &mut sigma,
+    )?;
+    debug_print_gradient_snapshot("after_interactions", &gradient);
+    debug_print_sigma_snapshot("after_interactions", &sigma);
+
     let has_proper_wfn = wfn
         .density
         .iter()
@@ -791,43 +828,10 @@ fn compute_final_derivatives(
         }
     }
 
-    let solvation_grad = compute_solvation_gradient(mol, calc, wfn, solvation_state)?;
-    gradient += &solvation_grad;
     debug_print_gradient_snapshot("final_total", &gradient);
     debug_print_sigma_snapshot("final_total", &sigma);
 
     Ok(FinalDerivativeResult { gradient, sigma })
-}
-
-/// Compute solvation gradient contribution
-///
-/// Calculates gradient of solvation energy with respect to atomic positions
-fn compute_solvation_gradient(
-    mol: &Structure,
-    calc: &dyn Calculator,
-    wfn: &Wavefunction,
-    solvation_state: Option<&crate::solvation::SolvationState>,
-) -> Result<ndarray::Array2<Real>> {
-    let xtb_calc = calc
-        .as_any()
-        .downcast_ref::<XtbCalculator>()
-        .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
-
-    let mut gradient = ndarray::Array2::<Real>::zeros((mol.natoms, 3));
-
-    if let Some(solvation) = &xtb_calc.solvation {
-        let charges = wavefunction_charges(wfn, mol)?;
-        let solv_grad = if let Some(state) = solvation_state {
-            solvation.gradient_from_state(mol, charges, state, None)?
-        } else {
-            solvation.gradient(mol, charges, None)?
-        };
-
-        // Add to total gradient
-        gradient += &solv_grad;
-    }
-
-    Ok(gradient)
 }
 
 #[cfg(test)]
@@ -853,7 +857,6 @@ fn compute_stress(
         wfn,
         &potential,
         &AccuracySettings::default(),
-        None,
         &mut runtime,
     )?
     .sigma)
@@ -1244,7 +1247,6 @@ mod runtime_guard_tests {
             &wfn,
             &potential,
             &AccuracySettings::default(),
-            None,
             &mut runtime,
         )
         .unwrap();
