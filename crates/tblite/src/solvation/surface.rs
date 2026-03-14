@@ -5,11 +5,11 @@
 //!
 //! Reference: tblite/src/tblite/solvation/surface.f90
 
-use mctc::data::vdw::VDW_RADII;
-use mctc::env::{Real, Result};
+use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
 
+use super::data::get_vdw_rad_d3;
 use super::lebedev::{list_bisection, LebedevGrid, LebedevOrder};
 use super::Solvent;
 use crate::adjlist::AdjacencyList;
@@ -117,25 +117,8 @@ impl SurfaceIntegrator {
 
         // Get Lebedev grid
         let iang = list_bisection(nang);
-        let grid = LebedevGrid::new(match iang {
-            1 => LebedevOrder::Order3,
-            2 => LebedevOrder::Order5,
-            3 => LebedevOrder::Order7,
-            4 => LebedevOrder::Order9,
-            5 => LebedevOrder::Order11,
-            6 => LebedevOrder::Order13,
-            7 => LebedevOrder::Order15,
-            8 => LebedevOrder::Order17,
-            9 => LebedevOrder::Order23,
-            10 => LebedevOrder::Order29,
-            11 => LebedevOrder::Order35,
-            12 => LebedevOrder::Order41,
-            13 => LebedevOrder::Order47,
-            14 => LebedevOrder::Order53,
-            15 => LebedevOrder::Order59,
-            16 => LebedevOrder::Order65,
-            _ => LebedevOrder::Order11,
-        });
+        let order = LebedevOrder::from_grid_index(iang).map_err(Error::InvalidInput)?;
+        let grid = LebedevGrid::new(order);
 
         let n_points = grid.npoints;
         let mut ang_grid = Array2::zeros((3, n_points));
@@ -145,7 +128,7 @@ impl SurfaceIntegrator {
             ang_grid[[0, i]] = grid.points[[i, 0]];
             ang_grid[[1, i]] = grid.points[[i, 1]];
             ang_grid[[2, i]] = grid.points[[i, 2]];
-            ang_weight[i] = grid.weights[i] * 4.0 * std::f64::consts::PI;
+            ang_weight[i] = grid.weights[i];
         }
 
         Ok(Self {
@@ -180,6 +163,23 @@ impl SurfaceIntegrator {
         self.compute_surface(structure, &list, &mut surface);
 
         Ok(surface)
+    }
+
+    /// Calculate solvent-accessible surface area and its atom-resolved derivatives.
+    ///
+    /// Returns `(surface, dsdr)` where `dsdr[(axis, atom, surface_atom)]`
+    /// stores the derivative of `surface[surface_atom]` with respect to
+    /// coordinate `axis` of `atom`.
+    pub fn calculate_with_derivatives(
+        &self,
+        structure: &Structure,
+    ) -> Result<(Array1<Real>, Array3<Real>)> {
+        let natoms = structure.natoms;
+        let list = AdjacencyList::from_structure(structure, self.srcut);
+        let mut surface = Array1::zeros(natoms);
+        let mut dsdr = Array3::zeros((3, natoms, natoms));
+        self.compute_numsa(structure, &list, &mut surface, &mut dsdr);
+        Ok((surface, dsdr))
     }
 
     /// Calculate gradient of surface areas
@@ -443,7 +443,7 @@ pub struct SurfaceArea {
     pub parameters: SurfaceParameters,
     /// Underlying surface integrator
     integrator: Option<SurfaceIntegrator>,
-    /// Angular grid order (1-32)
+    /// Angular grid selector, interpreted as requested grid size.
     grid_order: usize,
 }
 
@@ -473,17 +473,17 @@ impl SurfaceParameters {
 }
 
 impl SurfaceArea {
-    /// Create new surface area calculator with default grid order (11)
+    /// Create new surface area calculator with default CDS-style angular grid size.
     pub fn new(solvent: Solvent) -> Self {
-        Self::with_grid_order(solvent, 11)
+        Self::with_grid_order(solvent, 230)
     }
 
-    /// Create new surface area calculator with specified grid order
+    /// Create new surface area calculator with specified requested grid size.
     pub fn with_grid_order(solvent: Solvent, grid_order: usize) -> Self {
         Self {
             parameters: SurfaceParameters::new(solvent),
             integrator: None,
-            grid_order: grid_order.clamp(1, 32),
+            grid_order: grid_order.max(1),
         }
     }
 
@@ -501,11 +501,14 @@ impl SurfaceArea {
         let mut rad = vec![0.0; max_z + 1]; // rad[0] unused, rad[1] = H, etc.
 
         for izp in 1..=max_z {
-            rad[izp] = if izp <= VDW_RADII.len() {
-                VDW_RADII[izp - 1] * self.parameters.radius_scaling
-            } else {
-                VDW_RADII[0] * self.parameters.radius_scaling // Default to H radius
-            };
+            let radius = get_vdw_rad_d3(izp);
+            if radius <= 0.0 {
+                return Err(Error::InvalidInput(format!(
+                    "Missing D3 van der Waals radius for atomic number {}",
+                    izp
+                )));
+            }
+            rad[izp] = radius * self.parameters.radius_scaling;
         }
 
         // Convert probe radius from Å to Bohr (1 Å = 1.889726 Bohr)
@@ -546,6 +549,24 @@ impl SurfaceArea {
                 let mut calc = self.clone();
                 calc.initialize(structure)?;
                 calc.integrator.as_ref().unwrap().gradient(structure)
+            }
+        }
+    }
+
+    /// Calculate solvent-accessible surface area together with atom-resolved derivatives.
+    pub fn calculate_with_derivatives(
+        &self,
+        structure: &Structure,
+    ) -> Result<(Array1<Real>, Array3<Real>)> {
+        match &self.integrator {
+            Some(integrator) => integrator.calculate_with_derivatives(structure),
+            None => {
+                let mut calc = self.clone();
+                calc.initialize(structure)?;
+                calc.integrator
+                    .as_ref()
+                    .unwrap()
+                    .calculate_with_derivatives(structure)
             }
         }
     }
@@ -662,6 +683,76 @@ mod tests {
                 assert!(grad[[i, j]].is_finite(), "Gradient should be finite");
             }
         }
+    }
+
+    #[test]
+    fn test_surface_area_single_atom_high_grid_matches_integrator_weight() {
+        let structure = Structure {
+            natoms: 1,
+            elements: vec![Element::Carbon],
+            positions: vec![Point3::new(0.0, 0.0, 0.0)],
+            lattice: None,
+            periodic: PeriodicBoundary::None,
+            charges: None,
+            total_charge: 0.0,
+            num_unpaired: 0,
+        };
+
+        let solvent = Solvent::water();
+        let mut surface = SurfaceArea::with_grid_order(solvent, 590);
+
+        surface.initialize(&structure).unwrap();
+        let areas = surface.calculate(&structure).unwrap();
+        let integrator = surface.integrator.as_ref().unwrap();
+        let expected = 4.0 * std::f64::consts::PI * integrator.wrp[0];
+
+        assert_eq!(integrator.nang, 590);
+        assert!(
+            (areas[0] - expected).abs() < 1e-10,
+            "single-atom SASA should match the radial weight times 4π: got {}, expected {}",
+            areas[0],
+            expected
+        );
+    }
+
+    #[test]
+    fn test_surface_area_supports_next_high_grid_selector() {
+        let structure = Structure {
+            natoms: 1,
+            elements: vec![Element::Carbon],
+            positions: vec![Point3::new(0.0, 0.0, 0.0)],
+            lattice: None,
+            periodic: PeriodicBoundary::None,
+            charges: None,
+            total_charge: 0.0,
+            num_unpaired: 0,
+        };
+
+        let solvent = Solvent::water();
+        let mut surface = SurfaceArea::with_grid_order(solvent, 1730);
+        surface.initialize(&structure).unwrap();
+
+        let integrator = surface.integrator.as_ref().unwrap();
+        assert_eq!(integrator.nang, 1730);
+    }
+
+    #[test]
+    fn test_surface_area_missing_d3_radius_errors_explicitly() {
+        let structure = Structure {
+            natoms: 1,
+            elements: vec![Element::from_symbol("Am").unwrap()],
+            positions: vec![Point3::new(0.0, 0.0, 0.0)],
+            lattice: None,
+            periodic: PeriodicBoundary::None,
+            charges: None,
+            total_charge: 0.0,
+            num_unpaired: 0,
+        };
+
+        let mut surface = SurfaceArea::new(Solvent::water());
+        let err = surface.initialize(&structure).unwrap_err();
+        let message = format!("{err}");
+        assert!(message.contains("Missing D3 van der Waals radius"));
     }
 
     #[test]

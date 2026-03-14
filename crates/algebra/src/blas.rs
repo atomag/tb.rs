@@ -94,7 +94,7 @@ pub fn trsm(
     matrix: &Array2<Real>,
     rhs: &Array2<Real>,
     side: &str,
-    _uplo: &str,
+    uplo: &str,
     transa: &str,
     diag: &str,
     alpha: Real,
@@ -148,42 +148,117 @@ pub fn trsm(
         ));
     }
 
-    let mut a_effective = if transa_norm == "t" {
-        matrix.t().to_owned()
+    if side_norm == "l" {
+        solve_left_triangular(
+            matrix,
+            rhs,
+            uplo,
+            transa_norm == "t",
+            diag_norm == "u",
+            alpha,
+        )
     } else {
-        matrix.to_owned()
-    };
-    if diag_norm == "u" {
-        for i in 0..n {
-            a_effective[[i, i]] = 1.0;
+        let rhs_t = rhs.t().to_owned();
+        let solved_t = solve_left_triangular(
+            matrix,
+            &rhs_t,
+            uplo,
+            transa_norm != "t",
+            diag_norm == "u",
+            alpha,
+        )?;
+        Ok(solved_t.t().to_owned())
+    }
+}
+
+fn parse_uplo(uplo: &str) -> Result<bool> {
+    match uplo.trim().to_ascii_lowercase().as_str() {
+        "u" | "upper" => Ok(true),
+        "l" | "lower" => Ok(false),
+        _ => Err(Error::InvalidInput(
+            "trsm: uplo must be 'U' or 'L'".to_string(),
+        )),
+    }
+}
+
+fn triangular_op_entry(
+    matrix: &Array2<Real>,
+    row: usize,
+    col: usize,
+    upper: bool,
+    transposed: bool,
+    unit_diag: bool,
+) -> Real {
+    if row == col && unit_diag {
+        return 1.0;
+    }
+
+    let (src_row, src_col) = if transposed { (col, row) } else { (row, col) };
+    if upper {
+        if src_row <= src_col {
+            matrix[[src_row, src_col]]
+        } else {
+            0.0
+        }
+    } else if src_row >= src_col {
+        matrix[[src_row, src_col]]
+    } else {
+        0.0
+    }
+}
+
+fn solve_left_triangular(
+    matrix: &Array2<Real>,
+    rhs: &Array2<Real>,
+    uplo: &str,
+    transposed: bool,
+    unit_diag: bool,
+    alpha: Real,
+) -> Result<Array2<Real>> {
+    let upper = parse_uplo(uplo)?;
+    let n = matrix.nrows();
+    let nrhs = rhs.ncols();
+    let mut out = rhs.mapv(|value| value * alpha);
+    let op_upper = if transposed { !upper } else { upper };
+
+    if op_upper {
+        for row_rev in 0..n {
+            let row = n - 1 - row_rev;
+            let diag = triangular_op_entry(matrix, row, row, upper, transposed, unit_diag);
+            if diag == 0.0 {
+                return Err(Error::Numerical(
+                    "trsm: singular triangular matrix".to_string(),
+                ));
+            }
+            for col in 0..nrhs {
+                let mut value = out[[row, col]];
+                for k in (row + 1)..n {
+                    value -= triangular_op_entry(matrix, row, k, upper, transposed, unit_diag)
+                        * out[[k, col]];
+                }
+                out[[row, col]] = value / diag;
+            }
+        }
+    } else {
+        for row in 0..n {
+            let diag = triangular_op_entry(matrix, row, row, upper, transposed, unit_diag);
+            if diag == 0.0 {
+                return Err(Error::Numerical(
+                    "trsm: singular triangular matrix".to_string(),
+                ));
+            }
+            for col in 0..nrhs {
+                let mut value = out[[row, col]];
+                for k in 0..row {
+                    value -= triangular_op_entry(matrix, row, k, upper, transposed, unit_diag)
+                        * out[[k, col]];
+                }
+                out[[row, col]] = value / diag;
+            }
         }
     }
 
-    let rhs_scaled = rhs.mapv(|v| v * alpha);
-
-    let a = crate::lapack::to_matrix(&a_effective);
-    let b = crate::lapack::to_matrix(&rhs_scaled);
-
-    let solve = |a_mat: &nalgebra::DMatrix<Real>,
-                 bmat: &nalgebra::DMatrix<Real>|
-     -> Result<nalgebra::DMatrix<Real>> {
-        a_mat
-            .clone()
-            .lu()
-            .solve(bmat)
-            .ok_or_else(|| Error::Numerical("trsm: triangular solve failed".to_string()))
-    };
-
-    let x = if side_norm == "l" {
-        solve(&a, &b)?
-    } else {
-        // X * A = B => A^T * X^T = B^T.
-        let b_t = b.transpose();
-        let x_t = solve(&a, &b_t)?;
-        x_t.transpose()
-    };
-
-    Ok(crate::lapack::to_array2(x))
+    Ok(out)
 }
 
 /// Matrix-matrix multiply (`C = A B`).
@@ -243,5 +318,31 @@ mod tests {
         assert!((x[[0, 1]] - 3.0).abs() < 1e-12);
         assert!((x[[1, 0]] - 1.0).abs() < 1e-12);
         assert!((x[[1, 1]] - 5.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_trsm_right_transposed_upper() {
+        let a = array![[2.0, 1.0], [0.0, 4.0]];
+        let x_expected = array![[2.0, -1.0], [1.5, 0.5]];
+        let b = x_expected.dot(&a.t().to_owned());
+        let x = trsm(&a, &b, "R", "U", "T", "N", 1.0).unwrap();
+
+        for row in 0..x.nrows() {
+            for col in 0..x.ncols() {
+                assert!((x[[row, col]] - x_expected[[row, col]]).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn test_trsm_left_unit_lower() {
+        let a = array![[1.0, 0.0, 0.0], [2.0, 1.0, 0.0], [-1.0, 3.0, 1.0]];
+        let x_expected = array![[1.0], [2.0], [-1.0]];
+        let b = a.dot(&x_expected);
+        let x = trsm(&a, &b, "L", "L", "N", "U", 1.0).unwrap();
+
+        for row in 0..x.nrows() {
+            assert!((x[[row, 0]] - x_expected[[row, 0]]).abs() < 1e-12);
+        }
     }
 }

@@ -1,6 +1,4 @@
-use tblite::solvation::{
-    AlpbModel, CdsModel, CpcmModel, SolvationModel, SolvationState, Solvent,
-};
+use tblite::solvation::{AlpbModel, CdsModel, CpcmModel, SolvationModel, SolvationState, Solvent};
 
 fn main() {
     println!("Testing Solvation Module...\n");

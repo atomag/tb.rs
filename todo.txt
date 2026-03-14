@@ -298,10 +298,36 @@ SECTION 8: GFN2 FULL-IMPLEMENTATION FILE MAP (FORTRAN -> RUST)
 SECTION 9: REMAINING UNTRANSLATED FEATURES
 ================================================================================
 
-## [UNTRANSLATED-2] Solvation Module ✅ COMPLETED
-- [x] `crates/tblite/src/solvation/`
-- [x] Original Fortran files: `solvation.f90`, `solvation/alpb.f90`, `solvation/born.f90`, `solvation/cds.f90`, `solvation/cm5.f90`, `solvation/cpcm.f90`, `solvation/cpcm_dd.f90`, `solvation/data.f90`, plus parameter files
-- [x] Rust implementation: COMPLETE (alpb.rs, born.rs, cds.rs, cm5.rs, cpcm.rs, gradient.rs, lebedev.rs, surface.rs, mod.rs)
+## [UNTRANSLATED-2] Solvation Module Parity Work Reopened
+- [~] `crates/tblite/src/solvation/`
+- [~] Tracking model: `todo.txt` is the persistent status board; `docs/plans/2026-03-12-solvation-fortran-parity-plan.md` is the execution spec; session task lists must mirror the active solvation slice only.
+- [~] Canonical proof gates: `cargo test -p tblite solvation -- --nocapture`, `cargo test -p tblite --test solvation_integration -- --nocapture`, `cargo test -p tblite --test solvation_parity -- --nocapture`
+
+### Upstream Fortran file status
+- [ ] `tblite/src/tblite/solvation/solvation.f90` - local atom-potential assembly boundaries are proof-tested in `mod.rs` and `scf/iterator.rs`, but full SCF/composition parity still pending
+- [~] `tblite/src/tblite/solvation/type.f90` - Rust module exists; local marker semantics are stable, but the fuller Fortran lifecycle still lives above it in `mod.rs`
+- [~] `tblite/src/tblite/solvation/input.f90` - Rust module exists; empty-stack rejection, mixed-solvent rejection, alias-equivalent solvent acceptance, and method normalization are aligned; broader constructor parity still pending
+- [~] `tblite/src/tblite/solvation/shift.f90` - Rust module exists; solution-state codes, integer state-code decoding, canonical solvent-key loading, and state-code input helpers are aligned; broader parity hardening still pending
+- [~] `tblite/src/tblite/solvation/data.f90` - shared solvent normalization, extended alias coverage, D3/COSMO/Bondi radius tables, broader upstream electrostatic solvent entries, and upstream schema fields (`alpha`, `beta`, `gamma`, `phi2`, `psi2`) are exposed and preserved for more constructor-backed solvents; full catalog parity still pending
+- [~] `tblite/src/tblite/solvation/data/alpb.f90` - partial Rust coverage with broader alias normalization; full table parity still pending
+- [~] `tblite/src/tblite/solvation/data/cds.f90` - method-aware ALPB/GBSA table loading is wired; full solvent/alias parity still pending
+- [~] `tblite/src/tblite/solvation/data/shift.f90` - Rust module exists; parity hardening still pending
+- [~] `tblite/src/tblite/solvation/alpb.f90` - translated; shape term follows Born-selected radii, atom-resolved potential/variable info are exposed, but full CM5-coupled and fixture parity still pending
+- [~] `tblite/src/tblite/solvation/born.f90` - translated; radius-source selection and per-element descreening indexing are aligned, but full fixture parity still pending
+- [~] `tblite/src/tblite/solvation/cds.f90` - reference loader, shared canonical solvent-key loading, GFN1 CM5 charge branch, D3-radii use, atom-resolved variable info, and charge-coupled energy/potential/gradient path are wired locally; full SCF assembly parity still pending
+- [~] `tblite/src/tblite/solvation/cm5.f90` - translated; disable-flag semantics, charge-conservation proofs, and local derivative proofs are wired, but full fixture-proven CM5-coupled stack parity is still pending
+- [~] `tblite/src/tblite/solvation/cpcm.f90` - live Rust path now uses ddCOSMO direct/adjoint solves with analytical gradient assembly, runtime-shape/fixed-point regressions, and explicit unsupported-grid errors; full upstream potential parity and fixture-level proof still pending
+- [~] `tblite/src/tblite/solvation/cpcm_dd.f90` - ddCOSMO domain/cavity scaffolding, direct and adjoint Jacobi/DIIS solver paths, RHS kernels, `dbasis`, `fdoka`, `fdokb`, `fdoga`, `get_deriv`, and `get_zeta` are translated; strict fixture-level derivative parity still pending
+- [~] `tblite/src/tblite/solvation/surface.f90` - translated core exists; D3 radii, corrected Lebedev weighting, and exact-order support through the translated Order71 / 1730-point grid are in place, but derivative/cached-state parity still pending
+
+### Explicit parity blockers
+- [ ] Lebedev coverage parity - hidden fallbacks are removed and exact-order mapping is corrected through the translated Order71 / 1730-point grid; higher-order grids above that still need translation
+- [ ] Gradient parity cleanup - remove simplified CDS/surface derivative logic from canonical execution
+- [ ] C-PCM SCF potential parity - implement `CpcmModel::variable_info()` as atom-resolved and port `atom_potential()` so Rust covers upstream `get_potential` instead of the current trait-default no-op
+- [ ] C-PCM cache lifecycle parity - port the reusable `update`/cache flow from upstream `cpcm.f90` so `gradient_from_state()` and future SCF coupling reuse cached `phi`/`psi`/`sigma`/adjoint intermediates instead of rebuilding fresh ddCOSMO runtime state
+- [ ] C-PCM gradient/state reuse parity - make `gradient_from_state()` consume cached solvation state rather than ignoring it and recomputing a fresh runtime path every call
+- [ ] Remove legacy simplified C-PCM helpers from the canonical path - `populate_state()`, `generate_surface_points()`, `is_point_buried()`, `build_interaction_matrix()`, `calculate_potential()`, and `solve_polarization_charges()` still implement the older surface-point/ASC workflow and should be either translated fully or deleted once ddCOSMO state assembly owns the path
+- [ ] Strict Fortran parity fixture gates - checked-in fixtures and metadata/load-execute validation are wired, but strict assertions stay ignored until all dependent modules reach parity
 
 ## [PARTIAL-1] Stress Tensor Calculation (Full Implementation) ✅ COMPLETED
 - [x] `crates/tblite/src/xtb/singlepoint.rs`

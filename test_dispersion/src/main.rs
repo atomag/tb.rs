@@ -2,8 +2,8 @@ use dftd4::damping::RationalDampingParameters;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use tblite::container::ContainerCache;
-use tblite::disp::{D3Dispersion, D4Dispersion, DispersionType, NoDispersion};
 use tblite::disp::d4::D4Parameters;
+use tblite::disp::{D3Dispersion, D4Dispersion, DispersionType, NoDispersion};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Create a simple H2O structure

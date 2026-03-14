@@ -15,7 +15,7 @@ from typing import Dict, Iterable, Tuple
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
-RUST_BIN = ROOT_DIR / "target" / "debug" / "ctb"
+RUST_BIN = ROOT_DIR / "target" / "debug" / "parity_properties"
 TBLITE_SOURCE_DIR = ROOT_DIR / "tblite"
 FORTRAN_BUILD_CANDIDATES = [
     TBLITE_SOURCE_DIR / "build_shared",
@@ -822,7 +822,11 @@ def main() -> int:
     if not args.skip_rust_build:
         env = os.environ.copy()
         env["RUSTFLAGS"] = "-Awarnings"
-        run(["cargo", "build", "-q", "-p", "ctb", "--bin", "ctb"], cwd=ROOT_DIR, env=env)
+        run(
+            ["cargo", "build", "-q", "-p", "ctb", "--bin", "parity_properties"],
+            cwd=ROOT_DIR,
+            env=env,
+        )
 
     if not RUST_BIN.is_file():
         raise RuntimeError(f"Rust binary not found: {RUST_BIN}")
@@ -830,12 +834,13 @@ def main() -> int:
     temp_dir = Path(tempfile.mkdtemp(prefix="scf-cycle-"))
 
     rust_log = temp_dir / "rust.log"
-    rust_out = temp_dir / "rust.txt"
     fortran_log = temp_dir / "fortran.log"
     fortran_json = temp_dir / "fortran.json"
+    fortran_grad = temp_dir / "fortran.grad"
 
     try:
         rust_env = os.environ.copy()
+        rust_env["OMP_NUM_THREADS"] = "1"
         rust_env["CTB_DEBUG_ENERGY"] = "1"
         rust_env["CTB_DEBUG_MULTIPOLE_ITER"] = "1"
         rust_env["CTB_DEBUG_PROJECTOR"] = "1"
@@ -845,14 +850,11 @@ def main() -> int:
         with rust_log.open("w") as handle:
             rust_cmd = [
                 str(RUST_BIN),
-                "energy",
                 input_path,
                 "--method",
                 args.method,
                 "--guess",
                 args.guess,
-                "--output",
-                str(rust_out),
             ]
             if args.unpaired:
                 rust_cmd.extend(["--unpaired", str(args.unpaired)])
@@ -868,6 +870,7 @@ def main() -> int:
             )
 
         fortran_env = os.environ.copy()
+        fortran_env["OMP_NUM_THREADS"] = "1"
         fortran_env["DYLD_LIBRARY_PATH"] = str(fortran_lib_dir)
         fortran_env["TBLITE_DEBUG_SCF_CYCLE"] = "1"
         fortran_env["TBLITE_DEBUG_PROJECTOR"] = "1"
@@ -887,6 +890,9 @@ def main() -> int:
                 args.fortran_solver,
                 "--json",
                 str(fortran_json),
+                "--grad",
+                str(fortran_grad),
+                "-s",
             ]
             if args.unpaired:
                 fortran_cmd.extend(["--spin", str(args.unpaired)])
@@ -967,7 +973,7 @@ def main() -> int:
         report = build_report(
             label=label,
             input_path=input_path,
-            rust_total=read_rust_total(rust_out),
+            rust_total=read_rust_total(rust_log),
             fortran_total=read_fortran_total(fortran_json),
             rust_energy=rust_energy,
             fortran_energy=fortran_energy,

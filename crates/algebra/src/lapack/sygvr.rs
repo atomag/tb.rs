@@ -83,18 +83,16 @@ impl SygvrSolver {
             .syevr
             .solve_upper_all_vectors(hmat, dlamch_safe_min())?;
 
-        for i in 0..self.n {
-            hmat[[i, i]] = self.chole[i];
-        }
-
         let reduced_eigenvalues = solved.eigenvalues.slice(s![..solved.m]).to_owned();
         let reduced_vectors = solved.eigenvectors.slice(s![.., ..solved.m]).to_owned();
         if std::env::var("CTB_DEBUG_PROJECTOR").is_ok() {
-            super::store_last_sygvr_reduced_solution(
-                &reduced,
-                &reduced_eigenvalues,
-                &reduced_vectors,
-            );
+            // Match Fortran `sygvr`: snapshot `hmat` immediately after `syevr`,
+            // before restoring the Cholesky diagonal and before the backtransform.
+            super::store_last_sygvr_reduced_solution(hmat, &reduced_eigenvalues, &reduced_vectors);
+        }
+
+        for i in 0..self.n {
+            hmat[[i, i]] = self.chole[i];
         }
         // Match tblite's `sygvr` backtransform dataflow: after staging `U^T` into the
         // opposite triangle of `hmat`, solve with the lower-triangular view and `trans='T'`.

@@ -399,26 +399,12 @@ pub fn calculate_surface_derivatives(
         let d_a_d_r = 8.0 * std::f64::consts::PI * r_i; // d(4*pi*R^2)/dR = 8*pi*R
         let d_v_d_r = 4.0 * std::f64::consts::PI * r_i * r_i; // d(4/3*pi*R^3)/dR = 4*pi*R^2
 
-        // Compute simplified gradients for CDS (summing over all j contributions)
-        for k in 0..natoms {
-            let d_r_dr_k = [
-                born_derivs.get(i, k, 0),
-                born_derivs.get(i, k, 1),
-                born_derivs.get(i, k, 2),
-            ];
-            sas_derivs.area_grad[[k, 0]] += d_a_d_r * d_r_dr_k[0];
-            sas_derivs.area_grad[[k, 1]] += d_a_d_r * d_r_dr_k[1];
-            sas_derivs.area_grad[[k, 2]] += d_a_d_r * d_r_dr_k[2];
-            sas_derivs.volume_grad[[k, 0]] += d_v_d_r * d_r_dr_k[0];
-            sas_derivs.volume_grad[[k, 1]] += d_v_d_r * d_r_dr_k[1];
-            sas_derivs.volume_grad[[k, 2]] += d_v_d_r * d_r_dr_k[2];
-        }
-
-        // Also fill full dA_dr array for other uses
         for j in 0..natoms {
             for d in 0..3 {
                 let d_r_dr = born_derivs.get(i, j, d);
                 sas_derivs.d_a_dr[[i, j, d]] = d_a_d_r * d_r_dr;
+                sas_derivs.area_grad[[j, d]] += d_a_d_r * d_r_dr;
+                sas_derivs.volume_grad[[j, d]] += d_v_d_r * d_r_dr;
             }
         }
     }
@@ -443,9 +429,10 @@ pub fn calculate_surface_derivatives(
 ///
 /// # Errors
 /// Returns error if dimensions don't match
-pub fn calculate_sasa_derivatives(
+pub fn calculate_sasa_derivatives_with_parameters(
     structure: &Structure,
     born_radii: &Array1<Real>,
+    born_params: &BornParameters,
 ) -> Result<SurfaceDerivatives> {
     let natoms = structure.natoms;
 
@@ -455,9 +442,7 @@ pub fn calculate_sasa_derivatives(
         ));
     }
 
-    // First compute Born radii derivatives
-    let born_params = BornParameters::default();
-    let born_derivs = calculate_born_radii_derivatives(structure, &born_params)?;
+    let born_derivs = calculate_born_radii_derivatives(structure, born_params)?;
 
     let mut sas_derivs = SurfaceDerivatives::zeros(natoms);
 
@@ -466,10 +451,7 @@ pub fn calculate_sasa_derivatives(
         let d_a_d_r = 8.0 * std::f64::consts::PI * r_i; // d(4*pi*R^2)/dR = 8*pi*R
 
         for j in 0..natoms {
-            // Get Born radius derivative dR_i/dr_j
             let d_r_dr = born_derivs.get_derivative(i, j);
-
-            // Chain rule: dA_i/dr_j = dA_i/dR_i * dR_i/dr_j
             let d_a_dr = [
                 d_a_d_r * d_r_dr[0],
                 d_a_d_r * d_r_dr[1],
@@ -481,6 +463,17 @@ pub fn calculate_sasa_derivatives(
     }
 
     Ok(sas_derivs)
+}
+
+/// Calculate surface area derivatives using the default Born model.
+///
+/// This helper keeps the historical API but the parameter choice is explicit in
+/// `calculate_sasa_derivatives_with_parameters`.
+pub fn calculate_sasa_derivatives(
+    structure: &Structure,
+    born_radii: &Array1<Real>,
+) -> Result<SurfaceDerivatives> {
+    calculate_sasa_derivatives_with_parameters(structure, born_radii, &BornParameters::default())
 }
 
 /// OBC descreening function value
@@ -767,6 +760,19 @@ mod tests {
         assert_eq!(sas_derivs.d_a_dr.shape()[0], 2);
         assert_eq!(sas_derivs.d_a_dr.shape()[1], 2);
         assert_eq!(sas_derivs.d_a_dr.shape()[2], 3);
+    }
+
+    #[test]
+    fn test_surface_area_derivatives_with_parameters() {
+        let structure = create_test_structure(2);
+        let born_radii = Array1::from_vec(vec![1.0, 2.0]);
+        let params = BornParameters::default();
+
+        let result = calculate_sasa_derivatives_with_parameters(&structure, &born_radii, &params);
+
+        assert!(result.is_ok());
+        let sas_derivs = result.unwrap();
+        assert_eq!(sas_derivs.natoms(), 2);
     }
 
     #[test]

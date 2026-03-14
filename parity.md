@@ -10,16 +10,17 @@
 
 ## Current Snapshot
 - Current branch status:
-  - `TiO2` and `KMnO4` are now aligned against Fortran `tblite` for total energy, force/gradient, stress/virial, and exposed final-state wavefunction probes.
-  - Correction on `2026-03-10`: the statement above is stale for the current branch after the `xtb_singlepoint` restart/initial-guess regression was fixed.
-  - Fresh post-fix `parity_properties` vs Fortran `tblite` check on `tests/parity_systems/TiO2_rutile.poscar`:
-    - energy delta: `-1.027e-12 Ha`
-    - max gradient component delta: `7.760e-08`
-    - max stress/virial component delta: `1.668e-01`
-  - Interpretation:
-    - `TiO2` total energy is back in parity on the current branch.
-    - `TiO2` gradient is close but not yet clean by the earlier accepted final-property standard.
-    - `TiO2` stress/virial is not in parity on the current branch and remains an active periodic derivative bug.
+  - Fresh full-fixture matrix rerun on `2026-03-10` via `python3 scripts/run_parity_matrix.py`:
+    - report: `reports/parity_matrix.md`
+    - all converged fixtures in `tests/parity_systems` are in final-property parity against bundled Fortran `tblite`
+  - Current final-property parity highlights from that matrix:
+    - `TiO2_rutile.poscar`: energy delta `-8.810729923425e-13 Ha`, max gradient component delta `1.826913134662e-10`, max stress/virial component delta `3.398443783331e-10`
+    - `KMnO4.xyz`: energy delta `-7.492673148590e-12 Ha`, max gradient component delta `1.214724570930e-10`, max stress/virial component delta `2.337623428161e-10`
+    - `Fe3O4_magnetite_primitive.poscar`: energy delta `-2.114710184742e-09 Ha`, max gradient component delta `1.024292169935e-08`, max stress/virial component delta `5.544636358934e-07`
+    - `LaCl3_crystal.poscar`: energy delta `+4.639844064513e-12 Ha`, max gradient component delta `8.857435618292e-12`, max stress/virial component delta `4.280353849140e-11`
+  - Closed-shell cycle-level status after switching the Rust dense symmetric eigensolver backend to `nalgebra` and keeping the tblite-like `gvr` wrapper:
+    - `TiO2` no longer shows any reduced-projector, reduced-eigenvalue, reduced-vector, AO-projector, Fock, or D4-potential divergence above `1e-9` in `compare_scf_cycles.py --fortran-solver gvr`
+    - `KMnO4` still shows a first small cycle-level divergence at `iter=8` in `qsh_norm` / reduced-projector, but its final energy, gradient, and stress are already at numerical-noise scale in the matrix rerun
   - Updated TiO2 derivative-bucket rerun on `2026-03-10` with current local binaries:
     - Rust: `CTB_DEBUG_FINAL_DERIVS=1 target/debug/parity_properties tests/parity_systems/TiO2_rutile.poscar --method gfn2 --guess sad`
     - Fortran: `TBLITE_DEBUG_FINAL_DERIVS=1 tblite/build_debug/app/tblite run tests/parity_systems/TiO2_rutile.poscar --method gfn2 --guess sad --json /tmp/tio2_tblite.json --grad /tmp/tio2_tblite.grad -s`
@@ -34,32 +35,45 @@
       - most likely inside `crates/tblite/src/coulomb/multipole.rs`, not the reduced solver or `get_hamiltonian_gradient`
       - likely stress-only because final multipole state and periodic multipole-matrix probes are already close to Fortran
       - strongest sub-suspects are the periodic virial assembly in `Multipole::accumulate_gradient_3d` and the CN strain chain term `dcnd_l * dEdr` in `Multipole::gradient_sigma`
+  - Resolved on `2026-03-10`: the TiO2 stress regression was caused by a direct-space periodic multipole sigma translation mismatch in `crates/tblite/src/coulomb/multipole.rs`.
+    - Root cause:
+      - Rust `get_damat_sdq_dir_gradient_3d` had been changed to accumulate the direct-space `charge-dipole` and `dipole-dipole` sigma pieces.
+      - Bundled Fortran `tblite/src/tblite/coulomb/multipole.f90:get_damat_sdq_dir_3d` does not carry the `charge-dipole` sigma piece forward there; the helper overwrites `ds` on the next block and only preserves the later tblite semantics.
+      - That translation mismatch injected an extra periodic multipole virial term while leaving the gradient path essentially unchanged, which matches the observed `TiO2` symptom: small force drift but a large mostly-stress residual first appearing at `after_multipole_coulomb`.
+    - Fix:
+      - restored the Rust helper to the bundled Fortran sigma semantics in `crates/tblite/src/coulomb/multipole.rs`
+      - added a regression test `test_direct_periodic_sd_only_does_not_contribute_sigma`
+    - Post-fix TiO2 final-property parity:
+      - energy delta: `-1.0267342531733448e-12 Ha`
+      - max gradient component delta: `7.75966894281388e-08`
+      - max stress/virial component delta: `3.499837544218565e-07`
+      - stress delta Frobenius norm: `5.311029911750487e-07`
   - `Fe3O4` spin-polarized parity is now effectively aligned as well after fixing the shared `covalent_full` Angstrom-to-Bohr conversion used on the D4 CN path.
   - `LaCl3_crystal.poscar` is now aligned as well after fixing two remaining periodic row/column layout bugs:
     - the GFNn CN translation helpers in `crates/tblite/src/ncoord/gfn1.rs` and `crates/tblite/src/ncoord/gfn2.rs`
     - the Hamiltonian-derivative translation builder in `crates/tblite/src/xtb/h0.rs`
-    - current final-property parity: energy delta `+4.639844064513e-12 Ha`, max gradient component delta `4.674936132654e-11`, max stress/virial component delta `5.068689912235e-11`
+    - current final-property parity: energy delta `+4.639844064513e-12 Ha`, max gradient component delta `8.857435618292e-12`, max stress/virial component delta `4.280353849140e-11`
 - Latest accepted final-property parity:
   - `TiO2`
-    - energy delta: `+4.3348624245709289e-08 Ha`
-    - max gradient component delta: `5.3498900684512130e-08`
-    - max stress/virial component delta: `1.8346731633922531e-07`
+    - energy delta: `-8.810729923425e-13 Ha`
+    - max gradient component delta: `1.826913134662e-10`
+    - max stress/virial component delta: `3.398443783331e-10`
     - final-state wavefunction:
       - RHF HOMO occupation now matches Fortran at `1.0`
       - HOMO/LUMO indices match
       - frontier energies, charges, and dipole are all close
   - `KMnO4`
-    - energy delta: `-1.3175771584883478e-09 Ha`
-    - max gradient component delta: `6.0354385031380353e-10`
-    - max stress/virial component delta: `2.9885483532332557e-09`
+    - energy delta: `-7.492673148590e-12 Ha`
+    - max gradient component delta: `1.214724570930e-10`
+    - max stress/virial component delta: `2.337623428161e-10`
     - final-state wavefunction:
       - HOMO/LUMO indices match
       - frontier occupations/energies, charges, and dipole are all close
 - Latest spin-polarized periodic parity:
   - `Fe3O4_magnetite_primitive.poscar` with Rust `--unpaired 4 --spin-polarized` and Fortran `--spin 4 --spin-polarized`
-    - energy delta: `-2.1144046513654757e-09 Ha`
-    - max gradient component delta: `1.0168474340741993e-08`
-    - max stress/virial component delta: `5.3722092019370393e-07`
+    - energy delta: `-2.114710184742e-09 Ha`
+    - max gradient component delta: `1.024292169935e-08`
+    - max stress/virial component delta: `5.544636358934e-07`
     - final-state wavefunction:
       - `nspin/nat/nao` match exactly: `2 / 14 / 86`
       - `qat_charge_norm` delta: `2.98e-07`
@@ -606,10 +620,6 @@
      - final energy delta `-2.7755575615628914e-14 Ha`
      - gradient delta Frobenius norm `0.0`
      - virial/stress delta Frobenius norm `0.0`
-   - `LiO.xyz --unpaired 1` is not a clean parity gate yet:
-     - Rust does not converge in 250 cycles (`total_energy_ha = -0.8156489546447352`)
-     - tblite also fails to converge in 250 cycles for the same setup
-     - use `LiO` as an SCF robustness / open-shell stress case, not as a final-property parity acceptance case
   - Done: fixed the d-shell derivative recurrence bug in the shared 1D polynomial-product helper used by `multipole_grad_cgto`.
    - Patched `crates/tblite/src/integral/overlap.rs` so the f-branch `d[4]` coefficient now matches tblite exactly instead of double-counting `a[2] * b[2]`.
    - Patched the copied recurrence in `crates/tblite/src/integral/kinetic.rs` for consistency.
@@ -725,23 +735,11 @@
 - Pending: force/stress parity (periodic).
   - Current branch reality check:
     - `BF3.xyz` remains effectively clean in final properties: energy `-2.256e-13 Ha`, max gradient component `3.667e-12`, max stress component `1.351e-11`.
-    - `TiO2_rutile.poscar` is not clean in final properties on the current branch: max gradient component `7.760e-08`, max stress component `1.668e-01`.
+    - `TiO2_rutile.poscar` is now clean in final properties on the current branch: energy `-8.811e-13 Ha`, max gradient component `1.827e-10`, max stress component `3.398e-10`.
   - `TiO2` stress checklist:
-    - Treat the old `after_hamiltonian` diagnosis as stale for the current branch.
-    - Start from `after_multipole_coulomb`; that is now the first large TiO2 stress divergence on current binaries.
-    - Split `Multipole::gradient_sigma` in `crates/tblite/src/coulomb/multipole.rs` into:
-      - raw periodic multipole sigma from `accumulate_gradient_3d`
-      - CN strain-chain addback `dcnd_l * dEdr`
-    - Compare those two pieces separately against Fortran on `TiO2_rutile.poscar`.
-    - If the raw periodic multipole sigma already diverges, inspect:
-      - `Multipole::accumulate_gradient_3d`
-      - `get_damat_sdq_rec_gradient_3d`
-      - `get_damat_sdq_dir_gradient_3d`
-      - periodic Wigner-Seitz image weighting / virial assembly
-    - If only the CN strain-chain piece diverges, inspect:
-      - periodic `dcnd_l` generation in `crates/tblite/src/ncoord/gfn2.rs`
-      - the `dEdr -> dcn/dL` contraction path inside `Multipole::gradient_sigma`
-    - Do not prioritize `CTB_DEBUG_H0_DENSITY`, `get_hamiltonian_gradient`, eigensolver drift, or periodic D4 virial for this TiO2 issue unless the multipole split disproves the current bucket diagnosis.
+    - Closed on the current branch by restoring the direct-space periodic multipole sigma semantics in `crates/tblite/src/coulomb/multipole.rs`.
+    - Keep the `TiO2_rutile.poscar` derivative-bucket rerun as the regression entry point if this reappears.
+    - If a similar stress-only periodic mismatch returns, inspect `get_damat_sdq_dir_gradient_3d` first before reopening the Hamiltonian derivative path.
 
 ## SCF Term Definitions
 - `E_el`

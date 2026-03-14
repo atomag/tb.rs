@@ -154,6 +154,10 @@ impl Cm5Correction {
     /// Tuple of (CM5 charges, CM5 charge derivatives)
     pub fn get_cm5_charges(&self, structure: &Structure) -> (Array1<Real>, Array3<Real>) {
         let natoms = structure.natoms;
+        if !self.parameters.use_cm5 {
+            return (Array1::zeros(natoms), Array3::zeros((3, natoms, natoms)));
+        }
+
         let mut cm5 = Array1::zeros(natoms);
         let mut dcm5dr = Array3::zeros((3, natoms, natoms));
 
@@ -305,6 +309,49 @@ mod tests {
 
         assert!(cm5_charges.iter().any(|&q| q.abs() > 1e-10));
         assert_eq!(dcm5dr.shape(), &[3, 3, 3]);
+    }
+
+    #[test]
+    fn test_cm5_charge_conservation() {
+        let cm5 = Cm5Correction::new(Solvent::water(), 3);
+
+        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96 / 0.529177210903, 0.0, 0.0),
+            Point3::new(-0.24 / 0.529177210903, 0.93 / 0.529177210903, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let (cm5_charges, dcm5dr) = cm5.get_cm5_charges(&structure);
+        assert!(cm5_charges.sum().abs() < 1.0e-12);
+
+        for axis in 0..3 {
+            for atom in 0..structure.natoms {
+                let mut derivative_sum = 0.0;
+                for target in 0..structure.natoms {
+                    derivative_sum += dcm5dr[[axis, atom, target]];
+                }
+                assert!(
+                    derivative_sum.abs() < 1.0e-12,
+                    "CM5 derivative should conserve total charge for axis {axis}, atom {atom}: {derivative_sum}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_cm5_disable_flag_returns_zero_correction() {
+        let mut cm5 = Cm5Correction::new(Solvent::water(), 2);
+        cm5.parameters.use_cm5 = false;
+
+        let elements = vec![Element::Hydrogen, Element::Oxygen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.8, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let (cm5_charges, dcm5dr) = cm5.get_cm5_charges(&structure);
+        assert!(cm5_charges.iter().all(|charge| charge.abs() < 1.0e-14));
+        assert!(dcm5dr.iter().all(|value| value.abs() < 1.0e-14));
     }
 
     #[test]

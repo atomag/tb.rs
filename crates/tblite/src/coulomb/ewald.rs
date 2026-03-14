@@ -10,7 +10,6 @@ use ndarray::Array2;
 
 use mctc::env::{Error, Real, Result};
 
-
 /// Ewald summation parameters and state
 #[derive(Debug, Clone)]
 pub struct EwaldSummation {

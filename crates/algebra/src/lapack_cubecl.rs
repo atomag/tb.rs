@@ -40,14 +40,14 @@ type ActiveRuntime = cubecl_wgpu::WgpuRuntime;
 #[cfg(feature = "cubecl-runtime-wgpu")]
 type ActiveDevice = cubecl_wgpu::WgpuDevice;
 
-const MAX_BISECTION_ITERATIONS: usize = 256;
-const MAX_INVERSE_ITERATIONS: usize = 12;
+const MAX_QL_ITERATIONS: usize = 128;
 const REORTHOGONALIZATION_PASSES: usize = 2;
 
 pub(crate) struct SymmetricEigenOutput {
     pub(crate) eigenvalues: Array1<Real>,
     pub(crate) eigenvectors: Array2<Real>,
     pub(crate) isuppz: Vec<i32>,
+    pub(crate) work_matrix: Array2<Real>,
 }
 
 fn default_client() -> Result<ComputeClient<ActiveRuntime>> {
@@ -90,18 +90,6 @@ fn ensure_f64_support(client: &ComputeClient<ActiveRuntime>) -> Result<()> {
     }
 }
 
-fn safe_divisor(value: Real, pivmin: Real) -> Real {
-    if value.abs() < pivmin {
-        if value < 0.0 {
-            -pivmin
-        } else {
-            pivmin
-        }
-    } else {
-        value
-    }
-}
-
 fn dense_one_norm(matrix: &Array2<Real>) -> Real {
     let mut max_sum: Real = 0.0;
     for col in 0..matrix.ncols() {
@@ -112,193 +100,6 @@ fn dense_one_norm(matrix: &Array2<Real>) -> Real {
         max_sum = max_sum.max(col_sum);
     }
     max_sum
-}
-
-fn tridiagonal_one_norm(diag: &[Real], offdiag: &[Real]) -> Real {
-    let n = diag.len();
-    let mut max_sum: Real = 0.0;
-    for i in 0..n {
-        let mut col_sum = diag[i].abs();
-        if i > 0 {
-            col_sum += offdiag[i - 1].abs();
-        }
-        if i + 1 < n {
-            col_sum += offdiag[i].abs();
-        }
-        max_sum = max_sum.max(col_sum);
-    }
-    max_sum
-}
-
-fn householder_tridiagonalize(matrix: &Array2<Real>) -> (Vec<Real>, Vec<Real>, Array2<Real>) {
-    let n = matrix.nrows();
-    let mut orthogonal = matrix.to_owned();
-    let mut diag = vec![0.0; n];
-    let mut offdiag = vec![0.0; n];
-
-    if n == 0 {
-        return (diag, offdiag, orthogonal);
-    }
-
-    for col in 0..n {
-        diag[col] = orthogonal[[n - 1, col]];
-    }
-
-    for i_rev in 1..n {
-        let i = n - i_rev;
-        let mut scale = 0.0;
-        let mut h = 0.0;
-        for value in diag.iter().take(i) {
-            scale += value.abs();
-        }
-
-        if scale == 0.0 {
-            offdiag[i] = diag[i - 1];
-            for j in 0..i {
-                diag[j] = orthogonal[[i - 1, j]];
-                orthogonal[[i, j]] = 0.0;
-                orthogonal[[j, i]] = 0.0;
-            }
-        } else {
-            for value in diag.iter_mut().take(i) {
-                *value /= scale;
-                h += *value * *value;
-            }
-
-            let f = diag[i - 1];
-            let mut g = h.sqrt();
-            if f > 0.0 {
-                g = -g;
-            }
-            offdiag[i] = scale * g;
-            h -= f * g;
-            diag[i - 1] = f - g;
-
-            for value in offdiag.iter_mut().take(i) {
-                *value = 0.0;
-            }
-
-            for j in 0..i {
-                let fj = diag[j];
-                orthogonal[[j, i]] = fj;
-                let mut gj = offdiag[j] + orthogonal[[j, j]] * fj;
-                for k in (j + 1)..i {
-                    gj += orthogonal[[k, j]] * diag[k];
-                    offdiag[k] += orthogonal[[k, j]] * fj;
-                }
-                offdiag[j] = gj;
-            }
-
-            let mut fsum = 0.0;
-            for j in 0..i {
-                offdiag[j] /= h;
-                fsum += offdiag[j] * diag[j];
-            }
-            let hh = fsum / (h + h);
-            for j in 0..i {
-                offdiag[j] -= hh * diag[j];
-            }
-
-            for j in 0..i {
-                let fj = diag[j];
-                let gj = offdiag[j];
-                for k in j..i {
-                    orthogonal[[k, j]] -= fj * offdiag[k] + gj * diag[k];
-                }
-                diag[j] = orthogonal[[i - 1, j]];
-                orthogonal[[i, j]] = 0.0;
-            }
-        }
-
-        diag[i] = h;
-    }
-
-    if n > 1 {
-        for i in 0..(n - 1) {
-            orthogonal[[n - 1, i]] = orthogonal[[i, i]];
-            orthogonal[[i, i]] = 1.0;
-            let h = diag[i + 1];
-            if h != 0.0 {
-                for k in 0..=i {
-                    diag[k] = orthogonal[[k, i + 1]] / h;
-                }
-                for j in 0..=i {
-                    let mut g = 0.0;
-                    for k in 0..=i {
-                        g += orthogonal[[k, i + 1]] * orthogonal[[k, j]];
-                    }
-                    for k in 0..=i {
-                        orthogonal[[k, j]] -= g * diag[k];
-                    }
-                }
-            }
-            for k in 0..=i {
-                orthogonal[[k, i + 1]] = 0.0;
-            }
-        }
-    }
-
-    for j in 0..n {
-        diag[j] = orthogonal[[n - 1, j]];
-        orthogonal[[n - 1, j]] = 0.0;
-    }
-    orthogonal[[n - 1, n - 1]] = 1.0;
-    offdiag[0] = 0.0;
-
-    for i in 1..n {
-        offdiag[i - 1] = offdiag[i];
-    }
-    offdiag[n - 1] = 0.0;
-
-    (diag, offdiag, orthogonal)
-}
-
-fn tridiagonal_matvec(diag: &[Real], offdiag: &[Real], vector: &[Real]) -> Vec<Real> {
-    let n = diag.len();
-    let mut out = vec![0.0; n];
-    for i in 0..n {
-        out[i] += diag[i] * vector[i];
-        if i > 0 {
-            out[i] += offdiag[i - 1] * vector[i - 1];
-        }
-        if i + 1 < n {
-            out[i] += offdiag[i] * vector[i + 1];
-        }
-    }
-    out
-}
-
-fn vector_norm(vector: &[Real]) -> Real {
-    vector
-        .iter()
-        .map(|value| value * value)
-        .sum::<Real>()
-        .sqrt()
-}
-
-fn normalize_vector(vector: &mut [Real]) -> bool {
-    let norm = vector_norm(vector);
-    if !norm.is_finite() || norm <= f64::MIN_POSITIVE {
-        return false;
-    }
-    for value in vector {
-        *value /= norm;
-    }
-    true
-}
-
-fn orthogonalize_against(previous: &Array2<Real>, upto: usize, vector: &mut [Real]) {
-    for _ in 0..REORTHOGONALIZATION_PASSES {
-        for col in 0..upto {
-            let mut dot = 0.0;
-            for row in 0..vector.len() {
-                dot += previous[[row, col]] * vector[row];
-            }
-            for row in 0..vector.len() {
-                vector[row] -= dot * previous[[row, col]];
-            }
-        }
-    }
 }
 
 fn tridiagonal_support_intervals(vectors: &Array2<Real>, abstol: Real) -> Vec<i32> {
@@ -336,238 +137,298 @@ fn tridiagonal_support_intervals(vectors: &Array2<Real>, abstol: Real) -> Vec<i3
     isuppz
 }
 
-fn spectral_bounds(diag: &[Real], offdiag: &[Real]) -> (Real, Real) {
-    let n = diag.len();
-    let mut lower = diag[0];
-    let mut upper = diag[0];
-    for i in 0..n {
-        let radius = if n == 1 {
-            0.0
-        } else if i == 0 {
-            offdiag[0].abs()
-        } else if i + 1 == n {
-            offdiag[i - 1].abs()
-        } else {
-            offdiag[i - 1].abs() + offdiag[i].abs()
-        };
-        lower = lower.min(diag[i] - radius);
-        upper = upper.max(diag[i] + radius);
+fn dot_columns(vectors: &Array2<Real>, lhs: usize, rhs: usize) -> Real {
+    let mut dot = 0.0;
+    for row in 0..vectors.nrows() {
+        dot += vectors[[row, lhs]] * vectors[[row, rhs]];
     }
-    if lower == upper {
-        let delta = (upper.abs() + 1.0) * f64::EPSILON.sqrt();
-        (lower - delta, upper + delta)
-    } else {
-        (lower, upper)
-    }
+    dot
 }
 
-fn pivmin(diag: &[Real], offdiag: &[Real]) -> Real {
-    let norm = tridiagonal_one_norm(diag, offdiag).max(1.0);
-    (f64::MIN_POSITIVE * norm).max(f64::MIN_POSITIVE)
+fn normalize_column(vectors: &mut Array2<Real>, col: usize) -> bool {
+    let mut norm = 0.0;
+    for row in 0..vectors.nrows() {
+        let value = vectors[[row, col]];
+        norm += value * value;
+    }
+    norm = norm.sqrt();
+    if !norm.is_finite() || norm <= f64::MIN_POSITIVE {
+        return false;
+    }
+    for row in 0..vectors.nrows() {
+        vectors[[row, col]] /= norm;
+    }
+    true
 }
 
-fn sturm_count(diag: &[Real], offdiag: &[Real], x: Real, pivmin: Real) -> usize {
-    let n = diag.len();
-    if n == 0 {
-        return 0;
-    }
-
-    let mut count = 0usize;
-    let mut q = safe_divisor(diag[0] - x, pivmin);
-    if q <= 0.0 {
-        count += 1;
-    }
-    for i in 1..n {
-        q = safe_divisor(diag[i] - x - (offdiag[i - 1] * offdiag[i - 1]) / q, pivmin);
-        if q <= 0.0 {
-            count += 1;
-        }
-    }
-    count
-}
-
-fn eigenvalue_tolerance(left: Real, right: Real, abstol: Real, pivmin: Real) -> Real {
-    abstol
-        .abs()
-        .max(2.0 * f64::EPSILON * left.abs().max(right.abs()).max(1.0))
-        .max(4.0 * pivmin)
-}
-
-fn bisect_kth_eigenvalue(
-    diag: &[Real],
-    offdiag: &[Real],
-    k: usize,
-    lower: Real,
-    upper: Real,
-    abstol: Real,
-    pivmin: Real,
-) -> Real {
-    let mut left = lower;
-    let mut right = upper;
-    for _ in 0..MAX_BISECTION_ITERATIONS {
-        let mid = 0.5 * (left + right);
-        let count = sturm_count(diag, offdiag, mid, pivmin);
-        if count <= k {
-            left = mid;
-        } else {
-            right = mid;
-        }
-        if (right - left).abs() <= eigenvalue_tolerance(left, right, abstol, pivmin) {
-            break;
-        }
-    }
-    0.5 * (left + right)
-}
-
-fn bisect_all_eigenvalues(diag: &[Real], offdiag: &[Real], abstol: Real) -> Vec<Real> {
-    let n = diag.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    let (lower, upper) = spectral_bounds(diag, offdiag);
-    let pivmin = pivmin(diag, offdiag);
-    (0..n)
-        .map(|k| bisect_kth_eigenvalue(diag, offdiag, k, lower, upper, abstol, pivmin))
-        .collect()
-}
-
-fn solve_shifted_tridiagonal(
-    diag: &[Real],
-    offdiag: &[Real],
-    shift: Real,
-    rhs: &[Real],
-    pivmin: Real,
-) -> Vec<Real> {
-    let n = diag.len();
-    let mut cprime = vec![0.0; n.saturating_sub(1)];
-    let mut dprime = vec![0.0; n];
-
-    let mut denom = safe_divisor(diag[0] - shift, pivmin);
-    if n > 1 {
-        cprime[0] = offdiag[0] / denom;
-    }
-    dprime[0] = rhs[0] / denom;
-
-    for i in 1..n {
-        denom = safe_divisor(diag[i] - shift - offdiag[i - 1] * cprime[i - 1], pivmin);
-        if i + 1 < n {
-            cprime[i] = offdiag[i] / denom;
-        }
-        dprime[i] = (rhs[i] - offdiag[i - 1] * dprime[i - 1]) / denom;
-    }
-
-    let mut solution = vec![0.0; n];
-    solution[n - 1] = dprime[n - 1];
-    for i_rev in 0..(n - 1) {
-        let i = n - 2 - i_rev;
-        solution[i] = dprime[i] - cprime[i] * solution[i + 1];
-    }
-    solution
-}
-
-fn residual_norm(diag: &[Real], offdiag: &[Real], eigenvalue: Real, vector: &[Real]) -> Real {
-    let applied = tridiagonal_matvec(diag, offdiag, vector);
-    let mut residual = vec![0.0; vector.len()];
-    for i in 0..vector.len() {
-        residual[i] = applied[i] - eigenvalue * vector[i];
-    }
-    vector_norm(&residual)
-}
-
-fn initial_vector(n: usize, index: usize, salt: usize) -> Vec<Real> {
-    let mut vector = vec![0.0; n];
-    vector[index % n] = 1.0;
-    if n > 1 {
-        vector[(index + salt + 1) % n] = 0.5;
-    }
-    for (row, value) in vector.iter_mut().enumerate() {
-        *value += (((row + 1) * (index + salt + 1)) % 7) as Real * 1.0e-3;
-    }
-    let _ = normalize_vector(&mut vector);
-    vector
-}
-
-fn inverse_iteration_eigenvectors(
-    diag: &[Real],
-    offdiag: &[Real],
-    eigenvalues: &[Real],
-    abstol: Real,
-) -> Result<(Array2<Real>, Vec<i32>)> {
-    let n = diag.len();
-    let mut vectors = Array2::zeros((n, n));
-    if n == 0 {
-        return Ok((vectors, Vec::new()));
-    }
-
-    let pivmin = pivmin(diag, offdiag);
-    let norm = tridiagonal_one_norm(diag, offdiag).max(1.0);
-    let residual_tol = abstol
-        .abs()
-        .max(64.0 * f64::EPSILON * norm)
-        .max(8.0 * pivmin);
-    let cluster_tol = abstol
-        .abs()
-        .max(128.0 * f64::EPSILON * norm)
-        .max(16.0 * pivmin);
-
-    for (idx, &eigenvalue) in eigenvalues.iter().enumerate() {
-        let mut vector = initial_vector(n, idx, 0);
-        let mut converged = false;
-        for iter in 0..MAX_INVERSE_ITERATIONS {
-            let perturb = if iter == 0 {
-                0.0
-            } else {
-                let scale = (iter.div_ceil(2) as Real) * cluster_tol;
-                if iter % 2 == 0 {
-                    -scale
-                } else {
-                    scale
+fn reorthonormalize_columns(vectors: &mut Array2<Real>) -> bool {
+    for col in 0..vectors.ncols() {
+        for _ in 0..REORTHOGONALIZATION_PASSES {
+            for prev in 0..col {
+                let dot = dot_columns(vectors, prev, col);
+                for row in 0..vectors.nrows() {
+                    vectors[[row, col]] -= dot * vectors[[row, prev]];
                 }
-            };
-            let shift = eigenvalue + perturb;
-            let mut candidate = solve_shifted_tridiagonal(diag, offdiag, shift, &vector, pivmin);
-            orthogonalize_against(&vectors, idx, &mut candidate);
-            if !normalize_vector(&mut candidate) {
-                vector = initial_vector(n, idx, iter + 1);
-                continue;
             }
-            let resid = residual_norm(diag, offdiag, eigenvalue, &candidate);
-            vector = candidate;
-            if resid <= residual_tol {
-                converged = true;
+        }
+        if !normalize_column(vectors, col) {
+            return false;
+        }
+    }
+    true
+}
+
+fn rayleigh_quotient(matrix: &Array2<Real>, vectors: &Array2<Real>, col: usize) -> Real {
+    let mut quotient = 0.0;
+    for row in 0..matrix.nrows() {
+        let mut applied = 0.0;
+        for inner in 0..matrix.ncols() {
+            applied += matrix[[row, inner]] * vectors[[inner, col]];
+        }
+        quotient += vectors[[row, col]] * applied;
+    }
+    quotient
+}
+
+fn refine_eigenpairs(
+    matrix: &Array2<Real>,
+    eigenvalues: &mut Array1<Real>,
+    eigenvectors: &mut Array2<Real>,
+) -> Result<()> {
+    if eigenvectors.ncols() == 0 {
+        return Ok(());
+    }
+    if !reorthonormalize_columns(eigenvectors) {
+        return Err(Error::Numerical(
+            "CubeCL symmetric eigensolver failed to reorthonormalize eigenvectors".to_string(),
+        ));
+    }
+
+    let mut order = (0..eigenvectors.ncols())
+        .map(|col| (rayleigh_quotient(matrix, eigenvectors, col), col))
+        .collect::<Vec<_>>();
+    order.sort_by(|(lhs, _), (rhs, _)| lhs.total_cmp(rhs));
+
+    let mut refined_values = Array1::zeros(eigenvalues.len());
+    let mut refined_vectors = Array2::zeros(eigenvectors.raw_dim());
+    for (new_col, (value, old_col)) in order.iter().copied().enumerate() {
+        refined_values[new_col] = value;
+        for row in 0..eigenvectors.nrows() {
+            refined_vectors[[row, new_col]] = eigenvectors[[row, old_col]];
+        }
+    }
+
+    *eigenvalues = refined_values;
+    *eigenvectors = refined_vectors;
+    Ok(())
+}
+
+fn symmetric_copy(matrix: &Array2<Real>) -> Array2<Real> {
+    let n = matrix.nrows();
+    let mut out = matrix.to_owned();
+    for j in 0..n {
+        for i in (j + 1)..n {
+            let value = 0.5 * (out[[i, j]] + out[[j, i]]);
+            out[[i, j]] = value;
+            out[[j, i]] = value;
+        }
+    }
+    out
+}
+
+fn householder_tridiagonalize(
+    matrix: &Array2<Real>,
+) -> Result<(Vec<Real>, Vec<Real>, Array2<Real>)> {
+    let n = matrix.nrows();
+    if n != matrix.ncols() {
+        return Err(Error::InvalidInput(
+            "eigenvalues_eigenvectors: matrix must be square".to_string(),
+        ));
+    }
+
+    let mut q = symmetric_copy(matrix);
+    let mut d = vec![0.0; n];
+    let mut e = vec![0.0; n];
+    if n == 0 {
+        return Ok((d, e, q));
+    }
+
+    for i_rev in 1..n {
+        let i = n - i_rev;
+        let l = i - 1;
+        let mut scale = 0.0;
+        let mut h = 0.0;
+
+        if l > 0 {
+            for k in 0..=l {
+                scale += q[[i, k]].abs();
+            }
+            if scale <= f64::MIN_POSITIVE {
+                e[i] = q[[i, l]];
+            } else {
+                for k in 0..=l {
+                    q[[i, k]] /= scale;
+                    h += q[[i, k]] * q[[i, k]];
+                }
+                let f = q[[i, l]];
+                let g = if f >= 0.0 { -h.sqrt() } else { h.sqrt() };
+                e[i] = scale * g;
+                h -= f * g;
+                q[[i, l]] = f - g;
+
+                let mut acc = 0.0;
+                for j in 0..=l {
+                    q[[j, i]] = q[[i, j]] / h;
+                    let mut g_j = 0.0;
+                    for k in 0..=j {
+                        g_j += q[[j, k]] * q[[i, k]];
+                    }
+                    for k in (j + 1)..=l {
+                        g_j += q[[k, j]] * q[[i, k]];
+                    }
+                    e[j] = g_j / h;
+                    acc += e[j] * q[[i, j]];
+                }
+
+                let hh = acc / (h + h);
+                for j in 0..=l {
+                    let f_j = q[[i, j]];
+                    let g_j = e[j] - hh * f_j;
+                    e[j] = g_j;
+                    for k in 0..=j {
+                        q[[j, k]] -= f_j * e[k] + g_j * q[[i, k]];
+                    }
+                }
+            }
+        } else {
+            e[i] = q[[i, l]];
+        }
+
+        d[i] = h;
+    }
+
+    d[0] = 0.0;
+    e[0] = 0.0;
+    for i in 0..n {
+        if i > 0 && d[i].abs() > f64::MIN_POSITIVE {
+            let l = i - 1;
+            for j in 0..=l {
+                let mut g = 0.0;
+                for k in 0..=l {
+                    g += q[[i, k]] * q[[k, j]];
+                }
+                for k in 0..=l {
+                    q[[k, j]] -= g * q[[k, i]];
+                }
+            }
+        }
+        d[i] = q[[i, i]];
+        q[[i, i]] = 1.0;
+        for j in 0..i {
+            q[[j, i]] = 0.0;
+            q[[i, j]] = 0.0;
+        }
+    }
+
+    Ok((d, e, q))
+}
+
+fn tridiagonal_work_matrix(diagonal: &[Real], off_diagonal: &[Real]) -> Array2<Real> {
+    let n = diagonal.len();
+    let mut out = Array2::zeros((n, n));
+    for i in 0..n {
+        out[[i, i]] = diagonal[i];
+        if i > 0 {
+            let value = off_diagonal[i];
+            out[[i - 1, i]] = value;
+            out[[i, i - 1]] = value;
+        }
+    }
+    out
+}
+
+fn implicit_ql(
+    diagonal: &mut [Real],
+    off_diagonal: &mut [Real],
+    eigenvectors: &mut Array2<Real>,
+) -> Result<()> {
+    let n = diagonal.len();
+    if n == 0 {
+        return Ok(());
+    }
+
+    for i in 1..n {
+        off_diagonal[i - 1] = off_diagonal[i];
+    }
+    off_diagonal[n - 1] = 0.0;
+
+    for l in 0..n {
+        let mut iter = 0usize;
+        loop {
+            let mut m = l;
+            while m + 1 < n {
+                let test = diagonal[m].abs() + diagonal[m + 1].abs();
+                if off_diagonal[m].abs() + test == test {
+                    break;
+                }
+                m += 1;
+            }
+
+            if m == l {
                 break;
             }
-        }
+            if iter >= MAX_QL_ITERATIONS {
+                return Err(Error::Numerical(
+                    "CubeCL symmetric eigensolver failed to converge in implicit QL".to_string(),
+                ));
+            }
+            iter += 1;
 
-        orthogonalize_against(&vectors, idx, &mut vector);
-        if !normalize_vector(&mut vector) {
-            return Err(Error::Numerical(format!(
-                "CubeCL symmetric eigensolver failed to construct eigenvector {}",
-                idx
-            )));
-        }
+            let mut g = (diagonal[l + 1] - diagonal[l]) / (2.0 * off_diagonal[l]);
+            let mut r = (g * g + 1.0).sqrt();
+            g = diagonal[m] - diagonal[l] + off_diagonal[l] / (g + r.copysign(g));
+            let mut s = 1.0;
+            let mut c = 1.0;
+            let mut p = 0.0;
 
-        let final_residual = residual_norm(diag, offdiag, eigenvalue, &vector);
-        if !converged && final_residual > 32.0 * residual_tol {
-            return Err(Error::Numerical(
-                "CubeCL symmetric eigensolver inverse iteration did not converge".to_string(),
-            ));
-        }
+            for i_rev in l..m {
+                let i = m - 1 - (i_rev - l);
+                let f = s * off_diagonal[i];
+                let b = c * off_diagonal[i];
+                if f.abs() >= g.abs() {
+                    c = g / f;
+                    r = (c * c + 1.0).sqrt();
+                    off_diagonal[i + 1] = f * r;
+                    s = 1.0 / r;
+                    c *= s;
+                } else {
+                    s = f / g;
+                    r = (s * s + 1.0).sqrt();
+                    off_diagonal[i + 1] = g * r;
+                    c = 1.0 / r;
+                    s *= c;
+                }
+                let g_next = diagonal[i + 1] - p;
+                r = (diagonal[i] - g_next) * s + 2.0 * c * b;
+                p = s * r;
+                diagonal[i + 1] = g_next + p;
+                g = c * r - b;
 
-        for row in 0..n {
-            vectors[[row, idx]] = vector[row];
+                for k in 0..n {
+                    let f_vec = eigenvectors[[k, i + 1]];
+                    let zki = eigenvectors[[k, i]];
+                    eigenvectors[[k, i + 1]] = s * zki + c * f_vec;
+                    eigenvectors[[k, i]] = c * zki - s * f_vec;
+                }
+            }
+
+            diagonal[l] -= p;
+            off_diagonal[l] = g;
+            off_diagonal[m] = 0.0;
         }
     }
 
-    let isuppz = tridiagonal_support_intervals(&vectors, abstol);
-    Ok((vectors, isuppz))
-}
-
-fn apply_orthogonal_basis(
-    orthogonal: &Array2<Real>,
-    tridiagonal_vectors: &Array2<Real>,
-) -> Array2<Real> {
-    orthogonal.dot(tridiagonal_vectors)
+    Ok(())
 }
 
 pub(crate) struct SymmetricEigenRuntime {
@@ -599,6 +460,7 @@ impl SymmetricEigenRuntime {
                 eigenvalues: Array1::zeros(0),
                 eigenvectors: Array2::zeros((0, 0)),
                 isuppz: Vec::new(),
+                work_matrix: Array2::zeros((0, 0)),
             });
         }
         if n == 1 {
@@ -615,31 +477,36 @@ impl SymmetricEigenRuntime {
                 eigenvalues: Array1::from_vec(vec![matrix[[0, 0]]]),
                 eigenvectors: vectors,
                 isuppz,
+                work_matrix: Array2::from_elem((1, 1), matrix[[0, 0]]),
             });
         }
 
         let dense_norm = dense_one_norm(matrix).max(1.0);
         let abstol = abstol.abs().max(64.0 * f64::EPSILON * dense_norm);
+        let (mut diagonal, mut off_diagonal, mut eigenvectors) =
+            householder_tridiagonalize(matrix)?;
+        let work_matrix = tridiagonal_work_matrix(&diagonal, &off_diagonal);
+        implicit_ql(&mut diagonal, &mut off_diagonal, &mut eigenvectors)?;
 
-        let (diag, offdiag, orthogonal) = householder_tridiagonalize(matrix);
-        let eigenvalues = Array1::from_vec(bisect_all_eigenvalues(&diag, &offdiag, abstol));
-
-        let (eigenvectors, isuppz) = if compute_vectors {
-            let (tridiagonal_vectors, _tridiagonal_support) = inverse_iteration_eigenvectors(
-                &diag,
-                &offdiag,
-                eigenvalues.as_slice().unwrap(),
-                abstol,
-            )?;
-            let eigenvectors = apply_orthogonal_basis(&orthogonal, &tridiagonal_vectors);
-            let isuppz = tridiagonal_support_intervals(&eigenvectors, abstol);
-            (eigenvectors, isuppz)
+        let mut eigenvalues = Array1::from_vec(diagonal);
+        if compute_vectors {
+            refine_eigenpairs(matrix, &mut eigenvalues, &mut eigenvectors)?;
         } else {
-            (Array2::zeros((n, 0)), Vec::new())
+            let mut values = eigenvalues.iter().copied().collect::<Vec<_>>();
+            values.sort_by(|lhs, rhs| lhs.total_cmp(rhs));
+            eigenvalues = Array1::from_vec(values);
+            eigenvectors = Array2::zeros((n, 0));
+        }
+
+        let isuppz = if compute_vectors {
+            tridiagonal_support_intervals(&eigenvectors, abstol)
+        } else {
+            Vec::new()
         };
 
         if eigenvalues.iter().any(|value| !value.is_finite())
             || eigenvectors.iter().any(|value| !value.is_finite())
+            || work_matrix.iter().any(|value| !value.is_finite())
         {
             return Err(Error::Numerical(
                 "CubeCL symmetric eigensolver produced non-finite values".to_string(),
@@ -650,22 +517,9 @@ impl SymmetricEigenRuntime {
             eigenvalues,
             eigenvectors,
             isuppz,
+            work_matrix,
         })
     }
-}
-
-#[cfg(test)]
-fn reconstruct_from_tridiagonal(diag: &[Real], offdiag: &[Real]) -> Array2<Real> {
-    let n = diag.len();
-    let mut out = Array2::zeros((n, n));
-    for i in 0..n {
-        out[[i, i]] = diag[i];
-        if i + 1 < n {
-            out[[i, i + 1]] = offdiag[i];
-            out[[i + 1, i]] = offdiag[i];
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -674,26 +528,7 @@ mod tests {
     use ndarray::array;
 
     #[test]
-    fn test_householder_tridiagonalize_reconstructs_input() {
-        let matrix = array![[3.0, 0.5, -0.1], [0.5, 4.0, 0.25], [-0.1, 0.25, 5.0]];
-        let (diag, offdiag, q) = householder_tridiagonalize(&matrix);
-        let tri = reconstruct_from_tridiagonal(&diag, &offdiag);
-        let reconstructed = q.dot(&tri).dot(&q.t().to_owned());
-
-        for i in 0..matrix.nrows() {
-            for j in 0..matrix.ncols() {
-                assert!(
-                    (reconstructed[[i, j]] - matrix[[i, j]]).abs() < 1e-10,
-                    "mismatch at ({i},{j}): {} vs {}",
-                    reconstructed[[i, j]],
-                    matrix[[i, j]]
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_host_eigensolver_handles_diagonal_matrix() {
+    fn test_cubecl_eigensolver_handles_diagonal_matrix() {
         let runtime = SymmetricEigenRuntime::new().unwrap();
         let matrix = array![[2.0, 0.0], [0.0, 5.0]];
         let solved = runtime.symmetric_eigensystem(&matrix, true, 0.0).unwrap();
@@ -706,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn test_host_eigensolver_handles_dense_symmetric_matrix() {
+    fn test_cubecl_eigensolver_handles_dense_symmetric_matrix() {
         let runtime = SymmetricEigenRuntime::new().unwrap();
         let matrix = array![[3.0, 0.25], [0.25, 4.0]];
         let solved = runtime.symmetric_eigensystem(&matrix, true, 0.0).unwrap();
@@ -718,6 +553,43 @@ mod tests {
         for row in 0..2 {
             for col in 0..2 {
                 assert!((reconstructed[[row, col]] - matrix[[row, col]]).abs() < 1e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn test_cubecl_eigensolver_reorthonormalizes_clustered_vectors() {
+        let runtime = SymmetricEigenRuntime::new().unwrap();
+        let matrix = array![
+            [1.0, 1.0e-8, 2.0e-8],
+            [1.0e-8, 1.0 + 1.0e-10, -3.0e-8],
+            [2.0e-8, -3.0e-8, 2.0]
+        ];
+        let solved = runtime.symmetric_eigensystem(&matrix, true, 0.0).unwrap();
+        let identity = solved.eigenvectors.t().dot(&solved.eigenvectors);
+        let reconstructed = solved
+            .eigenvectors
+            .dot(&Array2::from_diag(&solved.eigenvalues))
+            .dot(&solved.eigenvectors.t().to_owned());
+
+        for row in 0..identity.nrows() {
+            for col in 0..identity.ncols() {
+                let expected = if row == col { 1.0 } else { 0.0 };
+                assert!(
+                    (identity[[row, col]] - expected).abs() < 1e-10,
+                    "orthogonality mismatch at ({row},{col}): {}",
+                    identity[[row, col]]
+                );
+            }
+        }
+        for row in 0..matrix.nrows() {
+            for col in 0..matrix.ncols() {
+                assert!(
+                    (reconstructed[[row, col]] - matrix[[row, col]]).abs() < 1e-9,
+                    "reconstruction mismatch at ({row},{col}): {} vs {}",
+                    reconstructed[[row, col]],
+                    matrix[[row, col]]
+                );
             }
         }
     }

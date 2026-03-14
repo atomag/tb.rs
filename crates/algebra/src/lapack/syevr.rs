@@ -92,10 +92,13 @@ impl SyevrWorkspace {
         }
         self.ensure_capacity(n);
 
-        let matrix = symmetric_from_triangle(matrix, uplo);
-        let solved =
-            self.runtime
-                .symmetric_eigensystem(&matrix, matches!(jobz, Jobz::Vecs), abstol)?;
+        let solver_matrix = symmetric_from_triangle(matrix, uplo);
+        let solved = self.runtime.symmetric_eigensystem(
+            &solver_matrix,
+            matches!(jobz, Jobz::Vecs),
+            abstol,
+        )?;
+        overwrite_active_triangle(matrix, &solved.work_matrix, uplo);
         let indices = select_indices(solved.eigenvalues.as_slice().unwrap(), range)?;
         let m = indices.len();
 
@@ -187,6 +190,27 @@ fn symmetric_from_triangle(matrix: &Array2<Real>, uplo: Uplo) -> Array2<Real> {
         }
     }
     out
+}
+
+fn overwrite_active_triangle(target: &mut Array2<Real>, source: &Array2<Real>, uplo: Uplo) {
+    debug_assert_eq!(target.dim(), source.dim());
+    let n = target.nrows();
+    match uplo {
+        Uplo::Upper => {
+            for j in 0..n {
+                for i in 0..=j {
+                    target[[i, j]] = source[[i, j]];
+                }
+            }
+        }
+        Uplo::Lower => {
+            for i in 0..n {
+                for j in 0..=i {
+                    target[[i, j]] = source[[i, j]];
+                }
+            }
+        }
+    }
 }
 
 fn select_indices(eigenvalues: &[Real], range: RangeRequest) -> Result<Vec<usize>> {
@@ -285,5 +309,49 @@ mod tests {
         assert!((solved.eigenvalues[0] - 2.0).abs() < 1e-12);
         assert!((solved.eigenvalues[1] - 3.0).abs() < 1e-12);
         assert_eq!(solved.isuppz.len(), 4);
+    }
+
+    #[test]
+    fn test_syevr_overwrites_upper_triangle_only() {
+        let mut matrix = array![[4.0, 0.6, -0.3], [900.0, 5.0, 0.4], [901.0, 902.0, 6.0]];
+        let lower_before = [matrix[[1, 0]], matrix[[2, 0]], matrix[[2, 1]]];
+
+        let mut workspace = SyevrWorkspace::new(3).unwrap();
+        workspace
+            .solve(
+                &mut matrix,
+                Jobz::NoVecs,
+                RangeRequest::All,
+                Uplo::Upper,
+                0.0,
+            )
+            .unwrap();
+
+        assert_eq!(matrix[[1, 0]], lower_before[0]);
+        assert_eq!(matrix[[2, 0]], lower_before[1]);
+        assert_eq!(matrix[[2, 1]], lower_before[2]);
+        assert_eq!(matrix[[0, 2]], 0.0);
+    }
+
+    #[test]
+    fn test_syevr_overwrites_lower_triangle_only() {
+        let mut matrix = array![[4.0, 700.0, 701.0], [0.6, 5.0, 702.0], [-0.3, 0.4, 6.0]];
+        let upper_before = [matrix[[0, 1]], matrix[[0, 2]], matrix[[1, 2]]];
+
+        let mut workspace = SyevrWorkspace::new(3).unwrap();
+        workspace
+            .solve(
+                &mut matrix,
+                Jobz::NoVecs,
+                RangeRequest::All,
+                Uplo::Lower,
+                0.0,
+            )
+            .unwrap();
+
+        assert_eq!(matrix[[0, 1]], upper_before[0]);
+        assert_eq!(matrix[[0, 2]], upper_before[1]);
+        assert_eq!(matrix[[1, 2]], upper_before[2]);
+        assert_eq!(matrix[[2, 0]], 0.0);
     }
 }

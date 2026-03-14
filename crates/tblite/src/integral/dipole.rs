@@ -5,8 +5,8 @@
 use crate::basis::r#type::Cgto;
 use crate::cutoff::get_lattice_points_cutoff;
 use crate::integral::overlap::{
-    form_product, horizontal_shift, overlap_1d, transform0, LMAP, LX, MAXL, MAXL2, MLAO,
-    MSAO, SQRT_PI3,
+    form_product, horizontal_shift, overlap_1d, transform0, LMAP, LX, MAXL, MAXL2, MLAO, MSAO,
+    SQRT_PI3,
 };
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Lattice, PeriodicBoundary, Structure};

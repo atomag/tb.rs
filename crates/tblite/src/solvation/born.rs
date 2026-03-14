@@ -61,9 +61,11 @@
 
 use crate::adjlist::AdjacencyList;
 use crate::solvation::Solvent;
-use mctc::env::{Real, Result};
+use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
+
+use super::data::{get_vdw_rad_bondi, get_vdw_rad_cosmo, get_vdw_rad_d3};
 
 /// Default cutoff for Born radius calculation (35 a.u.)
 const LRCUT_DEFAULT: Real = 35.0;
@@ -79,6 +81,15 @@ const DESCREENING_DEFAULT: Real = 0.8;
 
 /// Default OBC parameters (GBOBCII)
 const OBC_DEFAULT: [Real; 3] = [1.0, 0.8, 4.85];
+
+/// Radius source used by the canonical Born/surface parity path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RadiusSource {
+    Element,
+    D3,
+    Cosmo,
+    Bondi,
+}
 
 /// Born radii parameters
 #[derive(Debug, Clone)]
@@ -99,6 +110,8 @@ pub struct BornParameters {
     pub cutoff: Real,
     /// Scaling factor for covalent radii
     pub radius_scaling: Real,
+    /// Source of tabulated radii for the canonical path.
+    pub radius_source: RadiusSource,
     /// Descreening parameters for each element
     pub descreening: Option<Array1<Real>>,
     /// Born scale
@@ -122,6 +135,7 @@ impl Default for BornParameters {
             use_volume_scaled: true,
             cutoff: 50.0, // Angstroms
             radius_scaling: 1.1,
+            radius_source: RadiusSource::Element,
             descreening: None,
             born_scale: BORN_SCALE_DEFAULT,
             born_offset: BORN_OFFSET_DEFAULT,
@@ -146,6 +160,8 @@ impl BornParameters {
             scale_factor: 0.91, // Common scaling for ALPB
             use_obc: true,
             use_volume_scaled: true,
+            radius_scaling: 1.0,
+            radius_source: RadiusSource::D3,
             ..Self::new(solvent)
         }
     }
@@ -156,6 +172,8 @@ impl BornParameters {
             scale_factor: 1.0,
             use_obc: false, // C-PCM uses different approach
             use_volume_scaled: false,
+            radius_scaling: 1.0,
+            radius_source: RadiusSource::Cosmo,
             ..Self::new(solvent)
         }
     }
@@ -191,6 +209,7 @@ impl BornRadii {
 
         // Extract all needed fields from parameters first
         let radius_scaling = parameters.radius_scaling;
+        let radius_source = parameters.radius_source;
         let born_offset = parameters.born_offset;
         let rcutoff = parameters.rcutoff;
         let born_scale = parameters.born_scale;
@@ -200,7 +219,11 @@ impl BornRadii {
         // Get van der Waals radii
         let mut vdwr = Array1::zeros(nat);
         for (iat, elem) in structure.elements.iter().enumerate() {
-            vdwr[iat] = elem.vdw_radius() * radius_scaling;
+            vdwr[iat] = Self::lookup_radius(
+                elem.atomic_number() as usize,
+                elem.vdw_radius(),
+                radius_source,
+            )? * radius_scaling;
         }
 
         // Get descreening parameters
@@ -208,8 +231,8 @@ impl BornRadii {
             let mut rho = Array1::zeros(nat);
             for iat in 0..nat {
                 let izp = structure.elements[iat].atomic_number() as usize;
-                let descr_izp = if izp < descr.len() {
-                    descr[izp]
+                let descr_izp = if izp > 0 && izp <= descr.len() {
+                    descr[izp - 1]
                 } else {
                     DESCREENING_DEFAULT
                 };
@@ -224,7 +247,7 @@ impl BornRadii {
         let svdw = vdwr.mapv(|r| r - born_offset);
 
         // Backward compatibility fields
-        let atomic_radii = Self::get_atomic_radii(structure, radius_scaling);
+        let atomic_radii = Self::get_atomic_radii(structure, radius_scaling, radius_source)?;
         Ok(Self {
             parameters,
             vdwr,
@@ -240,6 +263,27 @@ impl BornRadii {
     /// Get atomic radii
     pub fn atomic_radii(&self) -> &Array1<Real> {
         &self.atomic_radii
+    }
+
+    fn lookup_radius(
+        atomic_number: usize,
+        element_radius: Real,
+        source: RadiusSource,
+    ) -> Result<Real> {
+        let radius = match source {
+            RadiusSource::Element => element_radius,
+            RadiusSource::D3 => get_vdw_rad_d3(atomic_number),
+            RadiusSource::Cosmo => get_vdw_rad_cosmo(atomic_number),
+            RadiusSource::Bondi => get_vdw_rad_bondi(atomic_number),
+        };
+        if radius > 0.0 {
+            Ok(radius)
+        } else {
+            Err(Error::InvalidInput(format!(
+                "Missing {:?} radius for atomic number {}",
+                source, atomic_number
+            )))
+        }
     }
 
     /// Calculate Born radii for all atoms
@@ -369,9 +413,9 @@ impl BornRadii {
 
             brad[iat] = br;
             for jat in 0..nat {
-                brdr[[0, iat, jat]] *= dpsi;
-                brdr[[1, iat, jat]] *= dpsi;
-                brdr[[2, iat, jat]] *= dpsi;
+                brdr[[0, jat, iat]] *= dpsi;
+                brdr[[1, jat, iat]] *= dpsi;
+                brdr[[2, jat, iat]] *= dpsi;
             }
         }
     }
@@ -680,20 +724,35 @@ impl BornRadii {
     }
 
     /// Get atomic radii
-    fn get_atomic_radii(structure: &Structure, scaling: Real) -> Array1<Real> {
-        // Use van der Waals radii from mctc data
+    fn get_atomic_radii(
+        structure: &Structure,
+        scaling: Real,
+        radius_source: RadiusSource,
+    ) -> Result<Array1<Real>> {
         structure
             .elements
             .iter()
-            .map(|element| element.vdw_radius() * scaling)
+            .map(|element| {
+                Self::lookup_radius(
+                    element.atomic_number() as usize,
+                    element.vdw_radius(),
+                    radius_source,
+                )
+                .map(|radius| radius * scaling)
+            })
             .collect()
     }
-
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mctc::io::Element;
+    use nalgebra::Point3;
+
+    fn single_atom_structure(element: Element) -> Structure {
+        Structure::new(vec![element], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap()
+    }
 
     #[test]
     fn test_born_parameters_default() {
@@ -712,5 +771,45 @@ mod tests {
         let params = BornParameters::alpb(solvent);
         assert!((params.scale_factor - 0.91).abs() < 1e-10);
         assert!(params.use_obc);
+        assert_eq!(params.radius_source, RadiusSource::D3);
+    }
+
+    #[test]
+    fn test_born_radii_uses_configured_radius_source() {
+        let structure = single_atom_structure(Element::Hydrogen);
+
+        let mut d3_params = BornParameters::alpb(Solvent::water());
+        d3_params.radius_source = RadiusSource::D3;
+        let d3 = BornRadii::new(d3_params, &structure).unwrap();
+
+        let mut element_params = BornParameters::alpb(Solvent::water());
+        element_params.radius_source = RadiusSource::Element;
+        let element = BornRadii::new(element_params, &structure).unwrap();
+
+        assert!((d3.vdwr[0] - get_vdw_rad_d3(1)).abs() < 1.0e-12);
+        assert!((element.vdwr[0] - Element::Hydrogen.vdw_radius()).abs() < 1.0e-12);
+        assert!((d3.vdwr[0] - element.vdwr[0]).abs() > 1.0e-6);
+    }
+
+    #[test]
+    fn test_born_radii_missing_radius_source_errors() {
+        let structure = single_atom_structure(Element::Scandium);
+        let mut params = BornParameters::alpb(Solvent::water());
+        params.radius_source = RadiusSource::Bondi;
+
+        let error = BornRadii::new(params, &structure).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Missing Bondi radius for atomic number 21"));
+    }
+
+    #[test]
+    fn test_born_radii_uses_first_descreening_entry_for_hydrogen() {
+        let structure = single_atom_structure(Element::Hydrogen);
+        let mut params = BornParameters::alpb(Solvent::water());
+        params.descreening = Some(Array1::from_vec(vec![0.25, 9.99]));
+
+        let born = BornRadii::new(params, &structure).unwrap();
+        assert!((born.rho[0] - born.vdwr[0] * 0.25).abs() < 1.0e-12);
     }
 }

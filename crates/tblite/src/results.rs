@@ -42,6 +42,8 @@ pub struct Results {
     pub solvation_energy_cds: Option<Real>,
     /// Solvation state (CM5 contribution)
     pub solvation_energy_cm5: Option<Real>,
+    /// Solvation state (shift contribution)
+    pub solvation_energy_shift: Option<Real>,
 }
 
 impl Results {
@@ -65,6 +67,7 @@ impl Results {
             solvation_energy_elec: None,
             solvation_energy_cds: None,
             solvation_energy_cm5: None,
+            solvation_energy_shift: None,
         }
     }
 
@@ -96,12 +99,14 @@ impl Results {
         energy_elec: Option<Real>,
         energy_cds: Option<Real>,
         energy_cm5: Option<Real>,
+        energy_shift: Option<Real>,
     ) -> Self {
         self.solvation_energy = Some(energy);
         self.solvation_model = Some(model_name);
         self.solvation_energy_elec = energy_elec;
         self.solvation_energy_cds = energy_cds;
         self.solvation_energy_cm5 = energy_cm5;
+        self.solvation_energy_shift = energy_shift;
         self
     }
 }

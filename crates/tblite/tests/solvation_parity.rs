@@ -1,0 +1,566 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use mctc::env::Real;
+use mctc::io::{read_structure, CoordinateUnit, Structure};
+use ndarray::Array2;
+use tblite::solvation::{
+    CdsInput, ElectrostaticInput, MethodFamily, ShiftInput, SolvationInput, Solvent,
+};
+use tblite::wavefunction::Wavefunction;
+use tblite::xtb::singlepoint::AccuracySettings;
+use tblite::xtb::{xtb_singlepoint, XtbCalculator};
+
+#[derive(Debug, serde::Deserialize)]
+struct FortranResultFixture {
+    version: String,
+    energy: Real,
+    energies: Vec<Real>,
+    gradient: Vec<Real>,
+    virial: Vec<Real>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct SolvationParityFixture {
+    name: String,
+    input_path: String,
+    method: String,
+    charge: i32,
+    unpaired: usize,
+    solvation_kind: String,
+    solvent: String,
+    solution_state: String,
+    include_cds: bool,
+    include_shift: bool,
+    include_cm5: bool,
+    vacuum: FortranResultFixture,
+    electrostatic_only: Option<FortranResultFixture>,
+    full: FortranResultFixture,
+}
+
+fn fixture_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/solvation")
+}
+
+fn fixture_paths() -> Vec<PathBuf> {
+    let mut entries: Vec<_> = fs::read_dir(fixture_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().and_then(|s| s.to_str()) == Some("json"))
+        .collect();
+    entries.sort();
+    entries
+}
+
+fn fixture_paths_for_kind(kind: &str) -> Vec<PathBuf> {
+    fixture_paths()
+        .into_iter()
+        .filter(|path| load_fixture(path).solvation_kind == kind)
+        .collect()
+}
+
+fn load_fixture(path: &Path) -> SolvationParityFixture {
+    let payload = fs::read_to_string(path).unwrap();
+    serde_json::from_str(&payload).unwrap()
+}
+
+fn solvent_by_name(name: &str) -> Solvent {
+    tblite::solvation::get_solvent_data(name).unwrap()
+}
+
+fn method_family(name: &str) -> MethodFamily {
+    MethodFamily::from_method_name(&name.to_ascii_uppercase())
+}
+
+fn solution_state(name: &str) -> tblite::solvation::SolutionState {
+    match name {
+        "gsolv" => tblite::solvation::SolutionState::GSolv,
+        "bar1mol" => tblite::solvation::SolutionState::Bar1Mol,
+        "reference" => tblite::solvation::SolutionState::Reference,
+        other => panic!("unknown solution state: {other}"),
+    }
+}
+
+fn load_structure_from_fixture(fixture: &SolvationParityFixture) -> Structure {
+    let mut structure = read_structure(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../")
+            .join(&fixture.input_path),
+        None,
+        CoordinateUnit::Angstrom,
+    )
+    .unwrap();
+    structure.total_charge = fixture.charge as Real;
+    structure.num_unpaired = fixture.unpaired;
+    structure
+}
+
+fn new_calc_for_method(structure: &Structure, method: &str) -> XtbCalculator {
+    match method {
+        "gfn1" => XtbCalculator::new_gfn1(structure).unwrap(),
+        "gfn2" => XtbCalculator::new_gfn2(structure).unwrap(),
+        other => panic!("unsupported fixture method: {other}"),
+    }
+}
+
+fn build_calc(
+    structure: &Structure,
+    fixture: &SolvationParityFixture,
+    full: bool,
+) -> XtbCalculator {
+    let method = method_family(&fixture.method);
+    let solvent = solvent_by_name(&fixture.solvent);
+    let mut input = SolvationInput::new(method).with_cm5(fixture.include_cm5);
+
+    match fixture.solvation_kind.as_str() {
+        "alpb" => {
+            input = input.with_electrostatic(ElectrostaticInput::alpb(solvent.clone()));
+        }
+        "gbsa" => {
+            input = input.with_electrostatic(ElectrostaticInput::gbsa(solvent.clone()));
+        }
+        "cpcm" => {
+            input = input.with_electrostatic(ElectrostaticInput::cpcm(solvent.clone()));
+        }
+        other => panic!("unsupported solvation kind: {other}"),
+    }
+
+    if full && fixture.include_cds {
+        let cds =
+            CdsInput::new(solvent.clone()).with_alpb(fixture.solvation_kind.as_str() != "gbsa");
+        input = input.with_cds(cds);
+    }
+    if full && fixture.include_shift {
+        let shift =
+            ShiftInput::new(method, solvent).with_alpb(fixture.solvation_kind.as_str() != "gbsa");
+        input = input.with_shift(shift.with_state(solution_state(&fixture.solution_state)));
+    }
+
+    new_calc_for_method(structure, fixture.method.as_str())
+        .with_solvation_input(input)
+        .unwrap()
+}
+
+fn run_calc_with_gradient(
+    structure: &Structure,
+    calc: &XtbCalculator,
+) -> tblite::error::Result<tblite::xtb::singlepoint::SinglepointResult> {
+    let mut wfn = Wavefunction::new(&calc.basis, structure)?;
+    let accuracy = AccuracySettings {
+        compute_gradient: true,
+        ..AccuracySettings::default()
+    };
+    xtb_singlepoint(structure, calc, &mut wfn, accuracy)
+}
+
+fn reshape_gradient(flat: &[Real], natoms: usize) -> Array2<Real> {
+    Array2::from_shape_vec((natoms, 3), flat.to_vec()).unwrap()
+}
+
+fn reshape_virial(flat: &[Real]) -> Array2<Real> {
+    Array2::from_shape_vec((3, 3), flat.to_vec()).unwrap()
+}
+
+fn max_abs_diff(lhs: &Array2<Real>, rhs: &Array2<Real>) -> Real {
+    lhs.iter()
+        .zip(rhs.iter())
+        .map(|(l, r)| (l - r).abs())
+        .fold(0.0, Real::max)
+}
+
+fn assert_cpcm_runtime_metadata(
+    fixture: &SolvationParityFixture,
+    vacuum: &tblite::xtb::singlepoint::SinglepointResult,
+    full: &tblite::xtb::singlepoint::SinglepointResult,
+) {
+    assert_eq!(
+        full.solvation_model.as_deref(),
+        Some("C-PCM"),
+        "{} CPCM fixture should report the C-PCM model name",
+        fixture.name
+    );
+    assert!(
+        full.solvation_energy.is_some_and(|value| value.is_finite()),
+        "{} CPCM fixture should report a finite total solvation energy",
+        fixture.name
+    );
+    assert!(
+        full.solvation_energy_elec
+            .is_some_and(|value| value.is_finite() && value.abs() > 1.0e-8),
+        "{} CPCM fixture should report a non-trivial electrostatic contribution",
+        fixture.name
+    );
+    assert_eq!(
+        full.solvation_energy_cds,
+        Some(0.0),
+        "{} CPCM fixture should not report a CDS contribution",
+        fixture.name
+    );
+    assert_eq!(
+        full.solvation_energy_cm5,
+        Some(0.0),
+        "{} CPCM fixture should not report a CM5 contribution",
+        fixture.name
+    );
+    assert_eq!(
+        full.solvation_energy_shift,
+        Some(0.0),
+        "{} CPCM fixture should not report a shift contribution",
+        fixture.name
+    );
+
+    let runtime_delta = full.energy - vacuum.energy;
+    let fixture_delta = fixture.full.energy - fixture.vacuum.energy;
+    assert!(
+        runtime_delta.abs() > 1.0e-8,
+        "{} CPCM runtime energy shift should be non-zero",
+        fixture.name
+    );
+    assert!(
+        fixture_delta.abs() > 1.0e-8,
+        "{} CPCM fixture energy shift should be non-zero",
+        fixture.name
+    );
+    assert!(
+        runtime_delta * fixture_delta > 0.0,
+        "{} CPCM runtime and fixture energy shifts should have the same sign",
+        fixture.name
+    );
+}
+
+fn validate_fixture_result_shape(
+    fixture_name: &str,
+    stage: &str,
+    natoms: usize,
+    result: &FortranResultFixture,
+) {
+    assert!(
+        !result.version.is_empty(),
+        "{fixture_name} {stage} fixture must include a generator version"
+    );
+    assert!(
+        result.energy.is_finite(),
+        "{fixture_name} {stage} fixture energy must be finite"
+    );
+    assert_eq!(
+        result.energies.len(),
+        natoms,
+        "{fixture_name} {stage} fixture per-atom energy array must match natoms"
+    );
+    assert_eq!(
+        result.gradient.len(),
+        3 * natoms,
+        "{fixture_name} {stage} fixture gradient must have 3*natoms entries"
+    );
+    assert_eq!(
+        result.virial.len(),
+        9,
+        "{fixture_name} {stage} fixture virial must have 9 entries"
+    );
+    assert!(
+        result.energies.iter().all(|value| value.is_finite()),
+        "{fixture_name} {stage} fixture per-atom energies must be finite"
+    );
+    assert!(
+        result.gradient.iter().all(|value| value.is_finite()),
+        "{fixture_name} {stage} fixture gradient values must be finite"
+    );
+    assert!(
+        result.virial.iter().all(|value| value.is_finite()),
+        "{fixture_name} {stage} fixture virial values must be finite"
+    );
+}
+
+#[test]
+fn test_solvation_parity_fixture_metadata_is_consistent() {
+    let paths = fixture_paths();
+    assert!(
+        !paths.is_empty(),
+        "no checked-in solvation parity fixtures found"
+    );
+
+    let mut seen_names = std::collections::BTreeSet::new();
+    for path in paths {
+        let fixture = load_fixture(&path);
+        let structure = load_structure_from_fixture(&fixture);
+
+        assert!(
+            seen_names.insert(fixture.name.clone()),
+            "duplicate fixture name detected: {}",
+            fixture.name
+        );
+        assert!(
+            matches!(fixture.method.as_str(), "gfn1" | "gfn2"),
+            "{} fixture method must be gfn1 or gfn2",
+            fixture.name
+        );
+        assert!(
+            matches!(fixture.solvation_kind.as_str(), "alpb" | "gbsa" | "cpcm"),
+            "{} fixture solvation kind must be alpb, gbsa, or cpcm",
+            fixture.name
+        );
+        assert!(
+            solvent_by_name(&fixture.solvent).epsilon.is_finite(),
+            "{} fixture solvent must resolve through Rust solvent data",
+            fixture.name
+        );
+        assert!(
+            method_family(&fixture.method) == MethodFamily::Gfn1
+                || method_family(&fixture.method) == MethodFamily::Gfn2,
+            "{} fixture method must map into MethodFamily",
+            fixture.name
+        );
+
+        validate_fixture_result_shape(&fixture.name, "vacuum", structure.natoms, &fixture.vacuum);
+        if let Some(electro) = &fixture.electrostatic_only {
+            validate_fixture_result_shape(
+                &fixture.name,
+                "electrostatic_only",
+                structure.natoms,
+                electro,
+            );
+        }
+        validate_fixture_result_shape(&fixture.name, "full", structure.natoms, &fixture.full);
+
+        match fixture.solvation_kind.as_str() {
+            "cpcm" => {
+                assert!(
+                    fixture.electrostatic_only.is_none(),
+                    "{} cpcm fixtures should not include a separate electrostatic-only snapshot",
+                    fixture.name
+                );
+                assert!(
+                    !fixture.include_cds && !fixture.include_shift && !fixture.include_cm5,
+                    "{} cpcm fixtures should stay electrostatic-only in the full snapshot",
+                    fixture.name
+                );
+            }
+            "alpb" | "gbsa" => assert!(
+                fixture.electrostatic_only.is_some(),
+                "{} {} fixture should include electrostatic-only snapshot",
+                fixture.name,
+                fixture.solvation_kind
+            ),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn test_cpcm_fixture_coverage_includes_gfn2_neutral_charged_and_open_shell_cases() {
+    let fixtures: Vec<_> = fixture_paths_for_kind("cpcm")
+        .into_iter()
+        .map(|path| load_fixture(&path))
+        .collect();
+    assert!(
+        !fixtures.is_empty(),
+        "no checked-in cpcm parity fixtures found"
+    );
+
+    let gfn2_fixtures: Vec<_> = fixtures
+        .iter()
+        .filter(|fixture| fixture.method == "gfn2")
+        .collect();
+    assert!(
+        gfn2_fixtures.len() >= 4,
+        "expected at least four GFN2 CPCM fixtures covering neutral, charged, and open-shell cases"
+    );
+    assert!(
+        gfn2_fixtures.iter().any(|fixture| fixture.charge == 0),
+        "expected at least one neutral GFN2 CPCM fixture"
+    );
+    assert!(
+        gfn2_fixtures.iter().any(|fixture| fixture.charge > 0),
+        "expected at least one cationic GFN2 CPCM fixture"
+    );
+    assert!(
+        gfn2_fixtures.iter().any(|fixture| fixture.charge < 0),
+        "expected at least one anionic GFN2 CPCM fixture"
+    );
+    assert!(
+        gfn2_fixtures.iter().any(|fixture| fixture.unpaired > 0),
+        "expected at least one open-shell GFN2 CPCM fixture"
+    );
+}
+
+#[test]
+fn test_solvation_parity_fixtures_load_and_execute() {
+    let paths = fixture_paths();
+    assert!(
+        !paths.is_empty(),
+        "no checked-in solvation parity fixtures found"
+    );
+
+    for path in paths {
+        let fixture = load_fixture(&path);
+        let structure = load_structure_from_fixture(&fixture);
+
+        let vacuum_calc = new_calc_for_method(&structure, fixture.method.as_str());
+        let vacuum = run_calc_with_gradient(&structure, &vacuum_calc).unwrap();
+        assert!(
+            vacuum.energy.is_finite(),
+            "{} vacuum energy must be finite",
+            fixture.name
+        );
+
+        if fixture.electrostatic_only.is_some() {
+            let electro_calc = build_calc(&structure, &fixture, false);
+            let electro = run_calc_with_gradient(&structure, &electro_calc).unwrap();
+            assert!(
+                electro.energy.is_finite(),
+                "{} electrostatic-only energy must be finite",
+                fixture.name
+            );
+        }
+
+        let full_calc = build_calc(&structure, &fixture, true);
+        let full = run_calc_with_gradient(&structure, &full_calc).unwrap();
+        assert!(
+            full.energy.is_finite(),
+            "{} full energy must be finite",
+            fixture.name
+        );
+        assert!(
+            full.gradient
+                .as_ref()
+                .is_some_and(|grad| grad.iter().all(|v| v.is_finite())),
+            "{} full gradient must be finite",
+            fixture.name
+        );
+
+        if fixture.solvation_kind == "cpcm" {
+            assert_cpcm_runtime_metadata(&fixture, &vacuum, &full);
+        }
+    }
+}
+
+#[test]
+fn test_cpcm_fortran_parity_against_checked_in_fixtures() {
+    const ENERGY_TOL: Real = 1.0e-8;
+    const GRAD_TOL: Real = 1.0e-6;
+    const VIRIAL_TOL: Real = 1.0e-6;
+
+    let paths = fixture_paths_for_kind("cpcm");
+    assert!(
+        !paths.is_empty(),
+        "no checked-in cpcm parity fixtures found"
+    );
+
+    for path in paths {
+        let fixture = load_fixture(&path);
+        let structure = load_structure_from_fixture(&fixture);
+
+        let vacuum_calc = new_calc_for_method(&structure, fixture.method.as_str());
+        let vacuum = run_calc_with_gradient(&structure, &vacuum_calc).unwrap();
+        let vacuum_stress = vacuum.stress.as_ref().unwrap();
+        let expected_vacuum_stress = reshape_virial(&fixture.vacuum.virial);
+        assert!(
+            (vacuum.energy - fixture.vacuum.energy).abs() <= ENERGY_TOL,
+            "{} vacuum energy mismatch",
+            fixture.name
+        );
+        assert!(
+            max_abs_diff(vacuum_stress, &expected_vacuum_stress) <= VIRIAL_TOL,
+            "{} vacuum virial mismatch",
+            fixture.name
+        );
+
+        let full_calc = build_calc(&structure, &fixture, true);
+        let full = run_calc_with_gradient(&structure, &full_calc).unwrap();
+        let full_grad = full.gradient.as_ref().unwrap();
+        let full_stress = full.stress.as_ref().unwrap();
+        let expected_grad = reshape_gradient(&fixture.full.gradient, structure.natoms);
+        let expected_stress = reshape_virial(&fixture.full.virial);
+        assert!(
+            (full.energy - fixture.full.energy).abs() <= ENERGY_TOL,
+            "{} full energy mismatch",
+            fixture.name
+        );
+        assert!(
+            max_abs_diff(full_grad, &expected_grad) <= GRAD_TOL,
+            "{} full gradient mismatch",
+            fixture.name
+        );
+        assert!(
+            max_abs_diff(full_stress, &expected_stress) <= VIRIAL_TOL,
+            "{} full virial mismatch",
+            fixture.name
+        );
+
+        assert_cpcm_runtime_metadata(&fixture, &vacuum, &full);
+    }
+}
+
+#[test]
+#[ignore = "enable once remaining Fortran solvation ports reach strict parity"]
+fn test_solvation_fortran_parity_against_checked_in_fixtures() {
+    const ENERGY_TOL: Real = 1.0e-8;
+    const GRAD_TOL: Real = 1.0e-6;
+    const VIRIAL_TOL: Real = 1.0e-6;
+
+    for path in fixture_paths() {
+        let fixture = load_fixture(&path);
+        let structure = load_structure_from_fixture(&fixture);
+
+        let vacuum_calc = new_calc_for_method(&structure, fixture.method.as_str());
+        let vacuum = run_calc_with_gradient(&structure, &vacuum_calc).unwrap();
+        let vacuum_stress = vacuum.stress.as_ref().unwrap();
+        let expected_vacuum_stress = reshape_virial(&fixture.vacuum.virial);
+        assert!(
+            (vacuum.energy - fixture.vacuum.energy).abs() <= ENERGY_TOL,
+            "{} vacuum energy mismatch",
+            fixture.name
+        );
+        assert!(
+            max_abs_diff(vacuum_stress, &expected_vacuum_stress) <= VIRIAL_TOL,
+            "{} vacuum virial mismatch",
+            fixture.name
+        );
+
+        if let Some(expected) = &fixture.electrostatic_only {
+            let electro_calc = build_calc(&structure, &fixture, false);
+            let electro = run_calc_with_gradient(&structure, &electro_calc).unwrap();
+            let grad = electro.gradient.as_ref().unwrap();
+            let stress = electro.stress.as_ref().unwrap();
+            let expected_grad = reshape_gradient(&expected.gradient, structure.natoms);
+            let expected_stress = reshape_virial(&expected.virial);
+            assert!(
+                (electro.energy - expected.energy).abs() <= ENERGY_TOL,
+                "{} electrostatic energy mismatch",
+                fixture.name
+            );
+            assert!(
+                max_abs_diff(grad, &expected_grad) <= GRAD_TOL,
+                "{} electrostatic gradient mismatch",
+                fixture.name
+            );
+            assert!(
+                max_abs_diff(stress, &expected_stress) <= VIRIAL_TOL,
+                "{} electrostatic virial mismatch",
+                fixture.name
+            );
+        }
+
+        let full_calc = build_calc(&structure, &fixture, true);
+        let full = run_calc_with_gradient(&structure, &full_calc).unwrap();
+        let full_grad = full.gradient.as_ref().unwrap();
+        let full_stress = full.stress.as_ref().unwrap();
+        let expected_grad = reshape_gradient(&fixture.full.gradient, structure.natoms);
+        let expected_stress = reshape_virial(&fixture.full.virial);
+        assert!(
+            (full.energy - fixture.full.energy).abs() <= ENERGY_TOL,
+            "{} full energy mismatch",
+            fixture.name
+        );
+        assert!(
+            max_abs_diff(full_grad, &expected_grad) <= GRAD_TOL,
+            "{} full gradient mismatch",
+            fixture.name
+        );
+        assert!(
+            max_abs_diff(full_stress, &expected_stress) <= VIRIAL_TOL,
+            "{} full virial mismatch",
+            fixture.name
+        );
+    }
+}

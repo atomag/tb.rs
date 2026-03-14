@@ -1,9 +1,19 @@
-//! Container types for storing interactions
+//! Container types for storing interactions.
 //!
-//! Provides list/vector container for storing interactions and iteration support.
-//! Also provides a cache type for restart data.
+//! This module provides the generic list/cache helpers plus the calculator-owned
+//! interaction lifecycle used by the xTB runtime.
 
 use std::iter::IntoIterator;
+
+use mctc::env::Real;
+use mctc::io::Structure;
+use ndarray::Array2;
+
+use crate::context::Context;
+use crate::error::{Error, Result};
+use crate::scf::info::PotentialInfo;
+use crate::scf::potential::Potential;
+use crate::wavefunction::Wavefunction;
 
 /// Restart data cache for interaction containers
 #[derive(Debug, Default)]
@@ -27,6 +37,97 @@ impl ContainerCache {
     /// Create a new empty container cache
     pub fn new() -> Self {
         Self::default()
+    }
+}
+
+/// Aggregated result metadata exposed by calculator-owned interactions.
+#[derive(Debug, Clone, Default)]
+pub struct InteractionResults {
+    pub label: Option<String>,
+    pub energy: Option<Real>,
+    pub solvation_model: Option<String>,
+    pub solvation_energy: Option<Real>,
+    pub solvation_energy_elec: Option<Real>,
+    pub solvation_energy_cds: Option<Real>,
+    pub solvation_energy_cm5: Option<Real>,
+    pub solvation_energy_shift: Option<Real>,
+}
+
+/// Child-cache payload stored inside a top-level interaction cache.
+#[derive(Debug, Clone, Default)]
+pub struct InteractionCacheList {
+    pub list: Vec<ContainerCache>,
+}
+
+/// Calculator-owned interaction contract mirroring the upstream container
+/// lifecycle used inside xTB.
+pub trait InteractionType {
+    fn label(&self) -> &'static str {
+        "interaction"
+    }
+
+    fn variable_info(&self) -> PotentialInfo {
+        PotentialInfo::default()
+    }
+
+    fn update(&self, _structure: &Structure, _cache: &mut ContainerCache) -> Result<()> {
+        Ok(())
+    }
+
+    fn get_engrad_nonsc(
+        &self,
+        _ctx: &Context,
+        _structure: &Structure,
+        _cache: &mut ContainerCache,
+        _gradient: Option<&mut Array2<Real>>,
+        _sigma: Option<&mut Array2<Real>>,
+    ) -> Result<Real> {
+        Ok(0.0)
+    }
+
+    fn get_energy(
+        &self,
+        _ctx: &Context,
+        _structure: &Structure,
+        _cache: &mut ContainerCache,
+        _wavefunction: &Wavefunction,
+    ) -> Result<Real> {
+        Ok(0.0)
+    }
+
+    fn get_potential(
+        &self,
+        _ctx: &Context,
+        _structure: &Structure,
+        _cache: &mut ContainerCache,
+        _wavefunction: &Wavefunction,
+        _potential: &mut Potential,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    fn get_gradient(
+        &self,
+        _ctx: &Context,
+        _structure: &Structure,
+        _cache: &mut ContainerCache,
+        _wavefunction: &Wavefunction,
+        _gradient: &mut Array2<Real>,
+        _sigma: &mut Array2<Real>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    fn get_results(
+        &self,
+        _ctx: &Context,
+        _structure: &Structure,
+        _cache: &mut ContainerCache,
+        _wavefunction: &Wavefunction,
+    ) -> Result<InteractionResults> {
+        let mut results = InteractionResults::default();
+        results.label = Some(self.label().to_string());
+        Ok(results)
     }
 }
 
@@ -130,9 +231,207 @@ impl<T> From<Container<T>> for Vec<T> {
     }
 }
 
+pub type InteractionList = Container<Box<dyn InteractionType>>;
+
+impl InteractionList {
+    fn require_cache_list<'a>(
+        &self,
+        cache: &'a mut ContainerCache,
+    ) -> Result<&'a mut InteractionCacheList> {
+        if cache.raw.is_none() {
+            cache.raw = Some(Box::new(InteractionCacheList::default()));
+        }
+
+        let list = cache
+            .raw
+            .as_mut()
+            .and_then(|raw| raw.downcast_mut::<InteractionCacheList>())
+            .ok_or_else(|| Error::InvalidInput("interaction cache payload type mismatch".into()))?;
+
+        if list.list.len() != self.len() {
+            list.list = (0..self.len()).map(|_| ContainerCache::new()).collect();
+        }
+
+        Ok(list)
+    }
+
+    pub fn variable_info(&self) -> PotentialInfo {
+        let mut info = PotentialInfo::default();
+        for interaction in self {
+            info = info.max(interaction.variable_info());
+        }
+        info
+    }
+
+    pub fn update(&self, structure: &Structure, cache: &mut ContainerCache) -> Result<()> {
+        let cache_list = self.require_cache_list(cache)?;
+        for (interaction, child_cache) in self.into_iter().zip(cache_list.list.iter_mut()) {
+            child_cache.label = Some(interaction.label().to_string());
+            interaction.update(structure, child_cache)?;
+        }
+        Ok(())
+    }
+
+    pub fn get_engrad_nonsc(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        mut gradient: Option<&mut Array2<Real>>,
+        mut sigma: Option<&mut Array2<Real>>,
+    ) -> Result<Real> {
+        let cache_list = self.require_cache_list(cache)?;
+        let mut energy = 0.0;
+        for (interaction, child_cache) in self.into_iter().zip(cache_list.list.iter_mut()) {
+            energy += interaction.get_engrad_nonsc(
+                ctx,
+                structure,
+                child_cache,
+                gradient.as_mut().map(|value| &mut **value),
+                sigma.as_mut().map(|value| &mut **value),
+            )?;
+        }
+        Ok(energy)
+    }
+
+    pub fn get_energy(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+    ) -> Result<Real> {
+        let cache_list = self.require_cache_list(cache)?;
+        let mut energy = 0.0;
+        for (interaction, child_cache) in self.into_iter().zip(cache_list.list.iter_mut()) {
+            energy += interaction.get_energy(ctx, structure, child_cache, wavefunction)?;
+        }
+        Ok(energy)
+    }
+
+    pub fn get_potential(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+        potential: &mut Potential,
+    ) -> Result<()> {
+        let cache_list = self.require_cache_list(cache)?;
+        for (interaction, child_cache) in self.into_iter().zip(cache_list.list.iter_mut()) {
+            interaction.get_potential(ctx, structure, child_cache, wavefunction, potential)?;
+        }
+        Ok(())
+    }
+
+    pub fn get_gradient(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+        gradient: &mut Array2<Real>,
+        sigma: &mut Array2<Real>,
+    ) -> Result<()> {
+        let cache_list = self.require_cache_list(cache)?;
+        for (interaction, child_cache) in self.into_iter().zip(cache_list.list.iter_mut()) {
+            interaction.get_gradient(ctx, structure, child_cache, wavefunction, gradient, sigma)?;
+        }
+        Ok(())
+    }
+
+    pub fn get_results(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+    ) -> Result<Vec<InteractionResults>> {
+        let cache_list = self.require_cache_list(cache)?;
+        let mut results = Vec::with_capacity(self.len());
+        for (interaction, child_cache) in self.into_iter().zip(cache_list.list.iter_mut()) {
+            results.push(interaction.get_results(ctx, structure, child_cache, wavefunction)?);
+        }
+        Ok(results)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::Context;
+    use crate::scf::potential::Potential;
+    use mctc::io::{Element, PeriodicBoundary};
+    use nalgebra::Point3;
+
+    #[derive(Debug)]
+    struct DummyInteraction {
+        label: &'static str,
+        potential: Real,
+        energy: Real,
+    }
+
+    impl InteractionType for DummyInteraction {
+        fn label(&self) -> &'static str {
+            self.label
+        }
+
+        fn variable_info(&self) -> PotentialInfo {
+            PotentialInfo::atom_resolved()
+        }
+
+        fn get_engrad_nonsc(
+            &self,
+            _ctx: &Context,
+            _structure: &Structure,
+            _cache: &mut ContainerCache,
+            _gradient: Option<&mut Array2<Real>>,
+            _sigma: Option<&mut Array2<Real>>,
+        ) -> Result<Real> {
+            Ok(self.energy)
+        }
+
+        fn get_potential(
+            &self,
+            _ctx: &Context,
+            structure: &Structure,
+            _cache: &mut ContainerCache,
+            _wavefunction: &Wavefunction,
+            potential: &mut Potential,
+        ) -> Result<()> {
+            for atom in 0..structure.natoms {
+                potential.vat[[atom, 0]] += self.potential;
+            }
+            Ok(())
+        }
+
+        fn get_results(
+            &self,
+            _ctx: &Context,
+            _structure: &Structure,
+            _cache: &mut ContainerCache,
+            _wavefunction: &Wavefunction,
+        ) -> Result<InteractionResults> {
+            Ok(InteractionResults {
+                label: Some(self.label.to_string()),
+                energy: Some(self.energy),
+                ..InteractionResults::default()
+            })
+        }
+    }
+
+    fn test_structure() -> Structure {
+        Structure {
+            natoms: 1,
+            elements: vec![Element::Hydrogen],
+            positions: vec![Point3::new(0.0, 0.0, 0.0)],
+            lattice: None,
+            periodic: PeriodicBoundary::None,
+            charges: None,
+            total_charge: 0.0,
+            num_unpaired: 0,
+        }
+    }
 
     #[test]
     fn test_container_basic() {
@@ -192,5 +491,44 @@ mod tests {
         assert_eq!(container.pop(), Some(1));
         assert_eq!(container.len(), 0);
         assert_eq!(container.pop(), None);
+    }
+
+    #[test]
+    fn test_interaction_list_reuses_child_caches() {
+        let structure = test_structure();
+        let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
+        let wavefunction = Wavefunction::new(&basis, &structure).unwrap();
+        let ctx = Context::default();
+        let mut interactions = InteractionList::new();
+        interactions.push(Box::new(DummyInteraction {
+            label: "a",
+            potential: 1.0,
+            energy: 2.0,
+        }));
+        interactions.push(Box::new(DummyInteraction {
+            label: "b",
+            potential: 3.0,
+            energy: 4.0,
+        }));
+        let mut cache = ContainerCache::new();
+
+        interactions.update(&structure, &mut cache).unwrap();
+        let energy = interactions
+            .get_engrad_nonsc(&ctx, &structure, &mut cache, None, None)
+            .unwrap();
+        assert_eq!(energy, 6.0);
+
+        let mut potential = Potential::new(&structure, &basis, 1, false);
+        interactions
+            .get_potential(&ctx, &structure, &mut cache, &wavefunction, &mut potential)
+            .unwrap();
+        assert_eq!(potential.vat[[0, 0]], 4.0);
+
+        let results = interactions
+            .get_results(&ctx, &structure, &mut cache, &wavefunction)
+            .unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].label.as_deref(), Some("a"));
+        assert_eq!(results[1].label.as_deref(), Some("b"));
     }
 }
