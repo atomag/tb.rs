@@ -1,5 +1,4 @@
 use crate::basis::BasisSet;
-use crate::wavefunction::charge::compute_charges as compute_atomic_charges;
 use crate::wavefunction::fermi::get_fermi_filling;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
@@ -250,67 +249,75 @@ impl Wavefunction {
     /// in `Wavefunction::new`. If the cached metadata is unavailable or dimensions do
     /// not align, partial results are zeroed and no panic is triggered.
     pub fn compute_charges(&mut self, overlap: &Array2<f64>) {
-        for ((p, qat), qsh) in self
-            .density
-            .iter()
-            .zip(self.qat.iter_mut())
-            .zip(self.qsh.iter_mut())
-        {
-            let mut shell_pop = vec![0.0; qsh.len()];
+        for q in &mut self.qsh {
+            q.fill(0.0);
+        }
+        for q in &mut self.qat {
+            q.fill(0.0);
+        }
 
+        let nspin = self.density.len().min(self.qsh.len());
+
+        for ispin in 0..nspin {
+            let p = &self.density[ispin];
             if p.nrows() == 0 || p.ncols() == 0 || overlap.nrows() == 0 || overlap.ncols() == 0 {
-                qat.fill(0.0);
-                qsh.fill(0.0);
                 continue;
             }
-
             if p.nrows() != p.ncols()
                 || overlap.nrows() != overlap.ncols()
                 || p.ncols() != overlap.nrows()
             {
-                qat.fill(0.0);
-                qsh.fill(0.0);
                 continue;
             }
 
-            let atomic_pop = compute_atomic_charges(p, overlap, &self.ao_to_atom);
-            let n_atom = qat
-                .len()
-                .min(atomic_pop.len())
-                .min(self.atomic_numbers.len());
-            for iat in 0..n_atom {
-                let ref_occ = if iat < self.n0at.len() && self.n0at[iat].is_finite() {
-                    self.n0at[iat]
-                } else {
-                    self.atomic_numbers[iat]
-                };
-                qat[iat] = ref_occ - atomic_pop[iat];
-            }
-            if n_atom < qat.len() {
-                for iat in n_atom..qat.len() {
-                    qat[iat] = 0.0;
-                }
-            }
-
             let ps = p.dot(overlap);
-            let max_ao = ps.nrows().min(self.ao_to_atom.len());
+            let max_ao = ps.nrows().min(self.ao_to_shell.len());
             for ao in 0..max_ao {
                 let ao_pop = ps[(ao, ao)];
-                if let Some(ish) = self.ao_to_shell.get(ao) {
-                    if *ish < shell_pop.len() {
-                        shell_pop[*ish] += ao_pop;
-                    }
+                let ish = self.ao_to_shell[ao];
+                if ish < self.qsh[ispin].len() {
+                    self.qsh[ispin][ish] -= ao_pop;
                 }
             }
+        }
 
-            let n_ref_shell = self.n0sh.len().min(shell_pop.len());
-            for ish in 0..qsh.len() {
-                let ref_charge = if ish < n_ref_shell {
-                    self.n0sh[ish]
-                } else {
-                    0.0
-                };
-                qsh[ish] = ref_charge - shell_pop.get(ish).copied().unwrap_or(0.0);
+        if nspin == 2 && self.qsh.len() >= 2 {
+            let len = self.qsh[0].len().min(self.qsh[1].len());
+            for ish in 0..len {
+                let a = self.qsh[0][ish];
+                let b = self.qsh[1][ish];
+                self.qsh[0][ish] = a + b;
+                self.qsh[1][ish] = a - b; // a+b - 2b = a - b
+            }
+        }
+
+        if let Some(qsh_total) = self.qsh.first_mut() {
+            let n_ref_shell = self.n0sh.len().min(qsh_total.len());
+            for ish in 0..n_ref_shell {
+                qsh_total[ish] += self.n0sh[ish];
+            }
+        }
+
+        let mut sh_to_at = vec![0; self.qsh.first().map(|q| q.len()).unwrap_or(0)];
+        let max_ao = self.ao_to_shell.len().min(self.ao_to_atom.len());
+        for ao in 0..max_ao {
+            let ish = self.ao_to_shell[ao];
+            let iat = self.ao_to_atom[ao];
+            if ish < sh_to_at.len() {
+                sh_to_at[ish] = iat;
+            }
+        }
+
+        let nqat = self.qat.len().min(nspin);
+        for ispin in 0..nqat {
+            let qsh = &self.qsh[ispin];
+            let qat = &mut self.qat[ispin];
+            let len = qsh.len().min(sh_to_at.len());
+            for ish in 0..len {
+                let iat = sh_to_at[ish];
+                if iat < qat.len() {
+                    qat[iat] += qsh[ish];
+                }
             }
         }
     }

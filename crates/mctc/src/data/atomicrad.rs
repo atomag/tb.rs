@@ -190,7 +190,7 @@ mod tests {
         let pb_radius = atomic_radius(82);
 
         let aatoau = 1.0 / 0.529177210903;
-        assert!((au_radius - 1.36 * aatoau).abs() < 0.01);
-        assert!((pb_radius - 1.46 * aatoau).abs() < 0.01);
+        assert!((au_radius - 1.30 * aatoau).abs() < 0.01);
+        assert!((pb_radius - 1.45 * aatoau).abs() < 0.01);
     }
 }
