@@ -230,14 +230,16 @@ mod tests {
     use mctc::io::Element;
     use nalgebra::Point3;
 
+    const BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
+
     #[test]
     fn test_gfn1_cn_h2o() {
         // Create H2O molecule
         let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
         let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),    // O
-            Point3::new(0.96, 0.0, 0.0),   // H1
-            Point3::new(-0.48, 0.83, 0.0), // H2
+            Point3::new(0.0, 0.0, 0.0),                                            // O
+            Point3::new(0.96 * BOHR_PER_ANGSTROM, 0.0, 0.0),                       // H1
+            Point3::new(-0.48 * BOHR_PER_ANGSTROM, 0.83 * BOHR_PER_ANGSTROM, 0.0), // H2
         ];
         let structure = Structure::new(elements, positions).unwrap();
 

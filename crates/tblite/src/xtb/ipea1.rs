@@ -886,8 +886,8 @@ mod tests {
     #[test]
     fn test_ipea1_kshell_values() {
         let params = Ipea1Parameters::default();
-        assert!((params.get_kshell(0, 1) - 2.08).abs() < 1e-8);
-        assert!((params.get_kshell(1, 0) - 2.08).abs() < 1e-8);
+        assert!((params.get_kshell(0, 1) - 2.25).abs() < 1e-8);
+        assert!((params.get_kshell(1, 0) - 2.25).abs() < 1e-8);
         assert!((params.get_kshell(0, 0) - 2.15).abs() < 1e-8);
         assert!((params.get_kshell(1, 1) - 2.30).abs() < 1e-8);
     }

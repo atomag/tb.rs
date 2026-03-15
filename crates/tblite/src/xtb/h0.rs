@@ -1607,8 +1607,22 @@ mod tests {
             )
             .unwrap();
 
-        assert!((assembly.hamiltonian[[ao0, ao0]] - 1.25).abs() < 1e-12);
-        assert!((assembly.hamiltonian[[ao1, ao1]] - 1.25).abs() < 1e-12);
+        let onsite_overlap_0 = overlap_cgto(
+            basis.cgtos[0].first().unwrap(),
+            basis.cgtos[0].first().unwrap(),
+            0.0,
+            &[0.0, 0.0, 0.0],
+            basis.intcut,
+        )[[0, 0]];
+        let onsite_overlap_1 = overlap_cgto(
+            basis.cgtos[0].first().unwrap(),
+            basis.cgtos[0].first().unwrap(),
+            0.0,
+            &[0.0, 0.0, 0.0],
+            basis.intcut,
+        )[[0, 0]];
+        assert!((assembly.hamiltonian[[ao0, ao0]] - 1.25 * onsite_overlap_0).abs() < 1e-12);
+        assert!((assembly.hamiltonian[[ao1, ao1]] - 1.25 * onsite_overlap_1).abs() < 1e-12);
 
         // Fortran-accurate shell coupling:
         // rr = sqrt(r / (rad_i + rad_j)) = sqrt(2.0 / (1.0 + 1.0)) = 1.0
@@ -1620,7 +1634,14 @@ mod tests {
         let shpoly_j = 0.4;
         let shpoly = (1.0 + shpoly_i * rr) * (1.0 + shpoly_j * rr);
         let expected_hij = 0.5 * (1.25 + 1.25) * 1.8 * shpoly;
-        let expected_offdiag = expected_hij * overlap[[ao0, ao1]];
+        let offdiag_overlap = overlap_cgto(
+            basis.cgtos[0].first().unwrap(),
+            basis.cgtos[0].first().unwrap(),
+            distance * distance,
+            &[distance, 0.0, 0.0],
+            basis.intcut,
+        )[[0, 0]];
+        let expected_offdiag = expected_hij * offdiag_overlap;
         assert!((assembly.hamiltonian[[ao0, ao1]] - expected_offdiag).abs() < 1e-12);
         assert!((assembly.hamiltonian[[ao1, ao0]] - expected_offdiag).abs() < 1e-12);
     }

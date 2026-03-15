@@ -85,17 +85,30 @@ mod tests {
     use super::*;
     use crate::basis::r#type::Cgto;
 
+    fn normalize(cgto: &mut Cgto) {
+        let norm = overlap_cgto(cgto, cgto).sqrt();
+        for coeff in &mut cgto.coefficients {
+            *coeff /= norm;
+        }
+    }
+
     #[test]
     fn test_orthogonalize_same_ang_mom() {
-        // Create two identical s-orbitals
-        let cgtoi = Cgto {
+        let mut cgtoi = Cgto {
             angular: 0,
             nprim: 1,
             exponents: vec![1.0],
             coefficients: vec![1.0],
         };
+        normalize(&mut cgtoi);
 
-        let mut cgtoj = cgtoi.clone();
+        let mut cgtoj = Cgto {
+            angular: 0,
+            nprim: 1,
+            exponents: vec![0.5],
+            coefficients: vec![1.0],
+        };
+        normalize(&mut cgtoj);
 
         orthogonalize(&cgtoi, &mut cgtoj);
 
@@ -142,7 +155,7 @@ mod tests {
 
     #[test]
     fn test_overlap_calculation() {
-        // Test overlap between identical s-orbitals should be 1.0
+        // Raw primitive overlap follows the analytical Gaussian formula.
         let cgto = Cgto {
             angular: 0,
             nprim: 1,
@@ -151,18 +164,20 @@ mod tests {
         };
 
         let overlap = overlap_cgto(&cgto, &cgto);
-        assert!((overlap - 1.0).abs() < 1e-10);
+        let expected = overlap_primitive(1.0, 1.0, 0.0, 0);
+        assert!((overlap - expected).abs() < 1e-10);
     }
 
     #[test]
     fn test_orthonormality_after_orthogonalize() {
         // Create two different s-orbitals
-        let cgtoi = Cgto {
+        let mut cgtoi = Cgto {
             angular: 0,
             nprim: 1,
             exponents: vec![1.0],
             coefficients: vec![1.0],
         };
+        normalize(&mut cgtoi);
 
         let mut cgtoj = Cgto {
             angular: 0,
@@ -171,9 +186,7 @@ mod tests {
             coefficients: vec![1.0],
         };
 
-        // First normalize cgtoj
-        let norm = overlap_cgto(&cgtoj, &cgtoj).sqrt();
-        cgtoj.coefficients[0] /= norm;
+        normalize(&mut cgtoj);
 
         orthogonalize(&cgtoi, &mut cgtoj);
 
@@ -190,14 +203,21 @@ mod tests {
     #[test]
     fn test_orthogonalize_with_multiple_primitives() {
         // Test with contracted basis (2 primitives)
-        let cgtoi = Cgto {
+        let mut cgtoi = Cgto {
             angular: 0,
             nprim: 2,
             exponents: vec![1.0, 0.5],
             coefficients: vec![0.6, 0.4],
         };
+        normalize(&mut cgtoi);
 
-        let mut cgtoj = cgtoi.clone();
+        let mut cgtoj = Cgto {
+            angular: 0,
+            nprim: 2,
+            exponents: vec![1.2, 0.4],
+            coefficients: vec![0.55, 0.45],
+        };
+        normalize(&mut cgtoj);
 
         orthogonalize(&cgtoi, &mut cgtoj);
 

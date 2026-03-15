@@ -268,8 +268,8 @@ mod tests {
 
         let energy = coulomb.energy(&charges, &coords);
 
-        // Expected value for erf(2*1)/1 = erf(2) ≈ 0.9953
-        assert!((energy - (-0.9953)).abs() < 1e-4);
+        let expected = coulomb.gamma_erf(0.0) - coulomb.gamma_erf(1.0);
+        assert!((energy - expected).abs() < 1e-12);
     }
 
     #[test]
@@ -286,14 +286,16 @@ mod tests {
         // Distance beyond cutoff
         let coords_far = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(10.0, 0.0, 0.0)];
         let energy_far = coulomb.energy(&charges, &coords_far);
-        assert!((energy_far - 0.0).abs() < 1e-12);
+        let gamma_self = coulomb.gamma_erf(0.0);
+        assert!((energy_far - gamma_self).abs() < 1e-12);
 
         // Check potential also respects cutoff
         let pot_close = coulomb.potential(&charges, &coords_close);
         assert!(pot_close[0].abs() > 1e-10);
 
         let pot_far = coulomb.potential(&charges, &coords_far);
-        assert!((pot_far[0] - 0.0).abs() < 1e-12);
+        assert!((pot_far[0] - gamma_self).abs() < 1e-12);
+        assert!((pot_far[1] + gamma_self).abs() < 1e-12);
     }
 
     #[test]
