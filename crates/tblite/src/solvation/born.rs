@@ -44,9 +44,23 @@
 //! ## Usage
 //!
 //! ```rust,no_run
-//! use tblite::solvation::{BornRadii, BornParameters, Solvent};
+//! use mctc::io::{Element, Structure};
+//! use nalgebra::Point3;
+//! use ndarray::Array1;
+//! use tblite::solvation::{BornParameters, BornRadii, Solvent};
+//!
+//! # fn demo() -> Result<(), Box<dyn std::error::Error>> {
 //!
 //! // Create Born radii calculator
+//! let structure = Structure::new(
+//!     vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+//!     vec![
+//!         Point3::new(0.0, 0.0, 0.0),
+//!         Point3::new(1.8, 0.0, 0.0),
+//!         Point3::new(-0.9, 1.56, 0.0),
+//!     ],
+//! )?;
+//! let charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
 //! let params = BornParameters::alpb(Solvent::water());
 //! let born = BornRadii::new(params, &structure)?;
 //!
@@ -55,6 +69,7 @@
 //!
 //! // Born radii for each atom
 //! println!("Born radii: {:?}", radii);
+//! # Ok(()) }
 //! ```
 //!
 //! Reference: tblite/src/tblite/solvation/born.f90

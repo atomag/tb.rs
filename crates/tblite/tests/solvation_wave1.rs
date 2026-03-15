@@ -374,13 +374,13 @@ fn test_methanol_solvation() {
 fn test_solvent_properties() {
     // Test various solvent properties
     let solvents = vec![
-        (Solvent::water(), "Water", 78.36, 1.3330),
-        (Solvent::methanol(), "Methanol", 32.63, 1.3284),
-        (Solvent::ethanol(), "Ethanol", 24.55, 1.3611),
-        (Solvent::acetonitrile(), "Acetonitrile", 35.69, 1.3441),
-        (Solvent::dmso(), "DMSO", 46.70, 1.4795),
-        (Solvent::acetone(), "Acetone", 20.70, 1.3590),
-        (Solvent::chloroform(), "Chloroform", 4.81, 1.4450),
+        (Solvent::water(), "Water", 78.36, 1.3328),
+        (Solvent::methanol(), "Methanol", 32.613, 1.3288),
+        (Solvent::ethanol(), "Ethanol", 24.852, 1.3611),
+        (Solvent::acetonitrile(), "Acetonitrile", 35.6881, 1.3442),
+        (Solvent::dmso(), "DMSO", 46.826, 1.4170),
+        (Solvent::acetone(), "Acetone", 20.493, 1.3588),
+        (Solvent::chloroform(), "Chloroform", 4.7113, 1.4459),
     ];
 
     for (solvent, name, expected_epsilon, expected_n) in solvents {

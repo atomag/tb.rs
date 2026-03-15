@@ -55,12 +55,22 @@
 //! ## Basic Usage
 //!
 //! ```rust,no_run
-//! use mctc::io::Structure;
+//! use mctc::io::{Element, Structure};
+//! use nalgebra::Point3;
 //! use ndarray::Array1;
-//! use tblite::solvation::{AlpbModel, Solvent};
+//! use tblite::solvation::{AlpbModel, SolvationModel, Solvent};
+//!
+//! # fn demo() -> Result<(), Box<dyn std::error::Error>> {
 //!
 //! // Load structure and charges
-//! let structure = Structure::from_file("molecule.xyz")?;
+//! let structure = Structure::new(
+//!     vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+//!     vec![
+//!         Point3::new(0.0, 0.0, 0.0),
+//!         Point3::new(1.8, 0.0, 0.0),
+//!         Point3::new(-0.9, 1.56, 0.0),
+//!     ],
+//! )?;
 //! let charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
 //!
 //! // Create solvation model
@@ -70,6 +80,7 @@
 //! let state = model.calculate(&structure, &charges)?;
 //!
 //! println!("Solvation energy: {:.6} Hartree", state.energy);
+//! # Ok(()) }
 //! ```
 //!
 //! ## Gradient Calculations
@@ -77,12 +88,30 @@
 //! All models provide analytical gradients for geometry optimization:
 //!
 //! ```rust,no_run
+//! use mctc::io::{Element, Structure};
+//! use nalgebra::Point3;
+//! use ndarray::Array1;
 //! use tblite::solvation::gradient::is_gradient_finite;
+//! use tblite::solvation::{AlpbModel, SolvationModel, Solvent};
+//!
+//! # fn demo() -> Result<(), Box<dyn std::error::Error>> {
+//!
+//! let structure = Structure::new(
+//!     vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+//!     vec![
+//!         Point3::new(0.0, 0.0, 0.0),
+//!         Point3::new(1.8, 0.0, 0.0),
+//!         Point3::new(-0.9, 1.56, 0.0),
+//!     ],
+//! )?;
+//! let charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
+//! let model = AlpbModel::new(Solvent::water());
 //!
 //! let gradient = model.gradient(&structure, &charges, None)?;
 //!
 //! // Check gradient validity
 //! assert!(is_gradient_finite(&gradient));
+//! # Ok(()) }
 //! ```
 //!
 //! ## Supported Solvents
@@ -103,15 +132,30 @@
 //! Multiple solvation components can be combined:
 //!
 //! ```rust,no_run
-//! use tblite::solvation::{AlpbModel, CdsModel, Solvent};
+//! use mctc::io::{Element, Structure};
+//! use nalgebra::Point3;
+//! use ndarray::Array1;
+//! use tblite::solvation::{AlpbModel, CdsModel, SolvationModel, Solvent};
+//!
+//! # fn demo() -> Result<(), Box<dyn std::error::Error>> {
 //!
 //! let alpb = AlpbModel::new(Solvent::water());
 //! let cds = CdsModel::new(Solvent::water());
+//! let structure = Structure::new(
+//!     vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+//!     vec![
+//!         Point3::new(0.0, 0.0, 0.0),
+//!         Point3::new(1.8, 0.0, 0.0),
+//!         Point3::new(-0.9, 1.56, 0.0),
+//!     ],
+//! )?;
+//! let charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
 //!
 //! let mut state = alpb.calculate(&structure, &charges)?;
 //! let cds_state = cds.calculate(&structure, &charges)?;
 //! state.energy_cds = cds_state.energy_cds;
 //! state.energy = state.energy_elec + state.energy_cds;
+//! # Ok(()) }
 //! ```
 //!
 //! ## Performance Considerations

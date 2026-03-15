@@ -26,8 +26,8 @@ CASES = [
     {
         "label": "CeCl3_gas_phase_spin_polarized",
         "input": "tests/parity_systems/CeCl3.xyz",
-        "rust_args": ["--unpaired", "1", "--spin-polarized"],
-        "fortran_args": ["--spin", "1", "--spin-polarized"],
+        "rust_args": ["--spin-polarized"],
+        "fortran_args": ["--spin-polarized"],
     },
     {
         "label": "LaCl3_crystal_PBC",
@@ -70,7 +70,12 @@ def summarize_failure(path: Path) -> str:
     if not lines:
         return "no diagnostic output"
     for line in reversed(lines):
-        if "Error:" in line or "Fatal" in line or "ERROR STOP" in line or "not compatible" in line:
+        if (
+            "Error:" in line
+            or "Fatal" in line
+            or "ERROR STOP" in line
+            or "not compatible" in line
+        ):
             return line
     return lines[-1]
 
@@ -164,7 +169,9 @@ def main() -> int:
                     )
                 )
                 if rust_rc != 0:
-                    notes.append(f"- `{label}` Rust failed: `{summarize_failure(rust_out)}`")
+                    notes.append(
+                        f"- `{label}` Rust failed: `{summarize_failure(rust_out)}`"
+                    )
                 if fortran_rc != 0:
                     notes.append(
                         f"- `{label}` Fortran failed: `{summarize_failure(fortran_log)}`"
@@ -174,8 +181,12 @@ def main() -> int:
             rust = parse_rust_output(rust_out)
             fortran = json.loads(fortran_json.read_text())
             energy_delta = rust["energy"] - float(fortran["energy"])
-            gradient_delta = max_abs_delta(rust["gradient"], [float(x) for x in fortran["gradient"]])
-            stress_delta = max_abs_delta(rust["stress"], [float(x) for x in fortran["virial"]])
+            gradient_delta = max_abs_delta(
+                rust["gradient"], [float(x) for x in fortran["gradient"]]
+            )
+            stress_delta = max_abs_delta(
+                rust["stress"], [float(x) for x in fortran["virial"]]
+            )
 
             rows.append(
                 "| {label} | {rust_energy:.12f} | {fortran_energy:.12f} | {energy_delta:+.12e} | "
@@ -196,7 +207,7 @@ def main() -> int:
         "",
         "Cases:",
         "- `LaCl3.xyz` closed-shell gas phase",
-        "- `CeCl3.xyz` unrestricted gas phase with Rust `--unpaired 1 --spin-polarized` and Fortran `--spin 1 --spin-polarized`",
+        "- `CeCl3.xyz` spin-polarized singlet gas phase (`--spin-polarized` only; `--unpaired 1` is incompatible with the model electron count)",
         "- `LaCl3_crystal.poscar` heavy periodic closed-shell",
         "",
         "| System | Rust Energy (Ha) | Fortran Energy (Ha) | Delta R-F (Ha) | Max Grad Delta | Max Stress Delta | Rust Converged | Rust Iterations |",
