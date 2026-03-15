@@ -67,8 +67,10 @@ use ndarray::{Array1, Array2, Array3};
 
 use super::data::{get_vdw_rad_bondi, get_vdw_rad_cosmo, get_vdw_rad_d3};
 
+const BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
+
 /// Default cutoff for Born radius calculation (35 a.u.)
-const LRCUT_DEFAULT: Real = 35.0;
+const LRCUT_DEFAULT: Real = 35.0 * BOHR_PER_ANGSTROM;
 
 /// Default scaling factor for Born radii
 const BORN_SCALE_DEFAULT: Real = 1.0;
@@ -98,16 +100,6 @@ pub struct BornParameters {
     pub solvent: Solvent,
     /// Probe radius (Å)
     pub probe_radius: Real,
-    /// Scaling factor for Born radii
-    pub scale_factor: Real,
-    /// Offset for Born radii
-    pub offset: Real,
-    /// Whether to use OBC descreening
-    pub use_obc: bool,
-    /// Whether to use volume-scaled descreening
-    pub use_volume_scaled: bool,
-    /// Cutoff for pair interactions (Å)
-    pub cutoff: Real,
     /// Scaling factor for covalent radii
     pub radius_scaling: Real,
     /// Source of tabulated radii for the canonical path.
@@ -129,11 +121,6 @@ impl Default for BornParameters {
         Self {
             solvent: Solvent::water(),
             probe_radius: 1.4, // Water probe radius
-            scale_factor: 1.0,
-            offset: 0.0,
-            use_obc: true,
-            use_volume_scaled: true,
-            cutoff: 50.0, // Angstroms
             radius_scaling: 1.1,
             radius_source: RadiusSource::Element,
             descreening: None,
@@ -157,11 +144,8 @@ impl BornParameters {
     /// Create parameters for ALPB model
     pub fn alpb(solvent: Solvent) -> Self {
         Self {
-            scale_factor: 0.91, // Common scaling for ALPB
-            use_obc: true,
-            use_volume_scaled: true,
             radius_scaling: 1.0,
-            radius_source: RadiusSource::D3,
+            radius_source: RadiusSource::Cosmo,
             ..Self::new(solvent)
         }
     }
@@ -169,9 +153,6 @@ impl BornParameters {
     /// Create parameters for C-PCM model
     pub fn cpcm(solvent: Solvent) -> Self {
         Self {
-            scale_factor: 1.0,
-            use_obc: false, // C-PCM uses different approach
-            use_volume_scaled: false,
             radius_scaling: 1.0,
             radius_source: RadiusSource::Cosmo,
             ..Self::new(solvent)
@@ -198,8 +179,6 @@ pub struct BornRadii {
     pub born_scale: Real,
     /// Volume polynome correction, default parameters correspond to GBOBCII
     pub obc: [Real; 3],
-    /// Atomic radii (van der Waals or other) - kept for backward compatibility
-    pub atomic_radii: Array1<Real>,
 }
 
 impl BornRadii {
@@ -246,8 +225,6 @@ impl BornRadii {
         // Offset van der Waals radii
         let svdw = vdwr.mapv(|r| r - born_offset);
 
-        // Backward compatibility fields
-        let atomic_radii = Self::get_atomic_radii(structure, radius_scaling, radius_source)?;
         Ok(Self {
             parameters,
             vdwr,
@@ -256,13 +233,7 @@ impl BornRadii {
             lrcut: rcutoff,
             born_scale,
             obc,
-            atomic_radii,
         })
-    }
-
-    /// Get atomic radii
-    pub fn atomic_radii(&self) -> &Array1<Real> {
-        &self.atomic_radii
     }
 
     fn lookup_radius(
@@ -304,8 +275,11 @@ impl BornRadii {
         let nat = structure.natoms;
         let mut radii = Array1::zeros(nat);
 
-        // Create adjacency list
-        let list = AdjacencyList::from_structure(structure, self.lrcut);
+        // Create adjacency list matching tblite's reduced map ordering.
+        let trans = Array2::zeros((3, 1));
+        let list = AdjacencyList::from_structure_with_cartesian_translations(
+            structure, &trans, self.lrcut, false,
+        );
 
         // Temporary storage for derivatives (not used here)
         let mut brdr = Array3::zeros((3, nat, nat));
@@ -328,8 +302,10 @@ impl BornRadii {
         let mut radii = Array1::zeros(nat);
         let mut brdr = Array3::zeros((3, nat, nat));
 
-        // Create adjacency list
-        let list = AdjacencyList::from_structure(structure, self.lrcut);
+        let trans = Array2::zeros((3, 1));
+        let list = AdjacencyList::from_structure_with_cartesian_translations(
+            structure, &trans, self.lrcut, false,
+        );
 
         // Compute Born radii and derivatives
         self.compute_bornr(structure, &list, &mut radii, &mut brdr);
@@ -363,8 +339,10 @@ impl BornRadii {
         let mut radii = Array1::zeros(nat);
         let mut brdr = Array3::zeros((3, nat, nat));
 
-        // Create adjacency list
-        let list = AdjacencyList::from_structure(structure, self.lrcut);
+        let trans = Array2::zeros((3, 1));
+        let list = AdjacencyList::from_structure_with_cartesian_translations(
+            structure, &trans, self.lrcut, false,
+        );
 
         // Compute Born radii and derivatives
         self.compute_bornr(structure, &list, &mut radii, &mut brdr);
@@ -437,14 +415,11 @@ impl BornRadii {
         dpsitr.fill(0.0);
 
         for iat in 0..nat {
-            let _inl = list.inl()[iat];
-            let neighbors = if let Some(n) = list.neighbors(iat) {
-                n
-            } else {
-                &[]
-            };
+            let start = list.inl()[iat];
+            let end = list.inl()[iat + 1];
 
-            for &jat in neighbors {
+            for idx in start..end {
+                let jat = list.nlat()[idx];
                 // Vector from iat to jat
                 let vec = [
                     xyz[iat].x - xyz[jat].x,
@@ -722,26 +697,6 @@ impl BornRadii {
             dpsidr[[2, iat, iat]] = dpsitr[[2, iat]];
         }
     }
-
-    /// Get atomic radii
-    fn get_atomic_radii(
-        structure: &Structure,
-        scaling: Real,
-        radius_source: RadiusSource,
-    ) -> Result<Array1<Real>> {
-        structure
-            .elements
-            .iter()
-            .map(|element| {
-                Self::lookup_radius(
-                    element.atomic_number() as usize,
-                    element.vdw_radius(),
-                    radius_source,
-                )
-                .map(|radius| radius * scaling)
-            })
-            .collect()
-    }
 }
 
 #[cfg(test)]
@@ -759,19 +714,18 @@ mod tests {
         let solvent = Solvent::water();
         let params = BornParameters::new(solvent);
         assert_eq!(params.probe_radius, 1.4);
-        assert_eq!(params.scale_factor, 1.0);
-        assert_eq!(params.offset, 0.0);
-        assert!(params.use_obc);
-        assert!(params.use_volume_scaled);
+        assert_eq!(params.born_scale, 1.0);
+        assert_eq!(params.born_offset, 0.0);
+        assert_eq!(params.obc, OBC_DEFAULT);
     }
 
     #[test]
     fn test_born_parameters_alpb() {
         let solvent = Solvent::water();
         let params = BornParameters::alpb(solvent);
-        assert!((params.scale_factor - 0.91).abs() < 1e-10);
-        assert!(params.use_obc);
-        assert_eq!(params.radius_source, RadiusSource::D3);
+        assert!((params.born_scale - 1.0).abs() < 1e-10);
+        assert_eq!(params.radius_source, RadiusSource::Cosmo);
+        assert!((params.rcutoff - 35.0 * BOHR_PER_ANGSTROM).abs() < 1.0e-10);
     }
 
     #[test]

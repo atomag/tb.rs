@@ -4,8 +4,11 @@ use std::path::{Path, PathBuf};
 use mctc::env::Real;
 use mctc::io::{read_structure, CoordinateUnit, Structure};
 use ndarray::Array2;
+use tblite::solvation::alpb::BornKernel;
+use tblite::solvation::born::RadiusSource;
 use tblite::solvation::{
-    CdsInput, ElectrostaticInput, MethodFamily, ShiftInput, SolvationInput, Solvent,
+    AlpbModel, AlpbParameters, CdsInput, ElectrostaticInput, MethodFamily, ShiftInput,
+    SolvationInput, Solvent,
 };
 use tblite::wavefunction::Wavefunction;
 use tblite::xtb::singlepoint::AccuracySettings;
@@ -108,6 +111,12 @@ fn build_calc(
     fixture: &SolvationParityFixture,
     full: bool,
 ) -> XtbCalculator {
+    if !full {
+        if let Some(calc) = build_nonparametrized_electrostatic_calc(structure, fixture) {
+            return calc;
+        }
+    }
+
     let method = method_family(&fixture.method);
     let solvent = solvent_by_name(&fixture.solvent);
     let mut input = SolvationInput::new(method).with_cm5(fixture.include_cm5);
@@ -139,6 +148,40 @@ fn build_calc(
     new_calc_for_method(structure, fixture.method.as_str())
         .with_solvation_input(input)
         .unwrap()
+}
+
+fn build_nonparametrized_electrostatic_model(
+    fixture: &SolvationParityFixture,
+) -> Option<AlpbModel> {
+    let solvent = solvent_by_name(&fixture.solvent);
+    let mut params = AlpbParameters::new(solvent);
+    params.radius_source = RadiusSource::Cosmo;
+    params.born_scaling = 1.0;
+    params.born_offset = 0.0;
+    params.descreening = None;
+
+    match fixture.solvation_kind.as_str() {
+        "alpb" => {
+            params.kernel = BornKernel::P16;
+            params.use_alpb_correction = true;
+            Some(AlpbModel::with_parameters(params))
+        }
+        "gbsa" => {
+            params.kernel = BornKernel::Still;
+            params.use_alpb_correction = false;
+            Some(AlpbModel::with_parameters(params))
+        }
+        "cpcm" => None,
+        other => panic!("unsupported solvation kind: {other}"),
+    }
+}
+
+fn build_nonparametrized_electrostatic_calc(
+    structure: &Structure,
+    fixture: &SolvationParityFixture,
+) -> Option<XtbCalculator> {
+    let model = build_nonparametrized_electrostatic_model(fixture)?;
+    Some(new_calc_for_method(structure, fixture.method.as_str()).with_interaction(Box::new(model)))
 }
 
 fn run_calc_with_gradient(
@@ -347,6 +390,92 @@ fn test_solvation_parity_fixture_metadata_is_consistent() {
 }
 
 #[test]
+fn test_electrostatic_only_builders_match_fortran_gbe_gb_defaults() {
+    let alpb_fixture = SolvationParityFixture {
+        name: "alpb-electro".to_string(),
+        input_path: "tests/parity_systems/NH4_plus.xyz".to_string(),
+        method: "gfn2".to_string(),
+        charge: 1,
+        unpaired: 0,
+        solvation_kind: "alpb".to_string(),
+        solvent: "water".to_string(),
+        solution_state: "reference".to_string(),
+        include_cds: true,
+        include_shift: true,
+        include_cm5: true,
+        vacuum: FortranResultFixture {
+            version: String::new(),
+            energy: 0.0,
+            energies: Vec::new(),
+            gradient: Vec::new(),
+            virial: Vec::new(),
+        },
+        electrostatic_only: None,
+        full: FortranResultFixture {
+            version: String::new(),
+            energy: 0.0,
+            energies: Vec::new(),
+            gradient: Vec::new(),
+            virial: Vec::new(),
+        },
+    };
+    let gbsa_fixture = SolvationParityFixture {
+        name: "gbsa-electro".to_string(),
+        input_path: "tests/parity_systems/NO3_minus.xyz".to_string(),
+        method: "gfn2".to_string(),
+        charge: -1,
+        unpaired: 0,
+        solvation_kind: "gbsa".to_string(),
+        solvent: "water".to_string(),
+        solution_state: "reference".to_string(),
+        include_cds: true,
+        include_shift: true,
+        include_cm5: true,
+        vacuum: FortranResultFixture {
+            version: String::new(),
+            energy: 0.0,
+            energies: Vec::new(),
+            gradient: Vec::new(),
+            virial: Vec::new(),
+        },
+        electrostatic_only: None,
+        full: FortranResultFixture {
+            version: String::new(),
+            energy: 0.0,
+            energies: Vec::new(),
+            gradient: Vec::new(),
+            virial: Vec::new(),
+        },
+    };
+
+    let alpb_model = build_nonparametrized_electrostatic_model(&alpb_fixture).unwrap();
+    assert_eq!(alpb_model.kernel, BornKernel::P16);
+    assert!(alpb_model.parameters.use_alpb_correction);
+    assert_eq!(alpb_model.parameters.radius_source, RadiusSource::Cosmo);
+    assert!((alpb_model.parameters.born_scaling - 1.0).abs() < 1.0e-12);
+    assert!((alpb_model.parameters.born_offset - 0.0).abs() < 1.0e-12);
+    assert!(alpb_model.parameters.descreening.is_none());
+    assert_eq!(
+        alpb_model.born_parameters.radius_source,
+        RadiusSource::Cosmo
+    );
+    assert!(alpb_model.born_parameters.descreening.is_none());
+
+    let gbsa_model = build_nonparametrized_electrostatic_model(&gbsa_fixture).unwrap();
+    assert_eq!(gbsa_model.kernel, BornKernel::Still);
+    assert!(!gbsa_model.parameters.use_alpb_correction);
+    assert_eq!(gbsa_model.parameters.radius_source, RadiusSource::Cosmo);
+    assert!((gbsa_model.parameters.born_scaling - 1.0).abs() < 1.0e-12);
+    assert!((gbsa_model.parameters.born_offset - 0.0).abs() < 1.0e-12);
+    assert!(gbsa_model.parameters.descreening.is_none());
+    assert_eq!(
+        gbsa_model.born_parameters.radius_source,
+        RadiusSource::Cosmo
+    );
+    assert!(gbsa_model.born_parameters.descreening.is_none());
+}
+
+#[test]
 fn test_cpcm_fixture_coverage_includes_gfn2_neutral_charged_and_open_shell_cases() {
     let fixtures: Vec<_> = fixture_paths_for_kind("cpcm")
         .into_iter()
@@ -457,7 +586,9 @@ fn test_cpcm_fortran_parity_against_checked_in_fixtures() {
         assert!(
             (vacuum.energy - fixture.vacuum.energy).abs() <= ENERGY_TOL,
             "{} vacuum energy mismatch: got {}, expected {}",
-            fixture.name, vacuum.energy, fixture.vacuum.energy
+            fixture.name,
+            vacuum.energy,
+            fixture.vacuum.energy
         );
         assert!(
             max_abs_diff(vacuum_stress, &expected_vacuum_stress) <= VIRIAL_TOL,
@@ -509,7 +640,9 @@ fn test_solvation_fortran_parity_against_checked_in_fixtures() {
         assert!(
             (vacuum.energy - fixture.vacuum.energy).abs() <= ENERGY_TOL,
             "{} vacuum energy mismatch: got {}, expected {}",
-            fixture.name, vacuum.energy, fixture.vacuum.energy
+            fixture.name,
+            vacuum.energy,
+            fixture.vacuum.energy
         );
         assert!(
             max_abs_diff(vacuum_stress, &expected_vacuum_stress) <= VIRIAL_TOL,

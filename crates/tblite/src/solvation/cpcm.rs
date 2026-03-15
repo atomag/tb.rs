@@ -684,16 +684,18 @@ impl CpcmModel {
         cache: &CpcmRuntimeCache,
     ) -> Result<Array2<Real>> {
         let keps = self.dd_keps();
-        let adjoint = self.solve_adjoint(
-            &cache.dd,
-            &cache.psi,
-            Some(&cache.adjoint),
-            self.parameters.tolerance * 1.0e-3,
-        )?;
+        let adjoint_fallback;
+        let adjoint = if cache.adjoint.dim() == (cache.dd.nylm, cache.dd.nat) {
+            &cache.adjoint
+        } else {
+            adjoint_fallback =
+                self.solve_adjoint(&cache.dd, &cache.psi, None, self.parameters.tolerance)?;
+            &adjoint_fallback
+        };
         let mut gx = cache
             .dd
-            .get_deriv(keps, &cache.phi, &cache.sigma, &adjoint)?;
-        let zeta = cache.dd.get_zeta(keps, &adjoint)?;
+            .get_deriv(keps, &cache.phi, &cache.sigma, adjoint)?;
+        let zeta = cache.dd.get_zeta(keps, adjoint)?;
         let ef_cavity = self.electric_field(charges, &cache.dd.xyz, &cache.dd.ccav)?;
         let ef_nuclei = self.electric_field(&zeta, &cache.dd.ccav, &cache.dd.xyz)?;
 
@@ -752,10 +754,10 @@ impl SolvationModel for CpcmModel {
         charges: &Array1<Real>,
         state: Option<&SolvationState>,
     ) -> Result<Option<Array1<Real>>> {
-        let cache = match state.and_then(|state| state.cpcm_cache.as_ref()) {
-            Some(cache) => cache.clone(),
-            None => self.dd_runtime_cache(structure, charges)?,
-        };
+        if let Some(cache) = state.and_then(|state| state.cpcm_cache.as_ref()) {
+            return Ok(Some(self.atom_potential_from_cache(cache)?));
+        }
+        let cache = self.dd_runtime_cache(structure, charges)?;
         Ok(Some(self.atom_potential_from_cache(&cache)?))
     }
 
@@ -776,10 +778,10 @@ impl SolvationModel for CpcmModel {
         state: &SolvationState,
         _charge_derivs: Option<&Array2<Real>>,
     ) -> Result<Array2<Real>> {
-        let cache = match state.cpcm_cache.as_ref() {
-            Some(cache) => cache.clone(),
-            None => self.dd_runtime_cache(structure, charges)?,
-        };
+        if let Some(cache) = state.cpcm_cache.as_ref() {
+            return self.cpcm_energy_gradient(charges, cache);
+        }
+        let cache = self.dd_runtime_cache(structure, charges)?;
         self.cpcm_energy_gradient(charges, &cache)
     }
 }

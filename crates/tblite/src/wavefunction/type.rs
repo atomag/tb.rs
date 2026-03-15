@@ -29,6 +29,7 @@ pub struct Wavefunction {
     // Cached structure/basis mappings to avoid repeated construction.
     pub ao_to_atom: Vec<usize>,
     pub ao_to_shell: Vec<usize>,
+    pub shell_to_atom: Vec<usize>,
     // Nuclear charges as element atomic numbers (Z) for each atom.
     pub atomic_numbers: Vec<f64>,
 
@@ -73,6 +74,7 @@ impl Default for Wavefunction {
             xmat: vec![Array2::zeros((1, 1))],
             ao_to_atom: Vec::new(),
             ao_to_shell: Vec::new(),
+            shell_to_atom: Vec::new(),
             atomic_numbers: vec![0.0],
         }
     }
@@ -118,6 +120,7 @@ impl Wavefunction {
             xmat: vec![Array2::zeros((nao, nao))],
             ao_to_atom: basis.ao2at.clone(),
             ao_to_shell: basis.ao2sh.clone(),
+            shell_to_atom: basis.sh2at.clone(),
             atomic_numbers,
         })
     }
@@ -201,12 +204,36 @@ impl Wavefunction {
             let Some(coeff) = self.coeff.get(ispin) else {
                 continue;
             };
-            let Some(focc) = self.logical_occupation(ispin) else {
-                self.density[ispin].fill(0.0);
-                continue;
-            };
-            let diag_f = Array2::from_diag(&focc);
-            self.density[ispin] = coeff.dot(&diag_f).dot(&coeff.t());
+            let mut scaled = coeff.clone();
+            if self.nspin == 1 {
+                let Some(alpha) = self.focc.first() else {
+                    self.density[ispin].fill(0.0);
+                    continue;
+                };
+                let Some(beta) = self.focc.get(1) else {
+                    self.density[ispin].fill(0.0);
+                    continue;
+                };
+                for col in 0..scaled.ncols() {
+                    let scale = alpha.get(col).copied().unwrap_or(0.0)
+                        + beta.get(col).copied().unwrap_or(0.0);
+                    for row in 0..scaled.nrows() {
+                        scaled[[row, col]] *= scale;
+                    }
+                }
+            } else {
+                let Some(focc) = self.focc.get(ispin) else {
+                    self.density[ispin].fill(0.0);
+                    continue;
+                };
+                for col in 0..scaled.ncols() {
+                    let scale = focc.get(col).copied().unwrap_or(0.0);
+                    for row in 0..scaled.nrows() {
+                        scaled[[row, col]] *= scale;
+                    }
+                }
+            }
+            self.density[ispin] = scaled.dot(&coeff.t());
         }
     }
 
@@ -228,18 +255,38 @@ impl Wavefunction {
             let Some(emo) = self.emo.get(ispin) else {
                 continue;
             };
-            let Some(focc) = self.logical_occupation(ispin) else {
-                self.xmat[ispin].fill(0.0);
-                continue;
-            };
-            let nao = coeff.nrows();
-            // Create diagonal matrix of f_i * epsilon_i
-            let mut diag_fe = Array1::zeros(nao);
-            for i in 0..nao {
-                diag_fe[i] = focc[i] * emo[i];
+            let mut scaled = coeff.clone();
+            if self.nspin == 1 {
+                let Some(alpha) = self.focc.first() else {
+                    self.xmat[ispin].fill(0.0);
+                    continue;
+                };
+                let Some(beta) = self.focc.get(1) else {
+                    self.xmat[ispin].fill(0.0);
+                    continue;
+                };
+                for col in 0..scaled.ncols() {
+                    let occ = alpha.get(col).copied().unwrap_or(0.0)
+                        + beta.get(col).copied().unwrap_or(0.0);
+                    let scale = occ * emo.get(col).copied().unwrap_or(0.0);
+                    for row in 0..scaled.nrows() {
+                        scaled[[row, col]] *= scale;
+                    }
+                }
+            } else {
+                let Some(focc) = self.focc.get(ispin) else {
+                    self.xmat[ispin].fill(0.0);
+                    continue;
+                };
+                for col in 0..scaled.ncols() {
+                    let scale = focc.get(col).copied().unwrap_or(0.0)
+                        * emo.get(col).copied().unwrap_or(0.0);
+                    for row in 0..scaled.nrows() {
+                        scaled[[row, col]] *= scale;
+                    }
+                }
             }
-            let diag_fe_mat = Array2::from_diag(&diag_fe);
-            self.xmat[ispin] = coeff.dot(&diag_fe_mat).dot(&coeff.t());
+            self.xmat[ispin] = scaled.dot(&coeff.t());
         }
     }
 
@@ -270,10 +317,12 @@ impl Wavefunction {
                 continue;
             }
 
-            let ps = p.dot(overlap);
-            let max_ao = ps.nrows().min(self.ao_to_shell.len());
+            let max_ao = p.nrows().min(self.ao_to_shell.len());
             for ao in 0..max_ao {
-                let ao_pop = ps[(ao, ao)];
+                let mut ao_pop = 0.0;
+                for nu in 0..p.ncols() {
+                    ao_pop += p[[ao, nu]] * overlap[[nu, ao]];
+                }
                 let ish = self.ao_to_shell[ao];
                 if ish < self.qsh[ispin].len() {
                     self.qsh[ispin][ish] -= ao_pop;
@@ -298,23 +347,13 @@ impl Wavefunction {
             }
         }
 
-        let mut sh_to_at = vec![0; self.qsh.first().map(|q| q.len()).unwrap_or(0)];
-        let max_ao = self.ao_to_shell.len().min(self.ao_to_atom.len());
-        for ao in 0..max_ao {
-            let ish = self.ao_to_shell[ao];
-            let iat = self.ao_to_atom[ao];
-            if ish < sh_to_at.len() {
-                sh_to_at[ish] = iat;
-            }
-        }
-
         let nqat = self.qat.len().min(nspin);
         for ispin in 0..nqat {
             let qsh = &self.qsh[ispin];
             let qat = &mut self.qat[ispin];
-            let len = qsh.len().min(sh_to_at.len());
+            let len = qsh.len().min(self.shell_to_atom.len());
             for ish in 0..len {
-                let iat = sh_to_at[ish];
+                let iat = self.shell_to_atom[ish];
                 if iat < qat.len() {
                     qat[iat] += qsh[ish];
                 }

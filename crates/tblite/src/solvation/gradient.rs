@@ -289,12 +289,12 @@ pub fn calculate_born_radii_derivatives(
 
             let r_ij = distance(positions, i, j);
 
-            if r_ij > born_params.cutoff {
+            if r_ij > born_params.rcutoff {
                 continue;
             }
 
             // Descreening function
-            let s_ij = if born_params.use_obc {
+            let s_ij = if born_params.obc != [0.0, 0.0, 0.0] {
                 obc_descreening_value(r_ij, atomic_radii[i])
             } else {
                 // Simple descreening
@@ -304,14 +304,14 @@ pub fn calculate_born_radii_derivatives(
             inv_radius += s_ij / r_ij;
         }
 
-        born_radii[i] = 1.0 / (inv_radius * born_params.scale_factor + born_params.offset);
+        born_radii[i] = 1.0 / (inv_radius * born_params.born_scale + born_params.born_offset);
     }
 
     // Second pass: compute derivatives
     for i in 0..natoms {
         let r_i = born_radii[i];
         let r_i_sq = r_i * r_i;
-        let scale = born_params.scale_factor;
+        let scale = born_params.born_scale;
 
         for j in 0..natoms {
             if i == j {
@@ -320,7 +320,7 @@ pub fn calculate_born_radii_derivatives(
 
             let r_ij = distance(positions, i, j);
 
-            if r_ij > born_params.cutoff {
+            if r_ij > born_params.rcutoff {
                 continue;
             }
 
@@ -330,7 +330,7 @@ pub fn calculate_born_radii_derivatives(
             let dr_drj = distance_vector_derivative(&pos_i, &pos_j, r_ij);
 
             // Descreening function and its derivatives
-            let (s_ij, ds_dr, _ds_d_r) = if born_params.use_obc {
+            let (s_ij, ds_dr, _ds_d_r) = if born_params.obc != [0.0, 0.0, 0.0] {
                 let (ds_dr, ds_d_r) = obc_descreening_derivative(r_ij, atomic_radii[i]);
                 let s_ij = obc_descreening_value(r_ij, atomic_radii[i]);
                 (s_ij, ds_dr, ds_d_r)
@@ -838,7 +838,7 @@ mod tests {
     fn test_born_derivatives_without_obc() {
         let structure = create_test_structure(3);
         let mut params = BornParameters::default();
-        params.use_obc = false; // Disable OBC descreening
+        params.obc = [0.0, 0.0, 0.0];
 
         let result = calculate_born_radii_derivatives(&structure, &params);
 

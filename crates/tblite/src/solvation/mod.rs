@@ -267,6 +267,8 @@ pub struct SolvationState {
     pub surface_areas: Array1<Real>,
     /// CM5 charges (for each atom)
     pub cm5_charges: Array1<Real>,
+    /// Cached ALPB/GB runtime data for potential and gradient reuse.
+    pub alpb_cache: Option<alpb::AlpbRuntimeCache>,
     /// Cached ddCOSMO runtime data for C-PCM potential and gradient reuse.
     pub cpcm_cache: Option<cpcm::CpcmRuntimeCache>,
 }
@@ -284,6 +286,7 @@ impl SolvationState {
             born_radii: Array1::zeros(natoms),
             surface_areas: Array1::zeros(natoms),
             cm5_charges: Array1::zeros(natoms),
+            alpb_cache: None,
             cpcm_cache: None,
         }
     }
@@ -312,6 +315,7 @@ impl SolvationState {
         self.born_radii.fill(0.0);
         self.surface_areas.fill(0.0);
         self.cm5_charges.fill(0.0);
+        self.alpb_cache = None;
         self.cpcm_cache = None;
     }
 }
@@ -434,6 +438,9 @@ impl SolvationModel for CombinedSolvationModel {
         }
         if primary.born_radii_if_ready().is_none() && secondary.born_radii_if_ready().is_some() {
             primary.born_radii = secondary.born_radii.clone();
+        }
+        if primary.alpb_cache.is_none() && secondary.alpb_cache.is_some() {
+            primary.alpb_cache = secondary.alpb_cache.clone();
         }
         if primary.cpcm_cache.is_none() && secondary.cpcm_cache.is_some() {
             primary.cpcm_cache = secondary.cpcm_cache.clone();
@@ -575,6 +582,9 @@ impl SolvationStack {
         }
         if component.cm5_charges.iter().any(|value| value.abs() > 0.0) {
             target.cm5_charges = component.cm5_charges.clone();
+        }
+        if target.alpb_cache.is_none() && component.alpb_cache.is_some() {
+            target.alpb_cache = component.alpb_cache.clone();
         }
         if target.cpcm_cache.is_none() && component.cpcm_cache.is_some() {
             target.cpcm_cache = component.cpcm_cache.clone();

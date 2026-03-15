@@ -7,6 +7,7 @@ use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
 
 use super::born::{BornParameters, BornRadii, RadiusSource};
+use super::cm5::Cm5Correction;
 use super::{SolvationModel, SolvationModelType, SolvationState, Solvent};
 use crate::container::{ContainerCache, InteractionResults, InteractionType};
 use crate::context::Context;
@@ -116,7 +117,7 @@ impl AlpbParameters {
             epsilon,
             n,
             probe_radius: 1.4,
-            radius_source: RadiusSource::D3,
+            radius_source: RadiusSource::Cosmo,
             descreening: None,
             kernel: BornKernel::P16,
             use_alpb_correction: true,
@@ -150,6 +151,10 @@ impl AlpbParameters {
         params.epsilon = data.epsilon;
         params.radius_source = RadiusSource::D3;
         params.descreening = Some(data.descreening);
+        params.kernel = match flavor {
+            AlpbFlavor::Alpb => BornKernel::P16,
+            AlpbFlavor::Gbsa => BornKernel::Still,
+        };
         params.use_alpb_correction = flavor.uses_alpb_correction();
         Ok(params)
     }
@@ -194,27 +199,35 @@ pub struct AlpbModel {
     pub kernel: BornKernel,
     /// Electrostatic flavor represented by this model.
     pub flavor: AlpbFlavor,
+    /// Whether to add upstream CM5 charges for GFN1 compatibility.
+    pub use_cm5: bool,
 }
 
 #[derive(Debug, Clone)]
-struct AlpbInteractionCache {
-    radii: Array1<Real>,
-    brdr: Array3<Real>,
-    shape_radii: Array1<Real>,
+pub struct AlpbRuntimeCache {
+    pub jmat: Array2<Real>,
+    pub vat: Array1<Real>,
+    pub radii: Array1<Real>,
+    pub brdr: Array3<Real>,
+    pub shape_radii: Array1<Real>,
+    pub qscratch: Array1<Real>,
+    pub cm5_charges: Option<Array1<Real>>,
+    dcm5dr: Option<Array3<Real>>,
 }
 
 impl AlpbModel {
+    fn p16_arg16(ab: Real, r: Real) -> Real {
+        let arg1 = ab / (ab + ZETA_P16_O16 * r);
+        let mut arg16 = arg1 * arg1;
+        arg16 *= arg16;
+        arg16 *= arg16;
+        arg16 *= arg16;
+        arg16
+    }
+
     /// Create a new ALPB model.
     pub fn new(solvent: Solvent) -> Self {
-        let params = AlpbParameters::new(solvent.clone());
-        let mut born_parameters = BornParameters::alpb(solvent);
-        born_parameters.born_scale = params.born_scaling;
-        Self {
-            parameters: params,
-            born_parameters,
-            kernel: BornKernel::P16,
-            flavor: AlpbFlavor::Alpb,
-        }
+        Self::with_parameters(AlpbParameters::new(solvent))
     }
 
     /// Create ALPB model with custom parameters.
@@ -235,6 +248,7 @@ impl AlpbModel {
             born_parameters,
             kernel,
             flavor,
+            use_cm5: false,
         }
     }
 
@@ -244,9 +258,10 @@ impl AlpbModel {
         method: AlpbReferenceMethod,
         flavor: AlpbFlavor,
     ) -> Result<Self> {
-        Ok(Self::with_parameters(AlpbParameters::from_reference(
-            solvent, method, flavor,
-        )?))
+        let mut model =
+            Self::with_parameters(AlpbParameters::from_reference(solvent, method, flavor)?);
+        model.use_cm5 = matches!(method, AlpbReferenceMethod::Gfn1);
+        Ok(model)
     }
 
     pub fn gfn2_alpb(solvent: Solvent) -> Result<Self> {
@@ -265,15 +280,16 @@ impl AlpbModel {
         Self::from_reference(solvent, AlpbReferenceMethod::Gfn1, AlpbFlavor::Gbsa)
     }
 
+    #[cfg(test)]
     fn p16_screening_distance(&self, r: Real, r_i: Real, r_j: Real) -> Real {
         let ab = (r_i * r_j).sqrt();
         if ab <= 1.0e-12 {
             return r.max(1.0e-12);
         }
-        let arg1 = ab / (ab + ZETA_P16_O16 * r);
-        r + ab * arg1.powi(16)
+        r + ab * Self::p16_arg16(ab, r)
     }
 
+    #[cfg(test)]
     fn still_screening_distance(&self, r: Real, r_i: Real, r_j: Real) -> Real {
         let aa = r_i * r_j;
         if aa <= 1.0e-12 {
@@ -282,13 +298,6 @@ impl AlpbModel {
         let r2 = r * r;
         let dd = 0.25 * r2 / aa;
         (r2 + aa * (-dd).exp()).sqrt().max(1.0e-12)
-    }
-
-    fn screening_distance(&self, r: Real, r_i: Real, r_j: Real) -> Real {
-        match self.kernel {
-            BornKernel::Still => self.still_screening_distance(r, r_i, r_j),
-            BornKernel::P16 => self.p16_screening_distance(r, r_i, r_j),
-        }
     }
 
     fn scaled_born_data(
@@ -344,6 +353,124 @@ impl AlpbModel {
             - inertia[0][1] * (inertia[1][0] * inertia[2][2] - inertia[1][2] * inertia[2][0])
             + inertia[0][2] * (inertia[1][0] * inertia[2][1] - inertia[1][1] * inertia[2][0]);
         ((det.powf(1.0 / 3.0)) / (tof * volume)).sqrt().max(1.0e-12)
+    }
+
+    fn add_born_mat_p16(
+        &self,
+        structure: &Structure,
+        radii: &Array1<Real>,
+        jmat: &mut Array2<Real>,
+    ) {
+        let keps = self.parameters.keps();
+        for i in 0..structure.natoms {
+            for j in 0..i {
+                let dx = structure.positions[i].x - structure.positions[j].x;
+                let dy = structure.positions[i].y - structure.positions[j].y;
+                let dz = structure.positions[i].z - structure.positions[j].z;
+                let r1 = (dx * dx + dy * dy + dz * dz).sqrt();
+                let ab = (radii[i] * radii[j]).sqrt();
+                let arg16 = Self::p16_arg16(ab, r1);
+                let fgb = r1 + ab * arg16;
+                let dfgb = 1.0 / fgb;
+                jmat[[i, j]] += keps * dfgb;
+                jmat[[j, i]] += keps * dfgb;
+            }
+            jmat[[i, i]] += keps / radii[i];
+        }
+    }
+
+    fn add_born_mat_still(
+        &self,
+        structure: &Structure,
+        radii: &Array1<Real>,
+        jmat: &mut Array2<Real>,
+    ) {
+        let keps = self.parameters.keps();
+        for i in 0..structure.natoms {
+            for j in 0..i {
+                let dx = structure.positions[i].x - structure.positions[j].x;
+                let dy = structure.positions[i].y - structure.positions[j].y;
+                let dz = structure.positions[i].z - structure.positions[j].z;
+                let r1 = (dx * dx + dy * dy + dz * dz).sqrt();
+                let r2 = r1 * r1;
+                let aa = radii[i] * radii[j];
+                let dd = 0.25 * r2 / aa;
+                let expd = (-dd).exp();
+                let fgb2 = r2 + aa * expd;
+                let dfgb = 1.0 / fgb2.sqrt();
+                jmat[[i, j]] += keps * dfgb;
+                jmat[[j, i]] += keps * dfgb;
+            }
+            jmat[[i, i]] += keps / radii[i];
+        }
+    }
+
+    fn build_screening_matrix(
+        &self,
+        structure: &Structure,
+        radii: &Array1<Real>,
+        shape_radii: &Array1<Real>,
+    ) -> Array2<Real> {
+        let nat = structure.natoms;
+        let mut jmat = Array2::zeros((nat, nat));
+        match self.kernel {
+            BornKernel::P16 => self.add_born_mat_p16(structure, radii, &mut jmat),
+            BornKernel::Still => self.add_born_mat_still(structure, radii, &mut jmat),
+        }
+        let alpbet = self.parameters.alpbet();
+        if alpbet > 0.0 {
+            let shift =
+                self.parameters.keps() * alpbet / Self::adet_from_radii(structure, shape_radii);
+            for i in 0..nat {
+                for j in 0..nat {
+                    jmat[[i, j]] += shift;
+                }
+            }
+        }
+        jmat
+    }
+
+    fn apply_screening_matrix(jmat: &Array2<Real>, qscratch: &Array1<Real>) -> Array1<Real> {
+        let nat = jmat.nrows();
+        let mut vat = Array1::zeros(nat);
+        for i in 0..nat {
+            vat[i] += jmat[[i, i]] * qscratch[i];
+            for j in 0..i {
+                let value = jmat[[i, j]];
+                vat[i] += value * qscratch[j];
+                vat[j] += value * qscratch[i];
+            }
+        }
+        vat
+    }
+
+    fn build_runtime_cache(
+        &self,
+        structure: &Structure,
+        qscratch: Array1<Real>,
+        cm5_charges: Option<Array1<Real>>,
+        dcm5dr: Option<Array3<Real>>,
+    ) -> Result<AlpbRuntimeCache> {
+        let (radii, brdr, shape_radii) = self.scaled_born_data(structure)?;
+        let jmat = self.build_screening_matrix(structure, &radii, &shape_radii);
+        let vat = Self::apply_screening_matrix(&jmat, &qscratch);
+        Ok(AlpbRuntimeCache {
+            jmat,
+            vat,
+            radii,
+            brdr,
+            shape_radii,
+            qscratch,
+            cm5_charges,
+            dcm5dr,
+        })
+    }
+
+    fn runtime_cache_from_state<'a>(
+        &self,
+        state: Option<&'a SolvationState>,
+    ) -> Option<&'a AlpbRuntimeCache> {
+        state.and_then(|state| state.alpb_cache.as_ref())
     }
 
     fn add_adet_gradient(
@@ -445,91 +572,12 @@ impl AlpbModel {
         }
     }
 
-    fn compute_energy(
-        &self,
-        structure: &Structure,
-        charges: &Array1<Real>,
-        radii: &Array1<Real>,
-        shape_radii: &Array1<Real>,
-    ) -> Result<Real> {
-        let keps = self.parameters.keps();
-        let mut energy = 0.0;
-
-        for i in 0..structure.natoms {
-            let radius = radii[i];
-            if radius <= 1.0e-12 {
-                return Err(Error::InvalidInput(format!(
-                    "Invalid Born radius at atom {}: {}",
-                    i, radius
-                )));
-            }
-            energy += 0.5 * charges[i] * charges[i] * keps / radius;
-            for j in 0..i {
-                let dx = structure.positions[i].x - structure.positions[j].x;
-                let dy = structure.positions[i].y - structure.positions[j].y;
-                let dz = structure.positions[i].z - structure.positions[j].z;
-                let r = (dx * dx + dy * dy + dz * dz).sqrt();
-                let fgb = self.screening_distance(r, radii[i], radii[j]);
-                energy += charges[i] * charges[j] * keps / fgb;
-            }
-        }
-
-        let alpbet = self.parameters.alpbet();
-        if alpbet > 0.0 {
-            let adet = Self::adet_from_radii(structure, shape_radii);
-            let qtotal = charges.sum();
-            energy += 0.5 * keps * alpbet * qtotal * qtotal / adet;
-        }
-
-        Ok(energy)
+    fn compute_energy_from_cache(&self, cache: &AlpbRuntimeCache) -> Real {
+        0.5 * cache.vat.dot(&cache.qscratch)
     }
 
-    fn charge_potential(
-        &self,
-        structure: &Structure,
-        charges: &Array1<Real>,
-        radii: &Array1<Real>,
-        shape_radii: &Array1<Real>,
-    ) -> Result<Array1<Real>> {
-        let nat = structure.natoms;
-        let keps = self.parameters.keps();
-        let mut potential = Array1::zeros(nat);
-
-        for i in 0..nat {
-            let radius = radii[i];
-            if radius <= 1.0e-12 {
-                return Err(Error::InvalidInput(format!(
-                    "Invalid Born radius at atom {}: {}",
-                    i, radius
-                )));
-            }
-            potential[i] += keps * charges[i] / radius;
-            for j in 0..nat {
-                if i == j {
-                    continue;
-                }
-                let dx = structure.positions[i].x - structure.positions[j].x;
-                let dy = structure.positions[i].y - structure.positions[j].y;
-                let dz = structure.positions[i].z - structure.positions[j].z;
-                let r = (dx * dx + dy * dy + dz * dz).sqrt();
-                if r <= 1.0e-12 {
-                    continue;
-                }
-                let fgb = self.screening_distance(r, radii[i], radii[j]);
-                potential[i] += keps * charges[j] / fgb;
-            }
-        }
-
-        let alpbet = self.parameters.alpbet();
-        if alpbet > 0.0 {
-            let adet = Self::adet_from_radii(structure, shape_radii);
-            let shape_term = keps * alpbet * charges.sum() / adet;
-            for value in &mut potential {
-                *value += shape_term;
-            }
-        }
-
-        Ok(potential)
+    fn charge_potential_from_cache(&self, cache: &AlpbRuntimeCache) -> Array1<Real> {
+        cache.vat.clone()
     }
 
     fn wavefunction_charges<'a>(
@@ -552,14 +600,99 @@ impl AlpbModel {
         Ok(charges)
     }
 
+    fn effective_charges(
+        &self,
+        structure: &Structure,
+        charges: &Array1<Real>,
+    ) -> (Array1<Real>, Option<Array1<Real>>, Option<Array3<Real>>) {
+        if !self.use_cm5 {
+            return (charges.clone(), None, None);
+        }
+        let cm5 = Cm5Correction::new(self.parameters.solvent.clone(), structure.natoms);
+        let (cm5_charges, dcm5dr) = cm5.get_cm5_charges(structure);
+        let effective = charges + &cm5_charges;
+        (effective, Some(cm5_charges), Some(dcm5dr))
+    }
+
+    fn effective_state_charges(
+        &self,
+        structure: &Structure,
+        charges: &Array1<Real>,
+        state: Option<&SolvationState>,
+    ) -> (Array1<Real>, Option<Array1<Real>>, Option<Array3<Real>>) {
+        if !self.use_cm5 {
+            return (charges.clone(), None, None);
+        }
+        if let Some(state) = state {
+            if state.cm5_charges.len() == structure.natoms
+                && state.cm5_charges.iter().any(|value| value.abs() > 0.0)
+            {
+                let cm5 = state.cm5_charges.clone();
+                let effective = charges + &cm5;
+                let derivs = Cm5Correction::new(self.parameters.solvent.clone(), structure.natoms)
+                    .get_cm5_charges(structure)
+                    .1;
+                return (effective, Some(cm5), Some(derivs));
+            }
+        }
+        self.effective_charges(structure, charges)
+    }
+
+    fn effective_wavefunction_charges(
+        &self,
+        structure: &Structure,
+        wavefunction: &Wavefunction,
+        cache: Option<&AlpbRuntimeCache>,
+    ) -> crate::error::Result<(Array1<Real>, Option<Array3<Real>>)> {
+        let charges = self.wavefunction_charges(structure, wavefunction)?;
+        if !self.use_cm5 {
+            return Ok((charges.clone(), None));
+        }
+        let (cm5_charges, dcm5dr) = if let Some(cache) = cache {
+            if let (Some(cm5), Some(derivs)) = (&cache.cm5_charges, &cache.dcm5dr) {
+                (cm5.clone(), derivs.clone())
+            } else {
+                let cm5 = Cm5Correction::new(self.parameters.solvent.clone(), structure.natoms);
+                cm5.get_cm5_charges(structure)
+            }
+        } else {
+            let cm5 = Cm5Correction::new(self.parameters.solvent.clone(), structure.natoms);
+            cm5.get_cm5_charges(structure)
+        };
+        Ok((charges + &cm5_charges, Some(dcm5dr)))
+    }
+
+    fn runtime_cache_for_charges(
+        &self,
+        structure: &Structure,
+        charges: &Array1<Real>,
+    ) -> Result<AlpbRuntimeCache> {
+        let (qscratch, cm5_charges, dcm5dr) = self.effective_charges(structure, charges);
+        self.build_runtime_cache(structure, qscratch, cm5_charges, dcm5dr)
+    }
+
+    fn runtime_cache_for_state(
+        &self,
+        structure: &Structure,
+        charges: &Array1<Real>,
+        state: Option<&SolvationState>,
+    ) -> Result<AlpbRuntimeCache> {
+        if let Some(cache) = self.runtime_cache_from_state(state) {
+            return Ok(cache.clone());
+        }
+        let (qscratch, cm5_charges, dcm5dr) =
+            self.effective_state_charges(structure, charges, state);
+        self.build_runtime_cache(structure, qscratch, cm5_charges, dcm5dr)
+    }
+
     fn interaction_cache<'a>(
         &self,
         cache: &'a mut ContainerCache,
-    ) -> crate::error::Result<&'a mut AlpbInteractionCache> {
+    ) -> crate::error::Result<&'a mut AlpbRuntimeCache> {
         cache
             .raw
             .as_deref_mut()
-            .and_then(|raw| raw.downcast_mut::<AlpbInteractionCache>())
+            .and_then(|raw| raw.downcast_mut::<AlpbRuntimeCache>())
             .ok_or_else(|| {
                 TbliteError::InvalidInput(
                     "ALPB interaction cache is not initialized; call update() first".into(),
@@ -624,7 +757,7 @@ impl AlpbModel {
                             continue;
                         }
                         let arg1 = ab / (ab + ZETA_P16_O16 * r1);
-                        let arg16 = arg1.powi(16);
+                        let arg16 = Self::p16_arg16(ab, r1);
                         let fgb = r1 + ab * arg16;
                         let dfgb = 1.0 / fgb;
                         let dfgb2 = dfgb * dfgb;
@@ -679,12 +812,16 @@ impl InteractionType for AlpbModel {
         structure: &Structure,
         cache: &mut ContainerCache,
     ) -> crate::error::Result<()> {
-        let (radii, brdr, shape_radii) = self.scaled_born_data(structure)?;
-        cache.raw = Some(Box::new(AlpbInteractionCache {
-            radii,
-            brdr,
-            shape_radii,
-        }));
+        let (cm5_charges, dcm5dr) = if self.use_cm5 {
+            let cm5 = Cm5Correction::new(self.parameters.solvent.clone(), structure.natoms);
+            let (charges, derivs) = cm5.get_cm5_charges(structure);
+            (Some(charges), Some(derivs))
+        } else {
+            (None, None)
+        };
+        let qscratch = Array1::zeros(structure.natoms);
+        let runtime = self.build_runtime_cache(structure, qscratch, cm5_charges, dcm5dr)?;
+        cache.raw = Some(Box::new(runtime));
         Ok(())
     }
 
@@ -695,9 +832,12 @@ impl InteractionType for AlpbModel {
         cache: &mut ContainerCache,
         wavefunction: &Wavefunction,
     ) -> crate::error::Result<Real> {
-        let charges = self.wavefunction_charges(structure, wavefunction)?;
         let cache = self.interaction_cache(cache)?;
-        Ok(self.compute_energy(structure, charges, &cache.radii, &cache.shape_radii)?)
+        let (charges, _) =
+            self.effective_wavefunction_charges(structure, wavefunction, Some(cache))?;
+        cache.qscratch = charges;
+        cache.vat = Self::apply_screening_matrix(&cache.jmat, &cache.qscratch);
+        Ok(self.compute_energy_from_cache(cache))
     }
 
     fn get_potential(
@@ -708,10 +848,12 @@ impl InteractionType for AlpbModel {
         wavefunction: &Wavefunction,
         potential: &mut Potential,
     ) -> crate::error::Result<()> {
-        let charges = self.wavefunction_charges(structure, wavefunction)?;
         let cache = self.interaction_cache(cache)?;
-        let vat = self.charge_potential(structure, charges, &cache.radii, &cache.shape_radii)?;
-        for (atom, value) in vat.iter().copied().enumerate().take(structure.natoms) {
+        let (charges, _) =
+            self.effective_wavefunction_charges(structure, wavefunction, Some(cache))?;
+        cache.qscratch = charges;
+        cache.vat = Self::apply_screening_matrix(&cache.jmat, &cache.qscratch);
+        for (atom, value) in cache.vat.iter().copied().enumerate().take(structure.natoms) {
             potential.vat[[atom, 0]] += value;
         }
         Ok(())
@@ -726,15 +868,29 @@ impl InteractionType for AlpbModel {
         gradient: &mut Array2<Real>,
         _sigma: &mut Array2<Real>,
     ) -> crate::error::Result<()> {
-        let charges = self.wavefunction_charges(structure, wavefunction)?;
         let cache = self.interaction_cache(cache)?;
-        *gradient += &self.gradient_from_cached_data(
+        let (charges, dcm5dr) =
+            self.effective_wavefunction_charges(structure, wavefunction, Some(cache))?;
+        cache.qscratch = charges;
+        cache.vat = Self::apply_screening_matrix(&cache.jmat, &cache.qscratch);
+        let mut contribution = self.gradient_from_cached_data(
             structure,
-            charges,
+            &cache.qscratch,
             &cache.radii,
             &cache.brdr,
             &cache.shape_radii,
         )?;
+        if let Some(dcm5dr) = dcm5dr.as_ref() {
+            for grad_atom in 0..structure.natoms {
+                for axis in 0..3 {
+                    for atom_idx in 0..structure.natoms {
+                        contribution[[grad_atom, axis]] +=
+                            dcm5dr[[axis, grad_atom, atom_idx]] * cache.vat[atom_idx];
+                    }
+                }
+            }
+        }
+        *gradient += &contribution;
         Ok(())
     }
 
@@ -1022,11 +1178,15 @@ impl SolvationModel for AlpbModel {
 
     fn calculate(&self, structure: &Structure, charges: &Array1<Real>) -> Result<SolvationState> {
         let mut state = SolvationState::new(structure.natoms, self.parameters.solvent.clone());
-        let (radii, _, shape_radii) = self.scaled_born_data(structure)?;
-        let energy = self.compute_energy(structure, charges, &radii, &shape_radii)?;
-        state.born_radii = radii;
+        let runtime = self.runtime_cache_for_charges(structure, charges)?;
+        state.born_radii = runtime.radii.clone();
+        if let Some(cm5) = runtime.cm5_charges.clone() {
+            state.cm5_charges = cm5;
+        }
+        let energy = self.compute_energy_from_cache(&runtime);
         state.energy_elec = energy;
         state.energy = energy;
+        state.alpb_cache = Some(runtime);
         Ok(state)
     }
 
@@ -1036,22 +1196,8 @@ impl SolvationModel for AlpbModel {
         charges: &Array1<Real>,
         state: Option<&SolvationState>,
     ) -> Result<Option<Array1<Real>>> {
-        let (radii_storage, _, shape_radii) = self.scaled_born_data(structure)?;
-        let radii = if let Some(state) = state {
-            if let Some(cached_radii) = state.born_radii_if_ready() {
-                cached_radii
-            } else {
-                &radii_storage
-            }
-        } else {
-            &radii_storage
-        };
-        Ok(Some(self.charge_potential(
-            structure,
-            charges,
-            radii,
-            &shape_radii,
-        )?))
+        let runtime = self.runtime_cache_for_state(structure, charges, state)?;
+        Ok(Some(self.charge_potential_from_cache(&runtime)))
     }
 
     fn gradient(
@@ -1071,13 +1217,25 @@ impl SolvationModel for AlpbModel {
         state: &SolvationState,
         _charge_derivs: Option<&Array2<Real>>,
     ) -> Result<Array2<Real>> {
-        let (radii_storage, brdr, shape_radii) = self.scaled_born_data(structure)?;
-        let radii = if let Some(cached_radii) = state.born_radii_if_ready() {
-            cached_radii
-        } else {
-            &radii_storage
-        };
-        self.gradient_from_cached_data(structure, charges, radii, &brdr, &shape_radii)
+        let runtime = self.runtime_cache_for_state(structure, charges, Some(state))?;
+        let mut gradient = self.gradient_from_cached_data(
+            structure,
+            &runtime.qscratch,
+            &runtime.radii,
+            &runtime.brdr,
+            &runtime.shape_radii,
+        )?;
+        if let Some(dcm5dr) = runtime.dcm5dr.as_ref() {
+            for grad_atom in 0..structure.natoms {
+                for axis in 0..3 {
+                    for atom_idx in 0..structure.natoms {
+                        gradient[[grad_atom, axis]] +=
+                            dcm5dr[[axis, grad_atom, atom_idx]] * runtime.vat[atom_idx];
+                    }
+                }
+            }
+        }
+        Ok(gradient)
     }
 }
 
@@ -1135,10 +1293,23 @@ mod tests {
         let model = AlpbModel::new(Solvent::water());
         assert_eq!(model.model_type(), SolvationModelType::Alpb);
         assert_eq!(model.solvent().name, "Water");
+        assert_eq!(model.born_parameters.radius_source, RadiusSource::Cosmo);
+        assert!(!model.use_cm5);
         assert_eq!(
             SolvationModel::variable_info(&model),
             PotentialInfo::atom_resolved()
         );
+    }
+
+    #[test]
+    fn test_gfn1_reference_model_enables_cm5() {
+        let model = AlpbModel::gfn1_alpb(Solvent::water()).unwrap();
+        assert!(model.use_cm5);
+        assert_eq!(model.kernel, BornKernel::P16);
+
+        let gbsa = AlpbModel::gfn1_gbsa(Solvent::water()).unwrap();
+        assert!(gbsa.use_cm5);
+        assert_eq!(gbsa.kernel, BornKernel::Still);
     }
 
     #[test]
@@ -1147,6 +1318,7 @@ mod tests {
         assert!((params.epsilon - 80.2).abs() < 1.0e-12);
         assert!((params.born_scaling - 1.474_386_78).abs() < 1.0e-10);
         assert!((params.born_offset - 0.0).abs() < 1.0e-12);
+        assert_eq!(params.kernel, BornKernel::P16);
         assert!(params.use_alpb_correction);
         assert_eq!(params.radius_source, RadiusSource::D3);
         let descreening = params.descreening.as_ref().unwrap();
@@ -1161,6 +1333,7 @@ mod tests {
         assert!((params.epsilon - 80.2).abs() < 1.0e-12);
         assert!((params.born_scaling - 1.552_438_17).abs() < 1.0e-10);
         assert!((params.born_offset - 0.130_326_36 * ALPB_OFFSET_SCALE).abs() < 1.0e-10);
+        assert_eq!(params.kernel, BornKernel::Still);
         assert!(!params.use_alpb_correction);
         assert_eq!(params.radius_source, RadiusSource::D3);
         let descreening = params.descreening.as_ref().unwrap();
@@ -1192,7 +1365,7 @@ mod tests {
     fn test_reference_model_propagates_born_parameters() {
         let model = AlpbModel::gfn2_gbsa(Solvent::water()).unwrap();
         assert_eq!(model.model_type(), SolvationModelType::Gbsa);
-        assert_eq!(model.kernel, BornKernel::P16);
+        assert_eq!(model.kernel, BornKernel::Still);
         assert!((model.born_parameters.born_scale - 1.552_438_17).abs() < 1.0e-10);
         assert!(
             (model.born_parameters.born_offset - 0.130_326_36 * ALPB_OFFSET_SCALE).abs() < 1.0e-10

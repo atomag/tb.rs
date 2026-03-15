@@ -33,6 +33,15 @@ pub struct AdjacencyList {
 }
 
 impl AdjacencyList {
+    fn epsilon_at(value: Real) -> Real {
+        let x = value.abs();
+        if x == 0.0 {
+            Real::from_bits(1)
+        } else {
+            Real::from_bits(x.to_bits() + 1) - x
+        }
+    }
+
     /// Create a new empty adjacency list
     pub fn new(natoms: usize) -> Self {
         Self {
@@ -120,7 +129,7 @@ impl AdjacencyList {
         adjlist.translations = vec![[0, 0, 0]; trans.ncols()];
 
         let cutoff2 = cutoff * cutoff;
-        let self_tol = Real::EPSILON;
+        let self_tol = Self::epsilon_at(cutoff2);
 
         for i in 0..natoms {
             let upper = if complete { natoms } else { i + 1 };
