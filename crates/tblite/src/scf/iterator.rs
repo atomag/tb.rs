@@ -24,14 +24,13 @@ use crate::scf::solver::{solve_generalized_eigenvalue, GeneralizedEigenSolver};
 use crate::spin::SpinPolarization;
 use crate::wavefunction::{
     apply_fermi_occupation, compute_dipoles, eeq_guess_shell_charges, load_restart_data,
-    sad_guess_atomic_charges, shell_partition, updown_to_magnet_3, RestartData,
-    Wavefunction,
+    sad_guess_atomic_charges, shell_partition, RestartData, Wavefunction,
 };
 use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_DERIVS, GFN2_SHELL_HUBBARD_DERIVS};
 use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
 use mctc::io::Structure;
 use nalgebra::Vector3;
-use ndarray::{Array1, Array2, Array3};
+use ndarray::{Array1, Array2};
 use std::time::{Duration, Instant};
 
 /// Local adapter to expose `BasisSet` through the integral traits.
@@ -411,6 +410,7 @@ struct ScfScratch {
     charge_channel: Array2<f64>,
     magnet_channel: Array2<f64>,
     spin_channels: Vec<Array2<f64>>,
+    mixed_state: Array1<f64>,
 }
 
 impl ScfScratch {
@@ -424,6 +424,7 @@ impl ScfScratch {
             charge_channel: Array2::zeros((nao, nao)),
             magnet_channel: Array2::zeros((nao, nao)),
             spin_channels,
+            mixed_state: Array1::zeros(0),
         }
     }
 
@@ -433,6 +434,12 @@ impl ScfScratch {
             for _ in 0..nspin.max(1) {
                 self.spin_channels.push(Array2::zeros((nao, nao)));
             }
+        }
+    }
+
+    fn ensure_mixed_state(&mut self, len: usize) {
+        if self.mixed_state.len() != len {
+            self.mixed_state = Array1::zeros(len);
         }
     }
 }
@@ -809,8 +816,10 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             debug_print_fock_if_requested(iter + 1, fock);
         }
 
-        let mixed_input = pack_mixed_state(&wfn, basis, nat, mixer_info);
-        mixer.set(&mixed_input);
+        let mixed_len = mixed_state_len(&wfn, basis, nat, mixer_info);
+        scratch.ensure_mixed_state(mixed_len);
+        pack_mixed_state_into(&mut scratch.mixed_state, &wfn, basis, nat, mixer_info);
+        mixer.set(&scratch.mixed_state);
 
         let debug_projectors_requested = std::env::var("CTB_DEBUG_PROJECTOR").is_ok();
         let mut reduced_debug_solutions = Vec::with_capacity(wfn.nspin.max(1));
@@ -890,8 +899,8 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
 
         // Mixed-variable SCC update (tblite-style): shell charges and, for GFN2,
         // atom-resolved dipole/quadrupole channels are mixed in one vector.
-        let mixed_new = pack_mixed_state(&wfn, basis, nat, mixer_info);
-        mixer.diff(&mixed_new);
+        pack_mixed_state_into(&mut scratch.mixed_state, &wfn, basis, nat, mixer_info);
+        mixer.diff(&scratch.mixed_state);
         let delta_p = mixer.get_error();
         let label = format!("iter-{}-post-mix", iter + 1);
         debug_print_atomic_multipoles_if_requested(
@@ -1718,73 +1727,73 @@ fn refresh_atomic_multipole_channels(
         .min(wfn.density.len())
         .min(wfn.dpat.len())
         .min(wfn.qpat.len());
-    let mut dpat_channels = Array3::zeros((3, nat, nspin.max(1)));
-    let mut qpat_channels = Array3::zeros((6, nat, nspin.max(1)));
+
+    for ispin in 0..wfn.dpat.len() {
+        if let Some(dst) = wfn.dpat.get_mut(ispin) {
+            dst.fill(0.0);
+        }
+        if let Some(dst) = wfn.qpat.get_mut(ispin) {
+            dst.fill(0.0);
+        }
+    }
 
     for ispin in 0..nspin {
         let Some(density) = wfn.density.get(ispin) else {
             continue;
         };
-        let dpat =
-            compute_mulliken_atomic_multipoles::<3>(density, dipole_integrals, &basis.ao2at, nat);
-        let qpat = compute_mulliken_atomic_multipoles::<6>(
-            density,
-            quadrupole_integrals,
-            &basis.ao2at,
-            nat,
-        );
-        for ic in 0..3 {
-            for iat in 0..nat {
-                dpat_channels[[ic, iat, ispin]] = dpat[[ic, iat]];
-            }
+        if let Some(dst) = wfn.dpat.get_mut(ispin) {
+            compute_mulliken_atomic_multipoles_into::<3>(
+                density,
+                dipole_integrals,
+                &basis.ao2at,
+                nat,
+                dst,
+            );
         }
-        for ic in 0..6 {
-            for iat in 0..nat {
-                qpat_channels[[ic, iat, ispin]] = qpat[[ic, iat]];
-            }
+        if let Some(dst) = wfn.qpat.get_mut(ispin) {
+            compute_mulliken_atomic_multipoles_into::<6>(
+                density,
+                quadrupole_integrals,
+                &basis.ao2at,
+                nat,
+                dst,
+            );
         }
     }
 
     if nspin == 2 {
-        updown_to_magnet_3(&mut dpat_channels);
-        updown_to_magnet_3(&mut qpat_channels);
-    }
-
-    for ispin in 0..wfn.dpat.len() {
-        if let Some(dst) = wfn.dpat.get_mut(ispin) {
-            dst.fill(0.0);
-            if ispin < dpat_channels.shape()[2] {
-                let ncomp = dst.nrows().min(dpat_channels.shape()[0]);
-                let ncopy = dst.ncols().min(dpat_channels.shape()[1]);
-                for ic in 0..ncomp {
-                    for iat in 0..ncopy {
-                        dst[[ic, iat]] = dpat_channels[[ic, iat, ispin]];
-                    }
-                }
-            }
+        if wfn.dpat.len() >= 2 {
+            let (first, rest) = wfn.dpat.split_at_mut(1);
+            collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
         }
-        if let Some(dst) = wfn.qpat.get_mut(ispin) {
-            dst.fill(0.0);
-            if ispin < qpat_channels.shape()[2] {
-                let ncomp = dst.nrows().min(qpat_channels.shape()[0]);
-                let ncopy = dst.ncols().min(qpat_channels.shape()[1]);
-                for ic in 0..ncomp {
-                    for iat in 0..ncopy {
-                        dst[[ic, iat]] = qpat_channels[[ic, iat, ispin]];
-                    }
-                }
-            }
+        if wfn.qpat.len() >= 2 {
+            let (first, rest) = wfn.qpat.split_at_mut(1);
+            collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
         }
     }
 }
 
-fn compute_mulliken_atomic_multipoles<const N: usize>(
+fn collapse_updown_atomic_tensor_pair(charge: &mut Array2<f64>, magnet: &mut Array2<f64>) {
+    let ncomp = charge.nrows().min(magnet.nrows());
+    let nat = charge.ncols().min(magnet.ncols());
+    for ic in 0..ncomp {
+        for iat in 0..nat {
+            let up = charge[[ic, iat]];
+            let down = magnet[[ic, iat]];
+            charge[[ic, iat]] = up + down;
+            magnet[[ic, iat]] = up - down;
+        }
+    }
+}
+
+fn compute_mulliken_atomic_multipoles_into<const N: usize>(
     density: &Array2<f64>,
     multipole_integrals: &[Array2<f64>; N],
     ao_to_atom: &[usize],
     nat: usize,
-) -> Array2<f64> {
-    let mut mpat = Array2::zeros((N, nat));
+    mpat: &mut Array2<f64>,
+) {
+    mpat.fill(0.0);
     let nao = density.nrows();
     if nao == 0
         || density.ncols() != nao
@@ -1792,7 +1801,7 @@ fn compute_mulliken_atomic_multipoles<const N: usize>(
             .iter()
             .any(|m| m.nrows() != nao || m.ncols() != nao)
     {
-        return mpat;
+        return;
     }
 
     let max_mu = nao.min(ao_to_atom.len());
@@ -1805,37 +1814,6 @@ fn compute_mulliken_atomic_multipoles<const N: usize>(
             let p = density[[nu, mu]];
             for ic in 0..N {
                 mpat[[ic, iat]] -= p * multipole_integrals[ic][[nu, mu]];
-            }
-        }
-    }
-
-    mpat
-}
-
-fn flatten_atomic_tensor(channel: Option<&Array2<f64>>, ncomp: usize, nat: usize) -> Array1<f64> {
-    let mut flat = Array1::zeros(ncomp * nat);
-    let Some(src) = channel else {
-        return flat;
-    };
-    let ncomp_eff = ncomp.min(src.nrows());
-    let nat_eff = nat.min(src.ncols());
-    for ic in 0..ncomp_eff {
-        for iat in 0..nat_eff {
-            flat[ic * nat + iat] = src[[ic, iat]];
-        }
-    }
-    flat
-}
-
-fn unflatten_atomic_tensor(flat: &Array1<f64>, ncomp: usize, nat: usize, dst: &mut Array2<f64>) {
-    let ncomp_eff = ncomp.min(dst.nrows());
-    let nat_eff = nat.min(dst.ncols());
-    let len = flat.len();
-    for ic in 0..ncomp_eff {
-        for iat in 0..nat_eff {
-            let idx = ic * nat + iat;
-            if idx < len {
-                dst[[ic, iat]] = flat[idx];
             }
         }
     }
@@ -1883,12 +1861,7 @@ fn mixer_dimension(basis: &BasisSet, nat: usize, info: PotentialInfo) -> usize {
     ndim
 }
 
-fn pack_mixed_state(
-    wfn: &Wavefunction,
-    basis: &BasisSet,
-    nat: usize,
-    info: PotentialInfo,
-) -> Array1<f64> {
+fn mixed_state_len(wfn: &Wavefunction, basis: &BasisSet, nat: usize, info: PotentialInfo) -> usize {
     let charge_dim = match info.charge {
         Resolution::AtomResolved => nat,
         Resolution::ShellResolved => basis.nsh(),
@@ -1906,7 +1879,35 @@ fn pack_mixed_state(
     };
     let per_spin = (charge_dim + dipole_dim + quadrupole_dim).max(1);
     let nspin = wfn.nspin.max(1);
-    let mut mixed = Array1::zeros(nspin * per_spin);
+    nspin * per_spin
+}
+
+fn pack_mixed_state_into(
+    mixed: &mut Array1<f64>,
+    wfn: &Wavefunction,
+    basis: &BasisSet,
+    nat: usize,
+    info: PotentialInfo,
+) {
+    let charge_dim = match info.charge {
+        Resolution::AtomResolved => nat,
+        Resolution::ShellResolved => basis.nsh(),
+        Resolution::NotUsed | Resolution::OrbitalResolved => 0,
+    };
+    let dipole_dim = if info.dipole == Resolution::AtomResolved {
+        3 * nat
+    } else {
+        0
+    };
+    let quadrupole_dim = if info.quadrupole == Resolution::AtomResolved {
+        6 * nat
+    } else {
+        0
+    };
+    let per_spin = (charge_dim + dipole_dim + quadrupole_dim).max(1);
+    let nspin = wfn.nspin.max(1);
+    debug_assert_eq!(mixed.len(), nspin * per_spin);
+    mixed.fill(0.0);
 
     for ispin in 0..nspin {
         let base = ispin * per_spin;
@@ -1934,21 +1935,41 @@ fn pack_mixed_state(
         }
 
         if dipole_dim > 0 {
-            let dflat = flatten_atomic_tensor(wfn.dpat.get(ispin), 3, nat);
-            for i in 0..dflat.len().min(dipole_dim) {
-                mixed[off + i] = dflat[i];
+            if let Some(dpat) = wfn.dpat.get(ispin) {
+                let ncomp = 3.min(dpat.nrows());
+                let nat_eff = nat.min(dpat.ncols());
+                for ic in 0..ncomp {
+                    for iat in 0..nat_eff {
+                        mixed[off + ic * nat + iat] = dpat[[ic, iat]];
+                    }
+                }
             }
             off += dipole_dim;
         }
 
         if quadrupole_dim > 0 {
-            let qflat = flatten_atomic_tensor(wfn.qpat.get(ispin), 6, nat);
-            for i in 0..qflat.len().min(quadrupole_dim) {
-                mixed[off + i] = qflat[i];
+            if let Some(qpat) = wfn.qpat.get(ispin) {
+                let ncomp = 6.min(qpat.nrows());
+                let nat_eff = nat.min(qpat.ncols());
+                for ic in 0..ncomp {
+                    for iat in 0..nat_eff {
+                        mixed[off + ic * nat + iat] = qpat[[ic, iat]];
+                    }
+                }
             }
         }
     }
+}
 
+#[cfg(test)]
+fn pack_mixed_state(
+    wfn: &Wavefunction,
+    basis: &BasisSet,
+    nat: usize,
+    info: PotentialInfo,
+) -> Array1<f64> {
+    let mut mixed = Array1::zeros(mixed_state_len(wfn, basis, nat, info));
+    pack_mixed_state_into(&mut mixed, wfn, basis, nat, info);
     mixed
 }
 
@@ -2017,12 +2038,17 @@ fn unpack_mixed_state(
         if let Some(d) = wfn.dpat.get_mut(ispin) {
             d.fill(0.0);
             if dipole_dim > 0 {
-                let mut dflat = Array1::zeros(dipole_dim);
-                let ncopy = dflat.len().min(mixed.len().saturating_sub(off));
-                for i in 0..ncopy {
-                    dflat[i] = mixed[off + i];
+                let ncomp = 3.min(d.nrows());
+                let nat_eff = nat.min(d.ncols());
+                let ncopy = mixed.len().saturating_sub(off);
+                for ic in 0..ncomp {
+                    for iat in 0..nat_eff {
+                        let idx = ic * nat + iat;
+                        if idx < ncopy {
+                            d[[ic, iat]] = mixed[off + idx];
+                        }
+                    }
                 }
-                unflatten_atomic_tensor(&dflat, 3, nat, d);
             }
         }
         off += dipole_dim;
@@ -2030,12 +2056,17 @@ fn unpack_mixed_state(
         if let Some(q) = wfn.qpat.get_mut(ispin) {
             q.fill(0.0);
             if quadrupole_dim > 0 {
-                let mut qflat = Array1::zeros(quadrupole_dim);
-                let ncopy = qflat.len().min(mixed.len().saturating_sub(off));
-                for i in 0..ncopy {
-                    qflat[i] = mixed[off + i];
+                let ncomp = 6.min(q.nrows());
+                let nat_eff = nat.min(q.ncols());
+                let ncopy = mixed.len().saturating_sub(off);
+                for ic in 0..ncomp {
+                    for iat in 0..nat_eff {
+                        let idx = ic * nat + iat;
+                        if idx < ncopy {
+                            q[[ic, iat]] = mixed[off + idx];
+                        }
+                    }
                 }
-                unflatten_atomic_tensor(&qflat, 6, nat, q);
             }
         }
     }
@@ -2761,11 +2792,11 @@ fn build_fock_matrix(
     let mut fock = h0.clone();
 
     // 2. Add density-dependent potential shifts in Fortran add_pot_to_h1 form.
-    let potential = build_scc_potential(hamiltonian, wfn, structure, basis, None);
+    let mut potential = build_scc_potential(hamiltonian, wfn, structure, basis, None);
     apply_density_dependent_potential(
         &mut fock,
         overlap,
-        &potential,
+        &mut potential,
         basis,
         structure,
         Some(&integrals.dipole),
@@ -3029,18 +3060,17 @@ fn apply_shell_scaling(
 fn apply_density_dependent_potential(
     fock: &mut Array2<f64>,
     overlap: &Array2<f64>,
-    potential: &Potential,
+    potential: &mut Potential,
     basis: &BasisSet,
     structure: &Structure,
     dipole_integrals: Option<&[Array2<f64>; 3]>,
     quadrupole_integrals: Option<&[Array2<f64>; 6]>,
 ) {
-    let mut prepared = potential.clone();
-    prepare_potential_for_fock(&mut prepared, basis, structure);
+    prepare_potential_for_fock(potential, basis, structure);
     apply_prepared_density_dependent_potential(
         fock,
         overlap,
-        &prepared,
+        potential,
         basis,
         0,
         dipole_integrals,
@@ -3153,7 +3183,7 @@ fn apply_coulomb_potential(
     for (iat, val) in potential.iter().enumerate().take(structure.natoms) {
         pot.vat[[iat, 0]] = *val;
     }
-    apply_density_dependent_potential(fock, overlap, &pot, basis, structure, None, None);
+    apply_density_dependent_potential(fock, overlap, &mut pot, basis, structure, None, None);
 }
 
 /// Compute SCF energy matching Fortran decomposition:
@@ -4223,7 +4253,7 @@ mod tests {
         pot.vsh[[ish, 0]] = 0.4;
 
         apply_density_dependent_potential(
-            &mut fock, &overlap, &pot, &basis, &structure, None, None,
+            &mut fock, &overlap, &mut pot, &basis, &structure, None, None,
         );
 
         let iao = basis.iao_sh[ish];
@@ -4294,7 +4324,7 @@ mod tests {
         apply_density_dependent_potential(
             &mut fock,
             &overlap,
-            &pot,
+            &mut pot,
             &basis,
             &structure,
             Some(&dip),
