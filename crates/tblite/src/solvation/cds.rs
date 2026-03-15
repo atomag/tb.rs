@@ -515,8 +515,23 @@ fn parse_parameter_block(src: &str, symbol: &str) -> Result<CdsParameterSet> {
         .unwrap_or(tail.len());
     let block = &tail[..end];
 
-    let mut cleaned = String::with_capacity(block.len());
-    for ch in block.chars() {
+    let ctor = block.find("cds_parameter").ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "Missing cds_parameter constructor in block {}",
+            symbol
+        ))
+    })?;
+    let args = &block[ctor..];
+    let open = args.find('(').ok_or_else(|| {
+        Error::InvalidInput(format!("Missing opening parenthesis in block {}", symbol))
+    })?;
+    let close = args.rfind(')').ok_or_else(|| {
+        Error::InvalidInput(format!("Missing closing parenthesis in block {}", symbol))
+    })?;
+    let values_src = &args[open + 1..close];
+
+    let mut cleaned = String::with_capacity(values_src.len());
+    for ch in values_src.chars() {
         let keep = ch.is_ascii_digit() || matches!(ch, '.' | '-' | '+' | 'e' | 'E');
         if keep {
             cleaned.push(ch);
@@ -941,6 +956,20 @@ mod tests {
         let alpb = CdsModel::from_reference(Solvent::water(), MethodFamily::Gfn2, true).unwrap();
         let gbsa = CdsModel::from_reference(Solvent::water(), MethodFamily::Gfn2, false).unwrap();
         assert_ne!(alpb.parameters.tension, gbsa.parameters.tension);
+    }
+
+    #[test]
+    fn test_cds_reference_loader_matches_gfn2_alpb_water_parameters() {
+        let model = CdsModel::from_reference(Solvent::water(), MethodFamily::Gfn2, true).unwrap();
+        assert!((model.parameters.probe_radius - 1.13409020).abs() < 1.0e-10);
+        assert!((model.parameters.tension[0] - (-0.08533368e-5)).abs() < 1.0e-12);
+        assert!((model.parameters.tension[6] - (-3.24932941e-5)).abs() < 1.0e-12);
+        assert!(
+            (model.parameters.hbond[0] - (-KCAL_TO_AU * 8.09964704f64.powi(2))).abs() < 1.0e-12
+        );
+        assert!(
+            (model.parameters.hbond[6] - (-KCAL_TO_AU * 1.80633279f64.powi(2))).abs() < 1.0e-12
+        );
     }
 
     #[test]

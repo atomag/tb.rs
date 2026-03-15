@@ -9,7 +9,8 @@ use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
 
-use super::born::BornParameters;
+use super::born::{BornParameters, RadiusSource};
+use super::data::{get_vdw_rad_cosmo, get_vdw_rad_d3};
 
 /// Derivatives of Born radii
 ///
@@ -271,7 +272,10 @@ pub fn calculate_born_radii_derivatives(
     let atomic_radii: Vec<Real> = structure
         .elements
         .iter()
-        .map(|element| element.vdw_radius() * born_params.radius_scaling)
+        .map(|element| match born_params.radius_source {
+            RadiusSource::Cosmo => get_vdw_rad_cosmo(element.atomic_number() as usize),
+            RadiusSource::D3 => get_vdw_rad_d3(element.atomic_number() as usize),
+        })
         .collect();
 
     // Initialize derivatives

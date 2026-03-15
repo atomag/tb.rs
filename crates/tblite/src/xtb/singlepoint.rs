@@ -1300,6 +1300,7 @@ mod runtime_guard_tests {
         wfn.focc[1][0] = 1.0;
         wfn.emo[0][0] = 1.0;
         wfn.emo[1][0] = 1.0;
+        wfn.update_energy_weighted_density();
 
         let potential = zero_final_potential(&structure, &calc, &wfn).unwrap();
         let (pmat, xmat, pot) =

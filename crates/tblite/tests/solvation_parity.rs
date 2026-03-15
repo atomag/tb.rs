@@ -162,12 +162,12 @@ fn build_nonparametrized_electrostatic_model(
 
     match fixture.solvation_kind.as_str() {
         "alpb" => {
-            params.kernel = BornKernel::P16;
+            params.kernel = BornKernel::Still;
             params.use_alpb_correction = true;
             Some(AlpbModel::with_parameters(params))
         }
         "gbsa" => {
-            params.kernel = BornKernel::Still;
+            params.kernel = BornKernel::P16;
             params.use_alpb_correction = false;
             Some(AlpbModel::with_parameters(params))
         }
@@ -449,7 +449,7 @@ fn test_electrostatic_only_builders_match_fortran_gbe_gb_defaults() {
     };
 
     let alpb_model = build_nonparametrized_electrostatic_model(&alpb_fixture).unwrap();
-    assert_eq!(alpb_model.kernel, BornKernel::P16);
+    assert_eq!(alpb_model.kernel, BornKernel::Still);
     assert!(alpb_model.parameters.use_alpb_correction);
     assert_eq!(alpb_model.parameters.radius_source, RadiusSource::Cosmo);
     assert!((alpb_model.parameters.born_scaling - 1.0).abs() < 1.0e-12);
@@ -462,7 +462,7 @@ fn test_electrostatic_only_builders_match_fortran_gbe_gb_defaults() {
     assert!(alpb_model.born_parameters.descreening.is_none());
 
     let gbsa_model = build_nonparametrized_electrostatic_model(&gbsa_fixture).unwrap();
-    assert_eq!(gbsa_model.kernel, BornKernel::Still);
+    assert_eq!(gbsa_model.kernel, BornKernel::P16);
     assert!(!gbsa_model.parameters.use_alpb_correction);
     assert_eq!(gbsa_model.parameters.radius_source, RadiusSource::Cosmo);
     assert!((gbsa_model.parameters.born_scaling - 1.0).abs() < 1.0e-12);

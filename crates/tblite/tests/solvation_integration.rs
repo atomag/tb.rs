@@ -20,8 +20,8 @@ use ndarray::{Array1, Array2};
 use std::time::Instant;
 
 use tblite::solvation::{
-    AlpbModel, AlpbParameters, CdsModel, Cm5Correction, CpcmModel, SolvationModel,
-    SolvationModelType, SolvationState, Solvent,
+    AlpbModel, CdsModel, Cm5Correction, CpcmModel, SolvationModel, SolvationModelType,
+    SolvationState, Solvent,
 };
 
 const CHARGE_TOLERANCE: Real = 1e-6;
@@ -493,28 +493,6 @@ fn test_solvent_dielectric_scaling() {
         (actual_ratio / expected_ratio).abs() < 2.0,
         "Energy scaling should follow dielectric"
     );
-}
-
-#[test]
-fn test_solvent_probe_radius() {
-    let structure = create_methanol();
-    let charges = Array1::from_vec(vec![0.0, 0.1, 0.1, 0.1, -0.6, 0.3]);
-
-    let model_default = AlpbModel::with_parameters(AlpbParameters {
-        solvent: Solvent::water(),
-        probe_radius: 1.4,
-        ..Default::default()
-    });
-    let result_default = model_default.calculate(&structure, &charges);
-    assert!(result_default.is_ok());
-
-    let model_large = AlpbModel::with_parameters(AlpbParameters {
-        solvent: Solvent::water(),
-        probe_radius: 2.0,
-        ..Default::default()
-    });
-    let result_large = model_large.calculate(&structure, &charges);
-    assert!(result_large.is_ok());
 }
 
 #[test]

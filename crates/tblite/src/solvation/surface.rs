@@ -14,14 +14,16 @@ use super::lebedev::{list_bisection, LebedevGrid, LebedevOrder};
 use super::Solvent;
 use crate::adjlist::AdjacencyList;
 
+const BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
+
 /// Tolerance for surface area calculations
 const TOLSESP: Real = 1.0e-6;
 
 /// Default offset for surface integration cutoff (in a.u.)
-const DEFAULT_OFFSET: Real = 2.0; // 2.0 * aatoau, but aatoau is 1.0 in our units
+const DEFAULT_OFFSET: Real = 2.0 * BOHR_PER_ANGSTROM;
 
 /// Default smoothing parameter (in a.u.)
-const DEFAULT_SMOOTHING: Real = 0.3; // 0.3 * aatoau
+const DEFAULT_SMOOTHING: Real = 0.3 * BOHR_PER_ANGSTROM;
 
 /// Surface integrator for solvent accessible surface area
 #[derive(Debug, Clone)]
@@ -156,8 +158,10 @@ impl SurfaceIntegrator {
         let natoms = structure.natoms;
         let mut surface = Array1::zeros(natoms);
 
-        // Create adjacency list
-        let list = AdjacencyList::from_structure(structure, self.srcut);
+        let trans = Array2::zeros((3, 1));
+        let list = AdjacencyList::from_structure_with_cartesian_translations(
+            structure, &trans, self.srcut, true,
+        );
 
         // Compute surface
         self.compute_surface(structure, &list, &mut surface);
@@ -175,7 +179,10 @@ impl SurfaceIntegrator {
         structure: &Structure,
     ) -> Result<(Array1<Real>, Array3<Real>)> {
         let natoms = structure.natoms;
-        let list = AdjacencyList::from_structure(structure, self.srcut);
+        let trans = Array2::zeros((3, 1));
+        let list = AdjacencyList::from_structure_with_cartesian_translations(
+            structure, &trans, self.srcut, true,
+        );
         let mut surface = Array1::zeros(natoms);
         let mut dsdr = Array3::zeros((3, natoms, natoms));
         self.compute_numsa(structure, &list, &mut surface, &mut dsdr);
@@ -194,8 +201,10 @@ impl SurfaceIntegrator {
         let mut surface = Array1::zeros(natoms);
         let mut dsdr = Array3::zeros((3, natoms, natoms));
 
-        // Create adjacency list
-        let list = AdjacencyList::from_structure(structure, self.srcut);
+        let trans = Array2::zeros((3, 1));
+        let list = AdjacencyList::from_structure_with_cartesian_translations(
+            structure, &trans, self.srcut, true,
+        );
 
         // Compute surface and gradients
         self.compute_numsa(structure, &list, &mut surface, &mut dsdr);

@@ -322,15 +322,15 @@ mod tests {
         let result = canonical_orthogonalization(&s, 1e-10).unwrap();
 
         // Test with some coefficient matrix
-        let coeffs = Array2::from_shape_vec((3, 2), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+        let coeffs = Array2::from_shape_vec((2, 3), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
 
         // Transform and then inverse transform
         let transformed = result.transform_coeffs(&coeffs);
         let restored = result.inverse_transform(&transformed);
 
         // Should get back the original coefficients
-        for i in 0..3 {
-            for j in 0..2 {
+        for i in 0..2 {
+            for j in 0..3 {
                 assert!((restored[[i, j]] - coeffs[[i, j]]).abs() < 1e-10);
             }
         }
