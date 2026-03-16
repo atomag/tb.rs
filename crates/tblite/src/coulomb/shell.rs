@@ -1,14 +1,7 @@
-use std::f64::consts::PI;
-use std::mem::size_of;
-use std::panic::{catch_unwind, AssertUnwindSafe};
-
-use cubecl::client::ComputeClient;
-use cubecl::ir::{features::TypeUsage, ElemType, FloatKind};
-use cubecl::prelude::*;
-use cubecl::server::Handle;
 use mctc::io::Structure;
 use nalgebra::Matrix3;
 use ndarray::{s, Array1, Array2, Array3, ArrayViewMut1};
+use std::f64::consts::PI;
 
 use crate::basis::BasisSet;
 use crate::coulomb::effective::EffectiveCoulomb;
@@ -18,170 +11,9 @@ use crate::wignerseitz::WignerSeitzCell;
 
 const EWD_TOL: f64 = 1.490_116_119_384_765_6e-8;
 
-#[cfg(all(
-    feature = "cubecl-runtime-cpu",
-    any(feature = "cubecl-runtime-cuda", feature = "cubecl-runtime-wgpu")
-))]
-compile_error!(
-    "select exactly one CubeCL runtime feature for tblite: cubecl-runtime-cpu, cubecl-runtime-cuda, or cubecl-runtime-wgpu"
-);
-#[cfg(all(feature = "cubecl-runtime-cuda", feature = "cubecl-runtime-wgpu"))]
-compile_error!(
-    "select exactly one CubeCL runtime feature for tblite: cubecl-runtime-cpu, cubecl-runtime-cuda, or cubecl-runtime-wgpu"
-);
-#[cfg(not(any(
-    feature = "cubecl-runtime-cpu",
-    feature = "cubecl-runtime-cuda",
-    feature = "cubecl-runtime-wgpu"
-)))]
-compile_error!(
-    "tblite requires one CubeCL runtime feature: cubecl-runtime-cpu, cubecl-runtime-cuda, or cubecl-runtime-wgpu"
-);
-
-#[cfg(feature = "cubecl-runtime-cpu")]
-type ActiveRuntime = cubecl_cpu::CpuRuntime;
-#[cfg(feature = "cubecl-runtime-cpu")]
-type ActiveDevice = cubecl_cpu::CpuDevice;
-#[cfg(feature = "cubecl-runtime-cuda")]
-type ActiveRuntime = cubecl_cuda::CudaRuntime;
-#[cfg(feature = "cubecl-runtime-cuda")]
-type ActiveDevice = cubecl_cuda::CudaDevice;
-#[cfg(feature = "cubecl-runtime-wgpu")]
-type ActiveRuntime = cubecl_wgpu::WgpuRuntime;
-#[cfg(feature = "cubecl-runtime-wgpu")]
-type ActiveDevice = cubecl_wgpu::WgpuDevice;
-
-#[cube(launch_unchecked)]
-fn shell_symv_kernel(
-    matrix: &Array<f64>,
-    vector: &Array<f64>,
-    output: &mut Array<f64>,
-    #[comptime] n: usize,
-) {
-    let row = UNIT_POS as usize;
-    if row < n {
-        let mut sum = 0.0;
-        let row_offset = row * n;
-        for col in 0..n {
-            sum += matrix[row_offset + col] * vector[col];
-        }
-        output[row] = sum;
-    }
-}
-
-struct ShellCubeRuntime {
-    client: ComputeClient<ActiveRuntime>,
-    matrix_handle: Handle,
-    n: usize,
-}
-
-impl ShellCubeRuntime {
-    fn new(amat: &Array2<f64>) -> crate::error::Result<Self> {
-        let n = amat.nrows().min(amat.ncols());
-        let matrix = amat.as_slice_memory_order().ok_or_else(|| {
-            Error::Shape(ndarray::ShapeError::from_kind(
-                ndarray::ErrorKind::IncompatibleShape,
-            ))
-        })?;
-        let client = default_client()?;
-        if !client
-            .properties()
-            .supports_type(ElemType::Float(FloatKind::F64))
-            || !f64::supported_uses(&client).contains(TypeUsage::Arithmetic)
-        {
-            return Err(Error::External(
-                "selected CubeCL runtime does not support f64 arithmetic for shell Coulomb"
-                    .to_string(),
-            ));
-        }
-
-        let matrix_handle = client.create_from_slice(f64::as_bytes(matrix));
-        Ok(Self {
-            client,
-            matrix_handle,
-            n,
-        })
-    }
-
-    fn symv_into(&self, vector: &[f64], output: &mut Array1<f64>) -> crate::error::Result<()> {
-        if vector.len() < self.n {
-            return Err(Error::InvalidInput(format!(
-                "shell charge length {} is smaller than shell matrix dimension {}",
-                vector.len(),
-                self.n
-            )));
-        }
-        if self.n == 0 {
-            output.fill(0.0);
-            return Ok(());
-        }
-        if output.len() < self.n {
-            return Err(Error::InvalidInput(format!(
-                "shell output length {} is smaller than shell matrix dimension {}",
-                output.len(),
-                self.n
-            )));
-        }
-
-        let vec_handle = self
-            .client
-            .create_from_slice(f64::as_bytes(&vector[..self.n]));
-        let out_handle = self.client.empty(self.n * size_of::<f64>());
-        let cube_dim = CubeDim::new_1d(64);
-        let cube_count = cubecl::calculate_cube_count_elemwise(&self.client, self.n, cube_dim);
-        unsafe {
-            shell_symv_kernel::launch_unchecked::<ActiveRuntime>(
-                &self.client,
-                cube_count,
-                cube_dim,
-                ArrayArg::from_raw_parts::<f64>(&self.matrix_handle, self.n * self.n, 1),
-                ArrayArg::from_raw_parts::<f64>(&vec_handle, self.n, 1),
-                ArrayArg::from_raw_parts::<f64>(&out_handle, self.n, 1),
-                self.n,
-            )
-            .map_err(|err| Error::External(format!("CubeCL shell symv launch failed: {err:?}")))?;
-        }
-        let bytes = self.client.read_one(out_handle);
-        let values = f64::from_bytes(&bytes);
-        for (dst, src) in output.iter_mut().take(self.n).zip(values.iter()) {
-            *dst = *src;
-        }
-        if output.len() > self.n {
-            output.slice_mut(s![self.n..]).fill(0.0);
-        }
-        Ok(())
-    }
-}
-
-fn default_client() -> crate::error::Result<ComputeClient<ActiveRuntime>> {
-    let init = catch_unwind(AssertUnwindSafe(|| {
-        let device = default_device();
-        ActiveRuntime::client(&device)
-    }));
-    init.map_err(|_| {
-        Error::External("failed to initialize CubeCL runtime for shell Coulomb".to_string())
-    })
-}
-
-fn default_device() -> ActiveDevice {
-    #[cfg(feature = "cubecl-runtime-cpu")]
-    {
-        ActiveDevice::default()
-    }
-    #[cfg(feature = "cubecl-runtime-cuda")]
-    {
-        ActiveDevice::new(0)
-    }
-    #[cfg(feature = "cubecl-runtime-wgpu")]
-    {
-        ActiveDevice::DefaultDevice
-    }
-}
-
 /// Shared shell-resolved Coulomb cache for the SCF effective Coulomb path.
 pub struct ShellCoulombCache {
     amat: Array2<f64>,
-    runtime: ShellCubeRuntime,
     work_qsh: Vec<f64>,
     work_vsh: Array1<f64>,
     work_n: usize,
@@ -195,11 +27,9 @@ impl ShellCoulombCache {
         basis: &BasisSet,
     ) -> crate::error::Result<Self> {
         let amat = build_shell_coulomb_matrix(model, structure, basis)?;
-        let runtime = ShellCubeRuntime::new(&amat)?;
         let dim = amat.nrows().min(amat.ncols());
         Ok(Self {
             amat,
-            runtime,
             work_qsh: vec![0.0; dim],
             work_vsh: Array1::zeros(dim),
             work_n: 0,
@@ -235,11 +65,19 @@ impl ShellCoulombCache {
             return Ok(());
         }
 
-        self.runtime.symv_into(
-            qsh.as_slice()
-                .ok_or_else(|| Error::External("qsh array is not contiguous".to_string()))?,
-            &mut self.work_vsh,
-        )?;
+        let qsh_slice = qsh
+            .as_slice()
+            .ok_or_else(|| Error::External("qsh array is not contiguous".to_string()))?;
+        for ish in 0..n {
+            let mut value = 0.0;
+            for jsh in 0..n {
+                value += self.amat[[ish, jsh]] * qsh_slice[jsh];
+            }
+            self.work_vsh[ish] = value;
+        }
+        if self.work_vsh.len() > n {
+            self.work_vsh.slice_mut(s![n..]).fill(0.0);
+        }
         self.work_qsh[..n]
             .iter_mut()
             .zip(qsh.iter().take(n))
