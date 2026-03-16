@@ -6,6 +6,7 @@ use crate::basis::BasisSet;
 use crate::calculator::Calculator;
 use crate::container::ContainerCache;
 use crate::context::Context;
+use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::coulomb::{shell_coulomb_gradient_sigma, Multipole, ThirdOrderInteraction};
 use crate::error::{Error, Result};
 use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
@@ -24,6 +25,8 @@ use crate::xtb::h0::{
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
+use std::borrow::Cow;
+use std::time::{Duration, Instant};
 
 /// Perform a single-point energy calculation
 ///
@@ -456,6 +459,59 @@ struct ClassicalPrescfResult {
     sigma: Option<Array2<Real>>,
 }
 
+#[derive(Debug, Default)]
+struct FinalDerivativeScratch {
+    multipole_input: MultipoleInputScratch,
+}
+
+#[derive(Debug, Default, Clone)]
+struct FinalDerivativeTimingSummary {
+    total_time: Duration,
+    shell_coulomb_time: Duration,
+    multipole_coulomb_time: Duration,
+    dispersion_time: Duration,
+    interactions_time: Duration,
+    hamiltonian_time: Duration,
+    cn_chain_time: Duration,
+}
+
+impl FinalDerivativeTimingSummary {
+    fn from_env() -> Option<Self> {
+        std::env::var_os("CTB_DEBUG_FINAL_DERIV_TIMING").map(|_| Self::default())
+    }
+
+    fn emit(&self) {
+        eprintln!(
+            "DBG_FINAL_DERIV_TIMING total_ms={:.3}",
+            1_000.0 * self.total_time.as_secs_f64()
+        );
+        eprintln!(
+            "DBG_FINAL_DERIV_BUCKET name=shell_coulomb total_ms={:.3}",
+            1_000.0 * self.shell_coulomb_time.as_secs_f64()
+        );
+        eprintln!(
+            "DBG_FINAL_DERIV_BUCKET name=multipole_coulomb total_ms={:.3}",
+            1_000.0 * self.multipole_coulomb_time.as_secs_f64()
+        );
+        eprintln!(
+            "DBG_FINAL_DERIV_BUCKET name=dispersion total_ms={:.3}",
+            1_000.0 * self.dispersion_time.as_secs_f64()
+        );
+        eprintln!(
+            "DBG_FINAL_DERIV_BUCKET name=interactions total_ms={:.3}",
+            1_000.0 * self.interactions_time.as_secs_f64()
+        );
+        eprintln!(
+            "DBG_FINAL_DERIV_BUCKET name=hamiltonian total_ms={:.3}",
+            1_000.0 * self.hamiltonian_time.as_secs_f64()
+        );
+        eprintln!(
+            "DBG_FINAL_DERIV_BUCKET name=cn_chain total_ms={:.3}",
+            1_000.0 * self.cn_chain_time.as_secs_f64()
+        );
+    }
+}
+
 struct SinglepointRuntime {
     cn: Option<Vec<Real>>,
     coord: Option<CoordinationDerivatives>,
@@ -468,6 +524,7 @@ struct SinglepointRuntime {
     classical_prescf: Option<ClassicalPrescfResult>,
     dispersion_cache: ContainerCache,
     interaction_cache: ContainerCache,
+    final_derivative_scratch: FinalDerivativeScratch,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -572,6 +629,7 @@ fn build_singlepoint_runtime(
         classical_prescf: None,
         dispersion_cache: ContainerCache::new(),
         interaction_cache: ContainerCache::new(),
+        final_derivative_scratch: FinalDerivativeScratch::default(),
     })
 }
 
@@ -597,15 +655,16 @@ fn prepare_classical_prescf(
                 Array2::zeros((3, 3)),
             )
         };
-        calc.dispersion.update(mol, &mut runtime.dispersion_cache)?;
-        let dispersion_energy =
+        let (dispersion_energy, dispersion_grad, dispersion_sigma) = if compute_derivatives {
             calc.dispersion
-                .get_engrad_nonsc(&ctx, mol, &mut runtime.dispersion_cache)?;
-        let (dispersion_grad, dispersion_sigma) = if compute_derivatives {
-            calc.dispersion
-                .get_engrad_nonsc_sigma(&ctx, mol, &mut runtime.dispersion_cache)?
+                .get_engrad_nonsc_full(&ctx, mol, &mut runtime.dispersion_cache)?
         } else {
-            (Array2::zeros((mol.natoms, 3)), Array2::zeros((3, 3)))
+            (
+                calc.dispersion
+                    .get_engrad_nonsc(&ctx, mol, &mut runtime.dispersion_cache)?,
+                Array2::zeros((mol.natoms, 3)),
+                Array2::zeros((3, 3)),
+            )
         };
 
         let mut total_energy = repulsion_energy + dispersion_energy;
@@ -695,6 +754,8 @@ fn compute_final_derivatives(
     let mut gradient = ndarray::Array2::<Real>::zeros((mol.natoms, 3));
     let mut sigma = ndarray::Array2::<Real>::zeros((3, 3));
     let ctx = Context::default();
+    let mut timing = FinalDerivativeTimingSummary::from_env();
+    let total_started = timing.as_ref().map(|_| Instant::now());
     {
         let classical = ensure_classical_prescf(mol, xtb_calc, true, runtime)?;
         if let Some(classical_grad) = classical.gradient.as_ref() {
@@ -714,8 +775,12 @@ fn compute_final_derivatives(
     debug_print_sigma_snapshot("classical_total", &sigma);
 
     if xtb_calc.h0.is_gfn2() && !wfn.qsh.is_empty() {
+        let shell_started = timing.as_ref().map(|_| Instant::now());
         let (coulomb_grad, coulomb_sigma) =
             shell_coulomb_gradient_sigma(&xtb_calc.coulomb, mol, &xtb_calc.basis, wfn)?;
+        if let (Some(stats), Some(started)) = (timing.as_mut(), shell_started) {
+            stats.shell_coulomb_time += started.elapsed();
+        }
         gradient += &coulomb_grad;
         sigma += &coulomb_sigma;
         debug_print_gradient_snapshot("after_shell_coulomb", &gradient);
@@ -723,26 +788,35 @@ fn compute_final_derivatives(
         if let (Some(charges), Some(coord)) = (wfn.qat.first(), coord.as_ref()) {
             let nat = mol.natoms.min(charges.len());
             if nat > 0 {
-                let dipoles = gather_atomic_dipoles_fortran(wfn, nat, 0);
-                let quadrupoles = gather_atomic_quadrupoles_fortran(wfn, nat, 0);
+                let multipole_started = timing.as_ref().map(|_| Instant::now());
                 let model = runtime.multipole.as_ref().ok_or_else(|| {
                     Error::InvalidInput("missing cached GFN2 multipole runtime".to_string())
                 })?;
-                let (mp_grad, mp_sigma) = model.gradient_sigma(
-                    mol,
-                    charges.as_slice().unwrap_or(&[]),
-                    &dipoles,
-                    &quadrupoles,
-                    Some(&coord.dcndr),
-                    Some(&coord.dcnd_l),
-                )?;
-                gradient += &mp_grad;
-                sigma += &mp_sigma;
-                debug_print_gradient_snapshot("after_multipole_coulomb", &gradient);
-                debug_print_sigma_snapshot("after_multipole_coulomb", &sigma);
+                if let Some(inputs) = runtime
+                    .final_derivative_scratch
+                    .multipole_input
+                    .prepare(wfn, nat, 0)
+                {
+                    let (mp_grad, mp_sigma) = model.gradient_sigma(
+                        mol,
+                        inputs.charges.as_ref(),
+                        inputs.dipoles,
+                        inputs.quadrupoles_fortran,
+                        Some(&coord.dcndr),
+                        Some(&coord.dcnd_l),
+                    )?;
+                    if let (Some(stats), Some(started)) = (timing.as_mut(), multipole_started) {
+                        stats.multipole_coulomb_time += started.elapsed();
+                    }
+                    gradient += &mp_grad;
+                    sigma += &mp_sigma;
+                    debug_print_gradient_snapshot("after_multipole_coulomb", &gradient);
+                    debug_print_sigma_snapshot("after_multipole_coulomb", &sigma);
+                }
             }
         }
     } else if let Some(charges) = wfn.qat.first() {
+        let shell_started = timing.as_ref().map(|_| Instant::now());
         if charges.len() == mol.natoms {
             let coulomb_grad = xtb_calc
                 .coulomb
@@ -756,19 +830,27 @@ fn compute_final_derivatives(
                 .coulomb
                 .calculate_sigma(charges.as_slice().unwrap_or(&[]), &mol.positions);
         }
+        if let (Some(stats), Some(started)) = (timing.as_mut(), shell_started) {
+            stats.shell_coulomb_time += started.elapsed();
+        }
     }
     debug_print_gradient_snapshot("after_coulomb", &gradient);
     debug_print_sigma_snapshot("after_coulomb", &sigma);
 
+    let dispersion_started = timing.as_ref().map(|_| Instant::now());
     let (disp_grad, disp_sigma) =
         xtb_calc
             .dispersion
             .get_gradient_sigma(&ctx, mol, &mut runtime.dispersion_cache, wfn)?;
+    if let (Some(stats), Some(started)) = (timing.as_mut(), dispersion_started) {
+        stats.dispersion_time += started.elapsed();
+    }
     gradient += &disp_grad;
     sigma += &disp_sigma;
     debug_print_gradient_snapshot("after_dispersion", &gradient);
     debug_print_sigma_snapshot("after_dispersion", &sigma);
 
+    let interactions_started = timing.as_ref().map(|_| Instant::now());
     xtb_calc.interactions.get_gradient(
         &ctx,
         mol,
@@ -777,6 +859,9 @@ fn compute_final_derivatives(
         &mut gradient,
         &mut sigma,
     )?;
+    if let (Some(stats), Some(started)) = (timing.as_mut(), interactions_started) {
+        stats.interactions_time += started.elapsed();
+    }
     debug_print_gradient_snapshot("after_interactions", &gradient);
     debug_print_sigma_snapshot("after_interactions", &sigma);
 
@@ -787,15 +872,19 @@ fn compute_final_derivatives(
         || wfn.xmat.iter().any(|x| x.iter().any(|&v| v.abs() > 1e-10));
 
     if has_proper_wfn {
-        let (pmat_cm, xmat_cm, potential_cm) =
-            build_h0_derivative_inputs(mol, &xtb_calc.basis, wfn, final_potential);
+        let hamiltonian_started = timing.as_ref().map(|_| Instant::now());
+        let h0_inputs = build_h0_derivative_inputs(mol, &xtb_calc.basis, wfn, final_potential);
         let shell_selfenergy = runtime.shell_selfenergy.as_deref().ok_or_else(|| {
             Error::InvalidInput("missing cached shell selfenergy runtime".to_string())
         })?;
         let dsedcn = runtime.dsedcn.as_deref().ok_or_else(|| {
             Error::InvalidInput("missing cached shell selfenergy derivative runtime".to_string())
         })?;
-        debug_print_h0_density_inputs_if_requested(&pmat_cm, &xmat_cm, &potential_cm);
+        debug_print_h0_density_inputs_if_requested(
+            h0_inputs.charge_density.as_ref(),
+            h0_inputs.charge_xmat.as_ref(),
+            h0_inputs.potential.as_ref(),
+        );
         let deriv_context = runtime.derivative_context.as_ref().ok_or_else(|| {
             Error::InvalidInput("missing cached Hamiltonian derivative context".to_string())
         })?;
@@ -804,25 +893,33 @@ fn compute_final_derivatives(
             mol,
             deriv_context,
             &xtb_calc.basis,
-            &pmat_cm,
-            &xmat_cm,
-            &potential_cm,
+            h0_inputs.charge_density.as_ref(),
+            h0_inputs.magnet_density.as_ref(),
+            h0_inputs.charge_xmat.as_ref(),
+            h0_inputs.potential.as_ref(),
             shell_selfenergy,
             dsedcn,
         )?;
 
         gradient += &hamil_grad_result.gradient;
         sigma += &hamil_grad_result.sigma;
+        if let (Some(stats), Some(started)) = (timing.as_mut(), hamiltonian_started) {
+            stats.hamiltonian_time += started.elapsed();
+        }
         debug_print_gradient_snapshot("after_hamiltonian", &gradient);
         debug_print_sigma_snapshot("after_hamiltonian", &sigma);
 
         if let Some(coord_data) = coord.as_ref() {
+            let cn_chain_started = timing.as_ref().map(|_| Instant::now());
             apply_cn_chain_rule(
                 &mut gradient,
                 &mut sigma,
                 coord_data,
                 &hamil_grad_result.d_edcn,
             );
+            if let (Some(stats), Some(started)) = (timing.as_mut(), cn_chain_started) {
+                stats.cn_chain_time += started.elapsed();
+            }
             debug_print_gradient_snapshot("after_cn_chain", &gradient);
             debug_print_sigma_snapshot("after_cn_chain", &sigma);
         }
@@ -830,6 +927,11 @@ fn compute_final_derivatives(
 
     debug_print_gradient_snapshot("final_total", &gradient);
     debug_print_sigma_snapshot("final_total", &sigma);
+
+    if let (Some(stats), Some(started)) = (timing.as_mut(), total_started) {
+        stats.total_time = started.elapsed();
+        stats.emit();
+    }
 
     Ok(FinalDerivativeResult { gradient, sigma })
 }
@@ -888,30 +990,42 @@ fn compute_coordination_derivatives(
     }
 }
 
-fn updown_channels_to_charge_magnet(channels: &mut [Array2<Real>]) {
-    if channels.len() != 2 {
-        return;
-    }
-    for row in 0..channels[0].nrows() {
-        for col in 0..channels[0].ncols() {
-            let up = channels[0][[row, col]];
-            let down = channels[1][[row, col]];
-            channels[0][[row, col]] = up + down;
-            channels[1][[row, col]] = up - down;
-        }
-    }
+pub(crate) struct H0DerivativeInputs<'a> {
+    pub(crate) charge_density: Cow<'a, Array2<Real>>,
+    pub(crate) magnet_density: Option<Array2<Real>>,
+    pub(crate) charge_xmat: Cow<'a, Array2<Real>>,
+    pub(crate) potential: Cow<'a, Potential>,
 }
 
-fn resize_potential_channels(
+fn build_charge_density(alpha: &Array2<Real>, beta: &Array2<Real>) -> Array2<Real> {
+    alpha + beta
+}
+
+fn build_magnet_density(alpha: &Array2<Real>, beta: &Array2<Real>) -> Array2<Real> {
+    alpha - beta
+}
+
+fn resize_potential_channels<'a>(
+    mol: &'a Structure,
+    basis: &'a BasisSet,
+    potential: &'a Potential,
+    nspin: usize,
+) -> Cow<'a, Potential> {
+    if potential.nspin == nspin {
+        return Cow::Borrowed(potential);
+    }
+
+    Cow::Owned(resize_potential_channels_owned(
+        mol, basis, potential, nspin,
+    ))
+}
+
+fn resize_potential_channels_owned(
     mol: &Structure,
     basis: &BasisSet,
     potential: &Potential,
     nspin: usize,
 ) -> Potential {
-    if potential.nspin == nspin {
-        return potential.clone();
-    }
-
     let mut resized = Potential::new(mol, basis, nspin, potential.grad);
     let ncopy = potential.nspin.min(nspin);
     for spin in 0..ncopy {
@@ -939,20 +1053,45 @@ fn resize_potential_channels(
     resized
 }
 
-fn build_h0_derivative_inputs(
-    mol: &Structure,
-    basis: &BasisSet,
-    wfn: &Wavefunction,
-    final_potential: &Potential,
-) -> (Vec<Array2<Real>>, Vec<Array2<Real>>, Potential) {
-    let mut pmat = wfn.density.clone();
-    let mut xmat = wfn.xmat.clone();
-    if wfn.nspin == 2 {
-        updown_channels_to_charge_magnet(&mut pmat);
-        updown_channels_to_charge_magnet(&mut xmat);
-    }
+pub(crate) fn build_h0_derivative_inputs<'a>(
+    mol: &'a Structure,
+    basis: &'a BasisSet,
+    wfn: &'a Wavefunction,
+    final_potential: &'a Potential,
+) -> H0DerivativeInputs<'a> {
+    let (charge_density, magnet_density) = if wfn.nspin == 2 && wfn.density.len() >= 2 {
+        (
+            Cow::Owned(build_charge_density(&wfn.density[0], &wfn.density[1])),
+            Some(build_magnet_density(&wfn.density[0], &wfn.density[1])),
+        )
+    } else {
+        (
+            Cow::Borrowed(
+                wfn.density
+                    .first()
+                    .expect("wavefunction density missing logical charge channel"),
+            ),
+            None,
+        )
+    };
+
+    let charge_xmat = if wfn.nspin == 2 && wfn.xmat.len() >= 2 {
+        Cow::Owned(build_charge_density(&wfn.xmat[0], &wfn.xmat[1]))
+    } else {
+        Cow::Borrowed(
+            wfn.xmat
+                .first()
+                .expect("wavefunction xmat missing logical charge channel"),
+        )
+    };
+
     let potential = resize_potential_channels(mol, basis, final_potential, wfn.nspin.max(1));
-    (pmat, xmat, potential)
+    H0DerivativeInputs {
+        charge_density,
+        magnet_density,
+        charge_xmat,
+        potential,
+    }
 }
 
 fn build_shell_cn_hamiltonian_terms(
@@ -1019,81 +1158,6 @@ fn apply_cn_chain_rule(
             }
         }
     }
-}
-
-fn gather_atomic_dipoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> Array2<Real> {
-    let mut dpat = Array2::zeros((3, nat));
-    for iat in 0..nat {
-        dpat[[0, iat]] = wfn
-            .dpat
-            .get(ispin)
-            .and_then(|d| d.get((0, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        dpat[[1, iat]] = wfn
-            .dpat
-            .get(ispin)
-            .and_then(|d| d.get((1, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        dpat[[2, iat]] = wfn
-            .dpat
-            .get(ispin)
-            .and_then(|d| d.get((2, iat)))
-            .copied()
-            .unwrap_or(0.0);
-    }
-    dpat
-}
-
-fn gather_atomic_quadrupoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> Array2<Real> {
-    let mut qpat = Array2::zeros((6, nat));
-    for iat in 0..nat {
-        let q_xx = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((0, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        let q_xy = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((1, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        let q_xz = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((2, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        let q_yy = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((3, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        let q_yz = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((4, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        let q_zz = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((5, iat)))
-            .copied()
-            .unwrap_or(0.0);
-
-        qpat[[0, iat]] = q_xx;
-        qpat[[1, iat]] = q_xy;
-        qpat[[2, iat]] = q_yy;
-        qpat[[3, iat]] = q_xz;
-        qpat[[4, iat]] = q_yz;
-        qpat[[5, iat]] = q_zz;
-    }
-    qpat
 }
 
 fn final_derivative_debug_enabled() -> bool {
@@ -1175,26 +1239,20 @@ fn debug_print_sigma_snapshot(label: &str, sigma: &Array2<Real>) {
 }
 
 fn debug_print_h0_density_inputs_if_requested(
-    density: &[Array2<Real>],
-    xmat: &[Array2<Real>],
+    density: &Array2<Real>,
+    xmat: &Array2<Real>,
     potential: &crate::scf::potential::Potential,
 ) {
     if !h0_density_debug_enabled() {
         return;
     }
 
-    let density = density.first();
-    let xmat = xmat.first();
-    let density_norm = density
-        .map(|m| m.iter().map(|v| v * v).sum::<Real>().sqrt())
-        .unwrap_or(0.0);
-    let xmat_norm = xmat
-        .map(|m| m.iter().map(|v| v * v).sum::<Real>().sqrt())
-        .unwrap_or(0.0);
-    let p11 = density.and_then(|m| m.get((0, 0))).copied().unwrap_or(0.0);
-    let p21 = density.and_then(|m| m.get((1, 0))).copied().unwrap_or(0.0);
-    let x11 = xmat.and_then(|m| m.get((0, 0))).copied().unwrap_or(0.0);
-    let x21 = xmat.and_then(|m| m.get((1, 0))).copied().unwrap_or(0.0);
+    let density_norm = density.iter().map(|v| v * v).sum::<Real>().sqrt();
+    let xmat_norm = xmat.iter().map(|v| v * v).sum::<Real>().sqrt();
+    let p11 = density.get((0, 0)).copied().unwrap_or(0.0);
+    let p21 = density.get((1, 0)).copied().unwrap_or(0.0);
+    let x11 = xmat.get((0, 0)).copied().unwrap_or(0.0);
+    let x21 = xmat.get((1, 0)).copied().unwrap_or(0.0);
     let vao_norm = potential.vao.iter().map(|v| v * v).sum::<Real>().sqrt();
     let vdp_norm = potential.vdp.iter().map(|v| v * v).sum::<Real>().sqrt();
     let vqp_norm = potential.vqp.iter().map(|v| v * v).sum::<Real>().sqrt();
@@ -1303,16 +1361,20 @@ mod runtime_guard_tests {
         wfn.update_energy_weighted_density();
 
         let potential = zero_final_potential(&structure, &calc, &wfn).unwrap();
-        let (pmat, xmat, pot) =
-            build_h0_derivative_inputs(&structure, &calc.basis, &wfn, &potential);
+        let inputs = build_h0_derivative_inputs(&structure, &calc.basis, &wfn, &potential);
 
-        assert_eq!(pmat.len(), 2);
-        assert_eq!(xmat.len(), 2);
-        assert!((pmat[0][[0, 0]] - 2.0).abs() < 1.0e-12);
-        assert!((pmat[1][[0, 0]] - 1.0).abs() < 1.0e-12);
-        assert!((xmat[0][[0, 0]] - 4.0).abs() < 1.0e-12);
-        assert!((xmat[1][[0, 0]] - 2.0).abs() < 1.0e-12);
-        assert_eq!(pot.nspin, 2);
+        assert!((inputs.charge_density[[0, 0]] - 2.0).abs() < 1.0e-12);
+        assert!(
+            (inputs
+                .magnet_density
+                .as_ref()
+                .expect("magnet channel should be present")[[0, 0]]
+                - 1.0)
+                .abs()
+                < 1.0e-12
+        );
+        assert!((inputs.charge_xmat[[0, 0]] - 4.0).abs() < 1.0e-12);
+        assert_eq!(inputs.potential.nspin, 2);
     }
 }
 

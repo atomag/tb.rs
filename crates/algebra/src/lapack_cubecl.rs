@@ -43,7 +43,15 @@ type ActiveDevice = cubecl_wgpu::WgpuDevice;
 const MAX_QL_ITERATIONS: usize = 128;
 const REORTHOGONALIZATION_PASSES: usize = 2;
 
+#[allow(dead_code)]
 pub(crate) struct SymmetricEigenOutput {
+    pub(crate) eigenvalues: Array1<Real>,
+    pub(crate) eigenvectors: Array2<Real>,
+    pub(crate) isuppz: Vec<i32>,
+    pub(crate) work_matrix: Array2<Real>,
+}
+
+pub(crate) struct TridiagonalEigenOutput {
     pub(crate) eigenvalues: Array1<Real>,
     pub(crate) eigenvectors: Array2<Real>,
     pub(crate) isuppz: Vec<i32>,
@@ -90,6 +98,7 @@ fn ensure_f64_support(client: &ComputeClient<ActiveRuntime>) -> Result<()> {
     }
 }
 
+#[allow(dead_code)]
 fn dense_one_norm(matrix: &Array2<Real>) -> Real {
     let mut max_sum: Real = 0.0;
     for col in 0..matrix.ncols() {
@@ -178,6 +187,7 @@ fn reorthonormalize_columns(vectors: &mut Array2<Real>) -> bool {
     true
 }
 
+#[allow(dead_code)]
 fn rayleigh_quotient(matrix: &Array2<Real>, vectors: &Array2<Real>, col: usize) -> Real {
     let mut quotient = 0.0;
     for row in 0..matrix.nrows() {
@@ -190,6 +200,7 @@ fn rayleigh_quotient(matrix: &Array2<Real>, vectors: &Array2<Real>, col: usize) 
     quotient
 }
 
+#[allow(dead_code)]
 fn refine_eigenpairs(
     matrix: &Array2<Real>,
     eigenvalues: &mut Array1<Real>,
@@ -223,6 +234,39 @@ fn refine_eigenpairs(
     Ok(())
 }
 
+fn sort_eigenpairs_by_value(
+    eigenvalues: &mut Array1<Real>,
+    eigenvectors: &mut Array2<Real>,
+    isuppz: &mut [i32],
+) {
+    let mut order = (0..eigenvalues.len())
+        .map(|col| (eigenvalues[col], col))
+        .collect::<Vec<_>>();
+    order.sort_by(|(lhs, _), (rhs, _)| lhs.total_cmp(rhs));
+
+    let mut sorted_values = Array1::zeros(eigenvalues.len());
+    let mut sorted_vectors = Array2::zeros(eigenvectors.raw_dim());
+    let mut sorted_isuppz = vec![0; isuppz.len()];
+    for (new_col, (_, old_col)) in order.into_iter().enumerate() {
+        sorted_values[new_col] = eigenvalues[old_col];
+        if eigenvectors.ncols() > 0 {
+            for row in 0..eigenvectors.nrows() {
+                sorted_vectors[[row, new_col]] = eigenvectors[[row, old_col]];
+            }
+            if 2 * old_col + 1 < isuppz.len() {
+                sorted_isuppz[2 * new_col] = isuppz[2 * old_col];
+                sorted_isuppz[2 * new_col + 1] = isuppz[2 * old_col + 1];
+            }
+        }
+    }
+    *eigenvalues = sorted_values;
+    if eigenvectors.ncols() > 0 {
+        *eigenvectors = sorted_vectors;
+        isuppz.copy_from_slice(&sorted_isuppz);
+    }
+}
+
+#[allow(dead_code)]
 fn symmetric_copy(matrix: &Array2<Real>) -> Array2<Real> {
     let n = matrix.nrows();
     let mut out = matrix.to_owned();
@@ -236,6 +280,7 @@ fn symmetric_copy(matrix: &Array2<Real>) -> Array2<Real> {
     out
 }
 
+#[allow(dead_code)]
 fn householder_tridiagonalize(
     matrix: &Array2<Real>,
 ) -> Result<(Vec<Real>, Vec<Real>, Array2<Real>)> {
@@ -442,6 +487,7 @@ impl SymmetricEigenRuntime {
         Ok(Self { _client: client })
     }
 
+    #[allow(dead_code)]
     pub(crate) fn symmetric_eigensystem(
         &self,
         matrix: &Array2<Real>,
@@ -520,6 +566,83 @@ impl SymmetricEigenRuntime {
             work_matrix,
         })
     }
+
+    pub(crate) fn tridiagonal_eigensystem(
+        &self,
+        diagonal: &[Real],
+        off_diagonal: &[Real],
+        compute_vectors: bool,
+        abstol: Real,
+    ) -> Result<TridiagonalEigenOutput> {
+        let n = diagonal.len();
+        if n == 0 {
+            return Ok(TridiagonalEigenOutput {
+                eigenvalues: Array1::zeros(0),
+                eigenvectors: Array2::zeros((0, 0)),
+                isuppz: Vec::new(),
+                work_matrix: Array2::zeros((0, 0)),
+            });
+        }
+        if off_diagonal.len() + 1 != n {
+            return Err(Error::InvalidInput(
+                "tridiagonal_eigensystem: off-diagonal must have length n - 1".to_string(),
+            ));
+        }
+
+        let dense_norm = diagonal
+            .iter()
+            .map(|value| value.abs())
+            .chain(off_diagonal.iter().map(|value| value.abs()))
+            .fold(1.0_f64, Real::max);
+        let abstol = abstol.abs().max(64.0 * f64::EPSILON * dense_norm);
+        let mut ql_diagonal = diagonal.to_vec();
+        let mut ql_off_diagonal = vec![0.0; n];
+        for (index, value) in off_diagonal.iter().copied().enumerate() {
+            ql_off_diagonal[index + 1] = value;
+        }
+
+        let work_matrix = tridiagonal_work_matrix(&ql_diagonal, &ql_off_diagonal);
+        let mut eigenvectors = Array2::from_diag(&Array1::ones(n));
+        implicit_ql(&mut ql_diagonal, &mut ql_off_diagonal, &mut eigenvectors)?;
+
+        let mut eigenvalues = Array1::from_vec(ql_diagonal);
+        let mut isuppz = if compute_vectors {
+            if !reorthonormalize_columns(&mut eigenvectors) {
+                return Err(Error::Numerical(
+                    "CubeCL tridiagonal eigensolver failed to reorthonormalize eigenvectors"
+                        .to_string(),
+                ));
+            }
+            tridiagonal_support_intervals(&eigenvectors, abstol)
+        } else {
+            Vec::new()
+        };
+
+        if compute_vectors {
+            sort_eigenpairs_by_value(&mut eigenvalues, &mut eigenvectors, &mut isuppz);
+        } else {
+            let mut values = eigenvalues.iter().copied().collect::<Vec<_>>();
+            values.sort_by(|lhs, rhs| lhs.total_cmp(rhs));
+            eigenvalues = Array1::from_vec(values);
+            eigenvectors = Array2::zeros((n, 0));
+        }
+
+        if eigenvalues.iter().any(|value| !value.is_finite())
+            || eigenvectors.iter().any(|value| !value.is_finite())
+            || work_matrix.iter().any(|value| !value.is_finite())
+        {
+            return Err(Error::Numerical(
+                "CubeCL tridiagonal eigensolver produced non-finite values".to_string(),
+            ));
+        }
+
+        Ok(TridiagonalEigenOutput {
+            eigenvalues,
+            eigenvectors,
+            isuppz,
+            work_matrix,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -590,6 +713,40 @@ mod tests {
                     reconstructed[[row, col]],
                     matrix[[row, col]]
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn test_cubecl_tridiagonal_eigensolver_handles_diagonal_matrix() {
+        let runtime = SymmetricEigenRuntime::new().unwrap();
+        let solved = runtime
+            .tridiagonal_eigensystem(&[2.0, 5.0], &[0.0], true, 0.0)
+            .unwrap();
+
+        assert!((solved.eigenvalues[0] - 2.0).abs() < 1e-12);
+        assert!((solved.eigenvalues[1] - 5.0).abs() < 1e-12);
+        let identity = solved.eigenvectors.t().dot(&solved.eigenvectors);
+        assert!((identity[[0, 0]] - 1.0).abs() < 1e-12);
+        assert!((identity[[1, 1]] - 1.0).abs() < 1e-12);
+        assert_eq!(solved.isuppz, vec![1, 1, 2, 2]);
+    }
+
+    #[test]
+    fn test_cubecl_tridiagonal_eigensolver_handles_dense_tridiagonal_matrix() {
+        let runtime = SymmetricEigenRuntime::new().unwrap();
+        let solved = runtime
+            .tridiagonal_eigensystem(&[3.0, 4.0, 6.0], &[0.25, -0.5], true, 0.0)
+            .unwrap();
+        let reconstructed = solved
+            .eigenvectors
+            .dot(&Array2::from_diag(&solved.eigenvalues))
+            .dot(&solved.eigenvectors.t().to_owned());
+        let expected = array![[3.0, 0.25, 0.0], [0.25, 4.0, -0.5], [0.0, -0.5, 6.0]];
+
+        for row in 0..3 {
+            for col in 0..3 {
+                assert!((reconstructed[[row, col]] - expected[[row, col]]).abs() < 1e-9);
             }
         }
     }

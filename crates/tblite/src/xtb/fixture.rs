@@ -189,6 +189,55 @@ impl SinglepointFixture {
     }
 }
 
+/// Run a single-point calculation and render the legacy parity key/value output
+/// directly, avoiding full fixture assembly when only the text format is needed.
+pub fn write_singlepoint_legacy_key_values<W: Write>(
+    structure: &Structure,
+    request: &SinglepointFixtureRequest,
+    mut writer: W,
+) -> Result<()> {
+    let calc = build_calculator(structure, request)?;
+    let mut wfn = Wavefunction::new(&calc.basis, structure)?;
+    let settings = AccuracySettings {
+        compute_gradient: request.compute_gradient,
+        initial_guess: Some(map_initial_guess(request.guess)),
+        ..AccuracySettings::default()
+    };
+    let result = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;
+
+    writeln!(writer, "total_energy_ha={:.16}", result.energy)?;
+    writeln!(writer, "scf_energy_ha={:.16}", result.scf_energy)?;
+    writeln!(
+        writer,
+        "classical_energy_ha={:.16}",
+        result.classical_energy
+    )?;
+    writeln!(writer, "converged={}", result.converged)?;
+    writeln!(writer, "iterations={}", result.iterations)?;
+    write_legacy_array2(&mut writer, "gradient", result.gradient.as_ref())?;
+    write_legacy_array2(&mut writer, "stress", result.stress.as_ref())?;
+    write_legacy_final_state_from_wfn(&mut writer, structure, &wfn)?;
+
+    if request.dump_d4_state {
+        let d4_state = build_d4_state_fixture(structure, request, &wfn)?;
+        write_legacy_d4_state(&mut writer, &d4_state)?;
+    }
+
+    Ok(())
+}
+
+/// Load a structure from disk and write the legacy parity key/value output
+/// directly without materializing the full fixture payload.
+pub fn write_singlepoint_legacy_key_values_from_file<W: Write>(
+    path: &Path,
+    request: &SinglepointFixtureRequest,
+    writer: W,
+) -> Result<()> {
+    let mut structure = read_structure(path, None, CoordinateUnit::Angstrom)?;
+    apply_electronic_state(&mut structure, request.charge, request.unpaired);
+    write_singlepoint_legacy_key_values(&structure, request, writer)
+}
+
 /// Generate a parity fixture from an in-memory structure.
 pub fn generate_singlepoint_fixture(
     structure: &Structure,
@@ -489,6 +538,29 @@ where
     }
 }
 
+fn write_legacy_array2<W: Write>(
+    writer: &mut W,
+    name: &str,
+    matrix: Option<&Array2<Real>>,
+) -> io::Result<()> {
+    let Some(matrix) = matrix else {
+        writeln!(writer, "{name}_rows=0")?;
+        writeln!(writer, "{name}_cols=0")?;
+        writeln!(writer, "{name}_data=")?;
+        return Ok(());
+    };
+
+    let data = matrix
+        .iter()
+        .map(|value| format!("{value:.16e}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    writeln!(writer, "{name}_rows={}", matrix.nrows())?;
+    writeln!(writer, "{name}_cols={}", matrix.ncols())?;
+    writeln!(writer, "{name}_data={data}")?;
+    Ok(())
+}
+
 fn periodic_boundary_label(periodic: PeriodicBoundary) -> &'static str {
     match periodic {
         PeriodicBoundary::None => "none",
@@ -554,6 +626,109 @@ fn write_legacy_final_state<W: Write>(
             frontier.homo_occupation,
             frontier.lumo_occupation,
             frontier.gap,
+        )?;
+    }
+
+    Ok(())
+}
+
+fn write_legacy_final_state_from_wfn<W: Write>(
+    writer: &mut W,
+    structure: &Structure,
+    wfn: &Wavefunction,
+) -> Result<()> {
+    let nat = structure.natoms;
+    let positions = Array2::from_shape_vec(
+        (nat, 3),
+        structure
+            .positions
+            .iter()
+            .flat_map(|pos| [pos.x, pos.y, pos.z])
+            .collect(),
+    )?;
+    let zero_qat_charge;
+    let qat_charge = if let Some(qat) = wfn.qat.first() {
+        qat
+    } else {
+        zero_qat_charge = Array1::zeros(nat);
+        &zero_qat_charge
+    };
+    let zero_qat_spin;
+    let qat_spin = if wfn.qat.len() > 1 {
+        &wfn.qat[1]
+    } else {
+        zero_qat_spin = Array1::zeros(nat);
+        &zero_qat_spin
+    };
+    let zero_dpat_charge;
+    let dpat_charge = if let Some(dpat) = wfn.dpat.first() {
+        dpat
+    } else {
+        zero_dpat_charge = Array2::zeros((3, nat));
+        &zero_dpat_charge
+    };
+    let dipole = get_molecular_dipole_moment(qat_charge, &positions, dpat_charge);
+    let dipole_norm = dipole
+        .iter()
+        .map(|value| value * value)
+        .sum::<Real>()
+        .sqrt();
+
+    writeln!(
+        writer,
+        "DBG_FINAL_STATE nspin={} nat={} nao={} qat_charge_norm={:.16e} qat_spin_norm={:.16e} dipole_norm={:.16e} dipx={:.16e} dipy={:.16e} dipz={:.16e}",
+        wfn.nspin,
+        nat,
+        wfn.emo.first().map(|values| values.len()).unwrap_or(0),
+        vector_norm_array(qat_charge),
+        vector_norm_array(qat_spin),
+        dipole_norm,
+        dipole[0],
+        dipole[1],
+        dipole[2],
+    )?;
+    write_legacy_dbg_vector(
+        writer,
+        "DBG_FINAL_QAT",
+        "charge",
+        qat_charge.as_slice().unwrap_or(&[]),
+    )?;
+    write_legacy_dbg_vector(
+        writer,
+        "DBG_FINAL_QAT",
+        "spin",
+        qat_spin.as_slice().unwrap_or(&[]),
+    )?;
+
+    for ispin in 0..wfn.nspin.min(wfn.emo.len()).min(wfn.focc.len()) {
+        let (homo, lumo) = frontier_indices(&wfn.focc[ispin]);
+        let homo_energy = homo
+            .and_then(|idx| wfn.emo[ispin].get(idx).copied())
+            .unwrap_or(0.0);
+        let lumo_energy = lumo
+            .and_then(|idx| wfn.emo[ispin].get(idx).copied())
+            .unwrap_or(0.0);
+        let homo_occupation = homo
+            .and_then(|idx| wfn.focc[ispin].get(idx).copied())
+            .unwrap_or(0.0);
+        let lumo_occupation = lumo
+            .and_then(|idx| wfn.focc[ispin].get(idx).copied())
+            .unwrap_or(0.0);
+        writeln!(
+            writer,
+            "DBG_FINAL_FRONTIER spin={} homo={} lumo={} homo_e={:.16e} lumo_e={:.16e} homo_occ={:.16e} lumo_occ={:.16e} gap={:.16e}",
+            ispin,
+            homo.map(|idx| idx as i64).unwrap_or(-1),
+            lumo.map(|idx| idx as i64).unwrap_or(-1),
+            homo_energy,
+            lumo_energy,
+            homo_occupation,
+            lumo_occupation,
+            if homo.is_some() && lumo.is_some() {
+                lumo_energy - homo_energy
+            } else {
+                0.0
+            },
         )?;
     }
 
@@ -718,6 +893,25 @@ mod tests {
         assert_eq!(d4_state.gwvec.cols, 4);
         assert_eq!(d4_state.pair_sigma.rows, 3);
         assert_eq!(d4_state.pair_sigma.cols, 3);
+    }
+
+    #[test]
+    fn test_direct_legacy_writer_matches_fixture_output() {
+        let path = parity_system_path("BF3.xyz");
+        let request = SinglepointFixtureRequest::default();
+        let fixture = generate_singlepoint_fixture_from_file(&path, &request)
+            .expect("fixture generation should succeed");
+
+        let mut fixture_output = Vec::new();
+        fixture
+            .write_legacy_key_values(&mut fixture_output)
+            .expect("fixture output should serialize");
+
+        let mut direct_output = Vec::new();
+        write_singlepoint_legacy_key_values_from_file(&path, &request, &mut direct_output)
+            .expect("direct output should serialize");
+
+        assert_eq!(direct_output, fixture_output);
     }
 
     #[cfg(feature = "serde")]

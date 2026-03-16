@@ -4,7 +4,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use mctc::env::Real;
 use tblite::xtb::fixture::{
-    generate_singlepoint_fixture_from_file, FixtureGuess, FixtureMethod, SinglepointFixtureRequest,
+    write_singlepoint_legacy_key_values_from_file, FixtureGuess, FixtureMethod,
+    SinglepointFixtureRequest,
 };
 
 #[derive(Parser)]
@@ -71,14 +72,16 @@ fn run() -> Result<()> {
             .map(parse_q_file)
             .transpose()?,
     };
-    let fixture =
-        generate_singlepoint_fixture_from_file(&cli.input, &request).with_context(|| {
+    let stdout = std::io::stdout();
+    let handle = std::io::BufWriter::new(stdout.lock());
+    write_singlepoint_legacy_key_values_from_file(&cli.input, &request, handle).with_context(
+        || {
             format!(
                 "failed to generate parity fixture from {}",
                 cli.input.display()
             )
-        })?;
-    fixture.write_legacy_key_values(std::io::stdout())?;
+        },
+    )?;
 
     Ok(())
 }

@@ -961,8 +961,9 @@ impl CoreHamiltonian {
         structure: &Structure,
         context: &HamiltonianDerivativeContext,
         basis: &BasisSet,
-        pmat: &[Array2<Real>],
-        xmat: &[Array2<Real>],
+        charge_density: &Array2<Real>,
+        magnet_density: Option<&Array2<Real>>,
+        charge_xmat: &Array2<Real>,
         pot: &crate::scf::potential::Potential,
         shell_selfenergy: &[Real],
         dsedcn: &[Real],
@@ -972,17 +973,7 @@ impl CoreHamiltonian {
         let mut sigma = Array2::zeros((3, 3));
         let mut d_edcn = Array1::zeros(nat);
         let ntyp_basis = basis.nsh_id.len().max(1);
-        let nspin = pmat.len();
-        let charge_density = pmat.first().ok_or_else(|| {
-            Error::InvalidInput(
-                "missing charge density channels for Hamiltonian gradient".to_string(),
-            )
-        })?;
-        let charge_xmat = xmat.first().ok_or_else(|| {
-            Error::InvalidInput(
-                "missing energy-weighted density channels for Hamiltonian gradient".to_string(),
-            )
-        })?;
+        let nspin = if magnet_density.is_some() { 2 } else { 1 };
         if pot.nspin == 0 {
             return Err(Error::InvalidInput(
                 "missing potential channels for Hamiltonian gradient".to_string(),
@@ -1102,7 +1093,13 @@ impl CoreHamiltonian {
                                 let col = ii + iao;
 
                                 for spin in 0..nspin.min(pot.nspin) {
-                                    let pij = pmat[spin][[row, col]];
+                                    let pij = if spin == 0 {
+                                        charge_density[[row, col]]
+                                    } else {
+                                        magnet_density
+                                            .expect("magnet density required for spin channel 1")
+                                            [[row, col]]
+                                    };
                                     let sval = -pij * (pot.vao[[row, spin]] + pot.vao[[col, spin]]);
                                     for dir in 0..3 {
                                         d_g[dir] += sval * dstmp[dir][[jao, iao]];

@@ -18,6 +18,10 @@ REPORT_DIR = ROOT_DIR / "reports"
 REPORT_FILE = REPORT_DIR / "parity_matrix.md"
 
 CASE_ARGS = {
+    "CeCl3.xyz": {
+        "rust": ["--spin-polarized"],
+        "fortran": ["--spin-polarized"],
+    },
     "Fe3O4_magnetite_primitive.poscar": {
         "rust": ["--unpaired", "4", "--spin-polarized"],
         "fortran": ["--spin", "4", "--spin-polarized"],

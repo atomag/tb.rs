@@ -42,6 +42,10 @@ pub(crate) struct SyevrWorkspace {
     work: Vec<Real>,
     iwork: Vec<i32>,
     isuppz: Vec<i32>,
+    matrix_work: Array2<Real>,
+    diagonal: Vec<Real>,
+    off_diagonal: Vec<Real>,
+    tau: Vec<Real>,
     runtime: cubecl_backend::SymmetricEigenRuntime,
 }
 
@@ -52,6 +56,10 @@ impl SyevrWorkspace {
             work: Vec::new(),
             iwork: Vec::new(),
             isuppz: Vec::new(),
+            matrix_work: Array2::zeros((0, 0)),
+            diagonal: Vec::new(),
+            off_diagonal: Vec::new(),
+            tau: Vec::new(),
             runtime: cubecl_backend::SymmetricEigenRuntime::new()?,
         };
         workspace.ensure_capacity(n);
@@ -74,6 +82,19 @@ impl SyevrWorkspace {
         if self.isuppz.len() < isuppz_len {
             self.isuppz.resize(isuppz_len, 0);
         }
+        if self.matrix_work.dim() != (n, n) {
+            self.matrix_work = Array2::zeros((n, n));
+        }
+        if self.diagonal.len() < n {
+            self.diagonal.resize(n, 0.0);
+        }
+        let off_len = n.saturating_sub(1);
+        if self.off_diagonal.len() < off_len {
+            self.off_diagonal.resize(off_len, 0.0);
+        }
+        if self.tau.len() < off_len {
+            self.tau.resize(off_len, 0.0);
+        }
     }
 
     pub(crate) fn solve(
@@ -92,13 +113,27 @@ impl SyevrWorkspace {
         }
         self.ensure_capacity(n);
 
-        let solver_matrix = symmetric_from_triangle(matrix, uplo);
-        let solved = self.runtime.symmetric_eigensystem(
-            &solver_matrix,
+        copy_active_triangle_to_full_symmetric(matrix, &mut self.matrix_work, uplo);
+        let (diagonal, off_diagonal, tau) = (
+            &mut self.diagonal[..n],
+            &mut self.off_diagonal[..n.saturating_sub(1)],
+            &mut self.tau[..n.saturating_sub(1)],
+        );
+        sytrd_lower_in_place(&mut self.matrix_work, diagonal, off_diagonal, tau)?;
+        let solved = self.runtime.tridiagonal_eigensystem(
+            diagonal,
+            off_diagonal,
             matches!(jobz, Jobz::Vecs),
             abstol,
         )?;
-        overwrite_active_triangle(matrix, &solved.work_matrix, uplo);
+        let transformed_vectors = if matches!(jobz, Jobz::Vecs) {
+            let mut vectors = solved.eigenvectors.clone();
+            ormtr_left_lower_no_trans_in_place(&self.matrix_work, tau, &mut vectors)?;
+            vectors
+        } else {
+            Array2::zeros((n, 0))
+        };
+        write_tridiagonal_to_active_triangle(matrix, &solved.work_matrix, uplo);
         let indices = select_indices(solved.eigenvalues.as_slice().unwrap(), range)?;
         let m = indices.len();
 
@@ -123,7 +158,7 @@ impl SyevrWorkspace {
             for (col, &source) in indices.iter().enumerate() {
                 eigenvectors
                     .column_mut(col)
-                    .assign(&solved.eigenvectors.column(source));
+                    .assign(&transformed_vectors.column(source));
                 if 2 * source + 1 < solved.isuppz.len() {
                     isuppz[2 * col] = solved.isuppz[2 * source];
                     isuppz[2 * col + 1] = solved.isuppz[2 * source + 1];
@@ -170,47 +205,213 @@ impl SyevrWorkspace {
     }
 }
 
-fn symmetric_from_triangle(matrix: &Array2<Real>, uplo: Uplo) -> Array2<Real> {
-    let n = matrix.nrows();
-    let mut out = matrix.to_owned();
-    match uplo {
-        Uplo::Upper => {
-            for j in 0..n {
-                for i in (j + 1)..n {
-                    out[[i, j]] = out[[j, i]];
-                }
-            }
-        }
-        Uplo::Lower => {
-            for i in 0..n {
-                for j in (i + 1)..n {
-                    out[[i, j]] = out[[j, i]];
-                }
-            }
-        }
-    }
-    out
-}
-
-fn overwrite_active_triangle(target: &mut Array2<Real>, source: &Array2<Real>, uplo: Uplo) {
-    debug_assert_eq!(target.dim(), source.dim());
-    let n = target.nrows();
+fn copy_active_triangle_to_full_symmetric(
+    source: &Array2<Real>,
+    target: &mut Array2<Real>,
+    uplo: Uplo,
+) {
+    debug_assert_eq!(source.dim(), target.dim());
+    let n = source.nrows();
     match uplo {
         Uplo::Upper => {
             for j in 0..n {
                 for i in 0..=j {
-                    target[[i, j]] = source[[i, j]];
+                    let value = source[[i, j]];
+                    target[[i, j]] = value;
+                    target[[j, i]] = value;
                 }
             }
         }
         Uplo::Lower => {
             for i in 0..n {
                 for j in 0..=i {
-                    target[[i, j]] = source[[i, j]];
+                    let value = source[[i, j]];
+                    target[[i, j]] = value;
+                    target[[j, i]] = value;
                 }
             }
         }
     }
+}
+
+fn write_tridiagonal_to_active_triangle(target: &mut Array2<Real>, source: &Array2<Real>, uplo: Uplo) {
+    debug_assert_eq!(target.dim(), source.dim());
+    let n = target.nrows();
+    match uplo {
+        Uplo::Upper => {
+            for j in 0..n {
+                for i in 0..=j {
+                    target[[i, j]] = 0.0;
+                }
+            }
+            for j in 0..n {
+                target[[j, j]] = source[[j, j]];
+                if j > 0 {
+                    target[[j - 1, j]] = source[[j - 1, j]];
+                }
+            }
+        }
+        Uplo::Lower => {
+            for i in 0..n {
+                for j in 0..=i {
+                    target[[i, j]] = 0.0;
+                }
+            }
+            for i in 0..n {
+                target[[i, i]] = source[[i, i]];
+                if i + 1 < n {
+                    target[[i + 1, i]] = source[[i + 1, i]];
+                }
+            }
+        }
+    }
+}
+
+fn stable_norm(values: &[Real]) -> Real {
+    values.iter().map(|value| value * value).sum::<Real>().sqrt()
+}
+
+fn larfg(alpha: Real, x: &mut [Real]) -> (Real, Real) {
+    let xnorm = stable_norm(x);
+    if xnorm <= f64::MIN_POSITIVE {
+        return (0.0, alpha);
+    }
+    let beta = if alpha >= 0.0 {
+        -(alpha * alpha + xnorm * xnorm).sqrt()
+    } else {
+        (alpha * alpha + xnorm * xnorm).sqrt()
+    };
+    let tau = (beta - alpha) / beta;
+    let scale = 1.0 / (alpha - beta);
+    for value in x.iter_mut() {
+        *value *= scale;
+    }
+    (tau, beta)
+}
+
+fn sytrd_lower_in_place(
+    matrix: &mut Array2<Real>,
+    diagonal: &mut [Real],
+    off_diagonal: &mut [Real],
+    tau: &mut [Real],
+) -> Result<()> {
+    let n = matrix.nrows();
+    if n != matrix.ncols() {
+        return Err(Error::InvalidInput(
+            "sytrd: matrix must be square".to_string(),
+        ));
+    }
+    if diagonal.len() < n || off_diagonal.len() + 1 < n || tau.len() + 1 < n {
+        return Err(Error::InvalidInput(
+            "sytrd: workspace dimensions do not match matrix size".to_string(),
+        ));
+    }
+    if n == 0 {
+        return Ok(());
+    }
+
+    for i in 0..(n - 1) {
+        let p = i + 1;
+        let tail_len = n - p - 1;
+        let alpha = matrix[[p, i]];
+        let mut tail = Vec::with_capacity(tail_len);
+        for row in (p + 1)..n {
+            tail.push(matrix[[row, i]]);
+        }
+        let (tau_i, beta) = larfg(alpha, &mut tail);
+        tau[i] = tau_i;
+        off_diagonal[i] = beta;
+
+        if tau_i != 0.0 {
+            matrix[[p, i]] = 1.0;
+            for (offset, row) in ((p + 1)..n).enumerate() {
+                matrix[[row, i]] = tail[offset];
+            }
+
+            let m = n - p;
+            let mut v = vec![0.0; m];
+            v[0] = 1.0;
+            for offset in 1..m {
+                v[offset] = tail[offset - 1];
+            }
+
+            let mut y = vec![0.0; m];
+            for row in 0..m {
+                let rr = p + row;
+                let mut sum = 0.0;
+                for col in 0..m {
+                    let cc = p + col;
+                    sum += matrix[[rr, cc]] * v[col];
+                }
+                y[row] = tau_i * sum;
+            }
+
+            let correction = -0.5 * tau_i * v.iter().zip(&y).map(|(lhs, rhs)| lhs * rhs).sum::<Real>();
+            for row in 0..m {
+                y[row] += correction * v[row];
+            }
+
+            for row in 0..m {
+                let rr = p + row;
+                for col in row..m {
+                    let cc = p + col;
+                    let updated = matrix[[rr, cc]] - v[row] * y[col] - y[row] * v[col];
+                    matrix[[rr, cc]] = updated;
+                    matrix[[cc, rr]] = updated;
+                }
+            }
+
+            matrix[[p, i]] = beta;
+            for (offset, row) in ((p + 1)..n).enumerate() {
+                matrix[[row, i]] = tail[offset];
+            }
+        } else {
+            matrix[[p, i]] = beta;
+        }
+        diagonal[i] = matrix[[i, i]];
+    }
+    diagonal[n - 1] = matrix[[n - 1, n - 1]];
+    Ok(())
+}
+
+fn ormtr_left_lower_no_trans_in_place(
+    packed_reflectors: &Array2<Real>,
+    tau: &[Real],
+    vectors: &mut Array2<Real>,
+) -> Result<()> {
+    let n = packed_reflectors.nrows();
+    if n != packed_reflectors.ncols() || vectors.nrows() != n {
+        return Err(Error::InvalidInput(
+            "ormtr: matrix dimensions do not match".to_string(),
+        ));
+    }
+    if tau.len() + 1 < n {
+        return Err(Error::InvalidInput(
+            "ormtr: tau length does not match matrix size".to_string(),
+        ));
+    }
+
+    for i in 0..n.saturating_sub(1) {
+        let tau_i = tau[i];
+        if tau_i == 0.0 {
+            continue;
+        }
+        let p = i + 1;
+        let reflector_len = n - p;
+        for col in 0..vectors.ncols() {
+            let mut dot = vectors[[p, col]];
+            for offset in 1..reflector_len {
+                dot += packed_reflectors[[p + offset, i]] * vectors[[p + offset, col]];
+            }
+            let scaled = tau_i * dot;
+            vectors[[p, col]] -= scaled;
+            for offset in 1..reflector_len {
+                vectors[[p + offset, col]] -= packed_reflectors[[p + offset, i]] * scaled;
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn select_indices(eigenvalues: &[Real], range: RangeRequest) -> Result<Vec<usize>> {

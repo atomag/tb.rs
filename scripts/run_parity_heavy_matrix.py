@@ -217,6 +217,14 @@ def main() -> int:
     ]
     if notes:
         report_lines.extend(["Notes:", *notes, ""])
+    else:
+        report_lines.extend(
+            [
+                "Notes:",
+                "- All listed heavy parity cases now converge on both Rust and Fortran tblite.",
+                "",
+            ]
+        )
     REPORT_FILE.write_text("\n".join(report_lines))
     print(f"Wrote parity report: {REPORT_FILE}")
     return 0

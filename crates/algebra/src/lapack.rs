@@ -7,7 +7,7 @@ mod sygvr;
 
 use crate::{Error, Real, Result};
 use nalgebra::{DMatrix, DVector};
-use ndarray::{Array1, Array2};
+use ndarray::{Array1, Array2, ArrayViewMut2};
 use std::cell::RefCell;
 
 /// Internal generalized-eigen solver variants.
@@ -290,6 +290,7 @@ pub fn invert(matrix: &Array2<Real>) -> Result<Array2<Real>> {
     Ok(to_array2(inverse))
 }
 
+#[allow(dead_code)]
 pub(crate) fn symmetric_from_upper(matrix: &Array2<Real>) -> Array2<Real> {
     let n = matrix.nrows();
     let mut out = matrix.to_owned();
@@ -299,6 +300,18 @@ pub(crate) fn symmetric_from_upper(matrix: &Array2<Real>) -> Array2<Real> {
         }
     }
     out
+}
+
+pub(crate) fn copy_symmetric_from_upper_into(source: &Array2<Real>, target: &mut Array2<Real>) {
+    debug_assert_eq!(source.dim(), target.dim());
+    let n = source.nrows();
+    for j in 0..n {
+        for i in 0..=j {
+            let value = source[[i, j]];
+            target[[i, j]] = value;
+            target[[j, i]] = value;
+        }
+    }
 }
 
 pub(crate) fn cholesky_upper_in_place(matrix: &mut Array2<Real>) -> Result<()> {
@@ -339,6 +352,7 @@ pub(crate) fn cholesky_upper_in_place(matrix: &mut Array2<Real>) -> Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(crate) fn solve_left_triangular(
     triangular: &Array2<Real>,
     rhs: &Array2<Real>,
@@ -435,6 +449,100 @@ pub(crate) fn solve_left_triangular(
     Ok(out)
 }
 
+pub(crate) fn solve_left_triangular_in_place(
+    triangular: &Array2<Real>,
+    mut rhs: ArrayViewMut2<'_, Real>,
+    upper: bool,
+    transposed: bool,
+) -> Result<()> {
+    if triangular.nrows() != triangular.ncols() {
+        return Err(Error::InvalidInput(
+            "trsm: triangular matrix must be square".to_string(),
+        ));
+    }
+    if rhs.nrows() != triangular.nrows() {
+        return Err(Error::InvalidInput(
+            "trsm: rhs row count does not match matrix size".to_string(),
+        ));
+    }
+
+    let n = triangular.nrows();
+    let nrhs = rhs.ncols();
+
+    if upper {
+        if transposed {
+            for row in 0..n {
+                let diag = triangular[[row, row]];
+                if diag == 0.0 {
+                    return Err(Error::Numerical(
+                        "trsm: singular triangular matrix".to_string(),
+                    ));
+                }
+                for col in 0..nrhs {
+                    let mut value = rhs[[row, col]];
+                    for k in 0..row {
+                        value -= triangular[[k, row]] * rhs[[k, col]];
+                    }
+                    rhs[[row, col]] = value / diag;
+                }
+            }
+        } else {
+            for row_rev in 0..n {
+                let row = n - 1 - row_rev;
+                let diag = triangular[[row, row]];
+                if diag == 0.0 {
+                    return Err(Error::Numerical(
+                        "trsm: singular triangular matrix".to_string(),
+                    ));
+                }
+                for col in 0..nrhs {
+                    let mut value = rhs[[row, col]];
+                    for k in (row + 1)..n {
+                        value -= triangular[[row, k]] * rhs[[k, col]];
+                    }
+                    rhs[[row, col]] = value / diag;
+                }
+            }
+        }
+    } else if transposed {
+        for row_rev in 0..n {
+            let row = n - 1 - row_rev;
+            let diag = triangular[[row, row]];
+            if diag == 0.0 {
+                return Err(Error::Numerical(
+                    "trsm: singular triangular matrix".to_string(),
+                ));
+            }
+            for col in 0..nrhs {
+                let mut value = rhs[[row, col]];
+                for k in (row + 1)..n {
+                    value -= triangular[[k, row]] * rhs[[k, col]];
+                }
+                rhs[[row, col]] = value / diag;
+            }
+        }
+    } else {
+        for row in 0..n {
+            let diag = triangular[[row, row]];
+            if diag == 0.0 {
+                return Err(Error::Numerical(
+                    "trsm: singular triangular matrix".to_string(),
+                ));
+            }
+            for col in 0..nrhs {
+                let mut value = rhs[[row, col]];
+                for k in 0..row {
+                    value -= triangular[[row, k]] * rhs[[k, col]];
+                }
+                rhs[[row, col]] = value / diag;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[allow(dead_code)]
 pub(crate) fn solve_left_upper_triangular(
     upper: &Array2<Real>,
     rhs: &Array2<Real>,
@@ -443,6 +551,63 @@ pub(crate) fn solve_left_upper_triangular(
     solve_left_triangular(upper, rhs, true, transposed)
 }
 
+pub(crate) fn solve_right_upper_triangular_in_place(
+    mut rhs: ArrayViewMut2<'_, Real>,
+    upper: &Array2<Real>,
+    transposed: bool,
+) -> Result<()> {
+    if upper.nrows() != upper.ncols() {
+        return Err(Error::InvalidInput(
+            "trsm: triangular matrix must be square".to_string(),
+        ));
+    }
+    if rhs.ncols() != upper.nrows() {
+        return Err(Error::InvalidInput(
+            "trsm: rhs column count does not match matrix size".to_string(),
+        ));
+    }
+
+    let n = upper.nrows();
+    let nrows = rhs.nrows();
+    if transposed {
+        for row in 0..nrows {
+            for col_rev in 0..n {
+                let col = n - 1 - col_rev;
+                let diag = upper[[col, col]];
+                if diag == 0.0 {
+                    return Err(Error::Numerical(
+                        "trsm: singular triangular matrix".to_string(),
+                    ));
+                }
+                let mut value = rhs[[row, col]];
+                for k in (col + 1)..n {
+                    value -= rhs[[row, k]] * upper[[col, k]];
+                }
+                rhs[[row, col]] = value / diag;
+            }
+        }
+    } else {
+        for row in 0..nrows {
+            for col in 0..n {
+                let diag = upper[[col, col]];
+                if diag == 0.0 {
+                    return Err(Error::Numerical(
+                        "trsm: singular triangular matrix".to_string(),
+                    ));
+                }
+                let mut value = rhs[[row, col]];
+                for k in 0..col {
+                    value -= rhs[[row, k]] * upper[[k, col]];
+                }
+                rhs[[row, col]] = value / diag;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[allow(dead_code)]
 pub(crate) fn reduce_generalized_to_standard(
     hamiltonian: &Array2<Real>,
     overlap_cholesky_upper: &Array2<Real>,
@@ -457,6 +622,25 @@ pub(crate) fn reduce_generalized_to_standard(
         }
     }
     Ok(reduced)
+}
+
+pub(crate) fn reduce_generalized_to_standard_in_place(
+    hamiltonian: &mut Array2<Real>,
+    overlap_cholesky_upper: &Array2<Real>,
+) -> Result<()> {
+    solve_right_upper_triangular_in_place(hamiltonian.view_mut(), overlap_cholesky_upper, false)?;
+    solve_left_triangular_in_place(
+        overlap_cholesky_upper,
+        hamiltonian.view_mut(),
+        true,
+        true,
+    )?;
+    for j in 0..hamiltonian.ncols() {
+        for i in (j + 1)..hamiltonian.nrows() {
+            hamiltonian[[i, j]] = hamiltonian[[j, i]];
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn dlamch_safe_min() -> Real {
@@ -673,6 +857,38 @@ mod tests {
     }
 
     #[test]
+    fn test_solve_left_upper_triangular_in_place_matches_allocating_path() {
+        let upper = array![[2.0, 1.0], [0.0, 3.0]];
+        let rhs = array![[5.0], [6.0]];
+        let expected = solve_left_upper_triangular(&upper, &rhs, false).unwrap();
+        let mut inplace = rhs.clone();
+        solve_left_triangular_in_place(&upper, inplace.view_mut(), true, false).unwrap();
+
+        for i in 0..expected.nrows() {
+            for j in 0..expected.ncols() {
+                assert!((expected[[i, j]] - inplace[[i, j]]).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn test_solve_right_upper_triangular_in_place_matches_reference() {
+        let upper = array![[2.0, 1.0], [0.0, 4.0]];
+        let mut rhs = array![[5.0, 9.0], [6.0, 8.0]];
+        solve_right_upper_triangular_in_place(rhs.view_mut(), &upper, false).unwrap();
+
+        let u = to_matrix(&upper);
+        let expected = to_matrix(&array![[5.0, 9.0], [6.0, 8.0]]) * u.try_inverse().unwrap();
+        let expected = to_array2(expected);
+
+        for i in 0..rhs.nrows() {
+            for j in 0..rhs.ncols() {
+                assert!((rhs[[i, j]] - expected[[i, j]]).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
     fn test_reduce_generalized_to_standard_matches_reference_formula() {
         let h = array![[1.2, 0.3], [0.3, 2.1]];
         let mut s = array![[1.5, 0.2], [0.2, 1.1]];
@@ -693,6 +909,21 @@ mod tests {
                     reduced[[i, j]],
                     reference[[i, j]]
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn test_reduce_generalized_to_standard_in_place_matches_allocating_path() {
+        let mut h = array![[1.2, 0.3], [0.3, 2.1]];
+        let mut s = array![[1.5, 0.2], [0.2, 1.1]];
+        cholesky_upper_in_place(&mut s).unwrap();
+        let expected = reduce_generalized_to_standard(&h, &s).unwrap();
+        reduce_generalized_to_standard_in_place(&mut h, &s).unwrap();
+
+        for i in 0..h.nrows() {
+            for j in 0..h.ncols() {
+                assert!((h[[i, j]] - expected[[i, j]]).abs() < 1e-12);
             }
         }
     }
