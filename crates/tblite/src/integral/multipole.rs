@@ -5,11 +5,16 @@
 use mctc::env::{Error as MctcError, Real};
 use mctc::io::{Lattice, Structure};
 use ndarray::Array2;
+use std::array::from_fn;
 
 use crate::basis::r#type::BasisSet;
 use crate::basis::r#type::Cgto;
 use crate::integral::dipole::{self, Basis as DipoleBasis, DipoleIntegrals};
 use crate::integral::overlap::{self, Basis as OverlapBasis};
+use crate::integral::overlap::{
+    form_product, horizontal_shift, overlap_1d, transform0, LMAP, LX, MAXL, MAXL2, MLAO, MSAO,
+    SQRT_PI3,
+};
 use crate::integral::quadrupole::QuadrupoleIntegrals;
 
 /// Multipole integrals container
@@ -20,6 +25,259 @@ pub struct MultipoleIntegrals {
     pub dipole: DipoleIntegrals,
     /// Quadrupole integrals [xx, xy, xz, yy, yz, zz]
     pub quadrupole: QuadrupoleIntegrals,
+}
+
+/// Workspace-backed multipole kernel output and scratch buffers.
+///
+/// The kernel evaluates overlap, dipole and quadrupole together for one shell pair,
+/// reusing the primitive recurrences across all operator components.
+#[derive(Debug, Clone)]
+pub struct MultipoleCgtoWorkspace {
+    nao_i: usize,
+    nao_j: usize,
+    cart_rows: usize,
+    cart_cols: usize,
+    /// Overlap block in spherical AO basis [nao_j, nao_i]
+    pub overlap: Array2<Real>,
+    /// Dipole blocks in spherical AO basis [3][nao_j, nao_i]
+    pub dipole: DipoleIntegrals,
+    /// Quadrupole blocks in spherical AO basis [6][nao_j, nao_i]
+    pub quadrupole: QuadrupoleIntegrals,
+    overlap_cart: Array2<Real>,
+    dipole_cart: [Array2<Real>; 3],
+    quadrupole_cart: [Array2<Real>; 6],
+}
+
+impl Default for MultipoleCgtoWorkspace {
+    fn default() -> Self {
+        Self {
+            nao_i: 0,
+            nao_j: 0,
+            cart_rows: 0,
+            cart_cols: 0,
+            overlap: Array2::zeros((0, 0)),
+            dipole: zeros_array2::<3>(0, 0),
+            quadrupole: zeros_array2::<6>(0, 0),
+            overlap_cart: Array2::zeros((0, 0)),
+            dipole_cart: zeros_array2::<3>(0, 0),
+            quadrupole_cart: zeros_array2::<6>(0, 0),
+        }
+    }
+}
+
+impl MultipoleCgtoWorkspace {
+    fn ensure_dims(&mut self, nao_i: usize, nao_j: usize, cart_rows: usize, cart_cols: usize) {
+        let same_dims = self.nao_i == nao_i
+            && self.nao_j == nao_j
+            && self.cart_rows == cart_rows
+            && self.cart_cols == cart_cols;
+        if same_dims {
+            return;
+        }
+
+        self.nao_i = nao_i;
+        self.nao_j = nao_j;
+        self.cart_rows = cart_rows;
+        self.cart_cols = cart_cols;
+
+        self.overlap = Array2::zeros((nao_j, nao_i));
+        self.dipole = zeros_array2::<3>(nao_j, nao_i);
+        self.quadrupole = zeros_array2::<6>(nao_j, nao_i);
+
+        self.overlap_cart = Array2::zeros((cart_rows, cart_cols));
+        self.dipole_cart = zeros_array2::<3>(cart_rows, cart_cols);
+        self.quadrupole_cart = zeros_array2::<6>(cart_rows, cart_cols);
+    }
+
+    fn reset(&mut self) {
+        self.overlap.fill(0.0);
+        fill_array2(&mut self.dipole, 0.0);
+        fill_array2(&mut self.quadrupole, 0.0);
+        self.overlap_cart.fill(0.0);
+        fill_array2(&mut self.dipole_cart, 0.0);
+        fill_array2(&mut self.quadrupole_cart, 0.0);
+    }
+}
+
+fn zeros_array2<const N: usize>(rows: usize, cols: usize) -> [Array2<Real>; N] {
+    from_fn(|_| Array2::zeros((rows, cols)))
+}
+
+fn fill_array2<const N: usize>(items: &mut [Array2<Real>; N], value: Real) {
+    for item in items.iter_mut() {
+        item.fill(value);
+    }
+}
+
+/// Compute overlap, dipole and quadrupole blocks together for a CGTO pair.
+///
+/// The operator center matches tblite: moments are built around the `i` center.
+pub(crate) fn multipole_cgto_into(
+    cgto_j: &Cgto,
+    cgto_i: &Cgto,
+    r2: Real,
+    vec: &[Real; 3],
+    intcut: Real,
+    workspace: &mut MultipoleCgtoWorkspace,
+) {
+    let nao_i = MSAO[cgto_i.angular];
+    let nao_j = MSAO[cgto_j.angular];
+    let cart_rows = MLAO[cgto_j.angular];
+    let cart_cols = MLAO[cgto_i.angular];
+    workspace.ensure_dims(nao_i, nao_j, cart_rows, cart_cols);
+    workspace.reset();
+
+    let max_lsum = cgto_i.angular + cgto_j.angular;
+    for ip in 0..cgto_i.nprim {
+        for jp in 0..cgto_j.nprim {
+            let eab = cgto_i.exponents[ip] + cgto_j.exponents[jp];
+            let oab: Real = 1.0 / eab;
+            let est = cgto_i.exponents[ip] * cgto_j.exponents[jp] * r2 * oab;
+            if est > intcut {
+                continue;
+            }
+
+            let pre = (-est).exp() * SQRT_PI3 * oab.sqrt().powi(3);
+            let rpi = [
+                -vec[0] * cgto_j.exponents[jp] * oab,
+                -vec[1] * cgto_j.exponents[jp] * oab,
+                -vec[2] * cgto_j.exponents[jp] * oab,
+            ];
+            let rpj = [
+                vec[0] * cgto_i.exponents[ip] * oab,
+                vec[1] * cgto_i.exponents[ip] * oab,
+                vec[2] * cgto_i.exponents[ip] * oab,
+            ];
+
+            let mut s1d = [0.0; MAXL2 + 3];
+            for l in 0..=max_lsum + 2 {
+                s1d[l] = overlap_1d(l, eab);
+            }
+            let cc = cgto_i.coefficients[ip] * cgto_j.coefficients[jp] * pre;
+
+            for mli in 0..cart_cols {
+                for mlj in 0..cart_rows {
+                    let lj = [
+                        LX[0][mlj + LMAP[cgto_j.angular]],
+                        LX[1][mlj + LMAP[cgto_j.angular]],
+                        LX[2][mlj + LMAP[cgto_j.angular]],
+                    ];
+                    let li = [
+                        LX[0][mli + LMAP[cgto_i.angular]],
+                        LX[1][mli + LMAP[cgto_i.angular]],
+                        LX[2][mli + LMAP[cgto_i.angular]],
+                    ];
+
+                    let mut m0 = [0.0; 3];
+                    let mut m1 = [0.0; 3];
+                    let mut m2 = [0.0; 3];
+
+                    for k in 0..3 {
+                        let mut vv = [0.0; MAXL2 + 1];
+                        let mut vi = [0.0; MAXL + 1];
+                        let mut vj = [0.0; MAXL + 1];
+                        vi[li[k]] = 1.0;
+                        vj[lj[k]] = 1.0;
+
+                        horizontal_shift(rpi[k], li[k], &mut vi);
+                        horizontal_shift(rpj[k], lj[k], &mut vj);
+                        form_product(&vi, &vj, li[k], lj[k], &mut vv);
+
+                        for l in 0..=li[k] + lj[k] {
+                            let coeff = vv[l];
+                            m0[k] += s1d[l] * coeff;
+                            m1[k] += s1d[l + 1] * coeff;
+                            m2[k] += s1d[l + 2] * coeff;
+                        }
+                    }
+
+                    let overlap = m0[0] * m0[1] * m0[2];
+                    let mx1 = m1[0] * m0[1] * m0[2];
+                    let my1 = m0[0] * m1[1] * m0[2];
+                    let mz1 = m0[0] * m0[1] * m1[2];
+                    let mxx = m2[0] * m0[1] * m0[2];
+                    let myy = m0[0] * m2[1] * m0[2];
+                    let mzz = m0[0] * m0[1] * m2[2];
+                    let mxy = m1[0] * m1[1] * m0[2];
+                    let mxz = m1[0] * m0[1] * m1[2];
+                    let myz = m0[0] * m1[1] * m1[2];
+
+                    let px = rpi[0];
+                    let py = rpi[1];
+                    let pz = rpi[2];
+
+                    let dipole_x = (m1[0] + px * m0[0]) * m0[1] * m0[2];
+                    let dipole_y = m0[0] * (m1[1] + py * m0[1]) * m0[2];
+                    let dipole_z = m0[0] * m0[1] * (m1[2] + pz * m0[2]);
+
+                    let xx = px * px * overlap + 2.0 * px * mx1 + mxx;
+                    let yy = py * py * overlap + 2.0 * py * my1 + myy;
+                    let zz = pz * pz * overlap + 2.0 * pz * mz1 + mzz;
+                    let xy = px * py * overlap + px * my1 + py * mx1 + mxy;
+                    let xz = px * pz * overlap + px * mz1 + pz * mx1 + mxz;
+                    let yz = py * pz * overlap + py * mz1 + pz * my1 + myz;
+
+                    workspace.overlap_cart[[mlj, mli]] += cc * overlap;
+                    workspace.dipole_cart[0][[mlj, mli]] += cc * dipole_x;
+                    workspace.dipole_cart[1][[mlj, mli]] += cc * dipole_y;
+                    workspace.dipole_cart[2][[mlj, mli]] += cc * dipole_z;
+                    workspace.quadrupole_cart[0][[mlj, mli]] += cc * xx;
+                    workspace.quadrupole_cart[1][[mlj, mli]] += cc * xy;
+                    workspace.quadrupole_cart[2][[mlj, mli]] += cc * xz;
+                    workspace.quadrupole_cart[3][[mlj, mli]] += cc * yy;
+                    workspace.quadrupole_cart[4][[mlj, mli]] += cc * yz;
+                    workspace.quadrupole_cart[5][[mlj, mli]] += cc * zz;
+                }
+            }
+        }
+    }
+
+    transform0(
+        cgto_j.angular,
+        cgto_i.angular,
+        &workspace.overlap_cart,
+        &mut workspace.overlap,
+    );
+    for k in 0..3 {
+        transform0(
+            cgto_j.angular,
+            cgto_i.angular,
+            &workspace.dipole_cart[k],
+            &mut workspace.dipole[k],
+        );
+    }
+    for k in 0..6 {
+        transform0(
+            cgto_j.angular,
+            cgto_i.angular,
+            &workspace.quadrupole_cart[k],
+            &mut workspace.quadrupole[k],
+        );
+    }
+
+    apply_traceless_cartesian_projection(&mut workspace.quadrupole);
+}
+
+fn apply_traceless_cartesian_projection(quadrupole: &mut QuadrupoleIntegrals) {
+    let (nao_j, nao_i) = quadrupole[0].dim();
+    for j in 0..nao_j {
+        for i in 0..nao_i {
+            let qxx = quadrupole[0][[j, i]];
+            let qxy = quadrupole[1][[j, i]];
+            let qxz = quadrupole[2][[j, i]];
+            let qyy = quadrupole[3][[j, i]];
+            let qyz = quadrupole[4][[j, i]];
+            let qzz = quadrupole[5][[j, i]];
+            let tr = 0.5 * (qxx + qyy + qzz);
+
+            quadrupole[0][[j, i]] = 1.5 * qxx - tr;
+            quadrupole[1][[j, i]] = 1.5 * qxy;
+            quadrupole[2][[j, i]] = 1.5 * qxz;
+            quadrupole[3][[j, i]] = 1.5 * qyy - tr;
+            quadrupole[4][[j, i]] = 1.5 * qyz;
+            quadrupole[5][[j, i]] = 1.5 * qzz - tr;
+        }
+    }
 }
 
 struct BasisAdapter<'a> {
@@ -257,6 +515,8 @@ pub fn compute_multipole(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::integral::dipole::dipole_cgto;
+    use crate::integral::quadrupole::quadrupole_cgto;
     use mctc::io::Element;
     use nalgebra::Point3;
 
@@ -282,6 +542,45 @@ mod tests {
         match err {
             MctcError::InvalidInput(msg) => assert!(msg.contains("missing CGTO mapping")),
             other => panic!("expected InvalidInput error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_workspace_kernel_matches_split_pair_kernels() {
+        let cgto_i = Cgto {
+            angular: 2,
+            nprim: 2,
+            exponents: vec![0.7, 0.25],
+            coefficients: vec![1.0, 0.8],
+        };
+        let cgto_j = Cgto {
+            angular: 1,
+            nprim: 2,
+            exponents: vec![1.2, 0.45],
+            coefficients: vec![0.9, 1.1],
+        };
+        let vec = [0.8, -0.35, 0.15];
+        let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+
+        let mut workspace = MultipoleCgtoWorkspace::default();
+        multipole_cgto_into(&cgto_j, &cgto_i, r2, &vec, 1.0e12, &mut workspace);
+
+        let (s_ref, d_ref) = dipole_cgto(&cgto_j, &cgto_i, r2, &vec, 1.0e12);
+        let q_ref = quadrupole_cgto(&cgto_j, &cgto_i, r2, &vec, 1.0e12);
+
+        let max_abs_diff = |a: &Array2<Real>, b: &Array2<Real>| -> Real {
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0, Real::max)
+        };
+
+        assert!(max_abs_diff(&workspace.overlap, &s_ref) < 1.0e-12);
+        for k in 0..3 {
+            assert!(max_abs_diff(&workspace.dipole[k], &d_ref[k]) < 1.0e-12);
+        }
+        for k in 0..6 {
+            assert!(max_abs_diff(&workspace.quadrupole[k], &q_ref[k]) < 1.0e-12);
         }
     }
 }

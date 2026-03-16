@@ -53,7 +53,7 @@ fn moment_3d(
 }
 
 /// Compute quadrupole integrals for a contracted pair of CGTOs.
-fn quadrupole_cgto(
+pub(crate) fn quadrupole_cgto(
     cgto_j: &Cgto,
     cgto_i: &Cgto,
     r2: Real,

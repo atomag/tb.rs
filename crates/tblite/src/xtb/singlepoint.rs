@@ -21,6 +21,7 @@ use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
 use crate::xtb::h0::{
     build_hamiltonian_derivative_context, HamiltonianDerivativeContext, HamiltonianGradientResult,
+    HamiltonianGradientWorkspace, HamiltonianSpinInputs,
 };
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -300,7 +301,7 @@ fn run_scf(
         &xtb_calc.h0,
         Some(&coulomb_model),
         xtb_calc.spin_polarization.as_ref(),
-        &scf_settings,
+        &mut scf_settings,
         runtime_cn,
         Some(ScfRuntime {
             cn: runtime_cn,
@@ -521,6 +522,7 @@ struct SinglepointRuntime {
     third_order: Option<ThirdOrderInteraction>,
     geometry: Option<ScfGeometryCache>,
     derivative_context: Option<HamiltonianDerivativeContext>,
+    hamiltonian_workspace: HamiltonianGradientWorkspace,
     classical_prescf: Option<ClassicalPrescfResult>,
     dispersion_cache: ContainerCache,
     interaction_cache: ContainerCache,
@@ -626,6 +628,7 @@ fn build_singlepoint_runtime(
         third_order,
         geometry,
         derivative_context,
+        hamiltonian_workspace: HamiltonianGradientWorkspace::default(),
         classical_prescf: None,
         dispersion_cache: ContainerCache::new(),
         interaction_cache: ContainerCache::new(),
@@ -881,8 +884,7 @@ fn compute_final_derivatives(
             Error::InvalidInput("missing cached shell selfenergy derivative runtime".to_string())
         })?;
         debug_print_h0_density_inputs_if_requested(
-            h0_inputs.charge_density.as_ref(),
-            h0_inputs.charge_xmat.as_ref(),
+            &h0_inputs.spin_inputs,
             h0_inputs.potential.as_ref(),
         );
         let deriv_context = runtime.derivative_context.as_ref().ok_or_else(|| {
@@ -893,12 +895,11 @@ fn compute_final_derivatives(
             mol,
             deriv_context,
             &xtb_calc.basis,
-            h0_inputs.charge_density.as_ref(),
-            h0_inputs.magnet_density.as_ref(),
-            h0_inputs.charge_xmat.as_ref(),
+            &h0_inputs.spin_inputs,
             h0_inputs.potential.as_ref(),
             shell_selfenergy,
             dsedcn,
+            &mut runtime.hamiltonian_workspace,
         )?;
 
         gradient += &hamil_grad_result.gradient;
@@ -991,18 +992,8 @@ fn compute_coordination_derivatives(
 }
 
 pub(crate) struct H0DerivativeInputs<'a> {
-    pub(crate) charge_density: Cow<'a, Array2<Real>>,
-    pub(crate) magnet_density: Option<Array2<Real>>,
-    pub(crate) charge_xmat: Cow<'a, Array2<Real>>,
+    pub(crate) spin_inputs: HamiltonianSpinInputs<'a>,
     pub(crate) potential: Cow<'a, Potential>,
-}
-
-fn build_charge_density(alpha: &Array2<Real>, beta: &Array2<Real>) -> Array2<Real> {
-    alpha + beta
-}
-
-fn build_magnet_density(alpha: &Array2<Real>, beta: &Array2<Real>) -> Array2<Real> {
-    alpha - beta
 }
 
 fn resize_potential_channels<'a>(
@@ -1059,26 +1050,18 @@ pub(crate) fn build_h0_derivative_inputs<'a>(
     wfn: &'a Wavefunction,
     final_potential: &'a Potential,
 ) -> H0DerivativeInputs<'a> {
-    let (charge_density, magnet_density) = if wfn.nspin == 2 && wfn.density.len() >= 2 {
-        (
-            Cow::Owned(build_charge_density(&wfn.density[0], &wfn.density[1])),
-            Some(build_magnet_density(&wfn.density[0], &wfn.density[1])),
+    let spin_inputs = if wfn.nspin == 2 && wfn.density.len() >= 2 && wfn.xmat.len() >= 2 {
+        HamiltonianSpinInputs::unrestricted(
+            &wfn.density[0],
+            &wfn.density[1],
+            &wfn.xmat[0],
+            &wfn.xmat[1],
         )
     } else {
-        (
-            Cow::Borrowed(
-                wfn.density
-                    .first()
-                    .expect("wavefunction density missing logical charge channel"),
-            ),
-            None,
-        )
-    };
-
-    let charge_xmat = if wfn.nspin == 2 && wfn.xmat.len() >= 2 {
-        Cow::Owned(build_charge_density(&wfn.xmat[0], &wfn.xmat[1]))
-    } else {
-        Cow::Borrowed(
+        HamiltonianSpinInputs::restricted(
+            wfn.density
+                .first()
+                .expect("wavefunction density missing logical charge channel"),
             wfn.xmat
                 .first()
                 .expect("wavefunction xmat missing logical charge channel"),
@@ -1087,9 +1070,7 @@ pub(crate) fn build_h0_derivative_inputs<'a>(
 
     let potential = resize_potential_channels(mol, basis, final_potential, wfn.nspin.max(1));
     H0DerivativeInputs {
-        charge_density,
-        magnet_density,
-        charge_xmat,
+        spin_inputs,
         potential,
     }
 }
@@ -1239,20 +1220,46 @@ fn debug_print_sigma_snapshot(label: &str, sigma: &Array2<Real>) {
 }
 
 fn debug_print_h0_density_inputs_if_requested(
-    density: &Array2<Real>,
-    xmat: &Array2<Real>,
+    spin_inputs: &HamiltonianSpinInputs<'_>,
     potential: &crate::scf::potential::Potential,
 ) {
     if !h0_density_debug_enabled() {
         return;
     }
 
-    let density_norm = density.iter().map(|v| v * v).sum::<Real>().sqrt();
-    let xmat_norm = xmat.iter().map(|v| v * v).sum::<Real>().sqrt();
-    let p11 = density.get((0, 0)).copied().unwrap_or(0.0);
-    let p21 = density.get((1, 0)).copied().unwrap_or(0.0);
-    let x11 = xmat.get((0, 0)).copied().unwrap_or(0.0);
-    let x21 = xmat.get((1, 0)).copied().unwrap_or(0.0);
+    let (rows, cols) = spin_inputs.density_alpha.dim();
+    let mut density_norm_sq = 0.0;
+    let mut xmat_norm_sq = 0.0;
+    for row in 0..rows {
+        for col in 0..cols {
+            let p = spin_inputs.charge_density_at(row, col);
+            let x = spin_inputs.charge_xmat_at(row, col);
+            density_norm_sq += p * p;
+            xmat_norm_sq += x * x;
+        }
+    }
+    let density_norm = density_norm_sq.sqrt();
+    let xmat_norm = xmat_norm_sq.sqrt();
+    let p11 = if rows > 0 && cols > 0 {
+        spin_inputs.charge_density_at(0, 0)
+    } else {
+        0.0
+    };
+    let p21 = if rows > 1 && cols > 0 {
+        spin_inputs.charge_density_at(1, 0)
+    } else {
+        0.0
+    };
+    let x11 = if rows > 0 && cols > 0 {
+        spin_inputs.charge_xmat_at(0, 0)
+    } else {
+        0.0
+    };
+    let x21 = if rows > 1 && cols > 0 {
+        spin_inputs.charge_xmat_at(1, 0)
+    } else {
+        0.0
+    };
     let vao_norm = potential.vao.iter().map(|v| v * v).sum::<Real>().sqrt();
     let vdp_norm = potential.vdp.iter().map(|v| v * v).sum::<Real>().sqrt();
     let vqp_norm = potential.vqp.iter().map(|v| v * v).sum::<Real>().sqrt();
@@ -1337,7 +1344,7 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    fn test_build_h0_derivative_inputs_converts_uhf_to_charge_magnet() {
+    fn test_build_h0_derivative_inputs_exposes_uhf_spin_views() {
         let structure = Structure::new(
             vec![
                 Element::from_symbol("H").unwrap(),
@@ -1363,17 +1370,9 @@ mod runtime_guard_tests {
         let potential = zero_final_potential(&structure, &calc, &wfn).unwrap();
         let inputs = build_h0_derivative_inputs(&structure, &calc.basis, &wfn, &potential);
 
-        assert!((inputs.charge_density[[0, 0]] - 2.0).abs() < 1.0e-12);
-        assert!(
-            (inputs
-                .magnet_density
-                .as_ref()
-                .expect("magnet channel should be present")[[0, 0]]
-                - 1.0)
-                .abs()
-                < 1.0e-12
-        );
-        assert!((inputs.charge_xmat[[0, 0]] - 4.0).abs() < 1.0e-12);
+        assert!((inputs.spin_inputs.charge_density_at(0, 0) - 2.0).abs() < 1.0e-12);
+        assert!((inputs.spin_inputs.magnet_density_at(0, 0) - 1.0).abs() < 1.0e-12);
+        assert!((inputs.spin_inputs.charge_xmat_at(0, 0) - 4.0).abs() < 1.0e-12);
         assert_eq!(inputs.potential.nspin, 2);
     }
 }

@@ -59,7 +59,7 @@ fn transform1(lj: usize, li: usize, cart: &[Array2<Real>; 3], sphr: &mut DipoleI
 }
 
 /// Compute overlap and dipole matrices for a single CGTO pair.
-fn dipole_cgto(
+pub(crate) fn dipole_cgto(
     cgto_j: &Cgto,
     cgto_i: &Cgto,
     r2: Real,

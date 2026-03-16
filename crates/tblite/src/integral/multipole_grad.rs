@@ -246,6 +246,326 @@ pub fn multipole_grad_cgto(
     (stmp, dtmp, qtmp, dstmp, ddtmpi, ddtmpj, dqtmpi, dqtmpj)
 }
 
+/// Reusable workspace for the H0 Hamiltonian-gradient multipole kernel.
+///
+/// This mirrors the Fortran strategy where large work arrays are allocated once and
+/// reused across shell-pair calls in `get_hamiltonian_gradient`.
+#[derive(Debug, Clone)]
+pub struct MultipoleGradH0Workspace {
+    nao_i: usize,
+    nao_j: usize,
+    cart_rows: usize,
+    cart_cols: usize,
+    /// Overlap integral in spherical basis [nao_j, nao_i]
+    pub stmp: Array2<Real>,
+    /// Overlap gradient in spherical basis [3][nao_j, nao_i]
+    pub dstmp: [Array2<Real>; 3],
+    /// Dipole gradient (center i) in spherical basis [3][3][nao_j, nao_i]
+    pub ddtmpi: [[Array2<Real>; 3]; 3],
+    /// Dipole gradient (center j) in spherical basis [3][3][nao_j, nao_i]
+    pub ddtmpj: [[Array2<Real>; 3]; 3],
+    /// Quadrupole gradient (center i) in spherical basis [3][6][nao_j, nao_i]
+    pub dqtmpi: [[Array2<Real>; 6]; 3],
+    /// Quadrupole gradient (center j) in spherical basis [3][6][nao_j, nao_i]
+    pub dqtmpj: [[Array2<Real>; 6]; 3],
+    // Cartesian work arrays
+    s3d: Array2<Real>,
+    d3dj: [Array2<Real>; 3],
+    ds3d: [Array2<Real>; 3],
+    dd3di: [[Array2<Real>; 3]; 3],
+    dd3dj: [[Array2<Real>; 3]; 3],
+    dq3di: [[Array2<Real>; 6]; 3],
+    dq3dj: [[Array2<Real>; 6]; 3],
+}
+
+impl Default for MultipoleGradH0Workspace {
+    fn default() -> Self {
+        Self {
+            nao_i: 0,
+            nao_j: 0,
+            cart_rows: 0,
+            cart_cols: 0,
+            stmp: Array2::zeros((0, 0)),
+            dstmp: zeros_array2::<3>(0, 0),
+            ddtmpi: zeros_array2_grid::<3, 3>(0, 0),
+            ddtmpj: zeros_array2_grid::<3, 3>(0, 0),
+            dqtmpi: zeros_array2_grid::<3, 6>(0, 0),
+            dqtmpj: zeros_array2_grid::<3, 6>(0, 0),
+            s3d: Array2::zeros((0, 0)),
+            d3dj: zeros_array2::<3>(0, 0),
+            ds3d: zeros_array2::<3>(0, 0),
+            dd3di: zeros_array2_grid::<3, 3>(0, 0),
+            dd3dj: zeros_array2_grid::<3, 3>(0, 0),
+            dq3di: zeros_array2_grid::<3, 6>(0, 0),
+            dq3dj: zeros_array2_grid::<3, 6>(0, 0),
+        }
+    }
+}
+
+impl MultipoleGradH0Workspace {
+    fn ensure_dims(&mut self, nao_i: usize, nao_j: usize, cart_rows: usize, cart_cols: usize) {
+        let same_dims = self.nao_i == nao_i
+            && self.nao_j == nao_j
+            && self.cart_rows == cart_rows
+            && self.cart_cols == cart_cols;
+        if same_dims {
+            return;
+        }
+
+        self.nao_i = nao_i;
+        self.nao_j = nao_j;
+        self.cart_rows = cart_rows;
+        self.cart_cols = cart_cols;
+
+        self.stmp = Array2::zeros((nao_j, nao_i));
+        self.dstmp = zeros_array2::<3>(nao_j, nao_i);
+        self.ddtmpi = zeros_array2_grid::<3, 3>(nao_j, nao_i);
+        self.ddtmpj = zeros_array2_grid::<3, 3>(nao_j, nao_i);
+        self.dqtmpi = zeros_array2_grid::<3, 6>(nao_j, nao_i);
+        self.dqtmpj = zeros_array2_grid::<3, 6>(nao_j, nao_i);
+
+        self.s3d = Array2::zeros((cart_rows, cart_cols));
+        self.d3dj = zeros_array2::<3>(cart_rows, cart_cols);
+        self.ds3d = zeros_array2::<3>(cart_rows, cart_cols);
+        self.dd3di = zeros_array2_grid::<3, 3>(cart_rows, cart_cols);
+        self.dd3dj = zeros_array2_grid::<3, 3>(cart_rows, cart_cols);
+        self.dq3di = zeros_array2_grid::<3, 6>(cart_rows, cart_cols);
+        self.dq3dj = zeros_array2_grid::<3, 6>(cart_rows, cart_cols);
+    }
+
+    fn reset(&mut self) {
+        self.stmp.fill(0.0);
+        fill_array2(&mut self.dstmp, 0.0);
+        fill_array2_grid(&mut self.ddtmpi, 0.0);
+        fill_array2_grid(&mut self.ddtmpj, 0.0);
+        fill_array2_grid(&mut self.dqtmpi, 0.0);
+        fill_array2_grid(&mut self.dqtmpj, 0.0);
+
+        self.s3d.fill(0.0);
+        fill_array2(&mut self.d3dj, 0.0);
+        fill_array2(&mut self.ds3d, 0.0);
+        fill_array2_grid(&mut self.dd3di, 0.0);
+        fill_array2_grid(&mut self.dd3dj, 0.0);
+        fill_array2_grid(&mut self.dq3di, 0.0);
+        fill_array2_grid(&mut self.dq3dj, 0.0);
+    }
+}
+
+/// H0-optimized multipole gradient kernel.
+///
+/// This computes only the data consumed by `get_hamiltonian_gradient`:
+/// `stmp`, `dstmp`, `ddtmp*`, `dqtmp*`.
+/// It intentionally skips building `dtmp`/`qtmp` output tensors.
+pub fn multipole_grad_cgto_h0_into(
+    cgtoj: &Cgto,
+    cgtoi: &Cgto,
+    r2: Real,
+    vec: &[Real; 3],
+    intcut: Real,
+    workspace: &mut MultipoleGradH0Workspace,
+) {
+    let nao_i = MSAO[cgtoi.angular];
+    let nao_j = MSAO[cgtoj.angular];
+    let cart_rows = MLAO[cgtoj.angular];
+    let cart_cols = MLAO[cgtoi.angular];
+    workspace.ensure_dims(nao_i, nao_j, cart_rows, cart_cols);
+    workspace.reset();
+
+    for ip in 0..cgtoi.nprim {
+        for jp in 0..cgtoj.nprim {
+            let eab = cgtoi.exponents[ip] + cgtoj.exponents[jp];
+            let oab: Real = 1.0 / eab;
+            let est = cgtoi.exponents[ip] * cgtoj.exponents[jp] * r2 * oab;
+            if est > intcut {
+                continue;
+            }
+
+            let sqrt_pi = std::f64::consts::PI.sqrt();
+            let pre = (-est).exp() * sqrt_pi * sqrt_pi * sqrt_pi * oab.sqrt().powi(3);
+            let rpi = [
+                -vec[0] * cgtoj.exponents[jp] * oab,
+                -vec[1] * cgtoj.exponents[jp] * oab,
+                -vec[2] * cgtoj.exponents[jp] * oab,
+            ];
+            let rpj = [
+                vec[0] * cgtoi.exponents[ip] * oab,
+                vec[1] * cgtoi.exponents[ip] * oab,
+                vec[2] * cgtoi.exponents[ip] * oab,
+            ];
+
+            let mut s1d = [0.0; MAXL2 + 4];
+            for l in 0..=cgtoi.angular + cgtoj.angular + 3 {
+                s1d[l] = overlap_1d(l, eab);
+            }
+            let cc = cgtoi.coefficients[ip] * cgtoj.coefficients[jp] * pre;
+
+            for mli in 0..MLAO[cgtoi.angular] {
+                for mlj in 0..MLAO[cgtoj.angular] {
+                    let lj = [
+                        LX[0][mlj + LMAP[cgtoj.angular]],
+                        LX[1][mlj + LMAP[cgtoj.angular]],
+                        LX[2][mlj + LMAP[cgtoj.angular]],
+                    ];
+                    let li = [
+                        LX[0][mli + LMAP[cgtoi.angular]],
+                        LX[1][mli + LMAP[cgtoi.angular]],
+                        LX[2][mli + LMAP[cgtoi.angular]],
+                    ];
+
+                    let (s, d, _q, ds, dd, dq) = multipole_grad_3d(
+                        &rpj,
+                        &rpi,
+                        cgtoj.exponents[jp],
+                        cgtoi.exponents[ip],
+                        &lj,
+                        &li,
+                        &s1d,
+                    );
+
+                    workspace.s3d[[mlj, mli]] += cc * s;
+                    for ic in 0..3 {
+                        workspace.d3dj[ic][[mlj, mli]] += cc * d[ic];
+                        workspace.ds3d[ic][[mlj, mli]] += cc * ds[ic];
+                        for jc in 0..3 {
+                            workspace.dd3dj[ic][jc][[mlj, mli]] += cc * dd[ic][jc];
+                        }
+                        for qc in 0..6 {
+                            workspace.dq3dj[ic][qc][[mlj, mli]] += cc * dq[ic][qc];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    const ZERO_QI: [Real; 6] = [0.0; 6];
+    for mli in 0..cart_cols {
+        for mlj in 0..cart_rows {
+            let di = [
+                workspace.d3dj[0][[mlj, mli]],
+                workspace.d3dj[1][[mlj, mli]],
+                workspace.d3dj[2][[mlj, mli]],
+            ];
+            let ds = [
+                workspace.ds3d[0][[mlj, mli]],
+                workspace.ds3d[1][[mlj, mli]],
+                workspace.ds3d[2][[mlj, mli]],
+            ];
+            let ddi = [
+                [
+                    workspace.dd3dj[0][0][[mlj, mli]],
+                    workspace.dd3dj[0][1][[mlj, mli]],
+                    workspace.dd3dj[0][2][[mlj, mli]],
+                ],
+                [
+                    workspace.dd3dj[1][0][[mlj, mli]],
+                    workspace.dd3dj[1][1][[mlj, mli]],
+                    workspace.dd3dj[1][2][[mlj, mli]],
+                ],
+                [
+                    workspace.dd3dj[2][0][[mlj, mli]],
+                    workspace.dd3dj[2][1][[mlj, mli]],
+                    workspace.dd3dj[2][2][[mlj, mli]],
+                ],
+            ];
+            let dqi = [
+                [
+                    workspace.dq3dj[0][0][[mlj, mli]],
+                    workspace.dq3dj[0][1][[mlj, mli]],
+                    workspace.dq3dj[0][2][[mlj, mli]],
+                    workspace.dq3dj[0][3][[mlj, mli]],
+                    workspace.dq3dj[0][4][[mlj, mli]],
+                    workspace.dq3dj[0][5][[mlj, mli]],
+                ],
+                [
+                    workspace.dq3dj[1][0][[mlj, mli]],
+                    workspace.dq3dj[1][1][[mlj, mli]],
+                    workspace.dq3dj[1][2][[mlj, mli]],
+                    workspace.dq3dj[1][3][[mlj, mli]],
+                    workspace.dq3dj[1][4][[mlj, mli]],
+                    workspace.dq3dj[1][5][[mlj, mli]],
+                ],
+                [
+                    workspace.dq3dj[2][0][[mlj, mli]],
+                    workspace.dq3dj[2][1][[mlj, mli]],
+                    workspace.dq3dj[2][2][[mlj, mli]],
+                    workspace.dq3dj[2][3][[mlj, mli]],
+                    workspace.dq3dj[2][4][[mlj, mli]],
+                    workspace.dq3dj[2][5][[mlj, mli]],
+                ],
+            ];
+
+            let (ddj, dqj) = shift_operator(
+                vec,
+                workspace.s3d[[mlj, mli]],
+                &di,
+                &ZERO_QI,
+                &ds,
+                &ddi,
+                &dqi,
+            );
+            for ic in 0..3 {
+                for jc in 0..3 {
+                    workspace.dd3di[ic][jc][[mlj, mli]] = ddj[ic][jc];
+                }
+                for qc in 0..6 {
+                    workspace.dq3di[ic][qc][[mlj, mli]] = dqj[ic][qc];
+                }
+            }
+        }
+    }
+
+    use crate::integral::overlap::transform0;
+    transform0(
+        cgtoj.angular,
+        cgtoi.angular,
+        &workspace.s3d,
+        &mut workspace.stmp,
+    );
+
+    for k in 0..3 {
+        transform0(
+            cgtoj.angular,
+            cgtoi.angular,
+            &workspace.ds3d[k],
+            &mut workspace.dstmp[k],
+        );
+        for l in 0..3 {
+            transform0(
+                cgtoj.angular,
+                cgtoi.angular,
+                &workspace.dd3di[k][l],
+                &mut workspace.ddtmpi[k][l],
+            );
+            transform0(
+                cgtoj.angular,
+                cgtoi.angular,
+                &workspace.dd3dj[k][l],
+                &mut workspace.ddtmpj[k][l],
+            );
+        }
+        for m in 0..6 {
+            transform0(
+                cgtoj.angular,
+                cgtoi.angular,
+                &workspace.dq3di[k][m],
+                &mut workspace.dqtmpi[k][m],
+            );
+            transform0(
+                cgtoj.angular,
+                cgtoi.angular,
+                &workspace.dq3dj[k][m],
+                &mut workspace.dqtmpj[k][m],
+            );
+        }
+    }
+
+    apply_traceless_cartesian_projection_gradient(&mut workspace.dqtmpi);
+    apply_traceless_cartesian_projection_gradient(&mut workspace.dqtmpj);
+    reorder_quadrupole_gradient_to_internal(&mut workspace.dqtmpi);
+    reorder_quadrupole_gradient_to_internal(&mut workspace.dqtmpj);
+}
+
 fn zeros_array2<const N: usize>(rows: usize, cols: usize) -> [Array2<Real>; N] {
     from_fn(|_| Array2::zeros((rows, cols)))
 }
@@ -255,6 +575,21 @@ fn zeros_array2_grid<const M: usize, const N: usize>(
     cols: usize,
 ) -> [[Array2<Real>; N]; M] {
     from_fn(|_| from_fn(|_| Array2::zeros((rows, cols))))
+}
+
+fn fill_array2<const N: usize>(data: &mut [Array2<Real>; N], value: Real) {
+    for entry in data.iter_mut() {
+        entry.fill(value);
+    }
+}
+
+fn fill_array2_grid<const M: usize, const N: usize>(
+    data: &mut [[Array2<Real>; N]; M],
+    value: Real,
+) {
+    for row in data.iter_mut() {
+        fill_array2(row, value);
+    }
 }
 
 /// Computes 3D multipole gradients for a single primitive Gaussian pair.
@@ -669,6 +1004,62 @@ mod tests {
         assert!((dstmp[0][[0, 0]] - fd_s).abs() < 1.0e-5);
         assert!((ddtmpj[0][0][[0, 0]] - fd_d).abs() < 1.0e-5);
         assert!((dqtmpj[0][0][[0, 0]] - fd_q).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn test_h0_workspace_kernel_matches_legacy_outputs() {
+        let (cgto_s, _) = create_test_basis();
+        let cgto_d = create_test_d_cgto();
+        let vec: [Real; 3] = [0.73, -0.41, 0.29];
+        let r2: Real = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+        let intcut = 1e12;
+
+        let (stmp, _dtmp, _qtmp, dstmp, ddtmpi, ddtmpj, dqtmpi, dqtmpj) =
+            multipole_grad_cgto(&cgto_s, &cgto_d, r2, &vec, intcut);
+
+        let mut workspace = MultipoleGradH0Workspace::default();
+        multipole_grad_cgto_h0_into(&cgto_s, &cgto_d, r2, &vec, intcut, &mut workspace);
+
+        assert_eq!(workspace.stmp.dim(), stmp.dim());
+        for row in 0..stmp.nrows() {
+            for col in 0..stmp.ncols() {
+                assert!((workspace.stmp[[row, col]] - stmp[[row, col]]).abs() < 1.0e-12);
+                for idir in 0..3 {
+                    assert!(
+                        (workspace.dstmp[idir][[row, col]] - dstmp[idir][[row, col]]).abs()
+                            < 1.0e-12
+                    );
+                    for jdir in 0..3 {
+                        assert!(
+                            (workspace.ddtmpi[idir][jdir][[row, col]]
+                                - ddtmpi[idir][jdir][[row, col]])
+                            .abs()
+                                < 1.0e-12
+                        );
+                        assert!(
+                            (workspace.ddtmpj[idir][jdir][[row, col]]
+                                - ddtmpj[idir][jdir][[row, col]])
+                            .abs()
+                                < 1.0e-12
+                        );
+                    }
+                    for qdir in 0..6 {
+                        assert!(
+                            (workspace.dqtmpi[idir][qdir][[row, col]]
+                                - dqtmpi[idir][qdir][[row, col]])
+                            .abs()
+                                < 1.0e-12
+                        );
+                        assert!(
+                            (workspace.dqtmpj[idir][qdir][[row, col]]
+                                - dqtmpj[idir][qdir][[row, col]])
+                            .abs()
+                                < 1.0e-12
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

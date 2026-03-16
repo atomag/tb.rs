@@ -586,13 +586,14 @@ pub fn scf_iterate_with_cn_dispersion(
     dispersion: Option<&dyn DispersionType>,
     dcache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
+    let mut settings_owned = settings.clone();
     scf_iterate_with_coulomb_model(
         structure,
         basis,
         hamiltonian,
         None,
         None,
-        settings,
+        &mut settings_owned,
         cn,
         None,
         dispersion,
@@ -607,7 +608,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     hamiltonian: &CoreHamiltonian,
     coulomb: Option<&EffectiveCoulomb>,
     spin_polarization: Option<&SpinPolarization>,
-    settings: &ScfSettings,
+    settings: &mut ScfSettings,
     cn: Option<&[f64]>,
     runtime: Option<ScfRuntime<'a>>,
     dispersion: Option<&dyn DispersionType>,
@@ -674,8 +675,8 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     };
 
     // Initial guess
-    let mut wfn = if let Some(restart_wfn) = settings.restart_wfn.as_ref() {
-        restart_wfn.clone()
+    let mut wfn = if let Some(restart_wfn) = settings.restart_wfn.take() {
+        restart_wfn
     } else {
         match &settings.initial_guess {
             InitialGuess::Sad => {
@@ -2144,15 +2145,18 @@ pub(crate) fn build_scf_geometry_cache(
     cn: Option<&[f64]>,
     shell_selfenergy: Option<&[f64]>,
 ) -> Result<ScfGeometryCache> {
-    let integrals = build_integral_bundle_for_structure(basis, structure)?;
-    let h0_matrix = build_core_hamiltonian(
-        hamiltonian,
-        basis,
-        structure,
-        &integrals,
-        cn,
-        shell_selfenergy,
-    )?;
+    let owned_shell_selfenergy;
+    let shell_selfenergy = if let Some(precomputed) = shell_selfenergy {
+        Some(precomputed)
+    } else if let Some(cn_vals) = cn {
+        owned_shell_selfenergy =
+            compute_shell_selfenergy_from_cn(hamiltonian, basis, structure, cn_vals)?;
+        Some(owned_shell_selfenergy.as_slice())
+    } else {
+        None
+    };
+    let (integrals, h0_matrix) =
+        hamiltonian.build_integrals_and_hamiltonian_fused(structure, basis, shell_selfenergy)?;
     Ok(ScfGeometryCache {
         integrals,
         h0_matrix,
