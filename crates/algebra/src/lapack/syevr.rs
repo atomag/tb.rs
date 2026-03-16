@@ -400,7 +400,8 @@ fn ormtr_left_lower_no_trans_in_place(
         ));
     }
 
-    for i in 0..n.saturating_sub(1) {
+    for i_rev in 0..n.saturating_sub(1) {
+        let i = n - 2 - i_rev;
         let tau_i = tau[i];
         if tau_i == 0.0 {
             continue;
@@ -571,5 +572,52 @@ mod tests {
         assert_eq!(matrix[[0, 2]], upper_before[1]);
         assert_eq!(matrix[[1, 2]], upper_before[2]);
         assert_eq!(matrix[[2, 0]], 0.0);
+    }
+
+    #[test]
+    fn test_syevr_large_matrix_eigenpairs_have_small_residual() {
+        let n = 18usize;
+        let mut matrix = Array2::zeros((n, n));
+        for i in 0..n {
+            for j in i..n {
+                let value = if i == j {
+                    8.0 + 0.37 * i as Real
+                } else {
+                    (((i + 1) * (j + 3)) as Real).sin() * 0.08
+                        + (((i + j + 5) as Real) * 0.11).cos() * 0.05
+                };
+                matrix[[i, j]] = value;
+                matrix[[j, i]] = value;
+            }
+        }
+        let reference = matrix.clone();
+        let mut workspace = SyevrWorkspace::new(n).unwrap();
+        let solved = workspace
+            .solve(&mut matrix, Jobz::Vecs, RangeRequest::All, Uplo::Upper, 0.0)
+            .unwrap();
+
+        let lambda = Array2::from_diag(&solved.eigenvalues);
+        let residual = reference.dot(&solved.eigenvectors) - solved.eigenvectors.dot(&lambda);
+        let residual_norm = residual.iter().map(|v| v * v).sum::<Real>().sqrt();
+        let reference_norm = reference.iter().map(|v| v * v).sum::<Real>().sqrt();
+        let rel_residual = residual_norm / reference_norm.max(1.0);
+
+        let gram = solved.eigenvectors.t().dot(&solved.eigenvectors);
+        let mut ortho_err = 0.0;
+        for i in 0..n {
+            for j in 0..n {
+                let target = if i == j { 1.0 } else { 0.0 };
+                ortho_err += (gram[[i, j]] - target).abs();
+            }
+        }
+
+        assert!(
+            rel_residual < 1e-8,
+            "relative residual too large: {rel_residual:.3e}"
+        );
+        assert!(
+            ortho_err < 1e-7,
+            "orthogonality error too large: {ortho_err:.3e}"
+        );
     }
 }
