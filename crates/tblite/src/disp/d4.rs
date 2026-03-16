@@ -5,6 +5,8 @@
 //! This module provides the self-consistent DFT-D4 dispersion correction,
 //! exactly as implemented in the Fortran tblite library.
 
+use std::borrow::Cow;
+
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3, Array4};
@@ -1508,6 +1510,20 @@ fn d4_pair_split_debug_enabled() -> bool {
     std::env::var_os("CTB_DEBUG_D4_PAIR_SPLIT").is_some()
 }
 
+fn wavefunction_charge_slice<'a>(wavefunction: &'a Wavefunction, nat: usize) -> Cow<'a, [Real]> {
+    let Some(qat) = wavefunction.qat.first() else {
+        return Cow::Owned(vec![0.0; nat]);
+    };
+    if qat.len() != nat {
+        return Cow::Owned(vec![0.0; nat]);
+    }
+    if let Some(slice) = qat.as_slice_memory_order() {
+        Cow::Borrowed(slice)
+    } else {
+        Cow::Owned(qat.iter().copied().collect())
+    }
+}
+
 //============================================================================
 // DispersionType Trait Implementation
 //============================================================================
@@ -1545,6 +1561,17 @@ impl DispersionType for D4Dispersion {
         Ok((gradient, sigma))
     }
 
+    fn get_engrad_nonsc_full(
+        &self,
+        _ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> Result<(Real, Array2<Real>, Array2<Real>)> {
+        self.update_with_cache(structure, cache)?;
+        let d4_cache = self.require_cache(cache)?;
+        self.compute_nonsc_gradient_sigma(structure, d4_cache)
+    }
+
     /// Evaluate selfconsistent energy of the dispersion correction
     ///
     /// Reference: tblite/disp/d4.f90::get_energy
@@ -1560,31 +1587,30 @@ impl DispersionType for D4Dispersion {
             return Ok(0.0);
         }
         let d4_cache = self.require_cache(cache)?;
-
         let mref = self.get_max_ref();
+        d4_cache.ensure_allocated(mref, nat);
+        let q = wavefunction_charge_slice(wavefunction, nat);
 
-        // Get charges from wavefunction
-        let q = if let Some(qat) = wavefunction.qat.first() {
-            if qat.len() == nat {
-                qat.to_vec()
-            } else {
-                vec![0.0; nat]
-            }
-        } else {
-            vec![0.0; nat]
-        };
-
-        // Allocate gwvec
-        let mut gwvec = Array2::zeros((mref, nat));
-
-        // Call weight_references
-        self.model
-            .weight_references(structure, &d4_cache.cn, &q, &mut gwvec, None, None);
+        {
+            let gwvec = d4_cache
+                .gwvec
+                .as_mut()
+                .expect("D4 cache allocation must provide gwvec");
+            self.model
+                .weight_references(structure, &d4_cache.cn, q.as_ref(), gwvec, None, None);
+        }
 
         if let Some(ref dispmat) = d4_cache.dispmat {
-            let mut vvec = Array2::zeros((mref, nat));
-            apply_dispmat_fortran(dispmat, &gwvec, 0.5, &mut vvec);
-            return Ok((&vvec * &gwvec).sum());
+            let gwvec = d4_cache
+                .gwvec
+                .as_ref()
+                .expect("D4 cache allocation must provide gwvec");
+            let vvec = d4_cache
+                .vvec
+                .as_mut()
+                .expect("D4 cache allocation must provide vvec");
+            apply_dispmat_fortran(dispmat, gwvec, 0.5, vvec);
+            return Ok((&*vvec * gwvec).sum());
         }
 
         Err(Error::InvalidInput(
@@ -1622,19 +1648,8 @@ impl DispersionType for D4Dispersion {
             return Ok((gradient, sigma));
         }
         let d4_cache = self.require_cache(cache)?;
-
         let mref = self.get_max_ref();
-
-        // Get charges from wavefunction
-        let q = if let Some(qat) = wavefunction.qat.first() {
-            if qat.len() == nat {
-                qat.to_vec()
-            } else {
-                vec![0.0; nat]
-            }
-        } else {
-            vec![0.0; nat]
-        };
+        let q = wavefunction_charge_slice(wavefunction, nat);
 
         let mut gwvec = Array2::zeros((mref, nat));
         let mut gwdcn = Array2::zeros((mref, nat));
@@ -1643,7 +1658,7 @@ impl DispersionType for D4Dispersion {
         self.model.weight_references(
             structure,
             &d4_cache.cn,
-            &q,
+            q.as_ref(),
             &mut gwvec,
             Some(&mut gwdcn),
             Some(&mut dgwdq),
@@ -1690,7 +1705,7 @@ impl DispersionType for D4Dispersion {
         debug_print_d4_gradient_if_requested("chain", &chain_gradient, &chain_sigma, Some(&dedcn));
         debug_print_d4_gradient_if_requested("total", &gradient, &sigma, Some(&dedcn));
         debug_print_d4_deriv_if_requested(
-            &Array1::from_vec(q),
+            &Array1::from_vec(q.into_owned()),
             &gwdcn,
             &dc6dcn,
             &dc6dq,
@@ -1719,50 +1734,66 @@ impl DispersionType for D4Dispersion {
             return Ok(potential);
         }
         let d4_cache = self.require_cache(cache)?;
-
         let mref = self.get_max_ref();
-
-        // Get charges from wavefunction
-        let q = if let Some(qat) = wavefunction.qat.first() {
-            if qat.len() == nat {
-                qat.to_vec()
-            } else {
-                vec![0.0; nat]
-            }
-        } else {
-            vec![0.0; nat]
-        };
+        d4_cache.ensure_allocated(mref, nat);
+        let q = wavefunction_charge_slice(wavefunction, nat);
 
         if let Some(ref dispmat) = d4_cache.dispmat {
             d4_cache.debug_potential_calls += 1;
             let debug_iter = d4_cache.debug_potential_calls;
-            // Allocate arrays
-            let mut gwvec = Array2::zeros((mref, nat));
-            let mut gwdcn = Array2::zeros((mref, nat));
-            let mut dgwdq = Array2::zeros((mref, nat));
-            let mut vvec = Array2::zeros((mref, nat));
+            {
+                let gwvec = d4_cache
+                    .gwvec
+                    .as_mut()
+                    .expect("D4 cache allocation must provide gwvec");
+                let gwdcn = d4_cache
+                    .vvec
+                    .as_mut()
+                    .expect("D4 cache allocation must provide vvec");
+                let dgwdq = d4_cache
+                    .dgwdq
+                    .as_mut()
+                    .expect("D4 cache allocation must provide dgwdq");
+                self.model.weight_references(
+                    structure,
+                    &d4_cache.cn,
+                    q.as_ref(),
+                    gwvec,
+                    Some(gwdcn),
+                    Some(dgwdq),
+                );
+            }
 
-            // Call weight_references with derivatives
-            self.model.weight_references(
-                structure,
-                &d4_cache.cn,
-                &q,
-                &mut gwvec,
-                Some(&mut gwdcn),
-                Some(&mut dgwdq),
-            );
-
-            apply_dispmat_fortran(dispmat, &gwvec, 1.0, &mut vvec);
-            let vvec_eff = &vvec * &dgwdq;
+            let gwvec = d4_cache
+                .gwvec
+                .as_ref()
+                .expect("D4 cache allocation must provide gwvec");
+            let dgwdq = d4_cache
+                .dgwdq
+                .as_ref()
+                .expect("D4 cache allocation must provide dgwdq");
+            let vvec = d4_cache
+                .vvec
+                .as_mut()
+                .expect("D4 cache allocation must provide vvec");
+            apply_dispmat_fortran(dispmat, gwvec, 1.0, vvec);
             for iat in 0..nat {
                 for iref in 0..mref {
-                    potential[iat] += vvec_eff[[iref, iat]];
+                    potential[iat] += vvec[[iref, iat]] * dgwdq[[iref, iat]];
                 }
             }
 
-            debug_print_d4_potential_if_requested(
-                debug_iter, &q, &gwvec, &dgwdq, &vvec_eff, &potential,
-            );
+            if std::env::var_os("CTB_DEBUG_D4_POT").is_some() {
+                let vvec_eff = &*vvec * dgwdq;
+                debug_print_d4_potential_if_requested(
+                    debug_iter,
+                    q.as_ref(),
+                    gwvec,
+                    dgwdq,
+                    &vvec_eff,
+                    &potential,
+                );
+            }
 
             return Ok(potential);
         }
@@ -1824,6 +1855,32 @@ mod tests {
         assert_eq!(d4_cache.cn.len(), 2);
         assert_eq!(d4_cache.dcndr.shape(), &[3, 2, 2]);
         assert_eq!(d4_cache.dcnd_l.shape(), &[3, 3, 2]);
+    }
+
+    #[test]
+    fn test_get_engrad_nonsc_full_matches_split_calls() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.74, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+        let d4 = D4Dispersion::from_gfn2(&structure);
+        let ctx = Context::default();
+
+        let mut split_cache = ContainerCache::new();
+        let energy = d4
+            .get_engrad_nonsc(&ctx, &structure, &mut split_cache)
+            .unwrap();
+        let (gradient, sigma) = d4
+            .get_engrad_nonsc_sigma(&ctx, &structure, &mut split_cache)
+            .unwrap();
+
+        let mut combined_cache = ContainerCache::new();
+        let (combined_energy, combined_gradient, combined_sigma) = d4
+            .get_engrad_nonsc_full(&ctx, &structure, &mut combined_cache)
+            .unwrap();
+
+        assert!((combined_energy - energy).abs() < 1.0e-12);
+        assert_eq!(combined_gradient, gradient);
+        assert_eq!(combined_sigma, sigma);
     }
 
     #[test]

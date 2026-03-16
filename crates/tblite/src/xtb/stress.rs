@@ -8,6 +8,7 @@ use crate::basis::BasisSet;
 use crate::xtb::h0::{
     build_hamiltonian_derivative_context_with_cutoff, CoreHamiltonian, HamiltonianGradientResult,
 };
+use crate::xtb::singlepoint::build_h0_derivative_inputs;
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 
@@ -300,13 +301,15 @@ impl ElectronicStressCalculator {
             mol,
             self.basis.realspace_cutoff(None),
         )?;
+        let h0_inputs = build_h0_derivative_inputs(mol, &self.basis, wfn, pot);
         self.h0.get_hamiltonian_gradient(
             mol,
             &context,
             &self.basis,
-            &wfn.density,
-            &wfn.xmat,
-            pot,
+            h0_inputs.charge_density.as_ref(),
+            h0_inputs.magnet_density.as_ref(),
+            h0_inputs.charge_xmat.as_ref(),
+            h0_inputs.potential.as_ref(),
             &shell_selfenergy,
             &dsedcn,
         )

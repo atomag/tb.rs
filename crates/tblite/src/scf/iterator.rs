@@ -2,10 +2,11 @@ use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
 use crate::container::{ContainerCache, InteractionList};
 use crate::context::Context;
+use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::coulomb::{
     shell_coulomb_cache, shell_coulomb_energy as model_shell_coulomb_energy,
-    shell_coulomb_potential as model_shell_coulomb_potential, EffectiveCoulomb, Multipole,
-    ShellCoulombCache, ThirdOrderInteraction,
+    shell_coulomb_potential_into as model_shell_coulomb_potential_into, EffectiveCoulomb,
+    Multipole, ShellCoulombCache, ThirdOrderInteraction,
 };
 use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
@@ -411,10 +412,12 @@ struct ScfScratch {
     magnet_channel: Array2<f64>,
     spin_channels: Vec<Array2<f64>>,
     mixed_state: Array1<f64>,
+    scc_potential: Potential,
+    multipole_input: MultipoleInputScratch,
 }
 
 impl ScfScratch {
-    fn new(nao: usize, nspin: usize) -> Self {
+    fn new(structure: &Structure, basis: &BasisSet, nao: usize, nspin: usize) -> Self {
         let mut spin_channels = Vec::with_capacity(nspin.max(1));
         for _ in 0..nspin.max(1) {
             spin_channels.push(Array2::zeros((nao, nao)));
@@ -425,6 +428,8 @@ impl ScfScratch {
             magnet_channel: Array2::zeros((nao, nao)),
             spin_channels,
             mixed_state: Array1::zeros(0),
+            scc_potential: Potential::new(structure, basis, nspin.max(1), false),
+            multipole_input: MultipoleInputScratch::default(),
         }
     }
 
@@ -440,6 +445,20 @@ impl ScfScratch {
     fn ensure_mixed_state(&mut self, len: usize) {
         if self.mixed_state.len() != len {
             self.mixed_state = Array1::zeros(len);
+        }
+    }
+
+    fn ensure_scc_potential(&mut self, structure: &Structure, basis: &BasisSet, nspin: usize) {
+        let target_nspin = nspin.max(1);
+        if self.scc_potential.nat != structure.natoms
+            || self.scc_potential.nsh != basis.nsh
+            || self.scc_potential.nao != basis.nao
+            || self.scc_potential.nspin != target_nspin
+            || self.scc_potential.grad
+        {
+            self.scc_potential = Potential::new(structure, basis, target_nspin, false);
+        } else {
+            self.scc_potential.reset();
         }
     }
 }
@@ -639,7 +658,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     // Initialize SCF info tracking
     let mut scf_info = ScfInfo::new(settings.convergence.max_iter);
     let mut timing = ScfTimingSummary::from_env();
-    let mut scratch = ScfScratch::new(basis.nao(), spin.nspin.max(1));
+    let mut scratch = ScfScratch::new(structure, basis, basis.nao(), spin.nspin.max(1));
 
     // Initialize mixer
     let mut mixer: Box<dyn Mixer> = match &settings.mixer {
@@ -811,7 +830,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                 &mut scratch,
             )?
         };
-        last_potential = cycle_potential;
+        last_potential.clone_from(cycle_potential);
         if let Some(fock) = scratch.spin_channels.first() {
             debug_print_fock_if_requested(iter + 1, fock);
         }
@@ -2816,6 +2835,8 @@ pub fn build_scc_potential(
     basis: &BasisSet,
     cn: Option<&[f64]>,
 ) -> Potential {
+    let mut potential = Potential::new(structure, basis, wfn.nspin.max(1), false);
+    let mut multipole_input = MultipoleInputScratch::default();
     build_scc_potential_with_coulomb(
         hamiltonian,
         wfn,
@@ -2827,8 +2848,11 @@ pub fn build_scc_potential(
         cn,
         None,
         None,
+        &mut potential,
+        &mut multipole_input,
     )
-    .expect("legacy shell Coulomb path should not fail")
+    .expect("legacy shell Coulomb path should not fail");
+    potential
 }
 
 pub fn build_scc_potential_with_coulomb(
@@ -2842,24 +2866,28 @@ pub fn build_scc_potential_with_coulomb(
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
-) -> Result<Potential> {
-    let mut potential = Potential::new(structure, basis, wfn.nspin.max(1), false);
+    potential: &mut Potential,
+    multipole_input: &mut MultipoleInputScratch,
+) -> Result<()> {
+    potential.reset();
 
     // Fortran parity path: shell-resolved effective Coulomb v = A*qsh.
-    let vsh = match (coulomb, shell_cache) {
+    match (coulomb, shell_cache) {
         (Some(_), Some(cache)) if hamiltonian.is_gfn2() => {
-            model_shell_coulomb_potential(cache, wfn)?
+            model_shell_coulomb_potential_into(cache, wfn, potential.vsh.column_mut(0))?;
         }
-        _ => legacy_shell_coulomb_potential(structure, basis, wfn),
-    };
-    let ncopy = basis.nsh.min(vsh.len());
-    for ish in 0..ncopy {
-        potential.vsh[[ish, 0]] += vsh[ish];
+        _ => {
+            let vsh = legacy_shell_coulomb_potential(structure, basis, wfn);
+            let ncopy = basis.nsh.min(vsh.len());
+            for ish in 0..ncopy {
+                potential.vsh[[ish, 0]] += vsh[ish];
+            }
+        }
     }
 
     // Build species/shell-resolved third-order term.
     if let Some(third_order) = third_order {
-        third_order.potential(wfn, structure, &mut potential);
+        third_order.potential(wfn, structure, potential);
     } else if hamiltonian.is_gfn2() {
         if let Some((hubbard_derivs, nshell_by_z)) =
             gfn2_shell_hubbard_derivs(structure, basis, hamiltonian.mshell)
@@ -2874,7 +2902,7 @@ pub fn build_scc_potential_with_coulomb(
                 hubbard_derivs,
                 nshell_opt,
             );
-            third_order.potential(wfn, structure, &mut potential);
+            third_order.potential(wfn, structure, potential);
         }
     } else {
         // Legacy path for non-GFN2 models.
@@ -2926,19 +2954,26 @@ pub fn build_scc_potential_with_coulomb(
                 hubbard_derivs,
                 nshell_opt,
             );
-            third_order.potential(wfn, structure, &mut potential);
+            third_order.potential(wfn, structure, potential);
         }
     }
 
     // GFN2 anisotropic multipole (AES/AXC) potential terms.
     if hamiltonian.is_gfn2() {
-        add_gfn2_multipole_potential_terms(wfn, structure, cn, multipole, &mut potential);
+        add_gfn2_multipole_potential_terms(
+            wfn,
+            structure,
+            cn,
+            multipole,
+            potential,
+            multipole_input,
+        );
     }
     if let Some(interaction) = spin_polarization {
-        interaction.add_potential(structure, wfn, &mut potential);
+        interaction.add_potential(structure, wfn, potential);
     }
 
-    Ok(potential)
+    Ok(())
 }
 
 pub(crate) fn gfn2_shell_hubbard_derivs(
@@ -3337,6 +3372,7 @@ fn add_gfn2_multipole_potential_terms(
     cn: Option<&[f64]>,
     model: Option<&Multipole>,
     potential: &mut Potential,
+    multipole_input: &mut MultipoleInputScratch,
 ) {
     let ispin = 0usize;
     let nat = structure
@@ -3347,9 +3383,9 @@ fn add_gfn2_multipole_potential_terms(
         return;
     }
 
-    let charges = gather_atomic_charges(wfn, nat, ispin);
-    let dipoles = gather_atomic_dipoles_fortran(wfn, nat, ispin);
-    let quadrupoles = gather_atomic_quadrupoles_fortran(wfn, nat, ispin);
+    let Some(inputs) = multipole_input.prepare(wfn, nat, ispin) else {
+        return;
+    };
     let owned_model;
     let model = if let Some(model) = model {
         model
@@ -3366,32 +3402,13 @@ fn add_gfn2_multipole_potential_terms(
         &owned_model
     };
 
-    let mut vat = vec![0.0_f64; nat];
-    let mut vdp = Array2::zeros((3, nat));
-    let mut vqp_fortran = Array2::zeros((6, nat));
-    model.accumulate_potential(
-        &charges,
-        &dipoles,
-        &quadrupoles,
-        &mut vat,
-        &mut vdp,
-        &mut vqp_fortran,
+    model.accumulate_potential_into(
+        inputs.charges.as_ref(),
+        inputs.dipoles,
+        inputs.quadrupoles_fortran,
+        potential,
+        ispin,
     );
-
-    for iat in 0..nat {
-        potential.vat[[iat, ispin]] += vat[iat];
-        for ic in 0..3 {
-            potential.vdp[[ic, iat, ispin]] += vdp[[ic, iat]];
-        }
-        // Internal integral order is (xx, xy, xz, yy, yz, zz).
-        // tblite multipole kernels/matrices use (xx, xy, yy, xz, yz, zz).
-        potential.vqp[[0, iat, ispin]] += vqp_fortran[[0, iat]];
-        potential.vqp[[1, iat, ispin]] += vqp_fortran[[1, iat]];
-        potential.vqp[[2, iat, ispin]] += vqp_fortran[[3, iat]];
-        potential.vqp[[3, iat, ispin]] += vqp_fortran[[2, iat]];
-        potential.vqp[[4, iat, ispin]] += vqp_fortran[[4, iat]];
-        potential.vqp[[5, iat, ispin]] += vqp_fortran[[5, iat]];
-    }
 }
 
 fn compute_gfn2_multipole_energies(
@@ -3408,9 +3425,10 @@ fn compute_gfn2_multipole_energies(
         return (0.0, 0.0);
     }
 
-    let charges = gather_atomic_charges(wfn, nat, ispin);
-    let dipoles = gather_atomic_dipoles_fortran(wfn, nat, ispin);
-    let quadrupoles = gather_atomic_quadrupoles_fortran(wfn, nat, ispin);
+    let mut multipole_input = MultipoleInputScratch::default();
+    let Some(inputs) = multipole_input.prepare(wfn, nat, ispin) else {
+        return (0.0, 0.0);
+    };
     let owned_model;
     let model = if let Some(model) = model {
         model
@@ -3427,7 +3445,11 @@ fn compute_gfn2_multipole_energies(
         &owned_model
     };
 
-    let (e_aes, e_axc) = model.energy_terms(&charges, &dipoles, &quadrupoles);
+    let (e_aes, e_axc) = model.energy_terms(
+        inputs.charges.as_ref(),
+        inputs.dipoles,
+        inputs.quadrupoles_fortran,
+    );
     if std::env::var("CTB_DEBUG_MULTIPOLE").is_ok() {
         eprintln!(
             "DBG_AESAXC {:.12} {:.12} {:.12}",
@@ -3437,93 +3459,6 @@ fn compute_gfn2_multipole_energies(
         );
     }
     (e_aes, e_axc)
-}
-
-fn gather_atomic_charges(wfn: &Wavefunction, nat: usize, ispin: usize) -> Vec<f64> {
-    (0..nat)
-        .map(|iat| {
-            wfn.qat
-                .get(ispin)
-                .and_then(|q| q.get(iat))
-                .copied()
-                .unwrap_or(0.0)
-        })
-        .collect()
-}
-
-fn gather_atomic_dipoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> Array2<f64> {
-    let mut dpat = Array2::zeros((3, nat));
-    for iat in 0..nat {
-        dpat[[0, iat]] = wfn
-            .dpat
-            .get(ispin)
-            .and_then(|d| d.get((0, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        dpat[[1, iat]] = wfn
-            .dpat
-            .get(ispin)
-            .and_then(|d| d.get((1, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        dpat[[2, iat]] = wfn
-            .dpat
-            .get(ispin)
-            .and_then(|d| d.get((2, iat)))
-            .copied()
-            .unwrap_or(0.0);
-    }
-    dpat
-}
-
-fn gather_atomic_quadrupoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> Array2<f64> {
-    let mut qpat = Array2::zeros((6, nat));
-    for iat in 0..nat {
-        let q_xx = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((0, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        let q_xy = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((1, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        let q_xz = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((2, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        let q_yy = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((3, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        let q_yz = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((4, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        let q_zz = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((5, iat)))
-            .copied()
-            .unwrap_or(0.0);
-
-        qpat[[0, iat]] = q_xx;
-        qpat[[1, iat]] = q_xy;
-        qpat[[2, iat]] = q_yy;
-        qpat[[3, iat]] = q_xz;
-        qpat[[4, iat]] = q_yz;
-        qpat[[5, iat]] = q_zz;
-    }
-    qpat
 }
 
 /// Compute third-order Coulomb energy: E_3 = 1/3 * sum_A Gamma_A * q_A^3
@@ -3634,41 +3569,48 @@ fn build_fock_from_h0<'a>(
     icache: Option<&mut ContainerCache>,
     timing: Option<&mut ScfTimingSummary>,
     scratch: &'a mut ScfScratch,
-) -> Result<(&'a [Array2<f64>], Potential)> {
+) -> Result<(&'a [Array2<f64>], &'a Potential)> {
     let timing_enabled = timing.is_some();
     let build_started = timing_enabled.then(Instant::now);
     let potential_started = timing_enabled.then(Instant::now);
     let mut timing = timing;
     // Build and apply density-dependent SCC potential
-    let mut potential = build_scc_potential_with_coulomb(
-        hamiltonian,
-        wfn,
-        structure,
-        basis,
-        coulomb,
-        shell_cache,
-        spin_polarization,
-        cn,
-        runtime.and_then(|shared| shared.third_order),
-        runtime.and_then(|shared| shared.multipole),
-    )?;
-    let potential_elapsed = potential_started.map(|started| started.elapsed());
-    if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
-        let ctx = Context::default();
-        let disp_vat = dispersion.get_potential(&ctx, structure, dcache, wfn)?;
-        for (iat, v) in disp_vat.iter().copied().enumerate().take(structure.natoms) {
-            potential.vat[[iat, 0]] += v;
-        }
-    }
-    if let (Some(interactions), Some(icache)) =
-        (runtime.and_then(|shared| shared.interactions), icache)
+    scratch.ensure_scc_potential(structure, basis, wfn.nspin.max(1));
     {
-        let ctx = Context::default();
-        interactions.get_potential(&ctx, structure, icache, wfn, &mut potential)?;
+        let potential = &mut scratch.scc_potential;
+        build_scc_potential_with_coulomb(
+            hamiltonian,
+            wfn,
+            structure,
+            basis,
+            coulomb,
+            shell_cache,
+            spin_polarization,
+            cn,
+            runtime.and_then(|shared| shared.third_order),
+            runtime.and_then(|shared| shared.multipole),
+            potential,
+            &mut scratch.multipole_input,
+        )?;
+        if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
+            let ctx = Context::default();
+            let disp_vat = dispersion.get_potential(&ctx, structure, dcache, wfn)?;
+            for (iat, v) in disp_vat.iter().copied().enumerate().take(structure.natoms) {
+                potential.vat[[iat, 0]] += v;
+            }
+        }
+        if let (Some(interactions), Some(icache)) =
+            (runtime.and_then(|shared| shared.interactions), icache)
+        {
+            let ctx = Context::default();
+            interactions.get_potential(&ctx, structure, icache, wfn, potential)?;
+        }
+        prepare_potential_for_fock(potential, basis, structure);
     }
-    prepare_potential_for_fock(&mut potential, basis, structure);
+    let potential_elapsed = potential_started.map(|started| started.elapsed());
     if wfn.nspin == 2 {
         scratch.ensure_spin_channels(h0.nrows(), 2);
+        let potential = &scratch.scc_potential;
         scratch.charge_channel.assign(h0);
         scratch.magnet_channel.fill(0.0);
         apply_prepared_density_dependent_potential(
@@ -3706,6 +3648,8 @@ fn build_fock_from_h0<'a>(
     }
 
     scratch.closed_shell.assign(h0);
+    scratch.ensure_spin_channels(h0.nrows(), 1);
+    let potential = &scratch.scc_potential;
     apply_prepared_density_dependent_potential(
         &mut scratch.closed_shell,
         overlap,
@@ -3726,7 +3670,6 @@ fn build_fock_from_h0<'a>(
         stats.fock_calls += 1;
     }
 
-    scratch.ensure_spin_channels(h0.nrows(), 1);
     scratch.spin_channels[0].assign(&scratch.closed_shell);
     Ok((&scratch.spin_channels[..1], potential))
 }
@@ -4043,6 +3986,40 @@ mod tests {
         assert!((wfn.qat[0][1] - 0.4).abs() < 1.0e-12);
         assert!((wfn.qat[1][0] + 0.6).abs() < 1.0e-12);
         assert!((wfn.qat[1][1] - 0.2).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_multipole_input_scratch_reorders_quadrupoles_only() {
+        let structure =
+            Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        wfn.qat[0][0] = 1.25;
+        wfn.dpat[0][[0, 0]] = 2.0;
+        wfn.dpat[0][[1, 0]] = 3.0;
+        wfn.dpat[0][[2, 0]] = 4.0;
+        wfn.qpat[0][[0, 0]] = 10.0;
+        wfn.qpat[0][[1, 0]] = 11.0;
+        wfn.qpat[0][[2, 0]] = 12.0;
+        wfn.qpat[0][[3, 0]] = 13.0;
+        wfn.qpat[0][[4, 0]] = 14.0;
+        wfn.qpat[0][[5, 0]] = 15.0;
+
+        let mut scratch = MultipoleInputScratch::default();
+        let inputs = scratch
+            .prepare(&wfn, structure.natoms, 0)
+            .expect("valid multipole");
+
+        assert_eq!(inputs.charges.as_ref(), &[1.25]);
+        assert_eq!(inputs.dipoles[[0, 0]], 2.0);
+        assert_eq!(inputs.dipoles[[1, 0]], 3.0);
+        assert_eq!(inputs.dipoles[[2, 0]], 4.0);
+        assert_eq!(inputs.quadrupoles_fortran[[0, 0]], 10.0);
+        assert_eq!(inputs.quadrupoles_fortran[[1, 0]], 11.0);
+        assert_eq!(inputs.quadrupoles_fortran[[2, 0]], 13.0);
+        assert_eq!(inputs.quadrupoles_fortran[[3, 0]], 12.0);
+        assert_eq!(inputs.quadrupoles_fortran[[4, 0]], 14.0);
+        assert_eq!(inputs.quadrupoles_fortran[[5, 0]], 15.0);
     }
 
     #[test]
@@ -4489,7 +4466,7 @@ mod tests {
             geometry: None,
             interactions: Some(&interactions),
         };
-        let mut scratch = ScfScratch::new(basis.nao(), wfn.nspin);
+        let mut scratch = ScfScratch::new(&structure, &basis, basis.nao(), wfn.nspin);
 
         let (spin_channels, potential) = build_fock_from_h0(
             &h0,

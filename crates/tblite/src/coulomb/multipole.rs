@@ -1,4 +1,80 @@
+use std::borrow::Cow;
+
+use mctc::env::Real;
+use ndarray::Array2;
+
+use crate::wavefunction::Wavefunction;
+
 pub use tblite_impl::Multipole;
+
+const FORTRAN_TO_INTERNAL_QPAT_INDEX: [usize; 6] = [0, 1, 3, 2, 4, 5];
+
+#[derive(Debug, Clone)]
+pub struct PreparedMultipoleInputs<'a> {
+    pub charges: Cow<'a, [Real]>,
+    pub dipoles: &'a Array2<Real>,
+    pub quadrupoles_fortran: &'a Array2<Real>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MultipoleInputScratch {
+    quadrupoles_fortran: Array2<Real>,
+}
+
+impl MultipoleInputScratch {
+    fn ensure_nat(&mut self, nat: usize) {
+        if self.quadrupoles_fortran.nrows() != 6 || self.quadrupoles_fortran.ncols() != nat {
+            self.quadrupoles_fortran = Array2::zeros((6, nat));
+        }
+    }
+
+    pub fn prepare<'a>(
+        &'a mut self,
+        wfn: &'a Wavefunction,
+        nat: usize,
+        ispin: usize,
+    ) -> Option<PreparedMultipoleInputs<'a>> {
+        let charges = if let Some(qat) = wfn.qat.get(ispin) {
+            if qat.len() == nat {
+                if let Some(slice) = qat.as_slice_memory_order() {
+                    Cow::Borrowed(slice)
+                } else {
+                    Cow::Owned(qat.iter().copied().collect())
+                }
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        };
+
+        let dipoles = wfn.dpat.get(ispin)?;
+        if dipoles.nrows() < 3 || dipoles.ncols() < nat {
+            return None;
+        }
+
+        let quadrupoles = wfn.qpat.get(ispin)?;
+        if quadrupoles.nrows() < 6 || quadrupoles.ncols() < nat {
+            return None;
+        }
+
+        self.ensure_nat(nat);
+        for iat in 0..nat {
+            self.quadrupoles_fortran[[0, iat]] = quadrupoles[[0, iat]];
+            self.quadrupoles_fortran[[1, iat]] = quadrupoles[[1, iat]];
+            self.quadrupoles_fortran[[2, iat]] = quadrupoles[[3, iat]];
+            self.quadrupoles_fortran[[3, iat]] = quadrupoles[[2, iat]];
+            self.quadrupoles_fortran[[4, iat]] = quadrupoles[[4, iat]];
+            self.quadrupoles_fortran[[5, iat]] = quadrupoles[[5, iat]];
+        }
+
+        Some(PreparedMultipoleInputs {
+            charges,
+            dipoles,
+            quadrupoles_fortran: &self.quadrupoles_fortran,
+        })
+    }
+}
 
 mod tblite_impl {
     //! Faithful tblite GFN2 multipole (AES/AXC) matrix implementation.
@@ -15,6 +91,7 @@ mod tblite_impl {
 
     use crate::cutoff::get_lattice_points_cutoff;
     use crate::error::Result;
+    use crate::scf::potential::Potential;
     use crate::wignerseitz::WignerSeitzCell;
     use crate::xtb::gfn2_coulomb_data::{
         GFN2_MP_DKERNEL, GFN2_MP_DMP3, GFN2_MP_DMP5, GFN2_MP_KEXP, GFN2_MP_QKERNEL, GFN2_MP_RAD,
@@ -379,6 +456,110 @@ mod tblite_impl {
                 let kq = 2.0 * self.qkernel[iat];
                 for m in 0..6 {
                     vqp[[m, iat]] += kq * MPSCALE_Q[m] * qpat[[m, iat]];
+                }
+            }
+        }
+
+        /// Accumulate tblite multipole potential shifts directly into a target potential.
+        ///
+        /// Inputs are in Fortran multipole order:
+        /// - `dpat`: `[3, nat]`
+        /// - `qpat`: `[6, nat]` as `(xx, xy, yy, xz, yz, zz)`.
+        pub fn accumulate_potential_into(
+            &self,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+            potential: &mut Potential,
+            ispin: usize,
+        ) {
+            let nat = charges
+                .len()
+                .min(dpat.ncols())
+                .min(qpat.ncols())
+                .min(potential.vat.nrows())
+                .min(potential.vdp.shape()[1])
+                .min(potential.vqp.shape()[1])
+                .min(self.amat_sd.shape()[1]);
+            if nat == 0
+                || dpat.nrows() < 3
+                || qpat.nrows() < 6
+                || ispin >= potential.vat.ncols()
+                || ispin >= potential.vdp.shape()[2]
+                || ispin >= potential.vqp.shape()[2]
+            {
+                return;
+            }
+
+            for jat in 0..nat {
+                for k in 0..3 {
+                    let mut sum = 0.0;
+                    for iat in 0..nat {
+                        sum += self.amat_sd[[k, jat, iat]] * charges[iat];
+                    }
+                    potential.vdp[[k, jat, ispin]] += sum;
+                }
+            }
+
+            for iat in 0..nat {
+                let mut sum = 0.0;
+                for jat in 0..nat {
+                    for k in 0..3 {
+                        sum += self.amat_sd[[k, jat, iat]] * dpat[[k, jat]];
+                    }
+                }
+                potential.vat[[iat, ispin]] += sum;
+            }
+
+            for jat in 0..nat {
+                for k in 0..3 {
+                    let mut sum = 0.0;
+                    for iat in 0..nat {
+                        for l in 0..3 {
+                            sum += self.amat_dd[[k, jat, l, iat]] * dpat[[l, iat]];
+                        }
+                    }
+                    potential.vdp[[k, jat, ispin]] += sum;
+                }
+            }
+
+            for jat in 0..nat {
+                for m in 0..6 {
+                    let mut sum = 0.0;
+                    for iat in 0..nat {
+                        sum += self.amat_sq[[m, jat, iat]] * charges[iat];
+                    }
+                    potential.vqp[[
+                        crate::coulomb::multipole::FORTRAN_TO_INTERNAL_QPAT_INDEX[m],
+                        jat,
+                        ispin,
+                    ]] += sum;
+                }
+            }
+
+            for iat in 0..nat {
+                let mut sum = 0.0;
+                for jat in 0..nat {
+                    for m in 0..6 {
+                        sum += self.amat_sq[[m, jat, iat]] * qpat[[m, jat]];
+                    }
+                }
+                potential.vat[[iat, ispin]] += sum;
+            }
+
+            for iat in 0..nat {
+                let kd = 2.0 * self.dkernel[iat];
+                potential.vdp[[0, iat, ispin]] += kd * dpat[[0, iat]];
+                potential.vdp[[1, iat, ispin]] += kd * dpat[[1, iat]];
+                potential.vdp[[2, iat, ispin]] += kd * dpat[[2, iat]];
+
+                let kq = 2.0 * self.qkernel[iat];
+                for m in 0..6 {
+                    potential.vqp[[
+                        crate::coulomb::multipole::FORTRAN_TO_INTERNAL_QPAT_INDEX[m],
+                        iat,
+                        ispin,
+                    ]] += kq * MPSCALE_Q[m] * qpat[[m, iat]];
                 }
             }
         }
@@ -1762,6 +1943,49 @@ mod tblite_impl {
             assert!((vqp[[3, 0]] - kq * 2.0 * qpat[[3, 0]]).abs() < 1.0e-12);
             assert!((vqp[[4, 0]] - kq * 2.0 * qpat[[4, 0]]).abs() < 1.0e-12);
             assert!((vqp[[5, 0]] - kq * 1.0 * qpat[[5, 0]]).abs() < 1.0e-12);
+        }
+
+        #[test]
+        fn test_accumulate_potential_into_matches_buffered_path() {
+            let structure = Structure::new(
+                vec![Element::Titanium, Element::Oxygen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
+            )
+            .unwrap();
+            let model = Multipole::from_gfn2(&structure, None).unwrap();
+
+            let charges = vec![0.35, -0.27];
+            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                .unwrap();
+            let qpat = Array2::from_shape_vec(
+                (6, 2),
+                vec![
+                    0.09, -0.04, 0.02, 0.03, -0.05, 0.06, -0.01, 0.08, 0.07, -0.02, 0.04, -0.03,
+                ],
+            )
+            .unwrap();
+
+            let mut vat = vec![0.0; structure.natoms];
+            let mut vdp = Array2::zeros((3, structure.natoms));
+            let mut vqp = Array2::zeros((6, structure.natoms));
+            model.accumulate_potential(&charges, &dpat, &qpat, &mut vat, &mut vdp, &mut vqp);
+
+            let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
+            let mut potential = Potential::new(&structure, &basis, 1, false);
+            model.accumulate_potential_into(&charges, &dpat, &qpat, &mut potential, 0);
+
+            for iat in 0..structure.natoms {
+                assert!((potential.vat[[iat, 0]] - vat[iat]).abs() < 1.0e-12);
+                for ic in 0..3 {
+                    assert!((potential.vdp[[ic, iat, 0]] - vdp[[ic, iat]]).abs() < 1.0e-12);
+                }
+                assert!((potential.vqp[[0, iat, 0]] - vqp[[0, iat]]).abs() < 1.0e-12);
+                assert!((potential.vqp[[1, iat, 0]] - vqp[[1, iat]]).abs() < 1.0e-12);
+                assert!((potential.vqp[[2, iat, 0]] - vqp[[3, iat]]).abs() < 1.0e-12);
+                assert!((potential.vqp[[3, iat, 0]] - vqp[[2, iat]]).abs() < 1.0e-12);
+                assert!((potential.vqp[[4, iat, 0]] - vqp[[4, iat]]).abs() < 1.0e-12);
+                assert!((potential.vqp[[5, iat, 0]] - vqp[[5, iat]]).abs() < 1.0e-12);
+            }
         }
 
         #[test]

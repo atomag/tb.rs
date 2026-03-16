@@ -8,7 +8,7 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 use mctc::io::Structure;
 use nalgebra::Matrix3;
-use ndarray::{s, Array1, Array2, Array3};
+use ndarray::{s, Array1, Array2, Array3, ArrayViewMut1};
 
 use crate::basis::BasisSet;
 use crate::coulomb::effective::EffectiveCoulomb;
@@ -103,7 +103,7 @@ impl ShellCubeRuntime {
         })
     }
 
-    fn symv(&self, vector: &[f64]) -> crate::error::Result<Array1<f64>> {
+    fn symv_into(&self, vector: &[f64], output: &mut Array1<f64>) -> crate::error::Result<()> {
         if vector.len() < self.n {
             return Err(Error::InvalidInput(format!(
                 "shell charge length {} is smaller than shell matrix dimension {}",
@@ -112,7 +112,15 @@ impl ShellCubeRuntime {
             )));
         }
         if self.n == 0 {
-            return Ok(Array1::zeros(0));
+            output.fill(0.0);
+            return Ok(());
+        }
+        if output.len() < self.n {
+            return Err(Error::InvalidInput(format!(
+                "shell output length {} is smaller than shell matrix dimension {}",
+                output.len(),
+                self.n
+            )));
         }
 
         let vec_handle = self
@@ -135,7 +143,13 @@ impl ShellCubeRuntime {
         }
         let bytes = self.client.read_one(out_handle);
         let values = f64::from_bytes(&bytes);
-        Ok(Array1::from_vec(values.to_vec()))
+        for (dst, src) in output.iter_mut().take(self.n).zip(values.iter()) {
+            *dst = *src;
+        }
+        if output.len() > self.n {
+            output.slice_mut(s![self.n..]).fill(0.0);
+        }
+        Ok(())
     }
 }
 
@@ -168,8 +182,10 @@ fn default_device() -> ActiveDevice {
 pub struct ShellCoulombCache {
     amat: Array2<f64>,
     runtime: ShellCubeRuntime,
-    cached_qsh: Option<Vec<f64>>,
-    cached_vsh: Option<Array1<f64>>,
+    work_qsh: Vec<f64>,
+    work_vsh: Array1<f64>,
+    work_n: usize,
+    work_valid: bool,
 }
 
 impl ShellCoulombCache {
@@ -180,11 +196,14 @@ impl ShellCoulombCache {
     ) -> crate::error::Result<Self> {
         let amat = build_shell_coulomb_matrix(model, structure, basis)?;
         let runtime = ShellCubeRuntime::new(&amat)?;
+        let dim = amat.nrows().min(amat.ncols());
         Ok(Self {
             amat,
             runtime,
-            cached_qsh: None,
-            cached_vsh: None,
+            work_qsh: vec![0.0; dim],
+            work_vsh: Array1::zeros(dim),
+            work_n: 0,
+            work_valid: false,
         })
     }
 
@@ -196,44 +215,72 @@ impl ShellCoulombCache {
         &self.amat
     }
 
-    pub fn potential(&mut self, qsh: &Array1<f64>) -> crate::error::Result<Array1<f64>> {
+    fn update_workspace(&mut self, qsh: &Array1<f64>) -> crate::error::Result<()> {
         let n = self.dimension().min(qsh.len());
         if n == 0 {
-            return Ok(Array1::zeros(0));
+            self.work_vsh.fill(0.0);
+            self.work_n = 0;
+            self.work_valid = true;
+            return Ok(());
         }
-        if let (Some(cached_qsh), Some(cached_vsh)) = (&self.cached_qsh, &self.cached_vsh) {
-            if cached_qsh.len() == n
-                && cached_qsh
-                    .iter()
-                    .zip(qsh.iter().take(n))
-                    .all(|(lhs, rhs)| lhs.to_bits() == rhs.to_bits())
-            {
-                return Ok(cached_vsh.clone());
-            }
+        if self.work_valid
+            && self.work_n == n
+            && self
+                .work_qsh
+                .iter()
+                .take(n)
+                .zip(qsh.iter().take(n))
+                .all(|(lhs, rhs)| lhs.to_bits() == rhs.to_bits())
+        {
+            return Ok(());
         }
 
-        let vsh = self.runtime.symv(
+        self.runtime.symv_into(
             qsh.as_slice()
                 .ok_or_else(|| Error::External("qsh array is not contiguous".to_string()))?,
+            &mut self.work_vsh,
         )?;
-        self.cached_qsh = Some(qsh.iter().take(n).copied().collect());
-        self.cached_vsh = Some(vsh.clone());
-        Ok(vsh)
+        self.work_qsh[..n]
+            .iter_mut()
+            .zip(qsh.iter().take(n))
+            .for_each(|(lhs, rhs)| *lhs = *rhs);
+        if self.work_qsh.len() > n {
+            self.work_qsh[n..].fill(0.0);
+        }
+        self.work_n = n;
+        self.work_valid = true;
+        Ok(())
+    }
+
+    pub fn accumulate_potential_into(
+        &mut self,
+        qsh: &Array1<f64>,
+        mut vsh: ArrayViewMut1<'_, f64>,
+    ) -> crate::error::Result<()> {
+        let n = self.dimension().min(qsh.len()).min(vsh.len());
+        if n == 0 {
+            return Ok(());
+        }
+        self.update_workspace(qsh)?;
+        for ish in 0..n {
+            vsh[ish] += self.work_vsh[ish];
+        }
+        Ok(())
     }
 
     pub fn energy(&mut self, qsh: &Array1<f64>) -> crate::error::Result<f64> {
-        let vsh = self.potential(qsh)?;
-        let n = vsh.len().min(qsh.len());
+        self.update_workspace(qsh)?;
+        let n = self.work_n.min(qsh.len());
         let mut energy = 0.0;
         for ish in 0..n {
-            energy += 0.5 * qsh[ish] * vsh[ish];
+            energy += 0.5 * qsh[ish] * self.work_vsh[ish];
         }
         Ok(energy)
     }
 
     pub fn clear_state_cache(&mut self) {
-        self.cached_qsh = None;
-        self.cached_vsh = None;
+        self.work_valid = false;
+        self.work_n = 0;
     }
 }
 
@@ -249,10 +296,23 @@ pub fn shell_coulomb_potential(
     cache: &mut ShellCoulombCache,
     wfn: &Wavefunction,
 ) -> crate::error::Result<Array1<f64>> {
+    let mut vsh = Array1::zeros(cache.dimension());
     if wfn.qsh.is_empty() {
-        return Ok(Array1::zeros(cache.dimension()));
+        return Ok(vsh);
     }
-    cache.potential(&wfn.qsh[0])
+    cache.accumulate_potential_into(&wfn.qsh[0], vsh.view_mut())?;
+    Ok(vsh)
+}
+
+pub fn shell_coulomb_potential_into(
+    cache: &mut ShellCoulombCache,
+    wfn: &Wavefunction,
+    vsh: ArrayViewMut1<'_, f64>,
+) -> crate::error::Result<()> {
+    if wfn.qsh.is_empty() {
+        return Ok(());
+    }
+    cache.accumulate_potential_into(&wfn.qsh[0], vsh)
 }
 
 pub fn shell_coulomb_energy(
@@ -1343,7 +1403,10 @@ mod tests {
         wfn.qsh[0][0] = 0.3;
         wfn.qsh[0][1] = -0.3;
 
-        let vsh = cache.potential(&wfn.qsh[0]).unwrap();
+        let mut vsh = Array1::zeros(cache.dimension());
+        cache
+            .accumulate_potential_into(&wfn.qsh[0], vsh.view_mut())
+            .unwrap();
         let reference = cache.amat().dot(&wfn.qsh[0]);
         for (lhs, rhs) in vsh.iter().zip(reference.iter()) {
             assert!((lhs - rhs).abs() < 1.0e-12);
@@ -1383,6 +1446,42 @@ mod tests {
         let new_energy = shell_coulomb_energy(&mut cache, &wfn).unwrap();
         let legacy_energy = legacy_shell_coulomb_energy(&structure, &basis, &wfn);
         assert!((new_energy - legacy_energy).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_shell_coulomb_cache_clear_state_preserves_values() {
+        let structure = Structure::new(
+            vec![Element::Carbon, Element::Oxygen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let basis = calc.basis.clone();
+        let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
+        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+
+        for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
+            *q = if ish % 2 == 0 { 0.21 } else { -0.14 };
+        }
+
+        let mut first = Array1::zeros(cache.dimension());
+        cache
+            .accumulate_potential_into(&wfn.qsh[0], first.view_mut())
+            .unwrap();
+        let energy_before = cache.energy(&wfn.qsh[0]).unwrap();
+
+        cache.clear_state_cache();
+
+        let mut second = Array1::zeros(cache.dimension());
+        cache
+            .accumulate_potential_into(&wfn.qsh[0], second.view_mut())
+            .unwrap();
+        let energy_after = cache.energy(&wfn.qsh[0]).unwrap();
+
+        for (lhs, rhs) in first.iter().zip(second.iter()) {
+            assert!((lhs - rhs).abs() < 1.0e-12);
+        }
+        assert!((energy_before - energy_after).abs() < 1.0e-12);
     }
 
     fn strain_structure_xx(structure: &Structure, eps_xx: f64) -> Structure {
