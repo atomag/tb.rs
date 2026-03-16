@@ -27,6 +27,7 @@ mod dstemr;
 mod fortran;
 mod support;
 mod syevr;
+mod sygvd;
 mod sygvr;
 
 use crate::{Error, Real, Result};
@@ -40,16 +41,18 @@ pub enum GeneralizedEigenAlgorithm {
     /// tblite/xTB parity path: Cholesky reduction followed by all-eigenpair solve.
     Sygvr,
     /// Divide-and-conquer generalized path.
-    ///
-    /// This is still an explicit alias of the reduced-standard `Sygvr` path until
-    /// a faithful `sygvd` translation exists.
     Sygvd,
 }
 
 /// Reusable generalized-eigen solver workspace.
 pub struct GeneralizedEigenSolver {
     algorithm: GeneralizedEigenAlgorithm,
-    solver: sygvr::SygvrSolver,
+    backend: GeneralizedEigenBackend,
+}
+
+enum GeneralizedEigenBackend {
+    Sygvr(sygvr::SygvrSolver),
+    Sygvd(sygvd::SygvdSolver),
 }
 
 #[derive(Clone)]
@@ -687,7 +690,7 @@ pub fn solve_generalized_eigenvalue(
     solve_generalized_eigenvalue_with_algorithm(
         hamiltonian,
         overlap,
-        GeneralizedEigenAlgorithm::Sygvr,
+        GeneralizedEigenAlgorithm::Sygvd,
     )
 }
 
@@ -728,10 +731,15 @@ pub fn solve_generalized_eigenvalue_sygvd(
 impl GeneralizedEigenSolver {
     /// Create a reusable generalized-eigen solver workspace.
     pub fn new(n: usize, algorithm: GeneralizedEigenAlgorithm) -> Result<Self> {
-        Ok(Self {
-            algorithm,
-            solver: sygvr::SygvrSolver::new(n)?,
-        })
+        let backend = match algorithm {
+            GeneralizedEigenAlgorithm::Sygvr => {
+                GeneralizedEigenBackend::Sygvr(sygvr::SygvrSolver::new(n)?)
+            }
+            GeneralizedEigenAlgorithm::Sygvd => {
+                GeneralizedEigenBackend::Sygvd(sygvd::SygvdSolver::new(n)?)
+            }
+        };
+        Ok(Self { algorithm, backend })
     }
 
     /// Solve `H C = S C E` using the configured workspace.
@@ -740,10 +748,16 @@ impl GeneralizedEigenSolver {
         hamiltonian: &Array2<Real>,
         overlap: &Array2<Real>,
     ) -> Result<(Array1<Real>, Array2<Real>)> {
-        match self.algorithm {
-            GeneralizedEigenAlgorithm::Sygvr | GeneralizedEigenAlgorithm::Sygvd => {
-                self.solver.solve(hamiltonian, overlap)
+        match (&self.algorithm, &mut self.backend) {
+            (GeneralizedEigenAlgorithm::Sygvr, GeneralizedEigenBackend::Sygvr(solver)) => {
+                solver.solve(hamiltonian, overlap)
             }
+            (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
+                solver.solve(hamiltonian, overlap)
+            }
+            _ => Err(Error::Numerical(
+                "generalized_eigenvalue: solver/backend mismatch".to_string(),
+            )),
         }
     }
 }

@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use crate::{Error, Real, Result};
@@ -58,6 +59,12 @@ pub(crate) struct TridiagonalEigenOutput {
     pub(crate) eigenvectors: Array2<Real>,
     pub(crate) isuppz: Vec<i32>,
     pub(crate) work_matrix: Array2<Real>,
+}
+
+#[derive(Default)]
+struct EigenSortScratch {
+    order: Vec<usize>,
+    perm: Vec<usize>,
 }
 
 fn default_client() -> Result<ComputeClient<ActiveRuntime>> {
@@ -239,32 +246,50 @@ fn refine_eigenpairs(
 fn sort_eigenpairs_by_value(
     eigenvalues: &mut Array1<Real>,
     eigenvectors: &mut Array2<Real>,
-    isuppz: &mut [i32],
+    mut isuppz: Option<&mut [i32]>,
+    scratch: &mut EigenSortScratch,
 ) {
-    let mut order = (0..eigenvalues.len())
-        .map(|col| (eigenvalues[col], col))
-        .collect::<Vec<_>>();
-    order.sort_by(|(lhs, _), (rhs, _)| lhs.total_cmp(rhs));
-
-    let mut sorted_values = Array1::zeros(eigenvalues.len());
-    let mut sorted_vectors = Array2::zeros(eigenvectors.raw_dim());
-    let mut sorted_isuppz = vec![0; isuppz.len()];
-    for (new_col, (_, old_col)) in order.into_iter().enumerate() {
-        sorted_values[new_col] = eigenvalues[old_col];
-        if eigenvectors.ncols() > 0 {
-            for row in 0..eigenvectors.nrows() {
-                sorted_vectors[[row, new_col]] = eigenvectors[[row, old_col]];
-            }
-            if 2 * old_col + 1 < isuppz.len() {
-                sorted_isuppz[2 * new_col] = isuppz[2 * old_col];
-                sorted_isuppz[2 * new_col + 1] = isuppz[2 * old_col + 1];
-            }
-        }
+    let n = eigenvalues.len();
+    if n <= 1 {
+        return;
     }
-    *eigenvalues = sorted_values;
-    if eigenvectors.ncols() > 0 {
-        *eigenvectors = sorted_vectors;
-        isuppz.copy_from_slice(&sorted_isuppz);
+
+    scratch.order.clear();
+    scratch.order.extend(0..n);
+    scratch
+        .order
+        .sort_by(|&lhs, &rhs| eigenvalues[lhs].total_cmp(&eigenvalues[rhs]));
+
+    scratch.perm.resize(n, 0);
+    for (new_idx, &old_idx) in scratch.order.iter().enumerate() {
+        scratch.perm[old_idx] = new_idx;
+    }
+
+    for i in 0..n {
+        while scratch.perm[i] != i {
+            let j = scratch.perm[i];
+            if let Some(values) = eigenvalues.as_slice_mut() {
+                values.swap(i, j);
+            } else {
+                let tmp = eigenvalues[i];
+                eigenvalues[i] = eigenvalues[j];
+                eigenvalues[j] = tmp;
+            }
+            if eigenvectors.ncols() > 0 {
+                for row in 0..eigenvectors.nrows() {
+                    let tmp = eigenvectors[[row, i]];
+                    eigenvectors[[row, i]] = eigenvectors[[row, j]];
+                    eigenvectors[[row, j]] = tmp;
+                }
+            }
+            if let Some(supports) = isuppz.as_deref_mut() {
+                if 2 * j + 1 < supports.len() {
+                    supports.swap(2 * i, 2 * j);
+                    supports.swap(2 * i + 1, 2 * j + 1);
+                }
+            }
+            scratch.perm.swap(i, j);
+        }
     }
 }
 
@@ -480,13 +505,17 @@ fn implicit_ql(
 
 pub(crate) struct SymmetricEigenRuntime {
     _client: ComputeClient<ActiveRuntime>,
+    sort_scratch: RefCell<EigenSortScratch>,
 }
 
 impl SymmetricEigenRuntime {
     pub(crate) fn new() -> Result<Self> {
         let client = default_client()?;
         ensure_f64_support(&client)?;
-        Ok(Self { _client: client })
+        Ok(Self {
+            _client: client,
+            sort_scratch: RefCell::new(EigenSortScratch::default()),
+        })
     }
 
     #[allow(dead_code)]
@@ -575,6 +604,7 @@ impl SymmetricEigenRuntime {
         off_diagonal: &[Real],
         compute_vectors: bool,
         abstol: Real,
+        compute_support: bool,
     ) -> Result<TridiagonalEigenOutput> {
         let n = diagonal.len();
         if n == 0 {
@@ -634,7 +664,11 @@ impl SymmetricEigenRuntime {
             return Ok(TridiagonalEigenOutput {
                 eigenvalues: Array1::from_vec(solved.w),
                 eigenvectors: solved.z,
-                isuppz: solved.isuppz,
+                isuppz: if compute_support {
+                    solved.isuppz
+                } else {
+                    Vec::new()
+                },
                 work_matrix: tridiagonal_work_matrix(diagonal, &full_off_diagonal(off_diagonal)),
             });
         }
@@ -656,7 +690,7 @@ impl SymmetricEigenRuntime {
         implicit_ql(&mut ql_diagonal, &mut ql_off_diagonal, &mut eigenvectors)?;
 
         let mut eigenvalues = Array1::from_vec(ql_diagonal);
-        let mut isuppz = if compute_vectors {
+        let mut isuppz = if compute_vectors && compute_support {
             if !reorthonormalize_columns(&mut eigenvectors) {
                 return Err(Error::Numerical(
                     "CubeCL tridiagonal eigensolver failed to reorthonormalize eigenvectors"
@@ -665,11 +699,27 @@ impl SymmetricEigenRuntime {
             }
             tridiagonal_support_intervals(&eigenvectors, abstol)
         } else {
+            if compute_vectors && !reorthonormalize_columns(&mut eigenvectors) {
+                return Err(Error::Numerical(
+                    "CubeCL tridiagonal eigensolver failed to reorthonormalize eigenvectors"
+                        .to_string(),
+                ));
+            }
             Vec::new()
         };
 
         if compute_vectors {
-            sort_eigenpairs_by_value(&mut eigenvalues, &mut eigenvectors, &mut isuppz);
+            let mut scratch = self.sort_scratch.borrow_mut();
+            sort_eigenpairs_by_value(
+                &mut eigenvalues,
+                &mut eigenvectors,
+                if compute_support {
+                    Some(isuppz.as_mut_slice())
+                } else {
+                    None
+                },
+                &mut scratch,
+            );
         } else {
             let mut values = eigenvalues.iter().copied().collect::<Vec<_>>();
             values.sort_by(|lhs, rhs| lhs.total_cmp(rhs));
@@ -779,7 +829,7 @@ mod tests {
     fn test_cubecl_tridiagonal_eigensolver_handles_diagonal_matrix() {
         let runtime = SymmetricEigenRuntime::new().unwrap();
         let solved = runtime
-            .tridiagonal_eigensystem(&[2.0, 5.0], &[0.0], true, 0.0)
+            .tridiagonal_eigensystem(&[2.0, 5.0], &[0.0], true, 0.0, true)
             .unwrap();
 
         assert!((solved.eigenvalues[0] - 2.0).abs() < 1e-12);
@@ -794,7 +844,7 @@ mod tests {
     fn test_cubecl_tridiagonal_eigensolver_handles_dense_tridiagonal_matrix() {
         let runtime = SymmetricEigenRuntime::new().unwrap();
         let solved = runtime
-            .tridiagonal_eigensystem(&[3.0, 4.0, 6.0], &[0.25, -0.5], true, 0.0)
+            .tridiagonal_eigensystem(&[3.0, 4.0, 6.0], &[0.25, -0.5], true, 0.0, true)
             .unwrap();
         let reconstructed = solved
             .eigenvectors
@@ -813,7 +863,7 @@ mod tests {
     fn test_cubecl_tridiagonal_eigensolver_eigenvalues_only_uses_dstemr_path() {
         let runtime = SymmetricEigenRuntime::new().unwrap();
         let solved = runtime
-            .tridiagonal_eigensystem(&[4.0, 1.0, 3.0, 2.0], &[0.0, 0.0, 0.0], false, 0.0)
+            .tridiagonal_eigensystem(&[4.0, 1.0, 3.0, 2.0], &[0.0, 0.0, 0.0], false, 0.0, false)
             .unwrap();
 
         assert_eq!(solved.eigenvectors.ncols(), 0);

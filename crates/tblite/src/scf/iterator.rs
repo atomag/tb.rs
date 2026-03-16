@@ -796,8 +796,6 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
 
     // SCF loop
     let mut energy_prev = 0.0;
-    let mut last_potential = Potential::new(structure, basis, wfn.nspin.max(1), false);
-
     for iter in 0..settings.convergence.max_iter {
         let iter_started = timing.as_ref().map(|_| Instant::now());
         if iter > 0 {
@@ -807,7 +805,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         }
 
         // Build Fock matrix: H0 + V_SCC (density-dependent potential)
-        let (_, cycle_potential) = {
+        {
             let dcache_mut = dcache.as_deref_mut();
             let icache_mut = icache.as_deref_mut();
             build_fock_from_h0(
@@ -828,9 +826,8 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                 icache_mut,
                 timing.as_mut(),
                 &mut scratch,
-            )?
-        };
-        last_potential.clone_from(cycle_potential);
+            )?;
+        }
         if let Some(fock) = scratch.spin_channels.first() {
             debug_print_fock_if_requested(iter + 1, fock);
         }
@@ -989,7 +986,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                     iterations: iter + 1,
                     energy,
                     wavefunction: wfn_final,
-                    final_potential: last_potential,
+                    final_potential: scratch.scc_potential.clone(),
                     delta_e,
                     delta_p,
                     info: scf_info,
@@ -1015,7 +1012,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                     iterations: iter + 1,
                     energy,
                     wavefunction: wfn_final,
-                    final_potential: last_potential,
+                    final_potential: scratch.scc_potential.clone(),
                     delta_e,
                     delta_p,
                     info: scf_info,
@@ -1043,7 +1040,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         iterations: settings.convergence.max_iter,
         energy: energy_prev,
         wavefunction: wfn_final,
-        final_potential: last_potential,
+        final_potential: scratch.scc_potential.clone(),
         delta_e: 0.0,
         delta_p: 0.0,
         info: scf_info,

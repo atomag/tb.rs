@@ -29,6 +29,13 @@ pub(crate) enum Uplo {
     Lower,
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SupportComputation {
+    Enabled,
+    Disabled,
+}
+
 pub(crate) struct SyevrResult {
     pub(crate) m: usize,
     pub(crate) eigenvalues: Array1<Real>,
@@ -46,6 +53,9 @@ pub(crate) struct SyevrWorkspace {
     diagonal: Vec<Real>,
     off_diagonal: Vec<Real>,
     tau: Vec<Real>,
+    sytrd_tail: Vec<Real>,
+    sytrd_v: Vec<Real>,
+    sytrd_y: Vec<Real>,
     runtime: cubecl_backend::SymmetricEigenRuntime,
 }
 
@@ -60,6 +70,9 @@ impl SyevrWorkspace {
             diagonal: Vec::new(),
             off_diagonal: Vec::new(),
             tau: Vec::new(),
+            sytrd_tail: Vec::new(),
+            sytrd_v: Vec::new(),
+            sytrd_y: Vec::new(),
             runtime: cubecl_backend::SymmetricEigenRuntime::new()?,
         };
         workspace.ensure_capacity(n);
@@ -95,6 +108,15 @@ impl SyevrWorkspace {
         if self.tau.len() < off_len {
             self.tau.resize(off_len, 0.0);
         }
+        if self.sytrd_tail.len() < n.saturating_sub(1) {
+            self.sytrd_tail.resize(n.saturating_sub(1), 0.0);
+        }
+        if self.sytrd_v.len() < n {
+            self.sytrd_v.resize(n, 0.0);
+        }
+        if self.sytrd_y.len() < n {
+            self.sytrd_y.resize(n, 0.0);
+        }
     }
 
     pub(crate) fn solve(
@@ -104,6 +126,7 @@ impl SyevrWorkspace {
         range: RangeRequest,
         uplo: Uplo,
         abstol: Real,
+        support: SupportComputation,
     ) -> Result<SyevrResult> {
         let n = matrix.nrows();
         if n != matrix.ncols() {
@@ -119,12 +142,21 @@ impl SyevrWorkspace {
             &mut self.off_diagonal[..n.saturating_sub(1)],
             &mut self.tau[..n.saturating_sub(1)],
         );
-        sytrd_lower_in_place(&mut self.matrix_work, diagonal, off_diagonal, tau)?;
+        sytrd_lower_in_place(
+            &mut self.matrix_work,
+            diagonal,
+            off_diagonal,
+            tau,
+            &mut self.sytrd_tail,
+            &mut self.sytrd_v,
+            &mut self.sytrd_y,
+        )?;
         let solved = self.runtime.tridiagonal_eigensystem(
             diagonal,
             off_diagonal,
             matches!(jobz, Jobz::Vecs),
             abstol,
+            matches!(support, SupportComputation::Enabled),
         )?;
         let transformed_vectors = if matches!(jobz, Jobz::Vecs) {
             let mut vectors = solved.eigenvectors.clone();
@@ -154,20 +186,27 @@ impl SyevrWorkspace {
 
         let (eigenvectors, isuppz) = if matches!(jobz, Jobz::Vecs) {
             let mut eigenvectors = Array2::zeros((n, m));
-            let mut isuppz = vec![0; 2 * m];
             for (col, &source) in indices.iter().enumerate() {
                 eigenvectors
                     .column_mut(col)
                     .assign(&transformed_vectors.column(source));
-                if 2 * source + 1 < solved.isuppz.len() {
-                    isuppz[2 * col] = solved.isuppz[2 * source];
-                    isuppz[2 * col + 1] = solved.isuppz[2 * source + 1];
-                } else {
-                    isuppz[2 * col] = 1;
-                    isuppz[2 * col + 1] = n as i32;
-                }
             }
-            self.isuppz[..(2 * m)].copy_from_slice(&isuppz);
+            let isuppz = if matches!(support, SupportComputation::Enabled) {
+                let mut supports = vec![0; 2 * m];
+                for (col, &source) in indices.iter().enumerate() {
+                    if 2 * source + 1 < solved.isuppz.len() {
+                        supports[2 * col] = solved.isuppz[2 * source];
+                        supports[2 * col + 1] = solved.isuppz[2 * source + 1];
+                    } else {
+                        supports[2 * col] = 1;
+                        supports[2 * col + 1] = n as i32;
+                    }
+                }
+                self.isuppz[..(2 * m)].copy_from_slice(&supports);
+                supports
+            } else {
+                Vec::new()
+            };
             (eigenvectors, isuppz)
         } else {
             (Array2::zeros((n, 0)), Vec::new())
@@ -186,7 +225,29 @@ impl SyevrWorkspace {
         matrix: &mut Array2<Real>,
         abstol: Real,
     ) -> Result<SyevrResult> {
-        self.solve(matrix, Jobz::Vecs, RangeRequest::All, Uplo::Upper, abstol)
+        self.solve(
+            matrix,
+            Jobz::Vecs,
+            RangeRequest::All,
+            Uplo::Upper,
+            abstol,
+            SupportComputation::Enabled,
+        )
+    }
+
+    pub(crate) fn solve_upper_all_vectors_fast(
+        &mut self,
+        matrix: &mut Array2<Real>,
+        abstol: Real,
+    ) -> Result<SyevrResult> {
+        self.solve(
+            matrix,
+            Jobz::Vecs,
+            RangeRequest::All,
+            Uplo::Upper,
+            abstol,
+            SupportComputation::Disabled,
+        )
     }
 
     #[cfg(test)]
@@ -302,6 +363,9 @@ fn sytrd_lower_in_place(
     diagonal: &mut [Real],
     off_diagonal: &mut [Real],
     tau: &mut [Real],
+    tail_work: &mut [Real],
+    v_work: &mut [Real],
+    y_work: &mut [Real],
 ) -> Result<()> {
     let n = matrix.nrows();
     if n != matrix.ncols() {
@@ -309,7 +373,13 @@ fn sytrd_lower_in_place(
             "sytrd: matrix must be square".to_string(),
         ));
     }
-    if diagonal.len() < n || off_diagonal.len() + 1 < n || tau.len() + 1 < n {
+    if diagonal.len() < n
+        || off_diagonal.len() + 1 < n
+        || tau.len() + 1 < n
+        || tail_work.len() < n.saturating_sub(1)
+        || v_work.len() < n
+        || y_work.len() < n
+    {
         return Err(Error::InvalidInput(
             "sytrd: workspace dimensions do not match matrix size".to_string(),
         ));
@@ -322,11 +392,11 @@ fn sytrd_lower_in_place(
         let p = i + 1;
         let tail_len = n - p - 1;
         let alpha = matrix[[p, i]];
-        let mut tail = Vec::with_capacity(tail_len);
-        for row in (p + 1)..n {
-            tail.push(matrix[[row, i]]);
+        let tail = &mut tail_work[..tail_len];
+        for (offset, row) in ((p + 1)..n).enumerate() {
+            tail[offset] = matrix[[row, i]];
         }
-        let (tau_i, beta) = larfg(alpha, &mut tail);
+        let (tau_i, beta) = larfg(alpha, tail);
         tau[i] = tau_i;
         off_diagonal[i] = beta;
 
@@ -337,13 +407,15 @@ fn sytrd_lower_in_place(
             }
 
             let m = n - p;
-            let mut v = vec![0.0; m];
+            let v = &mut v_work[..m];
+            v.fill(0.0);
             v[0] = 1.0;
             for offset in 1..m {
                 v[offset] = tail[offset - 1];
             }
 
-            let mut y = vec![0.0; m];
+            let y = &mut y_work[..m];
+            y.fill(0.0);
             for row in 0..m {
                 let rr = p + row;
                 let mut sum = 0.0;
@@ -354,8 +426,12 @@ fn sytrd_lower_in_place(
                 y[row] = tau_i * sum;
             }
 
-            let correction =
-                -0.5 * tau_i * v.iter().zip(&y).map(|(lhs, rhs)| lhs * rhs).sum::<Real>();
+            let correction = -0.5
+                * tau_i
+                * v.iter()
+                    .zip(y.iter())
+                    .map(|(lhs, rhs)| lhs * rhs)
+                    .sum::<Real>();
             for row in 0..m {
                 y[row] += correction * v[row];
             }
@@ -514,6 +590,7 @@ mod tests {
                 RangeRequest::Index { il: 2, iu: 3 },
                 Uplo::Upper,
                 0.0,
+                SupportComputation::Enabled,
             )
             .unwrap();
         assert_eq!(solved.m, 2);
@@ -531,6 +608,23 @@ mod tests {
     }
 
     #[test]
+    fn test_syevr_fast_mode_skips_support_intervals() {
+        let mut matrix = array![[2.0, 0.1], [0.1, 3.0]];
+        let mut workspace = SyevrWorkspace::new(2).unwrap();
+        let solved = workspace
+            .solve(
+                &mut matrix,
+                Jobz::Vecs,
+                RangeRequest::All,
+                Uplo::Upper,
+                0.0,
+                SupportComputation::Disabled,
+            )
+            .unwrap();
+        assert!(solved.isuppz.is_empty());
+    }
+
+    #[test]
     fn test_syevr_overwrites_upper_triangle_only() {
         let mut matrix = array![[4.0, 0.6, -0.3], [900.0, 5.0, 0.4], [901.0, 902.0, 6.0]];
         let lower_before = [matrix[[1, 0]], matrix[[2, 0]], matrix[[2, 1]]];
@@ -543,6 +637,7 @@ mod tests {
                 RangeRequest::All,
                 Uplo::Upper,
                 0.0,
+                SupportComputation::Enabled,
             )
             .unwrap();
 
@@ -565,6 +660,7 @@ mod tests {
                 RangeRequest::All,
                 Uplo::Lower,
                 0.0,
+                SupportComputation::Enabled,
             )
             .unwrap();
 
@@ -593,7 +689,14 @@ mod tests {
         let reference = matrix.clone();
         let mut workspace = SyevrWorkspace::new(n).unwrap();
         let solved = workspace
-            .solve(&mut matrix, Jobz::Vecs, RangeRequest::All, Uplo::Upper, 0.0)
+            .solve(
+                &mut matrix,
+                Jobz::Vecs,
+                RangeRequest::All,
+                Uplo::Upper,
+                0.0,
+                SupportComputation::Enabled,
+            )
             .unwrap();
 
         let lambda = Array2::from_diag(&solved.eigenvalues);
