@@ -80,7 +80,8 @@ impl SygvrSolver {
 
         let solved = {
             let hmat = &mut self.hmat;
-            self.syevr.solve_upper_all_vectors(hmat, dlamch_safe_min())?
+            self.syevr
+                .solve_upper_all_vectors(hmat, dlamch_safe_min())?
         };
 
         let reduced_eigenvalues = solved.eigenvalues.slice(s![..solved.m]).to_owned();

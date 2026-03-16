@@ -234,7 +234,11 @@ fn copy_active_triangle_to_full_symmetric(
     }
 }
 
-fn write_tridiagonal_to_active_triangle(target: &mut Array2<Real>, source: &Array2<Real>, uplo: Uplo) {
+fn write_tridiagonal_to_active_triangle(
+    target: &mut Array2<Real>,
+    source: &Array2<Real>,
+    uplo: Uplo,
+) {
     debug_assert_eq!(target.dim(), source.dim());
     let n = target.nrows();
     match uplo {
@@ -268,7 +272,11 @@ fn write_tridiagonal_to_active_triangle(target: &mut Array2<Real>, source: &Arra
 }
 
 fn stable_norm(values: &[Real]) -> Real {
-    values.iter().map(|value| value * value).sum::<Real>().sqrt()
+    values
+        .iter()
+        .map(|value| value * value)
+        .sum::<Real>()
+        .sqrt()
 }
 
 fn larfg(alpha: Real, x: &mut [Real]) -> (Real, Real) {
@@ -346,7 +354,8 @@ fn sytrd_lower_in_place(
                 y[row] = tau_i * sum;
             }
 
-            let correction = -0.5 * tau_i * v.iter().zip(&y).map(|(lhs, rhs)| lhs * rhs).sum::<Real>();
+            let correction =
+                -0.5 * tau_i * v.iter().zip(&y).map(|(lhs, rhs)| lhs * rhs).sum::<Real>();
             for row in 0..m {
                 y[row] += correction * v[row];
             }
@@ -507,8 +516,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!(solved.m, 2);
-        assert!((solved.eigenvalues[0] - 2.0).abs() < 1e-12);
-        assert!((solved.eigenvalues[1] - 3.0).abs() < 1e-12);
+        assert!(
+            (solved.eigenvalues[0] - 2.0).abs() < 1e-12,
+            "selected eigenvalues = {:?}",
+            solved.eigenvalues
+        );
+        assert!(
+            (solved.eigenvalues[1] - 3.0).abs() < 1e-12,
+            "selected eigenvalues = {:?}",
+            solved.eigenvalues
+        );
         assert_eq!(solved.isuppz.len(), 4);
     }
 

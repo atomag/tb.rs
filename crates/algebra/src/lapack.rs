@@ -2,6 +2,30 @@
 
 #[path = "lapack_cubecl.rs"]
 mod cubecl_backend;
+mod dlae2;
+mod dlaebz;
+mod dlaev2;
+mod dlaneg;
+mod dlanst;
+mod dlarnv;
+mod dlarra;
+mod dlarrb;
+mod dlarrc;
+mod dlarrd;
+mod dlarrj;
+mod dlarrk;
+mod dlarrr;
+mod dlaruv;
+mod dlaset;
+mod dlasq2;
+mod dlasq3;
+mod dlasq4;
+mod dlasq5;
+mod dlasq6;
+mod dlasrt;
+mod dstemr;
+mod fortran;
+mod support;
 mod syevr;
 mod sygvr;
 
@@ -629,12 +653,7 @@ pub(crate) fn reduce_generalized_to_standard_in_place(
     overlap_cholesky_upper: &Array2<Real>,
 ) -> Result<()> {
     solve_right_upper_triangular_in_place(hamiltonian.view_mut(), overlap_cholesky_upper, false)?;
-    solve_left_triangular_in_place(
-        overlap_cholesky_upper,
-        hamiltonian.view_mut(),
-        true,
-        true,
-    )?;
+    solve_left_triangular_in_place(overlap_cholesky_upper, hamiltonian.view_mut(), true, true)?;
     for j in 0..hamiltonian.ncols() {
         for i in (j + 1)..hamiltonian.nrows() {
             hamiltonian[[i, j]] = hamiltonian[[j, i]];

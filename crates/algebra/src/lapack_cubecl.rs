@@ -7,6 +7,8 @@ use cubecl::ir::{features::TypeUsage, ElemType, FloatKind};
 use cubecl::Runtime;
 use ndarray::{Array1, Array2};
 
+use super::dstemr::{dstemr, DstemrJobz, DstemrRange};
+
 #[cfg(all(
     feature = "cubecl-runtime-cpu",
     any(feature = "cubecl-runtime-cuda", feature = "cubecl-runtime-wgpu")
@@ -588,6 +590,54 @@ impl SymmetricEigenRuntime {
                 "tridiagonal_eigensystem: off-diagonal must have length n - 1".to_string(),
             ));
         }
+        if !compute_vectors {
+            let mut z = Array2::zeros((n, 0));
+            let mut isuppz = vec![0; 2 * n.max(1)];
+            let mut tryrac = false;
+            let solved = dstemr(
+                DstemrJobz::NoVecs,
+                DstemrRange::All,
+                diagonal,
+                off_diagonal,
+                &mut z,
+                &mut isuppz,
+                &mut tryrac,
+            )?;
+            return Ok(TridiagonalEigenOutput {
+                eigenvalues: Array1::from_vec(solved.w),
+                eigenvectors: Array2::zeros((n, 0)),
+                isuppz: Vec::new(),
+                work_matrix: tridiagonal_work_matrix(diagonal, &full_off_diagonal(off_diagonal)),
+            });
+        }
+        if n <= 2 {
+            let mut z = if compute_vectors {
+                Array2::zeros((n, n))
+            } else {
+                Array2::zeros((n, 0))
+            };
+            let mut isuppz = vec![0; 2 * n.max(1)];
+            let mut tryrac = false;
+            let solved = dstemr(
+                if compute_vectors {
+                    DstemrJobz::Vecs
+                } else {
+                    DstemrJobz::NoVecs
+                },
+                DstemrRange::All,
+                diagonal,
+                off_diagonal,
+                &mut z,
+                &mut isuppz,
+                &mut tryrac,
+            )?;
+            return Ok(TridiagonalEigenOutput {
+                eigenvalues: Array1::from_vec(solved.w),
+                eigenvectors: solved.z,
+                isuppz: solved.isuppz,
+                work_matrix: tridiagonal_work_matrix(diagonal, &full_off_diagonal(off_diagonal)),
+            });
+        }
 
         let dense_norm = diagonal
             .iter()
@@ -643,6 +693,14 @@ impl SymmetricEigenRuntime {
             work_matrix,
         })
     }
+}
+
+fn full_off_diagonal(off_diagonal: &[Real]) -> Vec<Real> {
+    let mut values = vec![0.0; off_diagonal.len() + 1];
+    for (index, value) in off_diagonal.iter().copied().enumerate() {
+        values[index] = value;
+    }
+    values
 }
 
 #[cfg(test)]
@@ -729,7 +787,7 @@ mod tests {
         let identity = solved.eigenvectors.t().dot(&solved.eigenvectors);
         assert!((identity[[0, 0]] - 1.0).abs() < 1e-12);
         assert!((identity[[1, 1]] - 1.0).abs() < 1e-12);
-        assert_eq!(solved.isuppz, vec![1, 1, 2, 2]);
+        assert_eq!(solved.isuppz, vec![2, 2, 1, 1]);
     }
 
     #[test]
@@ -749,5 +807,21 @@ mod tests {
                 assert!((reconstructed[[row, col]] - expected[[row, col]]).abs() < 1e-9);
             }
         }
+    }
+
+    #[test]
+    fn test_cubecl_tridiagonal_eigensolver_eigenvalues_only_uses_dstemr_path() {
+        let runtime = SymmetricEigenRuntime::new().unwrap();
+        let solved = runtime
+            .tridiagonal_eigensystem(&[4.0, 1.0, 3.0, 2.0], &[0.0, 0.0, 0.0], false, 0.0)
+            .unwrap();
+
+        assert_eq!(solved.eigenvectors.ncols(), 0);
+        assert!(solved.isuppz.is_empty());
+        assert_eq!(solved.eigenvalues.len(), 4);
+        assert!((solved.eigenvalues[0] - 1.0).abs() < 1e-12);
+        assert!((solved.eigenvalues[1] - 2.0).abs() < 1e-12);
+        assert!((solved.eigenvalues[2] - 3.0).abs() < 1e-12);
+        assert!((solved.eigenvalues[3] - 4.0).abs() < 1e-12);
     }
 }
