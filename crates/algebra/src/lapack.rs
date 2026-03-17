@@ -690,7 +690,7 @@ pub fn solve_generalized_eigenvalue(
     solve_generalized_eigenvalue_with_algorithm(
         hamiltonian,
         overlap,
-        GeneralizedEigenAlgorithm::Sygvd,
+        GeneralizedEigenAlgorithm::Sygvr,
     )
 }
 

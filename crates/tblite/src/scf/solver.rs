@@ -25,7 +25,7 @@ pub fn solve_generalized_eigenvalue(
         let ortho_err = check_orthonormality(&coeffs, overlap);
         let first_eval = eigs.get(0).copied().unwrap_or(0.0);
         eprintln!(
-            "DBG_SCF_SOLVER alg=sygvd ortho={:.12e} eval1={:.12e} n={}",
+            "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} eval1={:.12e} n={}",
             ortho_err,
             first_eval,
             coeffs.nrows()
@@ -37,7 +37,7 @@ pub fn solve_generalized_eigenvalue(
 impl GeneralizedEigenSolver {
     pub fn new(n: usize) -> Result<Self> {
         Ok(Self {
-            inner: LapackGeneralizedEigenSolver::new(n, GeneralizedEigenAlgorithm::Sygvd)?,
+            inner: LapackGeneralizedEigenSolver::new(n, GeneralizedEigenAlgorithm::Sygvr)?,
         })
     }
 
@@ -52,7 +52,7 @@ impl GeneralizedEigenSolver {
             let ortho_err = check_orthonormality(&coeffs, overlap);
             let first_eval = eigs.get(0).copied().unwrap_or(0.0);
             eprintln!(
-                "DBG_SCF_SOLVER alg=sygvd ortho={:.12e} eval1={:.12e} n={}",
+                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} eval1={:.12e} n={}",
                 ortho_err,
                 first_eval,
                 coeffs.nrows()
@@ -75,7 +75,7 @@ impl GeneralizedEigenSolver {
             let ortho_err = check_orthonormality(eigenvectors, overlap);
             let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
             eprintln!(
-                "DBG_SCF_SOLVER alg=sygvd ortho={:.12e} eval1={:.12e} n={}",
+                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} eval1={:.12e} n={}",
                 ortho_err,
                 first_eval,
                 eigenvectors.nrows()
@@ -103,7 +103,7 @@ impl GeneralizedEigenSolver {
             let ortho_err = check_orthonormality(eigenvectors, overlap);
             let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
             eprintln!(
-                "DBG_SCF_SOLVER alg=sygvd ortho={:.12e} eval1={:.12e} n={}",
+                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} eval1={:.12e} n={}",
                 ortho_err,
                 first_eval,
                 eigenvectors.nrows()
@@ -125,7 +125,7 @@ impl GeneralizedEigenSolver {
             let ortho_err = check_orthonormality(hamiltonian, overlap);
             let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
             eprintln!(
-                "DBG_SCF_SOLVER alg=sygvd ortho={:.12e} eval1={:.12e} n={}",
+                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} eval1={:.12e} n={}",
                 ortho_err,
                 first_eval,
                 hamiltonian.nrows()

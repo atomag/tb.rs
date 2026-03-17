@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use crate::{Error, Real, Result};
 use ndarray::{s, Array1, Array2};
 
@@ -194,38 +196,56 @@ impl SygvrSolver {
         eigenvalues_out: &mut Array1<Real>,
         eigenvectors_out: &mut Array2<Real>,
     ) -> Result<()> {
+        let handoff_started = Instant::now();
         let solved = Self::solve_hamiltonian_in_place(hamiltonian, solver_n, bmat, chole, syevr)?;
+        let super::syevr::SyevrResult {
+            m,
+            eigenvalues,
+            eigenvectors,
+            isuppz: _,
+        } = solved;
 
-        if solved.eigenvalues.iter().any(|value| !value.is_finite())
-            || solved.eigenvectors.iter().any(|value| !value.is_finite())
+        if eigenvalues.iter().any(|value| !value.is_finite())
+            || eigenvectors.iter().any(|value| !value.is_finite())
         {
             return Err(Error::Numerical(
                 "generalized_eigenvalue: non-finite solution encountered".to_string(),
             ));
         }
 
-        if eigenvalues_out.len() != n {
-            *eigenvalues_out = Array1::zeros(n);
-        }
-        let nvals = solved.eigenvalues.len().min(n);
+        let nvals = eigenvalues.len().min(n);
         if nvals == n {
-            eigenvalues_out.assign(&solved.eigenvalues.slice(s![..n]));
+            *eigenvalues_out = eigenvalues;
         } else {
+            if eigenvalues_out.len() != n {
+                *eigenvalues_out = Array1::zeros(n);
+            }
             eigenvalues_out.fill(0.0);
             eigenvalues_out
                 .slice_mut(s![..nvals])
-                .assign(&solved.eigenvalues.slice(s![..nvals]));
+                .assign(&eigenvalues.slice(s![..nvals]));
         }
 
-        let m = solved.m.min(n).min(solved.eigenvectors.ncols());
-        if eigenvectors_out.dim() != (n, n) {
-            *eigenvectors_out = Array2::zeros((n, n));
-        } else if m < n {
-            eigenvectors_out.fill(0.0);
+        let m = m.min(n).min(eigenvectors.ncols());
+        if m == n && eigenvectors.dim() == (n, n) {
+            *eigenvectors_out = eigenvectors;
+        } else {
+            if eigenvectors_out.dim() != (n, n) {
+                *eigenvectors_out = Array2::zeros((n, n));
+            } else if m < n {
+                eigenvectors_out.fill(0.0);
+            }
+            eigenvectors_out
+                .slice_mut(s![.., ..m])
+                .assign(&eigenvectors.slice(s![.., ..m]));
         }
-        eigenvectors_out
-            .slice_mut(s![.., ..m])
-            .assign(&solved.eigenvectors.slice(s![.., ..m]));
+        if std::env::var("CTB_DEBUG_EIGEN_TIMING").is_ok() {
+            eprintln!(
+                "DBG_EIGEN_TIMING solver=sygvr phase=handoff mode=solve_into n={} ms={:.3}",
+                n,
+                1.0e3 * handoff_started.elapsed().as_secs_f64()
+            );
+        }
         Ok(())
     }
 
@@ -238,36 +258,54 @@ impl SygvrSolver {
         syevr: &mut super::syevr::SyevrWorkspace,
         eigenvalues_out: &mut Array1<Real>,
     ) -> Result<()> {
+        let handoff_started = Instant::now();
         let solved = Self::solve_hamiltonian_in_place(hamiltonian, solver_n, bmat, chole, syevr)?;
+        let super::syevr::SyevrResult {
+            m,
+            eigenvalues,
+            eigenvectors,
+            isuppz: _,
+        } = solved;
 
-        if solved.eigenvalues.iter().any(|value| !value.is_finite())
-            || solved.eigenvectors.iter().any(|value| !value.is_finite())
+        if eigenvalues.iter().any(|value| !value.is_finite())
+            || eigenvectors.iter().any(|value| !value.is_finite())
         {
             return Err(Error::Numerical(
                 "generalized_eigenvalue: non-finite solution encountered".to_string(),
             ));
         }
 
-        if eigenvalues_out.len() != n {
-            *eigenvalues_out = Array1::zeros(n);
-        }
-        let nvals = solved.eigenvalues.len().min(n);
+        let nvals = eigenvalues.len().min(n);
         if nvals == n {
-            eigenvalues_out.assign(&solved.eigenvalues.slice(s![..n]));
+            *eigenvalues_out = eigenvalues;
         } else {
+            if eigenvalues_out.len() != n {
+                *eigenvalues_out = Array1::zeros(n);
+            }
             eigenvalues_out.fill(0.0);
             eigenvalues_out
                 .slice_mut(s![..nvals])
-                .assign(&solved.eigenvalues.slice(s![..nvals]));
+                .assign(&eigenvalues.slice(s![..nvals]));
         }
 
-        let m = solved.m.min(n).min(solved.eigenvectors.ncols());
-        if m < n {
-            hamiltonian.fill(0.0);
+        let m = m.min(n).min(eigenvectors.ncols());
+        if m == n && eigenvectors.dim() == (n, n) {
+            *hamiltonian = eigenvectors;
+        } else {
+            if m < n {
+                hamiltonian.fill(0.0);
+            }
+            hamiltonian
+                .slice_mut(s![.., ..m])
+                .assign(&eigenvectors.slice(s![.., ..m]));
         }
-        hamiltonian
-            .slice_mut(s![.., ..m])
-            .assign(&solved.eigenvectors.slice(s![.., ..m]));
+        if std::env::var("CTB_DEBUG_EIGEN_TIMING").is_ok() {
+            eprintln!(
+                "DBG_EIGEN_TIMING solver=sygvr phase=handoff mode=solve_values n={} ms={:.3}",
+                n,
+                1.0e3 * handoff_started.elapsed().as_secs_f64()
+            );
+        }
         Ok(())
     }
 
@@ -278,19 +316,24 @@ impl SygvrSolver {
         chole: &mut Vec<Real>,
         syevr: &mut super::syevr::SyevrWorkspace,
     ) -> Result<super::syevr::SyevrResult> {
+        let debug_timing = std::env::var("CTB_DEBUG_EIGEN_TIMING").is_ok();
+        let reduce_started = Instant::now();
         reduce_generalized_to_standard_in_place(hamiltonian, bmat)?;
+        let reduce_ms = 1.0e3 * reduce_started.elapsed().as_secs_f64();
 
         for i in 0..solver_n {
             chole[i] = bmat[[i, i]];
         }
 
         let projector_debug = std::env::var("CTB_DEBUG_PROJECTOR").is_ok();
+        let solve_started = Instant::now();
         let mut solved = if projector_debug {
             // Debug projector dumps expect the reduced matrix written back to `hamiltonian`.
             syevr.solve_upper_all_vectors_fast(hamiltonian, dlamch_safe_min())?
         } else {
             syevr.solve_upper_all_vectors_fast_no_writeback(hamiltonian, dlamch_safe_min())?
         };
+        let solve_ms = 1.0e3 * solve_started.elapsed().as_secs_f64();
         if projector_debug {
             // Match Fortran `sygvr`: snapshot `hmat` immediately after `syevr`,
             // before restoring the Cholesky diagonal and before the backtransform.
@@ -303,12 +346,23 @@ impl SygvrSolver {
             );
         }
 
+        let backtransform_started = Instant::now();
         solve_left_triangular_in_place(
             bmat,
             solved.eigenvectors.slice_mut(s![.., ..solved.m]),
             true,
             false,
         )?;
+        let backtransform_ms = 1.0e3 * backtransform_started.elapsed().as_secs_f64();
+        if debug_timing {
+            eprintln!(
+                "DBG_EIGEN_TIMING solver=sygvr phase=core n={} reduce_ms={:.3} syevr_ms={:.3} backtransform_ms={:.3}",
+                hamiltonian.nrows(),
+                reduce_ms,
+                solve_ms,
+                backtransform_ms
+            );
+        }
 
         Ok(solved)
     }

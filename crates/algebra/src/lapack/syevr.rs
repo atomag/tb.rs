@@ -49,13 +49,11 @@ pub(crate) struct SyevrWorkspace {
     work: Vec<Real>,
     iwork: Vec<i32>,
     isuppz: Vec<i32>,
-    matrix_work: Array2<Real>,
+    matrix_work: Array2<Real>, // Working copy for non-hot-path (preserves input matrix)
     diagonal: Vec<Real>,
     off_diagonal: Vec<Real>,
     tau: Vec<Real>,
-    sytrd_tail: Vec<Real>,
-    sytrd_v: Vec<Real>,
-    sytrd_y: Vec<Real>,
+    sytrd_work: Vec<Real>, // Consolidated workspace for sytrd (was: tail + v + y)
     runtime: cubecl_backend::SymmetricEigenRuntime,
 }
 
@@ -70,9 +68,7 @@ impl SyevrWorkspace {
             diagonal: Vec::new(),
             off_diagonal: Vec::new(),
             tau: Vec::new(),
-            sytrd_tail: Vec::new(),
-            sytrd_v: Vec::new(),
-            sytrd_y: Vec::new(),
+            sytrd_work: Vec::new(),
             runtime: cubecl_backend::SymmetricEigenRuntime::new()?,
         };
         workspace.ensure_capacity(n);
@@ -108,14 +104,10 @@ impl SyevrWorkspace {
         if self.tau.len() < off_len {
             self.tau.resize(off_len, 0.0);
         }
-        if self.sytrd_tail.len() < n.saturating_sub(1) {
-            self.sytrd_tail.resize(n.saturating_sub(1), 0.0);
-        }
-        if self.sytrd_v.len() < n {
-            self.sytrd_v.resize(n, 0.0);
-        }
-        if self.sytrd_y.len() < n {
-            self.sytrd_y.resize(n, 0.0);
+        // Consolidated workspace: tail (n-1) + v (n) + y (n) = 3n - 1
+        let sytrd_len = 3 * n;
+        if self.sytrd_work.len() < sytrd_len {
+            self.sytrd_work.resize(sytrd_len, 0.0);
         }
     }
 
@@ -148,23 +140,79 @@ impl SyevrWorkspace {
             ));
         }
         self.ensure_capacity(n);
+        let full_range = matches!(range, RangeRequest::All);
 
-        copy_active_triangle_to_full_symmetric(matrix, &mut self.matrix_work, uplo);
+        let hot_in_place_upper = !writeback_tridiagonal
+            && full_range
+            && matches!(jobz, Jobz::Vecs)
+            && matches!(uplo, Uplo::Upper)
+            && matches!(support, SupportComputation::Disabled);
+
+        // Split consolidated sytrd_work into tail, v, y slices
+        let n_minus_1 = n.saturating_sub(1);
+        let (sytrd_tail, sytrd_rest) = self.sytrd_work.split_at_mut(n_minus_1);
+        let (sytrd_v, sytrd_y) = sytrd_rest.split_at_mut(n);
+
         let (diagonal, off_diagonal, tau) = (
             &mut self.diagonal[..n],
-            &mut self.off_diagonal[..n.saturating_sub(1)],
-            &mut self.tau[..n.saturating_sub(1)],
+            &mut self.off_diagonal[..n_minus_1],
+            &mut self.tau[..n_minus_1],
         );
+
+        if hot_in_place_upper {
+            // Hot path: work in-place on input matrix
+            mirror_upper_to_lower_in_place(matrix);
+            sytrd_lower_in_place(
+                matrix,
+                diagonal,
+                off_diagonal,
+                tau,
+                sytrd_tail,
+                sytrd_v,
+                sytrd_y,
+            )?;
+
+            let solved = self.runtime.tridiagonal_eigensystem(
+                diagonal,
+                off_diagonal,
+                true, // Vecs
+                abstol,
+                false, // Disabled
+            )?;
+            let cubecl_backend::TridiagonalEigenOutput {
+                eigenvalues: solved_eigenvalues,
+                eigenvectors: solved_eigenvectors,
+                isuppz: solved_isuppz,
+                work_matrix: _,
+            } = solved;
+
+            let mut vectors = solved_eigenvectors;
+            ormtr_left_lower_no_trans_in_place(matrix, tau, &mut vectors)?;
+
+            return self.finalize_result(
+                n,
+                solved_eigenvalues,
+                vectors,
+                solved_isuppz,
+                true,           // full_range
+                true,           // jobz = Vecs
+                false,          // support = Disabled
+            );
+        }
+
+        // Non-hot path: copy to workspace to preserve input matrix
+        copy_active_triangle_to_full_symmetric(matrix, &mut self.matrix_work, uplo);
+
         sytrd_lower_in_place(
             &mut self.matrix_work,
             diagonal,
             off_diagonal,
             tau,
-            &mut self.sytrd_tail,
-            &mut self.sytrd_v,
-            &mut self.sytrd_y,
+            sytrd_tail,
+            sytrd_v,
+            sytrd_y,
         )?;
-        let full_range = matches!(range, RangeRequest::All);
+
         let solved = self.runtime.tridiagonal_eigensystem(
             diagonal,
             off_diagonal,
@@ -178,9 +226,10 @@ impl SyevrWorkspace {
             isuppz: solved_isuppz,
             work_matrix: solved_work_matrix,
         } = solved;
+
         let transformed_vectors = if matches!(jobz, Jobz::Vecs) {
             let mut vectors = solved_eigenvectors;
-            ormtr_left_lower_no_trans_in_place(&self.matrix_work, tau, &mut vectors)?;
+            ormtr_left_lower_no_trans_in_place(&mut self.matrix_work, tau, &mut vectors)?;
             vectors
         } else {
             Array2::zeros((n, 0))
@@ -203,18 +252,18 @@ impl SyevrWorkspace {
             let m = solved_eigenvalues.len();
             let (eigenvectors, isuppz) = if matches!(jobz, Jobz::Vecs) {
                 let isuppz = if matches!(support, SupportComputation::Enabled) {
-                    let mut supports = vec![0; 2 * m];
+                    // Write directly to workspace, avoiding intermediate allocation
+                    let isuppz_slice = &mut self.isuppz[..(2 * m)];
                     for col in 0..m {
                         if 2 * col + 1 < solved_isuppz.len() {
-                            supports[2 * col] = solved_isuppz[2 * col];
-                            supports[2 * col + 1] = solved_isuppz[2 * col + 1];
+                            isuppz_slice[2 * col] = solved_isuppz[2 * col];
+                            isuppz_slice[2 * col + 1] = solved_isuppz[2 * col + 1];
                         } else {
-                            supports[2 * col] = 1;
-                            supports[2 * col + 1] = n as i32;
+                            isuppz_slice[2 * col] = 1;
+                            isuppz_slice[2 * col + 1] = n as i32;
                         }
                     }
-                    self.isuppz[..(2 * m)].copy_from_slice(&supports);
-                    supports
+                    isuppz_slice.to_vec()
                 } else {
                     Vec::new()
                 };
@@ -245,19 +294,17 @@ impl SyevrWorkspace {
             let (eigenvectors, isuppz) = if matches!(jobz, Jobz::Vecs) {
                 let eigenvectors = transformed_vectors.slice(s![.., start..end]).to_owned();
                 let isuppz = if matches!(support, SupportComputation::Enabled) {
+                    // Write directly to workspace, avoiding intermediate allocation
+                    let isuppz_slice = &mut self.isuppz[..(2 * m)];
                     if solved_isuppz.len() >= 2 * end {
-                        let supports = solved_isuppz[(2 * start)..(2 * end)].to_vec();
-                        self.isuppz[..(2 * m)].copy_from_slice(&supports);
-                        supports
+                        isuppz_slice.copy_from_slice(&solved_isuppz[(2 * start)..(2 * end)]);
                     } else {
-                        let mut supports = vec![0; 2 * m];
                         for col in 0..m {
-                            supports[2 * col] = 1;
-                            supports[2 * col + 1] = n as i32;
+                            isuppz_slice[2 * col] = 1;
+                            isuppz_slice[2 * col + 1] = n as i32;
                         }
-                        self.isuppz[..(2 * m)].copy_from_slice(&supports);
-                        supports
                     }
+                    isuppz_slice.to_vec()
                 } else {
                     Vec::new()
                 };
@@ -290,18 +337,18 @@ impl SyevrWorkspace {
                     .assign(&transformed_vectors.column(source));
             }
             let isuppz = if matches!(support, SupportComputation::Enabled) {
-                let mut supports = vec![0; 2 * m];
+                // Write directly to workspace, avoiding intermediate allocation
+                let isuppz_slice = &mut self.isuppz[..(2 * m)];
                 for (col, &source) in indices.iter().enumerate() {
                     if 2 * source + 1 < solved_isuppz.len() {
-                        supports[2 * col] = solved_isuppz[2 * source];
-                        supports[2 * col + 1] = solved_isuppz[2 * source + 1];
+                        isuppz_slice[2 * col] = solved_isuppz[2 * source];
+                        isuppz_slice[2 * col + 1] = solved_isuppz[2 * source + 1];
                     } else {
-                        supports[2 * col] = 1;
-                        supports[2 * col + 1] = n as i32;
+                        isuppz_slice[2 * col] = 1;
+                        isuppz_slice[2 * col + 1] = n as i32;
                     }
                 }
-                self.isuppz[..(2 * m)].copy_from_slice(&supports);
-                supports
+                isuppz_slice.to_vec()
             } else {
                 Vec::new()
             };
@@ -316,6 +363,52 @@ impl SyevrWorkspace {
             eigenvectors,
             isuppz,
         })
+    }
+
+    fn finalize_result(
+        &mut self,
+        n: usize,
+        eigenvalues: Array1<Real>,
+        eigenvectors: Array2<Real>,
+        solved_isuppz: Vec<i32>,
+        full_range: bool,
+        has_vectors: bool,
+        has_support: bool,
+    ) -> Result<SyevrResult> {
+        self.work[0] = query_lwork(n, 'U') as Real;
+        self.iwork[0] = query_liwork(n) as i32;
+        self.isuppz.fill(0);
+
+        if full_range {
+            let m = eigenvalues.len();
+            let isuppz = if has_vectors && has_support {
+                let isuppz_slice = &mut self.isuppz[..(2 * m)];
+                for col in 0..m {
+                    if 2 * col + 1 < solved_isuppz.len() {
+                        isuppz_slice[2 * col] = solved_isuppz[2 * col];
+                        isuppz_slice[2 * col + 1] = solved_isuppz[2 * col + 1];
+                    } else {
+                        isuppz_slice[2 * col] = 1;
+                        isuppz_slice[2 * col + 1] = n as i32;
+                    }
+                }
+                isuppz_slice.to_vec()
+            } else {
+                Vec::new()
+            };
+
+            return Ok(SyevrResult {
+                m,
+                eigenvalues,
+                eigenvectors,
+                isuppz,
+            });
+        }
+
+        // For non-full range, we shouldn't reach here in the hot path
+        Err(Error::InvalidInput(
+            "finalize_result: non-full range not supported in hot path".to_string(),
+        ))
     }
 
     pub(crate) fn solve_upper_all_vectors(
@@ -382,29 +475,45 @@ impl SyevrWorkspace {
     }
 }
 
+fn mirror_upper_to_lower_in_place(matrix: &mut Array2<Real>) {
+    let n = matrix.nrows();
+    for j in 0..n {
+        for i in (j + 1)..n {
+            matrix[[i, j]] = matrix[[j, i]];
+        }
+    }
+}
+
+fn mirror_lower_to_upper_in_place(matrix: &mut Array2<Real>) {
+    let n = matrix.nrows();
+    for i in 0..n {
+        for j in 0..i {
+            matrix[[j, i]] = matrix[[i, j]];
+        }
+    }
+}
+
 fn copy_active_triangle_to_full_symmetric(
     source: &Array2<Real>,
     target: &mut Array2<Real>,
     uplo: Uplo,
 ) {
-    debug_assert_eq!(source.dim(), target.dim());
     let n = source.nrows();
+    debug_assert_eq!(source.dim(), target.dim());
     match uplo {
         Uplo::Upper => {
-            for j in 0..n {
-                for i in 0..=j {
-                    let value = source[[i, j]];
-                    target[[i, j]] = value;
-                    target[[j, i]] = value;
+            for i in 0..n {
+                for j in i..n {
+                    target[[i, j]] = source[[i, j]];
+                    target[[j, i]] = source[[i, j]];
                 }
             }
         }
         Uplo::Lower => {
             for i in 0..n {
                 for j in 0..=i {
-                    let value = source[[i, j]];
-                    target[[i, j]] = value;
-                    target[[j, i]] = value;
+                    target[[i, j]] = source[[i, j]];
+                    target[[j, i]] = source[[i, j]];
                 }
             }
         }

@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use crate::{Error, Real, Result};
@@ -59,12 +58,6 @@ pub(crate) struct TridiagonalEigenOutput {
     pub(crate) eigenvectors: Array2<Real>,
     pub(crate) isuppz: Vec<i32>,
     pub(crate) work_matrix: Array2<Real>,
-}
-
-#[derive(Default)]
-struct EigenSortScratch {
-    order: Vec<usize>,
-    perm: Vec<usize>,
 }
 
 fn default_client() -> Result<ComputeClient<ActiveRuntime>> {
@@ -241,56 +234,6 @@ fn refine_eigenpairs(
     *eigenvalues = refined_values;
     *eigenvectors = refined_vectors;
     Ok(())
-}
-
-fn sort_eigenpairs_by_value(
-    eigenvalues: &mut Array1<Real>,
-    eigenvectors: &mut Array2<Real>,
-    mut isuppz: Option<&mut [i32]>,
-    scratch: &mut EigenSortScratch,
-) {
-    let n = eigenvalues.len();
-    if n <= 1 {
-        return;
-    }
-
-    scratch.order.clear();
-    scratch.order.extend(0..n);
-    scratch
-        .order
-        .sort_by(|&lhs, &rhs| eigenvalues[lhs].total_cmp(&eigenvalues[rhs]));
-
-    scratch.perm.resize(n, 0);
-    for (new_idx, &old_idx) in scratch.order.iter().enumerate() {
-        scratch.perm[old_idx] = new_idx;
-    }
-
-    for i in 0..n {
-        while scratch.perm[i] != i {
-            let j = scratch.perm[i];
-            if let Some(values) = eigenvalues.as_slice_mut() {
-                values.swap(i, j);
-            } else {
-                let tmp = eigenvalues[i];
-                eigenvalues[i] = eigenvalues[j];
-                eigenvalues[j] = tmp;
-            }
-            if eigenvectors.ncols() > 0 {
-                for row in 0..eigenvectors.nrows() {
-                    let tmp = eigenvectors[[row, i]];
-                    eigenvectors[[row, i]] = eigenvectors[[row, j]];
-                    eigenvectors[[row, j]] = tmp;
-                }
-            }
-            if let Some(supports) = isuppz.as_deref_mut() {
-                if 2 * j + 1 < supports.len() {
-                    supports.swap(2 * i, 2 * j);
-                    supports.swap(2 * i + 1, 2 * j + 1);
-                }
-            }
-            scratch.perm.swap(i, j);
-        }
-    }
 }
 
 #[allow(dead_code)]
@@ -505,17 +448,13 @@ fn implicit_ql(
 
 pub(crate) struct SymmetricEigenRuntime {
     _client: ComputeClient<ActiveRuntime>,
-    sort_scratch: RefCell<EigenSortScratch>,
 }
 
 impl SymmetricEigenRuntime {
     pub(crate) fn new() -> Result<Self> {
         let client = default_client()?;
         ensure_f64_support(&client)?;
-        Ok(Self {
-            _client: client,
-            sort_scratch: RefCell::new(EigenSortScratch::default()),
-        })
+        Ok(Self { _client: client })
     }
 
     #[allow(dead_code)]
@@ -603,7 +542,7 @@ impl SymmetricEigenRuntime {
         diagonal: &[Real],
         off_diagonal: &[Real],
         compute_vectors: bool,
-        abstol: Real,
+        _abstol: Real,
         compute_support: bool,
     ) -> Result<TridiagonalEigenOutput> {
         let n = diagonal.len();
@@ -620,137 +559,58 @@ impl SymmetricEigenRuntime {
                 "tridiagonal_eigensystem: off-diagonal must have length n - 1".to_string(),
             ));
         }
-        if !compute_vectors {
-            let mut z = Array2::zeros((n, 0));
-            let mut isuppz = vec![0; 2 * n.max(1)];
-            let mut tryrac = false;
-            let solved = dstemr(
-                DstemrJobz::NoVecs,
-                DstemrRange::All,
-                diagonal,
-                off_diagonal,
-                &mut z,
-                &mut isuppz,
-                &mut tryrac,
-            )?;
-            return Ok(TridiagonalEigenOutput {
-                eigenvalues: Array1::from_vec(solved.w),
-                eigenvectors: Array2::zeros((n, 0)),
-                isuppz: Vec::new(),
-                work_matrix: tridiagonal_work_matrix(diagonal, &full_off_diagonal(off_diagonal)),
-            });
-        }
-        if n <= 2 {
-            let mut z = if compute_vectors {
-                Array2::zeros((n, n))
-            } else {
-                Array2::zeros((n, 0))
-            };
-            let mut isuppz = vec![0; 2 * n.max(1)];
-            let mut tryrac = false;
-            let solved = dstemr(
-                if compute_vectors {
-                    DstemrJobz::Vecs
-                } else {
-                    DstemrJobz::NoVecs
-                },
-                DstemrRange::All,
-                diagonal,
-                off_diagonal,
-                &mut z,
-                &mut isuppz,
-                &mut tryrac,
-            )?;
-            return Ok(TridiagonalEigenOutput {
-                eigenvalues: Array1::from_vec(solved.w),
-                eigenvectors: solved.z,
-                isuppz: if compute_support {
-                    solved.isuppz
-                } else {
-                    Vec::new()
-                },
-                work_matrix: tridiagonal_work_matrix(diagonal, &full_off_diagonal(off_diagonal)),
-            });
-        }
-
-        let dense_norm = diagonal
-            .iter()
-            .map(|value| value.abs())
-            .chain(off_diagonal.iter().map(|value| value.abs()))
-            .fold(1.0_f64, Real::max);
-        let abstol = abstol.abs().max(64.0 * f64::EPSILON * dense_norm);
-        let mut ql_diagonal = diagonal.to_vec();
-        let mut ql_off_diagonal = vec![0.0; n];
-        for (index, value) in off_diagonal.iter().copied().enumerate() {
-            ql_off_diagonal[index + 1] = value;
-        }
-
-        let work_matrix = tridiagonal_work_matrix(&ql_diagonal, &ql_off_diagonal);
-        let mut eigenvectors = Array2::from_diag(&Array1::ones(n));
-        implicit_ql(&mut ql_diagonal, &mut ql_off_diagonal, &mut eigenvectors)?;
-
-        let mut eigenvalues = Array1::from_vec(ql_diagonal);
-        let mut isuppz = if compute_vectors && compute_support {
-            if !reorthonormalize_columns(&mut eigenvectors) {
-                return Err(Error::Numerical(
-                    "CubeCL tridiagonal eigensolver failed to reorthonormalize eigenvectors"
-                        .to_string(),
-                ));
-            }
-            tridiagonal_support_intervals(&eigenvectors, abstol)
+        let mut z = if compute_vectors {
+            Array2::zeros((n, n))
         } else {
-            if compute_vectors && !reorthonormalize_columns(&mut eigenvectors) {
-                return Err(Error::Numerical(
-                    "CubeCL tridiagonal eigensolver failed to reorthonormalize eigenvectors"
-                        .to_string(),
-                ));
-            }
-            Vec::new()
+            Array2::zeros((n, 0))
         };
-
-        if compute_vectors {
-            let mut scratch = self.sort_scratch.borrow_mut();
-            sort_eigenpairs_by_value(
-                &mut eigenvalues,
-                &mut eigenvectors,
-                if compute_support {
-                    Some(isuppz.as_mut_slice())
-                } else {
-                    None
-                },
-                &mut scratch,
-            );
+        let mut isuppz = vec![0; 2 * n.max(1)];
+        let mut tryrac = false;
+        let solved = dstemr(
+            if compute_vectors {
+                DstemrJobz::Vecs
+            } else {
+                DstemrJobz::NoVecs
+            },
+            DstemrRange::All,
+            diagonal,
+            off_diagonal,
+            &mut z,
+            &mut isuppz,
+            &mut tryrac,
+        )?;
+        let eigenvalues = Array1::from_vec(solved.w);
+        let eigenvectors = if compute_vectors {
+            solved.z
         } else {
-            let mut values = eigenvalues.iter().copied().collect::<Vec<_>>();
-            values.sort_by(|lhs, rhs| lhs.total_cmp(rhs));
-            eigenvalues = Array1::from_vec(values);
-            eigenvectors = Array2::zeros((n, 0));
-        }
-
+            Array2::zeros((n, 0))
+        };
         if eigenvalues.iter().any(|value| !value.is_finite())
             || eigenvectors.iter().any(|value| !value.is_finite())
-            || work_matrix.iter().any(|value| !value.is_finite())
         {
             return Err(Error::Numerical(
                 "CubeCL tridiagonal eigensolver produced non-finite values".to_string(),
             ));
         }
-
         Ok(TridiagonalEigenOutput {
             eigenvalues,
             eigenvectors,
-            isuppz,
-            work_matrix,
+            isuppz: if compute_vectors && compute_support {
+                solved.isuppz
+            } else {
+                Vec::new()
+            },
+            work_matrix: tridiagonal_work_matrix(diagonal, &full_off_diagonal(off_diagonal)),
         })
     }
 }
 
+#[inline]
 fn full_off_diagonal(off_diagonal: &[Real]) -> Vec<Real> {
-    let mut values = vec![0.0; off_diagonal.len() + 1];
-    for (index, value) in off_diagonal.iter().copied().enumerate() {
-        values[index] = value;
-    }
-    values
+    let n = off_diagonal.len() + 1;
+    let mut full = vec![0.0; n];
+    full[..off_diagonal.len()].copy_from_slice(off_diagonal);
+    full
 }
 
 #[cfg(test)]

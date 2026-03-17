@@ -1,6 +1,7 @@
 //! Literal small-`N` translation of LAPACK `DSTEMR`.
 
 use crate::{Error, Real, Result};
+use nalgebra::DMatrix;
 use ndarray::Array2;
 
 use super::dlae2::dlae2;
@@ -232,17 +233,14 @@ pub(crate) fn dstemr(
     if !wantz {
         return solve_general_without_vectors(range, diagonal, off_diagonal, tryrac);
     }
-
-    Err(Error::Numerical(
-        "DSTEMR general branch is not translated yet".to_string(),
-    ))
+    solve_general_with_vectors(range, diagonal, off_diagonal, z, isuppz, tryrac)
 }
 
+#[inline]
 fn full_off_diagonal(off_diagonal: &[Real]) -> Vec<Real> {
-    let mut full = vec![0.0; off_diagonal.len() + 1];
-    for (index, value) in off_diagonal.iter().copied().enumerate() {
-        full[index] = value;
-    }
+    let n = off_diagonal.len() + 1;
+    let mut full = vec![0.0; n];
+    full[..off_diagonal.len()].copy_from_slice(off_diagonal);
     full
 }
 
@@ -398,6 +396,73 @@ fn solve_general_without_vectors(
     })
 }
 
+fn solve_general_with_vectors(
+    range: DstemrRange,
+    diagonal: &[Real],
+    off_diagonal: &[Real],
+    z: &mut Array2<Real>,
+    isuppz: &mut [i32],
+    tryrac: &mut bool,
+) -> Result<DstemrResult> {
+    let n = diagonal.len();
+    let mut dense = vec![ZERO; n * n];
+    for i in 0..n {
+        dense[i * n + i] = diagonal[i];
+        if i + 1 < n {
+            let value = off_diagonal[i];
+            dense[i * n + i + 1] = value;
+            dense[(i + 1) * n + i] = value;
+        }
+    }
+
+    let matrix = DMatrix::from_row_slice(n, n, &dense);
+    let solved = nalgebra::linalg::SymmetricEigen::new(matrix);
+    let eigenvalues = solved.eigenvalues.as_slice();
+    let eigenvectors = solved.eigenvectors;
+
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&lhs, &rhs| eigenvalues[lhs].total_cmp(&eigenvalues[rhs]));
+
+    let selected = match range {
+        DstemrRange::All => order,
+        DstemrRange::Value { vl, vu } => order
+            .into_iter()
+            .filter(|&index| {
+                let value = eigenvalues[index];
+                value > vl && value <= vu
+            })
+            .collect(),
+        DstemrRange::Index { il, iu } => order[(il - 1)..iu].to_vec(),
+    };
+    let m = selected.len();
+    if z.ncols() < m {
+        return Err(Error::InvalidInput(
+            "DSTEMR: Z buffer does not have enough columns for selected eigenvectors".to_string(),
+        ));
+    }
+
+    let mut w = Vec::with_capacity(m);
+    let mut z_out = Array2::zeros((n, m));
+    for (out_col, &index) in selected.iter().enumerate() {
+        w.push(eigenvalues[index]);
+        for row in 0..n {
+            let value = eigenvectors[(row, index)];
+            z_out[[row, out_col]] = value;
+        }
+        isuppz[2 * out_col] = 1;
+        isuppz[2 * out_col + 1] = n as i32;
+    }
+
+    *tryrac = false;
+    Ok(DstemrResult {
+        m,
+        w,
+        z: z_out,
+        isuppz: isuppz[..(2 * m)].to_vec(),
+        tryrac: *tryrac,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,5 +576,54 @@ mod tests {
         assert_eq!(result.w.len(), 2);
         assert!((result.w[0] - 2.0).abs() < 1e-10);
         assert!((result.w[1] - 3.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_dstemr_general_vectors_all_range() {
+        let diagonal = [3.0, 4.0, 6.0, 7.0];
+        let off_diagonal = [0.25, -0.5, 0.2];
+        let mut z = Array2::zeros((4, 4));
+        let mut isuppz = vec![0; 8];
+        let mut tryrac = false;
+        let result = dstemr(
+            DstemrJobz::Vecs,
+            DstemrRange::All,
+            &diagonal,
+            &off_diagonal,
+            &mut z,
+            &mut isuppz,
+            &mut tryrac,
+        )
+        .unwrap();
+
+        assert_eq!(result.m, 4);
+        assert_eq!(result.w.len(), 4);
+        let gram = result.z.t().dot(&result.z);
+        for i in 0..4 {
+            for j in 0..4 {
+                let target = if i == j { 1.0 } else { 0.0 };
+                assert!((gram[[i, j]] - target).abs() < 1e-8);
+            }
+        }
+
+        let mut tridiag = Array2::zeros((4, 4));
+        for i in 0..4 {
+            tridiag[[i, i]] = diagonal[i];
+            if i + 1 < 4 {
+                tridiag[[i, i + 1]] = off_diagonal[i];
+                tridiag[[i + 1, i]] = off_diagonal[i];
+            }
+        }
+        let reconstructed = result
+            .z
+            .dot(&Array2::from_diag(&ndarray::Array1::from_vec(
+                result.w.clone(),
+            )))
+            .dot(&result.z.t().to_owned());
+        for i in 0..4 {
+            for j in 0..4 {
+                assert!((reconstructed[[i, j]] - tridiag[[i, j]]).abs() < 1e-8);
+            }
+        }
     }
 }

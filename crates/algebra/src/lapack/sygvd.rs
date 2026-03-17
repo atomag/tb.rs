@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use crate::{Error, Real, Result};
 use ndarray::{s, Array1, Array2};
 
@@ -169,38 +171,56 @@ impl SygvdSolver {
         eigenvalues_out: &mut Array1<Real>,
         eigenvectors_out: &mut Array2<Real>,
     ) -> Result<()> {
+        let handoff_started = Instant::now();
         let solved = Self::solve_hamiltonian_in_place(hamiltonian, bmat, syevr)?;
+        let super::syevr::SyevrResult {
+            m,
+            eigenvalues,
+            eigenvectors,
+            isuppz: _,
+        } = solved;
 
-        if solved.eigenvalues.iter().any(|value| !value.is_finite())
-            || solved.eigenvectors.iter().any(|value| !value.is_finite())
+        if eigenvalues.iter().any(|value| !value.is_finite())
+            || eigenvectors.iter().any(|value| !value.is_finite())
         {
             return Err(Error::Numerical(
                 "generalized_eigenvalue: non-finite solution encountered".to_string(),
             ));
         }
 
-        if eigenvalues_out.len() != n {
-            *eigenvalues_out = Array1::zeros(n);
-        }
-        let nvals = solved.eigenvalues.len().min(n);
+        let nvals = eigenvalues.len().min(n);
         if nvals == n {
-            eigenvalues_out.assign(&solved.eigenvalues.slice(s![..n]));
+            *eigenvalues_out = eigenvalues;
         } else {
+            if eigenvalues_out.len() != n {
+                *eigenvalues_out = Array1::zeros(n);
+            }
             eigenvalues_out.fill(0.0);
             eigenvalues_out
                 .slice_mut(s![..nvals])
-                .assign(&solved.eigenvalues.slice(s![..nvals]));
+                .assign(&eigenvalues.slice(s![..nvals]));
         }
 
-        let m = solved.m.min(n).min(solved.eigenvectors.ncols());
-        if eigenvectors_out.dim() != (n, n) {
-            *eigenvectors_out = Array2::zeros((n, n));
-        } else if m < n {
-            eigenvectors_out.fill(0.0);
+        let m = m.min(n).min(eigenvectors.ncols());
+        if m == n && eigenvectors.dim() == (n, n) {
+            *eigenvectors_out = eigenvectors;
+        } else {
+            if eigenvectors_out.dim() != (n, n) {
+                *eigenvectors_out = Array2::zeros((n, n));
+            } else if m < n {
+                eigenvectors_out.fill(0.0);
+            }
+            eigenvectors_out
+                .slice_mut(s![.., ..m])
+                .assign(&eigenvectors.slice(s![.., ..m]));
         }
-        eigenvectors_out
-            .slice_mut(s![.., ..m])
-            .assign(&solved.eigenvectors.slice(s![.., ..m]));
+        if std::env::var("CTB_DEBUG_EIGEN_TIMING").is_ok() {
+            eprintln!(
+                "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_into n={} ms={:.3}",
+                n,
+                1.0e3 * handoff_started.elapsed().as_secs_f64()
+            );
+        }
         Ok(())
     }
 
@@ -211,36 +231,54 @@ impl SygvdSolver {
         syevr: &mut super::syevr::SyevrWorkspace,
         eigenvalues_out: &mut Array1<Real>,
     ) -> Result<()> {
+        let handoff_started = Instant::now();
         let solved = Self::solve_hamiltonian_in_place(hamiltonian, bmat, syevr)?;
+        let super::syevr::SyevrResult {
+            m,
+            eigenvalues,
+            eigenvectors,
+            isuppz: _,
+        } = solved;
 
-        if solved.eigenvalues.iter().any(|value| !value.is_finite())
-            || solved.eigenvectors.iter().any(|value| !value.is_finite())
+        if eigenvalues.iter().any(|value| !value.is_finite())
+            || eigenvectors.iter().any(|value| !value.is_finite())
         {
             return Err(Error::Numerical(
                 "generalized_eigenvalue: non-finite solution encountered".to_string(),
             ));
         }
 
-        if eigenvalues_out.len() != n {
-            *eigenvalues_out = Array1::zeros(n);
-        }
-        let nvals = solved.eigenvalues.len().min(n);
+        let nvals = eigenvalues.len().min(n);
         if nvals == n {
-            eigenvalues_out.assign(&solved.eigenvalues.slice(s![..n]));
+            *eigenvalues_out = eigenvalues;
         } else {
+            if eigenvalues_out.len() != n {
+                *eigenvalues_out = Array1::zeros(n);
+            }
             eigenvalues_out.fill(0.0);
             eigenvalues_out
                 .slice_mut(s![..nvals])
-                .assign(&solved.eigenvalues.slice(s![..nvals]));
+                .assign(&eigenvalues.slice(s![..nvals]));
         }
 
-        let m = solved.m.min(n).min(solved.eigenvectors.ncols());
-        if m < n {
-            hamiltonian.fill(0.0);
+        let m = m.min(n).min(eigenvectors.ncols());
+        if m == n && eigenvectors.dim() == (n, n) {
+            *hamiltonian = eigenvectors;
+        } else {
+            if m < n {
+                hamiltonian.fill(0.0);
+            }
+            hamiltonian
+                .slice_mut(s![.., ..m])
+                .assign(&eigenvectors.slice(s![.., ..m]));
         }
-        hamiltonian
-            .slice_mut(s![.., ..m])
-            .assign(&solved.eigenvectors.slice(s![.., ..m]));
+        if std::env::var("CTB_DEBUG_EIGEN_TIMING").is_ok() {
+            eprintln!(
+                "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_values n={} ms={:.3}",
+                n,
+                1.0e3 * handoff_started.elapsed().as_secs_f64()
+            );
+        }
         Ok(())
     }
 
@@ -249,17 +287,33 @@ impl SygvdSolver {
         bmat: &Array2<Real>,
         syevr: &mut super::syevr::SyevrWorkspace,
     ) -> Result<super::syevr::SyevrResult> {
+        let debug_timing = std::env::var("CTB_DEBUG_EIGEN_TIMING").is_ok();
+        let reduce_started = Instant::now();
         reduce_generalized_to_standard_in_place(hamiltonian, bmat)?;
+        let reduce_ms = 1.0e3 * reduce_started.elapsed().as_secs_f64();
 
+        let solve_started = Instant::now();
         let mut solved =
             syevr.solve_upper_all_vectors_fast_no_writeback(hamiltonian, dlamch_safe_min())?;
+        let solve_ms = 1.0e3 * solve_started.elapsed().as_secs_f64();
+
+        let backtransform_started = Instant::now();
         solve_left_triangular_in_place(
             bmat,
             solved.eigenvectors.slice_mut(s![.., ..solved.m]),
             true,
             false,
         )?;
-
+        let backtransform_ms = 1.0e3 * backtransform_started.elapsed().as_secs_f64();
+        if debug_timing {
+            eprintln!(
+                "DBG_EIGEN_TIMING solver=sygvd phase=core n={} reduce_ms={:.3} syevr_ms={:.3} backtransform_ms={:.3}",
+                hamiltonian.nrows(),
+                reduce_ms,
+                solve_ms,
+                backtransform_ms
+            );
+        }
         Ok(solved)
     }
 }
@@ -375,5 +429,40 @@ mod tests {
                 assert!((h_work[[i, j]].abs() - vecs_ref[[i, j]].abs()).abs() < 1e-10);
             }
         }
+    }
+
+    #[test]
+    fn test_sygvd_clustered_case_preserves_orthonormality_and_residual() {
+        let h = array![
+            [1.0000000000, 1.0e-6, 0.0],
+            [1.0e-6, 1.0000000001, 0.0],
+            [0.0, 0.0, 2.0],
+        ];
+        let s = array![[1.0, 1.0e-8, 0.0], [1.0e-8, 1.0, 0.0], [0.0, 0.0, 1.0],];
+
+        let mut solver = SygvdSolver::new(3).unwrap();
+        let (vals, vecs) = solver.solve(&h, &s).unwrap();
+
+        let ortho = vecs.t().dot(&s).dot(&vecs) - Array2::<f64>::eye(3);
+        let ortho_max = ortho.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        assert!(
+            ortho_max < 1.0e-8,
+            "orthonormality max error = {ortho_max:e}"
+        );
+
+        let lhs = h.dot(&vecs);
+        let mut rhs = s.dot(&vecs);
+        for j in 0..rhs.ncols() {
+            let eval = vals[j];
+            for i in 0..rhs.nrows() {
+                rhs[[i, j]] *= eval;
+            }
+        }
+        let residual = lhs - rhs;
+        let residual_max = residual.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        assert!(
+            residual_max < 1.0e-8,
+            "residual max error = {residual_max:e}"
+        );
     }
 }
