@@ -11,6 +11,7 @@ pub(crate) struct SygvrSolver {
     hmat: Array2<Real>,
     bmat: Array2<Real>,
     chole: Vec<Real>,
+    overlap_prepared: bool,
     syevr: super::syevr::SyevrWorkspace,
 }
 
@@ -21,10 +22,26 @@ impl SygvrSolver {
             hmat: Array2::zeros((0, 0)),
             bmat: Array2::zeros((0, 0)),
             chole: Vec::new(),
+            overlap_prepared: false,
             syevr: super::syevr::SyevrWorkspace::new(n)?,
         };
         solver.ensure_capacity(n);
         Ok(solver)
+    }
+
+    pub(crate) fn prepare_overlap(&mut self, overlap: &Array2<Real>) -> Result<()> {
+        if overlap.nrows() != overlap.ncols() {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: overlap matrix must be square".to_string(),
+            ));
+        }
+
+        let n = overlap.nrows();
+        self.ensure_capacity(n);
+        copy_symmetric_from_upper_into(overlap, &mut self.bmat);
+        super::cholesky_upper_in_place(&mut self.bmat)?;
+        self.overlap_prepared = true;
+        Ok(())
     }
 
     pub(crate) fn solve(
@@ -32,30 +49,125 @@ impl SygvrSolver {
         hamiltonian: &Array2<Real>,
         overlap: &Array2<Real>,
     ) -> Result<(Array1<Real>, Array2<Real>)> {
+        let n = hamiltonian.nrows();
+        let mut eigenvalues = Array1::zeros(n);
+        let mut eigenvectors = Array2::zeros((n, n));
+        self.solve_into(hamiltonian, overlap, &mut eigenvalues, &mut eigenvectors)?;
+        Ok((eigenvalues, eigenvectors))
+    }
+
+    pub(crate) fn solve_into(
+        &mut self,
+        hamiltonian: &Array2<Real>,
+        overlap: &Array2<Real>,
+        eigenvalues_out: &mut Array1<Real>,
+        eigenvectors_out: &mut Array2<Real>,
+    ) -> Result<()> {
         validate_inputs(hamiltonian, overlap)?;
         let n = hamiltonian.nrows();
         self.ensure_capacity(n);
 
+        self.prepare_overlap(overlap)?;
         copy_symmetric_from_upper_into(hamiltonian, &mut self.hmat);
-        copy_symmetric_from_upper_into(overlap, &mut self.bmat);
-        let (eigenvalues, m) = self.solve_in_place()?;
+        let solver_n = self.n;
+        let bmat = &self.bmat;
+        let chole = &mut self.chole;
+        let syevr = &mut self.syevr;
+        let hmat = &mut self.hmat;
+        Self::write_solution_from_hamiltonian(
+            hmat,
+            n,
+            solver_n,
+            bmat,
+            chole,
+            syevr,
+            eigenvalues_out,
+            eigenvectors_out,
+        )
+    }
 
-        if eigenvalues.iter().any(|value| !value.is_finite())
-            || self.hmat.iter().any(|value| !value.is_finite())
-        {
-            return Err(Error::Numerical(
-                "generalized_eigenvalue: non-finite solution encountered".to_string(),
+    pub(crate) fn solve_into_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues_out: &mut Array1<Real>,
+        eigenvectors_out: &mut Array2<Real>,
+    ) -> Result<()> {
+        if !self.overlap_prepared {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: overlap not prepared; call prepare_overlap first"
+                    .to_string(),
+            ));
+        }
+        if hamiltonian.nrows() != hamiltonian.ncols() {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: Hamiltonian matrix must be square".to_string(),
+            ));
+        }
+        if hamiltonian.nrows() != self.n || self.bmat.dim() != (self.n, self.n) {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: Hamiltonian dimension does not match prepared overlap"
+                    .to_string(),
             ));
         }
 
-        if m < n {
-            self.hmat.slice_mut(s![.., m..]).fill(0.0);
+        let n = hamiltonian.nrows();
+        let solver_n = self.n;
+        let bmat = &self.bmat;
+        let chole = &mut self.chole;
+        let syevr = &mut self.syevr;
+        Self::write_solution_from_hamiltonian(
+            hamiltonian,
+            n,
+            solver_n,
+            bmat,
+            chole,
+            syevr,
+            eigenvalues_out,
+            eigenvectors_out,
+        )
+    }
+
+    pub(crate) fn solve_values_into_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues_out: &mut Array1<Real>,
+    ) -> Result<()> {
+        if !self.overlap_prepared {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: overlap not prepared; call prepare_overlap first"
+                    .to_string(),
+            ));
+        }
+        if hamiltonian.nrows() != hamiltonian.ncols() {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: Hamiltonian matrix must be square".to_string(),
+            ));
+        }
+        if hamiltonian.nrows() != self.n || self.bmat.dim() != (self.n, self.n) {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: Hamiltonian dimension does not match prepared overlap"
+                    .to_string(),
+            ));
         }
 
-        Ok((eigenvalues, self.hmat.clone()))
+        let n = hamiltonian.nrows();
+        let solver_n = self.n;
+        let bmat = &self.bmat;
+        let chole = &mut self.chole;
+        let syevr = &mut self.syevr;
+        Self::write_values_into_hamiltonian(
+            hamiltonian,
+            n,
+            solver_n,
+            bmat,
+            chole,
+            syevr,
+            eigenvalues_out,
+        )
     }
 
     fn ensure_capacity(&mut self, n: usize) {
+        let changed_dim = self.n != n;
         self.n = n;
         if self.hmat.dim() != (n, n) {
             self.hmat = Array2::zeros((n, n));
@@ -67,47 +179,132 @@ impl SygvrSolver {
             self.chole.resize(n, 0.0);
         }
         self.syevr.ensure_capacity(n);
+        if changed_dim {
+            self.overlap_prepared = false;
+        }
     }
 
-    fn solve_in_place(&mut self) -> Result<(Array1<Real>, usize)> {
-        super::cholesky_upper_in_place(&mut self.bmat)?;
+    fn write_solution_from_hamiltonian(
+        hamiltonian: &mut Array2<Real>,
+        n: usize,
+        solver_n: usize,
+        bmat: &Array2<Real>,
+        chole: &mut Vec<Real>,
+        syevr: &mut super::syevr::SyevrWorkspace,
+        eigenvalues_out: &mut Array1<Real>,
+        eigenvectors_out: &mut Array2<Real>,
+    ) -> Result<()> {
+        let solved = Self::solve_hamiltonian_in_place(hamiltonian, solver_n, bmat, chole, syevr)?;
 
-        reduce_generalized_to_standard_in_place(&mut self.hmat, &self.bmat)?;
-
-        for i in 0..self.n {
-            self.chole[i] = self.bmat[[i, i]];
+        if solved.eigenvalues.iter().any(|value| !value.is_finite())
+            || solved.eigenvectors.iter().any(|value| !value.is_finite())
+        {
+            return Err(Error::Numerical(
+                "generalized_eigenvalue: non-finite solution encountered".to_string(),
+            ));
         }
 
-        let solved = {
-            let hmat = &mut self.hmat;
-            self.syevr
-                .solve_upper_all_vectors_fast(hmat, dlamch_safe_min())?
-        };
+        if eigenvalues_out.len() != n {
+            *eigenvalues_out = Array1::zeros(n);
+        }
+        let nvals = solved.eigenvalues.len().min(n);
+        if nvals == n {
+            eigenvalues_out.assign(&solved.eigenvalues.slice(s![..n]));
+        } else {
+            eigenvalues_out.fill(0.0);
+            eigenvalues_out
+                .slice_mut(s![..nvals])
+                .assign(&solved.eigenvalues.slice(s![..nvals]));
+        }
 
-        let reduced_eigenvalues = solved.eigenvalues.slice(s![..solved.m]).to_owned();
-        let reduced_vectors = solved.eigenvectors.slice(s![.., ..solved.m]).to_owned();
+        let m = solved.m.min(n).min(solved.eigenvectors.ncols());
+        if eigenvectors_out.dim() != (n, n) {
+            *eigenvectors_out = Array2::zeros((n, n));
+        } else if m < n {
+            eigenvectors_out.fill(0.0);
+        }
+        eigenvectors_out
+            .slice_mut(s![.., ..m])
+            .assign(&solved.eigenvectors.slice(s![.., ..m]));
+        Ok(())
+    }
+
+    fn write_values_into_hamiltonian(
+        hamiltonian: &mut Array2<Real>,
+        n: usize,
+        solver_n: usize,
+        bmat: &Array2<Real>,
+        chole: &mut Vec<Real>,
+        syevr: &mut super::syevr::SyevrWorkspace,
+        eigenvalues_out: &mut Array1<Real>,
+    ) -> Result<()> {
+        let solved = Self::solve_hamiltonian_in_place(hamiltonian, solver_n, bmat, chole, syevr)?;
+
+        if solved.eigenvalues.iter().any(|value| !value.is_finite())
+            || solved.eigenvectors.iter().any(|value| !value.is_finite())
+        {
+            return Err(Error::Numerical(
+                "generalized_eigenvalue: non-finite solution encountered".to_string(),
+            ));
+        }
+
+        if eigenvalues_out.len() != n {
+            *eigenvalues_out = Array1::zeros(n);
+        }
+        let nvals = solved.eigenvalues.len().min(n);
+        if nvals == n {
+            eigenvalues_out.assign(&solved.eigenvalues.slice(s![..n]));
+        } else {
+            eigenvalues_out.fill(0.0);
+            eigenvalues_out
+                .slice_mut(s![..nvals])
+                .assign(&solved.eigenvalues.slice(s![..nvals]));
+        }
+
+        let m = solved.m.min(n).min(solved.eigenvectors.ncols());
+        if m < n {
+            hamiltonian.fill(0.0);
+        }
+        hamiltonian
+            .slice_mut(s![.., ..m])
+            .assign(&solved.eigenvectors.slice(s![.., ..m]));
+        Ok(())
+    }
+
+    fn solve_hamiltonian_in_place(
+        hamiltonian: &mut Array2<Real>,
+        solver_n: usize,
+        bmat: &Array2<Real>,
+        chole: &mut Vec<Real>,
+        syevr: &mut super::syevr::SyevrWorkspace,
+    ) -> Result<super::syevr::SyevrResult> {
+        reduce_generalized_to_standard_in_place(hamiltonian, bmat)?;
+
+        for i in 0..solver_n {
+            chole[i] = bmat[[i, i]];
+        }
+
+        let mut solved = syevr.solve_upper_all_vectors_fast(hamiltonian, dlamch_safe_min())?;
         if std::env::var("CTB_DEBUG_PROJECTOR").is_ok() {
             // Match Fortran `sygvr`: snapshot `hmat` immediately after `syevr`,
             // before restoring the Cholesky diagonal and before the backtransform.
+            let reduced_eigenvalues = solved.eigenvalues.slice(s![..solved.m]).to_owned();
+            let reduced_vectors = solved.eigenvectors.slice(s![.., ..solved.m]).to_owned();
             super::store_last_sygvr_reduced_solution(
-                &self.hmat,
+                hamiltonian,
                 &reduced_eigenvalues,
                 &reduced_vectors,
             );
         }
 
-        self.hmat.fill(0.0);
-        self.hmat
-            .slice_mut(s![.., ..solved.m])
-            .assign(&reduced_vectors);
         solve_left_triangular_in_place(
-            &self.bmat,
-            self.hmat.slice_mut(s![.., ..solved.m]),
+            bmat,
+            solved.eigenvectors.slice_mut(s![.., ..solved.m]),
             true,
             false,
         )?;
 
-        Ok((solved.eigenvalues, solved.m))
+        Ok(solved)
     }
 }
 
@@ -156,6 +353,44 @@ mod tests {
         for i in 0..2 {
             for j in 0..2 {
                 assert!((vecs_dirty[[i, j]].abs() - vecs_clean[[i, j]].abs()).abs() < 1e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn test_sygvr_prepared_in_place_requires_prepare() {
+        let mut solver = SygvrSolver::new(2).unwrap();
+        let mut h = array![[1.0, 0.1], [0.1, 2.0]];
+        let mut evals = Array1::zeros(2);
+        let mut evecs = Array2::zeros((2, 2));
+        let err = solver
+            .solve_into_prepared_in_place(&mut h, &mut evals, &mut evecs)
+            .unwrap_err();
+        assert!(err.to_string().contains("overlap not prepared"));
+    }
+
+    #[test]
+    fn test_sygvr_prepared_values_in_place_overwrites_hamiltonian_with_vectors() {
+        let h = array![[1.0, 0.5], [0.5, 2.0]];
+        let s = array![[1.0, 0.2], [0.2, 1.0]];
+
+        let mut baseline = SygvrSolver::new(2).unwrap();
+        let (vals_ref, vecs_ref) = baseline.solve(&h, &s).unwrap();
+
+        let mut in_place = SygvrSolver::new(2).unwrap();
+        in_place.prepare_overlap(&s).unwrap();
+        let mut h_work = h.clone();
+        let mut vals = Array1::zeros(2);
+        in_place
+            .solve_values_into_prepared_in_place(&mut h_work, &mut vals)
+            .unwrap();
+
+        for i in 0..2 {
+            assert!((vals[i] - vals_ref[i]).abs() < 1e-12);
+        }
+        for i in 0..2 {
+            for j in 0..2 {
+                assert!((h_work[[i, j]].abs() - vecs_ref[[i, j]].abs()).abs() < 1e-10);
             }
         }
     }

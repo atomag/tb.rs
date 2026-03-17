@@ -760,6 +760,88 @@ impl GeneralizedEigenSolver {
             )),
         }
     }
+
+    /// Solve `H C = S C E` and write the solution into caller-owned buffers.
+    pub fn solve_into(
+        &mut self,
+        hamiltonian: &Array2<Real>,
+        overlap: &Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+        eigenvectors: &mut Array2<Real>,
+    ) -> Result<()> {
+        match (&self.algorithm, &mut self.backend) {
+            (GeneralizedEigenAlgorithm::Sygvr, GeneralizedEigenBackend::Sygvr(solver)) => {
+                solver.solve_into(hamiltonian, overlap, eigenvalues, eigenvectors)
+            }
+            (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
+                solver.solve_into(hamiltonian, overlap, eigenvalues, eigenvectors)
+            }
+            _ => Err(Error::Numerical(
+                "generalized_eigenvalue: solver/backend mismatch".to_string(),
+            )),
+        }
+    }
+
+    /// Prepare overlap-factor data for repeated generalized solves.
+    ///
+    /// This enables `solve_into_prepared_in_place` to reuse overlap work and
+    /// avoid copying the Hamiltonian into solver-owned scratch.
+    pub fn prepare_overlap(&mut self, overlap: &Array2<Real>) -> Result<()> {
+        match (&self.algorithm, &mut self.backend) {
+            (GeneralizedEigenAlgorithm::Sygvr, GeneralizedEigenBackend::Sygvr(solver)) => {
+                solver.prepare_overlap(overlap)
+            }
+            (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
+                solver.prepare_overlap(overlap)
+            }
+            _ => Err(Error::Numerical(
+                "generalized_eigenvalue: solver/backend mismatch".to_string(),
+            )),
+        }
+    }
+
+    /// Solve using pre-prepared overlap data and a mutable Hamiltonian buffer.
+    ///
+    /// The input `hamiltonian` is overwritten during the solve. This avoids
+    /// copying the Hamiltonian into solver scratch on the hot path.
+    pub fn solve_into_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+        eigenvectors: &mut Array2<Real>,
+    ) -> Result<()> {
+        match (&self.algorithm, &mut self.backend) {
+            (GeneralizedEigenAlgorithm::Sygvr, GeneralizedEigenBackend::Sygvr(solver)) => {
+                solver.solve_into_prepared_in_place(hamiltonian, eigenvalues, eigenvectors)
+            }
+            (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
+                solver.solve_into_prepared_in_place(hamiltonian, eigenvalues, eigenvectors)
+            }
+            _ => Err(Error::Numerical(
+                "generalized_eigenvalue: solver/backend mismatch".to_string(),
+            )),
+        }
+    }
+
+    /// Solve using pre-prepared overlap data in-place and overwrite `hamiltonian`
+    /// with the eigenvector matrix.
+    pub fn solve_values_into_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+    ) -> Result<()> {
+        match (&self.algorithm, &mut self.backend) {
+            (GeneralizedEigenAlgorithm::Sygvr, GeneralizedEigenBackend::Sygvr(solver)) => {
+                solver.solve_values_into_prepared_in_place(hamiltonian, eigenvalues)
+            }
+            (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
+                solver.solve_values_into_prepared_in_place(hamiltonian, eigenvalues)
+            }
+            _ => Err(Error::Numerical(
+                "generalized_eigenvalue: solver/backend mismatch".to_string(),
+            )),
+        }
+    }
 }
 
 /// Wrapper for generalized symmetric eigenvalues only.

@@ -151,6 +151,7 @@ impl SyevrWorkspace {
             &mut self.sytrd_v,
             &mut self.sytrd_y,
         )?;
+        let full_range = matches!(range, RangeRequest::All);
         let solved = self.runtime.tridiagonal_eigensystem(
             diagonal,
             off_diagonal,
@@ -158,16 +159,20 @@ impl SyevrWorkspace {
             abstol,
             matches!(support, SupportComputation::Enabled),
         )?;
+        let cubecl_backend::TridiagonalEigenOutput {
+            eigenvalues: solved_eigenvalues,
+            eigenvectors: solved_eigenvectors,
+            isuppz: solved_isuppz,
+            work_matrix: solved_work_matrix,
+        } = solved;
         let transformed_vectors = if matches!(jobz, Jobz::Vecs) {
-            let mut vectors = solved.eigenvectors.clone();
+            let mut vectors = solved_eigenvectors;
             ormtr_left_lower_no_trans_in_place(&self.matrix_work, tau, &mut vectors)?;
             vectors
         } else {
             Array2::zeros((n, 0))
         };
-        write_tridiagonal_to_active_triangle(matrix, &solved.work_matrix, uplo);
-        let indices = select_indices(solved.eigenvalues.as_slice().unwrap(), range)?;
-        let m = indices.len();
+        write_tridiagonal_to_active_triangle(matrix, &solved_work_matrix, uplo);
 
         self.work[0] = query_lwork(
             n,
@@ -179,9 +184,44 @@ impl SyevrWorkspace {
         self.iwork[0] = query_liwork(n) as i32;
         self.isuppz.fill(0);
 
+        if full_range {
+            let m = solved_eigenvalues.len();
+            let (eigenvectors, isuppz) = if matches!(jobz, Jobz::Vecs) {
+                let isuppz = if matches!(support, SupportComputation::Enabled) {
+                    let mut supports = vec![0; 2 * m];
+                    for col in 0..m {
+                        if 2 * col + 1 < solved_isuppz.len() {
+                            supports[2 * col] = solved_isuppz[2 * col];
+                            supports[2 * col + 1] = solved_isuppz[2 * col + 1];
+                        } else {
+                            supports[2 * col] = 1;
+                            supports[2 * col + 1] = n as i32;
+                        }
+                    }
+                    self.isuppz[..(2 * m)].copy_from_slice(&supports);
+                    supports
+                } else {
+                    Vec::new()
+                };
+                (transformed_vectors, isuppz)
+            } else {
+                (Array2::zeros((n, 0)), Vec::new())
+            };
+
+            return Ok(SyevrResult {
+                m,
+                eigenvalues: solved_eigenvalues,
+                eigenvectors,
+                isuppz,
+            });
+        }
+
+        let indices = select_indices(solved_eigenvalues.as_slice().unwrap(), range)?;
+        let m = indices.len();
+
         let mut eigenvalues = Vec::with_capacity(m);
         for &index in &indices {
-            eigenvalues.push(solved.eigenvalues[index]);
+            eigenvalues.push(solved_eigenvalues[index]);
         }
 
         let (eigenvectors, isuppz) = if matches!(jobz, Jobz::Vecs) {
@@ -194,9 +234,9 @@ impl SyevrWorkspace {
             let isuppz = if matches!(support, SupportComputation::Enabled) {
                 let mut supports = vec![0; 2 * m];
                 for (col, &source) in indices.iter().enumerate() {
-                    if 2 * source + 1 < solved.isuppz.len() {
-                        supports[2 * col] = solved.isuppz[2 * source];
-                        supports[2 * col + 1] = solved.isuppz[2 * source + 1];
+                    if 2 * source + 1 < solved_isuppz.len() {
+                        supports[2 * col] = solved_isuppz[2 * source];
+                        supports[2 * col + 1] = solved_isuppz[2 * source + 1];
                     } else {
                         supports[2 * col] = 1;
                         supports[2 * col + 1] = n as i32;

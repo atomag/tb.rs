@@ -55,49 +55,14 @@ fn gather_atomic_dipoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -
 fn gather_atomic_quadrupoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> Array2<f64> {
     let mut qpat = Array2::zeros((6, nat));
     for iat in 0..nat {
-        let q_xx = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((0, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        let q_xy = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((1, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        let q_xz = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((2, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        let q_yy = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((3, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        let q_yz = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((4, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        let q_zz = wfn
-            .qpat
-            .get(ispin)
-            .and_then(|q| q.get((5, iat)))
-            .copied()
-            .unwrap_or(0.0);
-
-        qpat[[0, iat]] = q_xx;
-        qpat[[1, iat]] = q_xy;
-        qpat[[2, iat]] = q_yy;
-        qpat[[3, iat]] = q_xz;
-        qpat[[4, iat]] = q_yz;
-        qpat[[5, iat]] = q_zz;
+        for ic in 0..6 {
+            qpat[[ic, iat]] = wfn
+                .qpat
+                .get(ispin)
+                .and_then(|q| q.get((ic, iat)))
+                .copied()
+                .unwrap_or(0.0);
+        }
     }
     qpat
 }

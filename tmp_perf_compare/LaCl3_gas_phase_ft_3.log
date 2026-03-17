@@ -1,0 +1,52 @@
+xTB calculator
+ | screened Coulomb repulsion
+ | Coulomb electrostatics
+ |  * isotropic Klopman-Ohno-Mataga-Nishimoto electrostatics
+ |  * anisotropic electrostatics
+ |  * onsite third-order electrostatics
+ | self-consistent DFT-D4 dispersion
+
+repulsion energy          4.2710847914759E-03 Eh
+dispersion energy         5.2066576641298E-06 Eh
+number of electrons       2.4000000000000E+01 e
+integral cutoff           3.9537448350191E+01 bohr
+
+------------------------------------------------------------
+  cycle        total energy    energy error   density error
+------------------------------------------------------------
+      1     -14.73928844799  -1.4743565E+01   7.2168609E-01
+      2     -10.17756527790   4.5617232E+00   1.1036460E+00
+      3     -14.70468984143  -4.5271246E+00   4.9752019E-01
+      4     -14.82018192608  -1.1549208E-01   3.1355852E-01
+      5     -14.84025487857  -2.0072952E-02   2.9642036E-01
+      6     -14.94985447789  -1.0959960E-01   1.7653225E-01
+      7     -14.97779863600  -2.7944158E-02   1.2762533E-01
+      8     -15.01134532768  -3.3546692E-02   2.0518526E-02
+      9     -15.01130514737   4.0180307E-05   2.4626009E-02
+     10     -15.00444474335   6.8604040E-03   5.7756829E-02
+     11     -15.00772595417  -3.2812108E-03   4.1140363E-02
+     12     -15.00979140789  -2.0654537E-03   2.6809854E-02
+     13     -15.01136452081  -1.5731129E-03   1.0585239E-03
+     14     -15.01135838213   6.1386812E-06   1.7033193E-03
+     15     -15.01136445863  -6.0764918E-06   1.7930341E-04
+     16     -15.01136451604  -5.7413546E-08   1.1762245E-04
+     17     -15.01136452783  -1.1795279E-08   2.9279493E-05
+     18     -15.01136452987  -2.0312498E-09   3.8546586E-06
+------------------------------------------------------------
+
+electronic energy        -1.5015640821315E+01 Eh
+total energy             -1.5011364529866E+01 Eh
+
+Post processing:
+ | Mayer-Wiberg bond orders
+
+ total:                                   0.003 sec
+ - repulsion                              0.000 sec (  0%)
+ - dispersion                             0.000 sec (  1%)
+ - coulomb                                0.000 sec (  0%)
+ - hamiltonian                            0.001 sec ( 22%)
+ - post processing                        0.000 sec (  0%)
+ - scc                                    0.002 sec ( 74%)
+
+[Info] Tight-binding results written to '/Users/boyu/code/ctb.rs/tmp_perf_compare/LaCl3_gas_phase_ft_3.grad'
+[Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/tmp_perf_compare/LaCl3_gas_phase_ft_3.json'

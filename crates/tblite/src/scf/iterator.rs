@@ -32,6 +32,7 @@ use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
 use mctc::io::Structure;
 use nalgebra::Vector3;
 use ndarray::{Array1, Array2};
+use std::ops::{Deref, DerefMut};
 use std::time::{Duration, Instant};
 
 /// Local adapter to expose `BasisSet` through the integral traits.
@@ -407,38 +408,17 @@ pub(crate) struct ScfRuntime<'a> {
 }
 
 struct ScfScratch {
-    closed_shell: Array2<f64>,
-    charge_channel: Array2<f64>,
-    magnet_channel: Array2<f64>,
-    spin_channels: Vec<Array2<f64>>,
     mixed_state: Array1<f64>,
     scc_potential: Potential,
     multipole_input: MultipoleInputScratch,
 }
 
 impl ScfScratch {
-    fn new(structure: &Structure, basis: &BasisSet, nao: usize, nspin: usize) -> Self {
-        let mut spin_channels = Vec::with_capacity(nspin.max(1));
-        for _ in 0..nspin.max(1) {
-            spin_channels.push(Array2::zeros((nao, nao)));
-        }
+    fn new(structure: &Structure, basis: &BasisSet, _nao: usize, nspin: usize) -> Self {
         Self {
-            closed_shell: Array2::zeros((nao, nao)),
-            charge_channel: Array2::zeros((nao, nao)),
-            magnet_channel: Array2::zeros((nao, nao)),
-            spin_channels,
             mixed_state: Array1::zeros(0),
             scc_potential: Potential::new(structure, basis, nspin.max(1), false),
             multipole_input: MultipoleInputScratch::default(),
-        }
-    }
-
-    fn ensure_spin_channels(&mut self, nao: usize, nspin: usize) {
-        if self.spin_channels.len() != nspin.max(1) {
-            self.spin_channels.clear();
-            for _ in 0..nspin.max(1) {
-                self.spin_channels.push(Array2::zeros((nao, nao)));
-            }
         }
     }
 
@@ -548,6 +528,63 @@ impl ScfTimingSummary {
             solver_avg_ms,
             Self::pct(self.eigensolver_time, self.scf_loop_time)
         );
+    }
+}
+
+struct RestartWavefunctionGuard {
+    settings: *mut ScfSettings,
+    wavefunction: Option<Wavefunction>,
+    committed: bool,
+}
+
+impl RestartWavefunctionGuard {
+    fn new(settings: *mut ScfSettings, wavefunction: Wavefunction) -> Self {
+        Self {
+            settings,
+            wavefunction: Some(wavefunction),
+            committed: false,
+        }
+    }
+
+    fn into_inner(mut self) -> Wavefunction {
+        self.committed = true;
+        self.wavefunction
+            .take()
+            .expect("restart wavefunction guard missing wavefunction")
+    }
+}
+
+impl Deref for RestartWavefunctionGuard {
+    type Target = Wavefunction;
+
+    fn deref(&self) -> &Self::Target {
+        self.wavefunction
+            .as_ref()
+            .expect("restart wavefunction guard missing wavefunction")
+    }
+}
+
+impl DerefMut for RestartWavefunctionGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.wavefunction
+            .as_mut()
+            .expect("restart wavefunction guard missing wavefunction")
+    }
+}
+
+impl Drop for RestartWavefunctionGuard {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        if let Some(wfn) = self.wavefunction.take() {
+            // SAFETY: pointer comes from a live `&mut ScfSettings` passed into
+            // `scf_iterate_with_coulomb_model`, and this guard never outlives
+            // that call frame.
+            unsafe {
+                (*self.settings).restart_wfn = Some(wfn);
+            }
+        }
     }
 }
 
@@ -675,7 +712,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     };
 
     // Initial guess
-    let mut wfn = if let Some(restart_wfn) = settings.restart_wfn.take() {
+    let initial_wfn = if let Some(restart_wfn) = settings.restart_wfn.take() {
         restart_wfn
     } else {
         match &settings.initial_guess {
@@ -711,6 +748,14 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             }
         }
     };
+    let mut wfn = RestartWavefunctionGuard::new(settings as *mut ScfSettings, initial_wfn);
+
+    #[cfg(test)]
+    if std::env::var_os("CTB_TEST_FAIL_SCF_AFTER_RESTART_MOVE").is_some() {
+        return Err(Error::InvalidInput(
+            "forced SCF failure after restart move".to_string(),
+        ));
+    }
 
     // Compute and cache one-electron multipole integrals for this SCF cycle.
     let integral_bundle = &geometry.integrals;
@@ -718,6 +763,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     let dipole_integrals = &integral_bundle.dipole;
     let h0_matrix = &geometry.h0_matrix;
     let mut eigensolver = GeneralizedEigenSolver::new(overlap.nrows())?;
+    eigensolver.prepare_overlap(overlap)?;
 
     if std::env::var("CTB_DEBUG_H0INTS").is_ok() {
         let ov_norm = integral_bundle
@@ -805,18 +851,17 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             unpack_mixed_state(&mut wfn, basis, nat, mixer_info, &mixed);
         }
 
-        // Build Fock matrix: H0 + V_SCC (density-dependent potential)
+        // Build SCC potential once, then assemble Fock directly into coefficient buffers.
+        let build_started = timing.as_ref().map(|_| Instant::now());
+        let potential_started = timing.as_ref().map(|_| Instant::now());
         {
             let dcache_mut = dcache.as_deref_mut();
             let icache_mut = icache.as_deref_mut();
-            build_fock_from_h0(
+            update_scc_potential_for_fock(
                 hamiltonian,
-                h0_matrix,
                 &wfn,
-                overlap,
                 structure,
                 basis,
-                integral_bundle,
                 coulomb,
                 shell_cache.as_mut(),
                 spin_polarization,
@@ -825,11 +870,75 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                 dispersion,
                 dcache_mut,
                 icache_mut,
-                timing.as_mut(),
                 &mut scratch,
             )?;
         }
-        if let Some(fock) = scratch.spin_channels.first() {
+        let potential_elapsed = potential_started.map(|started| started.elapsed());
+        if wfn.nspin == 2 {
+            if wfn.coeff.len() < 2 {
+                return Err(Error::InvalidInput(
+                    "missing spin-channel coefficient buffers".to_string(),
+                ));
+            }
+            let potential = &scratch.scc_potential;
+            let (up_slice, down_slice) = wfn.coeff.split_at_mut(1);
+            let fock_up = &mut up_slice[0];
+            let fock_down = &mut down_slice[0];
+            fock_up.assign(h0_matrix);
+            fock_down.assign(h0_matrix);
+            apply_prepared_density_dependent_potential_pair(
+                fock_up,
+                1.0,
+                fock_down,
+                1.0,
+                overlap,
+                potential,
+                basis,
+                0,
+                Some(&integral_bundle.dipole),
+                Some(&integral_bundle.quadrupole),
+            );
+            apply_prepared_density_dependent_potential_pair(
+                fock_up,
+                1.0,
+                fock_down,
+                -1.0,
+                overlap,
+                potential,
+                basis,
+                1,
+                Some(&integral_bundle.dipole),
+                Some(&integral_bundle.quadrupole),
+            );
+        } else {
+            if wfn.coeff.is_empty() {
+                return Err(Error::InvalidInput(
+                    "missing coefficient buffer for closed-shell SCF".to_string(),
+                ));
+            }
+            let potential = &scratch.scc_potential;
+            wfn.coeff[0].assign(h0_matrix);
+            apply_prepared_density_dependent_potential(
+                &mut wfn.coeff[0],
+                overlap,
+                potential,
+                basis,
+                0,
+                1.0,
+                Some(&integral_bundle.dipole),
+                Some(&integral_bundle.quadrupole),
+            );
+        }
+        if let Some(stats) = timing.as_mut() {
+            if let Some(started) = build_started {
+                stats.fock_build_time += started.elapsed();
+            }
+            if let Some(elapsed) = potential_elapsed {
+                stats.scc_potential_time += elapsed;
+            }
+            stats.fock_calls += 1;
+        }
+        if let Some(fock) = wfn.coeff.first() {
             debug_print_fock_if_requested(iter + 1, fock);
         }
 
@@ -843,19 +952,21 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
 
         // Solve eigenvalue problem
         for ispin in 0..wfn.nspin {
-            let fock = scratch
-                .spin_channels
-                .get(ispin)
-                .or_else(|| scratch.spin_channels.first())
-                .ok_or_else(|| Error::InvalidInput("missing Fock matrix".to_string()))?;
             let solver_started = timing.as_ref().map(|_| Instant::now());
-            let (energies, coeffs) = eigensolver.solve(fock, overlap)?;
+            let wfn_ref: &mut Wavefunction = &mut wfn;
+            let (coeff_channels, emo_channels) = (&mut wfn_ref.coeff, &mut wfn_ref.emo);
+            let fock = coeff_channels
+                .get_mut(ispin)
+                .ok_or_else(|| Error::InvalidInput("missing Fock matrix".to_string()))?;
+            eigensolver.solve_values_into_prepared_in_place(
+                fock,
+                overlap,
+                &mut emo_channels[ispin],
+            )?;
             if let (Some(stats), Some(started)) = (timing.as_mut(), solver_started) {
                 stats.eigensolver_time += started.elapsed();
                 stats.solver_calls += 1;
             }
-            wfn.coeff[ispin] = coeffs;
-            wfn.emo[ispin] = energies;
             if debug_projectors_requested {
                 reduced_debug_solutions.push(crate::lapack::take_last_sygvr_reduced_solution());
             }
@@ -869,7 +980,6 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         // Compute new density
         wfn.update_density();
         debug_print_projectors_if_requested(iter + 1, &wfn, &reduced_debug_solutions);
-        let total_density = spin_summed_density(&wfn);
         refresh_total_charge_channels(&mut wfn, overlap, basis);
         refresh_atomic_multipole_channels(
             &mut wfn,
@@ -886,7 +996,6 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             compute_scf_energy_fortran(
                 iter + 1,
                 h0_matrix,
-                &total_density,
                 &wfn,
                 hamiltonian,
                 structure,
@@ -900,6 +1009,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                 dispersion,
                 dcache_mut,
                 icache_mut,
+                &mut scratch.multipole_input,
             )?
         };
 
@@ -940,7 +1050,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         // Compute orbital gradient for diagnostics
         let orbital_gradient = delta_p;
 
-        let dipole = compute_density_dipole(&total_density, dipole_integrals);
+        let dipole = compute_wavefunction_dipole(&wfn, dipole_integrals);
 
         // Record iteration info including molecular dipole (Fortran SCF info parity)
         scf_info.record_iteration(
@@ -971,12 +1081,11 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                     "final",
                 );
                 // Finalize SCF info
-                let final_density = spin_summed_density(&wfn);
-                let final_dipole = compute_density_dipole(&final_density, dipole_integrals);
+                let final_dipole = compute_wavefunction_dipole(&wfn, dipole_integrals);
                 scf_info.finalize(energy, &wfn, Some(final_dipole));
 
                 // Compute energy-weighted density for gradient/stress calculations
-                let mut wfn_final = wfn;
+                let mut wfn_final = wfn.into_inner();
                 wfn_final.update_energy_weighted_density();
                 if let Some(stats) = timing.as_ref() {
                     stats.emit(iter + 1, wfn_final.nspin.max(1));
@@ -987,7 +1096,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                     iterations: iter + 1,
                     energy,
                     wavefunction: wfn_final,
-                    final_potential: scratch.scc_potential.clone(),
+                    final_potential: std::mem::take(&mut scratch.scc_potential),
                     delta_e,
                     delta_p,
                     info: scf_info,
@@ -997,12 +1106,11 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                 debug_print_atomic_multipoles_if_requested(
                     &wfn, structure, "max-iter", None, "final",
                 );
-                let final_density = spin_summed_density(&wfn);
-                let final_dipole = compute_density_dipole(&final_density, dipole_integrals);
+                let final_dipole = compute_wavefunction_dipole(&wfn, dipole_integrals);
                 scf_info.finalize(energy, &wfn, Some(final_dipole));
 
                 // Compute energy-weighted density for gradient/stress calculations
-                let mut wfn_final = wfn;
+                let mut wfn_final = wfn.into_inner();
                 wfn_final.update_energy_weighted_density();
                 if let Some(stats) = timing.as_ref() {
                     stats.emit(iter + 1, wfn_final.nspin.max(1));
@@ -1013,7 +1121,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                     iterations: iter + 1,
                     energy,
                     wavefunction: wfn_final,
-                    final_potential: scratch.scc_potential.clone(),
+                    final_potential: std::mem::take(&mut scratch.scc_potential),
                     delta_e,
                     delta_p,
                     info: scf_info,
@@ -1025,12 +1133,11 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
 
     // Max iterations reached
     debug_print_atomic_multipoles_if_requested(&wfn, structure, "max-iter", None, "final");
-    let final_density = spin_summed_density(&wfn);
-    let final_dipole = compute_density_dipole(&final_density, dipole_integrals);
+    let final_dipole = compute_wavefunction_dipole(&wfn, dipole_integrals);
     scf_info.finalize(energy_prev, &wfn, Some(final_dipole));
 
     // Compute energy-weighted density for gradient/stress calculations
-    let mut wfn_final = wfn;
+    let mut wfn_final = wfn.into_inner();
     wfn_final.update_energy_weighted_density();
     if let Some(stats) = timing.as_ref() {
         stats.emit(settings.convergence.max_iter, wfn_final.nspin.max(1));
@@ -1041,7 +1148,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         iterations: settings.convergence.max_iter,
         energy: energy_prev,
         wavefunction: wfn_final,
-        final_potential: scratch.scc_potential.clone(),
+        final_potential: std::mem::take(&mut scratch.scc_potential),
         delta_e: 0.0,
         delta_p: 0.0,
         info: scf_info,
@@ -1319,7 +1426,8 @@ fn debug_print_atomic_multipoles_if_requested(
             .unwrap_or(0.0);
         dnorm2 += dx * dx + dy * dy + dz * dz;
 
-        // Quadrupole components are stored as (xx,xy,xz,yy,yz,zz).
+        // Quadrupole components are stored in Fortran/tblite order:
+        // (xx, xy, yy, xz, yz, zz).
         let q_xx = wfn
             .qpat
             .get(0)
@@ -1332,13 +1440,13 @@ fn debug_print_atomic_multipoles_if_requested(
             .and_then(|m| m.get((1, iat)))
             .copied()
             .unwrap_or(0.0);
-        let q_xz = wfn
+        let q_yy = wfn
             .qpat
             .get(0)
             .and_then(|m| m.get((2, iat)))
             .copied()
             .unwrap_or(0.0);
-        let q_yy = wfn
+        let q_xz = wfn
             .qpat
             .get(0)
             .and_then(|m| m.get((3, iat)))
@@ -1553,7 +1661,7 @@ fn debug_print_atomic_multipoles_if_requested(
         return;
     }
 
-    eprintln!("  [multipole:{label}] atomic channels (q-order xx,xy,xz,yy,yz,zz)");
+    eprintln!("  [multipole:{label}] atomic channels (q-order xx,xy,yy,xz,yz,zz)");
     for iat in 0..nat {
         let z = structure.elements[iat].atomic_number();
         let q = wfn
@@ -1716,14 +1824,6 @@ fn apply_spin_occupation_to_wavefunction(
     }
 }
 
-fn spin_summed_density(wfn: &Wavefunction) -> Array2<f64> {
-    let mut total = wfn.density[0].clone();
-    for density in wfn.density.iter().skip(1) {
-        total += density;
-    }
-    total
-}
-
 fn refresh_total_charge_channels(wfn: &mut Wavefunction, overlap: &Array2<f64>, _basis: &BasisSet) {
     wfn.compute_charges(overlap);
 }
@@ -1768,7 +1868,7 @@ fn refresh_atomic_multipole_channels(
             );
         }
         if let Some(dst) = wfn.qpat.get_mut(ispin) {
-            compute_mulliken_atomic_multipoles_into::<6>(
+            compute_mulliken_atomic_quadrupoles_fortran_into(
                 density,
                 quadrupole_integrals,
                 &basis.ao2at,
@@ -1831,6 +1931,44 @@ fn compute_mulliken_atomic_multipoles_into<const N: usize>(
             let p = density[[nu, mu]];
             for ic in 0..N {
                 mpat[[ic, iat]] -= p * multipole_integrals[ic][[nu, mu]];
+            }
+        }
+    }
+}
+
+fn compute_mulliken_atomic_quadrupoles_fortran_into(
+    density: &Array2<f64>,
+    quadrupole_integrals: &[Array2<f64>; 6],
+    ao_to_atom: &[usize],
+    nat: usize,
+    qpat_fortran: &mut Array2<f64>,
+) {
+    qpat_fortran.fill(0.0);
+    let nao = density.nrows();
+    if nao == 0
+        || density.ncols() != nao
+        || quadrupole_integrals
+            .iter()
+            .any(|m| m.nrows() != nao || m.ncols() != nao)
+    {
+        return;
+    }
+
+    // Integral component order: (xx,xy,xz,yy,yz,zz)
+    // Target Fortran/tblite order: (xx,xy,yy,xz,yz,zz)
+    const INTERNAL_TO_FORTRAN: [usize; 6] = [0, 1, 3, 2, 4, 5];
+
+    let max_mu = nao.min(ao_to_atom.len());
+    for mu in 0..max_mu {
+        let iat = ao_to_atom[mu];
+        if iat >= nat {
+            continue;
+        }
+        for nu in 0..nao {
+            let p = density[[nu, mu]];
+            for ic_internal in 0..6 {
+                let ic_fortran = INTERNAL_TO_FORTRAN[ic_internal];
+                qpat_fortran[[ic_fortran, iat]] -= p * quadrupole_integrals[ic_internal][[nu, mu]];
             }
         }
     }
@@ -2115,12 +2253,18 @@ fn recompute_atomic_charges_from_shell(wfn: &mut Wavefunction, basis: &BasisSet)
     }
 }
 
-fn compute_density_dipole(
-    density: &Array2<f64>,
+fn compute_wavefunction_dipole(
+    wfn: &Wavefunction,
     dipole_integrals: &[Array2<f64>; 3],
 ) -> Vector3<f64> {
-    let dip = compute_dipoles(density, dipole_integrals);
-    Vector3::new(dip[0], dip[1], dip[2])
+    let mut total = [0.0; 3];
+    for density in &wfn.density {
+        let dip = compute_dipoles(density, dipole_integrals);
+        for ic in 0..3 {
+            total[ic] += dip[ic];
+        }
+    }
+    Vector3::new(total[0], total[1], total[2])
 }
 
 /// Build integral bundle for structure (overlap, dipole, quadrupole)
@@ -2836,8 +2980,20 @@ pub fn build_scc_potential(
     basis: &BasisSet,
     cn: Option<&[f64]>,
 ) -> Potential {
-    let mut potential = Potential::new(structure, basis, wfn.nspin.max(1), false);
     let mut multipole_input = MultipoleInputScratch::default();
+    build_scc_potential_with_scratch(hamiltonian, wfn, structure, basis, cn, &mut multipole_input)
+}
+
+/// Build SCC potential while reusing caller-owned multipole input scratch.
+pub fn build_scc_potential_with_scratch(
+    hamiltonian: &CoreHamiltonian,
+    wfn: &Wavefunction,
+    structure: &Structure,
+    basis: &BasisSet,
+    cn: Option<&[f64]>,
+    multipole_input: &mut MultipoleInputScratch,
+) -> Potential {
+    let mut potential = Potential::new(structure, basis, wfn.nspin.max(1), false);
     build_scc_potential_with_coulomb(
         hamiltonian,
         wfn,
@@ -2850,7 +3006,7 @@ pub fn build_scc_potential(
         None,
         None,
         &mut potential,
-        &mut multipole_input,
+        multipole_input,
     )
     .expect("legacy shell Coulomb path should not fail");
     potential
@@ -3109,6 +3265,7 @@ fn apply_density_dependent_potential(
         potential,
         basis,
         0,
+        1.0,
         dipole_integrals,
         quadrupole_integrals,
     );
@@ -3153,55 +3310,101 @@ fn apply_prepared_density_dependent_potential(
     potential: &Potential,
     basis: &BasisSet,
     ispin: usize,
+    scale: f64,
     dipole_integrals: Option<&[Array2<f64>; 3]>,
     quadrupole_integrals: Option<&[Array2<f64>; 6]>,
 ) {
     let nao = basis.nao();
-    let mut vdp_ao = vec![[0.0_f64; 3]; nao];
-    let mut vqp_ao = vec![[0.0_f64; 6]; nao];
-
-    for iao in 0..nao.min(basis.ao2at.len()) {
-        let iat = basis.ao2at[iao];
-        if iat < potential.vdp.shape()[1] {
-            for ic in 0..3 {
-                vdp_ao[iao][ic] = potential.vdp[[ic, iat, ispin]];
-            }
-        }
-        if iat < potential.vqp.shape()[1] {
-            for ic in 0..6 {
-                vqp_ao[iao][ic] = potential.vqp[[ic, iat, ispin]];
-            }
-        }
-    }
 
     for mu in 0..nao {
         for nu in 0..nao {
-            fock[[mu, nu]] -=
-                overlap[[mu, nu]] * 0.5 * (potential.vao[[mu, ispin]] + potential.vao[[nu, ispin]]);
+            fock[[mu, nu]] -= scale
+                * overlap[[mu, nu]]
+                * 0.5
+                * (potential.vao[[mu, ispin]] + potential.vao[[nu, ispin]]);
         }
     }
 
     if let Some(dip) = dipole_integrals {
         for mu in 0..nao {
+            let mu_at = basis.ao2at[mu];
             for nu in 0..nao {
+                let nu_at = basis.ao2at[nu];
                 let mut shift = 0.0;
                 for ic in 0..3 {
-                    shift += 0.5 * dip[ic][[mu, nu]] * vdp_ao[nu][ic]
-                        + 0.5 * dip[ic][[nu, mu]] * vdp_ao[mu][ic];
+                    shift += 0.5 * dip[ic][[mu, nu]] * potential.vdp[[ic, nu_at, ispin]]
+                        + 0.5 * dip[ic][[nu, mu]] * potential.vdp[[ic, mu_at, ispin]];
                 }
-                fock[[mu, nu]] -= shift;
+                fock[[mu, nu]] -= scale * shift;
             }
         }
     }
     if let Some(quad) = quadrupole_integrals {
         for mu in 0..nao {
+            let mu_at = basis.ao2at[mu];
             for nu in 0..nao {
+                let nu_at = basis.ao2at[nu];
                 let mut shift = 0.0;
                 for ic in 0..6 {
-                    shift += 0.5 * quad[ic][[mu, nu]] * vqp_ao[nu][ic]
-                        + 0.5 * quad[ic][[nu, mu]] * vqp_ao[mu][ic];
+                    shift += 0.5 * quad[ic][[mu, nu]] * potential.vqp[[ic, nu_at, ispin]]
+                        + 0.5 * quad[ic][[nu, mu]] * potential.vqp[[ic, mu_at, ispin]];
                 }
-                fock[[mu, nu]] -= shift;
+                fock[[mu, nu]] -= scale * shift;
+            }
+        }
+    }
+}
+
+fn apply_prepared_density_dependent_potential_pair(
+    fock_a: &mut Array2<f64>,
+    scale_a: f64,
+    fock_b: &mut Array2<f64>,
+    scale_b: f64,
+    overlap: &Array2<f64>,
+    potential: &Potential,
+    basis: &BasisSet,
+    ispin: usize,
+    dipole_integrals: Option<&[Array2<f64>; 3]>,
+    quadrupole_integrals: Option<&[Array2<f64>; 6]>,
+) {
+    let nao = basis.nao();
+
+    for mu in 0..nao {
+        for nu in 0..nao {
+            let base =
+                overlap[[mu, nu]] * 0.5 * (potential.vao[[mu, ispin]] + potential.vao[[nu, ispin]]);
+            fock_a[[mu, nu]] -= scale_a * base;
+            fock_b[[mu, nu]] -= scale_b * base;
+        }
+    }
+
+    if let Some(dip) = dipole_integrals {
+        for mu in 0..nao {
+            let mu_at = basis.ao2at[mu];
+            for nu in 0..nao {
+                let nu_at = basis.ao2at[nu];
+                let mut shift = 0.0;
+                for ic in 0..3 {
+                    shift += 0.5 * dip[ic][[mu, nu]] * potential.vdp[[ic, nu_at, ispin]]
+                        + 0.5 * dip[ic][[nu, mu]] * potential.vdp[[ic, mu_at, ispin]];
+                }
+                fock_a[[mu, nu]] -= scale_a * shift;
+                fock_b[[mu, nu]] -= scale_b * shift;
+            }
+        }
+    }
+    if let Some(quad) = quadrupole_integrals {
+        for mu in 0..nao {
+            let mu_at = basis.ao2at[mu];
+            for nu in 0..nao {
+                let nu_at = basis.ao2at[nu];
+                let mut shift = 0.0;
+                for ic in 0..6 {
+                    shift += 0.5 * quad[ic][[mu, nu]] * potential.vqp[[ic, nu_at, ispin]]
+                        + 0.5 * quad[ic][[nu, mu]] * potential.vqp[[ic, mu_at, ispin]];
+                }
+                fock_a[[mu, nu]] -= scale_a * shift;
+                fock_b[[mu, nu]] -= scale_b * shift;
             }
         }
     }
@@ -3228,7 +3431,6 @@ fn apply_coulomb_potential(
 fn compute_scf_energy_fortran(
     iter: usize,
     h0: &Array2<f64>,
-    density: &Array2<f64>,
     wfn: &Wavefunction,
     hamiltonian: &CoreHamiltonian,
     structure: &Structure,
@@ -3242,9 +3444,19 @@ fn compute_scf_energy_fortran(
     dispersion: Option<&dyn DispersionType>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
+    multipole_input: &mut MultipoleInputScratch,
 ) -> Result<f64> {
     // 1. Electronic energy: E_el = tr(H0 * D) = sum_mu sum_nu H0(nu,mu)*D(nu,mu)
-    let e_electronic = (&*h0 * density).sum();
+    let e_electronic = wfn
+        .density
+        .iter()
+        .map(|density| {
+            h0.iter()
+                .zip(density.iter())
+                .map(|(h, d)| h * d)
+                .sum::<f64>()
+        })
+        .sum::<f64>();
 
     // 2. Coulomb energy: 0.5 * qsh^T * A * qsh (shell-resolved effective Coulomb).
     let e_coulomb = match (coulomb, shell_cache) {
@@ -3281,6 +3493,7 @@ fn compute_scf_energy_fortran(
             structure,
             cn,
             runtime.and_then(|shared| shared.multipole),
+            multipole_input,
         )
     } else {
         (0.0, 0.0)
@@ -3332,8 +3545,12 @@ fn compute_scf_energy_fortran(
         );
         eprintln!(
             "  [energy] D  diagonal: {:?}",
-            (0..density.nrows())
-                .map(|i| density[[i, i]])
+            (0..h0.nrows())
+                .map(|i| wfn
+                    .density
+                    .iter()
+                    .map(|density| density[[i, i]])
+                    .sum::<f64>())
                 .collect::<Vec<_>>()
         );
     }
@@ -3417,6 +3634,7 @@ fn compute_gfn2_multipole_energies(
     structure: &Structure,
     cn: Option<&[f64]>,
     model: Option<&Multipole>,
+    multipole_input: &mut MultipoleInputScratch,
 ) -> (f64, f64) {
     let ispin = 0usize;
     let nat = structure
@@ -3426,7 +3644,6 @@ fn compute_gfn2_multipole_energies(
         return (0.0, 0.0);
     }
 
-    let mut multipole_input = MultipoleInputScratch::default();
     let Some(inputs) = multipole_input.prepare(wfn, nat, ispin) else {
         return (0.0, 0.0);
     };
@@ -3550,16 +3767,12 @@ fn compute_third_order_energy(
     energy
 }
 
-/// Build Fock matrix from prebuilt H0 + density-dependent SCC potential.
-/// This avoids rebuilding H0 every iteration (matching Fortran flow).
-fn build_fock_from_h0<'a>(
+/// Build SCC potential for the next Fock assembly.
+fn update_scc_potential_for_fock(
     hamiltonian: &CoreHamiltonian,
-    h0: &Array2<f64>,
     wfn: &Wavefunction,
-    overlap: &Array2<f64>,
     structure: &Structure,
     basis: &BasisSet,
-    integrals: &HamiltonianIntegrals,
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     spin_polarization: Option<&SpinPolarization>,
@@ -3568,111 +3781,38 @@ fn build_fock_from_h0<'a>(
     dispersion: Option<&dyn DispersionType>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
-    timing: Option<&mut ScfTimingSummary>,
-    scratch: &'a mut ScfScratch,
-) -> Result<(&'a [Array2<f64>], &'a Potential)> {
-    let timing_enabled = timing.is_some();
-    let build_started = timing_enabled.then(Instant::now);
-    let potential_started = timing_enabled.then(Instant::now);
-    let mut timing = timing;
-    // Build and apply density-dependent SCC potential
+    scratch: &mut ScfScratch,
+) -> Result<()> {
     scratch.ensure_scc_potential(structure, basis, wfn.nspin.max(1));
-    {
-        let potential = &mut scratch.scc_potential;
-        build_scc_potential_with_coulomb(
-            hamiltonian,
-            wfn,
-            structure,
-            basis,
-            coulomb,
-            shell_cache,
-            spin_polarization,
-            cn,
-            runtime.and_then(|shared| shared.third_order),
-            runtime.and_then(|shared| shared.multipole),
-            potential,
-            &mut scratch.multipole_input,
-        )?;
-        if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
-            let ctx = Context::default();
-            let disp_vat = dispersion.get_potential(&ctx, structure, dcache, wfn)?;
-            for (iat, v) in disp_vat.iter().copied().enumerate().take(structure.natoms) {
-                potential.vat[[iat, 0]] += v;
-            }
-        }
-        if let (Some(interactions), Some(icache)) =
-            (runtime.and_then(|shared| shared.interactions), icache)
-        {
-            let ctx = Context::default();
-            interactions.get_potential(&ctx, structure, icache, wfn, potential)?;
-        }
-        prepare_potential_for_fock(potential, basis, structure);
-    }
-    let potential_elapsed = potential_started.map(|started| started.elapsed());
-    if wfn.nspin == 2 {
-        scratch.ensure_spin_channels(h0.nrows(), 2);
-        let potential = &scratch.scc_potential;
-        scratch.charge_channel.assign(h0);
-        scratch.magnet_channel.fill(0.0);
-        apply_prepared_density_dependent_potential(
-            &mut scratch.charge_channel,
-            overlap,
-            &potential,
-            basis,
-            0,
-            Some(&integrals.dipole),
-            Some(&integrals.quadrupole),
-        );
-        apply_prepared_density_dependent_potential(
-            &mut scratch.magnet_channel,
-            overlap,
-            &potential,
-            basis,
-            1,
-            Some(&integrals.dipole),
-            Some(&integrals.quadrupole),
-        );
-        scratch.spin_channels[0].assign(&scratch.charge_channel);
-        scratch.spin_channels[0] += &scratch.magnet_channel;
-        scratch.spin_channels[1].assign(&scratch.charge_channel);
-        scratch.spin_channels[1] -= &scratch.magnet_channel;
-        if let Some(stats) = timing.as_mut() {
-            if let Some(started) = build_started {
-                stats.fock_build_time += started.elapsed();
-            }
-            if let Some(elapsed) = potential_elapsed {
-                stats.scc_potential_time += elapsed;
-            }
-            stats.fock_calls += 1;
-        }
-        return Ok((&scratch.spin_channels, potential));
-    }
-
-    scratch.closed_shell.assign(h0);
-    scratch.ensure_spin_channels(h0.nrows(), 1);
-    let potential = &scratch.scc_potential;
-    apply_prepared_density_dependent_potential(
-        &mut scratch.closed_shell,
-        overlap,
-        &potential,
+    let potential = &mut scratch.scc_potential;
+    build_scc_potential_with_coulomb(
+        hamiltonian,
+        wfn,
+        structure,
         basis,
-        0,
-        Some(&integrals.dipole),
-        Some(&integrals.quadrupole),
-    );
-
-    if let Some(stats) = timing.as_mut() {
-        if let Some(started) = build_started {
-            stats.fock_build_time += started.elapsed();
+        coulomb,
+        shell_cache,
+        spin_polarization,
+        cn,
+        runtime.and_then(|shared| shared.third_order),
+        runtime.and_then(|shared| shared.multipole),
+        potential,
+        &mut scratch.multipole_input,
+    )?;
+    if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
+        let ctx = Context::default();
+        let disp_vat = dispersion.get_potential(&ctx, structure, dcache, wfn)?;
+        for (iat, v) in disp_vat.iter().copied().enumerate().take(structure.natoms) {
+            potential.vat[[iat, 0]] += v;
         }
-        if let Some(elapsed) = potential_elapsed {
-            stats.scc_potential_time += elapsed;
-        }
-        stats.fock_calls += 1;
     }
-
-    scratch.spin_channels[0].assign(&scratch.closed_shell);
-    Ok((&scratch.spin_channels[..1], potential))
+    if let (Some(interactions), Some(icache)) = (runtime.and_then(|shared| shared.interactions), icache)
+    {
+        let ctx = Context::default();
+        interactions.get_potential(&ctx, structure, icache, wfn, potential)?;
+    }
+    prepare_potential_for_fock(potential, basis, structure);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -3990,7 +4130,7 @@ mod tests {
     }
 
     #[test]
-    fn test_multipole_input_scratch_reorders_quadrupoles_only() {
+    fn test_multipole_input_scratch_uses_fortran_quadrupole_order() {
         let structure =
             Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
@@ -4017,8 +4157,8 @@ mod tests {
         assert_eq!(inputs.dipoles[[2, 0]], 4.0);
         assert_eq!(inputs.quadrupoles_fortran[[0, 0]], 10.0);
         assert_eq!(inputs.quadrupoles_fortran[[1, 0]], 11.0);
-        assert_eq!(inputs.quadrupoles_fortran[[2, 0]], 13.0);
-        assert_eq!(inputs.quadrupoles_fortran[[3, 0]], 12.0);
+        assert_eq!(inputs.quadrupoles_fortran[[2, 0]], 12.0);
+        assert_eq!(inputs.quadrupoles_fortran[[3, 0]], 13.0);
         assert_eq!(inputs.quadrupoles_fortran[[4, 0]], 14.0);
         assert_eq!(inputs.quadrupoles_fortran[[5, 0]], 15.0);
     }
@@ -4322,6 +4462,134 @@ mod tests {
     }
 
     #[test]
+    fn test_apply_prepared_density_dependent_potential_pair_matches_separate_calls() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let nao = basis.nao();
+
+        let mut overlap = Array2::zeros((nao, nao));
+        overlap.diag_mut().fill(1.0);
+        if nao > 1 {
+            overlap[[0, 1]] = 0.2;
+            overlap[[1, 0]] = 0.2;
+        }
+
+        let mut pot = Potential::new(&structure, &basis, 2, false);
+        pot.vao[[0, 0]] = 0.7;
+        pot.vao[[0, 1]] = -0.3;
+        if nao > 1 {
+            pot.vao[[1, 0]] = 0.4;
+            pot.vao[[1, 1]] = -0.2;
+        }
+        pot.vdp[[0, 0, 0]] = 0.1;
+        pot.vdp[[1, 1.min(structure.natoms - 1), 1]] = -0.2;
+        pot.vqp[[0, 0, 0]] = 0.3;
+        pot.vqp[[1, 1.min(structure.natoms - 1), 1]] = -0.1;
+
+        let mut dip = [
+            Array2::zeros((nao, nao)),
+            Array2::zeros((nao, nao)),
+            Array2::zeros((nao, nao)),
+        ];
+        dip[0].diag_mut().fill(1.0);
+        let mut quad = [
+            Array2::zeros((nao, nao)),
+            Array2::zeros((nao, nao)),
+            Array2::zeros((nao, nao)),
+            Array2::zeros((nao, nao)),
+            Array2::zeros((nao, nao)),
+            Array2::zeros((nao, nao)),
+        ];
+        quad[0].diag_mut().fill(0.5);
+
+        let h0 = Array2::eye(nao);
+        let mut up_ref = h0.clone();
+        let mut dn_ref = h0.clone();
+        apply_prepared_density_dependent_potential(
+            &mut up_ref,
+            &overlap,
+            &pot,
+            &basis,
+            0,
+            1.0,
+            Some(&dip),
+            Some(&quad),
+        );
+        apply_prepared_density_dependent_potential(
+            &mut dn_ref,
+            &overlap,
+            &pot,
+            &basis,
+            0,
+            1.0,
+            Some(&dip),
+            Some(&quad),
+        );
+        apply_prepared_density_dependent_potential(
+            &mut up_ref,
+            &overlap,
+            &pot,
+            &basis,
+            1,
+            1.0,
+            Some(&dip),
+            Some(&quad),
+        );
+        apply_prepared_density_dependent_potential(
+            &mut dn_ref,
+            &overlap,
+            &pot,
+            &basis,
+            1,
+            -1.0,
+            Some(&dip),
+            Some(&quad),
+        );
+
+        let mut up_fused = h0.clone();
+        let mut dn_fused = h0.clone();
+        apply_prepared_density_dependent_potential_pair(
+            &mut up_fused,
+            1.0,
+            &mut dn_fused,
+            1.0,
+            &overlap,
+            &pot,
+            &basis,
+            0,
+            Some(&dip),
+            Some(&quad),
+        );
+        apply_prepared_density_dependent_potential_pair(
+            &mut up_fused,
+            1.0,
+            &mut dn_fused,
+            -1.0,
+            &overlap,
+            &pot,
+            &basis,
+            1,
+            Some(&dip),
+            Some(&quad),
+        );
+
+        let max_up = up_ref
+            .iter()
+            .zip(up_fused.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        let max_dn = dn_ref
+            .iter()
+            .zip(dn_fused.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(max_up < 1.0e-12, "up-channel mismatch: {max_up:e}");
+        assert!(max_dn < 1.0e-12, "down-channel mismatch: {max_dn:e}");
+    }
+
+    #[test]
     fn test_build_core_hamiltonian_uses_assembled_shell_terms() {
         let elements = vec![Element::Hydrogen, Element::Hydrogen];
         let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.8, 0.0, 0.0)];
@@ -4468,15 +4736,11 @@ mod tests {
             interactions: Some(&interactions),
         };
         let mut scratch = ScfScratch::new(&structure, &basis, basis.nao(), wfn.nspin);
-
-        let (spin_channels, potential) = build_fock_from_h0(
+        update_scc_potential_for_fock(
             &h0,
-            &h0_matrix,
             &wfn,
-            &integrals.overlap,
             &structure,
             &basis,
-            &integrals,
             None,
             None,
             None,
@@ -4485,10 +4749,21 @@ mod tests {
             None,
             None,
             Some(&mut interaction_cache),
-            None,
             &mut scratch,
         )
         .unwrap();
+        let potential = &scratch.scc_potential;
+        let mut fock = h0_matrix.clone();
+        apply_prepared_density_dependent_potential(
+            &mut fock,
+            &integrals.overlap,
+            potential,
+            &basis,
+            0,
+            1.0,
+            Some(&integrals.dipole),
+            Some(&integrals.quadrupole),
+        );
 
         assert!((potential.vat[[0, 0]] - 0.25).abs() < 1.0e-12);
         assert!((potential.vat[[1, 0]] + 0.10).abs() < 1.0e-12);
@@ -4504,8 +4779,8 @@ mod tests {
             .position(|&at| at == 1)
             .expect("atom 1 AO not found");
 
-        let delta00 = spin_channels[0][[ao0, ao0]] - h0_matrix[[ao0, ao0]];
-        let delta11 = spin_channels[0][[ao1, ao1]] - h0_matrix[[ao1, ao1]];
+        let delta00 = fock[[ao0, ao0]] - h0_matrix[[ao0, ao0]];
+        let delta11 = fock[[ao1, ao1]] - h0_matrix[[ao1, ao1]];
         assert!(delta00 < -1.0e-8);
         assert!(delta11 > 1.0e-8);
     }

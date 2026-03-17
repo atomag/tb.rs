@@ -17,17 +17,9 @@ pub struct PreparedMultipoleInputs<'a> {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct MultipoleInputScratch {
-    quadrupoles_fortran: Array2<Real>,
-}
+pub struct MultipoleInputScratch {}
 
 impl MultipoleInputScratch {
-    fn ensure_nat(&mut self, nat: usize) {
-        if self.quadrupoles_fortran.nrows() != 6 || self.quadrupoles_fortran.ncols() != nat {
-            self.quadrupoles_fortran = Array2::zeros((6, nat));
-        }
-    }
-
     pub fn prepare<'a>(
         &'a mut self,
         wfn: &'a Wavefunction,
@@ -58,20 +50,10 @@ impl MultipoleInputScratch {
             return None;
         }
 
-        self.ensure_nat(nat);
-        for iat in 0..nat {
-            self.quadrupoles_fortran[[0, iat]] = quadrupoles[[0, iat]];
-            self.quadrupoles_fortran[[1, iat]] = quadrupoles[[1, iat]];
-            self.quadrupoles_fortran[[2, iat]] = quadrupoles[[3, iat]];
-            self.quadrupoles_fortran[[3, iat]] = quadrupoles[[2, iat]];
-            self.quadrupoles_fortran[[4, iat]] = quadrupoles[[4, iat]];
-            self.quadrupoles_fortran[[5, iat]] = quadrupoles[[5, iat]];
-        }
-
         Some(PreparedMultipoleInputs {
             charges,
             dipoles,
-            quadrupoles_fortran: &self.quadrupoles_fortran,
+            quadrupoles_fortran: quadrupoles,
         })
     }
 }

@@ -46,6 +46,68 @@ fn test_wavefunction_initialization() {
 }
 
 #[test]
+fn test_derivative_buffers_are_lazy_by_default() {
+    let structure = Structure::new(
+        vec![
+            Element::from_symbol("H").unwrap(),
+            Element::from_symbol("O").unwrap(),
+            Element::from_symbol("H").unwrap(),
+        ],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96, 0.0, 0.0),
+            Point3::new(1.80, 0.0, 0.0),
+        ],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(structure.nelectrons(), 2);
+
+    assert!(!wfn.derivative_buffers_initialized());
+    assert!(wfn.dqatdr.is_empty());
+    assert!(wfn.dqatdL.is_empty());
+    assert!(wfn.dqshdr.is_empty());
+    assert!(wfn.dqshdL.is_empty());
+}
+
+#[test]
+fn test_ensure_derivative_buffers_allocates_and_resets() {
+    let structure = Structure::new(
+        vec![
+            Element::from_symbol("H").unwrap(),
+            Element::from_symbol("O").unwrap(),
+            Element::from_symbol("H").unwrap(),
+        ],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96, 0.0, 0.0),
+            Point3::new(1.80, 0.0, 0.0),
+        ],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(structure.nelectrons(), 2);
+    wfn.ensure_derivative_buffers();
+
+    assert!(wfn.derivative_buffers_initialized());
+    assert_eq!(wfn.dqatdr.len(), 2);
+    assert_eq!(wfn.dqshdr.len(), 2);
+
+    wfn.dqatdr[0][[0, 0, 0]] = 1.0;
+    wfn.dqshdr[1][[1, 0, 0]] = -2.0;
+    wfn.ensure_derivative_buffers();
+    assert_eq!(wfn.dqatdr[0][[0, 0, 0]], 0.0);
+    assert_eq!(wfn.dqshdr[1][[1, 0, 0]], 0.0);
+
+    wfn.initialize_occupation(structure.nelectrons(), 1);
+    assert!(!wfn.derivative_buffers_initialized());
+    assert!(wfn.dqatdr.is_empty());
+    assert!(wfn.dqshdr.is_empty());
+}
+
+#[test]
 fn test_occupation_numbers() {
     // Test occupation numbers for 10 electrons, RHF
     let (nel, focc) = get_occupation(10, 10.0, 0.0, 1);

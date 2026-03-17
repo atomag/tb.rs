@@ -60,6 +60,79 @@ impl GeneralizedEigenSolver {
         }
         Ok((eigs, coeffs))
     }
+
+    pub fn solve_into(
+        &mut self,
+        hamiltonian: &Array2<f64>,
+        overlap: &Array2<f64>,
+        eigenvalues: &mut Array1<f64>,
+        eigenvectors: &mut Array2<f64>,
+    ) -> Result<()> {
+        self.inner
+            .solve_into(hamiltonian, overlap, eigenvalues, eigenvectors)?;
+
+        if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
+            let ortho_err = check_orthonormality(eigenvectors, overlap);
+            let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
+            eprintln!(
+                "DBG_SCF_SOLVER alg=sygvd ortho={:.12e} eval1={:.12e} n={}",
+                ortho_err,
+                first_eval,
+                eigenvectors.nrows()
+            );
+        }
+        Ok(())
+    }
+
+    pub fn prepare_overlap(&mut self, overlap: &Array2<f64>) -> Result<()> {
+        self.inner.prepare_overlap(overlap)?;
+        Ok(())
+    }
+
+    pub fn solve_into_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<f64>,
+        overlap: &Array2<f64>,
+        eigenvalues: &mut Array1<f64>,
+        eigenvectors: &mut Array2<f64>,
+    ) -> Result<()> {
+        self.inner
+            .solve_into_prepared_in_place(hamiltonian, eigenvalues, eigenvectors)?;
+
+        if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
+            let ortho_err = check_orthonormality(eigenvectors, overlap);
+            let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
+            eprintln!(
+                "DBG_SCF_SOLVER alg=sygvd ortho={:.12e} eval1={:.12e} n={}",
+                ortho_err,
+                first_eval,
+                eigenvectors.nrows()
+            );
+        }
+        Ok(())
+    }
+
+    pub fn solve_values_into_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<f64>,
+        overlap: &Array2<f64>,
+        eigenvalues: &mut Array1<f64>,
+    ) -> Result<()> {
+        self.inner
+            .solve_values_into_prepared_in_place(hamiltonian, eigenvalues)?;
+
+        if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
+            let ortho_err = check_orthonormality(hamiltonian, overlap);
+            let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
+            eprintln!(
+                "DBG_SCF_SOLVER alg=sygvd ortho={:.12e} eval1={:.12e} n={}",
+                ortho_err,
+                first_eval,
+                hamiltonian.nrows()
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Check orthonormality of MO coefficients

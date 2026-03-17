@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex Sparkle"
+  short_description: "Route focused function work to Spark"
+  default_prompt: "Use $codex-sparkle when the task is a small, well-scoped function implementation and prefer `gpt-5.3-codex-spark` in Codex CLI."

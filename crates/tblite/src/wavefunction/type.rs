@@ -38,10 +38,12 @@ pub struct Wavefunction {
     pub dqatdL: Vec<Array3<f64>>, // Derivative of atomic charge w.r. to cell vectors [nspin, 3, nat, nat]
     pub dqshdr: Vec<Array3<f64>>, // Derivative of shell charge w.r. to positions [nspin, 3, nat, nsh]
     pub dqshdL: Vec<Array3<f64>>, // Derivative of shell charge w.r. to cell vectors [nspin, 3, nat, nsh]
+    derivative_natoms: usize,
+    derivative_nshells: usize,
 
     // Multipole moments
     pub dpat: Vec<Array2<f64>>, // Atomic dipoles [3, nat] per spin
-    pub qpat: Vec<Array2<f64>>, // Atomic quadrupoles [6, nat] per spin
+    pub qpat: Vec<Array2<f64>>, // Atomic quadrupoles [6, nat] per spin in Fortran order (xx,xy,yy,xz,yz,zz)
 
     // Energy-weighted density (X-matrix) for gradients and stress
     // X_mu_nu = sum_i f_i * epsilon_i * C_mu_i * C_nu_i
@@ -65,10 +67,12 @@ impl Default for Wavefunction {
             focc: vec![Array1::zeros(1), Array1::zeros(1)],
             qat: vec![Array1::zeros(1)],
             qsh: vec![Array1::zeros(1)],
-            dqatdr: vec![Array3::zeros((3, 1, 1))],
-            dqatdL: vec![Array3::zeros((3, 1, 1))],
-            dqshdr: vec![Array3::zeros((3, 1, 1))],
-            dqshdL: vec![Array3::zeros((3, 1, 1))],
+            dqatdr: Vec::new(),
+            dqatdL: Vec::new(),
+            dqshdr: Vec::new(),
+            dqshdL: Vec::new(),
+            derivative_natoms: 1,
+            derivative_nshells: 1,
             dpat: vec![Array2::zeros((3, 1))],
             qpat: vec![Array2::zeros((6, 1))],
             xmat: vec![Array2::zeros((1, 1))],
@@ -110,10 +114,12 @@ impl Wavefunction {
             qat: vec![Array1::zeros(nat)],
             qsh: vec![Array1::zeros(nsh)],
 
-            dqatdr: vec![Array3::zeros((3, nat, nat))],
-            dqatdL: vec![Array3::zeros((3, nat, nat))],
-            dqshdr: vec![Array3::zeros((3, nat, nsh))],
-            dqshdL: vec![Array3::zeros((3, nat, nsh))],
+            dqatdr: Vec::new(),
+            dqatdL: Vec::new(),
+            dqshdr: Vec::new(),
+            dqshdL: Vec::new(),
+            derivative_natoms: nat,
+            derivative_nshells: nsh,
 
             dpat: vec![Array2::zeros((3, nat))],
             qpat: vec![Array2::zeros((6, nat))],
@@ -178,13 +184,81 @@ impl Wavefunction {
         self.focc = vec![Array1::zeros(self.focc[0].dim()); raw_spin_channels];
         self.qat = vec![Array1::zeros(self.qat[0].dim()); self.nspin];
         self.qsh = vec![Array1::zeros(self.qsh[0].dim()); self.nspin];
-        self.dqatdr = vec![Array3::zeros(self.dqatdr[0].dim()); self.nspin];
-        self.dqatdL = vec![Array3::zeros(self.dqatdL[0].dim()); self.nspin];
-        self.dqshdr = vec![Array3::zeros(self.dqshdr[0].dim()); self.nspin];
-        self.dqshdL = vec![Array3::zeros(self.dqshdL[0].dim()); self.nspin];
+        self.clear_derivative_buffers();
         self.dpat = vec![Array2::zeros(self.dpat[0].dim()); self.nspin];
         self.qpat = vec![Array2::zeros(self.qpat[0].dim()); self.nspin];
         self.xmat = vec![Array2::zeros(self.xmat[0].dim()); self.nspin];
+    }
+
+    fn atom_derivative_shape(&self) -> (usize, usize, usize) {
+        (3, self.derivative_natoms, self.derivative_natoms)
+    }
+
+    fn shell_derivative_shape(&self) -> (usize, usize, usize) {
+        (3, self.derivative_natoms, self.derivative_nshells)
+    }
+
+    fn clear_derivative_buffers(&mut self) {
+        self.dqatdr.clear();
+        self.dqatdL.clear();
+        self.dqshdr.clear();
+        self.dqshdL.clear();
+    }
+
+    /// Whether derivative-only channels are allocated for the current spin state.
+    pub fn derivative_buffers_initialized(&self) -> bool {
+        let atom_shape = self.atom_derivative_shape();
+        let shell_shape = self.shell_derivative_shape();
+        self.dqatdr.len() == self.nspin
+            && self.dqatdL.len() == self.nspin
+            && self.dqshdr.len() == self.nspin
+            && self.dqshdL.len() == self.nspin
+            && self.dqatdr.iter().all(|buf| buf.dim() == atom_shape)
+            && self.dqatdL.iter().all(|buf| buf.dim() == atom_shape)
+            && self.dqshdr.iter().all(|buf| buf.dim() == shell_shape)
+            && self.dqshdL.iter().all(|buf| buf.dim() == shell_shape)
+    }
+
+    /// Allocate and zero derivative-only channels for post-SCF derivative work.
+    pub fn ensure_derivative_buffers(&mut self) {
+        let atom_shape = self.atom_derivative_shape();
+        let shell_shape = self.shell_derivative_shape();
+
+        if self.dqatdr.len() != self.nspin || self.dqatdr.iter().any(|buf| buf.dim() != atom_shape)
+        {
+            self.dqatdr = vec![Array3::zeros(atom_shape); self.nspin];
+        } else {
+            for buf in &mut self.dqatdr {
+                buf.fill(0.0);
+            }
+        }
+
+        if self.dqatdL.len() != self.nspin || self.dqatdL.iter().any(|buf| buf.dim() != atom_shape)
+        {
+            self.dqatdL = vec![Array3::zeros(atom_shape); self.nspin];
+        } else {
+            for buf in &mut self.dqatdL {
+                buf.fill(0.0);
+            }
+        }
+
+        if self.dqshdr.len() != self.nspin || self.dqshdr.iter().any(|buf| buf.dim() != shell_shape)
+        {
+            self.dqshdr = vec![Array3::zeros(shell_shape); self.nspin];
+        } else {
+            for buf in &mut self.dqshdr {
+                buf.fill(0.0);
+            }
+        }
+
+        if self.dqshdL.len() != self.nspin || self.dqshdL.iter().any(|buf| buf.dim() != shell_shape)
+        {
+            self.dqshdL = vec![Array3::zeros(shell_shape); self.nspin];
+        } else {
+            for buf in &mut self.dqshdL {
+                buf.fill(0.0);
+            }
+        }
     }
 
     /// Check if wavefunction is initialized

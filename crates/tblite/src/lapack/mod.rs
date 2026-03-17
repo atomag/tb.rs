@@ -103,6 +103,43 @@ impl GeneralizedEigenSolver {
     ) -> Result<(Array1<Real>, Array2<Real>)> {
         self.inner.solve(hamiltonian, overlap).map_err(map_error)
     }
+
+    pub fn solve_into(
+        &mut self,
+        hamiltonian: &Array2<Real>,
+        overlap: &Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+        eigenvectors: &mut Array2<Real>,
+    ) -> Result<()> {
+        self.inner
+            .solve_into(hamiltonian, overlap, eigenvalues, eigenvectors)
+            .map_err(map_error)
+    }
+
+    pub fn prepare_overlap(&mut self, overlap: &Array2<Real>) -> Result<()> {
+        self.inner.prepare_overlap(overlap).map_err(map_error)
+    }
+
+    pub fn solve_into_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+        eigenvectors: &mut Array2<Real>,
+    ) -> Result<()> {
+        self.inner
+            .solve_into_prepared_in_place(hamiltonian, eigenvalues, eigenvectors)
+            .map_err(map_error)
+    }
+
+    pub fn solve_values_into_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+    ) -> Result<()> {
+        self.inner
+            .solve_values_into_prepared_in_place(hamiltonian, eigenvalues)
+            .map_err(map_error)
+    }
 }
 
 pub(crate) fn take_last_sygvr_reduced_solution(
