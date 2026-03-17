@@ -46,6 +46,27 @@ pub struct Potential {
     pub dvsh_dl: Option<Array4<Real>>,
 }
 
+impl Default for Potential {
+    fn default() -> Self {
+        Self {
+            grad: false,
+            nspin: 0,
+            nat: 0,
+            nsh: 0,
+            nao: 0,
+            vat: Array2::zeros((0, 0)),
+            vsh: Array2::zeros((0, 0)),
+            vao: Array2::zeros((0, 0)),
+            vdp: Array3::zeros((0, 0, 0)),
+            vqp: Array3::zeros((0, 0, 0)),
+            dvatdr: None,
+            dvat_dl: None,
+            dvshdr: None,
+            dvsh_dl: None,
+        }
+    }
+}
+
 impl Potential {
     /// Create a new potential object
     pub fn new(mol: &Structure, bas: &BasisSet, nspin: usize, grad: bool) -> Self {

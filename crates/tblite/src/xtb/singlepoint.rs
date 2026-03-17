@@ -89,6 +89,7 @@ pub fn xtb_singlepoint(
     // 6. Optionally compute gradient and stress.
     // Fortran path computes these together in post-SCF when both outputs are requested.
     let (gradient, stress) = if accuracy.compute_gradient {
+        wfn.ensure_derivative_buffers();
         let derivs = compute_final_derivatives(
             mol,
             calc,
@@ -275,8 +276,13 @@ fn run_scf(
         memory: accuracy.max_iterations,
         damping: xtb_calc.mixer_damping,
     };
-    if wfn.is_initialized() {
-        scf_settings.restart_wfn = Some(wfn.clone());
+    let mut fallback_wfn = Some(std::mem::take(wfn));
+    if fallback_wfn
+        .as_ref()
+        .map(|owned| owned.is_initialized())
+        .unwrap_or(false)
+    {
+        scf_settings.restart_wfn = fallback_wfn.take();
     }
     if let Some(initial_guess) = accuracy.initial_guess.as_ref() {
         scf_settings.initial_guess = initial_guess.clone();
@@ -314,19 +320,31 @@ fn run_scf(
         Some(xtb_calc.dispersion.as_ref()),
         Some(&mut dispersion_cache),
         Some(&mut interaction_cache),
-    )?;
+    );
     runtime.dispersion_cache = dispersion_cache;
     runtime.interaction_cache = interaction_cache;
 
-    // Update wavefunction
-    *wfn = scf_result.wavefunction;
-
-    Ok(ScfResult {
-        converged: scf_result.status.is_fully_converged(),
-        iterations: scf_result.iterations,
-        energy: scf_result.energy,
-        final_potential: scf_result.final_potential,
-    })
+    match scf_result {
+        Ok(scf_result) => {
+            *wfn = scf_result.wavefunction;
+            Ok(ScfResult {
+                converged: scf_result.status.is_fully_converged(),
+                iterations: scf_result.iterations,
+                energy: scf_result.energy,
+                final_potential: scf_result.final_potential,
+            })
+        }
+        Err(err) => {
+            if let Some(restored) = scf_settings
+                .restart_wfn
+                .take()
+                .or_else(|| fallback_wfn.take())
+            {
+                *wfn = restored;
+            }
+            Err(err)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -463,6 +481,40 @@ struct ClassicalPrescfResult {
 #[derive(Debug, Default)]
 struct FinalDerivativeScratch {
     multipole_input: MultipoleInputScratch,
+    gradient: Array2<Real>,
+    sigma: Array2<Real>,
+}
+
+impl FinalDerivativeScratch {
+    fn take_gradient_sigma(&mut self, nat: usize) -> (Array2<Real>, Array2<Real>) {
+        let mut gradient = std::mem::take(&mut self.gradient);
+        if gradient.dim() != (nat, 3) {
+            gradient = Array2::zeros((nat, 3));
+        } else {
+            gradient.fill(0.0);
+        }
+
+        let mut sigma = std::mem::take(&mut self.sigma);
+        if sigma.dim() != (3, 3) {
+            sigma = Array2::zeros((3, 3));
+        } else {
+            sigma.fill(0.0);
+        }
+
+        (gradient, sigma)
+    }
+
+    fn cache_gradient_sigma(&mut self, gradient: &Array2<Real>, sigma: &Array2<Real>) {
+        if self.gradient.dim() != gradient.dim() {
+            self.gradient = Array2::zeros(gradient.dim());
+        }
+        self.gradient.assign(gradient);
+
+        if self.sigma.dim() != sigma.dim() {
+            self.sigma = Array2::zeros(sigma.dim());
+        }
+        self.sigma.assign(sigma);
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -754,8 +806,9 @@ fn compute_final_derivatives(
         .downcast_ref::<XtbCalculator>()
         .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
 
-    let mut gradient = ndarray::Array2::<Real>::zeros((mol.natoms, 3));
-    let mut sigma = ndarray::Array2::<Real>::zeros((3, 3));
+    let (mut gradient, mut sigma) = runtime
+        .final_derivative_scratch
+        .take_gradient_sigma(mol.natoms);
     let ctx = Context::default();
     let mut timing = FinalDerivativeTimingSummary::from_env();
     let total_started = timing.as_ref().map(|_| Instant::now());
@@ -933,6 +986,10 @@ fn compute_final_derivatives(
         stats.total_time = started.elapsed();
         stats.emit();
     }
+
+    runtime
+        .final_derivative_scratch
+        .cache_gradient_sigma(&gradient, &sigma);
 
     Ok(FinalDerivativeResult { gradient, sigma })
 }
@@ -1375,6 +1432,29 @@ mod runtime_guard_tests {
         assert!((inputs.spin_inputs.charge_xmat_at(0, 0) - 4.0).abs() < 1.0e-12);
         assert_eq!(inputs.potential.nspin, 2);
     }
+
+    #[test]
+    fn test_final_derivative_scratch_reuses_and_resets_buffers() {
+        let mut scratch = FinalDerivativeScratch::default();
+
+        let (mut gradient, mut sigma) = scratch.take_gradient_sigma(2);
+        assert_eq!(gradient.dim(), (2, 3));
+        assert_eq!(sigma.dim(), (3, 3));
+        gradient[[0, 0]] = 1.5;
+        sigma[[0, 0]] = -0.5;
+        scratch.cache_gradient_sigma(&gradient, &sigma);
+
+        let (gradient_reused, sigma_reused) = scratch.take_gradient_sigma(2);
+        assert_eq!(gradient_reused.dim(), (2, 3));
+        assert_eq!(sigma_reused.dim(), (3, 3));
+        assert!(gradient_reused.iter().all(|v| v.abs() < 1.0e-12));
+        assert!(sigma_reused.iter().all(|v| v.abs() < 1.0e-12));
+
+        scratch.cache_gradient_sigma(&gradient_reused, &sigma_reused);
+        let (gradient_resized, sigma_resized) = scratch.take_gradient_sigma(4);
+        assert_eq!(gradient_resized.dim(), (4, 3));
+        assert_eq!(sigma_resized.dim(), (3, 3));
+    }
 }
 
 #[cfg(test)]
@@ -1454,5 +1534,48 @@ mod tests {
             Error::InvalidInput(msg) => assert!(msg.contains("electron/spin parity mismatch")),
             other => panic!("expected InvalidInput, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn test_run_scf_restores_wavefunction_after_restart_move_error() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.8, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        wfn.initialize_occupation(structure.nelectrons(), 1);
+        wfn.coeff[0][[0, 0]] = 7.0;
+        let baseline = wfn.clone();
+        let mut runtime = build_singlepoint_runtime(
+            &structure,
+            &calc,
+            false,
+            AccuracySettings::default().integral_cutoff,
+        )
+        .unwrap();
+
+        let env_key = "CTB_TEST_FAIL_SCF_AFTER_RESTART_MOVE";
+        let prev = std::env::var_os(env_key);
+        std::env::set_var(env_key, "1");
+        let result = run_scf(
+            &structure,
+            &calc,
+            &mut wfn,
+            &AccuracySettings::default(),
+            &mut runtime,
+        );
+        if let Some(value) = prev {
+            std::env::set_var(env_key, value);
+        } else {
+            std::env::remove_var(env_key);
+        }
+
+        assert!(result.is_err());
+        assert_eq!(wfn.nspin, baseline.nspin);
+        assert_eq!(wfn.nel, baseline.nel);
+        assert_eq!(wfn.coeff[0], baseline.coeff[0]);
+        assert_eq!(wfn.density[0], baseline.density[0]);
     }
 }
