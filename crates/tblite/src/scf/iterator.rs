@@ -3806,7 +3806,8 @@ fn update_scc_potential_for_fock(
             potential.vat[[iat, 0]] += v;
         }
     }
-    if let (Some(interactions), Some(icache)) = (runtime.and_then(|shared| shared.interactions), icache)
+    if let (Some(interactions), Some(icache)) =
+        (runtime.and_then(|shared| shared.interactions), icache)
     {
         let ctx = Context::default();
         interactions.get_potential(&ctx, structure, icache, wfn, potential)?;
