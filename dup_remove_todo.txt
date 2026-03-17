@@ -1,97 +1,76 @@
 Duplicate-work removal backlog
-Last updated: 2026-03-17 (post-syevr full-range copy removal)
+Last updated: 2026-03-17 (post-syevr no-writeback + multipole borrow-path landing)
 
-Context snapshot (current code state before this landing)
-- CeCl3 heavy matrix (med3) from reports/heavy_parity_perf_matrix.md:
-  - Rust time 0.091267 s vs Fortran 0.067476 s (1.353x)
-  - Rust RSS 21.06 MiB vs Fortran 10.53 MiB (2.000x)
-- SCF timing probe command:
-  - OMP_NUM_THREADS=1 CTB_DEBUG_SCF_TIMING=1 CTB_DEBUG_FINAL_DERIV_TIMING=1 target/release/parity_properties tests/parity_systems/CeCl3.xyz --method gfn2 --guess sad --spin-polarized
-- Probe output:
-  - SCF loop total 94.255 ms
-  - eigensolver.solve 32.853 ms (34.86%)
-  - build_fock_from_h0 8.913 ms
-  - fock_assembly_other 8.704 ms
-
-Latest rerun comparison (2026-03-17, post-syevr update)
+Latest heavy parity/perf matrix (reports/heavy_parity_perf_matrix.md)
 - Method:
-  - Rebuilt `target/release/parity_properties`.
-  - 3 repeats per case; median wall-time.
-  - Peak RSS measured in isolated helper process via `resource.getrusage(RUSAGE_CHILDREN).ru_maxrss` (Darwin bytes -> MiB).
+  - `python3 scripts/run_parity_heavy_perf_matrix.py`
+  - 3 repeats/case, median wall-time.
+  - Peak RSS from `wait4 ru_maxrss` fallback (Darwin bytes -> MiB).
 - Results:
   - `LaCl3_gas_phase`
-    - time: Rust 0.020537 s vs Fortran 0.010467 s (1.962x)
-    - RSS: Rust 22.20 MiB vs Fortran 8.89 MiB (2.497x)
-    - parity: DeltaE +2.871e-12 Ha, max|grad| 5.158e-12, max|stress| 3.802e-11
+    - time: Rust `0.028209 s` vs Fortran `0.009847 s` (`2.865x`)
+    - RSS: Rust `21.69 MiB` vs Fortran `8.88 MiB` (`2.444x`)
+    - parity: `DeltaE +2.871e-12 Ha`, `max|grad| 5.158e-12`, `max|stress| 3.802e-11`
   - `CeCl3_gas_phase_spin_polarized`
-    - time: Rust 0.099345 s vs Fortran 0.069941 s (1.420x)
-    - RSS: Rust 23.83 MiB vs Fortran 10.53 MiB (2.263x)
-    - parity: DeltaE -4.170e-09 Ha, max|grad| 1.189e-06, max|stress| 1.388e-05
-    - Rust convergence: `true` in 198 iterations
+    - time: Rust `0.099526 s` vs Fortran `0.068984 s` (`1.443x`)
+    - RSS: Rust `23.38 MiB` vs Fortran `10.53 MiB` (`2.220x`)
+    - parity: `DeltaE -4.170e-09 Ha`, `max|grad| 1.189e-06`, `max|stress| 1.388e-05`
+    - Rust convergence: `true` in `198` iterations
   - `LaCl3_crystal_PBC`
-    - time: Rust 0.351071 s vs Fortran 0.140937 s (2.491x)
-    - RSS: Rust 24.03 MiB vs Fortran 10.30 MiB (2.334x)
-    - parity: DeltaE +4.079e-12 Ha, max|grad| 2.500e-12, max|stress| 3.194e-11
+    - time: Rust `0.344096 s` vs Fortran `0.137939 s` (`2.495x`)
+    - RSS: Rust `23.66 MiB` vs Fortran `10.31 MiB` (`2.294x`)
+    - parity: `DeltaE +4.079e-12 Ha`, `max|grad| 2.500e-12`, `max|stress| 3.194e-11`
 
-Confirmed removed in current tree (do not re-open)
-- [x] Removed extra SCF full-matrix scratch layers (`closed_shell`/`charge_channel`/`magnet_channel`) from `ScfScratch`.
-- [x] Removed SCF-boundary deep clone of restart wavefunction and final SCC potential clone.
-  - `run_scf` now move-restores ownership on error (`crates/tblite/src/xtb/singlepoint.rs:275-340`).
-  - SCF return now moves `final_potential` via `std::mem::take` (`crates/tblite/src/scf/iterator.rs:1058,1084,1112`).
-- [x] Removed per-iteration elementwise `H0*D` temporary in `compute_scf_energy_fortran`.
-- [x] Removed AO-expanded `vdp_ao` / `vqp_ao` staging arrays.
-- [x] Added lazy derivative-only wavefunction allocation (`ensure_derivative_buffers` only when gradients requested).
-- [x] Removed overlap copy on each SCF solve in active path:
-  - overlap prepared once before loop (`crates/tblite/src/scf/iterator.rs:780-782`)
-  - repeated solves use `solve_into_prepared_in_place` (`crates/tblite/src/scf/iterator.rs:918-923`).
-- [x] Removed ndarray<->nalgebra conversion churn from active SCF generalized eigensolver path (`sygvd/sygvr` are ndarray-native now).
-
-Remaining duplicate work (priority order)
-
-Implemented in this round
-
-- [x] P0-1: Removed eigensolver boundary double-copy path.
-  - `sygvd`/`sygvr` now backtransform eigenvectors directly in `SyevrResult.eigenvectors` and write once to destination.
-  - Removed `hamiltonian <- solved vectors <- assign(out)` bounce in hot solve path.
-
-- [x] P0-2: Removed per-call quadrupole reorder in `MultipoleInputScratch::prepare`.
-  - Canonicalized `wfn.qpat` storage to Fortran/tblite order `(xx,xy,yy,xz,yz,zz)`.
-  - `prepare()` now returns borrowed quadrupoles directly.
-  - Updated multipole gather path in `coulomb/effective.rs` to match canonical order.
-
-- [x] P1-3: Fused duplicate UHF potential-application passes.
-  - Added dual-output kernel `apply_prepared_density_dependent_potential_pair`.
-  - UHF Fock assembly now updates both spin channels in two traversals (channel-0 and channel-1) instead of four.
-
-- [x] P1-4: Removed finalization-only density clone.
-  - Replaced `spin_summed_density + compute_density_dipole` with direct `compute_wavefunction_dipole`.
-  - Deleted now-unused clone helper path.
-
-- [x] P2-5: Added reusable helper scratch API.
-  - Added `build_scc_potential_with_scratch(..., &mut MultipoleInputScratch)`.
-  - Kept wrapper `build_scc_potential(...)` for compatibility.
-
-- [x] P0-6: Removed full-range eigensolver clone+gather in `SyevrWorkspace::solve`.
-  - For `RangeRequest::All` (SCF hot path), vectors now move from backend output and are transformed in place (no `clone()`).
-  - For `RangeRequest::All`, eigenvalues and eigenvectors now return directly without per-column gather copy.
-  - File: `crates/algebra/src/lapack/syevr.rs`.
-
-Post-change spot-check (CeCl3, local run)
+CeCl3 SCF hot-loop probe (med3, OMP=1)
 - Command:
   - `OMP_NUM_THREADS=1 CTB_DEBUG_SCF_TIMING=1 CTB_DEBUG_FINAL_DERIV_TIMING=1 target/release/parity_properties tests/parity_systems/CeCl3.xyz --method gfn2 --guess sad --spin-polarized`
-- Result:
-  - converged in `198` iterations
-  - `DBG_SCF_TIMING total_loop_ms=81.552`
-  - `build_fock_from_h0 total_ms=3.721`
-  - `fock_assembly_other total_ms=3.562`
-  - `eigensolver.solve total_ms=44.977`
+- Median across 3 runs:
+  - `iterations=198`
+  - `total_loop_ms=82.247`
+  - `eigensolver.solve total_ms=45.616` (~55.4% of SCF loop)
+  - `build_fock_from_h0 total_ms=3.774`
+  - `fock_assembly_other total_ms=3.619`
 
-Still-open duplicate candidates (next cleanup wave)
-- [ ] P1: Avoid subset-range gather copies in `SyevrWorkspace::solve` (non-SCF paths still allocate/copy selected columns).
-- [ ] P1: Remove repeated atom-multipole gather allocations in `EffectiveCoulomb::{energy,potential,accumulate_potential}` by borrowing/slicing `wfn.dpat/qpat` directly.
-- [ ] P2: Gate `write_tridiagonal_to_active_triangle` behind projector-debug mode for fast-path solves where reduced matrix writeback is unused.
+Removed duplicated work (verified in current tree)
+- [x] Removed spin-path full-matrix scratch layers (`closed_shell`, `charge_channel`, `magnet_channel`) from `ScfScratch`.
+- [x] Removed SCF-boundary deep clones:
+  - restart wfn clone removed (`run_scf` now move-restores ownership on error).
+  - final SCC potential clone removed (`std::mem::take(&mut scratch.scc_potential)`).
+- [x] Removed per-iteration elementwise `H0*D` matrix temporary in SCF energy bookkeeping.
+- [x] Removed AO-expanded `vdp_ao`/`vqp_ao` staging arrays from Fock potential application.
+- [x] Removed ndarray<->nalgebra eigensolver ping-pong from active `sygvd/sygvr` path.
+- [x] Removed overlap copy per SCF solve in active path (prepared overlap used in-place).
+- [x] Removed `SyevrWorkspace::solve` full-range clone+gather path.
+- [x] Gated tridiagonal writeback behind explicit no-writeback fast path; SCF uses no-writeback path.
+- [x] Removed per-call multipole gather allocations in `EffectiveCoulomb::{energy,potential,accumulate_potential}` for normal shape-compatible paths by borrowing `wfn.dpat/qpat` directly.
 
-Guardrails for all items
-- Keep heavy parity deltas stable (energy, gradient, stress) vs Fortran reference.
-- Keep CeCl3 convergence behavior stable (iteration count may change with solver/plumbing cleanup, but must remain physically converged with stable final energy/forces).
-- Do not reintroduce removed full-matrix scratch buffers for charge/magnet channels.
+Claim re-check (status)
+- Claim 1 (largest Rust-only duplication around Fock/eigensolver boundary): partially resolved.
+  - Boundary duplication was reduced (no writeback, no full-range gather clone, no format ping-pong), but eigensolver still dominates runtime in CeCl3.
+- Claim 2 (extra persistent spin-path full matrices): resolved.
+- Claim 3 (SCF whole-matrix temporaries for energy bookkeeping): resolved.
+- Claim 4 (multipole marshaling/reorder overhead): mostly resolved for hot path.
+  - quadrupole reorder-on-prepare is removed; borrow-first path avoids per-call gather allocations.
+- Claim 5 (SCF boundary deep copies): resolved.
+- Claim 6 (explicit chemistry duplication too small for full RSS gap): still consistent with measurements; RSS remains ~2.2x on CeCl3 after removals.
+
+Remaining duplicated-work candidates (next wave)
+- [ ] P0: `syevr` still copies active triangle to a full symmetric work matrix every solve (`copy_active_triangle_to_full_symmetric`).
+- [ ] P0: `sygvd/sygvr` still copy solved eigenvectors from `SyevrResult.eigenvectors` into `hamiltonian` each solve.
+- [ ] P1: UHF SCF still duplicates `h0` into two spin Fock buffers each iteration (`fock_up.assign(h0); fock_down.assign(h0)`).
+- [ ] P1: `syevr` non-full-range value/index-selection still has fallback gather/copy paths for non-contiguous subsets.
+- [ ] P2: `EffectiveCoulomb::{potential,accumulate_potential}` still allocate temporary `vat/vdp/vqp` working arrays per call.
+
+7-stage cleanup plan (remaining harder items)
+1. Add focused timers/counters around `copy_active_triangle_to_full_symmetric` and eigenvector handoff copy.
+2. Add `syevr` direct-output mode that backtransforms into caller-provided output matrix.
+3. Switch `sygvd/sygvr` prepared in-place solves to consume direct-output mode (remove solved->hamiltonian copy).
+4. Prototype upper-triangle-only reduction path to avoid full symmetric expansion copy.
+5. Replace per-iteration UHF double `h0.assign` with a shared template/init strategy that keeps one write pass.
+6. Add reusable scratch for `EffectiveCoulomb` temporary potentials and thread it through SCF callers.
+7. Re-run heavy parity/perf matrix + CeCl3 timing probe; accept only with unchanged convergence and stable parity deltas.
+
+Guardrails
+- Keep heavy parity deltas stable vs Fortran reference.
+- Keep CeCl3 physically converged and iteration behavior stable.
+- Do not reintroduce removed spin-path full-matrix scratch layers.

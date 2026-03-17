@@ -284,8 +284,14 @@ impl SygvrSolver {
             chole[i] = bmat[[i, i]];
         }
 
-        let mut solved = syevr.solve_upper_all_vectors_fast(hamiltonian, dlamch_safe_min())?;
-        if std::env::var("CTB_DEBUG_PROJECTOR").is_ok() {
+        let projector_debug = std::env::var("CTB_DEBUG_PROJECTOR").is_ok();
+        let mut solved = if projector_debug {
+            // Debug projector dumps expect the reduced matrix written back to `hamiltonian`.
+            syevr.solve_upper_all_vectors_fast(hamiltonian, dlamch_safe_min())?
+        } else {
+            syevr.solve_upper_all_vectors_fast_no_writeback(hamiltonian, dlamch_safe_min())?
+        };
+        if projector_debug {
             // Match Fortran `sygvr`: snapshot `hmat` immediately after `syevr`,
             // before restoring the Cholesky diagonal and before the backtransform.
             let reduced_eigenvalues = solved.eigenvalues.slice(s![..solved.m]).to_owned();

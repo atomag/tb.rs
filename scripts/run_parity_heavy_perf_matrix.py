@@ -7,6 +7,7 @@ import os
 import re
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -94,9 +95,9 @@ def max_abs_delta(lhs: list[float], rhs: list[float]) -> float:
     return max(abs(a - b) for a, b in zip(lhs, rhs))
 
 
-def detect_time_flags() -> list[str]:
+def detect_time_flags() -> list[str] | None:
     if not TIME_BIN.is_file():
-        raise RuntimeError(f"/usr/bin/time not found: {TIME_BIN}")
+        return None
     for flags in (["-l"], ["-v"]):
         probe = subprocess.run(
             [str(TIME_BIN), *flags, "/usr/bin/true"],
@@ -108,7 +109,7 @@ def detect_time_flags() -> list[str]:
         )
         if probe.returncode == 0:
             return flags
-    raise RuntimeError("failed to find usable /usr/bin/time flags (-l or -v)")
+    return None
 
 
 def parse_max_rss_mib(stderr_text: str) -> float:
@@ -135,13 +136,35 @@ def parse_max_rss_mib(stderr_text: str) -> float:
     raise RuntimeError(f"failed to parse max RSS from time output:\n{stderr_text}")
 
 
+def ru_maxrss_to_mib(ru_maxrss: float) -> float:
+    # Darwin reports bytes; Linux reports KiB.
+    if sys.platform == "darwin":
+        return ru_maxrss / (1024.0 * 1024.0)
+    return ru_maxrss / 1024.0
+
+
 def run_measured(
     cmd: list[str],
     *,
     env: dict[str, str],
     output_path: Path,
-    time_flags: list[str],
+    time_flags: list[str] | None,
 ) -> tuple[int, float, float]:
+    if time_flags is None:
+        started = time.perf_counter()
+        pid = os.fork()
+        if pid == 0:
+            with output_path.open("w") as stdout_handle:
+                os.dup2(stdout_handle.fileno(), 1)
+                os.dup2(stdout_handle.fileno(), 2)
+                os.execvpe(cmd[0], cmd, env)
+            os._exit(127)
+
+        _, status, rusage = os.wait4(pid, 0)
+        elapsed_s = time.perf_counter() - started
+        max_rss_mib = ru_maxrss_to_mib(float(rusage.ru_maxrss))
+        return os.waitstatus_to_exitcode(status), elapsed_s, max_rss_mib
+
     started = time.perf_counter()
     with output_path.open("w") as stdout_handle:
         completed = subprocess.run(
@@ -329,7 +352,7 @@ def main() -> int:
         f"- Fortran binary: `{FORTRAN_BIN.relative_to(ROOT_DIR)}`",
         f"- Repeats per case: {REPEATS}",
         f"- Energy gate: `|Delta R-F| <= {ENERGY_GATE_HA:.1e} Ha`",
-        f"- Time tool: `/usr/bin/time {' '.join(time_flags)}`",
+        f"- Time tool: `{('/usr/bin/time ' + ' '.join(time_flags)) if time_flags else 'wait4 ru_maxrss fallback'}`",
         "",
         "Cases:",
         "- `LaCl3.xyz` closed-shell gas phase",

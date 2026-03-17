@@ -251,7 +251,8 @@ impl SygvdSolver {
     ) -> Result<super::syevr::SyevrResult> {
         reduce_generalized_to_standard_in_place(hamiltonian, bmat)?;
 
-        let mut solved = syevr.solve_upper_all_vectors_fast(hamiltonian, dlamch_safe_min())?;
+        let mut solved =
+            syevr.solve_upper_all_vectors_fast_no_writeback(hamiltonian, dlamch_safe_min())?;
         solve_left_triangular_in_place(
             bmat,
             solved.eigenvectors.slice_mut(s![.., ..solved.m]),

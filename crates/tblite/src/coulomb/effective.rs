@@ -67,6 +67,58 @@ fn gather_atomic_quadrupoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usiz
     qpat
 }
 
+fn borrowed_atomic_dipoles_fortran(
+    wfn: &Wavefunction,
+    nat: usize,
+    ispin: usize,
+) -> Option<&Array2<f64>> {
+    let dipoles = wfn.dpat.get(ispin)?;
+    if dipoles.nrows() >= 3 && dipoles.ncols() >= nat {
+        Some(dipoles)
+    } else {
+        None
+    }
+}
+
+fn borrowed_atomic_quadrupoles_fortran(
+    wfn: &Wavefunction,
+    nat: usize,
+    ispin: usize,
+) -> Option<&Array2<f64>> {
+    let quadrupoles = wfn.qpat.get(ispin)?;
+    if quadrupoles.nrows() >= 6 && quadrupoles.ncols() >= nat {
+        Some(quadrupoles)
+    } else {
+        None
+    }
+}
+
+fn dipoles_fortran_or_gather<'a>(
+    wfn: &'a Wavefunction,
+    nat: usize,
+    ispin: usize,
+    fallback: &'a mut Option<Array2<f64>>,
+) -> &'a Array2<f64> {
+    if let Some(dipoles) = borrowed_atomic_dipoles_fortran(wfn, nat, ispin) {
+        dipoles
+    } else {
+        fallback.get_or_insert_with(|| gather_atomic_dipoles_fortran(wfn, nat, ispin))
+    }
+}
+
+fn quadrupoles_fortran_or_gather<'a>(
+    wfn: &'a Wavefunction,
+    nat: usize,
+    ispin: usize,
+    fallback: &'a mut Option<Array2<f64>>,
+) -> &'a Array2<f64> {
+    if let Some(quadrupoles) = borrowed_atomic_quadrupoles_fortran(wfn, nat, ispin) {
+        quadrupoles
+    } else {
+        fallback.get_or_insert_with(|| gather_atomic_quadrupoles_fortran(wfn, nat, ispin))
+    }
+}
+
 /// Effective Coulomb operator for xTB
 ///
 /// Combines charge and multipole interactions with appropriate damping
@@ -263,10 +315,12 @@ impl EffectiveCoulomb {
             let nat = structure
                 .natoms
                 .min(wfn.qat.first().map(|q| q.len()).unwrap_or(0));
-            let dipoles = gather_atomic_dipoles_fortran(wfn, nat, 0);
-            let quadrupoles = gather_atomic_quadrupoles_fortran(wfn, nat, 0);
+            let mut dipoles_storage = None;
+            let mut quadrupoles_storage = None;
+            let dipoles = dipoles_fortran_or_gather(wfn, nat, 0, &mut dipoles_storage);
+            let quadrupoles = quadrupoles_fortran_or_gather(wfn, nat, 0, &mut quadrupoles_storage);
             let (e_aes, e_axc) =
-                mp.energy_terms(wfn.qat[0].as_slice().unwrap_or(&[]), &dipoles, &quadrupoles);
+                mp.energy_terms(wfn.qat[0].as_slice().unwrap_or(&[]), dipoles, quadrupoles);
             total_energy += e_aes + e_axc;
         }
 
@@ -296,19 +350,14 @@ impl EffectiveCoulomb {
         }
 
         if let Some(ref mp) = self.multipole {
-            let dipoles = gather_atomic_dipoles_fortran(wfn, nat, 0);
-            let quadrupoles = gather_atomic_quadrupoles_fortran(wfn, nat, 0);
+            let mut dipoles_storage = None;
+            let mut quadrupoles_storage = None;
+            let dipoles = dipoles_fortran_or_gather(wfn, nat, 0, &mut dipoles_storage);
+            let quadrupoles = quadrupoles_fortran_or_gather(wfn, nat, 0, &mut quadrupoles_storage);
             let mut vat = vec![0.0; nat];
             let mut vdp = Array2::zeros((3, nat));
             let mut vqp = Array2::zeros((6, nat));
-            mp.accumulate_potential(
-                charges,
-                &dipoles,
-                &quadrupoles,
-                &mut vat,
-                &mut vdp,
-                &mut vqp,
-            );
+            mp.accumulate_potential(charges, dipoles, quadrupoles, &mut vat, &mut vdp, &mut vqp);
             for (dst, src) in pot_vec.iter_mut().zip(vat.iter()) {
                 *dst += *src;
             }
@@ -348,15 +397,18 @@ impl EffectiveCoulomb {
         }
 
         if let Some(ref mp) = self.multipole {
-            let dipoles = gather_atomic_dipoles_fortran(wfn, nat, ispin);
-            let quadrupoles = gather_atomic_quadrupoles_fortran(wfn, nat, ispin);
+            let mut dipoles_storage = None;
+            let mut quadrupoles_storage = None;
+            let dipoles = dipoles_fortran_or_gather(wfn, nat, ispin, &mut dipoles_storage);
+            let quadrupoles =
+                quadrupoles_fortran_or_gather(wfn, nat, ispin, &mut quadrupoles_storage);
             let mut vat = vec![0.0; nat];
             let mut vdp = Array2::zeros((3, nat));
             let mut vqp_fortran = Array2::zeros((6, nat));
             mp.accumulate_potential(
                 charges,
-                &dipoles,
-                &quadrupoles,
+                dipoles,
+                quadrupoles,
                 &mut vat,
                 &mut vdp,
                 &mut vqp_fortran,

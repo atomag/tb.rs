@@ -1,7 +1,7 @@
 //! LAPACK-flavoured `dsyevr` workspace and wrapper.
 
 use crate::{Error, Real, Result};
-use ndarray::{Array1, Array2};
+use ndarray::{s, Array1, Array2};
 
 use super::cubecl_backend;
 
@@ -128,6 +128,19 @@ impl SyevrWorkspace {
         abstol: Real,
         support: SupportComputation,
     ) -> Result<SyevrResult> {
+        self.solve_with_options(matrix, jobz, range, uplo, abstol, support, true)
+    }
+
+    fn solve_with_options(
+        &mut self,
+        matrix: &mut Array2<Real>,
+        jobz: Jobz,
+        range: RangeRequest,
+        uplo: Uplo,
+        abstol: Real,
+        support: SupportComputation,
+        writeback_tridiagonal: bool,
+    ) -> Result<SyevrResult> {
         let n = matrix.nrows();
         if n != matrix.ncols() {
             return Err(Error::InvalidInput(
@@ -172,7 +185,9 @@ impl SyevrWorkspace {
         } else {
             Array2::zeros((n, 0))
         };
-        write_tridiagonal_to_active_triangle(matrix, &solved_work_matrix, uplo);
+        if writeback_tridiagonal {
+            write_tridiagonal_to_active_triangle(matrix, &solved_work_matrix, uplo);
+        }
 
         self.work[0] = query_lwork(
             n,
@@ -211,6 +226,49 @@ impl SyevrWorkspace {
             return Ok(SyevrResult {
                 m,
                 eigenvalues: solved_eigenvalues,
+                eigenvectors,
+                isuppz,
+            });
+        }
+
+        if let RangeRequest::Index { il, iu } = range {
+            if il == 0 || iu == 0 || il > iu || iu > solved_eigenvalues.len() {
+                return Err(Error::InvalidInput(
+                    "syevr: range='I' requires 1 <= il <= iu <= n".to_string(),
+                ));
+            }
+            let start = il - 1;
+            let end = iu;
+            let m = end - start;
+            let eigenvalues = solved_eigenvalues.slice(s![start..end]).to_owned();
+
+            let (eigenvectors, isuppz) = if matches!(jobz, Jobz::Vecs) {
+                let eigenvectors = transformed_vectors.slice(s![.., start..end]).to_owned();
+                let isuppz = if matches!(support, SupportComputation::Enabled) {
+                    if solved_isuppz.len() >= 2 * end {
+                        let supports = solved_isuppz[(2 * start)..(2 * end)].to_vec();
+                        self.isuppz[..(2 * m)].copy_from_slice(&supports);
+                        supports
+                    } else {
+                        let mut supports = vec![0; 2 * m];
+                        for col in 0..m {
+                            supports[2 * col] = 1;
+                            supports[2 * col + 1] = n as i32;
+                        }
+                        self.isuppz[..(2 * m)].copy_from_slice(&supports);
+                        supports
+                    }
+                } else {
+                    Vec::new()
+                };
+                (eigenvectors, isuppz)
+            } else {
+                (Array2::zeros((n, 0)), Vec::new())
+            };
+
+            return Ok(SyevrResult {
+                m,
+                eigenvalues,
                 eigenvectors,
                 isuppz,
             });
@@ -265,13 +323,14 @@ impl SyevrWorkspace {
         matrix: &mut Array2<Real>,
         abstol: Real,
     ) -> Result<SyevrResult> {
-        self.solve(
+        self.solve_with_options(
             matrix,
             Jobz::Vecs,
             RangeRequest::All,
             Uplo::Upper,
             abstol,
             SupportComputation::Enabled,
+            true,
         )
     }
 
@@ -280,13 +339,30 @@ impl SyevrWorkspace {
         matrix: &mut Array2<Real>,
         abstol: Real,
     ) -> Result<SyevrResult> {
-        self.solve(
+        self.solve_with_options(
             matrix,
             Jobz::Vecs,
             RangeRequest::All,
             Uplo::Upper,
             abstol,
             SupportComputation::Disabled,
+            true,
+        )
+    }
+
+    pub(crate) fn solve_upper_all_vectors_fast_no_writeback(
+        &mut self,
+        matrix: &mut Array2<Real>,
+        abstol: Real,
+    ) -> Result<SyevrResult> {
+        self.solve_with_options(
+            matrix,
+            Jobz::Vecs,
+            RangeRequest::All,
+            Uplo::Upper,
+            abstol,
+            SupportComputation::Disabled,
+            false,
         )
     }
 
