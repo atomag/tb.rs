@@ -51,6 +51,9 @@ pub struct BroydenMixer {
     qlast_in: Array1<f64>,
     omega: Array1<f64>,
     q_in: Array1<f64>,
+    // Workspace for linear solve (avoid allocations in update())
+    beta_workspace: Array2<f64>,
+    c_workspace: Array1<f64>,
 }
 
 impl BroydenMixer {
@@ -69,6 +72,8 @@ impl BroydenMixer {
             qlast_in: Array1::zeros(dim),
             omega: Array1::zeros(memory),
             q_in: Array1::zeros(dim),
+            beta_workspace: Array2::zeros((memory, memory)),
+            c_workspace: Array1::zeros(memory),
         }
     }
 
@@ -114,8 +119,11 @@ impl BroydenMixer {
             self.df[[idx, slot]] = inv * delta_df[idx];
         }
 
-        let mut beta = Array2::zeros((hist_len, hist_len));
-        let mut c = Array1::zeros(hist_len);
+        // Use workspace arrays (pre-allocated) instead of allocating each iteration
+        let mut beta = self.beta_workspace.slice_mut(s![..hist_len, ..hist_len]);
+        let mut c = self.c_workspace.slice_mut(s![..hist_len]);
+        beta.fill(0.0);
+        c.fill(0.0);
 
         for j in start..=itn {
             let i = (j - 1) % self.memory;
@@ -135,7 +143,13 @@ impl BroydenMixer {
             beta[[i, i]] += OMEGA0 * OMEGA0;
         }
 
-        let gamma = lapack::solve_linear(&beta, &c)?;
+        // Need to drop mutable borrows before calling solve_linear
+        drop(beta);
+        drop(c);
+        let gamma = lapack::solve_linear(
+            &self.beta_workspace.slice(s![..hist_len, ..hist_len]),
+            &self.c_workspace.slice(s![..hist_len]),
+        )?;
 
         let q_before = self.q_in.clone();
         let qlast = self.qlast_in.clone();
@@ -194,6 +208,8 @@ impl Mixer for BroydenMixer {
         self.qlast_in.fill(0.0);
         self.omega.fill(0.0);
         self.q_in.fill(0.0);
+        self.beta_workspace.fill(0.0);
+        self.c_workspace.fill(0.0);
     }
 }
 
@@ -206,24 +222,31 @@ pub struct PulayMixer {
     mixed: Array1<f64>,
     current_input: Array1<f64>,
     latest_error: Array1<f64>,
+    // Workspace for DIIS solve (avoid allocations)
+    b_workspace: Array2<f64>,
+    rhs_workspace: Array1<f64>,
 }
 
 impl PulayMixer {
     pub fn new(dim: usize, max_vectors: usize, damping: f64) -> Self {
+        let max_vectors = max_vectors.max(1);
         Self {
-            max_vectors: max_vectors.max(1),
+            max_vectors,
             vectors: Vec::with_capacity(max_vectors),
             errors: Vec::with_capacity(max_vectors),
             damping,
             mixed: Array1::zeros(dim),
             current_input: Array1::zeros(dim),
             latest_error: Array1::zeros(dim),
+            b_workspace: Array2::zeros((max_vectors + 1, max_vectors + 1)),
+            rhs_workspace: Array1::zeros(max_vectors + 1),
         }
     }
 
-    fn solve_diis_coefficients(&self) -> Result<Array1<f64>> {
+    fn solve_diis_coefficients(&mut self) -> Result<Array1<f64>> {
         let n = self.errors.len();
-        let mut b = Array2::zeros((n + 1, n + 1));
+        let mut b = self.b_workspace.slice_mut(s![..n + 1, ..n + 1]);
+        b.fill(0.0);
         for i in 0..n {
             for j in 0..n {
                 b[[i, j]] = self.errors[i].dot(&self.errors[j]);
@@ -234,9 +257,17 @@ impl PulayMixer {
             b[[n, i]] = 1.0;
         }
 
-        let mut rhs = Array1::zeros(n + 1);
+        let mut rhs = self.rhs_workspace.slice_mut(s![..n + 1]);
+        rhs.fill(0.0);
         rhs[n] = 1.0;
-        let coeffs = lapack::solve_linear(&b, &rhs)?;
+
+        // Drop mutable borrows before calling solve_linear
+        drop(b);
+        drop(rhs);
+        let coeffs = lapack::solve_linear(
+            &self.b_workspace.slice(s![..n + 1, ..n + 1]),
+            &self.rhs_workspace.slice(s![..n + 1]),
+        )?;
         Ok(coeffs.slice(s![..n]).to_owned())
     }
 }
@@ -305,6 +336,8 @@ impl Mixer for PulayMixer {
         self.mixed.fill(0.0);
         self.current_input.fill(0.0);
         self.latest_error.fill(0.0);
+        self.b_workspace.fill(0.0);
+        self.rhs_workspace.fill(0.0);
     }
 }
 
