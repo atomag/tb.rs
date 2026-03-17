@@ -4,7 +4,7 @@ use crate::error::Result;
 use algebra::lapack as algebra_lapack;
 use algebra::Error as AlgebraError;
 use mctc::env::Real;
-use ndarray::{Array1, Array2};
+use ndarray::{Array1, Array2, Data, Ix1, Ix2};
 
 pub use algebra_lapack::GeneralizedEigenAlgorithm;
 
@@ -13,7 +13,14 @@ pub struct GeneralizedEigenSolver {
 }
 
 /// Solve A * x = b for x.
-pub fn solve_linear(a: &Array2<Real>, b: &Array1<Real>) -> Result<Array1<Real>> {
+pub fn solve_linear<S1, S2>(
+    a: &ndarray::ArrayBase<S1, Ix2>,
+    b: &ndarray::ArrayBase<S2, Ix1>,
+) -> Result<Array1<Real>>
+where
+    S1: Data<Elem = Real>,
+    S2: Data<Elem = Real>,
+{
     algebra_lapack::solve_linear(a, b).map_err(map_error)
 }
 

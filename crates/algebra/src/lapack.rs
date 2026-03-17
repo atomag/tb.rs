@@ -32,7 +32,7 @@ mod sygvr;
 
 use crate::{Error, Real, Result};
 use nalgebra::{DMatrix, DVector};
-use ndarray::{Array1, Array2, ArrayViewMut2};
+use ndarray::{Array1, Array2, ArrayViewMut2, Data};
 use std::cell::RefCell;
 
 /// Internal generalized-eigen solver variants.
@@ -92,12 +92,12 @@ pub fn take_last_sygvr_reduced_solution() -> Option<(Array2<Real>, Array1<Real>,
     })
 }
 
-pub(crate) fn to_matrix(values: &Array2<Real>) -> DMatrix<Real> {
+pub(crate) fn to_matrix<S: Data<Elem = Real>>(values: &ndarray::ArrayBase<S, ndarray::Ix2>) -> DMatrix<Real> {
     let flat = values.iter().copied().collect::<Vec<_>>();
     DMatrix::from_row_slice(values.nrows(), values.ncols(), &flat)
 }
 
-fn to_vector(values: &Array1<Real>) -> DVector<Real> {
+fn to_vector<S: Data<Elem = Real>>(values: &ndarray::ArrayBase<S, ndarray::Ix1>) -> DVector<Real> {
     DVector::from_iterator(values.len(), values.iter().copied())
 }
 
@@ -238,7 +238,14 @@ pub fn getrs(
 }
 
 /// Solve `A x = b` for `x`.
-pub fn solve_linear(a: &Array2<Real>, b: &Array1<Real>) -> Result<Array1<Real>> {
+pub fn solve_linear<S1, S2>(
+    a: &ndarray::ArrayBase<S1, ndarray::Ix2>,
+    b: &ndarray::ArrayBase<S2, ndarray::Ix1>,
+) -> Result<Array1<Real>>
+where
+    S1: Data<Elem = Real>,
+    S2: Data<Elem = Real>,
+{
     if a.nrows() != a.ncols() {
         return Err(Error::InvalidInput(
             "solve_linear: coefficient matrix must be square".to_string(),
