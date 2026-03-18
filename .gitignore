@@ -1,7 +1,39 @@
-
 target/
 **/target/
 .DS_Store
-tblite*/
-mctc-lib/
-dftd4/
+
+# Temporary and test files
+*.tmp
+*.test
+*.log
+*.zip
+
+# Test directories
+test_*/
+tests/
+tmp_*/
+
+# Python cache
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+
+# External libraries
+lapack-*/
+
+# IDE
+.vscode/
+.idea/
+
+# Binary artifacts
+check_lx
+
+# Test XYZ files
+h2o*.xyz
+
+# Reports and docs (generated)
+reports/
+
+# Reference implementations (kept locally but not tracked)
+ref/

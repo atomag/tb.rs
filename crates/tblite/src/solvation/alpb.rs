@@ -951,121 +951,121 @@ fn canonical_reference_solvent_name(name: &str) -> Option<&'static str> {
 fn reference_parameter_file(flavor: AlpbFlavor, solvent: &str) -> Option<&'static str> {
     match (flavor, solvent) {
         (AlpbFlavor::Alpb, "acetone") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_acetone.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_acetone.fh"
         )),
         (AlpbFlavor::Alpb, "acetonitrile") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_acetonitrile.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_acetonitrile.fh"
         )),
         (AlpbFlavor::Alpb, "aniline") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_aniline.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_aniline.fh"
         )),
         (AlpbFlavor::Alpb, "benzaldehyde") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_benzaldehyde.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_benzaldehyde.fh"
         )),
         (AlpbFlavor::Alpb, "benzene") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_benzene.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_benzene.fh"
         )),
         (AlpbFlavor::Alpb, "ch2cl2") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_ch2cl2.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_ch2cl2.fh"
         )),
         (AlpbFlavor::Alpb, "chcl3") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_chcl3.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_chcl3.fh"
         )),
         (AlpbFlavor::Alpb, "cs2") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_cs2.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_cs2.fh"
         )),
         (AlpbFlavor::Alpb, "dioxane") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_dioxane.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_dioxane.fh"
         )),
         (AlpbFlavor::Alpb, "dmf") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_dmf.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_dmf.fh"
         )),
         (AlpbFlavor::Alpb, "dmso") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_dmso.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_dmso.fh"
         )),
         (AlpbFlavor::Alpb, "ethanol") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_ethanol.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_ethanol.fh"
         )),
         (AlpbFlavor::Alpb, "ether") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_ether.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_ether.fh"
         )),
         (AlpbFlavor::Alpb, "ethylacetate") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_ethylacetate.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_ethylacetate.fh"
         )),
         (AlpbFlavor::Alpb, "furane") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_furane.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_furane.fh"
         )),
         (AlpbFlavor::Alpb, "hexadecane") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_hexadecane.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_hexadecane.fh"
         )),
         (AlpbFlavor::Alpb, "hexane") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_hexane.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_hexane.fh"
         )),
         (AlpbFlavor::Alpb, "methanol") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_methanol.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_methanol.fh"
         )),
         (AlpbFlavor::Alpb, "nitromethane") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_nitromethane.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_nitromethane.fh"
         )),
         (AlpbFlavor::Alpb, "octanol") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_octanol.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_octanol.fh"
         )),
         (AlpbFlavor::Alpb, "phenol") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_phenol.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_phenol.fh"
         )),
         (AlpbFlavor::Alpb, "thf") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_thf.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_thf.fh"
         )),
         (AlpbFlavor::Alpb, "toluene") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_toluene.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_toluene.fh"
         )),
         (AlpbFlavor::Alpb, "water") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_water.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_water.fh"
         )),
         (AlpbFlavor::Alpb, "woctanol") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_alpb_woctanol.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_alpb_woctanol.fh"
         )),
         (AlpbFlavor::Gbsa, "acetone") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_gbsa_acetone.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_gbsa_acetone.fh"
         )),
         (AlpbFlavor::Gbsa, "acetonitrile") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_gbsa_acetonitrile.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_gbsa_acetonitrile.fh"
         )),
         (AlpbFlavor::Gbsa, "benzene") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_gbsa_benzene.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_gbsa_benzene.fh"
         )),
         (AlpbFlavor::Gbsa, "ch2cl2") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_gbsa_ch2cl2.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_gbsa_ch2cl2.fh"
         )),
         (AlpbFlavor::Gbsa, "chcl3") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_gbsa_chcl3.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_gbsa_chcl3.fh"
         )),
         (AlpbFlavor::Gbsa, "cs2") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_gbsa_cs2.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_gbsa_cs2.fh"
         )),
         (AlpbFlavor::Gbsa, "dmf") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_gbsa_dmf.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_gbsa_dmf.fh"
         )),
         (AlpbFlavor::Gbsa, "dmso") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_gbsa_dmso.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_gbsa_dmso.fh"
         )),
         (AlpbFlavor::Gbsa, "ether") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_gbsa_ether.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_gbsa_ether.fh"
         )),
         (AlpbFlavor::Gbsa, "hexane") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_gbsa_hexane.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_gbsa_hexane.fh"
         )),
         (AlpbFlavor::Gbsa, "methanol") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_gbsa_methanol.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_gbsa_methanol.fh"
         )),
         (AlpbFlavor::Gbsa, "thf") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_gbsa_thf.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_gbsa_thf.fh"
         )),
         (AlpbFlavor::Gbsa, "toluene") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_gbsa_toluene.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_gbsa_toluene.fh"
         )),
         (AlpbFlavor::Gbsa, "water") => Some(include_str!(
-            "../../../../tblite/src/tblite/solvation/data/alpb/param_gbsa_water.fh"
+            "../../../../ref/tblite/src/tblite/solvation/data/alpb/param_gbsa_water.fh"
         )),
         _ => None,
     }
