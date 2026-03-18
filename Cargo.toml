@@ -5,7 +5,6 @@ members = [
     "crates/tblite",
     "crates/algebra",
     "app",
-    "test_dispersion",
 ]
 resolver = "2"
 
