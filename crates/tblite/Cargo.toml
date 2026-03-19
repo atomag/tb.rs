@@ -38,3 +38,18 @@ cubecl-runtime-wgpu = ["dep:cubecl-wgpu", "algebra/cubecl-runtime-wgpu"]
 [[example]]
 name = "simple_calc"
 path = "examples/simple_calc.rs"
+
+[dev-dependencies]
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bench]]
+name = "multipole_benchmark"
+harness = false
+
+[[bench]]
+name = "d4_cache_benchmark"
+harness = false
+
+[[bench]]
+name = "fock_potential_benchmark"
+harness = false

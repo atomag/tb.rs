@@ -9,8 +9,8 @@ use std::array::from_fn;
 
 use crate::basis::r#type::BasisSet;
 use crate::basis::r#type::Cgto;
-use crate::integral::dipole::{self, Basis as DipoleBasis, DipoleIntegrals};
-use crate::integral::overlap::{self, Basis as OverlapBasis};
+use crate::integral::dipole::{Basis as DipoleBasis, DipoleIntegrals};
+use crate::integral::overlap::Basis as OverlapBasis;
 use crate::integral::overlap::{
     form_product, horizontal_shift, overlap_1d, transform0, LMAP, LX, MAXL, MAXL2, MLAO, MSAO,
     SQRT_PI3,
@@ -493,23 +493,182 @@ impl<'a> DipoleBasis for BasisAdapter<'a> {
     }
 }
 
-/// Compute all multipole integrals
-pub fn compute_multipole(
+/// Compute all multipole integrals using fused kernel
+///
+/// Reference: tblite/src/tblite/integral/multipole.f90::get_multipole_integrals_lat
+///
+/// This function computes overlap, dipole, and quadrupole integrals in a single
+/// pass over shell pairs, using the fused multipole_cgto_into kernel.
+pub fn compute_multipole_fused(
     basis: &BasisSet,
     structure: &Structure,
     lattice: Option<&Lattice>,
 ) -> mctc::env::Result<MultipoleIntegrals> {
+    use crate::cutoff::get_lattice_points_cutoff;
+
     BasisAdapter::validate_for_structure(basis, structure)?;
-    let adapter = BasisAdapter::new(basis);
-    let overlap = overlap::compute_overlap(&adapter, structure, lattice)?;
-    let dipole = dipole::compute_dipole(&adapter, structure, lattice)?;
-    let quadrupole = crate::integral::quadrupole::compute_quadrupole(basis, structure, lattice)?;
+
+    let nao = basis.nao();
+    let mut overlap = Array2::zeros((nao, nao));
+    let mut dipole = zeros_array2::<3>(nao, nao);
+    let mut quadrupole = zeros_array2::<6>(nao, nao);
+
+    // Get lattice translations (following Fortran pattern exactly)
+    let translations = if let Some(lat) = lattice {
+        let periodic = structure.periodic;
+        let periodic_flags = match periodic {
+            mctc::io::PeriodicBoundary::None => [false, false, false],
+            mctc::io::PeriodicBoundary::Chain => [true, false, false],
+            mctc::io::PeriodicBoundary::Slab => [true, true, false],
+            mctc::io::PeriodicBoundary::Bulk => [true, true, true],
+        };
+        if periodic_flags.iter().any(|&p| p) {
+            let lat_array = ndarray::Array2::from_shape_vec(
+                (3, 3),
+                vec![
+                    lat.vectors[(0, 0)],
+                    lat.vectors[(0, 1)],
+                    lat.vectors[(0, 2)],
+                    lat.vectors[(1, 0)],
+                    lat.vectors[(1, 1)],
+                    lat.vectors[(1, 2)],
+                    lat.vectors[(2, 0)],
+                    lat.vectors[(2, 1)],
+                    lat.vectors[(2, 2)],
+                ],
+            )
+            .map_err(|e| MctcError::InvalidInput(format!("invalid lattice shape: {e}")))?;
+            let trans = get_lattice_points_cutoff(
+                &periodic_flags,
+                lat_array.view(),
+                basis.realspace_cutoff(None),
+            )?;
+            let mut out = Vec::with_capacity(trans.ncols());
+            for i in 0..trans.ncols() {
+                out.push([trans[[0, i]], trans[[1, i]], trans[[2, i]]]);
+            }
+            out
+        } else {
+            vec![[0.0, 0.0, 0.0]]
+        }
+    } else {
+        vec![[0.0, 0.0, 0.0]]
+    };
+
+    let cutoff = basis.realspace_cutoff(None);
+    let cutoff2 = cutoff * cutoff;
+    let intcut = basis.intcut;
+
+    // Allocate workspace for CGTO computation
+    let mut workspace = MultipoleCgtoWorkspace::default();
+
+    // Get max shell angular momentum for buffer sizing
+    let maxl = basis
+        .cgtos
+        .iter()
+        .filter(|c| !c.is_empty())
+        .map(|c| c[0].angular)
+        .max()
+        .unwrap_or(0);
+
+    // Temporary buffers for accumulating into output matrices (following Fortran pattern)
+    // Fortran: stmp(msao(maxl)**2), dtmp(3, msao(maxl)**2), qtmp(6, msao(maxl)**2)
+    let _max_nao_sq = MSAO[maxl] * MSAO[maxl];
+
+    // Main loop structure matching Fortran exactly:
+    // do iat = 1, mol%nat
+    //   do jat = 1, mol%nat
+    //     do itr = 1, size(trans, 2)
+    //       do ish = 1, bas%nsh_id(izp)
+    //         do jsh = 1, bas%nsh_id(jzp)
+    //           call multipole_cgto(...)
+    let ntypes = basis.nsh_id.len();
+
+    for iat in 0..structure.natoms {
+        let _izp = structure.elements[iat].atomic_number() as usize;
+        let is = basis.ish_at[iat];
+        let nsh_i = basis.nsh_at[iat];
+        let pos_i = structure.positions[iat];
+
+        for jat in 0..structure.natoms {
+            let _jzp = structure.elements[jat].atomic_number() as usize;
+            let js = basis.ish_at[jat];
+            let nsh_j = basis.nsh_at[jat];
+            let pos_j = structure.positions[jat];
+
+            for trans in &translations {
+                let vec = [
+                    pos_i[0] - pos_j[0] - trans[0],
+                    pos_i[1] - pos_j[1] - trans[1],
+                    pos_i[2] - pos_j[2] - trans[2],
+                ];
+                let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+
+                if r2 > cutoff2 {
+                    continue;
+                }
+
+                for ish in 0..nsh_i {
+                    let i_shell = is + ish;
+                    let i_type = basis.sh2type[i_shell];
+                    let ii = basis.iao_sh[i_shell];
+                    let cgto_i = basis
+                        .cgtos
+                        .get(ish * ntypes + i_type)
+                        .and_then(|shell| shell.first())
+                        .expect("basis internal CGTO missing");
+
+                    for jsh in 0..nsh_j {
+                        let j_shell = js + jsh;
+                        let j_type = basis.sh2type[j_shell];
+                        let jj = basis.iao_sh[j_shell];
+                        let cgto_j = basis
+                            .cgtos
+                            .get(jsh * ntypes + j_type)
+                            .and_then(|shell| shell.first())
+                            .expect("basis internal CGTO missing");
+
+                        // Compute all multipole integrals for this CGTO pair
+                        multipole_cgto_into(cgto_j, cgto_i, r2, &vec, intcut, &mut workspace);
+
+                        let nao_i = MSAO[cgto_i.angular];
+                        let nao_j = MSAO[cgto_j.angular];
+
+                        // Accumulate into output matrices (following Fortran's !$omp simd pattern)
+                        for iao in 0..nao_i {
+                            for jao in 0..nao_j {
+                                overlap[[jj + jao, ii + iao]] += workspace.overlap[[jao, iao]];
+                                for dim in 0..3 {
+                                    dipole[dim][[jj + jao, ii + iao]] +=
+                                        workspace.dipole[dim][[jao, iao]];
+                                }
+                                for dim in 0..6 {
+                                    quadrupole[dim][[jj + jao, ii + iao]] +=
+                                        workspace.quadrupole[dim][[jao, iao]];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     Ok(MultipoleIntegrals {
         overlap,
         dipole,
         quadrupole,
     })
+}
+
+/// Compute all multipole integrals
+pub fn compute_multipole(
+    basis: &BasisSet,
+    structure: &Structure,
+    lattice: Option<&Lattice>,
+) -> mctc::env::Result<MultipoleIntegrals> {
+    // Use the fused implementation for better performance
+    compute_multipole_fused(basis, structure, lattice)
 }
 
 #[cfg(test)]
@@ -581,6 +740,152 @@ mod tests {
         }
         for k in 0..6 {
             assert!(max_abs_diff(&workspace.quadrupole[k], &q_ref[k]) < 1.0e-12);
+        }
+    }
+
+    #[test]
+    fn test_fused_multipole_matches_separate_builders() {
+        use crate::basis::r#type::BasisSet;
+        use crate::integral::dipole::compute_dipole;
+        use crate::integral::overlap::compute_overlap;
+        use mctc::io::Element;
+        use nalgebra::Point3;
+
+        // Water molecule test case
+        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96, 0.0, 0.0),
+            Point3::new(-0.24, 0.93, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        // Compute using fused implementation
+        let fused = compute_multipole_fused(&basis, &structure, None).unwrap();
+
+        // Compute using separate builders (the old way)
+        let adapter = BasisAdapter::new(&basis);
+        let overlap_sep = compute_overlap(&adapter, &structure, None).unwrap();
+        let dipole_sep = compute_dipole(&adapter, &structure, None).unwrap();
+        let quadrupole_sep =
+            crate::integral::quadrupole::compute_quadrupole(&basis, &structure, None).unwrap();
+
+        // Helper to compute max absolute difference
+        fn max_abs_diff(a: &Array2<Real>, b: &Array2<Real>) -> Real {
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0, Real::max)
+        }
+
+        // Compare overlap
+        let diff_overlap = max_abs_diff(&fused.overlap, &overlap_sep);
+        assert!(diff_overlap < 1.0e-12, "overlap max diff: {}", diff_overlap);
+
+        // Compare dipole
+        for k in 0..3 {
+            let diff_dipole = max_abs_diff(&fused.dipole[k], &dipole_sep[k]);
+            assert!(
+                diff_dipole < 1.0e-12,
+                "dipole[{}] max diff: {}",
+                k,
+                diff_dipole
+            );
+        }
+
+        // Compare quadrupole
+        for k in 0..6 {
+            let diff_quad = max_abs_diff(&fused.quadrupole[k], &quadrupole_sep[k]);
+            assert!(
+                diff_quad < 1.0e-12,
+                "quadrupole[{}] max diff: {}",
+                k,
+                diff_quad
+            );
+        }
+    }
+
+    #[test]
+    fn test_fused_multipole_ethanol() {
+        use crate::basis::r#type::BasisSet;
+        use crate::integral::dipole::compute_dipole;
+        use crate::integral::overlap::compute_overlap;
+        use mctc::io::Element;
+        use nalgebra::Point3;
+
+        // Ethanol molecule (larger test case)
+        let elements = vec![
+            Element::Carbon,
+            Element::Carbon,
+            Element::Oxygen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+        ];
+        let positions = vec![
+            Point3::new(0.0000, 0.0000, 0.0000),   // C
+            Point3::new(1.5400, 0.0000, 0.0000),   // C
+            Point3::new(2.1000, 1.2400, 0.0000),   // O
+            Point3::new(-0.3600, -0.8900, 0.5200), // H
+            Point3::new(-0.3600, 0.8900, 0.5200),  // H
+            Point3::new(0.0000, 0.0000, -1.0600),  // H
+            Point3::new(1.8900, -0.5200, 0.8900),  // H
+            Point3::new(1.8900, -0.5200, -0.8900), // H
+            Point3::new(1.7000, 2.0700, 0.2600),   // H
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        // Compute using fused implementation
+        let fused = compute_multipole_fused(&basis, &structure, None).unwrap();
+
+        // Compute using separate builders
+        let adapter = BasisAdapter::new(&basis);
+        let overlap_sep = compute_overlap(&adapter, &structure, None).unwrap();
+        let dipole_sep = compute_dipole(&adapter, &structure, None).unwrap();
+        let quadrupole_sep =
+            crate::integral::quadrupole::compute_quadrupole(&basis, &structure, None).unwrap();
+
+        // Helper to compute max absolute difference
+        fn max_abs_diff(a: &Array2<Real>, b: &Array2<Real>) -> Real {
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0, Real::max)
+        }
+
+        // Compare overlap
+        let diff_overlap = max_abs_diff(&fused.overlap, &overlap_sep);
+        assert!(
+            diff_overlap < 1.0e-12,
+            "ethanol overlap max diff: {}",
+            diff_overlap
+        );
+
+        // Compare dipole
+        for k in 0..3 {
+            let diff_dipole = max_abs_diff(&fused.dipole[k], &dipole_sep[k]);
+            assert!(
+                diff_dipole < 1.0e-12,
+                "ethanol dipole[{}] max diff: {}",
+                k,
+                diff_dipole
+            );
+        }
+
+        // Compare quadrupole
+        for k in 0..6 {
+            let diff_quad = max_abs_diff(&fused.quadrupole[k], &quadrupole_sep[k]);
+            assert!(
+                diff_quad < 1.0e-12,
+                "ethanol quadrupole[{}] max diff: {}",
+                k,
+                diff_quad
+            );
         }
     }
 }

@@ -411,6 +411,9 @@ struct ScfScratch {
     mixed_state: Array1<f64>,
     scc_potential: Potential,
     multipole_input: MultipoleInputScratch,
+    /// Owned cache for GFN2 multipole matrices.
+    /// Used to avoid rebuilding matrices twice per SCC iteration.
+    multipole: Option<Multipole>,
 }
 
 impl ScfScratch {
@@ -419,6 +422,7 @@ impl ScfScratch {
             mixed_state: Array1::zeros(0),
             scc_potential: Potential::new(structure, basis, nspin.max(1), false),
             multipole_input: MultipoleInputScratch::default(),
+            multipole: None,
         }
     }
 
@@ -652,7 +656,22 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     mut dcache: Option<&mut ContainerCache>,
     mut icache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
-    let cn_slice = runtime.and_then(|shared| shared.cn).or(cn);
+    // Extract all runtime fields at once to avoid consuming the option multiple times.
+    // ScfRuntime uses references, so we can destructure without moving.
+    let (cn_slice, runtime_multipole, third_order, interactions, geometry_cache, shell_selfenergy) =
+        match runtime {
+            Some(shared) => (
+                shared.cn.or(cn),
+                shared.multipole,
+                shared.third_order,
+                shared.interactions,
+                shared.geometry,
+                shared.shell_selfenergy,
+            ),
+            None => (cn, None, None, None, None, None),
+        };
+    let cn_slice = cn_slice.or(cn);
+
     if std::env::var("CTB_DEBUG_CNSE").is_ok() {
         if let Some(cn_vals) = cn_slice {
             let norm = cn_vals.iter().map(|v| v * v).sum::<f64>().sqrt();
@@ -672,24 +691,19 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     let nat = structure.natoms;
     let mixer_info = active_mixer_info(
         coulomb,
-        runtime.and_then(|shared| shared.third_order),
+        third_order,
         spin_polarization,
         dispersion,
-        runtime.and_then(|shared| shared.interactions),
+        interactions,
     );
     let mixer_block_dim = mixer_dimension(basis, nat, mixer_info).max(1);
     let mixer_dim = (spin.nspin.max(1) * mixer_block_dim).max(1);
     let owned_geometry_cache;
-    let geometry = if let Some(cache) = runtime.and_then(|shared| shared.geometry) {
+    let geometry = if let Some(cache) = geometry_cache {
         cache
     } else {
-        owned_geometry_cache = build_scf_geometry_cache(
-            hamiltonian,
-            basis,
-            structure,
-            cn_slice,
-            runtime.and_then(|shared| shared.shell_selfenergy),
-        )?;
+        owned_geometry_cache =
+            build_scf_geometry_cache(hamiltonian, basis, structure, cn_slice, shell_selfenergy)?;
         &owned_geometry_cache
     };
 
@@ -697,6 +711,14 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     let mut scf_info = ScfInfo::new(settings.convergence.max_iter);
     let mut timing = ScfTimingSummary::from_env();
     let mut scratch = ScfScratch::new(structure, basis, basis.nao(), spin.nspin.max(1));
+
+    // Initialize multipole cache for GFN2 to avoid rebuilding matrices twice per iteration.
+    // If runtime provides a multipole, clone it (to allow updates). Otherwise build fresh.
+    if hamiltonian.is_gfn2() {
+        scratch.multipole = runtime_multipole
+            .cloned()
+            .or_else(|| Multipole::from_gfn2(structure, cn).ok());
+    }
 
     // Initialize mixer
     let mut mixer: Box<dyn Mixer> = match &settings.mixer {
@@ -851,6 +873,11 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             unpack_mixed_state(&mut wfn, basis, nat, mixer_info, &mixed);
         }
 
+        // Update multipole matrices if CN changed (GFN2 only)
+        if let Some(ref mut multipole) = scratch.multipole {
+            let _ = multipole.update(structure, cn);
+        }
+
         // Build SCC potential once, then assemble Fock directly into coefficient buffers.
         let build_started = timing.as_ref().map(|_| Instant::now());
         let potential_started = timing.as_ref().map(|_| Instant::now());
@@ -993,6 +1020,11 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         let energy = {
             let dcache_mut = dcache.as_deref_mut();
             let icache_mut = icache.as_deref_mut();
+            // Prefer scratch multipole cache (GFN2), fallback to runtime multipole
+            let multipole = scratch
+                .multipole
+                .as_ref()
+                .or_else(|| runtime.and_then(|shared| shared.multipole));
             compute_scf_energy_fortran(
                 iter + 1,
                 h0_matrix,
@@ -1010,6 +1042,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                 dcache_mut,
                 icache_mut,
                 &mut scratch.multipole_input,
+                multipole,
             )?
         };
 
@@ -3304,27 +3337,38 @@ fn prepare_potential_for_fock(potential: &mut Potential, basis: &BasisSet, struc
     }
 }
 
-fn apply_prepared_density_dependent_potential(
-    fock: &mut Array2<f64>,
+/// Shared kernel for applying density-dependent potential to Fock matrix.
+/// Computes base shifts once and dispatches to one or two output matrices.
+/// Follows Fortran tblite pattern of calculating shifts once per (mu, nu) pair.
+pub fn apply_prepared_density_dependent_potential_kernel(
+    mut fock_a: Option<&mut Array2<f64>>,
+    scale_a: f64,
+    mut fock_b: Option<&mut Array2<f64>>,
+    scale_b: f64,
     overlap: &Array2<f64>,
     potential: &Potential,
     basis: &BasisSet,
     ispin: usize,
-    scale: f64,
     dipole_integrals: Option<&[Array2<f64>; 3]>,
     quadrupole_integrals: Option<&[Array2<f64>; 6]>,
 ) {
     let nao = basis.nao();
 
+    // Overlap contribution
     for mu in 0..nao {
         for nu in 0..nao {
-            fock[[mu, nu]] -= scale
-                * overlap[[mu, nu]]
-                * 0.5
-                * (potential.vao[[mu, ispin]] + potential.vao[[nu, ispin]]);
+            let base =
+                overlap[[mu, nu]] * 0.5 * (potential.vao[[mu, ispin]] + potential.vao[[nu, ispin]]);
+            if let Some(fock) = fock_a.as_mut() {
+                fock[[mu, nu]] -= scale_a * base;
+            }
+            if let Some(fock) = fock_b.as_mut() {
+                fock[[mu, nu]] -= scale_b * base;
+            }
         }
     }
 
+    // Dipole contribution
     if let Some(dip) = dipole_integrals {
         for mu in 0..nao {
             let mu_at = basis.ao2at[mu];
@@ -3335,10 +3379,17 @@ fn apply_prepared_density_dependent_potential(
                     shift += 0.5 * dip[ic][[mu, nu]] * potential.vdp[[ic, nu_at, ispin]]
                         + 0.5 * dip[ic][[nu, mu]] * potential.vdp[[ic, mu_at, ispin]];
                 }
-                fock[[mu, nu]] -= scale * shift;
+                if let Some(fock) = fock_a.as_mut() {
+                    fock[[mu, nu]] -= scale_a * shift;
+                }
+                if let Some(fock) = fock_b.as_mut() {
+                    fock[[mu, nu]] -= scale_b * shift;
+                }
             }
         }
     }
+
+    // Quadrupole contribution
     if let Some(quad) = quadrupole_integrals {
         for mu in 0..nao {
             let mu_at = basis.ao2at[mu];
@@ -3349,13 +3400,45 @@ fn apply_prepared_density_dependent_potential(
                     shift += 0.5 * quad[ic][[mu, nu]] * potential.vqp[[ic, nu_at, ispin]]
                         + 0.5 * quad[ic][[nu, mu]] * potential.vqp[[ic, mu_at, ispin]];
                 }
-                fock[[mu, nu]] -= scale * shift;
+                if let Some(fock) = fock_a.as_mut() {
+                    fock[[mu, nu]] -= scale_a * shift;
+                }
+                if let Some(fock) = fock_b.as_mut() {
+                    fock[[mu, nu]] -= scale_b * shift;
+                }
             }
         }
     }
 }
 
-fn apply_prepared_density_dependent_potential_pair(
+/// Apply density-dependent potential to a single Fock matrix.
+pub fn apply_prepared_density_dependent_potential(
+    fock: &mut Array2<f64>,
+    overlap: &Array2<f64>,
+    potential: &Potential,
+    basis: &BasisSet,
+    ispin: usize,
+    scale: f64,
+    dipole_integrals: Option<&[Array2<f64>; 3]>,
+    quadrupole_integrals: Option<&[Array2<f64>; 6]>,
+) {
+    apply_prepared_density_dependent_potential_kernel(
+        Some(fock),
+        scale,
+        None::<&mut Array2<f64>>,
+        0.0,
+        overlap,
+        potential,
+        basis,
+        ispin,
+        dipole_integrals,
+        quadrupole_integrals,
+    );
+}
+
+/// Apply density-dependent potential to two Fock matrices with different scales.
+/// Avoids recomputing shifts when both matrices need the same potential.
+pub fn apply_prepared_density_dependent_potential_pair(
     fock_a: &mut Array2<f64>,
     scale_a: f64,
     fock_b: &mut Array2<f64>,
@@ -3367,47 +3450,18 @@ fn apply_prepared_density_dependent_potential_pair(
     dipole_integrals: Option<&[Array2<f64>; 3]>,
     quadrupole_integrals: Option<&[Array2<f64>; 6]>,
 ) {
-    let nao = basis.nao();
-
-    for mu in 0..nao {
-        for nu in 0..nao {
-            let base =
-                overlap[[mu, nu]] * 0.5 * (potential.vao[[mu, ispin]] + potential.vao[[nu, ispin]]);
-            fock_a[[mu, nu]] -= scale_a * base;
-            fock_b[[mu, nu]] -= scale_b * base;
-        }
-    }
-
-    if let Some(dip) = dipole_integrals {
-        for mu in 0..nao {
-            let mu_at = basis.ao2at[mu];
-            for nu in 0..nao {
-                let nu_at = basis.ao2at[nu];
-                let mut shift = 0.0;
-                for ic in 0..3 {
-                    shift += 0.5 * dip[ic][[mu, nu]] * potential.vdp[[ic, nu_at, ispin]]
-                        + 0.5 * dip[ic][[nu, mu]] * potential.vdp[[ic, mu_at, ispin]];
-                }
-                fock_a[[mu, nu]] -= scale_a * shift;
-                fock_b[[mu, nu]] -= scale_b * shift;
-            }
-        }
-    }
-    if let Some(quad) = quadrupole_integrals {
-        for mu in 0..nao {
-            let mu_at = basis.ao2at[mu];
-            for nu in 0..nao {
-                let nu_at = basis.ao2at[nu];
-                let mut shift = 0.0;
-                for ic in 0..6 {
-                    shift += 0.5 * quad[ic][[mu, nu]] * potential.vqp[[ic, nu_at, ispin]]
-                        + 0.5 * quad[ic][[nu, mu]] * potential.vqp[[ic, mu_at, ispin]];
-                }
-                fock_a[[mu, nu]] -= scale_a * shift;
-                fock_b[[mu, nu]] -= scale_b * shift;
-            }
-        }
-    }
+    apply_prepared_density_dependent_potential_kernel(
+        Some(fock_a),
+        scale_a,
+        Some(fock_b),
+        scale_b,
+        overlap,
+        potential,
+        basis,
+        ispin,
+        dipole_integrals,
+        quadrupole_integrals,
+    );
 }
 
 #[cfg(test)]
@@ -3445,6 +3499,7 @@ fn compute_scf_energy_fortran(
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
     multipole_input: &mut MultipoleInputScratch,
+    multipole: Option<&Multipole>,
 ) -> Result<f64> {
     // 1. Electronic energy: E_el = tr(H0 * D) = sum_mu sum_nu H0(nu,mu)*D(nu,mu)
     let e_electronic = wfn
@@ -3487,14 +3542,10 @@ fn compute_scf_energy_fortran(
     let e_spin = spin_polarization
         .map(|interaction| interaction.get_energy(structure, wfn))
         .unwrap_or(0.0);
+    // Use provided multipole (scratch cache), fallback to runtime multipole for backward compat
+    let multipole_for_energy = multipole.or_else(|| runtime.and_then(|shared| shared.multipole));
     let (e_aes, e_axc) = if hamiltonian.is_gfn2() {
-        compute_gfn2_multipole_energies(
-            wfn,
-            structure,
-            cn,
-            runtime.and_then(|shared| shared.multipole),
-            multipole_input,
-        )
+        compute_gfn2_multipole_energies(wfn, structure, cn, multipole_for_energy, multipole_input)
     } else {
         (0.0, 0.0)
     };
@@ -3584,10 +3635,15 @@ fn electronic_entropy_correction(wfn: &Wavefunction, kt: f64) -> f64 {
     sum * kt
 }
 
+/// Add GFN2 multipole potential terms (AES/AXC) to the SCC potential.
+///
+/// Requires a cached `Multipole` model. This function no longer builds its own
+/// model to avoid duplicate work - the model should be built once per SCF
+/// iteration and reused for both energy and potential calculations.
 fn add_gfn2_multipole_potential_terms(
     wfn: &Wavefunction,
     structure: &Structure,
-    cn: Option<&[f64]>,
+    _cn: Option<&[f64]>,
     model: Option<&Multipole>,
     potential: &mut Potential,
     multipole_input: &mut MultipoleInputScratch,
@@ -3604,20 +3660,12 @@ fn add_gfn2_multipole_potential_terms(
     let Some(inputs) = multipole_input.prepare(wfn, nat, ispin) else {
         return;
     };
-    let owned_model;
-    let model = if let Some(model) = model {
-        model
-    } else {
-        owned_model = match Multipole::from_gfn2(structure, cn) {
-            Ok(model) => model,
-            Err(err) => {
-                if std::env::var("CTB_DEBUG_ENERGY").is_ok() {
-                    eprintln!("  [multipole] failed to build tblite matrices for potential: {err}");
-                }
-                return;
-            }
-        };
-        &owned_model
+
+    // Use cached model - no fallback construction to avoid duplicate work.
+    // The multipole model should be built once per SCF iteration and cached
+    // in ScfScratch::multipole.
+    let Some(model) = model else {
+        return;
     };
 
     model.accumulate_potential_into(
@@ -3629,10 +3677,15 @@ fn add_gfn2_multipole_potential_terms(
     );
 }
 
+/// Compute GFN2 multipole energies (AES/AXC).
+///
+/// Requires a cached `Multipole` model. This function no longer builds its own
+/// model to avoid duplicate work - the model should be built once per SCF
+/// iteration and reused for both energy and potential calculations.
 fn compute_gfn2_multipole_energies(
     wfn: &Wavefunction,
     structure: &Structure,
-    cn: Option<&[f64]>,
+    _cn: Option<&[f64]>,
     model: Option<&Multipole>,
     multipole_input: &mut MultipoleInputScratch,
 ) -> (f64, f64) {
@@ -3647,20 +3700,12 @@ fn compute_gfn2_multipole_energies(
     let Some(inputs) = multipole_input.prepare(wfn, nat, ispin) else {
         return (0.0, 0.0);
     };
-    let owned_model;
-    let model = if let Some(model) = model {
-        model
-    } else {
-        owned_model = match Multipole::from_gfn2(structure, cn) {
-            Ok(model) => model,
-            Err(err) => {
-                if std::env::var("CTB_DEBUG_ENERGY").is_ok() {
-                    eprintln!("  [multipole] failed to build tblite matrices for energy: {err}");
-                }
-                return (0.0, 0.0);
-            }
-        };
-        &owned_model
+
+    // Use cached model - no fallback construction to avoid duplicate work.
+    // The multipole model should be built once per SCF iteration and cached
+    // in ScfScratch::multipole.
+    let Some(model) = model else {
+        return (0.0, 0.0);
     };
 
     let (e_aes, e_axc) = model.energy_terms(
@@ -3785,6 +3830,11 @@ fn update_scc_potential_for_fock(
 ) -> Result<()> {
     scratch.ensure_scc_potential(structure, basis, wfn.nspin.max(1));
     let potential = &mut scratch.scc_potential;
+    // Prefer scratch multipole cache (GFN2), fallback to runtime multipole
+    let multipole = scratch
+        .multipole
+        .as_ref()
+        .or_else(|| runtime.and_then(|shared| shared.multipole));
     build_scc_potential_with_coulomb(
         hamiltonian,
         wfn,
@@ -3795,7 +3845,7 @@ fn update_scc_potential_for_fock(
         spin_polarization,
         cn,
         runtime.and_then(|shared| shared.third_order),
-        runtime.and_then(|shared| shared.multipole),
+        multipole,
         potential,
         &mut scratch.multipole_input,
     )?;

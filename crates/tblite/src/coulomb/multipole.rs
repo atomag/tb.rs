@@ -103,9 +103,26 @@ mod tblite_impl {
         pub amat_sd: Array3<f64>,
         pub amat_dd: Array4<f64>,
         pub amat_sq: Array3<f64>,
+        /// Hash of coordination numbers used to build this multipole.
+        /// Used to detect when matrices need to be rebuilt.
+        pub cn_hash: u64,
     }
 
     impl Multipole {
+        /// Compute a hash of the CN values for change detection.
+        fn compute_cn_hash(cn: Option<&[f64]>) -> u64 {
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+
+            let mut hasher = DefaultHasher::new();
+            if let Some(cn_vals) = cn {
+                for &v in cn_vals {
+                    v.to_bits().hash(&mut hasher);
+                }
+            }
+            hasher.finish()
+        }
+
         /// Build GFN2 multipole matrices for a structure and optional CN values.
         ///
         /// If `cn` is `None`, the GFN2 reference valence CN is used per element.
@@ -160,6 +177,8 @@ mod tblite_impl {
                 );
             }
 
+            let cn_hash = Self::compute_cn_hash(cn);
+
             if std::env::var("CTB_DEBUG_MPMAT").is_ok() {
                 let mrad_norm = mrad.iter().map(|v| v * v).sum::<f64>().sqrt();
                 let sd_norm = amat_sd.iter().map(|v| v * v).sum::<f64>().sqrt();
@@ -207,6 +226,7 @@ mod tblite_impl {
                         amat_sq[[5, 0, 0]]
                     );
                 }
+                eprintln!("DBG_MPMAT_BUILT cn_hash={}", cn_hash);
             }
 
             Ok(Self {
@@ -217,7 +237,76 @@ mod tblite_impl {
                 amat_sd,
                 amat_dd,
                 amat_sq,
+                cn_hash,
             })
+        }
+
+        /// Update multipole matrices for new CN values.
+        ///
+        /// Returns `true` if matrices were rebuilt (CN changed), `false` otherwise.
+        /// This follows the Fortran pattern where `update()` builds matrices once per
+        /// iteration, and both `get_energy()` and `get_potential()` use the cached matrices.
+        pub fn update(&mut self, structure: &Structure, cn: Option<&[f64]>) -> Result<bool> {
+            let new_hash = Self::compute_cn_hash(cn);
+
+            // Check if CN changed
+            if new_hash == self.cn_hash {
+                return Ok(false); // No change, matrices are still valid
+            }
+
+            let nat = structure.natoms.min(self.mrad.len());
+
+            // Recompute mrad and dmrdcn based on new CN values
+            for iat in 0..nat {
+                let z = structure.elements[iat].atomic_number() as usize;
+                let iz = z.min(GFN2_MP_RAD.len().saturating_sub(1));
+
+                let cn_i = cn
+                    .and_then(|vals| vals.get(iat))
+                    .copied()
+                    .unwrap_or(GFN2_MP_VCN[iz]);
+                let arg = cn_i - GFN2_MP_VCN[iz] - GFN2_MP_SHIFT;
+                let t1 = (-GFN2_MP_KEXP * arg).exp();
+                let t2 = (GFN2_MP_RMAX - GFN2_MP_RAD[iz]) / (1.0 + t1);
+                self.mrad[iat] = GFN2_MP_RAD[iz] + t2;
+                self.dmrdcn[iat] = -t2 * GFN2_MP_KEXP * t1 / (1.0 + t1);
+            }
+
+            // Clear matrices in place (preserve allocations)
+            self.amat_sd.fill(0.0);
+            self.amat_dd.fill(0.0);
+            self.amat_sq.fill(0.0);
+
+            // Rebuild matrices
+            if is_periodic_3d(structure) {
+                build_multipole_matrix_3d(
+                    structure,
+                    &self.mrad,
+                    GFN2_MP_DMP3,
+                    GFN2_MP_DMP5,
+                    &mut self.amat_sd,
+                    &mut self.amat_dd,
+                    &mut self.amat_sq,
+                )?;
+            } else {
+                build_multipole_matrix_0d(
+                    structure,
+                    &self.mrad,
+                    GFN2_MP_DMP3,
+                    GFN2_MP_DMP5,
+                    &mut self.amat_sd,
+                    &mut self.amat_dd,
+                    &mut self.amat_sq,
+                );
+            }
+
+            self.cn_hash = new_hash;
+
+            if std::env::var("CTB_DEBUG_MPMAT").is_ok() {
+                eprintln!("DBG_MPMAT_REBUILT cn_hash={}", self.cn_hash);
+            }
+
+            Ok(true)
         }
 
         /// AXC contribution from on-site multipole kernels.
@@ -263,6 +352,10 @@ mod tblite_impl {
             if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
                 return 0.0;
             }
+
+            // Note: This function uses the original implementation rather than the
+            // unified kernel because it needs to reset `vd` between the sd and dd
+            // contractions to compute the energy terms correctly.
 
             // gemv(amat_sd, q, vd)
             let mut vd = Array2::zeros((3, nat));
@@ -357,13 +450,30 @@ mod tblite_impl {
                 return 0.0;
             }
 
+            // Use the unified kernel with:
+            // - amat_sd × charges: alpha = 1.0 (for vd)
+            // - amat_sd^T × dpat: alpha = 0.0 (not needed for total energy formula)
+            // - amat_dd × dpat: alpha = 0.5 (for vd, scaled by 0.5)
+            // - amat_sq × charges: alpha = 1.0 (for vq)
+            // - amat_sq^T × qpat: alpha = 0.0 (not needed for total energy formula)
             let mut vd = Array2::zeros((3, nat));
-            self.contract_sd_with_charges(charges, nat, &mut vd, 1.0);
-            self.contract_dd_with_dipoles(dpat, nat, &mut vd, 0.5);
-
             let mut vq = Array2::zeros((6, nat));
-            self.contract_sq_with_charges(charges, nat, &mut vq, 1.0);
 
+            self.compute_contractions_kernel(
+                charges,
+                dpat,
+                qpat,
+                None, // vat not needed
+                Some(&mut vd),
+                Some(&mut vq),
+                1.0,
+                0.0,
+                0.5,
+                1.0,
+                0.0,
+            );
+
+            // Compute energy from the accumulated potentials
             let mut energy = 0.0;
             for iat in 0..nat {
                 for k in 0..3 {
@@ -413,20 +523,26 @@ mod tblite_impl {
                 return;
             }
 
-            // gemv(amat_sd, q, vdp)
-            self.contract_sd_with_charges(charges, nat, vdp, 1.0);
-
-            // gemv(amat_sd, dpat, vat, trans="T")
-            self.contract_sd_trans_with_dipoles(dpat, nat, vat, 1.0);
-
-            // gemv(amat_dd, dpat, vdp)
-            self.contract_dd_with_dipoles(dpat, nat, vdp, 1.0);
-
-            // gemv(amat_sq, q, vqp)
-            self.contract_sq_with_charges(charges, nat, vqp, 1.0);
-
-            // gemv(amat_sq, qpat, vat, trans="T")
-            self.contract_sq_trans_with_quadrupoles(qpat, nat, vat, 1.0);
+            // Use the unified kernel with all alphas = 1.0 for full potential accumulation.
+            // All five contractions are computed:
+            // - amat_sd × charges -> vdp
+            // - amat_sd^T × dpat -> vat
+            // - amat_dd × dpat -> vdp
+            // - amat_sq × charges -> vqp
+            // - amat_sq^T × qpat -> vat
+            self.compute_contractions_kernel(
+                charges,
+                dpat,
+                qpat,
+                Some(vat),
+                Some(vdp),
+                Some(vqp),
+                1.0, // alpha_sd
+                1.0, // alpha_sd_trans
+                1.0, // alpha_dd
+                1.0, // alpha_sq
+                1.0, // alpha_sq_trans
+            );
 
             // Kernel potential terms.
             for iat in 0..nat {
@@ -473,62 +589,42 @@ mod tblite_impl {
                 return;
             }
 
-            for jat in 0..nat {
-                for k in 0..3 {
-                    let mut sum = 0.0;
-                    for iat in 0..nat {
-                        sum += self.amat_sd[[k, jat, iat]] * charges[iat];
-                    }
-                    potential.vdp[[k, jat, ispin]] += sum;
-                }
-            }
+            // Create temporary buffers for the kernel output
+            let mut vat_scratch = vec![0.0; nat];
+            let mut vdp_scratch = Array2::zeros((3, nat));
+            let mut vqp_scratch = Array2::zeros((6, nat));
 
+            // Use the unified kernel with all alphas = 1.0 for full potential accumulation.
+            self.compute_contractions_kernel(
+                charges,
+                dpat,
+                qpat,
+                Some(&mut vat_scratch),
+                Some(&mut vdp_scratch),
+                Some(&mut vqp_scratch),
+                1.0, // alpha_sd
+                1.0, // alpha_sd_trans
+                1.0, // alpha_dd
+                1.0, // alpha_sq
+                1.0, // alpha_sq_trans
+            );
+
+            // Copy results into potential structure
             for iat in 0..nat {
-                let mut sum = 0.0;
-                for jat in 0..nat {
-                    for k in 0..3 {
-                        sum += self.amat_sd[[k, jat, iat]] * dpat[[k, jat]];
-                    }
-                }
-                potential.vat[[iat, ispin]] += sum;
-            }
-
-            for jat in 0..nat {
+                potential.vat[[iat, ispin]] += vat_scratch[iat];
                 for k in 0..3 {
-                    let mut sum = 0.0;
-                    for iat in 0..nat {
-                        for l in 0..3 {
-                            sum += self.amat_dd[[k, jat, l, iat]] * dpat[[l, iat]];
-                        }
-                    }
-                    potential.vdp[[k, jat, ispin]] += sum;
+                    potential.vdp[[k, iat, ispin]] += vdp_scratch[[k, iat]];
                 }
-            }
-
-            for jat in 0..nat {
                 for m in 0..6 {
-                    let mut sum = 0.0;
-                    for iat in 0..nat {
-                        sum += self.amat_sq[[m, jat, iat]] * charges[iat];
-                    }
                     potential.vqp[[
                         crate::coulomb::multipole::FORTRAN_TO_INTERNAL_QPAT_INDEX[m],
-                        jat,
+                        iat,
                         ispin,
-                    ]] += sum;
+                    ]] += vqp_scratch[[m, iat]];
                 }
             }
 
-            for iat in 0..nat {
-                let mut sum = 0.0;
-                for jat in 0..nat {
-                    for m in 0..6 {
-                        sum += self.amat_sq[[m, jat, iat]] * qpat[[m, jat]];
-                    }
-                }
-                potential.vat[[iat, ispin]] += sum;
-            }
-
+            // Kernel potential terms.
             for iat in 0..nat {
                 let kd = 2.0 * self.dkernel[iat];
                 potential.vdp[[0, iat, ispin]] += kd * dpat[[0, iat]];
@@ -1018,6 +1114,145 @@ mod tblite_impl {
                     }
                 }
                 out_vat[iat] += alpha * sum;
+            }
+        }
+
+        /// Core kernel for multipole matrix contractions.
+        ///
+        /// Computes the five fundamental contractions:
+        /// 1. vdp += alpha_sd * amat_sd × charges     (dipole potential from charges)
+        /// 2. vat += alpha_sd_trans * amat_sd^T × dpat  (charge potential from dipoles)
+        /// 3. vdp += alpha_dd * amat_dd × dpat      (dipole potential from dipoles)
+        /// 4. vqp += alpha_sq * amat_sq × charges   (quadrupole potential from charges)
+        /// 5. vat += alpha_sq_trans * amat_sq^T × qpat  (charge potential from quadrupoles)
+        ///
+        /// The scaling factors allow the same kernel to be used for both energy
+        /// calculations (which use 0.5 and 1.0 factors) and potential accumulation
+        /// (which use 1.0 factors).
+        ///
+        /// Returns the energy contributions (e01, e11, e02) if vdp and vqp outputs
+        /// are provided. These can be combined as: 0.5*e01 + e11 + 0.5*e02
+        fn compute_contractions_kernel(
+            &self,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+            mut vat: Option<&mut [f64]>,
+            mut vdp: Option<&mut Array2<f64>>,
+            mut vqp: Option<&mut Array2<f64>>,
+            alpha_sd: f64,
+            alpha_sd_trans: f64,
+            alpha_dd: f64,
+            alpha_sq: f64,
+            alpha_sq_trans: f64,
+        ) -> Option<(f64, f64, f64)> {
+            let nat = charges.len().min(self.amat_sd.shape()[1]);
+            if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
+                return Some((0.0, 0.0, 0.0));
+            }
+
+            // Validate output buffers if provided
+            if let Some(ref v) = vat {
+                if v.len() < nat {
+                    return None;
+                }
+            }
+            if let Some(ref v) = vdp {
+                if v.nrows() < 3 || v.ncols() < nat {
+                    return None;
+                }
+            }
+            if let Some(ref v) = vqp {
+                if v.nrows() < 6 || v.ncols() < nat {
+                    return None;
+                }
+            }
+
+            // Contraction 1: amat_sd × charges -> vdp (dipole potential from charges)
+            if alpha_sd != 0.0 {
+                if let Some(ref mut out_vdp) = vdp {
+                    self.contract_sd_with_charges(charges, nat, out_vdp, alpha_sd);
+                }
+            }
+
+            // Contraction 2: amat_sd^T × dpat -> vat (charge potential from dipoles)
+            if alpha_sd_trans != 0.0 {
+                if let Some(ref mut out_vat) = vat {
+                    self.contract_sd_trans_with_dipoles(dpat, nat, out_vat, alpha_sd_trans);
+                }
+            }
+
+            // Contraction 3: amat_dd × dpat -> vdp (dipole potential from dipoles)
+            if alpha_dd != 0.0 {
+                if let Some(ref mut out_vdp) = vdp {
+                    self.contract_dd_with_dipoles(dpat, nat, out_vdp, alpha_dd);
+                }
+            }
+
+            // Contraction 4: amat_sq × charges -> vqp (quadrupole potential from charges)
+            if alpha_sq != 0.0 {
+                if let Some(ref mut out_vqp) = vqp {
+                    self.contract_sq_with_charges(charges, nat, out_vqp, alpha_sq);
+                }
+            }
+
+            // Contraction 5: amat_sq^T × qpat -> vat (charge potential from quadrupoles)
+            if alpha_sq_trans != 0.0 {
+                if let Some(ref mut out_vat) = vat {
+                    self.contract_sq_trans_with_quadrupoles(qpat, nat, out_vat, alpha_sq_trans);
+                }
+            }
+
+            // Compute energy contributions if outputs were provided
+            // We use take() to avoid borrowing issues
+            let vdp_taken = vdp.take();
+            let vqp_taken = vqp.take();
+
+            if let (Some(vdp_ref), Some(vqp_ref)) = (vdp_taken, vqp_taken) {
+                // e01 = sum_iat [mur[iat] * charges[iat] + d_dot_vd]
+                // where mur comes from amat_sd^T × dpat and d_dot_vd from dpat · (amat_sd × charges)
+                // For the kernel, we compute the total from the accumulated potentials
+                let mut e01 = 0.0;
+                for iat in 0..nat {
+                    let mut d_dot_vd = 0.0;
+                    for k in 0..3 {
+                        d_dot_vd += dpat[[k, iat]] * vdp_ref[[k, iat]];
+                    }
+                    // Add the transposed contribution if vat was computed
+                    if let Some(ref v) = vat {
+                        e01 += v[iat] * charges[iat] + d_dot_vd;
+                    } else {
+                        e01 += d_dot_vd;
+                    }
+                }
+
+                // e11 = sum of dpat · (amat_dd × dpat)
+                let mut e11 = 0.0;
+                for iat in 0..nat {
+                    for k in 0..3 {
+                        e11 += dpat[[k, iat]] * vdp_ref[[k, iat]];
+                    }
+                }
+
+                // e02 = sum_iat [t1[iat] * charges[iat] + q_dot_vq]
+                // where t1 comes from amat_sq^T × qpat and q_dot_vq from qpat · (amat_sq × charges)
+                let mut e02 = 0.0;
+                for iat in 0..nat {
+                    let mut q_dot_vq = 0.0;
+                    for m in 0..6 {
+                        q_dot_vq += qpat[[m, iat]] * vqp_ref[[m, iat]];
+                    }
+                    // Add the transposed contribution if vat was computed
+                    if let Some(ref v) = vat {
+                        e02 += v[iat] * charges[iat] + q_dot_vq;
+                    } else {
+                        e02 += q_dot_vq;
+                    }
+                }
+
+                Some((e01, e11, e02))
+            } else {
+                None
             }
         }
     }
@@ -1801,6 +2036,7 @@ mod tblite_impl {
                 amat_sd: Array3::zeros((3, nat, nat)),
                 amat_dd: Array4::zeros((3, nat, 3, nat)),
                 amat_sq: Array3::zeros((6, nat, nat)),
+                cn_hash: 0,
             }
         }
 
@@ -2013,6 +2249,135 @@ mod tblite_impl {
                 e_aes + e_axc,
                 e_total,
                 (e_aes + e_axc) - e_total
+            );
+        }
+
+        #[test]
+        fn test_unified_kernel_matches_individual_methods() {
+            let structure = Structure::new(
+                vec![Element::Titanium, Element::Oxygen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
+            )
+            .unwrap();
+            let model = Multipole::from_gfn2(&structure, None).unwrap();
+
+            let charges = vec![0.35, -0.27];
+            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                .unwrap();
+            // Fortran order (xx, xy, yy, xz, yz, zz)
+            let qpat = Array2::from_shape_vec(
+                (6, 2),
+                vec![
+                    0.21, -0.16, 0.04, 0.03, -0.02, 0.11, -0.09, 0.06, -0.05, 0.08, 0.07, -0.13,
+                ],
+            )
+            .unwrap();
+
+            // Test kernel with different alpha combinations
+            let nat = 2;
+
+            // Test 1: All alphas = 1.0 should match accumulate_potential output
+            let mut vat_kernel = vec![0.0; nat];
+            let mut vdp_kernel = Array2::zeros((3, nat));
+            let mut vqp_kernel = Array2::zeros((6, nat));
+
+            model.compute_contractions_kernel(
+                &charges,
+                &dpat,
+                &qpat,
+                Some(&mut vat_kernel),
+                Some(&mut vdp_kernel),
+                Some(&mut vqp_kernel),
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+            );
+
+            let mut vat_ref = vec![0.0; nat];
+            let mut vdp_ref = Array2::zeros((3, nat));
+            let mut vqp_ref = Array2::zeros((6, nat));
+
+            // Compute using individual helper methods
+            model.contract_sd_with_charges(&charges, nat, &mut vdp_ref, 1.0);
+            model.contract_sd_trans_with_dipoles(&dpat, nat, &mut vat_ref, 1.0);
+            model.contract_dd_with_dipoles(&dpat, nat, &mut vdp_ref, 1.0);
+            model.contract_sq_with_charges(&charges, nat, &mut vqp_ref, 1.0);
+            model.contract_sq_trans_with_quadrupoles(&qpat, nat, &mut vat_ref, 1.0);
+
+            for iat in 0..nat {
+                assert!(
+                    (vat_kernel[iat] - vat_ref[iat]).abs() < 1.0e-12,
+                    "vat mismatch at iat={}: kernel={} ref={}",
+                    iat,
+                    vat_kernel[iat],
+                    vat_ref[iat]
+                );
+                for k in 0..3 {
+                    assert!(
+                        (vdp_kernel[[k, iat]] - vdp_ref[[k, iat]]).abs() < 1.0e-12,
+                        "vdp mismatch at k={}, iat={}: kernel={} ref={}",
+                        k,
+                        iat,
+                        vdp_kernel[[k, iat]],
+                        vdp_ref[[k, iat]]
+                    );
+                }
+                for m in 0..6 {
+                    assert!(
+                        (vqp_kernel[[m, iat]] - vqp_ref[[m, iat]]).abs() < 1.0e-12,
+                        "vqp mismatch at m={}, iat={}: kernel={} ref={}",
+                        m,
+                        iat,
+                        vqp_kernel[[m, iat]],
+                        vqp_ref[[m, iat]]
+                    );
+                }
+            }
+
+            // Test 2: Verify kernel with energy_total_fortran alphas produces
+            // consistent energy (kernel accumulates, energy_total_fortran uses combined potential)
+            let mut vat_scratch = vec![0.0; nat];
+            let mut vd = Array2::zeros((3, nat));
+            let mut vq = Array2::zeros((6, nat));
+
+            model.compute_contractions_kernel(
+                &charges,
+                &dpat,
+                &qpat,
+                None, // vat not needed for energy_total formula
+                Some(&mut vd),
+                Some(&mut vq),
+                1.0, // alpha_sd
+                0.0, // alpha_sd_trans (not needed for energy_total)
+                0.5, // alpha_dd
+                1.0, // alpha_sq
+                0.0, // alpha_sq_trans (not needed for energy_total)
+            );
+
+            // Compute energy from the accumulated potentials (same as energy_total_fortran does)
+            let mut kernel_energy = 0.0;
+            for iat in 0..nat {
+                for k in 0..3 {
+                    kernel_energy += dpat[[k, iat]] * vd[[k, iat]];
+                }
+                for m in 0..6 {
+                    kernel_energy += qpat[[m, iat]] * vq[[m, iat]];
+                }
+            }
+
+            // Compare against energy_total_fortran (without the kernel term)
+            let e_total = model.energy_total_fortran(&charges, &dpat, &qpat);
+            let e_axc = model.energy_axc(&dpat, &qpat);
+            let e_total_without_kernel = e_total - e_axc;
+
+            assert!(
+                (kernel_energy - e_total_without_kernel).abs() < 1.0e-12,
+                "kernel_energy={} e_total_without_kernel={} diff={}",
+                kernel_energy,
+                e_total_without_kernel,
+                kernel_energy - e_total_without_kernel
             );
         }
     }
