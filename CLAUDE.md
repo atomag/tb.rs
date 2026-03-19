@@ -15,6 +15,21 @@ Simplifications are **strictly forbidden** and will be reverted. Any change that
 
 **is automatically rejected** unless documented as a performance enhancement that preserves numerical accuracy.
 
+### CRITICAL: No "Just Use LAPACK" Suggestions
+
+**DO NOT** suggest using external LAPACK libraries (e.g., Intel MKL, OpenBLAS, netlib) as a solution to performance problems. When LAPACK routines are slow or missing:
+
+1. **Translate the Fortran LAPACK implementation to Rust** - The project maintains pure Rust implementations of required LAPACK routines
+2. **Optimize the existing Rust implementation** - Profile and improve the translated code
+3. **Consider algorithmic improvements** - Better cache usage, loop reordering, vectorization
+
+This policy ensures:
+- **Numerical parity** with the Fortran reference
+- **Portability** without external library dependencies
+- **Debuggability** with line-by-line correspondence to Fortran
+
+External LAPACK bindings are **not acceptable** unless explicitly requested by the user.
+
 See: `todo.txt` SECTION 0 for current simplifications that MUST be fixed.
 
 ## Project Structure

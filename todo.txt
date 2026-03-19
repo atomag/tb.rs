@@ -1,546 +1,261 @@
-# tblite Rust Translation - TODO Checklist
-# Updated: 2026-02-28
-# Status: Active Development
-# Format: [ ] = Not started, [~] = In progress, [x] = Completed
-# IMPORTANT: NO SIMPLIFICATIONS ALLOWED - All algorithms must match Fortran reference
+# Optimization TODO List
+
+## SECTION 0: CRITICAL - Simplifications That MUST Be Fixed
+
+These items represent known numerical simplifications that violate the "no simplifications" policy.
+They must be fixed to achieve parity with the Fortran reference.
+
+*(Add known simplifications here as they are identified)*
 
 ================================================================================
-SECTION 0: CRITICAL ALGORITHMIC SIMPLIFICATIONS (BROKEN ACCURACY)
-================================================================================
-## WARNING: These simplifications BREAK numerical accuracy and MUST be fixed
-## Reference: docs/simplification_audit.md (to be created with full analysis)
 
-## [SIMPL-1] D4 Dispersion - Charge-Dependence Missing (CRITICAL) ✅ COMPLETED
-- [x] `crates/tblite/src/disp/d4.rs`
-- [x] IMPLEMENTED: `update()` method that calculates coordination numbers with derivatives
-- [x] IMPLEMENTED: `get_coordination_number_with_derivatives()` calling `dftd4::ncoord::get_coordination_number`
-- [x] IMPLEMENTED: Cache stores `cn`, `dcndr` (3xnatxnat), `dcndL` (3x3xnat)
-- [x] IMPLEMENTED: `get_dispersion_matrix()` for 4D matrix [mref, nat, mref, nat]
-- [x] IMPLEMENTED: `get_energy()` with self-consistent calculation: E = 0.5 * gwvec^T * dispmat * gwvec
-- [x] IMPLEMENTED: `get_gradient()` with CN derivative chain rule: dE/dr = sum_ij dedcn[i] * dcndr[i,j]
-- [x] IMPLEMENTED: `get_potential()` for charge-dependent potential shift
-- [x] IMPLEMENTED: `get_dispersion2_gradient()` for pairwise gradient
-- [x] Fortran reference: `tblite/disp/d4.f90::weight_references`, `get_dispersion_matrix`, `get_energy`, `get_gradient`
-- [x] Status: **COMPLETED** - Full charge-dependent self-consistent D4 algorithm implemented
+## SECTION 1: HIGH PRIORITY - Major Performance Wins
 
-## [SIMPL-2] Coulomb Interactions - Ewald and Hubbard Simplified (CRITICAL) ✅ COMPLETED
-- [x] `crates/tblite/src/coulomb/effective.rs`
-- [x] `crates/tblite/src/coulomb/ewald.rs`
-- [x] `crates/tblite/src/wignerseitz.rs`
-- [x] IMPLEMENTED: Full Ewald summation with real/reciprocal space splitting
-- [x] IMPLEMENTED: 4D Hubbard parameter array (`hubbard: Option<Array4<Real>>`)
-- [x] IMPLEMENTED: Multiple averaging functions (harmonic, arithmetic, geometric)
-- [x] IMPLEMENTED: Long-range cutoff (`rcut = 10.0_wp`)
-- [x] IMPLEMENTED: Wigner-Seitz cell support
-- [x] IMPLEMENTED: Reciprocal space contributions with structure factor
-- [x] Fortran references: `tblite/coulomb/ewald.f90`, `tblite/coulomb/charge/effective.f90`
-- [x] Status: **COMPLETED** - Periodic systems now work correctly
+### 1.1 Fuse Overlap/Dipole/Quadrupole into Single Path (CRITICAL)
 
-## [SIMPL-3] Multipole Treatment - CN-Dependence Missing (HIGH) ✅ COMPLETED
-- [x] `crates/tblite/src/coulomb/multipole.rs`
-- [x] IMPLEMENTED: Two damping parameters (`kdmp3` for 1/r², `kdmp5` for 1/r³)
-- [x] IMPLEMENTED: On-site kernels (`dkernel` for dipole XC, `qkernel` for quadrupole XC)
-- [x] IMPLEMENTED: CN-dependent radii (`rad(:)` based on coordination numbers)
-- [x] IMPLEMENTED: Valence CN tracking (`valence_cn(:)`)
-- [x] IMPLEMENTED: AES/AXC separation (anisotropic electrostatics vs exchange-correlation)
-- [x] Fortran reference: `tblite/coulomb/multipole.f90::damped_multipole`
-- [x] Status: **COMPLETED** - Full CN-dependent multipole damping with on-site kernels
+**Location:**
+- `crates/tblite/src/integral/multipole.rs:497-513` - `compute_multipole()`
+- `crates/tblite/src/scf/iterator.rs:2273-2283` - `build_integral_bundle_for_structure()`
 
-## [SIMPL-4] Periodic System Support - Complete Missing (CRITICAL) ✅ COMPLETED (Part of SIMPL-2)
-- [x] Ewald summation (`crates/tblite/src/coulomb/ewald.rs`)
-- [x] Wigner-Seitz cell (`crates/tblite/src/wignerseitz.rs` - direct translation)
-- [x] Proper lattice point generation with translation tracking (`crates/tblite/src/cutoff.rs`)
-- [x] Fortran references: `tblite/cutoff.f90::get_lattice_points`, `tblite/wignerseitz.f90`
-- [x] Status: **COMPLETED** - Crystals and periodic boundary conditions now work correctly
+**Problem:**
+The code already contains `multipole_cgto_into()` at line 115 which computes overlap, dipole,
+and quadrupole together in ONE primitive-pair traversal. However, `compute_multipole()` ignores
+this and calls three separate builders:
+  - `overlap::compute_overlap()`
+  - `dipole::compute_dipole()`
+  - `quadrupole::compute_quadrupole()`
 
-## [SIMPL-5] Hamiltonian Assembly - Potential Distance Formula (MEDIUM) ✅ COMPLETED
-- [x] `crates/tblite/src/xtb/h0.rs`
-- [x] IMPLEMENTED: Correct distance formula: `rr = r / (rad_i + rad_j)`
-- [x] IMPLEMENTED: Correct `shpoly = (1 + shpoly_i * rr) * (1 + shpoly_j * rr)` formula
-- [x] Fortran reference: `tblite/xtb/h0.f90::get_hamiltonian`
-- [x] Status: **COMPLETED** - Off-diagonal scaling now accurate
+This pays for shell-pair walk, primitive-pair setup, Cartesian recurrence setup,
+and spherical transforms THREE TIMES.
 
-## [SIMPL-6] Adjacency List - Translation Tracking Missing (LOW-MEDIUM) ✅ COMPLETED
-- [x] `crates/tblite/src/adjlist.rs`
-- [x] IMPLEMENTED: Translation tracking (`nltr` for periodic image indices)
-- [x] IMPLEMENTED: Offset arrays (`inl` for efficient indexing)
-- [x] IMPLEMENTED: Flattened neighbor indices (`nlat`)
-- [x] IMPLEMENTED: `neighbor_tr` for per-neighbor translation tracking
-- [x] IMPLEMENTED: `build_index_arrays_periodic()` with full translation tracking
-- [x] Fortran reference: `tblite/adjlist.f90` (with `nlat`, `nltr`, `inl` arrays)
-- [x] Status: **COMPLETED** - Full adjacency list with translation tracking
+**Action:**
+- Refactor `compute_multipole()` to actually use `multipole_cgto_into()`
+- Update `build_integral_bundle_for_structure()` to use the fused path
+- Keep separate builders for places that genuinely need just one tensor
 
-================================================================================
-SECTION 1: CRITICAL ISSUES (Break Functionality)
-================================================================================
+**Estimated Impact:** 2-3x speedup for integral computation phase
 
-## [CRITICAL-1] D4 Dispersion Returns 0.0
-- [x] `crates/tblite/src/disp/d4.rs`
-- [x] D4 energy, gradients, and potentials now delegate to the dftd4 backend.
+--------------------------------------------------------------------------------
 
-## [CRITICAL-2] Gradients Not Implemented
-- [x] `crates/tblite/src/xtb/singlepoint.rs`
-- [x] Gradient path now adds repulsion, dispersion, and optional halogen contributions.
+### 1.2 Eliminate Quadrupole's Redundant moment_3d Calls
 
-## [CRITICAL-3] File I/O
-- [x] `crates/mctc/src/io/read.rs`
-- [x] XYZ and Turbomole `$coord` parsers implemented with `read_structure` and `read_structure_from_str`.
-- [x] Remaining format parsers in `FileType` are now implemented (`Gaussian`, `PDB`, `CIF`, `POSCAR`, `SDF`, `QCSchema`).
-- [x] `crates/mctc/src/io/mod.rs` re-exports all readers and `read.rs` tests cover dispatch + unsupported extension.
+**Location:**
+- `crates/tblite/src/integral/quadrupole.rs:56-150` - `quadrupole_cgto()`
 
-================================================================================
-SECTION 2: MEDIUM PRIORITY (Accuracy / Feature Coverage)
-================================================================================
+**Problem:**
+For each Cartesian AO pair, the code calls `moment_3d()` TEN separate times:
+  - S, x, y, z, xx, yy, zz, xy, xz, yz
 
-## [MEDIUM-1] Halogen correction integration
-- [x] `crates/tblite/src/xtb/calculator.rs`
-- [x] `halogen = None` means halogen term is still disabled by default in XTB energy/gradient assembly.
-- [x] Add `HalogenCorrection::new(...)` wiring for GFN2 and GFN1/IPEA1 parameter paths.
+Compare to `multipole_cgto_into()` which computes per-axis moment ladders ONCE:
+  - m0, m1, m2 (for each axis)
+  - Then synthesizes all components algebraically
 
-## [MEDIUM-2] GFN1 repulsion parity
-- [x] `crates/tblite/src/xtb/calculator.rs`, `crates/tblite/src/repulsion`
-- [x] GFN1 still uses GFN2 repulsion parameters.
+This is duplicated work even inside one function call.
 
-## [MEDIUM-3] Higher angular momentum and transform fallbacks
-- [x] `crates/tblite/src/integral/overlap.rs`
-- [x] `crates/tblite/src/integral/kinetic.rs`
-- [x] `crates/tblite/src/integral/nuclear.rs`
-- [x] Call sites expose explicit fallbacks/approximations for f/g angular momentum and cartesian-to-spherical cases.
+**Action:**
+- Replace 10 `moment_3d()` calls with the `m0/m1/m2` construction from `multipole_cgto_into()`
+- Share the traceless Cartesian projection helper (appears in `quadrupole.rs`, `multipole.rs`, `multipole_grad.rs`)
 
-## [MEDIUM-4] Halogen periodic images
-- [x] `crates/tblite/src/classical/halogen.rs`
-- [x] PBC/lattice image handling for halogen interactions now uses minimum-image lattice generation.
+**Estimated Impact:** 2-3x speedup for quadrupole integrals
+
+--------------------------------------------------------------------------------
+
+### 1.3 Factor Common Primitive-Pair Setup
+
+**Location:**
+- `crates/tblite/src/integral/overlap.rs`
+- `crates/tblite/src/integral/dipole.rs`
+- `crates/tblite/src/integral/quadrupole.rs`
+- `crates/tblite/src/integral/kinetic.rs`
+- `crates/tblite/src/integral/multipole.rs`
+
+**Problem:**
+All five integral kernels repeat the SAME expensive setup:
+```rust
+let eab = cgto_i.exponents[ip] + cgto_j.exponents[jp];
+let oab = 1.0 / eab;
+let est = cgto_i.exponents[ip] * cgto_j.exponents[jp] * r2 * oab;
+// cutoff check
+let pre = (-est).exp() * SQRT_PI3 * oab.sqrt().powi(3);
+// rpi, rpj computation
+// s1d[] = overlap_1d(...)
+// Cartesian index lookup through LX, LMAP
+```
+
+This is duplicated source code AND duplicated FP work when several tensors
+are needed for the same shell pair.
+
+**Action:**
+- Introduce `PrimitivePairContext` struct holding precomputed values
+- Introduce generic `for_each_shell_pair` / `for_each_primitive_pair` iterators
+- Let each operator kernel consume the same precomputed context
+
+**Estimated Impact:** Significant code deduplication + 10-20% integral speedup
 
 ================================================================================
-SECTION 3: APP WORKFLOWS
-================================================================================
 
-## [APP-1] CLI Workflows
-- [x] `app/src/main.rs`
-- [x] Single-point (`Energy`) workflow implemented (method selection, charge/unpaired, accuracy, output).
-- [x] Optimization (`Optimize`) workflow implemented with finite-difference gradient descent loop.
-- [x] Frequency (`Frequencies`) workflow implemented with finite-difference Hessian and matrix dump support.
-- [x] Molecular dynamics (`Dynamics`) workflow implemented with simple velocity Verlet integration and trajectory output.
+## SECTION 2: MEDIUM PRIORITY - Solid Improvements
 
-================================================================================
-SECTION 4: LOW PRIORITY (Completeness)
-================================================================================
+### 2.1 Fuse Coulomb Pair Sweeps
 
-## [LOW-1] Input writer coverage
-- [x] `crates/mctc/src/io/`
-- [x] Add writers (XYZ/POSCAR/etc.) to mirror parser capability.
-- [x] Added parser parity writers: XYZ, Turbomole, Gaussian, PDB, CIF, POSCAR, SDF, QCSchema, plus dispatch helpers.
-- [x] Added write/read roundtrip tests for each supported format and auto-detection fallback.
+**Location:**
+- `crates/tblite/src/coulomb/charge.rs:98-200+` - `energy()`, `potential()`, `gradient()`, `calculate_sigma()`
+- `crates/tblite/src/coulomb/effective.rs:257-276` - periodic sigma from gradient
 
-## [LOW-2] Tests for I/O and integral edge paths
-- [x] Add tests for `read_structure` auto extension detection and unsupported extension errors.
-- [x] Add targeted tests for higher-angular-momentum integral branches.
+**Problem:**
+Four separate methods each traverse atom pairs independently:
+  - `energy()` - computes r_ij, gamma(r)
+  - `potential()` - recomputes r_ij, gamma(r)
+  - `gradient()` - recomputes r_ij, gamma(r), dgamma/dr
+  - `calculate_sigma()` - another full pass
 
-================================================================================
-SECTION 5: UNTRANSLATED / UNIMPLEMENTED MODULES
-================================================================================
+Each recomputes distances and damped kernels.
 
-## [UNTRANSLATED-1] CEH, C API, LAPACK wrappers, BLAS wrappers, fit, external
-- [x] `crates/tblite/src/ceh/`
-- [x] `crates/tblite/src/api/`
-- [x] `crates/tblite/src/lapack/`
-- [x] `crates/tblite/src/blas.rs` (delegates to `algebra::blas`)
-- [x] `crates/tblite/src/fit/`
-- [x] `crates/tblite/src/external/`
+**Action:**
+- Create one pair kernel that can accumulate any subset of {E, V, grad E, sigma} in one sweep
+- Expose combined "forces + virial" path for Ewald case
+- Use when multiple observables needed from same charge state
 
-## [LOW-3] Algebra backend targets
-- [x] Add `crates/algebra/src/blas.rs` and `crates/algebra/src/lapack.rs`.
-- [x] Route `tblite` matrix ops (`lapack.rs`, `scf::mixer`, `scf::solver`) through `crates/algebra`.
-- [x] Route `dftd4` charge solve (`charges.rs`) through `algebra::lapack::solve_linear`.
+**Estimated Impact:** 2-4x speedup when energy+gradient+virial all needed
 
-## [LOW-4] BLAS/LAPACK routine coverage
-- [x] Add BLAS parity (`symv`, `trsm`) in `crates/algebra/src/blas.rs` and `crates/tblite/src/blas.rs`.
-- [x] Add LAPACK parity (`getrf`, `getri`, `getrs`) in `crates/algebra/src/lapack.rs` and `crates/tblite/src/lapack/mod.rs`.
-- [x] Update translation trackers and close the example import compatibility (`crates/tblite/examples/simple_calc.rs`).
+--------------------------------------------------------------------------------
 
-================================================================================
-SECTION 6: GFN2 THEORY TRANSLATION GAPS (NOT COMPLETED)
-================================================================================
+### 2.2 Cache Translation/Adjacency Lists by Cutoff
 
-## [GFN2-GAP-1] Replace simplified SCF exchange with Fortran-equivalent term
-- [x] `crates/tblite/src/scf/iterator.rs`
-- [x] Removed `K ≈ -kappa * P` approximation; translated to overlap-weighted potential insertion path aligned with Fortran SCC assembly flow.
-- [x] Regression coverage present for H2, H2O, CH4 paths.
+**Location:**
+- `crates/tblite/src/integral/overlap.rs`
+- `crates/tblite/src/integral/dipole.rs`
+- `crates/tblite/src/integral/quadrupole.rs`
+- `crates/tblite/src/xtb/h0.rs`
+- `crates/tblite/src/ncoord/gfn1.rs`
+- `crates/tblite/src/ncoord/gfn2.rs`
+- `crates/tblite/src/disp/d4.rs`
+- `crates/tblite/src/scf/shell_coulomb.rs`
+- `crates/tblite/src/wignerseitz.rs`
 
-## [GFN2-GAP-2] Complete nuclear attraction integral recurrence
-- [x] `crates/tblite/src/integral/nuclear.rs`
-- [x] Replaced approximation path with recurrence-based Hermite Coulomb evaluation.
-- [x] Added recurrence/symmetry/closed-form integral-level tests.
+**Problem:**
+`get_lattice_points_cutoff()` or local wrappers called from 12+ locations.
+Translation set depends ONLY on: (lattice, periodic flags, cutoff).
+Currently regenerated per-module even when cutoff matches.
 
-## [GFN2-GAP-3] Replace simplified dipole integrals implementation
-- [x] `crates/tblite/src/integral/dipole.rs`
-- [x] Replaced simplified dipole-like evaluation with translated Cartesian-moment + transform formulation.
-- [x] Added symmetry and finite-difference numeric regression tests.
+**Action:**
+- Add geometry cache keyed by cutoff
+- Cache translations once per geometry per cutoff value
+- Reuse cached translations in integrals, H0, CN, D4
+- Where cutoff matches exactly, reuse adjacency list too
 
-## [GFN2-GAP-4] Eliminate overlap-SPD failure path in calculator/scf
-- [x] `crates/tblite/src/xtb/calculator.rs`
-- [x] `crates/tblite/src/scf/solver.rs`
-- [x] Added robust generalized-eigen overlap handling path and regularization fallback.
-- [x] Tightened baseline calculator test to require successful convergence (no tolerated SPD error branch).
+**Estimated Impact:** Moderate for periodic systems, especially large cells
 
-================================================================================
-SECTION 7: REMAINING FAITHFUL-TRANSLATION GAPS
-================================================================================
+--------------------------------------------------------------------------------
 
-## [FAITHFUL-1] Remove fallback CGTO adapters and enforce exact shell/type mapping
-- [x] `crates/tblite/src/scf/iterator.rs`
-- [x] `crates/tblite/src/integral/multipole.rs`
-- [x] Replaced `fallback_cgto`/`unwrap_or(...)` adapter behavior with strict Fortran-equivalent shell/type resolution.
-- [x] Added tests that fail on missing shell/type mapping instead of silently substituting defaults.
+### 2.3 Optimize MRRR Algorithm (dstemr.rs)
 
-## [FAITHFUL-2] SCF info path: include dipole reporting instead of skipping it
-- [x] `crates/tblite/src/scf/iterator.rs`
-- [x] Removed “without dipole for now” behavior and wired dipole reporting consistent with Fortran SCF information flow.
-- [x] Added regression checks for dipole values in SCF info output.
+**Location:**
+- `crates/dftd4/src/dstemr.rs` (and related LAPACK routines)
 
-## [FAITHFUL-3] Extend integral transform support beyond current g-function hard stop
-- [x] `crates/tblite/src/integral/overlap.rs`
-- [x] Replaced raw high-moment panic path with explicit supported-range parity semantics aligned to source constraints.
-- [x] Added tests covering highest supported angular momentum and failure semantics parity.
+**Problem:**
+Key subroutines for eigenvalue/eigenvector computation:
+  - `dlarrc` (Sturm count) - bisection for eigenvalue counting
+  - `dlarrd` - eigenvalue computation
+  - `dlarrv` - eigenvector computation (if present)
 
-## [FAITHFUL-4] Wavefunction module parity with Fortran file split
-- [x] Fortran refs: `tblite/src/tblite/wavefunction/{guess,restart,spin,mulliken}.f90`
-- [x] Rust targets: `crates/tblite/src/wavefunction/` and `crates/tblite/src/scf/iterator.rs`
-- [x] Added explicit mapping notes for each Fortran routine and consolidated Rust location.
-- [x] Added routine-level tests for guess/spin/mulliken behavior parity and restart-path compatibility checks.
+These are critical path for diagonalization-heavy workloads.
 
-## [FAITHFUL-5] SCF module parity with Fortran diag/mixer structure
-- [x] Fortran refs: `tblite/src/tblite/scf/{diag,iterator,mixer/*,solver}.f90`
-- [x] Rust targets: `crates/tblite/src/scf/{solver,mixer,iterator}.rs`
-- [x] Closed practical logic mismatches introduced by consolidation and documented parity behavior in tests.
-- [x] Added focused parity tests for solver+mixer behavior against Fortran-style workflows.
+**Action:**
+- Profile MRRR algorithm usage
+- Optimize `dlarrc` Sturm count bisection
+- Optimize `dlarrd` eigenvalue computation
+- Optimize `dlarrv` eigenvector computation
 
-## [FAITHFUL-6] xTB Coulomb wiring parity
-- [x] Fortran ref: `tblite/src/tblite/xtb/coulomb.f90`
-- [x] Rust targets: `crates/tblite/src/coulomb/` and `crates/tblite/src/xtb/`
-- [x] Verified and closed key gaps where Coulomb logic is distributed vs dedicated module in Fortran.
-- [x] Removed temporary cross-method reuse markers (GFN1/IPEA1 no longer use GFN2 constructor path).
+**Estimated Impact:** Significant for large systems where diagonalization dominates
+
+--------------------------------------------------------------------------------
+
+### 2.4 Reduce Memory Allocations in SCF
+
+**Problem:**
+- Workspace arrays reallocated each SCF iteration
+- Temporary vectors created for packing/unpacking
+- No pre-allocation strategy
+
+**Action:**
+- Reuse workspace arrays across SCF iterations
+- Pre-allocate all required memory before SCF loop
+- Consider arena allocators or object pools for temporary structures
+
+**Estimated Impact:** 10-20% SCF speedup, reduced GC pressure
 
 ================================================================================
-SECTION 8: GFN2 FULL-IMPLEMENTATION FILE MAP (FORTRAN -> RUST)
-================================================================================
 
-## [MAP-1] Calculator assembly and driver flow
-- [x] Fortran: `tblite/src/tblite/xtb/gfn2.f90::new_gfn2_calculator, add_*`
-- [x] Fortran: `tblite/src/tblite/xtb/calculator.f90`
-- [x] Rust: `crates/tblite/src/xtb/calculator.rs`
-- [x] Calculator routes single-point through `xtb_singlepoint` with translated component coupling and runtime result plumbing.
-- [x] Action: completed SCC orchestration parity pass against Fortran flow.
+## SECTION 3: LOWER PRIORITY - Code Quality / Maintenance
 
-## [MAP-2] Single-point SCC workflow
-- [x] Fortran: `tblite/src/tblite/xtb/singlepoint.f90::xtb_singlepoint, next_scf`
-- [x] Rust: `crates/tblite/src/xtb/singlepoint.rs`, `crates/tblite/src/scf/iterator.rs`
-- [x] Rust SCC loop now follows translated Fortran-style `next_scf` control flow with updated spin/runtime coupling.
-- [x] Action: completed remaining `next_scf` energy/cache runtime semantics in current architecture.
+### 3.1 Cache Structure-to-SoA Packing for D4/CN
 
-## [MAP-3] Core Hamiltonian construction
-- [x] Fortran: `tblite/src/tblite/xtb/h0.f90::get_selfenergy, get_hamiltonian, get_hamiltonian_gradient`
-- [x] Rust: `crates/tblite/src/xtb/h0.rs`, `crates/tblite/src/scf/iterator.rs`
-- [x] Runtime assembles core Hamiltonian via translated shell self-energy + overlap scaling flow.
-- [x] Action: completed faithful `get_hamiltonian`-style assembly integration path.
+**Location:**
+- `crates/tblite/src/disp/d4.rs`
+- `crates/dftd4/src/ncoord.rs`
 
-## [MAP-4] One-electron integrals used by Hamiltonian
-- [x] Fortran: `tblite/src/tblite/integral/overlap.f90`
-- [x] Rust: `crates/tblite/src/integral/overlap.rs`
-- [x] Fortran: `tblite/src/tblite/integral/dipole.f90`
-- [x] Rust: `crates/tblite/src/integral/dipole.rs`
-- [x] Fortran: `tblite/src/tblite/integral/multipole.f90` (nuclear/multipole kernels)
-- [x] Rust: `crates/tblite/src/integral/nuclear.rs`, `crates/tblite/src/integral/multipole.rs`, `crates/tblite/src/integral/quadrupole.rs`
-- [x] Action: SCC consumption of overlap/dipole/quadrupole integral outputs is wired in runtime potential coupling.
+**Problem:**
+Code repeatedly converts `Structure.positions` into column-major `xyz[3, nat]`
+array and rebuilds atomic-number vector on every call.
 
-## [MAP-5] Coulomb model (GFN2 es2 + es3 + aes2)
-- [x] Fortran: `tblite/src/tblite/xtb/gfn2.f90::add_coulomb`
-- [x] Fortran: `tblite/src/tblite/coulomb/*` and multipole damping paths
-- [x] Rust: `crates/tblite/src/coulomb/charge.rs`
-- [x] Rust: `crates/tblite/src/coulomb/thirdorder.rs`
-- [x] Rust: `crates/tblite/src/coulomb/multipole.rs`
-- [x] Rust: `crates/tblite/src/coulomb/effective.rs`
-- [x] Runtime SCF couples effective + third-order + multipole channels (including `vdp`/`vqp`) with corrected energy accounting.
-- [x] Action: completed `es2 + es3 + aes2` runtime parity pass for SCC energy/potential coupling.
+**Action:**
+- Introduce cached geometry view with:
+  - `at: Vec<usize>`
+  - `xyz: Array2<Real>` in layout expected by D4/CN code
+- Pass that view through D4 update and CN routines
 
-## [MAP-6] SCF potential container and coupling
-- [x] Fortran: `tblite/src/tblite/scf/potential.f90`
-- [x] Rust: `crates/tblite/src/scf/potential.rs`
-- [x] Potential container is the canonical SCC coupling object in runtime (`vat/vsh/vao/vdp/vqp` channels consumed).
-- [x] Action: completed SCC channel coupling pass for current translated derivative paths.
+**Estimated Impact:** Minor for most systems, worthwhile for MD/optimization loops
 
-## [MAP-7] Solver and mixer parity
-- [x] Fortran: `tblite/src/tblite/scf/{diag.f90,solver.f90,mixer/*}`
-- [x] Rust: `crates/tblite/src/scf/{solver.rs,mixer.rs,iterator.rs}`
-- [x] Practical parity improvements and focused tests added.
-- [x] Action: finalize optional edge-case parity (current test suite + focused parity tests pass).
+--------------------------------------------------------------------------------
 
-## [MAP-8] Wavefunction routines
-- [x] Fortran refs mapped: `tblite/src/tblite/wavefunction/{guess,restart,spin,mulliken}.f90`
-- [x] Rust targets: `crates/tblite/src/wavefunction/` + `crates/tblite/src/scf/iterator.rs`
-- [x] Mapping doc: `docs/wavefunction-fortran-rust-mapping.md`
-- [x] Action: closed targeted routine-level differences from mapping doc (EEQ guess, NPZ-compatible restart keys, Mayer bond orders).
+### 3.2 Deduplicate Lattice-Translation Helper Logic
 
-## [MAP-9] Electronic gradients and stress
-- [x] Fortran: `tblite/src/tblite/xtb/h0.f90::get_hamiltonian_gradient`
-- [x] Fortran: `tblite/src/tblite/xtb/singlepoint.f90` (gradient/sigma branches)
-- [x] Rust: `crates/tblite/src/xtb/singlepoint.rs`, `crates/tblite/src/scf/*`
-- [x] Replaced explicit TODO stubs with translated electronic-gradient and stress runtime hooks in single-point flow.
-- [x] Action: implemented SCC electronic gradient/stress assembly path available in current Rust modules.
+**Location:**
+- `crates/tblite/src/integral/quadrupole.rs`
+- `crates/tblite/src/xtb/h0.rs`
 
-## [MAP-10] Occupation/spin handling in SCC driver
-- [x] Fortran: `tblite/src/tblite/xtb/singlepoint.f90` + `tblite/src/tblite/wavefunction/fermi.f90`
-- [x] Rust: `crates/tblite/src/scf/iterator.rs`, `crates/tblite/src/wavefunction/{occupation.rs,type.rs}`
-- [x] Driver resolves Fortran-style electron/parity/UHF configuration and executes spin-split SCC setup.
-- [x] Action: ported remaining UHF occupation/spin branch logic into SCC setup path.
+**Problem:**
+Very similar lattice-translation helper logic in both files.
+
+**Action:**
+- Extract common lattice-translation utilities
+- Share between integral and Hamiltonian modules
+
+**Estimated Impact:** Code maintenance, no significant runtime improvement
+
+--------------------------------------------------------------------------------
+
+### 3.3 Unify Coordination Number Scaffolding
+
+**Location:**
+- `crates/tblite/src/ncoord/gfn1.rs`
+- `crates/tblite/src/ncoord/gfn2.rs`
+
+**Problem:**
+Similar coordination-number scaffolding in both GFN1 and GFN2 variants.
+
+**Action:**
+- Extract common CN computation framework
+- Parameterize differences between GFN1/GFN2
+
+**Estimated Impact:** Code deduplication, easier maintenance
 
 ================================================================================
-SECTION 9: REMAINING UNTRANSLATED FEATURES
-================================================================================
 
-## [UNTRANSLATED-2] Solvation Module Parity Work Reopened
-- [~] `crates/tblite/src/solvation/`
-- [~] Tracking model: `todo.txt` is the persistent status board; `docs/plans/2026-03-12-solvation-fortran-parity-plan.md` is the execution spec; session task lists must mirror the active solvation slice only.
-- [~] Canonical proof gates: `cargo test -p tblite solvation -- --nocapture`, `cargo test -p tblite --test solvation_integration -- --nocapture`, `cargo test -p tblite --test solvation_parity -- --nocapture`
+## PRIORITY SUMMARY
 
-### Upstream Fortran file status
-- [ ] `tblite/src/tblite/solvation/solvation.f90` - local atom-potential assembly boundaries are proof-tested in `mod.rs` and `scf/iterator.rs`, but full SCF/composition parity still pending
-- [~] `tblite/src/tblite/solvation/type.f90` - Rust module exists; local marker semantics are stable, but the fuller Fortran lifecycle still lives above it in `mod.rs`
-- [~] `tblite/src/tblite/solvation/input.f90` - Rust module exists; empty-stack rejection, mixed-solvent rejection, alias-equivalent solvent acceptance, and method normalization are aligned; broader constructor parity still pending
-- [~] `tblite/src/tblite/solvation/shift.f90` - Rust module exists; solution-state codes, integer state-code decoding, canonical solvent-key loading, and state-code input helpers are aligned; broader parity hardening still pending
-- [~] `tblite/src/tblite/solvation/data.f90` - shared solvent normalization, extended alias coverage, D3/COSMO/Bondi radius tables, broader upstream electrostatic solvent entries, and upstream schema fields (`alpha`, `beta`, `gamma`, `phi2`, `psi2`) are exposed and preserved for more constructor-backed solvents; full catalog parity still pending
-- [~] `tblite/src/tblite/solvation/data/alpb.f90` - partial Rust coverage with broader alias normalization; full table parity still pending
-- [~] `tblite/src/tblite/solvation/data/cds.f90` - method-aware ALPB/GBSA table loading is wired; full solvent/alias parity still pending
-- [~] `tblite/src/tblite/solvation/data/shift.f90` - Rust module exists; parity hardening still pending
-- [~] `tblite/src/tblite/solvation/alpb.f90` - translated; shape term follows Born-selected radii, atom-resolved potential/variable info are exposed, but full CM5-coupled and fixture parity still pending
-- [~] `tblite/src/tblite/solvation/born.f90` - translated; radius-source selection and per-element descreening indexing are aligned, but full fixture parity still pending
-- [~] `tblite/src/tblite/solvation/cds.f90` - reference loader, shared canonical solvent-key loading, GFN1 CM5 charge branch, D3-radii use, atom-resolved variable info, and charge-coupled energy/potential/gradient path are wired locally; full SCF assembly parity still pending
-- [~] `tblite/src/tblite/solvation/cm5.f90` - translated; disable-flag semantics, charge-conservation proofs, and local derivative proofs are wired, but full fixture-proven CM5-coupled stack parity is still pending
-- [~] `tblite/src/tblite/solvation/cpcm.f90` - live Rust path now uses ddCOSMO direct/adjoint solves with analytical gradient assembly, runtime-shape/fixed-point regressions, and explicit unsupported-grid errors; full upstream potential parity and fixture-level proof still pending
-- [~] `tblite/src/tblite/solvation/cpcm_dd.f90` - ddCOSMO domain/cavity scaffolding, direct and adjoint Jacobi/DIIS solver paths, RHS kernels, `dbasis`, `fdoka`, `fdokb`, `fdoga`, `get_deriv`, and `get_zeta` are translated; strict fixture-level derivative parity still pending
-- [~] `tblite/src/tblite/solvation/surface.f90` - translated core exists; D3 radii, corrected Lebedev weighting, and exact-order support through the translated Order71 / 1730-point grid are in place, but derivative/cached-state parity still pending
+| Rank | Item | Impact | Effort |
+|------|------|--------|--------|
+| 1 | Fuse overlap/dipole/quadrupole (1.1) | 2-3x integrals | Medium |
+| 2 | Fix quadrupole moment_3d calls (1.2) | 2-3x quadrupole | Low |
+| 3 | Factor primitive-pair setup (1.3) | 10-20% + dedup | Medium |
+| 4 | Fuse Coulomb pair sweeps (2.1) | 2-4x Coulomb | Medium |
+| 5 | Cache translation lists (2.2) | Moderate (PBC) | Medium |
+| 6 | Optimize MRRR algorithm (2.3) | Significant (large) | High |
+| 7 | Reduce SCF allocations (2.4) | 10-20% SCF | Low |
+| 8 | Cache SoA packing (3.1) | Minor | Low |
+| 9 | Deduplicate helpers (3.2, 3.3) | Maintenance | Low |
 
-### Explicit parity blockers
-- [ ] Lebedev coverage parity - hidden fallbacks are removed and exact-order mapping is corrected through the translated Order71 / 1730-point grid; higher-order grids above that still need translation
-- [ ] Gradient parity cleanup - remove simplified CDS/surface derivative logic from canonical execution
-- [ ] C-PCM SCF potential parity - implement `CpcmModel::variable_info()` as atom-resolved and port `atom_potential()` so Rust covers upstream `get_potential` instead of the current trait-default no-op
-- [ ] C-PCM cache lifecycle parity - port the reusable `update`/cache flow from upstream `cpcm.f90` so `gradient_from_state()` and future SCF coupling reuse cached `phi`/`psi`/`sigma`/adjoint intermediates instead of rebuilding fresh ddCOSMO runtime state
-- [ ] C-PCM gradient/state reuse parity - make `gradient_from_state()` consume cached solvation state rather than ignoring it and recomputing a fresh runtime path every call
-- [ ] Remove legacy simplified C-PCM helpers from the canonical path - `populate_state()`, `generate_surface_points()`, `is_point_buried()`, `build_interaction_matrix()`, `calculate_potential()`, and `solve_polarization_charges()` still implement the older surface-point/ASC workflow and should be either translated fully or deleted once ddCOSMO state assembly owns the path
-- [ ] Strict Fortran parity fixture gates - checked-in fixtures and metadata/load-execute validation are wired, but strict assertions stay ignored until all dependent modules reach parity
-
-## [PARTIAL-1] Stress Tensor Calculation (Full Implementation) ✅ COMPLETED
-- [x] `crates/tblite/src/xtb/singlepoint.rs`
-- [x] `crates/tblite/src/xtb/stress.rs`
-- [x] `crates/tblite/src/xtb/h0.rs` - Added `get_hamiltonian_gradient()`
-- [x] `crates/tblite/src/wavefunction/type.rs` - Added energy-weighted density (xmat)
-- [x] Replaced with full Fortran `get_hamiltonian_gradient` path (energy-weighted density + CN derivative chain terms)
-- [x] Added direct Coulomb/dispersion sigma APIs in `xtb/stress.rs`
-
-## [UNTRANSLATED-3] Basis Orthonormalization ✅ COMPLETED
-- [x] `crates/tblite/src/basis/ortho.rs`
-- [x] Original Fortran: `basis/ortho.f90`
-- [x] Rust implementation: COMPLETE (Gram-Schmidt orthogonalization implemented)
-
-================================================================================
-SECTION 0.b: DETAILED IMPLEMENTATION PLANS FOR FIXING CRITICAL SIMPLIFICATIONS
-================================================================================
-
-This section provides day-by-day implementation plans for each simplification fix.
-
-## FIX #1: D4 Dispersion Charge-Dependence and Self-Consistency ✅ COMPLETED
-**Completed:** 2026-03-03
-**Priority:** CRITICAL
-**File:** `crates/tblite/src/disp/d4.rs`
-
-### Day 1: Add Cache Infrastructure ✅
-- [x] Added `DispersionCache` struct with: cn (Vec<Real>), dcndr, dcndL (Array3<Real>), dispmat (Array4), vvec, gwvec, dgwdq
-- [x] Implemented `DispersionCache::new(natoms)` and `ensure_allocated()`
-- [x] Implemented `update()` method:
-  * Calculate coordination numbers using `dftd4::ncoord::get_coordination_number`
-  * Calculate dCN/dr and dCN/dL derivatives
-  * Fill cache fields
-
-### Day 2: Implement Charge Weighting ✅
-- [x] Uses `self.model.weight_references()` from dftd4 crate
-- [x] Supports derivatives: gwdcn (dgw/dCN) and dgwdq (dgw/dq)
-- [x] Full charge-dependent weighting implemented
-
-### Day 3: Implement Dispersion Matrix ✅
-- [x] Added standalone `get_dispersion_matrix()` function
-- [x] Dimensions: dispmat[mref, nat, mref, nat]
-- [x] Full periodic support with lattice translations
-- [x] Rational damping with r4r2 parameter
-
-### Day 4: Implement Self-Consistent Energy ✅
-- [x] Added `get_energy()` method with self-consistent calculation
-- [x] Energy = 0.5 * gwvec^T * dispmat * gwvec
-- [x] Fallback to standard calculation if cache not available
-
-### Day 5: Implement Gradient with CN Chain ✅
-- [x] Added `get_gradient()` method with analytical calculation
-- [x] Calculate dE/dCN = vvec * gwdcn
-- [x] Added CN chain rule: gradient += dE/dCN * dCN/dr
-- [x] Added `get_dispersion2_gradient()` for pairwise gradient
-- [x] Added `get_potential()` for charge-dependent potential shift
-
-## FIX #2: Coulomb Ewald Summation and Hubbard Parameters
-**Estimated Time:** 5.5 working days  
-**Priority:** CRITICAL  
-**Files:** `crates/tblite/src/coulomb/ewald.rs` (new), `crates/tblite/src/coulomb/effective.rs`
-
-### Day 1-2: Implement Ewald Summation (2 days)
-- [ ] Create `crates/tblite/src/coulomb/ewald.rs`
-- [ ] Add `EwaldSummation` struct:
-  * fields: alpha, cutoff_real, cutoff_recip, lattice, volume
-  * methods: new(lattice, alpha), energy(gradient), gradient(forces/self_correction)
-- [ ] Implement `get_direct_sum()`: sum over pairs, use erf damping, exclude self
-- [ ] Implement `get_reciprocal_sum()`: generate k-vectors, |S_k|^2, sum contributions
-- [ ] Implement `get_self_energy()`: - alpha/sqrt(pi) * sum(q_i^2)
-- [ ] Implement `gradient()`:
-  * Direct space: dE/dr = q_i q_j * [erfc(ar)/r^3 - 2*a/r^2 * erf(ar)/r] * r
-  * Reciprocal space: k vectors
-- [ ] Tests: `test_ewald_convergence()`, `test_ewald_vs_direct()`
-
-### Day 3: Add 4D Hubbard Array (1 day)
-- [ ] Update `EffectiveCoulomb` struct:
-  * Add `hubbard: Array4<Real>` for [mshell, mshell, mol%nid, mol%nid]
-  * Add `gexp: Real` for Coulomb kernel exponent
-  * Add `rcut: Real` for long-range cutoff
-- [ ] Implement `new_effective_coulomb()` that fills Hubbard array:
-  * For each element pair (i, j): hubbard[j,isp,i] = geometric_mean(hubb_ii, hubbard_jj)
-  * Fill shell dimension: hubbard[msh_i, msh_j, j, i, j]
-- [ ] Tests: `test_hubbard_4d_array()`, `test_hubbard_values()`
-
-### Day 4: Add Averaging Functions (0.5 day)
-- [ ] Add functions to coulomb module:
-  * `fn harmonic_average(gi, gj: Real) -> Real`
-  * `fn arithmetic_average(gi, gj: Real) -> Real`
-  * `fn geometric_average(gi, gj: Real) -> Real`
-- [ ] Update Coulomb construction to use averaging (default: harmonic)
-- [ ] Tests: `test_averaging_functions()`
-
-### Day 5: Integrate with get_coulomb_matrix (1 day)
-- [ ] Implement `get_coulomb_matrix(structure, wfn)` using 4D Hubbard array:
-  * For each shell pair (si, sj):
-    * Get Hubbard: hubbard(s_i_shell, s_j_shell, i_type, j_type)
-    * Calculate gamma = 1/sqrt(r² + (J_ij/g)²) * smooth_cutoff(r/rcut)
-    * Fill Coulomb matrix element amat[[si, sj]] += gamma
-  * Add support for periodic systems (Ewald not yet in this fix)
-- [ ] Tests: `test_coulomb_matrix_element-wise()`
-
-## FIX #3: Coulomb/Multipole - CN-Dependent Radii and Kernels
-**Estimated Time:** 3.5 working days  
-**Priority:** HIGH  
-**File:** `crates/tblite/src/coulomb/multipole.rs`
-
-### Day 1: Add Full Damping Parameters (0.5 day)
-- [ ] Update `MultipoleCoulomb` struct:
-  * Replace `damp: f64` with `kdmp3: f64`, `kdmp5: f64`
-  * Add `dkernel: Array1<Real>`, `qkernel: Array1<Real>` for on-site XC kernels
-  * Add `shift: Real`, `kexp: Real`, `rmax: Real`, `rad: Array1<Real>`
-  * Add `valence_cn: Array1<Real>`, `ncoord: Option<GfnCoordinationType>`
-- [ ] Tests: `test_dual_damping_parameters()`
-
-### Day 2: Implement CN-Dependent Radii (1 day)
-- [ ] Add `update_radii(&mut self, mol)`:
-  * Calculate valence CN using ncoord
-  * For each atom: r_iCN = r0 * (CN_i/CN_ref)^kexp + shift
-  * Clamp to rmax, minimum 0.1
-- [ ] Add `get_base_radius(element)` returning element-specific base radius
-- [ ] Tests: `test_cn_dependent_radii()`, `test_radii_h2o_system()`
-
-### Day 3: Implement On-Site Kernels (1 day)
-- [ ] Add `update_kernels(&mut self, wfn, mol)`:
-  * Calculate C5-like charge correction from element type and charge
-  * dkernel[iat] = base_dkernel * (1.0 - |charge|*0.1)
-  * qkernel[iat] = base_qkernel * (1.0 - |charge|*0.1)
-- [ ] Add `on_site_dipole_xc(dipole_mag, dipole)` returning sum dkernel[iat] * |d_i|²
-- [ ] Add `on_site_quadrupole_xc(quad)` returning sum qkernel[iat] * |Q_i|²
-- [ ] Tests: `test_on_site_kernels()`, `test_kernel_charge_dependence()`
-
-### Day 3.5: Implement Dual Damping Function (0.5 day)
-- [ ] Implement `dual_damping_function(iat, jat, r)` returning damping:
-  * Get rad_i and rad_j, calculate rad_mean = (rad_i * rad_j)^0.5
-  * Calculate normalized distance: r_norm = r / rad_mean
-  * For 1/r³ terms: damping = 1 - exp(-kdmp5 * r_norm) * (1 + kdmp5 * r_norm)
-  * For 1/r² terms: damping = 1 - exp(-kdmp3 * r_norm) * (1 + kdmp3*r_norm + 0.5*r_norm²)
-- [ ] Tests: `test_dual_damping_curves()`
-
-## FIX #4: Periodic Support - Wigner-Seitz Cell and Ewald Integration
-**Estimated Time:** 4 working days  
-**Priority:** CRITICAL  
-**Files:** `crates/tblite/src/wignerseitz.rs` (new), `crates/tblite/src/coulomb/ewald.rs` (extend)
-
-### Day 1: Implement Wigner-Seitz Cell Construction (2 days)
-- [ ] Create `crates/tblite/src/wignerseitz.rs`
-- [ ] Add `WignerSeitzCell` struct:
-  * fields: lattice, recip_lattice, volume, boundaries, neighbors
-  * boundary: `Plane { normal: Vector3<Real>, distance: Real }`
-- [ ] Implement `new_wignerseitz_cell(lattice)`:
-  * Generate boundary planes by bisecting lattice vectors to origin
-  * Build neighbor list
-- [ ] Implement `construct_boundaries()`:
-  * Generate lattice points within cutoff
-  * For each point: normal = point/2, distance = |point|/|normal|normal|
-  * Push to boundaries
-- [ ] Implement `build_neighbors()`: construct neighbor list with periodic images
-- [ ] Tests: `test_ws_boundary_planes()`, `test_ws_neighbor_list()`
-
-### Day 2: Minimum Image Convention (1 day)
-- [ ] Add `minimum_image(&self, r_vec)`:
-  * Generate all periodic images of r_vec (n cell in each direction)
-  * Find closest image to origin
-  * Return minimum distance image
-- [ ] Add `is_inside_cell(&self, point)`: check if point is inside all boundary planes
-- [ ] Tests: `test_minimum_image_convention()`
-
-### Day 3: Integrate with Ewald (1 day)
-- [ ] Update `ewald.rs` to use Wigner-Seitz:
-  * Add `with_wigner_seitz(lattice)` method
-  * Use WS volume instead of unit cell volume
-  - [ ] Update `get_ws_lattice_points(mol)` using WS cell boundaries
-- [ ] Tests: `test_ewald_with_ws(), `test_periodic_convergence()`
-
-## FIX #5: Hamiltonian Assembly - Distance Polynomial Verification
-**Estimated Time:** 1 working day  
-**Priority:** MEDIUM  
-**File:** `crates/tblite/src/xtb/h0.rs`
-
-### Day 1: Verify and Fix Distance Formula
-- [ ] Implement `get_distance_scaling(r2, rad_i, rad_j, shell_i, shell_j, type_i, type_j)`:
-  * Calculate: rr = (r^4)^(1/4) / (rad_i + rad_j)
-  * Calculate shpoly = (1 + h0%shpoly(i) * rr) * (1 + h0%shpoly(j) * rr)
-- [ ] Update `build_hamiltonian_with_distance_poly()` to call get_distance_scaling
-- [ ] Verify off-diagonal elements: hij = 0.5 * (ε_i + ε_j) * hscale * shpoly
-- [ ] Tests: `test_distance_polynomial_formula()`, `test_hamiltonian_offdiagonal()`
-
-## FIX #6: AdjacencyList - Translation Tracking
-**Estimated Time:** 1.5 working days  
-**Priority:** LOW-MEDIUM  
-**File:** `crates/tblite/src/adjlist.rs`
-
-### Day 1: Add Translation Tracking Data Structures (1 day)
-- [ ] Update `AdjacencyList` struct:
-  * Add `inl: Array1<usize` - offset index for flattening
-  * Add `nlat: Array1<usize>` - neighbor atom indices (flattened)
-  * Add `nltr: Array1<usize>` - translation vector indices (flattened)
-  * Add `translations: Vec<[Real; 3]>` - translation vectors
-  * Add `cutoff: Real` - cutoff radius
-- [ ] Implement `new(mol, cutoff)`:
-  * Generate translations via `generate_lattice_translations(lattice, cutoff)`
-  * Build all neighbors with translation tracking
-  * Construct inl offsets: inl[iat] = sum of neighbors for previous atoms
-  * Fill nlat, nltr arrays
-  * Tests: `test_adjacency_structure()`, `test_translation_indices()`
-
-### Day 1.5: Add Translation Access Methods (0.5 day)
-- [ ] Implement `neighbors_with_translations(iat)` returning (atom_index, translation_index)
-- [ ] Implement `get_translation(tr_idx)` to retrieve translation vector
-- [ ] Implement `all_neighbors(iat)` returning full neighbor list with translations
-- [ ] Update `neighbors()` and `are_neighbors()` to maintain backward compatibility
-- [ ] Tests: `test_translation_tracking()`, `test_periodic_neighbors()`
-
-================================================================================
-END OF SECTION 0.b
-================================================================================
+**Next Action:** Start with 1.1 (fuse multipole) - it's the clearest win and
+the code already has the infrastructure (`multipole_cgto_into`) ready to use.

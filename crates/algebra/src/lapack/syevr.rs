@@ -194,9 +194,9 @@ impl SyevrWorkspace {
                 solved_eigenvalues,
                 vectors,
                 solved_isuppz,
-                true,           // full_range
-                true,           // jobz = Vecs
-                false,          // support = Disabled
+                true,  // full_range
+                true,  // jobz = Vecs
+                false, // support = Disabled
             );
         }
 

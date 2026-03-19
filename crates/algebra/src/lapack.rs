@@ -92,7 +92,9 @@ pub fn take_last_sygvr_reduced_solution() -> Option<(Array2<Real>, Array1<Real>,
     })
 }
 
-pub(crate) fn to_matrix<S: Data<Elem = Real>>(values: &ndarray::ArrayBase<S, ndarray::Ix2>) -> DMatrix<Real> {
+pub(crate) fn to_matrix<S: Data<Elem = Real>>(
+    values: &ndarray::ArrayBase<S, ndarray::Ix2>,
+) -> DMatrix<Real> {
     let flat = values.iter().copied().collect::<Vec<_>>();
     DMatrix::from_row_slice(values.nrows(), values.ncols(), &flat)
 }

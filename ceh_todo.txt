@@ -1,0 +1,431 @@
+# CEH (Charge Extended Hückel) Implementation TODO
+
+## Status Overview
+
+**GFN2-xTB**: ✅ FULLY IMPLEMENTED (production ready)
+**CEH**: ❌ NOT IMPLEMENTED (this document outlines requirements)
+
+This document details what would be needed to implement CEH to match the Fortran tblite reference.
+CEH is a distinct method from GFN1/GFN2/IPEA1 and requires its own Hamiltonian.
+
+================================================================================
+
+## What is CEH?
+
+CEH (Charge Extended Hückel) is a minimal basis Hückel-type method with charge-dependent
+parameters. It serves as:
+1. A fast initial guess for SCF calculations (superior to SAD/EEQ guesses)
+2. A standalone semi-empirical method for approximate wavefunctions
+3. A starting point for self-consistent xTB methods
+
+Key characteristics:
+- Minimal Slater-type basis (1s for H, 2s2p for main group, etc.)
+- Hückel-style diagonal and off-diagonal matrix elements
+- Charge-dependent self-energy corrections
+- Much simpler than GFN methods but less accurate
+
+================================================================================
+
+## Implementation Requirements
+
+### 1. PARAMETERS MODULE (crates/tblite/src/ceh/parameters.rs)
+
+**Reference**: tblite/src/tblite/ceh/parameters.f90
+
+**Required Components**:
+- [ ] `CehElementParameters` struct with fields:
+  - `en`: Electronegativity (diagonal Hückel term, related to IP)
+  - `eta`: Hardness (self-energy derivative)
+  - `kcn`: Coordination number scaling
+  - `slater_exponents`: Vec of Slater orbital exponents per shell
+  - `shell_quantum_numbers`: Vec of n quantum numbers per shell
+  - `sto_ng`: Contraction coefficients for STO-NG representation
+  - `kpair`: Pair-specific off-diagonal scaling factors
+
+- [ ] `CehParameters` struct holding:
+  - Table of element parameters (H to Rn at minimum)
+  - Global scaling factors (k_huckel, k_overlap, etc.)
+  - Basis set specification per element
+
+- [ ] Parameter loading from data tables similar to:
+  - `gfn2_h0_data.rs` (for Hamiltonian)
+  - `gfn2_basis_data.rs` (for basis)
+  But with CEH-specific values
+
+**Data Requirements**:
+```rust
+pub struct CehElementData {
+    pub atomic_number: usize,
+    pub electronegativity: Real,        // Hückel α parameter
+    pub hardness: Real,                 // d²E/dq²
+    pub slater_zeta: Vec<Real>,         // One per shell (1s, 2s, 2p, etc.)
+    pub shell_types: Vec<ShellType>,    // S, P, D per shell
+}
+```
+
+**Complexity**: MEDIUM
+**Lines of Code Estimate**: ~800-1200
+
+================================================================================
+
+### 2. BASIS SET (crates/tblite/src/ceh/basis.rs)
+
+**Reference**: tblite/src/tblite/ceh/basis.f90
+
+**Required Components**:
+- [ ] `CehBasisSet` struct - minimal STO-NG style basis
+  - Single Slater function per valence shell
+  - No polarization functions
+  - Compact representation (STO-3G or similar quality)
+
+- [ ] Basis construction from element types:
+  ```rust
+  impl CehBasisSet {
+      pub fn new(structure: &Structure) -> Result<Self>;
+  }
+  ```
+
+- [ ] Shell indexing matching CEH parameter conventions
+- [ ] AO-to-shell mapping
+
+**Key Difference from GFN2**:
+- GFN2 uses extensive valence basis (2s2p1d for main group)
+- CEH uses minimal basis only (1s H, 2s2p C/N/O, etc.)
+
+**Complexity**: LOW-MEDIUM
+**Lines of Code Estimate**: ~300-500
+
+================================================================================
+
+### 3. CORE HAMILTONIAN (crates/tblite/src/ceh/hamiltonian.rs)
+
+**Reference**: tblite/src/tblite/ceh/hamiltonian.f90
+
+**Required Components**:
+
+- [ ] `CehHamiltonian` struct with:
+  - Reference to parameters
+  - Basis information
+  - Cached diagonal elements
+
+- [ ] Hückel matrix element formulas:
+  ```rust
+  // Diagonal element (charge-dependent)
+  fn h_ii(&self, shell: usize, charge: Real) -> Real {
+      params.en[i] + params.eta[i] * charge + ...
+  }
+
+  // Off-diagonal element (Wolfsberg-Helmholtz approximation)
+  fn h_ij(&self, i: usize, j: usize, overlap: Real) -> Real {
+      0.5 * k_huckel * (h_ii + h_jj) * overlap
+  }
+  ```
+
+- [ ] Overlap calculation for STO basis:
+  - May reuse existing integral code with CEH basis
+  - Or use STO analytical overlap formulas
+
+- [ ] Charge-dependent term updates during SCF:
+  ```rust
+  fn update_hamiltonian(&mut self, shell_charges: &[Real]);
+  ```
+
+**Mathematical Core**:
+```
+H_ii(q) = α_i + η_i * q_i + (higher order terms)
+H_ij = K * (H_ii + H_jj)/2 * S_ij  (Wolfsberg-Helmholtz)
+```
+
+**Complexity**: HIGH
+**Lines of Code Estimate**: ~600-900
+
+================================================================================
+
+### 4. CALCULATOR (crates/tblite/src/blite/src/ceh/calculator.rs)
+
+**Reference**: tblite/src/tblite/ceh/calculator.f90
+
+**Required Components**:
+
+- [ ] `CehCalculator` struct implementing `Calculator` trait:
+  ```rust
+  pub struct CehCalculator {
+      basis: CehBasisSet,
+      hamiltonian: CehHamiltonian,
+      // CEH is simpler - no dispersion, no coulomb, no repulsion
+  }
+  ```
+
+- [ ] Trait implementations:
+  ```rust
+  impl Calculator for CehCalculator {
+      fn single_point(&self, structure: &Structure, wfn: &mut Wavefunction) -> Result<SinglePointResult>;
+      fn nao(&self) -> usize;
+      fn nshell(&self) -> usize;
+      // ... other trait methods
+  }
+  ```
+
+- [ ] SCF procedure for CEH:
+  - Much simpler than GFN2 - just Hückel SCF
+  - No dispersion, no repulsion, no Coulomb (or simplified)
+  - Charge-dependent Hamiltonian iterations
+
+- [ ] Constructor:
+  ```rust
+  impl CehCalculator {
+      pub fn new(structure: &Structure) -> Result<Self>;
+  }
+  ```
+
+**Key Simplifications vs GFN2**:
+- No D4 dispersion
+- No effective Coulomb
+- No effective repulsion
+- No halogen correction
+- Simple diagonalization-based SCF
+
+**Complexity**: MEDIUM-HIGH
+**Lines of Code Estimate**: ~700-1000
+
+================================================================================
+
+### 5. SCF IMPLEMENTATION (crates/tblite/src/ceh/scf.rs)
+
+**Reference**: tblite/src/tblite/ceh/scf.f90 (if exists)
+
+**Required Components**:
+
+- [ ] Simple SCF iterator:
+  ```rust
+  pub fn ceh_scf(
+      calculator: &CehCalculator,
+      structure: &Structure,
+      wfn: &mut Wavefunction,
+      max_iter: usize,
+      tolerance: Real,
+  ) -> Result<ScfResult>;
+  ```
+
+- [ ] Charge iteration loop:
+  1. Build Hückel Hamiltonian with current charges
+  2. Diagonalize H to get MOs
+  3. Form density matrix
+  4. Compute new shell charges (Mulliken)
+  5. Check convergence
+  6. Update charges and repeat
+
+- [ ] Convergence accelerator (optional):
+  - Simple damping
+  - Or DIIS if needed
+
+**Algorithm**:
+```
+Initialize q = 0 or from EEQ
+for iter in 0..max_iter:
+    H = build_huckel(q)
+    C = diagonalize(H, S)
+    P = form_density(C, occupations)
+    q_new = mulliken_charges(P, S)
+    if |q_new - q| < tol: converged
+    q = mix(q, q_new, damping)
+```
+
+**Complexity**: MEDIUM
+**Lines of Code Estimate**: ~400-600
+
+================================================================================
+
+### 6. INTEGRAL SUPPORT
+
+**Decision Point**: Can CEH reuse existing integral code?
+
+**Option A**: Reuse existing (RECOMMENDED)
+- Use `BasisSet` with CEH-specific basis data
+- Call existing `compute_overlap()` functions
+- Pros: Less code, proven correct
+- Cons: CEH minimal basis may be wasteful with general machinery
+
+**Option B**: Specialized CEH integrals
+- Analytical STO overlap formulas
+- Specialized for minimal basis only
+- Pros: Potentially faster for CEH's simple basis
+- Cons: More code to maintain and verify
+
+**Recommendation**: Start with Option A (reuse existing), optimize later if needed.
+
+================================================================================
+
+### 7. TESTING REQUIREMENTS
+
+**Required Tests**:
+
+- [ ] **Unit Tests** (per module):
+  - Parameter table validation
+  - Basis set construction for all elements
+  - Hamiltonian matrix element formulas
+  - Overlap matrix correctness
+
+- [ ] **Integration Tests**:
+  - Single-point energy vs Fortran reference
+  - Wavefunction guess quality comparison
+  - Convergence behavior
+
+- [ ] **Regression Tests**:
+  - Energy values for test set (H2, CH4, H2O, etc.)
+  - Dipole moments
+  - Charge distributions
+
+- [ ] **Fortran Parity Tests**:
+  - Same molecular test set as Fortran tblite CEH tests
+  - Numerical tolerance: 1e-10 or tighter
+
+**Test File Locations**:
+- `crates/tblite/src/ceh/parameters_test.rs`
+- `crates/tblite/src/ceh/calculator_test.rs`
+
+**Complexity**: MEDIUM
+**Lines of Code Estimate**: ~600-800
+
+================================================================================
+
+### 8. API INTEGRATION
+
+**Required**:
+
+- [ ] Export in `crates/tblite/src/lib.rs`:
+  ```rust
+  pub mod ceh;
+  ```
+
+- [ ] Update `crates/tblite/src/ceh/mod.rs` exports:
+  ```rust
+  pub mod basis;
+  pub mod calculator;
+  pub mod hamiltonian;
+  pub mod parameters;
+  pub mod scf;
+
+  pub use calculator::CehCalculator;
+  pub use parameters::CehParameters;
+  ```
+
+- [ ] Integration with existing `ceh` module:
+  - Current `ceh/mod.rs` has workflow helpers
+  - May need rename to avoid confusion: `ceh_workflows` vs `ceh_method`
+  - Or integrate: `ceh::CehCalculator` alongside `ceh::optimize`
+
+================================================================================
+
+### 9. EXAMPLE USAGE (Future)
+
+```rust
+use mctc::io::Structure;
+use tblite::ceh::CehCalculator;
+
+// Load structure
+let structure = Structure::from_xyz("molecule.xyz")?;
+
+// Create CEH calculator
+let calc = CehCalculator::new(&structure)?;
+
+// Run single-point (fast, minimal basis)
+let result = calc.single_point(&structure, None)?;
+println!("CEH Energy: {} Hartree", result.energy);
+
+// Use as initial guess for GFN2
+let mut wfn = Wavefunction::default();
+calc.single_point(&structure, &mut wfn)?;
+
+// Pass wfn to GFN2 as initial guess
+let gfn2 = XtbCalculator::new_gfn2(&structure)?;
+let gfn2_result = gfn2.single_point_with_guess(&structure, &wfn)?;
+```
+
+================================================================================
+
+## Effort Estimate
+
+| Component | Complexity | LOC | Time Estimate |
+|-----------|------------|-----|---------------|
+| Parameters | Medium | 1000 | 2-3 days |
+| Basis | Low-Medium | 400 | 1 day |
+| Hamiltonian | High | 800 | 3-4 days |
+| Calculator | Medium-High | 900 | 2-3 days |
+| SCF | Medium | 500 | 2 days |
+| Tests | Medium | 700 | 2-3 days |
+| **TOTAL** | | **~4300** | **12-16 days** |
+
+================================================================================
+
+## Priority Decision
+
+### Why NOT Implementing CEH Now
+
+1. **GFN2 is complete and production-ready** - focus on optimization
+2. **Current initial guess methods work** (SAD, EEQ)
+3. **CEH requires significant effort** (~2-3 weeks)
+4. **No current demand** - GFN2 covers use cases
+
+### When to Implement CEH
+
+Consider CEH when:
+- GFN2 SCF convergence issues require better initial guesses
+- User demand for faster approximate method
+- Feature parity with Fortran tblite is required
+- Time available for 2-3 week implementation
+
+### What to Do Instead
+
+See `todo.txt` Section 1 - focus on:
+1. Fuse overlap/dipole/quadrupole integrals (2-3x speedup)
+2. Optimize quadrupole moment_3d calls (2-3x speedup)
+3. Factor primitive-pair setup (10-20% + dedup)
+
+These optimizations benefit ALL methods (GFN1, GFN2, IPEA1) and CEH when implemented.
+
+================================================================================
+
+## References
+
+### Fortran tblite (reference implementation)
+- `tblite/src/tblite/ceh/parameters.f90`
+- `tblite/src/tblite/ceh/basis.f90`
+- `tblite/src/tblite/ceh/hamiltonian.f90`
+- `tblite/src/tblite/ceh/calculator.f90`
+
+### Papers
+- Extended Hückel method (Hoffmann, 1963)
+- Charge-dependent modifications (various)
+
+================================================================================
+
+## Current GFN2 Status (For Comparison)
+
+**GFN2-xTB Implementation Status**: ✅ COMPLETE
+
+Modules:
+- ✅ `xtb/gfn2.rs` - Parameters
+- ✅ `xtb/gfn2_basis_data.rs` - Basis data
+- ✅ `xtb/gfn2_h0_data.rs` - Hamiltonian data
+- ✅ `xtb/gfn2_coulomb_data.rs` - Coulomb parameters
+- ✅ `xtb/h0.rs` - Core Hamiltonian
+- ✅ `xtb/calculator.rs` - Calculator implementation
+- ✅ `scf/` - Full SCF with mixer
+- ✅ `disp/d4.rs` - D4 dispersion
+- ✅ `coulomb/effective.rs` - Effective Coulomb
+- ✅ `repulsion/effective.rs` - Effective repulsion
+
+GFN2 is the current production method. Optimize it first.
+
+================================================================================
+
+## Summary
+
+**CEH Implementation**: Documented but NOT started
+**Priority**: LOW (GFN2 optimization is higher priority)
+**Estimated Effort**: 2-3 weeks full-time
+**Recommendation**: Defer until GFN2 performance is optimized
+
+The `ceh/` module currently contains workflow helpers, not the CEH method.
+This todo serves as the implementation guide when CEH becomes a priority.

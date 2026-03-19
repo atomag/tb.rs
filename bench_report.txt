@@ -1,0 +1,132 @@
+=== Comprehensive Benchmark: Fortran tblite vs tb.rs ===
+Architecture: Apple Silicon (aarch64-apple-darwin)
+Date: Thu Mar 19 00:34:38 JST 2026
+
+
+=== WATER (H2O) - 3 atoms ===
+
+--- Fortran tblite ---
+        0.01 real         0.00 user         0.03 sys
+             8585216  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                 724  page reclaims
+                  12  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                4497  involuntary context switches
+           119292343  instructions retired
+           128315168  cycles elapsed
+             2605416  peak memory footprint
+
+--- tb.rs ---
+        0.01 real         0.00 user         0.00 sys
+            22167552  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                1579  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  16  involuntary context switches
+           208444100  instructions retired
+            67147371  cycles elapsed
+            13058408  peak memory footprint
+
+
+=== ETHANOL (C2H5OH) - 9 atoms ===
+
+--- Fortran tblite ---
+        0.01 real         0.01 user         0.04 sys
+             8863744  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                 766  page reclaims
+                  12  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                5220  involuntary context switches
+           143145048  instructions retired
+           181895811  cycles elapsed
+             2900352  peak memory footprint
+
+--- tb.rs ---
+        0.01 real         0.00 user         0.00 sys
+            22708224  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                1612  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  16  involuntary context switches
+           217797622  instructions retired
+            70019836  cycles elapsed
+            13582672  peak memory footprint
+
+
+=== CAFFEINE (C8H10N4O2) - 24 atoms ===
+
+--- Fortran tblite ---
+        0.06 real         0.43 user         0.10 sys
+            10895360  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                 891  page reclaims
+                  12  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+               12289  involuntary context switches
+           449999214  instructions retired
+          1859817297  cycles elapsed
+             4981144  peak memory footprint
+
+--- tb.rs ---
+        0.03 real         0.02 user         0.00 sys
+            24739840  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                1736  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  16  involuntary context switches
+           563567809  instructions retired
+           132639801  cycles elapsed
+            15614288  peak memory footprint

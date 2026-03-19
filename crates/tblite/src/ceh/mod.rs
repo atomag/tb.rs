@@ -1,367 +1,250 @@
-//! High-level CEH workflow helpers (geometry optimization, frequencies, MD).
+//! CEH (Charge Extended Hückel) method implementation
 //!
-//! These routines mirror the legacy workflow modules in a minimal, deterministic way
-//! and are intended to keep the API surface of the translated Fortran layout.
+//! Mirrors Fortran: tblite/src/tblite/ceh/
+//!
+//! CEH is a minimal basis Hückel-type method with charge-dependent parameters.
+//! It serves as:
+//! 1. A fast initial guess for SCF calculations (superior to SAD/EEQ guesses)
+//! 2. A standalone semi-empirical method for approximate wavefunctions
+//! 3. A starting point for self-consistent xTB methods
+//!
+//! Key characteristics:
+//! - Minimal Slater-type basis (1s for H, 2s2p for main group, etc.)
+//! - Hückel-style diagonal and off-diagonal matrix elements
+//! - Charge-dependent self-energy corrections
+//! - Much simpler than GFN methods but less accurate
+//!
+//! ## Module Structure
+//!
+//! - `ceh_data`: Raw parameter tables (auto-generated from Fortran)
+//! - `parameters`: Parameter structures and accessors
+//! - `basis`: Minimal basis set construction
+//! - `hamiltonian`: Hückel Hamiltonian builder
+//! - `workflows`: High-level workflow helpers (optimization, MD, etc.)
 
-use mctc::env::Real;
+// CEH data and parameters
+pub mod basis;
+pub mod ceh_data;
+pub mod hamiltonian;
+pub mod parameters;
+pub mod workflows;
+
+// Re-exports
+pub use basis::{build_ceh_basis, count_electrons, get_reference_occupations, get_shell_info};
+pub use hamiltonian::{compute_selfenergy, wolfsberg_helmholtz, CehHamiltonian, ScaledSelfEnergy};
+use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
-use nalgebra::Point3;
-use nalgebra::Vector3;
-use ndarray::Array2;
+pub use parameters::{CehParameters, ElementParams, ShellParams, ShellType};
+pub use workflows::{
+    dynamics, frequencies, optimize, DynamicsResult, DynamicsSettings, FrequencyResult,
+    FrequencySettings, OptimizationResult, OptimizationSettings,
+};
 
-use crate::calculator::Calculator;
-use crate::error::{Error, Result};
-use crate::wavefunction::Wavefunction;
-use crate::xtb::calculator::XtbCalculator;
-use crate::xtb::optimization::{xtb_optimize, OptimizationSettings as XtbOptimizationSettings};
-use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings};
-
-/// Settings for geometry optimization.
+/// CEH Calculator for single-point calculations
+///
+/// This is a simplified CEH calculator implementation that provides
+/// the core functionality for building the Hückel Hamiltonian and
+/// running single-point calculations.
 #[derive(Debug, Clone)]
-pub struct OptimizationSettings {
-    pub max_steps: usize,
-    pub tolerance: Real,
-    pub step_scale: Real,
-    pub max_displacement: Real,
+pub struct CehCalculator {
+    /// CEH parameters
+    pub params: CehParameters,
+    /// Structure information
+    pub natoms: usize,
+    /// Atomic numbers
+    pub atomic_numbers: Vec<usize>,
+    /// Number of shells
+    pub nsh: usize,
+    /// Number of atomic orbitals
+    pub nao: usize,
+    /// Shell offset per atom
+    pub ish_at: Vec<usize>,
+    /// Number of shells per atom
+    pub nsh_at: Vec<usize>,
 }
 
-impl Default for OptimizationSettings {
-    fn default() -> Self {
-        Self {
-            max_steps: 250,
-            tolerance: 1e-4,
-            step_scale: 0.05,
-            max_displacement: 0.2,
-        }
-    }
-}
+impl CehCalculator {
+    /// Create a new CEH calculator for a structure
+    pub fn new(structure: &Structure) -> Result<Self> {
+        let params = CehParameters::new();
 
-/// Settings for finite-difference Hessian.
-#[derive(Debug, Clone)]
-pub struct FrequencySettings {
-    pub step: Real,
-    pub with_frequencies: bool,
-}
-
-impl Default for FrequencySettings {
-    fn default() -> Self {
-        Self {
-            step: 0.005,
-            with_frequencies: true,
-        }
-    }
-}
-
-/// Settings for molecular dynamics.
-#[derive(Debug, Clone)]
-pub struct DynamicsSettings {
-    pub time_ps: Real,
-    pub timestep_fs: Real,
-    pub temperature: Real,
-    pub max_steps: Option<usize>,
-}
-
-impl Default for DynamicsSettings {
-    fn default() -> Self {
-        Self {
-            time_ps: 1.0,
-            timestep_fs: 1.0,
-            temperature: 298.15,
-            max_steps: None,
-        }
-    }
-}
-
-/// Geometry optimization result.
-#[derive(Debug, Clone)]
-pub struct OptimizationResult {
-    pub structure: Structure,
-    pub converged: bool,
-    pub steps: usize,
-    pub final_energy: Real,
-    pub final_gradient_norm: Real,
-}
-
-/// Frequency calculation result.
-#[derive(Debug, Clone)]
-pub struct FrequencyResult {
-    pub hessian: Array2<Real>,
-    pub frequencies: Vec<Real>,
-}
-
-/// Molecular dynamics result.
-#[derive(Debug, Clone)]
-pub struct DynamicsResult {
-    pub structure: Structure,
-    pub steps: usize,
-    pub kinetic_energy: Real,
-}
-
-fn with_default_accuracy(compute_gradient: bool) -> AccuracySettings {
-    let mut settings = AccuracySettings::default();
-    settings.compute_gradient = compute_gradient;
-    settings
-}
-
-/// Run a finite-difference optimization loop.
-pub fn optimize(
-    calculator: &dyn Calculator,
-    structure: &mut Structure,
-    settings: &OptimizationSettings,
-) -> Result<OptimizationResult> {
-    let _xtb = calculator
-        .as_any()
-        .downcast_ref::<XtbCalculator>()
-        .ok_or_else(|| Error::InvalidInput("CEH optimize requires an XtbCalculator".to_string()))?;
-    let mut accuracy = with_default_accuracy(true);
-    accuracy.compute_gradient = true;
-    let xtb_settings = XtbOptimizationSettings {
-        max_cycles: settings.max_steps,
-        optimize_cell: structure.periodic != mctc::io::PeriodicBoundary::None,
-        max_atom_step: settings
-            .max_displacement
-            .min(settings.step_scale.max(1.0e-12)),
-        force_rms_tolerance: settings.tolerance,
-        force_max_tolerance: 2.0 * settings.tolerance,
-        cell_rms_tolerance: settings.tolerance,
-        cell_max_tolerance: 2.0 * settings.tolerance,
-        accuracy,
-        ..XtbOptimizationSettings::default()
-    };
-    let result = xtb_optimize(calculator, structure, &xtb_settings)?;
-    Ok(OptimizationResult {
-        structure: result.structure,
-        converged: result.converged,
-        steps: result.cycles,
-        final_energy: result.final_singlepoint.energy,
-        final_gradient_norm: result.final_gradient_norm,
-    })
-}
-
-/// Compute a finite-difference Hessian.
-pub fn frequencies(
-    calculator: &dyn Calculator,
-    structure: &Structure,
-    settings: &FrequencySettings,
-) -> Result<FrequencyResult> {
-    let nat = structure.natoms;
-    let n = 3 * nat;
-    let base_settings = with_default_accuracy(false);
-    let mut wavefunction = Wavefunction::default();
-    let base = xtb_singlepoint(structure, calculator, &mut wavefunction, base_settings)?.energy;
-    let mut hessian = Array2::<Real>::zeros((n, n));
-
-    for i in 0..n {
-        let atom_i = i / 3;
-        let axis_i = i % 3;
-        let displaced_plus =
-            displace_energy(calculator, structure, atom_i, axis_i, settings.step, false)?;
-        let displaced_minus =
-            displace_energy(calculator, structure, atom_i, axis_i, -settings.step, false)?;
-        hessian[[i, i]] =
-            (displaced_plus - 2.0 * base + displaced_minus) / (settings.step * settings.step);
-    }
-
-    for i in 0..n {
-        for j in (i + 1)..n {
-            let atom_i = i / 3;
-            let axis_i = i % 3;
-            let atom_j = j / 3;
-            let axis_j = j % 3;
-
-            let e_pp = displace_two_energy(
-                calculator,
-                structure,
-                (atom_i, axis_i, settings.step),
-                (atom_j, axis_j, settings.step),
-            )?;
-            let e_pm = displace_two_energy(
-                calculator,
-                structure,
-                (atom_i, axis_i, settings.step),
-                (atom_j, axis_j, -settings.step),
-            )?;
-            let e_mp = displace_two_energy(
-                calculator,
-                structure,
-                (atom_i, axis_i, -settings.step),
-                (atom_j, axis_j, settings.step),
-            )?;
-            let e_mm = displace_two_energy(
-                calculator,
-                structure,
-                (atom_i, axis_i, -settings.step),
-                (atom_j, axis_j, -settings.step),
-            )?;
-            let value = (e_pp - e_pm - e_mp + e_mm) / (4.0 * settings.step * settings.step);
-            hessian[[i, j]] = value;
-            hessian[[j, i]] = value;
-        }
-    }
-
-    let frequencies = if settings.with_frequencies {
-        let eigs = crate::lapack::eigenvalues(&hessian)?;
-        eigs.iter().map(|value| value.max(0.0).sqrt()).collect()
-    } else {
-        Vec::new()
-    };
-
-    Ok(FrequencyResult {
-        hessian,
-        frequencies,
-    })
-}
-
-/// Run a minimal velocity-Verlet molecular dynamics loop.
-pub fn dynamics(
-    calculator: &dyn Calculator,
-    structure: &mut Structure,
-    settings: &DynamicsSettings,
-) -> Result<DynamicsResult> {
-    const FS_TO_AU: Real = 1.0 / 0.024_188_843_265_05;
-    const AMU_TO_ME: Real = 1822.888_486_192;
-
-    let dt = settings.timestep_fs * FS_TO_AU;
-    let n_steps = settings
-        .max_steps
-        .unwrap_or(((settings.time_ps * 1000.0) / settings.timestep_fs).round() as usize);
-    if n_steps == 0 {
-        return Err(Error::InvalidInput(
-            "zero-length trajectory requested".to_string(),
-        ));
-    }
-
-    let mut velocities: Vec<Vector3<Real>> = vec![Vector3::zeros(); structure.natoms];
-    let masses = structure
-        .elements
-        .iter()
-        .map(|element| element.mass() * AMU_TO_ME)
-        .collect::<Vec<_>>();
-    let mut settings_energy = with_default_accuracy(true);
-    settings_energy.max_iterations = 80;
-    let mut final_kinetic = 0.0;
-    let mut steps_done = 0;
-
-    for step in 1..=n_steps {
-        let mut wf = Wavefunction::default();
-        let forward = xtb_singlepoint(structure, calculator, &mut wf, settings_energy.clone())?;
-        let gradient = forward
-            .gradient
-            .ok_or_else(|| Error::InvalidInput("missing gradient".to_string()))?;
-
-        for (iat, velocity) in velocities.iter_mut().enumerate() {
-            velocity.x -= 0.5 * dt * gradient[[iat, 0]] / masses[iat];
-            velocity.y -= 0.5 * dt * gradient[[iat, 1]] / masses[iat];
-            velocity.z -= 0.5 * dt * gradient[[iat, 2]] / masses[iat];
-
-            structure.positions[iat].x += velocity.x * dt;
-            structure.positions[iat].y += velocity.y * dt;
-            structure.positions[iat].z += velocity.z * dt;
+        // Check element support
+        for element in &structure.elements {
+            if !params.is_supported(*element) {
+                return Err(Error::InvalidInput(format!(
+                    "Element {} not supported by CEH",
+                    element.symbol()
+                )));
+            }
         }
 
-        let mut wf_next = Wavefunction::default();
-        let backward =
-            xtb_singlepoint(structure, calculator, &mut wf_next, settings_energy.clone())?;
-        let gradient_next = backward
-            .gradient
-            .ok_or_else(|| Error::InvalidInput("missing gradient".to_string()))?;
+        // Calculate shell information
+        let (nsh, nao, nsh_at) = get_shell_info(structure)?;
 
-        for (iat, velocity) in velocities.iter_mut().enumerate() {
-            velocity.x -= 0.5 * dt * gradient_next[[iat, 0]] / masses[iat];
-            velocity.y -= 0.5 * dt * gradient_next[[iat, 1]] / masses[iat];
-            velocity.z -= 0.5 * dt * gradient_next[[iat, 2]] / masses[iat];
+        // Build shell offset array
+        let mut ish_at = Vec::with_capacity(structure.natoms);
+        let mut offset = 0;
+        for &nsh in &nsh_at {
+            ish_at.push(offset);
+            offset += nsh;
         }
 
-        final_kinetic = 0.5
-            * velocities
-                .iter()
-                .zip(masses.iter())
-                .map(|(v, m)| m * (v.x * v.x + v.y * v.y + v.z * v.z))
-                .sum::<Real>();
-        steps_done = step;
+        let atomic_numbers: Vec<usize> = structure
+            .elements
+            .iter()
+            .map(|e| e.atomic_number() as usize)
+            .collect();
+
+        Ok(Self {
+            params,
+            natoms: structure.natoms,
+            atomic_numbers,
+            nsh,
+            nao,
+            ish_at,
+            nsh_at,
+        })
     }
 
-    Ok(DynamicsResult {
-        structure: structure.clone(),
-        steps: steps_done,
-        kinetic_energy: final_kinetic,
-    })
-}
+    /// Get number of atomic orbitals
+    pub fn nao(&self) -> usize {
+        self.nao
+    }
 
-fn displace_energy(
-    calculator: &dyn Calculator,
-    structure: &Structure,
-    atom: usize,
-    axis: usize,
-    delta: Real,
-    compute_gradient: bool,
-) -> Result<Real> {
-    let mut displaced = structure.clone();
-    let pos = displaced
-        .positions
-        .get_mut(atom)
-        .ok_or_else(|| Error::InvalidInput(format!("invalid atom index {atom}")))?;
-    match axis {
-        0 => pos.x += delta,
-        1 => pos.y += delta,
-        2 => pos.z += delta,
-        _ => {
-            return Err(Error::InvalidInput("axis must be 0, 1, or 2".to_string()));
+    /// Get number of shells
+    pub fn nsh(&self) -> usize {
+        self.nsh
+    }
+
+    /// Get the shell parameters for an atom
+    pub fn shell_params(&self, iat: usize) -> Option<&[ShellParams]> {
+        let z = self.atomic_numbers.get(iat)?;
+        self.params.shell_params_by_z(*z)
+    }
+
+    /// Build the CEH Hamiltonian for this structure
+    pub fn build_hamiltonian(&self, structure: &Structure) -> Result<CehHamiltonian> {
+        let basis = build_ceh_basis(structure)?;
+        CehHamiltonian::new(structure, &basis)
+    }
+
+    /// Get total number of electrons
+    pub fn count_electrons(&self, charge: Real) -> Real {
+        let mut nel = -charge;
+        for &z in &self.atomic_numbers {
+            nel += z as Real;
         }
-    };
-    let mut wfn = Wavefunction::default();
-    let mut accuracy = with_default_accuracy(compute_gradient);
-    accuracy.max_iterations = 80;
-    Ok(xtb_singlepoint(&displaced, calculator, &mut wfn, accuracy)?.energy)
+        nel
+    }
+
+    /// Get reference occupations for all shells
+    pub fn get_reference_occupations(&self) -> Vec<Real> {
+        let mut ref_occ = Vec::with_capacity(self.nsh);
+
+        for iat in 0..self.natoms {
+            let z = self.atomic_numbers[iat];
+            if let Some(shells) = self.params.shell_params_by_z(z) {
+                for shell in shells {
+                    ref_occ.push(shell.reference_occ);
+                }
+            }
+        }
+
+        ref_occ
+    }
+
+    /// Get the maximum angular momentum in the basis
+    pub fn max_angular(&self) -> usize {
+        let mut maxl = 0;
+        for iat in 0..self.natoms {
+            let z = self.atomic_numbers[iat];
+            if let Some(shells) = self.params.shell_params_by_z(z) {
+                for shell in shells {
+                    maxl = maxl.max(shell.shell_type.angular_momentum());
+                }
+            }
+        }
+        maxl
+    }
 }
 
-fn displace_two_energy(
-    calculator: &dyn Calculator,
-    structure: &Structure,
-    first: (usize, usize, Real),
-    second: (usize, usize, Real),
-) -> Result<Real> {
-    let mut displaced = structure.clone();
-    let (atom_1, axis_1, delta_1) = first;
-    let (atom_2, axis_2, delta_2) = second;
-    if atom_1 >= displaced.positions.len() {
-        return Err(Error::InvalidInput(format!("invalid atom index {atom_1}")));
-    }
-    if atom_2 >= displaced.positions.len() {
-        return Err(Error::InvalidInput(format!("invalid atom index {atom_2}")));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mctc::io::Element;
+    use nalgebra::Point3;
+
+    #[test]
+    fn test_ceh_calculator_creation() {
+        let elements = vec![Element::H, Element::H, Element::O];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.75, 0.0, 0.0),
+            Point3::new(0.5, 0.5, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let calc = CehCalculator::new(&structure).unwrap();
+        assert_eq!(calc.nao(), 6); // H:1, H:1, O:4
+        assert_eq!(calc.nsh(), 4); // H:1, H:1, O:2
     }
 
-    if atom_1 == atom_2 {
-        let pos = displaced
-            .positions
-            .get_mut(atom_1)
-            .ok_or_else(|| Error::InvalidInput(format!("invalid atom index {atom_1}")))?;
-        apply_axis_delta(pos, axis_1, delta_1)?;
-        apply_axis_delta(pos, axis_2, delta_2)?;
-    } else {
-        let (left, right) = if atom_1 < atom_2 {
-            let (l, r) = displaced.positions.split_at_mut(atom_2);
-            (&mut l[atom_1], &mut r[0])
-        } else {
-            let (l, r) = displaced.positions.split_at_mut(atom_1);
-            (&mut r[0], &mut l[atom_2])
-        };
-        apply_axis_delta(left, axis_1, delta_1)?;
-        apply_axis_delta(right, axis_2, delta_2)?;
+    #[test]
+    fn test_ceh_calculator_methane() {
+        let elements = vec![Element::C, Element::H, Element::H, Element::H, Element::H];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.63, 0.63, 0.63),
+            Point3::new(-0.63, -0.63, 0.63),
+            Point3::new(-0.63, 0.63, -0.63),
+            Point3::new(0.63, -0.63, -0.63),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let calc = CehCalculator::new(&structure).unwrap();
+        assert_eq!(calc.nao(), 8); // C:4, 4xH:1
+        assert_eq!(calc.nsh(), 6); // C:2, 4xH:1
     }
 
-    let mut wfn = Wavefunction::default();
-    let mut accuracy = with_default_accuracy(false);
-    accuracy.max_iterations = 80;
-    Ok(xtb_singlepoint(&displaced, calculator, &mut wfn, accuracy)?.energy)
-}
+    #[test]
+    fn test_electron_counting() {
+        let elements = vec![Element::H, Element::H, Element::O];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.75, 0.0, 0.0),
+            Point3::new(0.5, 0.5, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
 
-fn apply_axis_delta(position: &mut Point3<Real>, axis: usize, delta: Real) -> Result<()> {
-    match axis {
-        0 => position.x += delta,
-        1 => position.y += delta,
-        2 => position.z += delta,
-        _ => return Err(Error::InvalidInput("axis must be 0, 1, or 2".to_string())),
+        let calc = CehCalculator::new(&structure).unwrap();
+        // H2O: 1 + 1 + 8 = 10 electrons
+        assert!((calc.count_electrons(0.0) - 10.0).abs() < 1e-10);
+        // H2O+: 9 electrons
+        assert!((calc.count_electrons(1.0) - 9.0).abs() < 1e-10);
+        // H2O-: 11 electrons
+        assert!((calc.count_electrons(-1.0) - 11.0).abs() < 1e-10);
     }
-    Ok(())
+
+    #[test]
+    fn test_unsupported_element() {
+        let elements = vec![Element::from_atomic_number(104).unwrap()]; // Rutherfordium
+        let positions = vec![Point3::new(0.0, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let result = CehCalculator::new(&structure);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_max_angular() {
+        // Test with elements that have d shells
+        let elements = vec![Element::FE, Element::H];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let calc = CehCalculator::new(&structure).unwrap();
+        // Fe has s, p, d shells (max l=2)
+        // H has s shell (max l=0)
+        assert_eq!(calc.max_angular(), 2);
+    }
 }

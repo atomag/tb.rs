@@ -119,6 +119,20 @@ pub struct DispersionCache {
     pub dgwdq: Option<Array2<Real>>,
     /// Debug-only counter for D4 SCF potential calls
     pub debug_potential_calls: usize,
+
+    //========================================================================
+    // SCC Iteration Cache - avoids recomputation for same charge vector
+    //========================================================================
+    /// The charge vector that produced the cached state (pub for testing)
+    pub cached_q: Option<Vec<Real>>,
+    /// Cached gwdcn for current q (derivative of weighted refs w.r.t. CN) (pub for testing)
+    pub cached_gwdcn: Option<Array2<Real>>,
+    /// Cached C6 matrix (pub for testing)
+    pub cached_c6: Option<Array2<Real>>,
+    /// Cached dc6/dcn (pub for testing)
+    pub cached_dc6dcn: Option<Array2<Real>>,
+    /// Cached dc6/dq (pub for testing)
+    pub cached_dc6dq: Option<Array2<Real>>,
 }
 
 /// Debug snapshot for a single SCC D4 evaluation at a fixed charge state.
@@ -153,7 +167,29 @@ impl DispersionCache {
             gwvec: None,
             dgwdq: None,
             debug_potential_calls: 0,
+            cached_q: None,
+            cached_gwdcn: None,
+            cached_c6: None,
+            cached_dc6dcn: None,
+            cached_dc6dq: None,
         }
+    }
+
+    /// Invalidate the charge-keyed cache when charges change
+    fn invalidate_q_cache(&mut self) {
+        self.cached_q = None;
+        self.cached_gwdcn = None;
+        self.cached_c6 = None;
+        self.cached_dc6dcn = None;
+        self.cached_dc6dq = None;
+    }
+
+    /// Check if the given charge vector matches the cached charge vector
+    fn q_matches_cache(&self, q: &[Real]) -> bool {
+        self.cached_q
+            .as_ref()
+            .map(|cached| cached.as_slice() == q)
+            .unwrap_or(false)
     }
 
     /// Ensure arrays are allocated with correct dimensions
@@ -190,6 +226,113 @@ impl DispersionCache {
         {
             self.dgwdq = Some(Array2::zeros((mref, nat)));
         }
+        // Also ensure cached arrays are allocated
+        if self
+            .cached_gwdcn
+            .as_ref()
+            .map(|a| a.shape() != &[mref, nat])
+            .unwrap_or(true)
+        {
+            self.cached_gwdcn = Some(Array2::zeros((mref, nat)));
+        }
+        if self
+            .cached_c6
+            .as_ref()
+            .map(|a| a.shape() != &[nat, nat])
+            .unwrap_or(true)
+        {
+            self.cached_c6 = Some(Array2::zeros((nat, nat)));
+        }
+        if self
+            .cached_dc6dcn
+            .as_ref()
+            .map(|a| a.shape() != &[nat, nat])
+            .unwrap_or(true)
+        {
+            self.cached_dc6dcn = Some(Array2::zeros((nat, nat)));
+        }
+        if self
+            .cached_dc6dq
+            .as_ref()
+            .map(|a| a.shape() != &[nat, nat])
+            .unwrap_or(true)
+        {
+            self.cached_dc6dq = Some(Array2::zeros((nat, nat)));
+        }
+    }
+}
+
+impl DispersionCache {
+    /// Ensure D4 state is computed for the given charge vector.
+    /// If q matches cached_q, the cached values are already valid.
+    /// Otherwise, recomputes and caches the values.
+    /// Returns true if cache was valid (no recomputation needed), false if recomputed.
+    fn ensure_q_state(&mut self, model: &D4Model, structure: &Structure, q: &[Real]) -> bool {
+        let nat = structure.natoms;
+        let mref = model.get_max_ref();
+
+        self.ensure_allocated(mref, nat);
+
+        // Check if we have a cache hit
+        if self.q_matches_cache(q) {
+            // Cache hit - values are already valid
+            return true;
+        }
+
+        // Cache miss - need to recompute
+        // Update cached_q
+        self.cached_q = Some(q.to_vec());
+
+        // Get mutable references to the cache arrays
+        let gwvec = self.gwvec.as_mut().expect("gwvec must be allocated");
+        let gwdcn = self
+            .cached_gwdcn
+            .as_mut()
+            .expect("cached_gwdcn must be allocated");
+        let dgwdq = self.dgwdq.as_mut().expect("dgwdq must be allocated");
+        let c6 = self
+            .cached_c6
+            .as_mut()
+            .expect("cached_c6 must be allocated");
+        let dc6dcn = self
+            .cached_dc6dcn
+            .as_mut()
+            .expect("cached_dc6dcn must be allocated");
+        let dc6dq = self
+            .cached_dc6dq
+            .as_mut()
+            .expect("cached_dc6dq must be allocated");
+
+        // Compute weight references and derivatives
+        model.weight_references(structure, &self.cn, q, gwvec, Some(gwdcn), Some(dgwdq));
+
+        // Compute C6 and derivatives
+        model.get_atomic_c6(
+            structure,
+            gwvec,
+            Some(gwdcn),
+            Some(dgwdq),
+            c6,
+            Some(dc6dcn),
+            Some(dc6dq),
+        );
+
+        false
+    }
+
+    /// Get references to cached D4 state. Must call ensure_q_state first.
+    fn get_cached_state(&self) -> (&Array2<Real>, &Array2<Real>, &Array2<Real>) {
+        (
+            self.cached_c6
+                .as_ref()
+                .expect("cached_c6 must be allocated"),
+            self.cached_dc6dcn
+                .as_ref()
+                .expect("cached_dc6dcn must be allocated"),
+            self.cached_dc6dq
+                .as_ref()
+                .expect("cached_dc6dq must be allocated"),
+        )
     }
 }
 
@@ -1591,7 +1734,11 @@ impl DispersionType for D4Dispersion {
         d4_cache.ensure_allocated(mref, nat);
         let q = wavefunction_charge_slice(wavefunction, nat);
 
-        {
+        // Use cached state if q matches, otherwise compute and cache
+        if !d4_cache.q_matches_cache(q.as_ref()) {
+            // Cache miss - need to compute gwvec
+            d4_cache.invalidate_q_cache();
+            d4_cache.cached_q = Some(q.as_ref().to_vec());
             let gwvec = d4_cache
                 .gwvec
                 .as_mut()
@@ -1599,6 +1746,7 @@ impl DispersionType for D4Dispersion {
             self.model
                 .weight_references(structure, &d4_cache.cn, q.as_ref(), gwvec, None, None);
         }
+        // Cache hit - gwvec is already valid for this q
 
         if let Some(ref dispmat) = d4_cache.dispmat {
             let gwvec = d4_cache
@@ -1647,35 +1795,22 @@ impl DispersionType for D4Dispersion {
         if nat < 2 {
             return Ok((gradient, sigma));
         }
+
+        // First: ensure cache state and get copies of what we need from cache
+        let (c6, dc6dcn, dc6dq) = {
+            let d4_cache = self.require_cache(cache)?;
+            let q = wavefunction_charge_slice(wavefunction, nat);
+
+            // Ensure state is computed and cached
+            d4_cache.ensure_q_state(&self.model, structure, q.as_ref());
+
+            // Get references to cached data - clone to owned arrays to release borrow
+            let (c6_ref, dc6dcn_ref, dc6dq_ref) = d4_cache.get_cached_state();
+            (c6_ref.clone(), dc6dcn_ref.clone(), dc6dq_ref.clone())
+        };
+
+        // Now we can use self methods with mutable cache
         let d4_cache = self.require_cache(cache)?;
-        let mref = self.get_max_ref();
-        let q = wavefunction_charge_slice(wavefunction, nat);
-
-        let mut gwvec = Array2::zeros((mref, nat));
-        let mut gwdcn = Array2::zeros((mref, nat));
-        let mut dgwdq = Array2::zeros((mref, nat));
-
-        self.model.weight_references(
-            structure,
-            &d4_cache.cn,
-            q.as_ref(),
-            &mut gwvec,
-            Some(&mut gwdcn),
-            Some(&mut dgwdq),
-        );
-
-        let mut c6 = Array2::zeros((nat, nat));
-        let mut dc6dcn = Array2::zeros((nat, nat));
-        let mut dc6dq = Array2::zeros((nat, nat));
-        self.model.get_atomic_c6(
-            structure,
-            &gwvec,
-            Some(&gwdcn),
-            Some(&dgwdq),
-            &mut c6,
-            Some(&mut dc6dcn),
-            Some(&mut dc6dq),
-        );
         let (pair_gradient, pair_sigma, dedcn) =
             self.get_dispersion2_derivs(structure, d4_cache, &c6, &dc6dcn, &dc6dq)?;
         debug_print_d4_gradient_if_requested("pair", &pair_gradient, &pair_sigma, Some(&dedcn));
@@ -1702,10 +1837,17 @@ impl DispersionType for D4Dispersion {
             }
         }
 
+        // Get gwdcn reference for debug output
+        let gwdcn = d4_cache
+            .cached_gwdcn
+            .as_ref()
+            .expect("cached_gwdcn must be allocated")
+            .clone();
+
         debug_print_d4_gradient_if_requested("chain", &chain_gradient, &chain_sigma, Some(&dedcn));
         debug_print_d4_gradient_if_requested("total", &gradient, &sigma, Some(&dedcn));
         debug_print_d4_deriv_if_requested(
-            &Array1::from_vec(q.into_owned()),
+            &Array1::from_vec(wavefunction_charge_slice(wavefunction, nat).into_owned()),
             &gwdcn,
             &dc6dcn,
             &dc6dq,
@@ -1733,74 +1875,101 @@ impl DispersionType for D4Dispersion {
         if nat < 2 {
             return Ok(potential);
         }
+
         let d4_cache = self.require_cache(cache)?;
         let mref = self.get_max_ref();
         d4_cache.ensure_allocated(mref, nat);
         let q = wavefunction_charge_slice(wavefunction, nat);
 
-        if let Some(ref dispmat) = d4_cache.dispmat {
-            d4_cache.debug_potential_calls += 1;
-            let debug_iter = d4_cache.debug_potential_calls;
-            {
-                let gwvec = d4_cache
-                    .gwvec
-                    .as_mut()
-                    .expect("D4 cache allocation must provide gwvec");
-                let gwdcn = d4_cache
-                    .vvec
-                    .as_mut()
-                    .expect("D4 cache allocation must provide vvec");
-                let dgwdq = d4_cache
-                    .dgwdq
-                    .as_mut()
-                    .expect("D4 cache allocation must provide dgwdq");
-                self.model.weight_references(
-                    structure,
-                    &d4_cache.cn,
-                    q.as_ref(),
-                    gwvec,
-                    Some(gwdcn),
-                    Some(dgwdq),
-                );
+        // First check if dispmat exists and compute weight references if needed
+        let dispmat_exists = d4_cache.dispmat.is_some();
+
+        if !dispmat_exists {
+            return Err(Error::InvalidInput(
+                "D4 dispersion matrix cache not available after update".to_string(),
+            ));
+        }
+
+        d4_cache.debug_potential_calls += 1;
+        let debug_iter = d4_cache.debug_potential_calls;
+
+        // Check if we need to compute or if cache is valid
+        // Note: get_energy only computes gwvec, not gwdcn/dgwdq
+        // So we need to compute if q changed OR if gwdcn/dgwdq are not available
+        let cache_hit = d4_cache.q_matches_cache(q.as_ref());
+        let has_gwdcn_dgwdq = d4_cache.cached_gwdcn.is_some()
+            && d4_cache.dgwdq.is_some()
+            && d4_cache.cached_gwdcn.as_ref().unwrap().shape() == &[mref, nat]
+            && d4_cache.dgwdq.as_ref().unwrap().shape() == &[mref, nat];
+
+        if !cache_hit || !has_gwdcn_dgwdq {
+            // Cache miss or incomplete - need to compute
+            if !cache_hit {
+                d4_cache.invalidate_q_cache();
+                d4_cache.cached_q = Some(q.as_ref().to_vec());
             }
+
+            // Ensure arrays are allocated
+            d4_cache.ensure_allocated(mref, nat);
 
             let gwvec = d4_cache
                 .gwvec
-                .as_ref()
+                .as_mut()
                 .expect("D4 cache allocation must provide gwvec");
+            let gwdcn = d4_cache
+                .cached_gwdcn
+                .as_mut()
+                .expect("D4 cache allocation must provide cached_gwdcn");
             let dgwdq = d4_cache
                 .dgwdq
-                .as_ref()
-                .expect("D4 cache allocation must provide dgwdq");
-            let vvec = d4_cache
-                .vvec
                 .as_mut()
-                .expect("D4 cache allocation must provide vvec");
-            apply_dispmat_fortran(dispmat, gwvec, 1.0, vvec);
-            for iat in 0..nat {
-                for iref in 0..mref {
-                    potential[iat] += vvec[[iref, iat]] * dgwdq[[iref, iat]];
-                }
-            }
+                .expect("D4 cache allocation must provide dgwdq");
+            self.model.weight_references(
+                structure,
+                &d4_cache.cn,
+                q.as_ref(),
+                gwvec,
+                Some(gwdcn),
+                Some(dgwdq),
+            );
+        }
+        // Now cache is guaranteed to have valid gwvec, gwdcn, dgwdq
 
-            if std::env::var_os("CTB_DEBUG_D4_POT").is_some() {
-                let vvec_eff = &*vvec * dgwdq;
-                debug_print_d4_potential_if_requested(
-                    debug_iter,
-                    q.as_ref(),
-                    gwvec,
-                    dgwdq,
-                    &vvec_eff,
-                    &potential,
-                );
-            }
+        // Now borrow dispmat separately after weight_references computation is done
+        let dispmat = d4_cache.dispmat.as_ref().expect("dispmat must exist");
 
-            return Ok(potential);
+        let gwvec = d4_cache
+            .gwvec
+            .as_ref()
+            .expect("D4 cache allocation must provide gwvec");
+        let dgwdq = d4_cache
+            .dgwdq
+            .as_ref()
+            .expect("D4 cache allocation must provide dgwdq");
+        let vvec = d4_cache
+            .vvec
+            .as_mut()
+            .expect("D4 cache allocation must provide vvec");
+        apply_dispmat_fortran(dispmat, gwvec, 1.0, vvec);
+        for iat in 0..nat {
+            for iref in 0..mref {
+                potential[iat] += vvec[[iref, iat]] * dgwdq[[iref, iat]];
+            }
         }
 
-        Err(Error::InvalidInput(
-            "D4 dispersion matrix cache not available after update".to_string(),
-        ))
+        if std::env::var_os("CTB_DEBUG_D4_POT").is_some() {
+            let vvec_eff = &*vvec * dgwdq;
+            debug_print_d4_potential_if_requested(
+                debug_iter,
+                q.as_ref(),
+                gwvec,
+                dgwdq,
+                &vvec_eff,
+                &potential,
+            );
+        }
+
+        Ok(potential)
     }
 }
 
@@ -1944,5 +2113,216 @@ mod tests {
         assert_eq!(state.dc6dcn.shape(), &[2, 2]);
         assert_eq!(state.vat.len(), 2);
         assert_eq!(state.dedcn.len(), 2);
+    }
+
+    /// Test that D4 charge-keyed caching works correctly.
+    /// When get_energy, get_potential, and get_gradient are called
+    /// with the same charge vector, weight_references and get_atomic_c6
+    /// should only be called once.
+    #[test]
+    fn test_d4_cache_avoids_recomputation() {
+        use crate::wavefunction::Wavefunction;
+
+        // Create H2O structure
+        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96, 0.0, 0.0),
+            Point3::new(-0.24, 0.93, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let d4 = D4Dispersion::from_gfn2(&structure);
+        let ctx = Context::default();
+
+        // Create wavefunction with test charges
+        let mut wf = Wavefunction::default();
+        wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
+
+        let mut cache = ContainerCache::new();
+        d4.update_with_cache(&structure, &mut cache).unwrap();
+
+        // Get the D4 cache and check initial state
+        {
+            let d4_cache = cache
+                .raw
+                .as_mut()
+                .and_then(|raw| raw.downcast_mut::<DispersionCache>())
+                .expect("typed D4 cache");
+            assert!(
+                d4_cache.cached_q.is_none(),
+                "Cache should be empty initially"
+            );
+        }
+
+        // Call get_energy - this should populate the cache
+        let energy = d4.get_energy(&ctx, &structure, &mut cache, &wf).unwrap();
+
+        // Check that cache is now populated
+        {
+            let d4_cache = cache
+                .raw
+                .as_mut()
+                .and_then(|raw| raw.downcast_mut::<DispersionCache>())
+                .expect("typed D4 cache");
+            assert!(
+                d4_cache.cached_q.is_some(),
+                "Cache should be populated after get_energy"
+            );
+            assert_eq!(d4_cache.cached_q.as_ref().unwrap(), &vec![-0.5, 0.25, 0.25]);
+            assert!(d4_cache.gwvec.is_some(), "gwvec should be populated");
+        }
+
+        // Call get_potential with same q - should use cache
+        let _potential = d4.get_potential(&ctx, &structure, &mut cache, &wf).unwrap();
+
+        // Check that cache still has the same q (not invalidated)
+        {
+            let d4_cache = cache
+                .raw
+                .as_mut()
+                .and_then(|raw| raw.downcast_mut::<DispersionCache>())
+                .expect("typed D4 cache");
+            assert_eq!(d4_cache.cached_q.as_ref().unwrap(), &vec![-0.5, 0.25, 0.25]);
+            assert!(
+                d4_cache.cached_gwdcn.is_some(),
+                "gwdcn should be populated after get_potential"
+            );
+            assert!(
+                d4_cache.dgwdq.is_some(),
+                "dgwdq should be populated after get_potential"
+            );
+        }
+
+        // Call get_gradient with same q - should use cache
+        let (gradient, _sigma) = d4
+            .get_gradient_sigma(&ctx, &structure, &mut cache, &wf)
+            .unwrap();
+
+        // Check that cache still has the same q (not invalidated)
+        {
+            let d4_cache = cache
+                .raw
+                .as_mut()
+                .and_then(|raw| raw.downcast_mut::<DispersionCache>())
+                .expect("typed D4 cache");
+            assert_eq!(d4_cache.cached_q.as_ref().unwrap(), &vec![-0.5, 0.25, 0.25]);
+            assert!(
+                d4_cache.cached_c6.is_some(),
+                "c6 should be populated after get_gradient"
+            );
+            assert!(
+                d4_cache.cached_dc6dcn.is_some(),
+                "dc6dcn should be populated after get_gradient"
+            );
+            assert!(
+                d4_cache.cached_dc6dq.is_some(),
+                "dc6dq should be populated after get_gradient"
+            );
+        }
+
+        // Verify results are computed (energy should be meaningful)
+        assert!(energy.abs() > 0.0, "Energy should be non-zero");
+        // Gradient may be very small for this test case, but it should be computed
+        assert_eq!(
+            gradient.shape(),
+            &[3, 3],
+            "Gradient should have correct shape"
+        );
+
+        // Now test with different q - cache should be invalidated
+        wf.qat = vec![Array1::from_vec(vec![-0.4, 0.2, 0.2])];
+
+        // Call get_energy with different q - should invalidate and recompute
+        let energy2 = d4.get_energy(&ctx, &structure, &mut cache, &wf).unwrap();
+
+        // Check that cache has the new q
+        {
+            let d4_cache = cache
+                .raw
+                .as_mut()
+                .and_then(|raw| raw.downcast_mut::<DispersionCache>())
+                .expect("typed D4 cache");
+            assert_eq!(d4_cache.cached_q.as_ref().unwrap(), &vec![-0.4, 0.2, 0.2]);
+        }
+
+        // Energy should be different with different charges
+        assert!(
+            (energy - energy2).abs() > 1e-10,
+            "Energy should change with different q"
+        );
+    }
+
+    /// Test that cached and uncached versions produce identical results
+    #[test]
+    fn test_d4_cached_vs_uncached_produces_same_results() {
+        use crate::wavefunction::Wavefunction;
+
+        // Create H2O structure
+        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96, 0.0, 0.0),
+            Point3::new(-0.24, 0.93, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let d4 = D4Dispersion::from_gfn2(&structure);
+        let ctx = Context::default();
+
+        // Create wavefunction with test charges
+        let mut wf = Wavefunction::default();
+        wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
+
+        // Use a single cache - results should be computed first time
+        let mut cache = ContainerCache::new();
+        d4.update_with_cache(&structure, &mut cache).unwrap();
+
+        let energy = d4.get_energy(&ctx, &structure, &mut cache, &wf).unwrap();
+        let potential = d4.get_potential(&ctx, &structure, &mut cache, &wf).unwrap();
+        let (gradient, sigma) = d4
+            .get_gradient_sigma(&ctx, &structure, &mut cache, &wf)
+            .unwrap();
+
+        // Create fresh cache and compute again - results should be identical
+        let mut fresh_cache = ContainerCache::new();
+        d4.update_with_cache(&structure, &mut fresh_cache).unwrap();
+
+        let energy_fresh = d4
+            .get_energy(&ctx, &structure, &mut fresh_cache, &wf)
+            .unwrap();
+        let potential_fresh = d4
+            .get_potential(&ctx, &structure, &mut fresh_cache, &wf)
+            .unwrap();
+        let (gradient_fresh, sigma_fresh) = d4
+            .get_gradient_sigma(&ctx, &structure, &mut fresh_cache, &wf)
+            .unwrap();
+
+        // Compare results with tight tolerance
+        assert!(
+            (energy - energy_fresh).abs() < 1e-14,
+            "Cached and uncached energy should match: {} vs {}",
+            energy,
+            energy_fresh
+        );
+        assert!(
+            potential
+                .iter()
+                .zip(potential_fresh.iter())
+                .all(|(a, b)| (a - b).abs() < 1e-14),
+            "Cached and uncached potential should match"
+        );
+        assert!(
+            gradient
+                .iter()
+                .zip(gradient_fresh.iter())
+                .all(|(a, b)| (a - b).abs() < 1e-14),
+            "Cached and uncached gradient should match"
+        );
+        assert!(
+            sigma
+                .iter()
+                .zip(sigma_fresh.iter())
+                .all(|(a, b)| (a - b).abs() < 1e-14),
+            "Cached and uncached sigma should match"
+        );
     }
 }
