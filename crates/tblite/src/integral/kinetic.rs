@@ -13,6 +13,7 @@
 //! using the Osamura-Yoshida recurrence relations with modified angular momentum terms.
 
 use crate::basis::r#type::Cgto;
+use crate::integral::recurrence::{form_product, horizontal_shift, overlap_1d};
 use crate::integral::overlap::transform0 as overlap_transform0;
 use mctc::env::{Real, Result};
 use mctc::io::{Lattice, Structure};
@@ -42,9 +43,6 @@ pub const SQRT_PI: Real = 1.772_453_850_905_516_1;
 /// Square root of pi cubed
 pub const SQRT_PI3: Real = SQRT_PI * SQRT_PI * SQRT_PI;
 
-/// Double factorial lookup table (OEIS A001147)
-pub const DFACTORIAL: [Real; 8] = [1.0, 1.0, 3.0, 15.0, 105.0, 945.0, 10395.0, 135135.0];
-
 /// Angular momentum mapping for Cartesian Gaussians
 /// x (+1), y (-1), z (0) in [-1, 0, 1] sorting
 #[rustfmt::skip]
@@ -71,117 +69,6 @@ pub const LX: [[usize; 84]; 3] = [
         1, 5, 5, 1, 0, 0, 2, 4, 4, 0, 2, 1, 2, 2, 3, 1, 3, 1, 1, 4, 2,
     ],
 ];
-
-/// Compute 1D overlap integral for a given moment and exponent
-fn overlap_1d(moment: usize, alpha: Real) -> Real {
-    if moment % 2 == 0 {
-        let half_moment = moment / 2;
-        (0.5 / alpha).powi(half_moment as i32) * DFACTORIAL[half_moment]
-    } else {
-        0.0
-    }
-}
-
-/// Horizontal shift for Gaussian coefficients
-fn horizontal_shift(ae: Real, l: usize, cfs: &mut [Real]) {
-    match l {
-        0 => (), // s orbital, no shift
-        1 => {
-            // p orbital
-            cfs[0] += ae * cfs[1];
-        }
-        2 => {
-            // d orbital
-            cfs[0] += ae * ae * cfs[2];
-            cfs[1] += 2.0 * ae * cfs[2];
-        }
-        3 => {
-            // f orbital
-            cfs[0] += ae * ae * ae * cfs[3];
-            cfs[1] += 3.0 * ae * ae * cfs[3];
-            cfs[2] += 3.0 * ae * cfs[3];
-        }
-        4 => {
-            // g orbital
-            cfs[0] += ae.powi(4) * cfs[4];
-            cfs[1] += 4.0 * ae.powi(3) * cfs[4];
-            cfs[2] += 6.0 * ae.powi(2) * cfs[4];
-            cfs[3] += 4.0 * ae * cfs[4];
-        }
-        _ => (), // higher orbitals not implemented
-    }
-}
-
-/// Form product of two Gaussian coefficient arrays
-fn form_product(a: &[Real], b: &[Real], la: usize, lb: usize, d: &mut [Real]) {
-    if la >= 4 || lb >= 4 {
-        // g orbitals and higher
-        d[0] = a[0] * b[0];
-        d[1] = a[0] * b[1] + a[1] * b[0];
-        d[2] = a[0] * b[2] + a[2] * b[0];
-        d[3] = a[0] * b[3] + a[3] * b[0];
-        d[4] = a[0] * b[4] + a[4] * b[0];
-        if la != 0 && lb != 0 {
-            d[2] += a[1] * b[1];
-            d[3] += a[1] * b[2] + a[2] * b[1];
-            d[4] += a[1] * b[3] + a[3] * b[1];
-            d[5] = a[2] * b[3] + a[3] * b[2] + a[1] * b[4] + a[4] * b[1];
-            if la > 1 && lb > 1 {
-                d[4] += a[2] * b[2];
-                d[5] += a[2] * b[3] + a[3] * b[2];
-                d[6] = a[3] * b[3] + a[2] * b[4] + a[4] * b[2];
-                if la > 2 && lb > 2 {
-                    d[6] += a[3] * b[3];
-                    d[7] = a[3] * b[4] + a[4] * b[3];
-                    if la > 3 && lb > 3 {
-                        d[8] = a[4] * b[4];
-                    }
-                }
-            }
-        }
-    } else if la >= 3 || lb >= 3 {
-        // f orbitals
-        d[0] = a[0] * b[0];
-        d[1] = a[0] * b[1] + a[1] * b[0];
-        d[2] = a[0] * b[2] + a[2] * b[0];
-        d[3] = a[0] * b[3] + a[3] * b[0];
-        if la != 0 && lb != 0 {
-            d[2] += a[1] * b[1];
-            d[3] += a[1] * b[2] + a[2] * b[1];
-            d[4] = a[1] * b[3] + a[3] * b[1];
-            if la > 1 && lb > 1 {
-                d[4] += a[2] * b[2];
-                d[5] = a[2] * b[3] + a[3] * b[2];
-                if la > 2 && lb > 2 {
-                    d[6] = a[3] * b[3];
-                }
-            }
-        }
-    } else if la >= 2 || lb >= 2 {
-        // d orbitals
-        d[0] = a[0] * b[0];
-        d[1] = a[0] * b[1] + a[1] * b[0];
-        d[2] = a[0] * b[2] + a[2] * b[0];
-        if la != 0 && lb != 0 {
-            d[2] += a[1] * b[1];
-            d[3] = a[1] * b[2] + a[2] * b[1];
-            if la > 1 && lb > 1 {
-                d[4] = a[2] * b[2];
-            }
-        }
-    } else {
-        // s and p orbitals
-        d[0] = a[0] * b[0];
-        if la == 0 && lb == 0 {
-            return;
-        }
-        d[1] = a[0] * b[1] + a[1] * b[0];
-        if la == 0 || lb == 0 {
-            return;
-        }
-        d[2] = a[1] * b[1];
-    }
-}
 
 /// Compute 3D overlap integral (needed for Osamura-Yoshida method)
 fn overlap_3d(
@@ -623,6 +510,26 @@ mod tests {
         assert!((d[4] - (a_f[1] * b_f[3] + a_f[3] * b_f[1] + a_f[2] * b_f[2])).abs() < 1e-12);
         assert!((d[5] - (a_f[2] * b_f[3] + a_f[3] * b_f[2])).abs() < 1e-12);
         assert!((d[6] - (a_f[3] * b_f[3])).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_form_product_g_branch_matches_tblite_recurrence() {
+        // Current upstream xTB parametrizations do not instantiate g shells in production.
+        // Keep this as a direct source-conformance test for the translated recurrence.
+        let a = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let b = [10.0, 20.0, 30.0, 40.0, 50.0];
+        let mut d = [0.0; 9];
+        form_product(&a, &b, 4, 4, &mut d);
+
+        let expected = [10.0, 40.0, 100.0, 200.0, 350.0, 590.0, 460.0, 400.0, 250.0];
+        for idx in 0..expected.len() {
+            assert!(
+                (d[idx] - expected[idx]).abs() < 1.0e-12,
+                "Mismatch at d[{idx}]: got {}, expected {}",
+                d[idx],
+                expected[idx]
+            );
+        }
     }
 
     #[test]

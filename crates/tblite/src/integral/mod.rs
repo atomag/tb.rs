@@ -10,6 +10,7 @@ pub mod multipole_grad;
 pub mod nuclear;
 pub mod overlap;
 pub mod quadrupole;
+pub(crate) mod recurrence;
 pub mod r#type;
 
 pub use dipole::{compute_dipole, DipoleIntegrals};

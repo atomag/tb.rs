@@ -11,7 +11,8 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 FIXTURE_DIR = ROOT_DIR / "tests" / "parity_systems"
-FORTRAN_BUILD_DIR = ROOT_DIR / "tblite" / "build_debug"
+FORTRAN_SOURCE_DIR = ROOT_DIR / "ref" / "tblite"
+FORTRAN_BUILD_DIR = FORTRAN_SOURCE_DIR / "build"
 FORTRAN_BIN = FORTRAN_BUILD_DIR / "app" / "tblite"
 RUST_BIN = ROOT_DIR / "target" / "debug" / "parity_properties"
 REPORT_DIR = ROOT_DIR / "reports"
@@ -51,6 +52,21 @@ CASE_ARGS = {
 
 def run(cmd: list[str], *, env: dict[str, str] | None = None) -> None:
     subprocess.run(cmd, cwd=ROOT_DIR, env=env, check=True)
+
+
+def ensure_fortran_binary() -> None:
+    if FORTRAN_BIN.is_file():
+        return
+    if not FORTRAN_SOURCE_DIR.is_dir():
+        raise RuntimeError(f"Fortran tblite source directory not found: {FORTRAN_SOURCE_DIR}")
+
+    cache_file = FORTRAN_BUILD_DIR / "CMakeCache.txt"
+    if not cache_file.is_file():
+        run(["cmake", "-S", str(FORTRAN_SOURCE_DIR), "-B", str(FORTRAN_BUILD_DIR), "-G", "Ninja"])
+    run(["cmake", "--build", str(FORTRAN_BUILD_DIR), "--target", "tblite"])
+
+    if not FORTRAN_BIN.is_file():
+        raise RuntimeError(f"Fortran tblite binary not found after build: {FORTRAN_BIN}")
 
 
 def parse_rust_output(path: Path) -> dict[str, object]:
@@ -104,8 +120,7 @@ def discover_cases() -> list[Path]:
 def main() -> int:
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
 
-    if not FORTRAN_BIN.is_file():
-        raise RuntimeError(f"Fortran tblite binary not found: {FORTRAN_BIN}")
+    ensure_fortran_binary()
 
     env = os.environ.copy()
     env["RUSTFLAGS"] = "-Awarnings"
@@ -218,12 +233,14 @@ def main() -> int:
             )
 
     report_lines = [
-        "# Full Parity Matrix vs Fortran tblite",
+        "# Production-Path Parity Matrix vs Fortran tblite",
         "",
         "Reference:",
         "- Rust: `target/debug/parity_properties`",
-        "- Fortran: `tblite/build_debug/app/tblite run --json --grad -s`",
+        f"- Fortran: `{FORTRAN_BIN.relative_to(ROOT_DIR)} run --json --grad -s`",
         "- Threads: `OMP_NUM_THREADS=1` on both sides",
+        "- Scope: current `tblite run` production path only; current upstream xTB parametrizations do not instantiate `g` shells",
+        "- `g`-shell recurrence parity is validated separately in direct integral helper tests against the Fortran source",
         "",
         "| Fixture | Energy Delta (Ha) | Max Force Delta | Max Stress Delta | Status | Rust Converged | Rust Iterations |",
         "| --- | ---: | ---: | ---: | --- | :---: | ---: |",

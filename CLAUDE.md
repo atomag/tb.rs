@@ -32,6 +32,15 @@ External LAPACK bindings are **not acceptable** unless explicitly requested by t
 
 See: `todo.txt` SECTION 0 for current simplifications that MUST be fixed.
 
+## tblite Validation Scope
+
+For integral behavior, the validation scope must match the current Fortran project exactly:
+
+- Keep generic recurrence logic, including `g`-shell handling, when it exists in `ref/tblite/src/tblite/integral/`.
+- Do not try to force production GFN1/GFN2/IPEA1 runs to execute `g`; current upstream parametrizations only instantiate `l <= 2`.
+- Treat app-level parity and performance reports as validation of the current production `tblite run` path.
+- Cover translated-but-unused-by-current-parametrization branches such as `g` with direct recurrence or kernel tests against the Fortran source.
+
 ## Project Structure
 
 The project is organized as a Cargo workspace with the following crates:
