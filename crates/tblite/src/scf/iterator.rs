@@ -4,7 +4,7 @@ use crate::container::{ContainerCache, InteractionList};
 use crate::context::Context;
 use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::coulomb::{
-    shell_coulomb_cache, shell_coulomb_energy as model_shell_coulomb_energy,
+    shell_coulomb_energy as model_shell_coulomb_energy,
     shell_coulomb_potential_into as model_shell_coulomb_potential_into, EffectiveCoulomb,
     Multipole, ShellCoulombCache, ThirdOrderInteraction,
 };
@@ -324,6 +324,8 @@ pub struct ScfSettings {
     pub level_shift: Option<f64>,
     /// Electronic temperature for smearing
     pub temperature: f64,
+    /// Whether to build the energy-weighted density matrix on SCF exit.
+    pub build_xmat: bool,
     /// Optional in-memory restart wavefunction for SCF warm-starts.
     pub restart_wfn: Option<Wavefunction>,
 }
@@ -365,6 +367,7 @@ impl Default for ScfSettings {
             initial_guess: InitialGuess::Sad,
             level_shift: None,
             temperature: 0.0,
+            build_xmat: false,
             restart_wfn: None,
         }
     }
@@ -408,7 +411,6 @@ pub(crate) struct ScfRuntime<'a> {
 }
 
 struct ScfScratch {
-    mixed_state: Array1<f64>,
     scc_potential: Potential,
     multipole_input: MultipoleInputScratch,
     /// Owned cache for GFN2 multipole matrices.
@@ -419,16 +421,9 @@ struct ScfScratch {
 impl ScfScratch {
     fn new(structure: &Structure, basis: &BasisSet, _nao: usize, nspin: usize) -> Self {
         Self {
-            mixed_state: Array1::zeros(0),
             scc_potential: Potential::new(structure, basis, nspin.max(1), false),
             multipole_input: MultipoleInputScratch::default(),
             multipole: None,
-        }
-    }
-
-    fn ensure_mixed_state(&mut self, len: usize) {
-        if self.mixed_state.len() != len {
-            self.mixed_state = Array1::zeros(len);
         }
     }
 
@@ -635,6 +630,7 @@ pub fn scf_iterate_with_cn_dispersion(
         None,
         None,
         &mut settings_owned,
+        None,
         cn,
         None,
         dispersion,
@@ -650,6 +646,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     coulomb: Option<&EffectiveCoulomb>,
     spin_polarization: Option<&SpinPolarization>,
     settings: &mut ScfSettings,
+    mut shell_cache: Option<&mut ShellCoulombCache>,
     cn: Option<&[f64]>,
     runtime: Option<ScfRuntime<'a>>,
     dispersion: Option<&dyn DispersionType>,
@@ -687,7 +684,6 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     let target_electrons = reference_electron_count(hamiltonian, basis, structure);
     let spin =
         validate_spin_occupation_model(structure, target_electrons, spin_polarization.is_some())?;
-    IntegralBasisAdapter::validate_for_structure(basis, structure)?;
     let nat = structure.natoms;
     let mixer_info = active_mixer_info(
         coulomb,
@@ -712,12 +708,9 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     let mut timing = ScfTimingSummary::from_env();
     let mut scratch = ScfScratch::new(structure, basis, basis.nao(), spin.nspin.max(1));
 
-    // Initialize multipole cache for GFN2 to avoid rebuilding matrices twice per iteration.
-    // If runtime provides a multipole, clone it (to allow updates). Otherwise build fresh.
-    if hamiltonian.is_gfn2() {
-        scratch.multipole = runtime_multipole
-            .cloned()
-            .or_else(|| Multipole::from_gfn2(structure, cn).ok());
+    // Keep a local owned multipole cache only when the caller did not already prebuild one.
+    if hamiltonian.is_gfn2() && runtime_multipole.is_none() {
+        scratch.multipole = Multipole::from_gfn2(structure, cn).ok();
     }
 
     // Initialize mixer
@@ -855,25 +848,17 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         Some(0),
         "initial",
     );
-    let mut shell_cache = if hamiltonian.is_gfn2() {
-        coulomb
-            .map(|model| shell_coulomb_cache(model, structure, basis))
-            .transpose()?
-    } else {
-        None
-    };
-
     // SCF loop
     let mut energy_prev = 0.0;
     for iter in 0..settings.convergence.max_iter {
         let iter_started = timing.as_ref().map(|_| Instant::now());
         if iter > 0 {
             mixer.next()?;
-            let mixed = mixer.get();
-            unpack_mixed_state(&mut wfn, basis, nat, mixer_info, &mixed);
+            mixer_get_into_wfn(&*mixer, &mut wfn, basis, nat, mixer_info);
         }
 
-        // Update multipole matrices if CN changed (GFN2 only)
+        // Only refresh the locally-owned fallback cache. Prebuilt runtime caches for
+        // fixed-geometry singlepoints are already CN-synchronized.
         if let Some(ref mut multipole) = scratch.multipole {
             let _ = multipole.update(structure, cn);
         }
@@ -890,7 +875,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                 structure,
                 basis,
                 coulomb,
-                shell_cache.as_mut(),
+                shell_cache.as_deref_mut(),
                 spin_polarization,
                 cn_slice,
                 runtime,
@@ -969,10 +954,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             debug_print_fock_if_requested(iter + 1, fock);
         }
 
-        let mixed_len = mixed_state_len(&wfn, basis, nat, mixer_info);
-        scratch.ensure_mixed_state(mixed_len);
-        pack_mixed_state_into(&mut scratch.mixed_state, &wfn, basis, nat, mixer_info);
-        mixer.set(&scratch.mixed_state);
+        mixer_set_from_wfn(&mut *mixer, &wfn, basis, nat, mixer_info);
 
         let debug_projectors_requested = std::env::var("CTB_DEBUG_PROJECTOR").is_ok();
         let mut reduced_debug_solutions = Vec::with_capacity(wfn.nspin.max(1));
@@ -1033,7 +1015,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                 structure,
                 basis,
                 coulomb,
-                shell_cache.as_mut(),
+                shell_cache.as_deref_mut(),
                 spin_polarization,
                 cn_slice,
                 runtime,
@@ -1059,8 +1041,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
 
         // Mixed-variable SCC update (tblite-style): shell charges and, for GFN2,
         // atom-resolved dipole/quadrupole channels are mixed in one vector.
-        pack_mixed_state_into(&mut scratch.mixed_state, &wfn, basis, nat, mixer_info);
-        mixer.diff(&scratch.mixed_state);
+        mixer_diff_from_wfn(&mut *mixer, &wfn, basis, nat, mixer_info);
         let delta_p = mixer.get_error();
         let label = format!("iter-{}-post-mix", iter + 1);
         debug_print_atomic_multipoles_if_requested(
@@ -1119,7 +1100,11 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
 
                 // Compute energy-weighted density for gradient/stress calculations
                 let mut wfn_final = wfn.into_inner();
-                wfn_final.update_energy_weighted_density();
+                if settings.build_xmat {
+                    wfn_final.update_energy_weighted_density();
+                } else {
+                    wfn_final.clear_energy_weighted_density();
+                }
                 if let Some(stats) = timing.as_ref() {
                     stats.emit(iter + 1, wfn_final.nspin.max(1));
                 }
@@ -1144,7 +1129,11 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
 
                 // Compute energy-weighted density for gradient/stress calculations
                 let mut wfn_final = wfn.into_inner();
-                wfn_final.update_energy_weighted_density();
+                if settings.build_xmat {
+                    wfn_final.update_energy_weighted_density();
+                } else {
+                    wfn_final.clear_energy_weighted_density();
+                }
                 if let Some(stats) = timing.as_ref() {
                     stats.emit(iter + 1, wfn_final.nspin.max(1));
                 }
@@ -1171,7 +1160,11 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
 
     // Compute energy-weighted density for gradient/stress calculations
     let mut wfn_final = wfn.into_inner();
-    wfn_final.update_energy_weighted_density();
+    if settings.build_xmat {
+        wfn_final.update_energy_weighted_density();
+    } else {
+        wfn_final.clear_energy_weighted_density();
+    }
     if let Some(stats) = timing.as_ref() {
         stats.emit(settings.convergence.max_iter, wfn_final.nspin.max(1));
     }
@@ -1943,7 +1936,6 @@ fn compute_mulliken_atomic_multipoles_into<const N: usize>(
     nat: usize,
     mpat: &mut Array2<f64>,
 ) {
-    mpat.fill(0.0);
     let nao = density.nrows();
     if nao == 0
         || density.ncols() != nao
@@ -1976,7 +1968,6 @@ fn compute_mulliken_atomic_quadrupoles_fortran_into(
     nat: usize,
     qpat_fortran: &mut Array2<f64>,
 ) {
-    qpat_fortran.fill(0.0);
     let nao = density.nrows();
     if nao == 0
         || density.ncols() != nao
@@ -2049,6 +2040,7 @@ fn mixer_dimension(basis: &BasisSet, nat: usize, info: PotentialInfo) -> usize {
     ndim
 }
 
+#[cfg(test)]
 fn mixed_state_len(wfn: &Wavefunction, basis: &BasisSet, nat: usize, info: PotentialInfo) -> usize {
     let charge_dim = match info.charge {
         Resolution::AtomResolved => nat,
@@ -2070,6 +2062,171 @@ fn mixed_state_len(wfn: &Wavefunction, basis: &BasisSet, nat: usize, info: Poten
     nspin * per_spin
 }
 
+fn mixer_set_from_wfn(
+    mixer: &mut dyn Mixer,
+    wfn: &Wavefunction,
+    basis: &BasisSet,
+    nat: usize,
+    info: PotentialInfo,
+) {
+    for_each_mixed_state_segment(wfn, basis, nat, info, |offset, values| {
+        mixer.set_segment(offset, values);
+    });
+}
+
+fn mixer_diff_from_wfn(
+    mixer: &mut dyn Mixer,
+    wfn: &Wavefunction,
+    basis: &BasisSet,
+    nat: usize,
+    info: PotentialInfo,
+) {
+    for_each_mixed_state_segment(wfn, basis, nat, info, |offset, values| {
+        mixer.diff_segment(offset, values);
+    });
+    mixer.finalize_diff();
+}
+
+fn mixer_get_into_wfn(
+    mixer: &dyn Mixer,
+    wfn: &mut Wavefunction,
+    basis: &BasisSet,
+    nat: usize,
+    info: PotentialInfo,
+) {
+    write_mixed_state_segments(wfn, basis, nat, info, |offset, values| {
+        mixer.write_segment(offset, values);
+    });
+}
+
+fn for_each_mixed_state_segment<F>(
+    wfn: &Wavefunction,
+    basis: &BasisSet,
+    nat: usize,
+    info: PotentialInfo,
+    mut visit: F,
+) where
+    F: FnMut(usize, &[f64]),
+{
+    let charge_dim = match info.charge {
+        Resolution::AtomResolved => nat,
+        Resolution::ShellResolved => basis.nsh(),
+        Resolution::NotUsed | Resolution::OrbitalResolved => 0,
+    };
+    let dipole_dim = if info.dipole == Resolution::AtomResolved {
+        3 * nat
+    } else {
+        0
+    };
+    let quadrupole_dim = if info.quadrupole == Resolution::AtomResolved {
+        6 * nat
+    } else {
+        0
+    };
+    let per_spin = (charge_dim + dipole_dim + quadrupole_dim).max(1);
+    let nspin = wfn.nspin.max(1);
+
+    for ispin in 0..nspin {
+        let base = ispin * per_spin;
+        let mut off = base;
+        match info.charge {
+            Resolution::AtomResolved => {
+                if let Some(qat) = wfn.qat.get(ispin).and_then(|q| q.as_slice()) {
+                    visit(off, qat);
+                }
+                off += charge_dim;
+            }
+            Resolution::ShellResolved => {
+                if let Some(qsh) = wfn.qsh.get(ispin).and_then(|q| q.as_slice()) {
+                    visit(off, qsh);
+                }
+                off += charge_dim;
+            }
+            Resolution::NotUsed | Resolution::OrbitalResolved => {}
+        }
+
+        if dipole_dim > 0 {
+            if let Some(dpat) = wfn.dpat.get(ispin).and_then(|d| d.as_slice()) {
+                visit(off, dpat);
+            }
+            off += dipole_dim;
+        }
+
+        if quadrupole_dim > 0 {
+            if let Some(qpat) = wfn.qpat.get(ispin).and_then(|q| q.as_slice()) {
+                visit(off, qpat);
+            }
+        }
+    }
+}
+
+fn write_mixed_state_segments<F>(
+    wfn: &mut Wavefunction,
+    basis: &BasisSet,
+    nat: usize,
+    info: PotentialInfo,
+    mut write: F,
+) where
+    F: FnMut(usize, &mut [f64]),
+{
+    let charge_dim = match info.charge {
+        Resolution::AtomResolved => nat,
+        Resolution::ShellResolved => basis.nsh(),
+        Resolution::NotUsed | Resolution::OrbitalResolved => 0,
+    };
+    let dipole_dim = if info.dipole == Resolution::AtomResolved {
+        3 * nat
+    } else {
+        0
+    };
+    let quadrupole_dim = if info.quadrupole == Resolution::AtomResolved {
+        6 * nat
+    } else {
+        0
+    };
+    let per_spin = (charge_dim + dipole_dim + quadrupole_dim).max(1);
+    let nspin = wfn.nspin.max(1);
+    let shell_resolved = info.charge == Resolution::ShellResolved;
+
+    for ispin in 0..nspin {
+        let base = ispin * per_spin;
+        let mut off = base;
+        match info.charge {
+            Resolution::AtomResolved => {
+                if let Some(qat) = wfn.qat.get_mut(ispin).and_then(|q| q.as_slice_mut()) {
+                    write(off, qat);
+                }
+                off += charge_dim;
+            }
+            Resolution::ShellResolved => {
+                if let Some(qsh) = wfn.qsh.get_mut(ispin).and_then(|q| q.as_slice_mut()) {
+                    write(off, qsh);
+                }
+                off += charge_dim;
+            }
+            Resolution::NotUsed | Resolution::OrbitalResolved => {}
+        }
+
+        if dipole_dim > 0 {
+            if let Some(dpat) = wfn.dpat.get_mut(ispin).and_then(|d| d.as_slice_mut()) {
+                write(off, dpat);
+            }
+            off += dipole_dim;
+        }
+
+        if quadrupole_dim > 0 {
+            if let Some(qpat) = wfn.qpat.get_mut(ispin).and_then(|q| q.as_slice_mut()) {
+                write(off, qpat);
+            }
+        }
+    }
+
+    if shell_resolved {
+        recompute_atomic_charges_from_shell(wfn, basis);
+    }
+}
+
+#[cfg(test)]
 fn pack_mixed_state_into(
     mixed: &mut Array1<f64>,
     wfn: &Wavefunction,
@@ -2161,6 +2318,7 @@ fn pack_mixed_state(
     mixed
 }
 
+#[cfg(test)]
 fn unpack_mixed_state(
     wfn: &mut Wavefunction,
     basis: &BasisSet,
@@ -2322,6 +2480,7 @@ pub(crate) fn build_scf_geometry_cache(
     cn: Option<&[f64]>,
     shell_selfenergy: Option<&[f64]>,
 ) -> Result<ScfGeometryCache> {
+    IntegralBasisAdapter::validate_for_structure(basis, structure)?;
     let owned_shell_selfenergy;
     let shell_selfenergy = if let Some(precomputed) = shell_selfenergy {
         Some(precomputed)

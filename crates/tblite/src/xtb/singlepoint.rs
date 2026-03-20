@@ -7,7 +7,8 @@ use crate::calculator::Calculator;
 use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::coulomb::multipole::MultipoleInputScratch;
-use crate::coulomb::{shell_coulomb_gradient_sigma, Multipole, ThirdOrderInteraction};
+use crate::coulomb::shell::shell_coulomb_gradient_sigma_into_with_cache;
+use crate::coulomb::{shell_coulomb_cache, Multipole, ShellCoulombCache, ThirdOrderInteraction};
 use crate::error::{Error, Result};
 use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
 use crate::repulsion::effective::EffectiveRepulsion;
@@ -20,8 +21,8 @@ use crate::scf::potential::Potential;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
 use crate::xtb::h0::{
-    build_hamiltonian_derivative_context, HamiltonianDerivativeContext, HamiltonianGradientResult,
-    HamiltonianGradientWorkspace, HamiltonianSpinInputs,
+    build_hamiltonian_derivative_context, HamiltonianDerivativeContext, HamiltonianGradientWorkspace,
+    HamiltonianSpinInputs,
 };
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -288,8 +289,10 @@ fn run_scf(
         scf_settings.initial_guess = initial_guess.clone();
     }
     scf_settings.temperature = 300.0 * 3.166_811_563e-6;
+    scf_settings.build_xmat = accuracy.compute_gradient;
     let runtime_cn = runtime.cn.as_deref();
     let shell_selfenergy = runtime.shell_selfenergy.as_deref();
+    let shell_cache = runtime.shell_cache.as_mut();
     let multipole = runtime.multipole.as_ref();
     let third_order = runtime.third_order.as_ref();
     let geometry = runtime.geometry.as_ref();
@@ -308,6 +311,7 @@ fn run_scf(
         Some(&coulomb_model),
         xtb_calc.spin_polarization.as_ref(),
         &mut scf_settings,
+        shell_cache,
         runtime_cn,
         Some(ScfRuntime {
             cn: runtime_cn,
@@ -479,10 +483,14 @@ struct ClassicalPrescfResult {
 }
 
 #[derive(Debug, Default)]
-struct FinalDerivativeScratch {
+pub(crate) struct FinalDerivativeScratch {
     multipole_input: MultipoleInputScratch,
     gradient: Array2<Real>,
     sigma: Array2<Real>,
+    d_edcn: Array1<Real>,
+    charge_density: Array2<Real>,
+    magnet_density: Array2<Real>,
+    charge_xmat: Array2<Real>,
 }
 
 impl FinalDerivativeScratch {
@@ -502,6 +510,23 @@ impl FinalDerivativeScratch {
         }
 
         (gradient, sigma)
+    }
+
+    fn take_d_edcn(&mut self, nat: usize) -> Array1<Real> {
+        let mut d_edcn = std::mem::take(&mut self.d_edcn);
+        if d_edcn.len() != nat {
+            d_edcn = Array1::zeros(nat);
+        } else {
+            d_edcn.fill(0.0);
+        }
+        d_edcn
+    }
+
+    fn cache_d_edcn(&mut self, d_edcn: &Array1<Real>) {
+        if self.d_edcn.len() != d_edcn.len() {
+            self.d_edcn = Array1::zeros(d_edcn.len());
+        }
+        self.d_edcn.assign(d_edcn);
     }
 
     fn cache_gradient_sigma(&mut self, gradient: &Array2<Real>, sigma: &Array2<Real>) {
@@ -570,6 +595,7 @@ struct SinglepointRuntime {
     coord: Option<CoordinationDerivatives>,
     shell_selfenergy: Option<Vec<Real>>,
     dsedcn: Option<Vec<Real>>,
+    shell_cache: Option<ShellCoulombCache>,
     multipole: Option<Multipole>,
     third_order: Option<ThirdOrderInteraction>,
     geometry: Option<ScfGeometryCache>,
@@ -633,6 +659,11 @@ fn build_singlepoint_runtime(
 
     let (shell_selfenergy, dsedcn) =
         build_shell_cn_hamiltonian_terms(&calc.h0, mol, &calc.basis, cn_slice)?;
+    let shell_cache = if calc.h0.is_gfn2() {
+        Some(shell_coulomb_cache(&calc.coulomb, mol, &calc.basis)?)
+    } else {
+        None
+    };
 
     let third_order = if calc.h0.is_gfn2() {
         gfn2_shell_hubbard_derivs(mol, &calc.basis, calc.h0.mshell).map(
@@ -676,6 +707,7 @@ fn build_singlepoint_runtime(
         coord,
         shell_selfenergy: Some(shell_selfenergy),
         dsedcn: Some(dsedcn),
+        shell_cache,
         multipole,
         third_order,
         geometry,
@@ -809,6 +841,7 @@ fn compute_final_derivatives(
     let (mut gradient, mut sigma) = runtime
         .final_derivative_scratch
         .take_gradient_sigma(mol.natoms);
+    let mut d_edcn = runtime.final_derivative_scratch.take_d_edcn(mol.natoms);
     let ctx = Context::default();
     let mut timing = FinalDerivativeTimingSummary::from_env();
     let total_started = timing.as_ref().map(|_| Instant::now());
@@ -832,13 +865,18 @@ fn compute_final_derivatives(
 
     if xtb_calc.h0.is_gfn2() && !wfn.qsh.is_empty() {
         let shell_started = timing.as_ref().map(|_| Instant::now());
-        let (coulomb_grad, coulomb_sigma) =
-            shell_coulomb_gradient_sigma(&xtb_calc.coulomb, mol, &xtb_calc.basis, wfn)?;
+        shell_coulomb_gradient_sigma_into_with_cache(
+            &xtb_calc.coulomb,
+            mol,
+            &xtb_calc.basis,
+            wfn,
+            runtime.shell_cache.as_mut(),
+            &mut gradient,
+            &mut sigma,
+        )?;
         if let (Some(stats), Some(started)) = (timing.as_mut(), shell_started) {
             stats.shell_coulomb_time += started.elapsed();
         }
-        gradient += &coulomb_grad;
-        sigma += &coulomb_sigma;
         debug_print_gradient_snapshot("after_shell_coulomb", &gradient);
         debug_print_sigma_snapshot("after_shell_coulomb", &sigma);
         if let (Some(charges), Some(coord)) = (wfn.qat.first(), coord.as_ref()) {
@@ -853,19 +891,19 @@ fn compute_final_derivatives(
                     .multipole_input
                     .prepare(wfn, nat, 0)
                 {
-                    let (mp_grad, mp_sigma) = model.gradient_sigma(
+                    model.gradient_sigma_into(
                         mol,
                         inputs.charges.as_ref(),
                         inputs.dipoles,
                         inputs.quadrupoles_fortran,
                         Some(&coord.dcndr),
                         Some(&coord.dcnd_l),
+                        &mut gradient,
+                        &mut sigma,
                     )?;
                     if let (Some(stats), Some(started)) = (timing.as_mut(), multipole_started) {
                         stats.multipole_coulomb_time += started.elapsed();
                     }
-                    gradient += &mp_grad;
-                    sigma += &mp_sigma;
                     debug_print_gradient_snapshot("after_multipole_coulomb", &gradient);
                     debug_print_sigma_snapshot("after_multipole_coulomb", &sigma);
                 }
@@ -894,15 +932,17 @@ fn compute_final_derivatives(
     debug_print_sigma_snapshot("after_coulomb", &sigma);
 
     let dispersion_started = timing.as_ref().map(|_| Instant::now());
-    let (disp_grad, disp_sigma) =
-        xtb_calc
-            .dispersion
-            .get_gradient_sigma(&ctx, mol, &mut runtime.dispersion_cache, wfn)?;
+    xtb_calc.dispersion.get_gradient_sigma_into(
+        &ctx,
+        mol,
+        &mut runtime.dispersion_cache,
+        wfn,
+        &mut gradient,
+        &mut sigma,
+    )?;
     if let (Some(stats), Some(started)) = (timing.as_mut(), dispersion_started) {
         stats.dispersion_time += started.elapsed();
     }
-    gradient += &disp_grad;
-    sigma += &disp_sigma;
     debug_print_gradient_snapshot("after_dispersion", &gradient);
     debug_print_sigma_snapshot("after_dispersion", &sigma);
 
@@ -929,7 +969,13 @@ fn compute_final_derivatives(
 
     if has_proper_wfn {
         let hamiltonian_started = timing.as_ref().map(|_| Instant::now());
-        let h0_inputs = build_h0_derivative_inputs(mol, &xtb_calc.basis, wfn, final_potential);
+        let h0_inputs = build_h0_derivative_inputs(
+            mol,
+            &xtb_calc.basis,
+            wfn,
+            final_potential,
+            &mut runtime.final_derivative_scratch,
+        );
         let shell_selfenergy = runtime.shell_selfenergy.as_deref().ok_or_else(|| {
             Error::InvalidInput("missing cached shell selfenergy runtime".to_string())
         })?;
@@ -944,7 +990,7 @@ fn compute_final_derivatives(
             Error::InvalidInput("missing cached Hamiltonian derivative context".to_string())
         })?;
 
-        let hamil_grad_result: HamiltonianGradientResult = xtb_calc.h0.get_hamiltonian_gradient(
+        xtb_calc.h0.get_hamiltonian_gradient_into(
             mol,
             deriv_context,
             &xtb_calc.basis,
@@ -952,11 +998,11 @@ fn compute_final_derivatives(
             h0_inputs.potential.as_ref(),
             shell_selfenergy,
             dsedcn,
+            &mut d_edcn,
+            &mut gradient,
+            &mut sigma,
             &mut runtime.hamiltonian_workspace,
         )?;
-
-        gradient += &hamil_grad_result.gradient;
-        sigma += &hamil_grad_result.sigma;
         if let (Some(stats), Some(started)) = (timing.as_mut(), hamiltonian_started) {
             stats.hamiltonian_time += started.elapsed();
         }
@@ -969,7 +1015,7 @@ fn compute_final_derivatives(
                 &mut gradient,
                 &mut sigma,
                 coord_data,
-                &hamil_grad_result.d_edcn,
+                &d_edcn,
             );
             if let (Some(stats), Some(started)) = (timing.as_mut(), cn_chain_started) {
                 stats.cn_chain_time += started.elapsed();
@@ -990,6 +1036,7 @@ fn compute_final_derivatives(
     runtime
         .final_derivative_scratch
         .cache_gradient_sigma(&gradient, &sigma);
+    runtime.final_derivative_scratch.cache_d_edcn(&d_edcn);
 
     Ok(FinalDerivativeResult { gradient, sigma })
 }
@@ -1053,6 +1100,14 @@ pub(crate) struct H0DerivativeInputs<'a> {
     pub(crate) potential: Cow<'a, Potential>,
 }
 
+fn prepare_square_scratch(scratch: &mut Array2<Real>, dim: usize) {
+    if scratch.dim() != (dim, dim) {
+        *scratch = Array2::zeros((dim, dim));
+    } else {
+        scratch.fill(0.0);
+    }
+}
+
 fn resize_potential_channels<'a>(
     mol: &'a Structure,
     basis: &'a BasisSet,
@@ -1106,13 +1161,36 @@ pub(crate) fn build_h0_derivative_inputs<'a>(
     basis: &'a BasisSet,
     wfn: &'a Wavefunction,
     final_potential: &'a Potential,
+    scratch: &'a mut FinalDerivativeScratch,
 ) -> H0DerivativeInputs<'a> {
     let spin_inputs = if wfn.nspin == 2 && wfn.density.len() >= 2 && wfn.xmat.len() >= 2 {
+        let dim = wfn
+            .density
+            .first()
+            .map(|density| density.nrows())
+            .unwrap_or_default();
+        prepare_square_scratch(&mut scratch.charge_density, dim);
+        prepare_square_scratch(&mut scratch.magnet_density, dim);
+        prepare_square_scratch(&mut scratch.charge_xmat, dim);
+
+        let density_alpha = &wfn.density[0];
+        let density_beta = &wfn.density[1];
+        let xmat_alpha = &wfn.xmat[0];
+        let xmat_beta = &wfn.xmat[1];
+        for row in 0..dim {
+            for col in 0..dim {
+                scratch.charge_density[[row, col]] =
+                    density_alpha[[row, col]] + density_beta[[row, col]];
+                scratch.magnet_density[[row, col]] =
+                    density_alpha[[row, col]] - density_beta[[row, col]];
+                scratch.charge_xmat[[row, col]] = xmat_alpha[[row, col]] + xmat_beta[[row, col]];
+            }
+        }
+
         HamiltonianSpinInputs::unrestricted(
-            &wfn.density[0],
-            &wfn.density[1],
-            &wfn.xmat[0],
-            &wfn.xmat[1],
+            &scratch.charge_density,
+            &scratch.magnet_density,
+            &scratch.charge_xmat,
         )
     } else {
         HamiltonianSpinInputs::restricted(
@@ -1284,13 +1362,13 @@ fn debug_print_h0_density_inputs_if_requested(
         return;
     }
 
-    let (rows, cols) = spin_inputs.density_alpha.dim();
+    let (rows, cols) = spin_inputs.charge_density.dim();
     let mut density_norm_sq = 0.0;
     let mut xmat_norm_sq = 0.0;
     for row in 0..rows {
         for col in 0..cols {
-            let p = spin_inputs.charge_density_at(row, col);
-            let x = spin_inputs.charge_xmat_at(row, col);
+            let p = spin_inputs.charge_density[[row, col]];
+            let x = spin_inputs.charge_xmat[[row, col]];
             density_norm_sq += p * p;
             xmat_norm_sq += x * x;
         }
@@ -1298,22 +1376,22 @@ fn debug_print_h0_density_inputs_if_requested(
     let density_norm = density_norm_sq.sqrt();
     let xmat_norm = xmat_norm_sq.sqrt();
     let p11 = if rows > 0 && cols > 0 {
-        spin_inputs.charge_density_at(0, 0)
+        spin_inputs.charge_density[[0, 0]]
     } else {
         0.0
     };
     let p21 = if rows > 1 && cols > 0 {
-        spin_inputs.charge_density_at(1, 0)
+        spin_inputs.charge_density[[1, 0]]
     } else {
         0.0
     };
     let x11 = if rows > 0 && cols > 0 {
-        spin_inputs.charge_xmat_at(0, 0)
+        spin_inputs.charge_xmat[[0, 0]]
     } else {
         0.0
     };
     let x21 = if rows > 1 && cols > 0 {
-        spin_inputs.charge_xmat_at(1, 0)
+        spin_inputs.charge_xmat[[1, 0]]
     } else {
         0.0
     };
@@ -1401,7 +1479,7 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    fn test_build_h0_derivative_inputs_exposes_uhf_spin_views() {
+    fn test_build_h0_derivative_inputs_precomputes_uhf_spin_views() {
         let structure = Structure::new(
             vec![
                 Element::from_symbol("H").unwrap(),
@@ -1425,12 +1503,84 @@ mod runtime_guard_tests {
         wfn.update_energy_weighted_density();
 
         let potential = zero_final_potential(&structure, &calc, &wfn).unwrap();
-        let inputs = build_h0_derivative_inputs(&structure, &calc.basis, &wfn, &potential);
+        let mut scratch = FinalDerivativeScratch::default();
+        let inputs =
+            build_h0_derivative_inputs(&structure, &calc.basis, &wfn, &potential, &mut scratch);
 
-        assert!((inputs.spin_inputs.charge_density_at(0, 0) - 2.0).abs() < 1.0e-12);
-        assert!((inputs.spin_inputs.magnet_density_at(0, 0) - 1.0).abs() < 1.0e-12);
-        assert!((inputs.spin_inputs.charge_xmat_at(0, 0) - 4.0).abs() < 1.0e-12);
+        assert!((inputs.spin_inputs.charge_density[[0, 0]] - 2.0).abs() < 1.0e-12);
+        assert!(
+            (inputs
+                .spin_inputs
+                .magnet_density
+                .expect("uhf magnet density")[[0, 0]]
+                - 1.0)
+                .abs()
+                < 1.0e-12
+        );
+        assert!((inputs.spin_inputs.charge_xmat[[0, 0]] - 4.0).abs() < 1.0e-12);
         assert_eq!(inputs.potential.nspin, 2);
+    }
+
+    #[test]
+    fn test_energy_only_singlepoint_leaves_xmat_zeroed() {
+        let bohr = 1.8897259886;
+        let structure = Structure::new(
+            vec![
+                Element::from_symbol("H").unwrap(),
+                Element::from_symbol("H").unwrap(),
+            ],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.74 * bohr, 0.0, 0.0),
+            ],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+
+        let result = xtb_singlepoint(
+            &structure,
+            &calc,
+            &mut wfn,
+            AccuracySettings {
+                compute_gradient: false,
+                ..AccuracySettings::default()
+            },
+        )
+        .unwrap();
+
+        assert!(result.energy.is_finite());
+        assert!(wfn
+            .xmat
+            .iter()
+            .all(|x| x.iter().all(|&v| v.abs() < 1.0e-12)));
+    }
+
+    #[test]
+    fn test_build_singlepoint_runtime_keeps_shell_cache_for_energy_only_gfn2() {
+        let bohr = 1.8897259886;
+        let structure = Structure::new(
+            vec![
+                Element::from_symbol("H").unwrap(),
+                Element::from_symbol("H").unwrap(),
+            ],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.74 * bohr, 0.0, 0.0),
+            ],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+
+        let runtime = build_singlepoint_runtime(
+            &structure,
+            &calc,
+            false,
+            AccuracySettings::default().integral_cutoff,
+        )
+        .unwrap();
+
+        assert!(runtime.shell_cache.is_some());
     }
 
     #[test]

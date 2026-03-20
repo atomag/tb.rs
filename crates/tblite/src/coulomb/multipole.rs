@@ -65,7 +65,10 @@ mod tblite_impl {
     //! - tblite/src/tblite/coulomb/multipole.f90
     //! - tblite/src/tblite/coulomb/ewald.f90
 
+    use std::cell::{Ref, RefCell};
+    use std::collections::hash_map::DefaultHasher;
     use std::f64::consts::PI;
+    use std::hash::{Hash, Hasher};
 
     use mctc::io::{PeriodicBoundary, Structure};
     use nalgebra::Matrix3;
@@ -85,6 +88,15 @@ mod tblite_impl {
     const SQRT_PI: f64 = 1.772_453_850_905_516_1;
     const TWO_PI: f64 = 2.0 * PI;
     const MPSCALE_Q: [f64; 6] = [1.0, 2.0, 1.0, 2.0, 2.0, 1.0];
+
+    #[derive(Debug, Clone)]
+    struct MultipolePeriodicGeometry {
+        signature: u64,
+        alpha: f64,
+        dtrans: Array2<f64>,
+        rtrans: Array2<f64>,
+        wsc: WignerSeitzCell,
+    }
 
     /// Direct tblite multipole matrix model used for GFN2 AES/AXC.
     ///
@@ -106,14 +118,12 @@ mod tblite_impl {
         /// Hash of coordination numbers used to build this multipole.
         /// Used to detect when matrices need to be rebuilt.
         pub cn_hash: u64,
+        periodic_geometry: RefCell<Option<MultipolePeriodicGeometry>>,
     }
 
     impl Multipole {
         /// Compute a hash of the CN values for change detection.
         fn compute_cn_hash(cn: Option<&[f64]>) -> u64 {
-            use std::collections::hash_map::DefaultHasher;
-            use std::hash::{Hash, Hasher};
-
             let mut hasher = DefaultHasher::new();
             if let Some(cn_vals) = cn {
                 for &v in cn_vals {
@@ -121,6 +131,92 @@ mod tblite_impl {
                 }
             }
             hasher.finish()
+        }
+
+        fn structure_signature(structure: &Structure) -> u64 {
+            let mut hasher = DefaultHasher::new();
+            structure.natoms.hash(&mut hasher);
+            match structure.periodic {
+                PeriodicBoundary::None => 0_u8,
+                PeriodicBoundary::Chain => 1_u8,
+                PeriodicBoundary::Slab => 2_u8,
+                PeriodicBoundary::Bulk => 3_u8,
+            }
+            .hash(&mut hasher);
+            for element in &structure.elements {
+                element.atomic_number().hash(&mut hasher);
+            }
+            for position in &structure.positions {
+                position.x.to_bits().hash(&mut hasher);
+                position.y.to_bits().hash(&mut hasher);
+                position.z.to_bits().hash(&mut hasher);
+            }
+            if let Some(lattice) = structure.lattice.as_ref() {
+                for row in 0..3 {
+                    for col in 0..3 {
+                        lattice.vectors[(row, col)].to_bits().hash(&mut hasher);
+                    }
+                }
+            }
+            hasher.finish()
+        }
+
+        fn build_periodic_geometry(
+            structure: &Structure,
+        ) -> Result<Option<MultipolePeriodicGeometry>> {
+            if !is_periodic_3d(structure) {
+                return Ok(None);
+            }
+
+            let lattice = structure
+                .lattice
+                .as_ref()
+                .ok_or_else(|| {
+                    mctc::Error::InvalidInput("missing lattice for periodic multipole".to_string())
+                })?
+                .vectors;
+            let lattice_arr = matrix3_to_array2(&lattice);
+            let volume = lattice.determinant().abs();
+            if volume <= EPS {
+                return Ok(None);
+            }
+
+            let alpha = search_alpha_charge(&lattice_arr, volume).unwrap_or(0.25);
+            let dtrans = get_dir_trans(&lattice_arr, alpha)?;
+            let rtrans = get_rec_trans(&lattice, alpha, volume)?;
+            let wsc = WignerSeitzCell::new(structure)?;
+            Ok(Some(MultipolePeriodicGeometry {
+                signature: Self::structure_signature(structure),
+                alpha,
+                dtrans,
+                rtrans,
+                wsc,
+            }))
+        }
+
+        fn periodic_geometry(
+            &self,
+            structure: &Structure,
+        ) -> Result<Option<Ref<'_, MultipolePeriodicGeometry>>> {
+            if !is_periodic_3d(structure) {
+                self.periodic_geometry.borrow_mut().take();
+                return Ok(None);
+            }
+
+            let signature = Self::structure_signature(structure);
+            let rebuild = self
+                .periodic_geometry
+                .borrow()
+                .as_ref()
+                .map(|geometry| geometry.signature != signature)
+                .unwrap_or(true);
+            if rebuild {
+                *self.periodic_geometry.borrow_mut() = Self::build_periodic_geometry(structure)?;
+            }
+            Ok(Some(Ref::map(
+                self.periodic_geometry.borrow(),
+                |geometry| geometry.as_ref().expect("periodic geometry must exist"),
+            )))
         }
 
         /// Build GFN2 multipole matrices for a structure and optional CN values.
@@ -154,6 +250,7 @@ mod tblite_impl {
             let mut amat_sd = Array3::zeros((3, nat, nat));
             let mut amat_dd = Array4::zeros((3, nat, 3, nat));
             let mut amat_sq = Array3::zeros((6, nat, nat));
+            let periodic_geometry = Self::build_periodic_geometry(structure)?;
 
             if is_periodic_3d(structure) {
                 build_multipole_matrix_3d(
@@ -161,6 +258,7 @@ mod tblite_impl {
                     &mrad,
                     GFN2_MP_DMP3,
                     GFN2_MP_DMP5,
+                    periodic_geometry.as_ref(),
                     &mut amat_sd,
                     &mut amat_dd,
                     &mut amat_sq,
@@ -238,6 +336,7 @@ mod tblite_impl {
                 amat_dd,
                 amat_sq,
                 cn_hash,
+                periodic_geometry: RefCell::new(periodic_geometry),
             })
         }
 
@@ -276,6 +375,8 @@ mod tblite_impl {
             self.amat_sd.fill(0.0);
             self.amat_dd.fill(0.0);
             self.amat_sq.fill(0.0);
+            let periodic_geometry = Self::build_periodic_geometry(structure)?;
+            *self.periodic_geometry.borrow_mut() = periodic_geometry;
 
             // Rebuild matrices
             if is_periodic_3d(structure) {
@@ -284,6 +385,7 @@ mod tblite_impl {
                     &self.mrad,
                     GFN2_MP_DMP3,
                     GFN2_MP_DMP5,
+                    self.periodic_geometry.borrow().as_ref(),
                     &mut self.amat_sd,
                     &mut self.amat_dd,
                     &mut self.amat_sq,
@@ -660,6 +762,32 @@ mod tblite_impl {
             dcndr: Option<&Array3<f64>>,
             dcnd_l: Option<&Array3<f64>>,
         ) -> Result<(Array2<f64>, Array2<f64>)> {
+            let mut gradient = Array2::zeros((structure.natoms, 3));
+            let mut sigma = Array2::zeros((3, 3));
+            self.gradient_sigma_into(
+                structure,
+                charges,
+                dpat,
+                qpat,
+                dcndr,
+                dcnd_l,
+                &mut gradient,
+                &mut sigma,
+            )?;
+            Ok((gradient, sigma))
+        }
+
+        pub fn gradient_sigma_into(
+            &self,
+            structure: &Structure,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+            dcndr: Option<&Array3<f64>>,
+            dcnd_l: Option<&Array3<f64>>,
+            gradient: &mut Array2<f64>,
+            sigma: &mut Array2<f64>,
+        ) -> Result<()> {
             let nat = structure
                 .natoms
                 .min(charges.len())
@@ -667,10 +795,8 @@ mod tblite_impl {
                 .min(qpat.ncols())
                 .min(self.mrad.len())
                 .min(self.dmrdcn.len());
-            let mut gradient = Array2::zeros((structure.natoms, 3));
-            let mut sigma = Array2::zeros((3, 3));
             if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
-                return Ok((gradient, sigma));
+                return Ok(());
             }
 
             let mut d_edr = vec![0.0; nat];
@@ -682,8 +808,8 @@ mod tblite_impl {
                     dpat,
                     qpat,
                     &mut d_edr,
-                    &mut gradient,
-                    &mut sigma,
+                    gradient,
+                    sigma,
                 )?;
             } else {
                 self.accumulate_gradient_0d(
@@ -693,8 +819,8 @@ mod tblite_impl {
                     dpat,
                     qpat,
                     &mut d_edr,
-                    &mut gradient,
-                    &mut sigma,
+                    gradient,
+                    sigma,
                 );
             }
 
@@ -730,7 +856,7 @@ mod tblite_impl {
                 }
             }
 
-            Ok((gradient, sigma))
+            Ok(())
         }
 
         fn accumulate_gradient_0d(
@@ -872,6 +998,9 @@ mod tblite_impl {
             gradient: &mut Array2<f64>,
             sigma: &mut Array2<f64>,
         ) -> Result<()> {
+            let geometry = self.periodic_geometry(structure)?.ok_or_else(|| {
+                mctc::Error::InvalidInput("missing lattice for periodic multipole".to_string())
+            })?;
             let lattice = structure
                 .lattice
                 .as_ref()
@@ -883,11 +1012,10 @@ mod tblite_impl {
             if volume <= EPS {
                 return Ok(());
             }
-            let lattice_arr = matrix3_to_array2(&lattice);
-            let alpha = search_alpha_charge(&lattice_arr, volume).unwrap_or(0.25);
-            let dtrans = get_dir_trans(&lattice_arr, alpha)?;
-            let rtrans = get_rec_trans(&lattice, alpha, volume)?;
-            let wsc = WignerSeitzCell::new(structure)?;
+            let alpha = geometry.alpha;
+            let dtrans = &geometry.dtrans;
+            let rtrans = &geometry.rtrans;
+            let wsc = &geometry.wsc;
 
             for iat in 0..nat {
                 for jat in 0..iat {
@@ -1325,10 +1453,20 @@ mod tblite_impl {
         rad: &[f64],
         kdmp3: f64,
         kdmp5: f64,
+        periodic_geometry: Option<&MultipolePeriodicGeometry>,
         amat_sd: &mut Array3<f64>,
         amat_dd: &mut Array4<f64>,
         amat_sq: &mut Array3<f64>,
     ) -> Result<()> {
+        let geometry_storage;
+        let geometry = if let Some(periodic_geometry) = periodic_geometry {
+            periodic_geometry
+        } else {
+            geometry_storage = Multipole::build_periodic_geometry(structure)?.ok_or_else(|| {
+                mctc::Error::InvalidInput("missing lattice for periodic multipole".to_string())
+            })?;
+            &geometry_storage
+        };
         let lattice = structure
             .lattice
             .as_ref()
@@ -1336,18 +1474,14 @@ mod tblite_impl {
                 mctc::Error::InvalidInput("missing lattice for periodic multipole".to_string())
             })?
             .vectors;
-
-        let lattice_arr = matrix3_to_array2(&lattice);
         let volume = lattice.determinant().abs();
         if volume <= EPS {
             return Ok(());
         }
-
-        // cache%alpha in tblite is computed with non-multipole Ewald terms.
-        let alpha = search_alpha_charge(&lattice_arr, volume).unwrap_or(0.25);
-        let dtrans = get_dir_trans(&lattice_arr, alpha)?;
-        let rtrans = get_rec_trans(&lattice, alpha, volume)?;
-        let wsc = WignerSeitzCell::new(structure)?;
+        let alpha = geometry.alpha;
+        let dtrans = &geometry.dtrans;
+        let rtrans = &geometry.rtrans;
+        let wsc = &geometry.wsc;
         if std::env::var("CTB_DEBUG_MPMAT").is_ok() {
             eprintln!(
                 "DBG_MPMAT_EWALD alpha={:.12} dtrans={} rtrans={} wsc_nimg11={} wsc_nimg12={}",
@@ -2023,8 +2157,8 @@ mod tblite_impl {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use mctc::io::Element;
-        use nalgebra::Point3;
+        use mctc::io::{Element, Lattice, PeriodicBoundary};
+        use nalgebra::{Matrix3, Point3};
         use ndarray::{Array2, Array3, Array4};
 
         fn zero_test_model(nat: usize) -> Multipole {
@@ -2037,7 +2171,41 @@ mod tblite_impl {
                 amat_dd: Array4::zeros((3, nat, 3, nat)),
                 amat_sq: Array3::zeros((6, nat, nat)),
                 cn_hash: 0,
+                periodic_geometry: std::cell::RefCell::new(None),
             }
+        }
+
+        #[test]
+        fn test_periodic_geometry_cache_reuses_for_same_structure() {
+            let structure = Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.2, -0.3, 0.4)],
+            )
+            .unwrap()
+            .with_lattice(
+                Lattice::new(Matrix3::new(7.5, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.5)),
+                PeriodicBoundary::Bulk,
+            );
+            let model = Multipole::from_gfn2(&structure, None).unwrap();
+
+            let first = model.periodic_geometry(&structure).unwrap().unwrap();
+            let first_signature = first.signature;
+            let first_dtrans_ptr = first.dtrans.as_ptr();
+            let first_rtrans_ptr = first.rtrans.as_ptr();
+            drop(first);
+
+            let second = model.periodic_geometry(&structure).unwrap().unwrap();
+            assert_eq!(second.signature, first_signature);
+            assert_eq!(second.dtrans.as_ptr(), first_dtrans_ptr);
+            assert_eq!(second.rtrans.as_ptr(), first_rtrans_ptr);
+            drop(second);
+
+            let strained = structure.clone().with_lattice(
+                Lattice::new(Matrix3::new(7.55, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.5)),
+                PeriodicBoundary::Bulk,
+            );
+            let strained_geometry = model.periodic_geometry(&strained).unwrap().unwrap();
+            assert_ne!(strained_geometry.signature, first_signature);
         }
 
         #[test]
@@ -2095,6 +2263,49 @@ mod tblite_impl {
             assert_eq!(vdp[[0, 1]], 12.0);
             assert_eq!(vdp[[2, 1]], 0.0);
             assert_eq!(vdp[[0, 0]], 0.0);
+        }
+
+        #[test]
+        fn test_gradient_sigma_into_matches_wrapper() {
+            let structure = Structure::new(
+                vec![Element::Titanium, Element::Oxygen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
+            )
+            .unwrap();
+            let model = Multipole::from_gfn2(&structure, None).unwrap();
+
+            let charges = vec![0.35, -0.27];
+            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                .unwrap();
+            let qpat = Array2::from_shape_vec(
+                (6, 2),
+                vec![
+                    0.21, -0.16, 0.04, 0.03, -0.02, 0.11, -0.09, 0.06, -0.05, 0.08, 0.07, -0.13,
+                ],
+            )
+            .unwrap();
+
+            let (expected_gradient, expected_sigma) = model
+                .gradient_sigma(&structure, &charges, &dpat, &qpat, None, None)
+                .unwrap();
+
+            let mut actual_gradient = Array2::zeros((structure.natoms, 3));
+            let mut actual_sigma = Array2::zeros((3, 3));
+            model
+                .gradient_sigma_into(
+                    &structure,
+                    &charges,
+                    &dpat,
+                    &qpat,
+                    None,
+                    None,
+                    &mut actual_gradient,
+                    &mut actual_sigma,
+                )
+                .unwrap();
+
+            assert_eq!(actual_gradient, expected_gradient);
+            assert_eq!(actual_sigma, expected_sigma);
         }
 
         #[test]

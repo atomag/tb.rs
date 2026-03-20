@@ -22,6 +22,21 @@ pub trait Mixer {
     /// Get the mixed vector prepared by `next()`.
     fn get(&self) -> Array1<f64>;
 
+    /// Write the mixed vector into caller-owned storage.
+    fn write_into(&self, out: &mut Array1<f64>);
+
+    /// Store one contiguous segment of the vector used as input for the current SCF cycle.
+    fn set_segment(&mut self, offset: usize, values: &[f64]);
+
+    /// Store one contiguous segment of the fresh output state and residual.
+    fn diff_segment(&mut self, offset: usize, values: &[f64]);
+
+    /// Write one contiguous segment of the mixed vector into caller-owned storage.
+    fn write_segment(&self, offset: usize, out: &mut [f64]);
+
+    /// Finalize any mixer state updates after segmented residual input.
+    fn finalize_diff(&mut self) {}
+
     /// Get the current mixer error estimate.
     fn get_error(&self) -> f64;
 
@@ -34,6 +49,43 @@ fn rms_norm(vector: &Array1<f64>) -> f64 {
         0.0
     } else {
         (vector.dot(vector) / vector.len() as f64).sqrt()
+    }
+}
+
+fn assign_segment(target: &mut Array1<f64>, offset: usize, values: &[f64]) {
+    let end = offset + values.len();
+    debug_assert!(end <= target.len());
+    for (slot, value) in target
+        .slice_mut(s![offset..end])
+        .iter_mut()
+        .zip(values.iter().copied())
+    {
+        *slot = value;
+    }
+}
+
+fn diff_segment(target: &mut Array1<f64>, source: &Array1<f64>, offset: usize, values: &[f64]) {
+    let end = offset + values.len();
+    debug_assert!(end <= target.len());
+    debug_assert!(end <= source.len());
+    for ((slot, src), value) in target
+        .slice_mut(s![offset..end])
+        .iter_mut()
+        .zip(source.slice(s![offset..end]).iter().copied())
+        .zip(values.iter().copied())
+    {
+        *slot = value - src;
+    }
+}
+
+fn write_segment(source: &Array1<f64>, offset: usize, out: &mut [f64]) {
+    let end = offset + out.len();
+    debug_assert!(end <= source.len());
+    for (slot, value) in out
+        .iter_mut()
+        .zip(source.slice(s![offset..end]).iter().copied())
+    {
+        *slot = value;
     }
 }
 
@@ -194,6 +246,23 @@ impl Mixer for BroydenMixer {
         self.q_in.clone()
     }
 
+    fn write_into(&self, out: &mut Array1<f64>) {
+        debug_assert_eq!(out.len(), self.q_in.len());
+        out.assign(&self.q_in);
+    }
+
+    fn set_segment(&mut self, offset: usize, values: &[f64]) {
+        assign_segment(&mut self.q_in, offset, values);
+    }
+
+    fn diff_segment(&mut self, offset: usize, values: &[f64]) {
+        diff_segment(&mut self.dq, &self.q_in, offset, values);
+    }
+
+    fn write_segment(&self, offset: usize, out: &mut [f64]) {
+        write_segment(&self.q_in, offset, out);
+    }
+
     fn get_error(&self) -> f64 {
         rms_norm(&self.dq)
     }
@@ -270,6 +339,21 @@ impl PulayMixer {
         )?;
         Ok(coeffs.slice(s![..n]).to_owned())
     }
+
+    fn commit_latest_error(&mut self) {
+        if self.vectors.len() >= self.max_vectors {
+            self.vectors.remove(0);
+            self.errors.remove(0);
+        }
+
+        let damped_vector = if self.damping < 1.0 {
+            &self.current_input + &(self.damping * &self.latest_error)
+        } else {
+            self.current_input.clone() + &self.latest_error
+        };
+        self.vectors.push(damped_vector);
+        self.errors.push(self.latest_error.clone());
+    }
 }
 
 impl Mixer for PulayMixer {
@@ -307,23 +391,32 @@ impl Mixer for PulayMixer {
     fn diff(&mut self, vector: &Array1<f64>) {
         debug_assert_eq!(vector.len(), self.current_input.len());
         self.latest_error = vector - &self.current_input;
-
-        if self.vectors.len() >= self.max_vectors {
-            self.vectors.remove(0);
-            self.errors.remove(0);
-        }
-
-        let damped_vector = if self.damping < 1.0 {
-            &self.current_input + &(self.damping * &self.latest_error)
-        } else {
-            vector.clone()
-        };
-        self.vectors.push(damped_vector);
-        self.errors.push(self.latest_error.clone());
+        self.commit_latest_error();
     }
 
     fn get(&self) -> Array1<f64> {
         self.mixed.clone()
+    }
+
+    fn write_into(&self, out: &mut Array1<f64>) {
+        debug_assert_eq!(out.len(), self.mixed.len());
+        out.assign(&self.mixed);
+    }
+
+    fn set_segment(&mut self, offset: usize, values: &[f64]) {
+        assign_segment(&mut self.current_input, offset, values);
+    }
+
+    fn diff_segment(&mut self, offset: usize, values: &[f64]) {
+        diff_segment(&mut self.latest_error, &self.current_input, offset, values);
+    }
+
+    fn finalize_diff(&mut self) {
+        self.commit_latest_error();
+    }
+
+    fn write_segment(&self, offset: usize, out: &mut [f64]) {
+        write_segment(&self.mixed, offset, out);
     }
 
     fn get_error(&self) -> f64 {
@@ -378,6 +471,23 @@ impl Mixer for LinearMixer {
 
     fn get(&self) -> Array1<f64> {
         self.mixed.clone()
+    }
+
+    fn write_into(&self, out: &mut Array1<f64>) {
+        debug_assert_eq!(out.len(), self.mixed.len());
+        out.assign(&self.mixed);
+    }
+
+    fn set_segment(&mut self, offset: usize, values: &[f64]) {
+        assign_segment(&mut self.current_input, offset, values);
+    }
+
+    fn diff_segment(&mut self, offset: usize, values: &[f64]) {
+        diff_segment(&mut self.latest_error, &self.current_input, offset, values);
+    }
+
+    fn write_segment(&self, offset: usize, out: &mut [f64]) {
+        write_segment(&self.mixed, offset, out);
     }
 
     fn get_error(&self) -> f64 {
@@ -480,5 +590,94 @@ mod tests {
         assert_eq!(mixer.iter, 0);
         assert_eq!(mixer.get_error(), 0.0);
         assert!(mixer.get().iter().all(|v| v.abs() < 1e-12));
+    }
+
+    #[test]
+    fn test_mixer_write_into_matches_get() {
+        let mut broyden = BroydenMixer::new(2, 4, 0.4);
+        let q_in = array![0.5, 0.3];
+        let q_out = array![1.0, 0.5];
+        broyden.set(&q_in);
+        broyden.diff(&q_out);
+        broyden.next().unwrap();
+        let mut broyden_out = Array1::zeros(2);
+        broyden.write_into(&mut broyden_out);
+        assert_eq!(broyden_out, broyden.get());
+
+        let mut pulay = PulayMixer::new(2, 4, 0.4);
+        pulay.set(&q_in);
+        pulay.diff(&q_out);
+        pulay.next().unwrap();
+        let mut pulay_out = Array1::zeros(2);
+        pulay.write_into(&mut pulay_out);
+        assert_eq!(pulay_out, pulay.get());
+
+        let mut linear = LinearMixer::new(2, 0.5);
+        linear.set(&q_in);
+        linear.diff(&q_out);
+        linear.next().unwrap();
+        let mut linear_out = Array1::zeros(2);
+        linear.write_into(&mut linear_out);
+        assert_eq!(linear_out, linear.get());
+    }
+
+    #[test]
+    fn test_mixer_segment_io_matches_flat_vectors() {
+        let q_in = array![0.5, 0.3, -0.2, 0.8];
+        let q_out = array![1.0, 0.5, -0.1, 0.2];
+
+        let mut linear = LinearMixer::new(4, 0.5);
+        linear.set_segment(0, &[q_in[0], q_in[1]]);
+        linear.set_segment(2, &[q_in[2], q_in[3]]);
+        linear.diff_segment(0, &[q_out[0], q_out[1]]);
+        linear.diff_segment(2, &[q_out[2], q_out[3]]);
+        linear.finalize_diff();
+        linear.next().unwrap();
+
+        let mut linear_out = [0.0; 4];
+        linear.write_segment(0, &mut linear_out[..2]);
+        linear.write_segment(2, &mut linear_out[2..]);
+
+        let mut flat_linear = LinearMixer::new(4, 0.5);
+        flat_linear.set(&q_in);
+        flat_linear.diff(&q_out);
+        flat_linear.next().unwrap();
+        assert_eq!(Array1::from_vec(linear_out.to_vec()), flat_linear.get());
+
+        let mut broyden = BroydenMixer::new(4, 4, 0.4);
+        broyden.set_segment(0, &[q_in[0], q_in[1]]);
+        broyden.set_segment(2, &[q_in[2], q_in[3]]);
+        broyden.diff_segment(0, &[q_out[0], q_out[1]]);
+        broyden.diff_segment(2, &[q_out[2], q_out[3]]);
+        broyden.finalize_diff();
+        broyden.next().unwrap();
+
+        let mut broyden_out = [0.0; 4];
+        broyden.write_segment(0, &mut broyden_out[..2]);
+        broyden.write_segment(2, &mut broyden_out[2..]);
+
+        let mut flat_broyden = BroydenMixer::new(4, 4, 0.4);
+        flat_broyden.set(&q_in);
+        flat_broyden.diff(&q_out);
+        flat_broyden.next().unwrap();
+        assert_eq!(Array1::from_vec(broyden_out.to_vec()), flat_broyden.get());
+
+        let mut pulay = PulayMixer::new(4, 4, 0.4);
+        pulay.set_segment(0, &[q_in[0], q_in[1]]);
+        pulay.set_segment(2, &[q_in[2], q_in[3]]);
+        pulay.diff_segment(0, &[q_out[0], q_out[1]]);
+        pulay.diff_segment(2, &[q_out[2], q_out[3]]);
+        pulay.finalize_diff();
+        pulay.next().unwrap();
+
+        let mut pulay_out = [0.0; 4];
+        pulay.write_segment(0, &mut pulay_out[..2]);
+        pulay.write_segment(2, &mut pulay_out[2..]);
+
+        let mut flat_pulay = PulayMixer::new(4, 4, 0.4);
+        flat_pulay.set(&q_in);
+        flat_pulay.diff(&q_out);
+        flat_pulay.next().unwrap();
+        assert_eq!(Array1::from_vec(pulay_out.to_vec()), flat_pulay.get());
     }
 }
