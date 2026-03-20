@@ -625,7 +625,9 @@ dependencies = [
  "mctc",
  "nalgebra",
  "ndarray",
+ "serde_json",
  "tblite",
+ "tempfile",
  "tracing",
 ]
 

@@ -13,8 +13,8 @@
 //! using the Osamura-Yoshida recurrence relations with modified angular momentum terms.
 
 use crate::basis::r#type::Cgto;
-use crate::integral::recurrence::{form_product, horizontal_shift, overlap_1d};
 use crate::integral::overlap::transform0 as overlap_transform0;
+use crate::integral::recurrence::{form_product, horizontal_shift, overlap_1d};
 use mctc::env::{Real, Result};
 use mctc::io::{Lattice, Structure};
 use ndarray::Array2;

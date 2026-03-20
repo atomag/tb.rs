@@ -1,261 +1,87 @@
-# Optimization TODO List
-
-## SECTION 0: CRITICAL - Simplifications That MUST Be Fixed
-
-These items represent known numerical simplifications that violate the "no simplifications" policy.
-They must be fixed to achieve parity with the Fortran reference.
-
-*(Add known simplifications here as they are identified)*
-
-================================================================================
-
-## SECTION 1: HIGH PRIORITY - Major Performance Wins
-
-### 1.1 Fuse Overlap/Dipole/Quadrupole into Single Path (CRITICAL)
-
-**Location:**
-- `crates/tblite/src/integral/multipole.rs:497-513` - `compute_multipole()`
-- `crates/tblite/src/scf/iterator.rs:2273-2283` - `build_integral_bundle_for_structure()`
-
-**Problem:**
-The code already contains `multipole_cgto_into()` at line 115 which computes overlap, dipole,
-and quadrupole together in ONE primitive-pair traversal. However, `compute_multipole()` ignores
-this and calls three separate builders:
-  - `overlap::compute_overlap()`
-  - `dipole::compute_dipole()`
-  - `quadrupole::compute_quadrupole()`
-
-This pays for shell-pair walk, primitive-pair setup, Cartesian recurrence setup,
-and spherical transforms THREE TIMES.
-
-**Action:**
-- Refactor `compute_multipole()` to actually use `multipole_cgto_into()`
-- Update `build_integral_bundle_for_structure()` to use the fused path
-- Keep separate builders for places that genuinely need just one tensor
-
-**Estimated Impact:** 2-3x speedup for integral computation phase
-
---------------------------------------------------------------------------------
-
-### 1.2 Eliminate Quadrupole's Redundant moment_3d Calls
-
-**Location:**
-- `crates/tblite/src/integral/quadrupole.rs:56-150` - `quadrupole_cgto()`
-
-**Problem:**
-For each Cartesian AO pair, the code calls `moment_3d()` TEN separate times:
-  - S, x, y, z, xx, yy, zz, xy, xz, yz
-
-Compare to `multipole_cgto_into()` which computes per-axis moment ladders ONCE:
-  - m0, m1, m2 (for each axis)
-  - Then synthesizes all components algebraically
-
-This is duplicated work even inside one function call.
-
-**Action:**
-- Replace 10 `moment_3d()` calls with the `m0/m1/m2` construction from `multipole_cgto_into()`
-- Share the traceless Cartesian projection helper (appears in `quadrupole.rs`, `multipole.rs`, `multipole_grad.rs`)
-
-**Estimated Impact:** 2-3x speedup for quadrupole integrals
-
---------------------------------------------------------------------------------
-
-### 1.3 Factor Common Primitive-Pair Setup
-
-**Location:**
-- `crates/tblite/src/integral/overlap.rs`
-- `crates/tblite/src/integral/dipole.rs`
-- `crates/tblite/src/integral/quadrupole.rs`
-- `crates/tblite/src/integral/kinetic.rs`
-- `crates/tblite/src/integral/multipole.rs`
-
-**Problem:**
-All five integral kernels repeat the SAME expensive setup:
-```rust
-let eab = cgto_i.exponents[ip] + cgto_j.exponents[jp];
-let oab = 1.0 / eab;
-let est = cgto_i.exponents[ip] * cgto_j.exponents[jp] * r2 * oab;
-// cutoff check
-let pre = (-est).exp() * SQRT_PI3 * oab.sqrt().powi(3);
-// rpi, rpj computation
-// s1d[] = overlap_1d(...)
-// Cartesian index lookup through LX, LMAP
-```
-
-This is duplicated source code AND duplicated FP work when several tensors
-are needed for the same shell pair.
-
-**Action:**
-- Introduce `PrimitivePairContext` struct holding precomputed values
-- Introduce generic `for_each_shell_pair` / `for_each_primitive_pair` iterators
-- Let each operator kernel consume the same precomputed context
-
-**Estimated Impact:** Significant code deduplication + 10-20% integral speedup
-
-================================================================================
-
-## SECTION 2: MEDIUM PRIORITY - Solid Improvements
-
-### 2.1 Fuse Coulomb Pair Sweeps
-
-**Location:**
-- `crates/tblite/src/coulomb/charge.rs:98-200+` - `energy()`, `potential()`, `gradient()`, `calculate_sigma()`
-- `crates/tblite/src/coulomb/effective.rs:257-276` - periodic sigma from gradient
-
-**Problem:**
-Four separate methods each traverse atom pairs independently:
-  - `energy()` - computes r_ij, gamma(r)
-  - `potential()` - recomputes r_ij, gamma(r)
-  - `gradient()` - recomputes r_ij, gamma(r), dgamma/dr
-  - `calculate_sigma()` - another full pass
-
-Each recomputes distances and damped kernels.
-
-**Action:**
-- Create one pair kernel that can accumulate any subset of {E, V, grad E, sigma} in one sweep
-- Expose combined "forces + virial" path for Ewald case
-- Use when multiple observables needed from same charge state
-
-**Estimated Impact:** 2-4x speedup when energy+gradient+virial all needed
-
---------------------------------------------------------------------------------
-
-### 2.2 Cache Translation/Adjacency Lists by Cutoff
-
-**Location:**
-- `crates/tblite/src/integral/overlap.rs`
-- `crates/tblite/src/integral/dipole.rs`
-- `crates/tblite/src/integral/quadrupole.rs`
-- `crates/tblite/src/xtb/h0.rs`
-- `crates/tblite/src/ncoord/gfn1.rs`
-- `crates/tblite/src/ncoord/gfn2.rs`
-- `crates/tblite/src/disp/d4.rs`
-- `crates/tblite/src/scf/shell_coulomb.rs`
-- `crates/tblite/src/wignerseitz.rs`
-
-**Problem:**
-`get_lattice_points_cutoff()` or local wrappers called from 12+ locations.
-Translation set depends ONLY on: (lattice, periodic flags, cutoff).
-Currently regenerated per-module even when cutoff matches.
-
-**Action:**
-- Add geometry cache keyed by cutoff
-- Cache translations once per geometry per cutoff value
-- Reuse cached translations in integrals, H0, CN, D4
-- Where cutoff matches exactly, reuse adjacency list too
-
-**Estimated Impact:** Moderate for periodic systems, especially large cells
-
---------------------------------------------------------------------------------
-
-### 2.3 Optimize MRRR Algorithm (dstemr.rs)
-
-**Location:**
-- `crates/dftd4/src/dstemr.rs` (and related LAPACK routines)
-
-**Problem:**
-Key subroutines for eigenvalue/eigenvector computation:
-  - `dlarrc` (Sturm count) - bisection for eigenvalue counting
-  - `dlarrd` - eigenvalue computation
-  - `dlarrv` - eigenvector computation (if present)
-
-These are critical path for diagonalization-heavy workloads.
-
-**Action:**
-- Profile MRRR algorithm usage
-- Optimize `dlarrc` Sturm count bisection
-- Optimize `dlarrd` eigenvalue computation
-- Optimize `dlarrv` eigenvector computation
-
-**Estimated Impact:** Significant for large systems where diagonalization dominates
-
---------------------------------------------------------------------------------
-
-### 2.4 Reduce Memory Allocations in SCF
-
-**Problem:**
-- Workspace arrays reallocated each SCF iteration
-- Temporary vectors created for packing/unpacking
-- No pre-allocation strategy
-
-**Action:**
-- Reuse workspace arrays across SCF iterations
-- Pre-allocate all required memory before SCF loop
-- Consider arena allocators or object pools for temporary structures
-
-**Estimated Impact:** 10-20% SCF speedup, reduced GC pressure
-
-================================================================================
-
-## SECTION 3: LOWER PRIORITY - Code Quality / Maintenance
-
-### 3.1 Cache Structure-to-SoA Packing for D4/CN
-
-**Location:**
-- `crates/tblite/src/disp/d4.rs`
-- `crates/dftd4/src/ncoord.rs`
-
-**Problem:**
-Code repeatedly converts `Structure.positions` into column-major `xyz[3, nat]`
-array and rebuilds atomic-number vector on every call.
-
-**Action:**
-- Introduce cached geometry view with:
-  - `at: Vec<usize>`
-  - `xyz: Array2<Real>` in layout expected by D4/CN code
-- Pass that view through D4 update and CN routines
-
-**Estimated Impact:** Minor for most systems, worthwhile for MD/optimization loops
-
---------------------------------------------------------------------------------
-
-### 3.2 Deduplicate Lattice-Translation Helper Logic
-
-**Location:**
-- `crates/tblite/src/integral/quadrupole.rs`
-- `crates/tblite/src/xtb/h0.rs`
-
-**Problem:**
-Very similar lattice-translation helper logic in both files.
-
-**Action:**
-- Extract common lattice-translation utilities
-- Share between integral and Hamiltonian modules
-
-**Estimated Impact:** Code maintenance, no significant runtime improvement
-
---------------------------------------------------------------------------------
-
-### 3.3 Unify Coordination Number Scaffolding
-
-**Location:**
-- `crates/tblite/src/ncoord/gfn1.rs`
-- `crates/tblite/src/ncoord/gfn2.rs`
-
-**Problem:**
-Similar coordination-number scaffolding in both GFN1 and GFN2 variants.
-
-**Action:**
-- Extract common CN computation framework
-- Parameterize differences between GFN1/GFN2
-
-**Estimated Impact:** Code deduplication, easier maintenance
-
-================================================================================
-
-## PRIORITY SUMMARY
-
-| Rank | Item | Impact | Effort |
-|------|------|--------|--------|
-| 1 | Fuse overlap/dipole/quadrupole (1.1) | 2-3x integrals | Medium |
-| 2 | Fix quadrupole moment_3d calls (1.2) | 2-3x quadrupole | Low |
-| 3 | Factor primitive-pair setup (1.3) | 10-20% + dedup | Medium |
-| 4 | Fuse Coulomb pair sweeps (2.1) | 2-4x Coulomb | Medium |
-| 5 | Cache translation lists (2.2) | Moderate (PBC) | Medium |
-| 6 | Optimize MRRR algorithm (2.3) | Significant (large) | High |
-| 7 | Reduce SCF allocations (2.4) | 10-20% SCF | Low |
-| 8 | Cache SoA packing (3.1) | Minor | Low |
-| 9 | Deduplicate helpers (3.2, 3.3) | Maintenance | Low |
-
-**Next Action:** Start with 1.1 (fuse multipole) - it's the clearest win and
-the code already has the infrastructure (`multipole_cgto_into`) ready to use.
+Gradient / virial cleanup follow-ups vs Fortran tblite
+
+1. Remove per-element charge/magnet/xmat recombination from the H0 gradient kernel
+- Rust currently recomputes charge density, magnet density, and charge xmat inside the hottest contraction loop.
+- Sites:
+  - crates/tblite/src/xtb/h0.rs:1379
+  - crates/tblite/src/xtb/h0.rs:1391
+- Fortran converts density and wdensity once before get_hamiltonian_gradient:
+  - ref/tblite/src/tblite/xtb/singlepoint.f90:317
+  - ref/tblite/src/tblite/xtb/h0.f90:427
+- Cleanup:
+  - prepare charge / magnet / charge-xmat views once before entering the shell-pair contraction loop
+  - make the H0 kernel index prebuilt views directly
+
+2. Change derivative APIs to accumulate into caller-owned gradient / sigma buffers
+- Rust derivative stages still return fresh Array2 results that are then added into the final buffers.
+- Sites:
+  - crates/tblite/src/coulomb/shell.rs:214
+  - crates/tblite/src/coulomb/multipole.rs:756
+  - crates/tblite/src/disp/d4.rs:1788
+  - crates/tblite/src/xtb/h0.rs:1235
+  - crates/tblite/src/xtb/singlepoint.rs:846
+  - crates/tblite/src/xtb/singlepoint.rs:872
+  - crates/tblite/src/xtb/singlepoint.rs:913
+  - crates/tblite/src/xtb/singlepoint.rs:963
+- Fortran threads one inout gradient / sigma pair through the post-SCF derivative ladder:
+  - ref/tblite/src/tblite/xtb/singlepoint.f90:295
+  - ref/tblite/src/tblite/xtb/singlepoint.f90:301
+  - ref/tblite/src/tblite/xtb/singlepoint.f90:307
+  - ref/tblite/src/tblite/xtb/singlepoint.f90:319
+- Cleanup:
+  - add *_into style APIs for shell Coulomb, multipole Coulomb, D4, and H0 derivative stages
+  - accumulate directly into the final derivative buffers
+
+3. Remove duplicate pair / chain temporary matrices from the D4 gradient path
+- Rust allocates pair_gradient, pair_sigma, chain_gradient, and chain_sigma, then adds them into gradient / sigma.
+- Site:
+  - crates/tblite/src/disp/d4.rs:1795
+- Fortran computes directly into the caller-owned buffers and then applies CN chain rule by gemv:
+  - ref/tblite/src/tblite/disp/d4.f90:325
+- Cleanup:
+  - accumulate pair and CN-chain contributions straight into gradient / sigma
+  - keep separate debug-only buffers only when the debug env var is active
+
+4. Remove final gradient / sigma copy-back into FinalDerivativeScratch unless reuse is proven useful
+- Rust builds the final derivative result, then copies gradient and sigma back into scratch.
+- Sites:
+  - crates/tblite/src/xtb/singlepoint.rs:511
+  - crates/tblite/src/xtb/singlepoint.rs:1006
+- Fortran has no equivalent post-ladder copy-back.
+- Cleanup:
+  - either delete cache_gradient_sigma entirely
+  - or only keep it behind a measured reuse case
+
+5. Stop zeroing derivative-only wavefunction tensors on every gradient run
+- Rust calls ensure_derivative_buffers before each gradient singlepoint and clears dqatdr / dqatdL / dqshdr / dqshdL.
+- Sites:
+  - crates/tblite/src/xtb/singlepoint.rs:93
+  - crates/tblite/src/wavefunction/type.rs:286
+- Fortran allocates these only when wavefunction grad storage is requested:
+  - ref/tblite/src/tblite/wavefunction/type.f90:80
+- Cleanup:
+  - allocate derivative-only tensors once for gradient-capable wavefunctions
+  - only clear the tensors actually consumed by the current derivative path
+
+6. Remove conditional Potential resizing / copying on the H0 derivative path
+- Rust may allocate and copy a resized Potential before H0 derivatives.
+- Sites:
+  - crates/tblite/src/xtb/singlepoint.rs:1072
+  - crates/tblite/src/xtb/singlepoint.rs:1144
+- Fortran passes pot directly into get_hamiltonian_gradient:
+  - ref/tblite/src/tblite/xtb/singlepoint.f90:319
+- Cleanup:
+  - make SCF finalize produce the spin layout H0 derivatives already need
+  - or provide a zero-copy view adapter instead of cloning the Potential channels
+
+7. Remove unconditional debug-side allocation in the D4 gradient path
+- Rust builds Array1::from_vec(q.into_owned()) before the debug helper call even when debug output is disabled.
+- Site:
+  - crates/tblite/src/disp/d4.rs:1841
+- Cleanup:
+  - gate the owned q conversion behind the actual debug-enabled branch
+
+Priority
+- P1: item 1, item 2, item 3
+- P2: item 4, item 5, item 6
+- P3: item 7

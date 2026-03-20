@@ -1,7 +1,7 @@
 use crate::basis::BasisSet;
 use crate::wavefunction::fermi::get_fermi_filling;
 use mctc::io::Structure;
-use ndarray::{Array1, Array2, Array3};
+use ndarray::{s, Array1, Array2, Array3};
 
 #[derive(Debug, Clone)]
 #[allow(non_snake_case)]
@@ -48,6 +48,8 @@ pub struct Wavefunction {
     // Energy-weighted density (X-matrix) for gradients and stress
     // X_mu_nu = sum_i f_i * epsilon_i * C_mu_i * C_nu_i
     pub xmat: Vec<Array2<f64>>, // Energy-weighted density per spin [nao, nao]
+    // Reusable occupied-prefix workspace for density/X assembly.
+    orbital_scratch: Vec<Array2<f64>>,
 }
 
 impl Default for Wavefunction {
@@ -76,6 +78,7 @@ impl Default for Wavefunction {
             dpat: vec![Array2::zeros((3, 1))],
             qpat: vec![Array2::zeros((6, 1))],
             xmat: vec![Array2::zeros((1, 1))],
+            orbital_scratch: vec![Array2::zeros((1, 0))],
             ao_to_atom: Vec::new(),
             ao_to_shell: Vec::new(),
             shell_to_atom: Vec::new(),
@@ -85,6 +88,20 @@ impl Default for Wavefunction {
 }
 
 impl Wavefunction {
+    fn exact_zero_prefix_len(values: &Array1<f64>, ncols: usize) -> usize {
+        let n = values.len().min(ncols);
+        (0..n)
+            .rfind(|&idx| values[idx] != 0.0)
+            .map_or(0, |idx| idx + 1)
+    }
+
+    fn exact_zero_prefix_len_rhf(alpha: &Array1<f64>, beta: &Array1<f64>, ncols: usize) -> usize {
+        let n = alpha.len().min(beta.len()).min(ncols);
+        (0..n)
+            .rfind(|&idx| alpha[idx] + beta[idx] != 0.0)
+            .map_or(0, |idx| idx + 1)
+    }
+
     /// Create new wavefunction from basis and structure
     pub fn new(basis: &BasisSet, structure: &Structure) -> crate::error::Result<Self> {
         let nao = basis.size();
@@ -124,6 +141,7 @@ impl Wavefunction {
             dpat: vec![Array2::zeros((3, nat))],
             qpat: vec![Array2::zeros((6, nat))],
             xmat: vec![Array2::zeros((nao, nao))],
+            orbital_scratch: vec![Array2::zeros((nao, 0))],
             ao_to_atom: basis.ao2at.clone(),
             ao_to_shell: basis.ao2sh.clone(),
             shell_to_atom: basis.sh2at.clone(),
@@ -188,6 +206,51 @@ impl Wavefunction {
         self.dpat = vec![Array2::zeros(self.dpat[0].dim()); self.nspin];
         self.qpat = vec![Array2::zeros(self.qpat[0].dim()); self.nspin];
         self.xmat = vec![Array2::zeros(self.xmat[0].dim()); self.nspin];
+        self.orbital_scratch = vec![Array2::zeros((self.coeff[0].nrows(), 0)); self.nspin];
+    }
+
+    fn ensure_orbital_scratch(
+        orbital_scratch: &mut Vec<Array2<f64>>,
+        ispin: usize,
+        nrows: usize,
+        ncols: usize,
+    ) -> &mut Array2<f64> {
+        if orbital_scratch.len() <= ispin {
+            orbital_scratch.resize_with(ispin + 1, || Array2::zeros((nrows, 0)));
+        }
+        let scratch = &mut orbital_scratch[ispin];
+        if scratch.dim() != (nrows, ncols) {
+            *scratch = Array2::zeros((nrows, ncols));
+        }
+        scratch
+    }
+
+    fn fill_scaled_prefix<F>(
+        scratch: &mut Array2<f64>,
+        coeff: &Array2<f64>,
+        k: usize,
+        mut scale_for_column: F,
+    ) where
+        F: FnMut(usize) -> f64,
+    {
+        for col in 0..k {
+            let scale = scale_for_column(col);
+            for row in 0..coeff.nrows() {
+                scratch[[row, col]] = coeff[[row, col]] * scale;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn orbital_scratch_dim(&self, ispin: usize) -> Option<(usize, usize)> {
+        self.orbital_scratch.get(ispin).map(|scratch| scratch.dim())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn orbital_scratch_ptr(&self, ispin: usize) -> Option<*const f64> {
+        self.orbital_scratch
+            .get(ispin)
+            .map(|scratch| scratch.as_ptr())
     }
 
     fn atom_derivative_shape(&self) -> (usize, usize, usize) {
@@ -273,41 +336,54 @@ impl Wavefunction {
 
     /// Compute density matrix from coefficients and occupation
     pub fn update_density(&mut self) {
-        let nchannels = self.nspin.min(self.coeff.len()).min(self.density.len());
+        let Wavefunction {
+            nspin,
+            coeff,
+            density,
+            focc,
+            orbital_scratch,
+            ..
+        } = self;
+        let nchannels = (*nspin).min(coeff.len()).min(density.len());
         for ispin in 0..nchannels {
-            let Some(coeff) = self.coeff.get(ispin) else {
-                continue;
-            };
-            let mut scaled = coeff.clone();
-            if self.nspin == 1 {
-                let Some(alpha) = self.focc.first() else {
-                    self.density[ispin].fill(0.0);
+            let coeff_channel = &coeff[ispin];
+            if *nspin == 1 {
+                let Some(alpha) = focc.first() else {
+                    density[ispin].fill(0.0);
                     continue;
                 };
-                let Some(beta) = self.focc.get(1) else {
-                    self.density[ispin].fill(0.0);
+                let Some(beta) = focc.get(1) else {
+                    density[ispin].fill(0.0);
                     continue;
                 };
-                for col in 0..scaled.ncols() {
-                    let scale = alpha.get(col).copied().unwrap_or(0.0)
-                        + beta.get(col).copied().unwrap_or(0.0);
-                    for row in 0..scaled.nrows() {
-                        scaled[[row, col]] *= scale;
-                    }
+                let k = Self::exact_zero_prefix_len_rhf(alpha, beta, coeff_channel.ncols());
+                if k == 0 {
+                    density[ispin].fill(0.0);
+                    continue;
                 }
+                let scratch =
+                    Self::ensure_orbital_scratch(orbital_scratch, ispin, coeff_channel.nrows(), k);
+                Self::fill_scaled_prefix(scratch, coeff_channel, k, |col| alpha[col] + beta[col]);
+                let coeff_active = coeff_channel.slice(s![.., ..k]);
+                let scaled_active = scratch.slice(s![.., ..k]);
+                density[ispin] = scaled_active.dot(&coeff_active.t());
             } else {
-                let Some(focc) = self.focc.get(ispin) else {
-                    self.density[ispin].fill(0.0);
+                let Some(focc_channel) = focc.get(ispin) else {
+                    density[ispin].fill(0.0);
                     continue;
                 };
-                for col in 0..scaled.ncols() {
-                    let scale = focc.get(col).copied().unwrap_or(0.0);
-                    for row in 0..scaled.nrows() {
-                        scaled[[row, col]] *= scale;
-                    }
+                let k = Self::exact_zero_prefix_len(focc_channel, coeff_channel.ncols());
+                if k == 0 {
+                    density[ispin].fill(0.0);
+                    continue;
                 }
+                let scratch =
+                    Self::ensure_orbital_scratch(orbital_scratch, ispin, coeff_channel.nrows(), k);
+                Self::fill_scaled_prefix(scratch, coeff_channel, k, |col| focc_channel[col]);
+                let coeff_active = coeff_channel.slice(s![.., ..k]);
+                let scaled_active = scratch.slice(s![.., ..k]);
+                density[ispin] = scaled_active.dot(&coeff_active.t());
             }
-            self.density[ispin] = scaled.dot(&coeff.t());
         }
     }
 
@@ -317,50 +393,67 @@ impl Wavefunction {
     ///
     /// This is used for gradient and stress tensor calculations.
     pub fn update_energy_weighted_density(&mut self) {
-        let nchannels = self
-            .nspin
-            .min(self.coeff.len())
-            .min(self.emo.len())
-            .min(self.xmat.len());
+        let Wavefunction {
+            nspin,
+            coeff,
+            emo,
+            focc,
+            xmat,
+            orbital_scratch,
+            ..
+        } = self;
+        let nchannels = (*nspin).min(coeff.len()).min(emo.len()).min(xmat.len());
         for ispin in 0..nchannels {
-            let Some(coeff) = self.coeff.get(ispin) else {
-                continue;
-            };
-            let Some(emo) = self.emo.get(ispin) else {
-                continue;
-            };
-            let mut scaled = coeff.clone();
-            if self.nspin == 1 {
-                let Some(alpha) = self.focc.first() else {
-                    self.xmat[ispin].fill(0.0);
+            let coeff_channel = &coeff[ispin];
+            let emo_channel = &emo[ispin];
+            if *nspin == 1 {
+                let Some(alpha) = focc.first() else {
+                    xmat[ispin].fill(0.0);
                     continue;
                 };
-                let Some(beta) = self.focc.get(1) else {
-                    self.xmat[ispin].fill(0.0);
+                let Some(beta) = focc.get(1) else {
+                    xmat[ispin].fill(0.0);
                     continue;
                 };
-                for col in 0..scaled.ncols() {
-                    let occ = alpha.get(col).copied().unwrap_or(0.0)
-                        + beta.get(col).copied().unwrap_or(0.0);
-                    let scale = occ * emo.get(col).copied().unwrap_or(0.0);
-                    for row in 0..scaled.nrows() {
-                        scaled[[row, col]] *= scale;
-                    }
+                let k = Self::exact_zero_prefix_len_rhf(alpha, beta, coeff_channel.ncols());
+                if k == 0 {
+                    xmat[ispin].fill(0.0);
+                    continue;
                 }
+                let scratch =
+                    Self::ensure_orbital_scratch(orbital_scratch, ispin, coeff_channel.nrows(), k);
+                Self::fill_scaled_prefix(scratch, coeff_channel, k, |col| {
+                    (alpha[col] + beta[col]) * emo_channel[col]
+                });
+                let coeff_active = coeff_channel.slice(s![.., ..k]);
+                let scaled_active = scratch.slice(s![.., ..k]);
+                xmat[ispin] = scaled_active.dot(&coeff_active.t());
             } else {
-                let Some(focc) = self.focc.get(ispin) else {
-                    self.xmat[ispin].fill(0.0);
+                let Some(focc_channel) = focc.get(ispin) else {
+                    xmat[ispin].fill(0.0);
                     continue;
                 };
-                for col in 0..scaled.ncols() {
-                    let scale = focc.get(col).copied().unwrap_or(0.0)
-                        * emo.get(col).copied().unwrap_or(0.0);
-                    for row in 0..scaled.nrows() {
-                        scaled[[row, col]] *= scale;
-                    }
+                let k = Self::exact_zero_prefix_len(focc_channel, coeff_channel.ncols());
+                if k == 0 {
+                    xmat[ispin].fill(0.0);
+                    continue;
                 }
+                let scratch =
+                    Self::ensure_orbital_scratch(orbital_scratch, ispin, coeff_channel.nrows(), k);
+                Self::fill_scaled_prefix(scratch, coeff_channel, k, |col| {
+                    focc_channel[col] * emo_channel[col]
+                });
+                let coeff_active = coeff_channel.slice(s![.., ..k]);
+                let scaled_active = scratch.slice(s![.., ..k]);
+                xmat[ispin] = scaled_active.dot(&coeff_active.t());
             }
-            self.xmat[ispin] = scaled.dot(&coeff.t());
+        }
+    }
+
+    /// Reset the energy-weighted density matrix to zero for all logical spin channels.
+    pub fn clear_energy_weighted_density(&mut self) {
+        for xmat in &mut self.xmat {
+            xmat.fill(0.0);
         }
     }
 

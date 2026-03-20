@@ -6,6 +6,7 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use nalgebra::Vector3;
 use ndarray::Array2;
+use serde_json::json;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
@@ -32,6 +33,45 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Run a tblite-compatible single-point workflow
+    Run {
+        /// Input geometry file
+        #[arg(value_name = "FILE")]
+        input: PathBuf,
+
+        /// Method to use
+        #[arg(short, long, value_enum, default_value = "gfn2")]
+        method: Method,
+
+        /// Charge of the system
+        #[arg(short, long, default_value = "0")]
+        charge: i32,
+
+        /// Number of unpaired electrons
+        #[arg(long = "spin", default_value = "0")]
+        unpaired: usize,
+
+        /// Use the spin-polarized xTB Hamiltonian
+        #[arg(long)]
+        spin_polarized: bool,
+
+        /// SCF initial guess
+        #[arg(long, value_enum, default_value = "sad")]
+        guess: Guess,
+
+        /// Write tagged energy/gradient/virial output
+        #[arg(long, num_args = 0..=1, value_name = "FILE", default_missing_value = "tblite.txt")]
+        grad: Option<PathBuf>,
+
+        /// Write JSON energy/gradient/virial output
+        #[arg(long, num_args = 0..=1, value_name = "FILE", default_missing_value = "tblite.json")]
+        json: Option<PathBuf>,
+
+        /// Quiet output compatible with `tblite run -s`
+        #[arg(short = 's', long)]
+        silent: bool,
+    },
+
     /// Perform a single-point energy calculation
     Energy {
         /// Input geometry file
@@ -215,6 +255,37 @@ fn run() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Commands::Run {
+            input,
+            method,
+            charge,
+            unpaired,
+            spin_polarized,
+            guess,
+            grad,
+            json,
+            silent,
+        } => {
+            let mut structure = read_structure(&input, None, CoordinateUnit::Angstrom)
+                .with_context(|| format!("failed to read input geometry {}", input.display()))?;
+            apply_electronic_state(&mut structure, charge, unpaired);
+            let calculator = build_calculator(method, &structure, spin_polarized)?;
+            let mut settings = accuracy_settings(Accuracy::Normal);
+            settings.initial_guess = Some(map_initial_guess(guess));
+            let result =
+                run_singlepoint(calculator.as_ref(), &structure, grad.is_some(), &settings)?;
+
+            if let Some(path) = grad.as_ref() {
+                write_tagged_run_output(path, &result)?;
+            }
+            if let Some(path) = json.as_ref() {
+                write_json_run_output(path, &result)?;
+            }
+            if !silent {
+                print_result_summary(&result, grad.is_some());
+            }
+        }
+
         Commands::Energy {
             input,
             method,
@@ -500,6 +571,62 @@ fn write_energy_output(path: &PathBuf, result: &SinglepointResult) -> Result<()>
         .with_context(|| format!("failed to write energy output to {}", path.display()))
 }
 
+fn write_json_run_output(path: &PathBuf, result: &SinglepointResult) -> Result<()> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("version".to_string(), json!(env!("CARGO_PKG_VERSION")));
+    payload.insert("energy".to_string(), json!(result.energy));
+    if let Some(stress) = &result.stress {
+        payload.insert("virial".to_string(), json!(flatten_array2(stress)));
+    }
+    if let Some(gradient) = &result.gradient {
+        payload.insert("gradient".to_string(), json!(flatten_array2(gradient)));
+    }
+    let content =
+        serde_json::to_string_pretty(&payload).context("failed to serialize run JSON output")?;
+    std::fs::write(path, format!("{content}\n"))
+        .with_context(|| format!("failed to write JSON run output to {}", path.display()))
+}
+
+fn write_tagged_run_output(path: &PathBuf, result: &SinglepointResult) -> Result<()> {
+    let file = std::fs::File::create(path)
+        .with_context(|| format!("failed to create tagged run output {}", path.display()))?;
+    let mut writer = BufWriter::new(file);
+    write_tagged_scalar(&mut writer, "energy", result.energy)?;
+    if let Some(gradient) = &result.gradient {
+        write_tagged_matrix(&mut writer, "gradient", gradient)?;
+    }
+    if let Some(stress) = &result.stress {
+        write_tagged_matrix(&mut writer, "virial", stress)?;
+    }
+    writer
+        .flush()
+        .with_context(|| format!("failed to flush tagged run output {}", path.display()))
+}
+
+fn write_tagged_scalar<W: Write>(writer: &mut W, name: &str, value: Real) -> Result<()> {
+    writeln!(writer, "{name: <19}:real:0").context("failed to write tagged scalar header")?;
+    writeln!(writer, "{value:24.16E}").context("failed to write tagged scalar value")?;
+    Ok(())
+}
+
+fn write_tagged_matrix<W: Write>(writer: &mut W, name: &str, matrix: &Array2<Real>) -> Result<()> {
+    writeln!(
+        writer,
+        "{name: <19}:real:2:{},{}",
+        matrix.nrows(),
+        matrix.ncols()
+    )
+    .context("failed to write tagged matrix header")?;
+    for value in matrix.iter() {
+        writeln!(writer, "{value:24.16E}").context("failed to write tagged matrix value")?;
+    }
+    Ok(())
+}
+
+fn flatten_array2(matrix: &Array2<Real>) -> Vec<Real> {
+    matrix.iter().copied().collect()
+}
+
 fn finite_difference_hessian(
     calc: &dyn Calculator,
     structure: &Structure,
@@ -583,6 +710,65 @@ fn displaced_energy(
         _ => return Err(anyhow!("invalid axis {axis}, expected 0,1,2")),
     };
     Ok(run_singlepoint(calc, &displaced, false, settings)?.energy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    fn sample_result() -> SinglepointResult {
+        SinglepointResult {
+            energy: -1.25,
+            classical_energy: 0.25,
+            scf_energy: -1.50,
+            gradient: Some(
+                Array2::from_shape_vec((2, 3), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap(),
+            ),
+            stress: Some(
+                Array2::from_shape_vec((3, 3), vec![1.0, 0.1, 0.2, 0.3, 2.0, 0.4, 0.5, 0.6, 3.0])
+                    .unwrap(),
+            ),
+            converged: true,
+            iterations: 7,
+            solvation_energy: None,
+            solvation_model: None,
+            solvation_energy_elec: None,
+            solvation_energy_cds: None,
+            solvation_energy_cm5: None,
+            solvation_energy_shift: None,
+        }
+    }
+
+    #[test]
+    fn test_write_json_run_output_matches_tblite_shape() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("tblite.json");
+        let result = sample_result();
+
+        write_json_run_output(&path, &result).unwrap();
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed["energy"].as_f64().unwrap(), -1.25);
+        assert_eq!(parsed["gradient"].as_array().unwrap().len(), 6);
+        assert_eq!(parsed["virial"].as_array().unwrap().len(), 9);
+    }
+
+    #[test]
+    fn test_write_tagged_run_output_uses_tblite_headers() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("tblite.txt");
+        let result = sample_result();
+
+        write_tagged_run_output(&path, &result).unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("energy             :real:0"));
+        assert!(text.contains("gradient           :real:2:2,3"));
+        assert!(text.contains("virial             :real:2:3,3"));
+    }
 }
 
 fn displaced_energy2(

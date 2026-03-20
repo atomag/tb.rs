@@ -152,6 +152,178 @@ fn test_rhf_density_uses_spin_sum_of_raw_occupations() {
 }
 
 #[test]
+fn test_update_density_ignores_exact_zero_trailing_columns_with_non_finite_coefficients() {
+    let structure = Structure::new(
+        vec![Element::from_symbol("He").unwrap()],
+        vec![Point3::new(0.0, 0.0, 0.0)],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    assert!(basis.nao() >= 2);
+
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(2, 1);
+    wfn.coeff[0].fill(0.0);
+    wfn.coeff[0][[0, 0]] = 1.0;
+    wfn.coeff[0][[1, 1]] = f64::NAN;
+    wfn.focc[0].fill(0.0);
+    wfn.focc[1].fill(0.0);
+    wfn.focc[0][0] = 1.0;
+    wfn.focc[1][0] = 1.0;
+
+    wfn.update_density();
+
+    assert!(wfn.density[0].iter().all(|value| value.is_finite()));
+    assert!((wfn.density[0][[0, 0]] - 2.0).abs() < 1.0e-12);
+    assert!(wfn.density[0][[1, 1]].abs() < 1.0e-12);
+}
+
+#[test]
+fn test_update_energy_weighted_density_ignores_exact_zero_trailing_columns_with_infinite_energy() {
+    let structure = Structure::new(
+        vec![Element::from_symbol("He").unwrap()],
+        vec![Point3::new(0.0, 0.0, 0.0)],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    assert!(basis.nao() >= 2);
+
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(2, 1);
+    wfn.coeff[0] = Array2::eye(basis.nao());
+    wfn.emo[0].fill(0.0);
+    wfn.emo[0][0] = -0.5;
+    wfn.emo[0][1] = f64::INFINITY;
+    wfn.focc[0].fill(0.0);
+    wfn.focc[1].fill(0.0);
+    wfn.focc[0][0] = 1.0;
+    wfn.focc[1][0] = 1.0;
+
+    wfn.update_energy_weighted_density();
+
+    assert!(wfn.xmat[0].iter().all(|value| value.is_finite()));
+    assert!((wfn.xmat[0][[0, 0]] + 1.0).abs() < 1.0e-12);
+    assert!(wfn.xmat[0][[1, 1]].abs() < 1.0e-12);
+}
+
+#[test]
+fn test_update_density_matches_dense_formula_with_interior_zero_occupation() {
+    let structure = Structure::new(
+        vec![Element::from_symbol("He").unwrap()],
+        vec![Point3::new(0.0, 0.0, 0.0)],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    assert!(basis.nao() >= 3);
+
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(2, 1);
+    wfn.coeff[0].fill(0.0);
+    wfn.coeff[0][[0, 0]] = 1.0;
+    wfn.coeff[0][[1, 0]] = 0.2;
+    wfn.coeff[0][[0, 2]] = -0.3;
+    wfn.coeff[0][[2, 2]] = 0.8;
+    wfn.focc[0].fill(0.0);
+    wfn.focc[1].fill(0.0);
+    wfn.focc[0][0] = 1.0;
+    wfn.focc[1][0] = 1.0;
+    wfn.focc[0][2] = 0.25;
+    wfn.focc[1][2] = 0.5;
+
+    let mut scaled = wfn.coeff[0].clone();
+    for col in 0..scaled.ncols() {
+        let scale = wfn.focc[0][col] + wfn.focc[1][col];
+        for row in 0..scaled.nrows() {
+            scaled[[row, col]] *= scale;
+        }
+    }
+    let expected = scaled.dot(&wfn.coeff[0].t());
+
+    wfn.update_density();
+
+    assert_eq!(wfn.density[0].dim(), expected.dim());
+    for row in 0..expected.nrows() {
+        for col in 0..expected.ncols() {
+            assert!((wfn.density[0][[row, col]] - expected[[row, col]]).abs() < 1.0e-12);
+        }
+    }
+}
+
+#[test]
+fn test_update_energy_weighted_density_matches_dense_formula_with_interior_zero_occupation() {
+    let structure = Structure::new(
+        vec![Element::from_symbol("He").unwrap()],
+        vec![Point3::new(0.0, 0.0, 0.0)],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    assert!(basis.nao() >= 3);
+
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(2, 1);
+    wfn.coeff[0].fill(0.0);
+    wfn.coeff[0][[0, 0]] = 1.0;
+    wfn.coeff[0][[1, 0]] = -0.4;
+    wfn.coeff[0][[0, 2]] = 0.1;
+    wfn.coeff[0][[2, 2]] = 0.7;
+    wfn.emo[0].fill(0.0);
+    wfn.emo[0][0] = -0.5;
+    wfn.emo[0][2] = 0.25;
+    wfn.focc[0].fill(0.0);
+    wfn.focc[1].fill(0.0);
+    wfn.focc[0][0] = 1.0;
+    wfn.focc[1][0] = 1.0;
+    wfn.focc[0][2] = 0.25;
+    wfn.focc[1][2] = 0.5;
+
+    let mut scaled = wfn.coeff[0].clone();
+    for col in 0..scaled.ncols() {
+        let scale = (wfn.focc[0][col] + wfn.focc[1][col]) * wfn.emo[0][col];
+        for row in 0..scaled.nrows() {
+            scaled[[row, col]] *= scale;
+        }
+    }
+    let expected = scaled.dot(&wfn.coeff[0].t());
+
+    wfn.update_energy_weighted_density();
+
+    assert_eq!(wfn.xmat[0].dim(), expected.dim());
+    for row in 0..expected.nrows() {
+        for col in 0..expected.ncols() {
+            assert!((wfn.xmat[0][[row, col]] - expected[[row, col]]).abs() < 1.0e-12);
+        }
+    }
+}
+
+#[test]
+fn test_density_and_xmat_reuse_orbital_scratch_for_stable_prefix_size() {
+    let structure = Structure::new(
+        vec![Element::from_symbol("He").unwrap()],
+        vec![Point3::new(0.0, 0.0, 0.0)],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    assert!(basis.nao() >= 2);
+
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(2, 1);
+    wfn.coeff[0] = Array2::eye(basis.nao());
+    wfn.emo[0][0] = -0.5;
+    wfn.focc[0][0] = 1.0;
+    wfn.focc[1][0] = 1.0;
+
+    wfn.update_density();
+    let density_scratch_ptr = wfn.orbital_scratch_ptr(0).unwrap();
+    assert_eq!(wfn.orbital_scratch_dim(0), Some((basis.nao(), 1)));
+
+    wfn.update_energy_weighted_density();
+    let xmat_scratch_ptr = wfn.orbital_scratch_ptr(0).unwrap();
+
+    assert_eq!(density_scratch_ptr, xmat_scratch_ptr);
+    assert_eq!(wfn.orbital_scratch_dim(0), Some((basis.nao(), 1)));
+}
+
+#[test]
 fn test_fermi_dirac() {
     // Test Fermi-Dirac distribution at T=0
     let temp = 0.0;

@@ -133,6 +133,8 @@ pub struct DispersionCache {
     pub cached_dc6dcn: Option<Array2<Real>>,
     /// Cached dc6/dq (pub for testing)
     pub cached_dc6dq: Option<Array2<Real>>,
+    /// Whether the cached derivative-side SCC state matches `cached_q`
+    pub cached_gradient_state_valid: bool,
 }
 
 /// Debug snapshot for a single SCC D4 evaluation at a fixed charge state.
@@ -172,6 +174,7 @@ impl DispersionCache {
             cached_c6: None,
             cached_dc6dcn: None,
             cached_dc6dq: None,
+            cached_gradient_state_valid: false,
         }
     }
 
@@ -182,6 +185,7 @@ impl DispersionCache {
         self.cached_c6 = None;
         self.cached_dc6dcn = None;
         self.cached_dc6dq = None;
+        self.cached_gradient_state_valid = false;
     }
 
     /// Check if the given charge vector matches the cached charge vector
@@ -263,8 +267,9 @@ impl DispersionCache {
 }
 
 impl DispersionCache {
-    /// Ensure D4 state is computed for the given charge vector.
-    /// If q matches cached_q, the cached values are already valid.
+    /// Ensure the full derivative-side D4 state is computed for the given
+    /// charge vector. A charge cache hit is only valid when the derivative
+    /// tensors were built for the same `cached_q`.
     /// Otherwise, recomputes and caches the values.
     /// Returns true if cache was valid (no recomputation needed), false if recomputed.
     fn ensure_q_state(&mut self, model: &D4Model, structure: &Structure, q: &[Real]) -> bool {
@@ -274,7 +279,7 @@ impl DispersionCache {
         self.ensure_allocated(mref, nat);
 
         // Check if we have a cache hit
-        if self.q_matches_cache(q) {
+        if self.q_matches_cache(q) && self.cached_gradient_state_valid {
             // Cache hit - values are already valid
             return true;
         }
@@ -316,6 +321,7 @@ impl DispersionCache {
             Some(dc6dcn),
             Some(dc6dq),
         );
+        self.cached_gradient_state_valid = true;
 
         false
     }
@@ -1098,7 +1104,7 @@ impl D4Dispersion {
         let vat = vvec_eff.sum_axis(ndarray::Axis(0));
 
         let (pair_gradient, pair_sigma, dedcn) =
-            self.get_dispersion2_derivs(structure, d4_cache, &c6, &dc6dcn, &dc6dq)?;
+            self.get_dispersion2_derivs(structure, &c6, &dc6dcn)?;
         let mut chain_gradient = Array2::zeros((nat, 3));
         let mut chain_sigma = Array2::zeros((3, 3));
         for iat in 0..nat {
@@ -1156,15 +1162,34 @@ impl D4Dispersion {
     fn get_dispersion2_derivs(
         &self,
         structure: &Structure,
-        _cache: &DispersionCache,
         c6: &Array2<Real>,
         dc6dcn: &Array2<Real>,
-        _dc6dq: &Array2<Real>,
     ) -> Result<(Array2<Real>, Array2<Real>, Array1<Real>)> {
         let nat = structure.natoms;
         let mut gradient = Array2::zeros((nat, 3));
         let mut sigma = Array2::zeros((3, 3));
         let mut dedcn = Array1::zeros(nat);
+        self.get_dispersion2_derivs_into(
+            structure,
+            c6,
+            dc6dcn,
+            &mut gradient,
+            &mut sigma,
+            &mut dedcn,
+        )?;
+        Ok((gradient, sigma, dedcn))
+    }
+
+    fn get_dispersion2_derivs_into(
+        &self,
+        structure: &Structure,
+        c6: &Array2<Real>,
+        dc6dcn: &Array2<Real>,
+        gradient: &mut Array2<Real>,
+        sigma: &mut Array2<Real>,
+        dedcn: &mut Array1<Real>,
+    ) -> Result<()> {
+        let nat = structure.natoms;
         let debug_pair_split = d4_pair_split_debug_enabled();
         let mut self_sigma = if debug_pair_split {
             Some(Array2::zeros((3, 3)))
@@ -1188,7 +1213,7 @@ impl D4Dispersion {
         };
 
         if nat < 2 {
-            return Ok((gradient, sigma, dedcn));
+            return Ok(());
         }
 
         // Get element indices
@@ -1334,7 +1359,7 @@ impl D4Dispersion {
             );
         }
 
-        Ok((gradient, sigma, dedcn))
+        Ok(())
     }
 }
 
@@ -1653,6 +1678,14 @@ fn d4_pair_split_debug_enabled() -> bool {
     std::env::var_os("CTB_DEBUG_D4_PAIR_SPLIT").is_some()
 }
 
+fn d4_gradient_debug_enabled() -> bool {
+    std::env::var_os("CTB_DEBUG_D4_GRAD").is_some()
+}
+
+fn d4_deriv_debug_enabled() -> bool {
+    std::env::var_os("CTB_DEBUG_D4_DERIV").is_some()
+}
+
 fn wavefunction_charge_slice<'a>(wavefunction: &'a Wavefunction, nat: usize) -> Cow<'a, [Real]> {
     let Some(qat) = wavefunction.qat.first() else {
         return Cow::Owned(vec![0.0; nat]);
@@ -1664,6 +1697,27 @@ fn wavefunction_charge_slice<'a>(wavefunction: &'a Wavefunction, nat: usize) -> 
         Cow::Borrowed(slice)
     } else {
         Cow::Owned(qat.iter().copied().collect())
+    }
+}
+
+fn accumulate_d4_cn_chain_rule(
+    d4_cache: &DispersionCache,
+    dedcn: &Array1<Real>,
+    gradient: &mut Array2<Real>,
+    sigma: &mut Array2<Real>,
+) {
+    let nat = dedcn.len();
+    for iat in 0..nat {
+        for jat in 0..nat {
+            for cart in 0..3 {
+                gradient[[iat, cart]] += dedcn[jat] * d4_cache.dcndr[[cart, iat, jat]];
+            }
+        }
+        for row in 0..3 {
+            for col in 0..3 {
+                sigma[[row, col]] += d4_cache.dcnd_l[[row, col, iat]] * dedcn[iat];
+            }
+        }
     }
 }
 
@@ -1781,9 +1835,79 @@ impl DispersionType for D4Dispersion {
             .0)
     }
 
-    fn get_gradient_sigma(
+    fn get_gradient_sigma_into(
         &self,
         _ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+        gradient: &mut Array2<Real>,
+        sigma: &mut Array2<Real>,
+    ) -> Result<()> {
+        let nat = structure.natoms;
+        if nat < 2 {
+            return Ok(());
+        }
+
+        let d4_cache = self.require_cache(cache)?;
+        let q = wavefunction_charge_slice(wavefunction, nat);
+        d4_cache.ensure_q_state(&self.model, structure, q.as_ref());
+        let (c6, dc6dcn, dc6dq) = d4_cache.get_cached_state();
+        let gradient_debug = d4_gradient_debug_enabled();
+        let deriv_debug = d4_deriv_debug_enabled();
+        let pair_debug = gradient_debug || deriv_debug;
+
+        let mut dedcn = Array1::zeros(nat);
+        if pair_debug {
+            let mut pair_gradient = Array2::zeros((nat, 3));
+            let mut pair_sigma = Array2::zeros((3, 3));
+            self.get_dispersion2_derivs_into(
+                structure,
+                c6,
+                dc6dcn,
+                &mut pair_gradient,
+                &mut pair_sigma,
+                &mut dedcn,
+            )?;
+            debug_print_d4_gradient_if_requested("pair", &pair_gradient, &pair_sigma, Some(&dedcn));
+            *gradient += &pair_gradient;
+            *sigma += &pair_sigma;
+
+            let mut chain_gradient = Array2::zeros((nat, 3));
+            let mut chain_sigma = Array2::zeros((3, 3));
+            accumulate_d4_cn_chain_rule(d4_cache, &dedcn, &mut chain_gradient, &mut chain_sigma);
+            *gradient += &chain_gradient;
+            *sigma += &chain_sigma;
+
+            let gwdcn = d4_cache
+                .cached_gwdcn
+                .as_ref()
+                .expect("cached_gwdcn must be allocated");
+            debug_print_d4_gradient_if_requested("chain", &chain_gradient, &chain_sigma, Some(&dedcn));
+            debug_print_d4_gradient_if_requested("total", gradient, sigma, Some(&dedcn));
+            if deriv_debug {
+                let q_owned = Array1::from_vec(q.into_owned());
+                debug_print_d4_deriv_if_requested(
+                    &q_owned,
+                    gwdcn,
+                    dc6dcn,
+                    dc6dq,
+                    &dedcn,
+                    &pair_sigma,
+                    &chain_sigma,
+                );
+            }
+        } else {
+            self.get_dispersion2_derivs_into(structure, c6, dc6dcn, gradient, sigma, &mut dedcn)?;
+            accumulate_d4_cn_chain_rule(d4_cache, &dedcn, gradient, sigma);
+        }
+
+        Ok(())
+    }
+
+    fn get_gradient_sigma(
+        &self,
+        ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
         wavefunction: &Wavefunction,
@@ -1791,71 +1915,14 @@ impl DispersionType for D4Dispersion {
         let nat = structure.natoms;
         let mut gradient = Array2::zeros((nat, 3));
         let mut sigma = Array2::zeros((3, 3));
-
-        if nat < 2 {
-            return Ok((gradient, sigma));
-        }
-
-        // First: ensure cache state and get copies of what we need from cache
-        let (c6, dc6dcn, dc6dq) = {
-            let d4_cache = self.require_cache(cache)?;
-            let q = wavefunction_charge_slice(wavefunction, nat);
-
-            // Ensure state is computed and cached
-            d4_cache.ensure_q_state(&self.model, structure, q.as_ref());
-
-            // Get references to cached data - clone to owned arrays to release borrow
-            let (c6_ref, dc6dcn_ref, dc6dq_ref) = d4_cache.get_cached_state();
-            (c6_ref.clone(), dc6dcn_ref.clone(), dc6dq_ref.clone())
-        };
-
-        // Now we can use self methods with mutable cache
-        let d4_cache = self.require_cache(cache)?;
-        let (pair_gradient, pair_sigma, dedcn) =
-            self.get_dispersion2_derivs(structure, d4_cache, &c6, &dc6dcn, &dc6dq)?;
-        debug_print_d4_gradient_if_requested("pair", &pair_gradient, &pair_sigma, Some(&dedcn));
-        gradient += &pair_gradient;
-        sigma += &pair_sigma;
-
-        let mut chain_gradient = Array2::zeros((nat, 3));
-        let mut chain_sigma = Array2::zeros((3, 3));
-
-        for iat in 0..nat {
-            for jat in 0..nat {
-                for cart in 0..3 {
-                    let value = dedcn[jat] * d4_cache.dcndr[[cart, iat, jat]];
-                    chain_gradient[[iat, cart]] += value;
-                    gradient[[iat, cart]] += value;
-                }
-            }
-            for row in 0..3 {
-                for col in 0..3 {
-                    let value = d4_cache.dcnd_l[[row, col, iat]] * dedcn[iat];
-                    chain_sigma[[row, col]] += value;
-                    sigma[[row, col]] += value;
-                }
-            }
-        }
-
-        // Get gwdcn reference for debug output
-        let gwdcn = d4_cache
-            .cached_gwdcn
-            .as_ref()
-            .expect("cached_gwdcn must be allocated")
-            .clone();
-
-        debug_print_d4_gradient_if_requested("chain", &chain_gradient, &chain_sigma, Some(&dedcn));
-        debug_print_d4_gradient_if_requested("total", &gradient, &sigma, Some(&dedcn));
-        debug_print_d4_deriv_if_requested(
-            &Array1::from_vec(wavefunction_charge_slice(wavefunction, nat).into_owned()),
-            &gwdcn,
-            &dc6dcn,
-            &dc6dq,
-            &dedcn,
-            &pair_sigma,
-            &chain_sigma,
-        );
-
+        self.get_gradient_sigma_into(
+            ctx,
+            structure,
+            cache,
+            wavefunction,
+            &mut gradient,
+            &mut sigma,
+        )?;
         Ok((gradient, sigma))
     }
 
@@ -2050,6 +2117,44 @@ mod tests {
         assert!((combined_energy - energy).abs() < 1.0e-12);
         assert_eq!(combined_gradient, gradient);
         assert_eq!(combined_sigma, sigma);
+    }
+
+    #[test]
+    fn test_d4_gradient_sigma_into_matches_wrapper() {
+        use crate::wavefunction::Wavefunction;
+
+        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96, 0.0, 0.0),
+            Point3::new(-0.24, 0.93, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let d4 = D4Dispersion::from_gfn2(&structure);
+        let ctx = Context::default();
+        let mut wf = Wavefunction::default();
+        wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
+
+        let mut cache = ContainerCache::new();
+        d4.update_with_cache(&structure, &mut cache).unwrap();
+        let (expected_gradient, expected_sigma) = d4
+            .get_gradient_sigma(&ctx, &structure, &mut cache, &wf)
+            .unwrap();
+
+        let mut actual_gradient = Array2::zeros((structure.natoms, 3));
+        let mut actual_sigma = Array2::zeros((3, 3));
+        d4.get_gradient_sigma_into(
+            &ctx,
+            &structure,
+            &mut cache,
+            &wf,
+            &mut actual_gradient,
+            &mut actual_sigma,
+        )
+        .unwrap();
+
+        assert_eq!(actual_gradient, expected_gradient);
+        assert_eq!(actual_sigma, expected_sigma);
     }
 
     #[test]
@@ -2323,6 +2428,55 @@ mod tests {
                 .zip(sigma_fresh.iter())
                 .all(|(a, b)| (a - b).abs() < 1e-14),
             "Cached and uncached sigma should match"
+        );
+    }
+
+    #[test]
+    fn test_d4_gradient_after_energy_cache_hit_matches_fresh_cache() {
+        use crate::wavefunction::Wavefunction;
+
+        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96, 0.0, 0.0),
+            Point3::new(-0.24, 0.93, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let d4 = D4Dispersion::from_gfn2(&structure);
+        let ctx = Context::default();
+
+        let mut wf = Wavefunction::default();
+        wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
+
+        let mut cache_after_energy = ContainerCache::new();
+        d4.update_with_cache(&structure, &mut cache_after_energy)
+            .unwrap();
+        let _energy = d4
+            .get_energy(&ctx, &structure, &mut cache_after_energy, &wf)
+            .unwrap();
+        let (gradient_after_energy, sigma_after_energy) = d4
+            .get_gradient_sigma(&ctx, &structure, &mut cache_after_energy, &wf)
+            .unwrap();
+
+        let mut fresh_cache = ContainerCache::new();
+        d4.update_with_cache(&structure, &mut fresh_cache).unwrap();
+        let (gradient_fresh, sigma_fresh) = d4
+            .get_gradient_sigma(&ctx, &structure, &mut fresh_cache, &wf)
+            .unwrap();
+
+        assert!(
+            gradient_after_energy
+                .iter()
+                .zip(gradient_fresh.iter())
+                .all(|(a, b)| (a - b).abs() < 1e-14),
+            "Energy-cache-hit gradient should match fresh-cache gradient"
+        );
+        assert!(
+            sigma_after_energy
+                .iter()
+                .zip(sigma_fresh.iter())
+                .all(|(a, b)| (a - b).abs() < 1e-14),
+            "Energy-cache-hit sigma should match fresh-cache sigma"
         );
     }
 }

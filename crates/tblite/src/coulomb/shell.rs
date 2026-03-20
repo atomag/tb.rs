@@ -1,7 +1,9 @@
 use mctc::io::Structure;
 use nalgebra::Matrix3;
 use ndarray::{s, Array1, Array2, Array3, ArrayViewMut1};
+use std::collections::hash_map::DefaultHasher;
 use std::f64::consts::PI;
+use std::hash::{Hash, Hasher};
 
 use crate::basis::BasisSet;
 use crate::coulomb::effective::EffectiveCoulomb;
@@ -14,10 +16,20 @@ const EWD_TOL: f64 = 1.490_116_119_384_765_6e-8;
 /// Shared shell-resolved Coulomb cache for the SCF effective Coulomb path.
 pub struct ShellCoulombCache {
     amat: Array2<f64>,
+    periodic_geometry: Option<ShellPeriodicGeometry>,
     work_qsh: Vec<f64>,
     work_vsh: Array1<f64>,
     work_n: usize,
     work_valid: bool,
+}
+
+#[derive(Debug, Clone)]
+struct ShellPeriodicGeometry {
+    signature: u64,
+    alpha: f64,
+    dtrans: Array2<f64>,
+    rtrans: Array2<f64>,
+    ws: WignerSeitzCell,
 }
 
 impl ShellCoulombCache {
@@ -26,10 +38,16 @@ impl ShellCoulombCache {
         structure: &Structure,
         basis: &BasisSet,
     ) -> crate::error::Result<Self> {
-        let amat = build_shell_coulomb_matrix(model, structure, basis)?;
+        let periodic_geometry = if structure.periodic != mctc::io::PeriodicBoundary::None {
+            build_shell_periodic_geometry(structure)?
+        } else {
+            None
+        };
+        let amat = build_shell_coulomb_matrix(model, structure, basis, periodic_geometry.as_ref())?;
         let dim = amat.nrows().min(amat.ncols());
         Ok(Self {
             amat,
+            periodic_geometry,
             work_qsh: vec![0.0; dim],
             work_vsh: Array1::zeros(dim),
             work_n: 0,
@@ -120,6 +138,27 @@ impl ShellCoulombCache {
         self.work_valid = false;
         self.work_n = 0;
     }
+
+    fn periodic_geometry(
+        &mut self,
+        structure: &Structure,
+    ) -> crate::error::Result<Option<&ShellPeriodicGeometry>> {
+        if structure.periodic == mctc::io::PeriodicBoundary::None {
+            self.periodic_geometry = None;
+            return Ok(None);
+        }
+
+        let signature = shell_periodic_signature(structure);
+        let rebuild = self
+            .periodic_geometry
+            .as_ref()
+            .map(|geometry| geometry.signature != signature)
+            .unwrap_or(true);
+        if rebuild {
+            self.periodic_geometry = build_shell_periodic_geometry(structure)?;
+        }
+        Ok(self.periodic_geometry.as_ref())
+    }
 }
 
 pub fn shell_coulomb_cache(
@@ -169,11 +208,23 @@ pub fn shell_coulomb_gradient_sigma(
     basis: &BasisSet,
     wfn: &Wavefunction,
 ) -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
+    shell_coulomb_gradient_sigma_with_cache(model, structure, basis, wfn, None)
+}
+
+pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache(
+    model: &EffectiveCoulomb,
+    structure: &Structure,
+    basis: &BasisSet,
+    wfn: &Wavefunction,
+    mut cache: Option<&mut ShellCoulombCache>,
+    gradient: &mut Array2<f64>,
+    sigma: &mut Array2<f64>,
+) -> crate::error::Result<()> {
     let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
         Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
     })?;
     let Some(qsh) = wfn.qsh.first() else {
-        return Ok((Array2::zeros((structure.natoms, 3)), Array2::zeros((3, 3))));
+        return Ok(());
     };
     if qsh.len() < basis.nsh {
         return Err(Error::InvalidInput(format!(
@@ -186,8 +237,20 @@ pub fn shell_coulomb_gradient_sigma(
     let mut dadr = Array3::zeros((3, structure.natoms, basis.nsh));
     let mut dad_l = Array3::zeros((3, 3, basis.nsh));
     if structure.periodic != mctc::io::PeriodicBoundary::None {
+        let periodic_geometry = if let Some(shell_cache) = cache.as_deref_mut() {
+            shell_cache.periodic_geometry(structure)?
+        } else {
+            None
+        };
         accumulate_shell_coulomb_derivs_3d(
-            model, structure, basis, hubbard, qsh, &mut dadr, &mut dad_l,
+            model,
+            structure,
+            basis,
+            hubbard,
+            qsh,
+            periodic_geometry,
+            &mut dadr,
+            &mut dad_l,
         )?;
     } else {
         accumulate_shell_coulomb_derivs_0d(
@@ -201,9 +264,28 @@ pub fn shell_coulomb_gradient_sigma(
         );
     }
 
+    contract_shell_coulomb_derivs(qsh, &dadr, &dad_l, gradient, sigma);
+    Ok(())
+}
+
+pub(crate) fn shell_coulomb_gradient_sigma_with_cache(
+    model: &EffectiveCoulomb,
+    structure: &Structure,
+    basis: &BasisSet,
+    wfn: &Wavefunction,
+    cache: Option<&mut ShellCoulombCache>,
+) -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
     let mut gradient = Array2::zeros((structure.natoms, 3));
     let mut sigma = Array2::zeros((3, 3));
-    contract_shell_coulomb_derivs(qsh, &dadr, &dad_l, &mut gradient, &mut sigma);
+    shell_coulomb_gradient_sigma_into_with_cache(
+        model,
+        structure,
+        basis,
+        wfn,
+        cache,
+        &mut gradient,
+        &mut sigma,
+    )?;
 
     Ok((gradient, sigma))
 }
@@ -212,13 +294,14 @@ fn build_shell_coulomb_matrix(
     model: &EffectiveCoulomb,
     structure: &Structure,
     basis: &BasisSet,
+    periodic_geometry: Option<&ShellPeriodicGeometry>,
 ) -> crate::error::Result<Array2<f64>> {
     let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
         Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
     })?;
 
     let amat = if structure.periodic != mctc::io::PeriodicBoundary::None {
-        if let Some(amat) = build_amat_3d(model, structure, basis, hubbard) {
+        if let Some(amat) = build_amat_3d(model, structure, basis, hubbard, periodic_geometry) {
             amat
         } else {
             build_amat_0d(structure, basis, hubbard, model.charge.gexp)
@@ -314,9 +397,19 @@ fn accumulate_shell_coulomb_derivs_3d(
     basis: &BasisSet,
     hubbard: &ndarray::Array4<f64>,
     qsh: &Array1<f64>,
+    periodic_geometry: Option<&ShellPeriodicGeometry>,
     dadr: &mut Array3<f64>,
     dad_l: &mut Array3<f64>,
 ) -> crate::error::Result<()> {
+    let geometry_storage;
+    let geometry = if let Some(periodic_geometry) = periodic_geometry {
+        periodic_geometry
+    } else {
+        geometry_storage = build_shell_periodic_geometry(structure)?.ok_or_else(|| {
+            Error::InvalidInput("periodic shell Coulomb requires a lattice".to_string())
+        })?;
+        &geometry_storage
+    };
     let lattice = structure
         .lattice
         .as_ref()
@@ -324,26 +417,12 @@ fn accumulate_shell_coulomb_derivs_3d(
             Error::InvalidInput("periodic shell Coulomb requires a lattice".to_string())
         })?
         .vectors;
-    let lattice_arr = matrix3_to_array2(&lattice);
     let volume = lattice.determinant().abs();
     if volume <= EWD_TOL {
         return Ok(());
     }
-
-    // Match tblite's Coulomb cache update path: shell Coulomb uses the
-    // cache-local `get_alpha(..., .false.)` result rather than the generic
-    // EwaldSummation search used elsewhere in Rust.
-    let alpha = search_alpha_3d(&lattice_arr, volume).unwrap_or(0.25);
-    let dir_cutoff = get_dir_cutoff(alpha, EWD_TOL);
-    let rec_cutoff = get_rec_cutoff(alpha, volume, EWD_TOL);
-    let periodic = [true, true, true];
-    let dtrans =
-        crate::cutoff::get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff)
-            .map_err(|err| {
-                Error::External(format!(
-                    "failed to build direct lattice translations: {err}"
-                ))
-            })?;
+    let alpha = geometry.alpha;
+    let dtrans = &geometry.dtrans;
     if std::env::var("CTB_DEBUG_DIR_TRANS").is_ok() {
         eprintln!("DBG_DIR_TRANS n={}", dtrans.ncols());
         for itr in 0..dtrans.ncols() {
@@ -356,31 +435,8 @@ fn accumulate_shell_coulomb_derivs_3d(
             );
         }
     }
-
-    let inv = lattice.try_inverse().ok_or_else(|| {
-        Error::InvalidInput("periodic shell Coulomb requires an invertible lattice".to_string())
-    })?;
-    let rec = (2.0 * PI) * inv.transpose();
-    let rec_arr = matrix3_to_array2(&rec);
-    let rtrans_full =
-        crate::cutoff::get_lattice_points_cutoff(&periodic, rec_arr.view(), rec_cutoff).map_err(
-            |err| {
-                Error::External(format!(
-                    "failed to build reciprocal lattice translations: {err}"
-                ))
-            },
-        )?;
-    let rtrans = if rtrans_full.ncols() > 1 {
-        rtrans_full.slice(s![.., 1..]).to_owned()
-    } else {
-        Array2::zeros((3, 0))
-    };
-
-    let ws = WignerSeitzCell::new(structure).map_err(|err| {
-        Error::External(format!(
-            "failed to build Wigner-Seitz cell for shell Coulomb derivatives: {err}"
-        ))
-    })?;
+    let rtrans = &geometry.rtrans;
+    let ws = &geometry.ws;
     let debug_split = std::env::var("CTB_DEBUG_SHELL_SIGMA_SPLIT").is_ok();
     let debug_pair_vecs = std::env::var("CTB_DEBUG_SHELL_PAIR_VECS").is_ok();
     let debug_pair_summary = std::env::var("CTB_DEBUG_SHELL_PAIR_SUMMARY").is_ok();
@@ -718,37 +774,24 @@ fn build_amat_3d(
     structure: &Structure,
     basis: &BasisSet,
     hubbard: &ndarray::Array4<f64>,
+    periodic_geometry: Option<&ShellPeriodicGeometry>,
 ) -> Option<Array2<f64>> {
+    let geometry_storage;
+    let geometry = if let Some(periodic_geometry) = periodic_geometry {
+        periodic_geometry
+    } else {
+        geometry_storage = build_shell_periodic_geometry(structure).ok()??;
+        &geometry_storage
+    };
     let lattice = structure.lattice.as_ref()?.vectors;
-    let lattice_arr = matrix3_to_array2(&lattice);
-
     let volume = lattice.determinant().abs();
     if volume <= EWD_TOL {
         return None;
     }
-
-    // Match tblite's Coulomb cache update path for the shell-resolved
-    // matrix build as well.
-    let alpha = search_alpha_3d(&lattice_arr, volume).unwrap_or(0.25);
-    let dir_cutoff = get_dir_cutoff(alpha, EWD_TOL);
-    let rec_cutoff = get_rec_cutoff(alpha, volume, EWD_TOL);
-
-    let periodic = [true, true, true];
-    let dtrans =
-        crate::cutoff::get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff).ok()?;
-
-    let inv = lattice.try_inverse()?;
-    let rec = (2.0 * PI) * inv.transpose();
-    let rec_arr = matrix3_to_array2(&rec);
-    let rtrans_full =
-        crate::cutoff::get_lattice_points_cutoff(&periodic, rec_arr.view(), rec_cutoff).ok()?;
-    let rtrans = if rtrans_full.ncols() > 1 {
-        rtrans_full.slice(s![.., 1..]).to_owned()
-    } else {
-        Array2::zeros((3, 0))
-    };
-
-    let ws = WignerSeitzCell::new(structure).ok()?;
+    let alpha = geometry.alpha;
+    let dtrans = &geometry.dtrans;
+    let rtrans = &geometry.rtrans;
+    let ws = &geometry.ws;
 
     let mut amat = Array2::zeros((basis.nsh, basis.nsh));
     let sqrtpi = PI.sqrt();
@@ -1027,6 +1070,98 @@ fn matrix_frobenius3(mat: &[[f64; 3]; 3]) -> f64 {
     total.sqrt()
 }
 
+fn build_shell_periodic_geometry(
+    structure: &Structure,
+) -> crate::error::Result<Option<ShellPeriodicGeometry>> {
+    if structure.periodic == mctc::io::PeriodicBoundary::None {
+        return Ok(None);
+    }
+
+    let lattice = structure
+        .lattice
+        .as_ref()
+        .ok_or_else(|| {
+            Error::InvalidInput("periodic shell Coulomb requires a lattice".to_string())
+        })?
+        .vectors;
+    let lattice_arr = matrix3_to_array2(&lattice);
+    let volume = lattice.determinant().abs();
+    if volume <= EWD_TOL {
+        return Ok(None);
+    }
+
+    let alpha = search_alpha_3d(&lattice_arr, volume).unwrap_or(0.25);
+    let dir_cutoff = get_dir_cutoff(alpha, EWD_TOL);
+    let rec_cutoff = get_rec_cutoff(alpha, volume, EWD_TOL);
+    let periodic = [true, true, true];
+    let dtrans =
+        crate::cutoff::get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff)
+            .map_err(|err| {
+                Error::External(format!(
+                    "failed to build direct lattice translations: {err}"
+                ))
+            })?;
+    let inv = lattice.try_inverse().ok_or_else(|| {
+        Error::InvalidInput("periodic shell Coulomb requires an invertible lattice".to_string())
+    })?;
+    let rec = (2.0 * PI) * inv.transpose();
+    let rec_arr = matrix3_to_array2(&rec);
+    let rtrans_full =
+        crate::cutoff::get_lattice_points_cutoff(&periodic, rec_arr.view(), rec_cutoff).map_err(
+            |err| {
+                Error::External(format!(
+                    "failed to build reciprocal lattice translations: {err}"
+                ))
+            },
+        )?;
+    let rtrans = if rtrans_full.ncols() > 1 {
+        rtrans_full.slice(s![.., 1..]).to_owned()
+    } else {
+        Array2::zeros((3, 0))
+    };
+    let ws = WignerSeitzCell::new(structure).map_err(|err| {
+        Error::External(format!(
+            "failed to build Wigner-Seitz cell for shell Coulomb derivatives: {err}"
+        ))
+    })?;
+
+    Ok(Some(ShellPeriodicGeometry {
+        signature: shell_periodic_signature(structure),
+        alpha,
+        dtrans,
+        rtrans,
+        ws,
+    }))
+}
+
+fn shell_periodic_signature(structure: &Structure) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    structure.natoms.hash(&mut hasher);
+    match structure.periodic {
+        mctc::io::PeriodicBoundary::None => 0_u8,
+        mctc::io::PeriodicBoundary::Chain => 1_u8,
+        mctc::io::PeriodicBoundary::Slab => 2_u8,
+        mctc::io::PeriodicBoundary::Bulk => 3_u8,
+    }
+    .hash(&mut hasher);
+    for element in &structure.elements {
+        element.atomic_number().hash(&mut hasher);
+    }
+    for position in &structure.positions {
+        position.x.to_bits().hash(&mut hasher);
+        position.y.to_bits().hash(&mut hasher);
+        position.z.to_bits().hash(&mut hasher);
+    }
+    if let Some(lattice) = structure.lattice.as_ref() {
+        for row in 0..3 {
+            for col in 0..3 {
+                lattice.vectors[(row, col)].to_bits().hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
+}
+
 fn search_alpha_3d(lattice: &Array2<f64>, volume: f64) -> Option<f64> {
     if lattice.shape() != [3, 3] {
         return None;
@@ -1256,6 +1391,52 @@ mod tests {
     }
 
     #[test]
+    fn test_shell_coulomb_gradient_sigma_into_matches_wrapper() {
+        let structure = Structure::new(
+            vec![Element::Carbon, Element::Oxygen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.4, 0.3, -0.2)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let basis = calc.basis.clone();
+        let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
+        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+
+        for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
+            *q = match ish % 3 {
+                0 => 0.31,
+                1 => -0.17,
+                _ => 0.09,
+            };
+        }
+
+        let (expected_gradient, expected_sigma) = shell_coulomb_gradient_sigma_with_cache(
+            &calc.coulomb,
+            &structure,
+            &basis,
+            &wfn,
+            Some(&mut cache),
+        )
+        .unwrap();
+
+        let mut actual_gradient = Array2::zeros((structure.natoms, 3));
+        let mut actual_sigma = Array2::zeros((3, 3));
+        shell_coulomb_gradient_sigma_into_with_cache(
+            &calc.coulomb,
+            &structure,
+            &basis,
+            &wfn,
+            Some(&mut cache),
+            &mut actual_gradient,
+            &mut actual_sigma,
+        )
+        .unwrap();
+
+        assert_eq!(actual_gradient, expected_gradient);
+        assert_eq!(actual_sigma, expected_sigma);
+    }
+
+    #[test]
     fn test_shell_coulomb_cache_matches_legacy_gfn2_path() {
         let structure = Structure::new(
             vec![Element::Carbon, Element::Oxygen],
@@ -1396,6 +1577,36 @@ mod tests {
             sigma[[0, 0]],
             fd
         );
+    }
+
+    #[test]
+    fn test_periodic_shell_geometry_cache_reuses_for_same_structure() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.5, 0.2, -0.1)],
+        )
+        .unwrap()
+        .with_lattice(
+            mctc::io::Lattice::new(Matrix3::new(8.0, 0.0, 0.0, 0.0, 8.5, 0.0, 0.0, 0.0, 9.0)),
+            PeriodicBoundary::Bulk,
+        );
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let basis = calc.basis.clone();
+        let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
+
+        let first = cache.periodic_geometry(&structure).unwrap().unwrap();
+        let first_signature = first.signature;
+        let first_dtrans_ptr = first.dtrans.as_ptr();
+        let first_rtrans_ptr = first.rtrans.as_ptr();
+
+        let second = cache.periodic_geometry(&structure).unwrap().unwrap();
+        assert_eq!(second.signature, first_signature);
+        assert_eq!(second.dtrans.as_ptr(), first_dtrans_ptr);
+        assert_eq!(second.rtrans.as_ptr(), first_rtrans_ptr);
+
+        let strained = strain_structure_xx(&structure, 1.0e-3);
+        let strained_geometry = cache.periodic_geometry(&strained).unwrap().unwrap();
+        assert_ne!(strained_geometry.signature, first_signature);
     }
 
     #[test]

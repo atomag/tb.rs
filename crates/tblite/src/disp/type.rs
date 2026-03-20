@@ -68,6 +68,22 @@ pub trait DispersionType {
         wavefunction: &Wavefunction,
     ) -> Result<Array2<Real>, crate::error::Error>;
 
+    fn get_gradient_sigma_into(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+        gradient: &mut Array2<Real>,
+        sigma: &mut Array2<Real>,
+    ) -> Result<(), crate::error::Error> {
+        let (stage_gradient, stage_sigma) =
+            self.get_gradient_sigma(ctx, structure, cache, wavefunction)?;
+        *gradient += &stage_gradient;
+        *sigma += &stage_sigma;
+        Ok(())
+    }
+
     fn get_gradient_sigma(
         &self,
         ctx: &Context,

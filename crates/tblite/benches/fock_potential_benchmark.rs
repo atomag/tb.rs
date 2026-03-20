@@ -2,16 +2,15 @@
 //!
 //! Compares single vs pair potential application performance
 
-use criterion::{black_box, criterion_group, criterion_main, Criterion, BenchmarkId};
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use mctc::io::{Element, Structure};
+use nalgebra::Point3;
 use ndarray::Array2;
 use tblite::basis::r#type::BasisSet;
 use tblite::scf::iterator::{
-    apply_prepared_density_dependent_potential,
-    apply_prepared_density_dependent_potential_pair,
+    apply_prepared_density_dependent_potential, apply_prepared_density_dependent_potential_pair,
 };
 use tblite::scf::Potential;
-use mctc::io::{Element, Structure};
-use nalgebra::Point3;
 
 /// Create a water molecule structure
 fn water_structure() -> Structure {
@@ -27,20 +26,26 @@ fn water_structure() -> Structure {
 /// Create an ethanol structure
 fn ethanol_structure() -> Structure {
     let elements = vec![
-        Element::Carbon, Element::Carbon, Element::Oxygen, Element::Hydrogen,
-        Element::Hydrogen, Element::Hydrogen, Element::Hydrogen, Element::Hydrogen,
+        Element::Carbon,
+        Element::Carbon,
+        Element::Oxygen,
+        Element::Hydrogen,
+        Element::Hydrogen,
+        Element::Hydrogen,
+        Element::Hydrogen,
+        Element::Hydrogen,
         Element::Hydrogen,
     ];
     let positions = vec![
-        Point3::new( 0.0000,  0.0000,  0.0000),
-        Point3::new( 1.5400,  0.0000,  0.0000),
-        Point3::new( 2.1000,  1.2400,  0.0000),
-        Point3::new(-0.3600, -0.8900,  0.5200),
-        Point3::new(-0.3600,  0.8900,  0.5200),
-        Point3::new( 0.0000,  0.0000, -1.0600),
-        Point3::new( 1.8900, -0.5200,  0.8900),
-        Point3::new( 1.8900, -0.5200, -0.8900),
-        Point3::new( 1.7000,  2.0700,  0.2600),
+        Point3::new(0.0000, 0.0000, 0.0000),
+        Point3::new(1.5400, 0.0000, 0.0000),
+        Point3::new(2.1000, 1.2400, 0.0000),
+        Point3::new(-0.3600, -0.8900, 0.5200),
+        Point3::new(-0.3600, 0.8900, 0.5200),
+        Point3::new(0.0000, 0.0000, -1.0600),
+        Point3::new(1.8900, -0.5200, 0.8900),
+        Point3::new(1.8900, -0.5200, -0.8900),
+        Point3::new(1.7000, 2.0700, 0.2600),
     ];
     Structure::new(elements, positions).unwrap()
 }
@@ -48,44 +53,69 @@ fn ethanol_structure() -> Structure {
 /// Create a caffeine-like structure (24 atoms)
 fn caffeine_structure() -> Structure {
     let elements = vec![
-        Element::Carbon, Element::Carbon, Element::Carbon, Element::Carbon,
-        Element::Carbon, Element::Carbon, Element::Carbon, Element::Carbon,
-        Element::Nitrogen, Element::Nitrogen, Element::Nitrogen, Element::Nitrogen,
-        Element::Oxygen, Element::Oxygen,
-        Element::Hydrogen, Element::Hydrogen, Element::Hydrogen, Element::Hydrogen,
-        Element::Hydrogen, Element::Hydrogen, Element::Hydrogen, Element::Hydrogen,
-        Element::Hydrogen, Element::Hydrogen,
+        Element::Carbon,
+        Element::Carbon,
+        Element::Carbon,
+        Element::Carbon,
+        Element::Carbon,
+        Element::Carbon,
+        Element::Carbon,
+        Element::Carbon,
+        Element::Nitrogen,
+        Element::Nitrogen,
+        Element::Nitrogen,
+        Element::Nitrogen,
+        Element::Oxygen,
+        Element::Oxygen,
+        Element::Hydrogen,
+        Element::Hydrogen,
+        Element::Hydrogen,
+        Element::Hydrogen,
+        Element::Hydrogen,
+        Element::Hydrogen,
+        Element::Hydrogen,
+        Element::Hydrogen,
+        Element::Hydrogen,
+        Element::Hydrogen,
     ];
     let positions = vec![
-        Point3::new( 0.000,  0.000,  0.000),
-        Point3::new( 1.400,  0.000,  0.000),
-        Point3::new( 2.100,  1.200,  0.000),
-        Point3::new( 1.400,  2.400,  0.000),
-        Point3::new( 0.000,  2.400,  0.000),
-        Point3::new(-0.700,  1.200,  0.000),
-        Point3::new( 2.800,  0.000,  1.200),
-        Point3::new( 3.500,  1.200,  1.800),
-        Point3::new( 2.100, -1.200,  0.000),
-        Point3::new( 3.500,  2.400,  0.600),
-        Point3::new(-0.700,  3.600,  0.000),
-        Point3::new(-2.100,  1.200,  0.000),
-        Point3::new( 2.800,  0.000, -1.200),
-        Point3::new(-2.800,  0.000,  0.000),
-        Point3::new(-0.500, -0.900,  0.500),
+        Point3::new(0.000, 0.000, 0.000),
+        Point3::new(1.400, 0.000, 0.000),
+        Point3::new(2.100, 1.200, 0.000),
+        Point3::new(1.400, 2.400, 0.000),
+        Point3::new(0.000, 2.400, 0.000),
+        Point3::new(-0.700, 1.200, 0.000),
+        Point3::new(2.800, 0.000, 1.200),
+        Point3::new(3.500, 1.200, 1.800),
+        Point3::new(2.100, -1.200, 0.000),
+        Point3::new(3.500, 2.400, 0.600),
+        Point3::new(-0.700, 3.600, 0.000),
+        Point3::new(-2.100, 1.200, 0.000),
+        Point3::new(2.800, 0.000, -1.200),
+        Point3::new(-2.800, 0.000, 0.000),
+        Point3::new(-0.500, -0.900, 0.500),
         Point3::new(-0.500, -0.900, -0.500),
-        Point3::new(-0.500,  0.900,  0.500),
-        Point3::new( 4.200,  0.000,  1.800),
-        Point3::new( 2.800, -1.200,  2.400),
-        Point3::new( 4.200,  3.000,  0.600),
-        Point3::new(-0.200,  4.200,  0.500),
-        Point3::new(-0.200,  4.200, -0.500),
-        Point3::new(-2.800,  2.100,  0.000),
-        Point3::new(-3.500, -0.600,  0.000),
+        Point3::new(-0.500, 0.900, 0.500),
+        Point3::new(4.200, 0.000, 1.800),
+        Point3::new(2.800, -1.200, 2.400),
+        Point3::new(4.200, 3.000, 0.600),
+        Point3::new(-0.200, 4.200, 0.500),
+        Point3::new(-0.200, 4.200, -0.500),
+        Point3::new(-2.800, 2.100, 0.000),
+        Point3::new(-3.500, -0.600, 0.000),
     ];
     Structure::new(elements, positions).unwrap()
 }
 
-fn setup_benchmark_data(structure: &Structure) -> (BasisSet, Array2<f64>, Potential, [Array2<f64>; 3], [Array2<f64>; 6]) {
+fn setup_benchmark_data(
+    structure: &Structure,
+) -> (
+    BasisSet,
+    Array2<f64>,
+    Potential,
+    [Array2<f64>; 3],
+    [Array2<f64>; 6],
+) {
     let basis = BasisSet::new_gfn2(structure).unwrap();
     let nao = basis.nao();
 
@@ -179,12 +209,24 @@ fn benchmark_fock_potential(c: &mut Criterion) {
                     let mut up = Array2::zeros((nao, nao));
                     let mut dn = Array2::zeros((nao, nao));
                     apply_prepared_density_dependent_potential(
-                        black_box(&mut up), black_box(overlap), black_box(pot),
-                        black_box(basis), 0, 1.0, black_box(Some(dip)), black_box(Some(quad)),
+                        black_box(&mut up),
+                        black_box(overlap),
+                        black_box(pot),
+                        black_box(basis),
+                        0,
+                        1.0,
+                        black_box(Some(dip)),
+                        black_box(Some(quad)),
                     );
                     apply_prepared_density_dependent_potential(
-                        black_box(&mut dn), black_box(overlap), black_box(pot),
-                        black_box(basis), 0, 1.0, black_box(Some(dip)), black_box(Some(quad)),
+                        black_box(&mut dn),
+                        black_box(overlap),
+                        black_box(pot),
+                        black_box(basis),
+                        0,
+                        1.0,
+                        black_box(Some(dip)),
+                        black_box(Some(quad)),
                     );
                     (up, dn)
                 })
@@ -200,10 +242,16 @@ fn benchmark_fock_potential(c: &mut Criterion) {
                     let mut up = Array2::zeros((nao, nao));
                     let mut dn = Array2::zeros((nao, nao));
                     apply_prepared_density_dependent_potential_pair(
-                        black_box(&mut up), 1.0,
-                        black_box(&mut dn), 1.0,
-                        black_box(overlap), black_box(pot), black_box(basis), 0,
-                        black_box(Some(dip)), black_box(Some(quad)),
+                        black_box(&mut up),
+                        1.0,
+                        black_box(&mut dn),
+                        1.0,
+                        black_box(overlap),
+                        black_box(pot),
+                        black_box(basis),
+                        0,
+                        black_box(Some(dip)),
+                        black_box(Some(quad)),
                     );
                     (up, dn)
                 })

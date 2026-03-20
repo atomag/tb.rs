@@ -1247,6 +1247,60 @@ impl CoreHamiltonian {
         let mut gradient = Array2::zeros((nat, 3));
         let mut sigma = Array2::zeros((3, 3));
         let mut d_edcn = Array1::zeros(nat);
+        self.get_hamiltonian_gradient_into(
+            structure,
+            context,
+            basis,
+            spin_inputs,
+            pot,
+            shell_selfenergy,
+            dsedcn,
+            &mut d_edcn,
+            &mut gradient,
+            &mut sigma,
+            workspace,
+        )?;
+        Ok(HamiltonianGradientResult {
+            gradient,
+            sigma,
+            d_edcn,
+        })
+    }
+
+    pub fn get_hamiltonian_gradient_into(
+        &self,
+        structure: &Structure,
+        context: &HamiltonianDerivativeContext,
+        basis: &BasisSet,
+        spin_inputs: &HamiltonianSpinInputs<'_>,
+        pot: &crate::scf::potential::Potential,
+        shell_selfenergy: &[Real],
+        dsedcn: &[Real],
+        d_edcn: &mut Array1<Real>,
+        gradient: &mut Array2<Real>,
+        sigma: &mut Array2<Real>,
+        workspace: &mut HamiltonianGradientWorkspace,
+    ) -> Result<()> {
+        let nat = structure.natoms;
+        if gradient.dim() != (nat, 3) {
+            return Err(Error::InvalidInput(format!(
+                "gradient buffer has shape {:?}, expected ({nat}, 3)",
+                gradient.dim()
+            )));
+        }
+        if sigma.dim() != (3, 3) {
+            return Err(Error::InvalidInput(format!(
+                "sigma buffer has shape {:?}, expected (3, 3)",
+                sigma.dim()
+            )));
+        }
+        if d_edcn.len() != nat {
+            return Err(Error::InvalidInput(format!(
+                "d_edcn buffer has length {}, expected {nat}",
+                d_edcn.len()
+            )));
+        }
+        d_edcn.fill(0.0);
         let nspin = spin_inputs.nspin_channels();
         let mut timing = H0GradientTimingSummary::from_env();
         let total_started = timing.as_ref().map(|_| Instant::now());
@@ -1378,9 +1432,12 @@ impl CoreHamiltonian {
 
                                 for spin in 0..nspin.min(pot.nspin) {
                                     let pij = if spin == 0 {
-                                        spin_inputs.charge_density_at(row, col)
+                                        spin_inputs.charge_density[[row, col]]
                                     } else {
-                                        spin_inputs.magnet_density_at(row, col)
+                                        spin_inputs
+                                            .magnet_density
+                                            .expect("magnet density requested for unrestricted inputs")
+                                            [[row, col]]
                                     };
                                     let sval = -pij * (pot.vao[[row, spin]] + pot.vao[[col, spin]]);
                                     for dir in 0..3 {
@@ -1388,9 +1445,9 @@ impl CoreHamiltonian {
                                     }
                                 }
 
-                                let pij = spin_inputs.charge_density_at(row, col);
+                                let pij = spin_inputs.charge_density[[row, col]];
                                 let hpij = pij * hij;
-                                let sval = 2.0 * hpij - 2.0 * spin_inputs.charge_xmat_at(row, col);
+                                let sval = 2.0 * hpij - 2.0 * spin_inputs.charge_xmat[[row, col]];
 
                                 for dir in 0..3 {
                                     let mut dd_i = 0.0;
@@ -1450,7 +1507,7 @@ impl CoreHamiltonian {
                 let ii = basis.iao_sh[ish];
                 let mut dcni = 0.0;
                 for iao in 0..basis.nao_sh[ish] {
-                    dcni += dsedcn[ish] * spin_inputs.charge_density_at(ii + iao, ii + iao);
+                    dcni += dsedcn[ish] * spin_inputs.charge_density[[ii + iao, ii + iao]];
                 }
                 d_edcn[iat] += dcni;
             }
@@ -1461,82 +1518,45 @@ impl CoreHamiltonian {
             stats.emit();
         }
 
-        Ok(HamiltonianGradientResult {
-            gradient,
-            sigma,
-            d_edcn,
-        })
+        Ok(())
     }
 }
 
 /// Spin-resolved density/X-matrix views for Hamiltonian derivatives.
 #[derive(Debug, Clone, Copy)]
 pub struct HamiltonianSpinInputs<'a> {
-    pub density_alpha: &'a Array2<Real>,
-    pub density_beta: Option<&'a Array2<Real>>,
-    pub xmat_alpha: &'a Array2<Real>,
-    pub xmat_beta: Option<&'a Array2<Real>>,
+    pub charge_density: &'a Array2<Real>,
+    pub magnet_density: Option<&'a Array2<Real>>,
+    pub charge_xmat: &'a Array2<Real>,
 }
 
 impl<'a> HamiltonianSpinInputs<'a> {
     pub fn restricted(density: &'a Array2<Real>, xmat: &'a Array2<Real>) -> Self {
         Self {
-            density_alpha: density,
-            density_beta: None,
-            xmat_alpha: xmat,
-            xmat_beta: None,
+            charge_density: density,
+            magnet_density: None,
+            charge_xmat: xmat,
         }
     }
 
     pub fn unrestricted(
-        density_alpha: &'a Array2<Real>,
-        density_beta: &'a Array2<Real>,
-        xmat_alpha: &'a Array2<Real>,
-        xmat_beta: &'a Array2<Real>,
+        charge_density: &'a Array2<Real>,
+        magnet_density: &'a Array2<Real>,
+        charge_xmat: &'a Array2<Real>,
     ) -> Self {
         Self {
-            density_alpha,
-            density_beta: Some(density_beta),
-            xmat_alpha,
-            xmat_beta: Some(xmat_beta),
+            charge_density,
+            magnet_density: Some(magnet_density),
+            charge_xmat,
         }
     }
 
     #[inline]
     pub(crate) fn nspin_channels(&self) -> usize {
-        if self.density_beta.is_some() {
+        if self.magnet_density.is_some() {
             2
         } else {
             1
-        }
-    }
-
-    #[inline]
-    pub(crate) fn charge_density_at(&self, row: usize, col: usize) -> Real {
-        let alpha = self.density_alpha[[row, col]];
-        if let Some(beta) = self.density_beta {
-            alpha + beta[[row, col]]
-        } else {
-            alpha
-        }
-    }
-
-    #[inline]
-    pub(crate) fn magnet_density_at(&self, row: usize, col: usize) -> Real {
-        let alpha = self.density_alpha[[row, col]];
-        let beta = self
-            .density_beta
-            .expect("magnet density requested for restricted Hamiltonian inputs");
-        alpha - beta[[row, col]]
-    }
-
-    #[inline]
-    pub(crate) fn charge_xmat_at(&self, row: usize, col: usize) -> Real {
-        let alpha = self.xmat_alpha[[row, col]];
-        if let Some(beta) = self.xmat_beta {
-            alpha + beta[[row, col]]
-        } else {
-            alpha
         }
     }
 }
@@ -1895,6 +1915,7 @@ impl HamiltonianSpec for CoreHamiltonian {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scf::potential::Potential;
     use crate::scf::iterator::build_integral_bundle_for_structure;
     use crate::xtb::gfn2::Gfn2Parameters;
     use mctc::io::{Element, Lattice, PeriodicBoundary};
@@ -2157,6 +2178,67 @@ mod tests {
         assert!(has_pos_a);
         assert!(has_neg_a);
         assert!(!has_wrong_a);
+    }
+
+    #[test]
+    fn test_hamiltonian_gradient_into_matches_wrapper() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.9, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let context =
+            build_hamiltonian_derivative_context_with_cutoff(&structure, basis.realspace_cutoff(None))
+                .unwrap();
+        let mut density = Array2::zeros((basis.nao, basis.nao));
+        let mut xmat = Array2::zeros((basis.nao, basis.nao));
+        density[[0, 0]] = 1.0;
+        density[[0, 1]] = 0.25;
+        density[[1, 0]] = 0.25;
+        xmat[[0, 0]] = 0.5;
+        let spin_inputs = HamiltonianSpinInputs::restricted(&density, &xmat);
+        let potential = Potential::new(&structure, &basis, 1, false);
+        let shell_selfenergy = vec![0.0; basis.nsh];
+        let dsedcn = vec![0.0; basis.nsh];
+
+        let mut wrapper_workspace = HamiltonianGradientWorkspace::default();
+        let wrapper = h0
+            .get_hamiltonian_gradient(
+                &structure,
+                &context,
+                &basis,
+                &spin_inputs,
+                &potential,
+                &shell_selfenergy,
+                &dsedcn,
+                &mut wrapper_workspace,
+            )
+            .unwrap();
+
+        let mut gradient = Array2::zeros((structure.natoms, 3));
+        let mut sigma = Array2::zeros((3, 3));
+        let mut d_edcn = Array1::zeros(structure.natoms);
+        let mut into_workspace = HamiltonianGradientWorkspace::default();
+        h0.get_hamiltonian_gradient_into(
+            &structure,
+            &context,
+            &basis,
+            &spin_inputs,
+            &potential,
+            &shell_selfenergy,
+            &dsedcn,
+            &mut d_edcn,
+            &mut gradient,
+            &mut sigma,
+            &mut into_workspace,
+        )
+        .unwrap();
+
+        assert_eq!(gradient, wrapper.gradient);
+        assert_eq!(sigma, wrapper.sigma);
+        assert_eq!(d_edcn, wrapper.d_edcn);
     }
 
     #[test]
