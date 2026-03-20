@@ -2,6 +2,7 @@
 
 #[path = "lapack_cubecl.rs"]
 mod cubecl_backend;
+mod dlar1v;
 mod dlae2;
 mod dlaebz;
 mod dlaev2;
@@ -12,8 +13,11 @@ mod dlarra;
 mod dlarrb;
 mod dlarrc;
 mod dlarrd;
+mod dlarre;
+mod dlarrf;
 mod dlarrj;
 mod dlarrk;
+mod dlarrv;
 mod dlarrr;
 mod dlaruv;
 mod dlaset;

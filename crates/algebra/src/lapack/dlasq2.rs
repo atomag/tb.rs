@@ -322,7 +322,7 @@ pub(crate) fn dlasq2(n: usize, z: &mut [Real]) -> i32 {
 
             pp = 1 - pp;
 
-            if pp == 0 && n0 - i0 >= 3 {
+            if pp == 0 && n0 >= i0 + 3 {
                 if zget(z, 4 * n0 as i32) <= tol2 * qmax
                     || zget(z, 4 * n0 as i32 - 1) <= tol2 * sigma
                 {

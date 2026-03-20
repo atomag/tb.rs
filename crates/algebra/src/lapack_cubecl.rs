@@ -348,6 +348,25 @@ fn householder_tridiagonalize(
     Ok((d, e, q))
 }
 
+/// Build a full n×n matrix from tridiagonal diagonal + off-diagonal vectors.
+/// Used only by the non-hot writeback path.
+pub(crate) fn build_tridiagonal_work_matrix(
+    diagonal: &[Real],
+    off_diagonal: &[Real],
+) -> Array2<Real> {
+    let n = diagonal.len();
+    let mut out = Array2::zeros((n, n));
+    for i in 0..n {
+        out[[i, i]] = diagonal[i];
+        if i > 0 && i - 1 < off_diagonal.len() {
+            let value = off_diagonal[i - 1];
+            out[[i - 1, i]] = value;
+            out[[i, i - 1]] = value;
+        }
+    }
+    out
+}
+
 fn tridiagonal_work_matrix(diagonal: &[Real], off_diagonal: &[Real]) -> Array2<Real> {
     let n = diagonal.len();
     let mut out = Array2::zeros((n, n));
@@ -559,11 +578,7 @@ impl SymmetricEigenRuntime {
                 "tridiagonal_eigensystem: off-diagonal must have length n - 1".to_string(),
             ));
         }
-        let mut z = if compute_vectors {
-            Array2::zeros((n, n))
-        } else {
-            Array2::zeros((n, 0))
-        };
+        let mut z = Array2::zeros((n, if compute_vectors { n } else { 0 }));
         let mut isuppz = vec![0; 2 * n.max(1)];
         let mut tryrac = false;
         let solved = dstemr(
@@ -600,7 +615,7 @@ impl SymmetricEigenRuntime {
             } else {
                 Vec::new()
             },
-            work_matrix: tridiagonal_work_matrix(diagonal, &full_off_diagonal(off_diagonal)),
+            work_matrix: Array2::zeros((0, 0)),
         })
     }
 }

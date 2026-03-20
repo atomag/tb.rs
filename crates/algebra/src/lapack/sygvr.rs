@@ -189,7 +189,9 @@ impl SygvrSolver {
         }
 
         let nvals = eigenvalues.len().min(n);
-        if nvals == n {
+        if nvals == n && eigenvalues_out.len() == n {
+            eigenvalues_out.assign(&eigenvalues);
+        } else if nvals == n {
             *eigenvalues_out = eigenvalues;
         } else {
             if eigenvalues_out.len() != n {
@@ -203,7 +205,11 @@ impl SygvrSolver {
 
         let m = m.min(n).min(eigenvectors.ncols());
         if m == n && eigenvectors.dim() == (n, n) {
-            *eigenvectors_out = eigenvectors;
+            if eigenvectors_out.dim() == (n, n) {
+                eigenvectors_out.assign(&eigenvectors);
+            } else {
+                *eigenvectors_out = eigenvectors;
+            }
         } else {
             if eigenvectors_out.dim() != (n, n) {
                 *eigenvectors_out = Array2::zeros((n, n));
@@ -249,7 +255,9 @@ impl SygvrSolver {
         }
 
         let nvals = eigenvalues.len().min(n);
-        if nvals == n {
+        if nvals == n && eigenvalues_out.len() == n {
+            eigenvalues_out.assign(&eigenvalues);
+        } else if nvals == n {
             *eigenvalues_out = eigenvalues;
         } else {
             if eigenvalues_out.len() != n {
@@ -263,7 +271,12 @@ impl SygvrSolver {
 
         let m = m.min(n).min(eigenvectors.ncols());
         if m == n && eigenvectors.dim() == (n, n) {
-            *hamiltonian = eigenvectors;
+            if hamiltonian.dim() == (n, n) {
+                // Reuse existing buffer — avoids alloc/dealloc churn per iteration
+                hamiltonian.assign(&eigenvectors);
+            } else {
+                *hamiltonian = eigenvectors;
+            }
         } else {
             if m < n {
                 hamiltonian.fill(0.0);

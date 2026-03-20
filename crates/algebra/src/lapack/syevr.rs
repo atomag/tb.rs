@@ -224,7 +224,7 @@ impl SyevrWorkspace {
             eigenvalues: solved_eigenvalues,
             eigenvectors: solved_eigenvectors,
             isuppz: solved_isuppz,
-            work_matrix: solved_work_matrix,
+            work_matrix: _,
         } = solved;
 
         let transformed_vectors = if matches!(jobz, Jobz::Vecs) {
@@ -235,6 +235,9 @@ impl SyevrWorkspace {
             Array2::zeros((n, 0))
         };
         if writeback_tridiagonal {
+            // Build tridiagonal work matrix on demand (only needed for writeback)
+            let solved_work_matrix =
+                cubecl_backend::build_tridiagonal_work_matrix(diagonal, off_diagonal);
             write_tridiagonal_to_active_triangle(matrix, &solved_work_matrix, uplo);
         }
 
