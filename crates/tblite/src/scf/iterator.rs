@@ -455,8 +455,6 @@ impl ScfScratch {
             || self.scc_potential.grad
         {
             self.scc_potential = Potential::new(structure, basis, target_nspin, false);
-        } else {
-            self.scc_potential.reset();
         }
     }
 }
@@ -6054,6 +6052,23 @@ mod tests {
             err.to_string().contains("prepared GFN2 third-order interaction"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn test_ensure_scc_potential_reuses_matching_buffer_without_reset() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let mut scratch = ScfScratch::new(&structure, &basis, basis.nao(), 1);
+
+        scratch.scc_potential.vat[[0, 0]] = 1.5;
+        scratch.scc_potential.vsh[[0, 0]] = -0.25;
+
+        scratch.ensure_scc_potential(&structure, &basis, 1);
+
+        assert_eq!(scratch.scc_potential.vat[[0, 0]], 1.5);
+        assert_eq!(scratch.scc_potential.vsh[[0, 0]], -0.25);
     }
 
     #[test]
