@@ -73,8 +73,14 @@ pub fn xtb_singlepoint(
         accuracy.compute_gradient,
         accuracy.integral_cutoff,
     )?;
+    if debug_exit_after_stage("runtime") {
+        return Ok(debug_stage_result());
+    }
     let classical_energy =
         prepare_classical_prescf(mol, xtb_calc, accuracy.compute_gradient, &mut runtime)?;
+    if debug_exit_after_stage("classical") {
+        return Ok(debug_stage_result());
+    }
 
     // 3. Setup and run SCF (including SC-coupled D4 potential + energy).
     let scf_result = run_scf(mol, calc, wfn, &accuracy, &mut runtime)?;
@@ -119,6 +125,30 @@ pub fn xtb_singlepoint(
         solvation_energy_cm5: solvation_summary.energy_cm5,
         solvation_energy_shift: solvation_summary.energy_shift,
     })
+}
+
+fn debug_exit_after_stage(stage: &str) -> bool {
+    std::env::var_os("CTB_DEBUG_EXIT_AFTER_STAGE")
+        .map(|value| value == stage)
+        .unwrap_or(false)
+}
+
+fn debug_stage_result() -> SinglepointResult {
+    SinglepointResult {
+        energy: 0.0,
+        classical_energy: 0.0,
+        scf_energy: 0.0,
+        gradient: None,
+        stress: None,
+        converged: false,
+        iterations: 0,
+        solvation_energy: None,
+        solvation_model: None,
+        solvation_energy_elec: None,
+        solvation_energy_cds: None,
+        solvation_energy_cm5: None,
+        solvation_energy_shift: None,
+    }
 }
 
 /// SCF result structure
@@ -659,11 +689,13 @@ fn build_singlepoint_runtime(
 
     let (shell_selfenergy, dsedcn) =
         build_shell_cn_hamiltonian_terms(&calc.h0, mol, &calc.basis, cn_slice)?;
+    debug_exit_in_runtime_stage("shell_terms");
     let shell_cache = if calc.h0.is_gfn2() {
         Some(shell_coulomb_cache(&calc.coulomb, mol, &calc.basis)?)
     } else {
         None
     };
+    debug_exit_in_runtime_stage("shell_cache");
 
     let third_order = if calc.h0.is_gfn2() {
         Some(build_gfn2_third_order_interaction(
@@ -674,12 +706,14 @@ fn build_singlepoint_runtime(
     } else {
         None
     };
+    debug_exit_in_runtime_stage("third_order");
 
     let multipole = if calc.h0.is_gfn2() {
         Some(Multipole::from_gfn2(mol, cn_slice)?)
     } else {
         None
     };
+    debug_exit_in_runtime_stage("multipole");
     let geometry = Some(build_scf_geometry_cache(
         &calc.h0,
         &calc.basis,
@@ -687,6 +721,7 @@ fn build_singlepoint_runtime(
         cn_slice,
         Some(shell_selfenergy.as_slice()),
     )?);
+    debug_exit_in_runtime_stage("geometry");
     let derivative_context = if compute_derivatives {
         Some(build_hamiltonian_derivative_context(
             mol,
@@ -713,6 +748,19 @@ fn build_singlepoint_runtime(
         interaction_cache: ContainerCache::new(),
         final_derivative_scratch: FinalDerivativeScratch::default(),
     })
+}
+
+fn debug_exit_in_runtime_stage(stage: &str) {
+    if std::env::var_os("CTB_DEBUG_RUNTIME_STAGE").is_none() {
+        return;
+    }
+    eprintln!("DBG_RUNTIME_STAGE stage={stage}");
+    if std::env::var_os("CTB_DEBUG_EXIT_AFTER_RUNTIME_STAGE")
+        .map(|value| value == stage)
+        .unwrap_or(false)
+    {
+        std::process::exit(0);
+    }
 }
 
 fn prepare_classical_prescf(

@@ -17,17 +17,411 @@ use mctc::data::atomic_radius;
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Element, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array4};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
+use std::mem::size_of;
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AoShellBlockSpan {
+    pub row_shell: usize,
+    pub col_shell: usize,
+    pub row_start: usize,
+    pub col_start: usize,
+    pub nrows: usize,
+    pub ncols: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellColumnIndex<T> {
+    offsets: Vec<u32>,
+    entries: Vec<T>,
+}
+
+impl<T> ShellColumnIndex<T> {
+    fn from_columns(columns: Vec<Vec<T>>) -> Self {
+        let mut offsets = Vec::with_capacity(columns.len() + 1);
+        let total_entries = columns.iter().map(Vec::len).sum();
+        let mut entries = Vec::with_capacity(total_entries);
+        offsets.push(0);
+        for column in columns {
+            entries.extend(column);
+            offsets.push(u32::try_from(entries.len()).expect("shell-column index exceeds u32"));
+        }
+        Self { offsets, entries }
+    }
+
+    pub fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    pub fn total_entries(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn column(&self, shell: usize) -> &[T] {
+        if shell + 1 >= self.offsets.len() {
+            return &self.entries[0..0];
+        }
+        let start = self.offsets[shell] as usize;
+        let end = self.offsets[shell + 1] as usize;
+        &self.entries[start..end]
+    }
+
+    fn offset_count(&self) -> usize {
+        self.offsets.len()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SparseMultipoleBlock {
+    pub span: AoShellBlockSpan,
+    pub reverse_block: Option<usize>,
+    values: Vec<Real>,
+}
+
+impl SparseMultipoleBlock {
+    fn zeroed(span: AoShellBlockSpan) -> Self {
+        let block_len = span.nrows * span.ncols;
+        Self {
+            span,
+            reverse_block: None,
+            values: vec![0.0; 9 * block_len],
+        }
+    }
+
+    fn from_component_arrays(
+        span: AoShellBlockSpan,
+        dipole: [Vec<Real>; 3],
+        quadrupole: [Vec<Real>; 6],
+    ) -> Self {
+        let block_len = span.nrows * span.ncols;
+        let mut block = Self::zeroed(span);
+        for component in 0..3 {
+            let start = component * block_len;
+            block.values[start..start + block_len].copy_from_slice(&dipole[component]);
+        }
+        for component in 0..6 {
+            let start = (3 + component) * block_len;
+            block.values[start..start + block_len].copy_from_slice(&quadrupole[component]);
+        }
+        block
+    }
+
+    fn block_len(&self) -> usize {
+        self.span.nrows * self.span.ncols
+    }
+
+    pub(crate) fn values(&self) -> &[Real] {
+        &self.values
+    }
+
+    #[inline]
+    fn component_index(&self, component: usize, row_offset: usize, col_offset: usize) -> usize {
+        component * self.block_len() + row_offset * self.span.ncols + col_offset
+    }
+
+    #[inline]
+    fn add_dipole_value(&mut self, component: usize, row_offset: usize, col_offset: usize, value: Real) {
+        let idx = self.component_index(component, row_offset, col_offset);
+        self.values[idx] += value;
+    }
+
+    #[inline]
+    fn add_quadrupole_value(
+        &mut self,
+        component: usize,
+        row_offset: usize,
+        col_offset: usize,
+        value: Real,
+    ) {
+        let idx = self.component_index(3 + component, row_offset, col_offset);
+        self.values[idx] += value;
+    }
+
+    pub(crate) fn dipole_value(&self, component: usize, row_offset: usize, col_offset: usize) -> Real {
+        self.values[self.component_index(component, row_offset, col_offset)]
+    }
+
+    pub(crate) fn quadrupole_value(&self, component: usize, row_offset: usize, col_offset: usize) -> Real {
+        self.values[self.component_index(3 + component, row_offset, col_offset)]
+    }
+
+    pub(crate) fn reverse<'a>(
+        &'a self,
+        integrals: &'a HamiltonianIntegrals,
+    ) -> Option<&'a SparseMultipoleBlock> {
+        self.reverse_block
+            .and_then(|idx| integrals.multipole_blocks.get(idx))
+    }
+}
 
 /// Multipole integral bundle used by Hamiltonian assembly.
 #[derive(Debug, Clone)]
 pub struct HamiltonianIntegrals {
     /// Overlap matrix
     pub overlap: Array2<Real>,
-    /// Dipole integrals [x, y, z]
-    pub dipole: [Array2<Real>; 3],
-    /// Quadrupole integrals [xx, xy, xz, yy, yz, zz]
-    pub quadrupole: [Array2<Real>; 6],
+    /// Nonzero overlap shell blocks keyed by AO-column shell.
+    pub overlap_shells: ShellColumnIndex<AoShellBlockSpan>,
+    /// Sparse dipole/quadrupole shell blocks.
+    pub multipole_blocks: Vec<SparseMultipoleBlock>,
+    /// Multipole block indices keyed by AO-column shell.
+    pub multipole_shells: ShellColumnIndex<usize>,
+}
+
+impl HamiltonianIntegrals {
+    pub fn from_dense(
+        basis: &BasisSet,
+        overlap: Array2<Real>,
+        dipole: [Array2<Real>; 3],
+        quadrupole: [Array2<Real>; 6],
+    ) -> Self {
+        let mut overlap_shells = vec![Vec::new(); basis.nsh];
+        let mut multipole_blocks = Vec::new();
+
+        for col_shell in 0..basis.nsh {
+            let col_start = basis.iao_sh[col_shell];
+            let ncols = basis.nao_sh[col_shell];
+            for row_shell in 0..basis.nsh {
+                let row_start = basis.iao_sh[row_shell];
+                let nrows = basis.nao_sh[row_shell];
+                let span = AoShellBlockSpan {
+                    row_shell,
+                    col_shell,
+                    row_start,
+                    col_start,
+                    nrows,
+                    ncols,
+                };
+                if dense_overlap_block_nonzero(&overlap, span) {
+                    overlap_shells[col_shell].push(span);
+                }
+                if let Some(block) = sparse_multipole_block_from_dense(span, &dipole, &quadrupole) {
+                    multipole_blocks.push(block);
+                }
+            }
+        }
+
+        sort_and_dedup_overlap_columns(&mut overlap_shells);
+        let mut multipole_blocks = multipole_blocks;
+        finalize_multipole_blocks(&mut multipole_blocks);
+        let multipole_shells = build_multipole_shell_index(basis.nsh, &multipole_blocks);
+        Self {
+            overlap,
+            overlap_shells: ShellColumnIndex::from_columns(overlap_shells),
+            multipole_blocks,
+            multipole_shells,
+        }
+    }
+
+    pub(crate) fn overlap_blocks(&self, col_shell: usize) -> &[AoShellBlockSpan] {
+        self.overlap_shells.column(col_shell)
+    }
+
+    pub(crate) fn multipole_block_ids(&self, col_shell: usize) -> &[usize] {
+        self.multipole_shells.column(col_shell)
+    }
+
+    pub fn materialize_dipole_dense(&self, nao: usize) -> [Array2<Real>; 3] {
+        let mut dense = std::array::from_fn(|_| Array2::zeros((nao, nao)));
+        for block in &self.multipole_blocks {
+            for row_offset in 0..block.span.nrows {
+                let row = block.span.row_start + row_offset;
+                for col_offset in 0..block.span.ncols {
+                    let col = block.span.col_start + col_offset;
+                    for (component, matrix) in dense.iter_mut().enumerate() {
+                        matrix[[row, col]] += block.dipole_value(component, row_offset, col_offset);
+                    }
+                }
+            }
+        }
+        dense
+    }
+
+    pub fn materialize_quadrupole_dense(&self, nao: usize) -> [Array2<Real>; 6] {
+        let mut dense = std::array::from_fn(|_| Array2::zeros((nao, nao)));
+        for block in &self.multipole_blocks {
+            for row_offset in 0..block.span.nrows {
+                let row = block.span.row_start + row_offset;
+                for col_offset in 0..block.span.ncols {
+                    let col = block.span.col_start + col_offset;
+                    for (component, matrix) in dense.iter_mut().enumerate() {
+                        matrix[[row, col]] +=
+                            block.quadrupole_value(component, row_offset, col_offset);
+                    }
+                }
+            }
+        }
+        dense
+    }
+
+    pub(crate) fn debug_sparse_summary_if_requested(&self, label: &str) {
+        if std::env::var_os("CTB_DEBUG_SPARSE_INTS").is_none() {
+            return;
+        }
+
+        let nao = self.overlap.nrows();
+        let overlap_spans = self.overlap_shells.total_entries();
+        let multipole_refs = self.multipole_shells.total_entries();
+        let block_entries = self
+            .multipole_blocks
+            .iter()
+            .map(|block| block.span.nrows * block.span.ncols)
+            .sum::<usize>();
+        let value_count = self
+            .multipole_blocks
+            .iter()
+            .map(|block| block.values.len())
+            .sum::<usize>();
+        let dense_multipole_values = 9usize.saturating_mul(nao).saturating_mul(nao);
+        let dense_multipole_mib = (dense_multipole_values * size_of::<Real>()) as f64
+            / (1024.0 * 1024.0);
+        let sparse_value_mib = (value_count * size_of::<Real>()) as f64 / (1024.0 * 1024.0);
+        let overlap_index_mib = ((overlap_spans * size_of::<AoShellBlockSpan>())
+            + (self.overlap_shells.offset_count() * size_of::<u32>())) as f64
+            / (1024.0 * 1024.0);
+        let multipole_ref_mib = ((multipole_refs * size_of::<usize>())
+            + (self.multipole_shells.offset_count() * size_of::<u32>())) as f64
+            / (1024.0 * 1024.0);
+        let multipole_meta_mib =
+            (self.multipole_blocks.len() * size_of::<SparseMultipoleBlock>()) as f64
+                / (1024.0 * 1024.0);
+        let sparse_total_mib =
+            sparse_value_mib + overlap_index_mib + multipole_ref_mib + multipole_meta_mib;
+
+        eprintln!(
+            "DBG_SPARSE_INTS label={} nao={} overlap_spans={} multipole_blocks={} multipole_refs={} block_entries={} dense_mp_mib={:.3} sparse_values_mib={:.3} sparse_meta_mib={:.3} overlap_index_mib={:.3} multipole_ref_mib={:.3} sparse_total_mib={:.3}",
+            label,
+            nao,
+            overlap_spans,
+            self.multipole_blocks.len(),
+            multipole_refs,
+            block_entries,
+            dense_multipole_mib,
+            sparse_value_mib,
+            multipole_meta_mib,
+            overlap_index_mib,
+            multipole_ref_mib,
+            sparse_total_mib
+        );
+    }
+}
+
+fn sort_and_dedup_overlap_columns(columns: &mut [Vec<AoShellBlockSpan>]) {
+    for spans in columns {
+        spans.sort_by_key(|span| span.row_start);
+        spans.dedup();
+    }
+}
+
+fn finalize_multipole_blocks(blocks: &mut Vec<SparseMultipoleBlock>) {
+    let mut seen_spans = blocks.iter().map(|block| block.span).collect::<HashSet<_>>();
+    let original_len = blocks.len();
+    for idx in 0..original_len {
+        let span = blocks[idx].span;
+        if span.row_shell == span.col_shell {
+            continue;
+        }
+        let reverse_span = AoShellBlockSpan {
+            row_shell: span.col_shell,
+            col_shell: span.row_shell,
+            row_start: span.col_start,
+            col_start: span.row_start,
+            nrows: span.ncols,
+            ncols: span.nrows,
+        };
+        if seen_spans.insert(reverse_span) {
+            blocks.push(SparseMultipoleBlock::zeroed(reverse_span));
+        }
+    }
+
+    blocks.sort_by_key(|block| (block.span.col_shell, block.span.row_start));
+
+    let mut reverse_map = HashMap::with_capacity(blocks.len());
+    for (idx, block) in blocks.iter().enumerate() {
+        reverse_map.insert((block.span.row_shell, block.span.col_shell), idx);
+    }
+    for block in blocks.iter_mut() {
+        block.reverse_block = reverse_map
+            .get(&(block.span.col_shell, block.span.row_shell))
+            .copied();
+    }
+}
+
+fn build_multipole_shell_index(nsh: usize, blocks: &[SparseMultipoleBlock]) -> ShellColumnIndex<usize> {
+    let mut columns = vec![Vec::new(); nsh];
+    for (idx, block) in blocks.iter().enumerate() {
+        columns[block.span.col_shell].push(idx);
+    }
+    ShellColumnIndex::from_columns(columns)
+}
+
+fn push_unique_overlap_span(
+    columns: &mut [Vec<AoShellBlockSpan>],
+    seen: &mut HashSet<AoShellBlockSpan>,
+    span: AoShellBlockSpan,
+) {
+    if seen.insert(span) {
+        columns[span.col_shell].push(span);
+    }
+}
+
+fn ensure_multipole_block(
+    blocks: &mut Vec<SparseMultipoleBlock>,
+    block_ids: &mut HashMap<AoShellBlockSpan, usize>,
+    span: AoShellBlockSpan,
+) -> usize {
+    match block_ids.entry(span) {
+        Entry::Occupied(entry) => *entry.get(),
+        Entry::Vacant(entry) => {
+            let idx = blocks.len();
+            blocks.push(SparseMultipoleBlock::zeroed(span));
+            entry.insert(idx);
+            idx
+        }
+    }
+}
+
+fn dense_overlap_block_nonzero(overlap: &Array2<Real>, span: AoShellBlockSpan) -> bool {
+    for row in span.row_start..(span.row_start + span.nrows) {
+        for col in span.col_start..(span.col_start + span.ncols) {
+            if overlap[[row, col]] != 0.0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn sparse_multipole_block_from_dense(
+    span: AoShellBlockSpan,
+    dipole: &[Array2<Real>; 3],
+    quadrupole: &[Array2<Real>; 6],
+) -> Option<SparseMultipoleBlock> {
+    let mut dipole_values = std::array::from_fn(|_| vec![0.0; span.nrows * span.ncols]);
+    let mut quadrupole_values = std::array::from_fn(|_| vec![0.0; span.nrows * span.ncols]);
+    let mut any_nonzero = false;
+
+    for row_offset in 0..span.nrows {
+        let row = span.row_start + row_offset;
+        for col_offset in 0..span.ncols {
+            let col = span.col_start + col_offset;
+            let idx = row_offset * span.ncols + col_offset;
+            for component in 0..3 {
+                let value = dipole[component][[row, col]];
+                dipole_values[component][idx] = value;
+                any_nonzero |= value != 0.0;
+            }
+            for component in 0..6 {
+                let value = quadrupole[component][[row, col]];
+                quadrupole_values[component][idx] = value;
+                any_nonzero |= value != 0.0;
+            }
+        }
+    }
+
+    any_nonzero.then_some(SparseMultipoleBlock {
+        ..SparseMultipoleBlock::from_component_arrays(span, dipole_values, quadrupole_values)
+    })
 }
 
 /// Result of a concrete Hamiltonian assembly.
@@ -664,28 +1058,6 @@ impl CoreHamiltonian {
                 nao
             )));
         }
-        for (idx, dip) in integrals.dipole.iter().enumerate() {
-            if dip.nrows() != nao || dip.ncols() != nao {
-                return Err(Error::InvalidInput(format!(
-                    "dipole component {} dimensions {}x{} do not match basis nao {}",
-                    idx,
-                    dip.nrows(),
-                    dip.ncols(),
-                    nao
-                )));
-            }
-        }
-        for (idx, quad) in integrals.quadrupole.iter().enumerate() {
-            if quad.nrows() != nao || quad.ncols() != nao {
-                return Err(Error::InvalidInput(format!(
-                    "quadrupole component {} dimensions {}x{} do not match basis nao {}",
-                    idx,
-                    quad.nrows(),
-                    quad.ncols(),
-                    nao
-                )));
-            }
-        }
 
         let shell_selfenergy = if let Some(se) = shell_selfenergy {
             if se.len() != basis.nsh {
@@ -866,20 +1238,11 @@ impl CoreHamiltonian {
 
         let nao = basis.nao();
         let mut overlap = Array2::zeros((nao, nao));
-        let mut dipole = [
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-        ];
-        let mut quadrupole = [
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-        ];
         let mut hamiltonian = Array2::zeros((nao, nao));
+        let mut overlap_shells = vec![Vec::new(); basis.nsh];
+        let mut multipole_blocks = Vec::new();
+        let mut overlap_shell_set = HashSet::new();
+        let mut multipole_block_ids = HashMap::new();
 
         let cutoff = basis.realspace_cutoff(None);
         let translations_vec = lattice_translations_for_cutoff(structure, cutoff)?;
@@ -988,6 +1351,27 @@ impl CoreHamiltonian {
                         let d_block = &multipole_workspace.dipole;
                         let q_block = &multipole_workspace.quadrupole;
                         let (nao_j, nao_i) = s_block.dim();
+                        let direct_span = AoShellBlockSpan {
+                            row_shell: jsh,
+                            col_shell: ish,
+                            row_start: iao_j,
+                            col_start: iao_i,
+                            nrows: nao_j,
+                            ncols: nao_i,
+                        };
+                        let mut direct_overlap_nonzero = false;
+                        let mut direct_block_idx = multipole_block_ids.get(&direct_span).copied();
+                        let reverse_span = (iat != jat).then_some(AoShellBlockSpan {
+                            row_shell: ish,
+                            col_shell: jsh,
+                            row_start: iao_i,
+                            col_start: iao_j,
+                            nrows: nao_i,
+                            ncols: nao_j,
+                        });
+                        let mut reverse_overlap_nonzero = false;
+                        let mut reverse_block_idx =
+                            reverse_span.and_then(|span| multipole_block_ids.get(&span).copied());
 
                         for mu in 0..nao_i {
                             for nu in 0..nao_j {
@@ -996,6 +1380,7 @@ impl CoreHamiltonian {
                                 let s = s_block[[nu, mu]];
                                 overlap[[row, col]] += s;
                                 hamiltonian[[row, col]] += hij * s;
+                                direct_overlap_nonzero |= s != 0.0;
 
                                 let di = [
                                     d_block[0][[nu, mu]],
@@ -1011,23 +1396,78 @@ impl CoreHamiltonian {
                                     q_block[5][[nu, mu]],
                                 ];
                                 for k in 0..3 {
-                                    dipole[k][[row, col]] += di[k];
+                                    if di[k] != 0.0 {
+                                        let idx = *direct_block_idx.get_or_insert_with(|| {
+                                            ensure_multipole_block(
+                                                &mut multipole_blocks,
+                                                &mut multipole_block_ids,
+                                                direct_span,
+                                            )
+                                        });
+                                        multipole_blocks[idx].add_dipole_value(k, nu, mu, di[k]);
+                                    }
                                 }
                                 for k in 0..6 {
-                                    quadrupole[k][[row, col]] += qi[k];
+                                    if qi[k] != 0.0 {
+                                        let idx = *direct_block_idx.get_or_insert_with(|| {
+                                            ensure_multipole_block(
+                                                &mut multipole_blocks,
+                                                &mut multipole_block_ids,
+                                                direct_span,
+                                            )
+                                        });
+                                        multipole_blocks[idx].add_quadrupole_value(k, nu, mu, qi[k]);
+                                    }
                                 }
 
                                 if iat != jat {
                                     let (dj, qj) = shift_operator_values(&vec, s, &di, &qi);
                                     overlap[[col, row]] += s;
                                     hamiltonian[[col, row]] += hij * s;
+                                    reverse_overlap_nonzero |= s != 0.0;
                                     for k in 0..3 {
-                                        dipole[k][[col, row]] += dj[k];
+                                        if dj[k] != 0.0 {
+                                            let idx = *reverse_block_idx.get_or_insert_with(|| {
+                                                ensure_multipole_block(
+                                                    &mut multipole_blocks,
+                                                    &mut multipole_block_ids,
+                                                    reverse_span.unwrap(),
+                                                )
+                                            });
+                                            multipole_blocks[idx].add_dipole_value(k, mu, nu, dj[k]);
+                                        }
                                     }
                                     for k in 0..6 {
-                                        quadrupole[k][[col, row]] += qj[k];
+                                        if qj[k] != 0.0 {
+                                            let idx = *reverse_block_idx.get_or_insert_with(|| {
+                                                ensure_multipole_block(
+                                                    &mut multipole_blocks,
+                                                    &mut multipole_block_ids,
+                                                    reverse_span.unwrap(),
+                                                )
+                                            });
+                                            multipole_blocks[idx]
+                                                .add_quadrupole_value(k, mu, nu, qj[k]);
+                                        }
                                     }
                                 }
+                            }
+                        }
+
+                        if direct_overlap_nonzero {
+                            push_unique_overlap_span(
+                                &mut overlap_shells,
+                                &mut overlap_shell_set,
+                                direct_span,
+                            );
+                        }
+                        if let Some(span) = reverse_span {
+                            if reverse_overlap_nonzero {
+                                push_unique_overlap_span(
+                                    &mut overlap_shells,
+                                    &mut overlap_shell_set,
+                                    span,
+                                );
                             }
                         }
                     }
@@ -1092,6 +1532,16 @@ impl CoreHamiltonian {
                     let d_block = &multipole_workspace.dipole;
                     let q_block = &multipole_workspace.quadrupole;
                     let (nao_j, nao_i) = s_block.dim();
+                    let span = AoShellBlockSpan {
+                        row_shell: jsh,
+                        col_shell: ish,
+                        row_start: iao_j,
+                        col_start: iao_i,
+                        nrows: nao_j,
+                        ncols: nao_i,
+                    };
+                    let mut overlap_nonzero = false;
+                    let mut block_idx = multipole_block_ids.get(&span).copied();
                     for mu in 0..nao_i {
                         for nu in 0..nao_j {
                             let row = iao_j + nu;
@@ -1099,27 +1549,73 @@ impl CoreHamiltonian {
                             let s = s_block[[nu, mu]];
                             overlap[[row, col]] += s;
                             hamiltonian[[row, col]] += hij * s;
+                            overlap_nonzero |= s != 0.0;
                             for k in 0..3 {
-                                dipole[k][[row, col]] += d_block[k][[nu, mu]];
+                                let value = d_block[k][[nu, mu]];
+                                if value != 0.0 {
+                                    let idx = *block_idx.get_or_insert_with(|| {
+                                        ensure_multipole_block(
+                                            &mut multipole_blocks,
+                                            &mut multipole_block_ids,
+                                            span,
+                                        )
+                                    });
+                                    multipole_blocks[idx].add_dipole_value(k, nu, mu, value);
+                                }
                             }
                             for k in 0..6 {
-                                quadrupole[k][[row, col]] += q_block[k][[nu, mu]];
+                                let value = q_block[k][[nu, mu]];
+                                if value != 0.0 {
+                                    let idx = *block_idx.get_or_insert_with(|| {
+                                        ensure_multipole_block(
+                                            &mut multipole_blocks,
+                                            &mut multipole_block_ids,
+                                            span,
+                                        )
+                                    });
+                                    multipole_blocks[idx].add_quadrupole_value(k, nu, mu, value);
+                                }
                             }
                         }
+                    }
+
+                    if overlap_nonzero {
+                        push_unique_overlap_span(&mut overlap_shells, &mut overlap_shell_set, span);
                     }
                 }
             }
         }
 
         hamiltonian = (&hamiltonian + &hamiltonian.t()) * 0.5;
-        Ok((
-            HamiltonianIntegrals {
-                overlap,
-                dipole,
-                quadrupole,
-            },
-            hamiltonian,
-        ))
+        if std::env::var_os("CTB_DEBUG_SPARSE_INTS").is_some() {
+            let pre_finalize_overlap_spans = overlap_shells.iter().map(|v| v.len()).sum::<usize>();
+            let pre_finalize_block_entries = multipole_blocks
+                .iter()
+                .map(|block| block.span.nrows * block.span.ncols)
+                .sum::<usize>();
+            let pre_finalize_value_count = multipole_blocks
+                .iter()
+                .map(|block| block.values.len())
+                .sum::<usize>();
+            eprintln!(
+                "DBG_SPARSE_BUILD pre_finalize overlap_spans={} multipole_blocks={} block_entries={} value_mib={:.3}",
+                pre_finalize_overlap_spans,
+                multipole_blocks.len(),
+                pre_finalize_block_entries,
+                (pre_finalize_value_count * size_of::<Real>()) as f64 / (1024.0 * 1024.0),
+            );
+        }
+
+        sort_and_dedup_overlap_columns(&mut overlap_shells);
+        finalize_multipole_blocks(&mut multipole_blocks);
+        let multipole_shells = build_multipole_shell_index(basis.nsh, &multipole_blocks);
+        let integrals = HamiltonianIntegrals {
+            overlap,
+            overlap_shells: ShellColumnIndex::from_columns(overlap_shells),
+            multipole_blocks,
+            multipole_shells,
+        };
+        Ok((integrals, hamiltonian))
     }
 
     /// Get self-energy for shell
@@ -2088,10 +2584,11 @@ mod tests {
         let assembly = h0
             .assemble_hamiltonian(
                 None,
-                HamiltonianIntegrals {
-                    overlap: overlap.clone(),
-                    dipole: [zeros.clone(), zeros.clone(), zeros.clone()],
-                    quadrupole: [
+                HamiltonianIntegrals::from_dense(
+                    &basis,
+                    overlap.clone(),
+                    [zeros.clone(), zeros.clone(), zeros.clone()],
+                    [
                         zeros.clone(),
                         zeros.clone(),
                         zeros.clone(),
@@ -2099,7 +2596,7 @@ mod tests {
                         zeros.clone(),
                         zeros.clone(),
                     ],
-                },
+                ),
                 &structure,
                 &basis,
             )
@@ -2259,6 +2756,10 @@ mod tests {
         let (fused_integrals, fused_h0) = h0
             .build_integrals_and_hamiltonian_fused(&structure, &basis, None)
             .unwrap();
+        let legacy_dipole = legacy_integrals.materialize_dipole_dense(basis.nao());
+        let fused_dipole = fused_integrals.materialize_dipole_dense(basis.nao());
+        let legacy_quadrupole = legacy_integrals.materialize_quadrupole_dense(basis.nao());
+        let fused_quadrupole = fused_integrals.materialize_quadrupole_dense(basis.nao());
 
         let max_abs_diff = |a: &Array2<Real>, b: &Array2<Real>| -> Real {
             a.iter()
@@ -2269,17 +2770,10 @@ mod tests {
 
         assert!(max_abs_diff(&legacy_integrals.overlap, &fused_integrals.overlap) < 1.0e-10);
         for k in 0..3 {
-            assert!(
-                max_abs_diff(&legacy_integrals.dipole[k], &fused_integrals.dipole[k]) < 1.0e-10
-            );
+            assert!(max_abs_diff(&legacy_dipole[k], &fused_dipole[k]) < 1.0e-10);
         }
         for k in 0..6 {
-            assert!(
-                max_abs_diff(
-                    &legacy_integrals.quadrupole[k],
-                    &fused_integrals.quadrupole[k]
-                ) < 1.0e-10
-            );
+            assert!(max_abs_diff(&legacy_quadrupole[k], &fused_quadrupole[k]) < 1.0e-10);
         }
         assert!(max_abs_diff(&legacy_h0, &fused_h0) < 1.0e-10);
     }
@@ -2307,6 +2801,10 @@ mod tests {
         let (fused_integrals, fused_h0) = h0
             .build_integrals_and_hamiltonian_fused(&structure, &basis, None)
             .unwrap();
+        let legacy_dipole = legacy_integrals.materialize_dipole_dense(basis.nao());
+        let fused_dipole = fused_integrals.materialize_dipole_dense(basis.nao());
+        let legacy_quadrupole = legacy_integrals.materialize_quadrupole_dense(basis.nao());
+        let fused_quadrupole = fused_integrals.materialize_quadrupole_dense(basis.nao());
 
         let max_abs_diff = |a: &Array2<Real>, b: &Array2<Real>| -> Real {
             a.iter()
@@ -2320,18 +2818,118 @@ mod tests {
         eprintln!("TiO2 periodic fused diff overlap={overlap_diff:.16e} h0={h0_diff:.16e}");
         assert!(overlap_diff < 1.0e-10);
         for k in 0..3 {
-            let diff = max_abs_diff(&legacy_integrals.dipole[k], &fused_integrals.dipole[k]);
+            let diff = max_abs_diff(&legacy_dipole[k], &fused_dipole[k]);
             eprintln!("TiO2 periodic fused dipole[{k}] diff={diff:.16e}");
             assert!(diff < 1.0e-10);
         }
         for k in 0..6 {
-            let diff = max_abs_diff(
-                &legacy_integrals.quadrupole[k],
-                &fused_integrals.quadrupole[k],
-            );
+            let diff = max_abs_diff(&legacy_quadrupole[k], &fused_quadrupole[k]);
             eprintln!("TiO2 periodic fused quadrupole[{k}] diff={diff:.16e}");
             assert!(diff < 1.0e-10);
         }
         assert!(h0_diff < 1.0e-10);
+    }
+
+    #[test]
+    fn test_sparse_integral_bundle_materializes_legacy_dense_multipoles() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let legacy_integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
+        let nao = basis.nao();
+
+        let sparse_dipole = legacy_integrals.materialize_dipole_dense(nao);
+        let sparse_quadrupole = legacy_integrals.materialize_quadrupole_dense(nao);
+        let dense_roundtrip = HamiltonianIntegrals::from_dense(
+            &basis,
+            legacy_integrals.overlap.clone(),
+            sparse_dipole.clone(),
+            sparse_quadrupole.clone(),
+        );
+        let dense_dipole = dense_roundtrip.materialize_dipole_dense(nao);
+        let dense_quadrupole = dense_roundtrip.materialize_quadrupole_dense(nao);
+
+        let max_abs_diff = |a: &Array2<Real>, b: &Array2<Real>| -> Real {
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0, Real::max)
+        };
+
+        for k in 0..3 {
+            assert!(max_abs_diff(&dense_dipole[k], &sparse_dipole[k]) < 1.0e-12);
+        }
+        for k in 0..6 {
+            assert!(max_abs_diff(&dense_quadrupole[k], &sparse_quadrupole[k]) < 1.0e-12);
+        }
+    }
+
+    #[test]
+    fn test_shell_column_index_flattens_columns_and_preserves_access() {
+        let index = ShellColumnIndex::from_columns(vec![vec![1_u32, 2_u32], Vec::new(), vec![3_u32]]);
+
+        assert_eq!(index.len(), 3);
+        assert_eq!(index.total_entries(), 3);
+        assert_eq!(index.column(0), &[1_u32, 2_u32]);
+        assert_eq!(index.column(1), &[] as &[u32]);
+        assert_eq!(index.column(2), &[3_u32]);
+    }
+
+    #[test]
+    fn test_sparse_multipole_block_accumulates_directly_into_packed_storage() {
+        let span = AoShellBlockSpan {
+            row_shell: 1,
+            col_shell: 0,
+            row_start: 3,
+            col_start: 1,
+            nrows: 2,
+            ncols: 2,
+        };
+        let mut block = SparseMultipoleBlock::zeroed(span);
+
+        block.add_dipole_value(0, 0, 0, 1.5);
+        block.add_dipole_value(0, 0, 0, -0.25);
+        block.add_dipole_value(2, 1, 1, 3.0);
+        block.add_quadrupole_value(4, 1, 0, -2.5);
+        block.add_quadrupole_value(4, 1, 0, 0.5);
+
+        assert!((block.dipole_value(0, 0, 0) - 1.25).abs() < 1.0e-12);
+        assert!((block.dipole_value(2, 1, 1) - 3.0).abs() < 1.0e-12);
+        assert!((block.quadrupole_value(4, 1, 0) + 2.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_finalize_multipole_blocks_synthesizes_missing_reverse_zero_block() {
+        let span = AoShellBlockSpan {
+            row_shell: 1,
+            col_shell: 0,
+            row_start: 1,
+            col_start: 0,
+            nrows: 1,
+            ncols: 1,
+        };
+        let mut blocks = vec![SparseMultipoleBlock::zeroed(span)];
+        blocks[0].add_dipole_value(0, 0, 0, 2.0);
+
+        finalize_multipole_blocks(&mut blocks);
+
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].span, span);
+        let reverse_span = AoShellBlockSpan {
+            row_shell: 0,
+            col_shell: 1,
+            row_start: 0,
+            col_start: 1,
+            nrows: 1,
+            ncols: 1,
+        };
+        assert_eq!(blocks[1].span, reverse_span);
+        assert_eq!(blocks[0].reverse_block, Some(1));
+        assert_eq!(blocks[1].reverse_block, Some(0));
+        assert!((blocks[0].dipole_value(0, 0, 0) - 2.0).abs() < 1.0e-12);
+        assert!(blocks[1].values().iter().all(|value| value.abs() < 1.0e-12));
     }
 }

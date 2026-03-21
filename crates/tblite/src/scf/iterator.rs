@@ -24,8 +24,8 @@ use crate::scf::shell_coulomb::{
 use crate::scf::solver::{solve_generalized_eigenvalue, GeneralizedEigenSolver};
 use crate::spin::SpinPolarization;
 use crate::wavefunction::{
-    apply_fermi_occupation, compute_dipoles, eeq_guess_shell_charges, load_restart_data,
-    sad_guess_atomic_charges, shell_partition, RestartData, Wavefunction,
+    apply_fermi_occupation, eeq_guess_shell_charges, load_restart_data, sad_guess_atomic_charges,
+    shell_partition, RestartData, Wavefunction,
 };
 use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_DERIVS, GFN2_SHELL_HUBBARD_DERIVS};
 use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
@@ -837,7 +837,6 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     // Compute and cache one-electron multipole integrals for this SCF cycle.
     let integral_bundle = &geometry.integrals;
     let overlap = &integral_bundle.overlap;
-    let dipole_integrals = &integral_bundle.dipole;
     let h0_matrix = &geometry.h0_matrix;
     if std::env::var("CTB_DEBUG_H0INTS").is_ok() {
         let ov_norm = integral_bundle
@@ -847,16 +846,16 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             .sum::<f64>()
             .sqrt();
         let dp_norm = integral_bundle
-            .dipole
+            .multipole_blocks
             .iter()
-            .flat_map(|m| m.iter())
+            .flat_map(|block| block.values()[..(3 * block.span.nrows * block.span.ncols)].iter())
             .map(|v| v * v)
             .sum::<f64>()
             .sqrt();
         let qp_norm = integral_bundle
-            .quadrupole
+            .multipole_blocks
             .iter()
-            .flat_map(|m| m.iter())
+            .flat_map(|block| block.values()[(3 * block.span.nrows * block.span.ncols)..].iter())
             .map(|v| v * v)
             .sum::<f64>()
             .sqrt();
@@ -866,22 +865,24 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             ov_norm, dp_norm, qp_norm, h0_norm
         );
         if h0_matrix.nrows() > 0 && h0_matrix.ncols() > 0 {
+            let dipole_dense = integral_bundle.materialize_dipole_dense(overlap.nrows());
+            let quadrupole_dense = integral_bundle.materialize_quadrupole_dense(overlap.nrows());
             eprintln!(
                 "DBG_H0INTS_11 {:.12} {:.12} {:.12} {:.12}",
                 integral_bundle.overlap[[0, 0]],
-                integral_bundle.dipole[0][[0, 0]],
-                integral_bundle.quadrupole[0][[0, 0]],
+                dipole_dense[0][[0, 0]],
+                quadrupole_dense[0][[0, 0]],
                 h0_matrix[[0, 0]]
             );
-        }
-        if h0_matrix.nrows() > 1 && h0_matrix.ncols() > 0 {
-            eprintln!(
-                "DBG_H0INTS_21 {:.12} {:.12} {:.12} {:.12}",
-                integral_bundle.overlap[[1, 0]],
-                integral_bundle.dipole[0][[1, 0]],
-                integral_bundle.quadrupole[0][[1, 0]],
-                h0_matrix[[1, 0]]
-            );
+            if h0_matrix.nrows() > 1 && h0_matrix.ncols() > 0 {
+                eprintln!(
+                    "DBG_H0INTS_21 {:.12} {:.12} {:.12} {:.12}",
+                    integral_bundle.overlap[[1, 0]],
+                    dipole_dense[0][[1, 0]],
+                    quadrupole_dense[0][[1, 0]],
+                    h0_matrix[[1, 0]]
+                );
+            }
         }
     }
 
@@ -958,7 +959,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             let fock_down = &mut down_slice[0];
             fock_up.assign(h0_matrix);
             fock_down.assign(h0_matrix);
-            apply_prepared_density_dependent_potential_pair(
+            apply_prepared_density_dependent_potential_pair_from_integrals(
                 fock_up,
                 1.0,
                 fock_down,
@@ -967,10 +968,9 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                 potential,
                 basis,
                 0,
-                Some(&integral_bundle.dipole),
-                Some(&integral_bundle.quadrupole),
+                integral_bundle,
             );
-            apply_prepared_density_dependent_potential_pair(
+            apply_prepared_density_dependent_potential_pair_from_integrals(
                 fock_up,
                 1.0,
                 fock_down,
@@ -979,8 +979,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                 potential,
                 basis,
                 1,
-                Some(&integral_bundle.dipole),
-                Some(&integral_bundle.quadrupole),
+                integral_bundle,
             );
         } else {
             if wfn.coeff.is_empty() {
@@ -990,15 +989,14 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             }
             let potential = &scratch.scc_potential;
             wfn.coeff[0].assign(h0_matrix);
-            apply_prepared_density_dependent_potential(
+            apply_prepared_density_dependent_potential_from_integrals(
                 &mut wfn.coeff[0],
                 overlap,
                 potential,
                 basis,
                 0,
                 1.0,
-                Some(&integral_bundle.dipole),
-                Some(&integral_bundle.quadrupole),
+                integral_bundle,
             );
         }
         if let Some(stats) = timing.as_mut() {
@@ -1047,11 +1045,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         // Compute new density
         wfn.update_density();
         debug_print_projectors_if_requested(iter + 1, &wfn, &reduced_debug_solutions);
-        wfn.refresh_mulliken_channels(
-            overlap,
-            &integral_bundle.dipole,
-            &integral_bundle.quadrupole,
-        );
+        wfn.refresh_mulliken_channels_from_integrals(integral_bundle);
 
         // Compute energy: E = tr(H0*D) + E_coulomb(charges) + E_3rd_order(charges)
         // This matches Fortran: get_electronic_energy(h0, density) + coulomb%get_energy(q)
@@ -1120,7 +1114,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         // Compute orbital gradient for diagnostics
         let orbital_gradient = delta_p;
 
-        let dipole = compute_wavefunction_dipole(&wfn, dipole_integrals);
+        let dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
 
         // Record iteration info including molecular dipole (Fortran SCF info parity)
         scf_info.record_iteration(
@@ -1151,7 +1145,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                     "final",
                 );
                 // Finalize SCF info
-                let final_dipole = compute_wavefunction_dipole(&wfn, dipole_integrals);
+                let final_dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
                 scf_info.finalize(energy, &wfn, Some(final_dipole));
 
                 // Compute energy-weighted density for gradient/stress calculations
@@ -1180,7 +1174,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                 debug_print_atomic_multipoles_if_requested(
                     &wfn, structure, "max-iter", None, "final",
                 );
-                let final_dipole = compute_wavefunction_dipole(&wfn, dipole_integrals);
+                let final_dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
                 scf_info.finalize(energy, &wfn, Some(final_dipole));
 
                 // Compute energy-weighted density for gradient/stress calculations
@@ -1211,7 +1205,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
 
     // Max iterations reached
     debug_print_atomic_multipoles_if_requested(&wfn, structure, "max-iter", None, "final");
-    let final_dipole = compute_wavefunction_dipole(&wfn, dipole_integrals);
+    let final_dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
     scf_info.finalize(energy_prev, &wfn, Some(final_dipole));
 
     // Compute energy-weighted density for gradient/stress calculations
@@ -2421,15 +2415,20 @@ fn recompute_atomic_charges_from_shell(wfn: &mut Wavefunction, basis: &BasisSet)
     }
 }
 
-fn compute_wavefunction_dipole(
-    wfn: &Wavefunction,
-    dipole_integrals: &[Array2<f64>; 3],
-) -> Vector3<f64> {
+fn compute_wavefunction_dipole(wfn: &Wavefunction, integrals: &HamiltonianIntegrals) -> Vector3<f64> {
     let mut total = [0.0; 3];
     for density in &wfn.density {
-        let dip = compute_dipoles(density, dipole_integrals);
-        for ic in 0..3 {
-            total[ic] += dip[ic];
+        for block in &integrals.multipole_blocks {
+            for row_offset in 0..block.span.nrows {
+                let row = block.span.row_start + row_offset;
+                for col_offset in 0..block.span.ncols {
+                    let col = block.span.col_start + col_offset;
+                    let density_value = density[[row, col]];
+                    for (ic, total_component) in total.iter_mut().enumerate() {
+                        *total_component += density_value * block.dipole_value(ic, row_offset, col_offset);
+                    }
+                }
+            }
         }
     }
     Vector3::new(total[0], total[1], total[2])
@@ -2443,11 +2442,12 @@ pub fn build_integral_bundle_for_structure(
     structure: &Structure,
 ) -> Result<HamiltonianIntegrals> {
     // BasisSet already implements overlap::Basis, dipole::Basis, etc.
-    Ok(HamiltonianIntegrals {
-        overlap: compute_overlap(basis, structure, structure.lattice.as_ref())?,
-        dipole: compute_dipole(basis, structure, structure.lattice.as_ref())?,
-        quadrupole: compute_quadrupole(basis, structure, structure.lattice.as_ref())?,
-    })
+    Ok(HamiltonianIntegrals::from_dense(
+        basis,
+        compute_overlap(basis, structure, structure.lattice.as_ref())?,
+        compute_dipole(basis, structure, structure.lattice.as_ref())?,
+        compute_quadrupole(basis, structure, structure.lattice.as_ref())?,
+    ))
 }
 
 pub(crate) fn build_scf_geometry_cache(
@@ -2470,6 +2470,7 @@ pub(crate) fn build_scf_geometry_cache(
     };
     let (integrals, h0_matrix) =
         hamiltonian.build_integrals_and_hamiltonian_fused(structure, basis, shell_selfenergy)?;
+    integrals.debug_sparse_summary_if_requested("prepared");
     Ok(ScfGeometryCache {
         integrals,
         h0_matrix,
@@ -3181,14 +3182,13 @@ fn build_fock_matrix_into(
 
     // 2. Add density-dependent potential shifts in Fortran add_pot_to_h1 form.
     let mut potential = build_scc_potential(hamiltonian, wfn, structure, basis, None);
-    apply_density_dependent_potential(
+    apply_density_dependent_potential_from_integrals(
         fock,
         overlap,
         &mut potential,
         basis,
         structure,
-        Some(&integrals.dipole),
-        Some(&integrals.quadrupole),
+        integrals,
     );
 
     Ok(())
@@ -3508,6 +3508,7 @@ fn apply_shell_scaling(
 }
 
 /// Apply Coulomb potential from atomic charges
+#[allow(dead_code)]
 fn apply_density_dependent_potential(
     fock: &mut Array2<f64>,
     overlap: &Array2<f64>,
@@ -3527,6 +3528,26 @@ fn apply_density_dependent_potential(
         1.0,
         dipole_integrals,
         quadrupole_integrals,
+    );
+}
+
+fn apply_density_dependent_potential_from_integrals(
+    fock: &mut Array2<f64>,
+    overlap: &Array2<f64>,
+    potential: &mut Potential,
+    basis: &BasisSet,
+    structure: &Structure,
+    integrals: &HamiltonianIntegrals,
+) {
+    prepare_potential_for_fock(potential, basis, structure);
+    apply_prepared_density_dependent_potential_from_integrals(
+        fock,
+        overlap,
+        potential,
+        basis,
+        0,
+        1.0,
+        integrals,
     );
 }
 
@@ -3757,6 +3778,139 @@ pub fn apply_prepared_density_dependent_potential_pair(
         dipole_integrals,
         quadrupole_integrals,
     );
+}
+
+fn apply_prepared_density_dependent_potential_from_integrals(
+    fock: &mut Array2<f64>,
+    overlap: &Array2<f64>,
+    potential: &Potential,
+    basis: &BasisSet,
+    ispin: usize,
+    scale: f64,
+    integrals: &HamiltonianIntegrals,
+) {
+    for col_shell in 0..integrals.overlap_shells.len() {
+        for span in integrals.overlap_blocks(col_shell) {
+            for col_offset in 0..span.ncols {
+                let mu = span.col_start + col_offset;
+                let vao_mu = potential.vao[[mu, ispin]];
+                for row_offset in 0..span.nrows {
+                    let nu = span.row_start + row_offset;
+                    let vao_nu = potential.vao[[nu, ispin]];
+                    let base = overlap[[mu, nu]] * 0.5 * (vao_mu + vao_nu);
+                    fock[[mu, nu]] -= scale * base;
+                }
+            }
+        }
+    }
+
+    for col_shell in 0..integrals.multipole_shells.len() {
+        for block_idx in integrals.multipole_block_ids(col_shell) {
+            let block = &integrals.multipole_blocks[*block_idx];
+            let reverse = block.reverse(integrals);
+            for col_offset in 0..block.span.ncols {
+                let mu = block.span.col_start + col_offset;
+                let mu_at = basis.ao2at[mu];
+                for row_offset in 0..block.span.nrows {
+                    let nu = block.span.row_start + row_offset;
+                    let nu_at = basis.ao2at[nu];
+
+                    let mut dip_shift = 0.0;
+                    for ic in 0..3 {
+                        let d_nu_mu = block.dipole_value(ic, row_offset, col_offset);
+                        let d_mu_nu = reverse
+                            .map(|reverse_block| reverse_block.dipole_value(ic, col_offset, row_offset))
+                            .unwrap_or(0.0);
+                        dip_shift += 0.5 * d_mu_nu * potential.vdp[[ic, nu_at, ispin]]
+                            + 0.5 * d_nu_mu * potential.vdp[[ic, mu_at, ispin]];
+                    }
+                    fock[[mu, nu]] -= scale * dip_shift;
+
+                    let mut quad_shift = 0.0;
+                    for ic in 0..6 {
+                        let q_nu_mu = block.quadrupole_value(ic, row_offset, col_offset);
+                        let q_mu_nu = reverse
+                            .map(|reverse_block| {
+                                reverse_block.quadrupole_value(ic, col_offset, row_offset)
+                            })
+                            .unwrap_or(0.0);
+                        quad_shift += 0.5 * q_mu_nu * potential.vqp[[ic, nu_at, ispin]]
+                            + 0.5 * q_nu_mu * potential.vqp[[ic, mu_at, ispin]];
+                    }
+                    fock[[mu, nu]] -= scale * quad_shift;
+                }
+            }
+        }
+    }
+}
+
+fn apply_prepared_density_dependent_potential_pair_from_integrals(
+    fock_a: &mut Array2<f64>,
+    scale_a: f64,
+    fock_b: &mut Array2<f64>,
+    scale_b: f64,
+    overlap: &Array2<f64>,
+    potential: &Potential,
+    basis: &BasisSet,
+    ispin: usize,
+    integrals: &HamiltonianIntegrals,
+) {
+    for col_shell in 0..integrals.overlap_shells.len() {
+        for span in integrals.overlap_blocks(col_shell) {
+            for col_offset in 0..span.ncols {
+                let mu = span.col_start + col_offset;
+                let vao_mu = potential.vao[[mu, ispin]];
+                for row_offset in 0..span.nrows {
+                    let nu = span.row_start + row_offset;
+                    let vao_nu = potential.vao[[nu, ispin]];
+                    let base = overlap[[mu, nu]] * 0.5 * (vao_mu + vao_nu);
+                    fock_a[[mu, nu]] -= scale_a * base;
+                    fock_b[[mu, nu]] -= scale_b * base;
+                }
+            }
+        }
+    }
+
+    for col_shell in 0..integrals.multipole_shells.len() {
+        for block_idx in integrals.multipole_block_ids(col_shell) {
+            let block = &integrals.multipole_blocks[*block_idx];
+            let reverse = block.reverse(integrals);
+            for col_offset in 0..block.span.ncols {
+                let mu = block.span.col_start + col_offset;
+                let mu_at = basis.ao2at[mu];
+                for row_offset in 0..block.span.nrows {
+                    let nu = block.span.row_start + row_offset;
+                    let nu_at = basis.ao2at[nu];
+
+                    let mut dip_shift = 0.0;
+                    for ic in 0..3 {
+                        let d_nu_mu = block.dipole_value(ic, row_offset, col_offset);
+                        let d_mu_nu = reverse
+                            .map(|reverse_block| reverse_block.dipole_value(ic, col_offset, row_offset))
+                            .unwrap_or(0.0);
+                        dip_shift += 0.5 * d_mu_nu * potential.vdp[[ic, nu_at, ispin]]
+                            + 0.5 * d_nu_mu * potential.vdp[[ic, mu_at, ispin]];
+                    }
+                    fock_a[[mu, nu]] -= scale_a * dip_shift;
+                    fock_b[[mu, nu]] -= scale_b * dip_shift;
+
+                    let mut quad_shift = 0.0;
+                    for ic in 0..6 {
+                        let q_nu_mu = block.quadrupole_value(ic, row_offset, col_offset);
+                        let q_mu_nu = reverse
+                            .map(|reverse_block| {
+                                reverse_block.quadrupole_value(ic, col_offset, row_offset)
+                            })
+                            .unwrap_or(0.0);
+                        quad_shift += 0.5 * q_mu_nu * potential.vqp[[ic, nu_at, ispin]]
+                            + 0.5 * q_nu_mu * potential.vqp[[ic, mu_at, ispin]];
+                    }
+                    fock_a[[mu, nu]] -= scale_a * quad_shift;
+                    fock_b[[mu, nu]] -= scale_b * quad_shift;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4725,6 +4879,167 @@ mod tests {
     }
 
     #[test]
+    fn test_sparse_refresh_mulliken_channels_matches_dense_refresh() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 10.0, 20.0, 2.0]).unwrap();
+        let dipole_integrals = [
+            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
+        ];
+        let quadrupole_integrals = [
+            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![13.0, 14.0, 15.0, 16.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![17.0, 18.0, 19.0, 20.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![21.0, 22.0, 23.0, 24.0]).unwrap(),
+        ];
+        let integrals = HamiltonianIntegrals::from_dense(
+            &basis,
+            overlap.clone(),
+            dipole_integrals.clone(),
+            quadrupole_integrals.clone(),
+        );
+
+        let mut dense = Wavefunction::new(&basis, &structure).unwrap();
+        dense.initialize_occupation(2, 2);
+        dense.n0sh = vec![1.0, 2.0];
+        dense.n0at = vec![1.0, 1.0];
+        dense.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        dense.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
+
+        let mut sparse = dense.clone();
+
+        dense.refresh_mulliken_channels(&overlap, &dipole_integrals, &quadrupole_integrals);
+        sparse.refresh_mulliken_channels_from_integrals(&integrals);
+
+        assert_eq!(dense.qsh, sparse.qsh);
+        assert_eq!(dense.qat, sparse.qat);
+        assert_eq!(dense.dpat, sparse.dpat);
+        assert_eq!(dense.qpat, sparse.qpat);
+    }
+
+    #[test]
+    fn test_sparse_refresh_mulliken_channels_keeps_atom_only_fallback_without_shell_mapping() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 0.1, 0.1, 1.0]).unwrap();
+        let dipole_integrals = [
+            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![0.5, 1.5, 2.5, 3.5]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![0.25, 1.25, 2.25, 3.25]).unwrap(),
+        ];
+        let quadrupole_integrals = [
+            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![13.0, 14.0, 15.0, 16.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![17.0, 18.0, 19.0, 20.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![21.0, 22.0, 23.0, 24.0]).unwrap(),
+        ];
+        let integrals = HamiltonianIntegrals::from_dense(
+            &basis,
+            overlap.clone(),
+            dipole_integrals.clone(),
+            quadrupole_integrals.clone(),
+        );
+
+        let mut dense = Wavefunction::new(&basis, &structure).unwrap();
+        dense.initialize_occupation(2, 2);
+        dense.n0sh = vec![1.0, 2.0];
+        dense.n0at = vec![1.0, 1.0];
+        dense.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        dense.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
+
+        let mut sparse = dense.clone();
+        dense.ao_to_shell.truncate(1);
+        sparse.ao_to_shell.truncate(1);
+
+        dense.refresh_mulliken_channels(&overlap, &dipole_integrals, &quadrupole_integrals);
+        sparse.refresh_mulliken_channels_from_integrals(&integrals);
+
+        assert_eq!(dense.dpat, sparse.dpat);
+        assert_eq!(dense.qpat, sparse.qpat);
+    }
+
+    #[test]
+    fn test_sparse_fock_matches_dense_with_asymmetric_reverse_only_multipoles() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 0.25, 0.25, 1.0]).unwrap();
+        let dipole_integrals = [
+            Array2::from_shape_vec((2, 2), vec![0.0, 1.5, 0.0, 0.0]).unwrap(),
+            Array2::zeros((2, 2)),
+            Array2::zeros((2, 2)),
+        ];
+        let quadrupole_integrals = [
+            Array2::from_shape_vec((2, 2), vec![0.0, -2.0, 0.0, 0.0]).unwrap(),
+            Array2::zeros((2, 2)),
+            Array2::zeros((2, 2)),
+            Array2::zeros((2, 2)),
+            Array2::zeros((2, 2)),
+            Array2::zeros((2, 2)),
+        ];
+        let integrals = HamiltonianIntegrals::from_dense(
+            &basis,
+            overlap.clone(),
+            dipole_integrals.clone(),
+            quadrupole_integrals.clone(),
+        );
+
+        let mut potential = Potential::new(&structure, &basis, 1, false);
+        potential.vao[[0, 0]] = 0.4;
+        potential.vao[[1, 0]] = -0.3;
+        potential.vdp[[0, 0, 0]] = 0.7;
+        potential.vdp[[0, 1, 0]] = -0.2;
+        potential.vqp[[0, 0, 0]] = -0.5;
+        potential.vqp[[0, 1, 0]] = 0.25;
+
+        let mut dense_fock = Array2::zeros((2, 2));
+        let mut sparse_fock = Array2::zeros((2, 2));
+        apply_prepared_density_dependent_potential(
+            &mut dense_fock,
+            &overlap,
+            &potential,
+            &basis,
+            0,
+            1.0,
+            Some(&dipole_integrals),
+            Some(&quadrupole_integrals),
+        );
+        apply_prepared_density_dependent_potential_from_integrals(
+            &mut sparse_fock,
+            &overlap,
+            &potential,
+            &basis,
+            0,
+            1.0,
+            &integrals,
+        );
+
+        for (lhs, rhs) in dense_fock.iter().zip(sparse_fock.iter()) {
+            assert!((lhs - rhs).abs() < 1.0e-12);
+        }
+    }
+
+    #[test]
     fn test_tio2_first_step_prepared_fock_matches_legacy_builder() {
         use mctc::io::{read_structure, CoordinateUnit};
         use std::path::PathBuf;
@@ -4769,15 +5084,14 @@ mod tests {
         )
         .unwrap();
         let mut prepared = geometry.h0_matrix.clone();
-        apply_prepared_density_dependent_potential(
+        apply_prepared_density_dependent_potential_from_integrals(
             &mut prepared,
             &geometry.integrals.overlap,
             &scratch.scc_potential,
             &basis,
             0,
             1.0,
-            Some(&geometry.integrals.dipole),
-            Some(&geometry.integrals.quadrupole),
+            &geometry.integrals,
         );
 
         for (lhs, rhs) in prepared.iter().zip(legacy.iter()) {
@@ -6061,15 +6375,14 @@ mod tests {
         .unwrap();
         let potential = &scratch.scc_potential;
         let mut fock = h0_matrix.clone();
-        apply_prepared_density_dependent_potential(
+        apply_prepared_density_dependent_potential_from_integrals(
             &mut fock,
             &integrals.overlap,
             potential,
             &basis,
             0,
             1.0,
-            Some(&integrals.dipole),
-            Some(&integrals.quadrupole),
+            &integrals,
         );
 
         assert!((potential.vat[[0, 0]] - 0.25).abs() < 1.0e-12);
