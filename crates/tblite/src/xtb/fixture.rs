@@ -203,7 +203,9 @@ pub fn write_singlepoint_legacy_key_values<W: Write>(
     let settings = AccuracySettings {
         compute_gradient: request.compute_gradient,
         initial_guess: Some(map_initial_guess(request.guess)),
-        max_iterations: request.max_iterations.unwrap_or(AccuracySettings::default().max_iterations),
+        max_iterations: request
+            .max_iterations
+            .unwrap_or(AccuracySettings::default().max_iterations),
         ..AccuracySettings::default()
     };
     let result = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;
@@ -251,7 +253,9 @@ pub fn generate_singlepoint_fixture(
     let settings = AccuracySettings {
         compute_gradient: request.compute_gradient,
         initial_guess: Some(map_initial_guess(request.guess)),
-        max_iterations: request.max_iterations.unwrap_or(AccuracySettings::default().max_iterations),
+        max_iterations: request
+            .max_iterations
+            .unwrap_or(AccuracySettings::default().max_iterations),
         ..AccuracySettings::default()
     };
     let result = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;

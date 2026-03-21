@@ -1916,158 +1916,6 @@ fn apply_spin_occupation_to_wavefunction(
     }
 }
 
-fn refresh_total_charge_channels(wfn: &mut Wavefunction, overlap: &Array2<f64>, _basis: &BasisSet) {
-    wfn.compute_charges(overlap);
-}
-
-#[cfg(test)]
-fn refresh_atomic_multipole_channels(
-    wfn: &mut Wavefunction,
-    basis: &BasisSet,
-    dipole_integrals: &[Array2<f64>; 3],
-    quadrupole_integrals: &[Array2<f64>; 6],
-) {
-    let nat = wfn.n0at.len().max(wfn.atomic_numbers.len());
-    if nat == 0 || basis.nao() == 0 {
-        return;
-    }
-
-    let nspin = wfn
-        .nspin
-        .min(wfn.density.len())
-        .min(wfn.dpat.len())
-        .min(wfn.qpat.len());
-
-    for ispin in 0..wfn.dpat.len() {
-        if let Some(dst) = wfn.dpat.get_mut(ispin) {
-            dst.fill(0.0);
-        }
-        if let Some(dst) = wfn.qpat.get_mut(ispin) {
-            dst.fill(0.0);
-        }
-    }
-
-    for ispin in 0..nspin {
-        let Some(density) = wfn.density.get(ispin) else {
-            continue;
-        };
-        if let Some(dst) = wfn.dpat.get_mut(ispin) {
-            compute_mulliken_atomic_multipoles_into::<3>(
-                density,
-                dipole_integrals,
-                &basis.ao2at,
-                nat,
-                dst,
-            );
-        }
-        if let Some(dst) = wfn.qpat.get_mut(ispin) {
-            compute_mulliken_atomic_quadrupoles_fortran_into(
-                density,
-                quadrupole_integrals,
-                &basis.ao2at,
-                nat,
-                dst,
-            );
-        }
-    }
-
-    if nspin == 2 {
-        if wfn.dpat.len() >= 2 {
-            let (first, rest) = wfn.dpat.split_at_mut(1);
-            collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
-        }
-        if wfn.qpat.len() >= 2 {
-            let (first, rest) = wfn.qpat.split_at_mut(1);
-            collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
-        }
-    }
-}
-
-#[cfg(test)]
-fn collapse_updown_atomic_tensor_pair(charge: &mut Array2<f64>, magnet: &mut Array2<f64>) {
-    let ncomp = charge.nrows().min(magnet.nrows());
-    let nat = charge.ncols().min(magnet.ncols());
-    for ic in 0..ncomp {
-        for iat in 0..nat {
-            let up = charge[[ic, iat]];
-            let down = magnet[[ic, iat]];
-            charge[[ic, iat]] = up + down;
-            magnet[[ic, iat]] = up - down;
-        }
-    }
-}
-
-#[cfg(test)]
-fn compute_mulliken_atomic_multipoles_into<const N: usize>(
-    density: &Array2<f64>,
-    multipole_integrals: &[Array2<f64>; N],
-    ao_to_atom: &[usize],
-    nat: usize,
-    mpat: &mut Array2<f64>,
-) {
-    let nao = density.nrows();
-    if nao == 0
-        || density.ncols() != nao
-        || multipole_integrals
-            .iter()
-            .any(|m| m.nrows() != nao || m.ncols() != nao)
-    {
-        return;
-    }
-
-    let max_mu = nao.min(ao_to_atom.len());
-    for mu in 0..max_mu {
-        let iat = ao_to_atom[mu];
-        if iat >= nat {
-            continue;
-        }
-        for nu in 0..nao {
-            let p = density[[nu, mu]];
-            for ic in 0..N {
-                mpat[[ic, iat]] -= p * multipole_integrals[ic][[nu, mu]];
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-fn compute_mulliken_atomic_quadrupoles_fortran_into(
-    density: &Array2<f64>,
-    quadrupole_integrals: &[Array2<f64>; 6],
-    ao_to_atom: &[usize],
-    nat: usize,
-    qpat_fortran: &mut Array2<f64>,
-) {
-    let nao = density.nrows();
-    if nao == 0
-        || density.ncols() != nao
-        || quadrupole_integrals
-            .iter()
-            .any(|m| m.nrows() != nao || m.ncols() != nao)
-    {
-        return;
-    }
-
-    // Integral component order: (xx,xy,xz,yy,yz,zz)
-    // Target Fortran/tblite order: (xx,xy,yy,xz,yz,zz)
-    const INTERNAL_TO_FORTRAN: [usize; 6] = [0, 1, 3, 2, 4, 5];
-
-    let max_mu = nao.min(ao_to_atom.len());
-    for mu in 0..max_mu {
-        let iat = ao_to_atom[mu];
-        if iat >= nat {
-            continue;
-        }
-        for nu in 0..nao {
-            let p = density[[nu, mu]];
-            for ic_internal in 0..6 {
-                let ic_fortran = INTERNAL_TO_FORTRAN[ic_internal];
-                qpat_fortran[[ic_fortran, iat]] -= p * quadrupole_integrals[ic_internal][[nu, mu]];
-            }
-        }
-    }
-}
-
 fn active_mixer_info(
     coulomb: Option<&EffectiveCoulomb>,
     third_order: Option<&ThirdOrderInteraction>,
@@ -2694,7 +2542,7 @@ fn initial_guess_atomic(
     // Now diagonalize the density matrix to get MO coefficients and energies
     // This requires computing the Fock matrix from the initial density
     let overlap = &geometry.integrals.overlap;
-    refresh_total_charge_channels(&mut wfn, overlap, basis);
+    wfn.compute_charges(overlap);
     let mut fock = std::mem::take(&mut wfn.coeff[0]);
     build_fock_matrix_into(
         &mut fock,
@@ -3622,8 +3470,8 @@ fn prepare_potential_for_fock(potential: &mut Potential, basis: &BasisSet, struc
 }
 
 /// Shared kernel for applying density-dependent potential to Fock matrix.
-/// Computes base shifts once and dispatches to one or two output matrices.
-/// Follows Fortran tblite pattern of calculating shifts once per (mu, nu) pair.
+/// Uses a single AOxAO traversal while preserving the per-entry subtraction
+/// order of overlap, then dipole, then quadrupole shifts.
 pub fn apply_prepared_density_dependent_potential_kernel(
     mut fock_a: Option<&mut Array2<f64>>,
     scale_a: f64,
@@ -3638,57 +3486,118 @@ pub fn apply_prepared_density_dependent_potential_kernel(
 ) {
     let nao = basis.nao();
 
-    // Overlap contribution
-    for mu in 0..nao {
-        for nu in 0..nao {
-            let base =
-                overlap[[mu, nu]] * 0.5 * (potential.vao[[mu, ispin]] + potential.vao[[nu, ispin]]);
-            if let Some(fock) = fock_a.as_mut() {
-                fock[[mu, nu]] -= scale_a * base;
-            }
-            if let Some(fock) = fock_b.as_mut() {
-                fock[[mu, nu]] -= scale_b * base;
+    match (dipole_integrals, quadrupole_integrals) {
+        (Some(dip), Some(quad)) => {
+            for mu in 0..nao {
+                let mu_at = basis.ao2at[mu];
+                let vao_mu = potential.vao[[mu, ispin]];
+                for nu in 0..nao {
+                    let nu_at = basis.ao2at[nu];
+                    let vao_nu = potential.vao[[nu, ispin]];
+                    let base = overlap[[mu, nu]] * 0.5 * (vao_mu + vao_nu);
+                    if let Some(fock) = fock_a.as_mut() {
+                        fock[[mu, nu]] -= scale_a * base;
+                    }
+                    if let Some(fock) = fock_b.as_mut() {
+                        fock[[mu, nu]] -= scale_b * base;
+                    }
+
+                    let mut dip_shift = 0.0;
+                    for ic in 0..3 {
+                        dip_shift += 0.5 * dip[ic][[mu, nu]] * potential.vdp[[ic, nu_at, ispin]]
+                            + 0.5 * dip[ic][[nu, mu]] * potential.vdp[[ic, mu_at, ispin]];
+                    }
+                    if let Some(fock) = fock_a.as_mut() {
+                        fock[[mu, nu]] -= scale_a * dip_shift;
+                    }
+                    if let Some(fock) = fock_b.as_mut() {
+                        fock[[mu, nu]] -= scale_b * dip_shift;
+                    }
+
+                    let mut quad_shift = 0.0;
+                    for ic in 0..6 {
+                        quad_shift += 0.5 * quad[ic][[mu, nu]] * potential.vqp[[ic, nu_at, ispin]]
+                            + 0.5 * quad[ic][[nu, mu]] * potential.vqp[[ic, mu_at, ispin]];
+                    }
+                    if let Some(fock) = fock_a.as_mut() {
+                        fock[[mu, nu]] -= scale_a * quad_shift;
+                    }
+                    if let Some(fock) = fock_b.as_mut() {
+                        fock[[mu, nu]] -= scale_b * quad_shift;
+                    }
+                }
             }
         }
-    }
+        (Some(dip), None) => {
+            for mu in 0..nao {
+                let mu_at = basis.ao2at[mu];
+                let vao_mu = potential.vao[[mu, ispin]];
+                for nu in 0..nao {
+                    let nu_at = basis.ao2at[nu];
+                    let vao_nu = potential.vao[[nu, ispin]];
+                    let base = overlap[[mu, nu]] * 0.5 * (vao_mu + vao_nu);
+                    if let Some(fock) = fock_a.as_mut() {
+                        fock[[mu, nu]] -= scale_a * base;
+                    }
+                    if let Some(fock) = fock_b.as_mut() {
+                        fock[[mu, nu]] -= scale_b * base;
+                    }
 
-    // Dipole contribution
-    if let Some(dip) = dipole_integrals {
-        for mu in 0..nao {
-            let mu_at = basis.ao2at[mu];
-            for nu in 0..nao {
-                let nu_at = basis.ao2at[nu];
-                let mut shift = 0.0;
-                for ic in 0..3 {
-                    shift += 0.5 * dip[ic][[mu, nu]] * potential.vdp[[ic, nu_at, ispin]]
-                        + 0.5 * dip[ic][[nu, mu]] * potential.vdp[[ic, mu_at, ispin]];
-                }
-                if let Some(fock) = fock_a.as_mut() {
-                    fock[[mu, nu]] -= scale_a * shift;
-                }
-                if let Some(fock) = fock_b.as_mut() {
-                    fock[[mu, nu]] -= scale_b * shift;
+                    let mut dip_shift = 0.0;
+                    for ic in 0..3 {
+                        dip_shift += 0.5 * dip[ic][[mu, nu]] * potential.vdp[[ic, nu_at, ispin]]
+                            + 0.5 * dip[ic][[nu, mu]] * potential.vdp[[ic, mu_at, ispin]];
+                    }
+                    if let Some(fock) = fock_a.as_mut() {
+                        fock[[mu, nu]] -= scale_a * dip_shift;
+                    }
+                    if let Some(fock) = fock_b.as_mut() {
+                        fock[[mu, nu]] -= scale_b * dip_shift;
+                    }
                 }
             }
         }
-    }
+        (None, Some(quad)) => {
+            for mu in 0..nao {
+                let mu_at = basis.ao2at[mu];
+                let vao_mu = potential.vao[[mu, ispin]];
+                for nu in 0..nao {
+                    let nu_at = basis.ao2at[nu];
+                    let vao_nu = potential.vao[[nu, ispin]];
+                    let base = overlap[[mu, nu]] * 0.5 * (vao_mu + vao_nu);
+                    if let Some(fock) = fock_a.as_mut() {
+                        fock[[mu, nu]] -= scale_a * base;
+                    }
+                    if let Some(fock) = fock_b.as_mut() {
+                        fock[[mu, nu]] -= scale_b * base;
+                    }
 
-    // Quadrupole contribution
-    if let Some(quad) = quadrupole_integrals {
-        for mu in 0..nao {
-            let mu_at = basis.ao2at[mu];
-            for nu in 0..nao {
-                let nu_at = basis.ao2at[nu];
-                let mut shift = 0.0;
-                for ic in 0..6 {
-                    shift += 0.5 * quad[ic][[mu, nu]] * potential.vqp[[ic, nu_at, ispin]]
-                        + 0.5 * quad[ic][[nu, mu]] * potential.vqp[[ic, mu_at, ispin]];
+                    let mut quad_shift = 0.0;
+                    for ic in 0..6 {
+                        quad_shift += 0.5 * quad[ic][[mu, nu]] * potential.vqp[[ic, nu_at, ispin]]
+                            + 0.5 * quad[ic][[nu, mu]] * potential.vqp[[ic, mu_at, ispin]];
+                    }
+                    if let Some(fock) = fock_a.as_mut() {
+                        fock[[mu, nu]] -= scale_a * quad_shift;
+                    }
+                    if let Some(fock) = fock_b.as_mut() {
+                        fock[[mu, nu]] -= scale_b * quad_shift;
+                    }
                 }
-                if let Some(fock) = fock_a.as_mut() {
-                    fock[[mu, nu]] -= scale_a * shift;
-                }
-                if let Some(fock) = fock_b.as_mut() {
-                    fock[[mu, nu]] -= scale_b * shift;
+            }
+        }
+        (None, None) => {
+            for mu in 0..nao {
+                let vao_mu = potential.vao[[mu, ispin]];
+                for nu in 0..nao {
+                    let vao_nu = potential.vao[[nu, ispin]];
+                    let base = overlap[[mu, nu]] * 0.5 * (vao_mu + vao_nu);
+                    if let Some(fock) = fock_a.as_mut() {
+                        fock[[mu, nu]] -= scale_a * base;
+                    }
+                    if let Some(fock) = fock_b.as_mut() {
+                        fock[[mu, nu]] -= scale_b * base;
+                    }
                 }
             }
         }
@@ -4493,7 +4402,7 @@ mod tests {
     }
 
     #[test]
-    fn test_refresh_total_charge_channels_matches_tblite_uhf_charge_magnetization() {
+    fn test_compute_charges_matches_tblite_uhf_charge_magnetization() {
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
@@ -4519,7 +4428,7 @@ mod tests {
         wfn.density[1][[ao0, ao0]] = 0.1;
         wfn.density[1][[ao1, ao1]] = 0.4;
 
-        refresh_total_charge_channels(&mut wfn, &overlap, &basis);
+        wfn.compute_charges(&overlap);
 
         assert!((wfn.qsh[0][0] - 0.2).abs() < 1.0e-12);
         assert!((wfn.qsh[0][1] - 0.4).abs() < 1.0e-12);
@@ -4530,89 +4439,6 @@ mod tests {
         assert!((wfn.qat[0][1] - 0.4).abs() < 1.0e-12);
         assert!((wfn.qat[1][0] + 0.6).abs() < 1.0e-12);
         assert!((wfn.qat[1][1] - 0.2).abs() < 1.0e-12);
-    }
-
-    #[test]
-    fn test_refresh_mulliken_channels_matches_existing_helper_paths_for_uhf() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        assert_eq!(basis.nao(), 2, "expected one AO per H atom for this test");
-
-        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 10.0, 20.0, 2.0]).unwrap();
-        let dipole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
-        ];
-        let quadrupole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![13.0, 14.0, 15.0, 16.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![17.0, 18.0, 19.0, 20.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![21.0, 22.0, 23.0, 24.0]).unwrap(),
-        ];
-
-        let mut expected = Wavefunction::new(&basis, &structure).unwrap();
-        expected.initialize_occupation(2, 2);
-        expected.n0sh = vec![1.0, 2.0];
-        expected.n0at = vec![1.0, 1.0];
-        expected.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
-        expected.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
-
-        let mut fused = expected.clone();
-
-        refresh_total_charge_channels(&mut expected, &overlap, &basis);
-        refresh_atomic_multipole_channels(
-            &mut expected,
-            &basis,
-            &dipole_integrals,
-            &quadrupole_integrals,
-        );
-
-        fused.refresh_mulliken_channels(&overlap, &dipole_integrals, &quadrupole_integrals);
-
-        assert_eq!(fused.qsh, expected.qsh);
-        assert_eq!(fused.qat, expected.qat);
-        assert_eq!(fused.dpat, expected.dpat);
-        assert_eq!(fused.qpat, expected.qpat);
-
-        assert_eq!(fused.qsh[0], Array1::from_vec(vec![-20.5, -55.0]));
-        assert_eq!(fused.qsh[1], Array1::from_vec(vec![-60.5, -19.0]));
-        assert_eq!(
-            fused.dpat[0],
-            Array2::from_shape_vec((3, 2), vec![-15.0, -26.0, -39.0, -54.0, -63.0, -82.0]).unwrap()
-        );
-        assert_eq!(
-            fused.dpat[1],
-            Array2::from_shape_vec((3, 2), vec![-5.0, -14.0, -13.0, -34.0, -21.0, -54.0]).unwrap()
-        );
-        assert_eq!(
-            fused.qpat[0],
-            Array2::from_shape_vec(
-                (6, 2),
-                vec![
-                    -15.0, -26.0, -39.0, -54.0, -87.0, -110.0, -63.0, -82.0, -111.0, -138.0,
-                    -135.0, -166.0,
-                ],
-            )
-            .unwrap()
-        );
-        assert_eq!(
-            fused.qpat[1],
-            Array2::from_shape_vec(
-                (6, 2),
-                vec![
-                    -5.0, -14.0, -13.0, -34.0, -29.0, -74.0, -21.0, -54.0, -37.0, -94.0, -45.0,
-                    -114.0,
-                ],
-            )
-            .unwrap()
-        );
     }
 
     #[test]
@@ -4695,7 +4521,7 @@ mod tests {
 
         let mut fused = expected.clone();
 
-        refresh_total_charge_channels(&mut expected, &overlap, &basis);
+        expected.compute_charges(&overlap);
         fused.dpat[0].fill(9.0);
         fused.dpat[1].fill(-9.0);
         fused.qpat[0].fill(7.0);
@@ -4752,106 +4578,38 @@ mod tests {
 
         let mut fused = expected.clone();
 
-        refresh_total_charge_channels(&mut expected, &overlap, &basis);
-        refresh_atomic_multipole_channels(
-            &mut expected,
-            &basis,
-            &invalid_dipole_integrals,
-            &quadrupole_integrals,
-        );
-
         fused.refresh_mulliken_channels(&overlap, &invalid_dipole_integrals, &quadrupole_integrals);
 
-        assert_eq!(fused.qsh, expected.qsh);
-        assert_eq!(fused.qat, expected.qat);
-        assert_eq!(fused.qpat, expected.qpat);
+        assert_eq!(fused.qsh[0], Array1::from_vec(vec![-20.5, -55.0]));
+        assert_eq!(fused.qsh[1], Array1::from_vec(vec![-60.5, -19.0]));
+        assert_eq!(fused.qat[0], Array1::from_vec(vec![-20.5, -55.0]));
+        assert_eq!(fused.qat[1], Array1::from_vec(vec![-60.5, -19.0]));
+        assert_eq!(
+            fused.qpat[0],
+            Array2::from_shape_vec(
+                (6, 2),
+                vec![
+                    -15.0, -26.0, -39.0, -54.0, -87.0, -110.0, -63.0, -82.0, -111.0, -138.0,
+                    -135.0, -166.0,
+                ],
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            fused.qpat[1],
+            Array2::from_shape_vec(
+                (6, 2),
+                vec![
+                    -5.0, -14.0, -13.0, -34.0, -29.0, -74.0, -21.0, -54.0, -37.0, -94.0, -45.0,
+                    -114.0,
+                ],
+            )
+            .unwrap()
+        );
         assert!(fused
             .dpat
             .iter()
             .all(|tensor| tensor.iter().all(|value| value.abs() < 1.0e-12)));
-    }
-
-    #[test]
-    fn test_tio2_first_step_refresh_matches_helper_paths() {
-        use mctc::io::{read_structure, CoordinateUnit};
-        use std::path::PathBuf;
-
-        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
-        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None).unwrap();
-        let target_electrons = reference_electron_count(&h0, &basis, &structure);
-        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
-        let mut wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
-
-        let mut scratch = ScfScratch::new(&structure, &basis, basis.nao(), wfn.nspin);
-        update_scc_potential_for_fock(
-            &h0,
-            &wfn,
-            &structure,
-            &basis,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            &mut scratch,
-        )
-        .unwrap();
-
-        wfn.coeff[0].assign(&geometry.h0_matrix);
-        apply_prepared_density_dependent_potential(
-            &mut wfn.coeff[0],
-            &geometry.integrals.overlap,
-            &scratch.scc_potential,
-            &basis,
-            0,
-            1.0,
-            Some(&geometry.integrals.dipole),
-            Some(&geometry.integrals.quadrupole),
-        );
-        solve_generalized_eigenvalue(&wfn.coeff[0], &geometry.integrals.overlap)
-            .map(|(emo, coeff)| {
-                wfn.emo[0] = emo;
-                wfn.coeff[0] = coeff;
-            })
-            .unwrap();
-        apply_fermi_occupation(&mut wfn, 300.0 * 3.166808578545117e-6);
-        wfn.update_density();
-
-        let mut expected = wfn.clone();
-        let mut fused = wfn.clone();
-
-        refresh_total_charge_channels(&mut expected, &geometry.integrals.overlap, &basis);
-        refresh_atomic_multipole_channels(
-            &mut expected,
-            &basis,
-            &geometry.integrals.dipole,
-            &geometry.integrals.quadrupole,
-        );
-        fused.refresh_mulliken_channels(
-            &geometry.integrals.overlap,
-            &geometry.integrals.dipole,
-            &geometry.integrals.quadrupole,
-        );
-
-        for (lhs, rhs) in fused.qsh[0].iter().zip(expected.qsh[0].iter()) {
-            assert!((lhs - rhs).abs() < 1.0e-12);
-        }
-        for (lhs, rhs) in fused.qat[0].iter().zip(expected.qat[0].iter()) {
-            assert!((lhs - rhs).abs() < 1.0e-12);
-        }
-        for (lhs, rhs) in fused.dpat[0].iter().zip(expected.dpat[0].iter()) {
-            assert!((lhs - rhs).abs() < 1.0e-12);
-        }
-        for (lhs, rhs) in fused.qpat[0].iter().zip(expected.qpat[0].iter()) {
-            assert!((lhs - rhs).abs() < 1.0e-12);
-        }
     }
 
     #[test]
@@ -5600,6 +5358,7 @@ mod tests {
         assert!((fock[[ao1, ao0]] - expected_01).abs() < 1e-12);
     }
 
+    #[test]
     fn test_apply_prepared_density_dependent_potential_pair_matches_separate_calls() {
         let elements = vec![Element::Hydrogen, Element::Hydrogen];
         let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
@@ -5725,6 +5484,236 @@ mod tests {
             .fold(0.0_f64, f64::max);
         assert!(max_up < 1.0e-12, "up-channel mismatch: {max_up:e}");
         assert!(max_dn < 1.0e-12, "down-channel mismatch: {max_dn:e}");
+    }
+
+    fn apply_prepared_density_dependent_potential_kernel_legacy_reference(
+        mut fock_a: Option<&mut Array2<f64>>,
+        scale_a: f64,
+        mut fock_b: Option<&mut Array2<f64>>,
+        scale_b: f64,
+        overlap: &Array2<f64>,
+        potential: &Potential,
+        basis: &BasisSet,
+        ispin: usize,
+        dipole_integrals: Option<&[Array2<f64>; 3]>,
+        quadrupole_integrals: Option<&[Array2<f64>; 6]>,
+    ) {
+        let nao = basis.nao();
+
+        for mu in 0..nao {
+            for nu in 0..nao {
+                let base = overlap[[mu, nu]]
+                    * 0.5
+                    * (potential.vao[[mu, ispin]] + potential.vao[[nu, ispin]]);
+                if let Some(fock) = fock_a.as_mut() {
+                    fock[[mu, nu]] -= scale_a * base;
+                }
+                if let Some(fock) = fock_b.as_mut() {
+                    fock[[mu, nu]] -= scale_b * base;
+                }
+            }
+        }
+
+        if let Some(dip) = dipole_integrals {
+            for mu in 0..nao {
+                let mu_at = basis.ao2at[mu];
+                for nu in 0..nao {
+                    let nu_at = basis.ao2at[nu];
+                    let mut shift = 0.0;
+                    for ic in 0..3 {
+                        shift += 0.5 * dip[ic][[mu, nu]] * potential.vdp[[ic, nu_at, ispin]]
+                            + 0.5 * dip[ic][[nu, mu]] * potential.vdp[[ic, mu_at, ispin]];
+                    }
+                    if let Some(fock) = fock_a.as_mut() {
+                        fock[[mu, nu]] -= scale_a * shift;
+                    }
+                    if let Some(fock) = fock_b.as_mut() {
+                        fock[[mu, nu]] -= scale_b * shift;
+                    }
+                }
+            }
+        }
+
+        if let Some(quad) = quadrupole_integrals {
+            for mu in 0..nao {
+                let mu_at = basis.ao2at[mu];
+                for nu in 0..nao {
+                    let nu_at = basis.ao2at[nu];
+                    let mut shift = 0.0;
+                    for ic in 0..6 {
+                        shift += 0.5 * quad[ic][[mu, nu]] * potential.vqp[[ic, nu_at, ispin]]
+                            + 0.5 * quad[ic][[nu, mu]] * potential.vqp[[ic, mu_at, ispin]];
+                    }
+                    if let Some(fock) = fock_a.as_mut() {
+                        fock[[mu, nu]] -= scale_a * shift;
+                    }
+                    if let Some(fock) = fock_b.as_mut() {
+                        fock[[mu, nu]] -= scale_b * shift;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_apply_prepared_density_dependent_potential_kernel_matches_legacy_three_pass() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let nao = basis.nao();
+
+        let mut overlap = Array2::zeros((nao, nao));
+        for mu in 0..nao {
+            overlap[[mu, mu]] = 1.0 + 0.1 * mu as f64;
+            for nu in 0..mu {
+                let val = 0.05 * (1.0 + (mu + nu) as f64);
+                overlap[[mu, nu]] = val;
+                overlap[[nu, mu]] = val;
+            }
+        }
+
+        let mut pot = Potential::new(&structure, &basis, 2, false);
+        for mu in 0..nao {
+            pot.vao[[mu, 0]] = 0.2 * (mu as f64 + 1.0);
+            pot.vao[[mu, 1]] = -0.15 * (mu as f64 + 1.0);
+        }
+        for ic in 0..3 {
+            for iat in 0..structure.natoms {
+                pot.vdp[[ic, iat, 0]] = 0.03 * (ic as f64 + iat as f64 + 1.0);
+                pot.vdp[[ic, iat, 1]] = -0.02 * (ic as f64 + iat as f64 + 1.0);
+            }
+        }
+        for ic in 0..6 {
+            for iat in 0..structure.natoms {
+                pot.vqp[[ic, iat, 0]] = 0.01 * (ic as f64 + 2.0 * iat as f64 + 1.0);
+                pot.vqp[[ic, iat, 1]] = -0.015 * (ic as f64 + 2.0 * iat as f64 + 1.0);
+            }
+        }
+
+        let mut dip = [
+            Array2::zeros((nao, nao)),
+            Array2::zeros((nao, nao)),
+            Array2::zeros((nao, nao)),
+        ];
+        for ic in 0..3 {
+            for mu in 0..nao {
+                for nu in 0..nao {
+                    dip[ic][[mu, nu]] = 0.02 * (ic as f64 + 1.0) * (1.0 + mu as f64 + nu as f64);
+                }
+            }
+        }
+
+        let mut quad = [
+            Array2::zeros((nao, nao)),
+            Array2::zeros((nao, nao)),
+            Array2::zeros((nao, nao)),
+            Array2::zeros((nao, nao)),
+            Array2::zeros((nao, nao)),
+            Array2::zeros((nao, nao)),
+        ];
+        for ic in 0..6 {
+            for mu in 0..nao {
+                for nu in 0..nao {
+                    quad[ic][[mu, nu]] =
+                        0.005 * (ic as f64 + 1.0) * (1.0 + 2.0 * mu as f64 + nu as f64);
+                }
+            }
+        }
+
+        for ispin in 0..2 {
+            for use_dipole in [false, true] {
+                for use_quadrupole in [false, true] {
+                    let dip_opt = use_dipole.then_some(&dip);
+                    let quad_opt = use_quadrupole.then_some(&quad);
+
+                    let mut single_ref = Array2::eye(nao);
+                    let mut single_actual = Array2::eye(nao);
+                    apply_prepared_density_dependent_potential_kernel_legacy_reference(
+                        Some(&mut single_ref),
+                        1.25,
+                        None::<&mut Array2<f64>>,
+                        0.0,
+                        &overlap,
+                        &pot,
+                        &basis,
+                        ispin,
+                        dip_opt,
+                        quad_opt,
+                    );
+                    apply_prepared_density_dependent_potential_kernel(
+                        Some(&mut single_actual),
+                        1.25,
+                        None::<&mut Array2<f64>>,
+                        0.0,
+                        &overlap,
+                        &pot,
+                        &basis,
+                        ispin,
+                        dip_opt,
+                        quad_opt,
+                    );
+
+                    let single_max = single_ref
+                        .iter()
+                        .zip(single_actual.iter())
+                        .map(|(lhs, rhs)| (lhs - rhs).abs())
+                        .fold(0.0_f64, f64::max);
+                    assert!(
+                        single_max < 1.0e-12,
+                        "single mismatch spin={ispin} dip={use_dipole} quad={use_quadrupole}: {single_max:e}"
+                    );
+
+                    let mut pair_ref_a = Array2::eye(nao);
+                    let mut pair_ref_b = Array2::eye(nao);
+                    let mut pair_actual_a = Array2::eye(nao);
+                    let mut pair_actual_b = Array2::eye(nao);
+                    apply_prepared_density_dependent_potential_kernel_legacy_reference(
+                        Some(&mut pair_ref_a),
+                        1.0,
+                        Some(&mut pair_ref_b),
+                        -0.75,
+                        &overlap,
+                        &pot,
+                        &basis,
+                        ispin,
+                        dip_opt,
+                        quad_opt,
+                    );
+                    apply_prepared_density_dependent_potential_kernel(
+                        Some(&mut pair_actual_a),
+                        1.0,
+                        Some(&mut pair_actual_b),
+                        -0.75,
+                        &overlap,
+                        &pot,
+                        &basis,
+                        ispin,
+                        dip_opt,
+                        quad_opt,
+                    );
+
+                    let pair_max_a = pair_ref_a
+                        .iter()
+                        .zip(pair_actual_a.iter())
+                        .map(|(lhs, rhs)| (lhs - rhs).abs())
+                        .fold(0.0_f64, f64::max);
+                    let pair_max_b = pair_ref_b
+                        .iter()
+                        .zip(pair_actual_b.iter())
+                        .map(|(lhs, rhs)| (lhs - rhs).abs())
+                        .fold(0.0_f64, f64::max);
+                    assert!(
+                        pair_max_a < 1.0e-12,
+                        "pair A mismatch spin={ispin} dip={use_dipole} quad={use_quadrupole}: {pair_max_a:e}"
+                    );
+                    assert!(
+                        pair_max_b < 1.0e-12,
+                        "pair B mismatch spin={ispin} dip={use_dipole} quad={use_quadrupole}: {pair_max_b:e}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

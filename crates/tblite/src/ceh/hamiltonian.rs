@@ -5,9 +5,8 @@
 //! This module implements the Hückel Hamiltonian with coordination-number
 //! dependent self-energies for the CEH method.
 
-use crate::basis::r#type::{BasisSet, Cgto};
+use crate::basis::r#type::BasisSet;
 use crate::ceh::ceh_data;
-use crate::ceh::parameters::CehParameters;
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
@@ -51,9 +50,7 @@ pub struct ScaledSelfEnergy {
 
 impl CehHamiltonian {
     /// Create a new CEH Hamiltonian from structure and basis
-    pub fn new(structure: &Structure, basis: &BasisSet) -> Result<Self> {
-        let params = CehParameters::new();
-
+    pub fn new(structure: &Structure, _basis: &BasisSet) -> Result<Self> {
         // Build element type mapping
         let mut z_to_typ = vec![0; 104]; // Support up to Lr (Z=103)
         let mut unique_z = Vec::new();

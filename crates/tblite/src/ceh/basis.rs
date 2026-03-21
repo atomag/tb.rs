@@ -7,7 +7,6 @@
 use crate::basis::r#type::{BasisSet, Cgto};
 use crate::basis::slater::slater_to_gaussian;
 use crate::ceh::ceh_data;
-use crate::ceh::parameters::CehParameters;
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 use std::collections::{HashMap, HashSet};
@@ -17,7 +16,6 @@ use std::collections::{HashMap, HashSet};
 /// CEH uses a minimal basis with STO-NG contractions derived from Slater exponents.
 /// Reference: tblite/src/tblite/ceh/ceh.f90
 pub fn build_ceh_basis(structure: &Structure) -> Result<BasisSet> {
-    let params = CehParameters::new();
     let mut atom_types = Vec::with_capacity(structure.natoms);
     let mut atomic_numbers = Vec::with_capacity(structure.natoms);
 
