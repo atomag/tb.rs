@@ -410,6 +410,25 @@ pub(crate) struct ScfRuntime<'a> {
     pub interactions: Option<&'a InteractionList>,
 }
 
+struct PreparedGfn2ScfRuntime {
+    geometry: ScfGeometryCache,
+    multipole: Multipole,
+    third_order: ThirdOrderInteraction,
+}
+
+impl PreparedGfn2ScfRuntime {
+    fn as_runtime<'a>(&'a self, cn: Option<&'a [f64]>) -> ScfRuntime<'a> {
+        ScfRuntime {
+            cn,
+            shell_selfenergy: None,
+            multipole: Some(&self.multipole),
+            third_order: Some(&self.third_order),
+            geometry: Some(&self.geometry),
+            interactions: None,
+        }
+    }
+}
+
 struct ScfScratch {
     scc_potential: Potential,
     multipole_input: MultipoleInputScratch,
@@ -623,6 +642,19 @@ pub fn scf_iterate_with_cn_dispersion(
     dcache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
     let mut settings_owned = settings.clone();
+    if hamiltonian.is_gfn2() {
+        let prepared = prepare_gfn2_scf_runtime(structure, basis, hamiltonian, cn)?;
+        return scf_iterate_prepared_gfn2(
+            structure,
+            basis,
+            hamiltonian,
+            &mut settings_owned,
+            cn,
+            prepared.as_runtime(cn),
+            dispersion,
+            dcache,
+        );
+    }
     scf_iterate_with_coulomb_model(
         structure,
         basis,
@@ -633,6 +665,33 @@ pub fn scf_iterate_with_cn_dispersion(
         None,
         cn,
         None,
+        dispersion,
+        dcache,
+        None,
+    )
+}
+
+fn scf_iterate_prepared_gfn2(
+    structure: &Structure,
+    basis: &BasisSet,
+    hamiltonian: &CoreHamiltonian,
+    settings: &mut ScfSettings,
+    cn: Option<&[f64]>,
+    runtime: ScfRuntime<'_>,
+    dispersion: Option<&dyn DispersionType>,
+    dcache: Option<&mut ContainerCache>,
+) -> Result<ScfResult> {
+    debug_assert!(hamiltonian.is_gfn2());
+    scf_iterate_with_coulomb_model(
+        structure,
+        basis,
+        hamiltonian,
+        None,
+        None,
+        settings,
+        None,
+        cn,
+        Some(runtime),
         dispersion,
         dcache,
         None,
@@ -668,6 +727,11 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             None => (cn, None, None, None, None, None),
         };
     let cn_slice = cn_slice.or(cn);
+    if hamiltonian.is_gfn2() && third_order.is_none() {
+        return Err(Error::InvalidInput(
+            "missing prepared GFN2 third-order interaction".to_string(),
+        ));
+    }
 
     if std::env::var("CTB_DEBUG_CNSE").is_ok() {
         if let Some(cn_vals) = cn_slice {
@@ -3159,6 +3223,18 @@ pub fn build_scc_potential_with_scratch(
     multipole_input: &mut MultipoleInputScratch,
 ) -> Potential {
     let mut potential = Potential::new(structure, basis, wfn.nspin.max(1), false);
+    let prepared_gfn2 = if hamiltonian.is_gfn2() {
+        Some(
+            prepare_gfn2_scf_runtime(structure, basis, hamiltonian, cn)
+                .expect("GFN2 SCC potential preparation should not fail"),
+        )
+    } else {
+        None
+    };
+    let (third_order, multipole) = match prepared_gfn2.as_ref() {
+        Some(prepared) => (Some(&prepared.third_order), Some(&prepared.multipole)),
+        None => (None, None),
+    };
     build_scc_potential_with_coulomb(
         hamiltonian,
         wfn,
@@ -3168,8 +3244,8 @@ pub fn build_scc_potential_with_scratch(
         None,
         None,
         cn,
-        None,
-        None,
+        third_order,
+        multipole,
         &mut potential,
         multipole_input,
     )
@@ -3208,24 +3284,11 @@ pub fn build_scc_potential_with_coulomb(
     }
 
     // Build species/shell-resolved third-order term.
-    if let Some(third_order) = third_order {
+    if hamiltonian.is_gfn2() {
+        let third_order = third_order.ok_or_else(|| {
+            Error::InvalidInput("missing prepared GFN2 third-order interaction".to_string())
+        })?;
         third_order.potential(wfn, structure, potential);
-    } else if hamiltonian.is_gfn2() {
-        if let Some((hubbard_derivs, nshell_by_z)) =
-            gfn2_shell_hubbard_derivs(structure, basis, hamiltonian.mshell)
-        {
-            let nshell_opt = if nshell_by_z.iter().any(|&n| n > 0) {
-                Some(nshell_by_z.as_slice())
-            } else {
-                None
-            };
-            let third_order = crate::coulomb::thirdorder::ThirdOrderInteraction::new(
-                structure,
-                hubbard_derivs,
-                nshell_opt,
-            );
-            third_order.potential(wfn, structure, potential);
-        }
     } else {
         // Legacy path for non-GFN2 models.
         let max_z = structure
@@ -3282,11 +3345,14 @@ pub fn build_scc_potential_with_coulomb(
 
     // GFN2 anisotropic multipole (AES/AXC) potential terms.
     if hamiltonian.is_gfn2() {
+        let multipole = multipole.ok_or_else(|| {
+            Error::InvalidInput("missing prepared GFN2 multipole model".to_string())
+        })?;
         add_gfn2_multipole_potential_terms(
             wfn,
             structure,
             cn,
-            multipole,
+            Some(multipole),
             potential,
             multipole_input,
         );
@@ -3353,6 +3419,39 @@ pub(crate) fn gfn2_shell_hubbard_derivs(
     }
 
     Some((hubbard_derivs, nshell_by_z))
+}
+
+pub(crate) fn build_gfn2_third_order_interaction(
+    structure: &Structure,
+    basis: &BasisSet,
+    mshell: usize,
+) -> Result<ThirdOrderInteraction> {
+    let (hubbard_derivs, nshell_by_z) = gfn2_shell_hubbard_derivs(structure, basis, mshell)
+        .ok_or_else(|| Error::InvalidInput("missing GFN2 shell Hubbard derivatives".to_string()))?;
+    let nshell_opt = if nshell_by_z.iter().any(|&n| n > 0) {
+        Some(nshell_by_z.as_slice())
+    } else {
+        None
+    };
+    Ok(ThirdOrderInteraction::new(
+        structure,
+        hubbard_derivs,
+        nshell_opt,
+    ))
+}
+
+fn prepare_gfn2_scf_runtime(
+    structure: &Structure,
+    basis: &BasisSet,
+    hamiltonian: &CoreHamiltonian,
+    cn: Option<&[f64]>,
+) -> Result<PreparedGfn2ScfRuntime> {
+    debug_assert!(hamiltonian.is_gfn2());
+    Ok(PreparedGfn2ScfRuntime {
+        geometry: build_scf_geometry_cache(hamiltonian, basis, structure, cn, None)?,
+        multipole: Multipole::from_gfn2(structure, cn)?,
+        third_order: build_gfn2_third_order_interaction(structure, basis, hamiltonian.mshell)?,
+    })
 }
 
 /// Apply shell-dependent scaling to off-diagonal elements.
@@ -3713,7 +3812,12 @@ fn compute_scf_energy_fortran(
     };
 
     // 3. Third-order energy from shell charges
-    let e_3rd = if let Some(third_order) = runtime.and_then(|shared| shared.third_order) {
+    let e_3rd = if hamiltonian.is_gfn2() {
+        let third_order = runtime
+            .and_then(|shared| shared.third_order)
+            .ok_or_else(|| {
+                Error::InvalidInput("missing prepared GFN2 third-order interaction".to_string())
+            })?;
         third_order.total_energy(wfn, structure)
     } else {
         compute_third_order_energy(hamiltonian, wfn, structure, basis)
@@ -3737,6 +3841,11 @@ fn compute_scf_energy_fortran(
         .unwrap_or(0.0);
     // Use provided multipole (scratch cache), fallback to runtime multipole for backward compat
     let multipole_for_energy = multipole.or_else(|| runtime.and_then(|shared| shared.multipole));
+    if hamiltonian.is_gfn2() && multipole_for_energy.is_none() {
+        return Err(Error::InvalidInput(
+            "missing prepared GFN2 multipole model".to_string(),
+        ));
+    }
     let (e_aes, e_axc) = if hamiltonian.is_gfn2() {
         compute_gfn2_multipole_energies(wfn, structure, cn, multipole_for_energy, multipole_input)
     } else {
@@ -4638,6 +4747,7 @@ mod tests {
         )
         .unwrap();
 
+        let prepared_runtime = prepare_gfn2_scf_runtime(&structure, &basis, &h0, None).unwrap();
         let mut scratch = ScfScratch::new(&structure, &basis, basis.nao(), wfn.nspin);
         update_scc_potential_for_fock(
             &h0,
@@ -4648,7 +4758,7 @@ mod tests {
             None,
             None,
             None,
-            None,
+            Some(prepared_runtime.as_runtime(None)),
             None,
             None,
             None,
@@ -5854,12 +5964,13 @@ mod tests {
         let mut interactions = InteractionList::new();
         interactions.push(Box::new(MockAtomPotentialSolvation::new(vec![0.25, -0.10])));
         let mut interaction_cache = ContainerCache::new();
+        let prepared_runtime = prepare_gfn2_scf_runtime(&structure, &basis, &h0, None).unwrap();
         let runtime = ScfRuntime {
             cn: None,
             shell_selfenergy: None,
-            multipole: None,
-            third_order: None,
-            geometry: None,
+            multipole: Some(&prepared_runtime.multipole),
+            third_order: Some(&prepared_runtime.third_order),
+            geometry: Some(&prepared_runtime.geometry),
             interactions: Some(&interactions),
         };
         let mut scratch = ScfScratch::new(&structure, &basis, basis.nao(), wfn.nspin);
@@ -5910,6 +6021,79 @@ mod tests {
         let delta11 = fock[[ao1, ao1]] - h0_matrix[[ao1, ao1]];
         assert!(delta00 < -1.0e-8);
         assert!(delta11 > 1.0e-8);
+    }
+
+    #[test]
+    fn test_build_scc_potential_with_coulomb_requires_prepared_gfn2_models() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut potential = Potential::new(&structure, &basis, wfn.nspin.max(1), false);
+        let mut multipole_input = MultipoleInputScratch::default();
+
+        let err = build_scc_potential_with_coulomb(
+            &h0,
+            &wfn,
+            &structure,
+            &basis,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &mut potential,
+            &mut multipole_input,
+        )
+        .expect_err("GFN2 SCC potential should require prepared models");
+
+        assert!(
+            err.to_string().contains("prepared GFN2 third-order interaction"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn test_compute_scf_energy_fortran_requires_prepared_gfn2_third_order() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
+        let h0_matrix =
+            build_core_hamiltonian(&h0, &basis, &structure, &integrals, None, None).unwrap();
+        let wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut multipole_input = MultipoleInputScratch::default();
+
+        let err = compute_scf_energy_fortran(
+            1,
+            &h0_matrix,
+            &wfn,
+            &h0,
+            &structure,
+            &basis,
+            None,
+            None,
+            None,
+            None,
+            None,
+            0.0,
+            None,
+            None,
+            None,
+            &mut multipole_input,
+            None,
+        )
+        .expect_err("GFN2 energy should require a prepared third-order interaction");
+
+        assert!(
+            err.to_string().contains("prepared GFN2 third-order interaction"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]

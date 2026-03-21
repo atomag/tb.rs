@@ -14,8 +14,8 @@ use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
 use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
 use crate::scf::iterator::{
-    build_scf_geometry_cache, gfn2_shell_hubbard_derivs, scf_iterate_with_coulomb_model,
-    InitialGuess, MixerSettings, ScfGeometryCache, ScfRuntime,
+    build_gfn2_third_order_interaction, build_scf_geometry_cache,
+    scf_iterate_with_coulomb_model, InitialGuess, MixerSettings, ScfGeometryCache, ScfRuntime,
 };
 use crate::scf::potential::Potential;
 use crate::wavefunction::Wavefunction;
@@ -666,16 +666,11 @@ fn build_singlepoint_runtime(
     };
 
     let third_order = if calc.h0.is_gfn2() {
-        gfn2_shell_hubbard_derivs(mol, &calc.basis, calc.h0.mshell).map(
-            |(hubbard_derivs, nshell_by_z)| {
-                let nshell_opt = if nshell_by_z.iter().any(|&n| n > 0) {
-                    Some(nshell_by_z.as_slice())
-                } else {
-                    None
-                };
-                ThirdOrderInteraction::new(mol, hubbard_derivs, nshell_opt)
-            },
-        )
+        Some(build_gfn2_third_order_interaction(
+            mol,
+            &calc.basis,
+            calc.h0.mshell,
+        )?)
     } else {
         None
     };
