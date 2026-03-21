@@ -320,6 +320,7 @@ fn run_scf(
     }
     scf_settings.temperature = 300.0 * 3.166_811_563e-6;
     scf_settings.build_xmat = accuracy.compute_gradient;
+    scf_settings.collect_info = false;
     let runtime_cn = runtime.cn.as_deref();
     let shell_selfenergy = runtime.shell_selfenergy.as_deref();
     let shell_cache = runtime.shell_cache.as_mut();
@@ -1213,15 +1214,25 @@ pub(crate) fn build_h0_derivative_inputs<'a>(
 
         let density_alpha = &wfn.density[0];
         let density_beta = &wfn.density[1];
-        let xmat_alpha = &wfn.xmat[0];
-        let xmat_beta = &wfn.xmat[1];
         for row in 0..dim {
             for col in 0..dim {
                 scratch.charge_density[[row, col]] =
                     density_alpha[[row, col]] + density_beta[[row, col]];
                 scratch.magnet_density[[row, col]] =
                     density_alpha[[row, col]] - density_beta[[row, col]];
-                scratch.charge_xmat[[row, col]] = xmat_alpha[[row, col]] + xmat_beta[[row, col]];
+                let xmat_alpha = wfn
+                    .xmat
+                    .get(0)
+                    .filter(|xmat| xmat.dim() == (dim, dim))
+                    .map(|xmat| xmat[[row, col]])
+                    .unwrap_or(0.0);
+                let xmat_beta = wfn
+                    .xmat
+                    .get(1)
+                    .filter(|xmat| xmat.dim() == (dim, dim))
+                    .map(|xmat| xmat[[row, col]])
+                    .unwrap_or(0.0);
+                scratch.charge_xmat[[row, col]] = xmat_alpha + xmat_beta;
             }
         }
 
@@ -1231,14 +1242,19 @@ pub(crate) fn build_h0_derivative_inputs<'a>(
             &scratch.charge_xmat,
         )
     } else {
-        HamiltonianSpinInputs::restricted(
-            wfn.density
-                .first()
-                .expect("wavefunction density missing logical charge channel"),
-            wfn.xmat
-                .first()
-                .expect("wavefunction xmat missing logical charge channel"),
-        )
+        let density = wfn
+            .density
+            .first()
+            .expect("wavefunction density missing logical charge channel");
+        let dim = density.nrows();
+        let xmat = if let Some(xmat) = wfn.xmat.first().filter(|xmat| xmat.dim() == (dim, dim)) {
+            xmat
+        } else {
+            prepare_square_scratch(&mut scratch.charge_xmat, dim);
+            scratch.charge_xmat.fill(0.0);
+            &scratch.charge_xmat
+        };
+        HamiltonianSpinInputs::restricted(density, xmat)
     };
 
     let potential = resize_potential_channels(mol, basis, final_potential, wfn.nspin.max(1));
@@ -1592,6 +1608,38 @@ mod runtime_guard_tests {
             .xmat
             .iter()
             .all(|x| x.iter().all(|&v| v.abs() < 1.0e-12)));
+    }
+
+    #[test]
+    fn test_build_h0_derivative_inputs_zero_expands_lazy_rhf_xmat() {
+        let structure = Structure::new(
+            vec![
+                Element::from_symbol("H").unwrap(),
+                Element::from_symbol("H").unwrap(),
+            ],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        wfn.initialize_occupation(structure.nelectrons(), 1);
+        wfn.density[0][[0, 0]] = 2.0;
+        assert_eq!(wfn.xmat[0].dim(), (0, 0));
+
+        let potential = zero_final_potential(&structure, &calc, &wfn).unwrap();
+        let mut scratch = FinalDerivativeScratch::default();
+        let inputs =
+            build_h0_derivative_inputs(&structure, &calc.basis, &wfn, &potential, &mut scratch);
+
+        assert_eq!(
+            inputs.spin_inputs.charge_xmat.dim(),
+            (calc.basis.nao(), calc.basis.nao())
+        );
+        assert!(inputs
+            .spin_inputs
+            .charge_xmat
+            .iter()
+            .all(|value| value.abs() < 1.0e-12));
     }
 
     #[test]
