@@ -98,23 +98,14 @@ enum CoreMethod {
     Ipea1,
 }
 
-// Reference: tblite/src/tblite/xtb/gfn2.f90::p_rad (first 86 elements).
-// These radii are used for distance scaling in the shell-coupling polynomial.
-const P_RAD: [Real; 86] = [
-    1.4, 3.0, 5.0, 5.0, 5.0, 3.0, 1.9, 1.8, 2.4, 5.0, 5.0, 5.0, 5.0, 3.9, 2.1, 3.1, 2.5, 5.0, 5.0,
-    5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 3.9, 4.0, 5.0, 5.0, 5.0,
-    5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0,
-    5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0,
-    5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0,
-];
-
 fn shell_cutoff_radius(atomic_number: usize) -> Real {
-    // Keep positive fallback to avoid division-by-zero in legacy/partial parameter sets.
-    P_RAD
-        .get(atomic_number.saturating_sub(1))
-        .copied()
-        .filter(|v| *v > 0.0)
-        .unwrap_or(5.0)
+    // Match the Fortran tb_h0spec default, which sources radii from get_atomic_rad.
+    let radius = atomic_radius(atomic_number);
+    if radius > 0.0 {
+        radius
+    } else {
+        5.0
+    }
 }
 
 impl CoreHamiltonian {
@@ -148,7 +139,7 @@ impl CoreHamiltonian {
         // Populate parameters from Gfn2Parameters
         for (type_idx, &element) in unique_elements.iter().enumerate() {
             let z = element.atomic_number() as usize;
-            rad[[type_idx]] = atomic_radius(z);
+            rad[[type_idx]] = shell_cutoff_radius(z);
 
             // Populate selfenergy
             for shell in 0..mshell {
@@ -1434,10 +1425,9 @@ impl CoreHamiltonian {
                                     let pij = if spin == 0 {
                                         spin_inputs.charge_density[[row, col]]
                                     } else {
-                                        spin_inputs
-                                            .magnet_density
-                                            .expect("magnet density requested for unrestricted inputs")
-                                            [[row, col]]
+                                        spin_inputs.magnet_density.expect(
+                                            "magnet density requested for unrestricted inputs",
+                                        )[[row, col]]
                                     };
                                     let sval = -pij * (pot.vao[[row, spin]] + pot.vao[[col, spin]]);
                                     for dir in 0..3 {
@@ -1915,10 +1905,11 @@ impl HamiltonianSpec for CoreHamiltonian {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scf::potential::Potential;
     use crate::scf::iterator::build_integral_bundle_for_structure;
+    use crate::scf::potential::Potential;
     use crate::xtb::gfn2::Gfn2Parameters;
-    use mctc::io::{Element, Lattice, PeriodicBoundary};
+    use mctc::data::atomic_radius;
+    use mctc::io::{read_structure, CoordinateUnit, Element, Lattice, PeriodicBoundary};
     use nalgebra::{Matrix3, Point3};
     use ndarray::Array2;
 
@@ -1935,7 +1926,7 @@ mod tests {
     }
 
     #[test]
-    fn test_gfn2_rad_uses_atomic_radius_table() {
+    fn test_gfn2_rad_matches_atomic_radius_table() {
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Oxygen],
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
@@ -1946,7 +1937,7 @@ mod tests {
 
         for (type_idx, element) in h0.element_map.iter().enumerate() {
             let z = element.atomic_number() as usize;
-            assert!((h0.rad[type_idx] - mctc::data::atomic_radius(z)).abs() < 1.0e-12);
+            assert!((h0.rad[type_idx] - atomic_radius(z)).abs() < 1.0e-12);
         }
     }
 
@@ -2189,9 +2180,11 @@ mod tests {
         .unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let context =
-            build_hamiltonian_derivative_context_with_cutoff(&structure, basis.realspace_cutoff(None))
-                .unwrap();
+        let context = build_hamiltonian_derivative_context_with_cutoff(
+            &structure,
+            basis.realspace_cutoff(None),
+        )
+        .unwrap();
         let mut density = Array2::zeros((basis.nao, basis.nao));
         let mut xmat = Array2::zeros((basis.nao, basis.nao));
         density[[0, 0]] = 1.0;
@@ -2289,5 +2282,56 @@ mod tests {
             );
         }
         assert!(max_abs_diff(&legacy_h0, &fused_h0) < 1.0e-10);
+    }
+
+    #[test]
+    fn test_fused_geometry_builder_matches_legacy_tio2_periodic_path() {
+        let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+
+        let legacy_integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
+        let legacy_h0 = h0
+            .assemble_hamiltonian_with_shell_selfenergy_ref(
+                None,
+                &legacy_integrals,
+                &structure,
+                &basis,
+                None,
+            )
+            .unwrap()
+            .hamiltonian;
+
+        let (fused_integrals, fused_h0) = h0
+            .build_integrals_and_hamiltonian_fused(&structure, &basis, None)
+            .unwrap();
+
+        let max_abs_diff = |a: &Array2<Real>, b: &Array2<Real>| -> Real {
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0, Real::max)
+        };
+
+        let overlap_diff = max_abs_diff(&legacy_integrals.overlap, &fused_integrals.overlap);
+        let h0_diff = max_abs_diff(&legacy_h0, &fused_h0);
+        eprintln!("TiO2 periodic fused diff overlap={overlap_diff:.16e} h0={h0_diff:.16e}");
+        assert!(overlap_diff < 1.0e-10);
+        for k in 0..3 {
+            let diff = max_abs_diff(&legacy_integrals.dipole[k], &fused_integrals.dipole[k]);
+            eprintln!("TiO2 periodic fused dipole[{k}] diff={diff:.16e}");
+            assert!(diff < 1.0e-10);
+        }
+        for k in 0..6 {
+            let diff = max_abs_diff(
+                &legacy_integrals.quadrupole[k],
+                &fused_integrals.quadrupole[k],
+            );
+            eprintln!("TiO2 periodic fused quadrupole[{k}] diff={diff:.16e}");
+            assert!(diff < 1.0e-10);
+        }
+        assert!(h0_diff < 1.0e-10);
     }
 }

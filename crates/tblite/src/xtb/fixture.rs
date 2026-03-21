@@ -47,6 +47,7 @@ pub struct SinglepointFixtureRequest {
     pub charge: i32,
     pub unpaired: usize,
     pub spin_polarized: bool,
+    pub max_iterations: Option<usize>,
     pub guess: FixtureGuess,
     pub compute_gradient: bool,
     pub dump_d4_state: bool,
@@ -60,6 +61,7 @@ impl Default for SinglepointFixtureRequest {
             charge: 0,
             unpaired: 0,
             spin_polarized: false,
+            max_iterations: None,
             guess: FixtureGuess::Sad,
             compute_gradient: true,
             dump_d4_state: false,
@@ -201,6 +203,7 @@ pub fn write_singlepoint_legacy_key_values<W: Write>(
     let settings = AccuracySettings {
         compute_gradient: request.compute_gradient,
         initial_guess: Some(map_initial_guess(request.guess)),
+        max_iterations: request.max_iterations.unwrap_or(AccuracySettings::default().max_iterations),
         ..AccuracySettings::default()
     };
     let result = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;
@@ -248,6 +251,7 @@ pub fn generate_singlepoint_fixture(
     let settings = AccuracySettings {
         compute_gradient: request.compute_gradient,
         initial_guess: Some(map_initial_guess(request.guess)),
+        max_iterations: request.max_iterations.unwrap_or(AccuracySettings::default().max_iterations),
         ..AccuracySettings::default()
     };
     let result = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;
@@ -317,6 +321,11 @@ fn build_calculator(
         FixtureMethod::Gfn2 => XtbCalculator::new_gfn2(structure)?,
         FixtureMethod::Gfn1 => XtbCalculator::new_gfn1(structure)?,
         FixtureMethod::Ipea1 => XtbCalculator::new_ipea1(structure)?,
+    };
+    let calc = if let Some(max_iter) = request.max_iterations {
+        calc.with_max_iter(max_iter)
+    } else {
+        calc
     };
     Ok(if request.spin_polarized {
         calc.with_spin_polarization(structure)

@@ -1468,6 +1468,55 @@ mod tests {
     }
 
     #[test]
+    fn test_periodic_shell_coulomb_cache_matches_legacy_tio2_path() {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let basis = calc.basis.clone();
+        let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
+        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+
+        for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
+            let atom = basis.sh2at[ish];
+            let z = structure.elements[atom].atomic_number();
+            *q = match z {
+                8 => {
+                    if ish % 2 == 0 {
+                        -0.35
+                    } else {
+                        0.22
+                    }
+                }
+                22 => {
+                    if ish % 2 == 0 {
+                        0.18
+                    } else {
+                        -0.11
+                    }
+                }
+                _ => 0.0,
+            };
+        }
+
+        let new_potential = shell_coulomb_potential(&mut cache, &wfn).unwrap();
+        let legacy_potential = legacy_shell_coulomb_potential(&structure, &basis, &wfn);
+        for (lhs, rhs) in new_potential.iter().zip(legacy_potential.iter()) {
+            assert!(
+                (lhs - rhs).abs() < 1.0e-10,
+                "periodic shell potential mismatch: lhs={lhs:.16e} rhs={rhs:.16e}"
+            );
+        }
+
+        let new_energy = shell_coulomb_energy(&mut cache, &wfn).unwrap();
+        let legacy_energy = legacy_shell_coulomb_energy(&structure, &basis, &wfn);
+        assert!(
+            (new_energy - legacy_energy).abs() < 1.0e-10,
+            "periodic shell energy mismatch: lhs={new_energy:.16e} rhs={legacy_energy:.16e}"
+        );
+    }
+
+    #[test]
     fn test_shell_coulomb_cache_clear_state_preserves_values() {
         let structure = Structure::new(
             vec![Element::Carbon, Element::Oxygen],
