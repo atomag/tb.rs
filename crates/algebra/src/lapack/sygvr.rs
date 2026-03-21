@@ -4,7 +4,7 @@ use crate::{Error, Real, Result};
 use ndarray::{s, Array1, Array2};
 
 use super::{
-    copy_symmetric_from_upper_into, dlamch_safe_min, reduce_generalized_to_standard_in_place,
+    copy_symmetric_from_upper_into, reduce_generalized_to_standard_in_place,
     solve_left_triangular_in_place,
 };
 
@@ -298,7 +298,7 @@ impl SygvrSolver {
     fn solve_hamiltonian_in_place(
         hamiltonian: &mut Array2<Real>,
         bmat: &Array2<Real>,
-        syevr: &mut super::syevr::SyevrWorkspace,
+        _syevr: &mut super::syevr::SyevrWorkspace,
     ) -> Result<super::syevr::SyevrResult> {
         let debug_timing = std::env::var("CTB_DEBUG_EIGEN_TIMING").is_ok();
         let reduce_started = Instant::now();
@@ -307,20 +307,24 @@ impl SygvrSolver {
 
         let projector_debug = std::env::var("CTB_DEBUG_PROJECTOR").is_ok();
         let solve_started = Instant::now();
-        let mut solved = if projector_debug {
-            // Debug projector dumps expect the reduced matrix written back to `hamiltonian`.
-            syevr.solve_upper_all_vectors_fast(hamiltonian, dlamch_safe_min())?
+        let reduced_matrix = if projector_debug {
+            Some(hamiltonian.clone())
         } else {
-            syevr.solve_upper_all_vectors_fast_no_writeback(hamiltonian, dlamch_safe_min())?
+            None
+        };
+        let (eigenvalues, eigenvectors) = super::symmetric_eigenpairs_upper(hamiltonian)?;
+        let mut solved = super::syevr::SyevrResult {
+            m: eigenvalues.len(),
+            eigenvalues,
+            eigenvectors,
+            isuppz: vec![0; 2 * hamiltonian.nrows()],
         };
         let solve_ms = 1.0e3 * solve_started.elapsed().as_secs_f64();
         if projector_debug {
-            // Match Fortran `sygvr`: snapshot `hmat` immediately after `syevr`,
-            // before restoring the Cholesky diagonal and before the backtransform.
             let reduced_eigenvalues = solved.eigenvalues.slice(s![..solved.m]).to_owned();
             let reduced_vectors = solved.eigenvectors.slice(s![.., ..solved.m]).to_owned();
             super::store_last_sygvr_reduced_solution(
-                hamiltonian,
+                reduced_matrix.as_ref().expect("reduced matrix snapshot"),
                 &reduced_eigenvalues,
                 &reduced_vectors,
             );

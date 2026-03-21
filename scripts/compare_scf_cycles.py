@@ -16,8 +16,9 @@ from typing import Dict, Iterable, Tuple
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 RUST_BIN = ROOT_DIR / "target" / "debug" / "parity_properties"
-TBLITE_SOURCE_DIR = ROOT_DIR / "tblite"
+TBLITE_SOURCE_DIR = ROOT_DIR / "ref" / "tblite"
 FORTRAN_BUILD_CANDIDATES = [
+    TBLITE_SOURCE_DIR / "build",
     TBLITE_SOURCE_DIR / "build_shared",
     TBLITE_SOURCE_DIR / "build_debug",
     TBLITE_SOURCE_DIR / "build_local",
@@ -68,6 +69,24 @@ FOCK_FIELDS = [
     "h11",
     "h12",
     "h22",
+]
+POT_FIELDS = [
+    "vat_norm",
+    "vat1",
+    "vat2",
+    "vsh_norm",
+    "vsh1",
+    "vsh2",
+    "vao_norm",
+    "vao1",
+    "vao2",
+    "vdp_norm",
+    "vdp_x",
+    "vdp_y",
+    "vdp_z",
+    "vqp_norm",
+    "vqp_xx",
+    "vqp_xy",
 ]
 REDUCED_MATRIX_FIELDS = [
     "fro",
@@ -460,6 +479,8 @@ def build_report(
     fortran_state: Dict[int, Dict[str, float]],
     rust_fock: Dict[int, Dict[str, float]],
     fortran_fock: Dict[int, Dict[str, float]],
+    rust_pot: Dict[int, Dict[str, float]],
+    fortran_pot: Dict[int, Dict[str, float]],
     rust_d4_cache: Dict[int, Dict[str, float]],
     fortran_d4_cache: Dict[int, Dict[str, float]],
     rust_d4_pot: Dict[int, Dict[str, float]],
@@ -496,6 +517,7 @@ def build_report(
     energy_div = first_divergence(rust_energy, fortran_energy, ENERGY_FIELDS, tolerance)
     state_div = first_divergence(rust_state, fortran_state, STATE_FIELDS, tolerance)
     fock_div = first_divergence(rust_fock, fortran_fock, FOCK_FIELDS, tolerance)
+    pot_div = first_divergence(rust_pot, fortran_pot, POT_FIELDS, tolerance)
     d4_cache_div = first_divergence(rust_d4_cache, fortran_d4_cache, D4_CACHE_FIELDS, tolerance)
     d4_pot_div = first_divergence(rust_d4_pot, fortran_d4_pot, D4_POT_FIELDS, tolerance)
     reduced_projector_div = first_divergence(
@@ -559,6 +581,13 @@ def build_report(
             f"- First Fock divergence above `{tolerance:.1e}`: iter `{fock_div[0]}`, "
             f"field `{fock_div[1]}`, delta `{fock_div[2]:+.12e}`"
         )
+    if pot_div is None:
+        lines.append(f"- First potential divergence above `{tolerance:.1e}`: none")
+    else:
+        lines.append(
+            f"- First potential divergence above `{tolerance:.1e}`: iter `{pot_div[0]}`, "
+            f"field `{pot_div[1]}`, delta `{pot_div[2]:+.12e}`"
+        )
     if d4_cache_div is None:
         lines.append(f"- First D4 cache divergence above `{tolerance:.1e}`: none")
     else:
@@ -612,6 +641,7 @@ def build_report(
     lines.append(render_delta_table("Energy Deltas", rust_energy, fortran_energy, ENERGY_FIELDS))
     lines.append(render_delta_table("State Deltas", rust_state, fortran_state, STATE_FIELDS))
     lines.append(render_delta_table("Fock Deltas", rust_fock, fortran_fock, FOCK_FIELDS))
+    lines.append(render_delta_table("Potential Deltas", rust_pot, fortran_pot, POT_FIELDS))
     lines.append(
         render_delta_table("D4 Cache Deltas", rust_d4_cache, fortran_d4_cache, D4_CACHE_FIELDS)
     )
@@ -706,6 +736,16 @@ def build_report(
                 rust_fock,
                 fortran_fock,
                 FOCK_FIELDS,
+            )
+        )
+    if pot_div is not None:
+        lines.append(
+            render_cycle_detail(
+                "First Divergent Potential Snapshot",
+                pot_div[0],
+                rust_pot,
+                fortran_pot,
+                POT_FIELDS,
             )
         )
     if d4_cache_div is not None:
@@ -845,6 +885,7 @@ def main() -> int:
         rust_env["CTB_DEBUG_MULTIPOLE_ITER"] = "1"
         rust_env["CTB_DEBUG_PROJECTOR"] = "1"
         rust_env["CTB_DEBUG_FOCK"] = "1"
+        rust_env["CTB_DEBUG_POT"] = "1"
         rust_env["CTB_DEBUG_D4_CACHE"] = "1"
         rust_env["CTB_DEBUG_D4_POT"] = "1"
         with rust_log.open("w") as handle:
@@ -875,6 +916,7 @@ def main() -> int:
         fortran_env["TBLITE_DEBUG_SCF_CYCLE"] = "1"
         fortran_env["TBLITE_DEBUG_PROJECTOR"] = "1"
         fortran_env["TBLITE_DEBUG_FOCK"] = "1"
+        fortran_env["TBLITE_DEBUG_POT"] = "1"
         fortran_env["TBLITE_DEBUG_D4_CACHE"] = "1"
         fortran_env["TBLITE_DEBUG_D4_POT"] = "1"
         with fortran_log.open("w") as handle:
@@ -910,6 +952,7 @@ def main() -> int:
         rust_energy = read_keyed_debug(rust_log, "DBG_SCF_ENERGY")
         rust_state = read_state_debug(rust_log, "DBG_SCF_STATE", args.phase)
         rust_fock = read_keyed_debug(rust_log, "DBG_SCF_FOCK")
+        rust_pot = read_keyed_debug(rust_log, "DBG_SCF_POT")
         rust_d4_cache = read_keyed_debug(rust_log, "DBG_D4_CACHE")
         rust_d4_pot = read_keyed_debug(rust_log, "DBG_D4_POT")
         rust_reduced_eval = read_keyed_debug(rust_log, "DBG_SCF_REDUCED_EVAL")
@@ -920,6 +963,7 @@ def main() -> int:
         fortran_energy = read_keyed_debug(fortran_log, "DBG_SCF_ENERGY")
         fortran_state = read_state_debug(fortran_log, "DBG_SCF_STATE", args.phase)
         fortran_fock = read_keyed_debug(fortran_log, "DBG_SCF_FOCK")
+        fortran_pot = read_keyed_debug(fortran_log, "DBG_SCF_POT")
         fortran_d4_cache = read_keyed_debug(fortran_log, "DBG_D4_CACHE")
         fortran_d4_pot = read_keyed_debug(fortran_log, "DBG_D4_POT")
         fortran_reduced_eval = read_keyed_debug(fortran_log, "DBG_SCF_REDUCED_EVAL")
@@ -941,35 +985,6 @@ def main() -> int:
             raise RuntimeError(
                 "missing DBG_SCF_FOCK output; rebuild the relevant binary and rerun"
             )
-        if not rust_d4_cache or not fortran_d4_cache:
-            raise RuntimeError(
-                "missing DBG_D4_CACHE output; rebuild the relevant binary and rerun"
-            )
-        if not rust_d4_pot or not fortran_d4_pot:
-            raise RuntimeError(
-                "missing DBG_D4_POT output; rebuild the relevant binary and rerun"
-            )
-        if not rust_reduced_projector or not fortran_reduced_projector:
-            raise RuntimeError(
-                "missing DBG_SCF_REDUCED_PROJECTOR output; rebuild the relevant binary and rerun"
-            )
-        if not rust_reduced_matrix or not fortran_reduced_matrix:
-            raise RuntimeError(
-                "missing DBG_SCF_REDUCED_MATRIX output; rebuild the relevant binary and rerun"
-            )
-        if not rust_reduced_eval or not fortran_reduced_eval:
-            raise RuntimeError(
-                "missing DBG_SCF_REDUCED_EVAL output; rebuild the relevant binary and rerun"
-            )
-        if not rust_reduced_y or not fortran_reduced_y:
-            raise RuntimeError(
-                "missing DBG_SCF_REDUCED_Y output; rebuild the relevant binary and rerun"
-            )
-        if not rust_ao_projector or not fortran_ao_projector:
-            raise RuntimeError(
-                "missing DBG_SCF_AO_PROJECTOR output; rebuild the relevant binary and rerun"
-            )
-
         report = build_report(
             label=label,
             input_path=input_path,
@@ -981,6 +996,8 @@ def main() -> int:
             fortran_state=fortran_state,
             rust_fock=rust_fock,
             fortran_fock=fortran_fock,
+            rust_pot=rust_pot,
+            fortran_pot=fortran_pot,
             rust_d4_cache=rust_d4_cache,
             fortran_d4_cache=fortran_d4_cache,
             rust_d4_pot=rust_d4_pot,

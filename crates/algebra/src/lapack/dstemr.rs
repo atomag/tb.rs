@@ -8,8 +8,8 @@ use super::dlaev2::dlaev2;
 use super::dlanst::dlanst;
 use super::dlarra::dlarra;
 use super::dlarrc::dlarrc;
-use super::dlarre::dlarre;
 use super::dlarrd::dlarrd;
+use super::dlarre::dlarre;
 use super::dlarrr::dlarrr;
 use super::dlarrv::dlarrv;
 use super::dlasrt::dlasrt;
@@ -559,8 +559,8 @@ fn solve_general_with_vectors(
         pivmin,
         &isplit_v,
         m,
-        1,  // DOL
-        m,  // DOU
+        1, // DOL
+        m, // DOU
         MINRGP,
         rtol1,
         rtol2,

@@ -1,13 +1,17 @@
 //! LAPACK-oriented matrix operations.
 
+#[cfg(all(target_os = "macos", feature = "accelerate-eigensolver"))]
+pub(crate) mod accelerate;
 #[path = "lapack_cubecl.rs"]
 mod cubecl_backend;
-mod dlar1v;
 mod dlae2;
 mod dlaebz;
 mod dlaev2;
 mod dlaneg;
 mod dlanst;
+mod dlar1v;
+mod dlarfb;
+mod dlarft;
 mod dlarnv;
 mod dlarra;
 mod dlarrb;
@@ -17,8 +21,8 @@ mod dlarre;
 mod dlarrf;
 mod dlarrj;
 mod dlarrk;
-mod dlarrv;
 mod dlarrr;
+mod dlarrv;
 mod dlaruv;
 mod dlaset;
 mod dlasq2;
@@ -27,7 +31,13 @@ mod dlasq4;
 mod dlasq5;
 mod dlasq6;
 mod dlasrt;
+mod dlatrd;
+mod dorm2r;
+mod dormqr;
+mod dormtr;
 mod dstemr;
+mod dsytd2;
+mod dsytrd;
 mod fortran;
 mod support;
 mod syevr;
@@ -38,6 +48,7 @@ use crate::{Error, Real, Result};
 use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, ArrayViewMut2, Data};
 use std::cell::RefCell;
+use std::cmp::Ordering;
 
 /// Internal generalized-eigen solver variants.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -109,6 +120,19 @@ fn to_vector<S: Data<Elem = Real>>(values: &ndarray::ArrayBase<S, ndarray::Ix1>)
 
 pub(crate) fn to_array2(values: DMatrix<Real>) -> Array2<Real> {
     Array2::from_shape_fn(values.shape(), |(i, j)| values[(i, j)])
+}
+
+fn symmetric_upper_to_matrix(matrix: &Array2<Real>) -> DMatrix<Real> {
+    let n = matrix.nrows();
+    let mut dense = DMatrix::zeros(n, n);
+    for col in 0..n {
+        for row in 0..=col {
+            let value = matrix[[row, col]];
+            dense[(row, col)] = value;
+            dense[(col, row)] = value;
+        }
+    }
+    dense
 }
 
 fn to_array1(values: DVector<Real>) -> Array1<Real> {
@@ -309,10 +333,7 @@ pub fn eigenvalues_eigenvectors(matrix: &Array2<Real>) -> Result<(Array1<Real>, 
         ));
     }
 
-    let mut workspace = syevr::SyevrWorkspace::new(matrix.nrows())?;
-    let solved = syevr::solve_all_eigenpairs_upper(matrix, dlamch_safe_min(), &mut workspace)?;
-    let eigenvalues = solved.eigenvalues;
-    Ok((eigenvalues, solved.eigenvectors))
+    symmetric_eigenpairs_upper(matrix)
 }
 
 /// Compute matrix inverse.
@@ -340,6 +361,49 @@ pub(crate) fn symmetric_from_upper(matrix: &Array2<Real>) -> Array2<Real> {
         }
     }
     out
+}
+
+pub(crate) fn symmetric_eigenpairs_upper_pure_rust(
+    matrix: &Array2<Real>,
+) -> Result<(Array1<Real>, Array2<Real>)> {
+    if matrix.nrows() != matrix.ncols() {
+        return Err(Error::InvalidInput(
+            "symmetric_eigenpairs_upper: matrix must be square".to_string(),
+        ));
+    }
+
+    let dense = symmetric_upper_to_matrix(matrix);
+    let solved = nalgebra::SymmetricEigen::new(dense);
+    let n = matrix.nrows();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&lhs, &rhs| {
+        solved.eigenvalues[lhs]
+            .partial_cmp(&solved.eigenvalues[rhs])
+            .unwrap_or(Ordering::Equal)
+    });
+
+    let mut eigenvalues = Array1::zeros(n);
+    let mut eigenvectors = Array2::zeros((n, n));
+    for (new_col, &old_col) in order.iter().enumerate() {
+        eigenvalues[new_col] = solved.eigenvalues[old_col];
+        for row in 0..n {
+            eigenvectors[[row, new_col]] = solved.eigenvectors[(row, old_col)];
+        }
+    }
+
+    Ok((eigenvalues, eigenvectors))
+}
+
+pub(crate) fn symmetric_eigenpairs_upper(
+    matrix: &Array2<Real>,
+) -> Result<(Array1<Real>, Array2<Real>)> {
+    #[cfg(all(target_os = "macos", feature = "accelerate-eigensolver"))]
+    {
+        return accelerate::symmetric_eigenpairs_upper_accelerate(matrix);
+    }
+
+    #[allow(unreachable_code)]
+    symmetric_eigenpairs_upper_pure_rust(matrix)
 }
 
 pub(crate) fn copy_symmetric_from_upper_into(source: &Array2<Real>, target: &mut Array2<Real>) {
@@ -670,9 +734,9 @@ pub(crate) fn reduce_generalized_to_standard_in_place(
 ) -> Result<()> {
     solve_right_upper_triangular_in_place(hamiltonian.view_mut(), overlap_cholesky_upper, false)?;
     solve_left_triangular_in_place(overlap_cholesky_upper, hamiltonian.view_mut(), true, true)?;
-    for j in 0..hamiltonian.ncols() {
-        for i in (j + 1)..hamiltonian.nrows() {
-            hamiltonian[[i, j]] = hamiltonian[[j, i]];
+    for col in 0..hamiltonian.ncols() {
+        for row in (col + 1)..hamiltonian.nrows() {
+            hamiltonian[[row, col]] = hamiltonian[[col, row]];
         }
     }
     Ok(())
@@ -870,6 +934,76 @@ pub fn generalized_eigenvalues(
 mod tests {
     use super::*;
     use ndarray::array;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    struct CountingAllocator;
+
+    thread_local! {
+        static ALLOCATION_COUNT: Cell<usize> = const { Cell::new(0) };
+        static TRACK_ALLOCATIONS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[global_allocator]
+    static TEST_ALLOCATOR: CountingAllocator = CountingAllocator;
+
+    unsafe impl GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let ptr = unsafe { System.alloc(layout) };
+            if !ptr.is_null() {
+                TRACK_ALLOCATIONS.with(|enabled| {
+                    if enabled.get() {
+                        ALLOCATION_COUNT.with(|count| count.set(count.get() + 1));
+                    }
+                });
+            }
+            ptr
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            let ptr = unsafe { System.alloc_zeroed(layout) };
+            if !ptr.is_null() {
+                TRACK_ALLOCATIONS.with(|enabled| {
+                    if enabled.get() {
+                        ALLOCATION_COUNT.with(|count| count.set(count.get() + 1));
+                    }
+                });
+            }
+            ptr
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
+            if !new_ptr.is_null() && new_ptr != ptr {
+                TRACK_ALLOCATIONS.with(|enabled| {
+                    if enabled.get() {
+                        ALLOCATION_COUNT.with(|count| count.set(count.get() + 1));
+                    }
+                });
+            }
+            new_ptr
+        }
+    }
+
+    fn count_allocations<F, R>(f: F) -> (usize, R)
+    where
+        F: FnOnce() -> R,
+    {
+        ALLOCATION_COUNT.with(|count| count.set(0));
+        TRACK_ALLOCATIONS.with(|enabled| enabled.set(true));
+        let result = f();
+        TRACK_ALLOCATIONS.with(|enabled| enabled.set(false));
+        let allocations = ALLOCATION_COUNT.with(|count| {
+            let value = count.get();
+            count.set(0);
+            value
+        });
+        (allocations, result)
+    }
 
     #[test]
     fn test_eigenvalues_eigenvectors() {
@@ -1057,6 +1191,22 @@ mod tests {
     }
 
     #[test]
+    fn test_reduce_generalized_to_standard_in_place_does_not_allocate() {
+        let mut h = array![[1.2, 0.3, -0.2], [0.3, 2.1, 0.4], [-0.2, 0.4, 1.8]];
+        let mut s = array![[1.5, 0.2, -0.1], [0.2, 1.1, 0.15], [-0.1, 0.15, 1.4]];
+        cholesky_upper_in_place(&mut s).unwrap();
+
+        let (allocations, ()) = count_allocations(|| {
+            reduce_generalized_to_standard_in_place(&mut h, &s).unwrap();
+        });
+
+        assert_eq!(
+            allocations, 0,
+            "reduce_generalized_to_standard_in_place should not allocate a dense temporary"
+        );
+    }
+
+    #[test]
     fn test_explicit_generalized_algorithms_match() {
         let h = array![[1.0, 0.5], [0.5, 2.0]];
         let s = array![[1.0, 0.2], [0.2, 1.0]];
@@ -1073,5 +1223,88 @@ mod tests {
                 assert!((vecs_vr[[i, j]].abs() - vecs_vd[[i, j]].abs()).abs() < 1e-10);
             }
         }
+    }
+
+    #[test]
+    fn test_standard_eigensolver_has_small_residual_on_reduced_generalized_case() {
+        let n = 12usize;
+        let mut h = Array2::zeros((n, n));
+        let mut s = Array2::zeros((n, n));
+
+        for i in 0..n {
+            for j in i..n {
+                let hval = if i == j {
+                    5.0 + 0.23 * i as Real
+                } else {
+                    (((i + 1) * (j + 2)) as Real).sin() * 0.07
+                        + (((i + j + 4) as Real) * 0.13).cos() * 0.03
+                };
+                h[[i, j]] = hval;
+                h[[j, i]] = hval;
+
+                let sval = if i == j {
+                    1.5 + 0.04 * i as Real
+                } else {
+                    (((i + 3) * (j + 1)) as Real).cos() * 0.01
+                };
+                s[[i, j]] = sval;
+                s[[j, i]] = sval;
+            }
+        }
+
+        let mut u = s.clone();
+        cholesky_upper_in_place(&mut u).unwrap();
+        let reduced = reduce_generalized_to_standard(&h, &u).unwrap();
+        let (evals, vecs) = eigenvalues_eigenvectors(&reduced).unwrap();
+        let lambda = Array2::from_diag(&evals);
+        let residual = reduced.dot(&vecs) - vecs.dot(&lambda);
+        let residual_norm = residual.iter().map(|v| v * v).sum::<Real>().sqrt();
+        let reduced_norm = reduced.iter().map(|v| v * v).sum::<Real>().sqrt();
+        let rel_residual = residual_norm / reduced_norm.max(1.0);
+
+        assert!(
+            rel_residual < 1.0e-8,
+            "standard eigensolver residual too large: {rel_residual:.3e}"
+        );
+    }
+
+    #[test]
+    fn test_generalized_sygvr_residual_stays_small_on_dense_spd_case() {
+        let n = 12usize;
+        let mut h = Array2::zeros((n, n));
+        let mut s = Array2::zeros((n, n));
+
+        for i in 0..n {
+            for j in i..n {
+                let hval = if i == j {
+                    5.0 + 0.23 * i as Real
+                } else {
+                    (((i + 1) * (j + 2)) as Real).sin() * 0.07
+                        + (((i + j + 4) as Real) * 0.13).cos() * 0.03
+                };
+                h[[i, j]] = hval;
+                h[[j, i]] = hval;
+
+                let sval = if i == j {
+                    1.5 + 0.04 * i as Real
+                } else {
+                    (((i + 3) * (j + 1)) as Real).cos() * 0.01
+                };
+                s[[i, j]] = sval;
+                s[[j, i]] = sval;
+            }
+        }
+
+        let (evals, vecs) = solve_generalized_eigenvalue_sygvr(&h, &s).unwrap();
+        let lambda = Array2::from_diag(&evals);
+        let residual = h.dot(&vecs) - s.dot(&vecs.dot(&lambda));
+        let residual_norm = residual.iter().map(|v| v * v).sum::<Real>().sqrt();
+        let h_norm = h.iter().map(|v| v * v).sum::<Real>().sqrt();
+        let rel_residual = residual_norm / h_norm.max(1.0);
+
+        assert!(
+            rel_residual < 1.0e-8,
+            "generalized sygvr residual too large: {rel_residual:.3e}"
+        );
     }
 }

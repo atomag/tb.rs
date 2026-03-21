@@ -158,10 +158,8 @@ pub(crate) fn dlarrf(
                 }
             }
 
-            let dorrr1 = (clwdth < mingap / 128.0)
-                && (max1.min(max2) < fail2)
-                && !sawnan1
-                && !sawnan2;
+            let dorrr1 =
+                (clwdth < mingap / 128.0) && (max1.min(max2) < fail2) && !sawnan1 && !sawnan2;
             let tryrrr1 = true;
 
             if tryrrr1 && dorrr1 {
@@ -172,8 +170,7 @@ pub(crate) fn dlarrf(
                     let mut oldp = ONE;
                     for i in (1..n).rev() {
                         if prod <= eps {
-                            prod = ((dplus[i] * work[n + i])
-                                / (dplus[i - 1] * work[n + i - 1]))
+                            prod = ((dplus[i] * work[n + i]) / (dplus[i - 1] * work[n + i - 1]))
                                 * oldp;
                         } else {
                             prod *= work[n + i - 1].abs();

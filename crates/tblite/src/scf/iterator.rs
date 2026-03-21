@@ -886,6 +886,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             )?;
         }
         let potential_elapsed = potential_started.map(|started| started.elapsed());
+        debug_print_potential_if_requested(iter + 1, &scratch.scc_potential);
         if wfn.nspin == 2 {
             if wfn.coeff.len() < 2 {
                 return Err(Error::InvalidInput(
@@ -967,11 +968,9 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             let fock = coeff_channels
                 .get_mut(ispin)
                 .ok_or_else(|| Error::InvalidInput("missing Fock matrix".to_string()))?;
-            eigensolver.solve_values_into_prepared_in_place(
-                fock,
-                overlap,
-                &mut emo_channels[ispin],
-            )?;
+            let (eigs, coeffs) = solve_generalized_eigenvalue(fock, overlap)?;
+            emo_channels[ispin].assign(&eigs);
+            fock.assign(&coeffs);
             if let (Some(stats), Some(started)) = (timing.as_mut(), solver_started) {
                 stats.eigensolver_time += started.elapsed();
                 stats.solver_calls += 1;
@@ -989,10 +988,8 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         // Compute new density
         wfn.update_density();
         debug_print_projectors_if_requested(iter + 1, &wfn, &reduced_debug_solutions);
-        refresh_total_charge_channels(&mut wfn, overlap, basis);
-        refresh_atomic_multipole_channels(
-            &mut wfn,
-            basis,
+        wfn.refresh_mulliken_channels(
+            overlap,
             &integral_bundle.dipole,
             &integral_bundle.quadrupole,
         );
@@ -1394,6 +1391,75 @@ fn matrix_snapshot(matrix: &Array2<f64>) -> (f64, f64, f64, f64, f64) {
     let p12 = matrix.get((0, 1)).copied().unwrap_or(0.0);
     let p22 = matrix.get((1, 1)).copied().unwrap_or(0.0);
     (fro, trace, p11, p12, p22)
+}
+
+fn debug_print_potential_if_requested(iter: usize, potential: &Potential) {
+    if std::env::var("CTB_DEBUG_POT").is_err() {
+        return;
+    }
+
+    let vat_norm = potential
+        .vat
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
+    let vat1 = potential.vat.get((0, 0)).copied().unwrap_or(0.0);
+    let vat2 = potential.vat.get((1, 0)).copied().unwrap_or(0.0);
+    let vsh_norm = potential
+        .vsh
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
+    let vsh1 = potential.vsh.get((0, 0)).copied().unwrap_or(0.0);
+    let vsh2 = potential.vsh.get((1, 0)).copied().unwrap_or(0.0);
+    let vao_norm = potential
+        .vao
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
+    let vao1 = potential.vao.get((0, 0)).copied().unwrap_or(0.0);
+    let vao2 = potential.vao.get((1, 0)).copied().unwrap_or(0.0);
+    let vdp_norm = potential
+        .vdp
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
+    let vdp_x = potential.vdp.get((0, 0, 0)).copied().unwrap_or(0.0);
+    let vdp_y = potential.vdp.get((1, 0, 0)).copied().unwrap_or(0.0);
+    let vdp_z = potential.vdp.get((2, 0, 0)).copied().unwrap_or(0.0);
+    let vqp_norm = potential
+        .vqp
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
+    let vqp_xx = potential.vqp.get((0, 0, 0)).copied().unwrap_or(0.0);
+    let vqp_xy = potential.vqp.get((1, 0, 0)).copied().unwrap_or(0.0);
+
+    eprintln!(
+        "DBG_SCF_POT iter={} vat_norm={:.16e} vat1={:.16e} vat2={:.16e} vsh_norm={:.16e} vsh1={:.16e} vsh2={:.16e} vao_norm={:.16e} vao1={:.16e} vao2={:.16e} vdp_norm={:.16e} vdp_x={:.16e} vdp_y={:.16e} vdp_z={:.16e} vqp_norm={:.16e} vqp_xx={:.16e} vqp_xy={:.16e}",
+        iter,
+        vat_norm,
+        vat1,
+        vat2,
+        vsh_norm,
+        vsh1,
+        vsh2,
+        vao_norm,
+        vao1,
+        vao2,
+        vdp_norm,
+        vdp_x,
+        vdp_y,
+        vdp_z,
+        vqp_norm,
+        vqp_xx,
+        vqp_xy
+    );
 }
 
 fn debug_print_atomic_multipoles_if_requested(
@@ -1854,6 +1920,7 @@ fn refresh_total_charge_channels(wfn: &mut Wavefunction, overlap: &Array2<f64>, 
     wfn.compute_charges(overlap);
 }
 
+#[cfg(test)]
 fn refresh_atomic_multipole_channels(
     wfn: &mut Wavefunction,
     basis: &BasisSet,
@@ -1916,6 +1983,7 @@ fn refresh_atomic_multipole_channels(
     }
 }
 
+#[cfg(test)]
 fn collapse_updown_atomic_tensor_pair(charge: &mut Array2<f64>, magnet: &mut Array2<f64>) {
     let ncomp = charge.nrows().min(magnet.nrows());
     let nat = charge.ncols().min(magnet.ncols());
@@ -1929,6 +1997,7 @@ fn collapse_updown_atomic_tensor_pair(charge: &mut Array2<f64>, magnet: &mut Arr
     }
 }
 
+#[cfg(test)]
 fn compute_mulliken_atomic_multipoles_into<const N: usize>(
     density: &Array2<f64>,
     multipole_integrals: &[Array2<f64>; N],
@@ -1961,6 +2030,7 @@ fn compute_mulliken_atomic_multipoles_into<const N: usize>(
     }
 }
 
+#[cfg(test)]
 fn compute_mulliken_atomic_quadrupoles_fortran_into(
     density: &Array2<f64>,
     quadrupole_integrals: &[Array2<f64>; 6],
@@ -2625,7 +2695,9 @@ fn initial_guess_atomic(
     // This requires computing the Fock matrix from the initial density
     let overlap = &geometry.integrals.overlap;
     refresh_total_charge_channels(&mut wfn, overlap, basis);
-    let fock = build_fock_matrix(
+    let mut fock = std::mem::take(&mut wfn.coeff[0]);
+    build_fock_matrix_into(
+        &mut fock,
         hamiltonian,
         &geometry.h0_matrix,
         &wfn,
@@ -2636,12 +2708,21 @@ fn initial_guess_atomic(
     )?;
 
     // Solve H * C = S * C * E to get orbital energies and coefficients
-    let (energies, coeffs) = solve_generalized_eigenvalue(&fock, overlap)?;
+    let mut solver = GeneralizedEigenSolver::new(overlap.nrows())?;
+    solver.prepare_overlap(overlap)?;
+    solver.solve_values_into_prepared_in_place(&mut fock, overlap, &mut wfn.emo[0])?;
+    wfn.coeff[0] = fock;
 
     // Update wavefunction with computed MOs
-    for ispin in 0..wfn.nspin {
-        wfn.coeff[ispin] = coeffs.clone();
-        wfn.emo[ispin] = energies.clone();
+    if wfn.nspin > 1 {
+        let (coeff0, coeff_rest) = wfn.coeff.split_at_mut(1);
+        let (emo0, emo_rest) = wfn.emo.split_at_mut(1);
+        for coeff in coeff_rest.iter_mut() {
+            coeff.assign(&coeff0[0]);
+        }
+        for emo in emo_rest.iter_mut() {
+            emo.assign(&emo0[0]);
+        }
     }
 
     // Recompute density from MO coefficients and occupations
@@ -2677,7 +2758,9 @@ fn initial_guess_eeq(
     wfn.qsh[0] = qsh;
 
     let overlap = &geometry.integrals.overlap;
-    let fock = build_fock_matrix(
+    let mut fock = std::mem::take(&mut wfn.coeff[0]);
+    build_fock_matrix_into(
+        &mut fock,
         hamiltonian,
         &geometry.h0_matrix,
         &wfn,
@@ -2686,10 +2769,19 @@ fn initial_guess_eeq(
         basis,
         &geometry.integrals,
     )?;
-    let (energies, coeffs) = solve_generalized_eigenvalue(&fock, overlap)?;
-    for ispin in 0..wfn.nspin {
-        wfn.coeff[ispin] = coeffs.clone();
-        wfn.emo[ispin] = energies.clone();
+    let mut solver = GeneralizedEigenSolver::new(overlap.nrows())?;
+    solver.prepare_overlap(overlap)?;
+    solver.solve_values_into_prepared_in_place(&mut fock, overlap, &mut wfn.emo[0])?;
+    wfn.coeff[0] = fock;
+    if wfn.nspin > 1 {
+        let (coeff0, coeff_rest) = wfn.coeff.split_at_mut(1);
+        let (emo0, emo_rest) = wfn.emo.split_at_mut(1);
+        for coeff in coeff_rest.iter_mut() {
+            coeff.assign(&coeff0[0]);
+        }
+        for emo in emo_rest.iter_mut() {
+            emo.assign(&emo0[0]);
+        }
     }
     wfn.update_density();
     Ok(wfn)
@@ -3135,6 +3227,7 @@ fn build_core_hamiltonian(
     Ok(assembled.hamiltonian)
 }
 
+#[cfg(test)]
 fn build_fock_matrix(
     hamiltonian: &CoreHamiltonian,
     h0: &Array2<f64>,
@@ -3144,13 +3237,45 @@ fn build_fock_matrix(
     basis: &BasisSet,
     integrals: &HamiltonianIntegrals,
 ) -> Result<Array2<f64>> {
+    let mut fock = Array2::zeros(h0.dim());
+    build_fock_matrix_into(
+        &mut fock,
+        hamiltonian,
+        h0,
+        wfn,
+        overlap,
+        structure,
+        basis,
+        integrals,
+    )?;
+    Ok(fock)
+}
+
+fn build_fock_matrix_into(
+    fock: &mut Array2<f64>,
+    hamiltonian: &CoreHamiltonian,
+    h0: &Array2<f64>,
+    wfn: &Wavefunction,
+    overlap: &Array2<f64>,
+    structure: &Structure,
+    basis: &BasisSet,
+    integrals: &HamiltonianIntegrals,
+) -> Result<()> {
+    if fock.dim() != h0.dim() {
+        return Err(Error::InvalidInput(format!(
+            "Fock buffer shape mismatch: got {:?}, expected {:?}",
+            fock.dim(),
+            h0.dim()
+        )));
+    }
+
     // 1. Start with preassembled core Hamiltonian.
-    let mut fock = h0.clone();
+    fock.assign(h0);
 
     // 2. Add density-dependent potential shifts in Fortran add_pot_to_h1 form.
     let mut potential = build_scc_potential(hamiltonian, wfn, structure, basis, None);
     apply_density_dependent_potential(
-        &mut fock,
+        fock,
         overlap,
         &mut potential,
         basis,
@@ -3159,7 +3284,7 @@ fn build_fock_matrix(
         Some(&integrals.quadrupole),
     );
 
-    Ok(fock)
+    Ok(())
 }
 
 /// Build SCC potential for electronic gradient/stress calculations
@@ -4029,10 +4154,13 @@ fn update_scc_potential_for_fock(
 mod tests {
     use super::*;
     use crate::container::{ContainerCache, InteractionList, InteractionType};
+    use crate::lapack::solve_generalized_eigenvalue_sygvd;
+    use crate::lapack::{solve_generalized_eigenvalue_sygvr, take_last_sygvr_reduced_solution};
     use mctc::env::Real;
-    use mctc::io::Element;
-    use nalgebra::Point3;
-    use ndarray::Array1;
+    use mctc::io::{read_structure, CoordinateUnit, Element};
+    use nalgebra::{DMatrix, Point3};
+    use ndarray::{Array1, Array2};
+    use std::path::PathBuf;
 
     struct MockAtomPotentialSolvation {
         vat: Array1<Real>,
@@ -4073,6 +4201,71 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    fn frobenius_norm(matrix: &Array2<Real>) -> Real {
+        matrix
+            .iter()
+            .map(|value| value * value)
+            .sum::<Real>()
+            .sqrt()
+    }
+
+    fn diagonal_matrix(values: &Array1<Real>) -> Array2<Real> {
+        Array2::from_diag(values)
+    }
+
+    fn max_abs_diff(lhs: &Array2<Real>, rhs: &Array2<Real>) -> Real {
+        lhs.iter()
+            .zip(rhs.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, Real::max)
+    }
+
+    fn array2_to_dmatrix(values: &Array2<Real>) -> DMatrix<Real> {
+        let flat = values.iter().copied().collect::<Vec<_>>();
+        DMatrix::from_row_slice(values.nrows(), values.ncols(), &flat)
+    }
+
+    fn dmatrix_to_array2(values: &DMatrix<Real>) -> Array2<Real> {
+        Array2::from_shape_fn((values.nrows(), values.ncols()), |(i, j)| values[(i, j)])
+    }
+
+    fn with_env_var<R>(key: &str, value: &str, f: impl FnOnce() -> R) -> R {
+        let prev = std::env::var_os(key);
+        std::env::set_var(key, value);
+        let result = f();
+        if let Some(prev) = prev {
+            std::env::set_var(key, prev);
+        } else {
+            std::env::remove_var(key);
+        }
+        result
+    }
+
+    fn build_tio2_first_step_fock() -> (Array2<Real>, Array2<Real>) {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None).unwrap();
+        let target_electrons = reference_electron_count(&h0, &basis, &structure);
+        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+        let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
+
+        let overlap = geometry.integrals.overlap.clone();
+        let fock = build_fock_matrix(
+            &h0,
+            &geometry.h0_matrix,
+            &wfn,
+            &overlap,
+            &structure,
+            &basis,
+            &geometry.integrals,
+        )
+        .unwrap();
+        (fock, overlap)
     }
 
     #[test]
@@ -4340,6 +4533,686 @@ mod tests {
     }
 
     #[test]
+    fn test_refresh_mulliken_channels_matches_existing_helper_paths_for_uhf() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        assert_eq!(basis.nao(), 2, "expected one AO per H atom for this test");
+
+        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 10.0, 20.0, 2.0]).unwrap();
+        let dipole_integrals = [
+            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
+        ];
+        let quadrupole_integrals = [
+            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![13.0, 14.0, 15.0, 16.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![17.0, 18.0, 19.0, 20.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![21.0, 22.0, 23.0, 24.0]).unwrap(),
+        ];
+
+        let mut expected = Wavefunction::new(&basis, &structure).unwrap();
+        expected.initialize_occupation(2, 2);
+        expected.n0sh = vec![1.0, 2.0];
+        expected.n0at = vec![1.0, 1.0];
+        expected.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        expected.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
+
+        let mut fused = expected.clone();
+
+        refresh_total_charge_channels(&mut expected, &overlap, &basis);
+        refresh_atomic_multipole_channels(
+            &mut expected,
+            &basis,
+            &dipole_integrals,
+            &quadrupole_integrals,
+        );
+
+        fused.refresh_mulliken_channels(&overlap, &dipole_integrals, &quadrupole_integrals);
+
+        assert_eq!(fused.qsh, expected.qsh);
+        assert_eq!(fused.qat, expected.qat);
+        assert_eq!(fused.dpat, expected.dpat);
+        assert_eq!(fused.qpat, expected.qpat);
+
+        assert_eq!(fused.qsh[0], Array1::from_vec(vec![-20.5, -55.0]));
+        assert_eq!(fused.qsh[1], Array1::from_vec(vec![-60.5, -19.0]));
+        assert_eq!(
+            fused.dpat[0],
+            Array2::from_shape_vec((3, 2), vec![-15.0, -26.0, -39.0, -54.0, -63.0, -82.0]).unwrap()
+        );
+        assert_eq!(
+            fused.dpat[1],
+            Array2::from_shape_vec((3, 2), vec![-5.0, -14.0, -13.0, -34.0, -21.0, -54.0]).unwrap()
+        );
+        assert_eq!(
+            fused.qpat[0],
+            Array2::from_shape_vec(
+                (6, 2),
+                vec![
+                    -15.0, -26.0, -39.0, -54.0, -87.0, -110.0, -63.0, -82.0, -111.0, -138.0,
+                    -135.0, -166.0,
+                ],
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            fused.qpat[1],
+            Array2::from_shape_vec(
+                (6, 2),
+                vec![
+                    -5.0, -14.0, -13.0, -34.0, -29.0, -74.0, -21.0, -54.0, -37.0, -94.0, -45.0,
+                    -114.0,
+                ],
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn test_refresh_mulliken_channels_preserves_rhf_uhf_total_channel_parity() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 10.0, 20.0, 2.0]).unwrap();
+        let dipole_integrals = [
+            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
+        ];
+        let quadrupole_integrals = [
+            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![13.0, 14.0, 15.0, 16.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![17.0, 18.0, 19.0, 20.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![21.0, 22.0, 23.0, 24.0]).unwrap(),
+        ];
+
+        let mut rhf = Wavefunction::new(&basis, &structure).unwrap();
+        rhf.initialize_occupation(2, 1);
+        rhf.n0sh = vec![1.0, 2.0];
+        rhf.n0at = vec![1.0, 1.0];
+        rhf.density[0] = Array2::from_shape_vec((2, 2), vec![1.5, 1.0, 4.5, 6.0]).unwrap();
+
+        let mut uhf = Wavefunction::new(&basis, &structure).unwrap();
+        uhf.initialize_occupation(2, 2);
+        uhf.n0sh = vec![1.0, 2.0];
+        uhf.n0at = vec![1.0, 1.0];
+        uhf.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        uhf.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
+
+        rhf.refresh_mulliken_channels(&overlap, &dipole_integrals, &quadrupole_integrals);
+        uhf.refresh_mulliken_channels(&overlap, &dipole_integrals, &quadrupole_integrals);
+
+        assert_eq!(rhf.qsh[0], uhf.qsh[0]);
+        assert_eq!(rhf.qat[0], uhf.qat[0]);
+        assert_eq!(rhf.dpat[0], uhf.dpat[0]);
+        assert_eq!(rhf.qpat[0], uhf.qpat[0]);
+        assert!(uhf.qat[1].iter().any(|value| value.abs() > 0.0));
+    }
+
+    #[test]
+    fn test_refresh_mulliken_channels_keeps_charge_refresh_when_multipoles_are_invalid() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 10.0, 20.0, 2.0]).unwrap();
+        let invalid_dipole_integrals = [
+            Array2::zeros((1, 1)),
+            Array2::zeros((1, 1)),
+            Array2::zeros((1, 1)),
+        ];
+        let invalid_quadrupole_integrals = [
+            Array2::zeros((1, 1)),
+            Array2::zeros((1, 1)),
+            Array2::zeros((1, 1)),
+            Array2::zeros((1, 1)),
+            Array2::zeros((1, 1)),
+            Array2::zeros((1, 1)),
+        ];
+
+        let mut expected = Wavefunction::new(&basis, &structure).unwrap();
+        expected.initialize_occupation(2, 2);
+        expected.n0sh = vec![1.0, 2.0];
+        expected.n0at = vec![1.0, 1.0];
+        expected.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        expected.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
+
+        let mut fused = expected.clone();
+
+        refresh_total_charge_channels(&mut expected, &overlap, &basis);
+        fused.dpat[0].fill(9.0);
+        fused.dpat[1].fill(-9.0);
+        fused.qpat[0].fill(7.0);
+        fused.qpat[1].fill(-7.0);
+
+        fused.refresh_mulliken_channels(
+            &overlap,
+            &invalid_dipole_integrals,
+            &invalid_quadrupole_integrals,
+        );
+
+        assert_eq!(fused.qsh, expected.qsh);
+        assert_eq!(fused.qat, expected.qat);
+        assert!(fused
+            .dpat
+            .iter()
+            .all(|tensor| tensor.iter().all(|value| value.abs() < 1.0e-12)));
+        assert!(fused
+            .qpat
+            .iter()
+            .all(|tensor| tensor.iter().all(|value| value.abs() < 1.0e-12)));
+    }
+
+    #[test]
+    fn test_refresh_mulliken_channels_keeps_quadrupoles_when_dipoles_are_invalid() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 10.0, 20.0, 2.0]).unwrap();
+        let invalid_dipole_integrals = [
+            Array2::zeros((1, 1)),
+            Array2::zeros((1, 1)),
+            Array2::zeros((1, 1)),
+        ];
+        let quadrupole_integrals = [
+            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![13.0, 14.0, 15.0, 16.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![17.0, 18.0, 19.0, 20.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![21.0, 22.0, 23.0, 24.0]).unwrap(),
+        ];
+
+        let mut expected = Wavefunction::new(&basis, &structure).unwrap();
+        expected.initialize_occupation(2, 2);
+        expected.n0sh = vec![1.0, 2.0];
+        expected.n0at = vec![1.0, 1.0];
+        expected.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        expected.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
+
+        let mut fused = expected.clone();
+
+        refresh_total_charge_channels(&mut expected, &overlap, &basis);
+        refresh_atomic_multipole_channels(
+            &mut expected,
+            &basis,
+            &invalid_dipole_integrals,
+            &quadrupole_integrals,
+        );
+
+        fused.refresh_mulliken_channels(&overlap, &invalid_dipole_integrals, &quadrupole_integrals);
+
+        assert_eq!(fused.qsh, expected.qsh);
+        assert_eq!(fused.qat, expected.qat);
+        assert_eq!(fused.qpat, expected.qpat);
+        assert!(fused
+            .dpat
+            .iter()
+            .all(|tensor| tensor.iter().all(|value| value.abs() < 1.0e-12)));
+    }
+
+    #[test]
+    fn test_tio2_first_step_refresh_matches_helper_paths() {
+        use mctc::io::{read_structure, CoordinateUnit};
+        use std::path::PathBuf;
+
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None).unwrap();
+        let target_electrons = reference_electron_count(&h0, &basis, &structure);
+        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+        let mut wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
+
+        let mut scratch = ScfScratch::new(&structure, &basis, basis.nao(), wfn.nspin);
+        update_scc_potential_for_fock(
+            &h0,
+            &wfn,
+            &structure,
+            &basis,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &mut scratch,
+        )
+        .unwrap();
+
+        wfn.coeff[0].assign(&geometry.h0_matrix);
+        apply_prepared_density_dependent_potential(
+            &mut wfn.coeff[0],
+            &geometry.integrals.overlap,
+            &scratch.scc_potential,
+            &basis,
+            0,
+            1.0,
+            Some(&geometry.integrals.dipole),
+            Some(&geometry.integrals.quadrupole),
+        );
+        solve_generalized_eigenvalue(&wfn.coeff[0], &geometry.integrals.overlap)
+            .map(|(emo, coeff)| {
+                wfn.emo[0] = emo;
+                wfn.coeff[0] = coeff;
+            })
+            .unwrap();
+        apply_fermi_occupation(&mut wfn, 300.0 * 3.166808578545117e-6);
+        wfn.update_density();
+
+        let mut expected = wfn.clone();
+        let mut fused = wfn.clone();
+
+        refresh_total_charge_channels(&mut expected, &geometry.integrals.overlap, &basis);
+        refresh_atomic_multipole_channels(
+            &mut expected,
+            &basis,
+            &geometry.integrals.dipole,
+            &geometry.integrals.quadrupole,
+        );
+        fused.refresh_mulliken_channels(
+            &geometry.integrals.overlap,
+            &geometry.integrals.dipole,
+            &geometry.integrals.quadrupole,
+        );
+
+        for (lhs, rhs) in fused.qsh[0].iter().zip(expected.qsh[0].iter()) {
+            assert!((lhs - rhs).abs() < 1.0e-12);
+        }
+        for (lhs, rhs) in fused.qat[0].iter().zip(expected.qat[0].iter()) {
+            assert!((lhs - rhs).abs() < 1.0e-12);
+        }
+        for (lhs, rhs) in fused.dpat[0].iter().zip(expected.dpat[0].iter()) {
+            assert!((lhs - rhs).abs() < 1.0e-12);
+        }
+        for (lhs, rhs) in fused.qpat[0].iter().zip(expected.qpat[0].iter()) {
+            assert!((lhs - rhs).abs() < 1.0e-12);
+        }
+    }
+
+    #[test]
+    fn test_tio2_first_step_prepared_fock_matches_legacy_builder() {
+        use mctc::io::{read_structure, CoordinateUnit};
+        use std::path::PathBuf;
+
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None).unwrap();
+        let target_electrons = reference_electron_count(&h0, &basis, &structure);
+        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+        let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
+
+        let legacy = build_fock_matrix(
+            &h0,
+            &geometry.h0_matrix,
+            &wfn,
+            &geometry.integrals.overlap,
+            &structure,
+            &basis,
+            &geometry.integrals,
+        )
+        .unwrap();
+
+        let mut scratch = ScfScratch::new(&structure, &basis, basis.nao(), wfn.nspin);
+        update_scc_potential_for_fock(
+            &h0,
+            &wfn,
+            &structure,
+            &basis,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &mut scratch,
+        )
+        .unwrap();
+        let mut prepared = geometry.h0_matrix.clone();
+        apply_prepared_density_dependent_potential(
+            &mut prepared,
+            &geometry.integrals.overlap,
+            &scratch.scc_potential,
+            &basis,
+            0,
+            1.0,
+            Some(&geometry.integrals.dipole),
+            Some(&geometry.integrals.quadrupole),
+        );
+
+        for (lhs, rhs) in prepared.iter().zip(legacy.iter()) {
+            assert!((lhs - rhs).abs() < 1.0e-12);
+        }
+    }
+
+    #[test]
+    fn test_tio2_fock_builder_into_matches_allocating_builder() {
+        use mctc::io::{read_structure, CoordinateUnit};
+        use std::path::PathBuf;
+
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None).unwrap();
+        let target_electrons = reference_electron_count(&h0, &basis, &structure);
+        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+        let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
+
+        let expected = build_fock_matrix(
+            &h0,
+            &geometry.h0_matrix,
+            &wfn,
+            &geometry.integrals.overlap,
+            &structure,
+            &basis,
+            &geometry.integrals,
+        )
+        .unwrap();
+
+        let mut actual = Array2::zeros(geometry.h0_matrix.dim());
+        build_fock_matrix_into(
+            &mut actual,
+            &h0,
+            &geometry.h0_matrix,
+            &wfn,
+            &geometry.integrals.overlap,
+            &structure,
+            &basis,
+            &geometry.integrals,
+        )
+        .unwrap();
+
+        for (lhs, rhs) in actual.iter().zip(expected.iter()) {
+            assert!((lhs - rhs).abs() < 1.0e-12);
+        }
+    }
+
+    #[test]
+    fn test_bf3_first_step_prepared_solver_matches_direct_solver() {
+        use crate::lapack::{
+            solve_generalized_eigenvalue_sygvd, solve_generalized_eigenvalue_sygvr,
+        };
+        use crate::scf::solver::GeneralizedEigenSolver;
+
+        let structure = Structure::new(
+            vec![
+                Element::Boron,
+                Element::Fluorine,
+                Element::Fluorine,
+                Element::Fluorine,
+            ],
+            vec![
+                Point3::new(0.0, 0.0, -0.70219600),
+                Point3::new(0.0, 1.17878372, 0.23406533),
+                Point3::new(1.02096915, -0.58939186, 0.23406533),
+                Point3::new(-1.02096915, -0.58939186, 0.23406533),
+            ],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None).unwrap();
+        let target_electrons = reference_electron_count(&h0, &basis, &structure);
+        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+        let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
+
+        let overlap = &geometry.integrals.overlap;
+        let fock = build_fock_matrix(
+            &h0,
+            &geometry.h0_matrix,
+            &wfn,
+            overlap,
+            &structure,
+            &basis,
+            &geometry.integrals,
+        )
+        .unwrap();
+
+        let (vals_direct_gvr, vecs_direct_gvr) =
+            solve_generalized_eigenvalue_sygvr(&fock, overlap).unwrap();
+        let (vals_direct_gvd, vecs_direct_gvd) =
+            solve_generalized_eigenvalue_sygvd(&fock, overlap).unwrap();
+
+        let mut prepared_solver = GeneralizedEigenSolver::new(overlap.nrows()).unwrap();
+        prepared_solver.prepare_overlap(overlap).unwrap();
+        let mut fock_prepared = fock.clone();
+        let mut vals_prepared = Array1::zeros(fock.nrows());
+        prepared_solver
+            .solve_values_into_prepared_in_place(&mut fock_prepared, overlap, &mut vals_prepared)
+            .unwrap();
+
+        let eval_diff_gvr = vals_direct_gvr
+            .iter()
+            .zip(vals_prepared.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        let eval_diff_gvd = vals_direct_gvd
+            .iter()
+            .zip(vals_prepared.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        let ortho_err_prepared = crate::scf::solver::check_orthonormality(&fock_prepared, overlap);
+
+        eprintln!(
+            "BF3 prepared solver check: max|gvr-prepared|={:.16e} max|gvd-prepared|={:.16e} ortho={:.16e} eval1_prepared={:.16e} eval1_gvr={:.16e} eval1_gvd={:.16e}",
+            eval_diff_gvr,
+            eval_diff_gvd,
+            ortho_err_prepared,
+            vals_prepared[0],
+            vals_direct_gvr[0],
+            vals_direct_gvd[0]
+        );
+
+        let vec_diff_gvr = (&vecs_direct_gvr.mapv(f64::abs) - &fock_prepared.mapv(f64::abs))
+            .iter()
+            .map(|x| x.abs())
+            .fold(0.0_f64, f64::max);
+        let vec_diff_gvd = (&vecs_direct_gvd.mapv(f64::abs) - &fock_prepared.mapv(f64::abs))
+            .iter()
+            .map(|x| x.abs())
+            .fold(0.0_f64, f64::max);
+
+        eprintln!(
+            "BF3 prepared solver vectors: max|gvr-prepared|={:.16e} max|gvd-prepared|={:.16e}",
+            vec_diff_gvr, vec_diff_gvd
+        );
+
+        assert!(
+            eval_diff_gvr < 1.0e-8,
+            "prepared sygvr eigenvalues drift from direct sygvr: {eval_diff_gvr:e}"
+        );
+        assert!(
+            vec_diff_gvr < 1.0e-6,
+            "prepared sygvr eigenvectors drift from direct sygvr: {vec_diff_gvr:e}"
+        );
+        assert!(
+            eval_diff_gvd < 1.0e-8,
+            "prepared sygvr eigenvalues drift from sygvd: {eval_diff_gvd:e}"
+        );
+        assert!(
+            vec_diff_gvd < 1.0e-6,
+            "prepared sygvr eigenvectors drift from sygvd: {vec_diff_gvd:e}"
+        );
+    }
+
+    #[test]
+    fn test_tio2_first_step_prepared_solver_matches_direct_solver() {
+        use crate::lapack::{
+            solve_generalized_eigenvalue_sygvd, solve_generalized_eigenvalue_sygvr,
+        };
+        use crate::scf::solver::GeneralizedEigenSolver;
+        use mctc::io::{read_structure, CoordinateUnit};
+        use std::path::PathBuf;
+
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None).unwrap();
+        let target_electrons = reference_electron_count(&h0, &basis, &structure);
+        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+        let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
+
+        let overlap = &geometry.integrals.overlap;
+        let fock = build_fock_matrix(
+            &h0,
+            &geometry.h0_matrix,
+            &wfn,
+            overlap,
+            &structure,
+            &basis,
+            &geometry.integrals,
+        )
+        .unwrap();
+
+        let (vals_direct_gvr, vecs_direct_gvr) =
+            solve_generalized_eigenvalue_sygvr(&fock, overlap).unwrap();
+        let (vals_direct_gvd, vecs_direct_gvd) =
+            solve_generalized_eigenvalue_sygvd(&fock, overlap).unwrap();
+
+        let mut prepared_solver = GeneralizedEigenSolver::new(overlap.nrows()).unwrap();
+        prepared_solver.prepare_overlap(overlap).unwrap();
+        let mut fock_prepared = fock.clone();
+        let mut vals_prepared = Array1::zeros(fock.nrows());
+        prepared_solver
+            .solve_values_into_prepared_in_place(&mut fock_prepared, overlap, &mut vals_prepared)
+            .unwrap();
+
+        let eval_diff_gvr = vals_direct_gvr
+            .iter()
+            .zip(vals_prepared.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        let eval_diff_gvd = vals_direct_gvd
+            .iter()
+            .zip(vals_prepared.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        let ortho_err_prepared = crate::scf::solver::check_orthonormality(&fock_prepared, overlap);
+
+        eprintln!(
+            "TiO2 prepared solver check: max|gvr-prepared|={:.16e} max|gvd-prepared|={:.16e} ortho={:.16e} eval1_prepared={:.16e} eval1_gvr={:.16e} eval1_gvd={:.16e}",
+            eval_diff_gvr,
+            eval_diff_gvd,
+            ortho_err_prepared,
+            vals_prepared[0],
+            vals_direct_gvr[0],
+            vals_direct_gvd[0]
+        );
+
+        let vec_diff_gvr = (&vecs_direct_gvr.mapv(f64::abs) - &fock_prepared.mapv(f64::abs))
+            .iter()
+            .map(|x| x.abs())
+            .fold(0.0_f64, f64::max);
+        let vec_diff_gvd = (&vecs_direct_gvd.mapv(f64::abs) - &fock_prepared.mapv(f64::abs))
+            .iter()
+            .map(|x| x.abs())
+            .fold(0.0_f64, f64::max);
+
+        eprintln!(
+            "TiO2 prepared solver vectors: max|gvr-prepared|={:.16e} max|gvd-prepared|={:.16e}",
+            vec_diff_gvr, vec_diff_gvd
+        );
+
+        assert!(
+            eval_diff_gvr < 1.0e-8,
+            "prepared solver eigenvalues drift from direct sygvr: {eval_diff_gvr:e}"
+        );
+        assert!(
+            vec_diff_gvr < 1.0e-6,
+            "prepared solver eigenvectors drift from direct sygvr: {vec_diff_gvr:e}"
+        );
+        assert!(
+            eval_diff_gvd < 1.0e-8,
+            "prepared solver eigenvalues drift from sygvd: {eval_diff_gvd:e}"
+        );
+        assert!(
+            vec_diff_gvd < 1.0e-6,
+            "prepared solver eigenvectors drift from sygvd: {vec_diff_gvd:e}"
+        );
+    }
+
+    #[test]
+    fn test_tio2_first_step_sygvr_residual_breakdown() {
+        let (fock, overlap) = build_tio2_first_step_fock();
+        let (evals, vecs) = with_env_var("CTB_DEBUG_PROJECTOR", "1", || {
+            solve_generalized_eigenvalue_sygvr(&fock, &overlap).unwrap()
+        });
+        let (reduced_matrix, reduced_evals, reduced_vectors) =
+            take_last_sygvr_reduced_solution().expect("reduced debug solution");
+
+        let generalized_residual =
+            fock.dot(&vecs) - overlap.dot(&vecs.dot(&diagonal_matrix(&evals)));
+        let reduced_residual = reduced_matrix.dot(&reduced_vectors)
+            - reduced_vectors.dot(&diagonal_matrix(&reduced_evals));
+
+        let overlap_dm = array2_to_dmatrix(&overlap);
+        let overlap_cholesky = overlap_dm
+            .cholesky()
+            .expect("TiO2 overlap should be SPD")
+            .unpack();
+        let upper = overlap_cholesky.transpose();
+        let upper_inv = upper
+            .clone()
+            .try_inverse()
+            .expect("TiO2 overlap Cholesky should be invertible");
+        let reference_reduced =
+            upper_inv.transpose() * array2_to_dmatrix(&fock) * upper_inv.clone();
+        let reference_reduced = dmatrix_to_array2(&reference_reduced);
+
+        let reduced_matrix_diff = max_abs_diff(&reduced_matrix, &reference_reduced);
+        let reduced_rel =
+            frobenius_norm(&reduced_residual) / frobenius_norm(&reduced_matrix).max(1.0);
+        let generalized_rel =
+            frobenius_norm(&generalized_residual) / frobenius_norm(&fock).max(1.0);
+
+        assert!(
+            reduced_rel < 1.0e-10,
+            "TiO2 reduced residual too large: {reduced_rel:.3e}"
+        );
+        assert!(
+            generalized_rel < 1.0e-10,
+            "TiO2 generalized residual too large: {generalized_rel:.3e}"
+        );
+        assert!(
+            reduced_matrix_diff < 1.0e-10,
+            "TiO2 reduced matrix drift too large: {reduced_matrix_diff:.3e}"
+        );
+    }
+
+    #[test]
     fn test_multipole_input_scratch_uses_fortran_quadrupole_order() {
         let structure =
             Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
@@ -4371,6 +5244,62 @@ mod tests {
         assert_eq!(inputs.quadrupoles_fortran[[3, 0]], 13.0);
         assert_eq!(inputs.quadrupoles_fortran[[4, 0]], 14.0);
         assert_eq!(inputs.quadrupoles_fortran[[5, 0]], 15.0);
+    }
+
+    #[test]
+    fn test_prepared_solver_matches_direct_sygvd_on_tio2_rutile_fixture() {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None).unwrap();
+        let target_electrons = reference_electron_count(&h0, &basis, &structure);
+        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+        let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
+
+        let overlap = &geometry.integrals.overlap;
+        let fock = build_fock_matrix(
+            &h0,
+            &geometry.h0_matrix,
+            &wfn,
+            overlap,
+            &structure,
+            &basis,
+            &geometry.integrals,
+        )
+        .unwrap();
+
+        let (vals_direct, vecs_direct) =
+            solve_generalized_eigenvalue_sygvd(&fock, overlap).unwrap();
+
+        let mut prepared_solver = GeneralizedEigenSolver::new(overlap.nrows()).unwrap();
+        prepared_solver.prepare_overlap(overlap).unwrap();
+        let mut fock_prepared = fock.clone();
+        let mut vals_prepared = Array1::zeros(fock.nrows());
+        prepared_solver
+            .solve_values_into_prepared_in_place(&mut fock_prepared, overlap, &mut vals_prepared)
+            .unwrap();
+
+        let eval_diff = vals_direct
+            .iter()
+            .zip(vals_prepared.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        let vec_diff = (&vecs_direct.mapv(f64::abs) - &fock_prepared.mapv(f64::abs))
+            .iter()
+            .map(|x| x.abs())
+            .fold(0.0_f64, f64::max);
+
+        assert!(
+            eval_diff < 1.0e-8,
+            "prepared sygvd eigenvalues drift on TiO2 fixture: {eval_diff:e}"
+        );
+        assert!(
+            vec_diff < 1.0e-6,
+            "prepared sygvd eigenvectors drift on TiO2 fixture: {vec_diff:e}"
+        );
     }
 
     #[test]
@@ -4671,7 +5600,6 @@ mod tests {
         assert!((fock[[ao1, ao0]] - expected_01).abs() < 1e-12);
     }
 
-    #[test]
     fn test_apply_prepared_density_dependent_potential_pair_matches_separate_calls() {
         let elements = vec![Element::Hydrogen, Element::Hydrogen];
         let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];

@@ -148,10 +148,7 @@ impl SyevrWorkspace {
             && matches!(uplo, Uplo::Upper)
             && matches!(support, SupportComputation::Disabled);
 
-        // Split consolidated sytrd_work into tail, v, y slices
         let n_minus_1 = n.saturating_sub(1);
-        let (sytrd_tail, sytrd_rest) = self.sytrd_work.split_at_mut(n_minus_1);
-        let (sytrd_v, sytrd_y) = sytrd_rest.split_at_mut(n);
 
         let (diagonal, off_diagonal, tau) = (
             &mut self.diagonal[..n],
@@ -162,15 +159,7 @@ impl SyevrWorkspace {
         if hot_in_place_upper {
             // Hot path: work in-place on input matrix
             mirror_upper_to_lower_in_place(matrix);
-            sytrd_lower_in_place(
-                matrix,
-                diagonal,
-                off_diagonal,
-                tau,
-                sytrd_tail,
-                sytrd_v,
-                sytrd_y,
-            )?;
+            super::dsytrd::dsytrd_lower(matrix, diagonal, off_diagonal, tau, &mut self.work)?;
 
             let solved = self.runtime.tridiagonal_eigensystem(
                 diagonal,
@@ -187,7 +176,7 @@ impl SyevrWorkspace {
             } = solved;
 
             let mut vectors = solved_eigenvectors;
-            ormtr_left_lower_no_trans_in_place(matrix, tau, &mut vectors)?;
+            super::dormtr::dormtr_left_lower_no_trans(matrix, tau, &mut vectors)?;
 
             return self.finalize_result(
                 n,
@@ -203,14 +192,12 @@ impl SyevrWorkspace {
         // Non-hot path: copy to workspace to preserve input matrix
         copy_active_triangle_to_full_symmetric(matrix, &mut self.matrix_work, uplo);
 
-        sytrd_lower_in_place(
+        super::dsytrd::dsytrd_lower(
             &mut self.matrix_work,
             diagonal,
             off_diagonal,
             tau,
-            sytrd_tail,
-            sytrd_v,
-            sytrd_y,
+            &mut self.work,
         )?;
 
         let solved = self.runtime.tridiagonal_eigensystem(
@@ -229,7 +216,7 @@ impl SyevrWorkspace {
 
         let transformed_vectors = if matches!(jobz, Jobz::Vecs) {
             let mut vectors = solved_eigenvectors;
-            ormtr_left_lower_no_trans_in_place(&mut self.matrix_work, tau, &mut vectors)?;
+            super::dormtr::dormtr_left_lower_no_trans(&self.matrix_work, tau, &mut vectors)?;
             vectors
         } else {
             Array2::zeros((n, 0))
@@ -775,6 +762,7 @@ pub(crate) fn query_liwork(n: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lapack::{dorm2r, dormtr, dsytd2};
     use ndarray::array;
 
     #[test]
@@ -900,7 +888,7 @@ mod tests {
 
     #[test]
     fn test_syevr_large_matrix_eigenpairs_have_small_residual() {
-        let n = 18usize;
+        let n = 40usize;
         let mut matrix = Array2::zeros((n, n));
         for i in 0..n {
             for j in i..n {
@@ -949,6 +937,228 @@ mod tests {
         assert!(
             ortho_err < 1e-7,
             "orthogonality error too large: {ortho_err:.3e}"
+        );
+    }
+
+    #[test]
+    fn test_dormtr_matches_legacy_reflector_application() {
+        let n = 40usize;
+        let cols = 6usize;
+        let mut matrix = Array2::zeros((n, n));
+        for i in 0..n {
+            for j in i..n {
+                let value = if i == j {
+                    4.0 + 0.1 * i as Real
+                } else {
+                    (((i + 1) * (j + 4)) as Real).cos() * 0.05
+                };
+                matrix[[i, j]] = value;
+                matrix[[j, i]] = value;
+            }
+        }
+        let mut reduced = matrix;
+        let mut d = vec![0.0; n];
+        let mut e = vec![0.0; n.saturating_sub(1)];
+        let mut tau = vec![0.0; n.saturating_sub(1)];
+        dsytd2::dsytd2_lower_from(&mut reduced, 0, &mut d, &mut e, &mut tau).unwrap();
+
+        let mut legacy_vectors = Array2::zeros((n, cols));
+        let mut blocked_vectors = Array2::zeros((n, cols));
+        for row in 0..n {
+            for col in 0..cols {
+                let value = (((row + 3) * (col + 2)) as Real * 0.17).sin();
+                legacy_vectors[[row, col]] = value;
+                blocked_vectors[[row, col]] = value;
+            }
+        }
+        dorm2r::dorm2r(
+            'L',
+            'N',
+            reduced.slice(s![1.., ..(n - 1)]),
+            &tau,
+            legacy_vectors.slice_mut(s![1.., ..]),
+        )
+        .unwrap();
+        dormtr::dormtr_left_lower_no_trans(&reduced, &tau, &mut blocked_vectors).unwrap();
+
+        for row in 0..n {
+            for col in 0..cols {
+                assert!(
+                    (legacy_vectors[[row, col]] - blocked_vectors[[row, col]]).abs() < 1e-10,
+                    "vector mismatch at ({row},{col}): {} vs {}",
+                    legacy_vectors[[row, col]],
+                    blocked_vectors[[row, col]]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_dsytrd_and_dormtr_reconstruct_reduced_generalized_case() {
+        use crate::lapack::{cholesky_upper_in_place, reduce_generalized_to_standard};
+
+        let n = 12usize;
+        let mut h = Array2::zeros((n, n));
+        let mut s = Array2::zeros((n, n));
+
+        for i in 0..n {
+            for j in i..n {
+                let hval = if i == j {
+                    5.0 + 0.23 * i as Real
+                } else {
+                    (((i + 1) * (j + 2)) as Real).sin() * 0.07
+                        + (((i + j + 4) as Real) * 0.13).cos() * 0.03
+                };
+                h[[i, j]] = hval;
+                h[[j, i]] = hval;
+
+                let sval = if i == j {
+                    1.5 + 0.04 * i as Real
+                } else {
+                    (((i + 3) * (j + 1)) as Real).cos() * 0.01
+                };
+                s[[i, j]] = sval;
+                s[[j, i]] = sval;
+            }
+        }
+
+        let mut u = s.clone();
+        cholesky_upper_in_place(&mut u).unwrap();
+        let reduced = reduce_generalized_to_standard(&h, &u).unwrap();
+
+        let mut trd = reduced.clone();
+        let mut d = vec![0.0; n];
+        let mut e = vec![0.0; n - 1];
+        let mut tau = vec![0.0; n - 1];
+        let mut work = vec![0.0; n * 32];
+        super::super::dsytrd::dsytrd_lower(&mut trd, &mut d, &mut e, &mut tau, &mut work).unwrap();
+
+        let mut q = Array2::<Real>::eye(n);
+        dormtr::dormtr_left_lower_no_trans(&trd, &tau, &mut q).unwrap();
+
+        let mut t = Array2::<Real>::zeros((n, n));
+        for i in 0..n {
+            t[[i, i]] = d[i];
+            if i + 1 < n {
+                t[[i + 1, i]] = e[i];
+                t[[i, i + 1]] = e[i];
+            }
+        }
+
+        let reconstructed = q.dot(&t).dot(&q.t().to_owned());
+        let diff = &reconstructed - &reduced;
+        let rel = diff.iter().map(|v| v * v).sum::<Real>().sqrt()
+            / reduced.iter().map(|v| v * v).sum::<Real>().sqrt().max(1.0);
+
+        assert!(
+            rel < 1.0e-8,
+            "reduction/backtransform reconstruction too large: {rel:.3e}"
+        );
+    }
+
+    #[test]
+    fn test_dsytd2_and_dormtr_reconstruct_reduced_generalized_case() {
+        use crate::lapack::{cholesky_upper_in_place, reduce_generalized_to_standard};
+
+        let n = 12usize;
+        let mut h = Array2::zeros((n, n));
+        let mut s = Array2::zeros((n, n));
+
+        for i in 0..n {
+            for j in i..n {
+                let hval = if i == j {
+                    5.0 + 0.23 * i as Real
+                } else {
+                    (((i + 1) * (j + 2)) as Real).sin() * 0.07
+                        + (((i + j + 4) as Real) * 0.13).cos() * 0.03
+                };
+                h[[i, j]] = hval;
+                h[[j, i]] = hval;
+
+                let sval = if i == j {
+                    1.5 + 0.04 * i as Real
+                } else {
+                    (((i + 3) * (j + 1)) as Real).cos() * 0.01
+                };
+                s[[i, j]] = sval;
+                s[[j, i]] = sval;
+            }
+        }
+
+        let mut u = s.clone();
+        cholesky_upper_in_place(&mut u).unwrap();
+        let reduced = reduce_generalized_to_standard(&h, &u).unwrap();
+
+        let mut trd = reduced.clone();
+        let mut d = vec![0.0; n];
+        let mut e = vec![0.0; n - 1];
+        let mut tau = vec![0.0; n - 1];
+        dsytd2::dsytd2_lower_from(&mut trd, 0, &mut d, &mut e, &mut tau).unwrap();
+
+        let mut q = Array2::<Real>::eye(n);
+        dormtr::dormtr_left_lower_no_trans(&trd, &tau, &mut q).unwrap();
+
+        let mut t = Array2::<Real>::zeros((n, n));
+        for i in 0..n {
+            t[[i, i]] = d[i];
+            if i + 1 < n {
+                t[[i + 1, i]] = e[i];
+                t[[i, i + 1]] = e[i];
+            }
+        }
+
+        let reconstructed = q.dot(&t).dot(&q.t().to_owned());
+        let diff = &reconstructed - &reduced;
+        let rel = diff.iter().map(|v| v * v).sum::<Real>().sqrt()
+            / reduced.iter().map(|v| v * v).sum::<Real>().sqrt().max(1.0);
+
+        assert!(
+            rel < 1.0e-8,
+            "unblocked reduction/backtransform reconstruction too large: {rel:.3e}"
+        );
+    }
+
+    #[cfg(all(target_os = "macos", feature = "accelerate-eigensolver"))]
+    #[test]
+    fn test_accelerate_matches_pure_rust_dense_symmetric_case() {
+        let n = 16usize;
+        let mut matrix = Array2::zeros((n, n));
+        for i in 0..n {
+            for j in i..n {
+                let value = if i == j {
+                    3.0 + 0.19 * i as Real
+                } else {
+                    (((i + 2) * (j + 5)) as Real).sin() * 0.09
+                        + (((i + j + 3) as Real) * 0.07).cos() * 0.04
+                };
+                matrix[[i, j]] = value;
+                matrix[[j, i]] = value;
+            }
+        }
+
+        let (pure_vals, pure_vecs) =
+            super::super::symmetric_eigenpairs_upper_pure_rust(&matrix).unwrap();
+        let (accelerate_vals, accelerate_vecs) =
+            super::super::accelerate::symmetric_eigenpairs_upper_accelerate(&matrix).unwrap();
+
+        let eval_diff = (&pure_vals - &accelerate_vals)
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0, Real::max);
+        let pure_vecs_abs = pure_vecs.mapv(Real::abs);
+        let accelerate_vecs_abs = accelerate_vecs.mapv(Real::abs);
+        let vec_diff = (&pure_vecs_abs - &accelerate_vecs_abs)
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0, Real::max);
+
+        assert!(
+            eval_diff < 1.0e-10,
+            "eigenvalue drift too large: {eval_diff:.3e}"
+        );
+        assert!(
+            vec_diff < 1.0e-8,
+            "eigenvector drift too large: {vec_diff:.3e}"
         );
     }
 }

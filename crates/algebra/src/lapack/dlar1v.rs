@@ -57,11 +57,7 @@ pub(crate) fn dlar1v(
     // Determine search range based on input R.
     // When r_in == 0, search the full range [B1, BN] for the best pivot.
     // When r_in != 0, use the given pivot directly.
-    let (r1, r2) = if r_in == 0 {
-        (b1, bn)
-    } else {
-        (r_in, r_in)
-    };
+    let (r1, r2) = if r_in == 0 { (b1, bn) } else { (r_in, r_in) };
 
     // Work array layout (Fortran 1-based offsets):
     //   INDLPL = 0      → WORK(I)       → work[i - 1]          (LPLUS)

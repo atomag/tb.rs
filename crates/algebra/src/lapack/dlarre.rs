@@ -2,12 +2,12 @@
 
 use crate::Real;
 
+use super::dlarnv::dlarnv;
 use super::dlarra::dlarra;
 use super::dlarrb::dlarrb;
 use super::dlarrc::dlarrc;
 use super::dlarrd::dlarrd;
 use super::dlarrk::dlarrk;
-use super::dlarnv::dlarnv;
 use super::dlasq2::dlasq2;
 use super::support::dlamch;
 
@@ -189,9 +189,7 @@ pub(crate) fn dlarre(
         // Handle single-element block
         if in_ == 1 {
             if (irange == ALLRNG)
-                || ((irange == VALRNG)
-                    && (d[ibegin - 1] > *vl)
-                    && (d[ibegin - 1] <= *vu))
+                || ((irange == VALRNG) && (d[ibegin - 1] > *vl) && (d[ibegin - 1] <= *vu))
                 || ((irange == INDRNG) && (iblock[wbegin - 1] == jblk as i32))
             {
                 *m += 1;
@@ -245,11 +243,9 @@ pub(crate) fn dlarre(
                 wend = wbegin + mb - 1;
                 sigma = ZERO;
                 for i in wbegin..wend {
-                    wgap[i - 1] =
-                        ZERO.max(w[i] - werr[i] - (w[i - 1] + werr[i - 1]));
+                    wgap[i - 1] = ZERO.max(w[i] - werr[i] - (w[i - 1] + werr[i - 1]));
                 }
-                wgap[wend - 1] =
-                    ZERO.max(*vu - sigma - (w[wend - 1] + werr[wend - 1]));
+                wgap[wend - 1] = ZERO.max(*vu - sigma - (w[wend - 1] + werr[wend - 1]));
                 indl = indexw[wbegin - 1] as usize;
                 indu = indexw[wend - 1] as usize;
             }
@@ -260,8 +256,16 @@ pub(crate) fn dlarre(
         let isrght: Real;
 
         if ((irange == ALLRNG) && !forceb) || usedqd {
-            let (tmp, tmp1, iinfo) =
-                dlarrk(in_, 1, gl, gu, &d[ibegin - 1..], &e2[ibegin - 1..], pivmin, rtl);
+            let (tmp, tmp1, iinfo) = dlarrk(
+                in_,
+                1,
+                gl,
+                gu,
+                &d[ibegin - 1..],
+                &e2[ibegin - 1..],
+                pivmin,
+                rtl,
+            );
             if iinfo != 0 {
                 info = -1;
                 return DlarreResult {
@@ -273,8 +277,16 @@ pub(crate) fn dlarre(
             }
             isleft = gl.max(tmp - tmp1 - HNDRD * eps * (tmp - tmp1).abs());
 
-            let (tmp, tmp1, iinfo) =
-                dlarrk(in_, in_, gl, gu, &d[ibegin - 1..], &e2[ibegin - 1..], pivmin, rtl);
+            let (tmp, tmp1, iinfo) = dlarrk(
+                in_,
+                in_,
+                gl,
+                gu,
+                &d[ibegin - 1..],
+                &e2[ibegin - 1..],
+                pivmin,
+                rtl,
+            );
             if iinfo != 0 {
                 info = -1;
                 return DlarreResult {
@@ -288,12 +300,12 @@ pub(crate) fn dlarre(
             spdiam = isrght - isleft;
         } else {
             isleft = gl.max(
-                w[wbegin - 1] - werr[wbegin - 1]
+                w[wbegin - 1]
+                    - werr[wbegin - 1]
                     - HNDRD * eps * (w[wbegin - 1] - werr[wbegin - 1]).abs(),
             );
             isrght = gu.min(
-                w[wend - 1] + werr[wend - 1]
-                    + HNDRD * eps * (w[wend - 1] + werr[wend - 1]).abs(),
+                w[wend - 1] + werr[wend - 1] + HNDRD * eps * (w[wend - 1] + werr[wend - 1]).abs(),
             );
         }
 
@@ -405,11 +417,9 @@ pub(crate) fn dlarre(
             if norep {
                 if idum == MAXTRY - 1 {
                     if sgndef == ONE {
-                        sigma =
-                            gl - FUDGE * spdiam * eps * n as Real - FUDGE * TWO * pivmin;
+                        sigma = gl - FUDGE * spdiam * eps * n as Real - FUDGE * TWO * pivmin;
                     } else {
-                        sigma =
-                            gu + FUDGE * spdiam * eps * n as Real + FUDGE * TWO * pivmin;
+                        sigma = gu + FUDGE * spdiam * eps * n as Real + FUDGE * TWO * pivmin;
                     }
                 } else {
                     sigma -= sgndef * tau;
@@ -489,8 +499,7 @@ pub(crate) fn dlarre(
                     info,
                 };
             }
-            wgap[wend - 1] =
-                ZERO.max((*vu - sigma) - (w[wend - 1] + werr[wend - 1]));
+            wgap[wend - 1] = ZERO.max((*vu - sigma) - (w[wend - 1] + werr[wend - 1]));
             for i in indl..=indu {
                 *m += 1;
                 iblock[*m - 1] = jblk as i32;
@@ -551,11 +560,9 @@ pub(crate) fn dlarre(
                 werr[i - 1] = rtol * w[i - 1].abs();
             }
             for i in (*m + 1 - mb)..*m {
-                wgap[i - 1] =
-                    ZERO.max(w[i] - werr[i] - (w[i - 1] + werr[i - 1]));
+                wgap[i - 1] = ZERO.max(w[i] - werr[i] - (w[i - 1] + werr[i - 1]));
             }
-            wgap[*m - 1] =
-                ZERO.max((*vu - sigma) - (w[*m - 1] + werr[*m - 1]));
+            wgap[*m - 1] = ZERO.max((*vu - sigma) - (w[*m - 1] + werr[*m - 1]));
         }
 
         ibegin = iend + 1;

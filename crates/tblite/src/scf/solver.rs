@@ -23,10 +23,12 @@ pub fn solve_generalized_eigenvalue(
 
     if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
         let ortho_err = check_orthonormality(&coeffs, overlap);
+        let residual = check_generalized_residual(hamiltonian, overlap, &coeffs, &eigs);
         let first_eval = eigs.get(0).copied().unwrap_or(0.0);
         eprintln!(
-            "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} eval1={:.12e} n={}",
+            "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
             ortho_err,
+            residual,
             first_eval,
             coeffs.nrows()
         );
@@ -50,10 +52,12 @@ impl GeneralizedEigenSolver {
 
         if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
             let ortho_err = check_orthonormality(&coeffs, overlap);
+            let residual = check_generalized_residual(hamiltonian, overlap, &coeffs, &eigs);
             let first_eval = eigs.get(0).copied().unwrap_or(0.0);
             eprintln!(
-                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} eval1={:.12e} n={}",
+                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
                 ortho_err,
+                residual,
                 first_eval,
                 coeffs.nrows()
             );
@@ -73,10 +77,13 @@ impl GeneralizedEigenSolver {
 
         if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
             let ortho_err = check_orthonormality(eigenvectors, overlap);
+            let residual =
+                check_generalized_residual(hamiltonian, overlap, eigenvectors, eigenvalues);
             let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
             eprintln!(
-                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} eval1={:.12e} n={}",
+                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
                 ortho_err,
+                residual,
                 first_eval,
                 eigenvectors.nrows()
             );
@@ -101,10 +108,13 @@ impl GeneralizedEigenSolver {
 
         if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
             let ortho_err = check_orthonormality(eigenvectors, overlap);
+            let residual =
+                check_generalized_residual(hamiltonian, overlap, eigenvectors, eigenvalues);
             let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
             eprintln!(
-                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} eval1={:.12e} n={}",
+                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
                 ortho_err,
+                residual,
                 first_eval,
                 eigenvectors.nrows()
             );
@@ -118,15 +128,27 @@ impl GeneralizedEigenSolver {
         overlap: &Array2<f64>,
         eigenvalues: &mut Array1<f64>,
     ) -> Result<()> {
+        let hamiltonian_before = if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
+            Some(hamiltonian.clone())
+        } else {
+            None
+        };
         self.inner
             .solve_values_into_prepared_in_place(hamiltonian, eigenvalues)?;
 
         if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
             let ortho_err = check_orthonormality(hamiltonian, overlap);
+            let residual = hamiltonian_before
+                .as_ref()
+                .map(|h_before| {
+                    check_generalized_residual(h_before, overlap, hamiltonian, eigenvalues)
+                })
+                .unwrap_or(0.0);
             let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
             eprintln!(
-                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} eval1={:.12e} n={}",
+                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
                 ortho_err,
+                residual,
                 first_eval,
                 hamiltonian.nrows()
             );
@@ -141,6 +163,25 @@ pub fn check_orthonormality(coeffs: &Array2<f64>, overlap: &Array2<f64>) -> f64 
     let ct_s_c = coeffs.t().dot(overlap).dot(coeffs);
     let identity: Array2<f64> = Array2::eye(ct_s_c.nrows());
     (ct_s_c - identity).mapv(|x| x.abs()).sum()
+}
+
+pub fn check_generalized_residual(
+    hamiltonian: &Array2<f64>,
+    overlap: &Array2<f64>,
+    coeffs: &Array2<f64>,
+    eigenvalues: &Array1<f64>,
+) -> f64 {
+    let hc = hamiltonian.dot(coeffs);
+    let mut ce = coeffs.clone();
+    let ncols = ce.ncols().min(eigenvalues.len());
+    for col in 0..ncols {
+        let eval = eigenvalues[col];
+        for row in 0..ce.nrows() {
+            ce[[row, col]] *= eval;
+        }
+    }
+    let sce = overlap.dot(&ce);
+    (hc - sce).mapv(|x| x.abs()).sum()
 }
 
 #[cfg(test)]

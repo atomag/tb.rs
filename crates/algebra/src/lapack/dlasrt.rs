@@ -73,45 +73,46 @@ pub(crate) fn dlasrt(id: char, d: &mut [Real]) -> Result<()> {
             d1
         };
 
-        let mut i = start.wrapping_sub(1);
-        let mut j = endd + 1;
+        let mut i = start as isize - 1;
+        let mut j = endd as isize + 1;
         loop {
             if dir == 0 {
                 loop {
                     j -= 1;
-                    if d[j] >= dmnmx {
+                    if d[j as usize] >= dmnmx {
                         break;
                     }
                 }
                 loop {
                     i += 1;
-                    if d[i] <= dmnmx {
+                    if d[i as usize] <= dmnmx {
                         break;
                     }
                 }
             } else {
                 loop {
                     j -= 1;
-                    if d[j] <= dmnmx {
+                    if d[j as usize] <= dmnmx {
                         break;
                     }
                 }
                 loop {
                     i += 1;
-                    if d[i] >= dmnmx {
+                    if d[i as usize] >= dmnmx {
                         break;
                     }
                 }
             }
             if i < j {
-                d.swap(i, j);
+                d.swap(i as usize, j as usize);
             } else {
                 break;
             }
         }
 
-        let left = (start, j);
-        let right = (j + 1, endd);
+        let split = j as usize;
+        let left = (start, split);
+        let right = (split + 1, endd);
         let left_len = left.1.saturating_sub(left.0);
         let right_len = right.1.saturating_sub(right.0);
         let (first, second) = if left_len > right_len {
@@ -155,5 +156,15 @@ mod tests {
     fn test_dlasrt_rejects_invalid_id() {
         let mut values = [1.0, 2.0];
         assert!(dlasrt('X', &mut values).is_err());
+    }
+
+    #[test]
+    fn test_dlasrt_handles_large_partition_without_overflow() {
+        let mut values = [
+            4.0, -2.0, 9.0, 1.5, 7.0, -8.0, 3.0, 2.5, 11.0, -1.0, 6.0, 0.0, 8.0, -5.0, 10.0, -3.5,
+            5.5, 12.0, -4.0, 13.0, -6.0, 14.0, 15.0, -7.0,
+        ];
+        dlasrt('I', &mut values).unwrap();
+        assert!(values.windows(2).all(|pair| pair[0] <= pair[1]));
     }
 }

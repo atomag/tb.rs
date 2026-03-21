@@ -34,6 +34,7 @@ tempfile = ["dep:tempfile"]
 cubecl-runtime-cpu = ["dep:cubecl-cpu", "algebra/cubecl-runtime-cpu"]
 cubecl-runtime-cuda = ["dep:cubecl-cuda", "algebra/cubecl-runtime-cuda"]
 cubecl-runtime-wgpu = ["dep:cubecl-wgpu", "algebra/cubecl-runtime-wgpu"]
+accelerate-eigensolver = ["algebra/accelerate-eigensolver"]
 
 [[example]]
 name = "simple_calc"
@@ -52,4 +53,8 @@ harness = false
 
 [[bench]]
 name = "fock_potential_benchmark"
+harness = false
+
+[[bench]]
+name = "mulliken_refresh_benchmark"
 harness = false

@@ -4,7 +4,7 @@ use crate::{Error, Real, Result};
 use ndarray::{s, Array1, Array2};
 
 use super::{
-    cholesky_upper_in_place, copy_symmetric_from_upper_into, dlamch_safe_min,
+    cholesky_upper_in_place, copy_symmetric_from_upper_into,
     reduce_generalized_to_standard_in_place, solve_left_triangular_in_place,
 };
 
@@ -285,7 +285,7 @@ impl SygvdSolver {
     fn solve_hamiltonian_in_place(
         hamiltonian: &mut Array2<Real>,
         bmat: &Array2<Real>,
-        syevr: &mut super::syevr::SyevrWorkspace,
+        _syevr: &mut super::syevr::SyevrWorkspace,
     ) -> Result<super::syevr::SyevrResult> {
         let debug_timing = std::env::var("CTB_DEBUG_EIGEN_TIMING").is_ok();
         let reduce_started = Instant::now();
@@ -293,8 +293,13 @@ impl SygvdSolver {
         let reduce_ms = 1.0e3 * reduce_started.elapsed().as_secs_f64();
 
         let solve_started = Instant::now();
-        let mut solved =
-            syevr.solve_upper_all_vectors_fast_no_writeback(hamiltonian, dlamch_safe_min())?;
+        let (eigenvalues, eigenvectors) = super::symmetric_eigenpairs_upper(hamiltonian)?;
+        let mut solved = super::syevr::SyevrResult {
+            m: eigenvalues.len(),
+            eigenvalues,
+            eigenvectors,
+            isuppz: vec![0; 2 * hamiltonian.nrows()],
+        };
         let solve_ms = 1.0e3 * solve_started.elapsed().as_secs_f64();
 
         let backtransform_started = Instant::now();

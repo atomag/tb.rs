@@ -26,6 +26,9 @@ struct Cli {
     #[arg(long)]
     spin_polarized: bool,
 
+    #[arg(long)]
+    iterations: Option<usize>,
+
     #[arg(long, value_enum, default_value = "sad")]
     guess: Guess,
 
@@ -63,6 +66,7 @@ fn run() -> Result<()> {
         charge: cli.charge,
         unpaired: cli.unpaired,
         spin_polarized: cli.spin_polarized,
+        max_iterations: cli.iterations,
         guess: map_guess(cli.guess),
         compute_gradient: true,
         dump_d4_state: cli.dump_d4_state,

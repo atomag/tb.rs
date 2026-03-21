@@ -691,38 +691,44 @@ mod tblite_impl {
                 return;
             }
 
-            // Create temporary buffers for the kernel output
-            let mut vat_scratch = vec![0.0; nat];
-            let mut vdp_scratch = Array2::zeros((3, nat));
-            let mut vqp_scratch = Array2::zeros((6, nat));
-
-            // Use the unified kernel with all alphas = 1.0 for full potential accumulation.
-            self.compute_contractions_kernel(
-                charges,
-                dpat,
-                qpat,
-                Some(&mut vat_scratch),
-                Some(&mut vdp_scratch),
-                Some(&mut vqp_scratch),
-                1.0, // alpha_sd
-                1.0, // alpha_sd_trans
-                1.0, // alpha_dd
-                1.0, // alpha_sq
-                1.0, // alpha_sq_trans
-            );
-
-            // Copy results into potential structure
-            for iat in 0..nat {
-                potential.vat[[iat, ispin]] += vat_scratch[iat];
+            for jat in 0..nat {
                 for k in 0..3 {
-                    potential.vdp[[k, iat, ispin]] += vdp_scratch[[k, iat]];
+                    let mut sd_sum = 0.0;
+                    let mut dd_sum = 0.0;
+                    for iat in 0..nat {
+                        sd_sum += self.amat_sd[[k, jat, iat]] * charges[iat];
+                        for l in 0..3 {
+                            dd_sum += self.amat_dd[[k, jat, l, iat]] * dpat[[l, iat]];
+                        }
+                    }
+                    potential.vdp[[k, jat, ispin]] += sd_sum + dd_sum;
                 }
+            }
+
+            for iat in 0..nat {
+                let mut vat_sum = 0.0;
+                for jat in 0..nat {
+                    for k in 0..3 {
+                        vat_sum += self.amat_sd[[k, jat, iat]] * dpat[[k, jat]];
+                    }
+                    for m in 0..6 {
+                        vat_sum += self.amat_sq[[m, jat, iat]] * qpat[[m, jat]];
+                    }
+                }
+                potential.vat[[iat, ispin]] += vat_sum;
+            }
+
+            for jat in 0..nat {
                 for m in 0..6 {
+                    let mut sq_sum = 0.0;
+                    for iat in 0..nat {
+                        sq_sum += self.amat_sq[[m, jat, iat]] * charges[iat];
+                    }
                     potential.vqp[[
                         crate::coulomb::multipole::FORTRAN_TO_INTERNAL_QPAT_INDEX[m],
-                        iat,
+                        jat,
                         ispin,
-                    ]] += vqp_scratch[[m, iat]];
+                    ]] += sq_sum;
                 }
             }
 
@@ -802,25 +808,11 @@ mod tblite_impl {
             let mut d_edr = vec![0.0; nat];
             if is_periodic_3d(structure) {
                 self.accumulate_gradient_3d(
-                    structure,
-                    nat,
-                    charges,
-                    dpat,
-                    qpat,
-                    &mut d_edr,
-                    gradient,
-                    sigma,
+                    structure, nat, charges, dpat, qpat, &mut d_edr, gradient, sigma,
                 )?;
             } else {
                 self.accumulate_gradient_0d(
-                    structure,
-                    nat,
-                    charges,
-                    dpat,
-                    qpat,
-                    &mut d_edr,
-                    gradient,
-                    sigma,
+                    structure, nat, charges, dpat, qpat, &mut d_edr, gradient, sigma,
                 );
             }
 
@@ -2157,9 +2149,71 @@ mod tblite_impl {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+
         use mctc::io::{Element, Lattice, PeriodicBoundary};
         use nalgebra::{Matrix3, Point3};
         use ndarray::{Array2, Array3, Array4};
+
+        struct CountingAllocator;
+
+        std::thread_local! {
+            static ALLOCATION_COUNTING_ENABLED: Cell<bool> = const { Cell::new(false) };
+            static ALLOCATION_COUNT: Cell<usize> = const { Cell::new(0) };
+        }
+
+        #[global_allocator]
+        static TEST_ALLOCATOR: CountingAllocator = CountingAllocator;
+
+        unsafe impl GlobalAlloc for CountingAllocator {
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+                ALLOCATION_COUNTING_ENABLED.with(|enabled| {
+                    if enabled.get() {
+                        ALLOCATION_COUNT.with(|count| count.set(count.get() + 1));
+                    }
+                });
+                unsafe { System.alloc(layout) }
+            }
+
+            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+                unsafe { System.dealloc(ptr, layout) }
+            }
+
+            unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+                ALLOCATION_COUNTING_ENABLED.with(|enabled| {
+                    if enabled.get() {
+                        ALLOCATION_COUNT.with(|count| count.set(count.get() + 1));
+                    }
+                });
+                unsafe { System.realloc(ptr, layout, new_size) }
+            }
+
+            unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+                ALLOCATION_COUNTING_ENABLED.with(|enabled| {
+                    if enabled.get() {
+                        ALLOCATION_COUNT.with(|count| count.set(count.get() + 1));
+                    }
+                });
+                unsafe { System.alloc_zeroed(layout) }
+            }
+        }
+
+        fn count_allocations<F, R>(f: F) -> (usize, R)
+        where
+            F: FnOnce() -> R,
+        {
+            ALLOCATION_COUNT.with(|count| count.set(0));
+            ALLOCATION_COUNTING_ENABLED.with(|enabled| enabled.set(true));
+            let result = f();
+            ALLOCATION_COUNTING_ENABLED.with(|enabled| enabled.set(false));
+            let allocations = ALLOCATION_COUNT.with(|count| {
+                let value = count.get();
+                count.set(0);
+                value
+            });
+            (allocations, result)
+        }
 
         fn zero_test_model(nat: usize) -> Multipole {
             Multipole {
@@ -2418,6 +2472,39 @@ mod tblite_impl {
         }
 
         #[test]
+        fn test_accumulate_potential_into_does_not_allocate() {
+            let structure = Structure::new(
+                vec![Element::Titanium, Element::Oxygen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
+            )
+            .unwrap();
+            let model = Multipole::from_gfn2(&structure, None).unwrap();
+
+            let charges = vec![0.35, -0.27];
+            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                .unwrap();
+            let qpat = Array2::from_shape_vec(
+                (6, 2),
+                vec![
+                    0.09, -0.04, 0.02, 0.03, -0.05, 0.06, -0.01, 0.08, 0.07, -0.02, 0.04, -0.03,
+                ],
+            )
+            .unwrap();
+
+            let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
+            let mut potential = Potential::new(&structure, &basis, 1, false);
+
+            let (allocations, ()) = count_allocations(|| {
+                model.accumulate_potential_into(&charges, &dpat, &qpat, &mut potential, 0);
+            });
+
+            assert_eq!(
+                allocations, 0,
+                "accumulate_potential_into should not allocate scratch buffers"
+            );
+        }
+
+        #[test]
         fn test_two_atom_matrix_build_is_finite() {
             let structure = Structure::new(
                 vec![Element::Titanium, Element::Oxygen],
@@ -2549,7 +2636,6 @@ mod tblite_impl {
 
             // Test 2: Verify kernel with energy_total_fortran alphas produces
             // consistent energy (kernel accumulates, energy_total_fortran uses combined potential)
-            let mut vat_scratch = vec![0.0; nat];
             let mut vd = Array2::zeros((3, nat));
             let mut vq = Array2::zeros((6, nat));
 

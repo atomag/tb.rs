@@ -528,6 +528,242 @@ impl Wavefunction {
         }
     }
 
+    pub(crate) fn refresh_mulliken_channels(
+        &mut self,
+        overlap: &Array2<f64>,
+        dipole_integrals: &[Array2<f64>; 3],
+        quadrupole_integrals: &[Array2<f64>; 6],
+    ) {
+        for q in &mut self.qsh {
+            q.fill(0.0);
+        }
+        for q in &mut self.qat {
+            q.fill(0.0);
+        }
+
+        let nat = self.n0at.len().max(self.atomic_numbers.len());
+        let max_nao = self
+            .density
+            .iter()
+            .map(|density| density.nrows())
+            .max()
+            .unwrap_or(0);
+        if nat == 0 || max_nao == 0 {
+            return;
+        }
+
+        for tensor in &mut self.dpat {
+            tensor.fill(0.0);
+        }
+        for tensor in &mut self.qpat {
+            tensor.fill(0.0);
+        }
+
+        let charge_nspin = self.nspin.min(self.density.len()).min(self.qsh.len());
+        let multipole_nspin = self
+            .nspin
+            .min(self.density.len())
+            .min(self.dpat.len())
+            .min(self.qpat.len());
+        const INTERNAL_TO_FORTRAN: [usize; 6] = [0, 1, 3, 2, 4, 5];
+
+        for ispin in 0..charge_nspin.max(multipole_nspin) {
+            let density = &self.density[ispin];
+            let nao = density.nrows();
+            if nao == 0 || density.ncols() != nao {
+                continue;
+            }
+
+            let charge_valid =
+                ispin < charge_nspin && overlap.nrows() == nao && overlap.ncols() == nao;
+            let dipole_valid = ispin < multipole_nspin
+                && dipole_integrals
+                    .iter()
+                    .all(|m| m.nrows() == nao && m.ncols() == nao);
+            let quadrupole_valid = ispin < multipole_nspin
+                && quadrupole_integrals
+                    .iter()
+                    .all(|m| m.nrows() == nao && m.ncols() == nao);
+
+            if !charge_valid && !dipole_valid && !quadrupole_valid {
+                continue;
+            }
+
+            let charge_limit = if charge_valid {
+                nao.min(self.ao_to_shell.len())
+            } else {
+                0
+            };
+            let dipole_limit = if dipole_valid {
+                nao.min(self.ao_to_atom.len())
+            } else {
+                0
+            };
+            let quadrupole_limit = if quadrupole_valid {
+                nao.min(self.ao_to_atom.len())
+            } else {
+                0
+            };
+            let atom_limit = dipole_limit.max(quadrupole_limit);
+
+            let charge_qsh_len = self.qsh[ispin].len();
+            let dipole_nat = self.dpat[ispin].ncols();
+            let quadrupole_nat = self.qpat[ispin].ncols();
+            let atom_only_limit = atom_limit.min(self.ao_to_atom.len());
+            let common_limit = charge_limit.min(atom_only_limit);
+
+            for mu in 0..common_limit {
+                let ish = self.ao_to_shell[mu];
+                let iat = self.ao_to_atom[mu];
+                let charge_shell = (ish < charge_qsh_len).then_some(ish);
+                let dipole_atom = (mu < dipole_limit && iat < dipole_nat).then_some(iat);
+                let quadrupole_atom =
+                    (mu < quadrupole_limit && iat < quadrupole_nat).then_some(iat);
+                if charge_shell.is_none() && dipole_atom.is_none() && quadrupole_atom.is_none() {
+                    continue;
+                }
+
+                let mut charge_acc = 0.0;
+                let mut dipole_acc = [0.0; 3];
+                let mut quadrupole_acc = [0.0; 6];
+                for nu in 0..nao {
+                    if charge_shell.is_some() {
+                        charge_acc += density[[mu, nu]] * overlap[[nu, mu]];
+                    }
+                    let density_mp = density[[nu, mu]];
+                    if dipole_atom.is_some() {
+                        for ic in 0..3 {
+                            dipole_acc[ic] += density_mp * dipole_integrals[ic][[nu, mu]];
+                        }
+                    }
+                    if quadrupole_atom.is_some() {
+                        for ic_internal in 0..6 {
+                            quadrupole_acc[ic_internal] +=
+                                density_mp * quadrupole_integrals[ic_internal][[nu, mu]];
+                        }
+                    }
+                }
+                if let Some(ish) = charge_shell {
+                    self.qsh[ispin][ish] -= charge_acc;
+                }
+                if let Some(iat) = dipole_atom {
+                    for ic in 0..3 {
+                        self.dpat[ispin][[ic, iat]] -= dipole_acc[ic];
+                    }
+                }
+                if let Some(iat) = quadrupole_atom {
+                    for ic_internal in 0..6 {
+                        let ic_fortran = INTERNAL_TO_FORTRAN[ic_internal];
+                        self.qpat[ispin][[ic_fortran, iat]] -= quadrupole_acc[ic_internal];
+                    }
+                }
+            }
+
+            for mu in common_limit..charge_limit {
+                let ish = self.ao_to_shell[mu];
+                if ish >= charge_qsh_len {
+                    continue;
+                }
+                let mut charge_acc = 0.0;
+                for nu in 0..nao {
+                    charge_acc += density[[mu, nu]] * overlap[[nu, mu]];
+                }
+                self.qsh[ispin][ish] -= charge_acc;
+            }
+
+            for mu in common_limit..atom_only_limit {
+                let iat = self.ao_to_atom[mu];
+                let dipole_atom = (mu < dipole_limit && iat < dipole_nat).then_some(iat);
+                let quadrupole_atom =
+                    (mu < quadrupole_limit && iat < quadrupole_nat).then_some(iat);
+                if dipole_atom.is_none() && quadrupole_atom.is_none() {
+                    continue;
+                }
+                let mut dipole_acc = [0.0; 3];
+                let mut quadrupole_acc = [0.0; 6];
+                for nu in 0..nao {
+                    let density_mp = density[[nu, mu]];
+                    if dipole_atom.is_some() {
+                        for ic in 0..3 {
+                            dipole_acc[ic] += density_mp * dipole_integrals[ic][[nu, mu]];
+                        }
+                    }
+                    if quadrupole_atom.is_some() {
+                        for ic_internal in 0..6 {
+                            quadrupole_acc[ic_internal] +=
+                                density_mp * quadrupole_integrals[ic_internal][[nu, mu]];
+                        }
+                    }
+                }
+                if let Some(iat) = dipole_atom {
+                    for ic in 0..3 {
+                        self.dpat[ispin][[ic, iat]] -= dipole_acc[ic];
+                    }
+                }
+                if let Some(iat) = quadrupole_atom {
+                    for ic_internal in 0..6 {
+                        let ic_fortran = INTERNAL_TO_FORTRAN[ic_internal];
+                        self.qpat[ispin][[ic_fortran, iat]] -= quadrupole_acc[ic_internal];
+                    }
+                }
+            }
+        }
+
+        if charge_nspin == 2 && self.qsh.len() >= 2 {
+            let len = self.qsh[0].len().min(self.qsh[1].len());
+            for ish in 0..len {
+                let a = self.qsh[0][ish];
+                let b = self.qsh[1][ish];
+                self.qsh[0][ish] = a + b;
+                self.qsh[1][ish] = a - b;
+            }
+        }
+
+        if let Some(qsh_total) = self.qsh.first_mut() {
+            let n_ref_shell = self.n0sh.len().min(qsh_total.len());
+            for ish in 0..n_ref_shell {
+                qsh_total[ish] += self.n0sh[ish];
+            }
+        }
+
+        let nqat = self.qat.len().min(charge_nspin);
+        for ispin in 0..nqat {
+            let qsh = &self.qsh[ispin];
+            let qat = &mut self.qat[ispin];
+            let len = qsh.len().min(self.shell_to_atom.len());
+            for ish in 0..len {
+                let iat = self.shell_to_atom[ish];
+                if iat < qat.len() {
+                    qat[iat] += qsh[ish];
+                }
+            }
+        }
+
+        if multipole_nspin == 2 {
+            if self.dpat.len() >= 2 {
+                let (first, rest) = self.dpat.split_at_mut(1);
+                Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
+            }
+            if self.qpat.len() >= 2 {
+                let (first, rest) = self.qpat.split_at_mut(1);
+                Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
+            }
+        }
+    }
+
+    fn collapse_updown_atomic_tensor_pair(charge: &mut Array2<f64>, magnet: &mut Array2<f64>) {
+        let ncomp = charge.nrows().min(magnet.nrows());
+        let nat = charge.ncols().min(magnet.ncols());
+        for ic in 0..ncomp {
+            for iat in 0..nat {
+                let up = charge[[ic, iat]];
+                let down = magnet[[ic, iat]];
+                charge[[ic, iat]] = up + down;
+                magnet[[ic, iat]] = up - down;
+            }
+        }
+    }
+
     /// Update Fermi-Dirac occupation
     pub fn update_fermi_occupation(
         &mut self,

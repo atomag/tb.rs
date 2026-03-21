@@ -383,10 +383,8 @@ pub(crate) fn dlarrv(
                             let offset = indexw[wbegin - 1] as usize - 1;
 
                             // Split work for borrow checker.
-                            let (work_front, work_scratch) =
-                                work.split_at_mut(3 * n);
-                            let (work_w, work_ld_lld) =
-                                work_front.split_at_mut(n);
+                            let (work_front, work_scratch) = work.split_at_mut(3 * n);
+                            let (work_w, work_ld_lld) = work_front.split_at_mut(n);
 
                             let _iinfo = dlarrb(
                                 in_,
@@ -409,9 +407,7 @@ pub(crate) fn dlarrv(
                         }
 
                         // Skip if out of [DOL, DOU] range.
-                        if (wbegin + newlst - 1 < dol)
-                            || (wbegin + newfst - 1 > dou)
-                        {
+                        if (wbegin + newlst - 1 < dol) || (wbegin + newfst - 1 > dou) {
                             idone += newlst - newfst + 1;
                             // GOTO 139
                             newfst = j_inner + 1;
@@ -424,20 +420,16 @@ pub(crate) fn dlarrv(
 
                         // Two non-overlapping mutable slices of z for
                         // Z(IBEGIN, NEWFTT) and Z(IBEGIN, NEWFTT+1).
-                        let col1_start =
-                            (newftt - 1) * ldz + (ibegin - 1);
+                        let col1_start = (newftt - 1) * ldz + (ibegin - 1);
                         let col2_start = newftt * ldz + (ibegin - 1);
                         let split_point = newftt * ldz;
-                        let (z_left, z_right) =
-                            z.split_at_mut(split_point);
+                        let (z_left, z_right) = z.split_at_mut(split_point);
                         let dplus = &mut z_left[col1_start..];
-                        let lplus =
-                            &mut z_right[(col2_start - split_point)..];
+                        let lplus = &mut z_right[(col2_start - split_point)..];
 
                         // Split work: dlarrf needs &work[ld..] and
                         // &work[w..] as immutable, &mut work[scratch..]
-                        let (work_front, work_scratch) =
-                            work.split_at_mut(3 * n);
+                        let (work_front, work_scratch) = work.split_at_mut(3 * n);
 
                         let iinfo = dlarrf(
                             in_,
@@ -468,13 +460,9 @@ pub(crate) fn dlarrv(
 
                             // DO 116 K = NEWFST, NEWLST
                             for kk in newfst..=newlst {
-                                let mut fudge = THREE
-                                    * eps
-                                    * work[wbegin + kk - 2].abs();
+                                let mut fudge = THREE * eps * work[wbegin + kk - 2].abs();
                                 work[wbegin + kk - 2] -= tau;
-                                fudge += FOUR
-                                    * eps
-                                    * work[wbegin + kk - 2].abs();
+                                fudge += FOUR * eps * work[wbegin + kk - 2].abs();
                                 werr[wbegin + kk - 2] += fudge;
                             }
 
@@ -494,10 +482,8 @@ pub(crate) fn dlarrv(
 
                         let k = newfst;
                         let windex = wbegin + k - 1;
-                        let windmn =
-                            if windex > 1 { windex - 1 } else { 1 };
-                        let windpl =
-                            if windex + 1 <= m { windex + 1 } else { m };
+                        let windmn = if windex > 1 { windex - 1 } else { 1 };
+                        let windpl = if windex + 1 <= m { windex + 1 } else { m };
                         let mut lambda = work[windex - 1];
                         done += 1;
 
@@ -510,10 +496,8 @@ pub(crate) fn dlarrv(
                         } else {
                             eskip = false;
 
-                            let mut left =
-                                work[windex - 1] - werr[windex - 1];
-                            let mut right =
-                                work[windex - 1] + werr[windex - 1];
+                            let mut left = work[windex - 1] - werr[windex - 1];
+                            let mut right = work[windex - 1] + werr[windex - 1];
                             let indeig = indexw[windex - 1] as usize;
 
                             let lgap = if k == 1 {
@@ -553,23 +537,17 @@ pub(crate) fn dlarrv(
                             'convergence: loop {
                                 if needbs {
                                     usedbs = true;
-                                    let itmp1 = iwork
-                                        [iindr + windex - 1]
-                                        as usize;
-                                    let offset =
-                                        indexw[wbegin - 1] as usize - 1;
+                                    let itmp1 = iwork[iindr + windex - 1] as usize;
+                                    let offset = indexw[wbegin - 1] as usize - 1;
 
                                     // Split work for borrow checker.
-                                    let (work_front, work_scratch) =
-                                        work.split_at_mut(3 * n);
-                                    let (work_w, work_ld_lld) =
-                                        work_front.split_at_mut(n);
+                                    let (work_front, work_scratch) = work.split_at_mut(3 * n);
+                                    let (work_w, work_ld_lld) = work_front.split_at_mut(n);
 
                                     let iinfo = dlarrb(
                                         in_,
                                         &d[ibegin - 1..],
-                                        &work_ld_lld
-                                            [n + ibegin - 1..],
+                                        &work_ld_lld[n + ibegin - 1..],
                                         indeig,
                                         indeig,
                                         ZERO,
@@ -593,21 +571,15 @@ pub(crate) fn dlarrv(
                                 }
 
                                 // Call DLAR1V.
-                                let r_in = iwork
-                                    [iindr + windex - 1]
-                                    as usize;
+                                let r_in = iwork[iindr + windex - 1] as usize;
 
                                 // Split work for borrow checker:
                                 // dlar1v needs &work[ld..] and &work[lld..]
                                 // immutable, &mut work[scratch..] mutable.
-                                let (work_front, work_scratch) =
-                                    work.split_at_mut(3 * n);
+                                let (work_front, work_scratch) = work.split_at_mut(3 * n);
 
-                                let z_slice = &mut z[(windex - 1)
-                                    * ldz
-                                    + (ibegin - 1)..];
-                                let isuppz_slice =
-                                    &mut isuppz[2 * windex - 2..];
+                                let z_slice = &mut z[(windex - 1) * ldz + (ibegin - 1)..];
+                                let isuppz_slice = &mut isuppz[2 * windex - 2..];
 
                                 let result = dlar1v(
                                     in_,
@@ -619,8 +591,7 @@ pub(crate) fn dlarrv(
                                     // LD: full index n + ibegin - 1
                                     &work_front[n + ibegin - 1..],
                                     // LLD: full index 2n + ibegin - 1
-                                    &work_front
-                                        [2 * n + ibegin - 1..],
+                                    &work_front[2 * n + ibegin - 1..],
                                     pivmin,
                                     gaptol,
                                     z_slice,
@@ -634,8 +605,7 @@ pub(crate) fn dlarrv(
                                 nrminv = result.nrminv;
                                 resid = result.resid;
                                 rqcorr = result.rqcorr;
-                                iwork[iindr + windex - 1] =
-                                    result.r as i32;
+                                iwork[iindr + windex - 1] = result.r as i32;
 
                                 if iter == 0 {
                                     bstres = resid;
@@ -645,18 +615,13 @@ pub(crate) fn dlarrv(
                                     bstw = lambda;
                                 }
 
-                                isupmn = isupmn.min(
-                                    isuppz[2 * windex - 2] as usize,
-                                );
-                                isupmx = isupmx.max(
-                                    isuppz[2 * windex - 1] as usize,
-                                );
+                                isupmn = isupmn.min(isuppz[2 * windex - 2] as usize);
+                                isupmx = isupmx.max(isuppz[2 * windex - 1] as usize);
                                 iter += 1;
 
                                 // Check convergence.
                                 if resid > tol * gap
-                                    && rqcorr.abs()
-                                        > rqtol * lambda.abs()
+                                    && rqcorr.abs() > rqtol * lambda.abs()
                                     && !usedbs
                                 {
                                     // Rayleigh quotient correction.
@@ -676,18 +641,14 @@ pub(crate) fn dlarrv(
                                         } else {
                                             right = lambda;
                                         }
-                                        work[windex - 1] =
-                                            HALF * (right + left);
+                                        work[windex - 1] = HALF * (right + left);
                                         lambda += rqcorr;
-                                        werr[windex - 1] =
-                                            HALF * (right - left);
+                                        werr[windex - 1] = HALF * (right - left);
                                     } else {
                                         needbs = true;
                                     }
 
-                                    if right - left
-                                        < rqtol * lambda.abs()
-                                    {
+                                    if right - left < rqtol * lambda.abs() {
                                         usedbs = true;
                                         continue 'convergence;
                                     } else if iter < MAXITR {
@@ -702,24 +663,15 @@ pub(crate) fn dlarrv(
                                 } else {
                                     // Converged or fall-through.
                                     let mut stp2ii = false;
-                                    if usedrq
-                                        && usedbs
-                                        && bstres <= resid
-                                    {
+                                    if usedrq && usedbs && bstres <= resid {
                                         lambda = bstw;
                                         stp2ii = true;
                                     }
                                     if stp2ii {
                                         // Recompute with best lambda.
-                                        let r_in2 = iwork
-                                            [iindr + windex - 1]
-                                            as usize;
-                                        let z_slice2 = &mut z
-                                            [(windex - 1) * ldz
-                                                + (ibegin - 1)..];
-                                        let isuppz_slice2 =
-                                            &mut isuppz
-                                                [2 * windex - 2..];
+                                        let r_in2 = iwork[iindr + windex - 1] as usize;
+                                        let z_slice2 = &mut z[(windex - 1) * ldz + (ibegin - 1)..];
+                                        let isuppz_slice2 = &mut isuppz[2 * windex - 2..];
 
                                         let result2 = dlar1v(
                                             in_,
@@ -728,11 +680,8 @@ pub(crate) fn dlarrv(
                                             lambda,
                                             &d[ibegin - 1..],
                                             &l[ibegin - 1..],
-                                            &work_front
-                                                [n + ibegin - 1..],
-                                            &work_front[2 * n
-                                                + ibegin
-                                                - 1..],
+                                            &work_front[n + ibegin - 1..],
+                                            &work_front[2 * n + ibegin - 1..],
                                             pivmin,
                                             gaptol,
                                             z_slice2,
@@ -743,9 +692,7 @@ pub(crate) fn dlarrv(
                                         );
 
                                         nrminv = result2.nrminv;
-                                        iwork
-                                            [iindr + windex - 1] =
-                                            result2.r as i32;
+                                        iwork[iindr + windex - 1] = result2.r as i32;
                                     }
                                     work[windex - 1] = lambda;
                                 }
@@ -754,27 +701,21 @@ pub(crate) fn dlarrv(
                             } // end 'convergence loop (120)
 
                             // Adjust ISUPPZ and zero out non-support.
-                            isuppz[2 * windex - 2] +=
-                                oldien as i32;
-                            isuppz[2 * windex - 1] +=
-                                oldien as i32;
-                            let zfrom =
-                                isuppz[2 * windex - 2] as usize;
-                            let zto =
-                                isuppz[2 * windex - 1] as usize;
+                            isuppz[2 * windex - 2] += oldien as i32;
+                            isuppz[2 * windex - 1] += oldien as i32;
+                            let zfrom = isuppz[2 * windex - 2] as usize;
+                            let zto = isuppz[2 * windex - 1] as usize;
                             isupmn += oldien;
                             isupmx += oldien;
 
                             if isupmn < zfrom {
                                 for ii in isupmn..zfrom {
-                                    z[(windex - 1) * ldz + (ii - 1)] =
-                                        ZERO;
+                                    z[(windex - 1) * ldz + (ii - 1)] = ZERO;
                                 }
                             }
                             if isupmx > zto {
                                 for ii in (zto + 1)..=isupmx {
-                                    z[(windex - 1) * ldz + (ii - 1)] =
-                                        ZERO;
+                                    z[(windex - 1) * ldz + (ii - 1)] = ZERO;
                                 }
                             }
 
@@ -782,8 +723,7 @@ pub(crate) fn dlarrv(
                             let _ = dscal(
                                 zto - zfrom + 1,
                                 nrminv,
-                                &mut z[(windex - 1) * ldz
-                                    + (zfrom - 1)..],
+                                &mut z[(windex - 1) * ldz + (zfrom - 1)..],
                                 1,
                             );
                         } // end if !eskip
@@ -792,13 +732,12 @@ pub(crate) fn dlarrv(
                         w[windex - 1] = lambda + sigma;
                         if !eskip {
                             if k > 1 {
-                                wgap[windmn - 1] =
-                                    wgap[windmn - 1].max(
-                                        w[windex - 1]
-                                            - werr[windex - 1]
-                                            - w[windmn - 1]
-                                            - werr[windmn - 1],
-                                    );
+                                wgap[windmn - 1] = wgap[windmn - 1].max(
+                                    w[windex - 1]
+                                        - werr[windex - 1]
+                                        - w[windmn - 1]
+                                        - werr[windmn - 1],
+                                );
                             }
                             if windex < wend {
                                 wgap[windex - 1] = savgap.max(
