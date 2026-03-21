@@ -8,9 +8,61 @@ use nalgebra::Point3;
 use ndarray::Array2;
 use tblite::basis::r#type::BasisSet;
 use tblite::scf::iterator::{
-    apply_prepared_density_dependent_potential, apply_prepared_density_dependent_potential_pair,
+    apply_prepared_density_dependent_potential, apply_prepared_density_dependent_potential_kernel,
+    apply_prepared_density_dependent_potential_pair,
 };
 use tblite::scf::Potential;
+
+fn legacy_three_pass_kernel(
+    fock: &mut Array2<f64>,
+    scale: f64,
+    overlap: &Array2<f64>,
+    potential: &Potential,
+    basis: &BasisSet,
+    ispin: usize,
+    dipole_integrals: Option<&[Array2<f64>; 3]>,
+    quadrupole_integrals: Option<&[Array2<f64>; 6]>,
+) {
+    let nao = basis.nao();
+
+    for mu in 0..nao {
+        for nu in 0..nao {
+            let base =
+                overlap[[mu, nu]] * 0.5 * (potential.vao[[mu, ispin]] + potential.vao[[nu, ispin]]);
+            fock[[mu, nu]] -= scale * base;
+        }
+    }
+
+    if let Some(dip) = dipole_integrals {
+        for mu in 0..nao {
+            let mu_at = basis.ao2at[mu];
+            for nu in 0..nao {
+                let nu_at = basis.ao2at[nu];
+                let mut shift = 0.0;
+                for ic in 0..3 {
+                    shift += 0.5 * dip[ic][[mu, nu]] * potential.vdp[[ic, nu_at, ispin]]
+                        + 0.5 * dip[ic][[nu, mu]] * potential.vdp[[ic, mu_at, ispin]];
+                }
+                fock[[mu, nu]] -= scale * shift;
+            }
+        }
+    }
+
+    if let Some(quad) = quadrupole_integrals {
+        for mu in 0..nao {
+            let mu_at = basis.ao2at[mu];
+            for nu in 0..nao {
+                let nu_at = basis.ao2at[nu];
+                let mut shift = 0.0;
+                for ic in 0..6 {
+                    shift += 0.5 * quad[ic][[mu, nu]] * potential.vqp[[ic, nu_at, ispin]]
+                        + 0.5 * quad[ic][[nu, mu]] * potential.vqp[[ic, mu_at, ispin]];
+                }
+                fock[[mu, nu]] -= scale * shift;
+            }
+        }
+    }
+}
 
 /// Create a water molecule structure
 fn water_structure() -> Structure {
@@ -199,6 +251,50 @@ fn benchmark_fock_potential(c: &mut Criterion) {
         let nao = basis.nao();
 
         println!("\n{}: {} atoms, {} AOs", name, structure.natoms, nao);
+
+        group.bench_with_input(
+            BenchmarkId::new("legacy_three_pass", name),
+            &(&basis, &overlap, &pot, &dip, &quad),
+            |b, (basis, overlap, pot, dip, quad)| {
+                b.iter(|| {
+                    let mut fock = Array2::zeros((nao, nao));
+                    legacy_three_pass_kernel(
+                        black_box(&mut fock),
+                        1.0,
+                        black_box(overlap),
+                        black_box(pot),
+                        black_box(basis),
+                        0,
+                        black_box(Some(dip)),
+                        black_box(Some(quad)),
+                    );
+                    fock
+                })
+            },
+        );
+
+        group.bench_with_input(
+            BenchmarkId::new("fused_single_call", name),
+            &(&basis, &overlap, &pot, &dip, &quad),
+            |b, (basis, overlap, pot, dip, quad)| {
+                b.iter(|| {
+                    let mut fock = Array2::zeros((nao, nao));
+                    apply_prepared_density_dependent_potential_kernel(
+                        Some(black_box(&mut fock)),
+                        1.0,
+                        None::<&mut Array2<f64>>,
+                        0.0,
+                        black_box(overlap),
+                        black_box(pot),
+                        black_box(basis),
+                        0,
+                        black_box(Some(dip)),
+                        black_box(Some(quad)),
+                    );
+                    fock
+                })
+            },
+        );
 
         // Benchmark single application (two separate calls for spin up/down)
         group.bench_with_input(

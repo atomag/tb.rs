@@ -1,0 +1,98 @@
+from __future__ import annotations
+
+
+DEFAULT_CASE_CONFIG = {
+    "charge": 0,
+    "unpaired": 0,
+    "spin_polarized": False,
+}
+
+CASE_CONFIG = {
+    "Fe3O4_magnetite_primitive.poscar": {
+        "charge": 0,
+        "unpaired": 4,
+        "spin_polarized": True,
+    },
+    "H.xyz": {
+        "charge": 0,
+        "unpaired": 1,
+        "spin_polarized": True,
+    },
+    "H2O_plus.xyz": {
+        "charge": 1,
+        "unpaired": 1,
+        "spin_polarized": True,
+    },
+    "NH4_plus.xyz": {
+        "charge": 1,
+        "unpaired": 0,
+        "spin_polarized": False,
+    },
+    "I9_minus.xyz": {
+        "charge": -1,
+        "unpaired": 0,
+        "spin_polarized": False,
+    },
+    "NO3_minus.xyz": {
+        "charge": -1,
+        "unpaired": 0,
+        "spin_polarized": False,
+    },
+}
+
+
+def case_config_for(case_name: str) -> dict[str, object]:
+    cfg = CASE_CONFIG.get(case_name, DEFAULT_CASE_CONFIG)
+    return {
+        "charge": int(cfg["charge"]),
+        "unpaired": int(cfg["unpaired"]),
+        "spin_polarized": bool(cfg["spin_polarized"]),
+    }
+
+
+def parity_properties_rust_args_for(case_name: str) -> list[str]:
+    cfg = case_config_for(case_name)
+    args: list[str] = []
+    charge = int(cfg["charge"])
+    unpaired = int(cfg["unpaired"])
+    spin_polarized = bool(cfg["spin_polarized"])
+
+    if charge != 0:
+        args.extend(["--charge", str(charge)])
+    if unpaired != 0:
+        args.extend(["--unpaired", str(unpaired)])
+    if spin_polarized:
+        args.append("--spin-polarized")
+    return args
+
+
+def ctb_run_rust_args_for(case_name: str) -> list[str]:
+    cfg = case_config_for(case_name)
+    args: list[str] = []
+    charge = int(cfg["charge"])
+    unpaired = int(cfg["unpaired"])
+    spin_polarized = bool(cfg["spin_polarized"])
+
+    if charge != 0:
+        args.append(f"--charge={charge}")
+    if unpaired != 0:
+        args.extend(["--spin", str(unpaired)])
+    if spin_polarized:
+        args.append("--spin-polarized")
+    return args
+
+
+def fortran_args_for(case_name: str) -> list[str]:
+    cfg = case_config_for(case_name)
+    args: list[str] = []
+    charge = int(cfg["charge"])
+    unpaired = int(cfg["unpaired"])
+    spin_polarized = bool(cfg["spin_polarized"])
+
+    if charge != 0:
+        args.extend(["--charge", str(charge)])
+    if unpaired != 0:
+        args.extend(["--spin", str(unpaired)])
+    if spin_polarized:
+        args.append("--spin-polarized")
+    return args

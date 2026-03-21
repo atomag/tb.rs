@@ -2,45 +2,8 @@
 
 #[cfg(all(target_os = "macos", feature = "accelerate-eigensolver"))]
 pub(crate) mod accelerate;
-#[path = "lapack_cubecl.rs"]
-mod cubecl_backend;
-mod dlae2;
-mod dlaebz;
-mod dlaev2;
-mod dlaneg;
-mod dlanst;
-mod dlar1v;
-mod dlarfb;
-mod dlarft;
-mod dlarnv;
-mod dlarra;
-mod dlarrb;
-mod dlarrc;
-mod dlarrd;
-mod dlarre;
-mod dlarrf;
-mod dlarrj;
-mod dlarrk;
-mod dlarrr;
-mod dlarrv;
-mod dlaruv;
-mod dlaset;
-mod dlasq2;
-mod dlasq3;
-mod dlasq4;
-mod dlasq5;
-mod dlasq6;
 mod dlasrt;
-mod dlatrd;
-mod dorm2r;
-mod dormqr;
-mod dormtr;
-mod dstemr;
-mod dsytd2;
-mod dsytrd;
-mod fortran;
 mod support;
-mod syevr;
 mod sygvd;
 mod sygvr;
 
@@ -740,23 +703,6 @@ pub(crate) fn reduce_generalized_to_standard_in_place(
         }
     }
     Ok(())
-}
-
-pub(crate) fn dlamch_safe_min() -> Real {
-    let one = 1.0_f64;
-    let rnd = one;
-    let eps = if one != rnd {
-        f64::EPSILON
-    } else {
-        f64::EPSILON * 0.5
-    };
-    let tinyz = f64::MIN_POSITIVE;
-    let small = one / f64::MAX;
-    if small >= tinyz {
-        small * (one + eps)
-    } else {
-        tinyz
-    }
 }
 
 /// Solve generalized symmetric eigenvalue problem `H C = S C E`.

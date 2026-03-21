@@ -286,6 +286,7 @@ struct BasisAdapter<'a> {
 }
 
 impl<'a> BasisAdapter<'a> {
+    #[cfg(test)]
     fn new(basis: &'a BasisSet) -> Self {
         let ntypes = basis.nsh_id.len();
         Self { basis, ntypes }

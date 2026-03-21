@@ -143,8 +143,12 @@ fn build_inputs(structure: &Structure) -> RefreshInputs {
         })
     });
     let density = vec![
-        Array2::from_shape_fn((nao, nao), |(i, j)| ((i * 7 + j * 5 + 1) as f64) / (23.0 * scale)),
-        Array2::from_shape_fn((nao, nao), |(i, j)| ((i * 3 + j * 11 + 2) as f64) / (29.0 * scale)),
+        Array2::from_shape_fn((nao, nao), |(i, j)| {
+            ((i * 7 + j * 5 + 1) as f64) / (23.0 * scale)
+        }),
+        Array2::from_shape_fn((nao, nao), |(i, j)| {
+            ((i * 3 + j * 11 + 2) as f64) / (29.0 * scale)
+        }),
     ];
 
     RefreshInputs {
@@ -207,7 +211,11 @@ fn add_reference_shell_charges(qsh: &mut [Array1<f64>], n0sh: &[f64]) {
     }
 }
 
-fn accumulate_atomic_charges(qsh: &[Array1<f64>], qat: &mut [Array1<f64>], shell_to_atom: &[usize]) {
+fn accumulate_atomic_charges(
+    qsh: &[Array1<f64>],
+    qat: &mut [Array1<f64>],
+    shell_to_atom: &[usize],
+) {
     let nspin = qsh.len().min(qat.len());
     for ispin in 0..nspin {
         let len = qsh[ispin].len().min(shell_to_atom.len());

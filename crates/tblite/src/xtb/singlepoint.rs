@@ -21,8 +21,8 @@ use crate::scf::potential::Potential;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
 use crate::xtb::h0::{
-    build_hamiltonian_derivative_context, HamiltonianDerivativeContext, HamiltonianGradientWorkspace,
-    HamiltonianSpinInputs,
+    build_hamiltonian_derivative_context, HamiltonianDerivativeContext,
+    HamiltonianGradientWorkspace, HamiltonianSpinInputs,
 };
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -1011,12 +1011,7 @@ fn compute_final_derivatives(
 
         if let Some(coord_data) = coord.as_ref() {
             let cn_chain_started = timing.as_ref().map(|_| Instant::now());
-            apply_cn_chain_rule(
-                &mut gradient,
-                &mut sigma,
-                coord_data,
-                &d_edcn,
-            );
+            apply_cn_chain_rule(&mut gradient, &mut sigma, coord_data, &d_edcn);
             if let (Some(stats), Some(started)) = (timing.as_mut(), cn_chain_started) {
                 stats.cn_chain_time += started.elapsed();
             }

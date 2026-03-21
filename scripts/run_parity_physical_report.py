@@ -15,12 +15,15 @@ import subprocess
 import tempfile
 from typing import Dict, Iterable
 
+from parity_case_args import case_config_for, fortran_args_for, parity_properties_rust_args_for
+
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 FIXTURE_DIR = ROOT_DIR / "tests" / "parity_systems"
 RUST_BIN = ROOT_DIR / "target" / "debug" / "parity_properties"
-TBLITE_SOURCE_DIR = ROOT_DIR / "tblite"
+TBLITE_SOURCE_DIR = ROOT_DIR / "ref" / "tblite"
 FORTRAN_BUILD_CANDIDATES = [
+    TBLITE_SOURCE_DIR / "build",
     TBLITE_SOURCE_DIR / "build_shared",
     TBLITE_SOURCE_DIR / "build_debug",
     TBLITE_SOURCE_DIR / "build_local",
@@ -29,45 +32,6 @@ FORTRAN_BUILD_CANDIDATES = [
 REPORT_DIR = ROOT_DIR / "reports"
 DEFAULT_REPORT_FILE = REPORT_DIR / "parity_physical_report.md"
 DEFAULT_ARTIFACT_DIR = REPORT_DIR / "parity_physical_artifacts"
-
-CASE_ARGS = {
-    "Fe3O4_magnetite_primitive.poscar": {
-        "rust": ["--unpaired", "4", "--spin-polarized"],
-        "fortran": ["--spin", "4", "--spin-polarized"],
-        "unpaired": 4,
-        "spin_polarized": True,
-    },
-    "H.xyz": {
-        "rust": ["--unpaired", "1", "--spin-polarized"],
-        "fortran": ["--spin", "1", "--spin-polarized"],
-        "unpaired": 1,
-        "spin_polarized": True,
-    },
-    "H2O_plus.xyz": {
-        "rust": ["--charge=1", "--unpaired", "1", "--spin-polarized"],
-        "fortran": ["--charge", "1", "--spin", "1", "--spin-polarized"],
-        "unpaired": 1,
-        "spin_polarized": True,
-    },
-    "NH4_plus.xyz": {
-        "rust": ["--charge=1"],
-        "fortran": ["--charge", "1"],
-        "unpaired": 0,
-        "spin_polarized": False,
-    },
-    "I9_minus.xyz": {
-        "rust": ["--charge=-1"],
-        "fortran": ["--charge", "-1"],
-        "unpaired": 0,
-        "spin_polarized": False,
-    },
-    "NO3_minus.xyz": {
-        "rust": ["--charge=-1"],
-        "fortran": ["--charge", "-1"],
-        "unpaired": 0,
-        "spin_polarized": False,
-    },
-}
 
 ENERGY_FIELDS = [
     "total",
@@ -1896,10 +1860,7 @@ def main() -> int:
     try:
         for case_path in cases:
             case_name = case_path.name
-            case_cfg = CASE_ARGS.get(
-                case_name,
-                {"rust": [], "fortran": [], "unpaired": 0, "spin_polarized": False},
-            )
+            case_cfg = case_config_for(case_name)
             structure = read_structure(case_path)
             canonicalize_spin = bool(case_cfg.get("unpaired", 0) > 0 or case_cfg.get("spin_polarized", False))
 
@@ -1907,7 +1868,7 @@ def main() -> int:
                 case_path,
                 tmp_dir=tmp_root,
                 case_name=case_name,
-                rust_extra_args=list(case_cfg["rust"]),
+                rust_extra_args=parity_properties_rust_args_for(case_name),
                 debug_cycle=True,
                 debug_final=True,
                 debug_state_full=True,
@@ -1916,7 +1877,7 @@ def main() -> int:
                 case_path,
                 tmp_dir=tmp_root,
                 case_name=case_name,
-                fortran_extra_args=list(case_cfg["fortran"]),
+                fortran_extra_args=fortran_args_for(case_name),
                 debug_cycle=True,
                 debug_final=True,
                 debug_state_full=True,
@@ -1943,8 +1904,8 @@ def main() -> int:
                     rust_base,
                     tmp_dir=tmp_root,
                     case_name=case_name,
-                    rust_extra_args=list(case_cfg["rust"]),
-                    fortran_extra_args=list(case_cfg["fortran"]),
+                    rust_extra_args=parity_properties_rust_args_for(case_name),
+                    fortran_extra_args=fortran_args_for(case_name),
                     step=args.fd_step_bohr,
                 )
                 fd_fortran_force = finite_difference_force_check(
@@ -1954,8 +1915,8 @@ def main() -> int:
                     fortran_base,
                     tmp_dir=tmp_root,
                     case_name=case_name,
-                    rust_extra_args=list(case_cfg["rust"]),
-                    fortran_extra_args=list(case_cfg["fortran"]),
+                    rust_extra_args=parity_properties_rust_args_for(case_name),
+                    fortran_extra_args=fortran_args_for(case_name),
                     step=args.fd_step_bohr,
                 )
                 fd_rust_stress = finite_difference_stress_check(
@@ -1965,8 +1926,8 @@ def main() -> int:
                     rust_base,
                     tmp_dir=tmp_root,
                     case_name=case_name,
-                    rust_extra_args=list(case_cfg["rust"]),
-                    fortran_extra_args=list(case_cfg["fortran"]),
+                    rust_extra_args=parity_properties_rust_args_for(case_name),
+                    fortran_extra_args=fortran_args_for(case_name),
                     step=args.fd_step_bohr,
                 )
                 fd_fortran_stress = finite_difference_stress_check(
@@ -1976,8 +1937,8 @@ def main() -> int:
                     fortran_base,
                     tmp_dir=tmp_root,
                     case_name=case_name,
-                    rust_extra_args=list(case_cfg["rust"]),
-                    fortran_extra_args=list(case_cfg["fortran"]),
+                    rust_extra_args=parity_properties_rust_args_for(case_name),
+                    fortran_extra_args=fortran_args_for(case_name),
                     step=args.fd_step_bohr,
                 )
                 metrics["finite_difference"] = {
@@ -1992,8 +1953,8 @@ def main() -> int:
                     rust_base,
                     tmp_dir=tmp_root,
                     case_name=case_name,
-                    rust_extra_args=list(case_cfg["rust"]),
-                    fortran_extra_args=list(case_cfg["fortran"]),
+                    rust_extra_args=parity_properties_rust_args_for(case_name),
+                    fortran_extra_args=fortran_args_for(case_name),
                 )
                 inv_fortran = invariance_checks(
                     runner,
@@ -2002,8 +1963,8 @@ def main() -> int:
                     fortran_base,
                     tmp_dir=tmp_root,
                     case_name=case_name,
-                    rust_extra_args=list(case_cfg["rust"]),
-                    fortran_extra_args=list(case_cfg["fortran"]),
+                    rust_extra_args=parity_properties_rust_args_for(case_name),
+                    fortran_extra_args=fortran_args_for(case_name),
                 )
                 metrics["invariance"] = {"rust": inv_rust, "fortran": inv_fortran}
 
@@ -2012,8 +1973,8 @@ def main() -> int:
                     structure,
                     tmp_dir=tmp_root,
                     case_name=case_name,
-                    rust_extra_args=list(case_cfg["rust"]),
-                    fortran_extra_args=list(case_cfg["fortran"]),
+                    rust_extra_args=parity_properties_rust_args_for(case_name),
+                    fortran_extra_args=fortran_args_for(case_name),
                     npoints=args.scan_points,
                     scale_min=args.scan_min_scale,
                     scale_max=args.scan_max_scale,

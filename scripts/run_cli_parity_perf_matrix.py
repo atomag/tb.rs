@@ -13,6 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from parity_case_args import ctb_run_rust_args_for, fortran_args_for
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 FIXTURE_DIR = ROOT_DIR / "tests" / "parity_systems"
@@ -206,6 +207,8 @@ def main() -> int:
         tmp_dir = Path(tmp)
         for case in cases:
             label = case.name
+            rust_case_args = ctb_run_rust_args_for(label)
+            fortran_case_args = fortran_args_for(label)
 
             rust_results: list[dict[str, object]] = []
             rust_times: list[float] = []
@@ -229,6 +232,7 @@ def main() -> int:
                     "--grad",
                     str(rust_grad),
                     "-s",
+                    *rust_case_args,
                 ]
                 rust_env = os.environ.copy()
                 rust_env["OMP_NUM_THREADS"] = "1"
@@ -265,6 +269,7 @@ def main() -> int:
                     "--grad",
                     str(fortran_grad),
                     "-s",
+                    *fortran_case_args,
                 ]
                 fortran_env = os.environ.copy()
                 fortran_env["OMP_NUM_THREADS"] = "1"
@@ -334,7 +339,7 @@ def main() -> int:
         f"- Repeats per case: {args.repeats}",
         f"- Time tool: `{('/usr/bin/time ' + ' '.join(time_flags)) if time_flags else 'wait4 ru_maxrss fallback'}`",
         "- Scope: production CLI path only, comparing `ctb run` directly against `tblite run`",
-        "- Both sides are invoked with `--method gfn2 --guess sad --json <file> --grad <file> -s`",
+        "- Both sides are invoked with `--method gfn2 --guess sad --json <file> --grad <file> -s`, plus shared case-specific charge/spin overrides when required",
         "",
         "| Fixture | Energy Delta (Ha) | Max Grad Delta | Max Stress Delta | Rust Time s | Fortran Time s | Rust RSS MiB | Fortran RSS MiB | Time Ratio R/F | RSS Ratio R/F | Status |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",

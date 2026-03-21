@@ -13,7 +13,12 @@ pub(crate) struct SygvrSolver {
     hmat: Array2<Real>,
     bmat: Array2<Real>,
     overlap_prepared: bool,
-    syevr: super::syevr::SyevrWorkspace,
+}
+
+struct SolveResult {
+    m: usize,
+    eigenvalues: Array1<Real>,
+    eigenvectors: Array2<Real>,
 }
 
 impl SygvrSolver {
@@ -23,7 +28,6 @@ impl SygvrSolver {
             hmat: Array2::zeros((0, 0)),
             bmat: Array2::zeros((0, 0)),
             overlap_prepared: false,
-            syevr: super::syevr::SyevrWorkspace::new(n)?,
         };
         solver.ensure_capacity(n);
         Ok(solver)
@@ -70,16 +74,8 @@ impl SygvrSolver {
         self.prepare_overlap(overlap)?;
         copy_symmetric_from_upper_into(hamiltonian, &mut self.hmat);
         let bmat = &self.bmat;
-        let syevr = &mut self.syevr;
         let hmat = &mut self.hmat;
-        Self::write_solution_from_hamiltonian(
-            hmat,
-            n,
-            bmat,
-            syevr,
-            eigenvalues_out,
-            eigenvectors_out,
-        )
+        Self::write_solution_from_hamiltonian(hmat, n, bmat, eigenvalues_out, eigenvectors_out)
     }
 
     pub(crate) fn solve_into_prepared_in_place(
@@ -108,12 +104,10 @@ impl SygvrSolver {
 
         let n = hamiltonian.nrows();
         let bmat = &self.bmat;
-        let syevr = &mut self.syevr;
         Self::write_solution_from_hamiltonian(
             hamiltonian,
             n,
             bmat,
-            syevr,
             eigenvalues_out,
             eigenvectors_out,
         )
@@ -144,8 +138,7 @@ impl SygvrSolver {
 
         let n = hamiltonian.nrows();
         let bmat = &self.bmat;
-        let syevr = &mut self.syevr;
-        Self::write_values_into_hamiltonian(hamiltonian, n, bmat, syevr, eigenvalues_out)
+        Self::write_values_into_hamiltonian(hamiltonian, n, bmat, eigenvalues_out)
     }
 
     fn ensure_capacity(&mut self, n: usize) {
@@ -157,7 +150,6 @@ impl SygvrSolver {
         if self.bmat.dim() != (n, n) {
             self.bmat = Array2::zeros((n, n));
         }
-        self.syevr.ensure_capacity(n);
         if changed_dim {
             self.overlap_prepared = false;
         }
@@ -167,17 +159,15 @@ impl SygvrSolver {
         hamiltonian: &mut Array2<Real>,
         n: usize,
         bmat: &Array2<Real>,
-        syevr: &mut super::syevr::SyevrWorkspace,
         eigenvalues_out: &mut Array1<Real>,
         eigenvectors_out: &mut Array2<Real>,
     ) -> Result<()> {
         let handoff_started = Instant::now();
-        let solved = Self::solve_hamiltonian_in_place(hamiltonian, bmat, syevr)?;
-        let super::syevr::SyevrResult {
+        let solved = Self::solve_hamiltonian_in_place(hamiltonian, bmat)?;
+        let SolveResult {
             m,
             eigenvalues,
             eigenvectors,
-            isuppz: _,
         } = solved;
 
         if eigenvalues.iter().any(|value| !value.is_finite())
@@ -234,16 +224,14 @@ impl SygvrSolver {
         hamiltonian: &mut Array2<Real>,
         n: usize,
         bmat: &Array2<Real>,
-        syevr: &mut super::syevr::SyevrWorkspace,
         eigenvalues_out: &mut Array1<Real>,
     ) -> Result<()> {
         let handoff_started = Instant::now();
-        let solved = Self::solve_hamiltonian_in_place(hamiltonian, bmat, syevr)?;
-        let super::syevr::SyevrResult {
+        let solved = Self::solve_hamiltonian_in_place(hamiltonian, bmat)?;
+        let SolveResult {
             m,
             eigenvalues,
             eigenvectors,
-            isuppz: _,
         } = solved;
 
         if eigenvalues.iter().any(|value| !value.is_finite())
@@ -298,8 +286,7 @@ impl SygvrSolver {
     fn solve_hamiltonian_in_place(
         hamiltonian: &mut Array2<Real>,
         bmat: &Array2<Real>,
-        _syevr: &mut super::syevr::SyevrWorkspace,
-    ) -> Result<super::syevr::SyevrResult> {
+    ) -> Result<SolveResult> {
         let debug_timing = std::env::var("CTB_DEBUG_EIGEN_TIMING").is_ok();
         let reduce_started = Instant::now();
         reduce_generalized_to_standard_in_place(hamiltonian, bmat)?;
@@ -313,11 +300,10 @@ impl SygvrSolver {
             None
         };
         let (eigenvalues, eigenvectors) = super::symmetric_eigenpairs_upper(hamiltonian)?;
-        let mut solved = super::syevr::SyevrResult {
+        let mut solved = SolveResult {
             m: eigenvalues.len(),
             eigenvalues,
             eigenvectors,
-            isuppz: vec![0; 2 * hamiltonian.nrows()],
         };
         let solve_ms = 1.0e3 * solve_started.elapsed().as_secs_f64();
         if projector_debug {
