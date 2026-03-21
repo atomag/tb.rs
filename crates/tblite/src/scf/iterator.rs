@@ -3537,30 +3537,38 @@ fn prepare_potential_for_fock(potential: &mut Potential, basis: &BasisSet, struc
     if potential.nspin == 0 {
         return;
     }
-    let nspin = potential
+    let nspin_vsh = potential
         .nspin
         .min(potential.vat.ncols())
         .min(potential.vsh.ncols());
+    let shell_rows = basis.nsh.min(potential.vsh.nrows());
+    let nat = structure.natoms.min(potential.vat.nrows());
+    let nspin_vao = nspin_vsh.min(potential.vao.ncols());
 
-    for spin in 0..nspin {
-        for iat in 0..structure.natoms.min(potential.vat.nrows()) {
-            let phi = potential.vat[[iat, spin]];
-            let is = basis.ish_at[iat];
-            let nsh = basis.nsh_at[iat];
-            for ish in is..(is + nsh) {
-                potential.vsh[[ish, spin]] += phi;
-            }
-        }
-    }
+    for spin in 0..nspin_vao {
+        for ish in 0..shell_rows {
+            let iat = basis.sh2at[ish];
+            let phi = if iat < nat {
+                potential.vat[[iat, spin]]
+            } else {
+                0.0
+            };
+            let v_shell = potential.vsh[[ish, spin]] + phi;
+            potential.vsh[[ish, spin]] = v_shell;
 
-    let nspin = nspin.min(potential.vao.ncols());
-    for spin in 0..nspin {
-        for ish in 0..basis.nsh.min(potential.vsh.nrows()) {
-            let v_shell = potential.vsh[[ish, spin]];
             let iao = basis.iao_sh[ish];
             let nbf = basis.nao_sh[ish];
             for iao_local in 0..nbf {
                 potential.vao[[iao + iao_local, spin]] += v_shell;
+            }
+        }
+    }
+
+    for spin in nspin_vao..nspin_vsh {
+        for ish in 0..shell_rows {
+            let iat = basis.sh2at[ish];
+            if iat < nat {
+                potential.vsh[[ish, spin]] += potential.vat[[iat, spin]];
             }
         }
     }
@@ -5464,6 +5472,47 @@ mod tests {
         assert!((fock[[ao1, ao1]] - expected_11).abs() < 1e-12);
         assert!((fock[[ao0, ao1]] - expected_01).abs() < 1e-12);
         assert!((fock[[ao1, ao0]] - expected_01).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_prepare_potential_for_fock_accumulates_shell_and_ao_channels_exactly() {
+        let elements = vec![Element::Oxygen, Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.9, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let mut pot = Potential::new(&structure, &basis, 2, false);
+
+        for iat in 0..structure.natoms {
+            pot.vat[[iat, 0]] = 0.3 * (iat as f64 + 1.0);
+            pot.vat[[iat, 1]] = -0.2 * (iat as f64 + 1.0);
+        }
+        for ish in 0..basis.nsh {
+            pot.vsh[[ish, 0]] = 0.05 * (ish as f64 + 1.0);
+            pot.vsh[[ish, 1]] = -0.04 * (ish as f64 + 1.0);
+        }
+        for iao in 0..basis.nao {
+            pot.vao[[iao, 0]] = 0.01 * (iao as f64 + 1.0);
+            pot.vao[[iao, 1]] = -0.015 * (iao as f64 + 1.0);
+        }
+
+        let mut expected_vsh = pot.vsh.clone();
+        let mut expected_vao = pot.vao.clone();
+        for spin in 0..pot.nspin {
+            for ish in 0..basis.nsh {
+                let shell_value = expected_vsh[[ish, spin]] + pot.vat[[basis.sh2at[ish], spin]];
+                expected_vsh[[ish, spin]] = shell_value;
+                let iao = basis.iao_sh[ish];
+                let nbf = basis.nao_sh[ish];
+                for iao_local in 0..nbf {
+                    expected_vao[[iao + iao_local, spin]] += shell_value;
+                }
+            }
+        }
+
+        prepare_potential_for_fock(&mut pot, &basis, &structure);
+
+        assert_eq!(pot.vsh, expected_vsh);
+        assert_eq!(pot.vao, expected_vao);
     }
 
     #[test]
