@@ -14,8 +14,8 @@ use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
 use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
 use crate::scf::iterator::{
-    build_gfn2_third_order_interaction, build_scf_geometry_cache,
-    scf_iterate_with_coulomb_model, InitialGuess, MixerSettings, ScfGeometryCache, ScfRuntime,
+    build_gfn2_third_order_interaction, build_scf_geometry_cache, scf_iterate_with_coulomb_model,
+    InitialGuess, MixerSettings, ScfGeometryCache, ScfRuntime,
 };
 use crate::scf::potential::Potential;
 use crate::wavefunction::Wavefunction;

@@ -839,9 +839,6 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     let overlap = &integral_bundle.overlap;
     let dipole_integrals = &integral_bundle.dipole;
     let h0_matrix = &geometry.h0_matrix;
-    let mut eigensolver = GeneralizedEigenSolver::new(overlap.nrows())?;
-    eigensolver.prepare_overlap(overlap)?;
-
     if std::env::var("CTB_DEBUG_H0INTS").is_ok() {
         let ov_norm = integral_bundle
             .overlap
@@ -5177,6 +5174,31 @@ mod tests {
     }
 
     #[test]
+    fn test_scf_loop_does_not_eagerly_prepare_unused_solver() {
+        let source = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/scf/iterator.rs"),
+        )
+        .expect("iterator source");
+        let setup_start = source
+            .find("// Compute and cache one-electron multipole integrals for this SCF cycle.")
+            .expect("SCF setup start");
+        let setup_end = source
+            .find("if std::env::var(\"CTB_DEBUG_H0INTS\").is_ok() {")
+            .expect("SCF setup end");
+        let scf_setup = &source[setup_start..setup_end];
+
+        assert!(
+            !scf_setup
+                .contains("let mut eigensolver = GeneralizedEigenSolver::new(overlap.nrows())?;"),
+            "SCF loop should not allocate an unused prepared eigensolver before iteration"
+        );
+        assert!(
+            !scf_setup.contains("eigensolver.prepare_overlap(overlap)?;"),
+            "SCF loop should not eagerly prepare overlap for an unused eigensolver"
+        );
+    }
+
+    #[test]
     fn test_pack_unpack_mixed_state_roundtrips_all_spin_channels() {
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
@@ -6098,7 +6120,8 @@ mod tests {
         .expect_err("GFN2 SCC potential should require prepared models");
 
         assert!(
-            err.to_string().contains("prepared GFN2 third-order interaction"),
+            err.to_string()
+                .contains("prepared GFN2 third-order interaction"),
             "unexpected error: {err}"
         );
     }
@@ -6155,7 +6178,8 @@ mod tests {
         .expect_err("GFN2 energy should require a prepared third-order interaction");
 
         assert!(
-            err.to_string().contains("prepared GFN2 third-order interaction"),
+            err.to_string()
+                .contains("prepared GFN2 third-order interaction"),
             "unexpected error: {err}"
         );
     }
