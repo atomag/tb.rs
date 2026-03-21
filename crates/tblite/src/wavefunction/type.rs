@@ -78,7 +78,7 @@ impl Default for Wavefunction {
             derivative_nshells: 1,
             dpat: vec![Array2::zeros((3, 1))],
             qpat: vec![Array2::zeros((6, 1))],
-            xmat: vec![Array2::zeros((1, 1))],
+            xmat: vec![Array2::zeros((0, 0))],
             orbital_scratch: vec![Array2::zeros((1, 0))],
             ao_to_atom: Vec::new(),
             ao_to_shell: Vec::new(),
@@ -141,7 +141,7 @@ impl Wavefunction {
 
             dpat: vec![Array2::zeros((3, nat))],
             qpat: vec![Array2::zeros((6, nat))],
-            xmat: vec![Array2::zeros((nao, nao))],
+            xmat: vec![Array2::zeros((0, 0))],
             orbital_scratch: vec![Array2::zeros((nao, 0))],
             ao_to_atom: basis.ao2at.clone(),
             ao_to_shell: basis.ao2sh.clone(),
@@ -206,7 +206,7 @@ impl Wavefunction {
         self.clear_derivative_buffers();
         self.dpat = vec![Array2::zeros(self.dpat[0].dim()); self.nspin];
         self.qpat = vec![Array2::zeros(self.qpat[0].dim()); self.nspin];
-        self.xmat = vec![Array2::zeros(self.xmat[0].dim()); self.nspin];
+        self.xmat = vec![Array2::zeros((0, 0)); self.nspin];
         self.orbital_scratch = vec![Array2::zeros((self.coeff[0].nrows(), 0)); self.nspin];
     }
 
@@ -224,6 +224,15 @@ impl Wavefunction {
             *scratch = Array2::zeros((nrows, ncols));
         }
         scratch
+    }
+
+    fn ensure_xmat_shape(xmat: &mut Vec<Array2<f64>>, ispin: usize, nrows: usize, ncols: usize) {
+        if xmat.len() <= ispin {
+            xmat.resize_with(ispin + 1, || Array2::zeros((0, 0)));
+        }
+        if xmat[ispin].dim() != (nrows, ncols) {
+            xmat[ispin] = Array2::zeros((nrows, ncols));
+        }
     }
 
     fn fill_scaled_prefix<F>(
@@ -407,6 +416,7 @@ impl Wavefunction {
         for ispin in 0..nchannels {
             let coeff_channel = &coeff[ispin];
             let emo_channel = &emo[ispin];
+            Self::ensure_xmat_shape(xmat, ispin, coeff_channel.nrows(), coeff_channel.nrows());
             if *nspin == 1 {
                 let Some(alpha) = focc.first() else {
                     xmat[ispin].fill(0.0);
@@ -864,7 +874,9 @@ impl Wavefunction {
                 let mut dipole_acc = [0.0; 3];
                 let mut quadrupole_acc = [0.0; 6];
                 if dipole_atom.is_some() || quadrupole_atom.is_some() {
-                    if let Some(shell) = shell.filter(|shell| *shell < integrals.multipole_shells.len()) {
+                    if let Some(shell) =
+                        shell.filter(|shell| *shell < integrals.multipole_shells.len())
+                    {
                         for block_idx in integrals.multipole_block_ids(shell) {
                             let block = &integrals.multipole_blocks[*block_idx];
                             let local_col = mu.saturating_sub(block.span.col_start);
@@ -876,8 +888,8 @@ impl Wavefunction {
                                 let density_mp = density[[nu, mu]];
                                 if dipole_atom.is_some() {
                                     for (ic, acc) in dipole_acc.iter_mut().enumerate() {
-                                        *acc +=
-                                            density_mp * block.dipole_value(ic, row_offset, local_col);
+                                        *acc += density_mp
+                                            * block.dipole_value(ic, row_offset, local_col);
                                     }
                                 }
                                 if quadrupole_atom.is_some() {
@@ -899,8 +911,8 @@ impl Wavefunction {
                                 let density_mp = density[[nu, mu]];
                                 if dipole_atom.is_some() {
                                     for (ic, acc) in dipole_acc.iter_mut().enumerate() {
-                                        *acc +=
-                                            density_mp * block.dipole_value(ic, row_offset, local_col);
+                                        *acc += density_mp
+                                            * block.dipole_value(ic, row_offset, local_col);
                                     }
                                 }
                                 if quadrupole_atom.is_some() {
@@ -1008,5 +1020,46 @@ impl Wavefunction {
                 focc[i] = occ[i];
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Wavefunction;
+    use crate::basis::BasisSet;
+    use mctc::io::{Element, Structure};
+    use nalgebra::Point3;
+
+    #[test]
+    fn test_wavefunction_new_keeps_xmat_lazy_until_requested() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let wfn = Wavefunction::new(&basis, &structure).unwrap();
+
+        assert_eq!(wfn.xmat.len(), 1);
+        assert_eq!(wfn.xmat[0].dim(), (0, 0));
+    }
+
+    #[test]
+    fn test_update_energy_weighted_density_materializes_xmat_shape() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        wfn.initialize_occupation(2, 1);
+        assert_eq!(wfn.xmat[0].dim(), (0, 0));
+
+        wfn.update_energy_weighted_density();
+
+        assert_eq!(wfn.xmat[0].dim(), (basis.nao(), basis.nao()));
     }
 }

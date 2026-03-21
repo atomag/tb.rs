@@ -72,6 +72,12 @@ impl<T> ShellColumnIndex<T> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MultipoleFockRef {
+    pub block_idx: usize,
+    pub transposed: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct SparseMultipoleBlock {
     pub span: AoShellBlockSpan,
@@ -121,7 +127,13 @@ impl SparseMultipoleBlock {
     }
 
     #[inline]
-    fn add_dipole_value(&mut self, component: usize, row_offset: usize, col_offset: usize, value: Real) {
+    fn add_dipole_value(
+        &mut self,
+        component: usize,
+        row_offset: usize,
+        col_offset: usize,
+        value: Real,
+    ) {
         let idx = self.component_index(component, row_offset, col_offset);
         self.values[idx] += value;
     }
@@ -138,11 +150,21 @@ impl SparseMultipoleBlock {
         self.values[idx] += value;
     }
 
-    pub(crate) fn dipole_value(&self, component: usize, row_offset: usize, col_offset: usize) -> Real {
+    pub(crate) fn dipole_value(
+        &self,
+        component: usize,
+        row_offset: usize,
+        col_offset: usize,
+    ) -> Real {
         self.values[self.component_index(component, row_offset, col_offset)]
     }
 
-    pub(crate) fn quadrupole_value(&self, component: usize, row_offset: usize, col_offset: usize) -> Real {
+    pub(crate) fn quadrupole_value(
+        &self,
+        component: usize,
+        row_offset: usize,
+        col_offset: usize,
+    ) -> Real {
         self.values[self.component_index(3 + component, row_offset, col_offset)]
     }
 
@@ -166,6 +188,8 @@ pub struct HamiltonianIntegrals {
     pub multipole_blocks: Vec<SparseMultipoleBlock>,
     /// Multipole block indices keyed by AO-column shell.
     pub multipole_shells: ShellColumnIndex<usize>,
+    /// Multipole traversal refs keyed by AO-column shell for sparse Fock assembly.
+    pub multipole_fock_shells: ShellColumnIndex<MultipoleFockRef>,
 }
 
 impl HamiltonianIntegrals {
@@ -205,11 +229,13 @@ impl HamiltonianIntegrals {
         let mut multipole_blocks = multipole_blocks;
         finalize_multipole_blocks(&mut multipole_blocks);
         let multipole_shells = build_multipole_shell_index(basis.nsh, &multipole_blocks);
+        let multipole_fock_shells = build_multipole_fock_index(basis.nsh, &multipole_blocks);
         Self {
             overlap,
             overlap_shells: ShellColumnIndex::from_columns(overlap_shells),
             multipole_blocks,
             multipole_shells,
+            multipole_fock_shells,
         }
     }
 
@@ -219,6 +245,10 @@ impl HamiltonianIntegrals {
 
     pub(crate) fn multipole_block_ids(&self, col_shell: usize) -> &[usize] {
         self.multipole_shells.column(col_shell)
+    }
+
+    pub(crate) fn multipole_fock_refs(&self, col_shell: usize) -> &[MultipoleFockRef] {
+        self.multipole_fock_shells.column(col_shell)
     }
 
     pub fn materialize_dipole_dense(&self, nao: usize) -> [Array2<Real>; 3] {
@@ -262,6 +292,7 @@ impl HamiltonianIntegrals {
         let nao = self.overlap.nrows();
         let overlap_spans = self.overlap_shells.total_entries();
         let multipole_refs = self.multipole_shells.total_entries();
+        let multipole_fock_refs = self.multipole_fock_shells.total_entries();
         let block_entries = self
             .multipole_blocks
             .iter()
@@ -273,34 +304,45 @@ impl HamiltonianIntegrals {
             .map(|block| block.values.len())
             .sum::<usize>();
         let dense_multipole_values = 9usize.saturating_mul(nao).saturating_mul(nao);
-        let dense_multipole_mib = (dense_multipole_values * size_of::<Real>()) as f64
-            / (1024.0 * 1024.0);
+        let dense_multipole_mib =
+            (dense_multipole_values * size_of::<Real>()) as f64 / (1024.0 * 1024.0);
         let sparse_value_mib = (value_count * size_of::<Real>()) as f64 / (1024.0 * 1024.0);
         let overlap_index_mib = ((overlap_spans * size_of::<AoShellBlockSpan>())
-            + (self.overlap_shells.offset_count() * size_of::<u32>())) as f64
+            + (self.overlap_shells.offset_count() * size_of::<u32>()))
+            as f64
             / (1024.0 * 1024.0);
         let multipole_ref_mib = ((multipole_refs * size_of::<usize>())
-            + (self.multipole_shells.offset_count() * size_of::<u32>())) as f64
+            + (self.multipole_shells.offset_count() * size_of::<u32>()))
+            as f64
             / (1024.0 * 1024.0);
-        let multipole_meta_mib =
-            (self.multipole_blocks.len() * size_of::<SparseMultipoleBlock>()) as f64
-                / (1024.0 * 1024.0);
-        let sparse_total_mib =
-            sparse_value_mib + overlap_index_mib + multipole_ref_mib + multipole_meta_mib;
+        let multipole_fock_ref_mib = ((multipole_fock_refs * size_of::<MultipoleFockRef>())
+            + (self.multipole_fock_shells.offset_count() * size_of::<u32>()))
+            as f64
+            / (1024.0 * 1024.0);
+        let multipole_meta_mib = (self.multipole_blocks.len() * size_of::<SparseMultipoleBlock>())
+            as f64
+            / (1024.0 * 1024.0);
+        let sparse_total_mib = sparse_value_mib
+            + overlap_index_mib
+            + multipole_ref_mib
+            + multipole_fock_ref_mib
+            + multipole_meta_mib;
 
         eprintln!(
-            "DBG_SPARSE_INTS label={} nao={} overlap_spans={} multipole_blocks={} multipole_refs={} block_entries={} dense_mp_mib={:.3} sparse_values_mib={:.3} sparse_meta_mib={:.3} overlap_index_mib={:.3} multipole_ref_mib={:.3} sparse_total_mib={:.3}",
+            "DBG_SPARSE_INTS label={} nao={} overlap_spans={} multipole_blocks={} multipole_refs={} multipole_fock_refs={} block_entries={} dense_mp_mib={:.3} sparse_values_mib={:.3} sparse_meta_mib={:.3} overlap_index_mib={:.3} multipole_ref_mib={:.3} multipole_fock_ref_mib={:.3} sparse_total_mib={:.3}",
             label,
             nao,
             overlap_spans,
             self.multipole_blocks.len(),
             multipole_refs,
+            multipole_fock_refs,
             block_entries,
             dense_multipole_mib,
             sparse_value_mib,
             multipole_meta_mib,
             overlap_index_mib,
             multipole_ref_mib,
+            multipole_fock_ref_mib,
             sparse_total_mib
         );
     }
@@ -314,43 +356,62 @@ fn sort_and_dedup_overlap_columns(columns: &mut [Vec<AoShellBlockSpan>]) {
 }
 
 fn finalize_multipole_blocks(blocks: &mut Vec<SparseMultipoleBlock>) {
-    let mut seen_spans = blocks.iter().map(|block| block.span).collect::<HashSet<_>>();
-    let original_len = blocks.len();
-    for idx in 0..original_len {
-        let span = blocks[idx].span;
-        if span.row_shell == span.col_shell {
-            continue;
-        }
-        let reverse_span = AoShellBlockSpan {
-            row_shell: span.col_shell,
-            col_shell: span.row_shell,
-            row_start: span.col_start,
-            col_start: span.row_start,
-            nrows: span.ncols,
-            ncols: span.nrows,
-        };
-        if seen_spans.insert(reverse_span) {
-            blocks.push(SparseMultipoleBlock::zeroed(reverse_span));
-        }
-    }
-
     blocks.sort_by_key(|block| (block.span.col_shell, block.span.row_start));
 
     let mut reverse_map = HashMap::with_capacity(blocks.len());
     for (idx, block) in blocks.iter().enumerate() {
-        reverse_map.insert((block.span.row_shell, block.span.col_shell), idx);
+        reverse_map.insert(block.span, idx);
     }
     for block in blocks.iter_mut() {
-        block.reverse_block = reverse_map
-            .get(&(block.span.col_shell, block.span.row_shell))
-            .copied();
+        let reverse_span = AoShellBlockSpan {
+            row_shell: block.span.col_shell,
+            col_shell: block.span.row_shell,
+            row_start: block.span.col_start,
+            col_start: block.span.row_start,
+            nrows: block.span.ncols,
+            ncols: block.span.nrows,
+        };
+        block.reverse_block = reverse_map.get(&reverse_span).copied();
     }
 }
 
-fn build_multipole_shell_index(nsh: usize, blocks: &[SparseMultipoleBlock]) -> ShellColumnIndex<usize> {
+fn build_multipole_shell_index(
+    nsh: usize,
+    blocks: &[SparseMultipoleBlock],
+) -> ShellColumnIndex<usize> {
     let mut columns = vec![Vec::new(); nsh];
     for (idx, block) in blocks.iter().enumerate() {
         columns[block.span.col_shell].push(idx);
+    }
+    ShellColumnIndex::from_columns(columns)
+}
+
+fn build_multipole_fock_index(
+    nsh: usize,
+    blocks: &[SparseMultipoleBlock],
+) -> ShellColumnIndex<MultipoleFockRef> {
+    let mut columns = vec![Vec::new(); nsh];
+    for (idx, block) in blocks.iter().enumerate() {
+        columns[block.span.col_shell].push(MultipoleFockRef {
+            block_idx: idx,
+            transposed: false,
+        });
+        if block.span.row_shell != block.span.col_shell && block.reverse_block.is_none() {
+            columns[block.span.row_shell].push(MultipoleFockRef {
+                block_idx: idx,
+                transposed: true,
+            });
+        }
+    }
+    for refs in &mut columns {
+        refs.sort_by_key(|entry| {
+            let span = blocks[entry.block_idx].span;
+            if entry.transposed {
+                span.col_start
+            } else {
+                span.row_start
+            }
+        });
     }
     ShellColumnIndex::from_columns(columns)
 }
@@ -1416,7 +1477,8 @@ impl CoreHamiltonian {
                                                 direct_span,
                                             )
                                         });
-                                        multipole_blocks[idx].add_quadrupole_value(k, nu, mu, qi[k]);
+                                        multipole_blocks[idx]
+                                            .add_quadrupole_value(k, nu, mu, qi[k]);
                                     }
                                 }
 
@@ -1434,7 +1496,8 @@ impl CoreHamiltonian {
                                                     reverse_span.unwrap(),
                                                 )
                                             });
-                                            multipole_blocks[idx].add_dipole_value(k, mu, nu, dj[k]);
+                                            multipole_blocks[idx]
+                                                .add_dipole_value(k, mu, nu, dj[k]);
                                         }
                                     }
                                     for k in 0..6 {
@@ -1609,11 +1672,13 @@ impl CoreHamiltonian {
         sort_and_dedup_overlap_columns(&mut overlap_shells);
         finalize_multipole_blocks(&mut multipole_blocks);
         let multipole_shells = build_multipole_shell_index(basis.nsh, &multipole_blocks);
+        let multipole_fock_shells = build_multipole_fock_index(basis.nsh, &multipole_blocks);
         let integrals = HamiltonianIntegrals {
             overlap,
             overlap_shells: ShellColumnIndex::from_columns(overlap_shells),
             multipole_blocks,
             multipole_shells,
+            multipole_fock_shells,
         };
         Ok((integrals, hamiltonian))
     }
@@ -2869,7 +2934,8 @@ mod tests {
 
     #[test]
     fn test_shell_column_index_flattens_columns_and_preserves_access() {
-        let index = ShellColumnIndex::from_columns(vec![vec![1_u32, 2_u32], Vec::new(), vec![3_u32]]);
+        let index =
+            ShellColumnIndex::from_columns(vec![vec![1_u32, 2_u32], Vec::new(), vec![3_u32]]);
 
         assert_eq!(index.len(), 3);
         assert_eq!(index.total_entries(), 3);
@@ -2902,7 +2968,7 @@ mod tests {
     }
 
     #[test]
-    fn test_finalize_multipole_blocks_synthesizes_missing_reverse_zero_block() {
+    fn test_finalize_multipole_blocks_keeps_only_real_nonzero_blocks() {
         let span = AoShellBlockSpan {
             row_shell: 1,
             col_shell: 0,
@@ -2916,20 +2982,79 @@ mod tests {
 
         finalize_multipole_blocks(&mut blocks);
 
-        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].span, span);
+        assert_eq!(blocks[0].reverse_block, None);
+        assert!((blocks[0].dipole_value(0, 0, 0) - 2.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_multipole_fock_index_reflects_missing_reverse_without_stored_zero_block() {
+        let span = AoShellBlockSpan {
+            row_shell: 2,
+            col_shell: 0,
+            row_start: 4,
+            col_start: 0,
+            nrows: 2,
+            ncols: 1,
+        };
+        let mut blocks = vec![SparseMultipoleBlock::zeroed(span)];
+        blocks[0].add_dipole_value(1, 1, 0, -3.0);
+
+        finalize_multipole_blocks(&mut blocks);
+        let actual_index = build_multipole_shell_index(3, &blocks);
+        let fock_index = build_multipole_fock_index(3, &blocks);
+
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(actual_index.column(0), &[0]);
+        assert_eq!(actual_index.column(1), &[] as &[usize]);
+        assert_eq!(actual_index.column(2), &[] as &[usize]);
+        assert_eq!(
+            fock_index.column(0),
+            &[MultipoleFockRef {
+                block_idx: 0,
+                transposed: false,
+            }]
+        );
+        assert_eq!(fock_index.column(1), &[] as &[MultipoleFockRef]);
+        assert_eq!(
+            fock_index.column(2),
+            &[MultipoleFockRef {
+                block_idx: 0,
+                transposed: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn test_multipole_fock_index_uses_real_reverse_partner_without_reflected_duplicate() {
+        let forward_span = AoShellBlockSpan {
+            row_shell: 1,
+            col_shell: 0,
+            row_start: 2,
+            col_start: 0,
+            nrows: 1,
+            ncols: 1,
+        };
         let reverse_span = AoShellBlockSpan {
             row_shell: 0,
             col_shell: 1,
             row_start: 0,
-            col_start: 1,
+            col_start: 2,
             nrows: 1,
             ncols: 1,
         };
-        assert_eq!(blocks[1].span, reverse_span);
-        assert_eq!(blocks[0].reverse_block, Some(1));
-        assert_eq!(blocks[1].reverse_block, Some(0));
-        assert!((blocks[0].dipole_value(0, 0, 0) - 2.0).abs() < 1.0e-12);
-        assert!(blocks[1].values().iter().all(|value| value.abs() < 1.0e-12));
+        let mut blocks = vec![
+            SparseMultipoleBlock::zeroed(forward_span),
+            SparseMultipoleBlock::zeroed(reverse_span),
+        ];
+
+        finalize_multipole_blocks(&mut blocks);
+        let fock_index = build_multipole_fock_index(2, &blocks);
+
+        assert_eq!(fock_index.column(0).len(), 1);
+        assert!(!fock_index.column(0)[0].transposed);
+        assert_eq!(fock_index.column(1).len(), 1);
+        assert!(!fock_index.column(1)[0].transposed);
     }
 }

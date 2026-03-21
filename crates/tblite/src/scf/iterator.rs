@@ -326,6 +326,8 @@ pub struct ScfSettings {
     pub temperature: f64,
     /// Whether to build the energy-weighted density matrix on SCF exit.
     pub build_xmat: bool,
+    /// Whether to collect SCF diagnostic information such as dipole history.
+    pub collect_info: bool,
     /// Optional in-memory restart wavefunction for SCF warm-starts.
     pub restart_wfn: Option<Wavefunction>,
 }
@@ -368,6 +370,7 @@ impl Default for ScfSettings {
             level_shift: None,
             temperature: 0.0,
             build_xmat: false,
+            collect_info: true,
             restart_wfn: None,
         }
     }
@@ -464,6 +467,7 @@ struct ScfTimingSummary {
     scf_loop_time: Duration,
     fock_build_time: Duration,
     scc_potential_time: Duration,
+    eigensolver_prepare_time: Duration,
     eigensolver_time: Duration,
     fock_calls: usize,
     solver_calls: usize,
@@ -511,6 +515,7 @@ impl ScfTimingSummary {
         } else {
             0.0
         };
+        let solver_prepare_ms = 1_000.0 * self.eigensolver_prepare_time.as_secs_f64();
 
         eprintln!(
             "DBG_SCF_TIMING iterations={} nspin={} fock_calls={} solver_calls={} total_loop_ms={:.3}",
@@ -537,6 +542,12 @@ impl ScfTimingSummary {
             1_000.0 * other_fock_time.as_secs_f64(),
             other_fock_avg_ms,
             Self::pct(other_fock_time, self.scf_loop_time)
+        );
+        eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=eigensolver.prepare_overlap total_ms={:.3} avg_ms={:.3} pct={:.2}",
+            solver_prepare_ms,
+            solver_prepare_ms,
+            Self::pct(self.eigensolver_prepare_time, self.scf_loop_time)
         );
         eprintln!(
             "DBG_SCF_TIMING_BUCKET name=eigensolver.solve total_ms={:.3} avg_ms={:.3} pct={:.2}",
@@ -838,6 +849,12 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
     let integral_bundle = &geometry.integrals;
     let overlap = &integral_bundle.overlap;
     let h0_matrix = &geometry.h0_matrix;
+    let eigensolver_prepare_started = timing.as_ref().map(|_| Instant::now());
+    let mut eigensolver = GeneralizedEigenSolver::new(overlap.nrows())?;
+    eigensolver.prepare_overlap(overlap)?;
+    if let (Some(stats), Some(started)) = (timing.as_mut(), eigensolver_prepare_started) {
+        stats.eigensolver_prepare_time += started.elapsed();
+    }
     if std::env::var("CTB_DEBUG_H0INTS").is_ok() {
         let ov_norm = integral_bundle
             .overlap
@@ -1025,9 +1042,10 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             let fock = coeff_channels
                 .get_mut(ispin)
                 .ok_or_else(|| Error::InvalidInput("missing Fock matrix".to_string()))?;
-            let (eigs, coeffs) = solve_generalized_eigenvalue(fock, overlap)?;
-            emo_channels[ispin].assign(&eigs);
-            fock.assign(&coeffs);
+            let emo = emo_channels
+                .get_mut(ispin)
+                .ok_or_else(|| Error::InvalidInput("missing MO energy buffer".to_string()))?;
+            eigensolver.solve_values_into_prepared_in_place(fock, overlap, emo)?;
             if let (Some(stats), Some(started)) = (timing.as_mut(), solver_started) {
                 stats.eigensolver_time += started.elapsed();
                 stats.solver_calls += 1;
@@ -1114,18 +1132,20 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         // Compute orbital gradient for diagnostics
         let orbital_gradient = delta_p;
 
-        let dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
+        if settings.collect_info {
+            let dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
 
-        // Record iteration info including molecular dipole (Fortran SCF info parity)
-        scf_info.record_iteration(
-            iter + 1,
-            energy,
-            delta_e,
-            delta_p,
-            orbital_gradient,
-            &wfn,
-            Some(dipole),
-        );
+            // Record iteration info including molecular dipole (Fortran SCF info parity)
+            scf_info.record_iteration(
+                iter + 1,
+                energy,
+                delta_e,
+                delta_p,
+                orbital_gradient,
+                &wfn,
+                Some(dipole),
+            );
+        }
 
         if let (Some(stats), Some(started)) = (timing.as_mut(), iter_started) {
             stats.scf_loop_time += started.elapsed();
@@ -1145,8 +1165,10 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                     "final",
                 );
                 // Finalize SCF info
-                let final_dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
-                scf_info.finalize(energy, &wfn, Some(final_dipole));
+                if settings.collect_info {
+                    let final_dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
+                    scf_info.finalize(energy, &wfn, Some(final_dipole));
+                }
 
                 // Compute energy-weighted density for gradient/stress calculations
                 let mut wfn_final = wfn.into_inner();
@@ -1174,8 +1196,10 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                 debug_print_atomic_multipoles_if_requested(
                     &wfn, structure, "max-iter", None, "final",
                 );
-                let final_dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
-                scf_info.finalize(energy, &wfn, Some(final_dipole));
+                if settings.collect_info {
+                    let final_dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
+                    scf_info.finalize(energy, &wfn, Some(final_dipole));
+                }
 
                 // Compute energy-weighted density for gradient/stress calculations
                 let mut wfn_final = wfn.into_inner();
@@ -1205,8 +1229,10 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
 
     // Max iterations reached
     debug_print_atomic_multipoles_if_requested(&wfn, structure, "max-iter", None, "final");
-    let final_dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
-    scf_info.finalize(energy_prev, &wfn, Some(final_dipole));
+    if settings.collect_info {
+        let final_dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
+        scf_info.finalize(energy_prev, &wfn, Some(final_dipole));
+    }
 
     // Compute energy-weighted density for gradient/stress calculations
     let mut wfn_final = wfn.into_inner();
@@ -2415,7 +2441,10 @@ fn recompute_atomic_charges_from_shell(wfn: &mut Wavefunction, basis: &BasisSet)
     }
 }
 
-fn compute_wavefunction_dipole(wfn: &Wavefunction, integrals: &HamiltonianIntegrals) -> Vector3<f64> {
+fn compute_wavefunction_dipole(
+    wfn: &Wavefunction,
+    integrals: &HamiltonianIntegrals,
+) -> Vector3<f64> {
     let mut total = [0.0; 3];
     for density in &wfn.density {
         for block in &integrals.multipole_blocks {
@@ -2425,7 +2454,8 @@ fn compute_wavefunction_dipole(wfn: &Wavefunction, integrals: &HamiltonianIntegr
                     let col = block.span.col_start + col_offset;
                     let density_value = density[[row, col]];
                     for (ic, total_component) in total.iter_mut().enumerate() {
-                        *total_component += density_value * block.dipole_value(ic, row_offset, col_offset);
+                        *total_component +=
+                            density_value * block.dipole_value(ic, row_offset, col_offset);
                     }
                 }
             }
@@ -3541,13 +3571,7 @@ fn apply_density_dependent_potential_from_integrals(
 ) {
     prepare_potential_for_fock(potential, basis, structure);
     apply_prepared_density_dependent_potential_from_integrals(
-        fock,
-        overlap,
-        potential,
-        basis,
-        0,
-        1.0,
-        integrals,
+        fock, overlap, potential, basis, 0, 1.0, integrals,
     );
 }
 
@@ -3804,23 +3828,50 @@ fn apply_prepared_density_dependent_potential_from_integrals(
         }
     }
 
-    for col_shell in 0..integrals.multipole_shells.len() {
-        for block_idx in integrals.multipole_block_ids(col_shell) {
-            let block = &integrals.multipole_blocks[*block_idx];
+    for col_shell in 0..integrals.multipole_fock_shells.len() {
+        for fock_ref in integrals.multipole_fock_refs(col_shell) {
+            let block = &integrals.multipole_blocks[fock_ref.block_idx];
             let reverse = block.reverse(integrals);
-            for col_offset in 0..block.span.ncols {
-                let mu = block.span.col_start + col_offset;
+            let (col_len, row_len, col_start, row_start) = if fock_ref.transposed {
+                (
+                    block.span.nrows,
+                    block.span.ncols,
+                    block.span.row_start,
+                    block.span.col_start,
+                )
+            } else {
+                (
+                    block.span.ncols,
+                    block.span.nrows,
+                    block.span.col_start,
+                    block.span.row_start,
+                )
+            };
+            for col_offset in 0..col_len {
+                let mu = col_start + col_offset;
                 let mu_at = basis.ao2at[mu];
-                for row_offset in 0..block.span.nrows {
-                    let nu = block.span.row_start + row_offset;
+                for row_offset in 0..row_len {
+                    let nu = row_start + row_offset;
                     let nu_at = basis.ao2at[nu];
+                    let (src_row_offset, src_col_offset) = if fock_ref.transposed {
+                        (col_offset, row_offset)
+                    } else {
+                        (row_offset, col_offset)
+                    };
 
                     let mut dip_shift = 0.0;
                     for ic in 0..3 {
-                        let d_nu_mu = block.dipole_value(ic, row_offset, col_offset);
-                        let d_mu_nu = reverse
-                            .map(|reverse_block| reverse_block.dipole_value(ic, col_offset, row_offset))
+                        let stored = block.dipole_value(ic, src_row_offset, src_col_offset);
+                        let reverse_value = reverse
+                            .map(|reverse_block| {
+                                reverse_block.dipole_value(ic, col_offset, row_offset)
+                            })
                             .unwrap_or(0.0);
+                        let (d_nu_mu, d_mu_nu) = if fock_ref.transposed {
+                            (reverse_value, stored)
+                        } else {
+                            (stored, reverse_value)
+                        };
                         dip_shift += 0.5 * d_mu_nu * potential.vdp[[ic, nu_at, ispin]]
                             + 0.5 * d_nu_mu * potential.vdp[[ic, mu_at, ispin]];
                     }
@@ -3828,12 +3879,17 @@ fn apply_prepared_density_dependent_potential_from_integrals(
 
                     let mut quad_shift = 0.0;
                     for ic in 0..6 {
-                        let q_nu_mu = block.quadrupole_value(ic, row_offset, col_offset);
-                        let q_mu_nu = reverse
+                        let stored = block.quadrupole_value(ic, src_row_offset, src_col_offset);
+                        let reverse_value = reverse
                             .map(|reverse_block| {
                                 reverse_block.quadrupole_value(ic, col_offset, row_offset)
                             })
                             .unwrap_or(0.0);
+                        let (q_nu_mu, q_mu_nu) = if fock_ref.transposed {
+                            (reverse_value, stored)
+                        } else {
+                            (stored, reverse_value)
+                        };
                         quad_shift += 0.5 * q_mu_nu * potential.vqp[[ic, nu_at, ispin]]
                             + 0.5 * q_nu_mu * potential.vqp[[ic, mu_at, ispin]];
                     }
@@ -3871,23 +3927,50 @@ fn apply_prepared_density_dependent_potential_pair_from_integrals(
         }
     }
 
-    for col_shell in 0..integrals.multipole_shells.len() {
-        for block_idx in integrals.multipole_block_ids(col_shell) {
-            let block = &integrals.multipole_blocks[*block_idx];
+    for col_shell in 0..integrals.multipole_fock_shells.len() {
+        for fock_ref in integrals.multipole_fock_refs(col_shell) {
+            let block = &integrals.multipole_blocks[fock_ref.block_idx];
             let reverse = block.reverse(integrals);
-            for col_offset in 0..block.span.ncols {
-                let mu = block.span.col_start + col_offset;
+            let (col_len, row_len, col_start, row_start) = if fock_ref.transposed {
+                (
+                    block.span.nrows,
+                    block.span.ncols,
+                    block.span.row_start,
+                    block.span.col_start,
+                )
+            } else {
+                (
+                    block.span.ncols,
+                    block.span.nrows,
+                    block.span.col_start,
+                    block.span.row_start,
+                )
+            };
+            for col_offset in 0..col_len {
+                let mu = col_start + col_offset;
                 let mu_at = basis.ao2at[mu];
-                for row_offset in 0..block.span.nrows {
-                    let nu = block.span.row_start + row_offset;
+                for row_offset in 0..row_len {
+                    let nu = row_start + row_offset;
                     let nu_at = basis.ao2at[nu];
+                    let (src_row_offset, src_col_offset) = if fock_ref.transposed {
+                        (col_offset, row_offset)
+                    } else {
+                        (row_offset, col_offset)
+                    };
 
                     let mut dip_shift = 0.0;
                     for ic in 0..3 {
-                        let d_nu_mu = block.dipole_value(ic, row_offset, col_offset);
-                        let d_mu_nu = reverse
-                            .map(|reverse_block| reverse_block.dipole_value(ic, col_offset, row_offset))
+                        let stored = block.dipole_value(ic, src_row_offset, src_col_offset);
+                        let reverse_value = reverse
+                            .map(|reverse_block| {
+                                reverse_block.dipole_value(ic, col_offset, row_offset)
+                            })
                             .unwrap_or(0.0);
+                        let (d_nu_mu, d_mu_nu) = if fock_ref.transposed {
+                            (reverse_value, stored)
+                        } else {
+                            (stored, reverse_value)
+                        };
                         dip_shift += 0.5 * d_mu_nu * potential.vdp[[ic, nu_at, ispin]]
                             + 0.5 * d_nu_mu * potential.vdp[[ic, mu_at, ispin]];
                     }
@@ -3896,12 +3979,17 @@ fn apply_prepared_density_dependent_potential_pair_from_integrals(
 
                     let mut quad_shift = 0.0;
                     for ic in 0..6 {
-                        let q_nu_mu = block.quadrupole_value(ic, row_offset, col_offset);
-                        let q_mu_nu = reverse
+                        let stored = block.quadrupole_value(ic, src_row_offset, src_col_offset);
+                        let reverse_value = reverse
                             .map(|reverse_block| {
                                 reverse_block.quadrupole_value(ic, col_offset, row_offset)
                             })
                             .unwrap_or(0.0);
+                        let (q_nu_mu, q_mu_nu) = if fock_ref.transposed {
+                            (reverse_value, stored)
+                        } else {
+                            (stored, reverse_value)
+                        };
                         quad_shift += 0.5 * q_mu_nu * potential.vqp[[ic, nu_at, ispin]]
                             + 0.5 * q_nu_mu * potential.vqp[[ic, mu_at, ispin]];
                     }
@@ -5040,6 +5128,71 @@ mod tests {
     }
 
     #[test]
+    fn test_sparse_fock_matches_dense_with_asymmetric_forward_only_multipoles() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 0.25, 0.25, 1.0]).unwrap();
+        let dipole_integrals = [
+            Array2::from_shape_vec((2, 2), vec![0.0, 0.0, 1.5, 0.0]).unwrap(),
+            Array2::zeros((2, 2)),
+            Array2::zeros((2, 2)),
+        ];
+        let quadrupole_integrals = [
+            Array2::from_shape_vec((2, 2), vec![0.0, 0.0, -2.0, 0.0]).unwrap(),
+            Array2::zeros((2, 2)),
+            Array2::zeros((2, 2)),
+            Array2::zeros((2, 2)),
+            Array2::zeros((2, 2)),
+            Array2::zeros((2, 2)),
+        ];
+        let integrals = HamiltonianIntegrals::from_dense(
+            &basis,
+            overlap.clone(),
+            dipole_integrals.clone(),
+            quadrupole_integrals.clone(),
+        );
+
+        let mut potential = Potential::new(&structure, &basis, 1, false);
+        potential.vao[[0, 0]] = 0.4;
+        potential.vao[[1, 0]] = -0.3;
+        potential.vdp[[0, 0, 0]] = 0.7;
+        potential.vdp[[0, 1, 0]] = -0.2;
+        potential.vqp[[0, 0, 0]] = -0.5;
+        potential.vqp[[0, 1, 0]] = 0.25;
+
+        let mut dense_fock = Array2::zeros((2, 2));
+        let mut sparse_fock = Array2::zeros((2, 2));
+        apply_prepared_density_dependent_potential(
+            &mut dense_fock,
+            &overlap,
+            &potential,
+            &basis,
+            0,
+            1.0,
+            Some(&dipole_integrals),
+            Some(&quadrupole_integrals),
+        );
+        apply_prepared_density_dependent_potential_from_integrals(
+            &mut sparse_fock,
+            &overlap,
+            &potential,
+            &basis,
+            0,
+            1.0,
+            &integrals,
+        );
+
+        for (lhs, rhs) in dense_fock.iter().zip(sparse_fock.iter()) {
+            assert!((lhs - rhs).abs() < 1.0e-12);
+        }
+    }
+
+    #[test]
     fn test_tio2_first_step_prepared_fock_matches_legacy_builder() {
         use mctc::io::{read_structure, CoordinateUnit};
         use std::path::PathBuf;
@@ -5488,7 +5641,7 @@ mod tests {
     }
 
     #[test]
-    fn test_scf_loop_does_not_eagerly_prepare_unused_solver() {
+    fn test_scf_loop_reuses_prepared_solver_in_hot_path() {
         let source = std::fs::read_to_string(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/scf/iterator.rs"),
         )
@@ -5496,20 +5649,55 @@ mod tests {
         let setup_start = source
             .find("// Compute and cache one-electron multipole integrals for this SCF cycle.")
             .expect("SCF setup start");
-        let setup_end = source
-            .find("if std::env::var(\"CTB_DEBUG_H0INTS\").is_ok() {")
-            .expect("SCF setup end");
-        let scf_setup = &source[setup_start..setup_end];
+        let solve_start = source
+            .find("// Solve eigenvalue problem")
+            .expect("SCF solve start");
+        let solve_end = source
+            .find("// Update occupation numbers (if using Fermi-Dirac)")
+            .expect("SCF solve end");
+        let scf_setup = &source[setup_start..solve_start];
+        let scf_solve = &source[solve_start..solve_end];
 
         assert!(
-            !scf_setup
+            scf_setup
                 .contains("let mut eigensolver = GeneralizedEigenSolver::new(overlap.nrows())?;"),
-            "SCF loop should not allocate an unused prepared eigensolver before iteration"
+            "SCF loop should prepare a reusable eigensolver before iteration"
         );
         assert!(
-            !scf_setup.contains("eigensolver.prepare_overlap(overlap)?;"),
-            "SCF loop should not eagerly prepare overlap for an unused eigensolver"
+            scf_setup.contains("eigensolver.prepare_overlap(overlap)?;"),
+            "SCF loop should prepare overlap once before the hot solve loop"
         );
+        assert!(
+            !scf_solve.contains("solve_generalized_eigenvalue(fock, overlap)?"),
+            "SCF hot path should not rebuild the generalized eigensolver every solve"
+        );
+        assert!(
+            scf_solve.contains("eigensolver.solve_values_into_prepared_in_place("),
+            "SCF hot path should reuse the prepared eigensolver workspace"
+        );
+    }
+
+    #[test]
+    fn test_scf_collect_info_false_skips_dipole_history() {
+        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.758602, 0.0, 0.504284),
+            Point3::new(-0.758602, 0.0, 0.504284),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let mut settings = ScfSettings::default();
+        settings.collect_info = false;
+
+        let result = scf_iterate(&structure, &basis, &h0, &settings).unwrap();
+
+        assert!(result.info.dipole_history.is_empty());
+        assert!(result.info.dipole_magnitude_history.is_empty());
+        assert!(result.info.final_dipole.is_none());
+        assert!(result.info.energy_history.is_empty());
     }
 
     #[test]

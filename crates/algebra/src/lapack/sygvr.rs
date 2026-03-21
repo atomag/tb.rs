@@ -10,7 +10,7 @@ use super::{
 
 pub(crate) struct SygvrSolver {
     n: usize,
-    hmat: Array2<Real>,
+    hmat: Option<Array2<Real>>,
     bmat: Array2<Real>,
     overlap_prepared: bool,
 }
@@ -25,7 +25,7 @@ impl SygvrSolver {
     pub(crate) fn new(n: usize) -> Result<Self> {
         let mut solver = Self {
             n: 0,
-            hmat: Array2::zeros((0, 0)),
+            hmat: None,
             bmat: Array2::zeros((0, 0)),
             overlap_prepared: false,
         };
@@ -72,9 +72,14 @@ impl SygvrSolver {
         self.ensure_capacity(n);
 
         self.prepare_overlap(overlap)?;
-        copy_symmetric_from_upper_into(hamiltonian, &mut self.hmat);
-        let bmat = &self.bmat;
-        let hmat = &mut self.hmat;
+        let (hmat_slot, bmat) = (&mut self.hmat, &self.bmat);
+        if hmat_slot.as_ref().map(Array2::dim) != Some((n, n)) {
+            *hmat_slot = Some(Array2::zeros((n, n)));
+        }
+        let hmat = hmat_slot
+            .as_mut()
+            .expect("hamiltonian scratch must be initialized");
+        copy_symmetric_from_upper_into(hamiltonian, hmat);
         Self::write_solution_from_hamiltonian(hmat, n, bmat, eigenvalues_out, eigenvectors_out)
     }
 
@@ -144,11 +149,11 @@ impl SygvrSolver {
     fn ensure_capacity(&mut self, n: usize) {
         let changed_dim = self.n != n;
         self.n = n;
-        if self.hmat.dim() != (n, n) {
-            self.hmat = Array2::zeros((n, n));
-        }
         if self.bmat.dim() != (n, n) {
             self.bmat = Array2::zeros((n, n));
+        }
+        if self.hmat.as_ref().map(Array2::dim) != Some((n, n)) {
+            self.hmat = None;
         }
         if changed_dim {
             self.overlap_prepared = false;
@@ -359,9 +364,9 @@ mod tests {
     use ndarray::array;
 
     #[test]
-    fn test_sygvr_reuses_tblite_style_workspace() {
+    fn test_sygvr_keeps_hamiltonian_scratch_lazy_until_copying_path_is_used() {
         let solver = SygvrSolver::new(4).unwrap();
-        assert_eq!(solver.hmat.dim(), (4, 4));
+        assert_eq!(solver.hmat.as_ref().map(Array2::dim), None);
         assert_eq!(solver.bmat.dim(), (4, 4));
     }
 
@@ -408,11 +413,13 @@ mod tests {
 
         let mut in_place = SygvrSolver::new(2).unwrap();
         in_place.prepare_overlap(&s).unwrap();
+        assert!(in_place.hmat.is_none());
         let mut h_work = h.clone();
         let mut vals = Array1::zeros(2);
         in_place
             .solve_values_into_prepared_in_place(&mut h_work, &mut vals)
             .unwrap();
+        assert!(in_place.hmat.is_none());
 
         for i in 0..2 {
             assert!((vals[i] - vals_ref[i]).abs() < 1e-12);
@@ -422,5 +429,15 @@ mod tests {
                 assert!((h_work[[i, j]].abs() - vecs_ref[[i, j]].abs()).abs() < 1e-10);
             }
         }
+    }
+
+    #[test]
+    fn test_sygvr_copying_path_allocates_hamiltonian_scratch_on_demand() {
+        let h = array![[1.0, 0.5], [0.5, 2.0]];
+        let s = array![[1.0, 0.2], [0.2, 1.0]];
+        let mut solver = SygvrSolver::new(2).unwrap();
+        assert!(solver.hmat.is_none());
+        let _ = solver.solve(&h, &s).unwrap();
+        assert_eq!(solver.hmat.as_ref().map(Array2::dim), Some((2, 2)));
     }
 }
