@@ -76,7 +76,7 @@ mod tblite_impl {
 
     use crate::cutoff::get_lattice_points_cutoff;
     use crate::error::Result;
-    use crate::scf::potential::Potential;
+    use crate::scf::potential::ScfPotentialScratch;
     use crate::wignerseitz::WignerSeitzCell;
     use crate::xtb::gfn2_coulomb_data::{
         GFN2_MP_DKERNEL, GFN2_MP_DMP3, GFN2_MP_DMP5, GFN2_MP_KEXP, GFN2_MP_QKERNEL, GFN2_MP_RAD,
@@ -670,7 +670,7 @@ mod tblite_impl {
             charges: &[f64],
             dpat: &Array2<f64>,
             qpat: &Array2<f64>,
-            potential: &mut Potential,
+            potential: &mut ScfPotentialScratch,
             ispin: usize,
         ) {
             let nat = charges
@@ -2454,7 +2454,7 @@ mod tblite_impl {
             model.accumulate_potential(&charges, &dpat, &qpat, &mut vat, &mut vdp, &mut vqp);
 
             let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
-            let mut potential = Potential::new(&structure, &basis, 1, false);
+            let mut potential = ScfPotentialScratch::new(&structure, &basis, 1);
             model.accumulate_potential_into(&charges, &dpat, &qpat, &mut potential, 0);
 
             for iat in 0..structure.natoms {
@@ -2492,7 +2492,7 @@ mod tblite_impl {
             .unwrap();
 
             let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
-            let mut potential = Potential::new(&structure, &basis, 1, false);
+            let mut potential = ScfPotentialScratch::new(&structure, &basis, 1);
 
             let (allocations, ()) = count_allocations(|| {
                 model.accumulate_potential_into(&charges, &dpat, &qpat, &mut potential, 0);

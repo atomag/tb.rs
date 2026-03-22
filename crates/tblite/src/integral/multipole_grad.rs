@@ -303,6 +303,53 @@ impl Default for MultipoleGradH0Workspace {
 }
 
 impl MultipoleGradH0Workspace {
+    #[inline]
+    pub(crate) fn ij(&self, jao: usize, iao: usize) -> usize {
+        jao * self.nao_i + iao
+    }
+
+    #[inline]
+    pub(crate) fn stmp_at_ij(&self, ij: usize) -> Real {
+        self.stmp
+            .as_slice_memory_order()
+            .expect("H0 overlap workspace is contiguous")[ij]
+    }
+
+    #[inline]
+    pub(crate) fn dstmp_at_ij(&self, dir: usize, ij: usize) -> Real {
+        self.dstmp[dir]
+            .as_slice_memory_order()
+            .expect("H0 overlap-gradient workspace is contiguous")[ij]
+    }
+
+    #[inline]
+    pub(crate) fn ddtmpi_at_ij(&self, dir: usize, comp: usize, ij: usize) -> Real {
+        self.ddtmpi[dir][comp]
+            .as_slice_memory_order()
+            .expect("H0 dipole-gradient workspace (center i) is contiguous")[ij]
+    }
+
+    #[inline]
+    pub(crate) fn ddtmpj_at_ij(&self, dir: usize, comp: usize, ij: usize) -> Real {
+        self.ddtmpj[dir][comp]
+            .as_slice_memory_order()
+            .expect("H0 dipole-gradient workspace (center j) is contiguous")[ij]
+    }
+
+    #[inline]
+    pub(crate) fn dqtmpi_at_ij(&self, dir: usize, comp: usize, ij: usize) -> Real {
+        self.dqtmpi[dir][comp]
+            .as_slice_memory_order()
+            .expect("H0 quadrupole-gradient workspace (center i) is contiguous")[ij]
+    }
+
+    #[inline]
+    pub(crate) fn dqtmpj_at_ij(&self, dir: usize, comp: usize, ij: usize) -> Real {
+        self.dqtmpj[dir][comp]
+            .as_slice_memory_order()
+            .expect("H0 quadrupole-gradient workspace (center j) is contiguous")[ij]
+    }
+
     fn ensure_dims(&mut self, nao_i: usize, nao_j: usize, cart_rows: usize, cart_cols: usize) {
         let same_dims = self.nao_i == nao_i
             && self.nao_j == nao_j
@@ -1053,6 +1100,59 @@ mod tests {
                         assert!(
                             (workspace.dqtmpj[idir][qdir][[row, col]]
                                 - dqtmpj[idir][qdir][[row, col]])
+                            .abs()
+                                < 1.0e-12
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_h0_workspace_flat_index_views_match_nested_values() {
+        let (_, cgto_p) = create_test_basis();
+        let cgto_d = create_test_d_cgto();
+        let vec: [Real; 3] = [0.73, -0.41, 0.29];
+        let r2: Real = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+        let intcut = 1e12;
+
+        let mut workspace = MultipoleGradH0Workspace::default();
+        multipole_grad_cgto_h0_into(&cgto_p, &cgto_d, r2, &vec, intcut, &mut workspace);
+
+        for iao in 0..workspace.nao_i {
+            for jao in 0..workspace.nao_j {
+                let ij = workspace.ij(jao, iao);
+                assert!((workspace.stmp_at_ij(ij) - workspace.stmp[[jao, iao]]).abs() < 1.0e-12);
+                for dir in 0..3 {
+                    assert!(
+                        (workspace.dstmp_at_ij(dir, ij) - workspace.dstmp[dir][[jao, iao]]).abs()
+                            < 1.0e-12
+                    );
+                    for comp in 0..3 {
+                        assert!(
+                            (workspace.ddtmpi_at_ij(dir, comp, ij)
+                                - workspace.ddtmpi[dir][comp][[jao, iao]])
+                            .abs()
+                                < 1.0e-12
+                        );
+                        assert!(
+                            (workspace.ddtmpj_at_ij(dir, comp, ij)
+                                - workspace.ddtmpj[dir][comp][[jao, iao]])
+                            .abs()
+                                < 1.0e-12
+                        );
+                    }
+                    for comp in 0..6 {
+                        assert!(
+                            (workspace.dqtmpi_at_ij(dir, comp, ij)
+                                - workspace.dqtmpi[dir][comp][[jao, iao]])
+                            .abs()
+                                < 1.0e-12
+                        );
+                        assert!(
+                            (workspace.dqtmpj_at_ij(dir, comp, ij)
+                                - workspace.dqtmpj[dir][comp][[jao, iao]])
                             .abs()
                                 < 1.0e-12
                         );

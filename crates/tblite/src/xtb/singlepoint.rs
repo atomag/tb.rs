@@ -7,7 +7,9 @@ use crate::calculator::Calculator;
 use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::coulomb::multipole::MultipoleInputScratch;
-use crate::coulomb::shell::shell_coulomb_gradient_sigma_into_with_cache;
+use crate::coulomb::shell::{
+    shell_coulomb_gradient_sigma_into_with_cache_and_scratch,
+};
 use crate::coulomb::{shell_coulomb_cache, Multipole, ShellCoulombCache, ThirdOrderInteraction};
 use crate::error::{Error, Result};
 use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
@@ -17,7 +19,9 @@ use crate::scf::iterator::{
     build_gfn2_third_order_interaction, build_scf_geometry_cache, scf_iterate_with_coulomb_model,
     InitialGuess, MixerSettings, ScfGeometryCache, ScfRuntime,
 };
-use crate::scf::potential::Potential;
+use crate::scf::potential::{
+    finalize_scf_potential_from_scratch, FinalizedScfPotential, Potential, ScfPotentialScratch,
+};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
 use crate::xtb::h0::{
@@ -27,7 +31,6 @@ use crate::xtb::h0::{
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
-use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 /// Perform a single-point energy calculation
@@ -51,6 +54,17 @@ pub fn xtb_singlepoint(
     wfn: &mut Wavefunction,
     accuracy: AccuracySettings,
 ) -> Result<SinglepointResult> {
+    let mut runtime = SinglepointRuntime::default();
+    xtb_singlepoint_with_runtime(mol, calc, wfn, accuracy, &mut runtime)
+}
+
+pub(crate) fn xtb_singlepoint_with_runtime(
+    mol: &Structure,
+    calc: &dyn Calculator,
+    wfn: &mut Wavefunction,
+    accuracy: AccuracySettings,
+    runtime: &mut SinglepointRuntime,
+) -> Result<SinglepointResult> {
     let xtb_calc = calc
         .as_any()
         .downcast_ref::<XtbCalculator>()
@@ -67,7 +81,8 @@ pub fn xtb_singlepoint(
     }
 
     // 2. Evaluate pre-SCF classical terms (Fortran get_engrad stage).
-    let mut runtime = build_singlepoint_runtime(
+    prepare_singlepoint_runtime(
+        runtime,
         mol,
         xtb_calc,
         accuracy.compute_gradient,
@@ -77,13 +92,13 @@ pub fn xtb_singlepoint(
         return Ok(debug_stage_result());
     }
     let classical_energy =
-        prepare_classical_prescf(mol, xtb_calc, accuracy.compute_gradient, &mut runtime)?;
+        prepare_classical_prescf(mol, xtb_calc, accuracy.compute_gradient, runtime)?;
     if debug_exit_after_stage("classical") {
         return Ok(debug_stage_result());
     }
 
     // 3. Setup and run SCF (including SC-coupled D4 potential + energy).
-    let scf_result = run_scf(mol, calc, wfn, &accuracy, &mut runtime)?;
+    let scf_result = run_scf(mol, calc, wfn, &accuracy, runtime)?;
 
     // 4. Compute total energy
     // Follow Fortran tblite directly: no additional post-SCF atomic shift is applied.
@@ -91,7 +106,7 @@ pub fn xtb_singlepoint(
     let total_energy = classical_energy + scf_energy;
 
     // 5. Aggregate interaction-owned solvation reporting data.
-    let solvation_summary = summarize_solvation_interactions(mol, xtb_calc, wfn, &mut runtime)?;
+    let solvation_summary = summarize_solvation_interactions(mol, xtb_calc, wfn, runtime)?;
 
     // 6. Optionally compute gradient and stress.
     // Fortran path computes these together in post-SCF when both outputs are requested.
@@ -101,9 +116,9 @@ pub fn xtb_singlepoint(
             mol,
             calc,
             wfn,
-            &scf_result.final_potential,
+            H0FinalPotentialRef::Scratch(&scf_result.final_potential),
             &accuracy,
-            &mut runtime,
+            runtime,
         )?;
         (Some(derivs.gradient), Some(derivs.sigma))
     } else {
@@ -156,7 +171,7 @@ pub struct ScfResult {
     pub converged: bool,
     pub iterations: usize,
     pub energy: Real,
-    pub final_potential: Potential,
+    pub final_potential: ScfPotentialScratch,
 }
 
 /// Single-point result structure
@@ -519,9 +534,12 @@ pub(crate) struct FinalDerivativeScratch {
     gradient: Array2<Real>,
     sigma: Array2<Real>,
     d_edcn: Array1<Real>,
+    shell_dadr: Array3<Real>,
+    shell_dad_l: Array3<Real>,
     charge_density: Array2<Real>,
     magnet_density: Array2<Real>,
     charge_xmat: Array2<Real>,
+    final_potential_vao: Array2<Real>,
 }
 
 impl FinalDerivativeScratch {
@@ -570,6 +588,19 @@ impl FinalDerivativeScratch {
             self.sigma = Array2::zeros(sigma.dim());
         }
         self.sigma.assign(sigma);
+    }
+
+    fn prepare_shell_coulomb_derivs(&mut self, nat: usize, nsh: usize) {
+        if self.shell_dadr.dim() != (3, nat, nsh) {
+            self.shell_dadr = Array3::zeros((3, nat, nsh));
+        } else {
+            self.shell_dadr.fill(0.0);
+        }
+        if self.shell_dad_l.dim() != (3, 3, nsh) {
+            self.shell_dad_l = Array3::zeros((3, 3, nsh));
+        } else {
+            self.shell_dad_l.fill(0.0);
+        }
     }
 }
 
@@ -621,11 +652,14 @@ impl FinalDerivativeTimingSummary {
     }
 }
 
-struct SinglepointRuntime {
+pub(crate) struct SinglepointRuntime {
     cn: Option<Vec<Real>>,
     coord: Option<CoordinationDerivatives>,
     shell_selfenergy: Option<Vec<Real>>,
     dsedcn: Option<Vec<Real>>,
+    shell_elements: Vec<mctc::io::Element>,
+    shell_local_indices: Vec<usize>,
+    cn_shell: Vec<Real>,
     shell_cache: Option<ShellCoulombCache>,
     multipole: Option<Multipole>,
     third_order: Option<ThirdOrderInteraction>,
@@ -636,6 +670,30 @@ struct SinglepointRuntime {
     dispersion_cache: ContainerCache,
     interaction_cache: ContainerCache,
     final_derivative_scratch: FinalDerivativeScratch,
+}
+
+impl Default for SinglepointRuntime {
+    fn default() -> Self {
+        Self {
+            cn: None,
+            coord: None,
+            shell_selfenergy: None,
+            dsedcn: None,
+            shell_elements: Vec::new(),
+            shell_local_indices: Vec::new(),
+            cn_shell: Vec::new(),
+            shell_cache: None,
+            multipole: None,
+            third_order: None,
+            geometry: None,
+            derivative_context: None,
+            hamiltonian_workspace: HamiltonianGradientWorkspace::default(),
+            classical_prescf: None,
+            dispersion_cache: ContainerCache::new(),
+            interaction_cache: ContainerCache::new(),
+            final_derivative_scratch: FinalDerivativeScratch::default(),
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -666,64 +724,166 @@ fn zero_final_potential(
     ))
 }
 
+#[allow(dead_code)]
 fn build_singlepoint_runtime(
     mol: &Structure,
     calc: &XtbCalculator,
     compute_derivatives: bool,
     integral_cutoff: Real,
 ) -> Result<SinglepointRuntime> {
-    let (cn, coord) = if compute_derivatives {
-        compute_coordination_derivatives(mol, calc)
-            .map(|(cn, coord)| (Some(cn), Some(coord)))
-            .unwrap_or((None, None))
-    } else {
-        (
-            match calc.method.as_str() {
-                "GFN2-xTB" => Some(Gfn2NCoord::new(mol).get_cn(mol)),
-                "GFN1-xTB" | "IPEA1-xTB" => Some(Gfn1NCoord::new(mol).get_cn(mol)),
-                _ => None,
-            },
-            None,
-        )
-    };
-    let cn_slice = cn.as_deref();
+    let mut runtime = SinglepointRuntime::default();
+    prepare_singlepoint_runtime(&mut runtime, mol, calc, compute_derivatives, integral_cutoff)?;
+    Ok(runtime)
+}
 
-    let (shell_selfenergy, dsedcn) =
-        build_shell_cn_hamiltonian_terms(&calc.h0, mol, &calc.basis, cn_slice)?;
-    debug_exit_in_runtime_stage("shell_terms");
-    let shell_cache = if calc.h0.is_gfn2() {
-        Some(shell_coulomb_cache(&calc.coulomb, mol, &calc.basis)?)
+fn cache_or_replace_vec<T: Clone>(slot: &mut Option<Vec<T>>, values: Vec<T>) {
+    match slot {
+        Some(existing) if existing.len() == values.len() => existing.clone_from(&values),
+        _ => *slot = Some(values),
+    }
+}
+
+fn prepare_shell_metadata(runtime: &mut SinglepointRuntime, mol: &Structure, basis: &BasisSet) {
+    if runtime.shell_elements.len() == basis.nsh
+        && runtime.shell_local_indices.len() == basis.nsh
+        && runtime.cn_shell.len() == basis.nsh
+    {
+        let mut offset = 0usize;
+        let matches = (0..mol.natoms).all(|iat| {
+            let nsh = basis.nsh_at[iat];
+            let mut local_ok = true;
+            for local_ish in 0..nsh {
+                local_ok &= runtime.shell_elements[offset] == mol.elements[iat]
+                    && runtime.shell_local_indices[offset] == local_ish;
+                offset += 1;
+            }
+            local_ok
+        });
+        if matches {
+            return;
+        }
+    }
+
+    runtime.shell_elements.clear();
+    runtime.shell_local_indices.clear();
+    runtime.cn_shell.resize(basis.nsh, 0.0);
+    runtime.shell_elements.reserve(basis.nsh);
+    runtime.shell_local_indices.reserve(basis.nsh);
+    for iat in 0..mol.natoms {
+        for local_ish in 0..basis.nsh_at[iat] {
+            runtime.shell_elements.push(mol.elements[iat]);
+            runtime.shell_local_indices.push(local_ish);
+        }
+    }
+}
+
+fn build_shell_cn_hamiltonian_terms_into(
+    runtime: &mut SinglepointRuntime,
+    h0: &crate::xtb::h0::CoreHamiltonian,
+    mol: &Structure,
+    basis: &BasisSet,
+    cn: Option<&[Real]>,
+) -> Result<()> {
+    prepare_shell_metadata(runtime, mol, basis);
+    runtime.cn_shell.resize(basis.nsh, 0.0);
+    let mut offset = 0usize;
+    for iat in 0..mol.natoms {
+        let cn_i = cn.and_then(|vals| vals.get(iat)).copied().unwrap_or(0.0);
+        for _ in 0..basis.nsh_at[iat] {
+            runtime.cn_shell[offset] = cn_i;
+            offset += 1;
+        }
+    }
+    if runtime.shell_selfenergy.as_ref().map(|v| v.len()) != Some(basis.nsh) {
+        runtime.shell_selfenergy = Some(vec![0.0; basis.nsh]);
+    }
+    if runtime.dsedcn.as_ref().map(|v| v.len()) != Some(basis.nsh) {
+        runtime.dsedcn = Some(vec![0.0; basis.nsh]);
+    }
+    h0.get_selfenergy_batch_into(
+        &runtime.shell_elements,
+        &runtime.shell_local_indices,
+        cn.map(|_| runtime.cn_shell.as_slice()),
+        None,
+        None,
+        runtime
+            .shell_selfenergy
+            .as_mut()
+            .expect("shell selfenergy buffer must exist"),
+        Some(runtime.dsedcn.as_mut().expect("dsedcn buffer must exist")),
+        None,
+    )?;
+    Ok(())
+}
+
+fn prepare_singlepoint_runtime(
+    runtime: &mut SinglepointRuntime,
+    mol: &Structure,
+    calc: &XtbCalculator,
+    compute_derivatives: bool,
+    integral_cutoff: Real,
+) -> Result<()> {
+    if compute_derivatives {
+        let (cn, coord) = compute_coordination_derivatives(mol, calc)
+            .ok_or_else(|| Error::InvalidInput("missing coordination derivative builder".to_string()))?;
+        cache_or_replace_vec(&mut runtime.cn, cn);
+        runtime.coord = Some(coord);
     } else {
-        None
-    };
+        runtime.cn = match calc.method.as_str() {
+            "GFN2-xTB" => Some(Gfn2NCoord::new(mol).get_cn(mol)),
+            "GFN1-xTB" | "IPEA1-xTB" => Some(Gfn1NCoord::new(mol).get_cn(mol)),
+            _ => None,
+        };
+        runtime.coord = None;
+    }
+    let cn_values = runtime.cn.clone();
+    let cn_slice = cn_values.as_deref();
+
+    build_shell_cn_hamiltonian_terms_into(runtime, &calc.h0, mol, &calc.basis, cn_slice)?;
+    debug_exit_in_runtime_stage("shell_terms");
+    if calc.h0.is_gfn2() {
+        if let Some(shell_cache) = runtime.shell_cache.as_mut() {
+            shell_cache.rebuild_in_place(&calc.coulomb, mol, &calc.basis)?;
+        } else {
+            runtime.shell_cache = Some(shell_coulomb_cache(&calc.coulomb, mol, &calc.basis)?);
+        }
+    } else {
+        runtime.shell_cache = None;
+    }
     debug_exit_in_runtime_stage("shell_cache");
 
-    let third_order = if calc.h0.is_gfn2() {
-        Some(build_gfn2_third_order_interaction(
+    if calc.h0.is_gfn2() && runtime.third_order.is_none() {
+        runtime.third_order = Some(build_gfn2_third_order_interaction(
             mol,
             &calc.basis,
             calc.h0.mshell,
-        )?)
-    } else {
-        None
-    };
+        )?);
+    } else if !calc.h0.is_gfn2() {
+        runtime.third_order = None;
+    }
     debug_exit_in_runtime_stage("third_order");
 
-    let multipole = if calc.h0.is_gfn2() {
+    runtime.multipole = if calc.h0.is_gfn2() {
         Some(Multipole::from_gfn2(mol, cn_slice)?)
     } else {
         None
     };
     debug_exit_in_runtime_stage("multipole");
-    let geometry = Some(build_scf_geometry_cache(
+    runtime.geometry = Some(build_scf_geometry_cache(
         &calc.h0,
         &calc.basis,
         mol,
         cn_slice,
-        Some(shell_selfenergy.as_slice()),
+        Some(
+            runtime
+                .shell_selfenergy
+                .as_ref()
+                .expect("shell selfenergy must exist")
+                .as_slice(),
+        ),
     )?);
     debug_exit_in_runtime_stage("geometry");
-    let derivative_context = if compute_derivatives {
+    runtime.derivative_context = if compute_derivatives {
         Some(build_hamiltonian_derivative_context(
             mol,
             &calc.basis,
@@ -732,23 +892,10 @@ fn build_singlepoint_runtime(
     } else {
         None
     };
-
-    Ok(SinglepointRuntime {
-        cn,
-        coord,
-        shell_selfenergy: Some(shell_selfenergy),
-        dsedcn: Some(dsedcn),
-        shell_cache,
-        multipole,
-        third_order,
-        geometry,
-        derivative_context,
-        hamiltonian_workspace: HamiltonianGradientWorkspace::default(),
-        classical_prescf: None,
-        dispersion_cache: ContainerCache::new(),
-        interaction_cache: ContainerCache::new(),
-        final_derivative_scratch: FinalDerivativeScratch::default(),
-    })
+    runtime.dispersion_cache = ContainerCache::new();
+    runtime.interaction_cache = ContainerCache::new();
+    runtime.classical_prescf = None;
+    Ok(())
 }
 
 fn debug_exit_in_runtime_stage(stage: &str) {
@@ -873,7 +1020,7 @@ fn compute_final_derivatives(
     mol: &Structure,
     calc: &dyn Calculator,
     wfn: &Wavefunction,
-    final_potential: &Potential,
+    final_potential: H0FinalPotentialRef<'_>,
     _accuracy: &AccuracySettings,
     runtime: &mut SinglepointRuntime,
 ) -> Result<FinalDerivativeResult> {
@@ -909,12 +1056,20 @@ fn compute_final_derivatives(
 
     if xtb_calc.h0.is_gfn2() && !wfn.qsh.is_empty() {
         let shell_started = timing.as_ref().map(|_| Instant::now());
-        shell_coulomb_gradient_sigma_into_with_cache(
+        runtime
+            .final_derivative_scratch
+            .prepare_shell_coulomb_derivs(mol.natoms, xtb_calc.basis.nsh);
+        let qsh = wfn.qsh.first().ok_or_else(|| {
+            Error::InvalidInput("missing shell charge channel for shell Coulomb derivatives".to_string())
+        })?;
+        shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
             &xtb_calc.coulomb,
             mol,
             &xtb_calc.basis,
-            wfn,
+            qsh,
             runtime.shell_cache.as_mut(),
+            &mut runtime.final_derivative_scratch.shell_dadr,
+            &mut runtime.final_derivative_scratch.shell_dad_l,
             &mut gradient,
             &mut sigma,
         )?;
@@ -1014,7 +1169,6 @@ fn compute_final_derivatives(
     if has_proper_wfn {
         let hamiltonian_started = timing.as_ref().map(|_| Instant::now());
         let h0_inputs = build_h0_derivative_inputs(
-            mol,
             &xtb_calc.basis,
             wfn,
             final_potential,
@@ -1028,7 +1182,7 @@ fn compute_final_derivatives(
         })?;
         debug_print_h0_density_inputs_if_requested(
             &h0_inputs.spin_inputs,
-            h0_inputs.potential.as_ref(),
+            &h0_inputs.potential,
         );
         let deriv_context = runtime.derivative_context.as_ref().ok_or_else(|| {
             Error::InvalidInput("missing cached Hamiltonian derivative context".to_string())
@@ -1039,7 +1193,7 @@ fn compute_final_derivatives(
             deriv_context,
             &xtb_calc.basis,
             &h0_inputs.spin_inputs,
-            h0_inputs.potential.as_ref(),
+            &h0_inputs.potential,
             shell_selfenergy,
             dsedcn,
             &mut d_edcn,
@@ -1101,7 +1255,7 @@ fn compute_stress(
         mol,
         calc,
         wfn,
-        &potential,
+        H0FinalPotentialRef::Owned(&potential),
         &AccuracySettings::default(),
         &mut runtime,
     )?
@@ -1136,7 +1290,7 @@ fn compute_coordination_derivatives(
 
 pub(crate) struct H0DerivativeInputs<'a> {
     pub(crate) spin_inputs: HamiltonianSpinInputs<'a>,
-    pub(crate) potential: Cow<'a, Potential>,
+    pub(crate) potential: FinalizedScfPotential<'a>,
 }
 
 fn prepare_square_scratch(scratch: &mut Array2<Real>, dim: usize) {
@@ -1147,59 +1301,15 @@ fn prepare_square_scratch(scratch: &mut Array2<Real>, dim: usize) {
     }
 }
 
-fn resize_potential_channels<'a>(
-    mol: &'a Structure,
-    basis: &'a BasisSet,
-    potential: &'a Potential,
-    nspin: usize,
-) -> Cow<'a, Potential> {
-    if potential.nspin == nspin {
-        return Cow::Borrowed(potential);
-    }
-
-    Cow::Owned(resize_potential_channels_owned(
-        mol, basis, potential, nspin,
-    ))
-}
-
-fn resize_potential_channels_owned(
-    mol: &Structure,
-    basis: &BasisSet,
-    potential: &Potential,
-    nspin: usize,
-) -> Potential {
-    let mut resized = Potential::new(mol, basis, nspin, potential.grad);
-    let ncopy = potential.nspin.min(nspin);
-    for spin in 0..ncopy {
-        resized
-            .vat
-            .column_mut(spin)
-            .assign(&potential.vat.column(spin));
-        resized
-            .vsh
-            .column_mut(spin)
-            .assign(&potential.vsh.column(spin));
-        resized
-            .vao
-            .column_mut(spin)
-            .assign(&potential.vao.column(spin));
-        resized
-            .vdp
-            .slice_mut(ndarray::s![.., .., spin])
-            .assign(&potential.vdp.slice(ndarray::s![.., .., spin]));
-        resized
-            .vqp
-            .slice_mut(ndarray::s![.., .., spin])
-            .assign(&potential.vqp.slice(ndarray::s![.., .., spin]));
-    }
-    resized
+pub(crate) enum H0FinalPotentialRef<'a> {
+    Owned(&'a Potential),
+    Scratch(&'a ScfPotentialScratch),
 }
 
 pub(crate) fn build_h0_derivative_inputs<'a>(
-    mol: &'a Structure,
     basis: &'a BasisSet,
     wfn: &'a Wavefunction,
-    final_potential: &'a Potential,
+    final_potential: H0FinalPotentialRef<'a>,
     scratch: &'a mut FinalDerivativeScratch,
 ) -> H0DerivativeInputs<'a> {
     let spin_inputs = if wfn.nspin == 2 && wfn.density.len() >= 2 && wfn.xmat.len() >= 2 {
@@ -1257,53 +1367,18 @@ pub(crate) fn build_h0_derivative_inputs<'a>(
         HamiltonianSpinInputs::restricted(density, xmat)
     };
 
-    let potential = resize_potential_channels(mol, basis, final_potential, wfn.nspin.max(1));
+    let potential = match final_potential {
+        H0FinalPotentialRef::Owned(potential) => FinalizedScfPotential::from_owned(potential),
+        H0FinalPotentialRef::Scratch(scratch_potential) => finalize_scf_potential_from_scratch(
+            scratch_potential,
+            basis,
+            &mut scratch.final_potential_vao,
+        ),
+    };
     H0DerivativeInputs {
         spin_inputs,
         potential,
     }
-}
-
-fn build_shell_cn_hamiltonian_terms(
-    h0: &crate::xtb::h0::CoreHamiltonian,
-    mol: &Structure,
-    basis: &BasisSet,
-    cn: Option<&[Real]>,
-) -> Result<(Vec<Real>, Vec<Real>)> {
-    let mut elements = Vec::with_capacity(basis.nsh);
-    let mut shells = Vec::with_capacity(basis.nsh);
-    let mut cn_shell = Vec::with_capacity(basis.nsh);
-
-    for iat in 0..mol.natoms {
-        let cn_i = cn.and_then(|vals| vals.get(iat)).copied().unwrap_or(0.0);
-        let is = basis.ish_at[iat];
-        let nsh = basis.nsh_at[iat];
-        for local_ish in 0..nsh {
-            let _ish = is + local_ish;
-            elements.push(mol.elements[iat]);
-            shells.push(local_ish);
-            cn_shell.push(cn_i);
-        }
-    }
-
-    let mut dsedcn = vec![0.0; basis.nsh];
-    let selfenergy = h0.get_selfenergy_batch(
-        &elements,
-        &shells,
-        cn.map(|_| cn_shell.as_slice()),
-        None,
-        None,
-        Some(&mut dsedcn),
-        None,
-    );
-    if selfenergy.len() != basis.nsh {
-        return Err(Error::InvalidInput(format!(
-            "shell selfenergy dimension mismatch: got {} expected {}",
-            selfenergy.len(),
-            basis.nsh
-        )));
-    }
-    Ok((selfenergy, dsedcn))
 }
 
 fn apply_cn_chain_rule(
@@ -1410,7 +1485,7 @@ fn debug_print_sigma_snapshot(label: &str, sigma: &Array2<Real>) {
 
 fn debug_print_h0_density_inputs_if_requested(
     spin_inputs: &HamiltonianSpinInputs<'_>,
-    potential: &crate::scf::potential::Potential,
+    potential: &FinalizedScfPotential<'_>,
 ) {
     if !h0_density_debug_enabled() {
         return;
@@ -1499,7 +1574,7 @@ mod runtime_guard_tests {
             &structure,
             &calc,
             &wfn,
-            &potential,
+            H0FinalPotentialRef::Owned(&potential),
             &AccuracySettings::default(),
             &mut runtime,
         )
@@ -1558,8 +1633,12 @@ mod runtime_guard_tests {
 
         let potential = zero_final_potential(&structure, &calc, &wfn).unwrap();
         let mut scratch = FinalDerivativeScratch::default();
-        let inputs =
-            build_h0_derivative_inputs(&structure, &calc.basis, &wfn, &potential, &mut scratch);
+        let inputs = build_h0_derivative_inputs(
+            &calc.basis,
+            &wfn,
+            H0FinalPotentialRef::Owned(&potential),
+            &mut scratch,
+        );
 
         assert!((inputs.spin_inputs.charge_density[[0, 0]] - 2.0).abs() < 1.0e-12);
         assert!(
@@ -1628,8 +1707,12 @@ mod runtime_guard_tests {
 
         let potential = zero_final_potential(&structure, &calc, &wfn).unwrap();
         let mut scratch = FinalDerivativeScratch::default();
-        let inputs =
-            build_h0_derivative_inputs(&structure, &calc.basis, &wfn, &potential, &mut scratch);
+        let inputs = build_h0_derivative_inputs(
+            &calc.basis,
+            &wfn,
+            H0FinalPotentialRef::Owned(&potential),
+            &mut scratch,
+        );
 
         assert_eq!(
             inputs.spin_inputs.charge_xmat.dim(),
@@ -1640,6 +1723,57 @@ mod runtime_guard_tests {
             .charge_xmat
             .iter()
             .all(|value| value.abs() < 1.0e-12));
+    }
+
+    #[test]
+    fn test_run_scf_exposes_final_potential_channels_for_derivative_inputs() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.8, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        wfn.initialize_occupation(structure.nelectrons(), 1);
+        let mut runtime = build_singlepoint_runtime(
+            &structure,
+            &calc,
+            true,
+            AccuracySettings::default().integral_cutoff,
+        )
+        .unwrap();
+        calc.dispersion
+            .update(&structure, &mut runtime.dispersion_cache)
+            .unwrap();
+        calc.interactions
+            .update(&structure, &mut runtime.interaction_cache)
+            .unwrap();
+        let scf_result = run_scf(
+            &structure,
+            &calc,
+            &mut wfn,
+            &AccuracySettings::default(),
+            &mut runtime,
+        )
+        .unwrap();
+
+        let mut scratch = FinalDerivativeScratch::default();
+        let inputs = build_h0_derivative_inputs(
+            &calc.basis,
+            &wfn,
+            H0FinalPotentialRef::Scratch(&scf_result.final_potential),
+            &mut scratch,
+        );
+        for spin in 0..scf_result.final_potential.nspin {
+            for ish in 0..calc.basis.nsh {
+                let expected = scf_result.final_potential.vsh[[ish, spin]];
+                let iao = calc.basis.iao_sh[ish];
+                let nbf = calc.basis.nao_sh[ish];
+                for iao_local in 0..nbf {
+                    assert!((inputs.potential.vao[[iao + iao_local, spin]] - expected).abs() < 1.0e-12);
+                }
+            }
+        }
     }
 
     #[test]
@@ -1667,6 +1801,57 @@ mod runtime_guard_tests {
         .unwrap();
 
         assert!(runtime.shell_cache.is_some());
+    }
+
+    #[test]
+    fn test_xtb_singlepoint_with_runtime_matches_plain_calls_across_geometry_steps() {
+        let structure_a = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.8, 0.0, 0.0)],
+        )
+        .unwrap();
+        let structure_b = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.82, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure_a).unwrap();
+        let accuracy = AccuracySettings {
+            compute_gradient: true,
+            ..AccuracySettings::default()
+        };
+
+        let mut plain_wfn = Wavefunction::default();
+        let plain_a = xtb_singlepoint(&structure_a, &calc, &mut plain_wfn, accuracy.clone()).unwrap();
+        let plain_b = xtb_singlepoint(&structure_b, &calc, &mut plain_wfn, accuracy.clone()).unwrap();
+
+        let mut runtime = SinglepointRuntime::default();
+        let mut runtime_wfn = Wavefunction::default();
+        let runtime_a = xtb_singlepoint_with_runtime(
+            &structure_a,
+            &calc,
+            &mut runtime_wfn,
+            accuracy.clone(),
+            &mut runtime,
+        )
+        .unwrap();
+        let runtime_b = xtb_singlepoint_with_runtime(
+            &structure_b,
+            &calc,
+            &mut runtime_wfn,
+            accuracy,
+            &mut runtime,
+        )
+        .unwrap();
+
+        assert!((runtime_a.energy - plain_a.energy).abs() < 1.0e-12);
+        assert!((runtime_b.energy - plain_b.energy).abs() < 1.0e-12);
+        assert_eq!(runtime_a.converged, plain_a.converged);
+        assert_eq!(runtime_b.converged, plain_b.converged);
+        assert_eq!(runtime_a.gradient, plain_a.gradient);
+        assert_eq!(runtime_b.gradient, plain_b.gradient);
+        assert_eq!(runtime_a.stress, plain_a.stress);
+        assert_eq!(runtime_b.stress, plain_b.stress);
     }
 
     #[test]

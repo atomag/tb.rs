@@ -11,12 +11,13 @@ use crate::cutoff::get_lattice_points_cutoff;
 use crate::integral::multipole::{multipole_cgto_into, MultipoleCgtoWorkspace};
 use crate::integral::multipole_grad::{multipole_grad_cgto_h0_into, MultipoleGradH0Workspace};
 use crate::integral::overlap::overlap_cgto;
+use crate::scf::potential::FinalizedScfPotential;
 use crate::xtb::gfn2::Gfn2Parameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
 use mctc::data::atomic_radius;
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Element, PeriodicBoundary, Structure};
-use ndarray::{Array1, Array2, Array4};
+use ndarray::{Array1, Array2, Array4, ArrayView1};
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::mem::size_of;
 use std::time::{Duration, Instant};
@@ -1009,15 +1010,71 @@ impl CoreHamiltonian {
             .min(q.map_or(usize::MAX, |v| v.len()));
 
         let mut values = vec![0.0; n];
-        if let Some(out) = dsedcn.as_deref_mut() {
-            for v in out.iter_mut().take(n) {
-                *v = 0.0;
+        self.get_selfenergy_batch_into(
+            elements,
+            shells,
+            cn,
+            en,
+            q,
+            &mut values,
+            dsedcn.take(),
+            dsedq.take(),
+        )
+        .expect("allocated selfenergy batch output must match input slices");
+
+        values
+    }
+
+    pub fn get_selfenergy_batch_into(
+        &self,
+        elements: &[Element],
+        shells: &[usize],
+        cn: Option<&[Real]>,
+        en: Option<&[Real]>,
+        q: Option<&[Real]>,
+        values: &mut [Real],
+        mut dsedcn: Option<&mut [Real]>,
+        mut dsedq: Option<&mut [Real]>,
+    ) -> Result<()> {
+        let n = elements
+            .len()
+            .min(shells.len())
+            .min(cn.map_or(usize::MAX, |v| v.len()))
+            .min(en.map_or(usize::MAX, |v| v.len()))
+            .min(q.map_or(usize::MAX, |v| v.len()));
+
+        if values.len() < n {
+            return Err(Error::InvalidInput(format!(
+                "selfenergy output length {} is smaller than required {}",
+                values.len(),
+                n
+            )));
+        }
+        if let Some(out) = dsedcn.as_ref() {
+            if out.len() < n {
+                return Err(Error::InvalidInput(format!(
+                    "selfenergy dsedcn length {} is smaller than required {}",
+                    out.len(),
+                    n
+                )));
             }
         }
-        if let Some(out) = dsedq.as_deref_mut() {
-            for v in out.iter_mut().take(n) {
-                *v = 0.0;
+        if let Some(out) = dsedq.as_ref() {
+            if out.len() < n {
+                return Err(Error::InvalidInput(format!(
+                    "selfenergy dsedq length {} is smaller than required {}",
+                    out.len(),
+                    n
+                )));
             }
+        }
+
+        values.iter_mut().take(n).for_each(|value| *value = 0.0);
+        if let Some(out) = dsedcn.as_deref_mut() {
+            out.iter_mut().take(n).for_each(|value| *value = 0.0);
+        }
+        if let Some(out) = dsedq.as_deref_mut() {
+            out.iter_mut().take(n).for_each(|value| *value = 0.0);
         }
 
         for i in 0..n {
@@ -1055,18 +1112,14 @@ impl CoreHamiltonian {
 
             values[i] = value;
             if let Some(out) = dsedcn.as_deref_mut() {
-                if i < out.len() {
-                    out[i] = d_cn;
-                }
+                out[i] = d_cn;
             }
             if let Some(out) = dsedq.as_deref_mut() {
-                if i < out.len() {
-                    out[i] = d_q;
-                }
+                out[i] = d_q;
             }
         }
 
-        values
+        Ok(())
     }
 
     /// Assemble a Hamiltonian matrix from an optional base matrix and multipole
@@ -1790,7 +1843,7 @@ impl CoreHamiltonian {
         context: &HamiltonianDerivativeContext,
         basis: &BasisSet,
         spin_inputs: &HamiltonianSpinInputs<'_>,
-        pot: &crate::scf::potential::Potential,
+        pot: &FinalizedScfPotential<'_>,
         shell_selfenergy: &[Real],
         dsedcn: &[Real],
         workspace: &mut HamiltonianGradientWorkspace,
@@ -1825,7 +1878,7 @@ impl CoreHamiltonian {
         context: &HamiltonianDerivativeContext,
         basis: &BasisSet,
         spin_inputs: &HamiltonianSpinInputs<'_>,
-        pot: &crate::scf::potential::Potential,
+        pot: &FinalizedScfPotential<'_>,
         shell_selfenergy: &[Real],
         dsedcn: &[Real],
         d_edcn: &mut Array1<Real>,
@@ -1853,7 +1906,6 @@ impl CoreHamiltonian {
             )));
         }
         d_edcn.fill(0.0);
-        let nspin = spin_inputs.nspin_channels();
         let mut timing = H0GradientTimingSummary::from_env();
         let total_started = timing.as_ref().map(|_| Instant::now());
         if pot.nspin == 0 {
@@ -1871,9 +1923,24 @@ impl CoreHamiltonian {
             )));
         }
 
+        let charge_density = spin_inputs.charge_density;
+        let magnet_density = spin_inputs.magnet_density;
+        let charge_xmat = spin_inputs.charge_xmat;
+        let vao_charge = pot.vao.column(0);
+        let vao_magnet = if pot.nspin > 1 {
+            magnet_density.as_ref().map(|_| pot.vao.column(1))
+        } else {
+            None
+        };
+
         let prep_started = timing.as_ref().map(|_| Instant::now());
         prepare_atom_type_indices(structure, self, &mut workspace.atom_type_indices)?;
-        prepare_shell_cgto_indices(basis, &mut workspace.shell_cgto_indices)?;
+        prepare_shell_metadata(
+            basis,
+            self,
+            &workspace.atom_type_indices,
+            &mut workspace.shell_meta,
+        )?;
         if let (Some(stats), Some(started)) = (timing.as_mut(), prep_started) {
             stats.preparation_time += started.elapsed();
         }
@@ -1910,22 +1977,24 @@ impl CoreHamiltonian {
 
                 for local_ish in 0..nsh_i {
                     let ish = is + local_ish;
-                    let ii = basis.iao_sh[ish];
-                    let nao_i = basis.nao_sh[ish];
+                    let meta_i = workspace.shell_meta[ish];
+                    let ii = meta_i.iao_start;
+                    let nao_i = meta_i.nao;
                     let cgto_i = basis
                         .cgtos
-                        .get(workspace.shell_cgto_indices[ish])
+                        .get(meta_i.cgto_index)
                         .and_then(|shells| shells.first())
                         .expect("validated shell-to-CGTO mapping for shell i");
-                    let shpolyi = 1.0 + self.get_shpoly(type_i, local_ish) * rr;
+                    let shpolyi = 1.0 + meta_i.shpoly * rr;
 
                     for local_jsh in 0..nsh_j {
                         let jsh = js + local_jsh;
-                        let jj = basis.iao_sh[jsh];
-                        let nao_j = basis.nao_sh[jsh];
+                        let meta_j = workspace.shell_meta[jsh];
+                        let jj = meta_j.iao_start;
+                        let nao_j = meta_j.nao;
                         let cgto_j = basis
                             .cgtos
-                            .get(workspace.shell_cgto_indices[jsh])
+                            .get(meta_j.cgto_index)
                             .and_then(|shells| shells.first())
                             .expect("validated shell-to-CGTO mapping for shell j");
 
@@ -1945,17 +2014,9 @@ impl CoreHamiltonian {
                             stats.kernel_calls += 1;
                             stats.kernel_time += started.elapsed();
                         }
-                        let stmp = &workspace.multipole_grad.stmp;
-                        let dstmp = &workspace.multipole_grad.dstmp;
-                        let ddtmpi = &workspace.multipole_grad.ddtmpi;
-                        let ddtmpj = &workspace.multipole_grad.ddtmpj;
-                        let dqtmpi = &workspace.multipole_grad.dqtmpi;
-                        let dqtmpj = &workspace.multipole_grad.dqtmpj;
-
-                        let shpolyj = 1.0 + self.get_shpoly(type_j, local_jsh) * rr;
+                        let shpolyj = 1.0 + meta_j.shpoly * rr;
                         let shpoly = shpolyi * shpolyj;
-                        let dshpoly = (shpolyi * self.get_shpoly(type_j, local_jsh)
-                            + shpolyj * self.get_shpoly(type_i, local_ish))
+                        let dshpoly = (shpolyi * meta_j.shpoly + shpolyj * meta_i.shpoly)
                             * 0.5
                             * rr
                             / r2;
@@ -1971,63 +2032,86 @@ impl CoreHamiltonian {
                         let hij = 0.5 * (shell_selfenergy[ish] + shell_selfenergy[jsh]) * hs;
                         let dhdcni = dsedcn[ish] * hs;
                         let dhdcnj = dsedcn[jsh] * hs;
+                        let vdp_i = [
+                            pot.vdp[[0, iat, 0]],
+                            pot.vdp[[1, iat, 0]],
+                            pot.vdp[[2, iat, 0]],
+                        ];
+                        let vdp_j = [
+                            pot.vdp[[0, jat, 0]],
+                            pot.vdp[[1, jat, 0]],
+                            pot.vdp[[2, jat, 0]],
+                        ];
+                        let vqp_i = [
+                            pot.vqp[[0, iat, 0]],
+                            pot.vqp[[1, iat, 0]],
+                            pot.vqp[[2, iat, 0]],
+                            pot.vqp[[3, iat, 0]],
+                            pot.vqp[[4, iat, 0]],
+                            pot.vqp[[5, iat, 0]],
+                        ];
+                        let vqp_j = [
+                            pot.vqp[[0, jat, 0]],
+                            pot.vqp[[1, jat, 0]],
+                            pot.vqp[[2, jat, 0]],
+                            pot.vqp[[3, jat, 0]],
+                            pot.vqp[[4, jat, 0]],
+                            pot.vqp[[5, jat, 0]],
+                        ];
 
                         let mut d_g = [0.0; 3];
                         let mut dcni = 0.0;
                         let mut dcnj = 0.0;
                         let contraction_started = timing.as_ref().map(|_| Instant::now());
 
-                        for iao in 0..nao_i {
-                            for jao in 0..nao_j {
-                                let row = jj + jao;
-                                let col = ii + iao;
-
-                                for spin in 0..nspin.min(pot.nspin) {
-                                    let pij = if spin == 0 {
-                                        spin_inputs.charge_density[[row, col]]
-                                    } else {
-                                        spin_inputs.magnet_density.expect(
-                                            "magnet density requested for unrestricted inputs",
-                                        )[[row, col]]
-                                    };
-                                    let sval = -pij * (pot.vao[[row, spin]] + pot.vao[[col, spin]]);
-                                    for dir in 0..3 {
-                                        d_g[dir] += sval * dstmp[dir][[jao, iao]];
-                                    }
-                                }
-
-                                let pij = spin_inputs.charge_density[[row, col]];
-                                let hpij = pij * hij;
-                                let sval = 2.0 * hpij - 2.0 * spin_inputs.charge_xmat[[row, col]];
-
-                                for dir in 0..3 {
-                                    let mut dd_i = 0.0;
-                                    let mut dd_j = 0.0;
-                                    for comp in 0..3 {
-                                        dd_i +=
-                                            ddtmpi[dir][comp][[jao, iao]] * pot.vdp[[comp, iat, 0]];
-                                        dd_j +=
-                                            ddtmpj[dir][comp][[jao, iao]] * pot.vdp[[comp, jat, 0]];
-                                    }
-                                    let mut dq_i = 0.0;
-                                    let mut dq_j = 0.0;
-                                    for comp in 0..6 {
-                                        dq_i +=
-                                            dqtmpi[dir][comp][[jao, iao]] * pot.vqp[[comp, iat, 0]];
-                                        dq_j +=
-                                            dqtmpj[dir][comp][[jao, iao]] * pot.vqp[[comp, jat, 0]];
-                                    }
-                                    d_g[dir] += sval * dstmp[dir][[jao, iao]]
-                                        + 2.0 * hpij * stmp[[jao, iao]] * dsv[dir]
-                                        - pij * dd_i
-                                        - pij * dd_j
-                                        - pij * dq_i
-                                        - pij * dq_j;
-                                }
-
-                                dcni += dhdcni * pij * stmp[[jao, iao]];
-                                dcnj += dhdcnj * pij * stmp[[jao, iao]];
-                            }
+                        if let (Some(magnet_density), Some(vao_magnet)) =
+                            (magnet_density, vao_magnet.as_ref())
+                        {
+                            accumulate_shell_pair_uhf(
+                                &workspace.multipole_grad,
+                                charge_density,
+                                magnet_density,
+                                charge_xmat,
+                                &vao_charge,
+                                vao_magnet,
+                                ii,
+                                jj,
+                                nao_i,
+                                nao_j,
+                                hij,
+                                dhdcni,
+                                dhdcnj,
+                                &dsv,
+                                &vdp_i,
+                                &vdp_j,
+                                &vqp_i,
+                                &vqp_j,
+                                &mut d_g,
+                                &mut dcni,
+                                &mut dcnj,
+                            );
+                        } else {
+                            accumulate_shell_pair_rhf(
+                                &workspace.multipole_grad,
+                                charge_density,
+                                charge_xmat,
+                                &vao_charge,
+                                ii,
+                                jj,
+                                nao_i,
+                                nao_j,
+                                hij,
+                                dhdcni,
+                                dhdcnj,
+                                &dsv,
+                                &vdp_i,
+                                &vdp_j,
+                                &vqp_i,
+                                &vqp_j,
+                                &mut d_g,
+                                &mut dcni,
+                                &mut dcnj,
+                            );
                         }
                         if let (Some(stats), Some(started)) = (timing.as_mut(), contraction_started)
                         {
@@ -2101,15 +2185,6 @@ impl<'a> HamiltonianSpinInputs<'a> {
             charge_xmat,
         }
     }
-
-    #[inline]
-    pub(crate) fn nspin_channels(&self) -> usize {
-        if self.magnet_density.is_some() {
-            2
-        } else {
-            1
-        }
-    }
 }
 
 /// Reusable scratch for Hamiltonian-gradient kernel and loop metadata.
@@ -2117,7 +2192,15 @@ impl<'a> HamiltonianSpinInputs<'a> {
 pub struct HamiltonianGradientWorkspace {
     pub multipole_grad: MultipoleGradH0Workspace,
     atom_type_indices: Vec<usize>,
-    shell_cgto_indices: Vec<usize>,
+    shell_meta: Vec<H0ShellMeta>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct H0ShellMeta {
+    cgto_index: usize,
+    iao_start: usize,
+    nao: usize,
+    shpoly: Real,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -2176,6 +2259,59 @@ fn prepare_atom_type_indices(
     Ok(())
 }
 
+fn prepare_shell_metadata(
+    basis: &BasisSet,
+    h0: &CoreHamiltonian,
+    atom_type_indices: &[usize],
+    out: &mut Vec<H0ShellMeta>,
+) -> Result<()> {
+    out.resize(
+        basis.nsh,
+        H0ShellMeta {
+            cgto_index: usize::MAX,
+            ..H0ShellMeta::default()
+        },
+    );
+    let ntyp_basis = basis.nsh_id.len().max(1);
+
+    for iat in 0..basis.nsh_at.len() {
+        let type_idx = atom_type_indices[iat];
+        let is = basis.ish_at[iat];
+        let nsh = basis.nsh_at[iat];
+        for local_ish in 0..nsh {
+            let ish = is + local_ish;
+            let sh_type = basis.sh2type[ish];
+            let idx = local_ish * ntyp_basis + sh_type;
+            let Some(cgto_vec) = basis.cgtos.get(idx) else {
+                return Err(Error::InvalidInput(format!(
+                    "missing CGTO index for shell {ish}: local_shell={local_ish} shell_type={sh_type} idx={idx}"
+                )));
+            };
+            if cgto_vec.is_empty() {
+                return Err(Error::InvalidInput(format!(
+                    "empty CGTO vector for shell {ish}: local_shell={local_ish} shell_type={sh_type} idx={idx}"
+                )));
+            }
+            out[ish] = H0ShellMeta {
+                cgto_index: idx,
+                iao_start: basis.iao_sh[ish],
+                nao: basis.nao_sh[ish],
+                shpoly: h0.get_shpoly(type_idx, local_ish),
+            };
+        }
+    }
+    if let Some((ish, _)) = out
+        .iter()
+        .enumerate()
+        .find(|(_, meta)| meta.cgto_index == usize::MAX)
+    {
+        return Err(Error::InvalidInput(format!(
+            "incomplete shell-to-CGTO map: shell {ish} was not assigned"
+        )));
+    }
+    Ok(())
+}
+
 fn prepare_shell_cgto_indices(basis: &BasisSet, out: &mut Vec<usize>) -> Result<()> {
     out.resize(basis.nsh, usize::MAX);
     let ntyp_basis = basis.nsh_id.len().max(1);
@@ -2206,6 +2342,152 @@ fn prepare_shell_cgto_indices(basis: &BasisSet, out: &mut Vec<usize>) -> Result<
         )));
     }
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accumulate_shell_pair_rhf(
+    kernel: &MultipoleGradH0Workspace,
+    charge_density: &Array2<Real>,
+    charge_xmat: &Array2<Real>,
+    vao_charge: &ArrayView1<'_, Real>,
+    ii: usize,
+    jj: usize,
+    nao_i: usize,
+    nao_j: usize,
+    hij: Real,
+    dhdcni: Real,
+    dhdcnj: Real,
+    dsv: &[Real; 3],
+    vdp_i: &[Real; 3],
+    vdp_j: &[Real; 3],
+    vqp_i: &[Real; 6],
+    vqp_j: &[Real; 6],
+    d_g: &mut [Real; 3],
+    dcni: &mut Real,
+    dcnj: &mut Real,
+) {
+    for iao in 0..nao_i {
+        for jao in 0..nao_j {
+            let row = jj + jao;
+            let col = ii + iao;
+            let ij = kernel.ij(jao, iao);
+
+            let pij = charge_density[[row, col]];
+            let overlap_force = -pij * (vao_charge[row] + vao_charge[col]);
+            for dir in 0..3 {
+                d_g[dir] += overlap_force * kernel.dstmp_at_ij(dir, ij);
+            }
+
+            let hpij = pij * hij;
+            let val = 2.0 * hpij - 2.0 * charge_xmat[[row, col]];
+            for dir in 0..3 {
+                let dd_i = kernel.ddtmpi_at_ij(dir, 0, ij) * vdp_i[0]
+                    + kernel.ddtmpi_at_ij(dir, 1, ij) * vdp_i[1]
+                    + kernel.ddtmpi_at_ij(dir, 2, ij) * vdp_i[2];
+                let dd_j = kernel.ddtmpj_at_ij(dir, 0, ij) * vdp_j[0]
+                    + kernel.ddtmpj_at_ij(dir, 1, ij) * vdp_j[1]
+                    + kernel.ddtmpj_at_ij(dir, 2, ij) * vdp_j[2];
+                let dq_i = kernel.dqtmpi_at_ij(dir, 0, ij) * vqp_i[0]
+                    + kernel.dqtmpi_at_ij(dir, 1, ij) * vqp_i[1]
+                    + kernel.dqtmpi_at_ij(dir, 2, ij) * vqp_i[2]
+                    + kernel.dqtmpi_at_ij(dir, 3, ij) * vqp_i[3]
+                    + kernel.dqtmpi_at_ij(dir, 4, ij) * vqp_i[4]
+                    + kernel.dqtmpi_at_ij(dir, 5, ij) * vqp_i[5];
+                let dq_j = kernel.dqtmpj_at_ij(dir, 0, ij) * vqp_j[0]
+                    + kernel.dqtmpj_at_ij(dir, 1, ij) * vqp_j[1]
+                    + kernel.dqtmpj_at_ij(dir, 2, ij) * vqp_j[2]
+                    + kernel.dqtmpj_at_ij(dir, 3, ij) * vqp_j[3]
+                    + kernel.dqtmpj_at_ij(dir, 4, ij) * vqp_j[4]
+                    + kernel.dqtmpj_at_ij(dir, 5, ij) * vqp_j[5];
+                d_g[dir] += val * kernel.dstmp_at_ij(dir, ij)
+                    + 2.0 * hpij * kernel.stmp_at_ij(ij) * dsv[dir]
+                    - pij * dd_i
+                    - pij * dd_j
+                    - pij * dq_i
+                    - pij * dq_j;
+            }
+
+            *dcni += dhdcni * pij * kernel.stmp_at_ij(ij);
+            *dcnj += dhdcnj * pij * kernel.stmp_at_ij(ij);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accumulate_shell_pair_uhf(
+    kernel: &MultipoleGradH0Workspace,
+    charge_density: &Array2<Real>,
+    magnet_density: &Array2<Real>,
+    charge_xmat: &Array2<Real>,
+    vao_charge: &ArrayView1<'_, Real>,
+    vao_magnet: &ArrayView1<'_, Real>,
+    ii: usize,
+    jj: usize,
+    nao_i: usize,
+    nao_j: usize,
+    hij: Real,
+    dhdcni: Real,
+    dhdcnj: Real,
+    dsv: &[Real; 3],
+    vdp_i: &[Real; 3],
+    vdp_j: &[Real; 3],
+    vqp_i: &[Real; 6],
+    vqp_j: &[Real; 6],
+    d_g: &mut [Real; 3],
+    dcni: &mut Real,
+    dcnj: &mut Real,
+) {
+    for iao in 0..nao_i {
+        for jao in 0..nao_j {
+            let row = jj + jao;
+            let col = ii + iao;
+            let ij = kernel.ij(jao, iao);
+
+            let pij_charge = charge_density[[row, col]];
+            let overlap_force_charge = -pij_charge * (vao_charge[row] + vao_charge[col]);
+            for dir in 0..3 {
+                d_g[dir] += overlap_force_charge * kernel.dstmp_at_ij(dir, ij);
+            }
+
+            let pij_magnet = magnet_density[[row, col]];
+            let overlap_force_magnet = -pij_magnet * (vao_magnet[row] + vao_magnet[col]);
+            for dir in 0..3 {
+                d_g[dir] += overlap_force_magnet * kernel.dstmp_at_ij(dir, ij);
+            }
+
+            let hpij = pij_charge * hij;
+            let val = 2.0 * hpij - 2.0 * charge_xmat[[row, col]];
+            for dir in 0..3 {
+                let dd_i = kernel.ddtmpi_at_ij(dir, 0, ij) * vdp_i[0]
+                    + kernel.ddtmpi_at_ij(dir, 1, ij) * vdp_i[1]
+                    + kernel.ddtmpi_at_ij(dir, 2, ij) * vdp_i[2];
+                let dd_j = kernel.ddtmpj_at_ij(dir, 0, ij) * vdp_j[0]
+                    + kernel.ddtmpj_at_ij(dir, 1, ij) * vdp_j[1]
+                    + kernel.ddtmpj_at_ij(dir, 2, ij) * vdp_j[2];
+                let dq_i = kernel.dqtmpi_at_ij(dir, 0, ij) * vqp_i[0]
+                    + kernel.dqtmpi_at_ij(dir, 1, ij) * vqp_i[1]
+                    + kernel.dqtmpi_at_ij(dir, 2, ij) * vqp_i[2]
+                    + kernel.dqtmpi_at_ij(dir, 3, ij) * vqp_i[3]
+                    + kernel.dqtmpi_at_ij(dir, 4, ij) * vqp_i[4]
+                    + kernel.dqtmpi_at_ij(dir, 5, ij) * vqp_i[5];
+                let dq_j = kernel.dqtmpj_at_ij(dir, 0, ij) * vqp_j[0]
+                    + kernel.dqtmpj_at_ij(dir, 1, ij) * vqp_j[1]
+                    + kernel.dqtmpj_at_ij(dir, 2, ij) * vqp_j[2]
+                    + kernel.dqtmpj_at_ij(dir, 3, ij) * vqp_j[3]
+                    + kernel.dqtmpj_at_ij(dir, 4, ij) * vqp_j[4]
+                    + kernel.dqtmpj_at_ij(dir, 5, ij) * vqp_j[5];
+                d_g[dir] += val * kernel.dstmp_at_ij(dir, ij)
+                    + 2.0 * hpij * kernel.stmp_at_ij(ij) * dsv[dir]
+                    - pij_charge * dd_i
+                    - pij_charge * dd_j
+                    - pij_charge * dq_i
+                    - pij_charge * dq_j;
+            }
+
+            *dcni += dhdcni * pij_charge * kernel.stmp_at_ij(ij);
+            *dcnj += dhdcnj * pij_charge * kernel.stmp_at_ij(ij);
+        }
+    }
 }
 
 /// Result from Hamiltonian gradient calculation
@@ -2615,6 +2897,64 @@ mod tests {
     }
 
     #[test]
+    fn test_selfenergy_batch_into_matches_allocating_wrapper() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Carbon],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.5, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let mut h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        h0.selfenergy[[0, 0]] = -0.5;
+        h0.selfenergy[[1, 1]] = -0.8;
+        h0.kcn[[0, 0]] = 0.2;
+        h0.kcn[[1, 1]] = 0.4;
+        h0.kcn_en[[0, 0]] = 0.3;
+        h0.kcn_en[[1, 1]] = 0.1;
+        h0.kq1[[0, 0]] = 0.4;
+        h0.kq1[[1, 1]] = 0.6;
+        h0.kq2[[0, 0]] = 0.5;
+        h0.kq2[[1, 1]] = 0.2;
+
+        let elements = [Element::Hydrogen, Element::Carbon];
+        let shells = [0, 1];
+        let cn = [2.0, 1.5];
+        let en = [1.5, 0.7];
+        let q = [0.1, -0.3];
+
+        let mut expected_dsedcn = vec![0.0; 2];
+        let mut expected_dsedq = vec![0.0; 2];
+        let expected = h0.get_selfenergy_batch(
+            &elements,
+            &shells,
+            Some(&cn),
+            Some(&en),
+            Some(&q),
+            Some(&mut expected_dsedcn),
+            Some(&mut expected_dsedq),
+        );
+
+        let mut actual = vec![1.0; 2];
+        let mut actual_dsedcn = vec![1.0; 2];
+        let mut actual_dsedq = vec![1.0; 2];
+        h0.get_selfenergy_batch_into(
+            &elements,
+            &shells,
+            Some(&cn),
+            Some(&en),
+            Some(&q),
+            &mut actual,
+            Some(&mut actual_dsedcn),
+            Some(&mut actual_dsedq),
+        )
+        .unwrap();
+
+        assert_eq!(actual, expected);
+        assert_eq!(actual_dsedcn, expected_dsedcn);
+        assert_eq!(actual_dsedq, expected_dsedq);
+    }
+
+    #[test]
     fn test_assemble_hamiltonian_applies_selfenergy_and_distance_scaling() {
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
@@ -2759,13 +3099,14 @@ mod tests {
         let dsedcn = vec![0.0; basis.nsh];
 
         let mut wrapper_workspace = HamiltonianGradientWorkspace::default();
+        let potential_view = FinalizedScfPotential::from_owned(&potential);
         let wrapper = h0
             .get_hamiltonian_gradient(
                 &structure,
                 &context,
                 &basis,
                 &spin_inputs,
-                &potential,
+                &potential_view,
                 &shell_selfenergy,
                 &dsedcn,
                 &mut wrapper_workspace,
@@ -2781,7 +3122,76 @@ mod tests {
             &context,
             &basis,
             &spin_inputs,
-            &potential,
+            &potential_view,
+            &shell_selfenergy,
+            &dsedcn,
+            &mut d_edcn,
+            &mut gradient,
+            &mut sigma,
+            &mut into_workspace,
+        )
+        .unwrap();
+
+        assert_eq!(gradient, wrapper.gradient);
+        assert_eq!(sigma, wrapper.sigma);
+        assert_eq!(d_edcn, wrapper.d_edcn);
+    }
+
+    #[test]
+    fn test_hamiltonian_gradient_into_matches_wrapper_uhf() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.9, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let context = build_hamiltonian_derivative_context_with_cutoff(
+            &structure,
+            basis.realspace_cutoff(None),
+        )
+        .unwrap();
+        let mut charge_density = Array2::zeros((basis.nao, basis.nao));
+        let mut magnet_density = Array2::zeros((basis.nao, basis.nao));
+        let mut xmat = Array2::zeros((basis.nao, basis.nao));
+        charge_density[[0, 0]] = 1.0;
+        charge_density[[0, 1]] = 0.25;
+        charge_density[[1, 0]] = 0.25;
+        magnet_density[[0, 0]] = 0.15;
+        magnet_density[[0, 1]] = -0.05;
+        magnet_density[[1, 0]] = -0.05;
+        xmat[[0, 0]] = 0.5;
+        let spin_inputs =
+            HamiltonianSpinInputs::unrestricted(&charge_density, &magnet_density, &xmat);
+        let potential = Potential::new(&structure, &basis, 2, false);
+        let shell_selfenergy = vec![0.0; basis.nsh];
+        let dsedcn = vec![0.0; basis.nsh];
+
+        let mut wrapper_workspace = HamiltonianGradientWorkspace::default();
+        let potential_view = FinalizedScfPotential::from_owned(&potential);
+        let wrapper = h0
+            .get_hamiltonian_gradient(
+                &structure,
+                &context,
+                &basis,
+                &spin_inputs,
+                &potential_view,
+                &shell_selfenergy,
+                &dsedcn,
+                &mut wrapper_workspace,
+            )
+            .unwrap();
+
+        let mut gradient = Array2::zeros((structure.natoms, 3));
+        let mut sigma = Array2::zeros((3, 3));
+        let mut d_edcn = Array1::zeros(structure.natoms);
+        let mut into_workspace = HamiltonianGradientWorkspace::default();
+        h0.get_hamiltonian_gradient_into(
+            &structure,
+            &context,
+            &basis,
+            &spin_inputs,
+            &potential_view,
             &shell_selfenergy,
             &dsedcn,
             &mut d_edcn,

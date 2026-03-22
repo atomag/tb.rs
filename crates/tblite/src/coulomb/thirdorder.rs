@@ -1,7 +1,7 @@
 use mctc::io::Structure;
 
 use crate::scf::info::PotentialInfo;
-use crate::scf::potential::Potential;
+use crate::scf::potential::{Potential, ScfPotentialScratch};
 use crate::wavefunction::Wavefunction;
 
 /// Onsite third-order electrostatic interaction
@@ -186,7 +186,12 @@ impl ThirdOrderInteraction {
     }
 
     /// Compute charge dependent potential shift from third-order interaction
-    pub fn potential(&self, wfn: &Wavefunction, structure: &Structure, pot: &mut Potential) {
+    pub fn potential(
+        &self,
+        wfn: &Wavefunction,
+        structure: &Structure,
+        pot: &mut ScfPotentialScratch,
+    ) {
         const ISPIN: usize = 0;
         if pot.nspin == 0 {
             return;

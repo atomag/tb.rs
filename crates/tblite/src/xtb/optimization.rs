@@ -11,7 +11,10 @@ use crate::calculator::Calculator;
 use crate::error::{Error, Result};
 use crate::optimize::lbfgs::{minimize, LbfgsEvaluation, LbfgsSettings, StepController};
 use crate::wavefunction::Wavefunction;
-use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
+use crate::xtb::singlepoint::{
+    xtb_singlepoint, xtb_singlepoint_with_runtime, AccuracySettings, SinglepointResult,
+    SinglepointRuntime,
+};
 
 /// Settings controlling the geometry-optimization loop.
 #[derive(Debug, Clone)]
@@ -80,6 +83,13 @@ struct ObjectiveState {
     wavefunction: Wavefunction,
     singlepoint: SinglepointResult,
     metrics: OptimizationMetrics,
+}
+
+struct OptimizationWorkspace {
+    trial_structure: Structure,
+    accepted_wfn: Wavefunction,
+    trial_wfn: Wavefunction,
+    runtime: SinglepointRuntime,
 }
 
 #[derive(Debug, Clone)]
@@ -518,6 +528,67 @@ fn evaluate_state(
     })
 }
 
+fn evaluate_state_with_workspace(
+    calculator: &dyn Calculator,
+    template: &Structure,
+    mapper: &CoordinateMapper,
+    coordinates: &[Real],
+    workspace: &mut OptimizationWorkspace,
+    settings: &OptimizationSettings,
+) -> Result<LbfgsEvaluation<ObjectiveState>> {
+    workspace.trial_structure.clone_from(template);
+    mapper.apply(&mut workspace.trial_structure, coordinates)?;
+
+    let mut accuracy = settings.accuracy.clone();
+    accuracy.compute_gradient = true;
+    workspace
+        .trial_wfn
+        .copy_from_compatible(&workspace.accepted_wfn);
+    let singlepoint = xtb_singlepoint_with_runtime(
+        &workspace.trial_structure,
+        calculator,
+        &mut workspace.trial_wfn,
+        accuracy,
+        &mut workspace.runtime,
+    )?;
+    if !singlepoint.converged {
+        return Err(Error::Convergence(
+            "trial geometry SCF did not converge".to_string(),
+        ));
+    }
+    let gradient = singlepoint
+        .gradient
+        .as_ref()
+        .ok_or_else(|| Error::InvalidInput("missing gradient for optimization".to_string()))?;
+    let (metrics, force_norm, cell_norm) = mapper.metrics(
+        &workspace.trial_structure,
+        gradient,
+        singlepoint.stress.as_ref(),
+    )?;
+    let packed_gradient =
+        mapper.flatten_gradient(&workspace.trial_structure, gradient, singlepoint.stress.as_ref())?;
+    if !packed_gradient.iter().all(|value| value.is_finite())
+        || !singlepoint.energy.is_finite()
+        || !force_norm.is_finite()
+        || !cell_norm.is_finite()
+    {
+        return Err(Error::Numerical(
+            "non-finite optimization objective state".to_string(),
+        ));
+    }
+
+    Ok(LbfgsEvaluation {
+        value: singlepoint.energy,
+        gradient: packed_gradient,
+        aux: ObjectiveState {
+            structure: workspace.trial_structure.clone(),
+            wavefunction: workspace.trial_wfn.clone(),
+            singlepoint,
+            metrics,
+        },
+    })
+}
+
 fn optimization_converged(
     settings: &OptimizationSettings,
     eval: &LbfgsEvaluation<ObjectiveState>,
@@ -571,7 +642,12 @@ pub fn xtb_optimize(
     let initial_wfn = Wavefunction::new(&xtb_calc.basis, structure)?;
     let initial = evaluate_state(calculator, structure, &mapper, &x0, &initial_wfn, settings)?;
 
-    let restart_state = RefCell::new(initial.aux.wavefunction.clone());
+    let workspace = RefCell::new(OptimizationWorkspace {
+        trial_structure: structure.clone(),
+        accepted_wfn: initial.aux.wavefunction.clone(),
+        trial_wfn: initial.aux.wavefunction.clone(),
+        runtime: SinglepointRuntime::default(),
+    });
     let lbfgs_settings = LbfgsSettings {
         max_iterations: settings.max_cycles,
         history_size: settings.history_size,
@@ -592,18 +668,19 @@ pub fn xtb_optimize(
         &lbfgs_settings,
         &controller,
         |coordinates| {
-            let restart = restart_state.borrow().clone();
-            evaluate_state(
+            let mut workspace = workspace.borrow_mut();
+            evaluate_state_with_workspace(
                 calculator,
                 structure,
                 &mapper,
                 coordinates,
-                &restart,
+                &mut workspace,
                 settings,
             )
         },
         |eval, step_norm, _| {
-            *restart_state.borrow_mut() = eval.aux.wavefunction.clone();
+            let mut workspace = workspace.borrow_mut();
+            workspace.accepted_wfn.copy_from_compatible(&eval.aux.wavefunction);
             optimization_converged(settings, eval, step_norm)
         },
     )?;
