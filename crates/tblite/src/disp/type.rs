@@ -103,6 +103,22 @@ pub trait DispersionType {
         wavefunction: &Wavefunction,
     ) -> Result<Array1<Real>, crate::error::Error>;
 
+    fn get_potential_into(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+        potential: &mut Array1<Real>,
+    ) -> Result<(), crate::error::Error> {
+        let stage = self.get_potential(ctx, structure, cache, wavefunction)?;
+        let n = potential.len().min(stage.len());
+        for i in 0..n {
+            potential[i] += stage[i];
+        }
+        Ok(())
+    }
+
     fn get_results(
         &self,
         ctx: &Context,

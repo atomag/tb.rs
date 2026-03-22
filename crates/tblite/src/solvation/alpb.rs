@@ -13,7 +13,7 @@ use crate::container::{ContainerCache, InteractionResults, InteractionType};
 use crate::context::Context;
 use crate::error::Error as TbliteError;
 use crate::scf::info::PotentialInfo;
-use crate::scf::potential::Potential;
+use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
 
 const ZETA_P16: Real = 1.028;
@@ -843,7 +843,7 @@ impl InteractionType for AlpbModel {
         structure: &Structure,
         cache: &mut ContainerCache,
         wavefunction: &Wavefunction,
-        potential: &mut Potential,
+        potential: &mut ScfPotentialScratch,
     ) -> crate::error::Result<()> {
         let cache = self.interaction_cache(cache)?;
         let (charges, _) =
@@ -1239,8 +1239,10 @@ impl SolvationModel for AlpbModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::basis::BasisSet;
     use crate::container::ContainerCache;
     use crate::context::Context;
+    use crate::scf::potential::ScfPotentialScratch;
     use crate::wavefunction::Wavefunction;
     use mctc::io::Element;
     use nalgebra::Point3;
@@ -1479,6 +1481,36 @@ mod tests {
         assert_eq!(cached.len(), direct.len());
         for (lhs, rhs) in cached.iter().zip(direct.iter()) {
             assert!((lhs - rhs).abs() < 1.0e-10);
+        }
+    }
+
+    #[test]
+    fn test_alpb_get_potential_populates_scratch_atom_channel() {
+        let model = AlpbModel::new(Solvent::water());
+        let structure = create_test_structure();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let wavefunction = wavefunction_with_charges(array![0.5, -0.5]);
+        let mut cache = ContainerCache::new();
+        model.update(&structure, &mut cache).unwrap();
+        let mut potential = ScfPotentialScratch::new(&structure, &basis, 1);
+
+        model
+            .get_potential(
+                &Context::default(),
+                &structure,
+                &mut cache,
+                &wavefunction,
+                &mut potential,
+            )
+            .unwrap();
+
+        let runtime = cache
+            .raw
+            .as_ref()
+            .and_then(|raw| raw.downcast_ref::<AlpbRuntimeCache>())
+            .expect("ALPB runtime cache");
+        for atom in 0..structure.natoms {
+            assert!((potential.vat[[atom, 0]] - runtime.vat[atom]).abs() < 1.0e-12);
         }
     }
 

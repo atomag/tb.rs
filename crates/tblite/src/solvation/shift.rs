@@ -9,7 +9,7 @@ use ndarray::{Array1, Array2};
 
 use crate::container::{ContainerCache, InteractionResults, InteractionType};
 use crate::context::Context;
-use crate::scf::potential::Potential;
+use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
 
 use super::data::canonical_solvent_key;
@@ -288,7 +288,7 @@ impl InteractionType for ShiftModel {
         _structure: &Structure,
         _cache: &mut ContainerCache,
         _wavefunction: &Wavefunction,
-        _potential: &mut Potential,
+        _potential: &mut ScfPotentialScratch,
     ) -> crate::error::Result<()> {
         Ok(())
     }

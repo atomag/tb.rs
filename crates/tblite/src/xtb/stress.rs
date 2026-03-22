@@ -303,14 +303,19 @@ impl ElectronicStressCalculator {
             self.basis.realspace_cutoff(None),
         )?;
         let mut scratch = FinalDerivativeScratch::default();
-        let h0_inputs = build_h0_derivative_inputs(mol, &self.basis, wfn, pot, &mut scratch);
+        let h0_inputs = build_h0_derivative_inputs(
+            &self.basis,
+            wfn,
+            crate::xtb::singlepoint::H0FinalPotentialRef::Owned(pot),
+            &mut scratch,
+        );
         let mut workspace = HamiltonianGradientWorkspace::default();
         self.h0.get_hamiltonian_gradient(
             mol,
             &context,
             &self.basis,
             &h0_inputs.spin_inputs,
-            h0_inputs.potential.as_ref(),
+            &h0_inputs.potential,
             &shell_selfenergy,
             &dsedcn,
             &mut workspace,

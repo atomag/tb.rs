@@ -8,7 +8,7 @@
 use crate::container::{ContainerCache, InteractionResults, InteractionType};
 use crate::context::Context;
 use crate::scf::info::PotentialInfo;
-use crate::scf::potential::Potential;
+use crate::scf::potential::ScfPotentialScratch;
 use crate::solvation::cpcm_dd::{DomainDecomposition, DomainDecompositionInput};
 use crate::solvation::data::get_vdw_rad_cosmo;
 use crate::solvation::lebedev::{LebedevOrder, GRID_SIZE};
@@ -821,7 +821,7 @@ impl InteractionType for CpcmModel {
         structure: &Structure,
         cache: &mut ContainerCache,
         wavefunction: &Wavefunction,
-        potential: &mut Potential,
+        potential: &mut ScfPotentialScratch,
     ) -> crate::error::Result<()> {
         let charges = self.wavefunction_charges(structure, wavefunction)?;
         let cache = self.interaction_cache(cache)?;
@@ -874,11 +874,9 @@ mod tests {
     use super::*;
     use crate::container::ContainerCache;
     use crate::context::Context;
-    use crate::scf::potential::Potential;
     use crate::wavefunction::Wavefunction;
     use mctc::io::{Element, PeriodicBoundary};
     use nalgebra::Point3;
-    use ndarray::{Array3, Array4};
 
     fn water_structure() -> Structure {
         Structure {
@@ -914,25 +912,6 @@ mod tests {
         let mut wavefunction = Wavefunction::default();
         wavefunction.qat = vec![charges];
         wavefunction
-    }
-
-    fn empty_atom_potential(nat: usize) -> Potential {
-        Potential {
-            grad: false,
-            nspin: 1,
-            nat,
-            nsh: 0,
-            nao: 0,
-            vat: Array2::zeros((nat, 1)),
-            vsh: Array2::zeros((0, 1)),
-            vao: Array2::zeros((0, 1)),
-            vdp: Array3::zeros((3, nat, 1)),
-            vqp: Array3::zeros((6, nat, 1)),
-            dvatdr: None::<Array4<Real>>,
-            dvat_dl: None::<Array4<Real>>,
-            dvshdr: None::<Array4<Real>>,
-            dvsh_dl: None::<Array4<Real>>,
-        }
     }
 
     #[test]
@@ -1247,7 +1226,8 @@ mod tests {
         let state = model.calculate(&structure, &charges).unwrap();
         let mut cache = ContainerCache::new();
         model.update(&structure, &mut cache).unwrap();
-        let mut potential = empty_atom_potential(structure.natoms);
+        let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
+        let mut potential = ScfPotentialScratch::new(&structure, &basis, 1);
         model
             .get_potential(
                 &Context::default(),

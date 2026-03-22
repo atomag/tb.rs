@@ -4,7 +4,7 @@
 
 use crate::basis::BasisSet;
 use crate::scf::info::PotentialInfo;
-use crate::scf::potential::Potential;
+use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -115,7 +115,7 @@ impl SpinPolarization {
         &self,
         structure: &Structure,
         wfn: &Wavefunction,
-        potential: &mut Potential,
+        potential: &mut ScfPotentialScratch,
     ) {
         if wfn.nspin < 2 || potential.nspin < 2 || wfn.qsh.len() < 2 {
             return;
@@ -896,7 +896,7 @@ mod tests {
         let energy = interaction.get_energy(&structure, &wfn);
         assert!((energy + 0.0014325).abs() < 1.0e-12);
 
-        let mut potential = Potential::new(&structure, &basis, 2, false);
+        let mut potential = ScfPotentialScratch::new(&structure, &basis, 2);
         interaction.add_potential(&structure, &wfn, &mut potential);
         assert!((potential.vsh[[0, 1]] + 0.014325).abs() < 1.0e-12);
         assert_eq!(potential.vsh[[0, 0]], 0.0);

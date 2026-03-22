@@ -89,6 +89,83 @@ impl Default for Wavefunction {
 }
 
 impl Wavefunction {
+    fn copy_array1_vec(dst: &mut Vec<Array1<f64>>, src: &[Array1<f64>]) {
+        if dst.len() != src.len() {
+            *dst = src.to_vec();
+            return;
+        }
+        for (dst_item, src_item) in dst.iter_mut().zip(src.iter()) {
+            if dst_item.len() != src_item.len() {
+                *dst = src.to_vec();
+                return;
+            }
+            dst_item.assign(src_item);
+        }
+    }
+
+    fn copy_array2_vec(dst: &mut Vec<Array2<f64>>, src: &[Array2<f64>]) {
+        if dst.len() != src.len() {
+            *dst = src.to_vec();
+            return;
+        }
+        for (dst_item, src_item) in dst.iter_mut().zip(src.iter()) {
+            if dst_item.dim() != src_item.dim() {
+                *dst = src.to_vec();
+                return;
+            }
+            dst_item.assign(src_item);
+        }
+    }
+
+    fn copy_array3_vec(dst: &mut Vec<Array3<f64>>, src: &[Array3<f64>]) {
+        if dst.len() != src.len() {
+            *dst = src.to_vec();
+            return;
+        }
+        for (dst_item, src_item) in dst.iter_mut().zip(src.iter()) {
+            if dst_item.dim() != src_item.dim() {
+                *dst = src.to_vec();
+                return;
+            }
+            dst_item.assign(src_item);
+        }
+    }
+
+    pub fn copy_from_compatible(&mut self, src: &Self) {
+        if self.ao_to_atom != src.ao_to_atom
+            || self.ao_to_shell != src.ao_to_shell
+            || self.shell_to_atom != src.shell_to_atom
+            || self.atomic_numbers != src.atomic_numbers
+        {
+            self.clone_from(src);
+            return;
+        }
+
+        self.kt = src.kt;
+        self.nocc = src.nocc;
+        self.nuhf = src.nuhf;
+        self.nspin = src.nspin;
+        self.nel.clone_from(&src.nel);
+        self.n0at.clone_from(&src.n0at);
+        self.n0sh.clone_from(&src.n0sh);
+        self.derivative_natoms = src.derivative_natoms;
+        self.derivative_nshells = src.derivative_nshells;
+        Self::copy_array2_vec(&mut self.density, &src.density);
+        Self::copy_array2_vec(&mut self.coeff, &src.coeff);
+        Self::copy_array1_vec(&mut self.emo, &src.emo);
+        Self::copy_array1_vec(&mut self.focc, &src.focc);
+        Self::copy_array1_vec(&mut self.qat, &src.qat);
+        Self::copy_array1_vec(&mut self.qsh, &src.qsh);
+        Self::copy_array3_vec(&mut self.dqatdr, &src.dqatdr);
+        Self::copy_array3_vec(&mut self.dqatdL, &src.dqatdL);
+        Self::copy_array3_vec(&mut self.dqshdr, &src.dqshdr);
+        Self::copy_array3_vec(&mut self.dqshdL, &src.dqshdL);
+        Self::copy_array2_vec(&mut self.dpat, &src.dpat);
+        Self::copy_array2_vec(&mut self.qpat, &src.qpat);
+        Self::copy_array2_vec(&mut self.xmat, &src.xmat);
+        Self::copy_array2_vec(&mut self.orbital_scratch, &src.orbital_scratch);
+    }
+
     fn exact_zero_prefix_len(values: &Array1<f64>, ncols: usize) -> usize {
         let n = values.len().min(ncols);
         (0..n)
@@ -1061,5 +1138,63 @@ mod tests {
         wfn.update_energy_weighted_density();
 
         assert_eq!(wfn.xmat[0].dim(), (basis.nao(), basis.nao()));
+    }
+
+    #[test]
+    fn test_copy_from_compatible_preserves_values_without_replacing_shapes() {
+        let structure = Structure::new(
+            vec![Element::Carbon, Element::Oxygen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.2, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let mut src = Wavefunction::new(&basis, &structure).unwrap();
+        src.initialize_occupation(structure.nelectrons(), 2);
+        src.kt = 0.02;
+        src.nuhf = 2.0;
+        src.coeff[0].fill(0.25);
+        src.coeff[1].fill(-0.5);
+        src.emo[0].fill(-0.3);
+        src.emo[1].fill(0.7);
+        src.focc[0].fill(0.8);
+        src.focc[1].fill(0.2);
+        src.qat[0].fill(-0.1);
+        src.qat[1].fill(0.1);
+        src.qsh[0].fill(0.05);
+        src.qsh[1].fill(-0.04);
+        src.dpat[0].fill(0.3);
+        src.dpat[1].fill(-0.2);
+        src.qpat[0].fill(0.7);
+        src.qpat[1].fill(-0.6);
+        src.ensure_derivative_buffers();
+        src.dqatdr[0].fill(0.11);
+        src.dqatdL[1].fill(-0.12);
+        src.dqshdr[0].fill(0.13);
+        src.dqshdL[1].fill(-0.14);
+        src.update_density();
+        src.update_energy_weighted_density();
+
+        let mut dst = Wavefunction::new(&basis, &structure).unwrap();
+        dst.initialize_occupation(structure.nelectrons(), 2);
+        let coeff_ptr_before = dst.coeff[0].as_ptr();
+        let density_ptr_before = dst.density[0].as_ptr();
+
+        dst.copy_from_compatible(&src);
+
+        assert_eq!(dst.kt, src.kt);
+        assert_eq!(dst.nspin, src.nspin);
+        assert_eq!(dst.nel, src.nel);
+        assert_eq!(dst.coeff, src.coeff);
+        assert_eq!(dst.emo, src.emo);
+        assert_eq!(dst.focc, src.focc);
+        assert_eq!(dst.qat, src.qat);
+        assert_eq!(dst.qsh, src.qsh);
+        assert_eq!(dst.dpat, src.dpat);
+        assert_eq!(dst.qpat, src.qpat);
+        assert_eq!(dst.density, src.density);
+        assert_eq!(dst.xmat, src.xmat);
+        assert_eq!(dst.coeff[0].as_ptr(), coeff_ptr_before);
+        assert_eq!(dst.density[0].as_ptr(), density_ptr_before);
     }
 }

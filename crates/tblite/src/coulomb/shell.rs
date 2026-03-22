@@ -139,6 +139,39 @@ impl ShellCoulombCache {
         self.work_n = 0;
     }
 
+    pub fn rebuild_in_place(
+        &mut self,
+        model: &EffectiveCoulomb,
+        structure: &Structure,
+        basis: &BasisSet,
+    ) -> crate::error::Result<()> {
+        let periodic_geometry = if structure.periodic != mctc::io::PeriodicBoundary::None {
+            build_shell_periodic_geometry(structure)?
+        } else {
+            None
+        };
+        let amat = build_shell_coulomb_matrix(model, structure, basis, periodic_geometry.as_ref())?;
+        let dim = amat.nrows().min(amat.ncols());
+        if self.amat.dim() != amat.dim() {
+            self.amat = amat;
+        } else {
+            self.amat.assign(&amat);
+        }
+        self.periodic_geometry = periodic_geometry;
+        if self.work_qsh.len() != dim {
+            self.work_qsh = vec![0.0; dim];
+        } else {
+            self.work_qsh.fill(0.0);
+        }
+        if self.work_vsh.len() != dim {
+            self.work_vsh = Array1::zeros(dim);
+        } else {
+            self.work_vsh.fill(0.0);
+        }
+        self.clear_state_cache();
+        Ok(())
+    }
+
     fn periodic_geometry(
         &mut self,
         structure: &Structure,
@@ -216,13 +249,10 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache(
     structure: &Structure,
     basis: &BasisSet,
     wfn: &Wavefunction,
-    mut cache: Option<&mut ShellCoulombCache>,
+    cache: Option<&mut ShellCoulombCache>,
     gradient: &mut Array2<f64>,
     sigma: &mut Array2<f64>,
 ) -> crate::error::Result<()> {
-    let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
-        Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
-    })?;
     let Some(qsh) = wfn.qsh.first() else {
         return Ok(());
     };
@@ -236,6 +266,50 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache(
 
     let mut dadr = Array3::zeros((3, structure.natoms, basis.nsh));
     let mut dad_l = Array3::zeros((3, 3, basis.nsh));
+    shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
+        model,
+        structure,
+        basis,
+        qsh,
+        cache,
+        &mut dadr,
+        &mut dad_l,
+        gradient,
+        sigma,
+    )
+}
+
+pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
+    model: &EffectiveCoulomb,
+    structure: &Structure,
+    basis: &BasisSet,
+    qsh: &Array1<f64>,
+    mut cache: Option<&mut ShellCoulombCache>,
+    dadr: &mut Array3<f64>,
+    dad_l: &mut Array3<f64>,
+    gradient: &mut Array2<f64>,
+    sigma: &mut Array2<f64>,
+) -> crate::error::Result<()> {
+    let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
+        Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
+    })?;
+    if qsh.len() < basis.nsh {
+        return Err(Error::InvalidInput(format!(
+            "shell charge length {} is smaller than basis shell count {}",
+            qsh.len(),
+            basis.nsh
+        )));
+    }
+    if dadr.dim() != (3, structure.natoms, basis.nsh) {
+        *dadr = Array3::zeros((3, structure.natoms, basis.nsh));
+    } else {
+        dadr.fill(0.0);
+    }
+    if dad_l.dim() != (3, 3, basis.nsh) {
+        *dad_l = Array3::zeros((3, 3, basis.nsh));
+    } else {
+        dad_l.fill(0.0);
+    }
     if structure.periodic != mctc::io::PeriodicBoundary::None {
         let periodic_geometry = if let Some(shell_cache) = cache.as_deref_mut() {
             shell_cache.periodic_geometry(structure)?
@@ -249,8 +323,8 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache(
             hubbard,
             qsh,
             periodic_geometry,
-            &mut dadr,
-            &mut dad_l,
+            dadr,
+            dad_l,
         )?;
     } else {
         accumulate_shell_coulomb_derivs_0d(
@@ -259,8 +333,8 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache(
             hubbard,
             model.charge.gexp,
             qsh,
-            &mut dadr,
-            &mut dad_l,
+            dadr,
+            dad_l,
         );
     }
 

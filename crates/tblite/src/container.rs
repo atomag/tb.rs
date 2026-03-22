@@ -12,7 +12,7 @@ use ndarray::Array2;
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::scf::info::PotentialInfo;
-use crate::scf::potential::Potential;
+use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
 
 /// Restart data cache for interaction containers
@@ -101,7 +101,7 @@ pub trait InteractionType {
         _structure: &Structure,
         _cache: &mut ContainerCache,
         _wavefunction: &Wavefunction,
-        _potential: &mut Potential,
+        _potential: &mut ScfPotentialScratch,
     ) -> Result<()> {
         Ok(())
     }
@@ -315,7 +315,7 @@ impl InteractionList {
         structure: &Structure,
         cache: &mut ContainerCache,
         wavefunction: &Wavefunction,
-        potential: &mut Potential,
+        potential: &mut ScfPotentialScratch,
     ) -> Result<()> {
         let cache_list = self.require_cache_list(cache)?;
         for (interaction, child_cache) in self.into_iter().zip(cache_list.list.iter_mut()) {
@@ -360,7 +360,6 @@ impl InteractionList {
 mod tests {
     use super::*;
     use crate::context::Context;
-    use crate::scf::potential::Potential;
     use mctc::io::{Element, PeriodicBoundary};
     use nalgebra::Point3;
 
@@ -397,7 +396,7 @@ mod tests {
             structure: &Structure,
             _cache: &mut ContainerCache,
             _wavefunction: &Wavefunction,
-            potential: &mut Potential,
+            potential: &mut ScfPotentialScratch,
         ) -> Result<()> {
             for atom in 0..structure.natoms {
                 potential.vat[[atom, 0]] += self.potential;
@@ -518,7 +517,7 @@ mod tests {
             .unwrap();
         assert_eq!(energy, 6.0);
 
-        let mut potential = Potential::new(&structure, &basis, 1, false);
+        let mut potential = ScfPotentialScratch::new(&structure, &basis, 1);
         interactions
             .get_potential(&ctx, &structure, &mut cache, &wavefunction, &mut potential)
             .unwrap();

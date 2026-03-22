@@ -46,6 +46,40 @@ pub struct Potential {
     pub dvsh_dl: Option<Array4<Real>>,
 }
 
+/// Iterative SCC potential scratch for the SCF hot path.
+///
+/// This stores atom-, shell-, and multipole-resolved channels only.
+/// AO overlap values are materialized separately when a finalized
+/// `Potential` is needed for derivative or reporting paths.
+#[derive(Debug, Clone)]
+pub struct ScfPotentialScratch {
+    pub nspin: usize,
+    pub nat: usize,
+    pub nsh: usize,
+    pub nao: usize,
+    pub vat: Array2<Real>,
+    pub vsh: Array2<Real>,
+    pub vdp: Array3<Real>,
+    pub vqp: Array3<Real>,
+}
+
+/// Borrowed finalized SCC potential view for post-SCF derivative paths.
+///
+/// This keeps the finalized atom/shell/multipole channels borrowed from the
+/// SCC scratch object and only requires an AO-local `vao` view.
+#[derive(Debug)]
+pub struct FinalizedScfPotential<'a> {
+    pub nspin: usize,
+    pub nat: usize,
+    pub nsh: usize,
+    pub nao: usize,
+    pub vat: &'a Array2<Real>,
+    pub vsh: &'a Array2<Real>,
+    pub vao: &'a Array2<Real>,
+    pub vdp: &'a Array3<Real>,
+    pub vqp: &'a Array3<Real>,
+}
+
 impl Default for Potential {
     fn default() -> Self {
         Self {
@@ -130,6 +164,122 @@ impl Potential {
             if let Some(ref mut dvsh_dl) = self.dvsh_dl {
                 dvsh_dl.fill(0.0);
             }
+        }
+    }
+}
+
+impl ScfPotentialScratch {
+    /// Create a new SCC scratch object without an AO overlap buffer.
+    pub fn new(mol: &Structure, bas: &BasisSet, nspin: usize) -> Self {
+        let nat = mol.natoms;
+        let nsh = bas.nsh;
+        let nao = bas.nao;
+
+        Self {
+            nspin,
+            nat,
+            nsh,
+            nao,
+            vat: Array2::zeros((nat, nspin)),
+            vsh: Array2::zeros((nsh, nspin)),
+            vdp: Array3::zeros((3, nat, nspin)),
+            vqp: Array3::zeros((6, nat, nspin)),
+        }
+    }
+
+    /// Reset the iterative SCC scratch channels.
+    pub fn reset(&mut self) {
+        self.vat.fill(0.0);
+        self.vsh.fill(0.0);
+        self.vdp.fill(0.0);
+        self.vqp.fill(0.0);
+    }
+}
+
+/// Materialize AO overlap values from prepared shell-local SCC scratch.
+pub fn materialize_ao_overlap_potential(
+    scratch: &ScfPotentialScratch,
+    mol: &Structure,
+    bas: &BasisSet,
+) -> Potential {
+    let mut potential = Potential::new(mol, bas, scratch.nspin, false);
+    potential.vat.assign(&scratch.vat);
+    potential.vsh.assign(&scratch.vsh);
+    potential.vdp.assign(&scratch.vdp);
+    potential.vqp.assign(&scratch.vqp);
+
+    let shell_rows = bas.nsh.min(scratch.vsh.nrows());
+    let nspin = scratch.nspin.min(potential.vao.ncols());
+    for spin in 0..nspin {
+        for ish in 0..shell_rows {
+            let v_shell = scratch.vsh[[ish, spin]];
+            let iao = bas.iao_sh[ish];
+            let nbf = bas.nao_sh[ish];
+            for iao_local in 0..nbf {
+                potential.vao[[iao + iao_local, spin]] = v_shell;
+            }
+        }
+    }
+
+    potential
+}
+
+pub fn materialize_ao_overlap_potential_into(
+    scratch: &ScfPotentialScratch,
+    bas: &BasisSet,
+    vao: &mut Array2<Real>,
+) {
+    if vao.dim() != (scratch.nao, scratch.nspin) {
+        *vao = Array2::zeros((scratch.nao, scratch.nspin));
+    } else {
+        vao.fill(0.0);
+    }
+
+    let shell_rows = bas.nsh.min(scratch.vsh.nrows());
+    let nspin = scratch.nspin.min(vao.ncols());
+    for spin in 0..nspin {
+        for ish in 0..shell_rows {
+            let v_shell = scratch.vsh[[ish, spin]];
+            let iao = bas.iao_sh[ish];
+            let nbf = bas.nao_sh[ish];
+            for iao_local in 0..nbf {
+                vao[[iao + iao_local, spin]] = v_shell;
+            }
+        }
+    }
+}
+
+pub fn finalize_scf_potential_from_scratch<'a>(
+    scratch: &'a ScfPotentialScratch,
+    bas: &BasisSet,
+    vao: &'a mut Array2<Real>,
+) -> FinalizedScfPotential<'a> {
+    materialize_ao_overlap_potential_into(scratch, bas, vao);
+    FinalizedScfPotential {
+        nspin: scratch.nspin,
+        nat: scratch.nat,
+        nsh: scratch.nsh,
+        nao: scratch.nao,
+        vat: &scratch.vat,
+        vsh: &scratch.vsh,
+        vao: &*vao,
+        vdp: &scratch.vdp,
+        vqp: &scratch.vqp,
+    }
+}
+
+impl<'a> FinalizedScfPotential<'a> {
+    pub fn from_owned(potential: &'a Potential) -> Self {
+        Self {
+            nspin: potential.nspin,
+            nat: potential.nat,
+            nsh: potential.nsh,
+            nao: potential.nao,
+            vat: &potential.vat,
+            vsh: &potential.vsh,
+            vao: &potential.vao,
+            vdp: &potential.vdp,
+            vqp: &potential.vqp,
         }
     }
 }
@@ -343,5 +493,56 @@ mod tests {
 
         assert_eq!(pot.nat, 2);
         assert_eq!(pot.nspin, 1);
+    }
+
+    #[test]
+    fn test_finalize_scf_potential_from_scratch_borrows_channels_and_materializes_vao() {
+        let structure = create_h2_structure();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let mut scratch = ScfPotentialScratch::new(&structure, &basis, 1);
+        scratch.vat[[0, 0]] = 0.2;
+        scratch.vsh[[0, 0]] = 0.7;
+        if scratch.vsh.nrows() > 1 {
+            scratch.vsh[[1, 0]] = -0.3;
+        }
+        scratch.vdp[[0, 0, 0]] = 0.11;
+        scratch.vqp[[0, 0, 0]] = -0.05;
+
+        let mut vao = Array2::zeros((basis.nao, 1));
+        let view = finalize_scf_potential_from_scratch(&scratch, &basis, &mut vao);
+
+        assert_eq!(view.nspin, scratch.nspin);
+        assert_eq!(view.vat.as_ptr(), scratch.vat.as_ptr());
+        assert_eq!(view.vsh.as_ptr(), scratch.vsh.as_ptr());
+        assert_eq!(view.vdp.as_ptr(), scratch.vdp.as_ptr());
+        assert_eq!(view.vqp.as_ptr(), scratch.vqp.as_ptr());
+        for ish in 0..basis.nsh {
+            let expected = scratch.vsh[[ish, 0]];
+            let iao = basis.iao_sh[ish];
+            let nbf = basis.nao_sh[ish];
+            for iao_local in 0..nbf {
+                assert!((view.vao[[iao + iao_local, 0]] - expected).abs() < 1.0e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn test_finalize_scf_potential_from_owned_borrows_all_channels() {
+        let structure = create_h2_structure();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let mut potential = Potential::new(&structure, &basis, 1, false);
+        potential.vat[[0, 0]] = 0.2;
+        potential.vsh[[0, 0]] = 0.7;
+        potential.vao[[0, 0]] = -0.4;
+        potential.vdp[[0, 0, 0]] = 0.11;
+        potential.vqp[[0, 0, 0]] = -0.05;
+
+        let view = FinalizedScfPotential::from_owned(&potential);
+
+        assert_eq!(view.vat.as_ptr(), potential.vat.as_ptr());
+        assert_eq!(view.vsh.as_ptr(), potential.vsh.as_ptr());
+        assert_eq!(view.vao.as_ptr(), potential.vao.as_ptr());
+        assert_eq!(view.vdp.as_ptr(), potential.vdp.as_ptr());
+        assert_eq!(view.vqp.as_ptr(), potential.vqp.as_ptr());
     }
 }

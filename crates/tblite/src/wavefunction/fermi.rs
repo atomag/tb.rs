@@ -28,18 +28,31 @@ pub fn fermi_dirac(energy: f64, fermi_level: f64, kt: f64) -> f64 {
 /// not a Rust array index.
 pub fn get_aufbau_filling(nel: f64, norb: usize) -> (usize, Array1<f64>) {
     let mut occ = Array1::zeros(norb);
+    let homo = get_aufbau_filling_into(nel, norb, &mut occ);
+    (homo, occ)
+}
+
+/// tblite-compatible finite-temperature occupation builder.
+pub fn get_fermi_filling(nel: f64, kt: f64, emo: &Array1<f64>) -> (usize, Array1<f64>, f64) {
+    let mut occ = Array1::zeros(emo.len());
+    let (homo, fermi) = get_fermi_filling_into(nel, kt, emo, &mut occ);
+    (homo, occ, fermi)
+}
+
+fn get_aufbau_filling_into(nel: f64, norb: usize, occ: &mut Array1<f64>) -> usize {
+    occ.fill(0.0);
     if norb == 0 || !nel.is_finite() || nel <= 0.0 {
-        return (0, occ);
+        return 0;
     }
 
     let full = nel.floor().max(0.0) as usize;
-    let capped_full = full.min(norb);
+    let capped_full = full.min(norb).min(occ.len());
     for i in 0..capped_full {
         occ[i] = 1.0;
     }
 
     let frac = nel - full as f64;
-    if full < norb {
+    if full < norb && full < occ.len() {
         occ[full] = frac;
     }
 
@@ -47,18 +60,38 @@ pub fn get_aufbau_filling(nel: f64, norb: usize) -> (usize, Array1<f64>) {
     if frac > 0.5 {
         homo += 1;
     }
-    (homo, occ)
+    homo
 }
 
-/// tblite-compatible finite-temperature occupation builder.
-pub fn get_fermi_filling(nel: f64, kt: f64, emo: &Array1<f64>) -> (usize, Array1<f64>, f64) {
-    let (homo, mut occ) = get_aufbau_filling(nel, emo.len());
-    if emo.is_empty() || homo == 0 || kt <= 0.0 {
-        return (homo, occ, 0.0);
+pub fn get_fermi_filling_into(
+    nel: f64,
+    kt: f64,
+    emo: &Array1<f64>,
+    occ: &mut Array1<f64>,
+) -> (usize, f64) {
+    if occ.len() != emo.len() {
+        occ.fill(0.0);
+        let mut scratch = Array1::zeros(emo.len());
+        let homo = get_aufbau_filling_into(nel, emo.len(), &mut scratch);
+        let fermi = if emo.is_empty() || homo == 0 || kt <= 0.0 {
+            0.0
+        } else {
+            0.5 * find_fermi_level(emo, homo, kt, Some(&mut scratch))
+        };
+        let ncopy = occ.len().min(scratch.len());
+        for i in 0..ncopy {
+            occ[i] = scratch[i];
+        }
+        return (homo, fermi);
     }
 
-    let internal_fermi = find_fermi_level(emo, homo, kt, Some(&mut occ));
-    (homo, occ, 0.5 * internal_fermi)
+    let homo = get_aufbau_filling_into(nel, emo.len(), occ);
+    if emo.is_empty() || homo == 0 || kt <= 0.0 {
+        return (homo, 0.0);
+    }
+
+    let internal_fermi = find_fermi_level(emo, homo, kt, Some(occ));
+    (homo, 0.5 * internal_fermi)
 }
 
 /// Apply tblite-style occupations to the current wavefunction eigenvalues.
@@ -77,13 +110,8 @@ pub fn apply_fermi_occupation(wfn: &mut Wavefunction, temperature: f64) {
             continue;
         };
         let target = wfn.nel[ispin];
-        let (_, occ, _) = get_fermi_filling(target, temperature, emo);
         let dst = &mut wfn.focc[ispin];
-        dst.fill(0.0);
-        let ncopy = dst.len().min(occ.len());
-        for i in 0..ncopy {
-            dst[i] = occ[i];
-        }
+        let _ = get_fermi_filling_into(target, temperature, emo, dst);
     }
 }
 
@@ -236,6 +264,19 @@ mod tests {
         assert_eq!(homo, 2);
         let total: f64 = occ.iter().sum();
         assert!((total - 2.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_get_fermi_filling_into_matches_allocating_wrapper() {
+        let energies = Array1::from(vec![-1.0, -0.5, -0.1, 0.2, 0.7]);
+        let (expected_homo, expected_occ, expected_fermi) = get_fermi_filling(2.5, 0.02, &energies);
+        let mut actual_occ = Array1::from_elem(energies.len(), -1.0);
+        let (actual_homo, actual_fermi) =
+            get_fermi_filling_into(2.5, 0.02, &energies, &mut actual_occ);
+
+        assert_eq!(actual_homo, expected_homo);
+        assert!((actual_fermi - expected_fermi).abs() < 1.0e-12);
+        assert_eq!(actual_occ, expected_occ);
     }
 
     #[test]

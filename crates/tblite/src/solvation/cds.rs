@@ -9,7 +9,7 @@ use ndarray::{Array1, Array2, Array3};
 use crate::container::{ContainerCache, InteractionResults, InteractionType};
 use crate::context::Context;
 use crate::scf::info::PotentialInfo;
-use crate::scf::potential::Potential;
+use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
 
 use super::cm5::Cm5Correction;
@@ -423,7 +423,7 @@ impl InteractionType for CdsModel {
         structure: &Structure,
         cache: &mut ContainerCache,
         wavefunction: &Wavefunction,
-        potential: &mut Potential,
+        potential: &mut ScfPotentialScratch,
     ) -> crate::error::Result<()> {
         if !self.parameters.hbond.iter().any(|value| value.abs() > 0.0) {
             return Ok(());
@@ -910,8 +910,10 @@ fn load_cds_parameters(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::basis::BasisSet;
     use crate::container::ContainerCache;
     use crate::context::Context;
+    use crate::scf::potential::ScfPotentialScratch;
     use crate::wavefunction::Wavefunction;
     use mctc::io::{Element, PeriodicBoundary};
     use nalgebra::Point3;
@@ -1065,6 +1067,41 @@ mod tests {
         assert_eq!(state.surface_areas.len(), 2);
         assert!(state.surface_areas[0] > 0.0);
         assert!(state.energy_cds.is_finite());
+    }
+
+    #[test]
+    fn test_cds_get_potential_populates_scratch_atom_channel() {
+        let model = CdsModel::new(Solvent::water());
+        let structure = hydrogen_dimer();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let wavefunction = wavefunction_with_charges(array![0.4, -0.4]);
+        let mut cache = ContainerCache::new();
+        model.update(&structure, &mut cache).unwrap();
+        let mut potential = ScfPotentialScratch::new(&structure, &basis, 1);
+
+        model
+            .get_potential(
+                &Context::default(),
+                &structure,
+                &mut cache,
+                &wavefunction,
+                &mut potential,
+            )
+            .unwrap();
+
+        let interaction_cache = cache
+            .raw
+            .as_ref()
+            .and_then(|raw| raw.downcast_ref::<CdsInteractionCache>())
+            .expect("CDS interaction cache");
+        let expected = model.charge_potential(
+            &structure,
+            &interaction_cache.effective_charges,
+            &interaction_cache.surface,
+        );
+        for atom in 0..structure.natoms {
+            assert!((potential.vat[[atom, 0]] - expected[atom]).abs() < 1.0e-12);
+        }
     }
 
     #[test]

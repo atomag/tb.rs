@@ -1976,15 +1976,39 @@ impl DispersionType for D4Dispersion {
     ) -> Result<Array1<Real>> {
         let nat = structure.natoms;
         let mut potential = Array1::zeros(nat);
+        self.accumulate_potential_into(structure, cache, wavefunction, &mut potential)?;
+        Ok(potential)
+    }
 
+    fn get_potential_into(
+        &self,
+        _ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+        potential: &mut Array1<Real>,
+    ) -> Result<()> {
+        self.accumulate_potential_into(structure, cache, wavefunction, potential)
+    }
+}
+
+impl D4Dispersion {
+    fn accumulate_potential_into(
+        &self,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+        potential: &mut Array1<Real>,
+    ) -> Result<()> {
+        let nat = structure.natoms.min(potential.len());
         if nat < 2 {
-            return Ok(potential);
+            return Ok(());
         }
 
         let d4_cache = self.require_cache(cache)?;
         let mref = self.get_max_ref();
-        d4_cache.ensure_allocated(mref, nat);
-        let q = wavefunction_charge_slice(wavefunction, nat);
+        d4_cache.ensure_allocated(mref, structure.natoms);
+        let q = wavefunction_charge_slice(wavefunction, structure.natoms);
 
         // First check if dispmat exists and compute weight references if needed
         let dispmat_exists = d4_cache.dispmat.is_some();
@@ -2080,7 +2104,7 @@ impl DispersionType for D4Dispersion {
             );
         }
 
-        Ok(potential)
+        Ok(())
     }
 }
 
@@ -2522,5 +2546,38 @@ mod tests {
                 .all(|(a, b)| (a - b).abs() < 1e-14),
             "Energy-cache-hit sigma should match fresh-cache sigma"
         );
+    }
+
+    #[test]
+    fn test_d4_get_potential_into_matches_wrapper() {
+        use crate::wavefunction::Wavefunction;
+
+        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96, 0.0, 0.0),
+            Point3::new(-0.24, 0.93, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let d4 = D4Dispersion::from_gfn2(&structure);
+        let ctx = Context::default();
+
+        let mut wf = Wavefunction::default();
+        wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
+
+        let mut cache = ContainerCache::new();
+        d4.update_with_cache(&structure, &mut cache).unwrap();
+        let expected = d4.get_potential(&ctx, &structure, &mut cache, &wf).unwrap();
+
+        let mut cache_into = ContainerCache::new();
+        d4.update_with_cache(&structure, &mut cache_into).unwrap();
+        let mut actual = Array1::from_elem(structure.natoms, 1.5);
+        let baseline = actual.clone();
+        d4.get_potential_into(&ctx, &structure, &mut cache_into, &wf, &mut actual)
+            .unwrap();
+
+        for iat in 0..structure.natoms {
+            assert!((actual[iat] - baseline[iat] - expected[iat]).abs() < 1.0e-14);
+        }
     }
 }

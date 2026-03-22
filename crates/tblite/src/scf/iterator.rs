@@ -16,7 +16,7 @@ use crate::integral::quadrupole::compute_quadrupole;
 use crate::scf::convergence::{ConvergenceCriteria, ConvergenceStatus};
 use crate::scf::info::{PotentialInfo, Resolution, ScfInfo};
 use crate::scf::mixer::{BroydenMixer, LinearMixer, Mixer, PulayMixer};
-use crate::scf::potential::Potential;
+use crate::scf::potential::{materialize_ao_overlap_potential, Potential, ScfPotentialScratch};
 use crate::scf::shell_coulomb::{
     shell_coulomb_energy as legacy_shell_coulomb_energy,
     shell_coulomb_potential as legacy_shell_coulomb_potential,
@@ -387,8 +387,8 @@ pub struct ScfResult {
     pub energy: f64,
     /// Final wavefunction
     pub wavefunction: Wavefunction,
-    /// Exact density-dependent potential used to build the final-cycle Fock matrix
-    pub final_potential: Potential,
+    /// Finalized density-dependent SCC channels used to build the final-cycle Fock matrix
+    pub final_potential: ScfPotentialScratch,
     /// Energy change in final iteration
     pub delta_e: f64,
     /// Density RMS in final iteration
@@ -433,7 +433,7 @@ impl PreparedGfn2ScfRuntime {
 }
 
 struct ScfScratch {
-    scc_potential: Potential,
+    scc_potential: ScfPotentialScratch,
     multipole_input: MultipoleInputScratch,
     /// Owned cache for GFN2 multipole matrices.
     /// Used to avoid rebuilding matrices twice per SCC iteration.
@@ -443,7 +443,7 @@ struct ScfScratch {
 impl ScfScratch {
     fn new(structure: &Structure, basis: &BasisSet, _nao: usize, nspin: usize) -> Self {
         Self {
-            scc_potential: Potential::new(structure, basis, nspin.max(1), false),
+            scc_potential: ScfPotentialScratch::new(structure, basis, nspin.max(1)),
             multipole_input: MultipoleInputScratch::default(),
             multipole: None,
         }
@@ -455,9 +455,8 @@ impl ScfScratch {
             || self.scc_potential.nsh != basis.nsh
             || self.scc_potential.nao != basis.nao
             || self.scc_potential.nspin != target_nspin
-            || self.scc_potential.grad
         {
-            self.scc_potential = Potential::new(structure, basis, target_nspin, false);
+            self.scc_potential = ScfPotentialScratch::new(structure, basis, target_nspin);
         }
     }
 }
@@ -976,7 +975,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             let fock_down = &mut down_slice[0];
             fock_up.assign(h0_matrix);
             fock_down.assign(h0_matrix);
-            apply_prepared_density_dependent_potential_pair_from_integrals(
+            apply_prepared_density_dependent_potential_pair_from_scratch_integrals(
                 fock_up,
                 1.0,
                 fock_down,
@@ -987,7 +986,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                 0,
                 integral_bundle,
             );
-            apply_prepared_density_dependent_potential_pair_from_integrals(
+            apply_prepared_density_dependent_potential_pair_from_scratch_integrals(
                 fock_up,
                 1.0,
                 fock_down,
@@ -1006,7 +1005,7 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
             }
             let potential = &scratch.scc_potential;
             wfn.coeff[0].assign(h0_matrix);
-            apply_prepared_density_dependent_potential_from_integrals(
+            apply_prepared_density_dependent_potential_from_scratch_integrals(
                 &mut wfn.coeff[0],
                 overlap,
                 potential,
@@ -1181,12 +1180,13 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                     stats.emit(iter + 1, wfn_final.nspin.max(1));
                 }
 
+                let ScfScratch { scc_potential: final_potential, .. } = scratch;
                 return Ok(ScfResult {
                     status,
                     iterations: iter + 1,
                     energy,
                     wavefunction: wfn_final,
-                    final_potential: std::mem::take(&mut scratch.scc_potential),
+                    final_potential,
                     delta_e,
                     delta_p,
                     info: scf_info,
@@ -1212,12 +1212,13 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
                     stats.emit(iter + 1, wfn_final.nspin.max(1));
                 }
 
+                let ScfScratch { scc_potential: final_potential, .. } = scratch;
                 return Ok(ScfResult {
                     status,
                     iterations: iter + 1,
                     energy,
                     wavefunction: wfn_final,
-                    final_potential: std::mem::take(&mut scratch.scc_potential),
+                    final_potential,
                     delta_e,
                     delta_p,
                     info: scf_info,
@@ -1245,12 +1246,13 @@ pub(crate) fn scf_iterate_with_coulomb_model<'a>(
         stats.emit(settings.convergence.max_iter, wfn_final.nspin.max(1));
     }
 
+    let ScfScratch { scc_potential: final_potential, .. } = scratch;
     Ok(ScfResult {
         status: ConvergenceStatus::MaxIterationsReached,
         iterations: settings.convergence.max_iter,
         energy: energy_prev,
         wavefunction: wfn_final,
-        final_potential: std::mem::take(&mut scratch.scc_potential),
+        final_potential,
         delta_e: 0.0,
         delta_p: 0.0,
         info: scf_info,
@@ -1472,7 +1474,7 @@ fn matrix_snapshot(matrix: &Array2<f64>) -> (f64, f64, f64, f64, f64) {
     (fro, trace, p11, p12, p22)
 }
 
-fn debug_print_potential_if_requested(iter: usize, potential: &Potential) {
+fn debug_print_potential_if_requested(iter: usize, potential: &ScfPotentialScratch) {
     if std::env::var("CTB_DEBUG_POT").is_err() {
         return;
     }
@@ -1493,14 +1495,6 @@ fn debug_print_potential_if_requested(iter: usize, potential: &Potential) {
         .sqrt();
     let vsh1 = potential.vsh.get((0, 0)).copied().unwrap_or(0.0);
     let vsh2 = potential.vsh.get((1, 0)).copied().unwrap_or(0.0);
-    let vao_norm = potential
-        .vao
-        .iter()
-        .map(|value| value * value)
-        .sum::<f64>()
-        .sqrt();
-    let vao1 = potential.vao.get((0, 0)).copied().unwrap_or(0.0);
-    let vao2 = potential.vao.get((1, 0)).copied().unwrap_or(0.0);
     let vdp_norm = potential
         .vdp
         .iter()
@@ -1520,7 +1514,7 @@ fn debug_print_potential_if_requested(iter: usize, potential: &Potential) {
     let vqp_xy = potential.vqp.get((1, 0, 0)).copied().unwrap_or(0.0);
 
     eprintln!(
-        "DBG_SCF_POT iter={} vat_norm={:.16e} vat1={:.16e} vat2={:.16e} vsh_norm={:.16e} vsh1={:.16e} vsh2={:.16e} vao_norm={:.16e} vao1={:.16e} vao2={:.16e} vdp_norm={:.16e} vdp_x={:.16e} vdp_y={:.16e} vdp_z={:.16e} vqp_norm={:.16e} vqp_xx={:.16e} vqp_xy={:.16e}",
+        "DBG_SCF_POT iter={} vat_norm={:.16e} vat1={:.16e} vat2={:.16e} vsh_norm={:.16e} vsh1={:.16e} vsh2={:.16e} vdp_norm={:.16e} vdp_x={:.16e} vdp_y={:.16e} vdp_z={:.16e} vqp_norm={:.16e} vqp_xx={:.16e} vqp_xy={:.16e}",
         iter,
         vat_norm,
         vat1,
@@ -1528,9 +1522,6 @@ fn debug_print_potential_if_requested(iter: usize, potential: &Potential) {
         vsh_norm,
         vsh1,
         vsh2,
-        vao_norm,
-        vao1,
-        vao2,
         vdp_norm,
         vdp_x,
         vdp_y,
@@ -3211,13 +3202,14 @@ fn build_fock_matrix_into(
     fock.assign(h0);
 
     // 2. Add density-dependent potential shifts in Fortran add_pot_to_h1 form.
-    let mut potential = build_scc_potential(hamiltonian, wfn, structure, basis, None);
-    apply_density_dependent_potential_from_integrals(
+    let potential = build_scc_potential(hamiltonian, wfn, structure, basis, None);
+    apply_prepared_density_dependent_potential_from_integrals(
         fock,
         overlap,
-        &mut potential,
+        &potential,
         basis,
-        structure,
+        0,
+        1.0,
         integrals,
     );
 
@@ -3247,7 +3239,7 @@ pub fn build_scc_potential_with_scratch(
     cn: Option<&[f64]>,
     multipole_input: &mut MultipoleInputScratch,
 ) -> Potential {
-    let mut potential = Potential::new(structure, basis, wfn.nspin.max(1), false);
+    let mut potential = ScfPotentialScratch::new(structure, basis, wfn.nspin.max(1));
     let prepared_gfn2 = if hamiltonian.is_gfn2() {
         Some(
             prepare_gfn2_scf_runtime(structure, basis, hamiltonian, cn)
@@ -3275,7 +3267,8 @@ pub fn build_scc_potential_with_scratch(
         multipole_input,
     )
     .expect("legacy shell Coulomb path should not fail");
-    potential
+    prepare_shell_potential_for_fock(&mut potential, basis, structure);
+    materialize_ao_overlap_potential(&potential, structure, basis)
 }
 
 pub fn build_scc_potential_with_coulomb(
@@ -3289,7 +3282,7 @@ pub fn build_scc_potential_with_coulomb(
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
-    potential: &mut Potential,
+    potential: &mut ScfPotentialScratch,
     multipole_input: &mut MultipoleInputScratch,
 ) -> Result<()> {
     potential.reset();
@@ -3561,28 +3554,32 @@ fn apply_density_dependent_potential(
     );
 }
 
-fn apply_density_dependent_potential_from_integrals(
-    fock: &mut Array2<f64>,
-    overlap: &Array2<f64>,
-    potential: &mut Potential,
+fn prepare_shell_potential_for_fock(
+    potential: &mut ScfPotentialScratch,
     basis: &BasisSet,
     structure: &Structure,
-    integrals: &HamiltonianIntegrals,
 ) {
-    prepare_potential_for_fock(potential, basis, structure);
-    apply_prepared_density_dependent_potential_from_integrals(
-        fock, overlap, potential, basis, 0, 1.0, integrals,
-    );
+    if potential.nspin == 0 {
+        return;
+    }
+    let nspin_vsh = potential.nspin.min(potential.vat.ncols()).min(potential.vsh.ncols());
+    let shell_rows = basis.nsh.min(potential.vsh.nrows());
+    let nat = structure.natoms.min(potential.vat.nrows());
+    for spin in 0..nspin_vsh {
+        for ish in 0..shell_rows {
+            let iat = basis.sh2at[ish];
+            if iat < nat {
+                potential.vsh[[ish, spin]] += potential.vat[[iat, spin]];
+            }
+        }
+    }
 }
 
 fn prepare_potential_for_fock(potential: &mut Potential, basis: &BasisSet, structure: &Structure) {
     if potential.nspin == 0 {
         return;
     }
-    let nspin_vsh = potential
-        .nspin
-        .min(potential.vat.ncols())
-        .min(potential.vsh.ncols());
+    let nspin_vsh = potential.nspin.min(potential.vat.ncols()).min(potential.vsh.ncols());
     let shell_rows = basis.nsh.min(potential.vsh.nrows());
     let nat = structure.natoms.min(potential.vat.nrows());
     let nspin_vao = nspin_vsh.min(potential.vao.ncols());
@@ -3900,26 +3897,124 @@ fn apply_prepared_density_dependent_potential_from_integrals(
     }
 }
 
-fn apply_prepared_density_dependent_potential_pair_from_integrals(
+fn apply_prepared_density_dependent_potential_from_scratch_integrals(
+    fock: &mut Array2<f64>,
+    overlap: &Array2<f64>,
+    potential: &ScfPotentialScratch,
+    basis: &BasisSet,
+    ispin: usize,
+    scale: f64,
+    integrals: &HamiltonianIntegrals,
+) {
+    for col_shell in 0..integrals.overlap_shells.len() {
+        let vsh_col = potential.vsh[[col_shell, ispin]];
+        for span in integrals.overlap_blocks(col_shell) {
+            let vsh_row = potential.vsh[[span.row_shell, ispin]];
+            let shell_scale = 0.5 * (vsh_col + vsh_row);
+            for col_offset in 0..span.ncols {
+                let mu = span.col_start + col_offset;
+                for row_offset in 0..span.nrows {
+                    let nu = span.row_start + row_offset;
+                    let base = overlap[[mu, nu]] * shell_scale;
+                    fock[[mu, nu]] -= scale * base;
+                }
+            }
+        }
+    }
+
+    for col_shell in 0..integrals.multipole_fock_shells.len() {
+        for fock_ref in integrals.multipole_fock_refs(col_shell) {
+            let block = &integrals.multipole_blocks[fock_ref.block_idx];
+            let reverse = block.reverse(integrals);
+            let (col_len, row_len, col_start, row_start) = if fock_ref.transposed {
+                (
+                    block.span.nrows,
+                    block.span.ncols,
+                    block.span.row_start,
+                    block.span.col_start,
+                )
+            } else {
+                (
+                    block.span.ncols,
+                    block.span.nrows,
+                    block.span.col_start,
+                    block.span.row_start,
+                )
+            };
+            for col_offset in 0..col_len {
+                let mu = col_start + col_offset;
+                let mu_at = basis.ao2at[mu];
+                for row_offset in 0..row_len {
+                    let nu = row_start + row_offset;
+                    let nu_at = basis.ao2at[nu];
+                    let (src_row_offset, src_col_offset) = if fock_ref.transposed {
+                        (col_offset, row_offset)
+                    } else {
+                        (row_offset, col_offset)
+                    };
+
+                    let mut dip_shift = 0.0;
+                    for ic in 0..3 {
+                        let stored = block.dipole_value(ic, src_row_offset, src_col_offset);
+                        let reverse_value = reverse
+                            .map(|reverse_block| {
+                                reverse_block.dipole_value(ic, col_offset, row_offset)
+                            })
+                            .unwrap_or(0.0);
+                        let (d_nu_mu, d_mu_nu) = if fock_ref.transposed {
+                            (reverse_value, stored)
+                        } else {
+                            (stored, reverse_value)
+                        };
+                        dip_shift += 0.5 * d_mu_nu * potential.vdp[[ic, nu_at, ispin]]
+                            + 0.5 * d_nu_mu * potential.vdp[[ic, mu_at, ispin]];
+                    }
+                    fock[[mu, nu]] -= scale * dip_shift;
+
+                    let mut quad_shift = 0.0;
+                    for ic in 0..6 {
+                        let stored = block.quadrupole_value(ic, src_row_offset, src_col_offset);
+                        let reverse_value = reverse
+                            .map(|reverse_block| {
+                                reverse_block.quadrupole_value(ic, col_offset, row_offset)
+                            })
+                            .unwrap_or(0.0);
+                        let (q_nu_mu, q_mu_nu) = if fock_ref.transposed {
+                            (reverse_value, stored)
+                        } else {
+                            (stored, reverse_value)
+                        };
+                        quad_shift += 0.5 * q_mu_nu * potential.vqp[[ic, nu_at, ispin]]
+                            + 0.5 * q_nu_mu * potential.vqp[[ic, mu_at, ispin]];
+                    }
+                    fock[[mu, nu]] -= scale * quad_shift;
+                }
+            }
+        }
+    }
+}
+
+fn apply_prepared_density_dependent_potential_pair_from_scratch_integrals(
     fock_a: &mut Array2<f64>,
     scale_a: f64,
     fock_b: &mut Array2<f64>,
     scale_b: f64,
     overlap: &Array2<f64>,
-    potential: &Potential,
+    potential: &ScfPotentialScratch,
     basis: &BasisSet,
     ispin: usize,
     integrals: &HamiltonianIntegrals,
 ) {
     for col_shell in 0..integrals.overlap_shells.len() {
+        let vsh_col = potential.vsh[[col_shell, ispin]];
         for span in integrals.overlap_blocks(col_shell) {
+            let vsh_row = potential.vsh[[span.row_shell, ispin]];
+            let shell_scale = 0.5 * (vsh_col + vsh_row);
             for col_offset in 0..span.ncols {
                 let mu = span.col_start + col_offset;
-                let vao_mu = potential.vao[[mu, ispin]];
                 for row_offset in 0..span.nrows {
                     let nu = span.row_start + row_offset;
-                    let vao_nu = potential.vao[[nu, ispin]];
-                    let base = overlap[[mu, nu]] * 0.5 * (vao_mu + vao_nu);
+                    let base = overlap[[mu, nu]] * shell_scale;
                     fock_a[[mu, nu]] -= scale_a * base;
                     fock_b[[mu, nu]] -= scale_b * base;
                 }
@@ -4192,7 +4287,7 @@ fn add_gfn2_multipole_potential_terms(
     structure: &Structure,
     _cn: Option<&[f64]>,
     model: Option<&Multipole>,
-    potential: &mut Potential,
+    potential: &mut ScfPotentialScratch,
     multipole_input: &mut MultipoleInputScratch,
 ) {
     let ispin = 0usize;
@@ -4398,7 +4493,8 @@ fn update_scc_potential_for_fock(
     )?;
     if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
         let ctx = Context::default();
-        let disp_vat = dispersion.get_potential(&ctx, structure, dcache, wfn)?;
+        let mut disp_vat = Array1::zeros(structure.natoms);
+        dispersion.get_potential_into(&ctx, structure, dcache, wfn, &mut disp_vat)?;
         for (iat, v) in disp_vat.iter().copied().enumerate().take(structure.natoms) {
             potential.vat[[iat, 0]] += v;
         }
@@ -4409,7 +4505,7 @@ fn update_scc_potential_for_fock(
         let ctx = Context::default();
         interactions.get_potential(&ctx, structure, icache, wfn, potential)?;
     }
-    prepare_potential_for_fock(potential, basis, structure);
+    prepare_shell_potential_for_fock(potential, basis, structure);
     Ok(())
 }
 
@@ -4452,7 +4548,7 @@ mod tests {
             structure: &Structure,
             _cache: &mut ContainerCache,
             _wavefunction: &Wavefunction,
-            potential: &mut Potential,
+            potential: &mut ScfPotentialScratch,
         ) -> Result<()> {
             if self.vat.len() != structure.natoms {
                 return Err(Error::InvalidInput(
@@ -5237,7 +5333,7 @@ mod tests {
         )
         .unwrap();
         let mut prepared = geometry.h0_matrix.clone();
-        apply_prepared_density_dependent_potential_from_integrals(
+        apply_prepared_density_dependent_potential_from_scratch_integrals(
             &mut prepared,
             &geometry.integrals.overlap,
             &scratch.scc_potential,
@@ -5999,12 +6095,12 @@ mod tests {
     }
 
     #[test]
-    fn test_prepare_potential_for_fock_accumulates_shell_and_ao_channels_exactly() {
+    fn test_prepare_shell_potential_for_fock_accumulates_shell_channel_only() {
         let elements = vec![Element::Oxygen, Element::Hydrogen];
         let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.9, 0.0, 0.0)];
         let structure = Structure::new(elements, positions).unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut pot = Potential::new(&structure, &basis, 2, false);
+        let mut pot = ScfPotentialScratch::new(&structure, &basis, 2);
 
         for iat in 0..structure.natoms {
             pot.vat[[iat, 0]] = 0.3 * (iat as f64 + 1.0);
@@ -6014,29 +6110,52 @@ mod tests {
             pot.vsh[[ish, 0]] = 0.05 * (ish as f64 + 1.0);
             pot.vsh[[ish, 1]] = -0.04 * (ish as f64 + 1.0);
         }
-        for iao in 0..basis.nao {
-            pot.vao[[iao, 0]] = 0.01 * (iao as f64 + 1.0);
-            pot.vao[[iao, 1]] = -0.015 * (iao as f64 + 1.0);
-        }
-
         let mut expected_vsh = pot.vsh.clone();
-        let mut expected_vao = pot.vao.clone();
         for spin in 0..pot.nspin {
             for ish in 0..basis.nsh {
                 let shell_value = expected_vsh[[ish, spin]] + pot.vat[[basis.sh2at[ish], spin]];
                 expected_vsh[[ish, spin]] = shell_value;
-                let iao = basis.iao_sh[ish];
-                let nbf = basis.nao_sh[ish];
-                for iao_local in 0..nbf {
-                    expected_vao[[iao + iao_local, spin]] += shell_value;
-                }
             }
         }
 
-        prepare_potential_for_fock(&mut pot, &basis, &structure);
+        prepare_shell_potential_for_fock(&mut pot, &basis, &structure);
 
         assert_eq!(pot.vsh, expected_vsh);
-        assert_eq!(pot.vao, expected_vao);
+    }
+
+    #[test]
+    fn test_materialize_ao_overlap_potential_matches_legacy_preparation_without_ao_local_term() {
+        let elements = vec![Element::Oxygen, Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.9, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let mut scratch = ScfPotentialScratch::new(&structure, &basis, 2);
+        let mut legacy = Potential::new(&structure, &basis, 2, false);
+
+        for iat in 0..structure.natoms {
+            let up = 0.3 * (iat as f64 + 1.0);
+            let down = -0.2 * (iat as f64 + 1.0);
+            scratch.vat[[iat, 0]] = up;
+            scratch.vat[[iat, 1]] = down;
+            legacy.vat[[iat, 0]] = up;
+            legacy.vat[[iat, 1]] = down;
+        }
+        for ish in 0..basis.nsh {
+            let up = 0.05 * (ish as f64 + 1.0);
+            let down = -0.04 * (ish as f64 + 1.0);
+            scratch.vsh[[ish, 0]] = up;
+            scratch.vsh[[ish, 1]] = down;
+            legacy.vsh[[ish, 0]] = up;
+            legacy.vsh[[ish, 1]] = down;
+        }
+
+        prepare_shell_potential_for_fock(&mut scratch, &basis, &structure);
+        prepare_potential_for_fock(&mut legacy, &basis, &structure);
+        let materialized = materialize_ao_overlap_potential(&scratch, &structure, &basis);
+
+        assert_eq!(materialized.vat, legacy.vat);
+        assert_eq!(materialized.vsh, legacy.vsh);
+        assert_eq!(materialized.vao, legacy.vao);
     }
 
     #[test]
@@ -6563,7 +6682,7 @@ mod tests {
         .unwrap();
         let potential = &scratch.scc_potential;
         let mut fock = h0_matrix.clone();
-        apply_prepared_density_dependent_potential_from_integrals(
+        apply_prepared_density_dependent_potential_from_scratch_integrals(
             &mut fock,
             &integrals.overlap,
             potential,
@@ -6601,7 +6720,7 @@ mod tests {
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
         let wfn = Wavefunction::new(&basis, &structure).unwrap();
-        let mut potential = Potential::new(&structure, &basis, wfn.nspin.max(1), false);
+        let mut potential = ScfPotentialScratch::new(&structure, &basis, wfn.nspin.max(1));
         let mut multipole_input = MultipoleInputScratch::default();
 
         let err = build_scc_potential_with_coulomb(
