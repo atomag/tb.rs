@@ -254,20 +254,21 @@ pub fn multipole_grad_cgto(
 pub struct MultipoleGradH0Workspace {
     nao_i: usize,
     nao_j: usize,
+    n_ao_pair: usize,
     cart_rows: usize,
     cart_cols: usize,
     /// Overlap integral in spherical basis [nao_j, nao_i]
-    pub stmp: Array2<Real>,
+    pub stmp: Vec<Real>,
     /// Overlap gradient in spherical basis [3][nao_j, nao_i]
-    pub dstmp: [Array2<Real>; 3],
+    pub dstmp: Vec<Real>,
     /// Dipole gradient (center i) in spherical basis [3][3][nao_j, nao_i]
-    pub ddtmpi: [[Array2<Real>; 3]; 3],
+    pub ddtmpi: Vec<Real>,
     /// Dipole gradient (center j) in spherical basis [3][3][nao_j, nao_i]
-    pub ddtmpj: [[Array2<Real>; 3]; 3],
+    pub ddtmpj: Vec<Real>,
     /// Quadrupole gradient (center i) in spherical basis [3][6][nao_j, nao_i]
-    pub dqtmpi: [[Array2<Real>; 6]; 3],
+    pub dqtmpi: Vec<Real>,
     /// Quadrupole gradient (center j) in spherical basis [3][6][nao_j, nao_i]
-    pub dqtmpj: [[Array2<Real>; 6]; 3],
+    pub dqtmpj: Vec<Real>,
     // Cartesian work arrays
     s3d: Array2<Real>,
     d3dj: [Array2<Real>; 3],
@@ -283,14 +284,15 @@ impl Default for MultipoleGradH0Workspace {
         Self {
             nao_i: 0,
             nao_j: 0,
+            n_ao_pair: 0,
             cart_rows: 0,
             cart_cols: 0,
-            stmp: Array2::zeros((0, 0)),
-            dstmp: zeros_array2::<3>(0, 0),
-            ddtmpi: zeros_array2_grid::<3, 3>(0, 0),
-            ddtmpj: zeros_array2_grid::<3, 3>(0, 0),
-            dqtmpi: zeros_array2_grid::<3, 6>(0, 0),
-            dqtmpj: zeros_array2_grid::<3, 6>(0, 0),
+            stmp: Vec::new(),
+            dstmp: Vec::new(),
+            ddtmpi: Vec::new(),
+            ddtmpj: Vec::new(),
+            dqtmpi: Vec::new(),
+            dqtmpj: Vec::new(),
             s3d: Array2::zeros((0, 0)),
             d3dj: zeros_array2::<3>(0, 0),
             ds3d: zeros_array2::<3>(0, 0),
@@ -304,50 +306,79 @@ impl Default for MultipoleGradH0Workspace {
 
 impl MultipoleGradH0Workspace {
     #[inline]
+    pub(crate) fn nao_i_stride(&self) -> usize {
+        self.nao_i
+    }
+
+    #[inline]
     pub(crate) fn ij(&self, jao: usize, iao: usize) -> usize {
         jao * self.nao_i + iao
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) fn stmp_at_ij(&self, ij: usize) -> Real {
-        self.stmp
-            .as_slice_memory_order()
-            .expect("H0 overlap workspace is contiguous")[ij]
+        self.stmp[ij]
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) fn dstmp_at_ij(&self, dir: usize, ij: usize) -> Real {
-        self.dstmp[dir]
-            .as_slice_memory_order()
-            .expect("H0 overlap-gradient workspace is contiguous")[ij]
+        self.dstmp[dir * self.n_ao_pair + ij]
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) fn ddtmpi_at_ij(&self, dir: usize, comp: usize, ij: usize) -> Real {
-        self.ddtmpi[dir][comp]
-            .as_slice_memory_order()
-            .expect("H0 dipole-gradient workspace (center i) is contiguous")[ij]
+        self.ddtmpi[(dir * 3 + comp) * self.n_ao_pair + ij]
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) fn ddtmpj_at_ij(&self, dir: usize, comp: usize, ij: usize) -> Real {
-        self.ddtmpj[dir][comp]
-            .as_slice_memory_order()
-            .expect("H0 dipole-gradient workspace (center j) is contiguous")[ij]
+        self.ddtmpj[(dir * 3 + comp) * self.n_ao_pair + ij]
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) fn dqtmpi_at_ij(&self, dir: usize, comp: usize, ij: usize) -> Real {
-        self.dqtmpi[dir][comp]
-            .as_slice_memory_order()
-            .expect("H0 quadrupole-gradient workspace (center i) is contiguous")[ij]
+        self.dqtmpi[(dir * 6 + comp) * self.n_ao_pair + ij]
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn dqtmpj_at_ij(&self, dir: usize, comp: usize, ij: usize) -> Real {
+        self.dqtmpj[(dir * 6 + comp) * self.n_ao_pair + ij]
     }
 
     #[inline]
-    pub(crate) fn dqtmpj_at_ij(&self, dir: usize, comp: usize, ij: usize) -> Real {
-        self.dqtmpj[dir][comp]
-            .as_slice_memory_order()
-            .expect("H0 quadrupole-gradient workspace (center j) is contiguous")[ij]
+    pub(crate) fn dstmp_component(&self, dir: usize) -> &[Real] {
+        let start = dir * self.n_ao_pair;
+        &self.dstmp[start..start + self.n_ao_pair]
+    }
+
+    #[inline]
+    pub(crate) fn ddtmpi_component(&self, dir: usize, comp: usize) -> &[Real] {
+        let start = (dir * 3 + comp) * self.n_ao_pair;
+        &self.ddtmpi[start..start + self.n_ao_pair]
+    }
+
+    #[inline]
+    pub(crate) fn ddtmpj_component(&self, dir: usize, comp: usize) -> &[Real] {
+        let start = (dir * 3 + comp) * self.n_ao_pair;
+        &self.ddtmpj[start..start + self.n_ao_pair]
+    }
+
+    #[inline]
+    pub(crate) fn dqtmpi_component(&self, dir: usize, comp: usize) -> &[Real] {
+        let start = (dir * 6 + comp) * self.n_ao_pair;
+        &self.dqtmpi[start..start + self.n_ao_pair]
+    }
+
+    #[inline]
+    pub(crate) fn dqtmpj_component(&self, dir: usize, comp: usize) -> &[Real] {
+        let start = (dir * 6 + comp) * self.n_ao_pair;
+        &self.dqtmpj[start..start + self.n_ao_pair]
     }
 
     fn ensure_dims(&mut self, nao_i: usize, nao_j: usize, cart_rows: usize, cart_cols: usize) {
@@ -361,15 +392,16 @@ impl MultipoleGradH0Workspace {
 
         self.nao_i = nao_i;
         self.nao_j = nao_j;
+        self.n_ao_pair = nao_i * nao_j;
         self.cart_rows = cart_rows;
         self.cart_cols = cart_cols;
 
-        self.stmp = Array2::zeros((nao_j, nao_i));
-        self.dstmp = zeros_array2::<3>(nao_j, nao_i);
-        self.ddtmpi = zeros_array2_grid::<3, 3>(nao_j, nao_i);
-        self.ddtmpj = zeros_array2_grid::<3, 3>(nao_j, nao_i);
-        self.dqtmpi = zeros_array2_grid::<3, 6>(nao_j, nao_i);
-        self.dqtmpj = zeros_array2_grid::<3, 6>(nao_j, nao_i);
+        self.stmp = vec![0.0; self.n_ao_pair];
+        self.dstmp = vec![0.0; 3 * self.n_ao_pair];
+        self.ddtmpi = vec![0.0; 9 * self.n_ao_pair];
+        self.ddtmpj = vec![0.0; 9 * self.n_ao_pair];
+        self.dqtmpi = vec![0.0; 18 * self.n_ao_pair];
+        self.dqtmpj = vec![0.0; 18 * self.n_ao_pair];
 
         self.s3d = Array2::zeros((cart_rows, cart_cols));
         self.d3dj = zeros_array2::<3>(cart_rows, cart_cols);
@@ -382,11 +414,11 @@ impl MultipoleGradH0Workspace {
 
     fn reset(&mut self) {
         self.stmp.fill(0.0);
-        fill_array2(&mut self.dstmp, 0.0);
-        fill_array2_grid(&mut self.ddtmpi, 0.0);
-        fill_array2_grid(&mut self.ddtmpj, 0.0);
-        fill_array2_grid(&mut self.dqtmpi, 0.0);
-        fill_array2_grid(&mut self.dqtmpj, 0.0);
+        self.dstmp.fill(0.0);
+        self.ddtmpi.fill(0.0);
+        self.ddtmpj.fill(0.0);
+        self.dqtmpi.fill(0.0);
+        self.dqtmpj.fill(0.0);
 
         self.s3d.fill(0.0);
         fill_array2(&mut self.d3dj, 0.0);
@@ -562,55 +594,65 @@ pub fn multipole_grad_cgto_h0_into(
         }
     }
 
-    use crate::integral::overlap::transform0;
-    transform0(
-        cgtoj.angular,
-        cgtoi.angular,
-        &workspace.s3d,
-        &mut workspace.stmp,
-    );
+    use crate::integral::overlap::transform0_row_major_into;
+    transform0_row_major_into(cgtoj.angular, cgtoi.angular, &workspace.s3d, &mut workspace.stmp);
 
     for k in 0..3 {
-        transform0(
+        let ds3d = &workspace.ds3d[k];
+        let dstmp_start = k * workspace.n_ao_pair;
+        let dstmp_end = dstmp_start + workspace.n_ao_pair;
+        transform0_row_major_into(
             cgtoj.angular,
             cgtoi.angular,
-            &workspace.ds3d[k],
-            &mut workspace.dstmp[k],
+            ds3d,
+            &mut workspace.dstmp[dstmp_start..dstmp_end],
         );
         for l in 0..3 {
-            transform0(
+            let dd3di = &workspace.dd3di[k][l];
+            let ddtmpi_start = (k * 3 + l) * workspace.n_ao_pair;
+            let ddtmpi_end = ddtmpi_start + workspace.n_ao_pair;
+            transform0_row_major_into(
                 cgtoj.angular,
                 cgtoi.angular,
-                &workspace.dd3di[k][l],
-                &mut workspace.ddtmpi[k][l],
+                dd3di,
+                &mut workspace.ddtmpi[ddtmpi_start..ddtmpi_end],
             );
-            transform0(
+            let dd3dj = &workspace.dd3dj[k][l];
+            let ddtmpj_start = (k * 3 + l) * workspace.n_ao_pair;
+            let ddtmpj_end = ddtmpj_start + workspace.n_ao_pair;
+            transform0_row_major_into(
                 cgtoj.angular,
                 cgtoi.angular,
-                &workspace.dd3dj[k][l],
-                &mut workspace.ddtmpj[k][l],
+                dd3dj,
+                &mut workspace.ddtmpj[ddtmpj_start..ddtmpj_end],
             );
         }
         for m in 0..6 {
-            transform0(
+            let dq3di = &workspace.dq3di[k][m];
+            let dqtmpi_start = (k * 6 + m) * workspace.n_ao_pair;
+            let dqtmpi_end = dqtmpi_start + workspace.n_ao_pair;
+            transform0_row_major_into(
                 cgtoj.angular,
                 cgtoi.angular,
-                &workspace.dq3di[k][m],
-                &mut workspace.dqtmpi[k][m],
+                dq3di,
+                &mut workspace.dqtmpi[dqtmpi_start..dqtmpi_end],
             );
-            transform0(
+            let dq3dj = &workspace.dq3dj[k][m];
+            let dqtmpj_start = (k * 6 + m) * workspace.n_ao_pair;
+            let dqtmpj_end = dqtmpj_start + workspace.n_ao_pair;
+            transform0_row_major_into(
                 cgtoj.angular,
                 cgtoi.angular,
-                &workspace.dq3dj[k][m],
-                &mut workspace.dqtmpj[k][m],
+                dq3dj,
+                &mut workspace.dqtmpj[dqtmpj_start..dqtmpj_end],
             );
         }
     }
 
-    apply_traceless_cartesian_projection_gradient(&mut workspace.dqtmpi);
-    apply_traceless_cartesian_projection_gradient(&mut workspace.dqtmpj);
-    reorder_quadrupole_gradient_to_internal(&mut workspace.dqtmpi);
-    reorder_quadrupole_gradient_to_internal(&mut workspace.dqtmpj);
+    apply_traceless_cartesian_projection_gradient_flat(&mut workspace.dqtmpi, workspace.n_ao_pair);
+    apply_traceless_cartesian_projection_gradient_flat(&mut workspace.dqtmpj, workspace.n_ao_pair);
+    reorder_quadrupole_gradient_to_internal_flat(&mut workspace.dqtmpi, workspace.n_ao_pair);
+    reorder_quadrupole_gradient_to_internal_flat(&mut workspace.dqtmpj, workspace.n_ao_pair);
 }
 
 fn zeros_array2<const N: usize>(rows: usize, cols: usize) -> [Array2<Real>; N] {
@@ -840,6 +882,27 @@ fn apply_traceless_cartesian_projection_gradient(dqtmp: &mut [[Array2<Real>; 6];
     }
 }
 
+fn apply_traceless_cartesian_projection_gradient_flat(dqtmp: &mut [Real], n_ao_pair: usize) {
+    for idir in 0..3 {
+        let idir_base = idir * 6 * n_ao_pair;
+        for ij in 0..n_ao_pair {
+            let xx = idir_base + ij;
+            let xy = idir_base + n_ao_pair + ij;
+            let yy = idir_base + 2 * n_ao_pair + ij;
+            let xz = idir_base + 3 * n_ao_pair + ij;
+            let yz = idir_base + 4 * n_ao_pair + ij;
+            let zz = idir_base + 5 * n_ao_pair + ij;
+            let dtr = dqtmp[xx] + dqtmp[yy] + dqtmp[zz];
+            dqtmp[xx] = 1.5 * dqtmp[xx] - 0.5 * dtr;
+            dqtmp[xy] *= 1.5;
+            dqtmp[yy] = 1.5 * dqtmp[yy] - 0.5 * dtr;
+            dqtmp[xz] *= 1.5;
+            dqtmp[yz] *= 1.5;
+            dqtmp[zz] = 1.5 * dqtmp[zz] - 0.5 * dtr;
+        }
+    }
+}
+
 fn reorder_quadrupole_to_internal(qtmp: &mut [Array2<Real>; 6]) {
     qtmp.as_mut_slice().swap(2, 3);
 }
@@ -847,6 +910,15 @@ fn reorder_quadrupole_to_internal(qtmp: &mut [Array2<Real>; 6]) {
 fn reorder_quadrupole_gradient_to_internal(dqtmp: &mut [[Array2<Real>; 6]; 3]) {
     for idir in 0..3 {
         dqtmp[idir].as_mut_slice().swap(2, 3);
+    }
+}
+
+fn reorder_quadrupole_gradient_to_internal_flat(dqtmp: &mut [Real], n_ao_pair: usize) {
+    for idir in 0..3 {
+        let idir_base = idir * 6 * n_ao_pair;
+        for ij in 0..n_ao_pair {
+            dqtmp.swap(idir_base + 2 * n_ao_pair + ij, idir_base + 3 * n_ao_pair + ij);
+        }
     }
 }
 
@@ -1067,24 +1139,21 @@ mod tests {
         let mut workspace = MultipoleGradH0Workspace::default();
         multipole_grad_cgto_h0_into(&cgto_s, &cgto_d, r2, &vec, intcut, &mut workspace);
 
-        assert_eq!(workspace.stmp.dim(), stmp.dim());
         for row in 0..stmp.nrows() {
             for col in 0..stmp.ncols() {
-                assert!((workspace.stmp[[row, col]] - stmp[[row, col]]).abs() < 1.0e-12);
+                let ij = workspace.ij(row, col);
+                assert!((workspace.stmp_at_ij(ij) - stmp[[row, col]]).abs() < 1.0e-12);
                 for idir in 0..3 {
-                    assert!(
-                        (workspace.dstmp[idir][[row, col]] - dstmp[idir][[row, col]]).abs()
-                            < 1.0e-12
-                    );
+                    assert!((workspace.dstmp_at_ij(idir, ij) - dstmp[idir][[row, col]]).abs() < 1.0e-12);
                     for jdir in 0..3 {
                         assert!(
-                            (workspace.ddtmpi[idir][jdir][[row, col]]
+                            (workspace.ddtmpi_at_ij(idir, jdir, ij)
                                 - ddtmpi[idir][jdir][[row, col]])
                             .abs()
                                 < 1.0e-12
                         );
                         assert!(
-                            (workspace.ddtmpj[idir][jdir][[row, col]]
+                            (workspace.ddtmpj_at_ij(idir, jdir, ij)
                                 - ddtmpj[idir][jdir][[row, col]])
                             .abs()
                                 < 1.0e-12
@@ -1092,13 +1161,13 @@ mod tests {
                     }
                     for qdir in 0..6 {
                         assert!(
-                            (workspace.dqtmpi[idir][qdir][[row, col]]
+                            (workspace.dqtmpi_at_ij(idir, qdir, ij)
                                 - dqtmpi[idir][qdir][[row, col]])
                             .abs()
                                 < 1.0e-12
                         );
                         assert!(
-                            (workspace.dqtmpj[idir][qdir][[row, col]]
+                            (workspace.dqtmpj_at_ij(idir, qdir, ij)
                                 - dqtmpj[idir][qdir][[row, col]])
                             .abs()
                                 < 1.0e-12
@@ -1123,22 +1192,19 @@ mod tests {
         for iao in 0..workspace.nao_i {
             for jao in 0..workspace.nao_j {
                 let ij = workspace.ij(jao, iao);
-                assert!((workspace.stmp_at_ij(ij) - workspace.stmp[[jao, iao]]).abs() < 1.0e-12);
+                assert!((workspace.stmp_at_ij(ij) - workspace.stmp[ij]).abs() < 1.0e-12);
                 for dir in 0..3 {
-                    assert!(
-                        (workspace.dstmp_at_ij(dir, ij) - workspace.dstmp[dir][[jao, iao]]).abs()
-                            < 1.0e-12
-                    );
+                    assert!((workspace.dstmp_at_ij(dir, ij) - workspace.dstmp[dir * workspace.n_ao_pair + ij]).abs() < 1.0e-12);
                     for comp in 0..3 {
                         assert!(
                             (workspace.ddtmpi_at_ij(dir, comp, ij)
-                                - workspace.ddtmpi[dir][comp][[jao, iao]])
+                                - workspace.ddtmpi[(dir * 3 + comp) * workspace.n_ao_pair + ij])
                             .abs()
                                 < 1.0e-12
                         );
                         assert!(
                             (workspace.ddtmpj_at_ij(dir, comp, ij)
-                                - workspace.ddtmpj[dir][comp][[jao, iao]])
+                                - workspace.ddtmpj[(dir * 3 + comp) * workspace.n_ao_pair + ij])
                             .abs()
                                 < 1.0e-12
                         );
@@ -1146,13 +1212,13 @@ mod tests {
                     for comp in 0..6 {
                         assert!(
                             (workspace.dqtmpi_at_ij(dir, comp, ij)
-                                - workspace.dqtmpi[dir][comp][[jao, iao]])
+                                - workspace.dqtmpi[(dir * 6 + comp) * workspace.n_ao_pair + ij])
                             .abs()
                                 < 1.0e-12
                         );
                         assert!(
                             (workspace.dqtmpj_at_ij(dir, comp, ij)
-                                - workspace.dqtmpj[dir][comp][[jao, iao]])
+                                - workspace.dqtmpj[(dir * 6 + comp) * workspace.n_ao_pair + ij])
                             .abs()
                                 < 1.0e-12
                         );
@@ -1160,6 +1226,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_h0_workspace_uses_flat_output_buffers() {
+        let (_, cgto_p) = create_test_basis();
+        let cgto_d = create_test_d_cgto();
+        let vec: [Real; 3] = [0.73, -0.41, 0.29];
+        let r2: Real = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+        let intcut = 1e12;
+
+        let mut workspace = MultipoleGradH0Workspace::default();
+        multipole_grad_cgto_h0_into(&cgto_p, &cgto_d, r2, &vec, intcut, &mut workspace);
+
+        let n_ao_pair = workspace.nao_i * workspace.nao_j;
+        assert_eq!(workspace.stmp.len(), n_ao_pair);
+        assert_eq!(workspace.dstmp.len(), 3 * n_ao_pair);
+        assert_eq!(workspace.ddtmpi.len(), 9 * n_ao_pair);
+        assert_eq!(workspace.ddtmpj.len(), 9 * n_ao_pair);
+        assert_eq!(workspace.dqtmpi.len(), 18 * n_ao_pair);
+        assert_eq!(workspace.dqtmpj.len(), 18 * n_ao_pair);
     }
 
     #[test]

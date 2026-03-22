@@ -760,6 +760,151 @@ pub fn transform0(lj: usize, li: usize, cart: &Array2<Real>, sphr: &mut Array2<R
     }
 }
 
+pub(crate) fn transform0_row_major_into(
+    lj: usize,
+    li: usize,
+    cart: &Array2<Real>,
+    sphr: &mut [Real],
+) {
+    if !is_supported_trafo_moment(li) || !is_supported_trafo_moment(lj) {
+        panic_unsupported_trafo_moment();
+    }
+
+    let rows = MSAO[lj];
+    let cols = MSAO[li];
+    assert_eq!(
+        sphr.len(),
+        rows * cols,
+        "row-major spherical output length mismatch: got {}, expected {}",
+        sphr.len(),
+        rows * cols
+    );
+
+    let idx = |row: usize, col: usize| row * cols + col;
+    let s3: Real = 3.0f64.sqrt();
+    let s3_4: Real = s3 * 0.5;
+
+    match (li, lj) {
+        (0 | 1, 0 | 1) => {
+            for row in 0..rows {
+                for col in 0..cols {
+                    sphr[idx(row, col)] = cart[[row, col]];
+                }
+            }
+        }
+        (0 | 1, 2) => {
+            let n_i = if li == 0 { 1 } else { 3 };
+            for i in 0..n_i {
+                sphr[idx(0, i)] = s3 * cart[[3, i]];
+                sphr[idx(1, i)] = s3 * cart[[5, i]];
+                sphr[idx(2, i)] = -0.5 * cart[[0, i]] - 0.5 * cart[[1, i]] + cart[[2, i]];
+                sphr[idx(3, i)] = s3 * cart[[4, i]];
+                sphr[idx(4, i)] = s3_4 * cart[[0, i]] - s3_4 * cart[[1, i]];
+            }
+        }
+        (2, 0 | 1) => {
+            let n_j = if lj == 0 { 1 } else { 3 };
+            for j in 0..n_j {
+                sphr[idx(j, 0)] = s3 * cart[[j, 3]];
+                sphr[idx(j, 1)] = s3 * cart[[j, 5]];
+                sphr[idx(j, 2)] = -0.5 * cart[[j, 0]] - 0.5 * cart[[j, 1]] + cart[[j, 2]];
+                sphr[idx(j, 3)] = s3 * cart[[j, 4]];
+                sphr[idx(j, 4)] = s3_4 * cart[[j, 0]] - s3_4 * cart[[j, 1]];
+            }
+        }
+        (2, 2) => {
+            for j in 0..5 {
+                for i in 0..5 {
+                    let mut sum = 0.0;
+                    for jj in 0..6 {
+                        let dj = match j {
+                            0 => {
+                                if jj == 3 {
+                                    s3
+                                } else {
+                                    0.0
+                                }
+                            }
+                            1 => {
+                                if jj == 5 {
+                                    s3
+                                } else {
+                                    0.0
+                                }
+                            }
+                            2 => match jj {
+                                0 | 1 => -0.5,
+                                2 => 1.0,
+                                _ => 0.0,
+                            },
+                            3 => {
+                                if jj == 4 {
+                                    s3
+                                } else {
+                                    0.0
+                                }
+                            }
+                            4 => match jj {
+                                0 => s3_4,
+                                1 => -s3_4,
+                                _ => 0.0,
+                            },
+                            _ => 0.0,
+                        };
+                        for ii in 0..6 {
+                            let di = match i {
+                                0 => {
+                                    if ii == 3 {
+                                        s3
+                                    } else {
+                                        0.0
+                                    }
+                                }
+                                1 => {
+                                    if ii == 5 {
+                                        s3
+                                    } else {
+                                        0.0
+                                    }
+                                }
+                                2 => match ii {
+                                    0 | 1 => -0.5,
+                                    2 => 1.0,
+                                    _ => 0.0,
+                                },
+                                3 => {
+                                    if ii == 4 {
+                                        s3
+                                    } else {
+                                        0.0
+                                    }
+                                }
+                                4 => match ii {
+                                    0 => s3_4,
+                                    1 => -s3_4,
+                                    _ => 0.0,
+                                },
+                                _ => 0.0,
+                            };
+                            sum += dj * cart[[jj, ii]] * di;
+                        }
+                    }
+                    sphr[idx(j, i)] = sum;
+                }
+            }
+        }
+        _ => {
+            let mut tmp = Array2::zeros((rows, cols));
+            transform_with_high_l(lj, li, cart, &mut tmp);
+            for row in 0..rows {
+                for col in 0..cols {
+                    sphr[idx(row, col)] = tmp[[row, col]];
+                }
+            }
+        }
+    }
+}
+
 /// Integral screening function
 ///
 /// Checks if an integral should be screened based on distance and exponents.

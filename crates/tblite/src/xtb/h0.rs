@@ -2063,12 +2063,107 @@ impl CoreHamiltonian {
                         let mut dcni = 0.0;
                         let mut dcnj = 0.0;
                         let contraction_started = timing.as_ref().map(|_| Instant::now());
+                        let kernel_slices = H0KernelSlices {
+                            stmp: &workspace.multipole_grad.stmp,
+                            dstmp: [
+                                workspace.multipole_grad.dstmp_component(0),
+                                workspace.multipole_grad.dstmp_component(1),
+                                workspace.multipole_grad.dstmp_component(2),
+                            ],
+                            ddtmpi: [
+                                [
+                                    workspace.multipole_grad.ddtmpi_component(0, 0),
+                                    workspace.multipole_grad.ddtmpi_component(0, 1),
+                                    workspace.multipole_grad.ddtmpi_component(0, 2),
+                                ],
+                                [
+                                    workspace.multipole_grad.ddtmpi_component(1, 0),
+                                    workspace.multipole_grad.ddtmpi_component(1, 1),
+                                    workspace.multipole_grad.ddtmpi_component(1, 2),
+                                ],
+                                [
+                                    workspace.multipole_grad.ddtmpi_component(2, 0),
+                                    workspace.multipole_grad.ddtmpi_component(2, 1),
+                                    workspace.multipole_grad.ddtmpi_component(2, 2),
+                                ],
+                            ],
+                            ddtmpj: [
+                                [
+                                    workspace.multipole_grad.ddtmpj_component(0, 0),
+                                    workspace.multipole_grad.ddtmpj_component(0, 1),
+                                    workspace.multipole_grad.ddtmpj_component(0, 2),
+                                ],
+                                [
+                                    workspace.multipole_grad.ddtmpj_component(1, 0),
+                                    workspace.multipole_grad.ddtmpj_component(1, 1),
+                                    workspace.multipole_grad.ddtmpj_component(1, 2),
+                                ],
+                                [
+                                    workspace.multipole_grad.ddtmpj_component(2, 0),
+                                    workspace.multipole_grad.ddtmpj_component(2, 1),
+                                    workspace.multipole_grad.ddtmpj_component(2, 2),
+                                ],
+                            ],
+                            dqtmpi: [
+                                [
+                                    workspace.multipole_grad.dqtmpi_component(0, 0),
+                                    workspace.multipole_grad.dqtmpi_component(0, 1),
+                                    workspace.multipole_grad.dqtmpi_component(0, 2),
+                                    workspace.multipole_grad.dqtmpi_component(0, 3),
+                                    workspace.multipole_grad.dqtmpi_component(0, 4),
+                                    workspace.multipole_grad.dqtmpi_component(0, 5),
+                                ],
+                                [
+                                    workspace.multipole_grad.dqtmpi_component(1, 0),
+                                    workspace.multipole_grad.dqtmpi_component(1, 1),
+                                    workspace.multipole_grad.dqtmpi_component(1, 2),
+                                    workspace.multipole_grad.dqtmpi_component(1, 3),
+                                    workspace.multipole_grad.dqtmpi_component(1, 4),
+                                    workspace.multipole_grad.dqtmpi_component(1, 5),
+                                ],
+                                [
+                                    workspace.multipole_grad.dqtmpi_component(2, 0),
+                                    workspace.multipole_grad.dqtmpi_component(2, 1),
+                                    workspace.multipole_grad.dqtmpi_component(2, 2),
+                                    workspace.multipole_grad.dqtmpi_component(2, 3),
+                                    workspace.multipole_grad.dqtmpi_component(2, 4),
+                                    workspace.multipole_grad.dqtmpi_component(2, 5),
+                                ],
+                            ],
+                            dqtmpj: [
+                                [
+                                    workspace.multipole_grad.dqtmpj_component(0, 0),
+                                    workspace.multipole_grad.dqtmpj_component(0, 1),
+                                    workspace.multipole_grad.dqtmpj_component(0, 2),
+                                    workspace.multipole_grad.dqtmpj_component(0, 3),
+                                    workspace.multipole_grad.dqtmpj_component(0, 4),
+                                    workspace.multipole_grad.dqtmpj_component(0, 5),
+                                ],
+                                [
+                                    workspace.multipole_grad.dqtmpj_component(1, 0),
+                                    workspace.multipole_grad.dqtmpj_component(1, 1),
+                                    workspace.multipole_grad.dqtmpj_component(1, 2),
+                                    workspace.multipole_grad.dqtmpj_component(1, 3),
+                                    workspace.multipole_grad.dqtmpj_component(1, 4),
+                                    workspace.multipole_grad.dqtmpj_component(1, 5),
+                                ],
+                                [
+                                    workspace.multipole_grad.dqtmpj_component(2, 0),
+                                    workspace.multipole_grad.dqtmpj_component(2, 1),
+                                    workspace.multipole_grad.dqtmpj_component(2, 2),
+                                    workspace.multipole_grad.dqtmpj_component(2, 3),
+                                    workspace.multipole_grad.dqtmpj_component(2, 4),
+                                    workspace.multipole_grad.dqtmpj_component(2, 5),
+                                ],
+                            ],
+                        };
 
                         if let (Some(magnet_density), Some(vao_magnet)) =
                             (magnet_density, vao_magnet.as_ref())
                         {
                             accumulate_shell_pair_uhf(
-                                &workspace.multipole_grad,
+                                &kernel_slices,
+                                workspace.multipole_grad.nao_i_stride(),
                                 charge_density,
                                 magnet_density,
                                 charge_xmat,
@@ -2092,7 +2187,8 @@ impl CoreHamiltonian {
                             );
                         } else {
                             accumulate_shell_pair_rhf(
-                                &workspace.multipole_grad,
+                                &kernel_slices,
+                                workspace.multipole_grad.nao_i_stride(),
                                 charge_density,
                                 charge_xmat,
                                 &vao_charge,
@@ -2344,9 +2440,19 @@ fn prepare_shell_cgto_indices(basis: &BasisSet, out: &mut Vec<usize>) -> Result<
     Ok(())
 }
 
+struct H0KernelSlices<'a> {
+    stmp: &'a [Real],
+    dstmp: [&'a [Real]; 3],
+    ddtmpi: [[&'a [Real]; 3]; 3],
+    ddtmpj: [[&'a [Real]; 3]; 3],
+    dqtmpi: [[&'a [Real]; 6]; 3],
+    dqtmpj: [[&'a [Real]; 6]; 3],
+}
+
 #[allow(clippy::too_many_arguments)]
 fn accumulate_shell_pair_rhf(
-    kernel: &MultipoleGradH0Workspace,
+    kernel: &H0KernelSlices<'_>,
+    nao_i_stride: usize,
     charge_density: &Array2<Real>,
     charge_xmat: &Array2<Real>,
     vao_charge: &ArrayView1<'_, Real>,
@@ -2370,52 +2476,53 @@ fn accumulate_shell_pair_rhf(
         for jao in 0..nao_j {
             let row = jj + jao;
             let col = ii + iao;
-            let ij = kernel.ij(jao, iao);
+            let ij = jao * nao_i_stride + iao;
 
             let pij = charge_density[[row, col]];
             let overlap_force = -pij * (vao_charge[row] + vao_charge[col]);
             for dir in 0..3 {
-                d_g[dir] += overlap_force * kernel.dstmp_at_ij(dir, ij);
+                d_g[dir] += overlap_force * kernel.dstmp[dir][ij];
             }
 
             let hpij = pij * hij;
             let val = 2.0 * hpij - 2.0 * charge_xmat[[row, col]];
             for dir in 0..3 {
-                let dd_i = kernel.ddtmpi_at_ij(dir, 0, ij) * vdp_i[0]
-                    + kernel.ddtmpi_at_ij(dir, 1, ij) * vdp_i[1]
-                    + kernel.ddtmpi_at_ij(dir, 2, ij) * vdp_i[2];
-                let dd_j = kernel.ddtmpj_at_ij(dir, 0, ij) * vdp_j[0]
-                    + kernel.ddtmpj_at_ij(dir, 1, ij) * vdp_j[1]
-                    + kernel.ddtmpj_at_ij(dir, 2, ij) * vdp_j[2];
-                let dq_i = kernel.dqtmpi_at_ij(dir, 0, ij) * vqp_i[0]
-                    + kernel.dqtmpi_at_ij(dir, 1, ij) * vqp_i[1]
-                    + kernel.dqtmpi_at_ij(dir, 2, ij) * vqp_i[2]
-                    + kernel.dqtmpi_at_ij(dir, 3, ij) * vqp_i[3]
-                    + kernel.dqtmpi_at_ij(dir, 4, ij) * vqp_i[4]
-                    + kernel.dqtmpi_at_ij(dir, 5, ij) * vqp_i[5];
-                let dq_j = kernel.dqtmpj_at_ij(dir, 0, ij) * vqp_j[0]
-                    + kernel.dqtmpj_at_ij(dir, 1, ij) * vqp_j[1]
-                    + kernel.dqtmpj_at_ij(dir, 2, ij) * vqp_j[2]
-                    + kernel.dqtmpj_at_ij(dir, 3, ij) * vqp_j[3]
-                    + kernel.dqtmpj_at_ij(dir, 4, ij) * vqp_j[4]
-                    + kernel.dqtmpj_at_ij(dir, 5, ij) * vqp_j[5];
-                d_g[dir] += val * kernel.dstmp_at_ij(dir, ij)
-                    + 2.0 * hpij * kernel.stmp_at_ij(ij) * dsv[dir]
+                let dd_i = kernel.ddtmpi[dir][0][ij] * vdp_i[0]
+                    + kernel.ddtmpi[dir][1][ij] * vdp_i[1]
+                    + kernel.ddtmpi[dir][2][ij] * vdp_i[2];
+                let dd_j = kernel.ddtmpj[dir][0][ij] * vdp_j[0]
+                    + kernel.ddtmpj[dir][1][ij] * vdp_j[1]
+                    + kernel.ddtmpj[dir][2][ij] * vdp_j[2];
+                let dq_i = kernel.dqtmpi[dir][0][ij] * vqp_i[0]
+                    + kernel.dqtmpi[dir][1][ij] * vqp_i[1]
+                    + kernel.dqtmpi[dir][2][ij] * vqp_i[2]
+                    + kernel.dqtmpi[dir][3][ij] * vqp_i[3]
+                    + kernel.dqtmpi[dir][4][ij] * vqp_i[4]
+                    + kernel.dqtmpi[dir][5][ij] * vqp_i[5];
+                let dq_j = kernel.dqtmpj[dir][0][ij] * vqp_j[0]
+                    + kernel.dqtmpj[dir][1][ij] * vqp_j[1]
+                    + kernel.dqtmpj[dir][2][ij] * vqp_j[2]
+                    + kernel.dqtmpj[dir][3][ij] * vqp_j[3]
+                    + kernel.dqtmpj[dir][4][ij] * vqp_j[4]
+                    + kernel.dqtmpj[dir][5][ij] * vqp_j[5];
+                d_g[dir] += val * kernel.dstmp[dir][ij]
+                    + 2.0 * hpij * kernel.stmp[ij] * dsv[dir]
                     - pij * dd_i
                     - pij * dd_j
                     - pij * dq_i
                     - pij * dq_j;
             }
 
-            *dcni += dhdcni * pij * kernel.stmp_at_ij(ij);
-            *dcnj += dhdcnj * pij * kernel.stmp_at_ij(ij);
+            *dcni += dhdcni * pij * kernel.stmp[ij];
+            *dcnj += dhdcnj * pij * kernel.stmp[ij];
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn accumulate_shell_pair_uhf(
-    kernel: &MultipoleGradH0Workspace,
+    kernel: &H0KernelSlices<'_>,
+    nao_i_stride: usize,
     charge_density: &Array2<Real>,
     magnet_density: &Array2<Real>,
     charge_xmat: &Array2<Real>,
@@ -2441,51 +2548,51 @@ fn accumulate_shell_pair_uhf(
         for jao in 0..nao_j {
             let row = jj + jao;
             let col = ii + iao;
-            let ij = kernel.ij(jao, iao);
+            let ij = jao * nao_i_stride + iao;
 
             let pij_charge = charge_density[[row, col]];
             let overlap_force_charge = -pij_charge * (vao_charge[row] + vao_charge[col]);
             for dir in 0..3 {
-                d_g[dir] += overlap_force_charge * kernel.dstmp_at_ij(dir, ij);
+                d_g[dir] += overlap_force_charge * kernel.dstmp[dir][ij];
             }
 
             let pij_magnet = magnet_density[[row, col]];
             let overlap_force_magnet = -pij_magnet * (vao_magnet[row] + vao_magnet[col]);
             for dir in 0..3 {
-                d_g[dir] += overlap_force_magnet * kernel.dstmp_at_ij(dir, ij);
+                d_g[dir] += overlap_force_magnet * kernel.dstmp[dir][ij];
             }
 
             let hpij = pij_charge * hij;
             let val = 2.0 * hpij - 2.0 * charge_xmat[[row, col]];
             for dir in 0..3 {
-                let dd_i = kernel.ddtmpi_at_ij(dir, 0, ij) * vdp_i[0]
-                    + kernel.ddtmpi_at_ij(dir, 1, ij) * vdp_i[1]
-                    + kernel.ddtmpi_at_ij(dir, 2, ij) * vdp_i[2];
-                let dd_j = kernel.ddtmpj_at_ij(dir, 0, ij) * vdp_j[0]
-                    + kernel.ddtmpj_at_ij(dir, 1, ij) * vdp_j[1]
-                    + kernel.ddtmpj_at_ij(dir, 2, ij) * vdp_j[2];
-                let dq_i = kernel.dqtmpi_at_ij(dir, 0, ij) * vqp_i[0]
-                    + kernel.dqtmpi_at_ij(dir, 1, ij) * vqp_i[1]
-                    + kernel.dqtmpi_at_ij(dir, 2, ij) * vqp_i[2]
-                    + kernel.dqtmpi_at_ij(dir, 3, ij) * vqp_i[3]
-                    + kernel.dqtmpi_at_ij(dir, 4, ij) * vqp_i[4]
-                    + kernel.dqtmpi_at_ij(dir, 5, ij) * vqp_i[5];
-                let dq_j = kernel.dqtmpj_at_ij(dir, 0, ij) * vqp_j[0]
-                    + kernel.dqtmpj_at_ij(dir, 1, ij) * vqp_j[1]
-                    + kernel.dqtmpj_at_ij(dir, 2, ij) * vqp_j[2]
-                    + kernel.dqtmpj_at_ij(dir, 3, ij) * vqp_j[3]
-                    + kernel.dqtmpj_at_ij(dir, 4, ij) * vqp_j[4]
-                    + kernel.dqtmpj_at_ij(dir, 5, ij) * vqp_j[5];
-                d_g[dir] += val * kernel.dstmp_at_ij(dir, ij)
-                    + 2.0 * hpij * kernel.stmp_at_ij(ij) * dsv[dir]
+                let dd_i = kernel.ddtmpi[dir][0][ij] * vdp_i[0]
+                    + kernel.ddtmpi[dir][1][ij] * vdp_i[1]
+                    + kernel.ddtmpi[dir][2][ij] * vdp_i[2];
+                let dd_j = kernel.ddtmpj[dir][0][ij] * vdp_j[0]
+                    + kernel.ddtmpj[dir][1][ij] * vdp_j[1]
+                    + kernel.ddtmpj[dir][2][ij] * vdp_j[2];
+                let dq_i = kernel.dqtmpi[dir][0][ij] * vqp_i[0]
+                    + kernel.dqtmpi[dir][1][ij] * vqp_i[1]
+                    + kernel.dqtmpi[dir][2][ij] * vqp_i[2]
+                    + kernel.dqtmpi[dir][3][ij] * vqp_i[3]
+                    + kernel.dqtmpi[dir][4][ij] * vqp_i[4]
+                    + kernel.dqtmpi[dir][5][ij] * vqp_i[5];
+                let dq_j = kernel.dqtmpj[dir][0][ij] * vqp_j[0]
+                    + kernel.dqtmpj[dir][1][ij] * vqp_j[1]
+                    + kernel.dqtmpj[dir][2][ij] * vqp_j[2]
+                    + kernel.dqtmpj[dir][3][ij] * vqp_j[3]
+                    + kernel.dqtmpj[dir][4][ij] * vqp_j[4]
+                    + kernel.dqtmpj[dir][5][ij] * vqp_j[5];
+                d_g[dir] += val * kernel.dstmp[dir][ij]
+                    + 2.0 * hpij * kernel.stmp[ij] * dsv[dir]
                     - pij_charge * dd_i
                     - pij_charge * dd_j
                     - pij_charge * dq_i
                     - pij_charge * dq_j;
             }
 
-            *dcni += dhdcni * pij_charge * kernel.stmp_at_ij(ij);
-            *dcnj += dhdcnj * pij_charge * kernel.stmp_at_ij(ij);
+            *dcni += dhdcni * pij_charge * kernel.stmp[ij];
+            *dcnj += dhdcnj * pij_charge * kernel.stmp[ij];
         }
     }
 }

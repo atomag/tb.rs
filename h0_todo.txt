@@ -275,3 +275,40 @@ Likely next step:
   the H0 kernel workspace, or
 - add production-only `s/p/d` kernel specialization while keeping the generic
   recurrence path for parity/reference coverage
+
+Current status after genuine flat shell-pair storage
+----------------------------------------------------
+Implemented in this pass:
+
+- H0 shell-pair spherical outputs now use genuine flat row-major storage:
+  - `stmp`
+  - `dstmp`
+  - `ddtmpi`, `ddtmpj`
+  - `dqtmpi`, `dqtmpj`
+- H0 still keeps Cartesian intermediate scratch as `ndarray` in this pass.
+- The spherical transform step now writes directly into row-major slices.
+- The H0 RHF/UHF contraction helpers now consume borrowed slices instead of
+  per-element accessor reads over `Array2`.
+
+Verification after this pass:
+
+- `cargo test -p tblite --lib --tests` passed
+- focused H0 kernel parity tests passed
+- focused RHF/UHF H0 wrapper-parity tests passed
+- CPCM solvation parity stayed green
+
+Updated CLI matrix after genuine flat storage:
+
+- CO2.xyz: time ratio R/F = 1.216
+- TiO2_rutile.poscar: time ratio R/F = 1.138
+- Fe3O4_magnetite_primitive.poscar: time ratio R/F = 1.212
+- LaCl3_crystal.poscar: time ratio R/F = 1.670
+
+Interpretation:
+
+- Heavy periodic cases improved materially versus the accessor-based flat-read
+  intermediate state.
+- The target `R/F < 1` is still not reached.
+- The next highest-value step is likely production-only `s/p/d` shell-kernel
+  specialization, while keeping the generic recurrence path for parity and
+  direct kernel validation.
