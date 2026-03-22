@@ -1,12 +1,18 @@
-H0 derivative optimization TODO
-===============================
+H0 optimization roadmap
+=======================
 
 Scope
 -----
-This note documents the current hotspots in the Rust H0 derivative path,
-the extra work Rust is doing relative to the checked-in Fortran tblite
+This note documents the current H0 hotspots in the Rust `tblite` path,
+the extra work Rust is doing relative to the checked-in Fortran `tblite`
 reference, and the next optimization order aimed at lowering the current
 `ctb run` / `tblite run` time ratio without changing numerical behavior.
+
+It covers both:
+
+- the forward H0 builder in `crates/tblite/src/xtb/h0.rs`
+- the H0 derivative path in `crates/tblite/src/xtb/h0.rs`
+
 
 Current benchmark context
 -------------------------
@@ -18,286 +24,7 @@ Primary benchmark:
               Fe3O4_magnetite_primitive.poscar \
               LaCl3_crystal.poscar
 
-Current post-copy-elimination matrix:
-
-- CO2.xyz: time ratio R/F = 1.605
-- TiO2_rutile.poscar: time ratio R/F = 1.389
-- Fe3O4_magnetite_primitive.poscar: time ratio R/F = 1.387
-- LaCl3_crystal.poscar: time ratio R/F = 2.044
-
-Parity remains good on these cases. The problem is runtime, not correctness.
-
-Measured H0 timing
-------------------
-With `CTB_DEBUG_H0_TIMING=1`, the heavy periodic cases are dominated by the
-H0 Hamiltonian derivative path:
-
-- LaCl3_crystal.poscar:
-  - H0 total about 231.9 ms
-  - H0 kernel about 214.0 ms
-- Fe3O4_magnetite_primitive.poscar:
-  - H0 total about 533.6 ms
-  - H0 kernel about 489.3 ms
-
-Interpretation:
-
-- H0 preparation is small.
-- The shell-pair multipole-gradient kernel is the dominant bucket.
-- The AO-pair contraction loop around that kernel is the second important
-  bucket.
-
-Where the heavy work is
------------------------
-Rust H0 derivative driver:
-
-- `crates/tblite/src/xtb/h0.rs`
-  - `CoreHamiltonian::get_hamiltonian_gradient_into`
-  - hot region around the atom-pair, shell-pair, and AO-pair loops
-
-Rust multipole-gradient kernel:
-
-- `crates/tblite/src/integral/multipole_grad.rs`
-  - `multipole_grad_cgto_h0_into`
-
-The expensive stack is:
-
-1. Iterate interacting atom pairs from periodic adjacency.
-2. Iterate shell pairs on those atoms.
-3. For each shell pair, call `multipole_grad_cgto_h0_into(...)`.
-4. For each AO pair in that shell pair, contract:
-   - overlap gradient
-   - optional magnetization overlap gradient
-   - dipole derivative terms against `vdp`
-   - quadrupole derivative terms against `vqp`
-   - CN derivative terms
-   - final gradient and stress contributions
-
-This is high arithmetic intensity work. The main gap vs Fortran is not extra
-physics; it is extra representation and data-motion overhead wrapped around the
-same derivative algorithm.
-
-What Rust is doing extra vs Fortran tblite
-------------------------------------------
-Fortran reference:
-
-- `ref/tblite/src/tblite/xtb/h0.f90`
-  - `get_hamiltonian_gradient`
-
-Fortran enters H0 with direct access to:
-
-- `pot%vao`
-- `pot%vdp`
-- `pot%vqp`
-- `pmat`
-- `xmat`
-
-and uses flat/compact work arrays:
-
-- `stmp(msao^2)`
-- `dstmp(3, msao^2)`
-- `ddtmpi(3, 3, msao^2)`
-- `dqtmpi(3, 6, msao^2)`
-- corresponding `j`-center arrays
-
-Verified extra work in Rust relative to that path:
-
-1. On-demand finalized AO potential view
-   - Rust still has to assemble/materialize the finalized AO-overlap potential
-     view for derivatives.
-   - This is cheaper than before after the recent scratch-backed view change,
-     but it is still extra machinery compared to Fortran entering H0 with
-     `pot%vao` already present.
-
-2. Derivative-call metadata prep
-   - Rust runs:
-     - `prepare_atom_type_indices(...)`
-     - `prepare_shell_cgto_indices(...)`
-   - Fortran indexes directly through `mol%id`, `bas%cgto`, `bas%nsh_id`,
-     and `bas%ish_at` in the hot routine.
-   - This is not the dominant cost, but it is extra work Rust currently does.
-
-3. Heavier hot-loop indirection
-   - Rust uses:
-     - `basis.cgtos.get(...).and_then(...).expect(...)`
-     - `Array2` / `Array3` style `[[...]]` indexing
-     - column/view abstractions like `pot.vao.column(0)`
-   - Fortran uses direct flat indexing with a compact `ij` layout.
-   - Same math, but lighter access patterns.
-
-4. `ndarray`-heavy kernel scratch representation
-   - Rust stores shell-pair kernel outputs in many `ndarray` containers and
-     nested arrays of `Array2<Real>`.
-   - Fortran stores the same logical data in contiguous allocatables with
-     compact fixed leading dimensions.
-   - This is the most plausible representation-level source of extra cost in
-     the kernel and the AO contraction loop.
-
-5. RHF/UHF abstraction cost in the AO loop
-   - Rust carries a restricted/unrestricted abstraction with optional
-     magnetization handling.
-   - Fortran just loops `spin = 1, nspin`.
-   - This is not the dominant gap, but the RHF path can still be made cheaper.
-
-What is NOT extra work
-----------------------
-The following are essentially the same work as Fortran:
-
-- the shell-pair traversal itself
-- the multipole-gradient recurrence math
-- the dipole and quadrupole derivative contractions
-- the CN derivative accumulation
-- the final gradient and stress updates
-
-In other words, Rust is not obviously doing more chemistry. It is mostly doing
-the same derivative assembly with more abstraction and data-motion overhead.
-
-Numerical-stability constraints
--------------------------------
-Do not change these early:
-
-- arithmetic order in the H0 derivative contractions
-- shell-pair traversal order
-- atom-pair traversal order
-- density/X-matrix contraction order
-- generic integral recurrence logic, including the `g`-shell path
-
-Do not use external LAPACK. That is out of scope for this repository.
-
-Safe optimization order
------------------------
-1. Flatten H0 kernel scratch
-   - Replace the nested `ndarray` shell-pair scratch representation with
-     contiguous flat buffers plus explicit indexing helpers.
-   - Preserve the current loop order and formulas exactly.
-   - Target files:
-     - `crates/tblite/src/integral/multipole_grad.rs`
-     - `crates/tblite/src/xtb/h0.rs`
-
-2. Precompute compact per-shell metadata
-   - Build one table per shell containing:
-     - CGTO index
-     - angular momentum
-     - AO count
-     - AO start offset
-     - shell polynomial parameter
-   - Use it in the H0 shell-pair loop instead of repeated basis traversals.
-
-3. Split restricted and unrestricted H0 entrypoints
-   - Give RHF and UHF separate internal derivative drivers.
-   - Remove optional magnetization branching from the RHF hot path.
-   - Keep the external behavior unchanged.
-
-4. Keep derivative channels in H0-friendly layout
-   - Avoid any remaining reshape/materialization work before entering H0.
-   - Goal: make the derivative path consume finalized channels directly.
-
-5. Add production-only shell-kernel specialization
-   - Keep the generic recurrence path as the reference/fallback.
-   - Add specialized `s/p/d` hot paths for current production parametrizations
-     (`l <= 2`).
-   - Require exact kernel-parity tests against the generic path.
-
-6. Parallelize only after single-thread overhead is reduced
-   - Fortran uses OpenMP reductions here.
-   - Rust should not parallelize first; otherwise it parallelizes avoidable
-     overhead too.
-   - If parallelization is added later, use per-thread accumulators and a
-     controlled final reduction.
-
-Immediate next implementation candidate
----------------------------------------
-Highest-confidence next step:
-
-- flatten the shell-pair derivative scratch representation used by
-  `multipole_grad_cgto_h0_into(...)`
-- then refit the H0 AO contraction loop to consume that flat layout directly
-
-Why this first:
-
-- it attacks the dominant bucket
-- it targets verified Rust-side representation overhead
-- it can be done without changing the derivative formulas or traversal order
-
-Validation requirements
------------------------
-Every H0 optimization pass must keep:
-
-- `cargo test -p tblite --lib --tests` green
-- direct kernel parity tests against the generic/reference path
-- the CLI parity/perf matrix numerically stable
-- no relaxed parity thresholds to buy speed
-
-Current status after the first CPU-first pass
----------------------------------------------
-Implemented in this pass:
-
-- flat `ij` accessors for the H0 shell-pair workspace outputs
-- H0 derivative loop switched from repeated `[[row, col]]` access to flat shell-pair reads
-- compact per-shell metadata cache for:
-  - CGTO index
-  - AO start
-  - AO count
-  - precomputed `shpoly`
-- explicit RHF and UHF shell-pair contraction helpers
-
-Important bug found and fixed during verification:
-
-- The first flat `ij` mapping used a Fortran-style column-major formula against
-  Rust row-major `Array2` storage.
-- This caused a CPCM vacuum virial parity regression.
-- Fixed by switching the `ij` mapping to row-major indexing and strengthening
-  the flat-view test to use a shell pair where both AO dimensions exceed `1`.
-
-Verification after the fix:
-
-- `cargo test -p tblite --lib --tests` passed
-- CPCM solvation parity test passed again
-- focused H0 kernel and RHF/UHF wrapper-parity tests passed
-
-Updated CLI matrix after this pass:
-
-- CO2.xyz: time ratio R/F = 1.194
-- TiO2_rutile.poscar: time ratio R/F = 1.432
-- Fe3O4_magnetite_primitive.poscar: time ratio R/F = 1.417
-- LaCl3_crystal.poscar: time ratio R/F = 1.995
-
-Interpretation:
-
-- CO2 improved materially.
-- Heavy periodic cases did not improve enough and regressed slightly relative to
-  the previous best copy-elimination-only baseline.
-- This means the current H0 access/layout cleanup is numerically sound but not
-  yet sufficient for the target `R/F < 1`.
-
-Likely next step:
-
-- move from accessor-based flat reads to genuinely flat shell-pair storage in
-  the H0 kernel workspace, or
-- add production-only `s/p/d` kernel specialization while keeping the generic
-  recurrence path for parity/reference coverage
-
-Current status after genuine flat shell-pair storage
-----------------------------------------------------
-Implemented in this pass:
-
-- H0 shell-pair spherical outputs now use genuine flat row-major storage:
-  - `stmp`
-  - `dstmp`
-  - `ddtmpi`, `ddtmpj`
-  - `dqtmpi`, `dqtmpj`
-- H0 still keeps Cartesian intermediate scratch as `ndarray` in this pass.
-- The spherical transform step now writes directly into row-major slices.
-- The H0 RHF/UHF contraction helpers now consume borrowed slices instead of
-  per-element accessor reads over `Array2`.
-
-Verification after this pass:
-
-- `cargo test -p tblite --lib --tests` passed
-- focused H0 kernel parity tests passed
-- focused RHF/UHF H0 wrapper-parity tests passed
-- CPCM solvation parity stayed green
-
-Updated CLI matrix after genuine flat storage:
+Latest matrix after genuine flat shell-pair derivative storage:
 
 - CO2.xyz: time ratio R/F = 1.216
 - TiO2_rutile.poscar: time ratio R/F = 1.138
@@ -306,9 +33,407 @@ Updated CLI matrix after genuine flat storage:
 
 Interpretation:
 
-- Heavy periodic cases improved materially versus the accessor-based flat-read
-  intermediate state.
-- The target `R/F < 1` is still not reached.
-- The next highest-value step is likely production-only `s/p/d` shell-kernel
-  specialization, while keeping the generic recurrence path for parity and
-  direct kernel validation.
+- the heavy periodic cases improved materially after flattening the derivative
+  shell-pair outputs
+- the target `R/F < 1` is still not reached
+- the remaining gap is not explained by missing external LAPACK
+- the next work should focus on Rust-only overhead around H0 kernels,
+  sparse metadata construction, matrix assembly, and production-only kernel
+  specialization
+
+
+Reference points
+----------------
+Rust H0 forward builder:
+
+- `crates/tblite/src/xtb/h0.rs`
+  - `CoreHamiltonian::build_integrals_and_hamiltonian_fused`
+
+Rust H0 derivative driver:
+
+- `crates/tblite/src/xtb/h0.rs`
+  - `CoreHamiltonian::get_hamiltonian_gradient_into`
+
+Rust H0 derivative kernel:
+
+- `crates/tblite/src/integral/multipole_grad.rs`
+  - `multipole_grad_cgto_h0_into`
+
+Fortran reference:
+
+- `ref/tblite/src/tblite/xtb/h0.f90`
+  - `get_hamiltonian`
+  - `get_hamiltonian_gradient`
+
+
+What the Fortran reference does
+-------------------------------
+Fortran `get_hamiltonian` is structurally simple:
+
+1. receive `trans` and `list` from the caller
+2. walk atom pairs
+3. walk shell pairs
+4. call `multipole_cgto(...)`
+5. write overlap, dipole, quadrupole, and H0 directly into output arrays
+
+Fortran `get_hamiltonian_gradient` likewise:
+
+1. receive `trans`, `list`, `pot`, `pmat`, and `xmat` already prepared
+2. walk atom pairs and shell pairs
+3. call `multipole_grad_cgto(...)`
+4. contract directly into `dEdcn`, `gradient`, and `sigma`
+
+The Fortran path does not build extra sparse metadata, reverse-block lookup
+tables, shell-column indices, or ownership-oriented container structure while
+inside the H0 hot loops.
+
+
+What Rust is doing extra vs Fortran
+-----------------------------------
+Confirmed extra Rust-side work, beyond the translated chemistry itself:
+
+1. Fused forward builder constructs secondary sparse representations on the hot path
+   - Rust does not only build the dense overlap/H0 outputs.
+   - It also builds:
+     - `overlap_shells`
+     - `multipole_blocks`
+     - `multipole_shells`
+     - `multipole_fock_shells`
+   - This means the shell-pair traversal is paying for SCF-oriented sparse
+     metadata construction while also doing the Fortran-equivalent integral work.
+
+2. Hot-path `HashMap` / `HashSet` traffic in the forward H0 builder
+   - `build_integrals_and_hamiltonian_fused` uses:
+     - `HashSet<AoShellBlockSpan>` for overlap uniqueness
+     - `HashMap<AoShellBlockSpan, usize>` for multipole block ownership
+     - a second `HashMap` in `finalize_multipole_blocks` to discover reverse blocks
+   - Fortran has no equivalent associative-container work in `get_hamiltonian`.
+
+3. Reverse-operator construction is coupled to sparse storage decisions
+   - Rust computes reverse dipole/quadrupole values with `shift_operator_values`
+     and stores them in sparse block structures so later SCF code can traverse
+     either direction.
+   - Fortran computes the reverse-side values only to write the dense target
+     matrices immediately.
+   - The chemistry is the same; the retained representation work is extra.
+
+4. Dense-plus-sparse dual assembly
+   - Rust updates dense overlap/H0 arrays and, in the same shell-pair loop,
+     separately appends sparse multipole payloads and shell-block indices.
+   - Fortran only writes the dense outputs requested by `get_hamiltonian`.
+
+5. End-of-builder sorting, deduplication, and index materialization
+   - Rust performs:
+     - `sort_and_dedup_overlap_columns`
+     - `finalize_multipole_blocks`
+     - `build_multipole_shell_index`
+     - `build_multipole_fock_index`
+   - This is required by the Rust sparse-integral consumer model, not by the
+     Fortran H0 reference routine.
+
+6. Extra translation/adjacency setup ownership on the Rust side
+   - The Rust fused builder and derivative context builder create the lattice
+     translation matrix and adjacency structures locally.
+   - The Fortran H0 routines receive `trans` and `list` from their caller.
+   - This setup may not dominate total time, but it is still extra work inside
+     the Rust-side H0 pipeline.
+
+7. Repeated bounds-checked/container-heavy shell metadata access
+   - Rust repeatedly goes through:
+     - `basis.cgtos.get(...).and_then(...).ok_or_else(...)`
+     - `Array2`/`Array3` indexing
+     - small temporary arrays for dipole/quadrupole value gathering
+   - Some of this has already been reduced in the derivative path, but the
+     forward builder still carries more indirection than the Fortran loops.
+
+8. Derivative path still rebuilds small access bundles inside the shell-pair loop
+   - The derivative storage itself is now genuinely flat for the spherical
+     outputs.
+   - But `get_hamiltonian_gradient_into` still reconstructs the borrowed
+     `H0KernelSlices` bundle and repeatedly slices workspace storage for each
+     shell pair.
+   - This is much cheaper than the old accessor-heavy path, but it is still
+     Rust-only wrapper work around the same Fortran math.
+
+9. Symmetrization pass after explicit pair updates
+   - The forward Rust path ends with:
+
+     `hamiltonian = (&hamiltonian + &hamiltonian.t()) * 0.5;`
+
+   - Fortran directly accumulates the intended matrix entries during traversal.
+   - The extra full-matrix symmetrization is a Rust-side robustness step, not
+     part of the reference H0 routine.
+
+
+What is not the problem
+-----------------------
+The following are not the primary explanation for the remaining gap:
+
+- absence of an external LAPACK backend
+- missing chemistry terms in Rust
+- lack of parity with the Fortran recurrence formulas
+
+The current evidence points instead to:
+
+- H0 representation overhead
+- sparse metadata construction overhead
+- matrix/data-motion overhead around the translated kernels
+- remaining generic-kernel cost for production `s/p/d` shell pairs
+
+
+Numerical-stability constraints
+-------------------------------
+Do not change these early:
+
+- arithmetic order in the H0 derivative contractions
+- shell-pair traversal order unless parity is revalidated directly
+- atom-pair traversal order unless parity is revalidated directly
+- density/X-matrix contraction order
+- generic integral recurrence logic, including the `g`-shell path
+
+Do not suggest external LAPACK. That is out of scope here.
+
+
+Optimization roadmap
+--------------------
+Recommended execution order:
+
+1. Measure forward-H0 buckets separately from derivative H0
+   - Add lightweight timing around:
+     - translation/adjacency setup
+     - dense shell-pair integral generation
+     - sparse block/index construction
+     - finalize/sort/dedup/index build
+   - Goal:
+     determine how much of the remaining gap is the fused builder versus the
+     derivative kernel.
+
+2. Split Fortran-parity work from Rust-only sparse bookkeeping
+   - Introduce a forward H0 internal path that mirrors Fortran more closely:
+     build dense overlap/dipole/quadrupole/H0 first, without `HashMap` /
+     `HashSet` bookkeeping in the hot shell-pair loop.
+   - Materialize Rust sparse metadata in a second phase, or only when a caller
+     actually needs it.
+   - Rationale:
+     today the fused builder is paying for dense chemistry and SCF indexing at
+     the same time.
+
+3. Precompute deterministic shell-block ownership instead of using hash tables
+   - Replace hot-path `HashSet<AoShellBlockSpan>` and `HashMap<AoShellBlockSpan, usize>`
+     with precomputed block tables or shell-pair keyed arrays.
+   - Reverse-block relationships should be derived from deterministic shell-pair
+     coordinates, not discovered with a post-pass hash map.
+   - Rationale:
+     the shell pair identity space is structured; hashing is unnecessary overhead.
+
+4. Remove the final dense H0 symmetrization if direct parity-safe assembly can guarantee symmetry
+   - First prove that the assembled matrix is already bitwise or numerically
+     symmetric on the validated cases.
+   - If safe, delete the full:
+
+     `(&hamiltonian + &hamiltonian.t()) * 0.5`
+
+     pass.
+   - Rationale:
+     this is an `O(nao^2)` full-matrix sweep that Fortran does not need.
+
+5. Finish hoisting derivative access wrappers out of the shell-pair loop
+   - Keep the flat shell-pair storage.
+   - Next remove the repeated per-pair `H0KernelSlices` construction and expose
+     stable row-major slice bundles directly from the workspace.
+   - Also keep precomputed shell metadata alive across calls where possible.
+
+6. Add production-only `s/p/d` kernel specialization
+   - Keep the generic recurrence path for parity and direct kernel tests.
+   - Add specialized forward and derivative kernels for the production
+     `l <= 2` cases that dominate current parametrizations.
+   - The specialization target should include:
+     - recurrence output layout
+     - spherical transform
+     - AO contraction loops
+
+7. Only then consider thread-level parallelism
+   - If single-thread overhead remains after steps 1-6, add controlled Rayon
+     or per-thread reduction for the highest-cost independent shell-pair work.
+   - Do not parallelize hash-heavy or representation-heavy code first.
+
+
+Highest-value next step
+-----------------------
+The next implementation step should be:
+
+- split the forward fused H0 builder into:
+  - a Fortran-like dense assembly pass
+  - a separate sparse metadata/materialization pass
+
+Why this is first:
+
+- it directly attacks confirmed Rust-only work that Fortran does not do
+- it is likely affecting every SCF geometry build, not only the derivative path
+- it creates a cleaner baseline before spending time on `s/p/d` specialization
+
+If that split shows that sparse bookkeeping is already cheap, the next step
+should be production-only `s/p/d` specialization in the forward and derivative
+shell kernels.
+
+
+Validation requirements
+-----------------------
+Every H0 optimization pass must keep:
+
+- `cargo test -p tblite --lib --tests` green
+- focused H0 kernel parity tests green
+- focused RHF/UHF wrapper-parity tests green
+- CPCM solvation parity green
+- CLI parity/perf matrix numerically stable
+- no relaxed thresholds to buy speed
+
+
+Current status after genuine flat shell-pair derivative storage
+---------------------------------------------------------------
+Implemented in the most recent completed pass:
+
+- H0 shell-pair spherical derivative outputs now use genuine flat row-major storage:
+  - `stmp`
+  - `dstmp`
+  - `ddtmpi`, `ddtmpj`
+  - `dqtmpi`, `dqtmpj`
+- H0 still keeps Cartesian intermediate scratch as `ndarray` in that pass.
+- The spherical transform step now writes directly into row-major slices.
+- The H0 RHF/UHF contraction helpers now consume borrowed slices instead of
+  per-element accessor reads over `Array2`.
+
+Verified after that pass:
+
+- `cargo test -p tblite --lib --tests` passed
+- focused H0 kernel parity tests passed
+- focused RHF/UHF H0 wrapper-parity tests passed
+- CPCM solvation parity stayed green
+
+Interpretation after code reading against Fortran:
+
+- the derivative-side flat storage change was a real improvement
+- the remaining gap is now more plausibly in:
+  - forward fused H0 dense-plus-sparse construction
+  - hot-path hashing/index materialization
+  - remaining wrapper/access overhead around derivative kernels
+  - unspecialized production `s/p/d` kernels
+
+
+Current status after the forward dense-first refactor
+----------------------------------------------------
+Implemented in this pass:
+
+- Forward H0 assembly now has an explicit dense Fortran-like path in
+  `crates/tblite/src/xtb/h0.rs`:
+  - dense overlap
+  - dense dipole
+  - dense quadrupole
+  - dense H0
+- `build_integrals_and_hamiltonian_fused(...)` now builds H0 in two phases:
+  - dense forward assembly first
+  - Rust sparse materialization second via `HamiltonianIntegrals::from_dense(...)`
+- This removes the old hot shell-pair-loop `HashMap`/`HashSet` ownership
+  bookkeeping from the forward H0 construction path.
+- Forward H0 timing buckets were added behind:
+  - `CTB_DEBUG_H0_FORWARD_TIMING=1`
+- Derivative-side wrapper overhead was reduced further by:
+  - precomputing atom-resolved `vdp` / `vqp` arrays once per derivative call
+  - collapsing the shell-pair workspace slice gathering into one helper
+
+Accepted vs rejected changes in this pass:
+
+- Accepted:
+  - dense-first forward H0 split
+  - moving sparse bookkeeping out of the hot shell-pair loop
+  - forward timing instrumentation
+  - derivative-side atom-potential hoisting
+- Rejected after verification:
+  - removing the final dense H0 symmetrization pass
+
+Why the symmetrization removal was rejected:
+
+- A direct symmetry test on the forward H0 matrix stayed green.
+- But removing the final symmetrization changed TiO2 prepared-solver
+  eigenvectors enough to fail existing solver-facing tests:
+  - `test_tio2_first_step_prepared_solver_matches_direct_solver`
+  - `test_prepared_solver_matches_direct_sygvd_on_tio2_rutile_fixture`
+- The symmetrization pass was restored.
+- Keep the no-symmetrize path only as a diagnostic/reference helper unless a
+  future pass can prove solver-facing equivalence as well as matrix symmetry.
+
+Verification completed in this pass:
+
+- `cargo test -p tblite --lib --tests` passed
+- targeted forward H0 dense-builder parity tests passed
+- targeted derivative wrapper parity tests passed
+- direct-no-symmetrize symmetry test passed
+- forward timing probe on the TiO2 periodic fused-builder test ran successfully
+- CLI parity/perf matrix completed and stayed `ok` on:
+  - `CO2.xyz`
+  - `TiO2_rutile.poscar`
+  - `Fe3O4_magnetite_primitive.poscar`
+  - `LaCl3_crystal.poscar`
+
+Forward timing probe (`CTB_DEBUG_H0_FORWARD_TIMING=1`) on
+`test_fused_geometry_builder_matches_legacy_tio2_periodic_path`:
+
+- total = `2379.436 ms`
+- translations = `0.815 ms`
+- adjacency = `4.222 ms`
+- dense_offsite = `2369.259 ms`
+- dense_onsite = `3.935 ms`
+- sparse_materialization = `0.849 ms`
+- symmetrize = `0.076 ms`
+
+Interpretation of the timing probe:
+
+- The dense offsite shell-pair work still dominates completely.
+- The moved-out sparse materialization is now negligible on this probe.
+- The final symmetrization pass is also negligible in raw time on this test,
+  but it still matters for solver-facing numerical stability and therefore
+  remains enabled.
+
+Latest CLI parity/perf matrix after this pass:
+
+- CO2.xyz:
+  - energy delta = `-6.394884621841e-13`
+  - max grad delta = `7.562700465868e-14`
+  - max stress delta = `3.214928323558e-13`
+  - time ratio R/F = `1.195`
+- TiO2_rutile.poscar:
+  - energy delta = `-3.268496584496e-12`
+  - max grad delta = `1.345732185409e-09`
+  - max stress delta = `2.811058153612e-09`
+  - time ratio R/F = `1.097`
+- Fe3O4_magnetite_primitive.poscar:
+  - energy delta = `+1.221565071319e-10`
+  - max grad delta = `2.531711019341e-06`
+  - max stress delta = `5.199699210401e-05`
+  - time ratio R/F = `1.156`
+- LaCl3_crystal.poscar:
+  - energy delta = `+4.046540880154e-12`
+  - max grad delta = `4.729841518447e-12`
+  - max stress delta = `3.306854789997e-11`
+  - time ratio R/F = `1.731`
+
+Interpretation:
+
+- The dense-first split is numerically stable on the production CLI path.
+- TiO2 improved to roughly `R/F = 1.10`, which is materially better than the
+  earlier `1.138` matrix recorded above.
+- Fe3O4 improved to roughly `R/F = 1.16`, which is also better than the
+  earlier `1.212` matrix recorded above.
+- LaCl3 regressed slightly versus the earlier `1.670` matrix.
+- The strict Rust-vs-Fortran parity goal of
+  `|ΔE|/atom <= 1e-8`, `max|ΔF|/atom <= 1e-8`, and `max|Δvirial|/atom <= 1e-8`
+  is still not satisfied globally, because the Fe3O4 periodic case remains far
+  above that gate in gradient and virial deltas.
+
+Next highest-value step after this pass:
+
+- production-only `s/p/d` shell-kernel specialization for the forward and
+  derivative H0 kernels, while keeping the generic recurrence path as the
+  Fortran-parity reference
+- only revisit symmetrization removal if solver-facing eigenvector equivalence
+  can be demonstrated, not just dense-matrix symmetry
