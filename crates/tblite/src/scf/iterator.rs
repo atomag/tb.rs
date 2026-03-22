@@ -435,6 +435,7 @@ impl PreparedGfn2ScfRuntime {
 struct ScfScratch {
     scc_potential: ScfPotentialScratch,
     multipole_input: MultipoleInputScratch,
+    disp_vat: Array1<f64>,
     /// Owned cache for GFN2 multipole matrices.
     /// Used to avoid rebuilding matrices twice per SCC iteration.
     multipole: Option<Multipole>,
@@ -445,6 +446,7 @@ impl ScfScratch {
         Self {
             scc_potential: ScfPotentialScratch::new(structure, basis, nspin.max(1)),
             multipole_input: MultipoleInputScratch::default(),
+            disp_vat: Array1::zeros(structure.natoms),
             multipole: None,
         }
     }
@@ -458,6 +460,14 @@ impl ScfScratch {
         {
             self.scc_potential = ScfPotentialScratch::new(structure, basis, target_nspin);
         }
+    }
+}
+
+fn prepare_disp_vat_buffer(disp_vat: &mut Array1<f64>, natoms: usize) {
+    if disp_vat.len() != natoms {
+        *disp_vat = Array1::zeros(natoms);
+    } else {
+        disp_vat.fill(0.0);
     }
 }
 
@@ -4471,12 +4481,14 @@ fn update_scc_potential_for_fock(
     scratch: &mut ScfScratch,
 ) -> Result<()> {
     scratch.ensure_scc_potential(structure, basis, wfn.nspin.max(1));
-    let potential = &mut scratch.scc_potential;
     // Prefer scratch multipole cache (GFN2), fallback to runtime multipole
     let multipole = scratch
         .multipole
         .as_ref()
         .or_else(|| runtime.and_then(|shared| shared.multipole));
+    let scc_potential = &mut scratch.scc_potential;
+    let multipole_input = &mut scratch.multipole_input;
+    let disp_vat = &mut scratch.disp_vat;
     build_scc_potential_with_coulomb(
         hamiltonian,
         wfn,
@@ -4488,24 +4500,24 @@ fn update_scc_potential_for_fock(
         cn,
         runtime.and_then(|shared| shared.third_order),
         multipole,
-        potential,
-        &mut scratch.multipole_input,
+        scc_potential,
+        multipole_input,
     )?;
     if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
         let ctx = Context::default();
-        let mut disp_vat = Array1::zeros(structure.natoms);
-        dispersion.get_potential_into(&ctx, structure, dcache, wfn, &mut disp_vat)?;
+        prepare_disp_vat_buffer(disp_vat, structure.natoms);
+        dispersion.get_potential_into(&ctx, structure, dcache, wfn, disp_vat)?;
         for (iat, v) in disp_vat.iter().copied().enumerate().take(structure.natoms) {
-            potential.vat[[iat, 0]] += v;
+            scc_potential.vat[[iat, 0]] += v;
         }
     }
     if let (Some(interactions), Some(icache)) =
         (runtime.and_then(|shared| shared.interactions), icache)
     {
         let ctx = Context::default();
-        interactions.get_potential(&ctx, structure, icache, wfn, potential)?;
+        interactions.get_potential(&ctx, structure, icache, wfn, scc_potential)?;
     }
-    prepare_shell_potential_for_fock(potential, basis, structure);
+    prepare_shell_potential_for_fock(scc_potential, basis, structure);
     Ok(())
 }
 
@@ -6761,6 +6773,30 @@ mod tests {
 
         assert_eq!(scratch.scc_potential.vat[[0, 0]], 1.5);
         assert_eq!(scratch.scc_potential.vsh[[0, 0]], -0.25);
+    }
+
+    #[test]
+    fn test_ensure_disp_vat_reuses_matching_buffer_and_zeroes_contents() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
+        let structure = Structure::new(elements, positions).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let mut scratch = ScfScratch::new(&structure, &basis, basis.nao(), 1);
+
+        let disp_vat = &mut scratch.disp_vat;
+        prepare_disp_vat_buffer(disp_vat, structure.natoms);
+        disp_vat[0] = 1.25;
+        disp_vat[1] = -0.75;
+        let first_ptr = disp_vat.as_ptr();
+
+        prepare_disp_vat_buffer(disp_vat, structure.natoms);
+        assert_eq!(disp_vat.len(), structure.natoms);
+        assert!(disp_vat.iter().all(|&v| v == 0.0));
+        assert_eq!(disp_vat.as_ptr(), first_ptr);
+
+        prepare_disp_vat_buffer(disp_vat, structure.natoms + 1);
+        assert_eq!(disp_vat.len(), structure.natoms + 1);
+        assert!(disp_vat.iter().all(|&v| v == 0.0));
     }
 
     #[test]
