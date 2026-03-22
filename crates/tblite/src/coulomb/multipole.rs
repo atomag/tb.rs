@@ -375,8 +375,22 @@ mod tblite_impl {
             self.amat_sd.fill(0.0);
             self.amat_dd.fill(0.0);
             self.amat_sq.fill(0.0);
-            let periodic_geometry = Self::build_periodic_geometry(structure)?;
-            *self.periodic_geometry.borrow_mut() = periodic_geometry;
+
+            if is_periodic_3d(structure) {
+                let signature = Self::structure_signature(structure);
+                let rebuild = self
+                    .periodic_geometry
+                    .borrow()
+                    .as_ref()
+                    .map(|geometry| geometry.signature != signature)
+                    .unwrap_or(true);
+                if rebuild {
+                    *self.periodic_geometry.borrow_mut() =
+                        Self::build_periodic_geometry(structure)?;
+                }
+            } else {
+                self.periodic_geometry.borrow_mut().take();
+            }
 
             // Rebuild matrices
             if is_periodic_3d(structure) {
@@ -2260,6 +2274,34 @@ mod tblite_impl {
             );
             let strained_geometry = model.periodic_geometry(&strained).unwrap().unwrap();
             assert_ne!(strained_geometry.signature, first_signature);
+        }
+
+        #[test]
+        fn test_update_reuses_periodic_geometry_when_only_cn_changes() {
+            let structure = Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.2, -0.3, 0.4)],
+            )
+            .unwrap()
+            .with_lattice(
+                Lattice::new(Matrix3::new(7.5, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.5)),
+                PeriodicBoundary::Bulk,
+            );
+            let mut model = Multipole::from_gfn2(&structure, None).unwrap();
+
+            let first = model.periodic_geometry(&structure).unwrap().unwrap();
+            let first_signature = first.signature;
+            let first_dtrans_ptr = first.dtrans.as_ptr();
+            let first_rtrans_ptr = first.rtrans.as_ptr();
+            drop(first);
+
+            let rebuilt = model.update(&structure, Some(&[1.4, 1.8])).unwrap();
+            assert!(rebuilt);
+
+            let second = model.periodic_geometry(&structure).unwrap().unwrap();
+            assert_eq!(second.signature, first_signature);
+            assert_eq!(second.dtrans.as_ptr(), first_dtrans_ptr);
+            assert_eq!(second.rtrans.as_ptr(), first_rtrans_ptr);
         }
 
         #[test]
