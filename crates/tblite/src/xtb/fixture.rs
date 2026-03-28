@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::container::ContainerCache;
 use crate::disp::d4::{D4DebugState, D4Dispersion};
 use crate::error::{Error, Result};
-use crate::scf::iterator::InitialGuess;
+use crate::scf::types::InitialGuess;
 use crate::wavefunction::{get_molecular_dipole_moment, Wavefunction};
 use crate::xtb::calculator::XtbCalculator;
 use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
@@ -34,8 +34,6 @@ pub enum FixtureMethod {
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum FixtureGuess {
     Sad,
-    Core,
-    Atomic,
     Eeq,
 }
 
@@ -341,8 +339,6 @@ fn build_calculator(
 fn map_initial_guess(guess: FixtureGuess) -> InitialGuess {
     match guess {
         FixtureGuess::Sad => InitialGuess::Sad,
-        FixtureGuess::Core => InitialGuess::Core,
-        FixtureGuess::Atomic => InitialGuess::Atomic,
         FixtureGuess::Eeq => InitialGuess::Eeq,
     }
 }
@@ -906,6 +902,23 @@ mod tests {
         assert_eq!(d4_state.gwvec.cols, 4);
         assert_eq!(d4_state.pair_sigma.rows, 3);
         assert_eq!(d4_state.pair_sigma.cols, 3);
+    }
+
+    #[test]
+    fn test_generate_singlepoint_fixture_eeq_guess_runs_tblite_runtime() {
+        let request = SinglepointFixtureRequest {
+            guess: FixtureGuess::Eeq,
+            ..SinglepointFixtureRequest::default()
+        };
+        let fixture =
+            generate_singlepoint_fixture_from_file(&parity_system_path("BF3.xyz"), &request)
+                .expect("eeq-guess fixture generation should succeed");
+
+        assert!(fixture.result.converged);
+        assert!(fixture.result.energy.is_finite());
+        assert_eq!(fixture.structure.natoms, 4);
+        assert_eq!(fixture.result.gradient.as_ref().unwrap().rows, 4);
+        assert_eq!(fixture.result.stress.as_ref().unwrap().rows, 3);
     }
 
     #[test]

@@ -8,6 +8,11 @@ DEFAULT_CASE_CONFIG = {
 }
 
 CASE_CONFIG = {
+    "CeCl3.xyz": {
+        "charge": 0,
+        "unpaired": 0,
+        "spin_polarized": True,
+    },
     "Fe3O4_magnetite_primitive.poscar": {
         "charge": 0,
         "unpaired": 4,
@@ -58,7 +63,7 @@ def parity_properties_rust_args_for(case_name: str) -> list[str]:
     spin_polarized = bool(cfg["spin_polarized"])
 
     if charge != 0:
-        args.extend(["--charge", str(charge)])
+        args.append(f"--charge={charge}")
     if unpaired != 0:
         args.extend(["--unpaired", str(unpaired)])
     if spin_polarized:

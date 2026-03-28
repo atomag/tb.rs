@@ -82,4 +82,12 @@ impl CalculatorBuilder {
         let calc = XtbCalculator::new_ipea1(structure)?;
         Ok(Box::new(calc))
     }
+
+    /// Create a CEH calculator
+    pub fn ceh(structure: &Structure) -> Result<Box<dyn Calculator>> {
+        use crate::ceh::calculator::CehCalculator;
+
+        let calc = CehCalculator::new(structure)?;
+        Ok(Box::new(calc))
+    }
 }

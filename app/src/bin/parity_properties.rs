@@ -47,8 +47,6 @@ enum Method {
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum Guess {
     Sad,
-    Core,
-    Atomic,
     Eeq,
 }
 
@@ -99,8 +97,6 @@ fn map_method(method: Method) -> FixtureMethod {
 fn map_guess(guess: Guess) -> FixtureGuess {
     match guess {
         Guess::Sad => FixtureGuess::Sad,
-        Guess::Core => FixtureGuess::Core,
-        Guess::Atomic => FixtureGuess::Atomic,
         Guess::Eeq => FixtureGuess::Eeq,
     }
 }

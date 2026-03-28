@@ -24,11 +24,15 @@ class ParityCaseArgsTest(unittest.TestCase):
             case_config_for("NH4_plus.xyz"),
             {"charge": 1, "unpaired": 0, "spin_polarized": False},
         )
+        self.assertEqual(
+            case_config_for("CeCl3.xyz"),
+            {"charge": 0, "unpaired": 0, "spin_polarized": True},
+        )
 
     def test_rust_and_fortran_helpers_translate_flags_per_tool(self) -> None:
         self.assertEqual(
             parity_properties_rust_args_for("H2O_plus.xyz"),
-            ["--charge", "1", "--unpaired", "1", "--spin-polarized"],
+            ["--charge=1", "--unpaired", "1", "--spin-polarized"],
         )
         self.assertEqual(
             ctb_run_rust_args_for("H2O_plus.xyz"),

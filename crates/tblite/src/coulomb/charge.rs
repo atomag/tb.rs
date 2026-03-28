@@ -18,6 +18,8 @@ pub struct ChargeCoulomb {
     pub gexp: Real,
     /// 4D Hubbard parameter array [mshell, mshell, nid, nid]
     pub hubbard: Option<Array4<Real>>,
+    /// Atom type mapping for Hubbard lookup [nat]
+    pub atom_types: Option<Vec<usize>>,
 }
 
 impl ChargeCoulomb {
@@ -30,6 +32,7 @@ impl ChargeCoulomb {
             rcut: 10.0,    // Long-range cutoff (from Fortran: rcut=10.0_wp)
             gexp: 2.0,     // Coulomb kernel exponent
             hubbard: None, // 4D Hubbard array, populated later
+            atom_types: None,
         }
     }
 
@@ -42,6 +45,7 @@ impl ChargeCoulomb {
             rcut: 10.0, // Long-range cutoff
             gexp: 2.0,
             hubbard: None,
+            atom_types: None,
         }
     }
 
@@ -54,6 +58,7 @@ impl ChargeCoulomb {
             rcut: 10.0, // Long-range cutoff
             gexp: 2.0,
             hubbard: None,
+            atom_types: None,
         }
     }
 
@@ -94,13 +99,88 @@ impl ChargeCoulomb {
         self.hubbard = Some(array);
     }
 
+    /// Set atom type mapping for Hubbard parameter lookup
+    pub fn set_atom_types(&mut self, atom_types: Vec<usize>) {
+        self.atom_types = Some(atom_types);
+    }
+
+    /// Compute gamma using the general kernel formula
+    ///
+    /// Reference: tblite/src/tblite/coulomb/charge/effective.f90::get_amat_0d
+    ///
+    /// For general gexp:
+    ///   gamma = 1 / (r^gexp + gam^(-gexp))^(1/gexp)
+    ///
+    /// For gexp=1.0 (Mataga-Nishimoto):
+    ///   gamma = 1 / (r + 1/gam) = gam / (1 + r*gam)
+    ///
+    /// For gexp=2.0 (Klopman-Ohno):
+    ///   gamma = 1 / sqrt(r^2 + 1/gam^2)
+    fn gamma_kernel(&self, r: f64, gam: f64) -> f64 {
+        if r < 1e-10 {
+            // On-site: gamma equals the Hubbard parameter
+            return gam;
+        }
+
+        let gexp = self.gexp;
+        // General formula: gamma = 1 / (r^gexp + gam^(-gexp))^(1/gexp)
+        let r_gexp = r.powf(gexp);
+        let gam_gexp = gam.powf(-gexp);
+        1.0 / (r_gexp + gam_gexp).powf(1.0 / gexp)
+    }
+
+    /// Get Hubbard parameter for atom pair (i, j)
+    fn get_hubbard(&self, i: usize, j: usize) -> Option<f64> {
+        let hubbard = self.hubbard.as_ref()?;
+        let atom_types = self.atom_types.as_ref()?;
+
+        let ti = *atom_types.get(i)?;
+        let tj = *atom_types.get(j)?;
+
+        // Hubbard array is [mshell, mshell, nid, nid]
+        // For atom-resolved: [1, 1, ntyp, ntyp]
+        let mshell0 = hubbard.shape()[0];
+        let mshell1 = hubbard.shape()[1];
+        let nid = hubbard.shape()[2];
+
+        if mshell0 == 0 || mshell1 == 0 || nid == 0 {
+            return None;
+        }
+
+        // Bounds check
+        let ti = ti.min(nid - 1);
+        let tj = tj.min(hubbard.shape()[3] - 1);
+
+        // For atom-resolved, use [0, 0, tj, ti]
+        Some(hubbard[(0, 0, tj, ti)])
+    }
+
+    /// Compute gamma function
+    /// Uses the kernel formula when gexp=1.0 (Mataga-Nishimoto), otherwise uses erf damping
+    fn gamma(&self, r: f64, gam: f64) -> f64 {
+        if (self.gexp - 1.0).abs() < 1e-10 {
+            self.gamma_kernel(r, gam)
+        } else {
+            self.gamma_erf(r)
+        }
+    }
+
     /// Compute Coulomb energy from atomic charges
     pub fn energy(&self, charges: &[f64], coords: &[Point3<f64>]) -> f64 {
         let mut energy = 0.0;
-        let gamma_self = self.gamma_erf(0.0);
+
+        // Check if we have Hubbard parameters and atom types
+        let has_hubbard = self.hubbard.is_some() && self.atom_types.is_some();
 
         for i in 0..charges.len() {
             // On-site contribution (i=j): 0.5 * q_i * gamma_ii * q_i
+            let gamma_self = if has_hubbard {
+                self.get_hubbard(i, i)
+                    .map(|gam| self.gamma(0.0, gam))
+                    .unwrap_or_else(|| self.gamma_erf(0.0))
+            } else {
+                self.gamma_erf(0.0)
+            };
             energy += 0.5 * charges[i] * charges[i] * gamma_self;
 
             for j in (i + 1)..charges.len() {
@@ -112,7 +192,13 @@ impl ChargeCoulomb {
                 }
 
                 // Damped Coulomb interaction
-                let gamma = self.gamma_erf(r_ij);
+                let gamma = if has_hubbard {
+                    self.get_hubbard(i, j)
+                        .map(|gam| self.gamma(r_ij, gam))
+                        .unwrap_or_else(|| self.gamma_erf(r_ij))
+                } else {
+                    self.gamma_erf(r_ij)
+                };
 
                 energy += charges[i] * charges[j] * gamma;
             }
@@ -134,32 +220,85 @@ impl ChargeCoulomb {
 
     /// Compute Coulomb potential at each atom
     pub fn potential(&self, charges: &[f64], coords: &[Point3<f64>]) -> Vec<f64> {
-        let mut potential = vec![0.0; charges.len()];
-        let gamma_self = self.gamma_erf(0.0);
+        // Use matrix-based calculation for better Fortran parity
+        self.potential_matrix(charges, coords)
+    }
 
-        for i in 0..charges.len() {
-            // On-site potential contribution A_ii * q_i
-            potential[i] += charges[i] * gamma_self;
+    /// Build full Coulomb matrix (like Fortran's get_amat_0d)
+    pub fn build_coulomb_matrix(&self, coords: &[Point3<f64>]) -> ndarray::Array2<f64> {
+        let nat = coords.len();
+        let mut amat = ndarray::Array2::zeros((nat, nat));
 
-            for j in 0..charges.len() {
-                if i == j {
-                    continue;
-                }
+        let has_hubbard = self.hubbard.is_some() && self.atom_types.is_some();
 
+        // Off-diagonal elements
+        for i in 0..nat {
+            for j in (i + 1)..nat {
                 let r_ij = (coords[i] - coords[j]).norm();
 
-                // Apply long-range cutoff
                 if r_ij > self.rcut {
                     continue;
                 }
 
-                let gamma = self.gamma_erf(r_ij);
+                let gamma = if has_hubbard {
+                    self.get_hubbard(i, j)
+                        .map(|gam| self.gamma(r_ij, gam))
+                        .unwrap_or_else(|| self.gamma_erf(r_ij))
+                } else {
+                    self.gamma_erf(r_ij)
+                };
 
-                potential[i] += charges[j] * gamma;
+                amat[(i, j)] = gamma;
+                amat[(j, i)] = gamma;
             }
         }
 
+        // Diagonal elements (on-site)
+        for i in 0..nat {
+            let gamma_self = if has_hubbard {
+                self.get_hubbard(i, i)
+                    .map(|gam| self.gamma(0.0, gam))
+                    .unwrap_or_else(|| self.gamma_erf(0.0))
+            } else {
+                self.gamma_erf(0.0)
+            };
+            amat[(i, i)] = gamma_self;
+        }
+
+        amat
+    }
+
+    /// Compute potential using matrix-vector product (like Fortran's symv)
+    fn potential_matrix(&self, charges: &[f64], coords: &[Point3<f64>]) -> Vec<f64> {
+        let amat = self.build_coulomb_matrix(coords);
+        let nat = charges.len();
+        let mut potential = vec![0.0; nat];
+
+        // V_i = sum_j A_ij * q_j
+        for i in 0..nat {
+            let mut sum = 0.0;
+            for j in 0..nat {
+                sum += amat[(i, j)] * charges[j];
+            }
+            potential[i] = sum;
+        }
+
         potential
+    }
+
+    /// Compute energy using matrix (like Fortran: E = 0.5 * q^T * A * q)
+    pub fn energy_matrix(&self, charges: &[f64], coords: &[Point3<f64>]) -> f64 {
+        let amat = self.build_coulomb_matrix(coords);
+        let nat = charges.len();
+        let mut energy = 0.0;
+
+        // E = 0.5 * sum_{i,j} q_i * A_ij * q_j
+        for i in 0..nat {
+            for j in 0..nat {
+                energy += charges[i] * amat[(i, j)] * charges[j];
+            }
+        }
+        energy * 0.5
     }
 
     /// Compute gradient of Coulomb energy

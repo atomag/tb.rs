@@ -14,11 +14,10 @@ use anyhow::{anyhow, Context, Result};
 use mctc::env::Real;
 use mctc::io::{read_structure, write_structure, CoordinateUnit, PeriodicBoundary, Structure};
 use tblite::calculator::Calculator;
-use tblite::scf::iterator::InitialGuess;
-use tblite::wavefunction::Wavefunction;
+use tblite::scf::InitialGuess;
 use tblite::xtb::calculator::XtbCalculator;
 use tblite::xtb::optimization::{xtb_optimize, OptimizationSettings};
-use tblite::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
+use tblite::xtb::singlepoint::{AccuracySettings, SinglepointResult};
 
 /// ctb.rs - Extended Tight-Binding Quantum Chemistry
 #[derive(Parser)]
@@ -210,6 +209,8 @@ enum Method {
     Gfn1,
     /// IPEA1-xTB method for ionization potentials and electron affinities
     Ipea1,
+    /// CEH (Charge Extended Hückel) method
+    Ceh,
 }
 
 /// Accuracy levels
@@ -236,10 +237,6 @@ enum Accuracy {
 enum Guess {
     /// Fortran-style SAD population guess
     Sad,
-    /// Core Hamiltonian guess from H0 eigenvectors
-    Core,
-    /// Atomic density superposition
-    Atomic,
     /// EEQ charge-initialized SCC guess
     Eeq,
 }
@@ -454,6 +451,14 @@ fn build_calculator(
             };
             Ok(Box::new(calc))
         }
+        Method::Ceh => {
+            if spin_polarized {
+                return Err(anyhow!("CEH method does not support spin polarization"));
+            }
+            let calc = tblite::ceh::CehCalculator::new(structure)
+                .map_err(|err| anyhow!("failed to build CEH calculator: {err}"))?;
+            Ok(Box::new(calc))
+        }
     }
 }
 
@@ -523,8 +528,6 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
 fn map_initial_guess(guess: Guess) -> InitialGuess {
     match guess {
         Guess::Sad => InitialGuess::Sad,
-        Guess::Core => InitialGuess::Core,
-        Guess::Atomic => InitialGuess::Atomic,
         Guess::Eeq => InitialGuess::Eeq,
     }
 }
@@ -532,13 +535,31 @@ fn map_initial_guess(guess: Guess) -> InitialGuess {
 fn run_singlepoint(
     calc: &dyn Calculator,
     structure: &Structure,
-    compute_gradient: bool,
-    settings: &AccuracySettings,
+    _compute_gradient: bool,
+    _settings: &AccuracySettings,
 ) -> Result<SinglepointResult> {
-    let mut accuracy = settings.clone();
-    accuracy.compute_gradient = compute_gradient;
-    let mut wfn = Wavefunction::default();
-    xtb_singlepoint(structure, calc, &mut wfn, accuracy).map_err(|err| anyhow!(err))
+    // Use the Calculator trait's single_point method
+    // This works for both xTB and CEH calculators
+    let sp_result = calc
+        .single_point(structure, None)
+        .map_err(|err| anyhow!("single-point calculation failed: {err}"))?;
+
+    // Convert SinglePointResult to SinglepointResult
+    Ok(SinglepointResult {
+        energy: sp_result.energy,
+        classical_energy: sp_result.classical_energy,
+        scf_energy: sp_result.scf_energy,
+        gradient: sp_result.results.gradient.clone(),
+        stress: sp_result.results.stress.clone(),
+        converged: sp_result.converged,
+        iterations: sp_result.iterations,
+        solvation_energy: sp_result.results.solvation_energy,
+        solvation_model: sp_result.results.solvation_model.clone(),
+        solvation_energy_elec: sp_result.results.solvation_energy_elec,
+        solvation_energy_cds: sp_result.results.solvation_energy_cds,
+        solvation_energy_cm5: sp_result.results.solvation_energy_cm5,
+        solvation_energy_shift: sp_result.results.solvation_energy_shift,
+    })
 }
 
 fn print_result_summary(result: &SinglepointResult, show_gradient: bool) {

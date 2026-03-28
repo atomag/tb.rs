@@ -8,6 +8,7 @@ use crate::wavefunction::Wavefunction;
 pub use tblite_impl::Multipole;
 
 const FORTRAN_TO_INTERNAL_QPAT_INDEX: [usize; 6] = [0, 1, 3, 2, 4, 5];
+const IDENTITY_QPAT_INDEX: [usize; 6] = [0, 1, 2, 3, 4, 5];
 
 #[derive(Debug, Clone)]
 pub struct PreparedMultipoleInputs<'a> {
@@ -72,7 +73,7 @@ mod tblite_impl {
 
     use mctc::io::{PeriodicBoundary, Structure};
     use nalgebra::Matrix3;
-    use ndarray::{s, Array2, Array3, Array4};
+    use ndarray::{s, Array2, Array3, Array4, ArrayBase, DataMut, Ix2};
 
     use crate::cutoff::get_lattice_points_cutoff;
     use crate::error::Result;
@@ -660,18 +661,14 @@ mod tblite_impl {
                 1.0, // alpha_sq_trans
             );
 
-            // Kernel potential terms.
-            for iat in 0..nat {
-                let kd = 2.0 * self.dkernel[iat];
-                vdp[[0, iat]] += kd * dpat[[0, iat]];
-                vdp[[1, iat]] += kd * dpat[[1, iat]];
-                vdp[[2, iat]] += kd * dpat[[2, iat]];
-
-                let kq = 2.0 * self.qkernel[iat];
-                for m in 0..6 {
-                    vqp[[m, iat]] += kq * MPSCALE_Q[m] * qpat[[m, iat]];
-                }
-            }
+            self.accumulate_local_kernel_terms_mapped(
+                dpat,
+                qpat,
+                nat,
+                vdp,
+                vqp,
+                &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+            );
         }
 
         /// Accumulate tblite multipole potential shifts directly into a target potential.
@@ -687,81 +684,23 @@ mod tblite_impl {
             potential: &mut ScfPotentialScratch,
             ispin: usize,
         ) {
-            let nat = charges
-                .len()
-                .min(dpat.ncols())
-                .min(qpat.ncols())
-                .min(potential.vat.nrows())
-                .min(potential.vdp.shape()[1])
-                .min(potential.vqp.shape()[1])
-                .min(self.amat_sd.shape()[1]);
-            if nat == 0
-                || dpat.nrows() < 3
-                || qpat.nrows() < 6
-                || ispin >= potential.vat.ncols()
-                || ispin >= potential.vdp.shape()[2]
-                || ispin >= potential.vqp.shape()[2]
-            {
+            let nat = self.compute_contractions_kernel_into_scf_scratch(
+                charges, dpat, qpat, potential, ispin, 1.0, 1.0, 1.0, 1.0, 1.0,
+            );
+            if nat == 0 {
                 return;
             }
 
-            for jat in 0..nat {
-                for k in 0..3 {
-                    let mut sd_sum = 0.0;
-                    let mut dd_sum = 0.0;
-                    for iat in 0..nat {
-                        sd_sum += self.amat_sd[[k, jat, iat]] * charges[iat];
-                        for l in 0..3 {
-                            dd_sum += self.amat_dd[[k, jat, l, iat]] * dpat[[l, iat]];
-                        }
-                    }
-                    potential.vdp[[k, jat, ispin]] += sd_sum + dd_sum;
-                }
-            }
-
-            for iat in 0..nat {
-                let mut vat_sum = 0.0;
-                for jat in 0..nat {
-                    for k in 0..3 {
-                        vat_sum += self.amat_sd[[k, jat, iat]] * dpat[[k, jat]];
-                    }
-                    for m in 0..6 {
-                        vat_sum += self.amat_sq[[m, jat, iat]] * qpat[[m, jat]];
-                    }
-                }
-                potential.vat[[iat, ispin]] += vat_sum;
-            }
-
-            for jat in 0..nat {
-                for m in 0..6 {
-                    let mut sq_sum = 0.0;
-                    for iat in 0..nat {
-                        sq_sum += self.amat_sq[[m, jat, iat]] * charges[iat];
-                    }
-                    potential.vqp[[
-                        crate::coulomb::multipole::FORTRAN_TO_INTERNAL_QPAT_INDEX[m],
-                        jat,
-                        ispin,
-                    ]] += sq_sum;
-                }
-            }
-
-            // Kernel potential terms.
-            for iat in 0..nat {
-                let kd = 2.0 * self.dkernel[iat];
-                potential.vdp[[0, iat, ispin]] += kd * dpat[[0, iat]];
-                potential.vdp[[1, iat, ispin]] += kd * dpat[[1, iat]];
-                potential.vdp[[2, iat, ispin]] += kd * dpat[[2, iat]];
-
-                let kq = 2.0 * self.qkernel[iat];
-                for m in 0..6 {
-                    potential.vqp[[
-                        crate::coulomb::multipole::FORTRAN_TO_INTERNAL_QPAT_INDEX[m],
-                        iat,
-                        ispin,
-                    ]] += kq * MPSCALE_Q[m] * qpat[[m, iat]];
-                }
-            }
+            let mut vdp_spin = potential.vdp.slice_mut(s![.., ..nat, ispin]);
+            let mut vqp_spin = potential.vqp.slice_mut(s![.., ..nat, ispin]);
+            self.accumulate_local_kernel_terms_mapped(
+                dpat,
+                qpat,
+                nat,
+                &mut vdp_spin,
+                &mut vqp_spin,
+                &crate::coulomb::multipole::FORTRAN_TO_INTERNAL_QPAT_INDEX,
+            );
         }
 
         /// tblite-equivalent AES2 derivative contribution.
@@ -1170,6 +1109,7 @@ mod tblite_impl {
 
         /// tblite `wrap_dgemv321(..., trans="T")` keeps the same `(k, jat, iat)`
         /// storage, but the transposed multiply returns an output over `iat`.
+        #[cfg(test)]
         fn contract_sd_trans_with_dipoles(
             &self,
             dpat: &Array2<f64>,
@@ -1233,6 +1173,7 @@ mod tblite_impl {
 
         /// tblite `wrap_dgemv321(..., trans="T")` keeps the same `(m, jat, iat)`
         /// storage, but the transposed multiply returns an output over `iat`.
+        #[cfg(test)]
         fn contract_sq_trans_with_quadrupoles(
             &self,
             qpat: &Array2<f64>,
@@ -1249,6 +1190,179 @@ mod tblite_impl {
                 }
                 out_vat[iat] += alpha * sum;
             }
+        }
+
+        #[inline(always)]
+        fn compute_contractions_kernel_mapped<FVat, SVdp, SVqp>(
+            &self,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+            nat: usize,
+            mut add_vat: FVat,
+            write_vat: bool,
+            mut vdp: Option<&mut ArrayBase<SVdp, Ix2>>,
+            mut vqp: Option<&mut ArrayBase<SVqp, Ix2>>,
+            alpha_sd: f64,
+            alpha_sd_trans: f64,
+            alpha_dd: f64,
+            alpha_sq: f64,
+            alpha_sq_trans: f64,
+            quadrupole_component_map: &[usize; 6],
+        ) where
+            FVat: FnMut(usize, f64),
+            SVdp: DataMut<Elem = f64>,
+            SVqp: DataMut<Elem = f64>,
+        {
+            let do_sd = alpha_sd != 0.0;
+            let do_sd_trans = alpha_sd_trans != 0.0;
+            let do_dd = alpha_dd != 0.0;
+            let do_sq = alpha_sq != 0.0;
+            let do_sq_trans = alpha_sq_trans != 0.0;
+
+            if let Some(ref mut out_vdp) = vdp {
+                if do_sd || do_dd {
+                    for jat in 0..nat {
+                        for k in 0..3 {
+                            let mut sum = 0.0;
+                            for iat in 0..nat {
+                                if do_sd {
+                                    sum += alpha_sd * self.amat_sd[[k, jat, iat]] * charges[iat];
+                                }
+                                if do_dd {
+                                    for l in 0..3 {
+                                        sum += alpha_dd
+                                            * self.amat_dd[[k, jat, l, iat]]
+                                            * dpat[[l, iat]];
+                                    }
+                                }
+                            }
+                            out_vdp[[k, jat]] += sum;
+                        }
+                    }
+                }
+            }
+
+            if write_vat && (do_sd_trans || do_sq_trans) {
+                for iat in 0..nat {
+                    let mut sum = 0.0;
+                    for jat in 0..nat {
+                        if do_sd_trans {
+                            for k in 0..3 {
+                                sum +=
+                                    alpha_sd_trans * self.amat_sd[[k, jat, iat]] * dpat[[k, jat]];
+                            }
+                        }
+                        if do_sq_trans {
+                            for m in 0..6 {
+                                sum +=
+                                    alpha_sq_trans * self.amat_sq[[m, jat, iat]] * qpat[[m, jat]];
+                            }
+                        }
+                    }
+                    add_vat(iat, sum);
+                }
+            }
+
+            if let Some(ref mut out_vqp) = vqp {
+                if do_sq {
+                    for jat in 0..nat {
+                        for m in 0..6 {
+                            let mut sum = 0.0;
+                            for iat in 0..nat {
+                                sum += self.amat_sq[[m, jat, iat]] * charges[iat];
+                            }
+                            out_vqp[[quadrupole_component_map[m], jat]] += alpha_sq * sum;
+                        }
+                    }
+                }
+            }
+        }
+
+        #[inline(always)]
+        fn accumulate_local_kernel_terms_mapped<SVdp, SVqp>(
+            &self,
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+            nat: usize,
+            vdp: &mut ArrayBase<SVdp, Ix2>,
+            vqp: &mut ArrayBase<SVqp, Ix2>,
+            quadrupole_component_map: &[usize; 6],
+        ) where
+            SVdp: DataMut<Elem = f64>,
+            SVqp: DataMut<Elem = f64>,
+        {
+            for iat in 0..nat {
+                let kd = 2.0 * self.dkernel[iat];
+                vdp[[0, iat]] += kd * dpat[[0, iat]];
+                vdp[[1, iat]] += kd * dpat[[1, iat]];
+                vdp[[2, iat]] += kd * dpat[[2, iat]];
+
+                let kq = 2.0 * self.qkernel[iat];
+                for m in 0..6 {
+                    vqp[[quadrupole_component_map[m], iat]] += kq * MPSCALE_Q[m] * qpat[[m, iat]];
+                }
+            }
+        }
+
+        fn compute_contractions_kernel_into_scf_scratch(
+            &self,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+            potential: &mut ScfPotentialScratch,
+            ispin: usize,
+            alpha_sd: f64,
+            alpha_sd_trans: f64,
+            alpha_dd: f64,
+            alpha_sq: f64,
+            alpha_sq_trans: f64,
+        ) -> usize {
+            let nat = charges
+                .len()
+                .min(dpat.ncols())
+                .min(qpat.ncols())
+                .min(potential.vat.nrows())
+                .min(potential.vdp.shape()[1])
+                .min(potential.vqp.shape()[1])
+                .min(self.amat_sd.shape()[1]);
+            if nat == 0
+                || dpat.nrows() < 3
+                || qpat.nrows() < 6
+                || ispin >= potential.vat.ncols()
+                || ispin >= potential.vdp.shape()[2]
+                || ispin >= potential.vqp.shape()[2]
+            {
+                return 0;
+            }
+
+            let vat = &mut potential.vat;
+            let vdp = &mut potential.vdp;
+            let vqp = &mut potential.vqp;
+
+            let mut vat_spin = vat.column_mut(ispin);
+            let mut vdp_spin = vdp.slice_mut(s![.., ..nat, ispin]);
+            let mut vqp_spin = vqp.slice_mut(s![.., ..nat, ispin]);
+            let mut add_vat = |iat: usize, delta: f64| {
+                vat_spin[iat] += delta;
+            };
+            self.compute_contractions_kernel_mapped(
+                charges,
+                dpat,
+                qpat,
+                nat,
+                &mut add_vat,
+                true,
+                Some(&mut vdp_spin),
+                Some(&mut vqp_spin),
+                alpha_sd,
+                alpha_sd_trans,
+                alpha_dd,
+                alpha_sq,
+                alpha_sq_trans,
+                &crate::coulomb::multipole::FORTRAN_TO_INTERNAL_QPAT_INDEX,
+            );
+            nat
         }
 
         /// Core kernel for multipole matrix contractions.
@@ -1302,39 +1416,29 @@ mod tblite_impl {
                 }
             }
 
-            // Contraction 1: amat_sd × charges -> vdp (dipole potential from charges)
-            if alpha_sd != 0.0 {
-                if let Some(ref mut out_vdp) = vdp {
-                    self.contract_sd_with_charges(charges, nat, out_vdp, alpha_sd);
-                }
-            }
-
-            // Contraction 2: amat_sd^T × dpat -> vat (charge potential from dipoles)
-            if alpha_sd_trans != 0.0 {
-                if let Some(ref mut out_vat) = vat {
-                    self.contract_sd_trans_with_dipoles(dpat, nat, out_vat, alpha_sd_trans);
-                }
-            }
-
-            // Contraction 3: amat_dd × dpat -> vdp (dipole potential from dipoles)
-            if alpha_dd != 0.0 {
-                if let Some(ref mut out_vdp) = vdp {
-                    self.contract_dd_with_dipoles(dpat, nat, out_vdp, alpha_dd);
-                }
-            }
-
-            // Contraction 4: amat_sq × charges -> vqp (quadrupole potential from charges)
-            if alpha_sq != 0.0 {
-                if let Some(ref mut out_vqp) = vqp {
-                    self.contract_sq_with_charges(charges, nat, out_vqp, alpha_sq);
-                }
-            }
-
-            // Contraction 5: amat_sq^T × qpat -> vat (charge potential from quadrupoles)
-            if alpha_sq_trans != 0.0 {
-                if let Some(ref mut out_vat) = vat {
-                    self.contract_sq_trans_with_quadrupoles(qpat, nat, out_vat, alpha_sq_trans);
-                }
+            let write_vat = vat.is_some();
+            {
+                let mut add_vat = |iat: usize, delta: f64| {
+                    if let Some(ref mut out_vat) = vat {
+                        out_vat[iat] += delta;
+                    }
+                };
+                self.compute_contractions_kernel_mapped(
+                    charges,
+                    dpat,
+                    qpat,
+                    nat,
+                    &mut add_vat,
+                    write_vat,
+                    vdp.as_deref_mut(),
+                    vqp.as_deref_mut(),
+                    alpha_sd,
+                    alpha_sd_trans,
+                    alpha_dd,
+                    alpha_sq,
+                    alpha_sq_trans,
+                    &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+                );
             }
 
             // Compute energy contributions if outputs were provided
@@ -2502,7 +2606,87 @@ mod tblite_impl {
             for iat in 0..structure.natoms {
                 assert!((potential.vat[[iat, 0]] - vat[iat]).abs() < 1.0e-12);
                 for ic in 0..3 {
-                    assert!((potential.vdp[[ic, iat, 0]] - vdp[[ic, iat]]).abs() < 1.0e-12);
+                    assert!(
+                        (potential.vdp[[ic, iat, 0]] - vdp[[ic, iat]]).abs() < 1.0e-12,
+                        "vdp mismatch ic={} iat={} scratch={} ref={}",
+                        ic,
+                        iat,
+                        potential.vdp[[ic, iat, 0]],
+                        vdp[[ic, iat]]
+                    );
+                }
+                assert!((potential.vqp[[0, iat, 0]] - vqp[[0, iat]]).abs() < 1.0e-12);
+                assert!((potential.vqp[[1, iat, 0]] - vqp[[1, iat]]).abs() < 1.0e-12);
+                assert!((potential.vqp[[2, iat, 0]] - vqp[[3, iat]]).abs() < 1.0e-12);
+                assert!((potential.vqp[[3, iat, 0]] - vqp[[2, iat]]).abs() < 1.0e-12);
+                assert!((potential.vqp[[4, iat, 0]] - vqp[[4, iat]]).abs() < 1.0e-12);
+                assert!((potential.vqp[[5, iat, 0]] - vqp[[5, iat]]).abs() < 1.0e-12);
+            }
+        }
+
+        #[test]
+        fn test_scratch_contractions_kernel_matches_buffered_path() {
+            let structure = Structure::new(
+                vec![Element::Titanium, Element::Oxygen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
+            )
+            .unwrap();
+            let model = Multipole::from_gfn2(&structure, None).unwrap();
+
+            let charges = vec![0.35, -0.27];
+            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                .unwrap();
+            let qpat = Array2::from_shape_vec(
+                (6, 2),
+                vec![
+                    0.09, -0.04, 0.02, 0.03, -0.05, 0.06, -0.01, 0.08, 0.07, -0.02, 0.04, -0.03,
+                ],
+            )
+            .unwrap();
+
+            let mut vat = vec![0.0; structure.natoms];
+            let mut vdp = Array2::zeros((3, structure.natoms));
+            let mut vqp = Array2::zeros((6, structure.natoms));
+            model.compute_contractions_kernel(
+                &charges,
+                &dpat,
+                &qpat,
+                Some(&mut vat),
+                Some(&mut vdp),
+                Some(&mut vqp),
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+            );
+
+            let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
+            let mut potential = ScfPotentialScratch::new(&structure, &basis, 1);
+            model.compute_contractions_kernel_into_scf_scratch(
+                &charges,
+                &dpat,
+                &qpat,
+                &mut potential,
+                0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+            );
+
+            for iat in 0..structure.natoms {
+                assert!((potential.vat[[iat, 0]] - vat[iat]).abs() < 1.0e-12);
+                for ic in 0..3 {
+                    assert!(
+                        (potential.vdp[[ic, iat, 0]] - vdp[[ic, iat]]).abs() < 1.0e-12,
+                        "vdp mismatch ic={} iat={} scratch={} ref={}",
+                        ic,
+                        iat,
+                        potential.vdp[[ic, iat, 0]],
+                        vdp[[ic, iat]]
+                    );
                 }
                 assert!((potential.vqp[[0, iat, 0]] - vqp[[0, iat]]).abs() < 1.0e-12);
                 assert!((potential.vqp[[1, iat, 0]] - vqp[[1, iat]]).abs() < 1.0e-12);

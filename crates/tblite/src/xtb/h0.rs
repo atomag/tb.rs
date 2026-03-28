@@ -18,7 +18,7 @@ use mctc::data::atomic_radius;
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Element, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array4, ArrayView1};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::time::{Duration, Instant};
 
@@ -471,9 +471,100 @@ pub struct HamiltonianAssembly {
 #[derive(Debug, Clone)]
 struct DenseH0Assembly {
     overlap: Array2<Real>,
-    dipole: [Array2<Real>; 3],
-    quadrupole: [Array2<Real>; 6],
+    dipole: Option<[Array2<Real>; 3]>,
+    quadrupole: Option<[Array2<Real>; 6]>,
     hamiltonian: Array2<Real>,
+}
+
+#[derive(Debug)]
+struct SparseIntegralAccumulator {
+    overlap_columns: Vec<Vec<AoShellBlockSpan>>,
+    overlap_seen: HashSet<AoShellBlockSpan>,
+    multipole_blocks: Vec<SparseMultipoleBlock>,
+    multipole_index: HashMap<AoShellBlockSpan, usize>,
+}
+
+impl SparseIntegralAccumulator {
+    fn new(nsh: usize) -> Self {
+        Self {
+            overlap_columns: vec![Vec::new(); nsh],
+            overlap_seen: HashSet::new(),
+            multipole_blocks: Vec::new(),
+            multipole_index: HashMap::new(),
+        }
+    }
+
+    fn reverse_span(span: AoShellBlockSpan) -> AoShellBlockSpan {
+        AoShellBlockSpan {
+            row_shell: span.col_shell,
+            col_shell: span.row_shell,
+            row_start: span.col_start,
+            col_start: span.row_start,
+            nrows: span.ncols,
+            ncols: span.nrows,
+        }
+    }
+
+    fn ensure_block(&mut self, span: AoShellBlockSpan) -> usize {
+        if let Some(&idx) = self.multipole_index.get(&span) {
+            return idx;
+        }
+
+        let idx = self.multipole_blocks.len();
+        let reverse_span = Self::reverse_span(span);
+        let mut block = SparseMultipoleBlock::zeroed(span);
+        if reverse_span == span {
+            block.reverse_block = Some(idx);
+        } else if let Some(&reverse_idx) = self.multipole_index.get(&reverse_span) {
+            block.reverse_block = Some(reverse_idx);
+            self.multipole_blocks[reverse_idx].reverse_block = Some(idx);
+        }
+        self.multipole_blocks.push(block);
+        self.multipole_index.insert(span, idx);
+        idx
+    }
+
+    fn add_multipole_entry(
+        &mut self,
+        span: AoShellBlockSpan,
+        row_offset: usize,
+        col_offset: usize,
+        dipole_values: [Real; 3],
+        quadrupole_values: [Real; 6],
+    ) {
+        let any_nonzero = dipole_values.iter().any(|&value| value != 0.0)
+            || quadrupole_values.iter().any(|&value| value != 0.0);
+        if !any_nonzero {
+            return;
+        }
+
+        let block_idx = self.ensure_block(span);
+        let block = &mut self.multipole_blocks[block_idx];
+        for (component, value) in dipole_values.into_iter().enumerate() {
+            block.add_dipole_value(component, row_offset, col_offset, value);
+        }
+        for (component, value) in quadrupole_values.into_iter().enumerate() {
+            block.add_quadrupole_value(component, row_offset, col_offset, value);
+        }
+    }
+
+    fn record_overlap_span(&mut self, span: AoShellBlockSpan) {
+        if self.overlap_seen.insert(span) {
+            self.overlap_columns[span.col_shell].push(span);
+        }
+    }
+
+    fn into_integrals(self, overlap: Array2<Real>, nsh: usize) -> HamiltonianIntegrals {
+        let multipole_shells = build_multipole_shell_index(nsh, &self.multipole_blocks);
+        let multipole_fock_shells = build_multipole_fock_index(nsh, &self.multipole_blocks);
+        HamiltonianIntegrals {
+            overlap,
+            overlap_shells: ShellColumnIndex::from_columns(self.overlap_columns),
+            multipole_blocks: self.multipole_blocks,
+            multipole_shells,
+            multipole_fock_shells,
+        }
+    }
 }
 
 /// Core Hamiltonian containing TB parameters
@@ -1322,6 +1413,7 @@ impl CoreHamiltonian {
         structure: &Structure,
         basis: &BasisSet,
         shell_selfenergy: Option<&[Real]>,
+        mut sparse_accumulator: Option<&mut SparseIntegralAccumulator>,
         symmetrize_hamiltonian: bool,
         mut timing: Option<&mut H0ForwardTimingSummary>,
     ) -> Result<DenseH0Assembly> {
@@ -1337,9 +1429,12 @@ impl CoreHamiltonian {
 
         let nao = basis.nao();
         let mut overlap = Array2::zeros((nao, nao));
-        let mut dipole = std::array::from_fn(|_| Array2::zeros((nao, nao)));
-        let mut quadrupole = std::array::from_fn(|_| Array2::zeros((nao, nao)));
-        let mut hamiltonian = Array2::zeros((nao, nao));
+        let collect_dense_multipoles = sparse_accumulator.is_none();
+        let mut dipole =
+            collect_dense_multipoles.then(|| std::array::from_fn(|_| Array2::zeros((nao, nao))));
+        let mut quadrupole =
+            collect_dense_multipoles.then(|| std::array::from_fn(|_| Array2::zeros((nao, nao))));
+        let mut hamiltonian: Array2<Real> = Array2::zeros((nao, nao));
 
         let cutoff = basis.realspace_cutoff(None);
         let translations_started = timing.as_ref().map(|_| Instant::now());
@@ -1423,6 +1518,8 @@ impl CoreHamiltonian {
                     for local_jsh in 0..nsh_j {
                         let jsh = js + local_jsh;
                         let iao_j = basis.iao_sh[jsh];
+                        let nao_i = basis.nao_sh[ish];
+                        let nao_j = basis.nao_sh[jsh];
                         let se_j = shell_selfenergy
                             .map(|se| se[jsh])
                             .unwrap_or_else(|| self.get_selfenergy(type_j, local_jsh));
@@ -1444,6 +1541,18 @@ impl CoreHamiltonian {
                             continue;
                         }
 
+                        let span = AoShellBlockSpan {
+                            row_shell: jsh,
+                            col_shell: ish,
+                            row_start: iao_j,
+                            col_start: iao_i,
+                            nrows: nao_j,
+                            ncols: nao_i,
+                        };
+                        let reverse_span = SparseIntegralAccumulator::reverse_span(span);
+                        let mut overlap_nonzero = false;
+                        let mut reverse_overlap_nonzero = false;
+
                         multipole_cgto_into(
                             cgto_j,
                             cgto_i,
@@ -1464,40 +1573,64 @@ impl CoreHamiltonian {
                                 let s = s_block[[nu, mu]];
                                 overlap[[row, col]] += s;
                                 hamiltonian[[row, col]] += hij * s;
-                                for k in 0..3 {
-                                    dipole[k][[row, col]] += d_block[k][[nu, mu]];
-                                }
-                                for k in 0..6 {
-                                    quadrupole[k][[row, col]] += q_block[k][[nu, mu]];
+                                overlap_nonzero |= s != 0.0;
+
+                                let d_values = [
+                                    d_block[0][[nu, mu]],
+                                    d_block[1][[nu, mu]],
+                                    d_block[2][[nu, mu]],
+                                ];
+                                let q_values = [
+                                    q_block[0][[nu, mu]],
+                                    q_block[1][[nu, mu]],
+                                    q_block[2][[nu, mu]],
+                                    q_block[3][[nu, mu]],
+                                    q_block[4][[nu, mu]],
+                                    q_block[5][[nu, mu]],
+                                ];
+
+                                if let (Some(dipole), Some(quadrupole)) =
+                                    (dipole.as_mut(), quadrupole.as_mut())
+                                {
+                                    for k in 0..3 {
+                                        dipole[k][[row, col]] += d_values[k];
+                                    }
+                                    for k in 0..6 {
+                                        quadrupole[k][[row, col]] += q_values[k];
+                                    }
+                                } else if let Some(acc) = sparse_accumulator.as_deref_mut() {
+                                    acc.add_multipole_entry(span, nu, mu, d_values, q_values);
                                 }
 
                                 if iat != jat {
-                                    let (dj, qj) = shift_operator_values(
-                                        &vec,
-                                        s,
-                                        &[
-                                            d_block[0][[nu, mu]],
-                                            d_block[1][[nu, mu]],
-                                            d_block[2][[nu, mu]],
-                                        ],
-                                        &[
-                                            q_block[0][[nu, mu]],
-                                            q_block[1][[nu, mu]],
-                                            q_block[2][[nu, mu]],
-                                            q_block[3][[nu, mu]],
-                                            q_block[4][[nu, mu]],
-                                            q_block[5][[nu, mu]],
-                                        ],
-                                    );
+                                    let (dj, qj) =
+                                        shift_operator_values(&vec, s, &d_values, &q_values);
                                     overlap[[col, row]] += s;
                                     hamiltonian[[col, row]] += hij * s;
-                                    for k in 0..3 {
-                                        dipole[k][[col, row]] += dj[k];
-                                    }
-                                    for k in 0..6 {
-                                        quadrupole[k][[col, row]] += qj[k];
+                                    reverse_overlap_nonzero |= s != 0.0;
+
+                                    if let (Some(dipole), Some(quadrupole)) =
+                                        (dipole.as_mut(), quadrupole.as_mut())
+                                    {
+                                        for k in 0..3 {
+                                            dipole[k][[col, row]] += dj[k];
+                                        }
+                                        for k in 0..6 {
+                                            quadrupole[k][[col, row]] += qj[k];
+                                        }
+                                    } else if let Some(acc) = sparse_accumulator.as_deref_mut() {
+                                        acc.add_multipole_entry(reverse_span, mu, nu, dj, qj);
                                     }
                                 }
+                            }
+                        }
+
+                        if let Some(acc) = sparse_accumulator.as_deref_mut() {
+                            if overlap_nonzero {
+                                acc.record_overlap_span(span);
+                            }
+                            if reverse_overlap_nonzero {
+                                acc.record_overlap_span(reverse_span);
                             }
                         }
                     }
@@ -1532,9 +1665,14 @@ impl CoreHamiltonian {
                         ))
                     })?;
 
-                for local_jsh in 0..nsh_i {
+                for local_jsh in 0..=local_ish {
+                    if let Some(stats) = timing.as_deref_mut() {
+                        stats.dense_onsite_shell_pairs += 1;
+                    }
                     let jsh = is + local_jsh;
                     let iao_j = basis.iao_sh[jsh];
+                    let nao_i = basis.nao_sh[ish];
+                    let nao_j = basis.nao_sh[jsh];
                     let se_j = shell_selfenergy
                         .map(|se| se[jsh])
                         .unwrap_or_else(|| self.get_selfenergy(type_i, local_jsh));
@@ -1553,6 +1691,18 @@ impl CoreHamiltonian {
                     if hij == 0.0 {
                         continue;
                     }
+
+                    let span = AoShellBlockSpan {
+                        row_shell: jsh,
+                        col_shell: ish,
+                        row_start: iao_j,
+                        col_start: iao_i,
+                        nrows: nao_j,
+                        ncols: nao_i,
+                    };
+                    let reverse_span = SparseIntegralAccumulator::reverse_span(span);
+                    let mut overlap_nonzero = false;
+                    let mut reverse_overlap_nonzero = false;
 
                     multipole_cgto_into(
                         cgto_j,
@@ -1573,12 +1723,68 @@ impl CoreHamiltonian {
                             let s = s_block[[nu, mu]];
                             overlap[[row, col]] += s;
                             hamiltonian[[row, col]] += hij * s;
-                            for k in 0..3 {
-                                dipole[k][[row, col]] += d_block[k][[nu, mu]];
+                            overlap_nonzero |= s != 0.0;
+
+                            let d_values = [
+                                d_block[0][[nu, mu]],
+                                d_block[1][[nu, mu]],
+                                d_block[2][[nu, mu]],
+                            ];
+                            let q_values = [
+                                q_block[0][[nu, mu]],
+                                q_block[1][[nu, mu]],
+                                q_block[2][[nu, mu]],
+                                q_block[3][[nu, mu]],
+                                q_block[4][[nu, mu]],
+                                q_block[5][[nu, mu]],
+                            ];
+
+                            if let (Some(dipole), Some(quadrupole)) =
+                                (dipole.as_mut(), quadrupole.as_mut())
+                            {
+                                for k in 0..3 {
+                                    dipole[k][[row, col]] += d_values[k];
+                                }
+                                for k in 0..6 {
+                                    quadrupole[k][[row, col]] += q_values[k];
+                                }
+                            } else if let Some(acc) = sparse_accumulator.as_deref_mut() {
+                                acc.add_multipole_entry(span, nu, mu, d_values, q_values);
                             }
-                            for k in 0..6 {
-                                quadrupole[k][[row, col]] += q_block[k][[nu, mu]];
+
+                            if local_ish != local_jsh {
+                                overlap[[col, row]] += s;
+                                hamiltonian[[col, row]] += hij * s;
+                                reverse_overlap_nonzero |= s != 0.0;
+
+                                if let (Some(dipole), Some(quadrupole)) =
+                                    (dipole.as_mut(), quadrupole.as_mut())
+                                {
+                                    for k in 0..3 {
+                                        dipole[k][[col, row]] += d_values[k];
+                                    }
+                                    for k in 0..6 {
+                                        quadrupole[k][[col, row]] += q_values[k];
+                                    }
+                                } else if let Some(acc) = sparse_accumulator.as_deref_mut() {
+                                    acc.add_multipole_entry(
+                                        reverse_span,
+                                        mu,
+                                        nu,
+                                        d_values,
+                                        q_values,
+                                    );
+                                }
                             }
+                        }
+                    }
+
+                    if let Some(acc) = sparse_accumulator.as_deref_mut() {
+                        if overlap_nonzero {
+                            acc.record_overlap_span(span);
+                        }
+                        if reverse_overlap_nonzero {
+                            acc.record_overlap_span(reverse_span);
                         }
                     }
                 }
@@ -1591,7 +1797,18 @@ impl CoreHamiltonian {
 
         if symmetrize_hamiltonian {
             let sym_started = timing.as_ref().map(|_| Instant::now());
-            hamiltonian = (&hamiltonian + &hamiltonian.t()) * 0.5;
+            #[cfg(debug_assertions)]
+            {
+                let mut asym: Real = 0.0;
+                for (x, y) in hamiltonian.iter().zip(hamiltonian.t().iter()) {
+                    let diff: Real = (x - y).abs();
+                    asym = asym.max(diff);
+                }
+                debug_assert!(
+                    asym < 1.0e-12,
+                    "forward dense H0 lost symmetry before finalize: {asym:.3e}"
+                );
+            }
             if let (Some(stats), Some(started)) = (timing.as_deref_mut(), sym_started) {
                 stats.symmetrize_time += started.elapsed();
             }
@@ -1611,7 +1828,7 @@ impl CoreHamiltonian {
         basis: &BasisSet,
         shell_selfenergy: Option<&[Real]>,
     ) -> Result<DenseH0Assembly> {
-        self.build_h0_dense_reference_impl(structure, basis, shell_selfenergy, true, None)
+        self.build_h0_dense_reference_impl(structure, basis, shell_selfenergy, None, true, None)
     }
 
     fn build_h0_dense_reference_without_symmetrize(
@@ -1620,7 +1837,7 @@ impl CoreHamiltonian {
         basis: &BasisSet,
         shell_selfenergy: Option<&[Real]>,
     ) -> Result<DenseH0Assembly> {
-        self.build_h0_dense_reference_impl(structure, basis, shell_selfenergy, false, None)
+        self.build_h0_dense_reference_impl(structure, basis, shell_selfenergy, None, false, None)
     }
 
     pub(crate) fn build_integrals_and_hamiltonian_fused(
@@ -1631,21 +1848,22 @@ impl CoreHamiltonian {
     ) -> Result<(HamiltonianIntegrals, Array2<Real>)> {
         let mut timing = H0ForwardTimingSummary::from_env();
         let total_started = timing.as_ref().map(|_| Instant::now());
+        let mut sparse_accumulator = SparseIntegralAccumulator::new(basis.nsh);
         let dense = self.build_h0_dense_reference_impl(
             structure,
             basis,
             shell_selfenergy,
+            Some(&mut sparse_accumulator),
             true,
             timing.as_mut(),
         )?;
         let DenseH0Assembly {
             overlap,
-            dipole,
-            quadrupole,
             hamiltonian,
+            ..
         } = dense;
         let sparse_started = timing.as_ref().map(|_| Instant::now());
-        let integrals = HamiltonianIntegrals::from_dense(basis, overlap, dipole, quadrupole);
+        let integrals = sparse_accumulator.into_integrals(overlap, basis.nsh);
         if let (Some(stats), Some(started)) = (timing.as_mut(), sparse_started) {
             stats.sparse_materialization_time += started.elapsed();
         }
@@ -1937,10 +2155,8 @@ impl CoreHamiltonian {
                         }
                         let shpolyj = 1.0 + meta_j.shpoly * rr;
                         let shpoly = shpolyi * shpolyj;
-                        let dshpoly = (shpolyi * meta_j.shpoly + shpolyj * meta_i.shpoly)
-                            * 0.5
-                            * rr
-                            / r2;
+                        let dshpoly =
+                            (shpolyi * meta_j.shpoly + shpolyj * meta_i.shpoly) * 0.5 * rr / r2;
                         let dsv_scale = if shpoly.abs() > 1.0e-16 {
                             dshpoly / shpoly
                         } else {
@@ -2122,6 +2338,7 @@ struct H0ForwardTimingSummary {
     adjacency_time: Duration,
     dense_offsite_time: Duration,
     dense_onsite_time: Duration,
+    dense_onsite_shell_pairs: usize,
     sparse_materialization_time: Duration,
     symmetrize_time: Duration,
 }
@@ -2151,6 +2368,10 @@ impl H0ForwardTimingSummary {
         eprintln!(
             "DBG_H0_FORWARD_BUCKET name=dense_onsite total_ms={:.3}",
             1_000.0 * self.dense_onsite_time.as_secs_f64()
+        );
+        eprintln!(
+            "DBG_H0_FORWARD_COUNTER name=dense_onsite_shell_pairs total={}",
+            self.dense_onsite_shell_pairs
         );
         eprintln!(
             "DBG_H0_FORWARD_BUCKET name=sparse_materialization total_ms={:.3}",
@@ -2486,8 +2707,7 @@ fn accumulate_shell_pair_rhf(
                     + kernel.dqtmpj[dir][3][ij] * vqp_j[3]
                     + kernel.dqtmpj[dir][4][ij] * vqp_j[4]
                     + kernel.dqtmpj[dir][5][ij] * vqp_j[5];
-                d_g[dir] += val * kernel.dstmp[dir][ij]
-                    + 2.0 * hpij * kernel.stmp[ij] * dsv[dir]
+                d_g[dir] += val * kernel.dstmp[dir][ij] + 2.0 * hpij * kernel.stmp[ij] * dsv[dir]
                     - pij * dd_i
                     - pij * dd_j
                     - pij * dq_i
@@ -2564,8 +2784,7 @@ fn accumulate_shell_pair_uhf(
                     + kernel.dqtmpj[dir][3][ij] * vqp_j[3]
                     + kernel.dqtmpj[dir][4][ij] * vqp_j[4]
                     + kernel.dqtmpj[dir][5][ij] * vqp_j[5];
-                d_g[dir] += val * kernel.dstmp[dir][ij]
-                    + 2.0 * hpij * kernel.stmp[ij] * dsv[dir]
+                d_g[dir] += val * kernel.dstmp[dir][ij] + 2.0 * hpij * kernel.stmp[ij] * dsv[dir]
                     - pij_charge * dd_i
                     - pij_charge * dd_j
                     - pij_charge * dq_i
@@ -2836,7 +3055,7 @@ impl HamiltonianSpec for CoreHamiltonian {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scf::iterator::build_integral_bundle_for_structure;
+    use crate::scf::geometry::build_integral_bundle_for_structure;
     use crate::scf::potential::Potential;
     use crate::xtb::gfn2::Gfn2Parameters;
     use mctc::data::atomic_radius;
@@ -3404,11 +3623,19 @@ mod tests {
         let dense = h0
             .build_h0_dense_reference(&structure, &basis, None)
             .unwrap();
+        let dense_dipole = dense
+            .dipole
+            .clone()
+            .expect("dense reference path must include dipole matrices");
+        let dense_quadrupole = dense
+            .quadrupole
+            .clone()
+            .expect("dense reference path must include quadrupole matrices");
         let integrals_from_dense = HamiltonianIntegrals::from_dense(
             &basis,
             dense.overlap.clone(),
-            dense.dipole.clone(),
-            dense.quadrupole.clone(),
+            dense_dipole,
+            dense_quadrupole,
         );
         let (fused_integrals, fused_h0) = h0
             .build_integrals_and_hamiltonian_fused(&structure, &basis, None)
@@ -3438,6 +3665,53 @@ mod tests {
     }
 
     #[test]
+    fn test_fused_accumulator_preserves_diagonal_reverse_links_like_from_dense() {
+        let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+
+        let dense = h0
+            .build_h0_dense_reference(&structure, &basis, None)
+            .unwrap();
+        let dense_dipole = dense
+            .dipole
+            .clone()
+            .expect("dense reference path must include dipole matrices");
+        let dense_quadrupole = dense
+            .quadrupole
+            .clone()
+            .expect("dense reference path must include quadrupole matrices");
+        let from_dense =
+            HamiltonianIntegrals::from_dense(&basis, dense.overlap, dense_dipole, dense_quadrupole);
+        let (fused, _) = h0
+            .build_integrals_and_hamiltonian_fused(&structure, &basis, None)
+            .unwrap();
+
+        let from_dense_diag_without_reverse = from_dense
+            .multipole_blocks
+            .iter()
+            .filter(|block| {
+                block.span.row_shell == block.span.col_shell && block.reverse_block.is_none()
+            })
+            .count();
+        let fused_diag_without_reverse = fused
+            .multipole_blocks
+            .iter()
+            .filter(|block| {
+                block.span.row_shell == block.span.col_shell && block.reverse_block.is_none()
+            })
+            .count();
+
+        assert_eq!(
+            fused_diag_without_reverse, from_dense_diag_without_reverse,
+            "fused accumulator diagonal reverse-link count drifted: fused={} from_dense={}",
+            fused_diag_without_reverse, from_dense_diag_without_reverse
+        );
+    }
+
+    #[test]
     fn test_direct_forward_h0_assembly_is_already_symmetric() {
         let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         path.push("../../tests/parity_systems/TiO2_rutile.poscar");
@@ -3454,7 +3728,70 @@ mod tests {
             .zip(dense.hamiltonian.t().iter())
             .map(|(x, y)| (x - y).abs())
             .fold(0.0, Real::max);
-        assert!(asym < 1.0e-12, "unexpected forward H0 asymmetry: {asym:.3e}");
+        assert!(
+            asym < 1.0e-12,
+            "unexpected forward H0 asymmetry: {asym:.3e}"
+        );
+    }
+
+    #[test]
+    fn test_dense_reference_symmetrize_is_numerical_noop() {
+        let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+
+        let with_sym = h0
+            .build_h0_dense_reference(&structure, &basis, None)
+            .unwrap();
+        let without_sym = h0
+            .build_h0_dense_reference_without_symmetrize(&structure, &basis, None)
+            .unwrap();
+        let max_diff = with_sym
+            .hamiltonian
+            .iter()
+            .zip(without_sym.hamiltonian.iter())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, Real::max);
+
+        assert!(
+            max_diff < 1.0e-14,
+            "post-pass symmetrization changed dense H0 by {max_diff:.3e}"
+        );
+    }
+
+    #[test]
+    fn test_dense_reference_onsite_traverses_unique_shell_pairs() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.96, 0.0, 0.0),
+                Point3::new(-0.24, 0.93, 0.0),
+            ],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+
+        assert!(
+            basis.nsh_at.iter().any(|&nsh| nsh > 1),
+            "test structure must include at least one atom with multiple shells"
+        );
+
+        let mut timing = H0ForwardTimingSummary::default();
+        h0.build_h0_dense_reference_impl(&structure, &basis, None, None, false, Some(&mut timing))
+            .unwrap();
+
+        let expected_unique_pairs: usize =
+            basis.nsh_at.iter().map(|&nsh| nsh * (nsh + 1) / 2).sum();
+
+        assert_eq!(
+            timing.dense_onsite_shell_pairs, expected_unique_pairs,
+            "onsite shell traversal should use per-atom triangular pairs; nsh_at={:?}",
+            basis.nsh_at
+        );
     }
 
     #[test]

@@ -36,10 +36,6 @@ cubecl-runtime-cuda = ["dep:cubecl-cuda", "algebra/cubecl-runtime-cuda"]
 cubecl-runtime-wgpu = ["dep:cubecl-wgpu", "algebra/cubecl-runtime-wgpu"]
 accelerate-eigensolver = ["algebra/accelerate-eigensolver"]
 
-[[example]]
-name = "simple_calc"
-path = "examples/simple_calc.rs"
-
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
 

@@ -7,6 +7,7 @@ use mctc::io::{Lattice, Structure};
 use ndarray::Array2;
 use std::array::from_fn;
 
+use crate::adjlist::AdjacencyList;
 use crate::basis::r#type::BasisSet;
 use crate::basis::r#type::Cgto;
 use crate::integral::dipole::{Basis as DipoleBasis, DipoleIntegrals};
@@ -557,8 +558,19 @@ pub fn compute_multipole_fused(
     };
 
     let cutoff = basis.realspace_cutoff(None);
-    let cutoff2 = cutoff * cutoff;
     let intcut = basis.intcut;
+    let mut translations_arr = Array2::zeros((3, translations.len().max(1)));
+    for (itr, tr) in translations.iter().enumerate() {
+        translations_arr[[0, itr]] = tr[0];
+        translations_arr[[1, itr]] = tr[1];
+        translations_arr[[2, itr]] = tr[2];
+    }
+    let adjacency = AdjacencyList::from_structure_with_cartesian_translations(
+        structure,
+        &translations_arr,
+        cutoff,
+        false,
+    );
 
     // Allocate workspace for CGTO computation
     let mut workspace = MultipoleCgtoWorkspace::default();
@@ -576,77 +588,152 @@ pub fn compute_multipole_fused(
     // Fortran: stmp(msao(maxl)**2), dtmp(3, msao(maxl)**2), qtmp(6, msao(maxl)**2)
     let _max_nao_sq = MSAO[maxl] * MSAO[maxl];
 
-    // Main loop structure matching Fortran exactly:
-    // do iat = 1, mol%nat
-    //   do jat = 1, mol%nat
-    //     do itr = 1, size(trans, 2)
-    //       do ish = 1, bas%nsh_id(izp)
-    //         do jsh = 1, bas%nsh_id(jzp)
-    //           call multipole_cgto(...)
+    // Canonical half-pair traversal:
+    // - offsite shell pairs from adjacency + mirrored matrix fill for i != j
+    // - onsite (r = 0) shell-pair triangle with mirrored fill
     let ntypes = basis.nsh_id.len();
-
-    for iat in 0..structure.natoms {
-        let _izp = structure.elements[iat].atomic_number() as usize;
+    let nat = structure.natoms;
+    for iat in 0..nat {
         let is = basis.ish_at[iat];
         let nsh_i = basis.nsh_at[iat];
         let pos_i = structure.positions[iat];
+        let start = adjacency.inl()[iat];
+        let end = adjacency.inl()[iat + 1];
 
-        for jat in 0..structure.natoms {
-            let _jzp = structure.elements[jat].atomic_number() as usize;
+        for idx in start..end {
+            let jat = adjacency.nlat()[idx];
+            let itr = adjacency.nltr()[idx];
             let js = basis.ish_at[jat];
             let nsh_j = basis.nsh_at[jat];
             let pos_j = structure.positions[jat];
+            let vec = [
+                pos_i[0] - pos_j[0] - translations_arr[[0, itr]],
+                pos_i[1] - pos_j[1] - translations_arr[[1, itr]],
+                pos_i[2] - pos_j[2] - translations_arr[[2, itr]],
+            ];
+            let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+            if r2 <= Real::EPSILON {
+                continue;
+            }
 
-            for trans in &translations {
-                let vec = [
-                    pos_i[0] - pos_j[0] - trans[0],
-                    pos_i[1] - pos_j[1] - trans[1],
-                    pos_i[2] - pos_j[2] - trans[2],
-                ];
-                let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+            for ish in 0..nsh_i {
+                let i_shell = is + ish;
+                let i_type = basis.sh2type[i_shell];
+                let ii = basis.iao_sh[i_shell];
+                let cgto_i = basis
+                    .cgtos
+                    .get(ish * ntypes + i_type)
+                    .and_then(|shell| shell.first())
+                    .expect("basis internal CGTO missing");
 
-                if r2 > cutoff2 {
-                    continue;
-                }
-
-                for ish in 0..nsh_i {
-                    let i_shell = is + ish;
-                    let i_type = basis.sh2type[i_shell];
-                    let ii = basis.iao_sh[i_shell];
-                    let cgto_i = basis
+                for jsh in 0..nsh_j {
+                    let j_shell = js + jsh;
+                    let j_type = basis.sh2type[j_shell];
+                    let jj = basis.iao_sh[j_shell];
+                    let cgto_j = basis
                         .cgtos
-                        .get(ish * ntypes + i_type)
+                        .get(jsh * ntypes + j_type)
                         .and_then(|shell| shell.first())
                         .expect("basis internal CGTO missing");
 
-                    for jsh in 0..nsh_j {
-                        let j_shell = js + jsh;
-                        let j_type = basis.sh2type[j_shell];
-                        let jj = basis.iao_sh[j_shell];
-                        let cgto_j = basis
-                            .cgtos
-                            .get(jsh * ntypes + j_type)
-                            .and_then(|shell| shell.first())
-                            .expect("basis internal CGTO missing");
+                    multipole_cgto_into(cgto_j, cgto_i, r2, &vec, intcut, &mut workspace);
+                    let s_block = &workspace.overlap;
+                    let d_block = &workspace.dipole;
+                    let q_block = &workspace.quadrupole;
+                    let (nao_j, nao_i) = s_block.dim();
+                    for iao in 0..nao_i {
+                        for jao in 0..nao_j {
+                            let row = jj + jao;
+                            let col = ii + iao;
+                            let s = s_block[[jao, iao]];
+                            overlap[[row, col]] += s;
+                            for dim in 0..3 {
+                                dipole[dim][[row, col]] += d_block[dim][[jao, iao]];
+                            }
+                            for dim in 0..6 {
+                                quadrupole[dim][[row, col]] += q_block[dim][[jao, iao]];
+                            }
 
-                        // Compute all multipole integrals for this CGTO pair
-                        multipole_cgto_into(cgto_j, cgto_i, r2, &vec, intcut, &mut workspace);
-
-                        let nao_i = MSAO[cgto_i.angular];
-                        let nao_j = MSAO[cgto_j.angular];
-
-                        // Accumulate into output matrices (following Fortran's !$omp simd pattern)
-                        for iao in 0..nao_i {
-                            for jao in 0..nao_j {
-                                overlap[[jj + jao, ii + iao]] += workspace.overlap[[jao, iao]];
+                            if iat != jat {
+                                let di = [
+                                    d_block[0][[jao, iao]],
+                                    d_block[1][[jao, iao]],
+                                    d_block[2][[jao, iao]],
+                                ];
+                                let qi = [
+                                    q_block[0][[jao, iao]],
+                                    q_block[1][[jao, iao]],
+                                    q_block[2][[jao, iao]],
+                                    q_block[3][[jao, iao]],
+                                    q_block[4][[jao, iao]],
+                                    q_block[5][[jao, iao]],
+                                ];
+                                let (dj, qj) = shift_operator_values(&vec, s, &di, &qi);
+                                overlap[[col, row]] += s;
                                 for dim in 0..3 {
-                                    dipole[dim][[jj + jao, ii + iao]] +=
-                                        workspace.dipole[dim][[jao, iao]];
+                                    dipole[dim][[col, row]] += dj[dim];
                                 }
                                 for dim in 0..6 {
-                                    quadrupole[dim][[jj + jao, ii + iao]] +=
-                                        workspace.quadrupole[dim][[jao, iao]];
+                                    quadrupole[dim][[col, row]] += qj[dim];
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Onsite zero-vector pass.
+    let vec0 = [0.0, 0.0, 0.0];
+    for iat in 0..nat {
+        let is = basis.ish_at[iat];
+        let nsh_i = basis.nsh_at[iat];
+        for local_ish in 0..nsh_i {
+            let ish = is + local_ish;
+            let i_type = basis.sh2type[ish];
+            let ii = basis.iao_sh[ish];
+            let cgto_i = basis
+                .cgtos
+                .get(local_ish * ntypes + i_type)
+                .and_then(|shell| shell.first())
+                .expect("basis internal CGTO missing");
+
+            for local_jsh in 0..=local_ish {
+                let jsh = is + local_jsh;
+                let j_type = basis.sh2type[jsh];
+                let jj = basis.iao_sh[jsh];
+                let cgto_j = basis
+                    .cgtos
+                    .get(local_jsh * ntypes + j_type)
+                    .and_then(|shell| shell.first())
+                    .expect("basis internal CGTO missing");
+
+                multipole_cgto_into(cgto_j, cgto_i, 0.0, &vec0, intcut, &mut workspace);
+                let s_block = &workspace.overlap;
+                let d_block = &workspace.dipole;
+                let q_block = &workspace.quadrupole;
+                let (nao_j, nao_i) = s_block.dim();
+                for iao in 0..nao_i {
+                    for jao in 0..nao_j {
+                        let row = jj + jao;
+                        let col = ii + iao;
+                        let s = s_block[[jao, iao]];
+                        overlap[[row, col]] += s;
+                        for dim in 0..3 {
+                            dipole[dim][[row, col]] += d_block[dim][[jao, iao]];
+                        }
+                        for dim in 0..6 {
+                            quadrupole[dim][[row, col]] += q_block[dim][[jao, iao]];
+                        }
+
+                        if local_ish != local_jsh {
+                            overlap[[col, row]] += s;
+                            for dim in 0..3 {
+                                dipole[dim][[col, row]] += d_block[dim][[jao, iao]];
+                            }
+                            for dim in 0..6 {
+                                quadrupole[dim][[col, row]] += q_block[dim][[jao, iao]];
                             }
                         }
                     }
@@ -660,6 +747,35 @@ pub fn compute_multipole_fused(
         dipole,
         quadrupole,
     })
+}
+
+fn shift_operator_values(
+    vec: &[Real; 3],
+    s: Real,
+    di: &[Real; 3],
+    qi: &[Real; 6],
+) -> ([Real; 3], [Real; 6]) {
+    let dj = [di[0] + vec[0] * s, di[1] + vec[1] * s, di[2] + vec[2] * s];
+
+    let qxx = 2.0 * vec[0] * di[0] + vec[0] * vec[0] * s;
+    let qyy = 2.0 * vec[1] * di[1] + vec[1] * vec[1] * s;
+    let qzz = 2.0 * vec[2] * di[2] + vec[2] * vec[2] * s;
+    let qxy = vec[0] * di[1] + vec[1] * di[0] + vec[0] * vec[1] * s;
+    let qxz = vec[0] * di[2] + vec[2] * di[0] + vec[0] * vec[2] * s;
+    let qyz = vec[1] * di[2] + vec[2] * di[1] + vec[1] * vec[2] * s;
+    let tr = 0.5 * (qxx + qyy + qzz);
+
+    // Internal order: [xx, xy, xz, yy, yz, zz].
+    let qj = [
+        qi[0] + 1.5 * qxx - tr,
+        qi[1] + 1.5 * qxy,
+        qi[2] + 1.5 * qxz,
+        qi[3] + 1.5 * qyy - tr,
+        qi[4] + 1.5 * qyz,
+        qi[5] + 1.5 * qzz - tr,
+    ];
+
+    (dj, qj)
 }
 
 /// Compute all multipole integrals

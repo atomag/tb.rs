@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import statistics
@@ -164,7 +165,7 @@ def parse_json(path: Path) -> dict[str, object]:
 
 def max_abs_delta(lhs: list[float], rhs: list[float]) -> float:
     if len(lhs) != len(rhs):
-        raise RuntimeError(f"shape mismatch: {len(lhs)} != {len(rhs)}")
+        return math.nan
     if not lhs:
         return 0.0
     return max(abs(a - b) for a, b in zip(lhs, rhs))
@@ -330,6 +331,14 @@ def main() -> int:
                     rss_ratio=fmt_float(rss_ratio, 3),
                 )
             )
+            if math.isnan(gradient_delta):
+                notes.append(
+                    f"- `{label}` gradient shape mismatch: Rust={len(rust_grad)} Fortran={len(fortran_grad)}"
+                )
+            if math.isnan(stress_delta):
+                notes.append(
+                    f"- `{label}` stress shape mismatch: Rust={len(rust_stress)} Fortran={len(fortran_stress)}"
+                )
 
     report_lines = [
         "# CLI Parity + Perf Matrix (`ctb run` vs `tblite run`)",

@@ -2,6 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/coulomb/*.f90
 
+pub mod ceh_coulomb;
 pub mod charge;
 pub mod ctype;
 pub mod effective;
@@ -10,6 +11,7 @@ pub mod multipole;
 pub mod shell;
 pub mod thirdorder;
 
+pub use ceh_coulomb::CehCoulomb;
 pub use charge::ChargeCoulomb;
 pub use ctype::CoulombType;
 pub use effective::EffectiveCoulomb;

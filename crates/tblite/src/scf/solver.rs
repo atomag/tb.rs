@@ -187,7 +187,16 @@ pub fn check_generalized_residual(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::basis::BasisSet;
+    use crate::lapack::{solve_generalized_eigenvalue_sygvd, solve_generalized_eigenvalue_sygvr};
+    use crate::scf::fock::build_fock_matrix;
+    use crate::scf::geometry::build_scf_geometry_cache;
+    use crate::scf::guess::{initial_guess_sad, reference_electron_count};
+    use crate::scf::spin::validate_spin_occupation_model;
+    use crate::xtb::h0::CoreHamiltonian;
+    use mctc::io::{read_structure, CoordinateUnit};
     use ndarray::array;
+    use std::path::PathBuf;
 
     #[test]
     fn test_solve_generalized_eigenvalue() {
@@ -242,5 +251,80 @@ mod tests {
 
         let ortho = check_orthonormality(&coeffs, &s);
         assert!(ortho < 1e-10);
+    }
+
+    #[test]
+    fn test_tio2_first_step_prepared_solver_matches_direct_solver() {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None).unwrap();
+        let target_electrons = reference_electron_count(&h0, &basis, &structure);
+        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+        let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
+
+        let overlap = &geometry.integrals.overlap;
+        let fock = build_fock_matrix(
+            &h0,
+            &geometry.h0_matrix,
+            &wfn,
+            overlap,
+            &structure,
+            &basis,
+            &geometry.integrals,
+        )
+        .unwrap();
+
+        let (vals_direct_gvr, vecs_direct_gvr) =
+            solve_generalized_eigenvalue_sygvr(&fock, overlap).unwrap();
+        let (vals_direct_gvd, vecs_direct_gvd) =
+            solve_generalized_eigenvalue_sygvd(&fock, overlap).unwrap();
+
+        let mut prepared_solver = GeneralizedEigenSolver::new(overlap.nrows()).unwrap();
+        prepared_solver.prepare_overlap(overlap).unwrap();
+        let mut fock_prepared = fock.clone();
+        let mut vals_prepared = Array1::zeros(fock.nrows());
+        prepared_solver
+            .solve_values_into_prepared_in_place(&mut fock_prepared, overlap, &mut vals_prepared)
+            .unwrap();
+
+        let eval_diff_gvr = vals_direct_gvr
+            .iter()
+            .zip(vals_prepared.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        let eval_diff_gvd = vals_direct_gvd
+            .iter()
+            .zip(vals_prepared.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+
+        let vec_diff_gvr = (&vecs_direct_gvr.mapv(f64::abs) - &fock_prepared.mapv(f64::abs))
+            .iter()
+            .map(|x| x.abs())
+            .fold(0.0_f64, f64::max);
+        let vec_diff_gvd = (&vecs_direct_gvd.mapv(f64::abs) - &fock_prepared.mapv(f64::abs))
+            .iter()
+            .map(|x| x.abs())
+            .fold(0.0_f64, f64::max);
+
+        assert!(
+            eval_diff_gvr < 1.0e-8,
+            "prepared solver eigenvalues drift from direct sygvr: {eval_diff_gvr:e}"
+        );
+        assert!(
+            vec_diff_gvr < 1.0e-6,
+            "prepared solver eigenvectors drift from direct sygvr: {vec_diff_gvr:e}"
+        );
+        assert!(
+            eval_diff_gvd < 1.0e-8,
+            "prepared solver eigenvalues drift from sygvd: {eval_diff_gvd:e}"
+        );
+        assert!(
+            vec_diff_gvd < 1.0e-6,
+            "prepared solver eigenvectors drift from sygvd: {vec_diff_gvd:e}"
+        );
     }
 }

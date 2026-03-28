@@ -267,15 +267,7 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache(
     let mut dadr = Array3::zeros((3, structure.natoms, basis.nsh));
     let mut dad_l = Array3::zeros((3, 3, basis.nsh));
     shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
-        model,
-        structure,
-        basis,
-        qsh,
-        cache,
-        &mut dadr,
-        &mut dad_l,
-        gradient,
-        sigma,
+        model, structure, basis, qsh, cache, &mut dadr, &mut dad_l, gradient, sigma,
     )
 }
 

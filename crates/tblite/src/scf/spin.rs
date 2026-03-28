@@ -1,0 +1,124 @@
+use crate::error::{Error, Result};
+use crate::wavefunction::Wavefunction;
+use mctc::io::Structure;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SpinOccupation {
+    pub(crate) nspin: usize,
+    pub(crate) nuhf: usize,
+    pub(crate) nalpha: usize,
+    pub(crate) nbeta: usize,
+}
+
+pub(crate) fn validate_spin_occupation_model(
+    structure: &Structure,
+    total_electrons: usize,
+    spin_polarized: bool,
+) -> Result<SpinOccupation> {
+    let requested_unpaired = structure.num_unpaired;
+
+    if requested_unpaired > total_electrons {
+        return Err(Error::InvalidInput(format!(
+            "num_unpaired ({}) cannot exceed electron count ({})",
+            requested_unpaired, total_electrons
+        )));
+    }
+
+    let nuhf = if requested_unpaired % 2 == total_electrons % 2 {
+        requested_unpaired
+    } else if requested_unpaired != 0 {
+        return Err(Error::InvalidInput(format!(
+            "invalid spin request: nelectrons={} num_unpaired={} has incompatible parity for alpha/beta occupations",
+            total_electrons, requested_unpaired
+        )));
+    } else {
+        total_electrons % 2
+    };
+
+    let nalpha = (total_electrons + nuhf) / 2;
+    let nbeta = (total_electrons - nuhf) / 2;
+    let nspin = if spin_polarized || nuhf > 0 { 2 } else { 1 };
+
+    Ok(SpinOccupation {
+        nspin,
+        nuhf,
+        nalpha,
+        nbeta,
+    })
+}
+
+pub(crate) fn apply_spin_occupation_to_wavefunction(
+    wfn: &mut Wavefunction,
+    spin: SpinOccupation,
+    nocc: usize,
+) {
+    wfn.nuhf = spin.nuhf as f64;
+    wfn.initialize_occupation(nocc, spin.nspin);
+
+    for occ in &mut wfn.focc {
+        occ.fill(0.0);
+    }
+
+    for i in 0..spin.nalpha.min(wfn.focc[0].len()) {
+        wfn.focc[0][i] = 1.0;
+    }
+    for i in 0..spin.nbeta.min(wfn.focc[1].len()) {
+        wfn.focc[1][i] = 1.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::basis::BasisSet;
+    use crate::wavefunction::Wavefunction;
+    use crate::xtb::h0::CoreHamiltonian;
+    use mctc::io::Element;
+    use nalgebra::Point3;
+
+    #[test]
+    fn test_validate_spin_occupation_model_spin_polarized_even_electron_forces_two_spin_channels() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
+        )
+        .unwrap();
+
+        let spin = validate_spin_occupation_model(&structure, structure.nelectrons(), true)
+            .expect("spin-polarized even-electron model setup should succeed");
+
+        assert_eq!(spin.nspin, 2);
+        assert_eq!(spin.nuhf, 0);
+        assert_eq!(spin.nalpha, 1);
+        assert_eq!(spin.nbeta, 1);
+    }
+
+    #[test]
+    fn test_scf_apply_spin_occupation_rhf_writes_raw_channels() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let _h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let spin = SpinOccupation {
+            nspin: 1,
+            nuhf: 0,
+            nalpha: 1,
+            nbeta: 1,
+        };
+
+        apply_spin_occupation_to_wavefunction(&mut wfn, spin, structure.nelectrons());
+
+        assert_eq!(wfn.nspin, 1);
+        assert_eq!(wfn.nel, vec![1.0, 1.0]);
+        assert_eq!(wfn.focc.len(), 2);
+        assert!((wfn.focc[0].sum() - 1.0).abs() < 1.0e-12);
+        assert!((wfn.focc[1].sum() - 1.0).abs() < 1.0e-12);
+        assert_eq!(wfn.focc[0][0], 1.0);
+        assert_eq!(wfn.focc[1][0], 1.0);
+        assert_eq!(wfn.focc[0], wfn.focc[1]);
+    }
+}

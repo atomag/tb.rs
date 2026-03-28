@@ -7,21 +7,17 @@ use crate::calculator::Calculator;
 use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::coulomb::multipole::MultipoleInputScratch;
-use crate::coulomb::shell::{
-    shell_coulomb_gradient_sigma_into_with_cache_and_scratch,
-};
-use crate::coulomb::{shell_coulomb_cache, Multipole, ShellCoulombCache, ThirdOrderInteraction};
+use crate::coulomb::shell::shell_coulomb_gradient_sigma_into_with_cache_and_scratch;
 use crate::error::{Error, Result};
 use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
 use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
-use crate::scf::iterator::{
-    build_gfn2_third_order_interaction, build_scf_geometry_cache, scf_iterate_with_coulomb_model,
-    InitialGuess, MixerSettings, ScfGeometryCache, ScfRuntime,
-};
+use crate::scf::driver::run_prepared_coulomb_scf;
 use crate::scf::potential::{
     finalize_scf_potential_from_scratch, FinalizedScfPotential, Potential, ScfPotentialScratch,
 };
+use crate::scf::runtime::PreparedSinglepointScfState;
+use crate::scf::types::{InitialGuess, MixerSettings};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
 use crate::xtb::h0::{
@@ -302,7 +298,7 @@ fn run_scf(
     accuracy: &AccuracySettings,
     runtime: &mut SinglepointRuntime,
 ) -> Result<ScfResult> {
-    use crate::scf::iterator::ScfSettings;
+    use crate::scf::types::ScfSettings;
 
     // Create SCF settings from accuracy
     // For XtbCalculator, we need to downcast to access xTB-specific setup.
@@ -336,12 +332,6 @@ fn run_scf(
     scf_settings.temperature = 300.0 * 3.166_811_563e-6;
     scf_settings.build_xmat = accuracy.compute_gradient;
     scf_settings.collect_info = false;
-    let runtime_cn = runtime.cn.as_deref();
-    let shell_selfenergy = runtime.shell_selfenergy.as_deref();
-    let shell_cache = runtime.shell_cache.as_mut();
-    let multipole = runtime.multipole.as_ref();
-    let third_order = runtime.third_order.as_ref();
-    let geometry = runtime.geometry.as_ref();
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
     let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
 
@@ -350,23 +340,15 @@ fn run_scf(
         coulomb_model.enable_periodic(mol, 1.0e-6)?;
     }
 
-    let scf_result = scf_iterate_with_coulomb_model(
+    let scf_result = run_prepared_coulomb_scf(
         mol,
         &xtb_calc.basis,
         &xtb_calc.h0,
         Some(&coulomb_model),
         xtb_calc.spin_polarization.as_ref(),
         &mut scf_settings,
-        shell_cache,
-        runtime_cn,
-        Some(ScfRuntime {
-            cn: runtime_cn,
-            shell_selfenergy,
-            multipole,
-            third_order,
-            geometry,
-            interactions: Some(&xtb_calc.interactions),
-        }),
+        &mut runtime.scf,
+        Some(&xtb_calc.interactions),
         Some(xtb_calc.dispersion.as_ref()),
         Some(&mut dispersion_cache),
         Some(&mut interaction_cache),
@@ -653,17 +635,8 @@ impl FinalDerivativeTimingSummary {
 }
 
 pub(crate) struct SinglepointRuntime {
-    cn: Option<Vec<Real>>,
+    scf: PreparedSinglepointScfState,
     coord: Option<CoordinationDerivatives>,
-    shell_selfenergy: Option<Vec<Real>>,
-    dsedcn: Option<Vec<Real>>,
-    shell_elements: Vec<mctc::io::Element>,
-    shell_local_indices: Vec<usize>,
-    cn_shell: Vec<Real>,
-    shell_cache: Option<ShellCoulombCache>,
-    multipole: Option<Multipole>,
-    third_order: Option<ThirdOrderInteraction>,
-    geometry: Option<ScfGeometryCache>,
     derivative_context: Option<HamiltonianDerivativeContext>,
     hamiltonian_workspace: HamiltonianGradientWorkspace,
     classical_prescf: Option<ClassicalPrescfResult>,
@@ -675,17 +648,8 @@ pub(crate) struct SinglepointRuntime {
 impl Default for SinglepointRuntime {
     fn default() -> Self {
         Self {
-            cn: None,
+            scf: PreparedSinglepointScfState::default(),
             coord: None,
-            shell_selfenergy: None,
-            dsedcn: None,
-            shell_elements: Vec::new(),
-            shell_local_indices: Vec::new(),
-            cn_shell: Vec::new(),
-            shell_cache: None,
-            multipole: None,
-            third_order: None,
-            geometry: None,
             derivative_context: None,
             hamiltonian_workspace: HamiltonianGradientWorkspace::default(),
             classical_prescf: None,
@@ -732,88 +696,14 @@ fn build_singlepoint_runtime(
     integral_cutoff: Real,
 ) -> Result<SinglepointRuntime> {
     let mut runtime = SinglepointRuntime::default();
-    prepare_singlepoint_runtime(&mut runtime, mol, calc, compute_derivatives, integral_cutoff)?;
-    Ok(runtime)
-}
-
-fn cache_or_replace_vec<T: Clone>(slot: &mut Option<Vec<T>>, values: Vec<T>) {
-    match slot {
-        Some(existing) if existing.len() == values.len() => existing.clone_from(&values),
-        _ => *slot = Some(values),
-    }
-}
-
-fn prepare_shell_metadata(runtime: &mut SinglepointRuntime, mol: &Structure, basis: &BasisSet) {
-    if runtime.shell_elements.len() == basis.nsh
-        && runtime.shell_local_indices.len() == basis.nsh
-        && runtime.cn_shell.len() == basis.nsh
-    {
-        let mut offset = 0usize;
-        let matches = (0..mol.natoms).all(|iat| {
-            let nsh = basis.nsh_at[iat];
-            let mut local_ok = true;
-            for local_ish in 0..nsh {
-                local_ok &= runtime.shell_elements[offset] == mol.elements[iat]
-                    && runtime.shell_local_indices[offset] == local_ish;
-                offset += 1;
-            }
-            local_ok
-        });
-        if matches {
-            return;
-        }
-    }
-
-    runtime.shell_elements.clear();
-    runtime.shell_local_indices.clear();
-    runtime.cn_shell.resize(basis.nsh, 0.0);
-    runtime.shell_elements.reserve(basis.nsh);
-    runtime.shell_local_indices.reserve(basis.nsh);
-    for iat in 0..mol.natoms {
-        for local_ish in 0..basis.nsh_at[iat] {
-            runtime.shell_elements.push(mol.elements[iat]);
-            runtime.shell_local_indices.push(local_ish);
-        }
-    }
-}
-
-fn build_shell_cn_hamiltonian_terms_into(
-    runtime: &mut SinglepointRuntime,
-    h0: &crate::xtb::h0::CoreHamiltonian,
-    mol: &Structure,
-    basis: &BasisSet,
-    cn: Option<&[Real]>,
-) -> Result<()> {
-    prepare_shell_metadata(runtime, mol, basis);
-    runtime.cn_shell.resize(basis.nsh, 0.0);
-    let mut offset = 0usize;
-    for iat in 0..mol.natoms {
-        let cn_i = cn.and_then(|vals| vals.get(iat)).copied().unwrap_or(0.0);
-        for _ in 0..basis.nsh_at[iat] {
-            runtime.cn_shell[offset] = cn_i;
-            offset += 1;
-        }
-    }
-    if runtime.shell_selfenergy.as_ref().map(|v| v.len()) != Some(basis.nsh) {
-        runtime.shell_selfenergy = Some(vec![0.0; basis.nsh]);
-    }
-    if runtime.dsedcn.as_ref().map(|v| v.len()) != Some(basis.nsh) {
-        runtime.dsedcn = Some(vec![0.0; basis.nsh]);
-    }
-    h0.get_selfenergy_batch_into(
-        &runtime.shell_elements,
-        &runtime.shell_local_indices,
-        cn.map(|_| runtime.cn_shell.as_slice()),
-        None,
-        None,
-        runtime
-            .shell_selfenergy
-            .as_mut()
-            .expect("shell selfenergy buffer must exist"),
-        Some(runtime.dsedcn.as_mut().expect("dsedcn buffer must exist")),
-        None,
+    prepare_singlepoint_runtime(
+        &mut runtime,
+        mol,
+        calc,
+        compute_derivatives,
+        integral_cutoff,
     )?;
-    Ok(())
+    Ok(runtime)
 }
 
 fn prepare_singlepoint_runtime(
@@ -824,64 +714,26 @@ fn prepare_singlepoint_runtime(
     integral_cutoff: Real,
 ) -> Result<()> {
     if compute_derivatives {
-        let (cn, coord) = compute_coordination_derivatives(mol, calc)
-            .ok_or_else(|| Error::InvalidInput("missing coordination derivative builder".to_string()))?;
-        cache_or_replace_vec(&mut runtime.cn, cn);
+        let (cn, coord) = compute_coordination_derivatives(mol, calc).ok_or_else(|| {
+            Error::InvalidInput("missing coordination derivative builder".to_string())
+        })?;
+        runtime.scf.set_cn(Some(cn));
         runtime.coord = Some(coord);
     } else {
-        runtime.cn = match calc.method.as_str() {
+        runtime.scf.set_cn(match calc.method.as_str() {
             "GFN2-xTB" => Some(Gfn2NCoord::new(mol).get_cn(mol)),
             "GFN1-xTB" | "IPEA1-xTB" => Some(Gfn1NCoord::new(mol).get_cn(mol)),
             _ => None,
-        };
+        });
         runtime.coord = None;
     }
-    let cn_values = runtime.cn.clone();
-    let cn_slice = cn_values.as_deref();
-
-    build_shell_cn_hamiltonian_terms_into(runtime, &calc.h0, mol, &calc.basis, cn_slice)?;
+    runtime
+        .scf
+        .prepare(mol, &calc.basis, &calc.h0, &calc.coulomb)?;
     debug_exit_in_runtime_stage("shell_terms");
-    if calc.h0.is_gfn2() {
-        if let Some(shell_cache) = runtime.shell_cache.as_mut() {
-            shell_cache.rebuild_in_place(&calc.coulomb, mol, &calc.basis)?;
-        } else {
-            runtime.shell_cache = Some(shell_coulomb_cache(&calc.coulomb, mol, &calc.basis)?);
-        }
-    } else {
-        runtime.shell_cache = None;
-    }
     debug_exit_in_runtime_stage("shell_cache");
-
-    if calc.h0.is_gfn2() && runtime.third_order.is_none() {
-        runtime.third_order = Some(build_gfn2_third_order_interaction(
-            mol,
-            &calc.basis,
-            calc.h0.mshell,
-        )?);
-    } else if !calc.h0.is_gfn2() {
-        runtime.third_order = None;
-    }
     debug_exit_in_runtime_stage("third_order");
-
-    runtime.multipole = if calc.h0.is_gfn2() {
-        Some(Multipole::from_gfn2(mol, cn_slice)?)
-    } else {
-        None
-    };
     debug_exit_in_runtime_stage("multipole");
-    runtime.geometry = Some(build_scf_geometry_cache(
-        &calc.h0,
-        &calc.basis,
-        mol,
-        cn_slice,
-        Some(
-            runtime
-                .shell_selfenergy
-                .as_ref()
-                .expect("shell selfenergy must exist")
-                .as_slice(),
-        ),
-    )?);
     debug_exit_in_runtime_stage("geometry");
     runtime.derivative_context = if compute_derivatives {
         Some(build_hamiltonian_derivative_context(
@@ -1060,14 +912,16 @@ fn compute_final_derivatives(
             .final_derivative_scratch
             .prepare_shell_coulomb_derivs(mol.natoms, xtb_calc.basis.nsh);
         let qsh = wfn.qsh.first().ok_or_else(|| {
-            Error::InvalidInput("missing shell charge channel for shell Coulomb derivatives".to_string())
+            Error::InvalidInput(
+                "missing shell charge channel for shell Coulomb derivatives".to_string(),
+            )
         })?;
         shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
             &xtb_calc.coulomb,
             mol,
             &xtb_calc.basis,
             qsh,
-            runtime.shell_cache.as_mut(),
+            runtime.scf.shell_cache_mut(),
             &mut runtime.final_derivative_scratch.shell_dadr,
             &mut runtime.final_derivative_scratch.shell_dad_l,
             &mut gradient,
@@ -1082,7 +936,7 @@ fn compute_final_derivatives(
             let nat = mol.natoms.min(charges.len());
             if nat > 0 {
                 let multipole_started = timing.as_ref().map(|_| Instant::now());
-                let model = runtime.multipole.as_ref().ok_or_else(|| {
+                let model = runtime.scf.multipole().ok_or_else(|| {
                     Error::InvalidInput("missing cached GFN2 multipole runtime".to_string())
                 })?;
                 if let Some(inputs) = runtime
@@ -1174,16 +1028,13 @@ fn compute_final_derivatives(
             final_potential,
             &mut runtime.final_derivative_scratch,
         );
-        let shell_selfenergy = runtime.shell_selfenergy.as_deref().ok_or_else(|| {
+        let shell_selfenergy = runtime.scf.shell_selfenergy().ok_or_else(|| {
             Error::InvalidInput("missing cached shell selfenergy runtime".to_string())
         })?;
-        let dsedcn = runtime.dsedcn.as_deref().ok_or_else(|| {
+        let dsedcn = runtime.scf.dsedcn().ok_or_else(|| {
             Error::InvalidInput("missing cached shell selfenergy derivative runtime".to_string())
         })?;
-        debug_print_h0_density_inputs_if_requested(
-            &h0_inputs.spin_inputs,
-            &h0_inputs.potential,
-        );
+        debug_print_h0_density_inputs_if_requested(&h0_inputs.spin_inputs, &h0_inputs.potential);
         let deriv_context = runtime.derivative_context.as_ref().ok_or_else(|| {
             Error::InvalidInput("missing cached Hamiltonian derivative context".to_string())
         })?;
@@ -1770,7 +1621,9 @@ mod runtime_guard_tests {
                 let iao = calc.basis.iao_sh[ish];
                 let nbf = calc.basis.nao_sh[ish];
                 for iao_local in 0..nbf {
-                    assert!((inputs.potential.vao[[iao + iao_local, spin]] - expected).abs() < 1.0e-12);
+                    assert!(
+                        (inputs.potential.vao[[iao + iao_local, spin]] - expected).abs() < 1.0e-12
+                    );
                 }
             }
         }
@@ -1800,7 +1653,7 @@ mod runtime_guard_tests {
         )
         .unwrap();
 
-        assert!(runtime.shell_cache.is_some());
+        assert!(runtime.scf.has_shell_cache());
     }
 
     #[test]
@@ -1822,8 +1675,10 @@ mod runtime_guard_tests {
         };
 
         let mut plain_wfn = Wavefunction::default();
-        let plain_a = xtb_singlepoint(&structure_a, &calc, &mut plain_wfn, accuracy.clone()).unwrap();
-        let plain_b = xtb_singlepoint(&structure_b, &calc, &mut plain_wfn, accuracy.clone()).unwrap();
+        let plain_a =
+            xtb_singlepoint(&structure_a, &calc, &mut plain_wfn, accuracy.clone()).unwrap();
+        let plain_b =
+            xtb_singlepoint(&structure_b, &calc, &mut plain_wfn, accuracy.clone()).unwrap();
 
         let mut runtime = SinglepointRuntime::default();
         let mut runtime_wfn = Wavefunction::default();
