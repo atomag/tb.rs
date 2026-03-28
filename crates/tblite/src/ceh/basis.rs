@@ -48,7 +48,7 @@ pub fn build_ceh_basis(structure: &Structure) -> Result<BasisSet> {
     let mut cgtos = vec![vec![]; mshell * ntyp];
     let mut maxl = 0;
     let mut min_alpha = Real::INFINITY;
-    let intcut = 1e-10; // Default integral cutoff for CEH
+    let intcut = 25.0; // Default integral cutoff for CEH (matches Fortran with acc=1.0)
 
     for isp in 0..ntyp {
         let z = unique_elements[isp];

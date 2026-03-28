@@ -189,7 +189,8 @@ impl BroydenMixer {
 
         for j in start..=itn {
             let i = (j - 1) % self.memory;
-            for row in 0..hist_len {
+            let row_limit = (slot + 1).min(hist_len);
+            for row in 0..row_limit {
                 beta[[row, i]] = self.omega[row] * self.omega[i] * self.a[[row, i]];
             }
             beta[[i, i]] += OMEGA0 * OMEGA0;

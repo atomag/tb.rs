@@ -565,8 +565,11 @@ fn evaluate_state_with_workspace(
         gradient,
         singlepoint.stress.as_ref(),
     )?;
-    let packed_gradient =
-        mapper.flatten_gradient(&workspace.trial_structure, gradient, singlepoint.stress.as_ref())?;
+    let packed_gradient = mapper.flatten_gradient(
+        &workspace.trial_structure,
+        gradient,
+        singlepoint.stress.as_ref(),
+    )?;
     if !packed_gradient.iter().all(|value| value.is_finite())
         || !singlepoint.energy.is_finite()
         || !force_norm.is_finite()
@@ -680,7 +683,9 @@ pub fn xtb_optimize(
         },
         |eval, step_norm, _| {
             let mut workspace = workspace.borrow_mut();
-            workspace.accepted_wfn.copy_from_compatible(&eval.aux.wavefunction);
+            workspace
+                .accepted_wfn
+                .copy_from_compatible(&eval.aux.wavefunction);
             optimization_converged(settings, eval, step_norm)
         },
     )?;

@@ -8,6 +8,7 @@ use crate::wavefunction::Wavefunction;
 ///
 /// Provides an onsite correction for third-order charge expansion, supporting both
 /// atom-resolved and shell-resolved contributions
+#[derive(Debug, Clone)]
 pub struct ThirdOrderInteraction {
     /// Whether the third order contribution is shell-dependent
     pub shell_resolved: bool,

@@ -595,7 +595,12 @@ pub fn multipole_grad_cgto_h0_into(
     }
 
     use crate::integral::overlap::transform0_row_major_into;
-    transform0_row_major_into(cgtoj.angular, cgtoi.angular, &workspace.s3d, &mut workspace.stmp);
+    transform0_row_major_into(
+        cgtoj.angular,
+        cgtoi.angular,
+        &workspace.s3d,
+        &mut workspace.stmp,
+    );
 
     for k in 0..3 {
         let ds3d = &workspace.ds3d[k];
@@ -917,7 +922,10 @@ fn reorder_quadrupole_gradient_to_internal_flat(dqtmp: &mut [Real], n_ao_pair: u
     for idir in 0..3 {
         let idir_base = idir * 6 * n_ao_pair;
         for ij in 0..n_ao_pair {
-            dqtmp.swap(idir_base + 2 * n_ao_pair + ij, idir_base + 3 * n_ao_pair + ij);
+            dqtmp.swap(
+                idir_base + 2 * n_ao_pair + ij,
+                idir_base + 3 * n_ao_pair + ij,
+            );
         }
     }
 }
@@ -1144,7 +1152,9 @@ mod tests {
                 let ij = workspace.ij(row, col);
                 assert!((workspace.stmp_at_ij(ij) - stmp[[row, col]]).abs() < 1.0e-12);
                 for idir in 0..3 {
-                    assert!((workspace.dstmp_at_ij(idir, ij) - dstmp[idir][[row, col]]).abs() < 1.0e-12);
+                    assert!(
+                        (workspace.dstmp_at_ij(idir, ij) - dstmp[idir][[row, col]]).abs() < 1.0e-12
+                    );
                     for jdir in 0..3 {
                         assert!(
                             (workspace.ddtmpi_at_ij(idir, jdir, ij)
@@ -1194,18 +1204,23 @@ mod tests {
                 let ij = workspace.ij(jao, iao);
                 assert!((workspace.stmp_at_ij(ij) - workspace.stmp[ij]).abs() < 1.0e-12);
                 for dir in 0..3 {
-                    assert!((workspace.dstmp_at_ij(dir, ij) - workspace.dstmp[dir * workspace.n_ao_pair + ij]).abs() < 1.0e-12);
+                    assert!(
+                        (workspace.dstmp_at_ij(dir, ij)
+                            - workspace.dstmp[dir * workspace.n_ao_pair + ij])
+                            .abs()
+                            < 1.0e-12
+                    );
                     for comp in 0..3 {
                         assert!(
                             (workspace.ddtmpi_at_ij(dir, comp, ij)
                                 - workspace.ddtmpi[(dir * 3 + comp) * workspace.n_ao_pair + ij])
-                            .abs()
+                                .abs()
                                 < 1.0e-12
                         );
                         assert!(
                             (workspace.ddtmpj_at_ij(dir, comp, ij)
                                 - workspace.ddtmpj[(dir * 3 + comp) * workspace.n_ao_pair + ij])
-                            .abs()
+                                .abs()
                                 < 1.0e-12
                         );
                     }
@@ -1213,13 +1228,13 @@ mod tests {
                         assert!(
                             (workspace.dqtmpi_at_ij(dir, comp, ij)
                                 - workspace.dqtmpi[(dir * 6 + comp) * workspace.n_ao_pair + ij])
-                            .abs()
+                                .abs()
                                 < 1.0e-12
                         );
                         assert!(
                             (workspace.dqtmpj_at_ij(dir, comp, ij)
                                 - workspace.dqtmpj[(dir * 6 + comp) * workspace.n_ao_pair + ij])
-                            .abs()
+                                .abs()
                                 < 1.0e-12
                         );
                     }
