@@ -6,7 +6,33 @@ use ndarray::{Array1, Array2};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum ScfEigensolver {
+    #[default]
+    Sygvr,
+    Sygvd,
+}
+
+impl ScfEigensolver {
+    fn algorithm(self) -> GeneralizedEigenAlgorithm {
+        match self {
+            Self::Sygvr => GeneralizedEigenAlgorithm::Sygvr,
+            Self::Sygvd => GeneralizedEigenAlgorithm::Sygvd,
+        }
+    }
+
+    fn debug_name(self) -> &'static str {
+        match self {
+            Self::Sygvr => "sygvr",
+            Self::Sygvd => "sygvd",
+        }
+    }
+}
+
 pub struct GeneralizedEigenSolver {
+    algorithm: ScfEigensolver,
     inner: LapackGeneralizedEigenSolver,
 }
 
@@ -19,14 +45,28 @@ pub fn solve_generalized_eigenvalue(
     hamiltonian: &Array2<f64>,
     overlap: &Array2<f64>,
 ) -> Result<(Array1<f64>, Array2<f64>)> {
-    let (eigs, coeffs) = crate::lapack::solve_generalized_eigenvalue(hamiltonian, overlap)?;
+    solve_generalized_eigenvalue_with_solver(hamiltonian, overlap, ScfEigensolver::default())
+}
+
+pub fn solve_generalized_eigenvalue_with_solver(
+    hamiltonian: &Array2<f64>,
+    overlap: &Array2<f64>,
+    solver: ScfEigensolver,
+) -> Result<(Array1<f64>, Array2<f64>)> {
+    let (eigs, coeffs) =
+        crate::lapack::solve_generalized_eigenvalue_with_algorithm(
+            hamiltonian,
+            overlap,
+            solver.algorithm(),
+        )?;
 
     if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
         let ortho_err = check_orthonormality(&coeffs, overlap);
         let residual = check_generalized_residual(hamiltonian, overlap, &coeffs, &eigs);
         let first_eval = eigs.get(0).copied().unwrap_or(0.0);
         eprintln!(
-            "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
+            "DBG_SCF_SOLVER alg={} ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
+            solver.debug_name(),
             ortho_err,
             residual,
             first_eval,
@@ -38,8 +78,13 @@ pub fn solve_generalized_eigenvalue(
 
 impl GeneralizedEigenSolver {
     pub fn new(n: usize) -> Result<Self> {
+        Self::with_algorithm(n, ScfEigensolver::default())
+    }
+
+    pub fn with_algorithm(n: usize, algorithm: ScfEigensolver) -> Result<Self> {
         Ok(Self {
-            inner: LapackGeneralizedEigenSolver::new(n, GeneralizedEigenAlgorithm::Sygvr)?,
+            algorithm,
+            inner: LapackGeneralizedEigenSolver::new(n, algorithm.algorithm())?,
         })
     }
 
@@ -55,7 +100,8 @@ impl GeneralizedEigenSolver {
             let residual = check_generalized_residual(hamiltonian, overlap, &coeffs, &eigs);
             let first_eval = eigs.get(0).copied().unwrap_or(0.0);
             eprintln!(
-                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
+                "DBG_SCF_SOLVER alg={} ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
+                self.algorithm.debug_name(),
                 ortho_err,
                 residual,
                 first_eval,
@@ -81,7 +127,8 @@ impl GeneralizedEigenSolver {
                 check_generalized_residual(hamiltonian, overlap, eigenvectors, eigenvalues);
             let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
             eprintln!(
-                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
+                "DBG_SCF_SOLVER alg={} ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
+                self.algorithm.debug_name(),
                 ortho_err,
                 residual,
                 first_eval,
@@ -112,7 +159,8 @@ impl GeneralizedEigenSolver {
                 check_generalized_residual(hamiltonian, overlap, eigenvectors, eigenvalues);
             let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
             eprintln!(
-                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
+                "DBG_SCF_SOLVER alg={} ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
+                self.algorithm.debug_name(),
                 ortho_err,
                 residual,
                 first_eval,
@@ -146,7 +194,8 @@ impl GeneralizedEigenSolver {
                 .unwrap_or(0.0);
             let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
             eprintln!(
-                "DBG_SCF_SOLVER alg=sygvr ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
+                "DBG_SCF_SOLVER alg={} ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
+                self.algorithm.debug_name(),
                 ortho_err,
                 residual,
                 first_eval,
@@ -195,8 +244,81 @@ mod tests {
     use crate::scf::spin::validate_spin_occupation_model;
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::io::{read_structure, CoordinateUnit};
-    use ndarray::array;
+    use ndarray::{array, ArrayView1};
+    use serde::{Deserialize, Serialize};
+    use std::fs;
     use std::path::PathBuf;
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct MatrixFixture {
+        rows: usize,
+        cols: usize,
+        data: Vec<f64>,
+    }
+
+    impl MatrixFixture {
+        fn from_array2(values: &Array2<f64>) -> Self {
+            let mut data = Vec::with_capacity(values.len());
+            for row in 0..values.nrows() {
+                for col in 0..values.ncols() {
+                    data.push(values[[row, col]]);
+                }
+            }
+            Self {
+                rows: values.nrows(),
+                cols: values.ncols(),
+                data,
+            }
+        }
+
+        fn to_array2(&self) -> Array2<f64> {
+            Array2::from_shape_vec((self.rows, self.cols), self.data.clone())
+                .expect("fixture matrix shape must be valid")
+        }
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct CeCl3SolverFixture {
+        structure_path: String,
+        iteration: usize,
+        spin: usize,
+        overlap: MatrixFixture,
+        fock: MatrixFixture,
+        occupations: Vec<f64>,
+        reference_eigenvalues: Vec<f64>,
+        reference_density: MatrixFixture,
+        reference_orbital_index: usize,
+        reference_orbital_projector: MatrixFixture,
+    }
+
+    fn reconstruct_density(coeff: &Array2<f64>, occupations: &[f64]) -> Array2<f64> {
+        let mut scaled = coeff.clone();
+        for col in 0..scaled.ncols().min(occupations.len()) {
+            let occupation = occupations[col];
+            for row in 0..scaled.nrows() {
+                scaled[[row, col]] *= occupation;
+            }
+        }
+        scaled.dot(&coeff.t())
+    }
+
+    fn orbital_projector(coeff: ArrayView1<'_, f64>) -> Array2<f64> {
+        let n = coeff.len();
+        Array2::from_shape_fn((n, n), |(row, col)| coeff[row] * coeff[col])
+    }
+
+    fn max_abs_diff(lhs: &Array2<f64>, rhs: &Array2<f64>) -> f64 {
+        lhs.iter()
+            .zip(rhs.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max)
+    }
+
+    fn solver_fixture_path() -> PathBuf {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/solver_fixtures/cecl3_iter8_spin0.json");
+        path
+    }
 
     #[test]
     fn test_solve_generalized_eigenvalue() {
@@ -326,5 +448,112 @@ mod tests {
             vec_diff_gvd < 1.0e-6,
             "prepared solver eigenvectors drift from sygvd: {vec_diff_gvd:e}"
         );
+    }
+
+    #[test]
+    fn test_cecl3_iter8_saved_pair_matches_reference_for_both_rust_solvers() {
+        let fixture_path = solver_fixture_path();
+        let fixture: CeCl3SolverFixture = serde_json::from_str(
+            &fs::read_to_string(&fixture_path).expect("solver fixture must be readable"),
+        )
+        .expect("solver fixture must deserialize");
+
+        let overlap = fixture.overlap.to_array2();
+        let reference_fock = fixture.fock.to_array2();
+        let reference_density = fixture.reference_density.to_array2();
+        let reference_projector = fixture.reference_orbital_projector.to_array2();
+        let reference_eigenvalues = Array1::from_vec(fixture.reference_eigenvalues.clone());
+
+        let mut coeff_sygvr = reference_fock.clone();
+        let mut eval_sygvr = Array1::zeros(reference_eigenvalues.len());
+        let mut solver_sygvr =
+            GeneralizedEigenSolver::with_algorithm(overlap.nrows(), ScfEigensolver::Sygvr)
+                .unwrap();
+        solver_sygvr.prepare_overlap(&overlap).unwrap();
+        solver_sygvr
+            .solve_values_into_prepared_in_place(&mut coeff_sygvr, &overlap, &mut eval_sygvr)
+            .unwrap();
+
+        let mut coeff_sygvd = reference_fock.clone();
+        let mut eval_sygvd = Array1::zeros(reference_eigenvalues.len());
+        let mut solver_sygvd =
+            GeneralizedEigenSolver::with_algorithm(overlap.nrows(), ScfEigensolver::Sygvd)
+                .unwrap();
+        solver_sygvd.prepare_overlap(&overlap).unwrap();
+        solver_sygvd
+            .solve_values_into_prepared_in_place(&mut coeff_sygvd, &overlap, &mut eval_sygvd)
+            .unwrap();
+
+        let density_sygvr = reconstruct_density(&coeff_sygvr, &fixture.occupations);
+        let density_sygvd = reconstruct_density(&coeff_sygvd, &fixture.occupations);
+
+        let projector_sygvr =
+            orbital_projector(coeff_sygvr.column(fixture.reference_orbital_index));
+        let projector_sygvd =
+            orbital_projector(coeff_sygvd.column(fixture.reference_orbital_index));
+
+        let density_sygvr_max = max_abs_diff(&density_sygvr, &reference_density);
+        let density_sygvd_max = max_abs_diff(&density_sygvd, &reference_density);
+        let projector_sygvr_max = max_abs_diff(&projector_sygvr, &reference_projector);
+        let projector_sygvd_max = max_abs_diff(&projector_sygvd, &reference_projector);
+        let eval_sygvr_max = eval_sygvr
+            .iter()
+            .zip(reference_eigenvalues.iter())
+            .map(|(lhs, rhs)| (lhs - rhs).abs())
+            .fold(0.0_f64, f64::max);
+        let eval_sygvd_max = eval_sygvd
+            .iter()
+            .zip(reference_eigenvalues.iter())
+            .map(|(lhs, rhs)| (lhs - rhs).abs())
+            .fold(0.0_f64, f64::max);
+
+        assert!(
+            eval_sygvr_max < 1.0e-10,
+            "saved-pair sygvr eigenvalues drift too much: {eval_sygvr_max:e}"
+        );
+        assert!(
+            eval_sygvd_max < 1.0e-10,
+            "saved-pair sygvd eigenvalues drift too much: {eval_sygvd_max:e}"
+        );
+        assert!(
+            density_sygvd_max < 1.0e-10,
+            "saved-pair sygvd density drift too much: {density_sygvd_max:e}"
+        );
+        assert!(
+            projector_sygvd_max < 1.0e-10,
+            "saved-pair sygvd orbital projector drift too much: {projector_sygvd_max:e}"
+        );
+        assert!(
+            density_sygvr_max < 1.0e-10,
+            "saved-pair sygvr density drift too much: {density_sygvr_max:e}"
+        );
+        assert!(
+            projector_sygvr_max < 1.0e-10,
+            "saved-pair sygvr projector drift too much: {projector_sygvr_max:e}"
+        );
+        assert!(
+            (density_sygvd_max - density_sygvr_max).abs() < 1.0e-12,
+            "saved-pair density drift mismatch between sygvd and sygvr: sygvd={density_sygvd_max:e}, sygvr={density_sygvr_max:e}"
+        );
+        assert!(
+            (projector_sygvd_max - projector_sygvr_max).abs() < 1.0e-12,
+            "saved-pair projector drift mismatch between sygvd and sygvr: sygvd={projector_sygvd_max:e}, sygvr={projector_sygvr_max:e}"
+        );
+    }
+
+    #[test]
+    #[ignore = "helper for generating the saved CeCl3 solver fixture"]
+    fn dump_cecl3_solver_overlap_fixture_json() {
+        let mut structure_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        structure_path.push("../../tests/parity_systems/CeCl3.xyz");
+        let structure = read_structure(&structure_path, None, CoordinateUnit::Angstrom).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None).unwrap();
+        let payload = serde_json::to_string_pretty(&MatrixFixture::from_array2(
+            &geometry.integrals.overlap,
+        ))
+        .unwrap();
+        println!("{payload}");
     }
 }

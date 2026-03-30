@@ -5,6 +5,91 @@ use ndarray::{Array1, Array2};
 
 pub(crate) type ReducedDebugSolution = (Array2<f64>, Array1<f64>, Array2<f64>);
 
+fn debug_env_enabled(name: &str) -> bool {
+    std::env::var_os(name).is_some()
+}
+
+fn format_array1_csv(values: &Array1<f64>) -> String {
+    let mut out = String::new();
+    for (idx, value) in values.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!("{value:.16e}"));
+    }
+    out
+}
+
+fn format_array2_csv(values: &Array2<f64>) -> String {
+    let mut out = String::new();
+    let mut first = true;
+    for row in 0..values.nrows() {
+        for col in 0..values.ncols() {
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            out.push_str(&format!("{:.16e}", values[[row, col]]));
+        }
+    }
+    out
+}
+
+pub(crate) fn debug_print_wavefunction_arrays_if_requested(iter: usize, wfn: &Wavefunction) {
+    if !debug_env_enabled("CTB_DEBUG_WFN_ARRAYS") {
+        return;
+    }
+
+    let nspin = wfn.nspin.max(1);
+    for ispin in 0..nspin {
+        let Some(emo) = wfn.emo.get(ispin) else {
+            continue;
+        };
+        let Some(focc) = wfn.logical_occupation(ispin) else {
+            continue;
+        };
+        let density = wfn.density.get(ispin).unwrap_or_else(|| &wfn.density[0]);
+
+        eprintln!(
+            "DBG_SCF_EMO_FULL iter={} spin={} n={} data={}",
+            iter,
+            ispin,
+            emo.len(),
+            format_array1_csv(emo)
+        );
+        eprintln!(
+            "DBG_SCF_FOCC_FULL iter={} spin={} n={} data={}",
+            iter,
+            ispin,
+            focc.len(),
+            format_array1_csv(&focc)
+        );
+        eprintln!(
+            "DBG_SCF_DENSITY_FULL iter={} spin={} rows={} cols={} data={}",
+            iter,
+            ispin,
+            density.nrows(),
+            density.ncols(),
+            format_array2_csv(density)
+        );
+    }
+}
+
+pub(crate) fn debug_print_coeff_array_if_requested(iter: usize, spin: usize, coeff: &Array2<f64>) {
+    if !debug_env_enabled("CTB_DEBUG_COEFF_ARRAYS") {
+        return;
+    }
+
+    eprintln!(
+        "DBG_SCF_COEFF_FULL iter={} spin={} rows={} cols={} data={}",
+        iter,
+        spin,
+        coeff.nrows(),
+        coeff.ncols(),
+        format_array2_csv(coeff)
+    );
+}
+
 pub(crate) fn debug_print_projectors_if_requested(
     iter: usize,
     wfn: &Wavefunction,
@@ -97,6 +182,25 @@ pub(crate) fn debug_print_fock_if_requested(iter: usize, fock: &Array2<f64>) {
         "DBG_SCF_FOCK iter={} fro={:.16e} trace={:.16e} h11={:.16e} h12={:.16e} h22={:.16e}",
         iter, fro, trace, h11, h12, h22
     );
+    eprintln!(
+        "DBG_SCF_FOCK_META iter={} repr=solver_updown stage=pre_solver",
+        iter
+    );
+}
+
+pub(crate) fn debug_print_fock_array_if_requested(iter: usize, spin: usize, fock: &Array2<f64>) {
+    if !debug_env_enabled("CTB_DEBUG_FOCK_ARRAYS") {
+        return;
+    }
+
+    eprintln!(
+        "DBG_SCF_FOCK_FULL iter={} spin={} rows={} cols={} data={}",
+        iter,
+        spin,
+        fock.nrows(),
+        fock.ncols(),
+        format_array2_csv(fock)
+    );
 }
 
 pub(crate) fn debug_print_potential_if_requested(iter: usize, potential: &ScfPotentialScratch) {
@@ -154,6 +258,10 @@ pub(crate) fn debug_print_potential_if_requested(iter: usize, potential: &ScfPot
         vqp_norm,
         vqp_xx,
         vqp_xy
+    );
+    eprintln!(
+        "DBG_SCF_POT_META iter={} repr=charge_magnetization shell_expanded=1 ao_materialized=0",
+        iter
     );
 }
 

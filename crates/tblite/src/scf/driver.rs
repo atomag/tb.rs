@@ -5,13 +5,15 @@ use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
 use crate::scf::convergence::ConvergenceStatus;
 use crate::scf::debug::{
-    debug_print_atomic_multipoles_if_requested, debug_print_fock_if_requested,
-    debug_print_potential_if_requested, debug_print_projectors_if_requested, ReducedDebugSolution,
+    debug_print_atomic_multipoles_if_requested, debug_print_coeff_array_if_requested,
+    debug_print_fock_if_requested, debug_print_potential_if_requested,
+    debug_print_projectors_if_requested, debug_print_wavefunction_arrays_if_requested,
+    ReducedDebugSolution,
 };
 use crate::scf::energy::compute_scf_energy_fortran;
 use crate::scf::fock::{
-    apply_prepared_density_dependent_potential_from_scratch_integrals,
-    apply_prepared_density_dependent_potential_pair_from_scratch_integrals,
+    apply_prepared_density_dependent_potential_from_scratch_integrals_cached,
+    build_spin_polarized_solver_fock_pair_from_charge_magnetization_scratch,
 };
 use crate::scf::geometry::{
     build_scf_geometry_cache, compute_wavefunction_dipole, prepare_gfn2_scf_runtime,
@@ -230,10 +232,13 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     }
 
     let integral_bundle = &geometry.integrals;
+    let sparse_kernel_cache = &geometry.sparse_kernel_cache;
+    let mulliken_projection_cache = &geometry.mulliken_projection_cache;
     let overlap = &integral_bundle.overlap;
     let h0_matrix = &geometry.h0_matrix;
     let eigensolver_prepare_started = timing.as_ref().map(|_| Instant::now());
-    let mut eigensolver = GeneralizedEigenSolver::new(overlap.nrows())?;
+    let mut eigensolver =
+        GeneralizedEigenSolver::with_algorithm(overlap.nrows(), settings.eigensolver)?;
     eigensolver.prepare_overlap(overlap)?;
     if let (Some(stats), Some(started)) = (timing.as_mut(), eigensolver_prepare_started) {
         stats.eigensolver_prepare_time += started.elapsed();
@@ -295,30 +300,16 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             let (up_slice, down_slice) = wfn.coeff.split_at_mut(1);
             let fock_up = &mut up_slice[0];
             let fock_down = &mut down_slice[0];
-            fock_up.assign(h0_matrix);
-            fock_down.assign(h0_matrix);
-            apply_prepared_density_dependent_potential_pair_from_scratch_integrals(
+            build_spin_polarized_solver_fock_pair_from_charge_magnetization_scratch(
                 fock_up,
-                1.0,
                 fock_down,
-                1.0,
+                h0_matrix,
                 overlap,
                 potential,
                 basis,
-                0,
                 integral_bundle,
-            );
-            apply_prepared_density_dependent_potential_pair_from_scratch_integrals(
-                fock_up,
-                1.0,
-                fock_down,
-                -1.0,
-                overlap,
-                potential,
-                basis,
-                1,
-                integral_bundle,
-            );
+                sparse_kernel_cache,
+            )?;
         } else {
             if wfn.coeff.is_empty() {
                 return Err(Error::InvalidInput(
@@ -327,7 +318,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             }
             let potential = &scratch.scc_potential;
             wfn.coeff[0].assign(h0_matrix);
-            apply_prepared_density_dependent_potential_from_scratch_integrals(
+            apply_prepared_density_dependent_potential_from_scratch_integrals_cached(
                 &mut wfn.coeff[0],
                 overlap,
                 potential,
@@ -335,6 +326,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 0,
                 1.0,
                 integral_bundle,
+                sparse_kernel_cache,
             );
         }
         if let Some(stats) = timing.as_mut() {
@@ -347,7 +339,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             stats.fock_calls += 1;
         }
         if let Some(fock) = wfn.coeff.first() {
-            debug_print_fock_if_requested(iter + 1, fock);
+        debug_print_fock_if_requested(iter + 1, fock);
         }
 
         mixer_set_from_wfn(&mut *mixer, &wfn, basis, nat, mixer_info);
@@ -369,7 +361,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             let emo = emo_channels
                 .get_mut(ispin)
                 .ok_or_else(|| Error::InvalidInput("missing MO energy buffer".to_string()))?;
+            crate::scf::debug::debug_print_fock_array_if_requested(iter + 1, ispin, fock);
             eigensolver.solve_values_into_prepared_in_place(fock, overlap, emo)?;
+            debug_print_coeff_array_if_requested(iter + 1, ispin, fock);
             if let (Some(stats), Some(started)) = (timing.as_mut(), solver_started) {
                 stats.eigensolver_time += started.elapsed();
                 stats.solver_calls += 1;
@@ -383,9 +377,22 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             apply_fermi_occupation(&mut wfn, settings.temperature);
         }
 
+        let density_started = timing.as_ref().map(|_| Instant::now());
         wfn.update_density();
+        if let (Some(stats), Some(started)) = (timing.as_mut(), density_started) {
+            stats.density_build_time += started.elapsed();
+        }
+        debug_print_wavefunction_arrays_if_requested(iter + 1, &wfn);
         debug_print_projectors_if_requested(iter + 1, &wfn, &reduced_debug_solutions);
-        wfn.refresh_mulliken_channels_from_integrals(integral_bundle);
+        let mulliken_started = timing.as_ref().map(|_| Instant::now());
+        wfn.refresh_mulliken_channels_from_integrals_precomputed(
+            integral_bundle,
+            sparse_kernel_cache,
+            mulliken_projection_cache,
+        );
+        if let (Some(stats), Some(started)) = (timing.as_mut(), mulliken_started) {
+            stats.mulliken_refresh_time += started.elapsed();
+        }
 
         let energy = {
             let dcache_mut = dcache.as_deref_mut();
@@ -446,7 +453,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
 
         let orbital_gradient = delta_p;
         if settings.collect_info {
+            let dipole_started = timing.as_ref().map(|_| Instant::now());
             let dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
+            if let (Some(stats), Some(started)) = (timing.as_mut(), dipole_started) {
+                stats.dipole_diagnostics_time += started.elapsed();
+            }
             scf_info.record_iteration(
                 iter + 1,
                 energy,
@@ -467,7 +478,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         if matches!(status, ConvergenceStatus::FullyConverged) {
             debug_print_atomic_multipoles_if_requested(&wfn, structure, "converged", None, "final");
             if settings.collect_info {
+                let dipole_started = timing.as_ref().map(|_| Instant::now());
                 let final_dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
+                if let (Some(stats), Some(started)) = (timing.as_mut(), dipole_started) {
+                    stats.dipole_diagnostics_time += started.elapsed();
+                }
                 scf_info.finalize(energy, &wfn, Some(final_dipole));
             }
 
@@ -500,7 +515,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
 
     debug_print_atomic_multipoles_if_requested(&wfn, structure, "max-iter", None, "final");
     if settings.collect_info {
+        let dipole_started = timing.as_ref().map(|_| Instant::now());
         let final_dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
+        if let (Some(stats), Some(started)) = (timing.as_mut(), dipole_started) {
+            stats.dipole_diagnostics_time += started.elapsed();
+        }
         scf_info.finalize(energy_prev, &wfn, Some(final_dipole));
     }
 
@@ -657,5 +676,41 @@ mod tests {
         );
         assert!(result.info.final_dipole.is_some());
         assert!(result.info.summary().contains("Dipole moment:"));
+    }
+
+    #[test]
+    fn test_scf_water_regression_energy_charges_and_dipole() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.758602, 0.0, 0.504284),
+                Point3::new(-0.758602, 0.0, 0.504284),
+            ],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+
+        let result = scf_iterate(&structure, &basis, &h0, &ScfSettings::default()).unwrap();
+        let dipole = result.info.final_dipole.expect("expected final dipole");
+        let expected_qsh = [
+            0.6422236067563798,
+            -1.3509089811807895,
+            0.3543426872122055,
+            0.35434268721220485,
+        ];
+        let expected_qat = [-0.7086853744244097, 0.3543426872122055, 0.35434268721220485];
+
+        assert!((result.energy + 5.1706036855549735).abs() < 1.0e-12);
+        for (actual, expected) in result.wavefunction.qsh[0].iter().zip(expected_qsh) {
+            assert!((actual - expected).abs() < 1.0e-12);
+        }
+        for (actual, expected) in result.wavefunction.qat[0].iter().zip(expected_qat) {
+            assert!((actual - expected).abs() < 1.0e-12);
+        }
+        assert!(dipole.x.abs() < 1.0e-10);
+        assert!(dipole.y.abs() < 1.0e-10);
+        assert!((dipole.z + 0.6485570529984726).abs() < 1.0e-10);
     }
 }

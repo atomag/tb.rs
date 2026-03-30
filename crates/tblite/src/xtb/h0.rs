@@ -79,6 +79,26 @@ pub struct MultipoleFockRef {
     pub transposed: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SparseShellColumnDescriptor {
+    pub col_shell: usize,
+    pub col_start: usize,
+    pub ncols: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SparseMultipoleFockDescriptor {
+    pub block_idx: usize,
+    pub reverse_idx: Option<usize>,
+    pub transposed: bool,
+    pub col_shell: usize,
+    pub row_shell: usize,
+    pub col_start: usize,
+    pub row_start: usize,
+    pub col_len: usize,
+    pub row_len: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct SparseMultipoleBlock {
     pub span: AoShellBlockSpan,
@@ -191,6 +211,187 @@ pub struct HamiltonianIntegrals {
     pub multipole_shells: ShellColumnIndex<usize>,
     /// Multipole traversal refs keyed by AO-column shell for sparse Fock assembly.
     pub multipole_fock_shells: ShellColumnIndex<MultipoleFockRef>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SparseIntegralKernelCache {
+    overlap_columns: Vec<Option<SparseShellColumnDescriptor>>,
+    multipole_columns: Vec<Option<SparseShellColumnDescriptor>>,
+    multipole_block_ids_by_shell: Vec<Vec<usize>>,
+    multipole_fock_refs_by_shell: Vec<Vec<SparseMultipoleFockDescriptor>>,
+}
+
+impl SparseIntegralKernelCache {
+    pub(crate) fn from_integrals(integrals: &HamiltonianIntegrals) -> Self {
+        let mut overlap_columns = vec![None; integrals.overlap_shells.len()];
+        for col_shell in 0..integrals.overlap_shells.len() {
+            if let Some(span) = integrals.overlap_blocks(col_shell).first() {
+                overlap_columns[col_shell] = Some(SparseShellColumnDescriptor {
+                    col_shell,
+                    col_start: span.col_start,
+                    ncols: span.ncols,
+                });
+            }
+        }
+
+        let mut multipole_columns = vec![None; integrals.multipole_shells.len()];
+        let mut multipole_block_ids_by_shell = vec![Vec::new(); integrals.multipole_shells.len()];
+        for col_shell in 0..integrals.multipole_shells.len() {
+            let block_ids = integrals.multipole_block_ids(col_shell);
+            if let Some(first) = block_ids.first() {
+                let block = &integrals.multipole_blocks[*first];
+                multipole_columns[col_shell] = Some(SparseShellColumnDescriptor {
+                    col_shell,
+                    col_start: block.span.col_start,
+                    ncols: block.span.ncols,
+                });
+            }
+            multipole_block_ids_by_shell[col_shell].extend_from_slice(block_ids);
+        }
+
+        let mut multipole_fock_refs_by_shell =
+            vec![Vec::new(); integrals.multipole_fock_shells.len()];
+        for entry_col_shell in 0..integrals.multipole_fock_shells.len() {
+            let refs = integrals.multipole_fock_refs(entry_col_shell);
+            let mut descriptors = Vec::with_capacity(refs.len());
+            for fock_ref in refs {
+                let block = &integrals.multipole_blocks[fock_ref.block_idx];
+                let (col_shell, row_shell, col_start, row_start, col_len, row_len) =
+                    if fock_ref.transposed {
+                        (
+                            block.span.row_shell,
+                            block.span.col_shell,
+                            block.span.row_start,
+                            block.span.col_start,
+                            block.span.nrows,
+                            block.span.ncols,
+                        )
+                    } else {
+                        (
+                            block.span.col_shell,
+                            block.span.row_shell,
+                            block.span.col_start,
+                            block.span.row_start,
+                            block.span.ncols,
+                            block.span.nrows,
+                        )
+                    };
+                descriptors.push(SparseMultipoleFockDescriptor {
+                    block_idx: fock_ref.block_idx,
+                    reverse_idx: block.reverse_block,
+                    transposed: fock_ref.transposed,
+                    col_shell,
+                    row_shell,
+                    col_start,
+                    row_start,
+                    col_len,
+                    row_len,
+                });
+            }
+            multipole_fock_refs_by_shell[entry_col_shell] = descriptors;
+        }
+
+        Self {
+            overlap_columns,
+            multipole_columns,
+            multipole_block_ids_by_shell,
+            multipole_fock_refs_by_shell,
+        }
+    }
+
+    pub(crate) fn overlap_column(&self, col_shell: usize) -> Option<SparseShellColumnDescriptor> {
+        self.overlap_columns.get(col_shell).copied().flatten()
+    }
+
+    pub(crate) fn multipole_column(&self, col_shell: usize) -> Option<SparseShellColumnDescriptor> {
+        self.multipole_columns.get(col_shell).copied().flatten()
+    }
+
+    pub(crate) fn multipole_block_ids(&self, col_shell: usize) -> &[usize] {
+        self.multipole_block_ids_by_shell
+            .get(col_shell)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub(crate) fn multipole_fock_refs(&self, col_shell: usize) -> &[SparseMultipoleFockDescriptor] {
+        self.multipole_fock_refs_by_shell
+            .get(col_shell)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MullikenProjectionCache {
+    shell_of_ao: Vec<Option<usize>>,
+    charge_shell_of_ao: Vec<Option<usize>>,
+    dipole_atom_of_ao: Vec<Option<usize>>,
+    quadrupole_atom_of_ao: Vec<Option<usize>>,
+}
+
+impl MullikenProjectionCache {
+    pub(crate) fn from_layout(
+        ao_to_shell: &[usize],
+        ao_to_atom: &[usize],
+        qsh_len: usize,
+        dipole_nat: usize,
+        quadrupole_nat: usize,
+        nao: usize,
+    ) -> Self {
+        let mut shell_of_ao = vec![None; nao];
+        let mut charge_shell_of_ao = vec![None; nao];
+        let mut dipole_atom_of_ao = vec![None; nao];
+        let mut quadrupole_atom_of_ao = vec![None; nao];
+
+        for mu in 0..nao {
+            if let Some(&shell) = ao_to_shell.get(mu) {
+                shell_of_ao[mu] = Some(shell);
+                if shell < qsh_len {
+                    charge_shell_of_ao[mu] = Some(shell);
+                }
+            }
+            if let Some(&atom) = ao_to_atom.get(mu) {
+                if atom < dipole_nat {
+                    dipole_atom_of_ao[mu] = Some(atom);
+                }
+                if atom < quadrupole_nat {
+                    quadrupole_atom_of_ao[mu] = Some(atom);
+                }
+            }
+        }
+
+        Self {
+            shell_of_ao,
+            charge_shell_of_ao,
+            dipole_atom_of_ao,
+            quadrupole_atom_of_ao,
+        }
+    }
+
+    pub(crate) fn from_basis(basis: &BasisSet, nsh: usize, nat: usize) -> Self {
+        Self::from_layout(&basis.ao2sh, &basis.ao2at, nsh, nat, nat, basis.nao())
+    }
+
+    #[inline]
+    pub(crate) fn shell_of_ao(&self, ao: usize) -> Option<usize> {
+        self.shell_of_ao.get(ao).copied().flatten()
+    }
+
+    #[inline]
+    pub(crate) fn charge_shell_of_ao(&self, ao: usize) -> Option<usize> {
+        self.charge_shell_of_ao.get(ao).copied().flatten()
+    }
+
+    #[inline]
+    pub(crate) fn dipole_atom_of_ao(&self, ao: usize) -> Option<usize> {
+        self.dipole_atom_of_ao.get(ao).copied().flatten()
+    }
+
+    #[inline]
+    pub(crate) fn quadrupole_atom_of_ao(&self, ao: usize) -> Option<usize> {
+        self.quadrupole_atom_of_ao.get(ao).copied().flatten()
+    }
 }
 
 impl HamiltonianIntegrals {
@@ -3955,5 +4156,62 @@ mod tests {
         assert!(!fock_index.column(0)[0].transposed);
         assert_eq!(fock_index.column(1).len(), 1);
         assert!(!fock_index.column(1)[0].transposed);
+    }
+
+    #[test]
+    fn test_sparse_kernel_cache_tracks_reflected_fock_entry_metadata() {
+        let span = AoShellBlockSpan {
+            row_shell: 2,
+            col_shell: 0,
+            row_start: 4,
+            col_start: 0,
+            nrows: 2,
+            ncols: 1,
+        };
+        let mut blocks = vec![SparseMultipoleBlock::zeroed(span)];
+        blocks[0].add_dipole_value(1, 1, 0, -3.0);
+
+        finalize_multipole_blocks(&mut blocks);
+        let overlap_shells = ShellColumnIndex::from_columns(vec![vec![], vec![], vec![]]);
+        let multipole_shells = build_multipole_shell_index(3, &blocks);
+        let multipole_fock_shells = build_multipole_fock_index(3, &blocks);
+        let integrals = HamiltonianIntegrals {
+            overlap: Array2::zeros((6, 6)),
+            overlap_shells,
+            multipole_blocks: blocks,
+            multipole_shells,
+            multipole_fock_shells,
+        };
+
+        let cache = SparseIntegralKernelCache::from_integrals(&integrals);
+        let shell2_refs = cache.multipole_fock_refs(2);
+        assert_eq!(shell2_refs.len(), 1);
+        let reflected = shell2_refs[0];
+        assert!(reflected.transposed);
+        assert_eq!(reflected.reverse_idx, None);
+        assert_eq!(reflected.col_start, span.row_start);
+        assert_eq!(reflected.col_len, span.nrows);
+        assert_eq!(reflected.row_start, span.col_start);
+        assert_eq!(reflected.row_len, span.ncols);
+    }
+
+    #[test]
+    fn test_mulliken_projection_cache_filters_invalid_targets() {
+        let cache = MullikenProjectionCache::from_layout(&[0, 2], &[0, 2], 2, 2, 1, 4);
+
+        assert_eq!(cache.shell_of_ao(0), Some(0));
+        assert_eq!(cache.charge_shell_of_ao(0), Some(0));
+        assert_eq!(cache.dipole_atom_of_ao(0), Some(0));
+        assert_eq!(cache.quadrupole_atom_of_ao(0), Some(0));
+
+        assert_eq!(cache.shell_of_ao(1), Some(2));
+        assert_eq!(cache.charge_shell_of_ao(1), None);
+        assert_eq!(cache.dipole_atom_of_ao(1), None);
+        assert_eq!(cache.quadrupole_atom_of_ao(1), None);
+
+        assert_eq!(cache.shell_of_ao(3), None);
+        assert_eq!(cache.charge_shell_of_ao(3), None);
+        assert_eq!(cache.dipole_atom_of_ao(3), None);
+        assert_eq!(cache.quadrupole_atom_of_ao(3), None);
     }
 }
