@@ -17,6 +17,7 @@ use crate::scf::potential::{
     finalize_scf_potential_from_scratch, FinalizedScfPotential, Potential, ScfPotentialScratch,
 };
 use crate::scf::runtime::PreparedSinglepointScfState;
+use crate::scf::ScfEigensolver;
 use crate::scf::types::{InitialGuess, MixerSettings};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
@@ -28,6 +29,8 @@ use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
 use std::time::{Duration, Instant};
+
+const DEFAULT_ELECTRONIC_TEMPERATURE_AU: f64 = 300.0 * 3.166_808_578_545_117e-6;
 
 /// Perform a single-point energy calculation
 ///
@@ -275,6 +278,8 @@ pub struct AccuracySettings {
     pub integral_cutoff: Real,
     /// Optional explicit SCF initial guess override
     pub initial_guess: Option<InitialGuess>,
+    /// Generalized eigensolver used during SCF.
+    pub eigensolver: ScfEigensolver,
 }
 
 impl Default for AccuracySettings {
@@ -286,6 +291,7 @@ impl Default for AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-10,
             initial_guess: None,
+            eigensolver: ScfEigensolver::default(),
         }
     }
 }
@@ -329,7 +335,8 @@ fn run_scf(
     if let Some(initial_guess) = accuracy.initial_guess.as_ref() {
         scf_settings.initial_guess = initial_guess.clone();
     }
-    scf_settings.temperature = 300.0 * 3.166_811_563e-6;
+    scf_settings.temperature = DEFAULT_ELECTRONIC_TEMPERATURE_AU;
+    scf_settings.eigensolver = accuracy.eigensolver;
     scf_settings.build_xmat = accuracy.compute_gradient;
     scf_settings.collect_info = false;
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
@@ -1737,8 +1744,48 @@ mod runtime_guard_tests {
 mod tests {
     use super::*;
     use crate::xtb::calculator::XtbCalculator;
-    use mctc::io::Element;
+    use ndarray::Array1;
+    use mctc::io::{read_structure, CoordinateUnit, Element};
     use nalgebra::Point3;
+    use std::path::PathBuf;
+
+    fn dense_fortran_style_qsh(wfn: &Wavefunction, overlap: &ndarray::Array2<Real>) -> Vec<Array1<Real>> {
+        let mut qsh = wfn.qsh.clone();
+        for channel in &mut qsh {
+            channel.fill(0.0);
+        }
+        let nspin = wfn.nspin.min(wfn.density.len()).min(qsh.len());
+        for ispin in 0..nspin {
+            let density = &wfn.density[ispin];
+            let nao = density.nrows().min(density.ncols()).min(wfn.ao_to_shell.len());
+            for iao in 0..nao {
+                let mut pao = 0.0;
+                for jao in 0..nao {
+                    pao += density[[jao, iao]] * overlap[[jao, iao]];
+                }
+                let ish = wfn.ao_to_shell[iao];
+                if ish < qsh[ispin].len() {
+                    qsh[ispin][ish] -= pao;
+                }
+            }
+        }
+        if nspin == 2 && qsh.len() >= 2 {
+            let len = qsh[0].len().min(qsh[1].len());
+            for ish in 0..len {
+                let a = qsh[0][ish];
+                let b = qsh[1][ish];
+                qsh[0][ish] = a + b;
+                qsh[1][ish] = a - b;
+            }
+        }
+        if let Some(total) = qsh.first_mut() {
+            let len = total.len().min(wfn.n0sh.len());
+            for ish in 0..len {
+                total[ish] += wfn.n0sh[ish];
+            }
+        }
+        qsh
+    }
 
     #[test]
     fn test_xtb_runtime_accepts_odd_electron_with_valid_uhf_request() {
@@ -1853,5 +1900,71 @@ mod tests {
         assert_eq!(wfn.nel, baseline.nel);
         assert_eq!(wfn.coeff[0], baseline.coeff[0]);
         assert_eq!(wfn.density[0], baseline.density[0]);
+    }
+
+    #[test]
+    fn test_cecl3_cycle3_frontier_occupation_matches_tblite_reference() {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/CeCl3.xyz");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_spin_polarization(&structure);
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let mut accuracy = AccuracySettings::default();
+        accuracy.max_iterations = 3;
+
+        let result = xtb_singlepoint(&structure, &calc, &mut wfn, accuracy).unwrap();
+
+        assert!(!result.converged);
+        assert_eq!(result.iterations, 3);
+        assert!((wfn.focc[0][12] - 6.890_036_871_112_901e-1).abs() < 1.0e-12);
+        assert!((wfn.focc[1][12] - 6.890_036_871_112_901e-1).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_cecl3_sparse_qsh_matches_direct_dense_mulliken_from_same_density() {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/CeCl3.xyz");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_spin_polarization(&structure);
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let accuracy = AccuracySettings::default();
+        let mut runtime = build_singlepoint_runtime(
+            &structure,
+            &calc,
+            false,
+            accuracy.integral_cutoff,
+        )
+        .unwrap();
+        calc.dispersion
+            .update(&structure, &mut runtime.dispersion_cache)
+            .unwrap();
+        calc.interactions
+            .update(&structure, &mut runtime.interaction_cache)
+            .unwrap();
+
+        let result = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime).unwrap();
+        assert!(result.converged);
+
+        let (_, _, _, _, geometry, _) = runtime.scf.borrow_parts();
+        let geometry = geometry.expect("expected prepared SCF geometry");
+        let direct_qsh = dense_fortran_style_qsh(&wfn, &geometry.integrals.overlap);
+
+        assert_eq!(wfn.qsh.len(), direct_qsh.len());
+        for (actual, expected) in wfn.qsh.iter().zip(direct_qsh.iter()) {
+            assert_eq!(actual.dim(), expected.dim());
+            let max_diff = actual
+                .iter()
+                .zip(expected.iter())
+                .map(|(lhs, rhs)| (lhs - rhs).abs())
+                .fold(0.0_f64, f64::max);
+            assert!(
+                max_diff < 1.0e-12,
+                "sparse Mulliken shell charges drift from dense contraction: {max_diff:e}"
+            );
+        }
     }
 }

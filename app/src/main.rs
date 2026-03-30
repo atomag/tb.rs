@@ -471,6 +471,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-8,
             initial_guess: None,
+            eigensolver: tblite::scf::ScfEigensolver::default(),
         },
         Accuracy::Sloppy => AccuracySettings {
             energy_threshold: 5e-4,
@@ -479,6 +480,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-8,
             initial_guess: None,
+            eigensolver: tblite::scf::ScfEigensolver::default(),
         },
         Accuracy::Loose => AccuracySettings {
             energy_threshold: 1e-5,
@@ -487,6 +489,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-10,
             initial_guess: None,
+            eigensolver: tblite::scf::ScfEigensolver::default(),
         },
         Accuracy::Normal => AccuracySettings {
             energy_threshold: 1e-6,
@@ -495,6 +498,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-10,
             initial_guess: None,
+            eigensolver: tblite::scf::ScfEigensolver::default(),
         },
         Accuracy::Tight => AccuracySettings {
             energy_threshold: 1e-8,
@@ -503,6 +507,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-12,
             initial_guess: None,
+            eigensolver: tblite::scf::ScfEigensolver::default(),
         },
         Accuracy::Vtight => AccuracySettings {
             energy_threshold: 1e-10,
@@ -511,6 +516,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-12,
             initial_guess: None,
+            eigensolver: tblite::scf::ScfEigensolver::default(),
         },
         Accuracy::Extreme => AccuracySettings {
             energy_threshold: 1e-12,
@@ -519,6 +525,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-12,
             initial_guess: None,
+            eigensolver: tblite::scf::ScfEigensolver::default(),
         },
     };
     settings.compute_gradient = false;

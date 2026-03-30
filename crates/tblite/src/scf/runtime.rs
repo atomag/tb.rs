@@ -8,7 +8,9 @@ use crate::scf::geometry::{build_gfn2_third_order_interaction, build_scf_geometr
 use crate::scf::potential::ScfPotentialScratch;
 use crate::scf::types::ScfSettings;
 use crate::wavefunction::Wavefunction;
-use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
+use crate::xtb::h0::{
+    CoreHamiltonian, HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
+};
 use mctc::env::Real;
 use mctc::io::Element;
 use mctc::io::Structure;
@@ -19,6 +21,8 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub(crate) struct ScfGeometryCache {
     pub integrals: HamiltonianIntegrals,
+    pub sparse_kernel_cache: SparseIntegralKernelCache,
+    pub mulliken_projection_cache: MullikenProjectionCache,
     pub h0_matrix: Array2<f64>,
 }
 
@@ -286,6 +290,9 @@ pub(crate) struct ScfTimingSummary {
     pub(crate) scc_potential_time: Duration,
     pub(crate) eigensolver_prepare_time: Duration,
     pub(crate) eigensolver_time: Duration,
+    pub(crate) density_build_time: Duration,
+    pub(crate) mulliken_refresh_time: Duration,
+    pub(crate) dipole_diagnostics_time: Duration,
     pub(crate) fock_calls: usize,
     pub(crate) solver_calls: usize,
 }
@@ -332,6 +339,10 @@ impl ScfTimingSummary {
         } else {
             0.0
         };
+        let per_iter = iterations.max(1) as f64;
+        let density_avg_ms = 1_000.0 * self.density_build_time.as_secs_f64() / per_iter;
+        let mulliken_avg_ms = 1_000.0 * self.mulliken_refresh_time.as_secs_f64() / per_iter;
+        let dipole_avg_ms = 1_000.0 * self.dipole_diagnostics_time.as_secs_f64() / per_iter;
         let solver_prepare_ms = 1_000.0 * self.eigensolver_prepare_time.as_secs_f64();
 
         eprintln!(
@@ -371,6 +382,24 @@ impl ScfTimingSummary {
             1_000.0 * self.eigensolver_time.as_secs_f64(),
             solver_avg_ms,
             Self::pct(self.eigensolver_time, self.scf_loop_time)
+        );
+        eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=density_build total_ms={:.3} avg_ms={:.3} pct={:.2}",
+            1_000.0 * self.density_build_time.as_secs_f64(),
+            density_avg_ms,
+            Self::pct(self.density_build_time, self.scf_loop_time)
+        );
+        eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=mulliken_refresh total_ms={:.3} avg_ms={:.3} pct={:.2}",
+            1_000.0 * self.mulliken_refresh_time.as_secs_f64(),
+            mulliken_avg_ms,
+            Self::pct(self.mulliken_refresh_time, self.scf_loop_time)
+        );
+        eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=dipole_diagnostics total_ms={:.3} avg_ms={:.3} pct={:.2}",
+            1_000.0 * self.dipole_diagnostics_time.as_secs_f64(),
+            dipole_avg_ms,
+            Self::pct(self.dipole_diagnostics_time, self.scf_loop_time)
         );
     }
 }

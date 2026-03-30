@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::container::ContainerCache;
 use crate::disp::d4::{D4DebugState, D4Dispersion};
 use crate::error::{Error, Result};
-use crate::scf::types::InitialGuess;
+use crate::scf::{InitialGuess, ScfEigensolver};
 use crate::wavefunction::{get_molecular_dipole_moment, Wavefunction};
 use crate::xtb::calculator::XtbCalculator;
 use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
@@ -45,6 +45,7 @@ pub struct SinglepointFixtureRequest {
     pub charge: i32,
     pub unpaired: usize,
     pub spin_polarized: bool,
+    pub solver: ScfEigensolver,
     pub max_iterations: Option<usize>,
     pub guess: FixtureGuess,
     pub compute_gradient: bool,
@@ -59,6 +60,7 @@ impl Default for SinglepointFixtureRequest {
             charge: 0,
             unpaired: 0,
             spin_polarized: false,
+            solver: ScfEigensolver::default(),
             max_iterations: None,
             guess: FixtureGuess::Sad,
             compute_gradient: true,
@@ -201,6 +203,7 @@ pub fn write_singlepoint_legacy_key_values<W: Write>(
     let settings = AccuracySettings {
         compute_gradient: request.compute_gradient,
         initial_guess: Some(map_initial_guess(request.guess)),
+        eigensolver: request.solver,
         max_iterations: request
             .max_iterations
             .unwrap_or(AccuracySettings::default().max_iterations),
@@ -251,6 +254,7 @@ pub fn generate_singlepoint_fixture(
     let settings = AccuracySettings {
         compute_gradient: request.compute_gradient,
         initial_guess: Some(map_initial_guess(request.guess)),
+        eigensolver: request.solver,
         max_iterations: request
             .max_iterations
             .unwrap_or(AccuracySettings::default().max_iterations),

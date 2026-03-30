@@ -11,7 +11,6 @@ use crate::{Error, Real, Result};
 use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, ArrayViewMut2, Data};
 use std::cell::RefCell;
-use std::cmp::Ordering;
 
 /// Internal generalized-eigen solver variants.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,16 +84,9 @@ pub(crate) fn to_array2(values: DMatrix<Real>) -> Array2<Real> {
     Array2::from_shape_fn(values.shape(), |(i, j)| values[(i, j)])
 }
 
-fn symmetric_upper_to_matrix(matrix: &Array2<Real>) -> DMatrix<Real> {
-    let n = matrix.nrows();
-    let mut dense = DMatrix::zeros(n, n);
-    for col in 0..n {
-        for row in 0..=col {
-            let value = matrix[[row, col]];
-            dense[(row, col)] = value;
-            dense[(col, row)] = value;
-        }
-    }
+fn symmetric_upper_to_dense_array(matrix: &Array2<Real>) -> Array2<Real> {
+    let mut dense = Array2::zeros(matrix.dim());
+    copy_symmetric_from_upper_into(matrix, &mut dense);
     dense
 }
 
@@ -335,26 +327,264 @@ pub(crate) fn symmetric_eigenpairs_upper_pure_rust(
         ));
     }
 
-    let dense = symmetric_upper_to_matrix(matrix);
-    let solved = nalgebra::SymmetricEigen::new(dense);
     let n = matrix.nrows();
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&lhs, &rhs| {
-        solved.eigenvalues[lhs]
-            .partial_cmp(&solved.eigenvalues[rhs])
-            .unwrap_or(Ordering::Equal)
-    });
+    if n == 0 {
+        return Ok((Array1::zeros(0), Array2::zeros((0, 0))));
+    }
 
-    let mut eigenvalues = Array1::zeros(n);
-    let mut eigenvectors = Array2::zeros((n, n));
-    for (new_col, &old_col) in order.iter().enumerate() {
-        eigenvalues[new_col] = solved.eigenvalues[old_col];
-        for row in 0..n {
-            eigenvectors[[row, new_col]] = solved.eigenvectors[(row, old_col)];
+    // EISPACK/JAMA-style symmetric eigensolver:
+    // 1) Householder reduction to tridiagonal form
+    // 2) Implicit QL iteration on the tridiagonal system
+    let mut eigenvectors = symmetric_upper_to_dense_array(matrix);
+    let mut eigenvalues = vec![0.0; n];
+    let mut offdiag = vec![0.0; n];
+    tridiagonalize_symmetric_in_place(&mut eigenvectors, &mut eigenvalues, &mut offdiag)?;
+    tridiagonal_ql_in_place(&mut eigenvectors, &mut eigenvalues, &mut offdiag)?;
+
+    let eigenvalues = Array1::from_vec(eigenvalues);
+    for value in eigenvalues.iter() {
+        if !value.is_finite() {
+            return Err(Error::Numerical(
+                "symmetric_eigenpairs_upper: non-finite eigenvalue encountered".to_string(),
+            ));
+        }
+    }
+    for value in eigenvectors.iter() {
+        if !value.is_finite() {
+            return Err(Error::Numerical(
+                "symmetric_eigenpairs_upper: non-finite eigenvector encountered".to_string(),
+            ));
         }
     }
 
     Ok((eigenvalues, eigenvectors))
+}
+
+fn tridiagonalize_symmetric_in_place(
+    vectors: &mut Array2<Real>,
+    diag: &mut [Real],
+    offdiag: &mut [Real],
+) -> Result<()> {
+    let n = vectors.nrows();
+    if vectors.ncols() != n || diag.len() != n || offdiag.len() != n {
+        return Err(Error::InvalidInput(
+            "tridiagonalize_symmetric_in_place: dimension mismatch".to_string(),
+        ));
+    }
+    if n == 0 {
+        return Ok(());
+    }
+
+    for j in 0..n {
+        diag[j] = vectors[[n - 1, j]];
+    }
+
+    // Householder reduction to tridiagonal form.
+    for ii in 1..n {
+        let i = n - ii;
+        let mut scale = 0.0;
+        let mut h = 0.0;
+        for k in 0..i {
+            scale += diag[k].abs();
+        }
+        if scale == 0.0 {
+            offdiag[i] = diag[i - 1];
+            for j in 0..i {
+                diag[j] = vectors[[i - 1, j]];
+                vectors[[i, j]] = 0.0;
+                vectors[[j, i]] = 0.0;
+            }
+        } else {
+            for value in diag.iter_mut().take(i) {
+                *value /= scale;
+                h += *value * *value;
+            }
+            let mut f = diag[i - 1];
+            let mut g = h.sqrt();
+            if f > 0.0 {
+                g = -g;
+            }
+            offdiag[i] = scale * g;
+            h -= f * g;
+            diag[i - 1] = f - g;
+            offdiag.iter_mut().take(i).for_each(|x| *x = 0.0);
+
+            for j in 0..i {
+                f = diag[j];
+                vectors[[j, i]] = f;
+                g = offdiag[j] + vectors[[j, j]] * f;
+                for k in (j + 1)..i {
+                    g += vectors[[k, j]] * diag[k];
+                    offdiag[k] += vectors[[k, j]] * f;
+                }
+                offdiag[j] = g;
+            }
+            f = 0.0;
+            for j in 0..i {
+                offdiag[j] /= h;
+                f += offdiag[j] * diag[j];
+            }
+            let hh = f / (h + h);
+            for j in 0..i {
+                offdiag[j] -= hh * diag[j];
+            }
+            for j in 0..i {
+                f = diag[j];
+                g = offdiag[j];
+                for k in j..i {
+                    vectors[[k, j]] -= f * offdiag[k] + g * diag[k];
+                }
+                diag[j] = vectors[[i - 1, j]];
+                vectors[[i, j]] = 0.0;
+            }
+        }
+        diag[i] = h;
+    }
+
+    // Accumulate Householder transformations.
+    for i in 0..(n - 1) {
+        vectors[[n - 1, i]] = vectors[[i, i]];
+        vectors[[i, i]] = 1.0;
+        let h = diag[i + 1];
+        if h != 0.0 {
+            for k in 0..=i {
+                diag[k] = vectors[[k, i + 1]] / h;
+            }
+            for j in 0..=i {
+                let mut g = 0.0;
+                for k in 0..=i {
+                    g += vectors[[k, i + 1]] * vectors[[k, j]];
+                }
+                for k in 0..=i {
+                    vectors[[k, j]] -= g * diag[k];
+                }
+            }
+        }
+        for k in 0..=i {
+            vectors[[k, i + 1]] = 0.0;
+        }
+    }
+    for j in 0..n {
+        diag[j] = vectors[[n - 1, j]];
+        vectors[[n - 1, j]] = 0.0;
+    }
+    vectors[[n - 1, n - 1]] = 1.0;
+    offdiag[0] = 0.0;
+
+    Ok(())
+}
+
+fn tridiagonal_ql_in_place(
+    vectors: &mut Array2<Real>,
+    diag: &mut [Real],
+    offdiag: &mut [Real],
+) -> Result<()> {
+    let n = vectors.nrows();
+    if vectors.ncols() != n || diag.len() != n || offdiag.len() != n {
+        return Err(Error::InvalidInput(
+            "tridiagonal_ql_in_place: dimension mismatch".to_string(),
+        ));
+    }
+    if n == 0 {
+        return Ok(());
+    }
+
+    for i in 1..n {
+        offdiag[i - 1] = offdiag[i];
+    }
+    offdiag[n - 1] = 0.0;
+
+    let mut f = 0.0;
+    let mut tst1: Real = 0.0;
+    let eps = Real::EPSILON;
+    for l in 0..n {
+        tst1 = tst1.max(diag[l].abs() + offdiag[l].abs());
+        let mut m = l;
+        while m < n && offdiag[m].abs() > eps * tst1 {
+            m += 1;
+        }
+        if m > l {
+            let mut iter = 0usize;
+            loop {
+                iter += 1;
+                if iter > 512 {
+                    return Err(Error::Numerical(
+                        "tridiagonal_ql_in_place: iteration did not converge".to_string(),
+                    ));
+                }
+                let g = diag[l];
+                let mut p = (diag[l + 1] - g) / (2.0 * offdiag[l]);
+                let mut r = p.hypot(1.0);
+                if p < 0.0 {
+                    r = -r;
+                }
+                diag[l] = offdiag[l] / (p + r);
+                diag[l + 1] = offdiag[l] * (p + r);
+                let dl1 = diag[l + 1];
+                let h = g - diag[l];
+                for value in diag.iter_mut().take(n).skip(l + 2) {
+                    *value -= h;
+                }
+                f += h;
+
+                p = diag[m];
+                let mut c = 1.0;
+                let mut c2 = c;
+                let mut c3 = c;
+                let el1 = offdiag[l + 1];
+                let mut s = 0.0;
+                let mut s2 = 0.0;
+                for i in (l..=m - 1).rev() {
+                    c3 = c2;
+                    c2 = c;
+                    s2 = s;
+                    let g = c * offdiag[i];
+                    let h = c * p;
+                    r = p.hypot(offdiag[i]);
+                    offdiag[i + 1] = s * r;
+                    s = offdiag[i] / r;
+                    c = p / r;
+                    p = c * diag[i] - s * g;
+                    diag[i + 1] = h + s * (c * g + s * diag[i]);
+                    for k in 0..n {
+                        let h = vectors[[k, i + 1]];
+                        vectors[[k, i + 1]] = s * vectors[[k, i]] + c * h;
+                        vectors[[k, i]] = c * vectors[[k, i]] - s * h;
+                    }
+                }
+                p = -s * s2 * c3 * el1 * offdiag[l] / dl1;
+                offdiag[l] = s * p;
+                diag[l] = c * p;
+                if offdiag[l].abs() <= eps * tst1 {
+                    break;
+                }
+            }
+        }
+        diag[l] += f;
+        offdiag[l] = 0.0;
+    }
+
+    // Sort eigenvalues and corresponding eigenvectors in ascending order.
+    for i in 0..(n - 1) {
+        let mut k = i;
+        let mut p = diag[i];
+        for (j, value) in diag.iter().enumerate().take(n).skip(i + 1) {
+            if *value < p {
+                k = j;
+                p = *value;
+            }
+        }
+        if k != i {
+            diag[k] = diag[i];
+            diag[i] = p;
+            for row in 0..n {
+                let tmp = vectors[[row, i]];
+                vectors[[row, i]] = vectors[[row, k]];
+                vectors[[row, k]] = tmp;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn symmetric_eigenpairs_upper(

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use mctc::env::Real;
+use tblite::scf::ScfEigensolver;
 use tblite::xtb::fixture::{
     write_singlepoint_legacy_key_values_from_file, FixtureGuess, FixtureMethod,
     SinglepointFixtureRequest,
@@ -25,6 +26,9 @@ struct Cli {
 
     #[arg(long)]
     spin_polarized: bool,
+
+    #[arg(long, value_enum, default_value = "sygvr")]
+    solver: Solver,
 
     #[arg(long)]
     iterations: Option<usize>,
@@ -50,6 +54,12 @@ enum Guess {
     Eeq,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum Solver {
+    Sygvr,
+    Sygvd,
+}
+
 fn main() {
     if let Err(err) = run() {
         eprintln!("Error: {err}");
@@ -64,6 +74,7 @@ fn run() -> Result<()> {
         charge: cli.charge,
         unpaired: cli.unpaired,
         spin_polarized: cli.spin_polarized,
+        solver: map_solver(cli.solver),
         max_iterations: cli.iterations,
         guess: map_guess(cli.guess),
         compute_gradient: true,
@@ -98,6 +109,13 @@ fn map_guess(guess: Guess) -> FixtureGuess {
     match guess {
         Guess::Sad => FixtureGuess::Sad,
         Guess::Eeq => FixtureGuess::Eeq,
+    }
+}
+
+fn map_solver(solver: Solver) -> ScfEigensolver {
+    match solver {
+        Solver::Sygvr => ScfEigensolver::Sygvr,
+        Solver::Sygvd => ScfEigensolver::Sygvd,
     }
 }
 

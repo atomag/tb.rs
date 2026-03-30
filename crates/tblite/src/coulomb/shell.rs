@@ -330,6 +330,7 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
         );
     }
 
+    debug_print_shell_deriv_tensors_if_requested(qsh, dadr, dad_l);
     contract_shell_coulomb_derivs(qsh, &dadr, &dad_l, gradient, sigma);
     Ok(())
 }
@@ -433,10 +434,6 @@ fn accumulate_shell_coulomb_derivs_0d(
                 let qi = qsh[ish];
                 for local_jsh in 0..nsh_j {
                     let jsh = jj + local_jsh;
-                    let qij = qi * qsh[jsh];
-                    if qij.abs() < EWD_TOL {
-                        continue;
-                    }
                     let gam = shell_pair_hubbard(
                         hubbard, basis, structure, iat, jat, local_ish, local_jsh,
                     );
@@ -723,6 +720,56 @@ fn contract_shell_coulomb_derivs(
                 total += dad_l[[ic, jc, ish]] * qsh[ish];
             }
             sigma[[ic, jc]] += 0.5 * total;
+        }
+    }
+}
+
+fn debug_shell_deriv_tensors_enabled() -> bool {
+    std::env::var("CTB_DEBUG_SHELL_DERIV_TENSORS").is_ok()
+}
+
+fn debug_print_shell_deriv_tensors_if_requested(
+    qsh: &Array1<f64>,
+    dadr: &Array3<f64>,
+    dad_l: &Array3<f64>,
+) {
+    if !debug_shell_deriv_tensors_enabled() {
+        return;
+    }
+
+    let mut qsh_line = format!("DBG_SHELL_QSH n={}", qsh.len());
+    for (idx, value) in qsh.iter().enumerate() {
+        qsh_line.push_str(&format!(" q{}={:.16e}", idx, value));
+    }
+    eprintln!("{qsh_line}");
+
+    for ic in 0..dadr.shape()[0] {
+        for iat in 0..dadr.shape()[1] {
+            let mut line = format!(
+                "DBG_SHELL_DADR_ROW ic={} iat={} ncol={}",
+                ic,
+                iat,
+                dadr.shape()[2]
+            );
+            for ish in 0..dadr.shape()[2] {
+                line.push_str(&format!(" v{}={:.16e}", ish, dadr[[ic, iat, ish]]));
+            }
+            eprintln!("{line}");
+        }
+    }
+
+    for ic in 0..dad_l.shape()[0] {
+        for jc in 0..dad_l.shape()[1] {
+            let mut line = format!(
+                "DBG_SHELL_DADL_ROW ic={} jc={} ncol={}",
+                ic,
+                jc,
+                dad_l.shape()[2]
+            );
+            for ish in 0..dad_l.shape()[2] {
+                line.push_str(&format!(" v{}={:.16e}", ish, dad_l[[ic, jc, ish]]));
+            }
+            eprintln!("{line}");
         }
     }
 }
@@ -1412,6 +1459,58 @@ mod tests {
     use nalgebra::{Matrix3, Point3, Vector3};
     use std::path::PathBuf;
 
+    fn accumulate_shell_coulomb_derivs_0d_reference(
+        structure: &Structure,
+        basis: &BasisSet,
+        hubbard: &ndarray::Array4<f64>,
+        gexp: f64,
+        qsh: &Array1<f64>,
+        dadr: &mut Array3<f64>,
+        dad_l: &mut Array3<f64>,
+    ) {
+        dadr.fill(0.0);
+        dad_l.fill(0.0);
+        for iat in 0..structure.natoms {
+            let ii = basis.ish_at[iat];
+            let nsh_i = basis.nsh_at[iat];
+            for jat in 0..iat {
+                let jj = basis.ish_at[jat];
+                let nsh_j = basis.nsh_at[jat];
+                let vec = [
+                    structure.positions[iat].x - structure.positions[jat].x,
+                    structure.positions[iat].y - structure.positions[jat].y,
+                    structure.positions[iat].z - structure.positions[jat].z,
+                ];
+                let r1 = norm3(vec);
+                for local_ish in 0..nsh_i {
+                    let ish = ii + local_ish;
+                    let qi = qsh[ish];
+                    for local_jsh in 0..nsh_j {
+                        let jsh = jj + local_jsh;
+                        let qj = qsh[jsh];
+                        let gam = hubbard[[
+                            local_jsh,
+                            local_ish,
+                            structure.elements[jat].atomic_number() as usize,
+                            structure.elements[iat].atomic_number() as usize,
+                        ]];
+                        let dtmp = 1.0 / (r1.powf(gexp) + gam.powf(-gexp));
+                        let dcoeff = -r1.powf(gexp - 2.0) * dtmp * dtmp.powf(1.0 / gexp);
+                        let d_g = [dcoeff * vec[0], dcoeff * vec[1], dcoeff * vec[2]];
+                        let d_s = [
+                            [d_g[0] * vec[0], d_g[0] * vec[1], d_g[0] * vec[2]],
+                            [d_g[1] * vec[0], d_g[1] * vec[1], d_g[1] * vec[2]],
+                            [d_g[2] * vec[0], d_g[2] * vec[1], d_g[2] * vec[2]],
+                        ];
+                        accumulate_pair_coulomb_derivs(
+                            iat, jat, ish, jsh, qi, qj, &d_g, &d_s, dadr, dad_l,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn test_new_gfn2_coulomb_populates_hubbard_tensor() {
         let structure =
@@ -1500,6 +1599,49 @@ mod tests {
 
         assert_eq!(actual_gradient, expected_gradient);
         assert_eq!(actual_sigma, expected_sigma);
+    }
+
+    #[test]
+    fn test_shell_coulomb_gradient_0d_matches_reference_for_low_charge_pairs() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let basis = calc.basis.clone();
+        let hubbard = calc.coulomb.charge.hubbard.as_ref().unwrap();
+        let mut qsh = Array1::<f64>::zeros(basis.nsh);
+        qsh[0] = 1.0e-4_f64;
+        qsh[1] = -1.0e-4_f64;
+        assert!(qsh[0].abs() * qsh[1].abs() < EWD_TOL);
+
+        let mut dadr_actual = Array3::zeros((3, structure.natoms, basis.nsh));
+        let mut dad_l_actual = Array3::zeros((3, 3, basis.nsh));
+        accumulate_shell_coulomb_derivs_0d(
+            &structure,
+            &basis,
+            hubbard,
+            calc.coulomb.charge.gexp,
+            &qsh,
+            &mut dadr_actual,
+            &mut dad_l_actual,
+        );
+
+        let mut dadr_reference = Array3::zeros((3, structure.natoms, basis.nsh));
+        let mut dad_l_reference = Array3::zeros((3, 3, basis.nsh));
+        accumulate_shell_coulomb_derivs_0d_reference(
+            &structure,
+            &basis,
+            hubbard,
+            calc.coulomb.charge.gexp,
+            &qsh,
+            &mut dadr_reference,
+            &mut dad_l_reference,
+        );
+
+        assert_eq!(dadr_actual, dadr_reference);
+        assert_eq!(dad_l_actual, dad_l_reference);
     }
 
     #[test]

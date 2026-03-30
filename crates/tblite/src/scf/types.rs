@@ -1,6 +1,7 @@
 use crate::scf::convergence::{ConvergenceCriteria, ConvergenceStatus};
 use crate::scf::info::ScfInfo;
 use crate::scf::potential::ScfPotentialScratch;
+use crate::scf::solver::ScfEigensolver;
 use crate::wavefunction::Wavefunction;
 
 #[derive(Debug, Clone)]
@@ -15,6 +16,8 @@ pub struct ScfSettings {
     pub level_shift: Option<f64>,
     /// Electronic temperature for smearing
     pub temperature: f64,
+    /// Generalized eigensolver used for AO diagonalization.
+    pub eigensolver: ScfEigensolver,
     /// Whether to build the energy-weighted density matrix on SCF exit.
     pub build_xmat: bool,
     /// Whether to collect SCF diagnostic information such as dipole history.
@@ -56,6 +59,7 @@ impl Default for ScfSettings {
             initial_guess: InitialGuess::Sad,
             level_shift: None,
             temperature: 0.0,
+            eigensolver: ScfEigensolver::default(),
             build_xmat: false,
             collect_info: true,
             restart_wfn: None,

@@ -211,6 +211,12 @@ def parse_args() -> argparse.Namespace:
         help="Enable the spin-polarized xTB Hamiltonian for both Rust and Fortran runs.",
     )
     parser.add_argument(
+        "--rust-solver",
+        choices=["sygvr", "sygvd"],
+        default="sygvr",
+        help="Rust generalized eigensolver used for the parity_properties run (default: sygvr)",
+    )
+    parser.add_argument(
         "--fortran-solver",
         choices=["gvd", "gvr"],
         default="gvd",
@@ -894,6 +900,8 @@ def main() -> int:
                 input_path,
                 "--method",
                 args.method,
+                "--solver",
+                args.rust_solver,
                 "--guess",
                 args.guess,
             ]

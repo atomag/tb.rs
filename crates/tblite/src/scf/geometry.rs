@@ -6,7 +6,9 @@ use crate::integral::multipole::compute_multipole_fused;
 use crate::scf::runtime::{PreparedGfn2ScfRuntime, ScfGeometryCache};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_DERIVS, GFN2_SHELL_HUBBARD_DERIVS};
-use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
+use crate::xtb::h0::{
+    CoreHamiltonian, HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
+};
 use mctc::io::Structure;
 use nalgebra::Vector3;
 #[cfg(test)]
@@ -221,8 +223,13 @@ pub(crate) fn build_scf_geometry_cache(
     let (integrals, h0_matrix) =
         hamiltonian.build_integrals_and_hamiltonian_fused(structure, basis, shell_selfenergy)?;
     integrals.debug_sparse_summary_if_requested("prepared");
+    let sparse_kernel_cache = SparseIntegralKernelCache::from_integrals(&integrals);
+    let mulliken_projection_cache =
+        MullikenProjectionCache::from_basis(basis, basis.nsh(), structure.natoms);
     Ok(ScfGeometryCache {
         integrals,
+        sparse_kernel_cache,
+        mulliken_projection_cache,
         h0_matrix,
     })
 }
