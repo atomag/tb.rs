@@ -1,8 +1,6 @@
 use crate::basis::BasisSet;
 use crate::wavefunction::fermi::get_fermi_filling;
-use crate::xtb::h0::{
-    HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
-};
+use crate::xtb::h0::{HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache};
 use mctc::io::Structure;
 use ndarray::{s, Array1, Array2, Array3};
 

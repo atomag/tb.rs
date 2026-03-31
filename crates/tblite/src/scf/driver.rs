@@ -13,7 +13,7 @@ use crate::scf::debug::{
 use crate::scf::energy::compute_scf_energy_fortran;
 use crate::scf::fock::{
     apply_prepared_density_dependent_potential_from_scratch_integrals_cached,
-    build_spin_polarized_solver_fock_pair_from_charge_magnetization_scratch,
+    build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch,
 };
 use crate::scf::geometry::{
     build_scf_geometry_cache, compute_wavefunction_dipole, prepare_gfn2_scf_runtime,
@@ -300,7 +300,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             let (up_slice, down_slice) = wfn.coeff.split_at_mut(1);
             let fock_up = &mut up_slice[0];
             let fock_down = &mut down_slice[0];
-            build_spin_polarized_solver_fock_pair_from_charge_magnetization_scratch(
+            build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch(
                 fock_up,
                 fock_down,
                 h0_matrix,
@@ -339,7 +339,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             stats.fock_calls += 1;
         }
         if let Some(fock) = wfn.coeff.first() {
-        debug_print_fock_if_requested(iter + 1, fock);
+            debug_print_fock_if_requested(iter + 1, fock);
         }
 
         mixer_set_from_wfn(&mut *mixer, &wfn, basis, nat, mixer_info);
@@ -349,6 +349,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             Vec::with_capacity(wfn.nspin.max(1));
         for ispin in 0..wfn.nspin {
             let solver_started = timing.as_ref().map(|_| Instant::now());
+            let unrestricted_solver = wfn.nspin == 2;
             let wfn_ref: &mut Wavefunction = &mut wfn;
             let Wavefunction {
                 coeff: coeff_channels,
@@ -361,6 +362,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             let emo = emo_channels
                 .get_mut(ispin)
                 .ok_or_else(|| Error::InvalidInput("missing MO energy buffer".to_string()))?;
+            if unrestricted_solver {
+                fock.mapv_inplace(|value| 2.0 * value);
+            }
             crate::scf::debug::debug_print_fock_array_if_requested(iter + 1, ispin, fock);
             eigensolver.solve_values_into_prepared_in_place(fock, overlap, emo)?;
             debug_print_coeff_array_if_requested(iter + 1, ispin, fock);

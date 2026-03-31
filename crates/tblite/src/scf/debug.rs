@@ -183,7 +183,7 @@ pub(crate) fn debug_print_fock_if_requested(iter: usize, fock: &Array2<f64>) {
         iter, fro, trace, h11, h12, h22
     );
     eprintln!(
-        "DBG_SCF_FOCK_META iter={} repr=solver_updown stage=pre_solver",
+        "DBG_SCF_FOCK_META iter={} repr=updown_pre_diag stage=pre_solver",
         iter
     );
 }

@@ -17,8 +17,8 @@ use crate::scf::potential::{
     finalize_scf_potential_from_scratch, FinalizedScfPotential, Potential, ScfPotentialScratch,
 };
 use crate::scf::runtime::PreparedSinglepointScfState;
-use crate::scf::ScfEigensolver;
 use crate::scf::types::{InitialGuess, MixerSettings};
+use crate::scf::ScfEigensolver;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
 use crate::xtb::h0::{
@@ -1744,12 +1744,15 @@ mod runtime_guard_tests {
 mod tests {
     use super::*;
     use crate::xtb::calculator::XtbCalculator;
-    use ndarray::Array1;
     use mctc::io::{read_structure, CoordinateUnit, Element};
     use nalgebra::Point3;
+    use ndarray::Array1;
     use std::path::PathBuf;
 
-    fn dense_fortran_style_qsh(wfn: &Wavefunction, overlap: &ndarray::Array2<Real>) -> Vec<Array1<Real>> {
+    fn dense_fortran_style_qsh(
+        wfn: &Wavefunction,
+        overlap: &ndarray::Array2<Real>,
+    ) -> Vec<Array1<Real>> {
         let mut qsh = wfn.qsh.clone();
         for channel in &mut qsh {
             channel.fill(0.0);
@@ -1757,7 +1760,10 @@ mod tests {
         let nspin = wfn.nspin.min(wfn.density.len()).min(qsh.len());
         for ispin in 0..nspin {
             let density = &wfn.density[ispin];
-            let nao = density.nrows().min(density.ncols()).min(wfn.ao_to_shell.len());
+            let nao = density
+                .nrows()
+                .min(density.ncols())
+                .min(wfn.ao_to_shell.len());
             for iao in 0..nao {
                 let mut pao = 0.0;
                 for jao in 0..nao {
@@ -1932,13 +1938,8 @@ mod tests {
             .with_spin_polarization(&structure);
         let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
         let accuracy = AccuracySettings::default();
-        let mut runtime = build_singlepoint_runtime(
-            &structure,
-            &calc,
-            false,
-            accuracy.integral_cutoff,
-        )
-        .unwrap();
+        let mut runtime =
+            build_singlepoint_runtime(&structure, &calc, false, accuracy.integral_cutoff).unwrap();
         calc.dispersion
             .update(&structure, &mut runtime.dispersion_cache)
             .unwrap();
