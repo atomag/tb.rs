@@ -53,12 +53,11 @@ pub fn solve_generalized_eigenvalue_with_solver(
     overlap: &Array2<f64>,
     solver: ScfEigensolver,
 ) -> Result<(Array1<f64>, Array2<f64>)> {
-    let (eigs, coeffs) =
-        crate::lapack::solve_generalized_eigenvalue_with_algorithm(
-            hamiltonian,
-            overlap,
-            solver.algorithm(),
-        )?;
+    let (eigs, coeffs) = crate::lapack::solve_generalized_eigenvalue_with_algorithm(
+        hamiltonian,
+        overlap,
+        solver.algorithm(),
+    )?;
 
     if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
         let ortho_err = check_orthonormality(&coeffs, overlap);
@@ -467,8 +466,7 @@ mod tests {
         let mut coeff_sygvr = reference_fock.clone();
         let mut eval_sygvr = Array1::zeros(reference_eigenvalues.len());
         let mut solver_sygvr =
-            GeneralizedEigenSolver::with_algorithm(overlap.nrows(), ScfEigensolver::Sygvr)
-                .unwrap();
+            GeneralizedEigenSolver::with_algorithm(overlap.nrows(), ScfEigensolver::Sygvr).unwrap();
         solver_sygvr.prepare_overlap(&overlap).unwrap();
         solver_sygvr
             .solve_values_into_prepared_in_place(&mut coeff_sygvr, &overlap, &mut eval_sygvr)
@@ -477,8 +475,7 @@ mod tests {
         let mut coeff_sygvd = reference_fock.clone();
         let mut eval_sygvd = Array1::zeros(reference_eigenvalues.len());
         let mut solver_sygvd =
-            GeneralizedEigenSolver::with_algorithm(overlap.nrows(), ScfEigensolver::Sygvd)
-                .unwrap();
+            GeneralizedEigenSolver::with_algorithm(overlap.nrows(), ScfEigensolver::Sygvd).unwrap();
         solver_sygvd.prepare_overlap(&overlap).unwrap();
         solver_sygvd
             .solve_values_into_prepared_in_place(&mut coeff_sygvd, &overlap, &mut eval_sygvd)
@@ -550,10 +547,9 @@ mod tests {
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
         let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None).unwrap();
-        let payload = serde_json::to_string_pretty(&MatrixFixture::from_array2(
-            &geometry.integrals.overlap,
-        ))
-        .unwrap();
+        let payload =
+            serde_json::to_string_pretty(&MatrixFixture::from_array2(&geometry.integrals.overlap))
+                .unwrap();
         println!("{payload}");
     }
 }

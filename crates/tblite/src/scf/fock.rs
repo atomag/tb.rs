@@ -739,15 +739,15 @@ pub(crate) fn apply_prepared_density_dependent_potential_pair_from_scratch_integ
     );
 }
 
-/// Build solver-facing unrestricted Fock matrices from SCC channels stored in
+/// Build unrestricted Fock matrices from SCC channels stored in
 /// charge/magnetization representation.
 ///
 /// The reference Fortran path builds intermediate charge/magnetization
-/// Hamiltonians, converts them to up/down, and the unrestricted solver then
-/// multiplies those matrices by two before diagonalization. This helper folds
-/// that representation boundary into one explicit step and returns the full
-/// solver-ready up/down operators directly.
-pub(crate) fn build_spin_polarized_solver_fock_pair_from_charge_magnetization_scratch(
+/// Hamiltonians, converts them to up/down, and only then doubles those
+/// matrices at the diagonalization boundary. This helper stops at the
+/// pre-diagonalization up/down representation so debug parity can match the
+/// Fortran iterator-stage Fock snapshot directly.
+pub(crate) fn build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch(
     fock_up: &mut Array2<f64>,
     fock_down: &mut Array2<f64>,
     h0: &Array2<f64>,
@@ -797,16 +797,15 @@ pub(crate) fn build_spin_polarized_solver_fock_pair_from_charge_magnetization_sc
         sparse_cache,
     );
 
-    // Fold the Fortran `magnet_to_updown` plus unrestricted solver scaling into
-    // full solver-facing operators:
-    // H_up = H_charge + H_magnet
-    // H_down = H_charge - H_magnet
+    // Match the Fortran `magnet_to_updown` staging exactly:
+    // H_up = 0.5 * (H_charge + H_magnet)
+    // H_down = 0.5 * (H_charge - H_magnet)
     for mu in 0..fock_up.nrows() {
         for nu in 0..fock_up.ncols() {
             let charge = fock_up[[mu, nu]];
             let magnet = fock_down[[mu, nu]];
-            fock_up[[mu, nu]] = charge + magnet;
-            fock_down[[mu, nu]] = charge - magnet;
+            fock_up[[mu, nu]] = 0.5 * (charge + magnet);
+            fock_down[[mu, nu]] = 0.5 * (charge - magnet);
         }
     }
 
@@ -1039,7 +1038,7 @@ mod tests {
     }
 
     #[test]
-    fn test_spin_polarized_solver_fock_pair_matches_fortran_pipeline() {
+    fn test_spin_polarized_solver_fock_pair_matches_fortran_pre_diag_pipeline() {
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen],
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.9, 0.0, 0.0)],
@@ -1078,7 +1077,7 @@ mod tests {
 
         let mut solver_up = Array2::zeros(h0.dim());
         let mut solver_down = Array2::zeros(h0.dim());
-        build_spin_polarized_solver_fock_pair_from_charge_magnetization_scratch(
+        build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch(
             &mut solver_up,
             &mut solver_down,
             &h0,
@@ -1116,14 +1115,100 @@ mod tests {
         packed.slice_mut(s![.., .., 0]).assign(&charge);
         packed.slice_mut(s![.., .., 1]).assign(&magnet);
         magnet_to_updown_3(&mut packed);
-        packed.slice_mut(s![.., .., 0]).mapv_inplace(|x| 2.0 * x);
-        packed.slice_mut(s![.., .., 1]).mapv_inplace(|x| 2.0 * x);
-
         for (actual, expected) in solver_up.iter().zip(packed.slice(s![.., .., 0]).iter()) {
             assert!((actual - expected).abs() < 1.0e-12);
         }
         for (actual, expected) in solver_down.iter().zip(packed.slice(s![.., .., 1]).iter()) {
             assert!((actual - expected).abs() < 1.0e-12);
+        }
+    }
+
+    #[test]
+    fn test_spin_polarized_solver_input_matches_doubled_pre_diag_pipeline() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.9, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
+        let sparse_cache = SparseIntegralKernelCache::from_integrals(&integrals);
+        let nao = basis.nao();
+
+        let mut h0 = Array2::zeros((nao, nao));
+        for i in 0..nao {
+            h0[[i, i]] = -0.3 - 0.05 * i as f64;
+        }
+        if nao > 1 {
+            h0[[0, 1]] = 0.02;
+            h0[[1, 0]] = 0.02;
+        }
+
+        let mut potential = ScfPotentialScratch::new(&structure, &basis, 2);
+        for iat in 0..structure.natoms {
+            potential.vat[[iat, 0]] = 0.15 * (iat as f64 + 1.0);
+            potential.vat[[iat, 1]] = -0.07 * (iat as f64 + 1.0);
+        }
+        for ish in 0..basis.nsh {
+            potential.vsh[[ish, 0]] = 0.03 * (ish as f64 + 1.0);
+            potential.vsh[[ish, 1]] = -0.02 * (ish as f64 + 1.0);
+        }
+        if structure.natoms > 0 {
+            potential.vdp[[0, 0, 0]] = 0.08;
+            potential.vdp[[0, 0, 1]] = -0.03;
+            potential.vqp[[0, 0, 0]] = 0.05;
+            potential.vqp[[0, 0, 1]] = -0.02;
+        }
+        prepare_shell_potential_for_fock(&mut potential, &basis, &structure);
+
+        let mut fock_up = Array2::zeros(h0.dim());
+        let mut fock_down = Array2::zeros(h0.dim());
+        build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch(
+            &mut fock_up,
+            &mut fock_down,
+            &h0,
+            &integrals.overlap,
+            &potential,
+            &basis,
+            &integrals,
+            &sparse_cache,
+        )
+        .unwrap();
+        fock_up.mapv_inplace(|value| 2.0 * value);
+        fock_down.mapv_inplace(|value| 2.0 * value);
+
+        let mut charge = h0.clone();
+        let mut magnet = Array2::zeros(h0.dim());
+        apply_prepared_density_dependent_potential_from_scratch_integrals_cached(
+            &mut charge,
+            &integrals.overlap,
+            &potential,
+            &basis,
+            0,
+            1.0,
+            &integrals,
+            &sparse_cache,
+        );
+        apply_prepared_density_dependent_potential_from_scratch_integrals_cached(
+            &mut magnet,
+            &integrals.overlap,
+            &potential,
+            &basis,
+            1,
+            1.0,
+            &integrals,
+            &sparse_cache,
+        );
+
+        for mu in 0..nao {
+            for nu in 0..nao {
+                let charge_value = charge[[mu, nu]];
+                let magnet_value = magnet[[mu, nu]];
+                let expected_up = charge_value + magnet_value;
+                let expected_down = charge_value - magnet_value;
+                assert!((fock_up[[mu, nu]] - expected_up).abs() < 1.0e-12);
+                assert!((fock_down[[mu, nu]] - expected_down).abs() < 1.0e-12);
+            }
         }
     }
 
