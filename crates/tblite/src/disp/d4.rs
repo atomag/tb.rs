@@ -9,7 +9,7 @@ use std::borrow::Cow;
 
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::{Array1, Array2, Array3, Array4};
+use ndarray::{Array1, Array2, Array3, Array4, ArrayView2, ArrayViewMut2, Axis};
 
 use crate::container::ContainerCache;
 use crate::context::Context;
@@ -21,7 +21,7 @@ use crate::wavefunction::Wavefunction;
 // Re-exports from dftd4
 pub use dftd4::damping::RationalDampingParameters;
 pub use dftd4::dispersion::RealspaceCutoff;
-pub use dftd4::model::{dzeta, weight_cn, zeta, D4Model, D4QMod};
+pub use dftd4::model::{dzeta, weight_cn, zeta, D4Model, D4QMod, D4SModel, DispersionModel};
 
 //============================================================================
 // Backward Compatibility: D4Parameters
@@ -111,12 +111,12 @@ pub struct DispersionCache {
     pub dcnd_l: Array3<Real>,
     /// Dispersion matrix [mref, nat, mref, nat]
     pub dispmat: Option<Array4<Real>>,
-    /// Potential vectors [mref, nat]
-    pub vvec: Option<Array2<Real>>,
-    /// Weighted references [mref, nat]
-    pub gwvec: Option<Array2<Real>>,
-    /// Derivative of weighted references w.r.t. charge [mref, nat]
-    pub dgwdq: Option<Array2<Real>>,
+    /// Potential vectors [mref, nat, ncoup]
+    pub vvec: Option<Array3<Real>>,
+    /// Weighted references [mref, nat, ncoup]
+    pub gwvec: Option<Array3<Real>>,
+    /// Derivative of weighted references w.r.t. charge [mref, nat, ncoup]
+    pub dgwdq: Option<Array3<Real>>,
     /// Debug-only counter for D4 SCF potential calls
     pub debug_potential_calls: usize,
 
@@ -126,7 +126,7 @@ pub struct DispersionCache {
     /// The charge vector that produced the cached state (pub for testing)
     pub cached_q: Option<Vec<Real>>,
     /// Cached gwdcn for current q (derivative of weighted refs w.r.t. CN) (pub for testing)
-    pub cached_gwdcn: Option<Array2<Real>>,
+    pub cached_gwdcn: Option<Array3<Real>>,
     /// Cached C6 matrix (pub for testing)
     pub cached_c6: Option<Array2<Real>>,
     /// Cached dc6/dcn (pub for testing)
@@ -139,6 +139,8 @@ pub struct DispersionCache {
     pub cached_gradient_state_valid: bool,
     /// Whether `vvec` stores the full cached `D * gwvec` product for `cached_q`
     pub cached_full_vvec_valid: bool,
+    /// Last allocated model coupling dimension
+    pub last_ncoup: usize,
 }
 
 /// Debug snapshot for a single SCC D4 evaluation at a fixed charge state.
@@ -181,6 +183,7 @@ impl DispersionCache {
             cached_weight_derivatives_valid: false,
             cached_gradient_state_valid: false,
             cached_full_vvec_valid: false,
+            last_ncoup: 0,
         }
     }
 
@@ -205,7 +208,7 @@ impl DispersionCache {
     }
 
     /// Ensure arrays are allocated with correct dimensions
-    pub fn ensure_allocated(&mut self, mref: usize, nat: usize) {
+    pub fn ensure_allocated(&mut self, mref: usize, nat: usize, ncoup: usize) {
         if self
             .dispmat
             .as_ref()
@@ -218,37 +221,37 @@ impl DispersionCache {
         if self
             .vvec
             .as_ref()
-            .map(|a| a.shape() != &[mref, nat])
+            .map(|a| a.shape() != &[mref, nat, ncoup])
             .unwrap_or(true)
         {
-            self.vvec = Some(Array2::zeros((mref, nat)));
+            self.vvec = Some(Array3::zeros((mref, nat, ncoup)));
             self.cached_full_vvec_valid = false;
         }
         if self
             .gwvec
             .as_ref()
-            .map(|a| a.shape() != &[mref, nat])
+            .map(|a| a.shape() != &[mref, nat, ncoup])
             .unwrap_or(true)
         {
-            self.gwvec = Some(Array2::zeros((mref, nat)));
+            self.gwvec = Some(Array3::zeros((mref, nat, ncoup)));
             self.cached_full_vvec_valid = false;
         }
         if self
             .dgwdq
             .as_ref()
-            .map(|a| a.shape() != &[mref, nat])
+            .map(|a| a.shape() != &[mref, nat, ncoup])
             .unwrap_or(true)
         {
-            self.dgwdq = Some(Array2::zeros((mref, nat)));
+            self.dgwdq = Some(Array3::zeros((mref, nat, ncoup)));
         }
         // Also ensure cached arrays are allocated
         if self
             .cached_gwdcn
             .as_ref()
-            .map(|a| a.shape() != &[mref, nat])
+            .map(|a| a.shape() != &[mref, nat, ncoup])
             .unwrap_or(true)
         {
-            self.cached_gwdcn = Some(Array2::zeros((mref, nat)));
+            self.cached_gwdcn = Some(Array3::zeros((mref, nat, ncoup)));
         }
         if self
             .cached_c6
@@ -274,6 +277,7 @@ impl DispersionCache {
         {
             self.cached_dc6dq = Some(Array2::zeros((nat, nat)));
         }
+        self.last_ncoup = ncoup;
     }
 }
 
@@ -283,11 +287,17 @@ impl DispersionCache {
     /// tensors were built for the same `cached_q`.
     /// Otherwise, recomputes and caches the values.
     /// Returns true if cache was valid (no recomputation needed), false if recomputed.
-    fn ensure_q_state(&mut self, model: &D4Model, structure: &Structure, q: &[Real]) -> bool {
+    fn ensure_q_state(
+        &mut self,
+        model: &dyn DispersionModel,
+        structure: &Structure,
+        q: &[Real],
+    ) -> bool {
         let nat = structure.natoms;
         let mref = model.get_max_ref();
+        let ncoup = model.ncoup();
 
-        self.ensure_allocated(mref, nat);
+        self.ensure_allocated(mref, nat, ncoup);
 
         // Check if we have a cache hit
         if self.q_matches_cache(q) && self.cached_gradient_state_valid {
@@ -359,6 +369,31 @@ impl DispersionCache {
 // D4 Dispersion Type
 //============================================================================
 
+/// D4-family dispersion model variant.
+#[derive(Debug)]
+pub enum D4DispersionModel {
+    /// Standard D4 model.
+    D4(D4Model),
+    /// Smooth D4S model.
+    D4S(D4SModel),
+}
+
+impl D4DispersionModel {
+    fn as_model(&self) -> &dyn DispersionModel {
+        match self {
+            Self::D4(model) => model,
+            Self::D4S(model) => model,
+        }
+    }
+
+    fn as_d4(&self) -> Option<&D4Model> {
+        match self {
+            Self::D4(model) => Some(model),
+            Self::D4S(_) => None,
+        }
+    }
+}
+
 /// Container for self-consistent D4 dispersion interactions
 ///
 /// Reference: tblite/disp/d4.f90::d4_dispersion
@@ -367,7 +402,7 @@ pub struct D4Dispersion {
     /// Parameters (backward compatibility)
     params: D4Parameters,
     /// Instance of the actual D4 dispersion model
-    pub model: D4Model,
+    pub model: D4DispersionModel,
     /// Rational damping parameters
     pub param: RationalDampingParameters,
     /// Selected real space cutoffs for this instance
@@ -391,7 +426,7 @@ impl D4Dispersion {
 
         Self {
             params,
-            model,
+            model: D4DispersionModel::D4(model),
             param,
             cutoff,
         }
@@ -445,7 +480,41 @@ impl D4Dispersion {
 
         Self {
             params: D4Parameters::new(s6, s8, param),
-            model,
+            model: D4DispersionModel::D4(model),
+            param,
+            cutoff,
+        }
+    }
+
+    /// Create a new instance of a smooth self-consistent D4S dispersion correction.
+    ///
+    /// Reference: tblite/disp/d4.f90::new_d4s_dispersion
+    pub fn new_d4s_dispersion(
+        structure: &Structure,
+        s6: Real,
+        s8: Real,
+        a1: Real,
+        a2: Real,
+        s9: Real,
+    ) -> Self {
+        let model = D4SModel::new(structure, Some(D4QMod::Gfn2));
+        let param = RationalDampingParameters {
+            s6,
+            s8,
+            s9,
+            a1,
+            a2,
+            alp: 16.0,
+        };
+        let cutoff = RealspaceCutoff {
+            cn: 30.0,
+            disp2: 50.0,
+            disp3: 25.0,
+        };
+
+        Self {
+            params: D4Parameters::new(s6, s8, param),
+            model: D4DispersionModel::D4S(model),
             param,
             cutoff,
         }
@@ -457,7 +526,9 @@ impl D4Dispersion {
 
     /// Get the D4 model reference
     pub fn model(&self) -> &D4Model {
-        &self.model
+        self.model
+            .as_d4()
+            .expect("D4Dispersion::model is only available for standard D4")
     }
 
     /// Get the parameters reference (backward compatibility)
@@ -522,15 +593,15 @@ impl D4Dispersion {
         }
 
         // Fortran: weight_references(..., qat=0) and get_atomic_c6(...)
-        let mref = self.get_max_ref();
-        let mut gwvec = Array2::zeros((mref, nat));
+        let model = self.model.as_model();
+        let mref = model.get_max_ref();
+        let ncoup = model.ncoup();
+        let mut gwvec = Array3::zeros((mref, nat, ncoup));
         let q0 = vec![0.0; nat];
-        self.model
-            .weight_references(structure, &d4_cache.cn, &q0, &mut gwvec, None, None);
+        model.weight_references(structure, &d4_cache.cn, &q0, &mut gwvec, None, None);
 
         let mut c6 = Array2::zeros((nat, nat));
-        self.model
-            .get_atomic_c6(structure, &gwvec, None, None, &mut c6, None, None);
+        model.get_atomic_c6(structure, &gwvec, None, None, &mut c6, None, None);
 
         // Fortran: get_lattice_points(..., cutoff%disp3, lattr)
         let periodic = match structure.periodic {
@@ -557,8 +628,9 @@ impl D4Dispersion {
         let cutoff2 = self.cutoff.disp3 * self.cutoff.disp3;
         let ntrans = trans.shape()[1];
         let element_indices = self.get_element_indices(structure);
+        let model = self.model.as_model();
 
-        let mut energy = 0.0;
+        let mut energies = Array1::zeros(nat);
 
         for iat in 0..nat {
             let izp = element_indices[iat];
@@ -568,8 +640,7 @@ impl D4Dispersion {
                 let jzp = element_indices[jat];
                 let pos_j = structure.positions[jat];
                 let c6ij = c6[[jat, iat]];
-                let r0ij = self.param.a1
-                    * (3.0 * self.model.r4r2[jzp] * self.model.r4r2[izp]).sqrt()
+                let r0ij = self.param.a1 * (3.0 * model.r4r2()[jzp] * model.r4r2()[izp]).sqrt()
                     + self.param.a2;
 
                 for jtr in 0..ntrans {
@@ -590,10 +661,10 @@ impl D4Dispersion {
                         let c9 = -self.param.s9 * (c6ij * c6ik * c6jk).abs().sqrt();
 
                         let r0ik = self.param.a1
-                            * (3.0 * self.model.r4r2[kzp] * self.model.r4r2[izp]).sqrt()
+                            * (3.0 * model.r4r2()[kzp] * model.r4r2()[izp]).sqrt()
                             + self.param.a2;
                         let r0jk = self.param.a1
-                            * (3.0 * self.model.r4r2[kzp] * self.model.r4r2[jzp]).sqrt()
+                            * (3.0 * model.r4r2()[kzp] * model.r4r2()[jzp]).sqrt()
                             + self.param.a2;
                         let r0 = r0ij * r0ik * r0jk;
                         let triple = triple_scale(iat, jat, kat);
@@ -630,14 +701,15 @@ impl D4Dispersion {
                             let rr = ang * fdmp;
                             let de = rr * c9 * triple;
 
-                            // Fortran atomwise update is -de/3 for each atom in the triple,
-                            // hence total energy contribution is -de.
-                            energy -= de;
+                            energies[iat] -= de / 3.0;
+                            energies[jat] -= de / 3.0;
+                            energies[kat] -= de / 3.0;
                         }
                     }
                 }
             }
         }
+        let energy = energies.sum();
 
         if std::env::var_os("CTB_DEBUG_D4_NONSC").is_some() {
             let cn_norm = d4_cache.cn.iter().map(|v| v * v).sum::<Real>().sqrt();
@@ -671,12 +743,14 @@ impl D4Dispersion {
             return Ok((0.0, gradient, sigma));
         }
 
-        let mref = self.get_max_ref();
+        let model = self.model.as_model();
+        let mref = model.get_max_ref();
+        let ncoup = model.ncoup();
         let q0 = vec![0.0; nat];
-        let mut gwvec = Array2::zeros((mref, nat));
-        let mut gwdcn = Array2::zeros((mref, nat));
-        let mut gwdq = Array2::zeros((mref, nat));
-        self.model.weight_references(
+        let mut gwvec = Array3::zeros((mref, nat, ncoup));
+        let mut gwdcn = Array3::zeros((mref, nat, ncoup));
+        let mut gwdq = Array3::zeros((mref, nat, ncoup));
+        model.weight_references(
             structure,
             &d4_cache.cn,
             &q0,
@@ -688,7 +762,7 @@ impl D4Dispersion {
         let mut c6 = Array2::zeros((nat, nat));
         let mut dc6dcn = Array2::zeros((nat, nat));
         let mut dc6dq = Array2::zeros((nat, nat));
-        self.model.get_atomic_c6(
+        model.get_atomic_c6(
             structure,
             &gwvec,
             Some(&gwdcn),
@@ -759,6 +833,7 @@ impl D4Dispersion {
         let cutoff2 = self.cutoff.disp3 * self.cutoff.disp3;
         let ntrans = trans.shape()[1];
         let element_indices = self.get_element_indices(structure);
+        let model = self.model.as_model();
 
         for iat in 0..nat {
             let izp = element_indices[iat];
@@ -767,8 +842,7 @@ impl D4Dispersion {
                 let jzp = element_indices[jat];
                 let pos_j = structure.positions[jat];
                 let c6ij = c6[[jat, iat]];
-                let r0ij = self.param.a1
-                    * (3.0 * self.model.r4r2[jzp] * self.model.r4r2[izp]).sqrt()
+                let r0ij = self.param.a1 * (3.0 * model.r4r2()[jzp] * model.r4r2()[izp]).sqrt()
                     + self.param.a2;
 
                 for jtr in 0..ntrans {
@@ -789,10 +863,10 @@ impl D4Dispersion {
                         let c6jk = c6[[kat, jat]];
                         let c9 = -self.param.s9 * (c6ij * c6ik * c6jk).abs().sqrt();
                         let r0ik = self.param.a1
-                            * (3.0 * self.model.r4r2[kzp] * self.model.r4r2[izp]).sqrt()
+                            * (3.0 * model.r4r2()[kzp] * model.r4r2()[izp]).sqrt()
                             + self.param.a2;
                         let r0jk = self.param.a1
-                            * (3.0 * self.model.r4r2[kzp] * self.model.r4r2[jzp]).sqrt()
+                            * (3.0 * model.r4r2()[kzp] * model.r4r2()[jzp]).sqrt()
                             + self.param.a2;
                         let r0 = r0ij * r0ik * r0jk;
                         let triple = triple_scale(iat, jat, kat);
@@ -926,11 +1000,13 @@ impl D4Dispersion {
         cache: &mut ContainerCache,
     ) -> Result<()> {
         let nat = structure.natoms;
-        let mref = self.get_max_ref();
+        let model = self.model.as_model();
+        let mref = model.get_max_ref();
+        let ncoup = model.ncoup();
         let d4_cache = self.ensure_cache(structure, cache)?;
 
         // Ensure cache arrays are allocated
-        d4_cache.ensure_allocated(mref, nat);
+        d4_cache.ensure_allocated(mref, nat, ncoup);
 
         // Helper to convert Option<Lattice> to ndarray Array2
         let get_lat_arr = |lat_opt: &Option<mctc::io::Lattice>| -> ndarray::Array2<Real> {
@@ -978,7 +1054,7 @@ impl D4Dispersion {
         if let Some(ref mut dispmat) = d4_cache.dispmat {
             get_dispersion_matrix(
                 structure,
-                &self.model,
+                model,
                 &self.param,
                 &lattr_disp,
                 self.cutoff.disp2,
@@ -1033,11 +1109,12 @@ impl D4Dispersion {
         // new_d4_model, indexed by atomic number.
         let mut rcov = vec![0.0; max_atomic_number + 1];
         let mut en = vec![0.0; max_atomic_number + 1];
-        for (idx, &z) in self.model.unique_vec.iter().enumerate() {
+        let model = self.model.as_model();
+        for (idx, &z) in model.unique_vec().iter().enumerate() {
             let zi = z as usize;
             if zi <= max_atomic_number {
-                rcov[zi] = self.model.rcov[idx];
-                en[zi] = self.model.en[idx];
+                rcov[zi] = model.rcov()[idx];
+                en[zi] = model.en()[idx];
             }
         }
 
@@ -1063,7 +1140,7 @@ impl D4Dispersion {
 
     /// Get maximum reference count
     fn get_max_ref(&self) -> usize {
-        self.model.get_max_ref()
+        self.model.as_model().get_max_ref()
     }
 
     /// Compute a debug snapshot for SCC D4 at an explicit atom-charge state.
@@ -1083,37 +1160,44 @@ impl D4Dispersion {
         }
         self.update_with_cache(structure, cache)?;
         let d4_cache = self.require_cache(cache)?;
-        let mref = self.get_max_ref();
+        let model = self.model.as_model();
+        let mref = model.get_max_ref();
+        let ncoup = model.ncoup();
 
-        let mut gwvec = Array2::zeros((mref, nat));
-        let mut gwdcn = Array2::zeros((mref, nat));
-        let mut dgwdq = Array2::zeros((mref, nat));
-        self.model.weight_references(
+        let mut gwvec3 = Array3::zeros((mref, nat, ncoup));
+        let mut gwdcn3 = Array3::zeros((mref, nat, ncoup));
+        let mut dgwdq3 = Array3::zeros((mref, nat, ncoup));
+        model.weight_references(
             structure,
             &d4_cache.cn,
             q.as_slice().unwrap_or(&[]),
-            &mut gwvec,
-            Some(&mut gwdcn),
-            Some(&mut dgwdq),
+            &mut gwvec3,
+            Some(&mut gwdcn3),
+            Some(&mut dgwdq3),
         );
 
         let mut c6 = Array2::zeros((nat, nat));
         let mut dc6dcn = Array2::zeros((nat, nat));
         let mut dc6dq = Array2::zeros((nat, nat));
-        self.model.get_atomic_c6(
+        model.get_atomic_c6(
             structure,
-            &gwvec,
-            Some(&gwdcn),
-            Some(&dgwdq),
+            &gwvec3,
+            Some(&gwdcn3),
+            Some(&dgwdq3),
             &mut c6,
             Some(&mut dc6dcn),
             Some(&mut dc6dq),
         );
 
         let mut vvec = Array2::zeros((mref, nat));
-        if let Some(ref dispmat) = d4_cache.dispmat {
-            apply_dispmat_fortran(dispmat, &gwvec, 1.0, &mut vvec);
+        if ncoup == 1 {
+            if let Some(ref dispmat) = d4_cache.dispmat {
+                apply_dispmat_fortran(dispmat, gwvec3.index_axis(Axis(2), 0), 1.0, vvec.view_mut());
+            }
         }
+        let gwvec = gwvec3.index_axis(Axis(2), 0).to_owned();
+        let gwdcn = gwdcn3.index_axis(Axis(2), 0).to_owned();
+        let dgwdq = dgwdq3.index_axis(Axis(2), 0).to_owned();
         let vvec_eff = &vvec * &dgwdq;
         let vat = vvec_eff.sum_axis(ndarray::Axis(0));
 
@@ -1155,12 +1239,13 @@ impl D4Dispersion {
 
     /// Get element indices for a structure
     fn get_element_indices(&self, structure: &Structure) -> Vec<usize> {
+        let model = self.model.as_model();
         structure
             .elements
             .iter()
             .map(|e| {
-                self.model
-                    .unique_vec
+                model
+                    .unique_vec()
                     .iter()
                     .position(|&x| x == e.atomic_number())
                     .unwrap_or(0)
@@ -1232,7 +1317,8 @@ impl D4Dispersion {
 
         // Get element indices
         let element_indices = self.get_element_indices(structure);
-        let nid = self.model.unique_vec.len();
+        let model = self.model.as_model();
+        let nid = model.unique_vec().len();
 
         // Get lattice points
         let periodic = match structure.periodic {
@@ -1277,7 +1363,7 @@ impl D4Dispersion {
                     continue;
                 }
 
-                let rrij = 3.0 * self.model.r4r2[izp] * self.model.r4r2[jzp];
+                let rrij = 3.0 * model.r4r2()[izp] * model.r4r2()[jzp];
                 let r0ij = self.param.a1 * rrij.sqrt() + self.param.a2;
                 let c6ij = c6[[jat, iat]];
 
@@ -1407,9 +1493,9 @@ fn dot3(a: [Real; 3], b: [Real; 3]) -> Real {
 #[inline]
 fn apply_dispmat_fortran(
     dispmat: &Array4<Real>,
-    gwvec: &Array2<Real>,
+    gwvec: ArrayView2<'_, Real>,
     alpha: Real,
-    vvec: &mut Array2<Real>,
+    mut vvec: ArrayViewMut2<'_, Real>,
 ) {
     let mref = dispmat.shape()[0];
     let nat = dispmat.shape()[1];
@@ -1442,7 +1528,7 @@ fn apply_dispmat_fortran(
 /// * `dispmat` - Output dispersion matrix [mref, nat, mref, nat]
 pub fn get_dispersion_matrix(
     mol: &Structure,
-    disp: &D4Model,
+    disp: &dyn DispersionModel,
     param: &RationalDampingParameters,
     trans: &ndarray::Array2<Real>,
     cutoff: Real,
@@ -1459,7 +1545,7 @@ pub fn get_dispersion_matrix(
         .elements
         .iter()
         .map(|e| {
-            disp.unique_vec
+            disp.unique_vec()
                 .iter()
                 .position(|&x| x == e.atomic_number())
                 .unwrap_or(0)
@@ -1475,7 +1561,7 @@ pub fn get_dispersion_matrix(
             let jzp = element_indices[jat];
 
             // Fortran: rrij = 3*r4r2(izp)*r4r2(jzp)
-            let rrij = 3.0 * disp.r4r2[izp] * disp.r4r2[jzp];
+            let rrij = 3.0 * disp.r4r2()[izp] * disp.r4r2()[jzp];
 
             // Fortran: r0ij = param%a1 * sqrt(rrij) + param%a2
             let r0ij = param.a1 * rrij.sqrt() + param.a2;
@@ -1798,8 +1884,10 @@ impl DispersionType for D4Dispersion {
             return Ok(0.0);
         }
         let d4_cache = self.require_cache(cache)?;
-        let mref = self.get_max_ref();
-        d4_cache.ensure_allocated(mref, nat);
+        let model = self.model.as_model();
+        let mref = model.get_max_ref();
+        let ncoup = model.ncoup();
+        d4_cache.ensure_allocated(mref, nat, ncoup);
         let q = wavefunction_charge_slice(wavefunction, nat);
 
         // Use cached state if q matches, otherwise compute and cache
@@ -1811,38 +1899,58 @@ impl DispersionType for D4Dispersion {
                 .gwvec
                 .as_mut()
                 .expect("D4 cache allocation must provide gwvec");
-            self.model
-                .weight_references(structure, &d4_cache.cn, q.as_ref(), gwvec, None, None);
+            model.weight_references(structure, &d4_cache.cn, q.as_ref(), gwvec, None, None);
         }
         // Cache hit - gwvec is already valid for this q
 
         if let Some(ref dispmat) = d4_cache.dispmat {
-            if !d4_cache.cached_full_vvec_valid {
-                let gwvec = d4_cache
-                    .gwvec
-                    .as_ref()
-                    .expect("D4 cache allocation must provide gwvec");
-                let vvec = d4_cache
-                    .vvec
-                    .as_mut()
-                    .expect("D4 cache allocation must provide vvec");
-                apply_dispmat_fortran(dispmat, gwvec, 1.0, vvec);
-                d4_cache.cached_full_vvec_valid = true;
-            }
-
             let gwvec = d4_cache
                 .gwvec
                 .as_ref()
                 .expect("D4 cache allocation must provide gwvec");
-            let vvec = d4_cache
-                .vvec
-                .as_ref()
-                .expect("D4 cache allocation must provide vvec");
 
             let mut energy = 0.0;
-            for iat in 0..nat {
-                for iref in 0..mref {
-                    energy += 0.5 * vvec[[iref, iat]] * gwvec[[iref, iat]];
+            if ncoup > 1 {
+                let element_indices = self.get_element_indices(structure);
+                let mut energies = Array1::zeros(nat);
+                for iat in 0..nat {
+                    let izp = element_indices[iat];
+                    for jat in 0..nat {
+                        let jzp = element_indices[jat];
+                        for iref in 0..model.get_ref_count(izp).min(mref) {
+                            for jref in 0..model.get_ref_count(jzp).min(mref) {
+                                energies[iat] += 0.5
+                                    * dispmat[[iref, iat, jref, jat]]
+                                    * gwvec[[iref, iat, jat]]
+                                    * gwvec[[jref, jat, iat]];
+                            }
+                        }
+                    }
+                }
+                energy = energies.sum();
+            } else {
+                if !d4_cache.cached_full_vvec_valid {
+                    let vvec = d4_cache
+                        .vvec
+                        .as_mut()
+                        .expect("D4 cache allocation must provide vvec");
+                    apply_dispmat_fortran(
+                        dispmat,
+                        gwvec.index_axis(Axis(2), 0),
+                        1.0,
+                        vvec.index_axis_mut(Axis(2), 0),
+                    );
+                    d4_cache.cached_full_vvec_valid = true;
+                }
+
+                let vvec = d4_cache
+                    .vvec
+                    .as_ref()
+                    .expect("D4 cache allocation must provide vvec");
+                for iat in 0..nat {
+                    for iref in 0..mref {
+                        energy += 0.5 * vvec[[iref, iat, 0]] * gwvec[[iref, iat, 0]];
+                    }
                 }
             }
             return Ok(energy);
@@ -1884,7 +1992,8 @@ impl DispersionType for D4Dispersion {
 
         let d4_cache = self.require_cache(cache)?;
         let q = wavefunction_charge_slice(wavefunction, nat);
-        d4_cache.ensure_q_state(&self.model, structure, q.as_ref());
+        let model = self.model.as_model();
+        d4_cache.ensure_q_state(model, structure, q.as_ref());
         let (c6, dc6dcn, dc6dq) = d4_cache.get_cached_state();
         let gradient_debug = d4_gradient_debug_enabled();
         let deriv_debug = d4_deriv_debug_enabled();
@@ -1916,6 +2025,7 @@ impl DispersionType for D4Dispersion {
                 .cached_gwdcn
                 .as_ref()
                 .expect("cached_gwdcn must be allocated");
+            let gwdcn0 = gwdcn.index_axis(Axis(2), 0).to_owned();
             debug_print_d4_gradient_if_requested(
                 "chain",
                 &chain_gradient,
@@ -1927,7 +2037,7 @@ impl DispersionType for D4Dispersion {
                 let q_owned = Array1::from_vec(q.into_owned());
                 debug_print_d4_deriv_if_requested(
                     &q_owned,
-                    gwdcn,
+                    &gwdcn0,
                     dc6dcn,
                     dc6dq,
                     &dedcn,
@@ -2006,8 +2116,10 @@ impl D4Dispersion {
         }
 
         let d4_cache = self.require_cache(cache)?;
-        let mref = self.get_max_ref();
-        d4_cache.ensure_allocated(mref, structure.natoms);
+        let model = self.model.as_model();
+        let mref = model.get_max_ref();
+        let ncoup = model.ncoup();
+        d4_cache.ensure_allocated(mref, structure.natoms, ncoup);
         let q = wavefunction_charge_slice(wavefunction, structure.natoms);
 
         // First check if dispmat exists and compute weight references if needed
@@ -2036,7 +2148,7 @@ impl D4Dispersion {
             }
 
             // Ensure arrays are allocated
-            d4_cache.ensure_allocated(mref, nat);
+            d4_cache.ensure_allocated(mref, structure.natoms, ncoup);
 
             let gwvec = d4_cache
                 .gwvec
@@ -2051,7 +2163,7 @@ impl D4Dispersion {
                 .as_mut()
                 .expect("D4 cache allocation must provide dgwdq");
             d4_cache.cached_full_vvec_valid = false;
-            self.model.weight_references(
+            model.weight_references(
                 structure,
                 &d4_cache.cn,
                 q.as_ref(),
@@ -2074,31 +2186,60 @@ impl D4Dispersion {
             .dgwdq
             .as_ref()
             .expect("D4 cache allocation must provide dgwdq");
-        if !d4_cache.cached_full_vvec_valid {
+        if ncoup > 1 {
+            let element_indices = self.get_element_indices(structure);
+            for iat in 0..nat {
+                let izp = element_indices[iat];
+                for jat in 0..structure.natoms {
+                    let jzp = element_indices[jat];
+                    for iref in 0..model.get_ref_count(izp).min(mref) {
+                        for jref in 0..model.get_ref_count(jzp).min(mref) {
+                            potential[iat] += dispmat[[iref, iat, jref, jat]]
+                                * dgwdq[[iref, iat, jat]]
+                                * gwvec[[jref, jat, iat]];
+                        }
+                    }
+                }
+            }
+        } else {
+            if !d4_cache.cached_full_vvec_valid {
+                let vvec = d4_cache
+                    .vvec
+                    .as_mut()
+                    .expect("D4 cache allocation must provide vvec");
+                apply_dispmat_fortran(
+                    dispmat,
+                    gwvec.index_axis(Axis(2), 0),
+                    1.0,
+                    vvec.index_axis_mut(Axis(2), 0),
+                );
+                d4_cache.cached_full_vvec_valid = true;
+            }
             let vvec = d4_cache
                 .vvec
-                .as_mut()
+                .as_ref()
                 .expect("D4 cache allocation must provide vvec");
-            apply_dispmat_fortran(dispmat, gwvec, 1.0, vvec);
-            d4_cache.cached_full_vvec_valid = true;
-        }
-        let vvec = d4_cache
-            .vvec
-            .as_ref()
-            .expect("D4 cache allocation must provide vvec");
-        for iat in 0..nat {
-            for iref in 0..mref {
-                potential[iat] += vvec[[iref, iat]] * dgwdq[[iref, iat]];
+            for iat in 0..nat {
+                for iref in 0..mref {
+                    potential[iat] += vvec[[iref, iat, 0]] * dgwdq[[iref, iat, 0]];
+                }
             }
         }
 
-        if std::env::var_os("CTB_DEBUG_D4_POT").is_some() {
-            let vvec_eff = vvec * dgwdq;
+        if ncoup == 1 && std::env::var_os("CTB_DEBUG_D4_POT").is_some() {
+            let vvec = d4_cache
+                .vvec
+                .as_ref()
+                .expect("D4 cache allocation must provide vvec");
+            let vvec0 = vvec.index_axis(Axis(2), 0);
+            let dgwdq0 = dgwdq.index_axis(Axis(2), 0);
+            let gwvec0 = gwvec.index_axis(Axis(2), 0);
+            let vvec_eff = &vvec0 * &dgwdq0;
             debug_print_d4_potential_if_requested(
                 debug_iter,
                 q.as_ref(),
-                gwvec,
-                dgwdq,
+                &gwvec0.to_owned(),
+                &dgwdq0.to_owned(),
                 &vvec_eff,
                 &potential,
             );
@@ -2252,7 +2393,7 @@ mod tests {
         }
         let gwvec = Array2::from_shape_vec((2, 2), vec![0.25, -0.5, 1.5, 2.0]).unwrap();
         let mut vvec = Array2::zeros((2, 2));
-        apply_dispmat_fortran(&dispmat, &gwvec, 0.5, &mut vvec);
+        apply_dispmat_fortran(&dispmat, gwvec.view(), 0.5, vvec.view_mut());
 
         let mut expected: Array2<Real> = Array2::zeros((2, 2));
         for jat in 0..2 {

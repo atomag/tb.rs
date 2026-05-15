@@ -1,0 +1,46 @@
+# tblite GFN2/D4 Test Translation Inventory
+
+This inventory tracks Fortran test files that matter for GFN2-xTB, D4, spin, external fields, and GFN2-coupled solvation. The translation rule for new coverage is:
+
+- Mirror upstream file names: `ref/tblite/test/unit/test_*.f90` -> `crates/tblite/tests/test_*.rs`.
+- Mirror upstream helper names and variable names where Rust allows it.
+- Prefer upstream fixture data and reference values over locally invented examples.
+- Keep non-translated upstream cases listed explicitly instead of hiding them behind broad regression tests.
+
+## Backend Translation State
+
+| Fortran source | Rust implementation | State |
+| --- | --- | --- |
+| `src/tblite/xtb/gfn2.f90` plus GFN2 data includes | `crates/tblite/src/xtb/gfn2.rs`, `gfn2_h0_data.rs`, `gfn2_basis_data.rs`, `gfn2_coulomb_data.rs` | Translated backend/data with parameter sanity tests |
+| `src/tblite/xtb/calculator.f90` GFN2 path | `crates/tblite/src/xtb/calculator.rs` | Translated enough for production GFN2 calculator construction |
+| `src/tblite/xtb/h0.f90` GFN2 H0 path | `crates/tblite/src/xtb/h0.rs` | Translated/optimized with many internal parity tests |
+| `src/tblite/xtb/singlepoint.f90` GFN2 runtime path | `crates/tblite/src/xtb/singlepoint.rs` | Translated runtime SCF/spin/derivative integration |
+| `src/tblite/disp/d4.f90::new_d4_dispersion` and D4 energy/potential/gradient paths | `crates/tblite/src/disp/d4.rs`, `crates/dftd4/src/model/d4.rs` | D4 translated; cache now mirrors Fortran `(mref, nat, ncoup)` shape |
+| `src/tblite/disp/d4.f90::new_d4s_dispersion` | `crates/tblite/src/disp/d4.rs`, `crates/dftd4/src/model/d4s.rs`, `crates/dftd4/src/data/wfpair.rs` | D4S translated with pair-dependent weights and upstream D4S test mirrors |
+| `build/_deps/dftd4-src/src/dftd4/data/wfpair.f90` | `crates/dftd4/src/data/wfpair.rs` | Translated generated table/API mirror for `get_wfpair_val` |
+| `build/_deps/dftd4-src/src/dftd4/model/type.f90` | `crates/dftd4/src/model/type.rs` | Translated as shared `DispersionModel` trait for D4/D4S dispatch |
+
+## Unit Test Translation Gaps
+
+| Upstream file | Upstream cases | Current Rust coverage | Mirror target | State |
+| --- | --- | --- | --- | --- |
+| `ref/tblite/test/unit/test_dispersion.f90` | `e-d3-mb01`, `e-d4-mb01`, `e-d4s-mb01`, `e-d3-mb02`, `e-d4-mb02`, `e-d4s-mb02`, `p-d4-mb03`, `p-d4s-mb03`, `p-d4-mb04`, `p-d4s-mb04` | D4 and D4S upstream fixture mirrors exist; D3 still missing | `crates/tblite/tests/test_dispersion.rs` | D4/D4S translated; D3 out of current scope |
+| `ref/tblite/test/unit/test_gfn2_xtb.f90` | `energy-atom`, `energy-atom-cation`, `energy-atom-anion`, `energy-mol`, `gradient-mol`, `convergence` | H/O atom parity and production fixtures exist; full 86-element atom/cation/anion and MB molecule tests are not mirrored | `crates/tblite/tests/test_gfn2_xtb.rs` | Not translated |
+| `ref/tblite/test/unit/test_spin.f90` | `gfn1-e-spin`, `gfn2-e-spin`, `gfn1-g-spin`, `gfn2-g-spin` | Spin plumbing and Fe3O4 PBC spin production parity exist; upstream spin fixtures are not mirrored | `crates/tblite/tests/test_spin.rs` | GFN2 cases not translated |
+| `ref/tblite/test/unit/test_xtb_external.f90` | `gfn1-efield`, `gfn2-efield`, `gfn1-dipole`, `gfn2-dipole`, `gfn1-empty`, `gfn2-empty` | External module exists, but upstream GFN2 external tests are not mirrored | `crates/tblite/tests/test_xtb_external.rs` | GFN2 cases not translated |
+| `ref/tblite/test/unit/test_solvation_born.f90` | GFN2 ALPB/GBSA energy, charged energy, gradient, potential, unsupported-solvent cases | Solvation local/integration tests and some checked-in fixtures exist | `crates/tblite/tests/test_solvation_born.rs` | GFN2 cases not fully translated |
+| `ref/tblite/test/unit/test_solvation_cds.f90` | GFN2 ALPB/GBSA neutral/charged energy, gradient, potential, unsupported-solvent cases | CDS local tests and partial parity fixtures exist | `crates/tblite/tests/test_solvation_cds.rs` | GFN2 cases not fully translated |
+| `ref/tblite/test/unit/test_solvation_shift.f90` | `solvation-shift-alpb-gfn2`, `solvation-shift-gbsa-gfn2` | Shift integration tests exist | `crates/tblite/tests/test_solvation_shift.rs` | GFN2 cases not mirrored |
+| `ref/tblite/test/unit/test_solvation_cpcm.f90` | `energy-mol`, `gradient-mol`, `potential-mol` | C-PCM checked-in fixture parity exists | `crates/tblite/tests/test_solvation_cpcm.rs` | Not mirrored 1:1 |
+
+## Validation and CLI Gaps
+
+| Upstream reference | Scope | Rust state |
+| --- | --- | --- |
+| `ref/tblite/test/validation/*/gfn2-xtb.json` | 20 GFN2 validation systems | Not translated into Rust tests |
+| `ref/tblite/test/cli/01b..05b-gfn2xtb.{json,resp}` | GFN2 CLI JSON/RESP references | Not translated into Rust tests |
+| `ref/tblite/test/cli/01e..05e-gfn2xtb-solv.{json,resp}` | GFN2 solvation CLI JSON/RESP references | Not translated into Rust tests |
+
+## Current Test Harness Blocker
+
+`cargo test -p tblite -- --list` currently fails before listing tests because several test-only `Cgto` initializers are missing the newer `gamma` field. Focused integration tests can still be added and run independently, but the full crate test suite is not currently a valid parity signal until those fixtures are repaired.

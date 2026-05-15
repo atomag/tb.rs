@@ -11,6 +11,9 @@ target/
 # Test directories
 test_*/
 tests/
+!crates/tblite/tests/
+crates/tblite/tests/*
+!crates/tblite/tests/test_dispersion.rs
 tmp_*/
 
 # Python cache

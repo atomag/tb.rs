@@ -6,6 +6,7 @@
 
 pub mod charges;
 pub mod damping;
+pub mod data;
 pub mod dispersion;
 pub mod model;
 pub mod ncoord;
