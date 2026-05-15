@@ -5,6 +5,7 @@
 //! This module defines the D4Model struct, which calculates atomic polarizabilities
 //! and dispersion coefficients (C6, C8) based on coordination numbers and partial charges.
 
+use crate::model::r#type::DispersionModel;
 use crate::param::elements::{get_effective_charge, get_hardness, get_r4r2_val};
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -25,8 +26,7 @@ pub enum D4QMod {
 #[derive(Debug)]
 pub struct D4Model {
     /// Number of atoms coupled by pairwise parameters
-    #[cfg(test)]
-    ncoup: usize,
+    pub ncoup: usize,
     /// Charge scaling height
     pub ga: Real,
     /// Charge scaling steepness
@@ -82,7 +82,6 @@ impl D4Model {
 
         // Initialize fields - using Fortran-compatible names
         let mut model = Self {
-            #[cfg(test)]
             ncoup: 1,
             ga: Self::GA_DEFAULT,
             gc: Self::GC_DEFAULT,
@@ -679,6 +678,284 @@ impl D4Model {
         }
 
         c8
+    }
+}
+
+impl DispersionModel for D4Model {
+    fn ncoup(&self) -> usize {
+        self.ncoup
+    }
+
+    fn unique_vec(&self) -> &[u8] {
+        &self.unique_vec
+    }
+
+    fn rcov(&self) -> &[Real] {
+        &self.rcov
+    }
+
+    fn en(&self) -> &[Real] {
+        &self.en
+    }
+
+    fn r4r2(&self) -> &[Real] {
+        &self.r4r2
+    }
+
+    fn get_max_ref(&self) -> usize {
+        self.get_max_ref()
+    }
+
+    fn get_ref_count(&self, element_idx: usize) -> usize {
+        self.get_ref_count(element_idx)
+    }
+
+    fn get_c6_ref(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
+        self.get_c6_ref(isp, jsp, iref, jref)
+    }
+
+    fn weight_references(
+        &self,
+        structure: &Structure,
+        cn: &[Real],
+        q: &[Real],
+        gwvec: &mut ndarray::Array3<Real>,
+        gwdcn: Option<&mut ndarray::Array3<Real>>,
+        gwdq: Option<&mut ndarray::Array3<Real>>,
+    ) {
+        let nat = structure.natoms;
+        let mref = gwvec.shape()[0];
+        let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
+        let nid = unique_vec.len();
+
+        if gwdcn.is_some() && gwdq.is_some() {
+            let gwdcn = gwdcn.unwrap();
+            let gwdq = gwdq.unwrap();
+
+            gwvec.fill(0.0);
+            gwdcn.fill(0.0);
+            gwdq.fill(0.0);
+
+            for iat in 0..nat {
+                let izp = element_indices[iat];
+                if izp >= nid {
+                    continue;
+                }
+
+                let zi = self.zeff[izp];
+                let gi = self.eta[izp] * self.gc;
+                let mut norm = 0.0;
+                let mut dnorm = 0.0;
+                let nref_i = self.ref_count[izp];
+
+                for iref in 0..nref_i {
+                    let ngw_i = self.ngw[izp][iref];
+                    for igw in 1..=ngw_i {
+                        let wf = (igw as Real) * self.wf;
+                        let cn_ref = self.cn[iref][izp];
+                        let gw = weight_cn(wf, cn[iat], cn_ref);
+                        norm += gw;
+                        dnorm += 2.0 * wf * (cn_ref - cn[iat]) * gw;
+                    }
+                }
+
+                norm = 1.0 / norm;
+
+                for iref in 0..nref_i.min(mref) {
+                    let ngw_i = self.ngw[izp][iref];
+                    let mut expw = 0.0;
+                    let mut expd = 0.0;
+
+                    for igw in 1..=ngw_i {
+                        let wf = (igw as Real) * self.wf;
+                        let cn_ref = self.cn[iref][izp];
+                        let gw = weight_cn(wf, cn[iat], cn_ref);
+                        expw += gw;
+                        expd += 2.0 * wf * (cn_ref - cn[iat]) * gw;
+                    }
+
+                    let mut gwk = expw * norm;
+                    if !gwk.is_finite() {
+                        let mut maxcn: Real = 0.0;
+                        for jref in 0..nref_i {
+                            maxcn = maxcn.max(self.cn[jref][izp]);
+                        }
+                        gwk = if (maxcn - self.cn[iref][izp]).abs() < 1e-12 {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                    }
+
+                    let q_ref = self.q[iref][izp] + zi;
+                    let q_mod = q[iat] + zi;
+                    let z = zeta(self.ga, gi, q_ref, q_mod);
+                    let dz = dzeta(self.ga, gi, q_ref, q_mod);
+
+                    gwvec[[iref, iat, 0]] = gwk * z;
+                    gwdq[[iref, iat, 0]] = gwk * dz;
+
+                    let mut dgwk = norm * (expd - expw * dnorm * norm);
+                    if !dgwk.is_finite() {
+                        dgwk = 0.0;
+                    }
+                    gwdcn[[iref, iat, 0]] = dgwk * z;
+                }
+            }
+        } else {
+            gwvec.fill(0.0);
+
+            for iat in 0..nat {
+                let izp = element_indices[iat];
+                if izp >= nid {
+                    continue;
+                }
+
+                let zi = self.zeff[izp];
+                let gi = self.eta[izp] * self.gc;
+                let mut norm = 0.0;
+                let nref_i = self.ref_count[izp];
+
+                for iref in 0..nref_i {
+                    let ngw_i = self.ngw[izp][iref];
+                    for igw in 1..=ngw_i {
+                        let wf = (igw as Real) * self.wf;
+                        let cn_ref = self.cn[iref][izp];
+                        norm += weight_cn(wf, cn[iat], cn_ref);
+                    }
+                }
+
+                norm = 1.0 / norm;
+
+                for iref in 0..nref_i.min(mref) {
+                    let ngw_i = self.ngw[izp][iref];
+                    let mut expw = 0.0;
+
+                    for igw in 1..=ngw_i {
+                        let wf = (igw as Real) * self.wf;
+                        let cn_ref = self.cn[iref][izp];
+                        expw += weight_cn(wf, cn[iat], cn_ref);
+                    }
+
+                    let mut gwk = expw * norm;
+                    if !gwk.is_finite() {
+                        let mut maxcn: Real = 0.0;
+                        for jref in 0..nref_i {
+                            maxcn = maxcn.max(self.cn[jref][izp]);
+                        }
+                        gwk = if (maxcn - self.cn[iref][izp]).abs() < 1e-12 {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                    }
+
+                    let q_ref = self.q[iref][izp] + zi;
+                    let q_mod = q[iat] + zi;
+                    let z = zeta(self.ga, gi, q_ref, q_mod);
+
+                    gwvec[[iref, iat, 0]] = gwk * z;
+                }
+            }
+        }
+    }
+
+    fn get_atomic_c6(
+        &self,
+        structure: &Structure,
+        gwvec: &ndarray::Array3<Real>,
+        gwdcn: Option<&ndarray::Array3<Real>>,
+        gwdq: Option<&ndarray::Array3<Real>>,
+        c6: &mut ndarray::Array2<Real>,
+        dc6dcn: Option<&mut ndarray::Array2<Real>>,
+        dc6dq: Option<&mut ndarray::Array2<Real>>,
+    ) {
+        let nat = structure.natoms;
+        let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
+        let nid = unique_vec.len();
+
+        if gwdcn.is_some() && gwdq.is_some() && dc6dcn.is_some() && dc6dq.is_some() {
+            let gwdcn = gwdcn.unwrap();
+            let gwdq = gwdq.unwrap();
+            let dc6dcn = dc6dcn.unwrap();
+            let dc6dq = dc6dq.unwrap();
+
+            c6.fill(0.0);
+            dc6dcn.fill(0.0);
+            dc6dq.fill(0.0);
+
+            for iat in 0..nat {
+                let izp = element_indices[iat];
+                if izp >= nid {
+                    continue;
+                }
+                let nref_i = self.ref_count[izp];
+
+                for jat in 0..=iat {
+                    let jzp = element_indices[jat];
+                    if jzp >= nid {
+                        continue;
+                    }
+                    let nref_j = self.ref_count[jzp];
+
+                    let mut dc6_val = 0.0;
+                    let mut dc6dcni_val = 0.0;
+                    let mut dc6dcnj_val = 0.0;
+                    let mut dc6dqi_val = 0.0;
+                    let mut dc6dqj_val = 0.0;
+
+                    for iref in 0..nref_i {
+                        for jref in 0..nref_j {
+                            let refc6 = self.c6[izp][jzp][iref][jref];
+                            let gw_i = gwvec[[iref, iat, 0]];
+                            let gw_j = gwvec[[jref, jat, 0]];
+
+                            dc6_val += gw_i * gw_j * refc6;
+                            dc6dcni_val += gwdcn[[iref, iat, 0]] * gw_j * refc6;
+                            dc6dcnj_val += gw_i * gwdcn[[jref, jat, 0]] * refc6;
+                            dc6dqi_val += gwdq[[iref, iat, 0]] * gw_j * refc6;
+                            dc6dqj_val += gw_i * gwdq[[jref, jat, 0]] * refc6;
+                        }
+                    }
+
+                    c6[[iat, jat]] = dc6_val;
+                    c6[[jat, iat]] = dc6_val;
+                    dc6dcn[[iat, jat]] = dc6dcni_val;
+                    dc6dcn[[jat, iat]] = dc6dcnj_val;
+                    dc6dq[[iat, jat]] = dc6dqi_val;
+                    dc6dq[[jat, iat]] = dc6dqj_val;
+                }
+            }
+        } else {
+            c6.fill(0.0);
+
+            for iat in 0..nat {
+                let izp = element_indices[iat];
+                if izp >= nid {
+                    continue;
+                }
+                let nref_i = self.ref_count[izp];
+
+                for jat in 0..=iat {
+                    let jzp = element_indices[jat];
+                    if jzp >= nid {
+                        continue;
+                    }
+                    let nref_j = self.ref_count[jzp];
+
+                    let mut dc6_val = 0.0;
+                    for iref in 0..nref_i {
+                        for jref in 0..nref_j {
+                            let refc6 = self.c6[izp][jzp][iref][jref];
+                            dc6_val += gwvec[[iref, iat, 0]] * gwvec[[jref, jat, 0]] * refc6;
+                        }
+                    }
+
+                    c6[[iat, jat]] = dc6_val;
+                    c6[[jat, iat]] = dc6_val;
+                }
+            }
+        }
     }
 }
 
