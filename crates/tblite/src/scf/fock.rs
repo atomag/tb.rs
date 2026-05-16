@@ -739,6 +739,204 @@ pub(crate) fn apply_prepared_density_dependent_potential_pair_from_scratch_integ
     );
 }
 
+fn apply_prepared_density_dependent_potential_dual_channel_from_scratch_integrals_cached(
+    charge_fock: &mut Array2<f64>,
+    charge_scale: f64,
+    magnet_fock: &mut Array2<f64>,
+    magnet_scale: f64,
+    overlap: &Array2<f64>,
+    potential: &ScfPotentialScratch,
+    basis: &BasisSet,
+    integrals: &HamiltonianIntegrals,
+    sparse_cache: &SparseIntegralKernelCache,
+) -> Result<()> {
+    if potential.nspin < 2 {
+        return Err(Error::InvalidInput(
+            "dual-channel Fock build requires two SCC potential channels".to_string(),
+        ));
+    }
+    if charge_fock.dim() != overlap.dim()
+        || magnet_fock.dim() != overlap.dim()
+        || charge_fock.dim() != magnet_fock.dim()
+    {
+        return Err(Error::InvalidInput(format!(
+            "dual-channel Fock buffer shape mismatch: charge={:?} magnet={:?} overlap={:?}",
+            charge_fock.dim(),
+            magnet_fock.dim(),
+            overlap.dim()
+        )));
+    }
+
+    for col_shell in 0..integrals.overlap_shells.len() {
+        let charge_col = potential.vsh[[col_shell, 0]];
+        let magnet_col = potential.vsh[[col_shell, 1]];
+        for span in integrals.overlap_blocks(col_shell) {
+            let charge_row = potential.vsh[[span.row_shell, 0]];
+            let magnet_row = potential.vsh[[span.row_shell, 1]];
+            let charge_shell_scale = 0.5 * (charge_col + charge_row);
+            let magnet_shell_scale = 0.5 * (magnet_col + magnet_row);
+            for col_offset in 0..span.ncols {
+                let mu = span.col_start + col_offset;
+                for row_offset in 0..span.nrows {
+                    let nu = span.row_start + row_offset;
+                    let overlap_value = overlap[[mu, nu]];
+                    charge_fock[[mu, nu]] -= charge_scale * overlap_value * charge_shell_scale;
+                    magnet_fock[[mu, nu]] -= magnet_scale * overlap_value * magnet_shell_scale;
+                }
+            }
+        }
+    }
+
+    for col_shell in 0..integrals.multipole_fock_shells.len() {
+        for entry in sparse_cache.multipole_fock_refs(col_shell) {
+            let block = &integrals.multipole_blocks[entry.block_idx];
+            let reverse = if entry.reverse_idx.is_some() {
+                block.reverse(integrals)
+            } else {
+                None
+            };
+
+            let mu_at = basis.sh2at[entry.col_shell];
+            let nu_at = basis.sh2at[entry.row_shell];
+            let vdp_mu_charge = [
+                potential.vdp[[0, mu_at, 0]],
+                potential.vdp[[1, mu_at, 0]],
+                potential.vdp[[2, mu_at, 0]],
+            ];
+            let vdp_nu_charge = [
+                potential.vdp[[0, nu_at, 0]],
+                potential.vdp[[1, nu_at, 0]],
+                potential.vdp[[2, nu_at, 0]],
+            ];
+            let vdp_mu_magnet = [
+                potential.vdp[[0, mu_at, 1]],
+                potential.vdp[[1, mu_at, 1]],
+                potential.vdp[[2, mu_at, 1]],
+            ];
+            let vdp_nu_magnet = [
+                potential.vdp[[0, nu_at, 1]],
+                potential.vdp[[1, nu_at, 1]],
+                potential.vdp[[2, nu_at, 1]],
+            ];
+            let vqp_mu_charge = [
+                potential.vqp[[0, mu_at, 0]],
+                potential.vqp[[1, mu_at, 0]],
+                potential.vqp[[2, mu_at, 0]],
+                potential.vqp[[3, mu_at, 0]],
+                potential.vqp[[4, mu_at, 0]],
+                potential.vqp[[5, mu_at, 0]],
+            ];
+            let vqp_nu_charge = [
+                potential.vqp[[0, nu_at, 0]],
+                potential.vqp[[1, nu_at, 0]],
+                potential.vqp[[2, nu_at, 0]],
+                potential.vqp[[3, nu_at, 0]],
+                potential.vqp[[4, nu_at, 0]],
+                potential.vqp[[5, nu_at, 0]],
+            ];
+            let vqp_mu_magnet = [
+                potential.vqp[[0, mu_at, 1]],
+                potential.vqp[[1, mu_at, 1]],
+                potential.vqp[[2, mu_at, 1]],
+                potential.vqp[[3, mu_at, 1]],
+                potential.vqp[[4, mu_at, 1]],
+                potential.vqp[[5, mu_at, 1]],
+            ];
+            let vqp_nu_magnet = [
+                potential.vqp[[0, nu_at, 1]],
+                potential.vqp[[1, nu_at, 1]],
+                potential.vqp[[2, nu_at, 1]],
+                potential.vqp[[3, nu_at, 1]],
+                potential.vqp[[4, nu_at, 1]],
+                potential.vqp[[5, nu_at, 1]],
+            ];
+            let mu_start = entry.col_start;
+            let nu_start = entry.row_start;
+            for col_offset in 0..entry.col_len {
+                let mu = mu_start + col_offset;
+                for row_offset in 0..entry.row_len {
+                    let nu = nu_start + row_offset;
+
+                    let mut dip_shift_charge = 0.0;
+                    let mut dip_shift_magnet = 0.0;
+                    let mut quad_shift_charge = 0.0;
+                    let mut quad_shift_magnet = 0.0;
+
+                    match (entry.transposed, reverse) {
+                        (true, Some(reverse_block)) => {
+                            for ic in 0..3 {
+                                let d_mu_nu = block.dipole_value(ic, col_offset, row_offset);
+                                let d_nu_mu =
+                                    reverse_block.dipole_value(ic, col_offset, row_offset);
+                                dip_shift_charge += 0.5 * d_mu_nu * vdp_nu_charge[ic]
+                                    + 0.5 * d_nu_mu * vdp_mu_charge[ic];
+                                dip_shift_magnet += 0.5 * d_mu_nu * vdp_nu_magnet[ic]
+                                    + 0.5 * d_nu_mu * vdp_mu_magnet[ic];
+                            }
+                            for ic in 0..6 {
+                                let q_mu_nu = block.quadrupole_value(ic, col_offset, row_offset);
+                                let q_nu_mu =
+                                    reverse_block.quadrupole_value(ic, col_offset, row_offset);
+                                quad_shift_charge += 0.5 * q_mu_nu * vqp_nu_charge[ic]
+                                    + 0.5 * q_nu_mu * vqp_mu_charge[ic];
+                                quad_shift_magnet += 0.5 * q_mu_nu * vqp_nu_magnet[ic]
+                                    + 0.5 * q_nu_mu * vqp_mu_magnet[ic];
+                            }
+                        }
+                        (true, None) => {
+                            for ic in 0..3 {
+                                let d_mu_nu = block.dipole_value(ic, col_offset, row_offset);
+                                dip_shift_charge += 0.5 * d_mu_nu * vdp_nu_charge[ic];
+                                dip_shift_magnet += 0.5 * d_mu_nu * vdp_nu_magnet[ic];
+                            }
+                            for ic in 0..6 {
+                                let q_mu_nu = block.quadrupole_value(ic, col_offset, row_offset);
+                                quad_shift_charge += 0.5 * q_mu_nu * vqp_nu_charge[ic];
+                                quad_shift_magnet += 0.5 * q_mu_nu * vqp_nu_magnet[ic];
+                            }
+                        }
+                        (false, Some(reverse_block)) => {
+                            for ic in 0..3 {
+                                let d_nu_mu = block.dipole_value(ic, row_offset, col_offset);
+                                let d_mu_nu =
+                                    reverse_block.dipole_value(ic, col_offset, row_offset);
+                                dip_shift_charge += 0.5 * d_mu_nu * vdp_nu_charge[ic]
+                                    + 0.5 * d_nu_mu * vdp_mu_charge[ic];
+                                dip_shift_magnet += 0.5 * d_mu_nu * vdp_nu_magnet[ic]
+                                    + 0.5 * d_nu_mu * vdp_mu_magnet[ic];
+                            }
+                            for ic in 0..6 {
+                                let q_nu_mu = block.quadrupole_value(ic, row_offset, col_offset);
+                                let q_mu_nu =
+                                    reverse_block.quadrupole_value(ic, col_offset, row_offset);
+                                quad_shift_charge += 0.5 * q_mu_nu * vqp_nu_charge[ic]
+                                    + 0.5 * q_nu_mu * vqp_mu_charge[ic];
+                                quad_shift_magnet += 0.5 * q_mu_nu * vqp_nu_magnet[ic]
+                                    + 0.5 * q_nu_mu * vqp_mu_magnet[ic];
+                            }
+                        }
+                        (false, None) => {
+                            for ic in 0..3 {
+                                let d_nu_mu = block.dipole_value(ic, row_offset, col_offset);
+                                dip_shift_charge += 0.5 * d_nu_mu * vdp_mu_charge[ic];
+                                dip_shift_magnet += 0.5 * d_nu_mu * vdp_mu_magnet[ic];
+                            }
+                            for ic in 0..6 {
+                                let q_nu_mu = block.quadrupole_value(ic, row_offset, col_offset);
+                                quad_shift_charge += 0.5 * q_nu_mu * vqp_mu_charge[ic];
+                                quad_shift_magnet += 0.5 * q_nu_mu * vqp_mu_magnet[ic];
+                            }
+                        }
+                    }
+                    charge_fock[[mu, nu]] -= charge_scale * (dip_shift_charge + quad_shift_charge);
+                    magnet_fock[[mu, nu]] -= magnet_scale * (dip_shift_magnet + quad_shift_magnet);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Build unrestricted Fock matrices from SCC channels stored in
 /// charge/magnetization representation.
 ///
@@ -773,29 +971,18 @@ pub(crate) fn build_spin_polarized_updown_fock_pair_from_charge_magnetization_sc
 
     // Charge channel: H_charge = H0 + V_charge.
     fock_up.assign(h0);
-    apply_prepared_density_dependent_potential_from_scratch_integrals_cached(
-        fock_up,
-        overlap,
-        potential,
-        basis,
-        0,
-        1.0,
-        integrals,
-        sparse_cache,
-    );
-
-    // Magnetization channel: H_magnet = V_magnet.
     fock_down.fill(0.0);
-    apply_prepared_density_dependent_potential_from_scratch_integrals_cached(
+    apply_prepared_density_dependent_potential_dual_channel_from_scratch_integrals_cached(
+        fock_up,
+        1.0,
         fock_down,
+        1.0,
         overlap,
         potential,
         basis,
-        1,
-        1.0,
         integrals,
         sparse_cache,
-    );
+    )?;
 
     // Match the Fortran `magnet_to_updown` staging exactly:
     // H_up = 0.5 * (H_charge + H_magnet)
@@ -1209,6 +1396,81 @@ mod tests {
                 assert!((fock_up[[mu, nu]] - expected_up).abs() < 1.0e-12);
                 assert!((fock_down[[mu, nu]] - expected_down).abs() < 1.0e-12);
             }
+        }
+    }
+
+    #[test]
+    fn test_dual_channel_sparse_fock_pass_matches_two_single_channel_passes() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.9, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
+        let sparse_cache = SparseIntegralKernelCache::from_integrals(&integrals);
+        let nao = basis.nao();
+
+        let mut charge = Array2::zeros((nao, nao));
+        let mut magnet = Array2::zeros((nao, nao));
+        let mut charge_ref = Array2::zeros((nao, nao));
+        let mut magnet_ref = Array2::zeros((nao, nao));
+        let mut potential = ScfPotentialScratch::new(&structure, &basis, 2);
+
+        for ish in 0..basis.nsh {
+            potential.vsh[[ish, 0]] = 0.04 * (ish as f64 + 1.0);
+            potential.vsh[[ish, 1]] = -0.03 * (ish as f64 + 1.0);
+        }
+        for iat in 0..structure.natoms {
+            for axis in 0..3 {
+                potential.vdp[[axis, iat, 0]] = 0.01 * (axis as f64 + 1.0) * (iat as f64 + 1.0);
+                potential.vdp[[axis, iat, 1]] = -0.015 * (axis as f64 + 1.0) * (iat as f64 + 1.0);
+            }
+            for axis in 0..6 {
+                potential.vqp[[axis, iat, 0]] = -0.005 * (axis as f64 + 1.0);
+                potential.vqp[[axis, iat, 1]] = 0.007 * (axis as f64 + 1.0);
+            }
+        }
+
+        apply_prepared_density_dependent_potential_dual_channel_from_scratch_integrals_cached(
+            &mut charge,
+            1.0,
+            &mut magnet,
+            1.0,
+            &integrals.overlap,
+            &potential,
+            &basis,
+            &integrals,
+            &sparse_cache,
+        )
+        .unwrap();
+
+        apply_prepared_density_dependent_potential_from_scratch_integrals_cached(
+            &mut charge_ref,
+            &integrals.overlap,
+            &potential,
+            &basis,
+            0,
+            1.0,
+            &integrals,
+            &sparse_cache,
+        );
+        apply_prepared_density_dependent_potential_from_scratch_integrals_cached(
+            &mut magnet_ref,
+            &integrals.overlap,
+            &potential,
+            &basis,
+            1,
+            1.0,
+            &integrals,
+            &sparse_cache,
+        );
+
+        for (actual, expected) in charge.iter().zip(charge_ref.iter()) {
+            assert!((actual - expected).abs() < 1.0e-12);
+        }
+        for (actual, expected) in magnet.iter().zip(magnet_ref.iter()) {
+            assert!((actual - expected).abs() < 1.0e-12);
         }
     }
 

@@ -4,6 +4,7 @@
 
 pub mod convergence;
 pub(crate) mod debug;
+pub(crate) mod diag;
 pub(crate) mod driver;
 pub(crate) mod energy;
 pub(crate) mod fock;

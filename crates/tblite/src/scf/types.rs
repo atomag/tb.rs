@@ -36,6 +36,8 @@ pub enum MixerSettings {
     Broyden { memory: usize, damping: f64 },
     /// Pulay/DIIS mixer
     Pulay { max_vectors: usize, damping: f64 },
+    /// Kerker damping mixer with screening
+    Kerker { alpha: f64, k0: f64 },
 }
 
 #[derive(Debug, Clone)]

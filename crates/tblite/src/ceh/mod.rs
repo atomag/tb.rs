@@ -28,9 +28,11 @@ pub mod basis;
 pub mod calculator;
 pub mod ceh_data;
 pub mod diat_trafo;
+pub mod gradient;
 pub mod hamiltonian;
 pub mod parameters;
 pub mod singlepoint;
+pub mod stress;
 pub mod workflows;
 
 #[cfg(test)]
@@ -39,20 +41,21 @@ mod tests;
 // Re-exports
 pub use basis::{build_ceh_basis, count_electrons, get_reference_occupations, get_shell_info};
 pub use calculator::CehCalculator;
+pub use gradient::{ceh_gradient, ceh_gradient_with_stress};
 pub use hamiltonian::{
     compute_selfenergy, get_hamiltonian, wolfsberg_helmholtz, CehHamiltonian, CehHamiltonianResult,
     ScaledSelfEnergy,
 };
 use mctc::io::Structure;
 pub use parameters::{CehParameters, ElementParams, ShellParams, ShellType};
-pub use singlepoint::{ceh_singlepoint, CehSinglepointResult};
+pub use singlepoint::{
+    ceh_singlepoint, ceh_singlepoint_spin_polarized, CehSinglepointResult, CehSpinPolarizedResult,
+};
+pub use stress::{ceh_stress, CehGradientResult};
 pub use workflows::{
     dynamics, frequencies, optimize, DynamicsResult, DynamicsSettings, FrequencyResult,
     FrequencySettings, OptimizationResult, OptimizationSettings,
 };
-
-/// Create a new CEH calculator for a structure
-///
 /// This is a convenience wrapper around `CehCalculator::new` that matches
 /// the Fortran API naming convention.
 ///

@@ -58,24 +58,7 @@ pub(crate) fn mixed_state_len(
     nat: usize,
     info: PotentialInfo,
 ) -> usize {
-    let charge_dim = match info.charge {
-        Resolution::AtomResolved => nat,
-        Resolution::ShellResolved => basis.nsh(),
-        Resolution::NotUsed | Resolution::OrbitalResolved => 0,
-    };
-    let dipole_dim = if info.dipole == Resolution::AtomResolved {
-        3 * nat
-    } else {
-        0
-    };
-    let quadrupole_dim = if info.quadrupole == Resolution::AtomResolved {
-        6 * nat
-    } else {
-        0
-    };
-    let per_spin = (charge_dim + dipole_dim + quadrupole_dim).max(1);
-    let nspin = wfn.nspin.max(1);
-    nspin * per_spin
+    mixed_state_layout(basis, nat, info, wfn.nspin.max(1)).len()
 }
 
 pub(crate) fn mixer_set_from_wfn(
@@ -124,54 +107,46 @@ pub(crate) fn for_each_mixed_state_segment<F>(
 ) where
     F: FnMut(usize, &[f64]),
 {
-    let charge_dim = match info.charge {
-        Resolution::AtomResolved => nat,
-        Resolution::ShellResolved => basis.nsh(),
-        Resolution::NotUsed | Resolution::OrbitalResolved => 0,
-    };
-    let dipole_dim = if info.dipole == Resolution::AtomResolved {
-        3 * nat
-    } else {
-        0
-    };
-    let quadrupole_dim = if info.quadrupole == Resolution::AtomResolved {
-        6 * nat
-    } else {
-        0
-    };
-    let per_spin = (charge_dim + dipole_dim + quadrupole_dim).max(1);
-    let nspin = wfn.nspin.max(1);
+    let layout = mixed_state_layout(basis, nat, info, wfn.nspin.max(1));
 
-    for ispin in 0..nspin {
-        let base = ispin * per_spin;
-        let mut off = base;
-        match info.charge {
-            Resolution::AtomResolved => {
-                if let Some(qat) = wfn.qat.get(ispin).and_then(|q| q.as_slice()) {
-                    visit(off, qat);
+    if layout.charge_dim > 0 {
+        for ispin in 0..layout.nspin {
+            let offset = layout.charge_offset(ispin);
+            match info.charge {
+                Resolution::AtomResolved => {
+                    let values = wfn.qat.get(ispin).and_then(|q| q.as_slice());
+                    visit_sized_segment(offset, layout.charge_dim, values, &mut visit);
                 }
-                off += charge_dim;
-            }
-            Resolution::ShellResolved => {
-                if let Some(qsh) = wfn.qsh.get(ispin).and_then(|q| q.as_slice()) {
-                    visit(off, qsh);
+                Resolution::ShellResolved => {
+                    let values = wfn.qsh.get(ispin).and_then(|q| q.as_slice());
+                    visit_sized_segment(offset, layout.charge_dim, values, &mut visit);
                 }
-                off += charge_dim;
+                Resolution::NotUsed | Resolution::OrbitalResolved => {}
             }
-            Resolution::NotUsed | Resolution::OrbitalResolved => {}
         }
+    }
 
-        if dipole_dim > 0 {
-            if let Some(dpat) = wfn.dpat.get(ispin).and_then(|d| d.as_slice()) {
-                visit(off, dpat);
-            }
-            off += dipole_dim;
+    if layout.dipole_dim > 0 {
+        for ispin in 0..layout.nspin {
+            let offset = layout.dipole_offset(ispin);
+            let values = wfn
+                .dpat
+                .get(ispin)
+                .map(|dpat| pack_fortran_moment(dpat, 3, nat))
+                .unwrap_or_else(|| vec![0.0; layout.dipole_dim]);
+            visit(offset, &values);
         }
+    }
 
-        if quadrupole_dim > 0 {
-            if let Some(qpat) = wfn.qpat.get(ispin).and_then(|q| q.as_slice()) {
-                visit(off, qpat);
-            }
+    if layout.quadrupole_dim > 0 {
+        for ispin in 0..layout.nspin {
+            let offset = layout.quadrupole_offset(ispin);
+            let values = wfn
+                .qpat
+                .get(ispin)
+                .map(|qpat| pack_fortran_moment(qpat, 6, nat))
+                .unwrap_or_else(|| vec![0.0; layout.quadrupole_dim]);
+            visit(offset, &values);
         }
     }
 }
@@ -185,6 +160,94 @@ pub(crate) fn write_mixed_state_segments<F>(
 ) where
     F: FnMut(usize, &mut [f64]),
 {
+    let layout = mixed_state_layout(basis, nat, info, wfn.nspin.max(1));
+    let shell_resolved = info.charge == Resolution::ShellResolved;
+
+    if layout.charge_dim > 0 {
+        for ispin in 0..layout.nspin {
+            let offset = layout.charge_offset(ispin);
+            match info.charge {
+                Resolution::AtomResolved => {
+                    if let Some(qat) = wfn.qat.get_mut(ispin) {
+                        write_sized_vector_segment(qat, offset, layout.charge_dim, &mut write);
+                    }
+                }
+                Resolution::ShellResolved => {
+                    if let Some(qsh) = wfn.qsh.get_mut(ispin) {
+                        write_sized_vector_segment(qsh, offset, layout.charge_dim, &mut write);
+                    }
+                }
+                Resolution::NotUsed | Resolution::OrbitalResolved => {}
+            }
+        }
+    }
+
+    if shell_resolved {
+        recompute_atomic_charges_from_shell(wfn, basis);
+    }
+
+    if layout.dipole_dim > 0 {
+        for ispin in 0..layout.nspin {
+            if let Some(dpat) = wfn.dpat.get_mut(ispin) {
+                let mut values = vec![0.0; layout.dipole_dim];
+                write(layout.dipole_offset(ispin), &mut values);
+                unpack_fortran_moment(dpat, 3, nat, &values);
+            }
+        }
+    }
+
+    if layout.quadrupole_dim > 0 {
+        for ispin in 0..layout.nspin {
+            if let Some(qpat) = wfn.qpat.get_mut(ispin) {
+                let mut values = vec![0.0; layout.quadrupole_dim];
+                write(layout.quadrupole_offset(ispin), &mut values);
+                unpack_fortran_moment(qpat, 6, nat, &values);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MixedStateLayout {
+    charge_dim: usize,
+    dipole_dim: usize,
+    quadrupole_dim: usize,
+    nspin: usize,
+}
+
+impl MixedStateLayout {
+    fn charge_offset(self, ispin: usize) -> usize {
+        ispin * self.charge_dim
+    }
+
+    fn dipole_base(self) -> usize {
+        self.nspin * self.charge_dim
+    }
+
+    fn dipole_offset(self, ispin: usize) -> usize {
+        self.dipole_base() + ispin * self.dipole_dim
+    }
+
+    fn quadrupole_base(self) -> usize {
+        self.dipole_base() + self.nspin * self.dipole_dim
+    }
+
+    fn quadrupole_offset(self, ispin: usize) -> usize {
+        self.quadrupole_base() + ispin * self.quadrupole_dim
+    }
+
+    #[cfg(test)]
+    fn len(self) -> usize {
+        self.nspin * (self.charge_dim + self.dipole_dim + self.quadrupole_dim).max(1)
+    }
+}
+
+fn mixed_state_layout(
+    basis: &BasisSet,
+    nat: usize,
+    info: PotentialInfo,
+    nspin: usize,
+) -> MixedStateLayout {
     let charge_dim = match info.charge {
         Resolution::AtomResolved => nat,
         Resolution::ShellResolved => basis.nsh(),
@@ -200,45 +263,88 @@ pub(crate) fn write_mixed_state_segments<F>(
     } else {
         0
     };
-    let per_spin = (charge_dim + dipole_dim + quadrupole_dim).max(1);
-    let nspin = wfn.nspin.max(1);
-    let shell_resolved = info.charge == Resolution::ShellResolved;
+    MixedStateLayout {
+        charge_dim,
+        dipole_dim,
+        quadrupole_dim,
+        nspin,
+    }
+}
 
-    for ispin in 0..nspin {
-        let base = ispin * per_spin;
-        let mut off = base;
-        match info.charge {
-            Resolution::AtomResolved => {
-                if let Some(qat) = wfn.qat.get_mut(ispin).and_then(|q| q.as_slice_mut()) {
-                    write(off, qat);
-                }
-                off += charge_dim;
-            }
-            Resolution::ShellResolved => {
-                if let Some(qsh) = wfn.qsh.get_mut(ispin).and_then(|q| q.as_slice_mut()) {
-                    write(off, qsh);
-                }
-                off += charge_dim;
-            }
-            Resolution::NotUsed | Resolution::OrbitalResolved => {}
-        }
+fn visit_sized_segment<F>(offset: usize, len: usize, values: Option<&[f64]>, visit: &mut F)
+where
+    F: FnMut(usize, &[f64]),
+{
+    if len == 0 {
+        return;
+    }
+    let Some(values) = values else {
+        let zeros = vec![0.0; len];
+        visit(offset, &zeros);
+        return;
+    };
+    if values.len() >= len {
+        visit(offset, &values[..len]);
+    } else {
+        let mut padded = vec![0.0; len];
+        padded[..values.len()].copy_from_slice(values);
+        visit(offset, &padded);
+    }
+}
 
-        if dipole_dim > 0 {
-            if let Some(dpat) = wfn.dpat.get_mut(ispin).and_then(|d| d.as_slice_mut()) {
-                write(off, dpat);
-            }
-            off += dipole_dim;
-        }
-
-        if quadrupole_dim > 0 {
-            if let Some(qpat) = wfn.qpat.get_mut(ispin).and_then(|q| q.as_slice_mut()) {
-                write(off, qpat);
-            }
+fn write_sized_vector_segment<F>(
+    vector: &mut ndarray::Array1<f64>,
+    offset: usize,
+    len: usize,
+    write: &mut F,
+) where
+    F: FnMut(usize, &mut [f64]),
+{
+    vector.fill(0.0);
+    if len == 0 {
+        return;
+    }
+    if let Some(values) = vector.as_slice_mut() {
+        if values.len() >= len {
+            write(offset, &mut values[..len]);
+            return;
         }
     }
+    let mut padded = vec![0.0; len];
+    write(offset, &mut padded);
+    for (slot, value) in vector.iter_mut().zip(padded.into_iter()) {
+        *slot = value;
+    }
+}
 
-    if shell_resolved {
-        recompute_atomic_charges_from_shell(wfn, basis);
+fn pack_fortran_moment(matrix: &ndarray::Array2<f64>, ncomp: usize, nat: usize) -> Vec<f64> {
+    let mut values = vec![0.0; ncomp * nat];
+    let ncomp_eff = ncomp.min(matrix.nrows());
+    let nat_eff = nat.min(matrix.ncols());
+    for iat in 0..nat_eff {
+        for ic in 0..ncomp_eff {
+            values[iat * ncomp + ic] = matrix[[ic, iat]];
+        }
+    }
+    values
+}
+
+fn unpack_fortran_moment(
+    matrix: &mut ndarray::Array2<f64>,
+    ncomp: usize,
+    nat: usize,
+    values: &[f64],
+) {
+    matrix.fill(0.0);
+    let ncomp_eff = ncomp.min(matrix.nrows());
+    let nat_eff = nat.min(matrix.ncols());
+    for iat in 0..nat_eff {
+        for ic in 0..ncomp_eff {
+            let idx = iat * ncomp + ic;
+            if idx < values.len() {
+                matrix[[ic, iat]] = values[idx];
+            }
+        }
     }
 }
 
@@ -250,76 +356,16 @@ pub(crate) fn pack_mixed_state_into(
     nat: usize,
     info: PotentialInfo,
 ) {
-    let charge_dim = match info.charge {
-        Resolution::AtomResolved => nat,
-        Resolution::ShellResolved => basis.nsh(),
-        Resolution::NotUsed | Resolution::OrbitalResolved => 0,
-    };
-    let dipole_dim = if info.dipole == Resolution::AtomResolved {
-        3 * nat
-    } else {
-        0
-    };
-    let quadrupole_dim = if info.quadrupole == Resolution::AtomResolved {
-        6 * nat
-    } else {
-        0
-    };
-    let per_spin = (charge_dim + dipole_dim + quadrupole_dim).max(1);
-    let nspin = wfn.nspin.max(1);
-    debug_assert_eq!(mixed.len(), nspin * per_spin);
     mixed.fill(0.0);
-
-    for ispin in 0..nspin {
-        let base = ispin * per_spin;
-        let mut off = base;
-        match info.charge {
-            Resolution::AtomResolved => {
-                if let Some(qat) = wfn.qat.get(ispin) {
-                    let ncopy = charge_dim.min(qat.len());
-                    for iat in 0..ncopy {
-                        mixed[off + iat] = qat[iat];
-                    }
-                }
-                off += charge_dim;
-            }
-            Resolution::ShellResolved => {
-                if let Some(qsh) = wfn.qsh.get(ispin) {
-                    let ncopy = charge_dim.min(qsh.len());
-                    for ish in 0..ncopy {
-                        mixed[off + ish] = qsh[ish];
-                    }
-                }
-                off += charge_dim;
-            }
-            Resolution::NotUsed | Resolution::OrbitalResolved => {}
-        }
-
-        if dipole_dim > 0 {
-            if let Some(dpat) = wfn.dpat.get(ispin) {
-                let ncomp = 3.min(dpat.nrows());
-                let nat_eff = nat.min(dpat.ncols());
-                for ic in 0..ncomp {
-                    for iat in 0..nat_eff {
-                        mixed[off + ic * nat + iat] = dpat[[ic, iat]];
-                    }
-                }
-            }
-            off += dipole_dim;
-        }
-
-        if quadrupole_dim > 0 {
-            if let Some(qpat) = wfn.qpat.get(ispin) {
-                let ncomp = 6.min(qpat.nrows());
-                let nat_eff = nat.min(qpat.ncols());
-                for ic in 0..ncomp {
-                    for iat in 0..nat_eff {
-                        mixed[off + ic * nat + iat] = qpat[[ic, iat]];
-                    }
-                }
+    debug_assert_eq!(mixed.len(), mixed_state_len(wfn, basis, nat, info));
+    for_each_mixed_state_segment(wfn, basis, nat, info, |offset, values| {
+        if offset < mixed.len() {
+            let ncopy = values.len().min(mixed.len() - offset);
+            for idx in 0..ncopy {
+                mixed[offset + idx] = values[idx];
             }
         }
-    }
+    });
 }
 
 #[cfg(test)]
@@ -342,96 +388,15 @@ pub(crate) fn unpack_mixed_state(
     info: PotentialInfo,
     mixed: &Array1<f64>,
 ) {
-    let charge_dim = match info.charge {
-        Resolution::AtomResolved => nat,
-        Resolution::ShellResolved => basis.nsh(),
-        Resolution::NotUsed | Resolution::OrbitalResolved => 0,
-    };
-    let dipole_dim = if info.dipole == Resolution::AtomResolved {
-        3 * nat
-    } else {
-        0
-    };
-    let quadrupole_dim = if info.quadrupole == Resolution::AtomResolved {
-        6 * nat
-    } else {
-        0
-    };
-    let per_spin = (charge_dim + dipole_dim + quadrupole_dim).max(1);
-
-    match info.charge {
-        Resolution::AtomResolved => {
-            for ispin in 0..wfn.qat.len() {
-                if let Some(qat) = wfn.qat.get_mut(ispin) {
-                    qat.fill(0.0);
-                    let base = ispin * per_spin;
-                    if base >= mixed.len() {
-                        continue;
-                    }
-                    let ncopy = charge_dim.min(qat.len()).min(mixed.len() - base);
-                    for iat in 0..ncopy {
-                        qat[iat] = mixed[base + iat];
-                    }
-                }
+    write_mixed_state_segments(wfn, basis, nat, info, |offset, values| {
+        values.fill(0.0);
+        if offset < mixed.len() {
+            let ncopy = values.len().min(mixed.len() - offset);
+            for idx in 0..ncopy {
+                values[idx] = mixed[offset + idx];
             }
         }
-        Resolution::ShellResolved => {
-            for ispin in 0..wfn.qsh.len() {
-                if let Some(qsh) = wfn.qsh.get_mut(ispin) {
-                    qsh.fill(0.0);
-                    let base = ispin * per_spin;
-                    if base >= mixed.len() {
-                        continue;
-                    }
-                    let ncopy = charge_dim.min(qsh.len()).min(mixed.len() - base);
-                    for ish in 0..ncopy {
-                        qsh[ish] = mixed[base + ish];
-                    }
-                }
-            }
-            recompute_atomic_charges_from_shell(wfn, basis);
-        }
-        Resolution::NotUsed | Resolution::OrbitalResolved => {}
-    }
-
-    for ispin in 0..wfn.dpat.len() {
-        let base = ispin * per_spin;
-        let mut off = base + charge_dim;
-        if let Some(d) = wfn.dpat.get_mut(ispin) {
-            d.fill(0.0);
-            if dipole_dim > 0 {
-                let ncomp = 3.min(d.nrows());
-                let nat_eff = nat.min(d.ncols());
-                let ncopy = mixed.len().saturating_sub(off);
-                for ic in 0..ncomp {
-                    for iat in 0..nat_eff {
-                        let idx = ic * nat + iat;
-                        if idx < ncopy {
-                            d[[ic, iat]] = mixed[off + idx];
-                        }
-                    }
-                }
-            }
-        }
-        off += dipole_dim;
-
-        if let Some(q) = wfn.qpat.get_mut(ispin) {
-            q.fill(0.0);
-            if quadrupole_dim > 0 {
-                let ncomp = 6.min(q.nrows());
-                let nat_eff = nat.min(q.ncols());
-                let ncopy = mixed.len().saturating_sub(off);
-                for ic in 0..ncomp {
-                    for iat in 0..nat_eff {
-                        let idx = ic * nat + iat;
-                        if idx < ncopy {
-                            q[[ic, iat]] = mixed[off + idx];
-                        }
-                    }
-                }
-            }
-        }
-    }
+    });
 }
 
 #[cfg(test)]
@@ -486,6 +451,50 @@ mod tests {
         assert_eq!(restored.dpat[1], wfn.dpat[1]);
         assert_eq!(restored.qpat[0], wfn.qpat[0]);
         assert_eq!(restored.qpat[1], wfn.qpat[1]);
+    }
+
+    #[test]
+    fn test_pack_mixed_state_uses_fortran_set_mixer_order() {
+        let structure = mctc::io::Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let nat = structure.natoms;
+
+        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        wfn.initialize_occupation(2, 2);
+        wfn.qsh[0] = Array1::from_vec(vec![10.0, 11.0]);
+        wfn.qsh[1] = Array1::from_vec(vec![20.0, 21.0]);
+        for ispin in 0..2 {
+            for iat in 0..nat {
+                for ic in 0..3 {
+                    wfn.dpat[ispin][[ic, iat]] =
+                        100.0 + 100.0 * ispin as f64 + 10.0 * iat as f64 + ic as f64;
+                }
+                for ic in 0..6 {
+                    wfn.qpat[ispin][[ic, iat]] =
+                        1000.0 + 1000.0 * ispin as f64 + 10.0 * iat as f64 + ic as f64;
+                }
+            }
+        }
+
+        let info = PotentialInfo::shell_resolved()
+            .with_dipole(Resolution::AtomResolved)
+            .with_quadrupole(Resolution::AtomResolved);
+        let mixed = pack_mixed_state(&wfn, &basis, nat, info);
+
+        let expected = Array1::from_vec(vec![
+            // Fortran `set_mixer`: all qsh, flattened as qsh(nsh,nspin).
+            10.0, 11.0, 20.0, 21.0, // Then dpat(3,nat,nspin), component index fastest.
+            100.0, 101.0, 102.0, 110.0, 111.0, 112.0, 200.0, 201.0, 202.0, 210.0, 211.0,
+            212.0, // Then qpat(6,nat,nspin), component index fastest.
+            1000.0, 1001.0, 1002.0, 1003.0, 1004.0, 1005.0, 1010.0, 1011.0, 1012.0, 1013.0, 1014.0,
+            1015.0, 2000.0, 2001.0, 2002.0, 2003.0, 2004.0, 2005.0, 2010.0, 2011.0, 2012.0, 2013.0,
+            2014.0, 2015.0,
+        ]);
+        assert_eq!(mixed, expected);
     }
 
     #[test]

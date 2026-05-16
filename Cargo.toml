@@ -8,6 +8,9 @@ members = [
 ]
 resolver = "2"
 
+[profile.release]
+debug = true
+
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
@@ -22,6 +25,7 @@ ndarray = { version = "0.16" }
 
 # Numerical
 nalgebra = { version = "0.33", default-features = false, features = ["std"] }
+faer = { version = "0.24.0", default-features = false, features = ["std"] }
 libm = "0.2"
 num-traits = "0.2"
 num-complex = "0.4"

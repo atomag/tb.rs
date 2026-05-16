@@ -35,9 +35,11 @@ cubecl-runtime-cpu = ["dep:cubecl-cpu", "algebra/cubecl-runtime-cpu"]
 cubecl-runtime-cuda = ["dep:cubecl-cuda", "algebra/cubecl-runtime-cuda"]
 cubecl-runtime-wgpu = ["dep:cubecl-wgpu", "algebra/cubecl-runtime-wgpu"]
 accelerate-eigensolver = ["algebra/accelerate-eigensolver"]
+faer-eigensolver = ["algebra/faer-eigensolver"]
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
+tempfile = { workspace = true }
 
 [[bench]]
 name = "multipole_benchmark"

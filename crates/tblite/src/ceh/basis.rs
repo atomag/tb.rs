@@ -79,6 +79,7 @@ pub fn build_ceh_basis(structure: &Structure) -> Result<BasisSet> {
                 nprim,
                 exponents,
                 coefficients,
+                gamma: ceh_data::CEH_SHPOLY[z - 1][ish],
             };
 
             if l > maxl {
