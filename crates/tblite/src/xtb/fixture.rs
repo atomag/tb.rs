@@ -47,6 +47,7 @@ pub struct SinglepointFixtureRequest {
     pub spin_polarized: bool,
     pub solver: ScfEigensolver,
     pub max_iterations: Option<usize>,
+    pub accuracy: Option<Real>,
     pub guess: FixtureGuess,
     pub compute_gradient: bool,
     pub dump_d4_state: bool,
@@ -62,6 +63,7 @@ impl Default for SinglepointFixtureRequest {
             spin_polarized: false,
             solver: ScfEigensolver::default(),
             max_iterations: None,
+            accuracy: None,
             guess: FixtureGuess::Sad,
             compute_gradient: true,
             dump_d4_state: false,
@@ -207,6 +209,9 @@ pub fn write_singlepoint_legacy_key_values<W: Write>(
         max_iterations: request
             .max_iterations
             .unwrap_or(AccuracySettings::default().max_iterations),
+        energy_threshold: 1.0e-6 * request.accuracy.unwrap_or(1.0),
+        density_threshold: 2.0e-5 * request.accuracy.unwrap_or(1.0),
+        integral_cutoff: request.accuracy.unwrap_or(AccuracySettings::default().integral_cutoff),
         ..AccuracySettings::default()
     };
     let result = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;
@@ -258,6 +263,9 @@ pub fn generate_singlepoint_fixture(
         max_iterations: request
             .max_iterations
             .unwrap_or(AccuracySettings::default().max_iterations),
+        energy_threshold: 1.0e-6 * request.accuracy.unwrap_or(1.0),
+        density_threshold: 2.0e-5 * request.accuracy.unwrap_or(1.0),
+        integral_cutoff: request.accuracy.unwrap_or(AccuracySettings::default().integral_cutoff),
         ..AccuracySettings::default()
     };
     let result = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;
