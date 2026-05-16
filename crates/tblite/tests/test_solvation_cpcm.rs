@@ -135,7 +135,7 @@ fn cpcm_dd_two_sphere(lmax: usize) -> DomainDecomposition {
 }
 
 #[test]
-fn test_cpcm_dd_fortran_named_derivative_helpers_are_public() {
+fn test_cpcm_dd_derivative_helpers_are_public() {
     let dd = cpcm_dd_two_sphere(1);
     let phi = Array1::from_iter((0..dd.ncav).map(|idx| 0.1 + 0.02 * idx as Real));
     let glm = Array2::zeros((dd.nylm, dd.nat));
@@ -174,6 +174,30 @@ fn test_cpcm_dd_fortran_named_derivative_helpers_are_public() {
         .chain(fxb.iter())
         .chain(fxg.iter())
         .all(|value| value.is_finite()));
+}
+
+#[test]
+fn test_cpcm_dd_jacobi_diis_is_public() {
+    let dd = cpcm_dd_two_sphere(1);
+    let phi = Array1::from_iter((0..dd.ncav).map(|idx| -0.2 + 0.02 * idx as Real));
+    let state = dd.direct_state_from_phi(&phi).unwrap();
+    let mut sigma = state.sigma_guess.clone();
+
+    let solved = dd
+        .jacobi_diis(
+            &state.rhs,
+            &mut sigma,
+            80,
+            1.0e-10,
+            6,
+            DomainDecomposition::lx,
+            DomainDecomposition::ldm1x,
+            DomainDecomposition::hnorm,
+        )
+        .unwrap();
+
+    assert!(solved.converged);
+    assert_eq!(sigma, solved.x);
 }
 
 #[test]

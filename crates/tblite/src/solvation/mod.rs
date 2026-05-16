@@ -212,7 +212,7 @@ pub use cm5::{Cm5Correction, Cm5Parameters};
 pub use cpcm::{new_cpcm, CpcmInput, CpcmModel, CpcmParameters, CpcmRuntimeCache};
 pub use cpcm_dd::{
     new_domain_decomposition, AdjointSolveResult, DirectCosmoState, DirectSolveResult,
-    DomainDecomposition, DomainDecompositionInput,
+    DomainDecomposition, DomainDecompositionInput, JacobiDiisResult,
 };
 pub use data::{
     get_solvent_data, get_vdw_rad_bondi, get_vdw_rad_cosmo, get_vdw_rad_d3, Solvent,

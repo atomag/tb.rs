@@ -100,6 +100,25 @@ pub struct AdjointSolveResult {
     pub converged: bool,
 }
 
+/// Result of the translated Jacobi/DIIS ddCOSMO solver.
+#[derive(Debug, Clone)]
+pub struct JacobiDiisResult {
+    /// Final linear-system solution.
+    pub x: Array2<Real>,
+    /// Number of Jacobi iterations used.
+    pub iterations: usize,
+    /// Final update norm.
+    pub residual: Real,
+    /// Whether the requested tolerance was reached.
+    pub converged: bool,
+}
+
+/// Matrix-vector operation used by the translated ddCOSMO Jacobi/DIIS solver.
+pub type DdMatvec = fn(&DomainDecomposition, &Array2<Real>) -> Result<Array2<Real>>;
+
+/// Update norm used by the translated ddCOSMO Jacobi/DIIS solver.
+pub type DdNorm = fn(&DomainDecomposition, &Array2<Real>) -> Result<Real>;
+
 /// Initialize a ddCOSMO domain-decomposition state.
 ///
 /// Mirrors upstream `new_domain_decomposition` from
@@ -607,6 +626,74 @@ impl DomainDecomposition {
         Ok((sum_sq / self.nat as Real).sqrt())
     }
 
+    /// Jacobi/DIIS solver for ddCOSMO linear systems.
+    ///
+    /// Mirrors upstream `jacobi_diis`.
+    pub fn jacobi_diis(
+        &self,
+        rhs: &Array2<Real>,
+        x: &mut Array2<Real>,
+        max_iter: usize,
+        tol: Real,
+        diis_max: usize,
+        matvec: DdMatvec,
+        dm1vec: DdMatvec,
+        norm: DdNorm,
+    ) -> Result<JacobiDiisResult> {
+        if rhs.nrows() != self.nylm || rhs.ncols() != self.nat {
+            return Err(Error::InvalidInput(
+                "ddCOSMO RHS must have shape (nylm, nat)".to_string(),
+            ));
+        }
+        if x.nrows() != self.nylm || x.ncols() != self.nat {
+            return Err(Error::InvalidInput(
+                "ddCOSMO solution tensor must have shape (nylm, nat)".to_string(),
+            ));
+        }
+
+        let mut current = x.clone();
+        let mut diis = if diis_max == 0 {
+            None
+        } else {
+            Some(DiisState::new(diis_max, self.nylm * self.nat))
+        };
+        let mut residual = Real::INFINITY;
+        let mut converged = false;
+        let mut iterations = 0usize;
+
+        for iter in 0..max_iter {
+            let offdiag = matvec(self, &current)?;
+            let trial_rhs = rhs - &offdiag;
+            let mut next = dm1vec(self, &trial_rhs)?;
+
+            if let Some(diis) = diis.as_mut() {
+                diis.x[diis.nmat - 1] = flatten_array2(&next);
+                let delta = &next - &current;
+                diis.e[diis.nmat - 1] = flatten_array2(&delta);
+                let mut mixed = diis.x[diis.nmat - 1].clone();
+                diis.extrapolate(&mut mixed)?;
+                next = unflatten_array2(&mixed, self.nylm, self.nat)?;
+            }
+
+            let increment = &next - &current;
+            residual = norm(self, &increment)?;
+            current = next;
+            iterations = iter + 1;
+            if residual <= tol {
+                converged = true;
+                break;
+            }
+        }
+
+        x.assign(&current);
+        Ok(JacobiDiisResult {
+            x: current,
+            iterations,
+            residual,
+            converged,
+        })
+    }
+
     /// Jacobi solve for the direct ddCOSMO equation using the translated direct operator.
     pub fn solve_cosmo_direct_jacobi(
         &self,
@@ -631,29 +718,22 @@ impl DomainDecomposition {
             self.ldm1x(rhs)?
         };
 
-        let mut residual = Real::INFINITY;
-        let mut converged = false;
-        let mut iterations = 0usize;
-
-        for iter in 0..max_iter {
-            let offdiag = self.lx(&current)?;
-            let trial_rhs = rhs - &offdiag;
-            let next = self.ldm1x(&trial_rhs)?;
-            let delta = &next - &current;
-            residual = self.hnorm(&delta)?;
-            current = next;
-            iterations = iter + 1;
-            if residual <= tol {
-                converged = true;
-                break;
-            }
-        }
+        let solved = self.jacobi_diis(
+            rhs,
+            &mut current,
+            max_iter,
+            tol,
+            0,
+            DomainDecomposition::lx,
+            DomainDecomposition::ldm1x,
+            DomainDecomposition::hnorm,
+        )?;
 
         Ok(DirectSolveResult {
-            sigma: current,
-            iterations,
-            residual,
-            converged,
+            sigma: solved.x,
+            iterations: solved.iterations,
+            residual: solved.residual,
+            converged: solved.converged,
         })
     }
 
@@ -671,10 +751,6 @@ impl DomainDecomposition {
                 "ddCOSMO RHS must have shape (nylm, nat)".to_string(),
             ));
         }
-        if diis_max == 0 {
-            return self.solve_cosmo_direct_jacobi(rhs, sigma, max_iter, tol);
-        }
-
         let mut current = if let Some(sigma) = sigma {
             if sigma.nrows() != self.nylm || sigma.ncols() != self.nat {
                 return Err(Error::InvalidInput(
@@ -686,39 +762,22 @@ impl DomainDecomposition {
             self.ldm1x(rhs)?
         };
 
-        let nflat = self.nylm * self.nat;
-        let mut diis = DiisState::new(diis_max, nflat);
-        let mut residual = Real::INFINITY;
-        let mut converged = false;
-        let mut iterations = 0usize;
-
-        for iter in 0..max_iter {
-            let offdiag = self.lx(&current)?;
-            let trial_rhs = rhs - &offdiag;
-            let mut next = self.ldm1x(&trial_rhs)?;
-
-            diis.x[diis.nmat - 1] = flatten_array2(&next);
-            let delta = &next - &current;
-            diis.e[diis.nmat - 1] = flatten_array2(&delta);
-            let mut mixed = diis.x[diis.nmat - 1].clone();
-            diis.extrapolate(&mut mixed)?;
-            next = unflatten_array2(&mixed, self.nylm, self.nat)?;
-
-            let increment = &next - &current;
-            residual = self.hnorm(&increment)?;
-            current = next;
-            iterations = iter + 1;
-            if residual <= tol {
-                converged = true;
-                break;
-            }
-        }
+        let solved = self.jacobi_diis(
+            rhs,
+            &mut current,
+            max_iter,
+            tol,
+            diis_max,
+            DomainDecomposition::lx,
+            DomainDecomposition::ldm1x,
+            DomainDecomposition::hnorm,
+        )?;
 
         Ok(DirectSolveResult {
-            sigma: current,
-            iterations,
-            residual,
-            converged,
+            sigma: solved.x,
+            iterations: solved.iterations,
+            residual: solved.residual,
+            converged: solved.converged,
         })
     }
 
@@ -736,10 +795,6 @@ impl DomainDecomposition {
                 "ddCOSMO RHS must have shape (nylm, nat)".to_string(),
             ));
         }
-        if diis_max == 0 {
-            return self.solve_cosmo_adjoint_jacobi(rhs, sigma, max_iter, tol);
-        }
-
         let mut current = if let Some(sigma) = sigma {
             if sigma.nrows() != self.nylm || sigma.ncols() != self.nat {
                 return Err(Error::InvalidInput(
@@ -751,37 +806,22 @@ impl DomainDecomposition {
             self.diagonal_guess(rhs)?
         };
 
-        let mut diis = DiisState::new(diis_max.max(2), self.nylm * self.nat);
-        let mut converged = false;
-        let mut residual = Real::INFINITY;
-        let mut iterations = 0usize;
-
-        for iter in 0..max_iter {
-            let lx = self.lstarx(&current)?;
-            let mut next = self.ldm1x(&(rhs - &lx))?;
-
-            diis.x[diis.nmat - 1] = flatten_array2(&next);
-            let delta = &next - &current;
-            diis.e[diis.nmat - 1] = flatten_array2(&delta);
-            let mut mixed = diis.x[diis.nmat - 1].clone();
-            diis.extrapolate(&mut mixed)?;
-            next = unflatten_array2(&mixed, self.nylm, self.nat)?;
-
-            let increment = &next - &current;
-            residual = self.hnorm(&increment)?;
-            current = next;
-            iterations = iter + 1;
-            if residual <= tol {
-                converged = true;
-                break;
-            }
-        }
+        let solved = self.jacobi_diis(
+            rhs,
+            &mut current,
+            max_iter,
+            tol,
+            diis_max,
+            DomainDecomposition::lstarx,
+            DomainDecomposition::ldm1x,
+            DomainDecomposition::hnorm,
+        )?;
 
         Ok(AdjointSolveResult {
-            sigma: current,
-            iterations,
-            residual,
-            converged,
+            sigma: solved.x,
+            iterations: solved.iterations,
+            residual: solved.residual,
+            converged: solved.converged,
         })
     }
 
@@ -864,28 +904,22 @@ impl DomainDecomposition {
             self.diagonal_guess(rhs)?
         };
 
-        let mut converged = false;
-        let mut residual = Real::INFINITY;
-        let mut iterations = 0usize;
-
-        for iter in 0..max_iter {
-            let lx = self.lstarx(&current)?;
-            let next = self.ldm1x(&(rhs - &lx))?;
-            let delta = &next - &current;
-            residual = self.hnorm(&delta)?;
-            iterations = iter + 1;
-            current = next;
-            if residual <= tol {
-                converged = true;
-                break;
-            }
-        }
+        let solved = self.jacobi_diis(
+            rhs,
+            &mut current,
+            max_iter,
+            tol,
+            0,
+            DomainDecomposition::lstarx,
+            DomainDecomposition::ldm1x,
+            DomainDecomposition::hnorm,
+        )?;
 
         Ok(AdjointSolveResult {
-            sigma: current,
-            iterations,
-            residual,
-            converged,
+            sigma: solved.x,
+            iterations: solved.iterations,
+            residual: solved.residual,
+            converged: solved.converged,
         })
     }
 
@@ -1869,7 +1903,7 @@ mod tests {
     }
 
     #[test]
-    fn test_fortran_named_constructor_and_ddupdate_match_existing_api() {
+    fn test_constructor_and_ddupdate_match_existing_api() {
         let lebedev = LebedevGrid::new(LebedevOrder::Order5);
         let mut grid = Array2::zeros((3, lebedev.npoints));
         for point in 0..lebedev.npoints {
@@ -1899,7 +1933,7 @@ mod tests {
     }
 
     #[test]
-    fn test_fortran_named_wghpot_matches_weighted_potential() {
+    fn test_wghpot_matches_weighted_potential() {
         let dd = coupled_two_sphere_dd(1);
         let phi = Array1::from_iter((0..dd.ncav).map(|idx| 0.25 + 0.01 * idx as Real));
 
@@ -1909,7 +1943,7 @@ mod tests {
     }
 
     #[test]
-    fn test_fortran_named_solve_cosmo_direct_mutates_sigma() {
+    fn test_solve_cosmo_direct_mutates_sigma() {
         let dd = coupled_two_sphere_dd(1);
         let phi = Array1::from_iter((0..dd.ncav).map(|idx| -0.2 + 0.02 * idx as Real));
         let state = dd.direct_state_from_phi(&phi).unwrap();
@@ -1926,7 +1960,7 @@ mod tests {
     }
 
     #[test]
-    fn test_fortran_named_solve_cosmo_adjoint_mutates_sigma() {
+    fn test_solve_cosmo_adjoint_mutates_sigma() {
         let dd = coupled_two_sphere_dd(1);
         let psi = Array2::from_shape_fn((dd.nylm, dd.nat), |(ilm, iat)| {
             let atom_scale = if iat == 0 { 0.2 } else { -0.15 };
