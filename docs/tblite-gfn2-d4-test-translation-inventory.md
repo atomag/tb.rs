@@ -20,7 +20,12 @@ This inventory tracks Fortran test files that matter for GFN2-xTB, D4, spin, ext
 | `build/_deps/dftd4-src/src/dftd4/data/wfpair.f90` | `crates/dftd4/src/data/wfpair.rs` | Translated generated table/API mirror for `get_wfpair_val` |
 | `build/_deps/dftd4-src/src/dftd4/model/type.f90` | `crates/dftd4/src/model/type.rs` | Translated as shared `DispersionModel` trait for D4/D4S dispatch |
 | `src/tblite/solvation/born.f90` | `crates/tblite/src/solvation/born.rs`, `crates/tblite/src/solvation/gradient.rs` | Translated for upstream unit coverage, including D3/Bondi/COSMO radius sources, P16/Still/ALPB/GBSA kernels, gradients, and potentials |
+| `src/tblite/solvation/alpb.f90` | `crates/tblite/src/solvation/alpb.rs` | Translated for ALPB/GBSA kernels, reference parameter loading, SCF potential, gradients, interaction results, and atom-resolved energies |
 | `src/tblite/solvation/cds.f90`, `src/tblite/solvation/cm5.f90` | `crates/tblite/src/solvation/cds.rs`, `crates/tblite/src/solvation/cm5.rs`, `crates/tblite/src/solvation/gradient.rs` | Translated for upstream CDS unit coverage, including generic SASA behavior, CM5-coupled GFN1/GFN2 CDS, gradients, potentials, and unsupported-solvent errors |
+| `src/tblite/solvation/cpcm.f90`, `src/tblite/solvation/cpcm_dd.f90` | `crates/tblite/src/solvation/cpcm.rs`, `crates/tblite/src/solvation/cpcm_dd.rs` | Translated for C-PCM/ddCOSMO energy, potential, derivative helpers, Jacobi DIIS, spherical dump, gradients, interaction results, and atom-resolved energies |
+| `src/tblite/solvation/data.f90`, `src/tblite/solvation/data/{alpb,cds,shift}.f90` | `crates/tblite/src/solvation/data.rs`, `crates/tblite/src/solvation/data/{alpb,cds,shift}.rs` | Translated solvent schema, aliases, ALPB/GBSA/CDS/shift tables, and upstream data-module mirror checks |
+| `src/tblite/solvation/input.f90`, `src/tblite/solvation/type.f90`, `src/tblite/solvation/shift.f90`, `src/tblite/solvation/surface.f90` | `crates/tblite/src/solvation/input.rs`, `crates/tblite/src/solvation/type.rs`, `crates/tblite/src/solvation/shift.rs`, `crates/tblite/src/solvation/surface.rs` | Translated canonical solvation stack assembly, model type labels, shift states, and SASA surface integration |
+| `src/tblite/api/solvation.f90` | `crates/tblite/src/api/solvation.rs`, `crates/tblite/tests/test_api_solvation.rs` | Translated safe Rust API mirror for `new_cpcm_solvation_epsilon`, `new_gb_solvation_epsilon`, and `new_alpb_solvation_solvent` containers |
 
 ## Unit Test Translation Gaps
 
@@ -57,6 +62,7 @@ The same-name upstream solvation unit mirrors have been run directly:
 - `cargo test -p tblite --test test_solvation_cpcm -- --nocapture`: 6 passed.
 - `cargo test -p tblite --test test_solvation_shift -- --nocapture`: 5 passed.
 - `cargo test -p tblite --test test_solvation_surface -- --nocapture`: 4 passed.
+- `cargo test -p tblite --test test_api_solvation -- --nocapture`: 3 passed.
 
 The checked-in GFN2 solvation fixture parity suite has also been run:
 

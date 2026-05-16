@@ -3,6 +3,7 @@
 use mctc::env::Real;
 use mctc::io::Structure;
 
+use crate::api::container::VpContainer;
 use crate::api::context::attach_error as attach_context_error;
 use crate::api::context::{check_context_api, VpContext};
 use crate::api::double_dictionary::DoubleDictionary;
@@ -30,6 +31,20 @@ pub struct VpCalculator {
     /// Optional post-processing free-form entries.
     pub post_processing_text: Vec<String>,
     context: Option<VpContext>,
+}
+
+impl VpCalculator {
+    pub(crate) fn push_container(&mut self, container: VpContainer) {
+        for interaction in container.interactions {
+            self.inner.interactions.push(interaction);
+        }
+        if let Some(model_type) = container.solvation_model_type {
+            self.inner.solvation_model_type = Some(model_type);
+        }
+        if let Some(model_label) = container.solvation_model_label {
+            self.inner.solvation_model_label = Some(model_label);
+        }
+    }
 }
 
 fn make_default_context() -> VpContext {
