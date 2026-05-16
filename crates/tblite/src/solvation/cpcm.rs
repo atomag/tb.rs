@@ -281,26 +281,83 @@ impl CpcmModel {
         Ok(dd)
     }
 
-    fn build_coulomb_matrix(dd: &DomainDecomposition) -> Array2<Real> {
-        let mut jmat = Array2::zeros((dd.ncav, dd.nat));
-        for ic in 0..dd.ncav {
-            for atom in 0..dd.nat {
-                let dx = dd.ccav[[0, ic]] - dd.xyz[[0, atom]];
-                let dy = dd.ccav[[1, ic]] - dd.xyz[[1, atom]];
-                let dz = dd.ccav[[2, ic]] - dd.xyz[[2, atom]];
+    fn get_coulomb_matrix(
+        xyz: &Array2<Real>,
+        ccav: &Array2<Real>,
+        jmat: &mut Array2<Real>,
+    ) -> Result<()> {
+        if xyz.nrows() != 3 || ccav.nrows() != 3 {
+            return Err(Error::InvalidInput(
+                "CPCM Coulomb coordinates must have shape (3, n)".to_string(),
+            ));
+        }
+        if jmat.dim() != (ccav.ncols(), xyz.ncols()) {
+            return Err(Error::InvalidInput(format!(
+                "CPCM Coulomb matrix dimension mismatch: jmat={:?} expected=({}, {})",
+                jmat.dim(),
+                ccav.ncols(),
+                xyz.ncols()
+            )));
+        }
+
+        jmat.fill(0.0);
+        for ic in 0..ccav.ncols() {
+            for atom in 0..xyz.ncols() {
+                let dx = ccav[[0, ic]] - xyz[[0, atom]];
+                let dy = ccav[[1, ic]] - xyz[[1, atom]];
+                let dz = ccav[[2, ic]] - xyz[[2, atom]];
                 let d2 = dx * dx + dy * dy + dz * dz;
                 jmat[[ic, atom]] = 1.0 / d2.sqrt();
             }
         }
-        jmat
+        Ok(())
     }
 
-    fn dd_psi(&self, charges: &Array1<Real>, natoms: usize, nylm: usize) -> Array2<Real> {
-        let mut psi = Array2::zeros((nylm, natoms));
-        for atom in 0..natoms {
-            psi[[0, atom]] = SQRT_4PI * charges[atom];
+    fn build_coulomb_matrix(dd: &DomainDecomposition) -> Result<Array2<Real>> {
+        let mut jmat = Array2::zeros((dd.ncav, dd.nat));
+        Self::get_coulomb_matrix(&dd.xyz, &dd.ccav, &mut jmat)?;
+        Ok(jmat)
+    }
+
+    fn get_psi(charge: &Array1<Real>, psi: &mut Array2<Real>) -> Result<()> {
+        if psi.nrows() == 0 || psi.ncols() != charge.len() {
+            return Err(Error::InvalidInput(format!(
+                "CPCM psi dimension mismatch: psi={:?} charge={}",
+                psi.dim(),
+                charge.len()
+            )));
         }
-        psi
+
+        psi.fill(0.0);
+        for atom in 0..charge.len() {
+            psi[[0, atom]] = SQRT_4PI * charge[atom];
+        }
+        Ok(())
+    }
+
+    fn dd_psi(&self, charges: &Array1<Real>, natoms: usize, nylm: usize) -> Result<Array2<Real>> {
+        let mut psi = Array2::zeros((nylm, natoms));
+        Self::get_psi(charges, &mut psi)?;
+        Ok(psi)
+    }
+
+    fn get_phi(charge: &Array1<Real>, jmat: &Array2<Real>, phi: &mut Array1<Real>) -> Result<()> {
+        if jmat.ncols() != charge.len() || phi.len() != jmat.nrows() {
+            return Err(Error::InvalidInput(format!(
+                "CPCM phi dimension mismatch: jmat={:?} charge={} phi={}",
+                jmat.dim(),
+                charge.len(),
+                phi.len()
+            )));
+        }
+
+        phi.fill(0.0);
+        for ic in 0..jmat.nrows() {
+            for atom in 0..jmat.ncols() {
+                phi[ic] += jmat[[ic, atom]] * charge[atom];
+            }
+        }
+        Ok(())
     }
 
     fn dd_surface_areas(dd: &DomainDecomposition) -> Array1<Real> {
@@ -368,9 +425,10 @@ impl CpcmModel {
         charges: &Array1<Real>,
     ) -> Result<CpcmRuntimeCache> {
         let dd = self.build_dd_domain(structure)?;
-        let jmat = Self::build_coulomb_matrix(&dd);
-        let phi = jmat.dot(charges);
-        let psi = self.dd_psi(charges, structure.natoms, dd.nylm);
+        let jmat = Self::build_coulomb_matrix(&dd)?;
+        let mut phi = Array1::zeros(dd.ncav);
+        Self::get_phi(charges, &jmat, &mut phi)?;
+        let psi = self.dd_psi(charges, structure.natoms, dd.nylm)?;
         let sigma = self.solve_direct(&dd, &phi, None)?;
         let adjoint = self.solve_adjoint(&dd, &psi, None, self.parameters.tolerance)?;
         let surface_areas = Self::dd_surface_areas(&dd);
@@ -393,7 +451,7 @@ impl CpcmModel {
 
     fn initialize_interaction_cache(&self, structure: &Structure) -> Result<CpcmRuntimeCache> {
         let dd = self.build_dd_domain(structure)?;
-        let jmat = Self::build_coulomb_matrix(&dd);
+        let jmat = Self::build_coulomb_matrix(&dd)?;
         let phi = Array1::zeros(dd.ncav);
         let psi = Array2::zeros((dd.nylm, dd.nat));
         let sigma = Array2::zeros((0, 0));
@@ -471,8 +529,8 @@ impl CpcmModel {
         charges: &Array1<Real>,
         cache: &mut CpcmRuntimeCache,
     ) -> Result<()> {
-        cache.phi = cache.jmat.dot(charges);
-        cache.psi = self.dd_psi(charges, cache.dd.nat, cache.dd.nylm);
+        Self::get_phi(charges, &cache.jmat, &mut cache.phi)?;
+        cache.psi = self.dd_psi(charges, cache.dd.nat, cache.dd.nylm)?;
         let sigma_guess = if cache.sigma.dim() == (cache.dd.nylm, cache.dd.nat) {
             Some(&cache.sigma)
         } else {
@@ -705,33 +763,36 @@ impl CpcmModel {
         Ok(())
     }
 
-    fn electric_field(
-        &self,
+    fn efld(
+        nsrc: usize,
         src: &Array1<Real>,
         csrc: &Array2<Real>,
+        ntrg: usize,
         ctrg: &Array2<Real>,
-    ) -> Result<Array2<Real>> {
-        if csrc.nrows() != 3 || ctrg.nrows() != 3 {
+        ef: &mut Array2<Real>,
+    ) -> Result<()> {
+        if csrc.nrows() != 3 || ctrg.nrows() != 3 || ef.nrows() != 3 {
             return Err(Error::InvalidInput(
                 "electric-field coordinates must have shape (3, n)".to_string(),
             ));
         }
-        if src.len() != csrc.ncols() {
-            return Err(Error::InvalidInput(
-                "electric-field source charges must match source coordinates".to_string(),
-            ));
+        if src.len() < nsrc || csrc.ncols() < nsrc || ctrg.ncols() < ntrg || ef.ncols() < ntrg {
+            return Err(Error::InvalidInput(format!(
+                "electric-field dimension mismatch: nsrc={nsrc} src={} csrc={:?} ntrg={ntrg} ctrg={:?} ef={:?}",
+                src.len(),
+                csrc.dim(),
+                ctrg.dim(),
+                ef.dim()
+            )));
         }
 
-        let mut ef = Array2::zeros((3, ctrg.ncols()));
-        for trg in 0..ctrg.ncols() {
-            for source in 0..src.len() {
+        ef.fill(0.0);
+        for trg in 0..ntrg {
+            for source in 0..nsrc {
                 let dx = ctrg[[0, trg]] - csrc[[0, source]];
                 let dy = ctrg[[1, trg]] - csrc[[1, source]];
                 let dz = ctrg[[2, trg]] - csrc[[2, source]];
                 let r2 = dx * dx + dy * dy + dz * dz;
-                if r2 <= 1.0e-24 {
-                    continue;
-                }
                 let rr = r2.sqrt();
                 let f = src[source] / (r2 * rr);
                 ef[[0, trg]] += f * dx;
@@ -739,6 +800,17 @@ impl CpcmModel {
                 ef[[2, trg]] += f * dz;
             }
         }
+        Ok(())
+    }
+
+    fn electric_field(
+        &self,
+        src: &Array1<Real>,
+        csrc: &Array2<Real>,
+        ctrg: &Array2<Real>,
+    ) -> Result<Array2<Real>> {
+        let mut ef = Array2::zeros((3, ctrg.ncols()));
+        Self::efld(src.len(), src, csrc, ctrg.ncols(), ctrg, &mut ef)?;
         Ok(ef)
     }
 
@@ -1018,6 +1090,64 @@ mod tests {
         assert_eq!(model.model_type(), SolvationModelType::Cpcm);
         assert_eq!(model.parameters.tolerance, 2.0e-9);
         assert_eq!(model.parameters.radius_scaling, 1.2);
+    }
+
+    #[test]
+    fn test_get_coulomb_matrix_mirrors_upstream_helper_name() {
+        let xyz: Array2<Real> =
+            Array2::from_shape_vec((3, 2), vec![0.0, 2.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
+        let ccav: Array2<Real> =
+            Array2::from_shape_vec((3, 3), vec![1.0, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0])
+                .unwrap();
+        let mut jmat: Array2<Real> = Array2::from_elem((3, 2), -1.0);
+
+        CpcmModel::get_coulomb_matrix(&xyz, &ccav, &mut jmat).unwrap();
+
+        assert!((jmat[[0, 0]] - 1.0).abs() < 1.0e-12);
+        assert!((jmat[[0, 1]] - 1.0).abs() < 1.0e-12);
+        assert!((jmat[[1, 0]] - (1.0 / 8.0_f64.sqrt())).abs() < 1.0e-12);
+        assert!((jmat[[1, 1]] - 0.5).abs() < 1.0e-12);
+        assert!((jmat[[2, 0]] - (1.0 / 3.0)).abs() < 1.0e-12);
+        assert!((jmat[[2, 1]] - (1.0 / 13.0_f64.sqrt())).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_get_psi_and_get_phi_mirror_upstream_helper_names() {
+        let charges: Array1<Real> = Array1::from_vec(vec![-0.5, 0.25]);
+        let jmat: Array2<Real> = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let mut psi: Array2<Real> = Array2::from_elem((4, 2), 7.0);
+        let mut phi: Array1<Real> = Array1::from_elem(2, 7.0);
+
+        CpcmModel::get_psi(&charges, &mut psi).unwrap();
+        CpcmModel::get_phi(&charges, &jmat, &mut phi).unwrap();
+
+        assert!((psi[[0, 0]] + 0.5 * SQRT_4PI).abs() < 1.0e-12);
+        assert!((psi[[0, 1]] - 0.25 * SQRT_4PI).abs() < 1.0e-12);
+        for ilm in 1..psi.nrows() {
+            for atom in 0..psi.ncols() {
+                assert!(psi[[ilm, atom]].abs() < 1.0e-12);
+            }
+        }
+        assert!((phi[0] - 0.0).abs() < 1.0e-12);
+        assert!((phi[1] - (-0.5 * 3.0 + 0.25 * 4.0)).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_efld_mirrors_upstream_helper_name() {
+        let src: Array1<Real> = Array1::from_vec(vec![2.0]);
+        let csrc: Array2<Real> = Array2::from_shape_vec((3, 1), vec![0.0, 0.0, 0.0]).unwrap();
+        let ctrg: Array2<Real> =
+            Array2::from_shape_vec((3, 2), vec![1.0, 0.0, 0.0, 2.0, 0.0, 0.0]).unwrap();
+        let mut ef: Array2<Real> = Array2::from_elem((3, 2), 9.0);
+
+        CpcmModel::efld(1, &src, &csrc, 2, &ctrg, &mut ef).unwrap();
+
+        assert!((ef[[0, 0]] - 2.0).abs() < 1.0e-12);
+        assert!(ef[[1, 0]].abs() < 1.0e-12);
+        assert!(ef[[2, 0]].abs() < 1.0e-12);
+        assert!(ef[[0, 1]].abs() < 1.0e-12);
+        assert!((ef[[1, 1]] - 0.5).abs() < 1.0e-12);
+        assert!(ef[[2, 1]].abs() < 1.0e-12);
     }
 
     #[test]

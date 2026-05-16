@@ -164,10 +164,10 @@ Work in this fixed order:
 ### `solvation/cpcm.f90`
 
 - Rust target: `crates/tblite/src/solvation/cpcm.rs`
-- Current state: simplified surface-charge model remains
-- Missing work: rebuild the module around the translated ddCOSMO backend and remove the simplified force logic
+- Current state: translated C-PCM input/constructor, ddCOSMO-backed runtime cache, energy, potential, gradient, and upstream helper names `get_coulomb_matrix`, `get_psi`, `get_phi`, and `efld` are wired into the canonical path.
+- Missing work: fixture-proof full C-PCM/ddCOSMO solver state against upstream and tighten any remaining gradient parity gaps.
 - Dependencies: `cpcm_dd.f90`, `surface.f90`, `data.f90`
-- Proof: neutral and charged C-PCM parity fixtures
+- Proof: neutral and charged C-PCM parity fixtures plus solver-state comparisons
 - Done when: energy, potential, and gradient all come from the translated ddCOSMO path and match fixtures within tolerance
 
 ### `solvation/data.f90`
