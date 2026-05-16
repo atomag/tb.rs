@@ -5,10 +5,10 @@
 
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::Array2;
+use ndarray::{Array1, Array2};
 
 use crate::context::Context;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
@@ -39,6 +39,23 @@ pub trait InteractionType {
         Ok(0.0)
     }
 
+    fn get_engrad_nonsc_energies(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut super::ContainerCache,
+    ) -> Result<Array1<Real>> {
+        let energy = self.get_engrad_nonsc(ctx, structure, cache, None, None)?;
+        if energy.abs() <= Real::EPSILON {
+            Ok(Array1::zeros(structure.natoms))
+        } else {
+            Err(Error::InvalidInput(format!(
+                "{} has no atom-resolved non-SCF interaction energy implementation",
+                self.label()
+            )))
+        }
+    }
+
     fn get_energy(
         &self,
         _ctx: &Context,
@@ -47,6 +64,24 @@ pub trait InteractionType {
         _wavefunction: &Wavefunction,
     ) -> Result<Real> {
         Ok(0.0)
+    }
+
+    fn get_energy_energies(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut super::ContainerCache,
+        wavefunction: &Wavefunction,
+    ) -> Result<Array1<Real>> {
+        let energy = self.get_energy(ctx, structure, cache, wavefunction)?;
+        if energy.abs() <= Real::EPSILON {
+            Ok(Array1::zeros(structure.natoms))
+        } else {
+            Err(Error::InvalidInput(format!(
+                "{} has no atom-resolved SCF interaction energy implementation",
+                self.label()
+            )))
+        }
     }
 
     fn get_potential(

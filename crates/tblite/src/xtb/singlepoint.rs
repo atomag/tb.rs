@@ -10,7 +10,6 @@ use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::coulomb::shell::shell_coulomb_gradient_sigma_into_with_cache_and_scratch;
 use crate::error::{Error, Result};
 use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
-use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
 use crate::scf::driver::run_prepared_coulomb_scf;
 use crate::scf::guess::reference_electron_count;
@@ -106,6 +105,13 @@ pub(crate) fn xtb_singlepoint_with_runtime(
     // Follow Fortran tblite directly: no additional post-SCF atomic shift is applied.
     let scf_energy = scf_result.energy;
     let total_energy = classical_energy + scf_energy;
+    let energies = compute_singlepoint_energies_fortran(
+        mol,
+        xtb_calc,
+        wfn,
+        accuracy.electronic_temperature,
+        runtime,
+    )?;
 
     // 5. Aggregate interaction-owned solvation reporting data.
     let solvation_summary = summarize_solvation_interactions(mol, xtb_calc, wfn, runtime)?;
@@ -129,6 +135,7 @@ pub(crate) fn xtb_singlepoint_with_runtime(
 
     Ok(SinglepointResult {
         energy: total_energy,
+        energies,
         classical_energy,
         scf_energy,
         gradient,
@@ -153,6 +160,7 @@ fn debug_exit_after_stage(stage: &str) -> bool {
 fn debug_stage_result() -> SinglepointResult {
     SinglepointResult {
         energy: 0.0,
+        energies: Array1::zeros(0),
         classical_energy: 0.0,
         scf_energy: 0.0,
         gradient: None,
@@ -180,6 +188,7 @@ pub struct ScfResult {
 #[derive(Debug, Clone)]
 pub struct SinglepointResult {
     pub energy: Real,
+    pub energies: Array1<Real>,
     pub classical_energy: Real,
     pub scf_energy: Real,
     pub gradient: Option<ndarray::Array2<Real>>,
@@ -516,6 +525,7 @@ struct CoordinationDerivatives {
 
 struct ClassicalPrescfResult {
     energy: Real,
+    energies: Array1<Real>,
     gradient: Option<Array2<Real>>,
     sigma: Option<Array2<Real>>,
 }
@@ -786,45 +796,71 @@ fn prepare_classical_prescf(
         .unwrap_or(true);
     if needs_refresh {
         let ctx = Context::default();
-        let (repulsion_energy, repulsion_grad, repulsion_sigma) = if compute_derivatives {
-            compute_repulsion_engrad_sigma(&calc.repulsion, mol)
+        let (repulsion_energies, repulsion_grad, repulsion_sigma) = if compute_derivatives {
+            calc.repulsion.get_engrad_sigma_atomwise(mol)
         } else {
             (
-                calc.repulsion.get_energy(mol),
+                calc.repulsion.get_potential(mol),
                 Array2::zeros((mol.natoms, 3)),
                 Array2::zeros((3, 3)),
             )
         };
-        let (dispersion_energy, dispersion_grad, dispersion_sigma) = if compute_derivatives {
-            calc.dispersion
-                .get_engrad_nonsc_full(&ctx, mol, &mut runtime.dispersion_cache)?
+        let (dispersion_energies, dispersion_grad, dispersion_sigma) = if compute_derivatives {
+            let (energy, gradient, sigma) =
+                calc.dispersion
+                    .get_engrad_nonsc_full(&ctx, mol, &mut runtime.dispersion_cache)?;
+            let energies = calc.dispersion.get_engrad_nonsc_energies(
+                &ctx,
+                mol,
+                &mut runtime.dispersion_cache,
+            )?;
+            debug_assert!((energies.sum() - energy).abs() <= 1.0e-8);
+            (energies, gradient, sigma)
         } else {
             (
-                calc.dispersion
-                    .get_engrad_nonsc(&ctx, mol, &mut runtime.dispersion_cache)?,
+                calc.dispersion.get_engrad_nonsc_energies(
+                    &ctx,
+                    mol,
+                    &mut runtime.dispersion_cache,
+                )?,
                 Array2::zeros((mol.natoms, 3)),
                 Array2::zeros((3, 3)),
             )
         };
 
-        let mut total_energy = repulsion_energy + dispersion_energy;
+        let mut total_energies = &repulsion_energies + &dispersion_energies;
         let mut total_grad = compute_derivatives.then(|| repulsion_grad + &dispersion_grad);
         let mut total_sigma = compute_derivatives.then(|| repulsion_sigma + &dispersion_sigma);
 
         if let Some(halogen) = &calc.halogen {
             let mut halogen_energies = vec![0.0; mol.natoms];
-            let halogen_grad =
-                compute_derivatives.then(|| halogen.get_gradient(mol, &mut halogen_energies));
-            total_energy += halogen_energies.iter().sum::<Real>();
             if compute_derivatives {
+                let mut halogen_grad = Array2::zeros((mol.natoms, 3));
+                let mut halogen_sigma = Array2::zeros((3, 3));
+                halogen.get_engrad(
+                    mol,
+                    &mut ContainerCache::new(),
+                    &mut halogen_energies,
+                    Some(&mut halogen_grad),
+                    Some(&mut halogen_sigma),
+                );
                 if let Some(total_grad) = total_grad.as_mut() {
-                    *total_grad += halogen_grad.as_ref().expect("halogen grad computed");
+                    *total_grad += &halogen_grad;
                 }
                 if let Some(total_sigma) = total_sigma.as_mut() {
-                    halogen.get_sigma(mol, &mut halogen_energies, total_sigma);
+                    *total_sigma += &halogen_sigma;
                 }
             } else {
-                total_energy += halogen.get_energy(mol);
+                halogen.get_engrad(
+                    mol,
+                    &mut ContainerCache::new(),
+                    &mut halogen_energies,
+                    None,
+                    None,
+                );
+            }
+            for (atom, value) in halogen_energies.iter().copied().enumerate() {
+                total_energies[atom] += value;
             }
         }
 
@@ -837,14 +873,21 @@ fn prepare_classical_prescf(
             total_grad.as_mut(),
             total_sigma.as_mut(),
         )?;
-        total_energy += interaction_energy;
+        let interaction_energies = calc.interactions.get_engrad_nonsc_energies(
+            &ctx,
+            mol,
+            &mut runtime.interaction_cache,
+        )?;
+        debug_assert!((interaction_energies.sum() - interaction_energy).abs() <= 1.0e-8);
+        total_energies += &interaction_energies;
+        let total_energy = total_energies.sum();
 
         if std::env::var("CTB_DEBUG_CLASSICAL").is_ok() {
             eprintln!(
                 "DBG_CLASSICAL {:.12} {:.12} {:.12} {:.12} {:.12}",
-                repulsion_energy,
-                dispersion_energy,
-                total_energy - repulsion_energy - dispersion_energy,
+                repulsion_energies.sum(),
+                dispersion_energies.sum(),
+                total_energy - repulsion_energies.sum() - dispersion_energies.sum(),
                 total_energy,
                 0.0
             );
@@ -852,6 +895,7 @@ fn prepare_classical_prescf(
 
         runtime.classical_prescf = Some(ClassicalPrescfResult {
             energy: total_energy,
+            energies: total_energies,
             gradient: total_grad,
             sigma: total_sigma,
         });
@@ -875,6 +919,218 @@ fn ensure_classical_prescf<'a>(
         .classical_prescf
         .as_ref()
         .ok_or_else(|| Error::InvalidInput("missing cached pre-SCF classical result".to_string()))
+}
+
+fn compute_singlepoint_energies_fortran(
+    mol: &Structure,
+    calc: &XtbCalculator,
+    wfn: &Wavefunction,
+    kt: Real,
+    runtime: &mut SinglepointRuntime,
+) -> Result<Array1<Real>> {
+    let mut energies = runtime
+        .classical_prescf
+        .as_ref()
+        .map(|classical| classical.energies.clone())
+        .unwrap_or_else(|| Array1::zeros(mol.natoms));
+    let mut eelec = Array1::zeros(mol.natoms);
+    if mol.natoms > 0 {
+        eelec.fill(crate::scf::energy::electronic_entropy_correction(wfn, kt) / mol.natoms as Real);
+    }
+
+    {
+        let (_cn, _shell_selfenergy, multipole, third_order, geometry, shell_cache) =
+            runtime.scf.borrow_parts();
+        let geometry = geometry.ok_or_else(|| {
+            Error::InvalidInput("missing prepared SCF geometry for per-atom energies".to_string())
+        })?;
+
+        accumulate_electronic_h0_energies(&geometry.h0_matrix, &calc.basis, wfn, &mut eelec);
+
+        if calc.h0.is_gfn2() {
+            let shell_cache = shell_cache.ok_or_else(|| {
+                Error::InvalidInput(
+                    "missing GFN2 shell Coulomb cache for per-atom energies".to_string(),
+                )
+            })?;
+            accumulate_shell_coulomb_energies(shell_cache.amat(), &calc.basis, wfn, &mut eelec);
+
+            let third_order = third_order.ok_or_else(|| {
+                Error::InvalidInput(
+                    "missing GFN2 third-order interaction for per-atom energies".to_string(),
+                )
+            })?;
+            let mut third_order_energies = eelec.to_vec();
+            third_order.energy(wfn, mol, &mut third_order_energies);
+            eelec = Array1::from(third_order_energies);
+
+            let multipole = multipole.ok_or_else(|| {
+                Error::InvalidInput(
+                    "missing GFN2 multipole model for per-atom energies".to_string(),
+                )
+            })?;
+            let mut multipole_input = MultipoleInputScratch::default();
+            accumulate_gfn2_multipole_energies(
+                multipole,
+                wfn,
+                mol,
+                &mut multipole_input,
+                &mut eelec,
+            );
+        }
+
+        if let Some(spin) = calc.spin_polarization.as_ref() {
+            for (iat, value) in spin.get_energy_atomwise(mol, wfn).into_iter().enumerate() {
+                if iat < eelec.len() {
+                    eelec[iat] += value;
+                }
+            }
+        }
+    }
+
+    let ctx = Context::default();
+    eelec += &calc
+        .dispersion
+        .get_energy_energies(&ctx, mol, &mut runtime.dispersion_cache, wfn)?;
+    eelec +=
+        &calc
+            .interactions
+            .get_energy_energies(&ctx, mol, &mut runtime.interaction_cache, wfn)?;
+
+    energies += &eelec;
+    Ok(energies)
+}
+
+fn accumulate_electronic_h0_energies(
+    h0: &Array2<Real>,
+    basis: &BasisSet,
+    wfn: &Wavefunction,
+    energies: &mut Array1<Real>,
+) {
+    for density in &wfn.density {
+        let nao = basis
+            .nao
+            .min(h0.nrows())
+            .min(h0.ncols())
+            .min(density.nrows())
+            .min(density.ncols())
+            .min(basis.ao2at.len());
+        for iao in 0..nao {
+            let iat = basis.ao2at[iao];
+            if iat >= energies.len() {
+                continue;
+            }
+            for jao in 0..nao {
+                energies[iat] += h0[[jao, iao]] * density[[jao, iao]];
+            }
+        }
+    }
+}
+
+fn accumulate_shell_coulomb_energies(
+    amat: &Array2<Real>,
+    basis: &BasisSet,
+    wfn: &Wavefunction,
+    energies: &mut Array1<Real>,
+) {
+    let Some(qsh) = wfn.qsh.first() else {
+        return;
+    };
+    let nsh = basis
+        .nsh
+        .min(qsh.len())
+        .min(amat.nrows())
+        .min(amat.ncols())
+        .min(basis.sh2at.len());
+    for ish in 0..nsh {
+        let iat = basis.sh2at[ish];
+        if iat >= energies.len() {
+            continue;
+        }
+        let mut vsh = 0.0;
+        for jsh in 0..nsh {
+            vsh += amat[[ish, jsh]] * qsh[jsh];
+        }
+        energies[iat] += 0.5 * qsh[ish] * vsh;
+    }
+}
+
+fn accumulate_gfn2_multipole_energies(
+    multipole: &crate::coulomb::multipole::Multipole,
+    wfn: &Wavefunction,
+    mol: &Structure,
+    scratch: &mut MultipoleInputScratch,
+    energies: &mut Array1<Real>,
+) {
+    const MPSCALE_Q: [Real; 6] = [1.0, 2.0, 1.0, 2.0, 2.0, 1.0];
+    let Some(inputs) = scratch.prepare(wfn, mol.natoms, 0) else {
+        return;
+    };
+    let charges = inputs.charges.as_ref();
+    let dpat = inputs.dipoles;
+    let qpat = inputs.quadrupoles_fortran;
+    let nat = mol
+        .natoms
+        .min(charges.len())
+        .min(dpat.ncols())
+        .min(qpat.ncols())
+        .min(multipole.amat_sd.shape()[1])
+        .min(energies.len());
+    if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
+        return;
+    }
+
+    let mut vd = Array2::<Real>::zeros((3, nat));
+    let mut vq = Array2::<Real>::zeros((6, nat));
+
+    for jat in 0..nat {
+        for k in 0..3 {
+            let mut sum = 0.0;
+            for iat in 0..nat {
+                sum += multipole.amat_sd[[k, jat, iat]] * charges[iat];
+            }
+            vd[[k, jat]] += sum;
+        }
+    }
+    for jat in 0..nat {
+        for k in 0..3 {
+            let mut sum = 0.0;
+            for iat in 0..nat {
+                for l in 0..3 {
+                    sum += multipole.amat_dd[[k, jat, l, iat]] * dpat[[l, iat]];
+                }
+            }
+            vd[[k, jat]] += 0.5 * sum;
+        }
+    }
+    for jat in 0..nat {
+        for m in 0..6 {
+            let mut sum = 0.0;
+            for iat in 0..nat {
+                sum += multipole.amat_sq[[m, jat, iat]] * charges[iat];
+            }
+            vq[[m, jat]] += sum;
+        }
+    }
+
+    for iat in 0..nat {
+        for k in 0..3 {
+            energies[iat] += dpat[[k, iat]] * vd[[k, iat]];
+        }
+        for m in 0..6 {
+            energies[iat] += qpat[[m, iat]] * vq[[m, iat]];
+        }
+        if let Some(kernel) = multipole.dkernel.get(iat) {
+            for k in 0..3 {
+                energies[iat] += kernel * dpat[[k, iat]] * dpat[[k, iat]];
+            }
+        }
+        if let Some(kernel) = multipole.qkernel.get(iat) {
+            for m in 0..6 {
+                energies[iat] += kernel * MPSCALE_Q[m] * qpat[[m, iat]] * qpat[[m, iat]];
+            }
+        }
+    }
 }
 
 /// Compute the full post-SCF gradient and stress ladder in tblite order.
@@ -1121,13 +1377,6 @@ fn compute_stress(
         &mut runtime,
     )?
     .sigma)
-}
-
-fn compute_repulsion_engrad_sigma(
-    repulsion: &EffectiveRepulsion,
-    mol: &Structure,
-) -> (Real, ndarray::Array2<Real>, ndarray::Array2<Real>) {
-    repulsion.get_engrad_sigma(mol)
 }
 
 fn compute_coordination_derivatives(

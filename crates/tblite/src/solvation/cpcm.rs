@@ -960,6 +960,30 @@ impl InteractionType for CpcmModel {
         Ok(cache.energy_elec.unwrap_or_else(|| self.dd_energy(cache)))
     }
 
+    fn get_energy_energies(
+        &self,
+        _ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        _wavefunction: &Wavefunction,
+    ) -> crate::error::Result<Array1<Real>> {
+        let cache = self.prepared_interaction_cache(cache)?;
+        let mut energies = Array1::zeros(structure.natoms);
+        let keps = self.dd_keps();
+        for atom in 0..structure
+            .natoms
+            .min(cache.psi.ncols())
+            .min(cache.sigma.ncols())
+        {
+            let mut value = 0.0;
+            for ilm in 0..cache.psi.nrows().min(cache.sigma.nrows()) {
+                value += cache.sigma[[ilm, atom]] * cache.psi[[ilm, atom]];
+            }
+            energies[atom] = keps * value;
+        }
+        Ok(energies)
+    }
+
     fn get_potential(
         &self,
         _ctx: &Context,

@@ -248,6 +248,32 @@ fn max_abs_diff(lhs: &Array2<Real>, rhs: &Array2<Real>) -> Real {
         .fold(0.0, Real::max)
 }
 
+fn max_abs_diff_slice(lhs: &[Real], rhs: &[Real]) -> Real {
+    lhs.iter()
+        .zip(rhs.iter())
+        .map(|(l, r)| (l - r).abs())
+        .fold(0.0, Real::max)
+}
+
+fn assert_per_atom_energy_parity(
+    fixture_name: &str,
+    stage: &str,
+    actual: &[Real],
+    expected: &[Real],
+    tol: Real,
+) {
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "{fixture_name} {stage} per-atom energy length mismatch"
+    );
+    assert!(
+        max_abs_diff_slice(actual, expected) <= tol,
+        "{fixture_name} {stage} per-atom energy mismatch: max_abs_diff={}",
+        max_abs_diff_slice(actual, expected)
+    );
+}
+
 fn assert_cpcm_runtime_metadata(
     fixture: &SolvationParityFixture,
     vacuum: &tblite::xtb::singlepoint::SinglepointResult,
@@ -677,6 +703,7 @@ fn test_cpcm_fortran_parity_against_checked_in_fixtures() {
 #[test]
 fn test_solvation_fortran_parity_against_checked_in_fixtures() {
     const ENERGY_TOL: Real = 2.0e-8;
+    const PER_ATOM_ENERGY_TOL: Real = 2.0e-8;
     const GRAD_TOL: Real = 1.0e-6;
     const VIRIAL_TOL: Real = 1.0e-6;
 
@@ -694,6 +721,13 @@ fn test_solvation_fortran_parity_against_checked_in_fixtures() {
             fixture.name,
             vacuum.energy,
             fixture.vacuum.energy
+        );
+        assert_per_atom_energy_parity(
+            &fixture.name,
+            "vacuum",
+            vacuum.energies.as_slice().unwrap(),
+            &fixture.vacuum.energies,
+            PER_ATOM_ENERGY_TOL,
         );
         assert!(
             max_abs_diff(vacuum_stress, &expected_vacuum_stress) <= VIRIAL_TOL,
@@ -715,6 +749,13 @@ fn test_solvation_fortran_parity_against_checked_in_fixtures() {
                 electro.energy,
                 expected.energy,
                 electro.energy - expected.energy
+            );
+            assert_per_atom_energy_parity(
+                &fixture.name,
+                "electrostatic",
+                electro.energies.as_slice().unwrap(),
+                &expected.energies,
+                PER_ATOM_ENERGY_TOL,
             );
             assert!(
                 max_abs_diff(grad, &expected_grad) <= GRAD_TOL,
@@ -746,6 +787,13 @@ fn test_solvation_fortran_parity_against_checked_in_fixtures() {
             full.solvation_energy_cds,
             full.solvation_energy_cm5,
             full.solvation_energy_shift
+        );
+        assert_per_atom_energy_parity(
+            &fixture.name,
+            "full",
+            full.energies.as_slice().unwrap(),
+            &fixture.full.energies,
+            PER_ATOM_ENERGY_TOL,
         );
         assert!(
             max_abs_diff(full_grad, &expected_grad) <= GRAD_TOL,

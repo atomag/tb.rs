@@ -855,6 +855,21 @@ impl InteractionType for AlpbModel {
         Ok(self.compute_energy_from_cache(cache))
     }
 
+    fn get_energy_energies(
+        &self,
+        _ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+    ) -> crate::error::Result<Array1<Real>> {
+        let cache = self.interaction_cache(cache)?;
+        let (charges, _) =
+            self.effective_wavefunction_charges(structure, wavefunction, Some(cache))?;
+        cache.qscratch = charges;
+        cache.vat = Self::apply_screening_matrix(&cache.jmat, &cache.qscratch);
+        Ok((&cache.vat * &cache.qscratch) * 0.5)
+    }
+
     fn get_potential(
         &self,
         _ctx: &Context,

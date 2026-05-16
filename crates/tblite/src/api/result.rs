@@ -43,6 +43,7 @@ impl From<SinglepointResult> for VpResult {
                 .map_or(0, |gradient| gradient.nrows()),
         );
         result.energy = item.energy;
+        result.energies = item.energies.to_vec();
         result.gradient = item.gradient;
         result.converged = item.converged;
         result.scf_iterations = item.iterations;

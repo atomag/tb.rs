@@ -447,6 +447,21 @@ impl InteractionType for CdsModel {
         Ok(self.nonsc_energy_from_cache(structure, cache))
     }
 
+    fn get_engrad_nonsc_energies(
+        &self,
+        _ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> crate::error::Result<Array1<Real>> {
+        let cache = self.interaction_cache(cache)?;
+        let mut energies = Array1::zeros(structure.natoms);
+        for atom_idx in 0..structure.natoms {
+            let tension = Self::atom_parameter(&self.parameters.tension, structure, atom_idx);
+            energies[atom_idx] = cache.surface[atom_idx] * tension;
+        }
+        Ok(energies)
+    }
+
     fn get_energy(
         &self,
         _ctx: &Context,
@@ -461,6 +476,33 @@ impl InteractionType for CdsModel {
         let cache = self.interaction_cache(cache)?;
         self.update_cache_from_charges(structure, charges, cache);
         Ok(self.scf_energy_from_cache(structure, cache))
+    }
+
+    fn get_energy_energies(
+        &self,
+        _ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+    ) -> crate::error::Result<Array1<Real>> {
+        let mut energies = Array1::zeros(structure.natoms);
+        if !self.parameters.hbond.iter().any(|value| value.abs() > 0.0) {
+            return Ok(energies);
+        }
+        let charges = self.wavefunction_charges(structure, wavefunction)?;
+        let cache = self.interaction_cache(cache)?;
+        self.update_cache_from_charges(structure, charges, cache);
+        for atom_idx in 0..structure.natoms {
+            let hbond = Self::atom_parameter(&self.parameters.hbond, structure, atom_idx);
+            if hbond != 0.0 {
+                let scaled_hbond = self.hbond_scale(structure, atom_idx) * hbond;
+                energies[atom_idx] = scaled_hbond
+                    * cache.surface[atom_idx]
+                    * cache.effective_charges[atom_idx]
+                    * cache.effective_charges[atom_idx];
+            }
+        }
+        Ok(energies)
     }
 
     fn get_potential(

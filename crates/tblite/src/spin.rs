@@ -110,6 +110,43 @@ impl SpinPolarization {
         energy
     }
 
+    /// Accumulate atom-resolved spin-polarization energy.
+    pub fn get_energy_atomwise(&self, structure: &Structure, wfn: &Wavefunction) -> Vec<Real> {
+        let mut energies = vec![0.0; structure.natoms];
+        if wfn.nspin < 2 || wfn.qsh.len() < 2 {
+            return energies;
+        }
+
+        let Some(qsh_mag) = wfn.qsh.get(1) else {
+            return energies;
+        };
+
+        for iat in 0..structure
+            .natoms
+            .min(self.nsh_at.len())
+            .min(self.ish_at.len())
+            .min(self.atom_types.len())
+        {
+            let type_idx = self.atom_types[iat];
+            let Some(wll) = self.wll_by_type.get(type_idx) else {
+                continue;
+            };
+            let base = self.ish_at[iat];
+            let nsh = self.nsh_at[iat]
+                .min(wll.nrows())
+                .min(wll.ncols())
+                .min(qsh_mag.len().saturating_sub(base));
+            for ish in 0..nsh {
+                let qi = qsh_mag[base + ish];
+                for jsh in 0..nsh {
+                    energies[iat] += 0.5 * qi * qsh_mag[base + jsh] * wll[[jsh, ish]];
+                }
+            }
+        }
+
+        energies
+    }
+
     /// Add the shell-resolved spin-polarization potential into the magnetization channel.
     pub fn add_potential(
         &self,

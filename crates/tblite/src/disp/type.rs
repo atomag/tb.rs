@@ -6,6 +6,7 @@ use mctc::io::Structure;
 
 use crate::container::ContainerCache;
 use crate::context::Context;
+use crate::error::Error;
 use crate::results::Results;
 use crate::scf::info::PotentialInfo;
 use crate::wavefunction::Wavefunction;
@@ -30,6 +31,23 @@ pub trait DispersionType {
         _cache: &mut ContainerCache,
     ) -> Result<Real, crate::error::Error> {
         Ok(0.0)
+    }
+
+    fn get_engrad_nonsc_energies(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> Result<Array1<Real>, crate::error::Error> {
+        let energy = self.get_engrad_nonsc(ctx, structure, cache)?;
+        if energy.abs() <= Real::EPSILON {
+            Ok(Array1::zeros(structure.natoms))
+        } else {
+            Err(Error::InvalidInput(format!(
+                "{} has no atom-resolved non-SCF dispersion energy implementation",
+                std::any::type_name::<Self>()
+            )))
+        }
     }
 
     fn get_engrad_nonsc_sigma(
@@ -59,6 +77,24 @@ pub trait DispersionType {
         cache: &mut ContainerCache,
         wavefunction: &Wavefunction,
     ) -> Result<Real, crate::error::Error>;
+
+    fn get_energy_energies(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+    ) -> Result<Array1<Real>, crate::error::Error> {
+        let energy = self.get_energy(ctx, structure, cache, wavefunction)?;
+        if energy.abs() <= Real::EPSILON {
+            Ok(Array1::zeros(structure.natoms))
+        } else {
+            Err(Error::InvalidInput(format!(
+                "{} has no atom-resolved SCF dispersion energy implementation",
+                std::any::type_name::<Self>()
+            )))
+        }
+    }
 
     fn get_gradient(
         &self,

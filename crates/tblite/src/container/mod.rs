@@ -11,7 +11,7 @@ use std::iter::IntoIterator;
 
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::Array2;
+use ndarray::{Array1, Array2};
 
 use crate::context::Context;
 use crate::error::{Error, Result};
@@ -201,6 +201,36 @@ impl InteractionList {
             energy += interaction.get_energy(ctx, structure, child_cache, wavefunction)?;
         }
         Ok(energy)
+    }
+
+    pub fn get_engrad_nonsc_energies(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> Result<Array1<Real>> {
+        let cache_list = self.require_cache_list(cache)?;
+        let mut energies = Array1::zeros(structure.natoms);
+        for (interaction, child_cache) in self.into_iter().zip(cache_list.list.iter_mut()) {
+            energies += &interaction.get_engrad_nonsc_energies(ctx, structure, child_cache)?;
+        }
+        Ok(energies)
+    }
+
+    pub fn get_energy_energies(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+    ) -> Result<Array1<Real>> {
+        let cache_list = self.require_cache_list(cache)?;
+        let mut energies = Array1::zeros(structure.natoms);
+        for (interaction, child_cache) in self.into_iter().zip(cache_list.list.iter_mut()) {
+            energies +=
+                &interaction.get_energy_energies(ctx, structure, child_cache, wavefunction)?;
+        }
+        Ok(energies)
     }
 
     pub fn get_potential(

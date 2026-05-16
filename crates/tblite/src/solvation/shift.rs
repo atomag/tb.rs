@@ -276,6 +276,21 @@ impl InteractionType for ShiftModel {
         Ok(cache.total_shift)
     }
 
+    fn get_engrad_nonsc_energies(
+        &self,
+        _ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> crate::error::Result<Array1<Real>> {
+        let cache = self.require_interaction_cache(cache)?;
+        let value = if structure.natoms == 0 {
+            0.0
+        } else {
+            cache.total_shift / structure.natoms as Real
+        };
+        Ok(Array1::from_elem(structure.natoms, value))
+    }
+
     fn get_potential(
         &self,
         _ctx: &Context,

@@ -576,6 +576,18 @@ impl EffectiveRepulsion {
             self.gradient(positions.view(), &element_ids, trans.view());
         (energies.sum(), gradient.t().to_owned(), sigma)
     }
+
+    /// Compute atom-resolved repulsion energy, Cartesian gradient and stress tensor
+    /// directly from a structure.
+    pub fn get_engrad_sigma_atomwise(
+        &self,
+        structure: &Structure,
+    ) -> (Array1<Real>, Array2<Real>, Array2<Real>) {
+        let (positions, _, element_ids, trans) = structure_data(structure, self.params.cutoff);
+        let (energies, gradient, sigma) =
+            self.gradient(positions.view(), &element_ids, trans.view());
+        (energies, gradient.t().to_owned(), sigma)
+    }
 }
 
 impl RepulsionType for EffectiveRepulsion {
