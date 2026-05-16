@@ -23,6 +23,46 @@ const ANGSTROM_TO_BOHR: Real = 1.889_726_124_620_440_4;
 #[cfg(test)]
 const KCAL_TO_AU: Real = 0.0015936014376437039;
 
+/// Input for CDS model.
+///
+/// Mirrors upstream `cds_input` from `tblite/src/tblite/solvation/cds.f90`.
+#[derive(Debug, Clone)]
+pub struct CdsInput {
+    /// Probe radius of the solvent.
+    pub probe: Real,
+    /// Number of angular grid points for integration.
+    pub nang: usize,
+    /// Van-der-Waals radii for each species.
+    pub rad: Option<Array1<Real>>,
+    /// Surface tension for each species.
+    pub tension: Option<Array1<Real>>,
+    /// Hydrogen bonding strength for each species.
+    pub hbond: Option<Array1<Real>>,
+    /// Linearized Poisson-Boltzmann model for parameter selection.
+    pub alpb: bool,
+    /// Solvent for parameter selection.
+    pub solvent: Solvent,
+}
+
+impl CdsInput {
+    pub fn new(solvent: Solvent) -> Self {
+        Self {
+            probe: ANGSTROM_TO_BOHR,
+            nang: 230,
+            rad: None,
+            tension: None,
+            hbond: None,
+            alpb: true,
+            solvent,
+        }
+    }
+
+    pub fn with_alpb(mut self, alpb: bool) -> Self {
+        self.alpb = alpb;
+        self
+    }
+}
+
 /// CDS model parameters.
 #[derive(Debug, Clone)]
 pub struct CdsParameters {

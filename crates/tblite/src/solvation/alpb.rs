@@ -54,6 +54,57 @@ pub enum BornKernel {
     P16,
 }
 
+/// Input for ALPB solvation.
+///
+/// Mirrors upstream `alpb_input` from `tblite/src/tblite/solvation/alpb.f90`.
+#[derive(Debug, Clone)]
+pub struct AlpbInput {
+    /// Dielectric constant.
+    pub dielectric_const: Real,
+    /// Scaling factor for Born radii.
+    pub born_scale: Real,
+    /// Offset parameter for Born radii integration.
+    pub born_offset: Real,
+    /// Van-der-Waals radii for all species.
+    pub rvdw: Option<Array1<Real>>,
+    /// Dielectric descreening parameter.
+    pub descreening: Option<Array1<Real>>,
+    /// Interaction kernel.
+    pub kernel: BornKernel,
+    /// Use analytical linearized Poisson-Boltzmann model.
+    pub alpb: bool,
+    /// Solvent for parameter selection.
+    pub solvent: Solvent,
+}
+
+impl AlpbInput {
+    pub fn new(solvent: Solvent) -> Self {
+        Self {
+            dielectric_const: solvent.epsilon,
+            born_scale: 1.0,
+            born_offset: 0.0,
+            rvdw: None,
+            descreening: None,
+            kernel: BornKernel::P16,
+            alpb: true,
+            solvent,
+        }
+    }
+
+    pub fn with_alpb(mut self, alpb: bool) -> Self {
+        self.alpb = alpb;
+        if !alpb {
+            self.kernel = BornKernel::Still;
+        }
+        self
+    }
+
+    pub fn with_kernel(mut self, kernel: BornKernel) -> Self {
+        self.kernel = kernel;
+        self
+    }
+}
+
 /// ALPB model parameters.
 #[derive(Debug, Clone)]
 pub struct AlpbParameters {

@@ -4,9 +4,9 @@
 
 use mctc::env::{Error, Result};
 
-use super::alpb::{AlpbFlavor, AlpbModel, AlpbReferenceMethod, BornKernel};
-use super::cds::CdsModel;
-use super::cpcm::CpcmModel;
+use super::alpb::{AlpbFlavor, AlpbInput, AlpbModel, AlpbReferenceMethod, BornKernel};
+use super::cds::{CdsInput, CdsModel};
+use super::cpcm::{CpcmInput, CpcmModel};
 use super::data::canonical_solvent_key;
 use super::shift::{ShiftInput, ShiftModel};
 use super::{SolvationModel, SolvationModelType, SolvationStack, Solvent};
@@ -64,30 +64,11 @@ impl ElectrostaticInput {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct CdsInput {
-    pub solvent: Solvent,
-    pub alpb: bool,
-}
-
-impl CdsInput {
-    pub fn new(solvent: Solvent) -> Self {
-        Self {
-            solvent,
-            alpb: true,
-        }
-    }
-
-    pub fn with_alpb(mut self, alpb: bool) -> Self {
-        self.alpb = alpb;
-        self
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct SolvationInput {
     pub method: MethodFamily,
-    pub electrostatic: Option<ElectrostaticInput>,
+    pub cpcm: Option<CpcmInput>,
+    pub alpb: Option<AlpbInput>,
     pub cds: Option<CdsInput>,
     pub shift: Option<ShiftInput>,
     pub include_cm5: bool,
@@ -108,7 +89,35 @@ impl SolvationInput {
     }
 
     pub fn with_electrostatic(mut self, electrostatic: ElectrostaticInput) -> Self {
-        self.electrostatic = Some(electrostatic);
+        match electrostatic.flavor {
+            ElectrostaticFlavor::Alpb => {
+                let mut alpb = AlpbInput::new(electrostatic.solvent);
+                if let Some(kernel) = electrostatic.born_kernel {
+                    alpb = alpb.with_kernel(kernel);
+                }
+                self.alpb = Some(alpb);
+            }
+            ElectrostaticFlavor::Gbsa => {
+                let mut alpb = AlpbInput::new(electrostatic.solvent).with_alpb(false);
+                if let Some(kernel) = electrostatic.born_kernel {
+                    alpb = alpb.with_kernel(kernel);
+                }
+                self.alpb = Some(alpb);
+            }
+            ElectrostaticFlavor::Cpcm => {
+                self.cpcm = Some(CpcmInput::new(electrostatic.solvent));
+            }
+        }
+        self
+    }
+
+    pub fn with_cpcm(mut self, cpcm: CpcmInput) -> Self {
+        self.cpcm = Some(cpcm);
+        self
+    }
+
+    pub fn with_alpb(mut self, alpb: AlpbInput) -> Self {
+        self.alpb = Some(alpb);
         self
     }
 
@@ -130,29 +139,13 @@ impl SolvationInput {
     pub fn build_model(&self) -> Result<Box<dyn SolvationModel>> {
         self.validate()?;
 
-        let electrostatic = self
-            .electrostatic
-            .as_ref()
-            .map(|input| match input.flavor {
-                ElectrostaticFlavor::Alpb => AlpbModel::from_reference(
-                    input.solvent.clone(),
-                    self.method.reference_method(),
-                    AlpbFlavor::Alpb,
-                )
-                .map(|model| apply_born_kernel_override(model, input.born_kernel))
-                .map(|model| Box::new(model) as Box<dyn SolvationModel>),
-                ElectrostaticFlavor::Gbsa => AlpbModel::from_reference(
-                    input.solvent.clone(),
-                    self.method.reference_method(),
-                    AlpbFlavor::Gbsa,
-                )
-                .map(|model| apply_born_kernel_override(model, input.born_kernel))
-                .map(|model| Box::new(model) as Box<dyn SolvationModel>),
-                ElectrostaticFlavor::Cpcm => {
-                    Ok(Box::new(CpcmModel::new(input.solvent.clone())) as Box<dyn SolvationModel>)
-                }
-            })
-            .transpose()?;
+        let electrostatic = if let Some(ref alpb) = self.alpb {
+            Some(Box::new(build_alpb_model(alpb, self.method)?) as Box<dyn SolvationModel>)
+        } else if let Some(ref cpcm) = self.cpcm {
+            Some(Box::new(CpcmModel::from_input(cpcm.clone())?) as Box<dyn SolvationModel>)
+        } else {
+            None
+        };
         let cds = self
             .cds
             .as_ref()
@@ -190,34 +183,10 @@ impl SolvationInput {
 
         let mut interactions: Vec<Box<dyn InteractionType>> = Vec::new();
 
-        if let Some(ref electrostatic) = self.electrostatic {
-            match electrostatic.flavor {
-                ElectrostaticFlavor::Alpb => {
-                    let model = AlpbModel::from_reference(
-                        electrostatic.solvent.clone(),
-                        self.method.reference_method(),
-                        AlpbFlavor::Alpb,
-                    )?;
-                    interactions.push(Box::new(apply_born_kernel_override(
-                        model,
-                        electrostatic.born_kernel,
-                    )))
-                }
-                ElectrostaticFlavor::Gbsa => {
-                    let model = AlpbModel::from_reference(
-                        electrostatic.solvent.clone(),
-                        self.method.reference_method(),
-                        AlpbFlavor::Gbsa,
-                    )?;
-                    interactions.push(Box::new(apply_born_kernel_override(
-                        model,
-                        electrostatic.born_kernel,
-                    )))
-                }
-                ElectrostaticFlavor::Cpcm => {
-                    interactions.push(Box::new(CpcmModel::new(electrostatic.solvent.clone())))
-                }
-            }
+        if let Some(ref alpb) = self.alpb {
+            interactions.push(Box::new(build_alpb_model(alpb, self.method)?));
+        } else if let Some(ref cpcm) = self.cpcm {
+            interactions.push(Box::new(CpcmModel::from_input(cpcm.clone())?));
         }
 
         if let Some(ref cds) = self.cds {
@@ -244,9 +213,18 @@ impl SolvationInput {
     }
 
     fn validate(&self) -> Result<()> {
+        if self.alpb.is_some() && self.cpcm.is_some() {
+            return Err(Error::InvalidInput(
+                "SolvationInput supports one electrostatic component at a time".into(),
+            ));
+        }
+
         let mut solvents = Vec::new();
-        if let Some(ref electrostatic) = self.electrostatic {
-            solvents.push(("electrostatic", electrostatic.solvent.name));
+        if let Some(ref alpb) = self.alpb {
+            solvents.push(("alpb", alpb.solvent.name));
+        }
+        if let Some(ref cpcm) = self.cpcm {
+            solvents.push(("cpcm", cpcm.solvent.name));
         }
         if let Some(ref cds) = self.cds {
             solvents.push(("cds", cds.solvent.name));
@@ -275,20 +253,51 @@ impl SolvationInput {
     }
 }
 
-fn apply_born_kernel_override(mut model: AlpbModel, kernel: Option<BornKernel>) -> AlpbModel {
-    if let Some(kernel) = kernel {
-        model.parameters.kernel = kernel;
-        model.kernel = kernel;
+fn build_alpb_model(input: &AlpbInput, method: MethodFamily) -> Result<AlpbModel> {
+    let flavor = if input.alpb {
+        AlpbFlavor::Alpb
+    } else {
+        AlpbFlavor::Gbsa
+    };
+    let mut model =
+        AlpbModel::from_reference(input.solvent.clone(), method.reference_method(), flavor)?;
+    if input.dielectric_const != input.solvent.epsilon {
+        model.parameters.epsilon = input.dielectric_const;
     }
-    model
+    model.parameters.kernel = input.kernel;
+    let has_custom_born_parameters =
+        input.born_scale != 1.0 || input.born_offset != 0.0 || input.descreening.is_some();
+    if has_custom_born_parameters {
+        model.parameters.born_scaling = input.born_scale;
+        model.parameters.born_offset = input.born_offset;
+        model.born_parameters.born_scale = input.born_scale;
+        model.born_parameters.born_offset = input.born_offset;
+        if let Some(ref descreening) = input.descreening {
+            model.parameters.descreening = Some(descreening.clone());
+            model.born_parameters.descreening = Some(descreening.clone());
+        }
+    }
+    model.kernel = input.kernel;
+    Ok(model)
+}
+
+fn electrostatic_flavor(input: &SolvationInput) -> Option<ElectrostaticFlavor> {
+    if let Some(ref alpb) = input.alpb {
+        Some(if alpb.alpb {
+            ElectrostaticFlavor::Alpb
+        } else {
+            ElectrostaticFlavor::Gbsa
+        })
+    } else if input.cpcm.is_some() {
+        Some(ElectrostaticFlavor::Cpcm)
+    } else {
+        None
+    }
 }
 
 fn infer_calculator_model_type(input: &SolvationInput) -> SolvationModelType {
     match (
-        input
-            .electrostatic
-            .as_ref()
-            .map(|electrostatic| electrostatic.flavor),
+        electrostatic_flavor(input),
         input.cds.is_some(),
         input.shift.is_some(),
     ) {
@@ -346,6 +355,74 @@ mod tests {
             total_charge: 0.0,
             num_unpaired: 0,
         }
+    }
+
+    #[test]
+    fn test_upstream_input_types_are_mirrored() {
+        let solvent = Solvent::water();
+        let alpb = crate::solvation::alpb::AlpbInput::new(solvent.clone());
+        let cpcm = crate::solvation::cpcm::CpcmInput::new(solvent.clone());
+        let cds = crate::solvation::cds::CdsInput::new(solvent.clone());
+
+        assert_eq!(alpb.dielectric_const, solvent.epsilon);
+        assert_eq!(alpb.born_scale, 1.0);
+        assert_eq!(alpb.born_offset, 0.0);
+        assert_eq!(alpb.kernel, BornKernel::P16);
+        assert!(alpb.alpb);
+        assert_eq!(cpcm.dielectric_const, solvent.epsilon);
+        assert_eq!(cpcm.nang, crate::solvation::lebedev::grid_size(6));
+        assert_eq!(cpcm.rscale, 1.0);
+        assert_eq!(cpcm.conv, 1.0e-8);
+        assert_eq!(cpcm.eta, 2.0);
+        assert_eq!(cpcm.lmax, 6);
+        assert_eq!(cds.probe, 1.889_726_124_620_440_4);
+        assert_eq!(cds.nang, 230);
+        assert!(cds.alpb);
+
+        let input = SolvationInput::new(MethodFamily::Gfn2)
+            .with_alpb(alpb)
+            .with_cds(cds)
+            .with_shift(ShiftInput::new(MethodFamily::Gfn2, solvent));
+
+        assert!(input.alpb.is_some());
+        assert!(input.cpcm.is_none());
+        assert!(input.cds.is_some());
+        assert!(input.shift.is_some());
+        assert_eq!(
+            input.build_model().unwrap().model_type(),
+            SolvationModelType::AlpbCds
+        );
+
+        let cpcm_input = SolvationInput::new(MethodFamily::Gfn2).with_cpcm(cpcm);
+        assert!(cpcm_input.cpcm.is_some());
+        assert!(cpcm_input.alpb.is_none());
+        assert_eq!(
+            cpcm_input.build_model().unwrap().model_type(),
+            SolvationModelType::Cpcm
+        );
+    }
+
+    #[test]
+    fn test_legacy_electrostatic_builder_preserves_reference_born_parameters() {
+        let input = SolvationInput::new(MethodFamily::Gfn2)
+            .with_electrostatic(ElectrostaticInput::alpb(Solvent::water()));
+        let model =
+            super::build_alpb_model(input.alpb.as_ref().unwrap(), MethodFamily::Gfn2).unwrap();
+        let reference = AlpbModel::gfn2_alpb(Solvent::water()).unwrap();
+
+        assert_eq!(model.parameters.epsilon, reference.parameters.epsilon);
+        assert_eq!(
+            model.born_parameters.born_scale,
+            reference.born_parameters.born_scale
+        );
+        assert_eq!(
+            model.born_parameters.born_offset,
+            reference.born_parameters.born_offset
+        );
+        assert_eq!(
+            model.born_parameters.descreening,
+            reference.born_parameters.descreening
+        );
     }
 
     #[test]

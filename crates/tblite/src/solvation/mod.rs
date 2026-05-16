@@ -205,11 +205,11 @@ pub mod shift;
 pub mod surface;
 pub mod r#type;
 
-pub use alpb::{AlpbModel, AlpbParameters};
+pub use alpb::{AlpbInput, AlpbModel, AlpbParameters};
 pub use born::{BornParameters, BornRadii};
-pub use cds::{CdsModel, CdsParameters};
+pub use cds::{CdsInput, CdsModel, CdsParameters};
 pub use cm5::{Cm5Correction, Cm5Parameters};
-pub use cpcm::{CpcmModel, CpcmParameters, CpcmRuntimeCache};
+pub use cpcm::{CpcmInput, CpcmModel, CpcmParameters, CpcmRuntimeCache};
 pub use cpcm_dd::{DirectCosmoState, DomainDecomposition, DomainDecompositionInput};
 pub use data::{
     get_solvent_data, get_vdw_rad_bondi, get_vdw_rad_cosmo, get_vdw_rad_d3, Solvent,
@@ -219,7 +219,7 @@ pub use gradient::{
     calculate_born_radii_derivatives, check_translational_invariance, coulomb_derivative,
     is_gradient_finite, BornRadiiDerivatives,
 };
-pub use input::{CdsInput, ElectrostaticFlavor, ElectrostaticInput, MethodFamily, SolvationInput};
+pub use input::{ElectrostaticFlavor, ElectrostaticInput, MethodFamily, SolvationInput};
 pub use lebedev::{generate_sphere_surface, GridPoint, LebedevGrid, LebedevOrder};
 pub use r#type::SolvationType;
 pub use shift::{ShiftInput, ShiftModel, ShiftParameters, SolutionState};

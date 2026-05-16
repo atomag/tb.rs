@@ -22,14 +22,56 @@ const ALPHA_ALPB: Real = 0.571_412;
 const CPCM_DIIS_MAX: usize = 25;
 const SQRT_4PI: Real = 3.544_907_701_811_031_8;
 
-#[derive(Debug, Clone, Copy)]
-struct CpcmFortranConfig {
-    dielectric_const: Real,
-    nang: usize,
-    rscale: Real,
-    conv: Real,
-    eta: Real,
-    lmax: usize,
+/// Input for CPCM solvation.
+///
+/// Mirrors upstream `cpcm_input` from `tblite/src/tblite/solvation/cpcm.f90`.
+#[derive(Debug, Clone)]
+pub struct CpcmInput {
+    /// Solvent for parameter selection and reporting.
+    pub solvent: Solvent,
+    /// Dielectric constant.
+    pub dielectric_const: Real,
+    /// Number of grid points for each atom.
+    pub nang: usize,
+    /// Scaling of van-der-Waals radii.
+    pub rscale: Real,
+    /// Accuracy for iterative solver.
+    pub conv: Real,
+    /// Regularization parameter.
+    pub eta: Real,
+    /// Maximum angular momentum of basis functions.
+    pub lmax: usize,
+    /// Van-der-Waals radii for all species.
+    pub rvdw: Option<Array1<Real>>,
+}
+
+impl CpcmInput {
+    pub fn new(solvent: Solvent) -> Self {
+        Self {
+            dielectric_const: solvent.epsilon,
+            solvent,
+            nang: GRID_SIZE[5],
+            rscale: 1.0,
+            conv: 1.0e-8,
+            eta: 2.0,
+            lmax: 6,
+            rvdw: None,
+        }
+    }
+}
+
+fn lebedev_order_from_nang(nang: usize) -> Result<LebedevOrder> {
+    let mut best_index = 0usize;
+    let mut best_delta = usize::MAX;
+    for (index, npoints) in GRID_SIZE.iter().copied().enumerate() {
+        let delta = nang.abs_diff(npoints);
+        if delta < best_delta {
+            best_delta = delta;
+            best_index = index;
+        }
+    }
+    LebedevOrder::from_grid_index(best_index + 1)
+        .map_err(|msg| Error::InvalidInput(format!("Unsupported CPCM Lebedev grid: {msg}")))
 }
 
 /// C-PCM model parameters
@@ -51,6 +93,12 @@ pub struct CpcmParameters {
     pub max_iter: usize,
     /// Width of switching function (A)
     pub switching_width: Real,
+    /// Scaling of van-der-Waals radii.
+    pub radius_scaling: Real,
+    /// Maximum angular momentum of basis functions.
+    pub lmax: usize,
+    /// Optional van-der-Waals radii indexed by atomic number.
+    pub rvdw: Option<Array1<Real>>,
 }
 
 impl CpcmParameters {
@@ -67,6 +115,9 @@ impl CpcmParameters {
             tolerance: 1e-8,
             max_iter: 1000,
             switching_width: 2.0,
+            radius_scaling: 1.0,
+            lmax: 6,
+            rvdw: None,
         }
     }
 }
@@ -100,6 +151,19 @@ impl CpcmModel {
         }
     }
 
+    /// Create a C-PCM model from the mirrored upstream input type.
+    pub fn from_input(input: CpcmInput) -> Result<Self> {
+        let mut model = Self::new(input.solvent.clone());
+        model.parameters.epsilon = input.dielectric_const;
+        model.parameters.tolerance = input.conv;
+        model.parameters.switching_width = input.eta;
+        model.parameters.grid_order = lebedev_order_from_nang(input.nang)?.max_angular_momentum();
+        model.parameters.radius_scaling = input.rscale;
+        model.parameters.lmax = input.lmax;
+        model.parameters.rvdw = input.rvdw;
+        Ok(model)
+    }
+
     /// Initialize Born radii calculator from structure
     pub fn initialize_born(&mut self, structure: &Structure) -> Result<()> {
         let cfg = self.translated_config()?;
@@ -107,15 +171,17 @@ impl CpcmModel {
         Ok(())
     }
 
-    fn translated_config(&self) -> Result<CpcmFortranConfig> {
+    fn translated_config(&self) -> Result<CpcmInput> {
         let order = self.requested_lebedev_order()?;
-        Ok(CpcmFortranConfig {
+        Ok(CpcmInput {
+            solvent: self.parameters.solvent.clone(),
             dielectric_const: self.parameters.epsilon,
             nang: order.npoints(),
-            rscale: 1.0,
+            rscale: self.parameters.radius_scaling,
             conv: self.parameters.tolerance,
             eta: self.parameters.switching_width,
-            lmax: 6,
+            lmax: self.parameters.lmax,
+            rvdw: self.parameters.rvdw.clone(),
         })
     }
 
@@ -129,7 +195,14 @@ impl CpcmModel {
     fn cavity_radii(&self, structure: &Structure, rscale: Real) -> Result<Array1<Real>> {
         let mut radii = Array1::zeros(structure.natoms);
         for (iat, element) in structure.elements.iter().enumerate() {
-            let radius = get_vdw_rad_cosmo(element.atomic_number() as usize);
+            let atomic_number = element.atomic_number() as usize;
+            let radius = if let Some(ref rvdw) = self.parameters.rvdw {
+                rvdw.get(atomic_number.saturating_sub(1))
+                    .copied()
+                    .unwrap_or(-1.0)
+            } else {
+                get_vdw_rad_cosmo(atomic_number)
+            };
             if radius <= 0.0 {
                 return Err(Error::InvalidInput(format!(
                     "Missing CPCM COSMO radius for element {}",
