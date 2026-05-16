@@ -9,6 +9,7 @@ description = "Shared algebra abstractions for BLAS/LAPACK-style operations"
 [dependencies]
 ndarray.workspace = true
 nalgebra.workspace = true
+faer = { workspace = true, optional = true }
 thiserror.workspace = true
 cubecl = { version = "0.10.0-pre.2", default-features = false, features = ["std"] }
 cubecl-cpu = { version = "0.10.0-pre.2", default-features = false, features = ["std"], optional = true }
@@ -21,3 +22,4 @@ cubecl-runtime-cpu = ["dep:cubecl-cpu"]
 cubecl-runtime-cuda = ["dep:cubecl-cuda"]
 cubecl-runtime-wgpu = ["dep:cubecl-wgpu"]
 accelerate-eigensolver = []
+faer-eigensolver = ["dep:faer"]

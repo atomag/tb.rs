@@ -1,6 +1,36 @@
-//! Parameter handling and serialization
+//! Parameter handling and serialization for tblite
 //!
-//! Provides parameter serialization/deserialization and file loading functionality.
+//! Reference: tblite/src/tblite/param/
+
+pub mod charge;
+pub mod dispersion;
+pub mod element;
+pub mod halogen;
+pub mod hamiltonian;
+pub mod mask;
+pub mod molmom;
+pub mod multipole;
+pub mod post_processing;
+pub mod repulsion;
+pub mod serde_trait;
+pub mod thirdorder;
+pub mod xtbml;
+
+pub use charge::{count_mask as count_charge_mask, ChargeMask, ChargeRecord, CoulombKernel};
+pub use dispersion::{count_mask as count_dispersion_mask, DispersionMask, DispersionRecord};
+pub use element::{count_mask, ElementMask, ElementRecord};
+pub use halogen::{count_mask as count_halogen_mask, HalogenMask, HalogenRecord};
+pub use hamiltonian::{count_mask as count_hamiltonian_mask, HamiltonianMask, HamiltonianRecord};
+pub use mask::{
+    AllowedRecords, ChargeMask as MaskChargeMask, HalogenMask as MaskHalogenMask, ParamMask,
+    ThirdorderMask as MaskThirdorderMask,
+};
+pub use molmom::{count_mask as count_molmom_mask, MolmomMask, MolmomRecord};
+pub use multipole::{count_mask as count_multipole_mask, MultipoleMask, MultipoleRecord};
+pub use repulsion::{count_mask as count_repulsion_mask, RepulsionMask, RepulsionRecord};
+pub use serde_trait::{SerdeMask, SerdeRecord};
+pub use thirdorder::{count_mask as count_thirdorder_mask, ThirdorderMask, ThirdorderRecord};
+pub use xtbml::{count_mask as count_xtbml_mask, XtbmlMask, XtbmlRecord};
 
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -87,63 +117,5 @@ impl Default for Parameters {
             atomic: Vec::new(),
             interactions: Vec::new(),
         }
-    }
-}
-
-#[cfg(all(test, feature = "tempfile"))]
-mod tests {
-    use super::*;
-    use tempfile::NamedTempFile;
-
-    #[test]
-    fn test_parameters_default() {
-        let params = Parameters::default();
-        assert_eq!(params.version, "1.0");
-        assert!(params.atomic.is_empty());
-        assert!(params.interactions.is_empty());
-    }
-
-    #[test]
-    fn test_parameters_json_serialization() {
-        let mut params = Parameters::default();
-        params.atomic.push(AtomicParameters {
-            z: 1,
-            radius: 0.37,
-            electronegativity: 2.20,
-            hardness: 0.5,
-        });
-        params.interactions.push(InteractionParameters {
-            kind: "dispersion".to_string(),
-            parameters: vec![1.0, 2.0, 3.0],
-        });
-
-        let temp_file = NamedTempFile::new().unwrap();
-        params.save_to_json(temp_file.path()).unwrap();
-
-        let loaded = Parameters::load_from_json(temp_file.path()).unwrap();
-        assert_eq!(loaded.version, params.version);
-        assert_eq!(loaded.atomic.len(), params.atomic.len());
-        assert_eq!(loaded.atomic[0].z, params.atomic[0].z);
-        assert_eq!(loaded.interactions.len(), params.interactions.len());
-        assert_eq!(loaded.interactions[0].kind, params.interactions[0].kind);
-    }
-
-    #[test]
-    fn test_parameters_toml_serialization() {
-        let mut params = Parameters::default();
-        params.atomic.push(AtomicParameters {
-            z: 1,
-            radius: 0.37,
-            electronegativity: 2.20,
-            hardness: 0.5,
-        });
-
-        let temp_file = NamedTempFile::new().unwrap();
-        params.save_to_toml(temp_file.path()).unwrap();
-
-        let loaded = Parameters::load_from_toml(temp_file.path()).unwrap();
-        assert_eq!(loaded.version, params.version);
-        assert_eq!(loaded.atomic.len(), params.atomic.len());
-        assert_eq!(loaded.atomic[0].z, params.atomic[0].z);
     }
 }

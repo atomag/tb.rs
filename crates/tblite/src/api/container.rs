@@ -22,7 +22,7 @@ impl VpContainer {
             version: 1,
             core: Context::new(),
         };
-        container.core.warn("external field container initialized");
+        let _ = container.core.warn("external field container initialized");
         container
     }
 
@@ -30,7 +30,8 @@ impl VpContainer {
     pub fn push_field(&mut self, field: ElectricField) {
         self.electric_fields.push(field);
         self.version += 1;
-        self.core
+        let _ = self
+            .core
             .warn(format!("added electric field #{}", self.version));
     }
 

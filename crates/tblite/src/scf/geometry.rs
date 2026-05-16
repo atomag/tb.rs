@@ -222,6 +222,13 @@ pub(crate) fn build_scf_geometry_cache(
     };
     let (integrals, h0_matrix) =
         hamiltonian.build_integrals_and_hamiltonian_fused(structure, basis, shell_selfenergy)?;
+    debug_print_h0_integrals_if_requested(
+        &integrals,
+        &h0_matrix,
+        basis.nao(),
+        cn,
+        shell_selfenergy,
+    );
     integrals.debug_sparse_summary_if_requested("prepared");
     let sparse_kernel_cache = SparseIntegralKernelCache::from_integrals(&integrals);
     let mulliken_projection_cache =
@@ -232,6 +239,93 @@ pub(crate) fn build_scf_geometry_cache(
         mulliken_projection_cache,
         h0_matrix,
     })
+}
+
+fn debug_print_h0_integrals_if_requested(
+    integrals: &HamiltonianIntegrals,
+    h0_matrix: &ndarray::Array2<f64>,
+    nao: usize,
+    cn: Option<&[f64]>,
+    shell_selfenergy: Option<&[f64]>,
+) {
+    if std::env::var_os("CTB_DEBUG_H0INTS").is_none() {
+        return;
+    }
+
+    let dipole = integrals.materialize_dipole_dense(nao);
+    let quadrupole = integrals.materialize_quadrupole_dense(nao);
+    let overlap_norm = integrals
+        .overlap
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
+    let dipole_norm = dipole
+        .iter()
+        .flat_map(|matrix| matrix.iter())
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
+    let quadrupole_norm = quadrupole
+        .iter()
+        .flat_map(|matrix| matrix.iter())
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
+    let h0_norm = h0_matrix
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
+
+    eprintln!(
+        "DBG_H0INTS_NORMS {:24.12e} {:24.12e} {:24.12e} {:24.12e}",
+        overlap_norm, dipole_norm, quadrupole_norm, h0_norm
+    );
+
+    if nao >= 1 {
+        eprintln!(
+            "DBG_H0INTS_11 {:24.12e} {:24.12e} {:24.12e} {:24.12e}",
+            integrals.overlap[[0, 0]],
+            dipole[0][[0, 0]],
+            quadrupole[0][[0, 0]],
+            h0_matrix[[0, 0]]
+        );
+    }
+    if nao >= 2 {
+        eprintln!(
+            "DBG_H0INTS_21 {:24.12e} {:24.12e} {:24.12e} {:24.12e}",
+            integrals.overlap[[1, 0]],
+            dipole[0][[1, 0]],
+            quadrupole[0][[1, 0]],
+            h0_matrix[[1, 0]]
+        );
+    }
+    if let Some(cn) = cn {
+        eprintln!("DBG_H0_CN {}", format_debug_slice(cn));
+    }
+    if let Some(shell_selfenergy) = shell_selfenergy {
+        eprintln!("DBG_H0_SELFENERGY {}", format_debug_slice(shell_selfenergy));
+    }
+    eprintln!(
+        "DBG_H0_DIAG {}",
+        format_debug_iter((0..nao).map(|idx| h0_matrix[[idx, idx]]))
+    );
+}
+
+fn format_debug_slice(values: &[f64]) -> String {
+    format_debug_iter(values.iter().copied())
+}
+
+fn format_debug_iter(values: impl IntoIterator<Item = f64>) -> String {
+    let mut out = String::new();
+    for (idx, value) in values.into_iter().enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        out.push_str(&format!("{value:24.16e}"));
+    }
+    out
 }
 
 pub(crate) fn compute_shell_selfenergy_from_cn(

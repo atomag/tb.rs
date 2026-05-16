@@ -8,6 +8,7 @@ pub mod density;
 pub mod fermi;
 pub mod guess;
 pub mod moment;
+pub mod mulliken;
 pub mod occupation;
 pub mod restart;
 pub mod spin;

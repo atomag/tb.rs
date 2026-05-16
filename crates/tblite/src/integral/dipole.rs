@@ -322,12 +322,14 @@ mod tests {
             nprim: 1,
             exponents: vec![0.9],
             coefficients: vec![1.0],
+            gamma: 0.0,
         };
         let cgto_j = Cgto {
             angular: 0,
             nprim: 1,
             exponents: vec![1.4],
             coefficients: vec![1.0],
+            gamma: 0.0,
         };
 
         let vec = [0.8, -0.3, 0.25];
@@ -351,12 +353,14 @@ mod tests {
             nprim: 1,
             exponents: vec![ai],
             coefficients: vec![1.0],
+            gamma: 0.0,
         };
         let cgto_j = Cgto {
             angular: 0,
             nprim: 1,
             exponents: vec![1.1],
             coefficients: vec![1.0],
+            gamma: 0.0,
         };
 
         let x0 = 0.6;

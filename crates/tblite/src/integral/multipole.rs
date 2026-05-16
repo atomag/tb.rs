@@ -828,12 +828,14 @@ mod tests {
             nprim: 2,
             exponents: vec![0.7, 0.25],
             coefficients: vec![1.0, 0.8],
+            gamma: 0.0,
         };
         let cgto_j = Cgto {
             angular: 1,
             nprim: 2,
             exponents: vec![1.2, 0.45],
             coefficients: vec![0.9, 1.1],
+            gamma: 0.0,
         };
         let vec = [0.8, -0.35, 0.15];
         let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];

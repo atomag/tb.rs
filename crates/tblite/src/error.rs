@@ -57,6 +57,17 @@ pub enum Error {
     /// MCTC library error
     #[error("MCTC error: {0}")]
     Mctc(#[from] mctc::Error),
+
+    /// General error message
+    #[error("{0}")]
+    Message(String),
+}
+
+impl Error {
+    /// Create a new error with a message
+    pub fn new(msg: String) -> Self {
+        Error::Message(msg)
+    }
 }
 
 /// Warning type for non-fatal issues

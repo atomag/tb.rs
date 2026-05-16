@@ -450,6 +450,71 @@ mod tests {
     }
 
     #[test]
+    fn test_prepared_solver_ignores_dirty_lower_triangle() {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None).unwrap();
+        let target_electrons = reference_electron_count(&h0, &basis, &structure);
+        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+        let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
+
+        let overlap = &geometry.integrals.overlap;
+        let fock = build_fock_matrix(
+            &h0,
+            &geometry.h0_matrix,
+            &wfn,
+            overlap,
+            &structure,
+            &basis,
+            &geometry.integrals,
+        )
+        .unwrap();
+
+        let mut clean_solver = GeneralizedEigenSolver::new(overlap.nrows()).unwrap();
+        clean_solver.prepare_overlap(overlap).unwrap();
+        let mut clean = fock.clone();
+        let mut clean_vals = Array1::zeros(fock.nrows());
+        clean_solver
+            .solve_values_into_prepared_in_place(&mut clean, overlap, &mut clean_vals)
+            .unwrap();
+
+        let mut dirty = fock.clone();
+        for col in 0..dirty.ncols() {
+            for row in (col + 1)..dirty.nrows() {
+                dirty[[row, col]] = 10_000.0 + 17.0 * row as f64 + 29.0 * col as f64;
+            }
+        }
+        let mut dirty_solver = GeneralizedEigenSolver::new(overlap.nrows()).unwrap();
+        dirty_solver.prepare_overlap(overlap).unwrap();
+        let mut dirty_vals = Array1::zeros(fock.nrows());
+        dirty_solver
+            .solve_values_into_prepared_in_place(&mut dirty, overlap, &mut dirty_vals)
+            .unwrap();
+
+        let eval_diff = clean_vals
+            .iter()
+            .zip(dirty_vals.iter())
+            .map(|(lhs, rhs)| (lhs - rhs).abs())
+            .fold(0.0_f64, f64::max);
+        let vec_diff = (&clean.mapv(f64::abs) - &dirty.mapv(f64::abs))
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, f64::max);
+
+        assert!(
+            eval_diff < 1.0e-8,
+            "dirty lower triangle changed prepared eigenvalues: {eval_diff:e}"
+        );
+        assert!(
+            vec_diff < 1.0e-6,
+            "dirty lower triangle changed prepared eigenvectors: {vec_diff:e}"
+        );
+    }
+
+    #[test]
     fn test_cecl3_iter8_saved_pair_matches_reference_for_both_rust_solvers() {
         let fixture_path = solver_fixture_path();
         let fixture: CeCl3SolverFixture = serde_json::from_str(

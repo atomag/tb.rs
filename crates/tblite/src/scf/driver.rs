@@ -26,7 +26,7 @@ use crate::scf::info::ScfInfo;
 use crate::scf::mixed_state::{
     active_mixer_info, mixer_diff_from_wfn, mixer_dimension, mixer_get_into_wfn, mixer_set_from_wfn,
 };
-use crate::scf::mixer::{BroydenMixer, LinearMixer, Mixer, PulayMixer};
+use crate::scf::mixer::{BroydenMixer, KerkerMixer, LinearMixer, Mixer, PulayMixer};
 use crate::scf::runtime::{
     PreparedGfn2ScfRuntime, PreparedSinglepointScfState, RestartWavefunctionGuard,
     ScfGeometryCache, ScfScratch, ScfTimingSummary,
@@ -201,6 +201,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             max_vectors,
             damping,
         } => Box::new(PulayMixer::new(mixer_dim, *max_vectors, *damping)),
+        MixerSettings::Kerker { alpha, k0 } => Box::new(KerkerMixer::new(mixer_dim, *alpha, *k0)),
     };
 
     let initial_wfn = if let Some(restart_wfn) = settings.restart_wfn.take() {
@@ -260,8 +261,16 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     for iter in 0..settings.convergence.max_iter {
         let iter_started = timing.as_ref().map(|_| Instant::now());
         if iter > 0 {
+            let mixer_next_started = timing.as_ref().map(|_| Instant::now());
             mixer.next()?;
+            if let (Some(stats), Some(started)) = (timing.as_mut(), mixer_next_started) {
+                stats.mixer_next_time += started.elapsed();
+            }
+            let mixer_get_started = timing.as_ref().map(|_| Instant::now());
             mixer_get_into_wfn(&*mixer, &mut wfn, basis, nat, mixer_info);
+            if let (Some(stats), Some(started)) = (timing.as_mut(), mixer_get_started) {
+                stats.mixer_get_time += started.elapsed();
+            }
         }
 
         if let Some(ref mut multipole) = scratch.multipole {
@@ -346,7 +355,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             debug_print_fock_if_requested(iter + 1, fock);
         }
 
+        let mixer_set_started = timing.as_ref().map(|_| Instant::now());
         mixer_set_from_wfn(&mut *mixer, &wfn, basis, nat, mixer_info);
+        if let (Some(stats), Some(started)) = (timing.as_mut(), mixer_set_started) {
+            stats.mixer_set_time += started.elapsed();
+        }
 
         let debug_projectors_requested = std::env::var("CTB_DEBUG_PROJECTOR").is_ok();
         let mut reduced_debug_solutions: Vec<Option<ReducedDebugSolution>> =
@@ -381,8 +394,12 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             }
         }
 
+        let occupation_started = timing.as_ref().map(|_| Instant::now());
         if settings.temperature > 0.0 {
             apply_fermi_occupation(&mut wfn, settings.temperature);
+        }
+        if let (Some(stats), Some(started)) = (timing.as_mut(), occupation_started) {
+            stats.occupation_time += started.elapsed();
         }
 
         let density_started = timing.as_ref().map(|_| Instant::now());
@@ -402,6 +419,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             stats.mulliken_refresh_time += started.elapsed();
         }
 
+        let energy_started = timing.as_ref().map(|_| Instant::now());
         let energy = {
             let dcache_mut = dcache.as_deref_mut();
             let icache_mut = icache.as_deref_mut();
@@ -427,6 +445,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 multipole,
             )?
         };
+        if let (Some(stats), Some(started)) = (timing.as_mut(), energy_started) {
+            stats.energy_time += started.elapsed();
+        }
 
         let delta_e = (energy - energy_prev).abs();
 
@@ -439,8 +460,12 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             "pre_mix",
         );
 
+        let mixer_diff_started = timing.as_ref().map(|_| Instant::now());
         mixer_diff_from_wfn(&mut *mixer, &wfn, basis, nat, mixer_info);
         let delta_p = mixer.get_error();
+        if let (Some(stats), Some(started)) = (timing.as_mut(), mixer_diff_started) {
+            stats.mixer_diff_time += started.elapsed();
+        }
         let label = format!("iter-{}-post-mix", iter + 1);
         debug_print_atomic_multipoles_if_requested(
             &wfn,

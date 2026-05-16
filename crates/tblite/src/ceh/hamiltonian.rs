@@ -528,7 +528,7 @@ pub fn get_hamiltonian(
 /// Get CGTO for a specific shell and element type
 ///
 /// Helper function to access the CGTO from the basis set structure
-fn get_cgto(basis: &BasisSet, isp: usize, ish: usize) -> Result<Cgto> {
+pub fn get_cgto(basis: &BasisSet, isp: usize, ish: usize) -> Result<Cgto> {
     // In the basis set, cgtos are stored as [mshell * ntyp] vector
     // where index = ish * ntyp + isp
     let ntyp = basis.nsh_id.len();

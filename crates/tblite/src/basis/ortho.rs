@@ -99,6 +99,7 @@ mod tests {
             nprim: 1,
             exponents: vec![1.0],
             coefficients: vec![1.0],
+            gamma: 0.0,
         };
         normalize(&mut cgtoi);
 
@@ -107,6 +108,7 @@ mod tests {
             nprim: 1,
             exponents: vec![0.5],
             coefficients: vec![1.0],
+            gamma: 0.0,
         };
         normalize(&mut cgtoj);
 
@@ -135,6 +137,7 @@ mod tests {
             nprim: 1,
             exponents: vec![1.0],
             coefficients: vec![1.0],
+            gamma: 0.0,
         };
 
         let mut cgtoj = Cgto {
@@ -142,6 +145,7 @@ mod tests {
             nprim: 1,
             exponents: vec![1.0],
             coefficients: vec![1.0],
+            gamma: 0.0,
         };
 
         let original = cgtoj.clone();
@@ -161,6 +165,7 @@ mod tests {
             nprim: 1,
             exponents: vec![1.0],
             coefficients: vec![1.0],
+            gamma: 0.0,
         };
 
         let overlap = overlap_cgto(&cgto, &cgto);
@@ -176,6 +181,7 @@ mod tests {
             nprim: 1,
             exponents: vec![1.0],
             coefficients: vec![1.0],
+            gamma: 0.0,
         };
         normalize(&mut cgtoi);
 
@@ -184,6 +190,7 @@ mod tests {
             nprim: 1,
             exponents: vec![0.5],
             coefficients: vec![1.0],
+            gamma: 0.0,
         };
 
         normalize(&mut cgtoj);
@@ -208,6 +215,7 @@ mod tests {
             nprim: 2,
             exponents: vec![1.0, 0.5],
             coefficients: vec![0.6, 0.4],
+            gamma: 0.0,
         };
         normalize(&mut cgtoi);
 
@@ -216,6 +224,7 @@ mod tests {
             nprim: 2,
             exponents: vec![1.2, 0.4],
             coefficients: vec![0.55, 0.45],
+            gamma: 0.0,
         };
         normalize(&mut cgtoj);
 

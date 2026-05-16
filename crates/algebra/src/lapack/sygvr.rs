@@ -5,13 +5,15 @@ use ndarray::{s, Array1, Array2};
 
 use super::{
     copy_symmetric_from_upper_into, reduce_generalized_to_standard_in_place,
-    solve_left_triangular_in_place,
+    trsm_blocked::{solve_left_upper_nonunit_packed_in_place_with_scratch, TrsmBlockedScratch},
 };
 
 pub(crate) struct SygvrSolver {
     n: usize,
     hmat: Option<Array2<Real>>,
     bmat: Array2<Real>,
+    bmat_diag_inv: Vec<Real>,
+    trsm_scratch: TrsmBlockedScratch,
     overlap_prepared: bool,
 }
 
@@ -27,6 +29,8 @@ impl SygvrSolver {
             n: 0,
             hmat: None,
             bmat: Array2::zeros((0, 0)),
+            bmat_diag_inv: Vec::new(),
+            trsm_scratch: TrsmBlockedScratch::new(),
             overlap_prepared: false,
         };
         solver.ensure_capacity(n);
@@ -44,6 +48,15 @@ impl SygvrSolver {
         self.ensure_capacity(n);
         copy_symmetric_from_upper_into(overlap, &mut self.bmat);
         super::cholesky_upper_in_place(&mut self.bmat)?;
+        for i in 0..n {
+            let diag = self.bmat[[i, i]];
+            if diag == 0.0 {
+                return Err(Error::Numerical(
+                    "generalized_eigenvalue: singular triangular overlap factor".to_string(),
+                ));
+            }
+            self.bmat_diag_inv[i] = 1.0 / diag;
+        }
         self.overlap_prepared = true;
         Ok(())
     }
@@ -72,7 +85,12 @@ impl SygvrSolver {
         self.ensure_capacity(n);
 
         self.prepare_overlap(overlap)?;
-        let (hmat_slot, bmat) = (&mut self.hmat, &self.bmat);
+        let (hmat_slot, bmat, bmat_diag_inv, trsm_scratch) = (
+            &mut self.hmat,
+            &self.bmat,
+            &self.bmat_diag_inv,
+            &mut self.trsm_scratch,
+        );
         if hmat_slot.as_ref().map(Array2::dim) != Some((n, n)) {
             *hmat_slot = Some(Array2::zeros((n, n)));
         }
@@ -80,7 +98,15 @@ impl SygvrSolver {
             .as_mut()
             .expect("hamiltonian scratch must be initialized");
         copy_symmetric_from_upper_into(hamiltonian, hmat);
-        Self::write_solution_from_hamiltonian(hmat, n, bmat, eigenvalues_out, eigenvectors_out)
+        Self::write_solution_from_hamiltonian(
+            hmat,
+            n,
+            bmat,
+            bmat_diag_inv,
+            trsm_scratch,
+            eigenvalues_out,
+            eigenvectors_out,
+        )
     }
 
     pub(crate) fn solve_into_prepared_in_place(
@@ -109,10 +135,14 @@ impl SygvrSolver {
 
         let n = hamiltonian.nrows();
         let bmat = &self.bmat;
+        let bmat_diag_inv = &self.bmat_diag_inv;
+        let trsm_scratch = &mut self.trsm_scratch;
         Self::write_solution_from_hamiltonian(
             hamiltonian,
             n,
             bmat,
+            bmat_diag_inv,
+            trsm_scratch,
             eigenvalues_out,
             eigenvectors_out,
         )
@@ -143,7 +173,16 @@ impl SygvrSolver {
 
         let n = hamiltonian.nrows();
         let bmat = &self.bmat;
-        Self::write_values_into_hamiltonian(hamiltonian, n, bmat, eigenvalues_out)
+        let bmat_diag_inv = &self.bmat_diag_inv;
+        let trsm_scratch = &mut self.trsm_scratch;
+        Self::write_values_into_hamiltonian(
+            hamiltonian,
+            n,
+            bmat,
+            bmat_diag_inv,
+            trsm_scratch,
+            eigenvalues_out,
+        )
     }
 
     fn ensure_capacity(&mut self, n: usize) {
@@ -151,6 +190,9 @@ impl SygvrSolver {
         self.n = n;
         if self.bmat.dim() != (n, n) {
             self.bmat = Array2::zeros((n, n));
+        }
+        if self.bmat_diag_inv.len() != n {
+            self.bmat_diag_inv.resize(n, 0.0);
         }
         if self.hmat.as_ref().map(Array2::dim) != Some((n, n)) {
             self.hmat = None;
@@ -164,11 +206,14 @@ impl SygvrSolver {
         hamiltonian: &mut Array2<Real>,
         n: usize,
         bmat: &Array2<Real>,
+        bmat_diag_inv: &[Real],
+        trsm_scratch: &mut TrsmBlockedScratch,
         eigenvalues_out: &mut Array1<Real>,
         eigenvectors_out: &mut Array2<Real>,
     ) -> Result<()> {
         let handoff_started = Instant::now();
-        let solved = Self::solve_hamiltonian_in_place(hamiltonian, bmat)?;
+        let solved =
+            Self::solve_hamiltonian_in_place(hamiltonian, bmat, bmat_diag_inv, trsm_scratch)?;
         let SolveResult {
             m,
             eigenvalues,
@@ -229,10 +274,13 @@ impl SygvrSolver {
         hamiltonian: &mut Array2<Real>,
         n: usize,
         bmat: &Array2<Real>,
+        bmat_diag_inv: &[Real],
+        trsm_scratch: &mut TrsmBlockedScratch,
         eigenvalues_out: &mut Array1<Real>,
     ) -> Result<()> {
         let handoff_started = Instant::now();
-        let solved = Self::solve_hamiltonian_in_place(hamiltonian, bmat)?;
+        let solved =
+            Self::solve_hamiltonian_in_place(hamiltonian, bmat, bmat_diag_inv, trsm_scratch)?;
         let SolveResult {
             m,
             eigenvalues,
@@ -291,6 +339,8 @@ impl SygvrSolver {
     fn solve_hamiltonian_in_place(
         hamiltonian: &mut Array2<Real>,
         bmat: &Array2<Real>,
+        bmat_diag_inv: &[Real],
+        trsm_scratch: &mut TrsmBlockedScratch,
     ) -> Result<SolveResult> {
         let debug_timing = std::env::var("CTB_DEBUG_EIGEN_TIMING").is_ok();
         let reduce_started = Instant::now();
@@ -322,11 +372,12 @@ impl SygvrSolver {
         }
 
         let backtransform_started = Instant::now();
-        solve_left_triangular_in_place(
-            bmat,
+        solve_left_upper_nonunit_packed_in_place_with_scratch(
+            bmat.view(),
             solved.eigenvectors.slice_mut(s![.., ..solved.m]),
-            true,
             false,
+            Some(bmat_diag_inv),
+            trsm_scratch,
         )?;
         let backtransform_ms = 1.0e3 * backtransform_started.elapsed().as_secs_f64();
         if debug_timing {

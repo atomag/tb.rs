@@ -3,6 +3,10 @@
 //! This module provides the generic list/cache helpers plus the calculator-owned
 //! interaction lifecycle used by the xTB runtime.
 
+mod cache;
+mod interaction;
+mod list;
+
 use std::iter::IntoIterator;
 
 use mctc::env::Real;
@@ -15,121 +19,10 @@ use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
 
-/// Restart data cache for interaction containers
-#[derive(Debug, Default)]
-pub struct ContainerCache {
-    /// Label identifying this contribution
-    pub label: Option<String>,
-    /// Actual restart data (opaque)
-    pub raw: Option<Box<dyn std::any::Any>>,
-}
-
-impl Clone for ContainerCache {
-    fn clone(&self) -> Self {
-        Self {
-            label: self.label.clone(),
-            raw: None, // We can't clone dyn Any, so reset to None
-        }
-    }
-}
-
-impl ContainerCache {
-    /// Create a new empty container cache
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-/// Aggregated result metadata exposed by calculator-owned interactions.
-#[derive(Debug, Clone, Default)]
-pub struct InteractionResults {
-    pub label: Option<String>,
-    pub energy: Option<Real>,
-    pub solvation_model: Option<String>,
-    pub solvation_energy: Option<Real>,
-    pub solvation_energy_elec: Option<Real>,
-    pub solvation_energy_cds: Option<Real>,
-    pub solvation_energy_cm5: Option<Real>,
-    pub solvation_energy_shift: Option<Real>,
-}
-
-/// Child-cache payload stored inside a top-level interaction cache.
-#[derive(Debug, Clone, Default)]
-pub struct InteractionCacheList {
-    pub list: Vec<ContainerCache>,
-}
-
-/// Calculator-owned interaction contract mirroring the upstream container
-/// lifecycle used inside xTB.
-pub trait InteractionType {
-    fn label(&self) -> &'static str {
-        "interaction"
-    }
-
-    fn variable_info(&self) -> PotentialInfo {
-        PotentialInfo::default()
-    }
-
-    fn update(&self, _structure: &Structure, _cache: &mut ContainerCache) -> Result<()> {
-        Ok(())
-    }
-
-    fn get_engrad_nonsc(
-        &self,
-        _ctx: &Context,
-        _structure: &Structure,
-        _cache: &mut ContainerCache,
-        _gradient: Option<&mut Array2<Real>>,
-        _sigma: Option<&mut Array2<Real>>,
-    ) -> Result<Real> {
-        Ok(0.0)
-    }
-
-    fn get_energy(
-        &self,
-        _ctx: &Context,
-        _structure: &Structure,
-        _cache: &mut ContainerCache,
-        _wavefunction: &Wavefunction,
-    ) -> Result<Real> {
-        Ok(0.0)
-    }
-
-    fn get_potential(
-        &self,
-        _ctx: &Context,
-        _structure: &Structure,
-        _cache: &mut ContainerCache,
-        _wavefunction: &Wavefunction,
-        _potential: &mut ScfPotentialScratch,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    fn get_gradient(
-        &self,
-        _ctx: &Context,
-        _structure: &Structure,
-        _cache: &mut ContainerCache,
-        _wavefunction: &Wavefunction,
-        _gradient: &mut Array2<Real>,
-        _sigma: &mut Array2<Real>,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    fn get_results(
-        &self,
-        _ctx: &Context,
-        _structure: &Structure,
-        _cache: &mut ContainerCache,
-        _wavefunction: &Wavefunction,
-    ) -> Result<InteractionResults> {
-        let mut results = InteractionResults::default();
-        results.label = Some(self.label().to_string());
-        Ok(results)
-    }
-}
+// Re-export from submodules
+pub use cache::{ContainerCache, InteractionCacheList, InteractionResults};
+pub use interaction::InteractionType;
+pub use list::{ContainerList, ContainerNode};
 
 /// Container type for storing interaction data
 #[derive(Debug, Clone)]
@@ -231,6 +124,7 @@ impl<T> From<Container<T>> for Vec<T> {
     }
 }
 
+/// List of interaction containers (alias for Container<Box<dyn InteractionType>>)
 pub type InteractionList = Container<Box<dyn InteractionType>>;
 
 impl InteractionList {
@@ -498,6 +392,7 @@ mod tests {
         let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
         let wavefunction = Wavefunction::new(&basis, &structure).unwrap();
         let ctx = Context::default();
+
         let mut interactions = InteractionList::new();
         interactions.push(Box::new(DummyInteraction {
             label: "a",

@@ -22,6 +22,8 @@ pub struct Cgto {
     pub exponents: Vec<Real>,
     /// Contraction coefficients
     pub coefficients: Vec<Real>,
+    /// Shell polynomial coefficient (gamma) for CEH Hamiltonian
+    pub gamma: Real,
 }
 
 impl Default for Cgto {
@@ -31,6 +33,7 @@ impl Default for Cgto {
             nprim: 0,
             exponents: Vec::new(),
             coefficients: Vec::new(),
+            gamma: 0.0,
         }
     }
 }
@@ -278,6 +281,7 @@ impl BasisSet {
                     nprim,
                     exponents,
                     coefficients,
+                    gamma: 0.0,
                 };
 
                 if l > maxl {
@@ -634,6 +638,7 @@ mod tests {
             nprim: 3,
             exponents: vec![1.0, 0.5, 0.2],
             coefficients: vec![0.1, 0.5, 0.4],
+            gamma: 0.0,
         };
         cgto.normalize();
         assert_eq!(cgto.coefficients.len(), 3);

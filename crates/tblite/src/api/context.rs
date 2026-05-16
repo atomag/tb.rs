@@ -30,7 +30,9 @@ impl Default for VpContext {
 impl VpContext {
     fn set_error(&mut self, message: impl Into<String>) {
         self.last_error = Some(message.into());
-        self.core.warn(self.last_error.clone().unwrap_or_default());
+        self.core
+            .warn(self.last_error.clone().unwrap_or_default())
+            .ok();
     }
 }
 

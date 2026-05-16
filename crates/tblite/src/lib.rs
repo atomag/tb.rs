@@ -46,6 +46,9 @@ pub mod classical;
 pub mod solvation;
 pub mod spin;
 
+// Data constants
+pub mod data;
+
 // Additional utilities
 pub mod adjlist;
 pub mod api;
@@ -54,12 +57,13 @@ pub mod container;
 pub mod cutoff;
 pub mod external;
 pub mod fit;
+pub mod io;
 pub mod lapack;
 pub mod mesh;
 pub mod optimize;
 pub mod output;
 pub mod param;
-pub mod post_process;
+pub mod post_processing;
 pub mod wignerseitz;
 
 // Public API

@@ -42,6 +42,12 @@ def parse_args() -> argparse.Namespace:
         help="Optional fixture basenames under tests/parity_systems/ (default: all .xyz/.poscar).",
     )
     parser.add_argument(
+        "--extra-inputs",
+        nargs="*",
+        default=[],
+        help="Additional structure files to run outside tests/parity_systems/.",
+    )
+    parser.add_argument(
         "--repeats",
         type=int,
         default=DEFAULT_REPEATS,
@@ -227,12 +233,30 @@ def max_abs_delta(lhs: list[float], rhs: list[float]) -> float:
     return max(abs(a - b) for a, b in zip(lhs, rhs))
 
 
-def discover_cases(selected: list[str]) -> list[Path]:
+def discover_cases(selected: list[str], extra_inputs: list[str]) -> list[Path]:
     if selected:
-        return [FIXTURE_DIR / case for case in selected]
-    return sorted(
-        path for path in FIXTURE_DIR.iterdir() if path.is_file() and path.suffix.lower() in {".xyz", ".poscar"}
-    )
+        cases = [FIXTURE_DIR / case for case in selected]
+    else:
+        cases = sorted(
+            path
+            for path in FIXTURE_DIR.iterdir()
+            if path.is_file() and path.suffix.lower() in {".xyz", ".poscar"}
+        )
+    cases.extend(Path(path) if Path(path).is_absolute() else ROOT_DIR / path for path in extra_inputs)
+    return cases
+
+
+def display_label(path: Path) -> str:
+    if path.parent == FIXTURE_DIR:
+        return path.name
+    try:
+        return path.relative_to(ROOT_DIR).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def config_label(path: Path) -> str:
+    return path.name
 
 
 def fmt_float(value: float | None, digits: int = 6) -> str:
@@ -257,7 +281,7 @@ def main() -> int:
     fortran_bin = ensure_fortran_binary(build_dir, rebuild=args.rebuild_fortran)
     ensure_rust_binary()
     time_flags = detect_time_flags()
-    cases = discover_cases(args.cases)
+    cases = discover_cases(args.cases, args.extra_inputs)
 
     rows: list[str] = []
     notes: list[str] = []
@@ -266,7 +290,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="parity-matrix-") as tmp:
         tmp_dir = Path(tmp)
         for case in cases:
-            label = case.name
+            label = display_label(case)
             if not case.is_file():
                 had_failures = True
                 rows.append(
@@ -275,8 +299,8 @@ def main() -> int:
                 notes.append(f"- `{label}` fixture not found: `{case}`")
                 continue
 
-            rust_case_args = parity_properties_rust_args_for(label)
-            fortran_case_args = fortran_args_for(label)
+            rust_case_args = parity_properties_rust_args_for(config_label(case))
+            fortran_case_args = fortran_args_for(config_label(case))
 
             rust_results: list[dict[str, object]] = []
             rust_times: list[float] = []
@@ -284,7 +308,7 @@ def main() -> int:
             rust_failed = False
             rust_failure = ""
             for rep in range(args.repeats):
-                rust_out = tmp_dir / f"{label}.rust.{rep}.txt"
+                rust_out = tmp_dir / f"{case.name}.rust.{rep}.txt"
                 rust_cmd = [
                     str(RUST_BIN),
                     str(case),
@@ -313,9 +337,9 @@ def main() -> int:
             fortran_failed = False
             fortran_failure = ""
             for rep in range(args.repeats):
-                fortran_json = tmp_dir / f"{label}.fortran.{rep}.json"
-                fortran_grad = tmp_dir / f"{label}.fortran.{rep}.grad"
-                fortran_log = tmp_dir / f"{label}.fortran.{rep}.log"
+                fortran_json = tmp_dir / f"{case.name}.fortran.{rep}.json"
+                fortran_grad = tmp_dir / f"{case.name}.fortran.{rep}.grad"
+                fortran_log = tmp_dir / f"{case.name}.fortran.{rep}.log"
                 fortran_cmd = [
                     str(fortran_bin),
                     "run",
@@ -438,6 +462,7 @@ def main() -> int:
         f"- Time tool: `{('/usr/bin/time ' + ' '.join(time_flags)) if time_flags else 'wait4 ru_maxrss fallback'}`",
         "- Threads: `OMP_NUM_THREADS=1` on both sides",
         "- Scope: production `parity_properties` path vs Fortran `tblite run` on all parity fixtures",
+        f"- Extra inputs: `{len(args.extra_inputs)}`",
         "- Case charge/spin overrides are sourced from `scripts/parity_case_args.py`",
         "",
         "| Fixture | ΔE (Ha) | max|ΔF| | max|Δσ| | |ΔE|/atom | max|ΔF|/atom | max|Δσ|/atom | Rust Converged | Rust Iterations | Rust Time s (med) | Fortran Time s (med) | Rust RSS MiB (med) | Fortran RSS MiB (med) | Time Ratio R/F | RSS Ratio R/F | Status |",

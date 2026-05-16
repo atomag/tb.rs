@@ -3,6 +3,7 @@
 //! Provides formatted output for results and energy components printing.
 
 use std::fmt;
+
 /// Energy components structure
 #[derive(Debug, Clone, Default)]
 pub struct EnergyComponents {

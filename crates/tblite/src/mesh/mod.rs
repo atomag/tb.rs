@@ -113,13 +113,13 @@ impl PeriodicMesh {
         let mut reciprocal = Array2::zeros((3, 3));
         reciprocal
             .slice_mut(s![0, ..])
-            .assign(&(2.0 * std::f64::consts::PI / volume * bxc));
+            .assign(&(2.0 * std::f64::consts::PI / volume * &bxc));
         reciprocal
             .slice_mut(s![1, ..])
-            .assign(&(2.0 * std::f64::consts::PI / volume * cxa));
+            .assign(&(2.0 * std::f64::consts::PI / volume * &cxa));
         reciprocal
             .slice_mut(s![2, ..])
-            .assign(&(2.0 * std::f64::consts::PI / volume * axb));
+            .assign(&(2.0 * std::f64::consts::PI / volume * &axb));
 
         reciprocal
     }

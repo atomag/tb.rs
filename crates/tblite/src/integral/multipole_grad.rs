@@ -321,7 +321,6 @@ impl MultipoleGradH0Workspace {
         self.stmp[ij]
     }
 
-    #[cfg(test)]
     #[inline]
     pub(crate) fn dstmp_at_ij(&self, dir: usize, ij: usize) -> Real {
         self.dstmp[dir * self.n_ao_pair + ij]
@@ -986,6 +985,7 @@ mod tests {
             nprim: 1,
             exponents: vec![1.0],
             coefficients: vec![1.0],
+            gamma: 0.0,
         };
 
         // p orbital
@@ -994,6 +994,7 @@ mod tests {
             nprim: 1,
             exponents: vec![1.0],
             coefficients: vec![1.0],
+            gamma: 0.0,
         };
 
         (cgto_s, cgto_p)
@@ -1005,6 +1006,7 @@ mod tests {
             nprim: 1,
             exponents: vec![0.8],
             coefficients: vec![1.0],
+            gamma: 0.0,
         }
     }
 

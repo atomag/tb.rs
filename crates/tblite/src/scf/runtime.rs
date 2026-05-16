@@ -290,8 +290,14 @@ pub(crate) struct ScfTimingSummary {
     pub(crate) scc_potential_time: Duration,
     pub(crate) eigensolver_prepare_time: Duration,
     pub(crate) eigensolver_time: Duration,
+    pub(crate) occupation_time: Duration,
     pub(crate) density_build_time: Duration,
     pub(crate) mulliken_refresh_time: Duration,
+    pub(crate) energy_time: Duration,
+    pub(crate) mixer_next_time: Duration,
+    pub(crate) mixer_get_time: Duration,
+    pub(crate) mixer_set_time: Duration,
+    pub(crate) mixer_diff_time: Duration,
     pub(crate) dipole_diagnostics_time: Duration,
     pub(crate) fock_calls: usize,
     pub(crate) solver_calls: usize,
@@ -340,8 +346,14 @@ impl ScfTimingSummary {
             0.0
         };
         let per_iter = iterations.max(1) as f64;
+        let occupation_avg_ms = 1_000.0 * self.occupation_time.as_secs_f64() / per_iter;
         let density_avg_ms = 1_000.0 * self.density_build_time.as_secs_f64() / per_iter;
         let mulliken_avg_ms = 1_000.0 * self.mulliken_refresh_time.as_secs_f64() / per_iter;
+        let energy_avg_ms = 1_000.0 * self.energy_time.as_secs_f64() / per_iter;
+        let mixer_next_avg_ms = 1_000.0 * self.mixer_next_time.as_secs_f64() / per_iter;
+        let mixer_get_avg_ms = 1_000.0 * self.mixer_get_time.as_secs_f64() / per_iter;
+        let mixer_set_avg_ms = 1_000.0 * self.mixer_set_time.as_secs_f64() / per_iter;
+        let mixer_diff_avg_ms = 1_000.0 * self.mixer_diff_time.as_secs_f64() / per_iter;
         let dipole_avg_ms = 1_000.0 * self.dipole_diagnostics_time.as_secs_f64() / per_iter;
         let solver_prepare_ms = 1_000.0 * self.eigensolver_prepare_time.as_secs_f64();
 
@@ -384,6 +396,12 @@ impl ScfTimingSummary {
             Self::pct(self.eigensolver_time, self.scf_loop_time)
         );
         eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=occupation total_ms={:.3} avg_ms={:.3} pct={:.2}",
+            1_000.0 * self.occupation_time.as_secs_f64(),
+            occupation_avg_ms,
+            Self::pct(self.occupation_time, self.scf_loop_time)
+        );
+        eprintln!(
             "DBG_SCF_TIMING_BUCKET name=density_build total_ms={:.3} avg_ms={:.3} pct={:.2}",
             1_000.0 * self.density_build_time.as_secs_f64(),
             density_avg_ms,
@@ -394,6 +412,36 @@ impl ScfTimingSummary {
             1_000.0 * self.mulliken_refresh_time.as_secs_f64(),
             mulliken_avg_ms,
             Self::pct(self.mulliken_refresh_time, self.scf_loop_time)
+        );
+        eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=energy total_ms={:.3} avg_ms={:.3} pct={:.2}",
+            1_000.0 * self.energy_time.as_secs_f64(),
+            energy_avg_ms,
+            Self::pct(self.energy_time, self.scf_loop_time)
+        );
+        eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=mixer.next total_ms={:.3} avg_ms={:.3} pct={:.2}",
+            1_000.0 * self.mixer_next_time.as_secs_f64(),
+            mixer_next_avg_ms,
+            Self::pct(self.mixer_next_time, self.scf_loop_time)
+        );
+        eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=mixer.get total_ms={:.3} avg_ms={:.3} pct={:.2}",
+            1_000.0 * self.mixer_get_time.as_secs_f64(),
+            mixer_get_avg_ms,
+            Self::pct(self.mixer_get_time, self.scf_loop_time)
+        );
+        eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=mixer.set total_ms={:.3} avg_ms={:.3} pct={:.2}",
+            1_000.0 * self.mixer_set_time.as_secs_f64(),
+            mixer_set_avg_ms,
+            Self::pct(self.mixer_set_time, self.scf_loop_time)
+        );
+        eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=mixer.diff total_ms={:.3} avg_ms={:.3} pct={:.2}",
+            1_000.0 * self.mixer_diff_time.as_secs_f64(),
+            mixer_diff_avg_ms,
+            Self::pct(self.mixer_diff_time, self.scf_loop_time)
         );
         eprintln!(
             "DBG_SCF_TIMING_BUCKET name=dipole_diagnostics total_ms={:.3} avg_ms={:.3} pct={:.2}",

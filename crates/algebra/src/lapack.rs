@@ -2,12 +2,27 @@
 
 #[cfg(all(target_os = "macos", feature = "accelerate-eigensolver"))]
 pub(crate) mod accelerate;
+mod dlacpy;
+mod dlae2;
+mod dlaev2;
+mod dlamch;
+mod dlanst;
+mod dlarrc;
+mod dlascl;
+mod dlaset;
 mod dlasrt;
+mod dlasv2;
+mod dsygst;
+mod partial_eigen;
 mod support;
 mod sygvd;
 mod sygvr;
+mod trsm_blocked;
 
 use crate::{Error, Real, Result};
+use dsygst::dsygst_itype1_upper_in_place;
+#[cfg(feature = "faer-eigensolver")]
+use faer::{Mat, Side};
 use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, ArrayViewMut2, Data};
 use std::cell::RefCell;
@@ -203,23 +218,87 @@ pub fn getrs(
         }
     }
 
-    let matrix = match trans.trim().to_ascii_lowercase().as_str() {
-        "n" => to_matrix(matrix),
-        "t" => to_matrix(matrix).transpose(),
+    let n = matrix.nrows();
+    let nrhs = rhs.ncols();
+    let mut solution = rhs.to_owned();
+
+    match trans.trim().to_ascii_lowercase().as_str() {
+        "n" => {
+            for k in 0..n {
+                let piv = pivot[k] - 1;
+                if piv != k {
+                    for col in 0..nrhs {
+                        solution.swap((k, col), (piv, col));
+                    }
+                }
+            }
+
+            for row in 0..n {
+                for col in 0..nrhs {
+                    let mut value = solution[[row, col]];
+                    for k in 0..row {
+                        value -= matrix[[row, k]] * solution[[k, col]];
+                    }
+                    solution[[row, col]] = value;
+                }
+            }
+
+            for row in (0..n).rev() {
+                let diag = matrix[[row, row]];
+                if diag == 0.0 {
+                    return Err(Error::Numerical("getrs: singular U factor".to_string()));
+                }
+                for col in 0..nrhs {
+                    let mut value = solution[[row, col]];
+                    for k in (row + 1)..n {
+                        value -= matrix[[row, k]] * solution[[k, col]];
+                    }
+                    solution[[row, col]] = value / diag;
+                }
+            }
+        }
+        "t" => {
+            for row in 0..n {
+                let diag = matrix[[row, row]];
+                if diag == 0.0 {
+                    return Err(Error::Numerical("getrs: singular U factor".to_string()));
+                }
+                for col in 0..nrhs {
+                    let mut value = solution[[row, col]];
+                    for k in 0..row {
+                        value -= matrix[[k, row]] * solution[[k, col]];
+                    }
+                    solution[[row, col]] = value / diag;
+                }
+            }
+
+            for row in (0..n).rev() {
+                for col in 0..nrhs {
+                    let mut value = solution[[row, col]];
+                    for k in (row + 1)..n {
+                        value -= matrix[[k, row]] * solution[[k, col]];
+                    }
+                    solution[[row, col]] = value;
+                }
+            }
+
+            for k in (0..n).rev() {
+                let piv = pivot[k] - 1;
+                if piv != k {
+                    for col in 0..nrhs {
+                        solution.swap((k, col), (piv, col));
+                    }
+                }
+            }
+        }
         _ => {
             return Err(Error::InvalidInput(
                 "getrs: trans must be 'N' or 'T'".to_string(),
             ))
         }
-    };
+    }
 
-    let rhs = to_matrix(rhs);
-    let solution = matrix
-        .lu()
-        .solve(&rhs)
-        .ok_or_else(|| Error::Numerical("getrs: solve failed".to_string()))?;
-
-    Ok(to_array2(solution))
+    Ok(solution)
 }
 
 /// Solve `A x = b` for `x`.
@@ -342,6 +421,54 @@ pub(crate) fn symmetric_eigenpairs_upper_pure_rust(
     tridiagonal_ql_in_place(&mut eigenvectors, &mut eigenvalues, &mut offdiag)?;
 
     let eigenvalues = Array1::from_vec(eigenvalues);
+    for value in eigenvalues.iter() {
+        if !value.is_finite() {
+            return Err(Error::Numerical(
+                "symmetric_eigenpairs_upper: non-finite eigenvalue encountered".to_string(),
+            ));
+        }
+    }
+    for value in eigenvectors.iter() {
+        if !value.is_finite() {
+            return Err(Error::Numerical(
+                "symmetric_eigenpairs_upper: non-finite eigenvector encountered".to_string(),
+            ));
+        }
+    }
+
+    Ok((eigenvalues, eigenvectors))
+}
+
+#[cfg(feature = "faer-eigensolver")]
+fn symmetric_eigenpairs_upper_faer(matrix: &Array2<Real>) -> Result<(Array1<Real>, Array2<Real>)> {
+    if matrix.nrows() != matrix.ncols() {
+        return Err(Error::InvalidInput(
+            "symmetric_eigenpairs_upper: matrix must be square".to_string(),
+        ));
+    }
+
+    let n = matrix.nrows();
+    if n == 0 {
+        return Ok((Array1::zeros(0), Array2::zeros((0, 0))));
+    }
+
+    // Preserve the existing API contract: only the upper triangle is significant.
+    let mut dense = Mat::<Real>::zeros(n, n);
+    for j in 0..n {
+        for i in 0..=j {
+            let value = matrix[[i, j]];
+            dense[(i, j)] = value;
+            dense[(j, i)] = value;
+        }
+    }
+
+    let decomposition = dense
+        .self_adjoint_eigen(Side::Upper)
+        .map_err(|err| Error::Numerical(format!("symmetric_eigenpairs_upper_faer: {err:?}")))?;
+    let eigenvalues = Array1::from_iter(decomposition.S().column_vector().iter().copied());
+    let eigenvectors_faer = decomposition.U();
+    let eigenvectors = Array2::from_shape_fn((n, n), |(i, j)| eigenvectors_faer[(i, j)]);
+
     for value in eigenvalues.iter() {
         if !value.is_finite() {
             return Err(Error::Numerical(
@@ -590,6 +717,11 @@ fn tridiagonal_ql_in_place(
 pub(crate) fn symmetric_eigenpairs_upper(
     matrix: &Array2<Real>,
 ) -> Result<(Array1<Real>, Array2<Real>)> {
+    #[cfg(feature = "faer-eigensolver")]
+    {
+        return symmetric_eigenpairs_upper_faer(matrix);
+    }
+
     #[cfg(all(target_os = "macos", feature = "accelerate-eigensolver"))]
     {
         return accelerate::symmetric_eigenpairs_upper_accelerate(matrix);
@@ -597,6 +729,25 @@ pub(crate) fn symmetric_eigenpairs_upper(
 
     #[allow(unreachable_code)]
     symmetric_eigenpairs_upper_pure_rust(matrix)
+}
+
+/// Compute the lowest `k` eigenpairs of a symmetric matrix.
+///
+/// This uses tridiagonal reduction + bisection + inverse iteration,
+/// which is numerically stable for computing a subset of eigenpairs.
+///
+/// # Arguments
+/// * `matrix` - Symmetric matrix (only upper triangle is used)
+/// * `k` - Number of lowest eigenpairs to compute
+///
+/// # Returns
+/// * `eigenvalues` - Lowest k eigenvalues in ascending order
+/// * `eigenvectors` - Corresponding eigenvectors as columns
+pub fn symmetric_eigenpairs_upper_partial(
+    matrix: &Array2<Real>,
+    k: usize,
+) -> Result<(Array1<Real>, Array2<Real>)> {
+    partial_eigen::symmetric_partial_eigenpairs_upper(matrix, k)
 }
 
 pub(crate) fn copy_symmetric_from_upper_into(source: &Array2<Real>, target: &mut Array2<Real>) {
@@ -746,6 +897,7 @@ pub(crate) fn solve_left_triangular(
     Ok(out)
 }
 
+#[allow(dead_code)]
 pub(crate) fn solve_left_triangular_in_place(
     triangular: &Array2<Real>,
     mut rhs: ArrayViewMut2<'_, Real>,
@@ -848,6 +1000,7 @@ pub(crate) fn solve_left_upper_triangular(
     solve_left_triangular(upper, rhs, true, transposed)
 }
 
+#[allow(dead_code)]
 pub(crate) fn solve_right_upper_triangular_in_place(
     mut rhs: ArrayViewMut2<'_, Real>,
     upper: &Array2<Real>,
@@ -925,13 +1078,7 @@ pub(crate) fn reduce_generalized_to_standard_in_place(
     hamiltonian: &mut Array2<Real>,
     overlap_cholesky_upper: &Array2<Real>,
 ) -> Result<()> {
-    solve_right_upper_triangular_in_place(hamiltonian.view_mut(), overlap_cholesky_upper, false)?;
-    solve_left_triangular_in_place(overlap_cholesky_upper, hamiltonian.view_mut(), true, true)?;
-    for col in 0..hamiltonian.ncols() {
-        for row in (col + 1)..hamiltonian.nrows() {
-            hamiltonian[[row, col]] = hamiltonian[[col, row]];
-        }
-    }
+    dsygst_itype1_upper_in_place(hamiltonian, overlap_cholesky_upper)?;
     Ok(())
 }
 
@@ -1107,8 +1254,11 @@ pub fn generalized_eigenvalues(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::lapack::dsygst::{
+        dsygs2_itype1_upper_in_place, dsygst_itype1_upper_in_place, DSYGST_BLOCK_SIZE,
+    };
     use ndarray::array;
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
@@ -1165,7 +1315,7 @@ mod tests {
         }
     }
 
-    fn count_allocations<F, R>(f: F) -> (usize, R)
+    pub(crate) fn count_allocations<F, R>(f: F) -> (usize, R)
     where
         F: FnOnce() -> R,
     {
@@ -1233,9 +1383,14 @@ mod tests {
         assert_eq!(pivots, vec![2, 2]);
 
         let b = array![[10.0], [12.0]];
-        let x = getrs(&a, &b, &Array1::from(pivots.clone()), "N").unwrap();
+        let x = getrs(&factors, &b, &Array1::from(pivots.clone()), "N").unwrap();
         assert!((x[[0, 0]] - 1.0).abs() < 1e-12);
         assert!((x[[1, 0]] - 2.0).abs() < 1e-12);
+
+        let bt = array![[16.0], [9.0]];
+        let xt = getrs(&factors, &bt, &Array1::from(pivots.clone()), "T").unwrap();
+        assert!((xt[[0, 0]] - 1.0).abs() < 1e-12);
+        assert!((xt[[1, 0]] - 2.0).abs() < 1e-12);
 
         let inv = getri(&a, &Array1::from(pivots)).unwrap();
         let identity = a.dot(&inv);
@@ -1359,9 +1514,33 @@ mod tests {
         let expected = reduce_generalized_to_standard(&h, &s).unwrap();
         reduce_generalized_to_standard_in_place(&mut h, &s).unwrap();
 
-        for i in 0..h.nrows() {
-            for j in 0..h.ncols() {
-                assert!((h[[i, j]] - expected[[i, j]]).abs() < 1e-12);
+        for col in 0..h.ncols() {
+            for row in 0..=col {
+                assert!((h[[row, col]] - expected[[row, col]]).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn test_reduce_generalized_to_standard_in_place_leaves_lower_triangle_unspecified() {
+        let mut h = array![[1.2, 0.3, -0.2], [99.0, 2.1, 0.4], [77.0, 66.0, 1.8]];
+        let mut s = array![[1.5, 0.2, -0.1], [-11.0, 1.1, 0.15], [-22.0, -33.0, 1.4]];
+        cholesky_upper_in_place(&mut s).unwrap();
+        let expected = reduce_generalized_to_standard(
+            &array![[1.2, 0.3, -0.2], [0.3, 2.1, 0.4], [-0.2, 0.4, 1.8]],
+            &s,
+        )
+        .unwrap();
+        reduce_generalized_to_standard_in_place(&mut h, &s).unwrap();
+
+        for col in 0..h.ncols() {
+            for row in 0..=col {
+                assert!(
+                    (h[[row, col]] - expected[[row, col]]).abs() < 1e-12,
+                    "upper-triangle mismatch at ({row},{col}): {} vs {}",
+                    h[[row, col]],
+                    expected[[row, col]]
+                );
             }
         }
     }
@@ -1380,6 +1559,105 @@ mod tests {
             allocations, 0,
             "reduce_generalized_to_standard_in_place should not allocate a dense temporary"
         );
+    }
+
+    #[test]
+    fn test_dsygs2_itype1_upper_in_place_matches_reference_formula() {
+        let n = 12usize;
+        let mut h = Array2::zeros((n, n));
+        let mut s = Array2::zeros((n, n));
+
+        for i in 0..n {
+            for j in i..n {
+                let hval = if i == j {
+                    4.0 + 0.17 * i as Real
+                } else {
+                    (((i + 2) * (j + 3)) as Real).sin() * 0.05
+                        + (((i + j + 1) as Real) * 0.09).cos() * 0.03
+                };
+                let sval = if i == j {
+                    1.4 + 0.06 * i as Real
+                } else {
+                    (((i + 4) * (j + 1)) as Real).cos() * 0.008
+                };
+                h[[i, j]] = hval;
+                h[[j, i]] = hval;
+                s[[i, j]] = sval;
+                s[[j, i]] = sval;
+            }
+        }
+
+        cholesky_upper_in_place(&mut s).unwrap();
+        let expected = reduce_generalized_to_standard(&h, &s).unwrap();
+        dsygs2_itype1_upper_in_place(&mut h, &s).unwrap();
+        for col in 0..h.ncols() {
+            for row in (col + 1)..h.nrows() {
+                h[[row, col]] = h[[col, row]];
+            }
+        }
+
+        for i in 0..n {
+            for j in 0..n {
+                assert!(
+                    (h[[i, j]] - expected[[i, j]]).abs() < 1.0e-10,
+                    "dsygs2 mismatch at ({i},{j}): {} vs {}",
+                    h[[i, j]],
+                    expected[[i, j]]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_dsygst_itype1_upper_in_place_matches_reference_across_block_boundaries() {
+        for &n in &[
+            DSYGST_BLOCK_SIZE,
+            DSYGST_BLOCK_SIZE + 1,
+            2 * DSYGST_BLOCK_SIZE,
+        ] {
+            let mut h = Array2::zeros((n, n));
+            let mut s = Array2::zeros((n, n));
+
+            for i in 0..n {
+                for j in i..n {
+                    let hval = if i == j {
+                        6.0 + 0.11 * i as Real
+                    } else {
+                        (((i + 1) * (j + 5)) as Real).sin() * 0.03
+                            + (((i + j + 7) as Real) * 0.07).cos() * 0.02
+                    };
+                    let sval = if i == j {
+                        1.2 + 0.03 * i as Real
+                    } else {
+                        (((i + 6) * (j + 2)) as Real).cos() * 0.005
+                    };
+                    h[[i, j]] = hval;
+                    h[[j, i]] = hval;
+                    s[[i, j]] = sval;
+                    s[[j, i]] = sval;
+                }
+            }
+
+            cholesky_upper_in_place(&mut s).unwrap();
+            let expected = reduce_generalized_to_standard(&h, &s).unwrap();
+            dsygst_itype1_upper_in_place(&mut h, &s).unwrap();
+            for col in 0..h.ncols() {
+                for row in (col + 1)..h.nrows() {
+                    h[[row, col]] = h[[col, row]];
+                }
+            }
+
+            for i in 0..n {
+                for j in 0..n {
+                    assert!(
+                        (h[[i, j]] - expected[[i, j]]).abs() < 1.0e-10,
+                        "dsygst n={n} mismatch at ({i},{j}): {} vs {}",
+                        h[[i, j]],
+                        expected[[i, j]]
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1442,6 +1720,28 @@ mod tests {
             rel_residual < 1.0e-8,
             "standard eigensolver residual too large: {rel_residual:.3e}"
         );
+    }
+
+    #[cfg(feature = "faer-eigensolver")]
+    #[test]
+    fn test_symmetric_eigenpairs_upper_faer_matches_pure_rust_and_uses_upper_triangle() {
+        let dirty = array![[4.0, 0.3, -0.4], [99.0, 1.7, 0.2], [42.0, -11.0, 2.6]];
+        let clean = array![[4.0, 0.3, -0.4], [0.3, 1.7, 0.2], [-0.4, 0.2, 2.6]];
+
+        let (vals_dirty, vecs_dirty) = symmetric_eigenpairs_upper_faer(&dirty).unwrap();
+        let (vals_clean, vecs_clean) = symmetric_eigenpairs_upper_faer(&clean).unwrap();
+        let (vals_ref, vecs_ref) = symmetric_eigenpairs_upper_pure_rust(&clean).unwrap();
+
+        for i in 0..vals_ref.len() {
+            assert!((vals_dirty[i] - vals_clean[i]).abs() < 1.0e-12);
+            assert!((vals_dirty[i] - vals_ref[i]).abs() < 1.0e-10);
+        }
+        for i in 0..vecs_ref.nrows() {
+            for j in 0..vecs_ref.ncols() {
+                assert!((vecs_dirty[[i, j]].abs() - vecs_clean[[i, j]].abs()).abs() < 1.0e-10);
+                assert!((vecs_dirty[[i, j]].abs() - vecs_ref[[i, j]].abs()).abs() < 1.0e-8);
+            }
+        }
     }
 
     #[test]

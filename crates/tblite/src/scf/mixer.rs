@@ -104,8 +104,9 @@ pub struct BroydenMixer {
     omega: Array1<f64>,
     q_in: Array1<f64>,
     // Workspace for linear solve (avoid allocations in update())
-    beta_workspace: Array2<f64>,
+    beta_workspace: Vec<f64>,
     c_workspace: Array1<f64>,
+    pivot_workspace: Vec<usize>,
 }
 
 impl BroydenMixer {
@@ -124,9 +125,107 @@ impl BroydenMixer {
             qlast_in: Array1::zeros(dim),
             omega: Array1::zeros(memory),
             q_in: Array1::zeros(dim),
-            beta_workspace: Array2::zeros((memory, memory)),
+            beta_workspace: vec![0.0; memory * memory],
             c_workspace: Array1::zeros(memory),
+            pivot_workspace: (1..=memory).collect(),
         }
+    }
+
+    #[inline]
+    fn beta_index(n: usize, row: usize, col: usize) -> usize {
+        row * n + col
+    }
+
+    fn swap_beta_rows(&mut self, n: usize, lhs: usize, rhs: usize) {
+        debug_assert!(lhs < rhs);
+        let lhs_start = lhs * n;
+        let rhs_start = rhs * n;
+        let (before_rhs, rhs_and_after) = self.beta_workspace.split_at_mut(rhs_start);
+        let lhs_row = &mut before_rhs[lhs_start..lhs_start + n];
+        let rhs_row = &mut rhs_and_after[..n];
+        lhs_row.swap_with_slice(rhs_row);
+    }
+
+    fn factor_beta_workspace(&mut self, n: usize) -> Result<()> {
+        for (idx, pivot) in self.pivot_workspace.iter_mut().take(n).enumerate() {
+            *pivot = idx + 1;
+        }
+
+        for k in 0..n {
+            let mut pivot = k;
+            let mut max_abs = self.beta_workspace[k * n + k].abs();
+            for (row, row_slice) in self.beta_workspace[..n * n]
+                .chunks_exact(n)
+                .enumerate()
+                .skip(k + 1)
+            {
+                let value = row_slice[k].abs();
+                if value > max_abs {
+                    max_abs = value;
+                    pivot = row;
+                }
+            }
+            if max_abs == 0.0 {
+                return Err(crate::error::Error::Numerical(
+                    "Broyden mixer beta matrix is singular".to_string(),
+                ));
+            }
+
+            if pivot != k {
+                self.swap_beta_rows(n, k, pivot);
+                self.pivot_workspace[k] = pivot + 1;
+            }
+
+            let diag = self.beta_workspace[k * n + k];
+            let pivot_row_start = k * n;
+            for row in (k + 1)..n {
+                let row_start = row * n;
+                let (before_row, row_and_after) = self.beta_workspace.split_at_mut(row_start);
+                let pivot_row = &before_row[pivot_row_start..pivot_row_start + n];
+                let row_slice = &mut row_and_after[..n];
+                row_slice[k] /= diag;
+                let lik = row_slice[k];
+                for col in (k + 1)..n {
+                    row_slice[col] -= lik * pivot_row[col];
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn solve_beta_transposed_in_place(&mut self, n: usize) -> Result<()> {
+        self.factor_beta_workspace(n)?;
+
+        for row in 0..n {
+            let diag = self.beta_workspace[Self::beta_index(n, row, row)];
+            if diag == 0.0 {
+                return Err(crate::error::Error::Numerical(
+                    "Broyden mixer beta U factor is singular".to_string(),
+                ));
+            }
+            let mut value = self.c_workspace[row];
+            for k in 0..row {
+                value -= self.beta_workspace[Self::beta_index(n, k, row)] * self.c_workspace[k];
+            }
+            self.c_workspace[row] = value / diag;
+        }
+
+        for row in (0..n).rev() {
+            let mut value = self.c_workspace[row];
+            for k in (row + 1)..n {
+                value -= self.beta_workspace[Self::beta_index(n, k, row)] * self.c_workspace[k];
+            }
+            self.c_workspace[row] = value;
+        }
+
+        for k in (0..n).rev() {
+            let pivot = self.pivot_workspace[k] - 1;
+            if pivot != k {
+                self.c_workspace.swap(k, pivot);
+            }
+        }
+
+        Ok(())
     }
 
     fn update(&mut self) -> Result<()> {
@@ -171,11 +270,9 @@ impl BroydenMixer {
             self.df[[idx, slot]] = inv * delta_df[idx];
         }
 
-        // Use workspace arrays (pre-allocated) instead of allocating each iteration
-        let mut beta = self.beta_workspace.slice_mut(s![..hist_len, ..hist_len]);
-        let mut c = self.c_workspace.slice_mut(s![..hist_len]);
-        beta.fill(0.0);
-        c.fill(0.0);
+        let beta_len = hist_len * hist_len;
+        self.beta_workspace[..beta_len].fill(0.0);
+        self.c_workspace.slice_mut(s![..hist_len]).fill(0.0);
 
         for j in start..=itn {
             let i = (j - 1) % self.memory;
@@ -184,25 +281,21 @@ impl BroydenMixer {
             let a_is = df_i.dot(&df_slot);
             self.a[[i, slot]] = a_is;
             self.a[[slot, i]] = a_is;
-            c[i] = self.omega[i] * df_i.dot(&self.dq);
+            self.c_workspace[i] = self.omega[i] * df_i.dot(&self.dq);
         }
 
         for j in start..=itn {
             let i = (j - 1) % self.memory;
             let row_limit = (slot + 1).min(hist_len);
             for row in 0..row_limit {
-                beta[[row, i]] = self.omega[row] * self.omega[i] * self.a[[row, i]];
+                let beta_idx = Self::beta_index(hist_len, row, i);
+                self.beta_workspace[beta_idx] = self.omega[row] * self.omega[i] * self.a[[row, i]];
             }
-            beta[[i, i]] += OMEGA0 * OMEGA0;
+            let diag_idx = Self::beta_index(hist_len, i, i);
+            self.beta_workspace[diag_idx] += OMEGA0 * OMEGA0;
         }
 
-        // Need to drop mutable borrows before calling solve_linear
-        drop(beta);
-        drop(c);
-        let gamma = lapack::solve_linear(
-            &self.beta_workspace.slice(s![..hist_len, ..hist_len]),
-            &self.c_workspace.slice(s![..hist_len]),
-        )?;
+        self.solve_beta_transposed_in_place(hist_len)?;
 
         let q_before = self.q_in.clone();
         let qlast = self.qlast_in.clone();
@@ -217,7 +310,7 @@ impl BroydenMixer {
         self.q_in = &q_before + &(self.damp * &self.dq);
         for j in start..=itn {
             let i = (j - 1) % self.memory;
-            let coeff = self.omega[i] * gamma[i];
+            let coeff = self.omega[i] * self.c_workspace[i];
             for idx in 0..self.ndim {
                 self.q_in[idx] -= coeff * self.u[[idx, i]];
             }
@@ -280,6 +373,9 @@ impl Mixer for BroydenMixer {
         self.q_in.fill(0.0);
         self.beta_workspace.fill(0.0);
         self.c_workspace.fill(0.0);
+        for (idx, pivot) in self.pivot_workspace.iter_mut().enumerate() {
+            *pivot = idx + 1;
+        }
     }
 }
 
@@ -502,6 +598,210 @@ impl Mixer for LinearMixer {
     }
 }
 
+/// Kerker damping mixer with k0 parameter for charge screening.
+///
+/// Uses Kerker damping: dq_mixed = dq / (1 + (|k0| * |dq|)^2)
+/// This suppresses large charge fluctuations which are often unphysical.
+///
+/// Reference: Kerker, G. K.; Roothaan, C. C. J. Phys. Rev. 1959, 114, 687.
+pub struct KerkerMixer {
+    alpha: f64,
+    k0: f64,
+    mixed: Array1<f64>,
+    current_input: Array1<f64>,
+    latest_error: Array1<f64>,
+}
+
+impl KerkerMixer {
+    pub fn new(dim: usize, alpha: f64, k0: f64) -> Self {
+        Self {
+            alpha,
+            k0,
+            mixed: Array1::zeros(dim),
+            current_input: Array1::zeros(dim),
+            latest_error: Array1::zeros(dim),
+        }
+    }
+}
+
+impl Mixer for KerkerMixer {
+    fn next(&mut self) -> Result<()> {
+        let dq_norm_sq = self.latest_error.dot(&self.latest_error);
+        let kerker_factor = 1.0 / (1.0 + (self.k0 * dq_norm_sq.sqrt()).powi(2));
+        let effective_alpha = self.alpha * kerker_factor;
+        self.mixed = &self.current_input + &(effective_alpha * &self.latest_error);
+        Ok(())
+    }
+
+    fn set(&mut self, vector: &Array1<f64>) {
+        debug_assert_eq!(vector.len(), self.current_input.len());
+        self.current_input.assign(vector);
+    }
+
+    fn diff(&mut self, vector: &Array1<f64>) {
+        debug_assert_eq!(vector.len(), self.current_input.len());
+        self.latest_error = vector - &self.current_input;
+    }
+
+    fn get(&self) -> Array1<f64> {
+        self.mixed.clone()
+    }
+
+    fn write_into(&self, out: &mut Array1<f64>) {
+        debug_assert_eq!(out.len(), self.mixed.len());
+        out.assign(&self.mixed);
+    }
+
+    fn set_segment(&mut self, offset: usize, values: &[f64]) {
+        assign_segment(&mut self.current_input, offset, values);
+    }
+
+    fn diff_segment(&mut self, offset: usize, values: &[f64]) {
+        diff_segment(&mut self.latest_error, &self.current_input, offset, values);
+    }
+
+    fn write_segment(&self, offset: usize, out: &mut [f64]) {
+        write_segment(&self.mixed, offset, out);
+    }
+
+    fn get_error(&self) -> f64 {
+        rms_norm(&self.latest_error)
+    }
+
+    fn reset(&mut self) {
+        self.mixed.fill(0.0);
+        self.current_input.fill(0.0);
+        self.latest_error.fill(0.0);
+    }
+}
+
+/// Enum wrapper for all mixer types, providing a unified interface.
+pub enum MixerEnum {
+    Damp(LinearMixer),
+    Broyden(BroydenMixer),
+    DIIS(PulayMixer),
+    Kerker(KerkerMixer),
+}
+
+impl MixerEnum {
+    pub fn new_damp(dim: usize, alpha: f64) -> Self {
+        MixerEnum::Damp(LinearMixer::new(dim, alpha))
+    }
+
+    pub fn new_broyden(dim: usize, memory: usize, damping: f64) -> Self {
+        MixerEnum::Broyden(BroydenMixer::new(dim, memory, damping))
+    }
+
+    pub fn new_diis(dim: usize, max_vectors: usize, damping: f64) -> Self {
+        MixerEnum::DIIS(PulayMixer::new(dim, max_vectors, damping))
+    }
+
+    pub fn new_kerker(dim: usize, alpha: f64, k0: f64) -> Self {
+        MixerEnum::Kerker(KerkerMixer::new(dim, alpha, k0))
+    }
+}
+
+impl Mixer for MixerEnum {
+    fn next(&mut self) -> Result<()> {
+        match self {
+            MixerEnum::Damp(m) => m.next(),
+            MixerEnum::Broyden(m) => m.next(),
+            MixerEnum::DIIS(m) => m.next(),
+            MixerEnum::Kerker(m) => m.next(),
+        }
+    }
+
+    fn set(&mut self, vector: &Array1<f64>) {
+        match self {
+            MixerEnum::Damp(m) => m.set(vector),
+            MixerEnum::Broyden(m) => m.set(vector),
+            MixerEnum::DIIS(m) => m.set(vector),
+            MixerEnum::Kerker(m) => m.set(vector),
+        }
+    }
+
+    fn diff(&mut self, vector: &Array1<f64>) {
+        match self {
+            MixerEnum::Damp(m) => m.diff(vector),
+            MixerEnum::Broyden(m) => m.diff(vector),
+            MixerEnum::DIIS(m) => m.diff(vector),
+            MixerEnum::Kerker(m) => m.diff(vector),
+        }
+    }
+
+    fn get(&self) -> Array1<f64> {
+        match self {
+            MixerEnum::Damp(m) => m.get(),
+            MixerEnum::Broyden(m) => m.get(),
+            MixerEnum::DIIS(m) => m.get(),
+            MixerEnum::Kerker(m) => m.get(),
+        }
+    }
+
+    fn write_into(&self, out: &mut Array1<f64>) {
+        match self {
+            MixerEnum::Damp(m) => m.write_into(out),
+            MixerEnum::Broyden(m) => m.write_into(out),
+            MixerEnum::DIIS(m) => m.write_into(out),
+            MixerEnum::Kerker(m) => m.write_into(out),
+        }
+    }
+
+    fn set_segment(&mut self, offset: usize, values: &[f64]) {
+        match self {
+            MixerEnum::Damp(m) => m.set_segment(offset, values),
+            MixerEnum::Broyden(m) => m.set_segment(offset, values),
+            MixerEnum::DIIS(m) => m.set_segment(offset, values),
+            MixerEnum::Kerker(m) => m.set_segment(offset, values),
+        }
+    }
+
+    fn diff_segment(&mut self, offset: usize, values: &[f64]) {
+        match self {
+            MixerEnum::Damp(m) => m.diff_segment(offset, values),
+            MixerEnum::Broyden(m) => m.diff_segment(offset, values),
+            MixerEnum::DIIS(m) => m.diff_segment(offset, values),
+            MixerEnum::Kerker(m) => m.diff_segment(offset, values),
+        }
+    }
+
+    fn write_segment(&self, offset: usize, out: &mut [f64]) {
+        match self {
+            MixerEnum::Damp(m) => m.write_segment(offset, out),
+            MixerEnum::Broyden(m) => m.write_segment(offset, out),
+            MixerEnum::DIIS(m) => m.write_segment(offset, out),
+            MixerEnum::Kerker(m) => m.write_segment(offset, out),
+        }
+    }
+
+    fn finalize_diff(&mut self) {
+        match self {
+            MixerEnum::Damp(m) => m.finalize_diff(),
+            MixerEnum::Broyden(m) => m.finalize_diff(),
+            MixerEnum::DIIS(m) => m.finalize_diff(),
+            MixerEnum::Kerker(m) => m.finalize_diff(),
+        }
+    }
+
+    fn get_error(&self) -> f64 {
+        match self {
+            MixerEnum::Damp(m) => m.get_error(),
+            MixerEnum::Broyden(m) => m.get_error(),
+            MixerEnum::DIIS(m) => m.get_error(),
+            MixerEnum::Kerker(m) => m.get_error(),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            MixerEnum::Damp(m) => m.reset(),
+            MixerEnum::Broyden(m) => m.reset(),
+            MixerEnum::DIIS(m) => m.reset(),
+            MixerEnum::Kerker(m) => m.reset(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,6 +822,62 @@ mod tests {
         assert!((mixed[0] - expected[0]).abs() < 1e-12);
         assert!((mixed[1] - expected[1]).abs() < 1e-12);
         assert!((mixer.get_error() - rms_norm(&(&q_out - &q_in))).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_broyden_history_solve_uses_fortran_transposed_getrs() {
+        let mut mixer = BroydenMixer::new(4, 3, 0.4);
+        let sequence = [
+            (
+                array![0.06911684, 0.16432363, 0.06608742, -0.26063145],
+                array![0.11438463, 0.18664236, 0.03923975, -0.23157554],
+            ),
+            (
+                array![0.07291448, 0.0588265, 0.00568445, 0.1093426],
+                array![0.03609177, 0.050681, -0.01842152, 0.13928491],
+            ),
+            (
+                array![0.00794442, -0.05849135, -0.15638169, -0.05143845],
+                array![0.00835153, -0.0722715, -0.0916785, -0.00110223],
+            ),
+            (
+                array![-0.5422325, -0.37780265, -0.03495442, -0.08443808],
+                array![-0.53155035, -0.36693655, 0.07093752, -0.14003912],
+            ),
+            (
+                array![-0.075521, 0.40855432, 0.1293406, 0.13261267],
+                array![-0.10122132, 0.32615056, 0.13771384, 0.13806338],
+            ),
+            (
+                array![-0.24547041, -0.13664533, -0.01440874, -0.18895032],
+                array![-0.25038391, -0.13187118, -0.01262942, -0.21426491],
+            ),
+        ];
+
+        for (idx, (input, output)) in sequence.iter().enumerate() {
+            if idx > 0 {
+                mixer.next().unwrap();
+            }
+            mixer.set(input);
+            mixer.diff(output);
+        }
+        mixer.next().unwrap();
+
+        let mixed = mixer.get();
+        let expected = array![
+            6.87523567266417672e2,
+            3.89672585935521283e2,
+            -1.73677826921287675e2,
+            9.47613822343099912e1,
+        ];
+        for idx in 0..expected.len() {
+            assert!(
+                (mixed[idx] - expected[idx]).abs() < 1.0e-9,
+                "mixed[{idx}] = {}, expected {}",
+                mixed[idx],
+                expected[idx]
+            );
+        }
     }
 
     #[test]

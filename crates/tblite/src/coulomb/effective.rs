@@ -1,6 +1,7 @@
 use nalgebra::{Point3, Vector3};
 use ndarray::{Array1, Array2, Array2 as Array2_nd};
 
+use crate::basis::BasisSet;
 use crate::coulomb::charge::ChargeCoulomb;
 use crate::coulomb::ewald::{CoulombTerm, EwaldSummation};
 use crate::coulomb::multipole::Multipole;
@@ -428,6 +429,148 @@ impl EffectiveCoulomb {
             }
         }
     }
+
+    /// Compute shell-resolved Coulomb potential: V_sh = A_sh * q_sh
+    ///
+    /// This builds the shell-resolved Coulomb matrix and multiplies by
+    /// shell-resolved charges to produce shell-resolved potentials.
+    /// For CEH, the shell-resolved matrix uses element-specific Hubbard
+    /// parameters with arithmetic averaging.
+    ///
+    /// Returns a vector of potentials indexed by shell [nsh].
+    pub fn compute_shell_resolved_potential(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_charges: &[Real],
+    ) -> Vec<Real> {
+        let nsh = basis.nsh;
+        let mut vsh = vec![0.0; nsh];
+
+        let gexp = self.charge.gexp;
+        let rcut = self.charge.rcut;
+
+        // Build shell-resolved Coulomb matrix and compute V_sh = A_sh * q_sh
+        // This follows get_amat_0d in effective.f90 but computes potential directly
+        let hubbard = match self.charge.hubbard {
+            Some(ref h) => h,
+            None => return vsh,
+        };
+
+        for iat in 0..structure.natoms {
+            let ii = basis.ish_at[iat];
+            let nsh_i = basis.nsh_at[iat];
+            let izp = self
+                .charge
+                .atom_types
+                .as_ref()
+                .map(|at| at[iat])
+                .unwrap_or(0);
+
+            for jat in 0..=iat {
+                if jat < iat {
+                    let jj = basis.ish_at[jat];
+                    let nsh_j = basis.nsh_at[jat];
+                    let jzp = self
+                        .charge
+                        .atom_types
+                        .as_ref()
+                        .map(|at| at[jat])
+                        .unwrap_or(0);
+
+                    let vec = structure.positions[jat] - structure.positions[iat];
+                    let r = vec.norm();
+
+                    if r < 1e-10 {
+                        continue;
+                    }
+
+                    if r > rcut {
+                        continue;
+                    }
+
+                    let r_g = r.powf(gexp);
+
+                    // Compute gamma for each shell pair
+                    for local_ish in 0..nsh_i {
+                        let ish = ii + local_ish;
+                        let _qi = shell_charges[ish];
+                        for local_jsh in 0..nsh_j {
+                            let jsh = jj + local_jsh;
+                            let qj = shell_charges[jsh];
+
+                            // Get averaged Hubbard parameter for this shell pair
+                            let gam =
+                                get_shell_pair_hubbard(hubbard, izp, jzp, local_ish, local_jsh);
+
+                            // Compute gamma using Mataga-Nishimoto formula
+                            let gamma = if (gexp - 1.0).abs() < 1e-10 {
+                                // Mataga-Nishimoto kernel (gexp=1.0)
+                                1.0 / (r + 1.0 / gam)
+                            } else {
+                                // General kernel
+                                1.0 / (r_g + gam.powf(-gexp)).powf(1.0 / gexp)
+                            };
+
+                            // V_sh += A_sh * q_sh (symmetric contribution)
+                            let contrib = gamma * qj;
+                            vsh[ish] += contrib;
+                            vsh[jsh] += contrib;
+                        }
+                    }
+                } else {
+                    // Same atom (iat == jat): on-site contributions
+                    // Off-diagonal on-site: gam * q_jsh for jsh != ish
+                    for local_ish in 0..nsh_i {
+                        let ish = ii + local_ish;
+                        let qi = shell_charges[ish];
+                        for local_jsh in 0..local_ish {
+                            let jsh = ii + local_jsh;
+                            let qj = shell_charges[jsh];
+
+                            let gam =
+                                get_shell_pair_hubbard(hubbard, izp, izp, local_ish, local_jsh);
+
+                            let contrib = gam * qj;
+                            vsh[ish] += contrib;
+                            vsh[jsh] += contrib;
+                        }
+                        // Diagonal on-site: gam * q_ish
+                        let gam = get_shell_pair_hubbard(hubbard, izp, izp, local_ish, local_ish);
+                        vsh[ish] += gam * qi;
+                    }
+                }
+            }
+        }
+
+        vsh
+    }
+}
+
+/// Get averaged Hubbard parameter for a shell pair
+///
+/// Uses arithmetic average of the two shell-specific Hubbard parameters.
+fn get_shell_pair_hubbard(
+    hubbard: &ndarray::Array4<Real>,
+    izp: usize,
+    jzp: usize,
+    local_ish: usize,
+    local_jsh: usize,
+) -> Real {
+    // Get individual shell Hubbard values
+    let mshell = hubbard.shape()[0];
+    let nzp = hubbard.shape()[2];
+
+    let local_ish = local_ish.min(mshell.saturating_sub(1));
+    let local_jsh = local_jsh.min(mshell.saturating_sub(1));
+    let izp = izp.min(nzp.saturating_sub(1));
+    let jzp = jzp.min(nzp.saturating_sub(1));
+
+    let gam_i = hubbard[[local_ish, local_ish, izp, izp]];
+    let gam_j = hubbard[[local_jsh, local_jsh, jzp, jzp]];
+
+    // Arithmetic average
+    0.5 * (gam_i + gam_j)
 }
 
 #[cfg(test)]

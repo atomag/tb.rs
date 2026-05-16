@@ -11,6 +11,7 @@ pub mod nuclear;
 pub mod overlap;
 pub mod quadrupole;
 pub(crate) mod recurrence;
+pub mod trafo;
 pub mod r#type;
 
 pub use dipole::{compute_dipole, DipoleIntegrals};

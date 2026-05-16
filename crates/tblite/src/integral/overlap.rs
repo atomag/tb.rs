@@ -1265,6 +1265,7 @@ mod tests {
                 nprim: 1,
                 exponents: vec![1.0],
                 coefficients: vec![1.0],
+                gamma: 0.0,
             },
         };
 

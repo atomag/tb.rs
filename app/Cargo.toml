@@ -24,6 +24,7 @@ clap = { version = "4.5", features = ["derive"] }
 [features]
 default = []
 accelerate-eigensolver = ["tblite/accelerate-eigensolver"]
+faer-eigensolver = ["tblite/faer-eigensolver"]
 
 [dev-dependencies]
 tempfile.workspace = true
