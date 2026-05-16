@@ -9,6 +9,7 @@ use std::path::Path;
 
 use crate::container::ContainerCache;
 use crate::disp::d4::{D4DebugState, D4Dispersion};
+use crate::disp::NoDispersion;
 use crate::error::{Error, Result};
 use crate::scf::{InitialGuess, ScfEigensolver};
 use crate::wavefunction::{get_molecular_dipole_moment, Wavefunction};
@@ -37,11 +38,23 @@ pub enum FixtureGuess {
     Eeq,
 }
 
+/// Dispersion setup used for fixture generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum FixtureDispersion {
+    Default,
+    None,
+    D4,
+    D4S,
+}
+
 /// Runtime options for fixture generation.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SinglepointFixtureRequest {
     pub method: FixtureMethod,
+    pub dispersion: FixtureDispersion,
     pub charge: i32,
     pub unpaired: usize,
     pub spin_polarized: bool,
@@ -58,6 +71,7 @@ impl Default for SinglepointFixtureRequest {
     fn default() -> Self {
         Self {
             method: FixtureMethod::Gfn2,
+            dispersion: FixtureDispersion::Default,
             charge: 0,
             unpaired: 0,
             spin_polarized: false,
@@ -211,7 +225,9 @@ pub fn write_singlepoint_legacy_key_values<W: Write>(
             .unwrap_or(AccuracySettings::default().max_iterations),
         energy_threshold: 1.0e-6 * request.accuracy.unwrap_or(1.0),
         density_threshold: 2.0e-5 * request.accuracy.unwrap_or(1.0),
-        integral_cutoff: request.accuracy.unwrap_or(AccuracySettings::default().integral_cutoff),
+        integral_cutoff: request
+            .accuracy
+            .unwrap_or(AccuracySettings::default().integral_cutoff),
         ..AccuracySettings::default()
     };
     let result = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;
@@ -265,7 +281,9 @@ pub fn generate_singlepoint_fixture(
             .unwrap_or(AccuracySettings::default().max_iterations),
         energy_threshold: 1.0e-6 * request.accuracy.unwrap_or(1.0),
         density_threshold: 2.0e-5 * request.accuracy.unwrap_or(1.0),
-        integral_cutoff: request.accuracy.unwrap_or(AccuracySettings::default().integral_cutoff),
+        integral_cutoff: request
+            .accuracy
+            .unwrap_or(AccuracySettings::default().integral_cutoff),
         ..AccuracySettings::default()
     };
     let result = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;
@@ -335,6 +353,26 @@ fn build_calculator(
         FixtureMethod::Gfn2 => XtbCalculator::new_gfn2(structure)?,
         FixtureMethod::Gfn1 => XtbCalculator::new_gfn1(structure)?,
         FixtureMethod::Ipea1 => XtbCalculator::new_ipea1(structure)?,
+    };
+    let calc = match request.dispersion {
+        FixtureDispersion::Default => calc,
+        FixtureDispersion::None => {
+            let mut calc = calc;
+            calc.dispersion = Box::new(NoDispersion::new());
+            calc
+        }
+        FixtureDispersion::D4 => {
+            let mut calc = calc;
+            calc.dispersion = Box::new(D4Dispersion::from_gfn2(structure));
+            calc
+        }
+        FixtureDispersion::D4S => {
+            let mut calc = calc;
+            calc.dispersion = Box::new(D4Dispersion::new_d4s_dispersion(
+                structure, 1.0, 2.7, 0.52, 5.0, 5.0,
+            ));
+            calc
+        }
     };
     let calc = if let Some(max_iter) = request.max_iterations {
         calc.with_max_iter(max_iter)
@@ -496,9 +534,20 @@ fn build_d4_state_fixture(
     request: &SinglepointFixtureRequest,
     wfn: &Wavefunction,
 ) -> Result<D4StateFixture> {
-    let d4 = match request.method {
-        FixtureMethod::Gfn2 => D4Dispersion::from_gfn2(structure),
-        FixtureMethod::Gfn1 | FixtureMethod::Ipea1 => D4Dispersion::from_gfn1(structure),
+    let d4 = match request.dispersion {
+        FixtureDispersion::Default => match request.method {
+            FixtureMethod::Gfn2 => D4Dispersion::from_gfn2(structure),
+            FixtureMethod::Gfn1 | FixtureMethod::Ipea1 => D4Dispersion::from_gfn1(structure),
+        },
+        FixtureDispersion::D4 => D4Dispersion::from_gfn2(structure),
+        FixtureDispersion::D4S => {
+            D4Dispersion::new_d4s_dispersion(structure, 1.0, 2.7, 0.52, 5.0, 5.0)
+        }
+        FixtureDispersion::None => {
+            return Err(Error::InvalidInput(
+                "cannot dump D4 state when dispersion is disabled".to_string(),
+            ));
+        }
     };
     let q = if let Some(values) = &request.d4_override_charges {
         if values.len() != structure.natoms {
