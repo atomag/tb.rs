@@ -30,7 +30,7 @@ This inventory tracks Fortran test files that matter for GFN2-xTB, D4, spin, ext
 | `ref/tblite/test/unit/test_xtb_external.f90` | `gfn1-efield`, `gfn2-efield`, `gfn1-dipole`, `gfn2-dipole`, `gfn1-empty`, `gfn2-empty` | External module exists, but upstream GFN2 external tests are not mirrored | `crates/tblite/tests/test_xtb_external.rs` | GFN2 cases not translated |
 | `ref/tblite/test/unit/test_solvation_born.f90` | GFN2 ALPB/GBSA energy, charged energy, gradient, potential, unsupported-solvent cases | Solvation local/integration tests and some checked-in fixtures exist | `crates/tblite/tests/test_solvation_born.rs` | GFN2 cases not fully translated |
 | `ref/tblite/test/unit/test_solvation_cds.f90` | GFN2 ALPB/GBSA neutral/charged energy, gradient, potential, unsupported-solvent cases | CDS local tests and partial parity fixtures exist | `crates/tblite/tests/test_solvation_cds.rs` | GFN2 cases not fully translated |
-| `ref/tblite/test/unit/test_solvation_shift.f90` | `solvation-shift-alpb-gfn2`, `solvation-shift-gbsa-gfn2` | Shift integration tests exist | `crates/tblite/tests/test_solvation_shift.rs` | GFN2 cases not mirrored |
+| `ref/tblite/test/unit/test_solvation_shift.f90` | `solvation-shift-alpb-gfn1`, `solvation-shift-alpb-gfn2`, `solvation-shift-gbsa-gfn1`, `solvation-shift-gbsa-gfn2`, `unsupported-solvent` | Same-name Rust integration mirror covers all upstream shift reference arrays and unsupported-solvent behavior | `crates/tblite/tests/test_solvation_shift.rs` | Translated |
 | `ref/tblite/test/unit/test_solvation_cpcm.f90` | `energy-mol`, `gradient-mol`, `potential-mol` | C-PCM checked-in fixture parity exists | `crates/tblite/tests/test_solvation_cpcm.rs` | Not mirrored 1:1 |
 
 ## Validation and CLI Gaps

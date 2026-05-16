@@ -14,6 +14,7 @@ tests/
 !crates/tblite/tests/
 crates/tblite/tests/*
 !crates/tblite/tests/test_dispersion.rs
+!crates/tblite/tests/test_solvation_*.rs
 tmp_*/
 
 # Python cache
