@@ -25,7 +25,7 @@ This inventory tracks Fortran test files that matter for GFN2-xTB, D4, spin, ext
 | `src/tblite/solvation/cpcm.f90`, `src/tblite/solvation/cpcm_dd.f90` | `crates/tblite/src/solvation/cpcm.rs`, `crates/tblite/src/solvation/cpcm_dd.rs` | Translated for C-PCM/ddCOSMO energy, potential, derivative helpers, Jacobi DIIS, spherical dump, gradients, interaction results, and atom-resolved energies |
 | `src/tblite/solvation/data.f90`, `src/tblite/solvation/data/{alpb,cds,shift}.f90` | `crates/tblite/src/solvation/data.rs`, `crates/tblite/src/solvation/data/{alpb,cds,shift}.rs` | Translated solvent schema, aliases, ALPB/GBSA/CDS/shift tables, and upstream data-module mirror checks |
 | `src/tblite/solvation/input.f90`, `src/tblite/solvation/type.f90`, `src/tblite/solvation/shift.f90`, `src/tblite/solvation/surface.f90` | `crates/tblite/src/solvation/input.rs`, `crates/tblite/src/solvation/type.rs`, `crates/tblite/src/solvation/shift.rs`, `crates/tblite/src/solvation/surface.rs` | Translated canonical solvation stack assembly, model type labels, shift states, and SASA surface integration |
-| `src/tblite/api/solvation.f90` | `crates/tblite/src/api/solvation.rs`, `crates/tblite/tests/test_api_solvation.rs` | Translated safe Rust API mirror for `new_cpcm_solvation_epsilon`, `new_gb_solvation_epsilon`, and `new_alpb_solvation_solvent` containers |
+| `src/tblite/api/solvation.f90` | `crates/tblite/src/api/solvation.rs`, `crates/tblite/tests/test_api_solvation.rs` | Translated safe Rust API mirror for `new_cpcm_solvation_epsilon`, `new_gb_solvation_epsilon`, and `new_alpb_solvation_solvent` containers, with API-vs-direct GFN2 ALPB+CDS runtime parity for energy, per-atom energy, gradient, virial, and solvation metadata |
 
 ## Unit Test Translation Gaps
 
@@ -62,7 +62,7 @@ The same-name upstream solvation unit mirrors have been run directly:
 - `cargo test -p tblite --test test_solvation_cpcm -- --nocapture`: 6 passed.
 - `cargo test -p tblite --test test_solvation_shift -- --nocapture`: 5 passed.
 - `cargo test -p tblite --test test_solvation_surface -- --nocapture`: 4 passed.
-- `cargo test -p tblite --test test_api_solvation -- --nocapture`: 3 passed.
+- `cargo test -p tblite --test test_api_solvation -- --nocapture`: 4 passed.
 
 The checked-in GFN2 solvation fixture parity suite has also been run:
 

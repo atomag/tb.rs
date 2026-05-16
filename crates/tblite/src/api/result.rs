@@ -45,8 +45,15 @@ impl From<SinglepointResult> for VpResult {
         result.energy = item.energy;
         result.energies = item.energies.to_vec();
         result.gradient = item.gradient;
+        result.stress = item.stress;
         result.converged = item.converged;
         result.scf_iterations = item.iterations;
+        result.solvation_energy = item.solvation_energy;
+        result.solvation_model = item.solvation_model;
+        result.solvation_energy_elec = item.solvation_energy_elec;
+        result.solvation_energy_cds = item.solvation_energy_cds;
+        result.solvation_energy_cm5 = item.solvation_energy_cm5;
+        result.solvation_energy_shift = item.solvation_energy_shift;
         Self {
             result,
             scf_energy: item.scf_energy,
