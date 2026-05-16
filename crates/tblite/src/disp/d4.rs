@@ -2724,5 +2724,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "d4_fortran_tests.rs"]
-mod d4_fortran_tests;
+#[path = "test_dispersion.rs"]
+mod test_dispersion;

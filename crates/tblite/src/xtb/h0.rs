@@ -4217,5 +4217,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "h0_fortran_hamiltonian_tests.rs"]
-mod h0_fortran_hamiltonian_tests;
+#[path = "test_hamiltonian.rs"]
+mod test_hamiltonian;
