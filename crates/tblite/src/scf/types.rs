@@ -40,6 +40,8 @@ pub enum MixerSettings {
 
 #[derive(Debug, Clone)]
 pub enum InitialGuess {
+    /// Fortran unit-test style zero charge guess
+    Zero,
     /// Fortran-style SAD population guess
     Sad,
     /// EEQ charge-initialized SCC guess

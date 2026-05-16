@@ -13,6 +13,7 @@ use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
 use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
 use crate::scf::driver::run_prepared_coulomb_scf;
+use crate::scf::guess::reference_electron_count;
 use crate::scf::potential::{
     finalize_scf_potential_from_scratch, FinalizedScfPotential, Potential, ScfPotentialScratch,
 };
@@ -68,7 +69,9 @@ pub(crate) fn xtb_singlepoint_with_runtime(
         .as_any()
         .downcast_ref::<XtbCalculator>()
         .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
-    let spin = validate_spin_occupation_runtime(mol, calculator_spin_polarized(calc))?;
+    let target_electrons = reference_electron_count(&xtb_calc.h0, &xtb_calc.basis, mol);
+    let spin =
+        validate_spin_occupation_runtime(mol, target_electrons, calculator_spin_polarized(calc))?;
 
     // 1. Initialize wavefunction if needed.
     let can_reuse_restart = wavefunction_matches_system(wfn, &xtb_calc.basis, mol);
@@ -76,7 +79,7 @@ pub(crate) fn xtb_singlepoint_with_runtime(
         *wfn = Wavefunction::new(&xtb_calc.basis, mol)?;
     }
     if can_reuse_restart {
-        configure_wavefunction_spin_occupation(wfn, mol.nelectrons(), spin);
+        configure_wavefunction_spin_occupation(wfn, target_electrons, spin);
     }
 
     // 2. Evaluate pre-SCF classical terms (Fortran get_engrad stage).
@@ -403,17 +406,10 @@ fn calculator_spin_polarized(calc: &dyn Calculator) -> bool {
 
 fn validate_spin_occupation_runtime(
     mol: &Structure,
+    total_electrons: usize,
     spin_polarized: bool,
 ) -> Result<SpinOccupation> {
-    let total_electrons = mol.nelectrons();
     let requested_unpaired = mol.num_unpaired;
-
-    if requested_unpaired > total_electrons {
-        return Err(Error::InvalidInput(format!(
-            "num_unpaired ({}) cannot exceed electron count ({})",
-            requested_unpaired, total_electrons
-        )));
-    }
 
     let nuhf = if requested_unpaired % 2 == total_electrons % 2 {
         requested_unpaired
@@ -426,9 +422,11 @@ fn validate_spin_occupation_runtime(
         total_electrons % 2
     };
 
-    let nalpha = (total_electrons + nuhf) / 2;
-    let nbeta = (total_electrons - nuhf) / 2;
-    let nspin = if spin_polarized || nuhf > 0 { 2 } else { 1 };
+    let diff = nuhf.min(total_electrons);
+    let ntmp = total_electrons - diff;
+    let nalpha = ntmp / 2 + diff;
+    let nbeta = ntmp / 2;
+    let nspin = if spin_polarized { 2 } else { 1 };
 
     Ok(SpinOccupation {
         nspin,
@@ -444,6 +442,8 @@ fn configure_wavefunction_spin_occupation(
     spin: SpinOccupation,
 ) {
     wfn.nuhf = spin.nuhf as f64;
+    let alpha = spin.nalpha as f64;
+    let beta = spin.nbeta as f64;
     let raw_spin_channels = spin.nspin.max(2);
     let compatible = wfn.nspin == spin.nspin
         && wfn.density.len() == spin.nspin
@@ -456,12 +456,12 @@ fn configure_wavefunction_spin_occupation(
         && wfn.qpat.len() == spin.nspin
         && wfn.xmat.len() == spin.nspin;
     if compatible {
-        let [alpha, beta] = Wavefunction::alpha_beta_electrons(total_electrons as f64, wfn.nuhf);
         wfn.nspin = spin.nspin;
         wfn.nocc = total_electrons as f64;
         wfn.nel = vec![alpha, beta];
     } else {
         wfn.initialize_occupation(total_electrons, spin.nspin);
+        wfn.nel = vec![alpha, beta];
     }
 
     for occ in &mut wfn.focc {
@@ -1794,12 +1794,14 @@ mod tests {
     }
 
     #[test]
-    fn test_xtb_runtime_accepts_odd_electron_with_valid_uhf_request() {
+    fn test_xtb_runtime_odd_electron_without_spin_polarization_is_restricted() {
         let mut structure =
             Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
         structure.num_unpaired = 1;
-        let spin = validate_spin_occupation_runtime(&structure, false).unwrap();
-        assert_eq!(spin.nspin, 2);
+        let spin =
+            validate_spin_occupation_runtime(&structure, structure.nelectrons(), false).unwrap();
+        assert_eq!(spin.nspin, 1);
+        assert_eq!(spin.nuhf, 1);
         assert_eq!(spin.nalpha, 1);
         assert_eq!(spin.nbeta, 0);
     }
@@ -1811,9 +1813,25 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.8, 0.0, 0.0)],
         )
         .unwrap();
-        let spin = validate_spin_occupation_runtime(&structure, true).unwrap();
+        let spin =
+            validate_spin_occupation_runtime(&structure, structure.nelectrons(), true).unwrap();
         assert_eq!(spin.nspin, 2);
         assert_eq!(spin.nalpha, 1);
+        assert_eq!(spin.nbeta, 1);
+    }
+
+    #[test]
+    fn test_xtb_runtime_uses_reference_electron_count_for_spin_parity() {
+        let mut structure =
+            Structure::new(vec![Element::Helium], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+        structure.total_charge = -1.0;
+        structure.num_unpaired = 1;
+
+        let spin = validate_spin_occupation_runtime(&structure, 3, false).unwrap();
+
+        assert_eq!(spin.nspin, 1);
+        assert_eq!(spin.nuhf, 1);
+        assert_eq!(spin.nalpha, 2);
         assert_eq!(spin.nbeta, 1);
     }
 
@@ -1829,7 +1847,8 @@ mod tests {
         .unwrap();
         let calc = XtbCalculator::new_gfn2(&structure).unwrap();
         let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-        let spin = validate_spin_occupation_runtime(&structure, false).unwrap();
+        let spin =
+            validate_spin_occupation_runtime(&structure, structure.nelectrons(), false).unwrap();
 
         configure_wavefunction_spin_occupation(&mut wfn, structure.nelectrons(), spin);
 
@@ -1841,6 +1860,30 @@ mod tests {
         assert_eq!(wfn.focc[0][0], 1.0);
         assert_eq!(wfn.focc[1][0], 1.0);
         assert_eq!(wfn.focc[0], wfn.focc[1]);
+    }
+
+    #[test]
+    fn test_xtb_configure_wavefunction_odd_electron_restricted_writes_raw_channels() {
+        let mut structure = Structure::new(
+            vec![Element::from_symbol("H").unwrap()],
+            vec![Point3::new(0.0, 0.0, 0.0)],
+        )
+        .unwrap();
+        structure.num_unpaired = 1;
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let spin =
+            validate_spin_occupation_runtime(&structure, structure.nelectrons(), false).unwrap();
+
+        configure_wavefunction_spin_occupation(&mut wfn, structure.nelectrons(), spin);
+
+        assert_eq!(wfn.nspin, 1);
+        assert_eq!(wfn.nel, vec![1.0, 0.0]);
+        assert_eq!(wfn.focc.len(), 2);
+        assert!((wfn.focc[0].sum() - 1.0).abs() < 1.0e-12);
+        assert!(wfn.focc[1].sum().abs() < 1.0e-12);
+        assert_eq!(wfn.focc[0][0], 1.0);
+        assert_eq!(wfn.focc[1][0], 0.0);
     }
 
     #[test]

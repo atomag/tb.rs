@@ -14,7 +14,7 @@
 use crate::env::Real;
 
 /// Conversion factor from Angstrom to Bohr (aatoau)
-const AATOAU: Real = 1.0 / 0.529177210903;
+const AATOAU: Real = 1.889_726_124_620_440_4;
 
 /// Atomic radii for elements 1-118 (in Bohr)
 /// Values in Angstrom from Mantina et al., converted to Bohr
@@ -178,7 +178,7 @@ mod tests {
         let c_radius = atomic_radius(6);
 
         // H should be ~0.32 A, C should be ~0.75 A
-        let aatoau = 1.0 / 0.529177210903;
+        let aatoau = AATOAU;
         assert!((h_radius - 0.32 * aatoau).abs() < 0.01);
         assert!((c_radius - 0.75 * aatoau).abs() < 0.01);
     }
@@ -189,8 +189,14 @@ mod tests {
         let au_radius = atomic_radius(79);
         let pb_radius = atomic_radius(82);
 
-        let aatoau = 1.0 / 0.529177210903;
+        let aatoau = AATOAU;
         assert!((au_radius - 1.30 * aatoau).abs() < 0.01);
         assert!((pb_radius - 1.45 * aatoau).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_atomic_radius_uses_mctc_codata_aatoau() {
+        let mctc_aatoau = 1.889_726_124_620_440_4;
+        assert!((atomic_radius(58) - 1.84 * mctc_aatoau).abs() < 1.0e-15);
     }
 }

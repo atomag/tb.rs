@@ -10,7 +10,7 @@ use crate::env::Real;
 pub const PAULING_EN: &[Real] = &[
     // 1-10
     2.20, // H
-    0.00, // He
+    3.00, // He
     0.98, // Li
     1.57, // Be
     2.04, // B
@@ -18,7 +18,7 @@ pub const PAULING_EN: &[Real] = &[
     3.04, // N
     3.44, // O
     3.98, // F
-    0.00, // Ne
+    4.50, // Ne
     // 11-20
     0.93, // Na
     1.31, // Mg
@@ -27,7 +27,7 @@ pub const PAULING_EN: &[Real] = &[
     2.19, // P
     2.58, // S
     3.16, // Cl
-    0.00, // Ar
+    3.50, // Ar
     0.82, // K
     1.00, // Ca
     // 21-30
@@ -47,7 +47,7 @@ pub const PAULING_EN: &[Real] = &[
     2.18, // As
     2.55, // Se
     2.96, // Br
-    0.00, // Kr
+    3.00, // Kr
     0.82, // Rb
     0.95, // Sr
     1.22, // Y
@@ -75,16 +75,16 @@ pub const PAULING_EN: &[Real] = &[
     1.13, // Pr
     1.14, // Nd
     // 61-70
-    0.00, // Pm
+    1.15, // Pm
     1.17, // Sm
-    1.20, // Eu
+    1.18, // Eu
     1.20, // Gd
-    1.20, // Tb
+    1.21, // Tb
     1.22, // Dy
     1.23, // Ho
     1.24, // Er
     1.25, // Tm
-    1.10, // Yb
+    1.26, // Yb
     // 71-80
     1.27, // Lu
     1.30, // Hf
@@ -97,14 +97,14 @@ pub const PAULING_EN: &[Real] = &[
     2.54, // Au
     2.00, // Hg
     // 81-90
-    2.04, // Tl
+    1.62, // Tl
     2.33, // Pb
     2.02, // Bi
     2.00, // Po
     2.20, // At
-    0.00, // Rn
-    0.00, // Fr
-    0.00, // Ra
+    2.20, // Rn
+    0.79, // Fr
+    0.90, // Ra
     1.10, // Ac
     1.30, // Th
     // 91-100
@@ -122,22 +122,22 @@ pub const PAULING_EN: &[Real] = &[
     1.30, // Md
     1.30, // No
     1.30, // Lr
-    0.00, // Rf
-    0.00, // Db
-    0.00, // Sg
-    0.00, // Bh
-    0.00, // Hs
-    0.00, // Mt
-    0.00, // Ds
+    1.50, // Rf
+    1.50, // Db
+    1.50, // Sg
+    1.50, // Bh
+    1.50, // Hs
+    1.50, // Mt
+    1.50, // Ds
     // 111-118
-    0.00, // Rg
-    0.00, // Cn
-    0.00, // Nh
-    0.00, // Fl
-    0.00, // Mc
-    0.00, // Lv
-    0.00, // Ts
-    0.00, // Og
+    1.50, // Rg
+    1.50, // Cn
+    1.50, // Nh
+    1.50, // Fl
+    1.50, // Mc
+    1.50, // Lv
+    1.50, // Ts
+    1.50, // Og
 ];
 
 /// Get Pauling electronegativity for element
@@ -156,5 +156,14 @@ mod tests {
         assert!((pauling_en(6) - 2.55).abs() < 0.01); // C
         assert!((pauling_en(8) - 3.44).abs() < 0.01); // O
         assert!((pauling_en(9) - 3.98).abs() < 0.01); // F
+    }
+
+    #[test]
+    fn test_pauling_en_matches_mctc_lib_noble_gases() {
+        assert!((pauling_en(2) - 3.00).abs() < 1e-12); // He
+        assert!((pauling_en(10) - 4.50).abs() < 1e-12); // Ne
+        assert!((pauling_en(18) - 3.50).abs() < 1e-12); // Ar
+        assert!((pauling_en(36) - 3.00).abs() < 1e-12); // Kr
+        assert!((pauling_en(86) - 2.20).abs() < 1e-12); // Rn
     }
 }

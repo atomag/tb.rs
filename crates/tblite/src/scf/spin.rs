@@ -17,13 +17,6 @@ pub(crate) fn validate_spin_occupation_model(
 ) -> Result<SpinOccupation> {
     let requested_unpaired = structure.num_unpaired;
 
-    if requested_unpaired > total_electrons {
-        return Err(Error::InvalidInput(format!(
-            "num_unpaired ({}) cannot exceed electron count ({})",
-            requested_unpaired, total_electrons
-        )));
-    }
-
     let nuhf = if requested_unpaired % 2 == total_electrons % 2 {
         requested_unpaired
     } else if requested_unpaired != 0 {
@@ -35,9 +28,11 @@ pub(crate) fn validate_spin_occupation_model(
         total_electrons % 2
     };
 
-    let nalpha = (total_electrons + nuhf) / 2;
-    let nbeta = (total_electrons - nuhf) / 2;
-    let nspin = if spin_polarized || nuhf > 0 { 2 } else { 1 };
+    let diff = nuhf.min(total_electrons);
+    let ntmp = total_electrons - diff;
+    let nalpha = ntmp / 2 + diff;
+    let nbeta = ntmp / 2;
+    let nspin = if spin_polarized { 2 } else { 1 };
 
     Ok(SpinOccupation {
         nspin,
@@ -54,6 +49,7 @@ pub(crate) fn apply_spin_occupation_to_wavefunction(
 ) {
     wfn.nuhf = spin.nuhf as f64;
     wfn.initialize_occupation(nocc, spin.nspin);
+    wfn.nel = vec![spin.nalpha as f64, spin.nbeta as f64];
 
     for occ in &mut wfn.focc {
         occ.fill(0.0);
@@ -91,6 +87,36 @@ mod tests {
         assert_eq!(spin.nuhf, 0);
         assert_eq!(spin.nalpha, 1);
         assert_eq!(spin.nbeta, 1);
+    }
+
+    #[test]
+    fn test_validate_spin_occupation_model_odd_electron_without_spin_polarization_is_restricted() {
+        let mut structure =
+            Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+        structure.num_unpaired = 1;
+
+        let spin = validate_spin_occupation_model(&structure, structure.nelectrons(), false)
+            .expect("valid odd-electron restricted model setup should succeed");
+
+        assert_eq!(spin.nspin, 1);
+        assert_eq!(spin.nuhf, 1);
+        assert_eq!(spin.nalpha, 1);
+        assert_eq!(spin.nbeta, 0);
+    }
+
+    #[test]
+    fn test_validate_spin_occupation_model_caps_unpaired_like_fortran() {
+        let mut structure =
+            Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+        structure.num_unpaired = 3;
+
+        let spin = validate_spin_occupation_model(&structure, structure.nelectrons(), false)
+            .expect("Fortran get_alpha_beta_occupation caps oversized compatible nuhf");
+
+        assert_eq!(spin.nspin, 1);
+        assert_eq!(spin.nuhf, 3);
+        assert_eq!(spin.nalpha, 1);
+        assert_eq!(spin.nbeta, 0);
     }
 
     #[test]

@@ -8,7 +8,7 @@
 use crate::env::Real;
 
 /// Conversion factor from Angstrom to Bohr (tblite/mctc `aatoau`)
-const AATOAU: Real = 1.0 / 0.529_177_210_903;
+const AATOAU: Real = 1.889_726_124_620_440_4;
 
 /// Covalent radii for elements 1-118 (in Bohr)
 /// Source: Pyykko & Atsumi, Chem. Eur. J. 15, 2009, 188-197, values for metals decreased by 10 %
@@ -183,6 +183,14 @@ mod tests {
         // transcription errors in the Angstrom->Bohr multiplier path.
         let tm_radius = covalent_radius(69);
         assert!((tm_radius - 1.48 * AATOAU).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_covalent_radius_uses_mctc_codata_aatoau() {
+        // mctc-lib derives aatoau from CODATA2018 constants and uses the
+        // nearest f64 value below for covalent_rad_2009.
+        let mctc_aatoau = 1.889_726_124_620_440_4;
+        assert!((covalent_radius(58) - 1.47 * mctc_aatoau).abs() < 1.0e-15);
     }
 
     #[test]

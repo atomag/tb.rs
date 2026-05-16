@@ -1358,6 +1358,10 @@ impl XtbParameters for Gfn2Parameters {
 }
 
 #[cfg(test)]
+#[path = "gfn2_fortran_tests.rs"]
+mod gfn2_fortran_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

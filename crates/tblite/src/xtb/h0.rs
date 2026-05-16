@@ -4215,3 +4215,7 @@ mod tests {
         assert_eq!(cache.quadrupole_atom_of_ao(3), None);
     }
 }
+
+#[cfg(test)]
+#[path = "h0_fortran_hamiltonian_tests.rs"]
+mod h0_fortran_hamiltonian_tests;
