@@ -42,8 +42,22 @@ This inventory tracks Fortran test files that matter for GFN2-xTB, D4, spin, ext
 | --- | --- | --- |
 | `ref/tblite/test/validation/*/gfn2-xtb.json` | 20 GFN2 validation systems | Not translated into Rust tests |
 | `ref/tblite/test/cli/01b..05b-gfn2xtb.{json,resp}` | GFN2 CLI JSON/RESP references | Not translated into Rust tests |
-| `ref/tblite/test/cli/01e..05e-gfn2xtb-solv.{json,resp}` | GFN2 solvation CLI JSON/RESP references | Not translated into Rust tests |
+| `ref/tblite/test/cli/01e..05e-gfn2xtb-solv.{json,resp}` | GFN2 solvation CLI JSON/RESP references | Translated into checked-in `crates/tblite/tests/fixtures/solvation/01e..05e-gfn2xtb-solv.json` fixtures and exercised by `crates/tblite/tests/solvation_parity.rs` |
 
-## Current Test Harness Blocker
+## Current Verification Evidence
 
-`cargo test -p tblite -- --list` currently fails before listing tests because several test-only `Cgto` initializers are missing the newer `gamma` field. Focused integration tests can still be added and run independently, but the full crate test suite is not currently a valid parity signal until those fixtures are repaired.
+As of the current tracked state, the test harness lists successfully:
+
+- `cargo test -p tblite -- --list` exits 0 and lists 928 library tests plus the same-name solvation mirror integration tests.
+
+The same-name upstream solvation unit mirrors have been run directly:
+
+- `cargo test -p tblite --test test_solvation_born -- --nocapture`: 24 passed.
+- `cargo test -p tblite --test test_solvation_cds -- --nocapture`: 15 passed.
+- `cargo test -p tblite --test test_solvation_cpcm -- --nocapture`: 6 passed.
+- `cargo test -p tblite --test test_solvation_shift -- --nocapture`: 5 passed.
+- `cargo test -p tblite --test test_solvation_surface -- --nocapture`: 4 passed.
+
+The checked-in GFN2 solvation fixture parity suite has also been run:
+
+- `cargo test -p tblite --test solvation_parity -- --nocapture`: 6 passed.
