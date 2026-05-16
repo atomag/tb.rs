@@ -12,6 +12,8 @@ use super::lebedev::{LebedevGrid, LebedevOrder};
 const SE: Real = -1.0;
 const FOUR_PI: Real = 4.0 * PI;
 const SQRT2: Real = std::f64::consts::SQRT_2;
+const NDIIS: usize = 25;
+const SOLVE_COSMO_MAX_ITER: usize = 200;
 
 /// Input parameters for the ddCOSMO domain-decomposition model.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -96,6 +98,19 @@ pub struct AdjointSolveResult {
     pub residual: Real,
     /// Whether the requested tolerance was reached.
     pub converged: bool,
+}
+
+/// Initialize a ddCOSMO domain-decomposition state.
+///
+/// Mirrors upstream `new_domain_decomposition` from
+/// `tblite/src/tblite/solvation/cpcm_dd.f90`.
+pub fn new_domain_decomposition(
+    input: DomainDecompositionInput,
+    rvdw: Array1<Real>,
+    wang: &Array1<Real>,
+    grid: &Array2<Real>,
+) -> Result<DomainDecomposition> {
+    DomainDecomposition::new(input, rvdw, wang, grid)
 }
 
 #[derive(Debug, Clone)]
@@ -248,6 +263,13 @@ impl DomainDecomposition {
         Ok(())
     }
 
+    /// Update sphere centers and rebuild geometry-dependent cavity data.
+    ///
+    /// Mirrors upstream `ddupdate`.
+    pub fn ddupdate(&mut self, xyz: &Array2<Real>) -> Result<()> {
+        self.update_geometry(xyz)
+    }
+
     /// Integrate a pointwise value on sphere `iat` against the spherical-harmonic basis.
     pub fn intrhs(&self, _iat: usize, values: &Array1<Real>) -> Result<Array1<Real>> {
         if values.len() != self.ngrid {
@@ -284,6 +306,13 @@ impl DomainDecomposition {
         }
         debug_assert_eq!(ic, self.ncav);
         Ok(g)
+    }
+
+    /// Weight potential on cavity points by the characteristic function `-ui`.
+    ///
+    /// Mirrors upstream `wghpot`.
+    pub fn wghpot(&self, phi: &Array1<Real>) -> Result<Array2<Real>> {
+        self.weighted_potential(phi)
     }
 
     /// Assemble the direct ddCOSMO right-hand side from a cavity potential vector.
@@ -766,6 +795,47 @@ impl DomainDecomposition {
         Ok((state, result))
     }
 
+    /// Solve the direct ddCOSMO equation.
+    ///
+    /// Mirrors upstream `solve_cosmo_direct`: when `cart` is true, `phi` is the
+    /// cavity-point potential and the RHS is assembled internally; otherwise
+    /// `glm` is used as the multipolar RHS. `sigma` is used as the restart guess
+    /// only when `restart` is true and is overwritten with the converged solution.
+    pub fn solve_cosmo_direct(
+        &self,
+        cart: bool,
+        phi: &Array1<Real>,
+        glm: &Array2<Real>,
+        sigma: &mut Array2<Real>,
+        restart: bool,
+    ) -> Result<DirectSolveResult> {
+        if sigma.nrows() != self.nylm || sigma.ncols() != self.nat {
+            return Err(Error::InvalidInput(
+                "ddCOSMO sigma tensor must have shape (nylm, nat)".to_string(),
+            ));
+        }
+        let rhs = if cart {
+            self.direct_rhs_from_phi(phi)?
+        } else {
+            if glm.nrows() != self.nylm || glm.ncols() != self.nat {
+                return Err(Error::InvalidInput(
+                    "ddCOSMO glm tensor must have shape (nylm, nat)".to_string(),
+                ));
+            }
+            glm.clone()
+        };
+        let initial = if restart { Some(sigma.clone()) } else { None };
+        let result = self.solve_cosmo_direct_diis(
+            &rhs,
+            initial,
+            SOLVE_COSMO_MAX_ITER,
+            self.input.conv,
+            NDIIS,
+        )?;
+        sigma.assign(&result.sigma);
+        Ok(result)
+    }
+
     /// Jacobi solve for the adjoint ddCOSMO equation using the translated adjoint operator.
     pub fn solve_cosmo_adjoint_jacobi(
         &self,
@@ -814,6 +884,35 @@ impl DomainDecomposition {
             residual,
             converged,
         })
+    }
+
+    /// Solve the adjoint ddCOSMO equation.
+    ///
+    /// Mirrors upstream `solve_cosmo_adjoint`. `sigma` is used as the restart
+    /// guess only when `restart` is true and is overwritten with the converged
+    /// solution.
+    pub fn solve_cosmo_adjoint(
+        &self,
+        psi: &Array2<Real>,
+        sigma: &mut Array2<Real>,
+        restart: bool,
+        accuracy: Option<Real>,
+    ) -> Result<AdjointSolveResult> {
+        if sigma.nrows() != self.nylm || sigma.ncols() != self.nat {
+            return Err(Error::InvalidInput(
+                "ddCOSMO sigma tensor must have shape (nylm, nat)".to_string(),
+            ));
+        }
+        let initial = if restart { Some(sigma.clone()) } else { None };
+        let result = self.solve_cosmo_adjoint_diis(
+            psi,
+            initial,
+            SOLVE_COSMO_MAX_ITER,
+            accuracy.unwrap_or(self.input.conv),
+            NDIIS,
+        )?;
+        sigma.assign(&result.sigma);
+        Ok(result)
     }
 
     /// Build the cavity-space xi intermediate from multipolar coefficients.
@@ -1755,6 +1854,81 @@ mod tests {
             assert!(state.rhs[[ilm, 0]].abs() < 1.0e-10);
         }
         assert!((state.sigma_guess[[0, 0]] - state.rhs[[0, 0]] / FOUR_PI).abs() < 1.0e-10);
+    }
+
+    #[test]
+    fn test_fortran_named_constructor_and_ddupdate_match_existing_api() {
+        let lebedev = LebedevGrid::new(LebedevOrder::Order5);
+        let mut grid = Array2::zeros((3, lebedev.npoints));
+        for point in 0..lebedev.npoints {
+            grid[[0, point]] = lebedev.points[[point, 0]];
+            grid[[1, point]] = lebedev.points[[point, 1]];
+            grid[[2, point]] = lebedev.points[[point, 2]];
+        }
+        let weights = lebedev.weights.mapv(|value| value / FOUR_PI);
+
+        let mut dd = new_domain_decomposition(
+            DomainDecompositionInput {
+                lmax: 1,
+                conv: 1.0e-8,
+                eta: 0.1,
+            },
+            Array1::from_vec(vec![1.0, 1.0]),
+            &weights,
+            &grid,
+        )
+        .unwrap();
+
+        let xyz = Array2::from_shape_vec((3, 2), vec![0.0, 1.5, 0.0, 0.0, 0.0, 0.0]).unwrap();
+        dd.ddupdate(&xyz).unwrap();
+        assert_eq!(dd.inl, vec![0, 1, 2]);
+        assert_eq!(dd.nl, vec![1, 0]);
+        assert!(dd.ncav > 0);
+    }
+
+    #[test]
+    fn test_fortran_named_wghpot_matches_weighted_potential() {
+        let dd = coupled_two_sphere_dd(1);
+        let phi = Array1::from_iter((0..dd.ncav).map(|idx| 0.25 + 0.01 * idx as Real));
+
+        let named = dd.wghpot(&phi).unwrap();
+        let existing = dd.weighted_potential(&phi).unwrap();
+        assert_eq!(named, existing);
+    }
+
+    #[test]
+    fn test_fortran_named_solve_cosmo_direct_mutates_sigma() {
+        let dd = coupled_two_sphere_dd(1);
+        let phi = Array1::from_iter((0..dd.ncav).map(|idx| -0.2 + 0.02 * idx as Real));
+        let state = dd.direct_state_from_phi(&phi).unwrap();
+        let mut sigma = Array2::zeros((dd.nylm, dd.nat));
+        let glm = Array2::zeros((dd.nylm, dd.nat));
+
+        let solved = dd
+            .solve_cosmo_direct(true, &phi, &glm, &mut sigma, false)
+            .unwrap();
+
+        assert!(solved.converged);
+        assert_eq!(sigma, solved.sigma);
+        assert_direct_fixed_point(&dd, &state.rhs, &sigma);
+    }
+
+    #[test]
+    fn test_fortran_named_solve_cosmo_adjoint_mutates_sigma() {
+        let dd = coupled_two_sphere_dd(1);
+        let psi = Array2::from_shape_fn((dd.nylm, dd.nat), |(ilm, iat)| {
+            let atom_scale = if iat == 0 { 0.2 } else { -0.15 };
+            atom_scale * (ilm as Real + 1.0)
+        });
+        let mut sigma = Array2::zeros((dd.nylm, dd.nat));
+
+        let solved = dd
+            .solve_cosmo_adjoint(&psi, &mut sigma, false, Some(1.0e-10))
+            .unwrap();
+
+        assert!(solved.converged);
+        assert_eq!(sigma, solved.sigma);
+        assert_adjoint_fixed_point(&dd, &psi, &sigma);
     }
 
     #[test]

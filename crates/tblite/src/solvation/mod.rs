@@ -210,7 +210,10 @@ pub use born::{BornParameters, BornRadii};
 pub use cds::{new_cds, CdsInput, CdsModel, CdsParameters};
 pub use cm5::{Cm5Correction, Cm5Parameters};
 pub use cpcm::{new_cpcm, CpcmInput, CpcmModel, CpcmParameters, CpcmRuntimeCache};
-pub use cpcm_dd::{DirectCosmoState, DomainDecomposition, DomainDecompositionInput};
+pub use cpcm_dd::{
+    new_domain_decomposition, AdjointSolveResult, DirectCosmoState, DirectSolveResult,
+    DomainDecomposition, DomainDecompositionInput,
+};
 pub use data::{
     get_solvent_data, get_vdw_rad_bondi, get_vdw_rad_cosmo, get_vdw_rad_d3, Solvent,
     SolventProperties,
