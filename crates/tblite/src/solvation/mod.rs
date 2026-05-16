@@ -205,11 +205,11 @@ pub mod shift;
 pub mod surface;
 pub mod r#type;
 
-pub use alpb::{AlpbInput, AlpbModel, AlpbParameters};
+pub use alpb::{new_alpb, AlpbInput, AlpbModel, AlpbParameters};
 pub use born::{BornParameters, BornRadii};
-pub use cds::{CdsInput, CdsModel, CdsParameters};
+pub use cds::{new_cds, CdsInput, CdsModel, CdsParameters};
 pub use cm5::{Cm5Correction, Cm5Parameters};
-pub use cpcm::{CpcmInput, CpcmModel, CpcmParameters, CpcmRuntimeCache};
+pub use cpcm::{new_cpcm, CpcmInput, CpcmModel, CpcmParameters, CpcmRuntimeCache};
 pub use cpcm_dd::{DirectCosmoState, DomainDecomposition, DomainDecompositionInput};
 pub use data::{
     get_solvent_data, get_vdw_rad_bondi, get_vdw_rad_cosmo, get_vdw_rad_d3, Solvent,

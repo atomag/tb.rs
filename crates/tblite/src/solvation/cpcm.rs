@@ -942,6 +942,13 @@ impl InteractionType for CpcmModel {
     }
 }
 
+/// Create a new C-PCM solvation model.
+///
+/// Mirrors upstream `new_cpcm` from `tblite/src/tblite/solvation/cpcm.f90`.
+pub fn new_cpcm(input: CpcmInput) -> Result<CpcmModel> {
+    CpcmModel::from_input(input)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -998,6 +1005,19 @@ mod tests {
         assert_eq!(model.solvent().name, "Water");
         assert_eq!(model.parameters.grid_order, 13);
         assert_eq!(model.parameters.probe_radius, 1.4);
+    }
+
+    #[test]
+    fn test_new_cpcm_mirrors_upstream_constructor_name() {
+        let mut input = CpcmInput::new(Solvent::water());
+        input.conv = 2.0e-9;
+        input.rscale = 1.2;
+
+        let model = new_cpcm(input).unwrap();
+
+        assert_eq!(model.model_type(), SolvationModelType::Cpcm);
+        assert_eq!(model.parameters.tolerance, 2.0e-9);
+        assert_eq!(model.parameters.radius_scaling, 1.2);
     }
 
     #[test]

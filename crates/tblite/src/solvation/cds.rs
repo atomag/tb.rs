@@ -551,6 +551,22 @@ impl InteractionType for CdsModel {
     }
 }
 
+/// Create a new CDS solvation model.
+///
+/// Mirrors upstream `new_cds` from `tblite/src/tblite/solvation/cds.f90`.
+pub fn new_cds(input: CdsInput, method: MethodFamily) -> Result<CdsModel> {
+    let mut model = CdsModel::from_reference(input.solvent.clone(), method, input.alpb)?;
+    if let Some(tension) = input.tension {
+        model.parameters.tension = tension;
+    }
+    if let Some(hbond) = input.hbond {
+        model.parameters.hbond = hbond;
+    }
+    model.surface_area = SurfaceArea::with_grid_order(input.solvent, input.nang);
+    model.surface_area.parameters.probe_radius = model.parameters.probe_radius;
+    Ok(model)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,6 +611,16 @@ mod tests {
             SolvationModel::variable_info(&cds),
             PotentialInfo::atom_resolved()
         );
+    }
+
+    #[test]
+    fn test_new_cds_mirrors_upstream_constructor_name() {
+        let input = CdsInput::new(Solvent::water()).with_alpb(false);
+        let cds = new_cds(input, MethodFamily::Gfn2).unwrap();
+        let gbsa = CdsModel::from_reference(Solvent::water(), MethodFamily::Gfn2, false).unwrap();
+
+        assert_eq!(cds.parameters.tension, gbsa.parameters.tension);
+        assert_eq!(cds.parameters.hbond, gbsa.parameters.hbond);
     }
 
     #[test]

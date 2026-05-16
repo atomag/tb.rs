@@ -1009,6 +1009,36 @@ impl SolvationModel for AlpbModel {
     }
 }
 
+/// Create a new ALPB solvation model.
+///
+/// Mirrors upstream `new_alpb` from `tblite/src/tblite/solvation/alpb.f90`.
+pub fn new_alpb(input: AlpbInput, method: AlpbReferenceMethod) -> Result<AlpbModel> {
+    let flavor = if input.alpb {
+        AlpbFlavor::Alpb
+    } else {
+        AlpbFlavor::Gbsa
+    };
+    let mut model = AlpbModel::from_reference(input.solvent.clone(), method, flavor)?;
+    if input.dielectric_const != input.solvent.epsilon {
+        model.parameters.epsilon = input.dielectric_const;
+    }
+    model.parameters.kernel = input.kernel;
+    let has_custom_born_parameters =
+        input.born_scale != 1.0 || input.born_offset != 0.0 || input.descreening.is_some();
+    if has_custom_born_parameters {
+        model.parameters.born_scaling = input.born_scale;
+        model.parameters.born_offset = input.born_offset;
+        model.born_parameters.born_scale = input.born_scale;
+        model.born_parameters.born_offset = input.born_offset;
+        if let Some(descreening) = input.descreening {
+            model.parameters.descreening = Some(descreening.clone());
+            model.born_parameters.descreening = Some(descreening);
+        }
+    }
+    model.kernel = input.kernel;
+    Ok(model)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1071,6 +1101,16 @@ mod tests {
             SolvationModel::variable_info(&model),
             PotentialInfo::atom_resolved()
         );
+    }
+
+    #[test]
+    fn test_new_alpb_mirrors_upstream_constructor_name() {
+        let input = AlpbInput::new(Solvent::water()).with_kernel(BornKernel::Still);
+        let model = new_alpb(input, AlpbReferenceMethod::Gfn2).unwrap();
+
+        assert_eq!(model.model_type(), SolvationModelType::Alpb);
+        assert_eq!(model.kernel, BornKernel::Still);
+        assert_eq!(model.parameters.kernel, BornKernel::Still);
     }
 
     #[test]

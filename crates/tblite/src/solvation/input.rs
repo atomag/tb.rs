@@ -4,9 +4,9 @@
 
 use mctc::env::{Error, Result};
 
-use super::alpb::{AlpbFlavor, AlpbInput, AlpbModel, AlpbReferenceMethod, BornKernel};
-use super::cds::{CdsInput, CdsModel};
-use super::cpcm::{CpcmInput, CpcmModel};
+use super::alpb::{new_alpb, AlpbInput, AlpbReferenceMethod, BornKernel};
+use super::cds::{new_cds, CdsInput};
+use super::cpcm::{new_cpcm, CpcmInput};
 use super::data::canonical_solvent_key;
 use super::shift::{ShiftInput, ShiftModel};
 use super::{SolvationModel, SolvationModelType, SolvationStack, Solvent};
@@ -140,9 +140,12 @@ impl SolvationInput {
         self.validate()?;
 
         let electrostatic = if let Some(ref alpb) = self.alpb {
-            Some(Box::new(build_alpb_model(alpb, self.method)?) as Box<dyn SolvationModel>)
+            Some(
+                Box::new(new_alpb(alpb.clone(), self.method.reference_method())?)
+                    as Box<dyn SolvationModel>,
+            )
         } else if let Some(ref cpcm) = self.cpcm {
-            Some(Box::new(CpcmModel::from_input(cpcm.clone())?) as Box<dyn SolvationModel>)
+            Some(Box::new(new_cpcm(cpcm.clone())?) as Box<dyn SolvationModel>)
         } else {
             None
         };
@@ -150,7 +153,7 @@ impl SolvationInput {
             .cds
             .as_ref()
             .map(|input| {
-                CdsModel::from_reference(input.solvent.clone(), self.method, input.alpb)
+                new_cds(input.clone(), self.method)
                     .map(|model| Box::new(model) as Box<dyn SolvationModel>)
             })
             .transpose()?;
@@ -184,17 +187,16 @@ impl SolvationInput {
         let mut interactions: Vec<Box<dyn InteractionType>> = Vec::new();
 
         if let Some(ref alpb) = self.alpb {
-            interactions.push(Box::new(build_alpb_model(alpb, self.method)?));
+            interactions.push(Box::new(new_alpb(
+                alpb.clone(),
+                self.method.reference_method(),
+            )?));
         } else if let Some(ref cpcm) = self.cpcm {
-            interactions.push(Box::new(CpcmModel::from_input(cpcm.clone())?));
+            interactions.push(Box::new(new_cpcm(cpcm.clone())?));
         }
 
         if let Some(ref cds) = self.cds {
-            interactions.push(Box::new(CdsModel::from_reference(
-                cds.solvent.clone(),
-                self.method,
-                cds.alpb,
-            )?));
+            interactions.push(Box::new(new_cds(cds.clone(), self.method)?));
         }
 
         if let Some(ref shift) = self.shift {
@@ -251,34 +253,6 @@ impl SolvationInput {
 
         Ok(())
     }
-}
-
-fn build_alpb_model(input: &AlpbInput, method: MethodFamily) -> Result<AlpbModel> {
-    let flavor = if input.alpb {
-        AlpbFlavor::Alpb
-    } else {
-        AlpbFlavor::Gbsa
-    };
-    let mut model =
-        AlpbModel::from_reference(input.solvent.clone(), method.reference_method(), flavor)?;
-    if input.dielectric_const != input.solvent.epsilon {
-        model.parameters.epsilon = input.dielectric_const;
-    }
-    model.parameters.kernel = input.kernel;
-    let has_custom_born_parameters =
-        input.born_scale != 1.0 || input.born_offset != 0.0 || input.descreening.is_some();
-    if has_custom_born_parameters {
-        model.parameters.born_scaling = input.born_scale;
-        model.parameters.born_offset = input.born_offset;
-        model.born_parameters.born_scale = input.born_scale;
-        model.born_parameters.born_offset = input.born_offset;
-        if let Some(ref descreening) = input.descreening {
-            model.parameters.descreening = Some(descreening.clone());
-            model.born_parameters.descreening = Some(descreening.clone());
-        }
-    }
-    model.kernel = input.kernel;
-    Ok(model)
 }
 
 fn electrostatic_flavor(input: &SolvationInput) -> Option<ElectrostaticFlavor> {
@@ -338,6 +312,7 @@ impl MethodFamily {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::solvation::alpb::AlpbModel;
     use ndarray::array;
 
     use crate::solvation::SolvationModelType;
@@ -406,8 +381,11 @@ mod tests {
     fn test_legacy_electrostatic_builder_preserves_reference_born_parameters() {
         let input = SolvationInput::new(MethodFamily::Gfn2)
             .with_electrostatic(ElectrostaticInput::alpb(Solvent::water()));
-        let model =
-            super::build_alpb_model(input.alpb.as_ref().unwrap(), MethodFamily::Gfn2).unwrap();
+        let model = new_alpb(
+            input.alpb.as_ref().unwrap().clone(),
+            MethodFamily::Gfn2.reference_method(),
+        )
+        .unwrap();
         let reference = AlpbModel::gfn2_alpb(Solvent::water()).unwrap();
 
         assert_eq!(model.parameters.epsilon, reference.parameters.epsilon);
