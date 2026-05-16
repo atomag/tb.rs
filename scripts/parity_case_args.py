@@ -5,6 +5,8 @@ DEFAULT_CASE_CONFIG = {
     "charge": 0,
     "unpaired": 0,
     "spin_polarized": False,
+    "max_iterations": None,
+    "accuracy": None,
 }
 
 CASE_CONFIG = {
@@ -12,6 +14,15 @@ CASE_CONFIG = {
         "charge": 0,
         "unpaired": 0,
         "spin_polarized": True,
+        "max_iterations": 1000,
+        "accuracy": 0.001,
+    },
+    "CeCl3_crystal.poscar": {
+        "charge": 0,
+        "unpaired": 0,
+        "spin_polarized": True,
+        "max_iterations": 1000,
+        "accuracy": 0.001,
     },
     "Fe3O4_magnetite_primitive.poscar": {
         "charge": 0,
@@ -52,6 +63,10 @@ def case_config_for(case_name: str) -> dict[str, object]:
         "charge": int(cfg["charge"]),
         "unpaired": int(cfg["unpaired"]),
         "spin_polarized": bool(cfg["spin_polarized"]),
+        "max_iterations": (
+            None if cfg.get("max_iterations") is None else int(cfg["max_iterations"])
+        ),
+        "accuracy": None if cfg.get("accuracy") is None else float(cfg["accuracy"]),
     }
 
 
@@ -68,6 +83,10 @@ def parity_properties_rust_args_for(case_name: str) -> list[str]:
         args.extend(["--unpaired", str(unpaired)])
     if spin_polarized:
         args.append("--spin-polarized")
+    if cfg["max_iterations"] is not None:
+        args.extend(["--iterations", str(cfg["max_iterations"])])
+    if cfg["accuracy"] is not None:
+        args.extend(["--accuracy", f"{cfg['accuracy']:g}"])
     return args
 
 
@@ -100,4 +119,8 @@ def fortran_args_for(case_name: str) -> list[str]:
         args.extend(["--spin", str(unpaired)])
     if spin_polarized:
         args.append("--spin-polarized")
+    if cfg["max_iterations"] is not None:
+        args.extend(["--iterations", str(cfg["max_iterations"])])
+    if cfg["accuracy"] is not None:
+        args.extend(["--acc", f"{cfg['accuracy']:g}"])
     return args

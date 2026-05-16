@@ -33,6 +33,9 @@ struct Cli {
     #[arg(long)]
     iterations: Option<usize>,
 
+    #[arg(long)]
+    accuracy: Option<Real>,
+
     #[arg(long, value_enum, default_value = "sad")]
     guess: Guess,
 
@@ -76,6 +79,7 @@ fn run() -> Result<()> {
         spin_polarized: cli.spin_polarized,
         solver: map_solver(cli.solver),
         max_iterations: cli.iterations,
+        accuracy: cli.accuracy,
         guess: map_guess(cli.guess),
         compute_gradient: true,
         dump_d4_state: cli.dump_d4_state,

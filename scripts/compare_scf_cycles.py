@@ -211,6 +211,11 @@ def parse_args() -> argparse.Namespace:
         help="Enable the spin-polarized xTB Hamiltonian for both Rust and Fortran runs.",
     )
     parser.add_argument(
+        "--iterations",
+        type=int,
+        help="Maximum SCF iterations for both Rust and Fortran runs.",
+    )
+    parser.add_argument(
         "--rust-solver",
         choices=["sygvr", "sygvd"],
         default="sygvr",
@@ -909,6 +914,8 @@ def main() -> int:
                 rust_cmd.extend(["--unpaired", str(args.unpaired)])
             if args.spin_polarized:
                 rust_cmd.append("--spin-polarized")
+            if args.iterations is not None:
+                rust_cmd.extend(["--iterations", str(args.iterations)])
             subprocess.run(
                 rust_cmd,
                 cwd=ROOT_DIR,
@@ -948,14 +955,19 @@ def main() -> int:
                 fortran_cmd.extend(["--spin", str(args.unpaired)])
             if args.spin_polarized:
                 fortran_cmd.append("--spin-polarized")
-            subprocess.run(
+            if args.iterations is not None:
+                fortran_cmd.extend(["--iterations", str(args.iterations)])
+            fortran_result = subprocess.run(
                 fortran_cmd,
                 cwd=ROOT_DIR,
                 env=fortran_env,
                 stdout=handle,
                 stderr=subprocess.STDOUT,
-                check=True,
             )
+            if fortran_result.returncode != 0 and args.iterations is None:
+                raise subprocess.CalledProcessError(
+                    fortran_result.returncode, fortran_cmd
+                )
 
         rust_energy = read_keyed_debug(rust_log, "DBG_SCF_ENERGY")
         rust_state = read_state_debug(rust_log, "DBG_SCF_STATE", args.phase)
@@ -993,11 +1005,16 @@ def main() -> int:
             raise RuntimeError(
                 "missing DBG_SCF_FOCK output; rebuild the relevant binary and rerun"
             )
+        fortran_total = (
+            read_fortran_total(fortran_json)
+            if fortran_json.is_file()
+            else fortran_energy[max(fortran_energy)]["total"]
+        )
         report = build_report(
             label=label,
             input_path=input_path,
             rust_total=read_rust_total(rust_log),
-            fortran_total=read_fortran_total(fortran_json),
+            fortran_total=fortran_total,
             rust_energy=rust_energy,
             fortran_energy=fortran_energy,
             rust_state=rust_state,
