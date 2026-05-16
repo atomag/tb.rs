@@ -145,9 +145,18 @@ pub fn read_xyz<R: io::Read>(reader: R, units: CoordinateUnit) -> Result<Structu
 
 /// Read a structure from an opened text reader using Turbomole-style coord format.
 pub fn read_turbomole<R: io::Read>(reader: R, units: CoordinateUnit) -> Result<Structure> {
-    let mut in_coord = false;
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        None,
+        Coord,
+        Lattice,
+    }
+
+    let mut section = Section::None;
     let mut elements = Vec::new();
     let mut positions = Vec::new();
+    let mut lattice_rows: Vec<[Real; 3]> = Vec::new();
+    let mut periodic = PeriodicBoundary::None;
 
     for line in BufReader::new(reader).lines() {
         let line = line.map_err(Error::from)?;
@@ -158,40 +167,79 @@ pub fn read_turbomole<R: io::Read>(reader: R, units: CoordinateUnit) -> Result<S
         }
 
         if trimmed.starts_with('$') {
-            let kw = trimmed.to_ascii_lowercase();
-            if kw == "$coord" {
-                in_coord = true;
-                continue;
-            }
-
-            if kw == "$end" {
-                if in_coord {
-                    break;
+            let mut parts = trimmed.split_whitespace();
+            let kw = parts.next().unwrap_or("").to_ascii_lowercase();
+            match kw.as_str() {
+                "$coord" => section = Section::Coord,
+                "$lattice" => section = Section::Lattice,
+                "$periodic" => {
+                    section = Section::None;
+                    let dim = parts
+                        .next()
+                        .ok_or_else(|| {
+                            Error::InvalidInput(
+                                "Turbomole $periodic block is missing periodicity".to_string(),
+                            )
+                        })?
+                        .parse::<usize>()
+                        .map_err(|err| {
+                            Error::InvalidInput(format!("Invalid Turbomole $periodic value: {err}"))
+                        })?;
+                    periodic = match dim {
+                        0 => PeriodicBoundary::None,
+                        1 => PeriodicBoundary::Chain,
+                        2 => PeriodicBoundary::Slab,
+                        3 => PeriodicBoundary::Bulk,
+                        _ => {
+                            return Err(Error::InvalidInput(format!(
+                                "Invalid Turbomole $periodic dimension {dim}"
+                            )))
+                        }
+                    };
                 }
-                continue;
+                "$end" => break,
+                _ => section = Section::None,
             }
-
             continue;
         }
 
-        if !in_coord {
-            continue;
+        match section {
+            Section::None => continue,
+            Section::Coord => {
+                let parts: Vec<_> = trimmed.split_whitespace().collect();
+                if parts.len() < 4 {
+                    return Err(Error::InvalidInput(format!(
+                        "Turbomole coord line has too few fields: '{trimmed}'"
+                    )));
+                }
+
+                let x = parse_f64(parts[0], "Invalid x coordinate in coord file")?;
+                let y = parse_f64(parts[1], "Invalid y coordinate in coord file")?;
+                let z = parse_f64(parts[2], "Invalid z coordinate in coord file")?;
+                let element = parse_element(parts[3])?;
+
+                elements.push(element);
+                positions.push(Point3::new(x, y, z));
+            }
+            Section::Lattice => {
+                if lattice_rows.len() >= 3 {
+                    return Err(Error::InvalidInput(format!(
+                        "Turbomole lattice has more than 3 rows before '{trimmed}'"
+                    )));
+                }
+                let parts: Vec<_> = trimmed.split_whitespace().collect();
+                if parts.len() < 3 {
+                    return Err(Error::InvalidInput(format!(
+                        "Turbomole lattice line has too few fields: '{trimmed}'"
+                    )));
+                }
+                lattice_rows.push([
+                    parse_f64(parts[0], "Invalid x component in Turbomole lattice")?,
+                    parse_f64(parts[1], "Invalid y component in Turbomole lattice")?,
+                    parse_f64(parts[2], "Invalid z component in Turbomole lattice")?,
+                ]);
+            }
         }
-
-        let parts: Vec<_> = trimmed.split_whitespace().collect();
-        if parts.len() < 4 {
-            return Err(Error::InvalidInput(format!(
-                "Turbomole coord line has too few fields: '{trimmed}'"
-            )));
-        }
-
-        let x = parse_f64(parts[0], "Invalid x coordinate in coord file")?;
-        let y = parse_f64(parts[1], "Invalid y coordinate in coord file")?;
-        let z = parse_f64(parts[2], "Invalid z coordinate in coord file")?;
-        let element = parse_element(parts[3])?;
-
-        elements.push(element);
-        positions.push(Point3::new(x, y, z));
     }
 
     if elements.is_empty() {
@@ -200,7 +248,42 @@ pub fn read_turbomole<R: io::Read>(reader: R, units: CoordinateUnit) -> Result<S
         ));
     }
 
-    read_points(elements, positions, units)
+    if periodic != PeriodicBoundary::None && lattice_rows.is_empty() {
+        return Err(Error::InvalidInput(
+            "Turbomole periodic input is missing $lattice block".to_string(),
+        ));
+    }
+    if !lattice_rows.is_empty() && lattice_rows.len() != 3 {
+        return Err(Error::InvalidInput(format!(
+            "Turbomole lattice has {} rows, expected 3",
+            lattice_rows.len()
+        )));
+    }
+
+    let structure = read_points(elements, positions, units)?;
+    if lattice_rows.is_empty() {
+        return Ok(structure);
+    }
+
+    let lattice = Matrix3::new(
+        lattice_rows[0][0],
+        lattice_rows[1][0],
+        lattice_rows[2][0],
+        lattice_rows[0][1],
+        lattice_rows[1][1],
+        lattice_rows[2][1],
+        lattice_rows[0][2],
+        lattice_rows[1][2],
+        lattice_rows[2][2],
+    );
+    Ok(structure.with_lattice(
+        Lattice::new(matrix_to_bohr(units, lattice)),
+        if periodic == PeriodicBoundary::None {
+            PeriodicBoundary::Bulk
+        } else {
+            periodic
+        },
+    ))
 }
 
 /// Read a structure from an opened text reader using Gaussian input format.
@@ -1176,6 +1259,18 @@ mod tests {
         assert_eq!(structure.natoms, 2);
         assert_eq!(structure.elements[1].atomic_number(), 8);
         assert!((structure.positions[1].z - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn parse_turbomole_periodic_lattice() {
+        let text = "$coord\n0.0 0.0 0.0 N\n0.0 0.0 1.0 H\n$periodic 3\n$lattice\n2.0 0.0 0.0\n0.0 3.0 0.0\n0.0 0.0 4.0\n$end\n";
+        let structure = read_turbomole(Cursor::new(text), CoordinateUnit::Bohr).unwrap();
+
+        assert_eq!(structure.periodic, PeriodicBoundary::Bulk);
+        let lattice = structure.lattice.as_ref().unwrap();
+        assert!((lattice.vectors[(0, 0)] - 2.0).abs() < 1e-12);
+        assert!((lattice.vectors[(1, 1)] - 3.0).abs() < 1e-12);
+        assert!((lattice.vectors[(2, 2)] - 4.0).abs() < 1e-12);
     }
 
     #[test]

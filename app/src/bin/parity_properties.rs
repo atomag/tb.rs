@@ -5,8 +5,8 @@ use clap::{Parser, ValueEnum};
 use mctc::env::Real;
 use tblite::scf::ScfEigensolver;
 use tblite::xtb::fixture::{
-    write_singlepoint_legacy_key_values_from_file, FixtureDispersion, FixtureGuess, FixtureMethod,
-    SinglepointFixtureRequest,
+    write_singlepoint_legacy_key_values_from_file, FixtureDispersion, FixtureGuess,
+    FixtureInputFormat, FixtureInputUnit, FixtureMethod, SinglepointFixtureRequest,
 };
 
 #[derive(Parser)]
@@ -20,6 +20,12 @@ struct Cli {
 
     #[arg(long, value_enum, default_value = "default")]
     dispersion: Dispersion,
+
+    #[arg(long, value_enum, default_value = "auto")]
+    input_format: InputFormat,
+
+    #[arg(long, value_enum, default_value = "angstrom")]
+    input_unit: InputUnit,
 
     #[arg(short, long, default_value = "0")]
     charge: i32,
@@ -38,6 +44,9 @@ struct Cli {
 
     #[arg(long)]
     accuracy: Option<Real>,
+
+    #[arg(long)]
+    etemp: Option<Real>,
 
     #[arg(long, value_enum, default_value = "sad")]
     guess: Guess,
@@ -63,6 +72,21 @@ enum Dispersion {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
+enum InputFormat {
+    Auto,
+    Xyz,
+    Coord,
+    Sdf,
+    Poscar,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum InputUnit {
+    Angstrom,
+    Bohr,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
 enum Guess {
     Sad,
     Eeq,
@@ -76,7 +100,7 @@ enum Solver {
 
 fn main() {
     if let Err(err) = run() {
-        eprintln!("Error: {err}");
+        eprintln!("Error: {err:#}");
         std::process::exit(1);
     }
 }
@@ -86,12 +110,15 @@ fn run() -> Result<()> {
     let request = SinglepointFixtureRequest {
         method: map_method(cli.method),
         dispersion: map_dispersion(cli.dispersion),
+        input_format: map_input_format(cli.input_format),
+        input_unit: map_input_unit(cli.input_unit),
         charge: cli.charge,
         unpaired: cli.unpaired,
         spin_polarized: cli.spin_polarized,
         solver: map_solver(cli.solver),
         max_iterations: cli.iterations,
         accuracy: cli.accuracy,
+        electronic_temperature_kelvin: cli.etemp,
         guess: map_guess(cli.guess),
         compute_gradient: true,
         dump_d4_state: cli.dump_d4_state,
@@ -127,6 +154,23 @@ fn map_dispersion(dispersion: Dispersion) -> FixtureDispersion {
         Dispersion::None => FixtureDispersion::None,
         Dispersion::D4 => FixtureDispersion::D4,
         Dispersion::D4S => FixtureDispersion::D4S,
+    }
+}
+
+fn map_input_format(format: InputFormat) -> FixtureInputFormat {
+    match format {
+        InputFormat::Auto => FixtureInputFormat::Auto,
+        InputFormat::Xyz => FixtureInputFormat::Xyz,
+        InputFormat::Coord => FixtureInputFormat::Coord,
+        InputFormat::Sdf => FixtureInputFormat::Sdf,
+        InputFormat::Poscar => FixtureInputFormat::Poscar,
+    }
+}
+
+fn map_input_unit(unit: InputUnit) -> FixtureInputUnit {
+    match unit {
+        InputUnit::Angstrom => FixtureInputUnit::Angstrom,
+        InputUnit::Bohr => FixtureInputUnit::Bohr,
     }
 }
 
