@@ -68,8 +68,13 @@ fn load_fixture(path: &Path) -> SolvationParityFixture {
     serde_json::from_str(&payload).unwrap()
 }
 
-fn solvent_by_name(name: &str) -> Solvent {
-    tblite::solvation::get_solvent_data(name).unwrap()
+fn solvent_from_cli_token(name: &str) -> Solvent {
+    tblite::solvation::get_solvent_data(name).unwrap_or_else(|_| {
+        let epsilon = name
+            .parse::<Real>()
+            .unwrap_or_else(|_| panic!("unknown fixture solvent token: {name}"));
+        Solvent::new("numeric", epsilon, 1.0, 0.0, 298.15, 0.0, 0.0, 0.0)
+    })
 }
 
 fn method_family(name: &str) -> MethodFamily {
@@ -130,14 +135,14 @@ fn build_calc(
     fixture: &SolvationParityFixture,
     full: bool,
 ) -> XtbCalculator {
-    if !full {
+    if !full || is_nonparametrized_alpb_gbsa_fixture(fixture) {
         if let Some(calc) = build_nonparametrized_electrostatic_calc(structure, fixture) {
             return calc;
         }
     }
 
     let method = method_family(&fixture.method);
-    let solvent = solvent_by_name(&fixture.solvent);
+    let solvent = solvent_from_cli_token(&fixture.solvent);
     let mut input = SolvationInput::new(method).with_cm5(fixture.include_cm5);
 
     match fixture.solvation_kind.as_str() {
@@ -178,7 +183,7 @@ fn build_calc(
 fn build_nonparametrized_electrostatic_model(
     fixture: &SolvationParityFixture,
 ) -> Option<AlpbModel> {
-    let solvent = solvent_by_name(&fixture.solvent);
+    let solvent = solvent_from_cli_token(&fixture.solvent);
     let mut params = AlpbParameters::new(solvent);
     params.radius_source = RadiusSource::Cosmo;
     params.born_scaling = 1.0;
@@ -199,6 +204,13 @@ fn build_nonparametrized_electrostatic_model(
         "cpcm" => None,
         other => panic!("unsupported solvation kind: {other}"),
     }
+}
+
+fn is_nonparametrized_alpb_gbsa_fixture(fixture: &SolvationParityFixture) -> bool {
+    matches!(fixture.solvation_kind.as_str(), "alpb" | "gbsa")
+        && !fixture.include_cds
+        && !fixture.include_shift
+        && !fixture.include_cm5
 }
 
 fn build_nonparametrized_electrostatic_calc(
@@ -368,7 +380,7 @@ fn test_solvation_parity_fixture_metadata_is_consistent() {
             fixture.name
         );
         assert!(
-            solvent_by_name(&fixture.solvent).epsilon.is_finite(),
+            solvent_from_cli_token(&fixture.solvent).epsilon.is_finite(),
             "{} fixture solvent must resolve through Rust solvent data",
             fixture.name
         );
@@ -413,7 +425,12 @@ fn test_solvation_parity_fixture_metadata_is_consistent() {
         }
     }
 
-    for upstream_name in ["02e-gfn2xtb-solv", "03e-gfn2xtb-solv", "04e-gfn2xtb-solv"] {
+    for upstream_name in [
+        "01e-gfn2xtb-solv",
+        "02e-gfn2xtb-solv",
+        "03e-gfn2xtb-solv",
+        "04e-gfn2xtb-solv",
+    ] {
         assert!(
             seen_names.contains(upstream_name),
             "expected translated upstream GFN2 solvation CLI fixture {upstream_name}"

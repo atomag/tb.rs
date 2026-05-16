@@ -32,6 +32,20 @@ class FixtureCase:
 
 CASES = [
     FixtureCase(
+        name="01e-gfn2xtb-solv",
+        input_path="ref/tblite/test/cli/01-ala-xab.xyz",
+        method="gfn2",
+        charge=0,
+        unpaired=0,
+        solvation_kind="alpb",
+        born_kernel="still",
+        solvent="21.3",
+        solution_state="gsolv",
+        include_cds=False,
+        include_shift=False,
+        include_cm5=False,
+    ),
+    FixtureCase(
         name="02e-gfn2xtb-solv",
         input_path="ref/tblite/test/cli/02-trp-xao.mol",
         method="gfn2",
@@ -194,6 +208,7 @@ def run_case(tblite_bin: Path, case: FixtureCase) -> dict:
         input_path,
         [case.method, str(case.charge), str(case.unpaired)],
     )
+    parametrized_solvation = case.include_cds or case.include_shift or case.include_cm5
 
     electrostatic_only = None
     if case.solvation_kind == "alpb":
@@ -208,19 +223,22 @@ def run_case(tblite_bin: Path, case: FixtureCase) -> dict:
                 case.solvent,
             ],
         )
-        full = run_tblite(
-            tblite_bin,
-            input_path,
-            [
-                case.method,
-                str(case.charge),
-                str(case.unpaired),
-                "--alpb",
-                case.solvent,
-                "--solv-state",
-                case.solution_state,
-            ],
-        )
+        if parametrized_solvation:
+            full = run_tblite(
+                tblite_bin,
+                input_path,
+                [
+                    case.method,
+                    str(case.charge),
+                    str(case.unpaired),
+                    "--alpb",
+                    case.solvent,
+                    "--solv-state",
+                    case.solution_state,
+                ],
+            )
+        else:
+            full = electrostatic_only
     elif case.solvation_kind == "gbsa":
         electrostatic_only = run_tblite(
             tblite_bin,
@@ -233,19 +251,22 @@ def run_case(tblite_bin: Path, case: FixtureCase) -> dict:
                 case.solvent,
             ],
         )
-        full = run_tblite(
-            tblite_bin,
-            input_path,
-            [
-                case.method,
-                str(case.charge),
-                str(case.unpaired),
-                "--gbsa",
-                case.solvent,
-                "--solv-state",
-                case.solution_state,
-            ],
-        )
+        if parametrized_solvation:
+            full = run_tblite(
+                tblite_bin,
+                input_path,
+                [
+                    case.method,
+                    str(case.charge),
+                    str(case.unpaired),
+                    "--gbsa",
+                    case.solvent,
+                    "--solv-state",
+                    case.solution_state,
+                ],
+            )
+        else:
+            full = electrostatic_only
     elif case.solvation_kind == "cpcm":
         full = run_tblite(
             tblite_bin,
