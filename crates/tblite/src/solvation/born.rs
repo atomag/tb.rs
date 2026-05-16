@@ -80,7 +80,7 @@ use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
 
-use super::data::{get_vdw_rad_cosmo, get_vdw_rad_d3};
+use super::data::{get_vdw_rad_bondi, get_vdw_rad_cosmo, get_vdw_rad_d3};
 
 const BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
 
@@ -103,6 +103,7 @@ const OBC_DEFAULT: [Real; 3] = [1.0, 0.8, 4.85];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RadiusSource {
     D3,
+    Bondi,
     Cosmo,
 }
 
@@ -266,6 +267,7 @@ impl BornRadii {
     fn lookup_radius(atomic_number: usize, source: RadiusSource) -> Result<Real> {
         let radius = match source {
             RadiusSource::D3 => get_vdw_rad_d3(atomic_number),
+            RadiusSource::Bondi => get_vdw_rad_bondi(atomic_number),
             RadiusSource::Cosmo => get_vdw_rad_cosmo(atomic_number),
         };
         if radius > 0.0 {
@@ -762,6 +764,17 @@ mod tests {
         assert!((d3.vdwr[0] - get_vdw_rad_d3(1)).abs() < 1.0e-12);
         assert!((cosmo.vdwr[0] - get_vdw_rad_cosmo(1)).abs() < 1.0e-12);
         assert!((d3.vdwr[0] - cosmo.vdwr[0]).abs() > 1.0e-6);
+    }
+
+    #[test]
+    fn test_born_radii_uses_bondi_radius_source() {
+        let structure = single_atom_structure(Element::Hydrogen);
+        let mut params = BornParameters::alpb(Solvent::water());
+        params.radius_source = RadiusSource::Bondi;
+
+        let born = BornRadii::new(params, &structure).unwrap();
+
+        assert!((born.vdwr[0] - get_vdw_rad_bondi(1)).abs() < 1.0e-12);
     }
 
     #[test]

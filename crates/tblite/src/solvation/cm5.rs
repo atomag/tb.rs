@@ -37,8 +37,8 @@ use super::{SolvationState, Solvent};
 /// Maximum number of elements supported in CM5 parameter set
 const MAX_ELEMENTS: usize = 118;
 
-/// CM5 alpha parameter (2.4740 Å⁻¹ converted to atomic units)
-const CM5_ALPHA: Real = 2.4740 / 0.529177210903;
+/// CM5 alpha parameter (2.4740 Å⁻¹ converted to atomic units).
+const CM5_ALPHA: Real = 2.4740 / 1.889_726_124_620_440_4;
 
 /// CM5 model atomic parameters
 ///
@@ -285,6 +285,11 @@ mod tests {
     use crate::solvation::data::Solvent;
     use mctc::io::Element;
     use nalgebra::Point3;
+
+    #[test]
+    fn test_cm5_alpha_matches_fortran_conversion() {
+        assert!((CM5_ALPHA - 2.4740 / 1.889_726_124_620_440_4).abs() < 1.0e-15);
+    }
 
     #[test]
     fn test_cm5_creation() {
