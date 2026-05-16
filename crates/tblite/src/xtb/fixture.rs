@@ -16,8 +16,10 @@ use crate::wavefunction::{get_molecular_dipole_moment, Wavefunction};
 use crate::xtb::calculator::XtbCalculator;
 use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
 use mctc::env::Real;
-use mctc::io::{read_structure, CoordinateUnit, PeriodicBoundary, Structure};
+use mctc::io::{read_structure, CoordinateUnit, FileType, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2};
+
+const KELVIN_TO_HARTREE: Real = 3.166_808_578_545_117e-6;
 
 /// xTB method used for fixture generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,18 +51,42 @@ pub enum FixtureDispersion {
     D4S,
 }
 
+/// Input geometry format used for fixture generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum FixtureInputFormat {
+    Auto,
+    Xyz,
+    Coord,
+    Sdf,
+    Poscar,
+}
+
+/// Input coordinate unit used for fixture generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum FixtureInputUnit {
+    Angstrom,
+    Bohr,
+}
+
 /// Runtime options for fixture generation.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SinglepointFixtureRequest {
     pub method: FixtureMethod,
     pub dispersion: FixtureDispersion,
+    pub input_format: FixtureInputFormat,
+    pub input_unit: FixtureInputUnit,
     pub charge: i32,
     pub unpaired: usize,
     pub spin_polarized: bool,
     pub solver: ScfEigensolver,
     pub max_iterations: Option<usize>,
     pub accuracy: Option<Real>,
+    pub electronic_temperature_kelvin: Option<Real>,
     pub guess: FixtureGuess,
     pub compute_gradient: bool,
     pub dump_d4_state: bool,
@@ -72,12 +98,15 @@ impl Default for SinglepointFixtureRequest {
         Self {
             method: FixtureMethod::Gfn2,
             dispersion: FixtureDispersion::Default,
+            input_format: FixtureInputFormat::Auto,
+            input_unit: FixtureInputUnit::Angstrom,
             charge: 0,
             unpaired: 0,
             spin_polarized: false,
             solver: ScfEigensolver::default(),
             max_iterations: None,
             accuracy: None,
+            electronic_temperature_kelvin: None,
             guess: FixtureGuess::Sad,
             compute_gradient: true,
             dump_d4_state: false,
@@ -228,6 +257,7 @@ pub fn write_singlepoint_legacy_key_values<W: Write>(
         integral_cutoff: request
             .accuracy
             .unwrap_or(AccuracySettings::default().integral_cutoff),
+        electronic_temperature: map_electronic_temperature(request),
         ..AccuracySettings::default()
     };
     let result = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;
@@ -260,7 +290,7 @@ pub fn write_singlepoint_legacy_key_values_from_file<W: Write>(
     request: &SinglepointFixtureRequest,
     writer: W,
 ) -> Result<()> {
-    let mut structure = read_structure(path, None, CoordinateUnit::Angstrom)?;
+    let mut structure = read_structure_for_request(path, request)?;
     apply_electronic_state(&mut structure, request.charge, request.unpaired);
     write_singlepoint_legacy_key_values(&structure, request, writer)
 }
@@ -284,6 +314,7 @@ pub fn generate_singlepoint_fixture(
         integral_cutoff: request
             .accuracy
             .unwrap_or(AccuracySettings::default().integral_cutoff),
+        electronic_temperature: map_electronic_temperature(request),
         ..AccuracySettings::default()
     };
     let result = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;
@@ -307,7 +338,7 @@ pub fn generate_singlepoint_fixture_from_file(
     path: &Path,
     request: &SinglepointFixtureRequest,
 ) -> Result<SinglepointFixture> {
-    let mut structure = read_structure(path, None, CoordinateUnit::Angstrom)?;
+    let mut structure = read_structure_for_request(path, request)?;
     apply_electronic_state(&mut structure, request.charge, request.unpaired);
     let mut fixture = generate_singlepoint_fixture(&structure, request)?;
     fixture.input_path = Some(path.display().to_string());
@@ -343,6 +374,41 @@ pub fn read_singlepoint_fixture_json(path: &Path) -> Result<SinglepointFixture> 
 fn apply_electronic_state(structure: &mut Structure, charge: i32, unpaired: usize) {
     structure.total_charge = charge as Real;
     structure.num_unpaired = unpaired;
+}
+
+fn read_structure_for_request(
+    path: &Path,
+    request: &SinglepointFixtureRequest,
+) -> Result<Structure> {
+    Ok(read_structure(
+        path,
+        map_input_format(request.input_format),
+        map_input_unit(request.input_unit),
+    )?)
+}
+
+fn map_input_format(format: FixtureInputFormat) -> Option<FileType> {
+    match format {
+        FixtureInputFormat::Auto => None,
+        FixtureInputFormat::Xyz => Some(FileType::Xyz),
+        FixtureInputFormat::Coord => Some(FileType::Turbomole),
+        FixtureInputFormat::Sdf => Some(FileType::Sdf),
+        FixtureInputFormat::Poscar => Some(FileType::Poscar),
+    }
+}
+
+fn map_input_unit(unit: FixtureInputUnit) -> CoordinateUnit {
+    match unit {
+        FixtureInputUnit::Angstrom => CoordinateUnit::Angstrom,
+        FixtureInputUnit::Bohr => CoordinateUnit::Bohr,
+    }
+}
+
+fn map_electronic_temperature(request: &SinglepointFixtureRequest) -> Real {
+    request
+        .electronic_temperature_kelvin
+        .map(|temperature| temperature * KELVIN_TO_HARTREE)
+        .unwrap_or_else(|| AccuracySettings::default().electronic_temperature)
 }
 
 fn build_calculator(

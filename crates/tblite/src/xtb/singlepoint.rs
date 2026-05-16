@@ -283,6 +283,8 @@ pub struct AccuracySettings {
     pub initial_guess: Option<InitialGuess>,
     /// Generalized eigensolver used during SCF.
     pub eigensolver: ScfEigensolver,
+    /// Electronic temperature in Hartree.
+    pub electronic_temperature: Real,
 }
 
 impl Default for AccuracySettings {
@@ -295,6 +297,7 @@ impl Default for AccuracySettings {
             integral_cutoff: 1e-10,
             initial_guess: None,
             eigensolver: ScfEigensolver::default(),
+            electronic_temperature: DEFAULT_ELECTRONIC_TEMPERATURE_AU,
         }
     }
 }
@@ -338,7 +341,7 @@ fn run_scf(
     if let Some(initial_guess) = accuracy.initial_guess.as_ref() {
         scf_settings.initial_guess = initial_guess.clone();
     }
-    scf_settings.temperature = DEFAULT_ELECTRONIC_TEMPERATURE_AU;
+    scf_settings.temperature = accuracy.electronic_temperature;
     scf_settings.eigensolver = accuracy.eigensolver;
     scf_settings.build_xmat = accuracy.compute_gradient;
     scf_settings.collect_info = false;
