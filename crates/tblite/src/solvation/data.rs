@@ -7,6 +7,10 @@
 
 use mctc::env::{Error, Real, Result};
 
+pub mod alpb;
+pub mod cds;
+pub mod shift;
+
 const MISSING_VDW: Real = -1.0;
 
 const VDW_RADII_D3: &[Real] = &[
@@ -1734,6 +1738,21 @@ mod tests {
         assert_eq!(inf.name, "inf");
         assert_eq!(inf.n, 1.0);
         assert_eq!(inf.epsilon, Real::MAX);
+    }
+
+    #[test]
+    fn test_upstream_data_submodule_files_are_mirrored() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for path in [
+            "src/solvation/data/alpb.rs",
+            "src/solvation/data/cds.rs",
+            "src/solvation/data/shift.rs",
+        ] {
+            assert!(
+                manifest_dir.join(path).is_file(),
+                "missing mirrored solvation data module: {path}"
+            );
+        }
     }
 
     #[test]
