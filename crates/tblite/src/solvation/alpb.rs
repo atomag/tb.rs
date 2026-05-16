@@ -149,8 +149,8 @@ impl AlpbParameters {
         params.radius_source = RadiusSource::D3;
         params.descreening = Some(data.descreening);
         params.kernel = match flavor {
-            AlpbFlavor::Alpb => BornKernel::Still,
-            AlpbFlavor::Gbsa => BornKernel::P16,
+            AlpbFlavor::Alpb => BornKernel::P16,
+            AlpbFlavor::Gbsa => BornKernel::Still,
         };
         params.use_alpb_correction = flavor.uses_alpb_correction();
         Ok(params)
@@ -1304,11 +1304,11 @@ mod tests {
     fn test_gfn1_reference_model_enables_cm5() {
         let model = AlpbModel::gfn1_alpb(Solvent::water()).unwrap();
         assert!(model.use_cm5);
-        assert_eq!(model.kernel, BornKernel::Still);
+        assert_eq!(model.kernel, BornKernel::P16);
 
         let gbsa = AlpbModel::gfn1_gbsa(Solvent::water()).unwrap();
         assert!(gbsa.use_cm5);
-        assert_eq!(gbsa.kernel, BornKernel::P16);
+        assert_eq!(gbsa.kernel, BornKernel::Still);
     }
 
     #[test]
@@ -1317,7 +1317,7 @@ mod tests {
         assert!((params.epsilon - 80.2).abs() < 1.0e-12);
         assert!((params.born_scaling - 1.474_386_78).abs() < 1.0e-10);
         assert!((params.born_offset - 0.0).abs() < 1.0e-12);
-        assert_eq!(params.kernel, BornKernel::Still);
+        assert_eq!(params.kernel, BornKernel::P16);
         assert!(params.use_alpb_correction);
         assert_eq!(params.radius_source, RadiusSource::D3);
         let descreening = params.descreening.as_ref().unwrap();
@@ -1332,7 +1332,7 @@ mod tests {
         assert!((params.epsilon - 80.2).abs() < 1.0e-12);
         assert!((params.born_scaling - 1.552_438_17).abs() < 1.0e-10);
         assert!((params.born_offset - 0.130_326_36 * ALPB_OFFSET_SCALE).abs() < 1.0e-10);
-        assert_eq!(params.kernel, BornKernel::P16);
+        assert_eq!(params.kernel, BornKernel::Still);
         assert!(!params.use_alpb_correction);
         assert_eq!(params.radius_source, RadiusSource::D3);
         let descreening = params.descreening.as_ref().unwrap();
@@ -1364,7 +1364,7 @@ mod tests {
     fn test_reference_model_propagates_born_parameters() {
         let model = AlpbModel::gfn2_gbsa(Solvent::water()).unwrap();
         assert_eq!(model.model_type(), SolvationModelType::Gbsa);
-        assert_eq!(model.kernel, BornKernel::P16);
+        assert_eq!(model.kernel, BornKernel::Still);
         assert!((model.born_parameters.born_scale - 1.552_438_17).abs() < 1.0e-10);
         assert!(
             (model.born_parameters.born_offset - 0.130_326_36 * ALPB_OFFSET_SCALE).abs() < 1.0e-10
