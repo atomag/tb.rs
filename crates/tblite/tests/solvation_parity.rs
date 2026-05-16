@@ -412,6 +412,13 @@ fn test_solvation_parity_fixture_metadata_is_consistent() {
             _ => unreachable!(),
         }
     }
+
+    for upstream_name in ["02e-gfn2xtb-solv", "03e-gfn2xtb-solv", "04e-gfn2xtb-solv"] {
+        assert!(
+            seen_names.contains(upstream_name),
+            "expected translated upstream GFN2 solvation CLI fixture {upstream_name}"
+        );
+    }
 }
 
 #[test]
