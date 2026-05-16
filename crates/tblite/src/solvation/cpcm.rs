@@ -829,14 +829,15 @@ impl CpcmModel {
         cache: &CpcmRuntimeCache,
     ) -> Result<Array2<Real>> {
         let keps = self.dd_keps();
-        let adjoint_fallback;
-        let adjoint = if cache.adjoint.dim() == (cache.dd.nylm, cache.dd.nat) {
-            &cache.adjoint
-        } else {
-            adjoint_fallback =
-                self.solve_adjoint(&cache.dd, &cache.psi, None, self.parameters.tolerance)?;
-            &adjoint_fallback
-        };
+        let expected_adjoint = (cache.dd.nylm, cache.dd.nat);
+        if cache.adjoint.dim() != expected_adjoint {
+            return Err(Error::InvalidInput(format!(
+                "CPCM cache adjoint dimension mismatch: adjoint={:?} expected={:?}",
+                cache.adjoint.dim(),
+                expected_adjoint
+            )));
+        }
+        let adjoint = &cache.adjoint;
         let mut gx = cache
             .dd
             .get_deriv(keps, &cache.phi, &cache.sigma, adjoint)?;
@@ -1345,6 +1346,21 @@ mod tests {
         for (cached, direct) in cached_gradient.iter().zip(direct_gradient.iter()) {
             assert!((cached - direct).abs() < 1.0e-10);
         }
+    }
+
+    #[test]
+    fn test_cpcm_gradient_from_state_rejects_missing_adjoint_cache() {
+        let structure = diatomic_structure();
+        let charges = Array1::from_vec(vec![-0.5, 0.5]);
+        let model = CpcmModel::new(Solvent::water());
+        let mut state = model.calculate(&structure, &charges).unwrap();
+        state.cpcm_cache.as_mut().unwrap().adjoint = Array2::zeros((0, 0));
+
+        let err = model
+            .gradient_from_state(&structure, &charges, &state, None)
+            .unwrap_err();
+
+        assert!(format!("{err}").contains("CPCM cache adjoint dimension mismatch"));
     }
 
     #[test]
