@@ -155,8 +155,8 @@ Work in this fixed order:
 ### `solvation/cpcm_dd.f90`
 
 - Rust target: `crates/tblite/src/solvation/cpcm_dd.rs`
-- Current state: partial Rust port with translated domain-decomposition state, geometry update, cavity weighting, direct solve, adjoint solve, derivative, and zeta paths; upstream names `new_domain_decomposition`, `ddupdate`, `wghpot`, `solve_cosmo_direct`, and `solve_cosmo_adjoint` are exposed.
-- Missing work: complete public-name mirror for remaining upstream routines such as `jacobi_diis`, `adjrhs`, `fdoka`, `fdokb`, `fdoga`, and `prtsph`; fixture-proof full solver state against upstream rather than only internal fixed-point behavior.
+- Current state: partial Rust port with translated domain-decomposition state, geometry update, cavity weighting, direct solve, adjoint solve, derivative, and zeta paths; upstream names `new_domain_decomposition`, `ddupdate`, `wghpot`, `solve_cosmo_direct`, `solve_cosmo_adjoint`, `adjrhs`, `fdoka`, `fdokb`, and `fdoga` are exposed.
+- Missing work: complete public-name mirror for remaining upstream routines such as `jacobi_diis` and `prtsph`; fixture-proof full solver state against upstream rather than only internal fixed-point behavior.
 - Dependencies: `surface.f90`
 - Proof: C-PCM fixtures must compare solver state and energy/gradient outputs, not just total energies
 - Done when: a dedicated Rust ddCOSMO backend exists and is used by the canonical C-PCM path

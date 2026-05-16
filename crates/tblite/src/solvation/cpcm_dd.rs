@@ -482,7 +482,10 @@ impl DomainDecomposition {
         Ok(y)
     }
 
-    fn adjrhs(&self, iat: usize, xi: &Array2<Real>) -> Result<Array1<Real>> {
+    /// Assemble the adjoint right-hand side for one sphere.
+    ///
+    /// Mirrors upstream `adjrhs`.
+    pub fn adjrhs(&self, iat: usize, xi: &Array2<Real>) -> Result<Array1<Real>> {
         if iat >= self.nat {
             return Err(Error::InvalidInput(
                 "sphere index out of bounds".to_string(),
@@ -944,7 +947,10 @@ impl DomainDecomposition {
         Ok(self.ddmkxi(s)?.mapv(|value| keps * value))
     }
 
-    fn fdoka(&self, iat: usize, sigma: &Array2<Real>, xi: &Array1<Real>) -> Result<[Real; 3]> {
+    /// Compute the `A` derivative contribution for one sphere.
+    ///
+    /// Mirrors upstream `fdoka`.
+    pub fn fdoka(&self, iat: usize, sigma: &Array2<Real>, xi: &Array1<Real>) -> Result<[Real; 3]> {
         if iat >= self.nat {
             return Err(Error::InvalidInput(
                 "sphere index out of bounds".to_string(),
@@ -1049,7 +1055,10 @@ impl DomainDecomposition {
         Ok(fx)
     }
 
-    fn fdokb(&self, iat: usize, sigma: &Array2<Real>, xi: &Array2<Real>) -> Result<[Real; 3]> {
+    /// Compute the `B` derivative contribution for one sphere.
+    ///
+    /// Mirrors upstream `fdokb`.
+    pub fn fdokb(&self, iat: usize, sigma: &Array2<Real>, xi: &Array2<Real>) -> Result<[Real; 3]> {
         if iat >= self.nat {
             return Err(Error::InvalidInput(
                 "sphere index out of bounds".to_string(),
@@ -1525,7 +1534,10 @@ impl DomainDecomposition {
         }
     }
 
-    fn fdoga(&self, iat: usize, xi: &Array2<Real>, phi: &Array2<Real>) -> Result<[Real; 3]> {
+    /// Compute the `G` derivative contribution for one sphere.
+    ///
+    /// Mirrors upstream `fdoga`.
+    pub fn fdoga(&self, iat: usize, xi: &Array2<Real>, phi: &Array2<Real>) -> Result<[Real; 3]> {
         if iat >= self.nat {
             return Err(Error::InvalidInput(
                 "sphere index out of bounds".to_string(),

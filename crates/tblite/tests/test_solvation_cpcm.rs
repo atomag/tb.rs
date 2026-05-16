@@ -5,7 +5,9 @@ mod common;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
-use tblite::solvation::{CpcmModel, SolvationModel, Solvent};
+use tblite::solvation::{
+    CpcmModel, DomainDecomposition, DomainDecompositionInput, LebedevOrder, SolvationModel, Solvent,
+};
 
 use common::mstore::get_structure;
 
@@ -114,6 +116,64 @@ fn test_p(mol: &Structure, qat: &[Real]) {
             diff
         );
     }
+}
+
+fn cpcm_dd_two_sphere(lmax: usize) -> DomainDecomposition {
+    let mut dd = DomainDecomposition::from_lebedev(
+        DomainDecompositionInput {
+            lmax,
+            conv: 1.0e-10,
+            eta: 0.1,
+        },
+        Array1::from_vec(vec![1.0, 1.1]),
+        LebedevOrder::Order17,
+    )
+    .unwrap();
+    let xyz = Array2::from_shape_vec((3, 2), vec![0.0, 1.55, 0.0, 0.15, 0.0, -0.05]).unwrap();
+    dd.ddupdate(&xyz).unwrap();
+    dd
+}
+
+#[test]
+fn test_cpcm_dd_fortran_named_derivative_helpers_are_public() {
+    let dd = cpcm_dd_two_sphere(1);
+    let phi = Array1::from_iter((0..dd.ncav).map(|idx| 0.1 + 0.02 * idx as Real));
+    let glm = Array2::zeros((dd.nylm, dd.nat));
+    let mut sigma = Array2::zeros((dd.nylm, dd.nat));
+    dd.solve_cosmo_direct(true, &phi, &glm, &mut sigma, false)
+        .unwrap();
+
+    let s = Array2::from_shape_fn((dd.nylm, dd.nat), |(ilm, iat)| {
+        let atom_scale = if iat == 0 { 0.3 } else { -0.2 };
+        atom_scale * (ilm as Real + 1.0)
+    });
+    let xi = Array2::from_shape_fn((dd.ngrid, dd.nat), |(ig, iat)| {
+        dd.basis.column(ig).dot(&s.column(iat))
+    });
+    let mut phiexp = Array2::zeros((dd.ngrid, dd.nat));
+    let mut icav = 0usize;
+    for iat in 0..dd.nat {
+        for ig in 0..dd.ngrid {
+            if dd.ui[[ig, iat]] > 0.0 {
+                phiexp[[ig, iat]] = phi[icav];
+                icav += 1;
+            }
+        }
+    }
+    assert_eq!(icav, dd.ncav);
+
+    let adj = dd.adjrhs(0, &xi).unwrap();
+    let fxa = dd.fdoka(0, &sigma, &xi.column(0).to_owned()).unwrap();
+    let fxb = dd.fdokb(0, &sigma, &xi).unwrap();
+    let fxg = dd.fdoga(0, &xi, &phiexp).unwrap();
+
+    assert_eq!(adj.len(), dd.nylm);
+    assert!(adj.iter().all(|value| value.is_finite()));
+    assert!(fxa
+        .iter()
+        .chain(fxb.iter())
+        .chain(fxg.iter())
+        .all(|value| value.is_finite()));
 }
 
 #[test]
