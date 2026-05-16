@@ -520,8 +520,8 @@ impl SurfaceArea {
             rad[izp] = radius * self.parameters.radius_scaling;
         }
 
-        // Convert probe radius from Å to Bohr (1 Å = 1.889726 Bohr)
-        let probe_bohr = self.parameters.probe_radius * 1.889726;
+        // Convert probe radius from Å to Bohr.
+        let probe_bohr = self.parameters.probe_radius * BOHR_PER_ANGSTROM;
 
         // Create the integrator
         let integrator =

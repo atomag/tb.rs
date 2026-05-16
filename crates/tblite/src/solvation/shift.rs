@@ -16,7 +16,7 @@ use super::data::canonical_solvent_key;
 use super::input::MethodFamily;
 use super::{SolvationModel, SolvationModelType, SolvationState, Solvent};
 
-const KCAL_TO_AU: Real = 0.0015936014376406282;
+const KCAL_TO_AU: Real = 0.0015936014376437039;
 const KB_AU_PER_K: Real = 3.166811563455557e-6;
 const MOLAR_GAS_CONSTANT: Real = 8.31446261815324;
 const REF_DENSITY: Real = 1.0e-3;

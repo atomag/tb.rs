@@ -19,7 +19,7 @@ use super::surface::SurfaceArea;
 use super::{SolvationModel, SolvationModelType, SolvationState, Solvent};
 
 const ANGSTROM_TO_BOHR: Real = 1.889_726_124_620_440_4;
-const KCAL_TO_AU: Real = 0.0015936014376406282;
+const KCAL_TO_AU: Real = 0.0015936014376437039;
 
 #[derive(Debug, Clone)]
 struct CdsParameterSet {
@@ -153,11 +153,17 @@ impl CdsModel {
             .collect();
 
         let mut energy = 0.0;
-        let atom_potential = self.charge_potential(structure, &effective_charges, &surface);
         for atom_idx in 0..structure.natoms {
             let tension = Self::atom_parameter(&self.parameters.tension, structure, atom_idx);
             energy += surface[atom_idx] * tension;
-            energy += 0.5 * atom_potential[atom_idx] * effective_charges[atom_idx];
+            let hbond = Self::atom_parameter(&self.parameters.hbond, structure, atom_idx);
+            if hbond != 0.0 {
+                let scaled_hbond = self.hbond_scale(structure, atom_idx) * hbond;
+                energy += scaled_hbond
+                    * surface[atom_idx]
+                    * effective_charges[atom_idx]
+                    * effective_charges[atom_idx];
+            }
         }
 
         state.energy_cds = energy;
@@ -255,11 +261,16 @@ impl CdsModel {
     }
 
     fn scf_energy_from_cache(&self, structure: &Structure, cache: &CdsInteractionCache) -> Real {
-        let atom_potential =
-            self.charge_potential(structure, &cache.effective_charges, &cache.surface);
         let mut energy = 0.0;
         for atom_idx in 0..structure.natoms {
-            energy += 0.5 * atom_potential[atom_idx] * cache.effective_charges[atom_idx];
+            let hbond = Self::atom_parameter(&self.parameters.hbond, structure, atom_idx);
+            if hbond != 0.0 {
+                let scaled_hbond = self.hbond_scale(structure, atom_idx) * hbond;
+                energy += scaled_hbond
+                    * cache.surface[atom_idx]
+                    * cache.effective_charges[atom_idx]
+                    * cache.effective_charges[atom_idx];
+            }
         }
         energy
     }
