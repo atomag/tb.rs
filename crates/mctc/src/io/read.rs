@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::env::{Error, Real, Result};
 use crate::io::{Element, FileType, Lattice, PeriodicBoundary, Structure};
-use nalgebra::{Matrix3, Point3};
+use nalgebra::{Matrix3, Point3, Vector3};
 use serde_json::Value;
 
 // Match mctc-lib's `aatoau = 1.0_wp / autoaa` conversion used by tblite.
@@ -1027,6 +1027,234 @@ pub fn read_sdf<R: io::Read>(reader: R, units: CoordinateUnit) -> Result<Structu
     read_points(elements, positions, units)
 }
 
+fn parse_qchem_charge_multiplicity(line: &str) -> Result<(i32, usize)> {
+    let parts: Vec<_> = line.split_whitespace().collect();
+    if parts.len() < 2 {
+        return Err(Error::InvalidInput(
+            "Q-Chem molecule block is missing charge or multiplicity".to_string(),
+        ));
+    }
+    let charge = parts[0]
+        .parse::<i32>()
+        .map_err(|err| Error::InvalidInput(format!("Invalid Q-Chem charge: {err}")))?;
+    let multiplicity = parts[1]
+        .parse::<usize>()
+        .map_err(|err| Error::InvalidInput(format!("Invalid Q-Chem multiplicity: {err}")))?;
+    if multiplicity == 0 {
+        return Err(Error::InvalidInput(
+            "Q-Chem multiplicity must be positive".to_string(),
+        ));
+    }
+    Ok((charge, multiplicity))
+}
+
+fn parse_qchem_cartesian_atom(parts: &[&str], atom_idx: usize) -> Result<(Element, Point3<Real>)> {
+    if parts.len() < 4 {
+        return Err(Error::InvalidInput(format!(
+            "Q-Chem Cartesian atom line {atom_idx} has {} fields, expected at least 4",
+            parts.len()
+        )));
+    }
+    let element = parse_element(parts[0])?;
+    let pos = point3_from_fields(&parts[1..4], atom_idx)?;
+    Ok((element, pos))
+}
+
+fn qchem_reference_position(
+    positions: &[Point3<Real>],
+    reference: usize,
+    atom_idx: usize,
+) -> Result<Vector3<Real>> {
+    if reference == 0 || reference > positions.len() {
+        return Err(Error::InvalidInput(format!(
+            "Q-Chem z-matrix atom line {atom_idx} references invalid atom index {reference}"
+        )));
+    }
+    Ok(positions[reference - 1].coords)
+}
+
+fn normalized_qchem_vector(vector: Vector3<Real>, context: &str) -> Result<Vector3<Real>> {
+    let norm = vector.norm();
+    if norm <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "Q-Chem z-matrix generated zero-length vector while {context}"
+        )));
+    }
+    Ok(vector / norm)
+}
+
+fn parse_qchem_zmatrix_atom(
+    parts: &[&str],
+    atom_idx: usize,
+    positions: &[Point3<Real>],
+    zrepeat: usize,
+) -> Result<(Element, Point3<Real>)> {
+    if parts.is_empty() {
+        return Err(Error::InvalidInput(format!(
+            "Q-Chem z-matrix atom line {atom_idx} is empty"
+        )));
+    }
+    let element = parse_element(parts[0])?;
+    let needed = 1 + 2 * zrepeat;
+    if parts.len() < needed {
+        return Err(Error::InvalidInput(format!(
+            "Q-Chem z-matrix atom line {atom_idx} has {} fields, expected at least {needed}",
+            parts.len()
+        )));
+    }
+
+    let mut refs = [0usize; 3];
+    let mut values = [0.0; 3];
+    for iz in 0..zrepeat {
+        refs[iz] = parts[1 + 2 * iz].parse::<usize>().map_err(|err| {
+            Error::InvalidInput(format!(
+                "Invalid Q-Chem z-matrix reference on atom line {atom_idx}: {err}"
+            ))
+        })?;
+        values[iz] = parse_f64(
+            parts[2 + 2 * iz],
+            &format!("Invalid Q-Chem z-matrix value on atom line {atom_idx}"),
+        )?;
+    }
+
+    for reference in refs.iter().take(zrepeat).copied() {
+        qchem_reference_position(positions, reference, atom_idx)?;
+    }
+
+    let p1 = qchem_reference_position(positions, refs[0], atom_idx)?;
+    let pos = match zrepeat {
+        1 => Vector3::new(p1.x + values[0], p1.y, p1.z),
+        2 => {
+            let sign = (refs[1] as isize - refs[0] as isize) as Real;
+            let angle = values[1].to_radians();
+            Vector3::new(
+                p1.x + values[0] * angle.cos() * sign,
+                p1.y + values[0] * angle.sin(),
+                p1.z,
+            )
+        }
+        _ => {
+            let p2 = qchem_reference_position(positions, refs[1], atom_idx)?;
+            let p3 = qchem_reference_position(positions, refs[2], atom_idx)?;
+            let a12 = normalized_qchem_vector(p2 - p1, "normalizing first reference axis")?;
+            let mut a32 = p2 - p3;
+            a32 -= a12 * a32.dot(&a12);
+            let a32 = normalized_qchem_vector(a32, "normalizing second reference axis")?;
+
+            let angle = values[1].to_radians();
+            let dihedral = values[2].to_radians();
+            let mut vec = a32 * dihedral.cos() + a12.cross(&a32) * dihedral.sin();
+            vec = a12 * angle.cos() - vec * angle.sin();
+            vec = normalized_qchem_vector(vec, "placing atom from references")? * values[0];
+            p1 + vec
+        }
+    };
+
+    Ok((element, Point3::from(pos)))
+}
+
+/// Read a structure from an opened text reader using Q-Chem molecule format.
+pub fn read_qchem<R: io::Read>(reader: R, units: CoordinateUnit) -> Result<Structure> {
+    let lines: Vec<String> = BufReader::new(reader)
+        .lines()
+        .collect::<std::result::Result<_, _>>()
+        .map_err(Error::from)?;
+
+    let molecule_idx = lines
+        .iter()
+        .position(|line| line.trim().eq_ignore_ascii_case("$molecule"))
+        .ok_or_else(|| {
+            Error::InvalidInput("Q-Chem input contains no $molecule block".to_string())
+        })?;
+
+    let charge_line = lines.get(molecule_idx + 1).ok_or_else(|| {
+        Error::InvalidInput("Q-Chem molecule block is missing charge/multiplicity".to_string())
+    })?;
+    let (charge, multiplicity) = parse_qchem_charge_multiplicity(charge_line)?;
+
+    let mut idx = molecule_idx + 2;
+    while idx < lines.len() && lines[idx].trim().is_empty() {
+        idx += 1;
+    }
+    if idx >= lines.len() {
+        return Err(Error::InvalidInput(
+            "Q-Chem molecule block contains no atoms".to_string(),
+        ));
+    }
+
+    let first_line = lines[idx].trim();
+    if first_line.eq_ignore_ascii_case("$end") {
+        return Err(Error::InvalidInput(
+            "Q-Chem molecule block contains no atoms".to_string(),
+        ));
+    }
+    let first_parts: Vec<_> = first_line.split_whitespace().collect();
+
+    let mut elements = Vec::new();
+    let mut positions = Vec::new();
+    let mut saw_end = false;
+
+    if first_parts.len() == 1 {
+        let first_element = parse_element(first_parts[0])?;
+        elements.push(first_element);
+        positions.push(Point3::new(0.0, 0.0, 0.0));
+        idx += 1;
+
+        let mut zrepeat = 1usize;
+        while idx < lines.len() {
+            let line = lines[idx].trim();
+            idx += 1;
+            if line.eq_ignore_ascii_case("$end") {
+                saw_end = true;
+                break;
+            }
+            if line.is_empty() {
+                continue;
+            }
+            let parts: Vec<_> = line.split_whitespace().collect();
+            let (element, pos) =
+                parse_qchem_zmatrix_atom(&parts, elements.len(), &positions, zrepeat)?;
+            elements.push(element);
+            positions.push(pos);
+            if zrepeat < 3 {
+                zrepeat += 1;
+            }
+        }
+    } else {
+        while idx < lines.len() {
+            let line = lines[idx].trim();
+            idx += 1;
+            if line.eq_ignore_ascii_case("$end") {
+                saw_end = true;
+                break;
+            }
+            if line.is_empty() {
+                continue;
+            }
+            let parts: Vec<_> = line.split_whitespace().collect();
+            let (element, pos) = parse_qchem_cartesian_atom(&parts, elements.len())?;
+            elements.push(element);
+            positions.push(pos);
+        }
+    }
+
+    if !saw_end {
+        return Err(Error::InvalidInput(
+            "Q-Chem molecule block is missing $end".to_string(),
+        ));
+    }
+    if elements.is_empty() {
+        return Err(Error::InvalidInput(
+            "Q-Chem molecule block contains no atoms".to_string(),
+        ));
+    }
+
+    let mut structure = read_points(elements, positions, units)?;
+    structure.total_charge = charge as Real;
+    structure.num_unpaired = multiplicity - 1;
+    Ok(structure)
+}
+
 fn parse_qc_array_as_points(values: &[Value]) -> Result<Vec<Real>> {
     let mut flat = Vec::with_capacity(values.len());
     for (idx, entry) in values.iter().enumerate() {
@@ -1193,6 +1421,7 @@ fn read_structure_from_str_reader<R: io::Read>(
         FileType::Poscar => read_poscar(reader, units),
         FileType::Sdf => read_sdf(reader, units),
         FileType::Qcschema => read_qcschema(reader, units),
+        FileType::Qchem => read_qchem(reader, units),
         FileType::Auto => Err(Error::FileFormat(
             "Cannot dispatch auto file type without extension".to_string(),
         )),
@@ -1420,6 +1649,208 @@ direct
 
         assert_eq!(structure.natoms, 2);
         assert_eq!(structure.elements[1].atomic_number(), 1);
+    }
+
+    fn unique_species_count(structure: &Structure) -> usize {
+        structure
+            .elements
+            .iter()
+            .map(|element| element.atomic_number())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    }
+
+    #[test]
+    fn test_valid1_qchem() {
+        let text = "$molecule
+   0 1
+   8   0.000000   0.000000  -0.212195
+   1   1.370265   0.000000   0.848778
+   1  -1.370265   0.000000   0.848778
+$end
+";
+        let structure = read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
+
+        assert_eq!(structure.natoms, 3);
+        assert_eq!(unique_species_count(&structure), 2);
+        assert_eq!(structure.total_charge, 0.0);
+        assert_eq!(structure.num_unpaired, 0);
+    }
+
+    #[test]
+    fn test_valid2_qchem() {
+        let text = "
+$molecule
+   0 1
+   O   0.000000   0.000000  -0.212195
+   H   1.370265   0.000000   0.848778
+   H  -1.370265   0.000000   0.848778
+$end
+";
+        let structure = read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
+
+        assert_eq!(structure.natoms, 3);
+        assert_eq!(unique_species_count(&structure), 2);
+    }
+
+    #[test]
+    fn test_valid3_qchem() {
+        let text = "$MOLECULE
+0 1
+c  1.07317  0.04885 -0.07573
+n  2.51365  0.01256 -0.07580
+c  3.35199  1.09592 -0.07533
+n  4.61898  0.73028 -0.07549
+c  4.57907 -0.63144 -0.07531
+c  3.30131 -1.10256 -0.07524
+c  2.98068 -2.48687 -0.07377
+o  1.82530 -2.90038 -0.07577
+n  4.11440 -3.30433 -0.06936
+c  5.45174 -2.85618 -0.07235
+o  6.38934 -3.65965 -0.07232
+n  5.66240 -1.47682 -0.07487
+c  7.00947 -0.93648 -0.07524
+c  3.92063 -4.74093 -0.06158
+h  0.73398  1.08786 -0.07503
+h  0.71239 -0.45698  0.82335
+h  0.71240 -0.45580 -0.97549
+h  2.99301  2.11762 -0.07478
+h  7.76531 -1.72634 -0.07591
+h  7.14864 -0.32182  0.81969
+h  7.14802 -0.32076 -0.96953
+h  2.86501 -5.02316 -0.05833
+h  4.40233 -5.15920  0.82837
+h  4.40017 -5.16929 -0.94780
+$END
+";
+        let structure = read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
+
+        assert_eq!(structure.natoms, 24);
+        assert_eq!(unique_species_count(&structure), 4);
+    }
+
+    #[test]
+    fn test_valid4_qchem() {
+        let text = "$molecule
+0 1
+P
+H  1 1.407461
+H  1 1.407521 2 100.786448
+H  1 1.407521 2 100.786448 3 103.310033 0
+O  1 1.487800 2 117.174945 3 -128.344983 0
+$end
+";
+        let structure = read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
+
+        assert_eq!(structure.natoms, 5);
+        assert_eq!(unique_species_count(&structure), 3);
+    }
+
+    #[test]
+    fn test_invalid1_qchem() {
+        let text = "$molecule
+   0 1
+C   -0.0090   -0.0157   -0.0000
+hh  -0.5203   -0.9011   -0.0000
+$end
+";
+        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
+    }
+
+    #[test]
+    fn test_invalid2_qchem() {
+        let text = "$molecule
+24
+c  1.07317  0.04885 -0.07573
+$end
+";
+        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
+    }
+
+    #[test]
+    fn test_invalid3_qchem() {
+        let text = "$molecule
+   0 1
+C   -0.0090   -0.0157   -0.0000
+C   -0.7131    1.2038   -0.0000
+";
+        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
+    }
+
+    #[test]
+    fn test_invalid4_qchem() {
+        let text = "$mol
+ 0  1
+ 1 0 0 0
+$end
+";
+        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
+    }
+
+    #[test]
+    fn test_invalid5_qchem() {
+        let text = "$molecule
+   0 1
+C    ******    ******    0.0000
+$end
+";
+        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
+    }
+
+    #[test]
+    fn test_invalid6_qchem() {
+        let text = "$molecule
+0 1
+P
+H
+H  1 1.407521 2 100.786448
+H  1 1.407521 2 100.786448 3 103.310033 0
+O  1 1.487800 2 117.174945 3 -128.344983 0
+$end
+";
+        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
+    }
+
+    #[test]
+    fn test_invalid7_qchem() {
+        let text = "$molecule
+0 1
+P
+H  1
+H  1 1.407521 2 100.786448
+H  1 1.407521 2 100.786448 3 103.310033 0
+O  1 1.487800 2 117.174945 3 -128.344983 0
+$end
+";
+        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
+    }
+
+    #[test]
+    fn test_invalid8_qchem() {
+        let text = "$molecule
+0 1
+P
+H  2 1.407461
+H  1 1.407521 2 100.786448
+H  1 1.407521 2 100.786448 3 103.310033 0
+O  1 1.487800 2 117.174945 3 -128.344983 0
+$end
+";
+        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
+    }
+
+    #[test]
+    fn test_invalid9_qchem() {
+        let text = "$molecule
+0 1
+P
+*
+H  1 1.407521 2 100.786448
+H  1 1.407521 2 100.786448 3 103.310033 0
+O  1 1.487800 2 117.174945 3 -128.344983 0
+$end
+";
+        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
     }
 
     #[test]

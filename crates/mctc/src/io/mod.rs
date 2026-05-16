@@ -10,8 +10,8 @@ mod write;
 pub use element::Element;
 pub use filetype::FileType;
 pub use read::{
-    read_cif, read_gaussian, read_pdb, read_poscar, read_qcschema, read_sdf, read_structure,
-    read_structure_from_str, read_turbomole, read_xyz, CoordinateUnit,
+    read_cif, read_gaussian, read_pdb, read_poscar, read_qchem, read_qcschema, read_sdf,
+    read_structure, read_structure_from_str, read_turbomole, read_xyz, CoordinateUnit,
 };
 pub use structure::{Lattice, PeriodicBoundary, Structure};
 pub use symbols::{normalize_symbol, number_to_symbol, symbol_to_number, SYMBOLS};

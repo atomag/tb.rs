@@ -444,6 +444,9 @@ fn write_structure_from_writer<R: io::Write>(
         FileType::Poscar => write_poscar(writer, structure, units),
         FileType::Sdf => write_sdf(writer, structure, units),
         FileType::Qcschema => write_qcschema(writer, structure, units),
+        FileType::Qchem => Err(Error::FileFormat(
+            "Writing Q-Chem input is not implemented".to_string(),
+        )),
         FileType::Auto => Err(Error::FileFormat(
             "Cannot dispatch auto file type without format".to_string(),
         )),

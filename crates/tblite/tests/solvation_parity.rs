@@ -430,6 +430,7 @@ fn test_solvation_parity_fixture_metadata_is_consistent() {
         "02e-gfn2xtb-solv",
         "03e-gfn2xtb-solv",
         "04e-gfn2xtb-solv",
+        "05e-gfn2xtb-solv",
     ] {
         assert!(
             seen_names.contains(upstream_name),

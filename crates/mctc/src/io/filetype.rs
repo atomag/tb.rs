@@ -24,6 +24,8 @@ pub enum FileType {
     Sdf,
     /// QCSchema JSON format
     Qcschema,
+    /// Q-Chem input format
+    Qchem,
     /// Auto-detect from extension
     Auto,
 }
@@ -45,6 +47,7 @@ impl FileType {
             Some("poscar") | Some("contcar") => Ok(FileType::Poscar),
             Some("sdf") | Some("mol") => Ok(FileType::Sdf),
             Some("json") => Ok(FileType::Qcschema),
+            Some("qchem") => Ok(FileType::Qchem),
             _ => Err(Error::FileFormat(format!(
                 "Cannot determine file type for: {:?}",
                 path
@@ -63,6 +66,7 @@ impl FileType {
             FileType::Poscar => "poscar",
             FileType::Sdf => "sdf",
             FileType::Qcschema => "json",
+            FileType::Qchem => "qchem",
             FileType::Auto => "",
         }
     }
@@ -83,5 +87,11 @@ mod tests {
     fn test_from_path_pdb() {
         let path = PathBuf::from("protein.pdb");
         assert_eq!(FileType::from_path(&path).unwrap(), FileType::Pdb);
+    }
+
+    #[test]
+    fn test_from_path_qchem() {
+        let path = PathBuf::from("molecule.qchem");
+        assert_eq!(FileType::from_path(&path).unwrap(), FileType::Qchem);
     }
 }
