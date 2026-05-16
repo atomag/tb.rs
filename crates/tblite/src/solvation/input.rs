@@ -4,7 +4,7 @@
 
 use mctc::env::{Error, Result};
 
-use super::alpb::{AlpbFlavor, AlpbModel, AlpbReferenceMethod};
+use super::alpb::{AlpbFlavor, AlpbModel, AlpbReferenceMethod, BornKernel};
 use super::cds::CdsModel;
 use super::cpcm::CpcmModel;
 use super::data::canonical_solvent_key;
@@ -30,6 +30,7 @@ pub enum ElectrostaticFlavor {
 pub struct ElectrostaticInput {
     pub flavor: ElectrostaticFlavor,
     pub solvent: Solvent,
+    pub born_kernel: Option<BornKernel>,
 }
 
 impl ElectrostaticInput {
@@ -37,6 +38,7 @@ impl ElectrostaticInput {
         Self {
             flavor: ElectrostaticFlavor::Alpb,
             solvent,
+            born_kernel: None,
         }
     }
 
@@ -44,6 +46,7 @@ impl ElectrostaticInput {
         Self {
             flavor: ElectrostaticFlavor::Gbsa,
             solvent,
+            born_kernel: None,
         }
     }
 
@@ -51,7 +54,13 @@ impl ElectrostaticInput {
         Self {
             flavor: ElectrostaticFlavor::Cpcm,
             solvent,
+            born_kernel: None,
         }
+    }
+
+    pub fn with_born_kernel(mut self, kernel: BornKernel) -> Self {
+        self.born_kernel = Some(kernel);
+        self
     }
 }
 
@@ -130,12 +139,14 @@ impl SolvationInput {
                     self.method.reference_method(),
                     AlpbFlavor::Alpb,
                 )
+                .map(|model| apply_born_kernel_override(model, input.born_kernel))
                 .map(|model| Box::new(model) as Box<dyn SolvationModel>),
                 ElectrostaticFlavor::Gbsa => AlpbModel::from_reference(
                     input.solvent.clone(),
                     self.method.reference_method(),
                     AlpbFlavor::Gbsa,
                 )
+                .map(|model| apply_born_kernel_override(model, input.born_kernel))
                 .map(|model| Box::new(model) as Box<dyn SolvationModel>),
                 ElectrostaticFlavor::Cpcm => {
                     Ok(Box::new(CpcmModel::new(input.solvent.clone())) as Box<dyn SolvationModel>)
@@ -182,18 +193,26 @@ impl SolvationInput {
         if let Some(ref electrostatic) = self.electrostatic {
             match electrostatic.flavor {
                 ElectrostaticFlavor::Alpb => {
-                    interactions.push(Box::new(AlpbModel::from_reference(
+                    let model = AlpbModel::from_reference(
                         electrostatic.solvent.clone(),
                         self.method.reference_method(),
                         AlpbFlavor::Alpb,
-                    )?))
+                    )?;
+                    interactions.push(Box::new(apply_born_kernel_override(
+                        model,
+                        electrostatic.born_kernel,
+                    )))
                 }
                 ElectrostaticFlavor::Gbsa => {
-                    interactions.push(Box::new(AlpbModel::from_reference(
+                    let model = AlpbModel::from_reference(
                         electrostatic.solvent.clone(),
                         self.method.reference_method(),
                         AlpbFlavor::Gbsa,
-                    )?))
+                    )?;
+                    interactions.push(Box::new(apply_born_kernel_override(
+                        model,
+                        electrostatic.born_kernel,
+                    )))
                 }
                 ElectrostaticFlavor::Cpcm => {
                     interactions.push(Box::new(CpcmModel::new(electrostatic.solvent.clone())))
@@ -254,6 +273,14 @@ impl SolvationInput {
 
         Ok(())
     }
+}
+
+fn apply_born_kernel_override(mut model: AlpbModel, kernel: Option<BornKernel>) -> AlpbModel {
+    if let Some(kernel) = kernel {
+        model.parameters.kernel = kernel;
+        model.kernel = kernel;
+    }
+    model
 }
 
 fn infer_calculator_model_type(input: &SolvationInput) -> SolvationModelType {

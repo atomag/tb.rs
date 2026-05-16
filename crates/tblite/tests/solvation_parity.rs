@@ -31,6 +31,7 @@ struct SolvationParityFixture {
     charge: i32,
     unpaired: usize,
     solvation_kind: String,
+    born_kernel: Option<String>,
     solvent: String,
     solution_state: String,
     include_cds: bool,
@@ -84,6 +85,24 @@ fn solution_state(name: &str) -> tblite::solvation::SolutionState {
     }
 }
 
+fn born_kernel(name: &str) -> BornKernel {
+    match name {
+        "p16" => BornKernel::P16,
+        "still" => BornKernel::Still,
+        other => panic!("unknown Born kernel: {other}"),
+    }
+}
+
+fn fixture_born_kernel(fixture: &SolvationParityFixture) -> Option<BornKernel> {
+    fixture.born_kernel.as_deref().map(born_kernel).or_else(|| {
+        match fixture.solvation_kind.as_str() {
+            "alpb" => Some(BornKernel::Still),
+            "gbsa" => Some(BornKernel::P16),
+            _ => None,
+        }
+    })
+}
+
 fn load_structure_from_fixture(fixture: &SolvationParityFixture) -> Structure {
     let mut structure = read_structure(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -123,10 +142,16 @@ fn build_calc(
 
     match fixture.solvation_kind.as_str() {
         "alpb" => {
-            input = input.with_electrostatic(ElectrostaticInput::alpb(solvent.clone()));
+            let electrostatic = fixture_born_kernel(fixture)
+                .map(|kernel| ElectrostaticInput::alpb(solvent.clone()).with_born_kernel(kernel))
+                .unwrap_or_else(|| ElectrostaticInput::alpb(solvent.clone()));
+            input = input.with_electrostatic(electrostatic);
         }
         "gbsa" => {
-            input = input.with_electrostatic(ElectrostaticInput::gbsa(solvent.clone()));
+            let electrostatic = fixture_born_kernel(fixture)
+                .map(|kernel| ElectrostaticInput::gbsa(solvent.clone()).with_born_kernel(kernel))
+                .unwrap_or_else(|| ElectrostaticInput::gbsa(solvent.clone()));
+            input = input.with_electrostatic(electrostatic);
         }
         "cpcm" => {
             input = input.with_electrostatic(ElectrostaticInput::cpcm(solvent.clone()));
@@ -398,6 +423,7 @@ fn test_electrostatic_only_builders_match_fortran_gbe_gb_defaults() {
         charge: 1,
         unpaired: 0,
         solvation_kind: "alpb".to_string(),
+        born_kernel: Some("still".to_string()),
         solvent: "water".to_string(),
         solution_state: "reference".to_string(),
         include_cds: true,
@@ -426,6 +452,7 @@ fn test_electrostatic_only_builders_match_fortran_gbe_gb_defaults() {
         charge: -1,
         unpaired: 0,
         solvation_kind: "gbsa".to_string(),
+        born_kernel: Some("p16".to_string()),
         solvent: "water".to_string(),
         solution_state: "reference".to_string(),
         include_cds: true,
@@ -659,8 +686,11 @@ fn test_solvation_fortran_parity_against_checked_in_fixtures() {
             let expected_stress = reshape_virial(&expected.virial);
             assert!(
                 (electro.energy - expected.energy).abs() <= ENERGY_TOL,
-                "{} electrostatic energy mismatch",
-                fixture.name
+                "{} electrostatic energy mismatch: got {}, expected {}, diff {}",
+                fixture.name,
+                electro.energy,
+                expected.energy,
+                electro.energy - expected.energy
             );
             assert!(
                 max_abs_diff(grad, &expected_grad) <= GRAD_TOL,
@@ -682,8 +712,16 @@ fn test_solvation_fortran_parity_against_checked_in_fixtures() {
         let expected_stress = reshape_virial(&fixture.full.virial);
         assert!(
             (full.energy - fixture.full.energy).abs() <= ENERGY_TOL,
-            "{} full energy mismatch",
-            fixture.name
+            "{} full energy mismatch: got {}, expected {}, diff {}, solvation={:?}, elec={:?}, cds={:?}, cm5={:?}, shift={:?}",
+            fixture.name,
+            full.energy,
+            fixture.full.energy,
+            full.energy - fixture.full.energy,
+            full.solvation_energy,
+            full.solvation_energy_elec,
+            full.solvation_energy_cds,
+            full.solvation_energy_cm5,
+            full.solvation_energy_shift
         );
         assert!(
             max_abs_diff(full_grad, &expected_grad) <= GRAD_TOL,

@@ -22,6 +22,7 @@ class FixtureCase:
     charge: int
     unpaired: int
     solvation_kind: str
+    born_kernel: str | None
     solvent: str
     solution_state: str
     include_cds: bool
@@ -37,6 +38,7 @@ CASES = [
         charge=1,
         unpaired=0,
         solvation_kind="alpb",
+        born_kernel="still",
         solvent="water",
         solution_state="reference",
         include_cds=True,
@@ -50,6 +52,7 @@ CASES = [
         charge=-1,
         unpaired=0,
         solvation_kind="gbsa",
+        born_kernel="p16",
         solvent="water",
         solution_state="reference",
         include_cds=True,
@@ -63,6 +66,7 @@ CASES = [
         charge=0,
         unpaired=0,
         solvation_kind="cpcm",
+        born_kernel=None,
         solvent="water",
         solution_state="gsolv",
         include_cds=False,
@@ -76,6 +80,7 @@ CASES = [
         charge=1,
         unpaired=0,
         solvation_kind="cpcm",
+        born_kernel=None,
         solvent="water",
         solution_state="gsolv",
         include_cds=False,
@@ -89,6 +94,7 @@ CASES = [
         charge=-1,
         unpaired=0,
         solvation_kind="cpcm",
+        born_kernel=None,
         solvent="water",
         solution_state="gsolv",
         include_cds=False,
@@ -102,6 +108,7 @@ CASES = [
         charge=1,
         unpaired=1,
         solvation_kind="cpcm",
+        born_kernel=None,
         solvent="water",
         solution_state="gsolv",
         include_cds=False,
@@ -219,6 +226,7 @@ def run_case(tblite_bin: Path, case: FixtureCase) -> dict:
         "charge": case.charge,
         "unpaired": case.unpaired,
         "solvation_kind": case.solvation_kind,
+        "born_kernel": case.born_kernel,
         "solvent": case.solvent,
         "solution_state": case.solution_state,
         "include_cds": case.include_cds,

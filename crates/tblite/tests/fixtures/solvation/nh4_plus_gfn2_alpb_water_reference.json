@@ -5,6 +5,7 @@
   "charge": 1,
   "unpaired": 0,
   "solvation_kind": "alpb",
+  "born_kernel": "still",
   "solvent": "water",
   "solution_state": "reference",
   "include_cds": true,
