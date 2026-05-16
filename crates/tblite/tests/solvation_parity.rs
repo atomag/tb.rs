@@ -650,7 +650,6 @@ fn test_cpcm_fortran_parity_against_checked_in_fixtures() {
 }
 
 #[test]
-#[ignore = "enable once remaining Fortran solvation ports reach strict parity"]
 fn test_solvation_fortran_parity_against_checked_in_fixtures() {
     const ENERGY_TOL: Real = 2.0e-8;
     const GRAD_TOL: Real = 1.0e-6;
