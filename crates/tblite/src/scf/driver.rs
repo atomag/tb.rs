@@ -19,7 +19,8 @@ use crate::scf::geometry::{
     build_scf_geometry_cache, compute_wavefunction_dipole, prepare_gfn2_scf_runtime,
 };
 use crate::scf::guess::{
-    initial_guess_eeq, initial_guess_restart, initial_guess_sad, reference_electron_count,
+    initial_guess_eeq, initial_guess_restart, initial_guess_sad, initial_guess_zero,
+    reference_electron_count,
 };
 use crate::scf::info::ScfInfo;
 use crate::scf::mixed_state::{
@@ -206,6 +207,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         restart_wfn
     } else {
         match &settings.initial_guess {
+            InitialGuess::Zero => {
+                initial_guess_zero(hamiltonian, basis, structure, spin, target_electrons)?
+            }
             InitialGuess::Sad => {
                 initial_guess_sad(hamiltonian, basis, structure, spin, target_electrons)?
             }

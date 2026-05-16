@@ -30,6 +30,19 @@ pub(crate) fn initial_guess_sad(
     Ok(wfn)
 }
 
+pub(crate) fn initial_guess_zero(
+    hamiltonian: &CoreHamiltonian,
+    basis: &BasisSet,
+    structure: &Structure,
+    spin: SpinOccupation,
+    target_electrons: usize,
+) -> Result<Wavefunction> {
+    let mut wfn = Wavefunction::new(basis, structure)?;
+    initialize_reference_occupations(&mut wfn, hamiltonian, basis, structure);
+    apply_spin_occupation_to_wavefunction(&mut wfn, spin, target_electrons);
+    Ok(wfn)
+}
+
 pub(crate) fn initial_guess_eeq(
     hamiltonian: &CoreHamiltonian,
     basis: &BasisSet,
