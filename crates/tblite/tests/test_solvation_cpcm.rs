@@ -201,6 +201,20 @@ fn test_cpcm_dd_jacobi_diis_is_public() {
 }
 
 #[test]
+fn test_cpcm_dd_prtsph_is_public() {
+    let dd = cpcm_dd_two_sphere(1);
+    let values = Array2::from_shape_vec((dd.nylm, 1), vec![1.0, -2.0, 3.5, 4.25]).unwrap();
+
+    let dumped = dd.prtsph("vlm", 1, 2, &values).unwrap();
+
+    assert!(dumped.starts_with("   vlm (column    2)\n"));
+    assert!(dumped.contains("   0   0    1.00000000\n"));
+    assert!(dumped.contains("   1  -1   -2.00000000\n"));
+    assert!(dumped.contains("   1   0    3.50000000\n"));
+    assert!(dumped.contains("   1   1    4.25000000\n"));
+}
+
+#[test]
 fn test_e_m01() {
     #[rustfmt::skip]
     let qat = [

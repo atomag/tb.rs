@@ -3,6 +3,7 @@
 //! Reference: `tblite/src/tblite/solvation/cpcm_dd.f90`
 
 use std::f64::consts::PI;
+use std::fmt::Write as _;
 
 use mctc::env::{Error, Real, Result};
 use ndarray::{Array1, Array2, Array3, ArrayView1};
@@ -287,6 +288,70 @@ impl DomainDecomposition {
     /// Mirrors upstream `ddupdate`.
     pub fn ddupdate(&mut self, xyz: &Array2<Real>) -> Result<()> {
         self.update_geometry(xyz)
+    }
+
+    /// Dump spherical-harmonic coefficients using the upstream ddCOSMO layout.
+    ///
+    /// Mirrors upstream `prtsph`.
+    pub fn prtsph(
+        &self,
+        label: &str,
+        ncol: usize,
+        icol: usize,
+        x: &Array2<Real>,
+    ) -> Result<String> {
+        if ncol == 0 {
+            return Err(Error::InvalidInput(
+                "ddCOSMO prtsph requires at least one column".to_string(),
+            ));
+        }
+        if x.nrows() != self.nylm || x.ncols() < ncol {
+            return Err(Error::InvalidInput(
+                "ddCOSMO prtsph input must have shape (nylm, ncol)".to_string(),
+            ));
+        }
+
+        let mut out = String::new();
+        if ncol == 1 {
+            writeln!(&mut out, "   {label} (column {icol:>4})")
+                .expect("writing to String cannot fail");
+            for l in 0..=self.input.lmax {
+                let ind = l * l + l;
+                for offset in 0..=(2 * l) {
+                    let idx = ind - l + offset;
+                    let m = offset as isize - l as isize;
+                    writeln!(&mut out, " {:>3}{:>4}{:>14.8}", l, m, x[[idx, 0]])
+                        .expect("writing to String cannot fail");
+                }
+            }
+        } else {
+            writeln!(&mut out, "   {label}").expect("writing to String cannot fail");
+            for start in (0..ncol).step_by(5) {
+                let end = usize::min(start + 5, ncol);
+                write!(&mut out, "{:8}", "").expect("writing to String cannot fail");
+                for col in start..end {
+                    write!(&mut out, "{:>14}", col + 1).expect("writing to String cannot fail");
+                }
+                writeln!(&mut out).expect("writing to String cannot fail");
+
+                for l in 0..=self.input.lmax {
+                    let ind = l * l + l;
+                    for offset in 0..=(2 * l) {
+                        let idx = ind - l + offset;
+                        let m = offset as isize - l as isize;
+                        write!(&mut out, " {:>3}{:>4}", l, m)
+                            .expect("writing to String cannot fail");
+                        for col in start..end {
+                            write!(&mut out, "{:>14.8}", x[[idx, col]])
+                                .expect("writing to String cannot fail");
+                        }
+                        writeln!(&mut out).expect("writing to String cannot fail");
+                    }
+                }
+            }
+        }
+
+        Ok(out)
     }
 
     /// Integrate a pointwise value on sphere `iat` against the spherical-harmonic basis.
