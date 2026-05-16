@@ -47,7 +47,8 @@ This inventory tracks Fortran test files that matter for GFN2-xTB, D4, spin, ext
 | --- | --- | --- |
 | `ref/tblite/test/validation/*/gfn2-xtb.json` | 20 GFN2 validation systems | Not translated into Rust tests |
 | `ref/tblite/test/cli/01b..05b-gfn2xtb.{json,resp}` | GFN2 CLI JSON/RESP references | Not translated into Rust tests |
-| `ref/tblite/test/cli/01e..05e-gfn2xtb-solv.{json,resp}` | GFN2 solvation CLI JSON/RESP references | Translated into checked-in `crates/tblite/tests/fixtures/solvation/01e..05e-gfn2xtb-solv.json` fixtures and exercised by `crates/tblite/tests/solvation_parity.rs` |
+| `ref/tblite/test/cli/01e..05e-gfn2xtb-solv.json` | GFN2 solvation CLI JSON numerical references | Translated into checked-in `crates/tblite/tests/fixtures/solvation/01e..05e-gfn2xtb-solv.json` fixtures and exercised by `crates/tblite/tests/solvation_parity.rs` |
+| `ref/tblite/test/cli/01e..05e-gfn2xtb-solv.resp` | GFN2 solvation CLI text-output references | Not translated as exact text-output Rust tests; numerical backend parity is covered by the JSON fixtures above |
 
 ## Current Verification Evidence
 
