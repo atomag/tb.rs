@@ -587,9 +587,18 @@ impl D4Dispersion {
         structure: &Structure,
         d4_cache: &DispersionCache,
     ) -> Result<Real> {
+        Ok(self.compute_nonsc_energies(structure, d4_cache)?.sum())
+    }
+
+    /// Compute atom-resolved D4 non-self-consistent contribution.
+    fn compute_nonsc_energies(
+        &self,
+        structure: &Structure,
+        d4_cache: &DispersionCache,
+    ) -> Result<Array1<Real>> {
         let nat = structure.natoms;
         if nat < 2 || self.param.s9.abs() < f64::EPSILON {
-            return Ok(0.0);
+            return Ok(Array1::zeros(nat));
         }
 
         // Fortran: weight_references(..., qat=0) and get_atomic_c6(...)
@@ -721,7 +730,7 @@ impl D4Dispersion {
             );
         }
 
-        Ok(energy)
+        Ok(energies)
     }
 
     /// Compute the non-self-consistent ATM contribution together with
@@ -1846,6 +1855,17 @@ impl DispersionType for D4Dispersion {
         self.compute_nonsc_energy(structure, d4_cache)
     }
 
+    fn get_engrad_nonsc_energies(
+        &self,
+        _ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> Result<Array1<Real>> {
+        self.update_with_cache(structure, cache)?;
+        let d4_cache = self.require_cache(cache)?;
+        self.compute_nonsc_energies(structure, d4_cache)
+    }
+
     fn get_engrad_nonsc_sigma(
         &self,
         _ctx: &Context,
@@ -1879,9 +1899,21 @@ impl DispersionType for D4Dispersion {
         cache: &mut ContainerCache,
         wavefunction: &Wavefunction,
     ) -> Result<Real> {
+        Ok(self
+            .get_energy_energies(_ctx, structure, cache, wavefunction)?
+            .sum())
+    }
+
+    fn get_energy_energies(
+        &self,
+        _ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+    ) -> Result<Array1<Real>> {
         let nat = structure.natoms;
         if nat < 2 {
-            return Ok(0.0);
+            return Ok(Array1::zeros(nat));
         }
         let d4_cache = self.require_cache(cache)?;
         let model = self.model.as_model();
@@ -1909,10 +1941,9 @@ impl DispersionType for D4Dispersion {
                 .as_ref()
                 .expect("D4 cache allocation must provide gwvec");
 
-            let mut energy = 0.0;
+            let mut energies = Array1::zeros(nat);
             if ncoup > 1 {
                 let element_indices = self.get_element_indices(structure);
-                let mut energies = Array1::zeros(nat);
                 for iat in 0..nat {
                     let izp = element_indices[iat];
                     for jat in 0..nat {
@@ -1927,7 +1958,6 @@ impl DispersionType for D4Dispersion {
                         }
                     }
                 }
-                energy = energies.sum();
             } else {
                 if !d4_cache.cached_full_vvec_valid {
                     let vvec = d4_cache
@@ -1949,11 +1979,11 @@ impl DispersionType for D4Dispersion {
                     .expect("D4 cache allocation must provide vvec");
                 for iat in 0..nat {
                     for iref in 0..mref {
-                        energy += 0.5 * vvec[[iref, iat, 0]] * gwvec[[iref, iat, 0]];
+                        energies[iat] += 0.5 * vvec[[iref, iat, 0]] * gwvec[[iref, iat, 0]];
                     }
                 }
             }
-            return Ok(energy);
+            return Ok(energies);
         }
 
         Err(Error::InvalidInput(
