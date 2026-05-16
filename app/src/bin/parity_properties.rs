@@ -5,7 +5,7 @@ use clap::{Parser, ValueEnum};
 use mctc::env::Real;
 use tblite::scf::ScfEigensolver;
 use tblite::xtb::fixture::{
-    write_singlepoint_legacy_key_values_from_file, FixtureGuess, FixtureMethod,
+    write_singlepoint_legacy_key_values_from_file, FixtureDispersion, FixtureGuess, FixtureMethod,
     SinglepointFixtureRequest,
 };
 
@@ -17,6 +17,9 @@ struct Cli {
 
     #[arg(short, long, value_enum, default_value = "gfn2")]
     method: Method,
+
+    #[arg(long, value_enum, default_value = "default")]
+    dispersion: Dispersion,
 
     #[arg(short, long, default_value = "0")]
     charge: i32,
@@ -52,6 +55,14 @@ enum Method {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
+enum Dispersion {
+    Default,
+    None,
+    D4,
+    D4S,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
 enum Guess {
     Sad,
     Eeq,
@@ -74,6 +85,7 @@ fn run() -> Result<()> {
     let cli = Cli::parse();
     let request = SinglepointFixtureRequest {
         method: map_method(cli.method),
+        dispersion: map_dispersion(cli.dispersion),
         charge: cli.charge,
         unpaired: cli.unpaired,
         spin_polarized: cli.spin_polarized,
@@ -106,6 +118,15 @@ fn run() -> Result<()> {
 fn map_method(method: Method) -> FixtureMethod {
     match method {
         Method::Gfn2 => FixtureMethod::Gfn2,
+    }
+}
+
+fn map_dispersion(dispersion: Dispersion) -> FixtureDispersion {
+    match dispersion {
+        Dispersion::Default => FixtureDispersion::Default,
+        Dispersion::None => FixtureDispersion::None,
+        Dispersion::D4 => FixtureDispersion::D4,
+        Dispersion::D4S => FixtureDispersion::D4S,
     }
 }
 
