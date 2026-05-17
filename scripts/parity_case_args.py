@@ -103,6 +103,10 @@ def ctb_run_rust_args_for(case_name: str) -> list[str]:
         args.extend(["--spin", str(unpaired)])
     if spin_polarized:
         args.append("--spin-polarized")
+    if cfg["max_iterations"] is not None:
+        args.extend(["--iterations", str(cfg["max_iterations"])])
+    if cfg["accuracy"] is not None:
+        args.extend(["--accuracy", f"{cfg['accuracy']:g}"])
     return args
 
 

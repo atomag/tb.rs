@@ -5,7 +5,7 @@
 
 use clap::{Parser, Subcommand, ValueEnum};
 use nalgebra::Vector3;
-use ndarray::Array2;
+use ndarray::{Array1, Array2};
 use serde_json::json;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
@@ -15,9 +15,10 @@ use mctc::env::Real;
 use mctc::io::{read_structure, write_structure, CoordinateUnit, PeriodicBoundary, Structure};
 use tblite::calculator::Calculator;
 use tblite::scf::InitialGuess;
+use tblite::wavefunction::Wavefunction;
 use tblite::xtb::calculator::XtbCalculator;
 use tblite::xtb::optimization::{xtb_optimize, OptimizationSettings};
-use tblite::xtb::singlepoint::{AccuracySettings, SinglepointResult};
+use tblite::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
 
 /// ctb.rs - Extended Tight-Binding Quantum Chemistry
 #[derive(Parser)]
@@ -57,6 +58,14 @@ enum Commands {
         /// SCF initial guess
         #[arg(long, value_enum, default_value = "sad")]
         guess: Guess,
+
+        /// Maximum number of SCF iterations
+        #[arg(long)]
+        iterations: Option<usize>,
+
+        /// Numeric tblite accuracy factor for SCF thresholds and integral cutoff
+        #[arg(long, alias = "acc")]
+        accuracy: Option<Real>,
 
         /// Write tagged energy/gradient/virial output
         #[arg(long, num_args = 0..=1, value_name = "FILE", default_missing_value = "tblite.txt")]
@@ -259,6 +268,8 @@ fn run() -> Result<()> {
             unpaired,
             spin_polarized,
             guess,
+            iterations,
+            accuracy,
             grad,
             json,
             silent,
@@ -269,6 +280,7 @@ fn run() -> Result<()> {
             let calculator = build_calculator(method, &structure, spin_polarized)?;
             let mut settings = accuracy_settings(Accuracy::Normal);
             settings.initial_guess = Some(map_initial_guess(guess));
+            apply_run_scf_controls(&mut settings, iterations, accuracy);
             let result =
                 run_singlepoint(calculator.as_ref(), &structure, grad.is_some(), &settings)?;
 
@@ -472,6 +484,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             integral_cutoff: 1e-8,
             initial_guess: None,
             eigensolver: tblite::scf::ScfEigensolver::default(),
+            ..AccuracySettings::default()
         },
         Accuracy::Sloppy => AccuracySettings {
             energy_threshold: 5e-4,
@@ -481,6 +494,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             integral_cutoff: 1e-8,
             initial_guess: None,
             eigensolver: tblite::scf::ScfEigensolver::default(),
+            ..AccuracySettings::default()
         },
         Accuracy::Loose => AccuracySettings {
             energy_threshold: 1e-5,
@@ -490,6 +504,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             integral_cutoff: 1e-10,
             initial_guess: None,
             eigensolver: tblite::scf::ScfEigensolver::default(),
+            ..AccuracySettings::default()
         },
         Accuracy::Normal => AccuracySettings {
             energy_threshold: 1e-6,
@@ -499,6 +514,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             integral_cutoff: 1e-10,
             initial_guess: None,
             eigensolver: tblite::scf::ScfEigensolver::default(),
+            ..AccuracySettings::default()
         },
         Accuracy::Tight => AccuracySettings {
             energy_threshold: 1e-8,
@@ -508,6 +524,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             integral_cutoff: 1e-12,
             initial_guess: None,
             eigensolver: tblite::scf::ScfEigensolver::default(),
+            ..AccuracySettings::default()
         },
         Accuracy::Vtight => AccuracySettings {
             energy_threshold: 1e-10,
@@ -517,6 +534,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             integral_cutoff: 1e-12,
             initial_guess: None,
             eigensolver: tblite::scf::ScfEigensolver::default(),
+            ..AccuracySettings::default()
         },
         Accuracy::Extreme => AccuracySettings {
             energy_threshold: 1e-12,
@@ -526,6 +544,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             integral_cutoff: 1e-12,
             initial_guess: None,
             eigensolver: tblite::scf::ScfEigensolver::default(),
+            ..AccuracySettings::default()
         },
     };
     settings.compute_gradient = false;
@@ -539,14 +558,39 @@ fn map_initial_guess(guess: Guess) -> InitialGuess {
     }
 }
 
+fn apply_run_scf_controls(
+    settings: &mut AccuracySettings,
+    iterations: Option<usize>,
+    accuracy: Option<Real>,
+) {
+    if let Some(iterations) = iterations {
+        settings.max_iterations = iterations;
+    }
+    if let Some(accuracy) = accuracy {
+        settings.energy_threshold = 1.0e-6 * accuracy;
+        settings.density_threshold = 2.0e-5 * accuracy;
+        settings.integral_cutoff = accuracy;
+    }
+}
+
 fn run_singlepoint(
     calc: &dyn Calculator,
     structure: &Structure,
-    _compute_gradient: bool,
-    _settings: &AccuracySettings,
+    compute_gradient: bool,
+    settings: &AccuracySettings,
 ) -> Result<SinglepointResult> {
+    let mut accuracy = settings.clone();
+    accuracy.compute_gradient = compute_gradient;
+
+    if let Some(xtb_calc) = calc.as_any().downcast_ref::<XtbCalculator>() {
+        let mut wfn = Wavefunction::new(&xtb_calc.basis, structure)
+            .map_err(|err| anyhow!("failed to initialize wavefunction: {err}"))?;
+        return xtb_singlepoint(structure, xtb_calc, &mut wfn, accuracy)
+            .map_err(|err| anyhow!("single-point calculation failed: {err}"));
+    }
+
     // Use the Calculator trait's single_point method
-    // This works for both xTB and CEH calculators
+    // This keeps non-xTB calculators on their existing generic path.
     let sp_result = calc
         .single_point(structure, None)
         .map_err(|err| anyhow!("single-point calculation failed: {err}"))?;
@@ -554,6 +598,7 @@ fn run_singlepoint(
     // Convert SinglePointResult to SinglepointResult
     Ok(SinglepointResult {
         energy: sp_result.energy,
+        energies: Array1::from(sp_result.results.energies.clone()),
         classical_energy: sp_result.classical_energy,
         scf_energy: sp_result.scf_energy,
         gradient: sp_result.results.gradient.clone(),
@@ -749,6 +794,7 @@ mod tests {
     fn sample_result() -> SinglepointResult {
         SinglepointResult {
             energy: -1.25,
+            energies: Array1::from(vec![-0.5, -0.75]),
             classical_energy: 0.25,
             scf_energy: -1.50,
             gradient: Some(
@@ -796,6 +842,23 @@ mod tests {
         assert!(text.contains("energy             :real:0"));
         assert!(text.contains("gradient           :real:2:2,3"));
         assert!(text.contains("virial             :real:2:3,3"));
+    }
+
+    #[test]
+    fn test_run_accepts_tblite_scf_controls() {
+        let parsed = Cli::try_parse_from([
+            "ctb",
+            "run",
+            "tests/parity_systems/CeCl3.xyz",
+            "--iterations",
+            "1000",
+            "--accuracy",
+            "0.001",
+        ]);
+
+        if let Err(err) = parsed {
+            panic!("ctb run should accept tblite-style SCF control options: {err}");
+        }
     }
 }
 

@@ -216,6 +216,11 @@ def parse_args() -> argparse.Namespace:
         help="Maximum SCF iterations for both Rust and Fortran runs.",
     )
     parser.add_argument(
+        "--accuracy",
+        type=float,
+        help="Numeric tblite accuracy factor for both Rust and Fortran runs.",
+    )
+    parser.add_argument(
         "--rust-solver",
         choices=["sygvr", "sygvd"],
         default="sygvr",
@@ -916,6 +921,8 @@ def main() -> int:
                 rust_cmd.append("--spin-polarized")
             if args.iterations is not None:
                 rust_cmd.extend(["--iterations", str(args.iterations)])
+            if args.accuracy is not None:
+                rust_cmd.extend(["--accuracy", f"{args.accuracy:g}"])
             subprocess.run(
                 rust_cmd,
                 cwd=ROOT_DIR,
@@ -957,6 +964,8 @@ def main() -> int:
                 fortran_cmd.append("--spin-polarized")
             if args.iterations is not None:
                 fortran_cmd.extend(["--iterations", str(args.iterations)])
+            if args.accuracy is not None:
+                fortran_cmd.extend(["--acc", f"{args.accuracy:g}"])
             fortran_result = subprocess.run(
                 fortran_cmd,
                 cwd=ROOT_DIR,

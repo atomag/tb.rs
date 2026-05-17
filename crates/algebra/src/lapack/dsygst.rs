@@ -110,6 +110,178 @@ pub(crate) fn dsygs2_itype1_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real
     dsygs2_itype1_upper_range_in_place(a, b, 0, a.nrows())
 }
 
+fn dsygs2_itype1_lower_range_in_place(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+    start: usize,
+    n: usize,
+) -> Result<()> {
+    for kk in 0..n {
+        let k = start + kk;
+        let bkk = b[[k, k]];
+        if bkk == 0.0 {
+            return Err(Error::Numerical(
+                "dsygst: singular triangular matrix".to_string(),
+            ));
+        }
+
+        let akk = a[[k, k]] / (bkk * bkk);
+        a[[k, k]] = akk;
+        if kk + 1 == n {
+            continue;
+        }
+
+        let end = start + n;
+        for i in (k + 1)..end {
+            a[[i, k]] /= bkk;
+        }
+
+        let ct = -0.5 * akk;
+        for i in (k + 1)..end {
+            a[[i, k]] += ct * b[[i, k]];
+        }
+
+        for i in (k + 1)..end {
+            let aki = a[[i, k]];
+            let bki = b[[i, k]];
+            for j in (k + 1)..=i {
+                a[[i, j]] -= aki * b[[j, k]] + bki * a[[j, k]];
+            }
+        }
+
+        for i in (k + 1)..end {
+            a[[i, k]] += ct * b[[i, k]];
+        }
+
+        for i in (k + 1)..end {
+            let diag = b[[i, i]];
+            if diag == 0.0 {
+                return Err(Error::Numerical(
+                    "dsygst: singular triangular matrix".to_string(),
+                ));
+            }
+            let mut value = a[[i, k]];
+            for j in (k + 1)..i {
+                value -= b[[i, j]] * a[[j, k]];
+            }
+            a[[i, k]] = value / diag;
+        }
+    }
+
+    Ok(())
+}
+
+pub(crate) fn dsygs2_itype1_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    validate_inputs(a, b, "dsygs2")?;
+    dsygs2_itype1_lower_range_in_place(a, b, 0, a.nrows())
+}
+
+fn dsygs2_itype2_3_upper_range_in_place(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+    start: usize,
+    n: usize,
+) -> Result<()> {
+    for kk in 0..n {
+        let k = start + kk;
+        let akk = a[[k, k]];
+        let bkk = b[[k, k]];
+        let mut column = vec![0.0; kk];
+        for i in start..k {
+            column[i - start] = a[[i, k]];
+        }
+
+        for i in start..k {
+            let mut value = 0.0;
+            for j in i..k {
+                value += b[[i, j]] * column[j - start];
+            }
+            a[[i, k]] = value;
+        }
+
+        let ct = 0.5 * akk;
+        for i in start..k {
+            a[[i, k]] += ct * b[[i, k]];
+        }
+
+        for i in start..k {
+            let aki = a[[i, k]];
+            let bki = b[[i, k]];
+            for j in i..k {
+                a[[i, j]] += aki * b[[j, k]] + bki * a[[j, k]];
+            }
+        }
+
+        for i in start..k {
+            a[[i, k]] += ct * b[[i, k]];
+        }
+        for i in start..k {
+            a[[i, k]] *= bkk;
+        }
+        a[[k, k]] = akk * bkk * bkk;
+    }
+
+    Ok(())
+}
+
+pub(crate) fn dsygs2_itype2_3_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    validate_inputs(a, b, "dsygs2")?;
+    dsygs2_itype2_3_upper_range_in_place(a, b, 0, a.nrows())
+}
+
+fn dsygs2_itype2_3_lower_range_in_place(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+    start: usize,
+    n: usize,
+) -> Result<()> {
+    for kk in 0..n {
+        let k = start + kk;
+        let akk = a[[k, k]];
+        let bkk = b[[k, k]];
+        let mut row = vec![0.0; kk];
+        for i in start..k {
+            row[i - start] = a[[k, i]];
+        }
+
+        for i in start..k {
+            let mut value = 0.0;
+            for j in i..k {
+                value += b[[j, i]] * row[j - start];
+            }
+            a[[k, i]] = value;
+        }
+
+        let ct = 0.5 * akk;
+        for i in start..k {
+            a[[k, i]] += ct * b[[k, i]];
+        }
+
+        for i in start..k {
+            let aki = a[[k, i]];
+            let bki = b[[k, i]];
+            for j in start..=i {
+                a[[i, j]] += aki * b[[k, j]] + bki * a[[k, j]];
+            }
+        }
+
+        for i in start..k {
+            a[[k, i]] += ct * b[[k, i]];
+        }
+        for i in start..k {
+            a[[k, i]] *= bkk;
+        }
+        a[[k, k]] = akk * bkk * bkk;
+    }
+
+    Ok(())
+}
+
+pub(crate) fn dsygs2_itype2_3_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    validate_inputs(a, b, "dsygs2")?;
+    dsygs2_itype2_3_lower_range_in_place(a, b, 0, a.nrows())
+}
+
 fn trsm_left_upper_transpose_nonunit_in_place(
     a: &mut Array2<Real>,
     row_start: usize,
@@ -244,16 +416,33 @@ pub(crate) fn dsygst_itype1_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real
     Ok(())
 }
 
+pub(crate) fn dsygst_itype1_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    validate_inputs(a, b, "dsygst")?;
+    dsygs2_itype1_lower_in_place(a, b)
+}
+
+pub(crate) fn dsygst_itype2_3_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    validate_inputs(a, b, "dsygst")?;
+    dsygs2_itype2_3_upper_in_place(a, b)
+}
+
+pub(crate) fn dsygst_itype2_3_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    validate_inputs(a, b, "dsygst")?;
+    dsygs2_itype2_3_lower_in_place(a, b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        dsygs2_itype1_upper_in_place, dsygst_itype1_upper_in_place,
+        dsygs2_itype1_lower_in_place, dsygs2_itype1_upper_in_place, dsygs2_itype2_3_lower_in_place,
+        dsygs2_itype2_3_upper_in_place, dsygst_itype1_lower_in_place, dsygst_itype1_upper_in_place,
+        dsygst_itype2_3_lower_in_place, dsygst_itype2_3_upper_in_place,
         trsm_left_upper_transpose_nonunit_in_place, trsm_right_upper_nonunit_in_place,
         DSYGST_BLOCK_SIZE,
     };
     use crate::lapack::{
-        cholesky_upper_in_place, reduce_generalized_to_standard, solve_left_upper_triangular,
-        trsm_blocked::TrsmBlockedScratch,
+        cholesky_lower_in_place, cholesky_upper_in_place, reduce_generalized_to_standard,
+        solve_left_triangular, solve_left_upper_triangular, trsm_blocked::TrsmBlockedScratch,
     };
     use crate::Real;
     use ndarray::{s, Array2};
@@ -290,6 +479,34 @@ mod tests {
         }
         cholesky_upper_in_place(&mut s).unwrap();
         s
+    }
+
+    fn cholesky_lower_factor(n: usize) -> Array2<Real> {
+        let mut s = Array2::zeros((n, n));
+        for i in 0..n {
+            for j in i..n {
+                let value = if i == j {
+                    1.3 + 0.02 * i as Real
+                } else {
+                    (((i + 4) * (j + 1)) as Real).cos() * 0.005
+                };
+                s[[i, j]] = value;
+                s[[j, i]] = value;
+            }
+        }
+        cholesky_lower_in_place(&mut s).unwrap();
+        s
+    }
+
+    fn full_from_upper(matrix: &Array2<Real>) -> Array2<Real> {
+        let n = matrix.nrows();
+        Array2::from_shape_fn((n, n), |(i, j)| {
+            if i <= j {
+                matrix[[i, j]]
+            } else {
+                matrix[[j, i]]
+            }
+        })
     }
 
     #[test]
@@ -407,6 +624,97 @@ mod tests {
         for i in 0..n {
             for j in 0..n {
                 assert!((h[[i, j]] - expected[[i, j]]).abs() < 1.0e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn unblocked_dsygs2_itype1_lower_matches_dense_transform() {
+        let n = 12usize;
+        let mut h = symmetric_hamiltonian(n);
+        let l = cholesky_lower_factor(n);
+        let left_solved = solve_left_triangular(&l, &h, false, false).unwrap();
+        let expected_t =
+            solve_left_triangular(&l, &left_solved.t().to_owned(), false, false).unwrap();
+        let expected = expected_t.t().to_owned();
+
+        dsygs2_itype1_lower_in_place(&mut h, &l).unwrap();
+
+        for i in 0..n {
+            for j in 0..=i {
+                assert!((h[[i, j]] - expected[[i, j]]).abs() < 1.0e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn unblocked_dsygs2_itype2_3_upper_matches_dense_transform() {
+        let n = 12usize;
+        let mut h = symmetric_hamiltonian(n);
+        let s = cholesky_upper_factor(n);
+        let expected = s.dot(&full_from_upper(&h)).dot(&s.t());
+
+        dsygs2_itype2_3_upper_in_place(&mut h, &s).unwrap();
+
+        for i in 0..n {
+            for j in i..n {
+                assert!((h[[i, j]] - expected[[i, j]]).abs() < 1.0e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn unblocked_dsygs2_itype2_3_lower_matches_dense_transform() {
+        let n = 12usize;
+        let mut h = symmetric_hamiltonian(n);
+        let l = cholesky_lower_factor(n);
+        let expected = l.t().dot(&full_from_upper(&h)).dot(&l);
+
+        dsygs2_itype2_3_lower_in_place(&mut h, &l).unwrap();
+
+        for i in 0..n {
+            for j in 0..=i {
+                assert!((h[[i, j]] - expected[[i, j]]).abs() < 1.0e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn dsygst_itype2_3_upper_matches_dense_transform() {
+        let n = DSYGST_BLOCK_SIZE + 3;
+        let mut h = symmetric_hamiltonian(n);
+        let s = cholesky_upper_factor(n);
+        let expected = s.dot(&full_from_upper(&h)).dot(&s.t());
+
+        dsygst_itype2_3_upper_in_place(&mut h, &s).unwrap();
+
+        for i in 0..n {
+            for j in i..n {
+                assert!((h[[i, j]] - expected[[i, j]]).abs() < 1.0e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn dsygst_lower_paths_match_dense_transforms() {
+        let n = DSYGST_BLOCK_SIZE + 3;
+        let l = cholesky_lower_factor(n);
+
+        let mut h1 = symmetric_hamiltonian(n);
+        let left_solved = solve_left_triangular(&l, &h1, false, false).unwrap();
+        let expected_t =
+            solve_left_triangular(&l, &left_solved.t().to_owned(), false, false).unwrap();
+        let expected1 = expected_t.t().to_owned();
+        dsygst_itype1_lower_in_place(&mut h1, &l).unwrap();
+
+        let mut h23 = symmetric_hamiltonian(n);
+        let expected23 = l.t().dot(&full_from_upper(&h23)).dot(&l);
+        dsygst_itype2_3_lower_in_place(&mut h23, &l).unwrap();
+
+        for i in 0..n {
+            for j in 0..=i {
+                assert!((h1[[i, j]] - expected1[[i, j]]).abs() < 1.0e-9);
+                assert!((h23[[i, j]] - expected23[[i, j]]).abs() < 1.0e-9);
             }
         }
     }

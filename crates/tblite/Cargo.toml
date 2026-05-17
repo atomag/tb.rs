@@ -22,18 +22,11 @@ tracing.workspace = true
 nalgebra.workspace = true
 libm.workspace = true
 tempfile = { workspace = true, optional = true }
-cubecl = { version = "0.10.0-pre.2", default-features = false, features = ["std"] }
-cubecl-cpu = { version = "0.10.0-pre.2", default-features = false, features = ["std"], optional = true }
-cubecl-cuda = { version = "0.10.0-pre.2", default-features = false, features = ["std"], optional = true }
-cubecl-wgpu = { version = "0.10.0-pre.2", default-features = false, features = ["std"], optional = true }
 
 [features]
-default = ["serde", "cubecl-runtime-cpu"]
+default = ["serde"]
 serde = ["dep:serde", "serde_json", "toml"]
 tempfile = ["dep:tempfile"]
-cubecl-runtime-cpu = ["dep:cubecl-cpu", "algebra/cubecl-runtime-cpu"]
-cubecl-runtime-cuda = ["dep:cubecl-cuda", "algebra/cubecl-runtime-cuda"]
-cubecl-runtime-wgpu = ["dep:cubecl-wgpu", "algebra/cubecl-runtime-wgpu"]
 accelerate-eigensolver = ["algebra/accelerate-eigensolver"]
 faer-eigensolver = ["algebra/faer-eigensolver"]
 

@@ -75,6 +75,10 @@ class ParityCaseArgsTest(unittest.TestCase):
             ["--spin-polarized", "--iterations", "1000", "--accuracy", "0.001"],
         )
         self.assertEqual(
+            ctb_run_rust_args_for("CeCl3.xyz"),
+            ["--spin-polarized", "--iterations", "1000", "--accuracy", "0.001"],
+        )
+        self.assertEqual(
             fortran_args_for("CeCl3.xyz"),
             ["--spin-polarized", "--iterations", "1000", "--acc", "0.001"],
         )

@@ -466,6 +466,15 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         if let (Some(stats), Some(started)) = (timing.as_mut(), mixer_diff_started) {
             stats.mixer_diff_time += started.elapsed();
         }
+        if std::env::var_os("CTB_DEBUG_SCF_CONV").is_some() {
+            eprintln!(
+                "DBG_SCF_CONV iter={} energy={:.16e} delta_e={:.16e} delta_p={:.16e}",
+                iter + 1,
+                energy,
+                delta_e,
+                delta_p
+            );
+        }
         let label = format!("iter-{}-post-mix", iter + 1);
         debug_print_atomic_multipoles_if_requested(
             &wfn,

@@ -1,0 +1,457 @@
+//! DSYTRD: reduce a real symmetric matrix to tridiagonal form.
+//!
+//! Translated from LAPACK's `dsytrd.f`.
+
+use crate::{Error, Real, Result};
+use ndarray::Array2;
+
+use super::dlatrd::dlatrd;
+use super::dsyr2k::dsyr2k;
+use super::dsytd2::dsytd2;
+use super::ilaenv::ilaenv;
+use super::support::{lsame, xerbla};
+
+const ONE: Real = 1.0;
+
+/// Reduce a real symmetric matrix to real symmetric tridiagonal form.
+pub(crate) fn dsytrd(
+    uplo: char,
+    a: &mut Array2<Real>,
+    d: &mut [Real],
+    e: &mut [Real],
+    tau: &mut [Real],
+) -> Result<()> {
+    let n = a.nrows();
+    if a.ncols() != n {
+        return Err(Error::InvalidInput(
+            "DSYTRD: matrix must be square".to_string(),
+        ));
+    }
+    if d.len() != n {
+        return Err(Error::InvalidInput(format!(
+            "DSYTRD: D length {0} does not match matrix order {1}",
+            d.len(),
+            n,
+        )));
+    }
+
+    let offdiag_count = n.saturating_sub(1);
+    if e.len() < offdiag_count {
+        return Err(Error::InvalidInput(format!(
+            "DSYTRD: E length {0} is less than required {1}",
+            e.len(),
+            offdiag_count,
+        )));
+    }
+    if tau.len() < offdiag_count {
+        return Err(Error::InvalidInput(format!(
+            "DSYTRD: TAU length {0} is less than required {1}",
+            tau.len(),
+            offdiag_count,
+        )));
+    }
+
+    let upper = lsame(uplo, 'U');
+    if !upper && !lsame(uplo, 'L') {
+        return Err(xerbla("DSYTRD", -1));
+    }
+
+    if n == 0 {
+        return Ok(());
+    }
+
+    let e = &mut e[..offdiag_count];
+    let tau = &mut tau[..offdiag_count];
+
+    let mut nx = n;
+    let mut nb = ilaenv(1, "DSYTRD", &uplo.to_string(), n as i32, -1, -1, -1) as usize;
+    if nb > 1 && nb < n {
+        nx = nb.max(ilaenv(3, "DSYTRD", &uplo.to_string(), n as i32, -1, -1, -1) as usize);
+    } else {
+        nb = 1;
+    }
+
+    if upper {
+        let kk = if nb > 1 {
+            n - ((n - nx + nb - 1) / nb) * nb
+        } else {
+            n
+        };
+
+        if nb > 1 {
+            let mut i = n - nb;
+            loop {
+                if i < kk {
+                    break;
+                }
+
+                let n_panel = i + nb;
+                let mut work = Array2::zeros((n_panel, nb));
+                dlatrd(uplo, n_panel, nb, a, e, tau, &mut work)?;
+
+                let update_n = i;
+                if update_n > 0 {
+                    let v = copy_rect(a, 0, i, update_n, nb)?;
+                    let w = copy_rect(&work, 0, 0, update_n, nb)?;
+                    let mut c = copy_square_submatrix(a, 0, update_n)?;
+                    dsyr2k(uplo, 'N', update_n, nb, -ONE, &v, &w, ONE, &mut c)?;
+                    write_square_submatrix_triangle(a, 0, &c, uplo)?;
+                }
+
+                for j in i..(i + nb) {
+                    a[[j - 1, j]] = e[j - 1];
+                    d[j] = a[[j, j]];
+                }
+
+                if i < nb {
+                    break;
+                }
+                i -= nb;
+            }
+        }
+
+        reduce_unblocked_submatrix(uplo, 0, kk, a, &mut d[..kk], e, tau)?;
+        return Ok(());
+    }
+
+    let mut i = 0usize;
+    if nb > 1 {
+        while i < n - nx {
+            let n_panel = n - i;
+            let mut sub_a = copy_square_submatrix(a, i, n_panel)?;
+            let mut work = Array2::zeros((n_panel, nb));
+            dlatrd(
+                uplo,
+                n_panel,
+                nb,
+                &mut sub_a,
+                &mut e[i..],
+                &mut tau[i..],
+                &mut work,
+            )?;
+            write_square_submatrix(a, i, &sub_a)?;
+
+            let update_n = n_panel - nb;
+            if update_n > 0 {
+                let v = copy_rect(a, i + nb, i, update_n, nb)?;
+                let w = copy_rect(&work, nb, 0, update_n, nb)?;
+                let mut c = copy_square_submatrix(a, i + nb, update_n)?;
+                dsyr2k(uplo, 'N', update_n, nb, -ONE, &v, &w, ONE, &mut c)?;
+                write_square_submatrix_triangle(a, i + nb, &c, uplo)?;
+            }
+
+            for j in i..(i + nb) {
+                a[[j + 1, j]] = e[j];
+                d[j] = a[[j, j]];
+            }
+
+            i += nb;
+        }
+    }
+
+    reduce_unblocked_submatrix(uplo, i, n - i, a, &mut d[i..], &mut e[i..], &mut tau[i..])
+}
+
+fn reduce_unblocked_submatrix(
+    uplo: char,
+    offset: usize,
+    n: usize,
+    a: &mut Array2<Real>,
+    d: &mut [Real],
+    e: &mut [Real],
+    tau: &mut [Real],
+) -> Result<()> {
+    let mut sub_a = copy_square_submatrix(a, offset, n)?;
+    dsytd2(uplo, &mut sub_a, d, e, tau)?;
+    write_square_submatrix(a, offset, &sub_a)
+}
+
+fn copy_rect(
+    a: &Array2<Real>,
+    row_offset: usize,
+    col_offset: usize,
+    rows: usize,
+    cols: usize,
+) -> Result<Array2<Real>> {
+    if a.nrows() < row_offset + rows || a.ncols() < col_offset + cols {
+        return Err(Error::InvalidInput(
+            "DSYTRD: cannot extract rectangular submatrix".to_string(),
+        ));
+    }
+
+    let mut out = Array2::zeros((rows, cols));
+    for row in 0..rows {
+        for col in 0..cols {
+            out[[row, col]] = a[[row_offset + row, col_offset + col]];
+        }
+    }
+    Ok(out)
+}
+
+fn copy_square_submatrix(a: &Array2<Real>, offset: usize, n: usize) -> Result<Array2<Real>> {
+    if a.nrows() < offset + n || a.ncols() < offset + n {
+        return Err(Error::InvalidInput(
+            "DSYTRD: cannot extract square submatrix".to_string(),
+        ));
+    }
+
+    let mut out = Array2::zeros((n, n));
+    for row in 0..n {
+        for col in 0..n {
+            out[[row, col]] = a[[offset + row, offset + col]];
+        }
+    }
+    Ok(out)
+}
+
+fn write_square_submatrix(a: &mut Array2<Real>, offset: usize, sub_a: &Array2<Real>) -> Result<()> {
+    let n = sub_a.nrows();
+    if sub_a.ncols() != n || a.nrows() < offset + n || a.ncols() < offset + n {
+        return Err(Error::InvalidInput(
+            "DSYTRD: cannot write square submatrix".to_string(),
+        ));
+    }
+
+    for row in 0..n {
+        for col in 0..n {
+            a[[offset + row, offset + col]] = sub_a[[row, col]];
+        }
+    }
+    Ok(())
+}
+
+fn write_square_submatrix_triangle(
+    a: &mut Array2<Real>,
+    offset: usize,
+    sub_a: &Array2<Real>,
+    uplo: char,
+) -> Result<()> {
+    let n = sub_a.nrows();
+    if sub_a.ncols() != n || a.nrows() < offset + n || a.ncols() < offset + n {
+        return Err(Error::InvalidInput(
+            "DSYTRD: cannot write triangular submatrix".to_string(),
+        ));
+    }
+
+    if lsame(uplo, 'U') {
+        for col in 0..n {
+            for row in 0..=col {
+                a[[offset + row, offset + col]] = sub_a[[row, col]];
+            }
+        }
+    } else {
+        for col in 0..n {
+            for row in col..n {
+                a[[offset + row, offset + col]] = sub_a[[row, col]];
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mat_mul(left: &Array2<Real>, right: &Array2<Real>) -> Array2<Real> {
+        let n = left.nrows();
+        let mut out = Array2::zeros((n, right.ncols()));
+        for i in 0..n {
+            for k in 0..n {
+                let left_ik = left[[i, k]];
+                for j in 0..right.ncols() {
+                    out[[i, j]] += left_ik * right[[k, j]];
+                }
+            }
+        }
+        out
+    }
+
+    fn transpose_times(left: &Array2<Real>, right: &Array2<Real>) -> Array2<Real> {
+        let n = left.nrows();
+        let mut out = Array2::zeros((n, right.ncols()));
+        for i in 0..n {
+            for k in 0..n {
+                let left_ki = left[[k, i]];
+                for j in 0..right.ncols() {
+                    out[[i, j]] += left_ki * right[[k, j]];
+                }
+            }
+        }
+        out
+    }
+
+    fn apply_reflector_right(q: &mut Array2<Real>, v: &[Real], tau: Real) {
+        let n = q.nrows();
+        for row in 0..n {
+            let mut w = 0.0;
+            for col in 0..n {
+                w += q[[row, col]] * v[col];
+            }
+            for col in 0..n {
+                q[[row, col]] -= tau * w * v[col];
+            }
+        }
+    }
+
+    fn build_q(uplo: char, a: &Array2<Real>, tau: &[Real]) -> Array2<Real> {
+        let n = a.nrows();
+        let mut q = Array2::from_shape_fn((n, n), |(row, col)| if row == col { 1.0 } else { 0.0 });
+
+        if lsame(uplo, 'U') {
+            for i in (0..(n - 1)).rev() {
+                if tau[i] == 0.0 {
+                    continue;
+                }
+                let mut v = vec![0.0; n];
+                for row in 0..i {
+                    v[row] = a[[row, i + 1]];
+                }
+                v[i] = 1.0;
+                apply_reflector_right(&mut q, &v, tau[i]);
+            }
+            return q;
+        }
+
+        for i in 0..(n - 1) {
+            if tau[i] == 0.0 {
+                continue;
+            }
+            let mut v = vec![0.0; n];
+            v[i + 1] = 1.0;
+            for row in (i + 2)..n {
+                v[row] = a[[row, i]];
+            }
+            apply_reflector_right(&mut q, &v, tau[i]);
+        }
+
+        q
+    }
+
+    fn symmetric_matrix(n: usize) -> Array2<Real> {
+        let mut a = Array2::zeros((n, n));
+        for i in 0..n {
+            for j in i..n {
+                let value = if i == j {
+                    2.0 + i as Real * 0.25
+                } else {
+                    (((i + 3) * (j + 5)) % 11) as Real * 0.125 - 0.5
+                };
+                a[[i, j]] = value;
+                a[[j, i]] = value;
+            }
+        }
+        a
+    }
+
+    fn assert_close(left: &[Real], right: &[Real], tol: Real) {
+        assert_eq!(left.len(), right.len());
+        for (lhs, rhs) in left.iter().zip(right) {
+            assert!(
+                (lhs - rhs).abs() < tol,
+                "left={lhs:e} right={rhs:e} diff={:e}",
+                (lhs - rhs).abs()
+            );
+        }
+    }
+
+    fn assert_reduction_matches_q(
+        a0: &Array2<Real>,
+        a: &Array2<Real>,
+        d: &[Real],
+        e: &[Real],
+        tau: &[Real],
+        uplo: char,
+    ) {
+        let q = build_q(uplo, a, tau);
+        let qt_a = transpose_times(&q, a0);
+        let t = mat_mul(&qt_a, &q);
+
+        let n = a.nrows();
+        for i in 0..n {
+            for j in 0..n {
+                let expected = if i == j {
+                    d[i]
+                } else if i + 1 == j {
+                    e[i]
+                } else if j + 1 == i {
+                    e[j]
+                } else {
+                    0.0
+                };
+                assert!(
+                    (t[[i, j]] - expected).abs() < 1e-7,
+                    "entry ({i},{j}) left={:e} expected={expected:e} diff={:e}",
+                    t[[i, j]],
+                    (t[[i, j]] - expected).abs(),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dsytrd_small_upper_matches_dsytd2() {
+        let mut a = symmetric_matrix(6);
+        let mut a_ref = a.clone();
+        let mut d = vec![0.0; 6];
+        let mut e = vec![0.0; 5];
+        let mut tau = vec![0.0; 5];
+        let mut d_ref = vec![0.0; 6];
+        let mut e_ref = vec![0.0; 5];
+        let mut tau_ref = vec![0.0; 5];
+
+        dsytrd('U', &mut a, &mut d, &mut e, &mut tau).unwrap();
+        dsytd2('U', &mut a_ref, &mut d_ref, &mut e_ref, &mut tau_ref).unwrap();
+
+        assert_close(&d, &d_ref, 1e-12);
+        assert_close(&e, &e_ref, 1e-12);
+        assert_close(&tau, &tau_ref, 1e-12);
+    }
+
+    #[test]
+    fn dsytrd_small_lower_matches_dsytd2() {
+        let mut a = symmetric_matrix(6);
+        let mut a_ref = a.clone();
+        let mut d = vec![0.0; 6];
+        let mut e = vec![0.0; 5];
+        let mut tau = vec![0.0; 5];
+        let mut d_ref = vec![0.0; 6];
+        let mut e_ref = vec![0.0; 5];
+        let mut tau_ref = vec![0.0; 5];
+
+        dsytrd('L', &mut a, &mut d, &mut e, &mut tau).unwrap();
+        dsytd2('L', &mut a_ref, &mut d_ref, &mut e_ref, &mut tau_ref).unwrap();
+
+        assert_close(&d, &d_ref, 1e-12);
+        assert_close(&e, &e_ref, 1e-12);
+        assert_close(&tau, &tau_ref, 1e-12);
+    }
+
+    #[test]
+    fn dsytrd_blocked_upper_reduces_to_tridiagonal() {
+        let n = 40;
+        let a0 = symmetric_matrix(n);
+        let mut a = a0.clone();
+        let mut d = vec![0.0; n];
+        let mut e = vec![0.0; n - 1];
+        let mut tau = vec![0.0; n - 1];
+
+        dsytrd('U', &mut a, &mut d, &mut e, &mut tau).unwrap();
+
+        assert_reduction_matches_q(&a0, &a, &d, &e, &tau, 'U');
+    }
+
+    #[test]
+    fn dsytrd_blocked_lower_reduces_to_tridiagonal() {
+        let n = 40;
+        let a0 = symmetric_matrix(n);
+        let mut a = a0.clone();
+        let mut d = vec![0.0; n];
+        let mut e = vec![0.0; n - 1];
+        let mut tau = vec![0.0; n - 1];
+
+        dsytrd('L', &mut a, &mut d, &mut e, &mut tau).unwrap();
+
+        assert_reduction_matches_q(&a0, &a, &d, &e, &tau, 'L');
+    }
+}

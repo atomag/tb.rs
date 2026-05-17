@@ -1,13 +1,126 @@
+#[cfg(test)]
+use std::cell::Cell;
 use std::time::Instant;
 
 use crate::{Error, Real, Result};
 use ndarray::{s, Array1, Array2};
 
 use super::{
-    cholesky_upper_in_place, copy_symmetric_from_upper_into,
-    reduce_generalized_to_standard_in_place,
+    cholesky_lower_in_place, cholesky_upper_in_place, copy_symmetric_from_upper_into,
+    dsygst::{
+        dsygst_itype1_lower_in_place, dsygst_itype1_upper_in_place, dsygst_itype2_3_lower_in_place,
+        dsygst_itype2_3_upper_in_place,
+    },
+    dtrmm::dtrmm,
+    reduce_generalized_to_standard_in_place, solve_left_triangular_in_place,
+    support::{lsame, xerbla},
     trsm_blocked::{solve_left_upper_nonunit_packed_in_place_with_scratch, TrsmBlockedScratch},
 };
+
+#[allow(dead_code)]
+pub(crate) fn dsygvd(
+    itype: i32,
+    jobz: char,
+    uplo: char,
+    a: &mut Array2<Real>,
+    b: &mut Array2<Real>,
+    w: &mut [Real],
+) -> Result<()> {
+    let n = a.nrows();
+    let wantz = lsame(jobz, 'V');
+    let upper = lsame(uplo, 'U');
+
+    let mut info = 0;
+    if itype < 1 || itype > 3 {
+        info = -1;
+    } else if !(wantz || lsame(jobz, 'N')) {
+        info = -2;
+    } else if !(upper || lsame(uplo, 'L')) {
+        info = -3;
+    } else if a.ncols() != n || b.nrows() != n || b.ncols() != n {
+        info = -6;
+    }
+    if info != 0 {
+        return Err(xerbla("DSYGVD", info));
+    }
+    if w.len() < n {
+        return Err(Error::InvalidInput(format!(
+            "DSYGVD: W length {} is less than matrix order {}",
+            w.len(),
+            n
+        )));
+    }
+
+    if n == 0 {
+        return Ok(());
+    }
+
+    if upper {
+        cholesky_upper_in_place(b)?;
+        if itype == 1 {
+            dsygst_itype1_upper_in_place(a, b)?;
+        } else {
+            dsygst_itype2_3_upper_in_place(a, b)?;
+        }
+    } else {
+        cholesky_lower_in_place(b)?;
+        if itype == 1 {
+            dsygst_itype1_lower_in_place(a, b)?;
+        } else {
+            dsygst_itype2_3_lower_in_place(a, b)?;
+        }
+    }
+    super::dsyevd::dsyevd(jobz, uplo, a, w)?;
+
+    if wantz {
+        if itype == 1 || itype == 2 {
+            if upper {
+                let bmat_diag_inv = (0..n).map(|i| 1.0 / b[[i, i]]).collect::<Vec<_>>();
+                let mut trsm_scratch = TrsmBlockedScratch::new();
+                solve_left_upper_nonunit_packed_in_place_with_scratch(
+                    b.view(),
+                    a.slice_mut(s![..n, ..n]),
+                    false,
+                    Some(&bmat_diag_inv),
+                    &mut trsm_scratch,
+                )?;
+            } else {
+                solve_left_triangular_in_place(b, a.slice_mut(s![..n, ..n]), false, true)?;
+            }
+        } else {
+            let trans = if upper { 'T' } else { 'N' };
+            dtrmm('L', uplo, trans, 'N', n, n, 1.0, b, a)?;
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SygvdStandardStage {
+    Dsyevd,
+}
+
+#[cfg(test)]
+thread_local! {
+    static LAST_SYGVD_STANDARD_STAGE: Cell<Option<SygvdStandardStage>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+fn record_sygvd_standard_stage(stage: SygvdStandardStage) {
+    LAST_SYGVD_STANDARD_STAGE.with(|slot| slot.set(Some(stage)));
+}
+
+#[cfg(test)]
+fn reset_last_sygvd_standard_stage_for_tests() {
+    LAST_SYGVD_STANDARD_STAGE.with(|slot| slot.set(None));
+}
+
+#[cfg(test)]
+fn last_sygvd_standard_stage_for_tests() -> Option<SygvdStandardStage> {
+    LAST_SYGVD_STANDARD_STAGE.with(Cell::get)
+}
 
 pub(crate) struct SygvdSolver {
     n: usize,
@@ -336,7 +449,12 @@ impl SygvdSolver {
         let reduce_ms = 1.0e3 * reduce_started.elapsed().as_secs_f64();
 
         let solve_started = Instant::now();
-        let (eigenvalues, eigenvectors) = super::symmetric_eigenpairs_upper(hamiltonian)?;
+        #[cfg(test)]
+        record_sygvd_standard_stage(SygvdStandardStage::Dsyevd);
+        let mut eigenvalues_work = vec![0.0; hamiltonian.nrows()];
+        super::dsyevd::dsyevd('V', 'U', hamiltonian, &mut eigenvalues_work)?;
+        let eigenvalues = Array1::from_vec(eigenvalues_work);
+        let eigenvectors = hamiltonian.clone();
         let mut solved = SolveResult {
             m: eigenvalues.len(),
             eigenvalues,
@@ -355,7 +473,7 @@ impl SygvdSolver {
         let backtransform_ms = 1.0e3 * backtransform_started.elapsed().as_secs_f64();
         if debug_timing {
             eprintln!(
-                "DBG_EIGEN_TIMING solver=sygvd phase=core n={} reduce_ms={:.3} syevr_ms={:.3} backtransform_ms={:.3}",
+                "DBG_EIGEN_TIMING solver=sygvd phase=core n={} reduce_ms={:.3} dsyevd_ms={:.3} backtransform_ms={:.3}",
                 hamiltonian.nrows(),
                 reduce_ms,
                 solve_ms,
@@ -481,6 +599,92 @@ mod tests {
                 assert!((h_work[[i, j]].abs() - vecs_ref[[i, j]].abs()).abs() < 1e-10);
             }
         }
+    }
+
+    #[test]
+    fn test_sygvd_standard_stage_uses_dsyevd_path() {
+        let h = array![[1.0, 0.5], [0.5, 2.0]];
+        let s = array![[1.0, 0.2], [0.2, 1.0]];
+
+        reset_last_sygvd_standard_stage_for_tests();
+        let mut solver = SygvdSolver::new(2).unwrap();
+        let _ = solver.solve(&h, &s).unwrap();
+
+        assert_eq!(
+            last_sygvd_standard_stage_for_tests(),
+            Some(SygvdStandardStage::Dsyevd)
+        );
+    }
+
+    #[test]
+    fn test_dsygvd_itype1_upper_vectors_matches_solver() {
+        let h = array![[1.0, 0.5], [0.5, 2.0]];
+        let s = array![[1.0, 0.2], [0.2, 1.0]];
+        let mut a = h.clone();
+        let mut b = s.clone();
+        let mut w = vec![0.0; 2];
+
+        dsygvd(1, 'V', 'U', &mut a, &mut b, &mut w).unwrap();
+
+        let mut solver = SygvdSolver::new(2).unwrap();
+        let (expected_w, expected_z) = solver.solve(&h, &s).unwrap();
+        for i in 0..2 {
+            assert!((w[i] - expected_w[i]).abs() < 1e-12);
+        }
+
+        let projector = a.dot(&a.t());
+        let expected_projector = expected_z.dot(&expected_z.t());
+        let diff = projector - expected_projector;
+        assert!(diff.iter().all(|value| value.abs() < 1e-12));
+    }
+
+    fn assert_dsygvd_residual(itype: i32, uplo: char) {
+        let h = array![[1.3, 0.2, -0.1], [0.2, 2.1, 0.15], [-0.1, 0.15, 1.7],];
+        let s = array![[1.5, 0.1, 0.05], [0.1, 1.4, -0.02], [0.05, -0.02, 1.3],];
+        let mut a = h.clone();
+        let mut b = s.clone();
+        let mut w = vec![0.0; 3];
+
+        dsygvd(itype, 'V', uplo, &mut a, &mut b, &mut w).unwrap();
+
+        for pair in w.windows(2) {
+            assert!(pair[0] <= pair[1]);
+        }
+
+        let (lhs, mut rhs) = match itype {
+            1 => (h.dot(&a), s.dot(&a)),
+            2 => (h.dot(&s).dot(&a), a.clone()),
+            3 => (s.dot(&h).dot(&a), a.clone()),
+            _ => unreachable!(),
+        };
+        for j in 0..rhs.ncols() {
+            for i in 0..rhs.nrows() {
+                rhs[[i, j]] *= w[j];
+            }
+        }
+        let residual = lhs - rhs;
+        let residual_max = residual.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        assert!(
+            residual_max < 1.0e-9,
+            "itype={itype} uplo={uplo} residual max error = {residual_max:e}"
+        );
+    }
+
+    #[test]
+    fn test_dsygvd_itype2_upper_vectors_satisfy_generalized_residual() {
+        assert_dsygvd_residual(2, 'U');
+    }
+
+    #[test]
+    fn test_dsygvd_itype3_upper_vectors_satisfy_generalized_residual() {
+        assert_dsygvd_residual(3, 'U');
+    }
+
+    #[test]
+    fn test_dsygvd_lower_vectors_satisfy_generalized_residuals() {
+        assert_dsygvd_residual(1, 'L');
+        assert_dsygvd_residual(2, 'L');
+        assert_dsygvd_residual(3, 'L');
     }
 
     #[test]

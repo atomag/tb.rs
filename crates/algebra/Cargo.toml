@@ -11,15 +11,8 @@ ndarray.workspace = true
 nalgebra.workspace = true
 faer = { workspace = true, optional = true }
 thiserror.workspace = true
-cubecl = { version = "0.10.0-pre.2", default-features = false, features = ["std"] }
-cubecl-cpu = { version = "0.10.0-pre.2", default-features = false, features = ["std"], optional = true }
-cubecl-cuda = { version = "0.10.0-pre.2", default-features = false, features = ["std"], optional = true }
-cubecl-wgpu = { version = "0.10.0-pre.2", default-features = false, features = ["std"], optional = true }
 
 [features]
-default = ["cubecl-runtime-cpu"]
-cubecl-runtime-cpu = ["dep:cubecl-cpu"]
-cubecl-runtime-cuda = ["dep:cubecl-cuda"]
-cubecl-runtime-wgpu = ["dep:cubecl-wgpu"]
+default = []
 accelerate-eigensolver = []
 faer-eigensolver = ["dep:faer"]

@@ -37,8 +37,8 @@ fn build_dlarrc_reference_driver() -> Option<PathBuf> {
         .arg("-o")
         .arg(&output)
         .arg(root.join("crates/algebra/tests/fortran/dlarrc_driver.f90"))
-        .arg(root.join("lapack-3.12.1/SRC/dlarrc.f"))
-        .arg(root.join("lapack-3.12.1/BLAS/SRC/lsame.f"))
+        .arg(root.join("ref/lapack/SRC/dlarrc.f"))
+        .arg(root.join("ref/lapack/BLAS/SRC/lsame.f"))
         .status()
         .ok()?;
     if status.success() {

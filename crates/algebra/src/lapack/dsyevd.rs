@@ -1,0 +1,286 @@
+//! DSYEVD: eigenvalues and eigenvectors of a real symmetric matrix.
+//!
+//! Translated from LAPACK's dsyevd.f.
+
+use crate::{Error, Real, Result};
+use ndarray::Array2;
+
+use super::dlacpy::dlacpy;
+use super::dlamch::{dlamch_eps, dlamch_sfmin};
+use super::dlansy::dlansy;
+use super::dlascl::{dlascl_lower, dlascl_upper};
+use super::dormtr::dormtr;
+use super::dscal::dscal;
+use super::dstedc::dstedc;
+use super::dsterf::dsterf;
+use super::dsytrd::dsytrd;
+use super::ilaenv::ilaenv;
+use super::support::{lsame, xerbla};
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+
+#[allow(dead_code)]
+pub(crate) fn dsyevd(jobz: char, uplo: char, a: &mut Array2<Real>, w: &mut [Real]) -> Result<()> {
+    let n = a.nrows();
+    if a.ncols() != n {
+        return Err(Error::InvalidInput(
+            "DSYEVD: matrix must be square".to_string(),
+        ));
+    }
+    if w.len() < n {
+        return Err(Error::InvalidInput(format!(
+            "DSYEVD: W length {} is less than matrix order {}",
+            w.len(),
+            n
+        )));
+    }
+
+    let wantz = lsame(jobz, 'V');
+    let lower = lsame(uplo, 'L');
+    let mut info = 0;
+    if !(wantz || lsame(jobz, 'N')) {
+        info = -1;
+    } else if !(lower || lsame(uplo, 'U')) {
+        info = -2;
+    }
+    if info != 0 {
+        return Err(xerbla("DSYEVD", info));
+    }
+
+    let liwmin;
+    let lwmin;
+    let lopt;
+    if n <= 1 {
+        liwmin = 1usize;
+        lwmin = 1usize;
+        lopt = lwmin;
+    } else if wantz {
+        liwmin = 3 + 5 * n;
+        lwmin = 1 + 6 * n + 2 * n * n;
+        lopt = lwmin.max(
+            2 * n + n * (ilaenv(1, "DSYTRD", &uplo.to_string(), n as i32, -1, -1, -1) as usize),
+        );
+    } else {
+        liwmin = 1usize;
+        lwmin = 2 * n + 1;
+        lopt = lwmin.max(
+            2 * n + n * (ilaenv(1, "DSYTRD", &uplo.to_string(), n as i32, -1, -1, -1) as usize),
+        );
+    }
+
+    let mut work = vec![ZERO; lopt.max(lwmin).max(1)];
+    let mut iwork = vec![0usize; liwmin.max(1)];
+    work[0] = lopt as Real;
+    iwork[0] = liwmin;
+
+    if n == 0 {
+        return Ok(());
+    }
+    if n == 1 {
+        w[0] = a[[0, 0]];
+        if wantz {
+            a[[0, 0]] = ONE;
+        }
+        return Ok(());
+    }
+
+    let safmin = dlamch_sfmin();
+    let eps = dlamch_eps();
+    let smlnum = safmin / eps;
+    let bignum = ONE / smlnum;
+    let rmin = smlnum.sqrt();
+    let rmax = bignum.sqrt();
+
+    let mut norm_work = Vec::new();
+    let anrm = dlansy('M', uplo, n, a, &mut norm_work)?;
+    let mut iscale = 0usize;
+    let mut sigma = ONE;
+    if anrm > ZERO && anrm < rmin {
+        iscale = 1;
+        sigma = rmin / anrm;
+    } else if anrm > rmax {
+        iscale = 1;
+        sigma = rmax / anrm;
+    }
+
+    if iscale == 1 {
+        if lower {
+            dlascl_lower(ONE, sigma, a)?;
+        } else {
+            dlascl_upper(ONE, sigma, a)?;
+        }
+    }
+
+    let mut e = vec![ZERO; n.saturating_sub(1)];
+    let mut tau = vec![ZERO; n.saturating_sub(1)];
+    dsytrd(uplo, a, &mut w[..n], &mut e, &mut tau)?;
+
+    if !wantz {
+        dsterf(&mut w[..n], &mut e)?;
+    } else {
+        let mut z = Array2::<Real>::zeros((n, n));
+        dstedc('I', &mut w[..n], &mut e, &mut z)?;
+        let mut dormtr_work = vec![ZERO; n.max(1)];
+        dormtr('L', uplo, 'N', n, n, a, &tau, &mut z, &mut dormtr_work)?;
+        dlacpy('A', &z.view(), a)?;
+    }
+
+    if iscale == 1 {
+        dscal(n, ONE / sigma, &mut w[..n], 1);
+    }
+
+    work[0] = lopt as Real;
+    iwork[0] = liwmin;
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::{array, Array1};
+
+    fn max_abs(values: &Array2<Real>) -> Real {
+        values.iter().map(|v| v.abs()).fold(0.0_f64, Real::max)
+    }
+
+    #[test]
+    fn dsyevd_jobz_n_returns_eigenvalues() {
+        let mut a = array![[2.0, 1.0], [999.0, 2.0]];
+        let mut w = vec![0.0; 2];
+
+        dsyevd('N', 'U', &mut a, &mut w).unwrap();
+
+        assert!((w[0] - 1.0).abs() < 1e-14);
+        assert!((w[1] - 3.0).abs() < 1e-14);
+    }
+
+    #[test]
+    fn dsyevd_jobz_v_upper_returns_orthonormal_vectors() {
+        let original = array![[2.0, 1.0], [1.0, 2.0]];
+        let mut a = array![[2.0, 1.0], [999.0, 2.0]];
+        let mut w = vec![0.0; 2];
+
+        dsyevd('V', 'U', &mut a, &mut w).unwrap();
+
+        assert!((w[0] - 1.0).abs() < 1e-14);
+        assert!((w[1] - 3.0).abs() < 1e-14);
+
+        let ortho = a.t().dot(&a) - Array2::<Real>::eye(2);
+        assert!(max_abs(&ortho) < 1e-12);
+
+        let lhs = original.dot(&a);
+        let mut rhs = a.clone();
+        for j in 0..2 {
+            for i in 0..2 {
+                rhs[[i, j]] *= w[j];
+            }
+        }
+        assert!(max_abs(&(lhs - rhs)) < 1e-12);
+    }
+
+    #[test]
+    fn dsyevd_jobz_v_lower_returns_orthonormal_vectors() {
+        let original = array![[2.0, 1.0], [1.0, 2.0]];
+        let mut a = array![[2.0, 999.0], [1.0, 2.0]];
+        let mut w = vec![0.0; 2];
+
+        dsyevd('V', 'L', &mut a, &mut w).unwrap();
+
+        let ortho = a.t().dot(&a) - Array2::<Real>::eye(2);
+        assert!(max_abs(&ortho) < 1e-12);
+
+        let lhs = original.dot(&a);
+        let mut rhs = a.clone();
+        for j in 0..2 {
+            for i in 0..2 {
+                rhs[[i, j]] *= w[j];
+            }
+        }
+        assert!(max_abs(&(lhs - rhs)) < 1e-12);
+    }
+
+    #[test]
+    fn dsyevd_rejects_invalid_jobz() {
+        let mut a = Array2::<Real>::eye(2);
+        let mut w = vec![0.0; 2];
+
+        let err = dsyevd('X', 'U', &mut a, &mut w).unwrap_err();
+        assert!(err.to_string().contains("DSYEVD"));
+    }
+
+    #[test]
+    fn dsyevd_large_coupled_vector_problem_uses_dlaed0() {
+        let n = 26;
+        let original = Array2::<Real>::from_shape_fn((n, n), |(i, j)| {
+            if i == j {
+                2.0
+            } else if i.abs_diff(j) == 1 {
+                0.1
+            } else {
+                0.0
+            }
+        });
+        let mut a = original.clone();
+        let mut w = vec![0.0; n];
+
+        dsyevd('V', 'U', &mut a, &mut w).unwrap();
+
+        for pair in w.windows(2) {
+            assert!(pair[0] <= pair[1]);
+        }
+        let ortho = a.t().dot(&a) - Array2::<Real>::eye(n);
+        assert!(max_abs(&ortho) < 1e-10);
+        let lhs = original.dot(&a);
+        let mut rhs = a.clone();
+        for j in 0..n {
+            for i in 0..n {
+                rhs[[i, j]] *= w[j];
+            }
+        }
+        assert!(max_abs(&(lhs - rhs)) < 1e-9);
+    }
+
+    #[test]
+    fn dsyevd_large_coupled_vector_problem_with_repeated_poles() {
+        let n = 26;
+        let original = Array2::<Real>::from_shape_fn((n, n), |(i, j)| {
+            if i == j {
+                2.0
+            } else if i.abs_diff(j) == 1 {
+                0.1
+            } else {
+                0.0
+            }
+        });
+        let mut a = original.clone();
+        for i in 0..n {
+            for j in 0..n {
+                if i != j && i.abs_diff(j) != 1 {
+                    a[[i, j]] = 0.0;
+                }
+            }
+        }
+        let mut w = vec![0.0; n];
+
+        dsyevd('V', 'U', &mut a, &mut w).unwrap();
+
+        for i in 0..n {
+            if i + 1 < n {
+                assert!(w[i] <= w[i + 1]);
+            }
+        }
+    }
+
+    #[test]
+    fn dsyevd_handles_one_by_one_vector_case() {
+        let mut a = array![[7.0]];
+        let mut w = Array1::<Real>::zeros(1).to_vec();
+
+        dsyevd('V', 'U', &mut a, &mut w).unwrap();
+
+        assert_eq!(w[0], 7.0);
+        assert_eq!(a[[0, 0]], 1.0);
+    }
+}

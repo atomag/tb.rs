@@ -411,6 +411,19 @@ mod tests {
             .solve_values_into_prepared_in_place(&mut fock_prepared, overlap, &mut vals_prepared)
             .unwrap();
 
+        let mut prepared_solver_gvd =
+            GeneralizedEigenSolver::with_algorithm(overlap.nrows(), ScfEigensolver::Sygvd).unwrap();
+        prepared_solver_gvd.prepare_overlap(overlap).unwrap();
+        let mut fock_prepared_gvd = fock.clone();
+        let mut vals_prepared_gvd = Array1::zeros(fock.nrows());
+        prepared_solver_gvd
+            .solve_values_into_prepared_in_place(
+                &mut fock_prepared_gvd,
+                overlap,
+                &mut vals_prepared_gvd,
+            )
+            .unwrap();
+
         let eval_diff_gvr = vals_direct_gvr
             .iter()
             .zip(vals_prepared.iter())
@@ -418,7 +431,7 @@ mod tests {
             .fold(0.0_f64, f64::max);
         let eval_diff_gvd = vals_direct_gvd
             .iter()
-            .zip(vals_prepared.iter())
+            .zip(vals_prepared_gvd.iter())
             .map(|(a, b)| (a - b).abs())
             .fold(0.0_f64, f64::max);
 
@@ -426,7 +439,7 @@ mod tests {
             .iter()
             .map(|x| x.abs())
             .fold(0.0_f64, f64::max);
-        let vec_diff_gvd = (&vecs_direct_gvd.mapv(f64::abs) - &fock_prepared.mapv(f64::abs))
+        let vec_diff_gvd = (&vecs_direct_gvd.mapv(f64::abs) - &fock_prepared_gvd.mapv(f64::abs))
             .iter()
             .map(|x| x.abs())
             .fold(0.0_f64, f64::max);

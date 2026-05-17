@@ -2,17 +2,67 @@
 
 #[cfg(all(target_os = "macos", feature = "accelerate-eigensolver"))]
 pub(crate) mod accelerate;
+mod daxpy;
+mod dcopy;
+mod ddot;
+mod dgemm;
+mod dgemv;
+mod dger;
 mod dlacpy;
 mod dlae2;
+mod dlaed0;
+mod dlaed1;
+mod dlaed2;
+mod dlaed3;
+mod dlaed4;
+mod dlaed5;
+mod dlaed6;
 mod dlaev2;
 mod dlamch;
+mod dlamrg;
 mod dlanst;
+mod dlansy;
+mod dlapy2;
+mod dlarf1f;
+mod dlarf1l;
+mod dlarfb;
+mod dlarfg;
+mod dlarft;
+mod dlarft_lvl2;
 mod dlarrc;
+mod dlartg;
 mod dlascl;
 mod dlaset;
+mod dlasr;
 mod dlasrt;
+mod dlassq;
 mod dlasv2;
+mod dlatrd;
+mod dnrm2;
+mod dorm2l;
+mod dorm2r;
+mod dormql;
+mod dormqr;
+mod dormtr;
+mod drot;
+mod dscal;
+mod dstedc;
+mod dsteqr;
+mod dsterf;
+mod dswap;
+mod dsyevd;
 mod dsygst;
+mod dsymv;
+mod dsyr2;
+mod dsyr2k;
+mod dsytd2;
+mod dsytrd;
+mod dtrmm;
+mod dtrmv;
+mod idamax;
+mod iladlc;
+mod iladlr;
+mod ilaenv;
 mod partial_eigen;
 mod support;
 mod sygvd;
@@ -794,6 +844,44 @@ pub(crate) fn cholesky_upper_in_place(matrix: &mut Array2<Real>) -> Result<()> {
         }
         for row in (j + 1)..n {
             matrix[[row, j]] = 0.0;
+        }
+    }
+
+    Ok(())
+}
+
+pub(crate) fn cholesky_lower_in_place(matrix: &mut Array2<Real>) -> Result<()> {
+    if matrix.nrows() != matrix.ncols() {
+        return Err(Error::InvalidInput(
+            "potrf: matrix must be square".to_string(),
+        ));
+    }
+
+    let n = matrix.nrows();
+    for j in 0..n {
+        let mut diag = matrix[[j, j]];
+        for k in 0..j {
+            let ljk = matrix[[j, k]];
+            diag -= ljk * ljk;
+        }
+        if !diag.is_finite() || diag <= 0.0 {
+            return Err(Error::Numerical(format!(
+                "potrf: overlap matrix is not SPD at column {}",
+                j
+            )));
+        }
+        let diag = diag.sqrt();
+        matrix[[j, j]] = diag;
+
+        for row in (j + 1)..n {
+            let mut value = matrix[[row, j]];
+            for k in 0..j {
+                value -= matrix[[row, k]] * matrix[[j, k]];
+            }
+            matrix[[row, j]] = value / diag;
+        }
+        for col in (j + 1)..n {
+            matrix[[j, col]] = 0.0;
         }
     }
 
