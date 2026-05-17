@@ -463,6 +463,20 @@ fn test_solvation_parity_fixture_metadata_is_consistent() {
             "expected translated upstream GFN2 solvation CLI fixture {upstream_name}"
         );
     }
+
+    for amplifier_name in [
+        "h4_square_gfn2_alpb_water_reference",
+        "i2_gfn2_gbsa_water_reference",
+        "kmno4_gfn2_gbsa_water_reference",
+        "lacl3_gfn2_cpcm_water",
+        "luf3_gfn2_cpcm_water",
+        "xef2_gfn2_cpcm_water",
+    ] {
+        assert!(
+            seen_names.contains(amplifier_name),
+            "expected hard solvation parity amplifier fixture {amplifier_name}"
+        );
+    }
 }
 
 #[test]

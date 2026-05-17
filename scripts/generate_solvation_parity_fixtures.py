@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_TBLITE = ROOT / "tblite" / "build_debug" / "app" / "tblite"
+DEFAULT_TBLITE = ROOT / "ref" / "tblite" / "build" / "app" / "tblite"
 DEFAULT_OUT = ROOT / "crates" / "tblite" / "tests" / "fixtures" / "solvation"
 
 
@@ -185,6 +186,90 @@ CASES = [
         include_shift=False,
         include_cm5=False,
     ),
+    FixtureCase(
+        name="i2_gfn2_gbsa_water_reference",
+        input_path="tests/parity_systems/I2.xyz",
+        method="gfn2",
+        charge=0,
+        unpaired=0,
+        solvation_kind="gbsa",
+        born_kernel="p16",
+        solvent="water",
+        solution_state="reference",
+        include_cds=True,
+        include_shift=True,
+        include_cm5=True,
+    ),
+    FixtureCase(
+        name="lacl3_gfn2_cpcm_water",
+        input_path="tests/parity_systems/LaCl3.xyz",
+        method="gfn2",
+        charge=0,
+        unpaired=0,
+        solvation_kind="cpcm",
+        born_kernel=None,
+        solvent="water",
+        solution_state="gsolv",
+        include_cds=False,
+        include_shift=False,
+        include_cm5=False,
+    ),
+    FixtureCase(
+        name="luf3_gfn2_cpcm_water",
+        input_path="tests/parity_systems/LuF3.xyz",
+        method="gfn2",
+        charge=0,
+        unpaired=0,
+        solvation_kind="cpcm",
+        born_kernel=None,
+        solvent="water",
+        solution_state="gsolv",
+        include_cds=False,
+        include_shift=False,
+        include_cm5=False,
+    ),
+    FixtureCase(
+        name="xef2_gfn2_cpcm_water",
+        input_path="tests/parity_systems/XeF2.xyz",
+        method="gfn2",
+        charge=0,
+        unpaired=0,
+        solvation_kind="cpcm",
+        born_kernel=None,
+        solvent="water",
+        solution_state="gsolv",
+        include_cds=False,
+        include_shift=False,
+        include_cm5=False,
+    ),
+    FixtureCase(
+        name="kmno4_gfn2_gbsa_water_reference",
+        input_path="tests/parity_systems/KMnO4.xyz",
+        method="gfn2",
+        charge=0,
+        unpaired=0,
+        solvation_kind="gbsa",
+        born_kernel="p16",
+        solvent="water",
+        solution_state="reference",
+        include_cds=True,
+        include_shift=True,
+        include_cm5=True,
+    ),
+    FixtureCase(
+        name="h4_square_gfn2_alpb_water_reference",
+        input_path="tests/parity_systems/H4_square.xyz",
+        method="gfn2",
+        charge=0,
+        unpaired=0,
+        solvation_kind="alpb",
+        born_kernel="still",
+        solvent="water",
+        solution_state="reference",
+        include_cds=True,
+        include_shift=True,
+        include_cm5=True,
+    ),
 ]
 
 
@@ -210,7 +295,17 @@ def run_tblite(tblite_bin: Path, input_path: Path, args: list[str]) -> dict:
             str(grad_path),
             "-s",
         ]
-        subprocess.run(cmd, check=True, cwd=ROOT, capture_output=True, text=True)
+        try:
+            subprocess.run(cmd, check=True, cwd=ROOT, capture_output=True, text=True)
+        except subprocess.CalledProcessError as exc:
+            command = " ".join(shlex.quote(arg) for arg in exc.cmd)
+            raise RuntimeError(
+                "tblite fixture command failed\n"
+                f"command: {command}\n"
+                f"exit: {exc.returncode}\n"
+                f"stdout:\n{exc.stdout}\n"
+                f"stderr:\n{exc.stderr}"
+            ) from exc
         with json_path.open() as handle:
             return json.load(handle)
 
