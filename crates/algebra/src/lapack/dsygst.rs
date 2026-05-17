@@ -380,6 +380,314 @@ fn syr2k_upper_transpose_in_place(
     }
 }
 
+#[inline]
+fn sym_lower(matrix: &Array2<Real>, i: usize, j: usize) -> Real {
+    if i >= j {
+        matrix[[i, j]]
+    } else {
+        matrix[[j, i]]
+    }
+}
+
+/// Solve X * L^T = B where L is lower triangular (Right, Lower, Transpose).
+/// Forward substitution per row: L * x_i = b_i.
+fn trsm_right_lower_transpose_nonunit_in_place(
+    a: &mut Array2<Real>,
+    row_start: usize,
+    row_count: usize,
+    col_start: usize,
+    col_count: usize,
+    b: &Array2<Real>,
+) -> Result<()> {
+    for row_off in 0..row_count {
+        let row = row_start + row_off;
+        for p_off in 0..col_count {
+            let p = col_start + p_off;
+            let diag = b[[p, p]];
+            if diag == 0.0 {
+                return Err(Error::Numerical(
+                    "dsygst: singular triangular matrix".to_string(),
+                ));
+            }
+            let mut value = a[[row, p]];
+            for q in col_start..p {
+                value -= a[[row, q]] * b[[p, q]];
+            }
+            a[[row, p]] = value / diag;
+        }
+    }
+    Ok(())
+}
+
+/// Solve L * X = B where L is lower triangular (Left, Lower, No transpose).
+/// Forward substitution per column: L * x_j = b_j.
+fn trsm_left_lower_nonunit_in_place(
+    a: &mut Array2<Real>,
+    row_start: usize,
+    row_count: usize,
+    col_start: usize,
+    col_count: usize,
+    b: &Array2<Real>,
+) -> Result<()> {
+    for col_off in 0..col_count {
+        let col = col_start + col_off;
+        for i_off in 0..row_count {
+            let i = row_start + i_off;
+            let diag = b[[i, i]];
+            if diag == 0.0 {
+                return Err(Error::Numerical(
+                    "dsygst: singular triangular matrix".to_string(),
+                ));
+            }
+            let mut value = a[[i, col]];
+            for p in row_start..i {
+                value -= b[[i, p]] * a[[p, col]];
+            }
+            a[[i, col]] = value / diag;
+        }
+    }
+    Ok(())
+}
+
+/// DSYMM('Right', 'L'): panel += alpha * B_panel * A_diag (A stored lower).
+fn symm_right_lower_accumulate(
+    a: &mut Array2<Real>,
+    a11_start: usize,
+    row_start: usize,
+    row_count: usize,
+    col_start: usize,
+    col_count: usize,
+    b: &Array2<Real>,
+    alpha: Real,
+) {
+    for row_off in 0..row_count {
+        let row = row_start + row_off;
+        for col_off in 0..col_count {
+            let col = col_start + col_off;
+            let mut sum = 0.0;
+            for p_off in 0..col_count {
+                let p = a11_start + p_off;
+                sum += b[[row, p]] * sym_lower(a, p, col);
+            }
+            a[[row, col]] += alpha * sum;
+        }
+    }
+}
+
+/// DSYMM('Right', 'U'): panel += alpha * B_panel * A_diag (A stored upper).
+fn symm_right_upper_accumulate(
+    a: &mut Array2<Real>,
+    a11_start: usize,
+    row_start: usize,
+    row_count: usize,
+    col_start: usize,
+    col_count: usize,
+    b: &Array2<Real>,
+    alpha: Real,
+) {
+    for row_off in 0..row_count {
+        let row = row_start + row_off;
+        for col_off in 0..col_count {
+            let col = col_start + col_off;
+            let mut sum = 0.0;
+            for p_off in 0..col_count {
+                let p = a11_start + p_off;
+                sum += b[[row, p]] * sym_upper(a, p, col);
+            }
+            a[[row, col]] += alpha * sum;
+        }
+    }
+}
+
+/// DSYMM('Left', 'L'): panel += alpha * A_diag * B_panel (A stored lower).
+fn symm_left_lower_accumulate(
+    a: &mut Array2<Real>,
+    a11_start: usize,
+    row_start: usize,
+    row_count: usize,
+    col_start: usize,
+    col_count: usize,
+    b: &Array2<Real>,
+    alpha: Real,
+) {
+    for row_off in 0..row_count {
+        let row = row_start + row_off;
+        for col_off in 0..col_count {
+            let col = col_start + col_off;
+            let mut sum = 0.0;
+            for p_off in 0..row_count {
+                let p = a11_start + p_off;
+                sum += sym_lower(a, row, p) * b[[p, col]];
+            }
+            a[[row, col]] += alpha * sum;
+        }
+    }
+}
+
+/// DSYR2K('L', 'N'): C += alpha * (A * B^T + B * A^T), C lower.
+fn syr2k_lower_notrans_in_place(
+    a: &mut Array2<Real>,
+    c_start: usize,
+    c_count: usize,
+    a12_start: usize,
+    k_count: usize,
+    b: &Array2<Real>,
+    alpha: Real,
+) {
+    for i_off in 0..c_count {
+        let i = c_start + i_off;
+        for j_off in 0..=i_off {
+            let j = c_start + j_off;
+            let mut sum = 0.0;
+            for p_off in 0..k_count {
+                let p = a12_start + p_off;
+                sum += a[[i, p]] * b[[j, p]] + b[[i, p]] * a[[j, p]];
+            }
+            a[[i, j]] += alpha * sum;
+        }
+    }
+}
+
+/// DSYR2K('U', 'N'): C += alpha * (A * B^T + B * A^T), C upper.
+fn syr2k_upper_notrans_in_place(
+    a: &mut Array2<Real>,
+    c_start: usize,
+    c_count: usize,
+    a12_start: usize,
+    k_count: usize,
+    b: &Array2<Real>,
+    alpha: Real,
+) {
+    for i_off in 0..c_count {
+        let i = c_start + i_off;
+        for j_off in i_off..c_count {
+            let j = c_start + j_off;
+            let mut sum = 0.0;
+            for p_off in 0..k_count {
+                let p = a12_start + p_off;
+                sum += a[[i, p]] * b[[j, p]] + b[[i, p]] * a[[j, p]];
+            }
+            a[[i, j]] += alpha * sum;
+        }
+    }
+}
+
+/// DSYR2K('L', 'T'): C += alpha * (A^T * B + B^T * A), C lower.
+fn syr2k_lower_trans_in_place(
+    a: &mut Array2<Real>,
+    c_start: usize,
+    c_count: usize,
+    a12_start: usize,
+    k_count: usize,
+    b: &Array2<Real>,
+    alpha: Real,
+) {
+    for i_off in 0..c_count {
+        let i = c_start + i_off;
+        for j_off in 0..=i_off {
+            let j = c_start + j_off;
+            let mut sum = 0.0;
+            for p_off in 0..k_count {
+                let p = a12_start + p_off;
+                sum += a[[p, i]] * b[[p, j]] + b[[p, i]] * a[[p, j]];
+            }
+            a[[i, j]] += alpha * sum;
+        }
+    }
+}
+
+/// DTRMM('Left', 'U', 'N'): panel = U * panel (U upper triangular).
+fn trmm_left_upper_nonunit_in_place(
+    a: &mut Array2<Real>,
+    row_start: usize,
+    row_count: usize,
+    col_start: usize,
+    col_count: usize,
+    b: &Array2<Real>,
+) {
+    for col_off in 0..col_count {
+        let col = col_start + col_off;
+        for row_off in 0..row_count {
+            let row = row_start + row_off;
+            let mut value = 0.0;
+            for p_off in row_off..row_count {
+                let p = row_start + p_off;
+                value += b[[row, p]] * a[[p, col]];
+            }
+            a[[row, col]] = value;
+        }
+    }
+}
+
+/// DTRMM('Right', 'U', 'T'): panel = panel * U^T (U upper triangular).
+fn trmm_right_upper_transpose_nonunit_in_place(
+    a: &mut Array2<Real>,
+    row_start: usize,
+    row_count: usize,
+    col_start: usize,
+    col_count: usize,
+    b: &Array2<Real>,
+) {
+    for row_off in 0..row_count {
+        let row = row_start + row_off;
+        for col_off in 0..col_count {
+            let col = col_start + col_off;
+            let mut value = 0.0;
+            for p_off in col_off..col_count {
+                let p = col_start + p_off;
+                value += a[[row, p]] * b[[col, p]];
+            }
+            a[[row, col]] = value;
+        }
+    }
+}
+
+/// DTRMM('Right', 'L', 'N'): panel = panel * L (L lower triangular).
+fn trmm_right_lower_nonunit_in_place(
+    a: &mut Array2<Real>,
+    row_start: usize,
+    row_count: usize,
+    col_start: usize,
+    col_count: usize,
+    b: &Array2<Real>,
+) {
+    for row_off in 0..row_count {
+        let row = row_start + row_off;
+        for col_off in 0..col_count {
+            let col = col_start + col_off;
+            let mut value = 0.0;
+            for p_off in col_off..col_count {
+                let p = col_start + p_off;
+                value += a[[row, p]] * b[[p, col]];
+            }
+            a[[row, col]] = value;
+        }
+    }
+}
+
+/// DTRMM('Left', 'L', 'T'): panel = L^T * panel (L lower triangular).
+fn trmm_left_lower_transpose_nonunit_in_place(
+    a: &mut Array2<Real>,
+    row_start: usize,
+    row_count: usize,
+    col_start: usize,
+    col_count: usize,
+    b: &Array2<Real>,
+) {
+    for col_off in 0..col_count {
+        let col = col_start + col_off;
+        for row_off in 0..row_count {
+            let row = row_start + row_off;
+            let mut value = 0.0;
+            for p_off in row_off..row_count {
+                let p = row_start + p_off;
+                value += b[[p, row]] * a[[p, col]];
+            }
+            a[[row, col]] = value;
+        }
+    }
+}
+
 pub(crate) fn dsygst_itype1_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
 
@@ -416,27 +724,135 @@ pub(crate) fn dsygst_itype1_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real
     Ok(())
 }
 
+pub(crate) fn dsygst_itype1_lower_blocked_in_place(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+) -> Result<()> {
+    validate_inputs(a, b, "dsygst")?;
+
+    let n = a.nrows();
+    if n <= 1 || DSYGST_BLOCK_SIZE <= 1 || DSYGST_BLOCK_SIZE >= n {
+        return dsygs2_itype1_lower_in_place(a, b);
+    }
+
+    for k in (0..n).step_by(DSYGST_BLOCK_SIZE) {
+        let kb = (n - k).min(DSYGST_BLOCK_SIZE);
+        dsygs2_itype1_lower_range_in_place(a, b, k, kb)?;
+
+        let trailing = n - (k + kb);
+        if trailing == 0 {
+            continue;
+        }
+
+        trsm_right_lower_transpose_nonunit_in_place(a, k + kb, trailing, k, kb, b)?;
+        symm_right_lower_accumulate(a, k, k + kb, trailing, k, kb, b, -0.5);
+        syr2k_lower_notrans_in_place(a, k + kb, trailing, k, kb, b, -1.0);
+        symm_right_lower_accumulate(a, k, k + kb, trailing, k, kb, b, -0.5);
+        trsm_left_lower_nonunit_in_place(a, k + kb, trailing, k, kb, b)?;
+    }
+
+    Ok(())
+}
+
+pub(crate) fn dsygst_itype2_3_upper_blocked_in_place(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+) -> Result<()> {
+    validate_inputs(a, b, "dsygst")?;
+
+    let n = a.nrows();
+    if n <= 1 || DSYGST_BLOCK_SIZE <= 1 || DSYGST_BLOCK_SIZE >= n {
+        return dsygs2_itype2_3_upper_in_place(a, b);
+    }
+
+    for k in (0..n).step_by(DSYGST_BLOCK_SIZE) {
+        let kb = (n - k).min(DSYGST_BLOCK_SIZE);
+
+        if k > 0 {
+            trmm_left_upper_nonunit_in_place(a, 0, k, k, kb, b);
+            symm_right_upper_accumulate(a, k, 0, k, k, kb, b, 0.5);
+            syr2k_upper_notrans_in_place(a, 0, k, k, kb, b, 1.0);
+            symm_right_upper_accumulate(a, k, 0, k, k, kb, b, 0.5);
+            trmm_right_upper_transpose_nonunit_in_place(a, 0, k, k, kb, b);
+        }
+
+        dsygs2_itype2_3_upper_range_in_place(a, b, k, kb)?;
+    }
+
+    Ok(())
+}
+
+pub(crate) fn dsygst_itype2_3_lower_blocked_in_place(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+) -> Result<()> {
+    validate_inputs(a, b, "dsygst")?;
+
+    let n = a.nrows();
+    if n <= 1 || DSYGST_BLOCK_SIZE <= 1 || DSYGST_BLOCK_SIZE >= n {
+        return dsygs2_itype2_3_lower_in_place(a, b);
+    }
+
+    for k in (0..n).step_by(DSYGST_BLOCK_SIZE) {
+        let kb = (n - k).min(DSYGST_BLOCK_SIZE);
+
+        if k > 0 {
+            trmm_right_lower_nonunit_in_place(a, k, kb, 0, k, b);
+            symm_left_lower_accumulate(a, k, k, kb, 0, k, b, 0.5);
+            syr2k_lower_trans_in_place(a, 0, k, k, kb, b, 1.0);
+            symm_left_lower_accumulate(a, k, k, kb, 0, k, b, 0.5);
+            trmm_left_lower_transpose_nonunit_in_place(a, k, kb, 0, k, b);
+        }
+
+        dsygs2_itype2_3_lower_range_in_place(a, b, k, kb)?;
+    }
+
+    Ok(())
+}
+
 pub(crate) fn dsygst_itype1_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
-    dsygs2_itype1_lower_in_place(a, b)
+
+    let n = a.nrows();
+    if n <= 1 || DSYGST_BLOCK_SIZE <= 1 || DSYGST_BLOCK_SIZE >= n {
+        return dsygs2_itype1_lower_in_place(a, b);
+    }
+
+    dsygst_itype1_lower_blocked_in_place(a, b)
 }
 
 pub(crate) fn dsygst_itype2_3_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
-    dsygs2_itype2_3_upper_in_place(a, b)
+
+    let n = a.nrows();
+    if n <= 1 || DSYGST_BLOCK_SIZE <= 1 || DSYGST_BLOCK_SIZE >= n {
+        return dsygs2_itype2_3_upper_in_place(a, b);
+    }
+
+    dsygst_itype2_3_upper_blocked_in_place(a, b)
 }
 
 pub(crate) fn dsygst_itype2_3_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
-    dsygs2_itype2_3_lower_in_place(a, b)
+
+    let n = a.nrows();
+    if n <= 1 || DSYGST_BLOCK_SIZE <= 1 || DSYGST_BLOCK_SIZE >= n {
+        return dsygs2_itype2_3_lower_in_place(a, b);
+    }
+
+    dsygst_itype2_3_lower_blocked_in_place(a, b)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         dsygs2_itype1_lower_in_place, dsygs2_itype1_upper_in_place, dsygs2_itype2_3_lower_in_place,
-        dsygs2_itype2_3_upper_in_place, dsygst_itype1_lower_in_place, dsygst_itype1_upper_in_place,
-        dsygst_itype2_3_lower_in_place, dsygst_itype2_3_upper_in_place,
+        dsygs2_itype2_3_upper_in_place, dsygst_itype1_lower_blocked_in_place,
+        dsygst_itype1_lower_in_place, dsygst_itype1_upper_in_place,
+        dsygst_itype2_3_lower_blocked_in_place, dsygst_itype2_3_lower_in_place,
+        dsygst_itype2_3_upper_blocked_in_place, dsygst_itype2_3_upper_in_place,
+        trmm_left_lower_transpose_nonunit_in_place, trmm_left_upper_nonunit_in_place,
+        trmm_right_lower_nonunit_in_place, trmm_right_upper_transpose_nonunit_in_place,
         trsm_left_upper_transpose_nonunit_in_place, trsm_right_upper_nonunit_in_place,
         DSYGST_BLOCK_SIZE,
     };
@@ -582,6 +998,82 @@ mod tests {
     }
 
     #[test]
+    fn trmm_itype2_3_upper_panels_match_dense_products() {
+        let n = 12usize;
+        let row_count = 5usize;
+        let col_start = 7usize;
+        let col_count = 3usize;
+        let b = cholesky_upper_factor(n);
+        let mut panel = symmetric_hamiltonian(n);
+
+        let expected_left = b
+            .slice(s![0..row_count, 0..row_count])
+            .dot(&panel.slice(s![0..row_count, col_start..(col_start + col_count)]));
+        trmm_left_upper_nonunit_in_place(&mut panel, 0, row_count, col_start, col_count, &b);
+        for i in 0..row_count {
+            for j in 0..col_count {
+                assert!((panel[[i, col_start + j]] - expected_left[[i, j]]).abs() < 1.0e-12);
+            }
+        }
+
+        let mut panel = symmetric_hamiltonian(n);
+        let expected_right = panel
+            .slice(s![0..row_count, col_start..(col_start + col_count)])
+            .dot(
+                &b.slice(s![
+                    col_start..(col_start + col_count),
+                    col_start..(col_start + col_count)
+                ])
+                .t(),
+            );
+        trmm_right_upper_transpose_nonunit_in_place(
+            &mut panel, 0, row_count, col_start, col_count, &b,
+        );
+        for i in 0..row_count {
+            for j in 0..col_count {
+                assert!((panel[[i, col_start + j]] - expected_right[[i, j]]).abs() < 1.0e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn trmm_itype2_3_lower_panels_match_dense_products() {
+        let n = 12usize;
+        let row_start = 7usize;
+        let row_count = 3usize;
+        let col_count = 5usize;
+        let b = cholesky_lower_factor(n);
+        let mut panel = symmetric_hamiltonian(n);
+
+        let expected_right = panel
+            .slice(s![row_start..(row_start + row_count), 0..col_count])
+            .dot(&b.slice(s![0..col_count, 0..col_count]));
+        trmm_right_lower_nonunit_in_place(&mut panel, row_start, row_count, 0, col_count, &b);
+        for i in 0..row_count {
+            for j in 0..col_count {
+                assert!((panel[[row_start + i, j]] - expected_right[[i, j]]).abs() < 1.0e-12);
+            }
+        }
+
+        let mut panel = symmetric_hamiltonian(n);
+        let expected_left = b
+            .slice(s![
+                row_start..(row_start + row_count),
+                row_start..(row_start + row_count)
+            ])
+            .t()
+            .dot(&panel.slice(s![row_start..(row_start + row_count), 0..col_count]));
+        trmm_left_lower_transpose_nonunit_in_place(
+            &mut panel, row_start, row_count, 0, col_count, &b,
+        );
+        for i in 0..row_count {
+            for j in 0..col_count {
+                assert!((panel[[row_start + i, j]] - expected_left[[i, j]]).abs() < 1.0e-12);
+            }
+        }
+    }
+
+    #[test]
     fn blocked_dsygst_matches_reference() {
         for &n in &[
             DSYGST_BLOCK_SIZE,
@@ -715,6 +1207,38 @@ mod tests {
             for j in 0..=i {
                 assert!((h1[[i, j]] - expected1[[i, j]]).abs() < 1.0e-9);
                 assert!((h23[[i, j]] - expected23[[i, j]]).abs() < 1.0e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn blocked_dsygst_missing_branches_match_dense_transforms() {
+        let n = DSYGST_BLOCK_SIZE + 3;
+
+        let l = cholesky_lower_factor(n);
+        let mut h1_lower = symmetric_hamiltonian(n);
+        let left_solved = solve_left_triangular(&l, &h1_lower, false, false).unwrap();
+        let expected_t =
+            solve_left_triangular(&l, &left_solved.t().to_owned(), false, false).unwrap();
+        let expected1_lower = expected_t.t().to_owned();
+        dsygst_itype1_lower_blocked_in_place(&mut h1_lower, &l).unwrap();
+
+        let u = cholesky_upper_factor(n);
+        let mut h23_upper = symmetric_hamiltonian(n);
+        let expected23_upper = u.dot(&full_from_upper(&h23_upper)).dot(&u.t());
+        dsygst_itype2_3_upper_blocked_in_place(&mut h23_upper, &u).unwrap();
+
+        let mut h23_lower = symmetric_hamiltonian(n);
+        let expected23_lower = l.t().dot(&full_from_upper(&h23_lower)).dot(&l);
+        dsygst_itype2_3_lower_blocked_in_place(&mut h23_lower, &l).unwrap();
+
+        for i in 0..n {
+            for j in 0..=i {
+                assert!((h1_lower[[i, j]] - expected1_lower[[i, j]]).abs() < 1.0e-9);
+                assert!((h23_lower[[i, j]] - expected23_lower[[i, j]]).abs() < 1.0e-9);
+            }
+            for j in i..n {
+                assert!((h23_upper[[i, j]] - expected23_upper[[i, j]]).abs() < 1.0e-9);
             }
         }
     }
