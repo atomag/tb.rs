@@ -36,7 +36,7 @@ struct Cli {
     #[arg(long)]
     spin_polarized: bool,
 
-    #[arg(long, value_enum, default_value = "sygvr")]
+    #[arg(long, value_enum, default_value = "sygvd")]
     solver: Solver,
 
     #[arg(long)]
@@ -204,4 +204,17 @@ fn parse_q_file(path: &PathBuf) -> Result<Vec<Real>> {
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parity_properties_default_solver_is_sygvd() {
+        let cli = Cli::try_parse_from(["parity_properties", "tests/parity_systems/CeCl3.xyz"])
+            .expect("default parity_properties invocation should parse");
+
+        assert!(matches!(cli.solver, Solver::Sygvd));
+    }
 }

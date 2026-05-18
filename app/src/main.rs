@@ -14,7 +14,7 @@ use anyhow::{anyhow, Context, Result};
 use mctc::env::Real;
 use mctc::io::{read_structure, write_structure, CoordinateUnit, PeriodicBoundary, Structure};
 use tblite::calculator::Calculator;
-use tblite::scf::InitialGuess;
+use tblite::scf::{InitialGuess, ScfEigensolver};
 use tblite::wavefunction::Wavefunction;
 use tblite::xtb::calculator::XtbCalculator;
 use tblite::xtb::optimization::{xtb_optimize, OptimizationSettings};
@@ -66,6 +66,10 @@ enum Commands {
         /// Numeric tblite accuracy factor for SCF thresholds and integral cutoff
         #[arg(long, alias = "acc")]
         accuracy: Option<Real>,
+
+        /// Generalized eigensolver used for AO diagonalization
+        #[arg(long, value_enum, default_value = "sygvd")]
+        solver: Solver,
 
         /// Write tagged energy/gradient/virial output
         #[arg(long, num_args = 0..=1, value_name = "FILE", default_missing_value = "tblite.txt")]
@@ -250,6 +254,15 @@ enum Guess {
     Eeq,
 }
 
+/// Generalized eigensolver backend
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum Solver {
+    /// Rust SYGVD/DSYEVD divide-and-conquer path
+    Sygvd,
+    /// Rust SYGVR/partial eigensolver path
+    Sygvr,
+}
+
 fn main() {
     if let Err(err) = run() {
         eprintln!("Error: {err}");
@@ -270,6 +283,7 @@ fn run() -> Result<()> {
             guess,
             iterations,
             accuracy,
+            solver,
             grad,
             json,
             silent,
@@ -280,6 +294,7 @@ fn run() -> Result<()> {
             let calculator = build_calculator(method, &structure, spin_polarized)?;
             let mut settings = accuracy_settings(Accuracy::Normal);
             settings.initial_guess = Some(map_initial_guess(guess));
+            settings.eigensolver = map_solver(solver);
             apply_run_scf_controls(&mut settings, iterations, accuracy);
             let result =
                 run_singlepoint(calculator.as_ref(), &structure, grad.is_some(), &settings)?;
@@ -555,6 +570,13 @@ fn map_initial_guess(guess: Guess) -> InitialGuess {
     match guess {
         Guess::Sad => InitialGuess::Sad,
         Guess::Eeq => InitialGuess::Eeq,
+    }
+}
+
+fn map_solver(solver: Solver) -> ScfEigensolver {
+    match solver {
+        Solver::Sygvd => ScfEigensolver::Sygvd,
+        Solver::Sygvr => ScfEigensolver::Sygvr,
     }
 }
 
@@ -858,6 +880,32 @@ mod tests {
 
         if let Err(err) = parsed {
             panic!("ctb run should accept tblite-style SCF control options: {err}");
+        }
+    }
+
+    #[test]
+    fn test_run_accepts_sygvd_solver_option() {
+        let parsed = Cli::try_parse_from([
+            "ctb",
+            "run",
+            "tests/parity_systems/CeCl3.xyz",
+            "--solver",
+            "sygvd",
+        ]);
+
+        if let Err(err) = parsed {
+            panic!("ctb run should accept an explicit sygvd solver option: {err}");
+        }
+    }
+
+    #[test]
+    fn test_run_defaults_to_sygvd_solver() {
+        let cli = Cli::try_parse_from(["ctb", "run", "tests/parity_systems/CeCl3.xyz"])
+            .expect("ctb run default invocation should parse");
+
+        match cli.command {
+            Commands::Run { solver, .. } => assert!(matches!(solver, Solver::Sygvd)),
+            _ => panic!("expected run command"),
         }
     }
 }

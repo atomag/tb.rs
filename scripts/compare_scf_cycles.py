@@ -223,8 +223,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--rust-solver",
         choices=["sygvr", "sygvd"],
-        default="sygvr",
-        help="Rust generalized eigensolver used for the parity_properties run (default: sygvr)",
+        default="sygvd",
+        help="Rust generalized eigensolver used for the parity_properties run (default: sygvd)",
     )
     parser.add_argument(
         "--fortran-solver",

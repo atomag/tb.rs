@@ -10,7 +10,9 @@ target/
 
 # Test directories
 test_*/
-tests/
+tests/*
+!tests/solver_fixtures/
+!tests/solver_fixtures/*.json
 !crates/tblite/tests/
 crates/tblite/tests/*
 !crates/tblite/tests/common/
