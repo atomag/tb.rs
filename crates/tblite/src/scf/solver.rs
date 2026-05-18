@@ -313,10 +313,19 @@ mod tests {
             .fold(0.0_f64, f64::max)
     }
 
-    fn solver_fixture_path() -> PathBuf {
+    fn solver_fixture_path(name: &str) -> PathBuf {
         let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        path.push("../../tests/solver_fixtures/cecl3_iter8_spin0.json");
+        path.push("../../tests/solver_fixtures");
+        path.push(name);
         path
+    }
+
+    fn load_solver_fixture(name: &str) -> CeCl3SolverFixture {
+        let fixture_path = solver_fixture_path(name);
+        serde_json::from_str(
+            &fs::read_to_string(&fixture_path).expect("solver fixture must be readable"),
+        )
+        .expect("solver fixture must deserialize")
     }
 
     #[test]
@@ -403,7 +412,8 @@ mod tests {
         let (vals_direct_gvd, vecs_direct_gvd) =
             solve_generalized_eigenvalue_sygvd(&fock, overlap).unwrap();
 
-        let mut prepared_solver = GeneralizedEigenSolver::new(overlap.nrows()).unwrap();
+        let mut prepared_solver =
+            GeneralizedEigenSolver::with_algorithm(overlap.nrows(), ScfEigensolver::Sygvr).unwrap();
         prepared_solver.prepare_overlap(overlap).unwrap();
         let mut fock_prepared = fock.clone();
         let mut vals_prepared = Array1::zeros(fock.nrows());
@@ -527,14 +537,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_cecl3_iter8_saved_pair_matches_reference_for_both_rust_solvers() {
-        let fixture_path = solver_fixture_path();
-        let fixture: CeCl3SolverFixture = serde_json::from_str(
-            &fs::read_to_string(&fixture_path).expect("solver fixture must be readable"),
-        )
-        .expect("solver fixture must deserialize");
-
+    fn assert_cecl3_saved_pair_matches_reference_for_both_rust_solvers(name: &str) {
+        let fixture = load_solver_fixture(name);
         let overlap = fixture.overlap.to_array2();
         let reference_fock = fixture.fock.to_array2();
         let reference_density = fixture.reference_density.to_array2();
@@ -614,6 +618,17 @@ mod tests {
             (projector_sygvd_max - projector_sygvr_max).abs() < 1.0e-12,
             "saved-pair projector drift mismatch between sygvd and sygvr: sygvd={projector_sygvd_max:e}, sygvr={projector_sygvr_max:e}"
         );
+    }
+
+    #[test]
+    fn test_cecl3_iter8_saved_pair_matches_reference_for_both_rust_solvers() {
+        assert_cecl3_saved_pair_matches_reference_for_both_rust_solvers("cecl3_iter8_spin0.json");
+    }
+
+    #[test]
+    fn test_cecl3_branch_window_saved_pairs_match_reference_for_both_rust_solvers() {
+        assert_cecl3_saved_pair_matches_reference_for_both_rust_solvers("cecl3_iter64_spin0.json");
+        assert_cecl3_saved_pair_matches_reference_for_both_rust_solvers("cecl3_iter65_spin0.json");
     }
 
     #[test]
