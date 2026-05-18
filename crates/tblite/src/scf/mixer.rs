@@ -106,7 +106,8 @@ pub struct BroydenMixer {
     // Workspace for linear solve (avoid allocations in update())
     beta_workspace: Vec<f64>,
     c_workspace: Array1<f64>,
-    pivot_workspace: Vec<usize>,
+    beta_matrix: Array2<f64>,
+    c_matrix: Array2<f64>,
 }
 
 impl BroydenMixer {
@@ -127,7 +128,8 @@ impl BroydenMixer {
             q_in: Array1::zeros(dim),
             beta_workspace: vec![0.0; memory * memory],
             c_workspace: Array1::zeros(memory),
-            pivot_workspace: (1..=memory).collect(),
+            beta_matrix: Array2::zeros((memory, memory)),
+            c_matrix: Array2::zeros((memory, 1)),
         }
     }
 
@@ -136,95 +138,21 @@ impl BroydenMixer {
         row * n + col
     }
 
-    fn swap_beta_rows(&mut self, n: usize, lhs: usize, rhs: usize) {
-        debug_assert!(lhs < rhs);
-        let lhs_start = lhs * n;
-        let rhs_start = rhs * n;
-        let (before_rhs, rhs_and_after) = self.beta_workspace.split_at_mut(rhs_start);
-        let lhs_row = &mut before_rhs[lhs_start..lhs_start + n];
-        let rhs_row = &mut rhs_and_after[..n];
-        lhs_row.swap_with_slice(rhs_row);
-    }
-
-    fn factor_beta_workspace(&mut self, n: usize) -> Result<()> {
-        for (idx, pivot) in self.pivot_workspace.iter_mut().take(n).enumerate() {
-            *pivot = idx + 1;
-        }
-
-        for k in 0..n {
-            let mut pivot = k;
-            let mut max_abs = self.beta_workspace[k * n + k].abs();
-            for (row, row_slice) in self.beta_workspace[..n * n]
-                .chunks_exact(n)
-                .enumerate()
-                .skip(k + 1)
-            {
-                let value = row_slice[k].abs();
-                if value > max_abs {
-                    max_abs = value;
-                    pivot = row;
-                }
-            }
-            if max_abs == 0.0 {
-                return Err(crate::error::Error::Numerical(
-                    "Broyden mixer beta matrix is singular".to_string(),
-                ));
-            }
-
-            if pivot != k {
-                self.swap_beta_rows(n, k, pivot);
-                self.pivot_workspace[k] = pivot + 1;
-            }
-
-            let diag = self.beta_workspace[k * n + k];
-            let pivot_row_start = k * n;
-            for row in (k + 1)..n {
-                let row_start = row * n;
-                let (before_row, row_and_after) = self.beta_workspace.split_at_mut(row_start);
-                let pivot_row = &before_row[pivot_row_start..pivot_row_start + n];
-                let row_slice = &mut row_and_after[..n];
-                row_slice[k] /= diag;
-                let lik = row_slice[k];
-                for col in (k + 1)..n {
-                    row_slice[col] -= lik * pivot_row[col];
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn solve_beta_transposed_in_place(&mut self, n: usize) -> Result<()> {
-        self.factor_beta_workspace(n)?;
-
         for row in 0..n {
-            let diag = self.beta_workspace[Self::beta_index(n, row, row)];
-            if diag == 0.0 {
-                return Err(crate::error::Error::Numerical(
-                    "Broyden mixer beta U factor is singular".to_string(),
-                ));
-            }
-            let mut value = self.c_workspace[row];
-            for k in 0..row {
-                value -= self.beta_workspace[Self::beta_index(n, k, row)] * self.c_workspace[k];
-            }
-            self.c_workspace[row] = value / diag;
-        }
-
-        for row in (0..n).rev() {
-            let mut value = self.c_workspace[row];
-            for k in (row + 1)..n {
-                value -= self.beta_workspace[Self::beta_index(n, k, row)] * self.c_workspace[k];
-            }
-            self.c_workspace[row] = value;
-        }
-
-        for k in (0..n).rev() {
-            let pivot = self.pivot_workspace[k] - 1;
-            if pivot != k {
-                self.c_workspace.swap(k, pivot);
+            self.c_matrix[[row, 0]] = self.c_workspace[row];
+            for col in 0..n {
+                self.beta_matrix[[row, col]] = self.beta_workspace[Self::beta_index(n, row, col)];
             }
         }
 
+        let beta = self.beta_matrix.slice(s![..n, ..n]).to_owned();
+        let c = self.c_matrix.slice(s![..n, ..1]).to_owned();
+        let (factors, pivots) = lapack::getrf(&beta)?;
+        let solution = lapack::getrs_t(&factors, &c, &Array1::from(pivots))?;
+        for row in 0..n {
+            self.c_workspace[row] = solution[[row, 0]];
+        }
         Ok(())
     }
 
@@ -373,9 +301,8 @@ impl Mixer for BroydenMixer {
         self.q_in.fill(0.0);
         self.beta_workspace.fill(0.0);
         self.c_workspace.fill(0.0);
-        for (idx, pivot) in self.pivot_workspace.iter_mut().enumerate() {
-            *pivot = idx + 1;
-        }
+        self.beta_matrix.fill(0.0);
+        self.c_matrix.fill(0.0);
     }
 }
 
