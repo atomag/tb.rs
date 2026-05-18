@@ -28,7 +28,6 @@ default = ["serde"]
 serde = ["dep:serde", "serde_json", "toml"]
 tempfile = ["dep:tempfile"]
 accelerate-eigensolver = ["algebra/accelerate-eigensolver"]
-faer-eigensolver = ["algebra/faer-eigensolver"]
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }

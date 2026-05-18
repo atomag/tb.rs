@@ -9,10 +9,8 @@ description = "Shared algebra abstractions for BLAS/LAPACK-style operations"
 [dependencies]
 ndarray.workspace = true
 nalgebra.workspace = true
-faer = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [features]
 default = []
 accelerate-eigensolver = []
-faer-eigensolver = ["dep:faer"]

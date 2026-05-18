@@ -75,8 +75,6 @@ mod trsm_blocked;
 
 use crate::{Error, Real, Result};
 use dsygst::dsygst_itype1_upper_in_place;
-#[cfg(feature = "faer-eigensolver")]
-use faer::{Mat, Side};
 use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, ArrayViewMut2, Data};
 use std::cell::RefCell;
@@ -645,54 +643,6 @@ pub(crate) fn symmetric_eigenpairs_upper_pure_rust(
     Ok((eigenvalues, eigenvectors))
 }
 
-#[cfg(feature = "faer-eigensolver")]
-fn symmetric_eigenpairs_upper_faer(matrix: &Array2<Real>) -> Result<(Array1<Real>, Array2<Real>)> {
-    if matrix.nrows() != matrix.ncols() {
-        return Err(Error::InvalidInput(
-            "symmetric_eigenpairs_upper: matrix must be square".to_string(),
-        ));
-    }
-
-    let n = matrix.nrows();
-    if n == 0 {
-        return Ok((Array1::zeros(0), Array2::zeros((0, 0))));
-    }
-
-    // Preserve the existing API contract: only the upper triangle is significant.
-    let mut dense = Mat::<Real>::zeros(n, n);
-    for j in 0..n {
-        for i in 0..=j {
-            let value = matrix[[i, j]];
-            dense[(i, j)] = value;
-            dense[(j, i)] = value;
-        }
-    }
-
-    let decomposition = dense
-        .self_adjoint_eigen(Side::Upper)
-        .map_err(|err| Error::Numerical(format!("symmetric_eigenpairs_upper_faer: {err:?}")))?;
-    let eigenvalues = Array1::from_iter(decomposition.S().column_vector().iter().copied());
-    let eigenvectors_faer = decomposition.U();
-    let eigenvectors = Array2::from_shape_fn((n, n), |(i, j)| eigenvectors_faer[(i, j)]);
-
-    for value in eigenvalues.iter() {
-        if !value.is_finite() {
-            return Err(Error::Numerical(
-                "symmetric_eigenpairs_upper: non-finite eigenvalue encountered".to_string(),
-            ));
-        }
-    }
-    for value in eigenvectors.iter() {
-        if !value.is_finite() {
-            return Err(Error::Numerical(
-                "symmetric_eigenpairs_upper: non-finite eigenvector encountered".to_string(),
-            ));
-        }
-    }
-
-    Ok((eigenvalues, eigenvectors))
-}
-
 fn tridiagonalize_symmetric_in_place(
     vectors: &mut Array2<Real>,
     diag: &mut [Real],
@@ -923,11 +873,6 @@ fn tridiagonal_ql_in_place(
 pub(crate) fn symmetric_eigenpairs_upper(
     matrix: &Array2<Real>,
 ) -> Result<(Array1<Real>, Array2<Real>)> {
-    #[cfg(feature = "faer-eigensolver")]
-    {
-        return symmetric_eigenpairs_upper_faer(matrix);
-    }
-
     #[cfg(all(target_os = "macos", feature = "accelerate-eigensolver"))]
     {
         return accelerate::symmetric_eigenpairs_upper_accelerate(matrix);
@@ -1964,28 +1909,6 @@ pub(crate) mod tests {
             rel_residual < 1.0e-8,
             "standard eigensolver residual too large: {rel_residual:.3e}"
         );
-    }
-
-    #[cfg(feature = "faer-eigensolver")]
-    #[test]
-    fn test_symmetric_eigenpairs_upper_faer_matches_pure_rust_and_uses_upper_triangle() {
-        let dirty = array![[4.0, 0.3, -0.4], [99.0, 1.7, 0.2], [42.0, -11.0, 2.6]];
-        let clean = array![[4.0, 0.3, -0.4], [0.3, 1.7, 0.2], [-0.4, 0.2, 2.6]];
-
-        let (vals_dirty, vecs_dirty) = symmetric_eigenpairs_upper_faer(&dirty).unwrap();
-        let (vals_clean, vecs_clean) = symmetric_eigenpairs_upper_faer(&clean).unwrap();
-        let (vals_ref, vecs_ref) = symmetric_eigenpairs_upper_pure_rust(&clean).unwrap();
-
-        for i in 0..vals_ref.len() {
-            assert!((vals_dirty[i] - vals_clean[i]).abs() < 1.0e-12);
-            assert!((vals_dirty[i] - vals_ref[i]).abs() < 1.0e-10);
-        }
-        for i in 0..vecs_ref.nrows() {
-            for j in 0..vecs_ref.ncols() {
-                assert!((vecs_dirty[[i, j]].abs() - vecs_clean[[i, j]].abs()).abs() < 1.0e-10);
-                assert!((vecs_dirty[[i, j]].abs() - vecs_ref[[i, j]].abs()).abs() < 1.0e-8);
-            }
-        }
     }
 
     #[test]
