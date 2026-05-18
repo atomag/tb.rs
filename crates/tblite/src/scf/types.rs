@@ -34,10 +34,32 @@ pub enum MixerSettings {
     Linear { alpha: f64 },
     /// tblite-style modified Broyden mixer
     Broyden { memory: usize, damping: f64 },
+    /// Modified Broyden mixer with residual-history damping adjustment.
+    AdaptiveBroyden {
+        memory: usize,
+        damping: f64,
+        min_damping: f64,
+        max_damping: f64,
+        growth: f64,
+        shrink: f64,
+    },
     /// Pulay/DIIS mixer
     Pulay { max_vectors: usize, damping: f64 },
     /// Kerker damping mixer with screening
     Kerker { alpha: f64, k0: f64 },
+    /// Apply residual preconditioning before the selected mixer sees the SCC residual.
+    Preconditioned {
+        inner: Box<MixerSettings>,
+        preconditioner: ResidualPreconditioner,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ResidualPreconditioner {
+    /// Kerker-like screening for SCC population residuals.
+    Kerker { screening: f64, min_scale: f64 },
+    /// Thomas-Fermi-like screening for SCC population residuals.
+    ThomasFermi { screening: f64, min_scale: f64 },
 }
 
 #[derive(Debug, Clone)]

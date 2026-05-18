@@ -26,7 +26,10 @@ use crate::scf::info::ScfInfo;
 use crate::scf::mixed_state::{
     active_mixer_info, mixer_diff_from_wfn, mixer_dimension, mixer_get_into_wfn, mixer_set_from_wfn,
 };
-use crate::scf::mixer::{BroydenMixer, KerkerMixer, LinearMixer, Mixer, PulayMixer};
+use crate::scf::mixer::{
+    AdaptiveBroydenMixer, BroydenMixer, KerkerMixer, LinearMixer, Mixer, PreconditionedMixer,
+    PulayMixer,
+};
 use crate::scf::runtime::{
     PreparedGfn2ScfRuntime, PreparedSinglepointScfState, RestartWavefunctionGuard,
     ScfGeometryCache, ScfScratch, ScfTimingSummary,
@@ -40,6 +43,45 @@ use crate::wavefunction::{apply_fermi_occupation, Wavefunction};
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
 use std::time::Instant;
+
+fn build_mixer(settings: &MixerSettings, mixer_dim: usize) -> Box<dyn Mixer> {
+    match settings {
+        MixerSettings::None => Box::new(LinearMixer::new(mixer_dim, 1.0)),
+        MixerSettings::Linear { alpha } => Box::new(LinearMixer::new(mixer_dim, *alpha)),
+        MixerSettings::Broyden { memory, damping } => {
+            Box::new(BroydenMixer::new(mixer_dim, *memory, *damping))
+        }
+        MixerSettings::AdaptiveBroyden {
+            memory,
+            damping,
+            min_damping,
+            max_damping,
+            growth,
+            shrink,
+        } => Box::new(AdaptiveBroydenMixer::new(
+            mixer_dim,
+            *memory,
+            *damping,
+            *min_damping,
+            *max_damping,
+            *growth,
+            *shrink,
+        )),
+        MixerSettings::Pulay {
+            max_vectors,
+            damping,
+        } => Box::new(PulayMixer::new(mixer_dim, *max_vectors, *damping)),
+        MixerSettings::Kerker { alpha, k0 } => Box::new(KerkerMixer::new(mixer_dim, *alpha, *k0)),
+        MixerSettings::Preconditioned {
+            inner,
+            preconditioner,
+        } => Box::new(PreconditionedMixer::new(
+            mixer_dim,
+            build_mixer(inner, mixer_dim),
+            *preconditioner,
+        )),
+    }
+}
 
 /// Run SCF iterations
 pub fn scf_iterate(
@@ -191,18 +233,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         scratch.multipole = Multipole::from_gfn2(structure, cn).ok();
     }
 
-    let mut mixer: Box<dyn Mixer> = match &settings.mixer {
-        MixerSettings::None => Box::new(LinearMixer::new(mixer_dim, 1.0)),
-        MixerSettings::Linear { alpha } => Box::new(LinearMixer::new(mixer_dim, *alpha)),
-        MixerSettings::Broyden { memory, damping } => {
-            Box::new(BroydenMixer::new(mixer_dim, *memory, *damping))
-        }
-        MixerSettings::Pulay {
-            max_vectors,
-            damping,
-        } => Box::new(PulayMixer::new(mixer_dim, *max_vectors, *damping)),
-        MixerSettings::Kerker { alpha, k0 } => Box::new(KerkerMixer::new(mixer_dim, *alpha, *k0)),
-    };
+    let mut mixer = build_mixer(&settings.mixer, mixer_dim);
 
     let initial_wfn = if let Some(restart_wfn) = settings.restart_wfn.take() {
         restart_wfn

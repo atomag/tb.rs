@@ -14,7 +14,7 @@ use anyhow::{anyhow, Context, Result};
 use mctc::env::Real;
 use mctc::io::{read_structure, write_structure, CoordinateUnit, PeriodicBoundary, Structure};
 use tblite::calculator::Calculator;
-use tblite::scf::{InitialGuess, ScfEigensolver};
+use tblite::scf::{InitialGuess, MixerSettings, ResidualPreconditioner, ScfEigensolver};
 use tblite::wavefunction::Wavefunction;
 use tblite::xtb::calculator::XtbCalculator;
 use tblite::xtb::optimization::{xtb_optimize, OptimizationSettings};
@@ -70,6 +70,34 @@ enum Commands {
         /// Override the xTB SCF Broyden mixer damping
         #[arg(long)]
         mixer_damping: Option<Real>,
+
+        /// SCC mixer algorithm for experimental convergence tuning
+        #[arg(long, value_enum, default_value = "broyden")]
+        mixer: RunMixer,
+
+        /// SCC mixer residual preconditioner
+        #[arg(long, value_enum, default_value = "none")]
+        mixer_preconditioner: RunPreconditioner,
+
+        /// Mixer history length for Broyden/Pulay/DIIS variants
+        #[arg(long)]
+        mixer_memory: Option<usize>,
+
+        /// Minimum adaptive mixer damping
+        #[arg(long)]
+        mixer_min_damping: Option<Real>,
+
+        /// Maximum adaptive mixer damping
+        #[arg(long)]
+        mixer_max_damping: Option<Real>,
+
+        /// Screening parameter for Kerker/Thomas-Fermi SCC residual preconditioning
+        #[arg(long, default_value = "0.5")]
+        mixer_screening: Real,
+
+        /// Minimum residual scale for Kerker/Thomas-Fermi SCC residual preconditioning
+        #[arg(long, default_value = "0.8")]
+        mixer_min_scale: Real,
 
         /// Generalized eigensolver used for AO diagonalization
         #[arg(long, value_enum, default_value = "sygvd")]
@@ -267,6 +295,30 @@ enum Solver {
     Sygvr,
 }
 
+/// SCC mixer algorithm
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+enum RunMixer {
+    /// Native tblite modified Broyden mixer
+    Broyden,
+    /// Modified Broyden mixer with residual-driven damping adjustment
+    AdaptiveBroyden,
+    /// Pulay mixer
+    Pulay,
+    /// DIIS alias for Pulay mixer
+    Diis,
+}
+
+/// SCC residual preconditioner
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+enum RunPreconditioner {
+    /// No residual preconditioner
+    None,
+    /// Kerker-like residual preconditioner
+    Kerker,
+    /// Thomas-Fermi-like residual preconditioner
+    ThomasFermi,
+}
+
 fn main() {
     if let Err(err) = run() {
         eprintln!("Error: {err}");
@@ -288,6 +340,13 @@ fn run() -> Result<()> {
             iterations,
             accuracy,
             mixer_damping,
+            mixer,
+            mixer_preconditioner,
+            mixer_memory,
+            mixer_min_damping,
+            mixer_max_damping,
+            mixer_screening,
+            mixer_min_scale,
             solver,
             grad,
             json,
@@ -302,6 +361,16 @@ fn run() -> Result<()> {
             settings.eigensolver = map_solver(solver);
             settings.mixer_damping = mixer_damping;
             apply_run_scf_controls(&mut settings, iterations, accuracy);
+            apply_run_mixer_controls(
+                &mut settings,
+                mixer,
+                mixer_preconditioner,
+                mixer_memory,
+                mixer_min_damping,
+                mixer_max_damping,
+                mixer_screening,
+                mixer_min_scale,
+            );
             let result =
                 run_singlepoint(calculator.as_ref(), &structure, grad.is_some(), &settings)?;
 
@@ -601,6 +670,63 @@ fn apply_run_scf_controls(
     }
 }
 
+fn apply_run_mixer_controls(
+    settings: &mut AccuracySettings,
+    mixer: RunMixer,
+    preconditioner: RunPreconditioner,
+    memory: Option<usize>,
+    min_damping: Option<Real>,
+    max_damping: Option<Real>,
+    screening: Real,
+    min_scale: Real,
+) {
+    let has_explicit_damping = settings.mixer_damping.is_some();
+    let damping = settings.mixer_damping.unwrap_or(0.4);
+    let memory = memory.unwrap_or(settings.max_iterations);
+    let mut mixer_settings = match mixer {
+        RunMixer::Broyden => {
+            if memory == settings.max_iterations {
+                None
+            } else {
+                Some(MixerSettings::Broyden { memory, damping })
+            }
+        }
+        RunMixer::AdaptiveBroyden => Some(MixerSettings::AdaptiveBroyden {
+            memory,
+            damping,
+            min_damping: min_damping.unwrap_or(if has_explicit_damping { damping } else { 0.15 }),
+            max_damping: max_damping.unwrap_or(damping),
+            growth: 1.1,
+            shrink: 0.5,
+        }),
+        RunMixer::Pulay | RunMixer::Diis => Some(MixerSettings::Pulay {
+            max_vectors: memory.min(16).max(1),
+            damping,
+        }),
+    };
+
+    if preconditioner != RunPreconditioner::None {
+        let inner = mixer_settings.unwrap_or(MixerSettings::Broyden { memory, damping });
+        let preconditioner = match preconditioner {
+            RunPreconditioner::None => unreachable!("handled above"),
+            RunPreconditioner::Kerker => ResidualPreconditioner::Kerker {
+                screening,
+                min_scale,
+            },
+            RunPreconditioner::ThomasFermi => ResidualPreconditioner::ThomasFermi {
+                screening,
+                min_scale,
+            },
+        };
+        mixer_settings = Some(MixerSettings::Preconditioned {
+            inner: Box::new(inner),
+            preconditioner,
+        });
+    }
+
+    settings.mixer = mixer_settings;
+}
+
 fn run_singlepoint(
     calc: &dyn Calculator,
     structure: &Structure,
@@ -884,6 +1010,12 @@ mod tests {
             "0.001",
             "--mixer-damping",
             "0.165",
+            "--mixer",
+            "adaptive-broyden",
+            "--mixer-preconditioner",
+            "kerker",
+            "--mixer-memory",
+            "12",
         ]);
 
         let cli = parsed.unwrap_or_else(|err| {
@@ -891,8 +1023,17 @@ mod tests {
         });
 
         match cli.command {
-            Commands::Run { mixer_damping, .. } => {
+            Commands::Run {
+                mixer_damping,
+                mixer,
+                mixer_preconditioner,
+                mixer_memory,
+                ..
+            } => {
                 assert_eq!(mixer_damping, Some(0.165));
+                assert_eq!(mixer, RunMixer::AdaptiveBroyden);
+                assert_eq!(mixer_preconditioner, RunPreconditioner::Kerker);
+                assert_eq!(mixer_memory, Some(12));
             }
             _ => panic!("expected run command"),
         }
@@ -910,6 +1051,69 @@ mod tests {
 
         if let Err(err) = parsed {
             panic!("ctb run should accept an explicit sygvd solver option: {err}");
+        }
+    }
+
+    #[test]
+    fn test_run_mixer_controls_keep_tblite_default_unset() {
+        let mut settings = AccuracySettings::default();
+        apply_run_mixer_controls(
+            &mut settings,
+            RunMixer::Broyden,
+            RunPreconditioner::None,
+            None,
+            None,
+            None,
+            0.5,
+            0.1,
+        );
+
+        assert!(settings.mixer.is_none());
+    }
+
+    #[test]
+    fn test_run_mixer_controls_build_adaptive_preconditioned_mixer() {
+        let mut settings = AccuracySettings::default();
+        settings.mixer_damping = Some(0.165);
+        apply_run_mixer_controls(
+            &mut settings,
+            RunMixer::AdaptiveBroyden,
+            RunPreconditioner::ThomasFermi,
+            Some(12),
+            Some(0.02),
+            Some(0.5),
+            0.7,
+            0.2,
+        );
+
+        match settings.mixer {
+            Some(MixerSettings::Preconditioned {
+                inner,
+                preconditioner:
+                    ResidualPreconditioner::ThomasFermi {
+                        screening,
+                        min_scale,
+                    },
+            }) => {
+                assert_eq!(screening, 0.7);
+                assert_eq!(min_scale, 0.2);
+                match *inner {
+                    MixerSettings::AdaptiveBroyden {
+                        memory,
+                        damping,
+                        min_damping,
+                        max_damping,
+                        ..
+                    } => {
+                        assert_eq!(memory, 12);
+                        assert_eq!(damping, 0.165);
+                        assert_eq!(min_damping, 0.02);
+                        assert_eq!(max_damping, 0.5);
+                    }
+                    other => panic!("expected adaptive broyden, got {other:?}"),
+                }
+            }
+            other => panic!("expected preconditioned mixer, got {other:?}"),
         }
     }
 
