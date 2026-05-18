@@ -26,8 +26,8 @@ pub use convergence::{check_convergence, ConvergenceCriteria, ConvergenceStatus}
 pub use driver::scf_iterate;
 pub use geometry::build_integral_bundle_for_structure;
 pub use info::ScfInfo;
-pub use mixer::{BroydenMixer, LinearMixer, Mixer, PulayMixer};
+pub use mixer::{AdaptiveBroydenMixer, BroydenMixer, LinearMixer, Mixer, PulayMixer};
 pub use potential::Potential;
 pub use scc_potential::build_scc_potential;
 pub use solver::{check_orthonormality, solve_generalized_eigenvalue, ScfEigensolver};
-pub use types::{InitialGuess, MixerSettings, ScfResult, ScfSettings};
+pub use types::{InitialGuess, MixerSettings, ResidualPreconditioner, ScfResult, ScfSettings};

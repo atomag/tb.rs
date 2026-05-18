@@ -296,6 +296,8 @@ pub struct AccuracySettings {
     pub electronic_temperature: Real,
     /// Optional override for the xTB SCF mixer damping.
     pub mixer_damping: Option<Real>,
+    /// Optional explicit SCF mixer settings. `None` preserves native tblite Broyden defaults.
+    pub mixer: Option<MixerSettings>,
 }
 
 impl Default for AccuracySettings {
@@ -310,6 +312,7 @@ impl Default for AccuracySettings {
             eigensolver: ScfEigensolver::default(),
             electronic_temperature: DEFAULT_ELECTRONIC_TEMPERATURE_AU,
             mixer_damping: None,
+            mixer: None,
         }
     }
 }
@@ -338,10 +341,13 @@ fn run_scf(
         density: accuracy.density_threshold,
         diis_error: 1e-3,
     };
-    scf_settings.mixer = MixerSettings::Broyden {
-        memory: accuracy.max_iterations,
-        damping: accuracy.mixer_damping.unwrap_or(xtb_calc.mixer_damping),
-    };
+    scf_settings.mixer = accuracy
+        .mixer
+        .clone()
+        .unwrap_or_else(|| MixerSettings::Broyden {
+            memory: accuracy.max_iterations,
+            damping: accuracy.mixer_damping.unwrap_or(xtb_calc.mixer_damping),
+        });
     let mut fallback_wfn = Some(std::mem::take(wfn));
     if fallback_wfn
         .as_ref()
