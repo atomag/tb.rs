@@ -52,7 +52,11 @@ pub(crate) fn ilaenv(
     match ispec {
         1 => {
             let mut nb = 1;
-            if c2 == "SY" {
+            if c2 == "GE" {
+                if c3 == "TRF" {
+                    nb = 64;
+                }
+            } else if c2 == "SY" {
                 if sname && c3 == "TRD" {
                     nb = 32;
                 }

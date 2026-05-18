@@ -195,10 +195,9 @@ fn fill_fermi_occupations(
     for (i, &energy) in energies.iter().enumerate() {
         let x = (energy - fermi_level) / kt;
         let (value, deriv) = if x < 50.0 {
-            let expx = x.exp();
-            let denom = expx + 1.0;
+            let denom = x.exp() + 1.0;
             let value = 1.0 / denom;
-            let deriv = expx / (kt * denom * denom);
+            let deriv = x.exp() / (kt * (x.exp() + 1.0).powi(2));
             (value, deriv)
         } else {
             (0.0, 0.0)

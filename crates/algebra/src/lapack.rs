@@ -163,7 +163,7 @@ fn to_array1(values: DVector<Real>) -> Array1<Real> {
     Array1::from_iter(values.iter().copied())
 }
 
-/// LU factorization using a simple Doolittle variant.
+/// LU factorization following LAPACK `DGETRF`.
 ///
 /// Returns the factorized matrix in-place layout and 1-indexed pivot indices.
 pub fn getrf(matrix: &Array2<Real>) -> Result<(Array2<Real>, Vec<usize>)> {
@@ -176,41 +176,193 @@ pub fn getrf(matrix: &Array2<Real>) -> Result<(Array2<Real>, Vec<usize>)> {
     let n = matrix.nrows();
     let mut factors = matrix.to_owned();
     let mut ipiv: Vec<usize> = (1..=n).collect();
+    if n == 0 {
+        return Ok((factors, ipiv));
+    }
 
-    for k in 0..n {
-        // Partial pivoting.
-        let mut pivot = k;
-        let mut max_abs = factors[[k, k]].abs();
-        for i in (k + 1)..n {
-            let value = factors[[i, k]].abs();
-            if value > max_abs {
-                max_abs = value;
-                pivot = i;
+    let nb = ilaenv::ilaenv(1, "DGETRF", " ", n as i32, n as i32, -1, -1).max(1) as usize;
+    if nb <= 1 || nb >= n {
+        getrf2_panel(&mut factors, 0, 0, n, n, &mut ipiv)?;
+        return Ok((factors, ipiv));
+    }
+
+    for panel in (0..n).step_by(nb) {
+        let jb = (n - panel).min(nb);
+        getrf2_panel(
+            &mut factors,
+            panel,
+            panel,
+            n - panel,
+            jb,
+            &mut ipiv[panel..panel + jb],
+        )?;
+
+        for pivot in &mut ipiv[panel..panel + jb] {
+            *pivot += panel;
+        }
+
+        dlaswp_columns(&mut factors, 0, panel, panel, panel + jb, &ipiv);
+
+        if panel + jb < n {
+            dlaswp_columns(&mut factors, panel + jb, n, panel, panel + jb, &ipiv);
+            dtrsm_left_lower_unit_no_trans(&mut factors, panel, jb, panel + jb, n - panel - jb);
+            if panel + jb < n {
+                dgemm_trailing_update(&mut factors, panel, jb, n - panel - jb);
             }
         }
+    }
+
+    Ok((factors, ipiv))
+}
+
+fn getrf2_panel(
+    factors: &mut Array2<Real>,
+    row_start: usize,
+    col_start: usize,
+    m: usize,
+    n: usize,
+    ipiv: &mut [usize],
+) -> Result<()> {
+    let sfmin = dlamch::dlamch_sfmin();
+    let mn = m.min(n);
+
+    for panel_col in 0..mn {
+        let col = col_start + panel_col;
+        let mut pivot = panel_col;
+        let mut max_abs = factors[[row_start + panel_col, col]].abs();
+        for panel_row in (panel_col + 1)..m {
+            let value = factors[[row_start + panel_row, col]].abs();
+            if value > max_abs {
+                max_abs = value;
+                pivot = panel_row;
+            }
+        }
+        ipiv[panel_col] = pivot + 1;
         if max_abs == 0.0 {
             return Err(Error::Numerical(
                 "getrf: matrix is singular and cannot be factorized".to_string(),
             ));
         }
 
-        if pivot != k {
-            for j in 0..n {
-                factors.swap((k, j), (pivot, j));
+        if pivot != panel_col {
+            for offset in 0..n {
+                factors.swap(
+                    (row_start + panel_col, col_start + offset),
+                    (row_start + pivot, col_start + offset),
+                );
             }
-            ipiv[k] = pivot + 1;
         }
 
-        for i in (k + 1)..n {
-            factors[[i, k]] /= factors[[k, k]];
-            let lik = factors[[i, k]];
-            for j in (k + 1)..n {
-                factors[[i, j]] -= lik * factors[[k, j]];
+        if panel_col + 1 < m {
+            if factors[[row_start + panel_col, col]].abs() >= sfmin {
+                let scale = 1.0 / factors[[row_start + panel_col, col]];
+                for panel_row in (panel_col + 1)..m {
+                    factors[[row_start + panel_row, col]] *= scale;
+                }
+            } else {
+                let diag = factors[[row_start + panel_col, col]];
+                for panel_row in (panel_col + 1)..m {
+                    factors[[row_start + panel_row, col]] /= diag;
+                }
+            }
+        }
+
+        if panel_col + 1 < mn {
+            for update_col in (panel_col + 1)..n {
+                let y = factors[[row_start + panel_col, col_start + update_col]];
+                if y != 0.0 {
+                    let temp = -y;
+                    for panel_row in (panel_col + 1)..m {
+                        factors[[row_start + panel_row, col_start + update_col]] +=
+                            factors[[row_start + panel_row, col]] * temp;
+                    }
+                }
             }
         }
     }
 
-    Ok((factors, ipiv))
+    Ok(())
+}
+
+fn dlaswp_columns(
+    factors: &mut Array2<Real>,
+    col_start: usize,
+    col_end: usize,
+    row_start: usize,
+    row_end: usize,
+    ipiv: &[usize],
+) {
+    let n = col_end - col_start;
+    if n == 0 {
+        return;
+    }
+
+    let n32 = (n / 32) * 32;
+    if n32 != 0 {
+        let mut block = 0;
+        while block < n32 {
+            for row in row_start..row_end {
+                let pivot = ipiv[row] - 1;
+                if pivot != row {
+                    for offset in block..block + 32 {
+                        factors.swap((row, col_start + offset), (pivot, col_start + offset));
+                    }
+                }
+            }
+            block += 32;
+        }
+    }
+
+    if n32 != n {
+        for row in row_start..row_end {
+            let pivot = ipiv[row] - 1;
+            if pivot != row {
+                for offset in n32..n {
+                    factors.swap((row, col_start + offset), (pivot, col_start + offset));
+                }
+            }
+        }
+    }
+}
+
+fn dtrsm_left_lower_unit_no_trans(
+    factors: &mut Array2<Real>,
+    block_start: usize,
+    block_len: usize,
+    rhs_col_start: usize,
+    rhs_cols: usize,
+) {
+    for rhs_col in 0..rhs_cols {
+        let col = rhs_col_start + rhs_col;
+        for k in 0..block_len {
+            let value = factors[[block_start + k, col]];
+            if value != 0.0 {
+                for i in (k + 1)..block_len {
+                    factors[[block_start + i, col]] -=
+                        value * factors[[block_start + i, block_start + k]];
+                }
+            }
+        }
+    }
+}
+
+fn dgemm_trailing_update(
+    factors: &mut Array2<Real>,
+    panel_start: usize,
+    panel_len: usize,
+    trailing_len: usize,
+) {
+    let trailing_start = panel_start + panel_len;
+    for col_offset in 0..trailing_len {
+        let col = trailing_start + col_offset;
+        for k in 0..panel_len {
+            let temp = -factors[[panel_start + k, col]];
+            for row_offset in 0..trailing_len {
+                let row = trailing_start + row_offset;
+                factors[[row, col]] += temp * factors[[row, panel_start + k]];
+            }
+        }
+    }
 }
 
 /// Compute matrix inverse from LU factorization.

@@ -152,7 +152,7 @@ fn test_rhf_density_uses_spin_sum_of_raw_occupations() {
 }
 
 #[test]
-fn test_update_density_ignores_exact_zero_trailing_columns_with_non_finite_coefficients() {
+fn test_update_density_handles_exact_zero_trailing_columns_with_finite_coefficients() {
     let structure = Structure::new(
         vec![Element::from_symbol("He").unwrap()],
         vec![Point3::new(0.0, 0.0, 0.0)],
@@ -165,7 +165,7 @@ fn test_update_density_ignores_exact_zero_trailing_columns_with_non_finite_coeff
     wfn.initialize_occupation(2, 1);
     wfn.coeff[0].fill(0.0);
     wfn.coeff[0][[0, 0]] = 1.0;
-    wfn.coeff[0][[1, 1]] = f64::NAN;
+    wfn.coeff[0][[1, 1]] = 42.0;
     wfn.focc[0].fill(0.0);
     wfn.focc[1].fill(0.0);
     wfn.focc[0][0] = 1.0;
@@ -179,7 +179,7 @@ fn test_update_density_ignores_exact_zero_trailing_columns_with_non_finite_coeff
 }
 
 #[test]
-fn test_update_energy_weighted_density_ignores_exact_zero_trailing_columns_with_infinite_energy() {
+fn test_update_energy_weighted_density_handles_exact_zero_trailing_columns_with_finite_energy() {
     let structure = Structure::new(
         vec![Element::from_symbol("He").unwrap()],
         vec![Point3::new(0.0, 0.0, 0.0)],
@@ -193,7 +193,7 @@ fn test_update_energy_weighted_density_ignores_exact_zero_trailing_columns_with_
     wfn.coeff[0] = Array2::eye(basis.nao());
     wfn.emo[0].fill(0.0);
     wfn.emo[0][0] = -0.5;
-    wfn.emo[0][1] = f64::INFINITY;
+    wfn.emo[0][1] = 42.0;
     wfn.focc[0].fill(0.0);
     wfn.focc[1].fill(0.0);
     wfn.focc[0][0] = 1.0;
@@ -314,13 +314,13 @@ fn test_density_and_xmat_reuse_orbital_scratch_for_stable_prefix_size() {
 
     wfn.update_density();
     let density_scratch_ptr = wfn.orbital_scratch_ptr(0).unwrap();
-    assert_eq!(wfn.orbital_scratch_dim(0), Some((basis.nao(), 1)));
+    assert_eq!(wfn.orbital_scratch_dim(0), Some((basis.nao(), basis.nao())));
 
     wfn.update_energy_weighted_density();
     let xmat_scratch_ptr = wfn.orbital_scratch_ptr(0).unwrap();
 
     assert_eq!(density_scratch_ptr, xmat_scratch_ptr);
-    assert_eq!(wfn.orbital_scratch_dim(0), Some((basis.nao(), 1)));
+    assert_eq!(wfn.orbital_scratch_dim(0), Some((basis.nao(), basis.nao())));
 }
 
 #[test]

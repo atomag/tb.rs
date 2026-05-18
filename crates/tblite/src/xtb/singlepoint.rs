@@ -294,6 +294,8 @@ pub struct AccuracySettings {
     pub eigensolver: ScfEigensolver,
     /// Electronic temperature in Hartree.
     pub electronic_temperature: Real,
+    /// Optional override for the xTB SCF mixer damping.
+    pub mixer_damping: Option<Real>,
 }
 
 impl Default for AccuracySettings {
@@ -307,6 +309,7 @@ impl Default for AccuracySettings {
             initial_guess: None,
             eigensolver: ScfEigensolver::default(),
             electronic_temperature: DEFAULT_ELECTRONIC_TEMPERATURE_AU,
+            mixer_damping: None,
         }
     }
 }
@@ -337,7 +340,7 @@ fn run_scf(
     };
     scf_settings.mixer = MixerSettings::Broyden {
         memory: accuracy.max_iterations,
-        damping: xtb_calc.mixer_damping,
+        damping: accuracy.mixer_damping.unwrap_or(xtb_calc.mixer_damping),
     };
     let mut fallback_wfn = Some(std::mem::take(wfn));
     if fallback_wfn

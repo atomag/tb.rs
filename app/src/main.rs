@@ -67,6 +67,10 @@ enum Commands {
         #[arg(long, alias = "acc")]
         accuracy: Option<Real>,
 
+        /// Override the xTB SCF Broyden mixer damping
+        #[arg(long)]
+        mixer_damping: Option<Real>,
+
         /// Generalized eigensolver used for AO diagonalization
         #[arg(long, value_enum, default_value = "sygvd")]
         solver: Solver,
@@ -283,6 +287,7 @@ fn run() -> Result<()> {
             guess,
             iterations,
             accuracy,
+            mixer_damping,
             solver,
             grad,
             json,
@@ -295,6 +300,7 @@ fn run() -> Result<()> {
             let mut settings = accuracy_settings(Accuracy::Normal);
             settings.initial_guess = Some(map_initial_guess(guess));
             settings.eigensolver = map_solver(solver);
+            settings.mixer_damping = mixer_damping;
             apply_run_scf_controls(&mut settings, iterations, accuracy);
             let result =
                 run_singlepoint(calculator.as_ref(), &structure, grad.is_some(), &settings)?;
@@ -876,10 +882,19 @@ mod tests {
             "1000",
             "--accuracy",
             "0.001",
+            "--mixer-damping",
+            "0.165",
         ]);
 
-        if let Err(err) = parsed {
-            panic!("ctb run should accept tblite-style SCF control options: {err}");
+        let cli = parsed.unwrap_or_else(|err| {
+            panic!("ctb run should accept tblite-style SCF control options: {err}")
+        });
+
+        match cli.command {
+            Commands::Run { mixer_damping, .. } => {
+                assert_eq!(mixer_damping, Some(0.165));
+            }
+            _ => panic!("expected run command"),
         }
     }
 
