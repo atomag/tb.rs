@@ -344,7 +344,7 @@ fn run_scf(
     scf_settings.mixer = accuracy
         .mixer
         .clone()
-        .unwrap_or_else(|| MixerSettings::Broyden {
+        .unwrap_or_else(|| MixerSettings::Auto {
             memory: accuracy.max_iterations,
             damping: accuracy.mixer_damping.unwrap_or(xtb_calc.mixer_damping),
         });
@@ -371,7 +371,7 @@ fn run_scf(
         coulomb_model.enable_periodic(mol, 1.0e-6)?;
     }
 
-    let scf_result = run_prepared_coulomb_scf(
+    let mut scf_result = run_prepared_coulomb_scf(
         mol,
         &xtb_calc.basis,
         &xtb_calc.h0,
@@ -384,6 +384,70 @@ fn run_scf(
         Some(&mut dispersion_cache),
         Some(&mut interaction_cache),
     );
+
+    if let Ok(first) = &scf_result {
+        if !first.status.is_fully_converged() && scf_settings.rescue.enabled {
+            let rescue = scf_settings.rescue.clone();
+            let pulay_mixer = MixerSettings::Pulay {
+                max_vectors: accuracy.max_iterations.min(16).max(1),
+                damping: accuracy
+                    .mixer_damping
+                    .unwrap_or(xtb_calc.mixer_damping)
+                    .min(0.4),
+            };
+
+            let mut hot_settings = scf_settings.clone();
+            hot_settings.rescue.enabled = false;
+            hot_settings.temperature = rescue.hot_temperature;
+            hot_settings.level_shift = rescue.level_shift;
+            hot_settings.restart_wfn = Some(first.wavefunction.clone());
+            hot_settings.mixer = pulay_mixer.clone();
+            if let Some(max_iter) = rescue.hot_max_iter {
+                hot_settings.convergence.max_iter = max_iter;
+            }
+
+            let hot_result = run_prepared_coulomb_scf(
+                mol,
+                &xtb_calc.basis,
+                &xtb_calc.h0,
+                Some(&coulomb_model),
+                xtb_calc.spin_polarization.as_ref(),
+                &mut hot_settings,
+                &mut runtime.scf,
+                Some(&xtb_calc.interactions),
+                Some(xtb_calc.dispersion.as_ref()),
+                Some(&mut dispersion_cache),
+                Some(&mut interaction_cache),
+            );
+
+            if let Ok(hot) = hot_result {
+                let mut cold_settings = scf_settings.clone();
+                cold_settings.rescue.enabled = false;
+                cold_settings.temperature = accuracy.electronic_temperature;
+                cold_settings.level_shift = None;
+                cold_settings.restart_wfn = Some(hot.wavefunction.clone());
+                cold_settings.mixer = pulay_mixer;
+
+                let cold_result = run_prepared_coulomb_scf(
+                    mol,
+                    &xtb_calc.basis,
+                    &xtb_calc.h0,
+                    Some(&coulomb_model),
+                    xtb_calc.spin_polarization.as_ref(),
+                    &mut cold_settings,
+                    &mut runtime.scf,
+                    Some(&xtb_calc.interactions),
+                    Some(xtb_calc.dispersion.as_ref()),
+                    Some(&mut dispersion_cache),
+                    Some(&mut interaction_cache),
+                );
+                if let Ok(cold) = cold_result {
+                    scf_result = Ok(cold);
+                }
+            }
+        }
+    }
+
     runtime.dispersion_cache = dispersion_cache;
     runtime.interaction_cache = interaction_cache;
 

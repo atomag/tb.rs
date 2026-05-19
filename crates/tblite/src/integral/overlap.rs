@@ -619,6 +619,81 @@ pub fn overlap_cgto(
     overlap
 }
 
+#[inline]
+fn fill_d_trafo_terms(
+    row: usize,
+    s3: Real,
+    s3_4: Real,
+    idx: &mut [usize; 3],
+    coeff: &mut [Real; 3],
+) -> usize {
+    match row {
+        0 => {
+            idx[0] = 3;
+            coeff[0] = s3;
+            1
+        }
+        1 => {
+            idx[0] = 5;
+            coeff[0] = s3;
+            1
+        }
+        2 => {
+            idx[0] = 0;
+            idx[1] = 1;
+            idx[2] = 2;
+            coeff[0] = -0.5;
+            coeff[1] = -0.5;
+            coeff[2] = 1.0;
+            3
+        }
+        3 => {
+            idx[0] = 4;
+            coeff[0] = s3;
+            1
+        }
+        4 => {
+            idx[0] = 0;
+            idx[1] = 1;
+            coeff[0] = s3_4;
+            coeff[1] = -s3_4;
+            2
+        }
+        _ => 0,
+    }
+}
+
+#[inline]
+fn transform0_dd_into<F>(mut cart_at: F, mut set_sphr: impl FnMut(usize, usize, Real))
+where
+    F: FnMut(usize, usize) -> Real,
+{
+    let s3: Real = 3.0f64.sqrt();
+    let s3_4: Real = s3 * 0.5;
+    let mut j_idx = [0usize; 3];
+    let mut j_coeff = [0.0; 3];
+    let mut i_idx = [0usize; 3];
+    let mut i_coeff = [0.0; 3];
+
+    for j in 0..5 {
+        let nj = fill_d_trafo_terms(j, s3, s3_4, &mut j_idx, &mut j_coeff);
+        for i in 0..5 {
+            let ni = fill_d_trafo_terms(i, s3, s3_4, &mut i_idx, &mut i_coeff);
+            let mut sum = 0.0;
+            for jt in 0..nj {
+                let jj = j_idx[jt];
+                let dj = j_coeff[jt];
+                for it in 0..ni {
+                    let ii = i_idx[it];
+                    let di = i_coeff[it];
+                    sum += dj * cart_at(jj, ii) * di;
+                }
+            }
+            set_sphr(j, i, sum);
+        }
+    }
+}
+
 /// Transform Cartesian to spherical coordinates (transform0)
 ///
 /// Transforms overlap integrals from Cartesian to spherical harmonic basis.
@@ -671,86 +746,10 @@ pub fn transform0(lj: usize, li: usize, cart: &Array2<Real>, sphr: &mut Array2<R
             }
         }
         (2, 2) => {
-            // d-d transformation (dtrafo * cart * dtrafo^T)
-            for j in 0..5 {
-                for i in 0..5 {
-                    let mut sum = 0.0;
-                    for jj in 0..6 {
-                        let dj = match j {
-                            0 => {
-                                if jj == 3 {
-                                    s3
-                                } else {
-                                    0.0
-                                }
-                            }
-                            1 => {
-                                if jj == 5 {
-                                    s3
-                                } else {
-                                    0.0
-                                }
-                            }
-                            2 => match jj {
-                                0 | 1 => -0.5,
-                                2 => 1.0,
-                                _ => 0.0,
-                            },
-                            3 => {
-                                if jj == 4 {
-                                    s3
-                                } else {
-                                    0.0
-                                }
-                            }
-                            4 => match jj {
-                                0 => s3_4,
-                                1 => -s3_4,
-                                _ => 0.0,
-                            },
-                            _ => 0.0,
-                        };
-                        for ii in 0..6 {
-                            let di = match i {
-                                0 => {
-                                    if ii == 3 {
-                                        s3
-                                    } else {
-                                        0.0
-                                    }
-                                }
-                                1 => {
-                                    if ii == 5 {
-                                        s3
-                                    } else {
-                                        0.0
-                                    }
-                                }
-                                2 => match ii {
-                                    0 | 1 => -0.5,
-                                    2 => 1.0,
-                                    _ => 0.0,
-                                },
-                                3 => {
-                                    if ii == 4 {
-                                        s3
-                                    } else {
-                                        0.0
-                                    }
-                                }
-                                4 => match ii {
-                                    0 => s3_4,
-                                    1 => -s3_4,
-                                    _ => 0.0,
-                                },
-                                _ => 0.0,
-                            };
-                            sum += dj * cart[[jj, ii]] * di;
-                        }
-                    }
-                    sphr[[j, i]] = sum;
-                }
-            }
+            // d-d transformation (dtrafo * cart * dtrafo^T). The generic formula is
+            // kept in the same nonzero-term order as the reference loop, but avoids
+            // the old per-term branch ladder over the zero transform coefficients.
+            transform0_dd_into(|jj, ii| cart[[jj, ii]], |j, i, value| sphr[[j, i]] = value);
         }
         _ => {
             // For higher angular momentum (f, g) and mixed d/f/g cases, use full transforms:
@@ -766,13 +765,14 @@ pub(crate) fn transform0_row_major_into(
     cart: &Array2<Real>,
     sphr: &mut [Real],
 ) {
-    if !is_supported_trafo_moment(li) || !is_supported_trafo_moment(lj) {
-        panic_unsupported_trafo_moment();
-    }
+    debug_assert!(
+        is_supported_trafo_moment(li) && is_supported_trafo_moment(lj),
+        "unsupported Cartesian-to-spherical angular momentum"
+    );
 
     let rows = MSAO[lj];
     let cols = MSAO[li];
-    assert_eq!(
+    debug_assert_eq!(
         sphr.len(),
         rows * cols,
         "row-major spherical output length mismatch: got {}, expected {}",
@@ -813,85 +813,12 @@ pub(crate) fn transform0_row_major_into(
             }
         }
         (2, 2) => {
-            for j in 0..5 {
-                for i in 0..5 {
-                    let mut sum = 0.0;
-                    for jj in 0..6 {
-                        let dj = match j {
-                            0 => {
-                                if jj == 3 {
-                                    s3
-                                } else {
-                                    0.0
-                                }
-                            }
-                            1 => {
-                                if jj == 5 {
-                                    s3
-                                } else {
-                                    0.0
-                                }
-                            }
-                            2 => match jj {
-                                0 | 1 => -0.5,
-                                2 => 1.0,
-                                _ => 0.0,
-                            },
-                            3 => {
-                                if jj == 4 {
-                                    s3
-                                } else {
-                                    0.0
-                                }
-                            }
-                            4 => match jj {
-                                0 => s3_4,
-                                1 => -s3_4,
-                                _ => 0.0,
-                            },
-                            _ => 0.0,
-                        };
-                        for ii in 0..6 {
-                            let di = match i {
-                                0 => {
-                                    if ii == 3 {
-                                        s3
-                                    } else {
-                                        0.0
-                                    }
-                                }
-                                1 => {
-                                    if ii == 5 {
-                                        s3
-                                    } else {
-                                        0.0
-                                    }
-                                }
-                                2 => match ii {
-                                    0 | 1 => -0.5,
-                                    2 => 1.0,
-                                    _ => 0.0,
-                                },
-                                3 => {
-                                    if ii == 4 {
-                                        s3
-                                    } else {
-                                        0.0
-                                    }
-                                }
-                                4 => match ii {
-                                    0 => s3_4,
-                                    1 => -s3_4,
-                                    _ => 0.0,
-                                },
-                                _ => 0.0,
-                            };
-                            sum += dj * cart[[jj, ii]] * di;
-                        }
-                    }
-                    sphr[idx(j, i)] = sum;
-                }
-            }
+            // d-d transformation (dtrafo * cart * dtrafo^T). This preserves the
+            // reference nonzero contribution order while removing zero-coefficient work.
+            transform0_dd_into(
+                |jj, ii| cart[[jj, ii]],
+                |j, i, value| sphr[idx(j, i)] = value,
+            );
         }
         _ => {
             let mut tmp = Array2::zeros((rows, cols));
