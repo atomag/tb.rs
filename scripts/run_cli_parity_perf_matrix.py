@@ -7,10 +7,10 @@ import json
 import math
 import os
 import re
+import shutil
 import statistics
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -25,7 +25,17 @@ RUST_BIN = ROOT_DIR / "target" / "release" / "ctb"
 TIME_BIN = Path("/usr/bin/time")
 REPORT_DIR = ROOT_DIR / "reports"
 REPORT_FILE = REPORT_DIR / "cli_parity_perf_matrix.md"
+DEFAULT_ARTIFACT_DIR = REPORT_DIR / "cli_parity_perf_artifacts"
 DEFAULT_REPEATS = 3
+ONE_CORE_ENV = {
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "VECLIB_MAXIMUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1",
+    "RAYON_NUM_THREADS": "1",
+    "CTB_H0_THREADS": "1",
+}
 
 
 def run(cmd: list[str], *, env: dict[str, str] | None = None) -> None:
@@ -141,6 +151,14 @@ def run_measured(
     return completed.returncode, elapsed_s, max_rss_mib
 
 
+def one_core_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = os.environ.copy()
+    env.update(ONE_CORE_ENV)
+    if extra:
+        env.update(extra)
+    return env
+
+
 def summarize_failure(path: Path) -> str:
     lines = [line.strip() for line in path.read_text().splitlines() if line.strip()]
     if not lines:
@@ -177,6 +195,10 @@ def fmt_float(value: float | None, digits: int = 6) -> str:
     return f"{value:.{digits}f}"
 
 
+def safe_label(label: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", label)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run apples-to-apples ctb run vs tblite run parity and perf comparisons."
@@ -193,9 +215,19 @@ def main() -> int:
         default=DEFAULT_REPEATS,
         help=f"Repeats per case for time/RSS medians (default: {DEFAULT_REPEATS}).",
     )
+    parser.add_argument(
+        "--artifact-dir",
+        default=str(DEFAULT_ARTIFACT_DIR),
+        help=(
+            "Directory for cached per-fixture inputs, JSON, gradients, logs, and manifests "
+            f"(default: {DEFAULT_ARTIFACT_DIR})."
+        ),
+    )
     args = parser.parse_args()
 
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    artifact_dir = Path(args.artifact_dir)
+    artifact_dir.mkdir(parents=True, exist_ok=True)
     ensure_fortran_binary()
     ensure_rust_binary()
     time_flags = detect_time_flags()
@@ -203,142 +235,201 @@ def main() -> int:
 
     rows: list[str] = []
     notes: list[str] = []
+    manifest_cases: list[dict[str, object]] = []
 
-    with tempfile.TemporaryDirectory(prefix="cli-parity-perf-") as tmp:
-        tmp_dir = Path(tmp)
-        for case in cases:
-            label = case.name
-            rust_case_args = ctb_run_rust_args_for(label)
-            fortran_case_args = fortran_args_for(label)
+    for case in cases:
+        label = case.name
+        case_dir = artifact_dir / safe_label(label)
+        case_dir.mkdir(parents=True, exist_ok=True)
+        cached_input = case_dir / case.name
+        shutil.copy2(case, cached_input)
+        rust_case_args = ctb_run_rust_args_for(label)
+        fortran_case_args = fortran_args_for(label)
+        case_manifest: dict[str, object] = {
+            "label": label,
+            "input": str(case.relative_to(ROOT_DIR)),
+            "cached_input": str(cached_input.relative_to(ROOT_DIR)),
+            "rust_extra_args": rust_case_args,
+            "fortran_extra_args": fortran_case_args,
+            "repeats": args.repeats,
+            "rust_runs": [],
+            "fortran_runs": [],
+        }
 
-            rust_results: list[dict[str, object]] = []
-            rust_times: list[float] = []
-            rust_rss: list[float] = []
-            rust_failed = False
-            rust_failure = ""
-            for rep in range(args.repeats):
-                rust_json = tmp_dir / f"{label}.rust.{rep}.json"
-                rust_grad = tmp_dir / f"{label}.rust.{rep}.txt"
-                rust_log = tmp_dir / f"{label}.rust.{rep}.log"
-                rust_cmd = [
-                    str(RUST_BIN),
-                    "run",
-                    str(case),
-                    "--method",
-                    "gfn2",
-                    "--guess",
-                    "sad",
-                    "--json",
-                    str(rust_json),
-                    "--grad",
-                    str(rust_grad),
-                    "-s",
-                    *rust_case_args,
-                ]
-                rust_env = os.environ.copy()
-                rust_env["OMP_NUM_THREADS"] = "1"
-                rc, elapsed_s, max_rss_mib = run_measured(
-                    rust_cmd, env=rust_env, output_path=rust_log, time_flags=time_flags
-                )
-                if rc != 0:
-                    rust_failed = True
-                    rust_failure = summarize_failure(rust_log)
-                    break
-                rust_results.append(parse_json(rust_json))
-                rust_times.append(elapsed_s)
-                rust_rss.append(max_rss_mib)
-
-            fortran_results: list[dict[str, object]] = []
-            fortran_times: list[float] = []
-            fortran_rss: list[float] = []
-            fortran_failed = False
-            fortran_failure = ""
-            for rep in range(args.repeats):
-                fortran_json = tmp_dir / f"{label}.fortran.{rep}.json"
-                fortran_grad = tmp_dir / f"{label}.fortran.{rep}.txt"
-                fortran_log = tmp_dir / f"{label}.fortran.{rep}.log"
-                fortran_cmd = [
-                    str(FORTRAN_BIN),
-                    "run",
-                    str(case),
-                    "--method",
-                    "gfn2",
-                    "--guess",
-                    "sad",
-                    "--json",
-                    str(fortran_json),
-                    "--grad",
-                    str(fortran_grad),
-                    "-s",
-                    *fortran_case_args,
-                ]
-                fortran_env = os.environ.copy()
-                fortran_env["OMP_NUM_THREADS"] = "1"
-                fortran_env["DYLD_LIBRARY_PATH"] = str(FORTRAN_BUILD_DIR)
-                rc, elapsed_s, max_rss_mib = run_measured(
-                    fortran_cmd, env=fortran_env, output_path=fortran_log, time_flags=time_flags
-                )
-                if rc != 0:
-                    fortran_failed = True
-                    fortran_failure = summarize_failure(fortran_log)
-                    break
-                fortran_results.append(parse_json(fortran_json))
-                fortran_times.append(elapsed_s)
-                fortran_rss.append(max_rss_mib)
-
-            if rust_failed or fortran_failed:
-                rows.append(
-                    f"| {label} | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | fail |"
-                )
-                if rust_failed:
-                    notes.append(f"- `{label}` Rust failed: `{rust_failure}`")
-                if fortran_failed:
-                    notes.append(f"- `{label}` Fortran failed: `{fortran_failure}`")
-                continue
-
-            rust = rust_results[-1]
-            fortran = fortran_results[-1]
-            rust_energy = float(rust["energy"])
-            fortran_energy = float(fortran["energy"])
-            rust_grad = [float(x) for x in rust.get("gradient", [])]
-            fortran_grad = [float(x) for x in fortran.get("gradient", [])]
-            rust_stress = [float(x) for x in rust.get("virial", [])]
-            fortran_stress = [float(x) for x in fortran.get("virial", [])]
-
-            energy_delta = rust_energy - fortran_energy
-            gradient_delta = max_abs_delta(rust_grad, fortran_grad)
-            stress_delta = max_abs_delta(rust_stress, fortran_stress)
-            rust_time_s = statistics.median(rust_times)
-            fortran_time_s = statistics.median(fortran_times)
-            rust_rss_mib = statistics.median(rust_rss)
-            fortran_rss_mib = statistics.median(fortran_rss)
-            time_ratio = rust_time_s / fortran_time_s if fortran_time_s > 0 else None
-            rss_ratio = rust_rss_mib / fortran_rss_mib if fortran_rss_mib > 0 else None
-
-            rows.append(
-                "| {label} | {energy_delta:+.12e} | {gradient_delta:.12e} | {stress_delta:.12e} | "
-                "{rust_time:.6f} | {fortran_time:.6f} | {rust_rss:.2f} | {fortran_rss:.2f} | "
-                "{time_ratio} | {rss_ratio} | ok |".format(
-                    label=label,
-                    energy_delta=energy_delta,
-                    gradient_delta=gradient_delta,
-                    stress_delta=stress_delta,
-                    rust_time=rust_time_s,
-                    fortran_time=fortran_time_s,
-                    rust_rss=rust_rss_mib,
-                    fortran_rss=fortran_rss_mib,
-                    time_ratio=fmt_float(time_ratio, 3),
-                    rss_ratio=fmt_float(rss_ratio, 3),
-                )
+        rust_results: list[dict[str, object]] = []
+        rust_times: list[float] = []
+        rust_rss: list[float] = []
+        rust_failed = False
+        rust_failure = ""
+        for rep in range(args.repeats):
+            rust_json = case_dir / f"rust.{rep}.json"
+            rust_grad = case_dir / f"rust.{rep}.txt"
+            rust_log = case_dir / f"rust.{rep}.log"
+            rust_cmd = [
+                str(RUST_BIN),
+                "run",
+                str(case),
+                "--method",
+                "gfn2",
+                "--guess",
+                "sad",
+                "--json",
+                str(rust_json),
+                "--grad",
+                str(rust_grad),
+                "-s",
+                *rust_case_args,
+            ]
+            rust_env = one_core_env()
+            rc, elapsed_s, max_rss_mib = run_measured(
+                rust_cmd, env=rust_env, output_path=rust_log, time_flags=time_flags
             )
-            if math.isnan(gradient_delta):
-                notes.append(
-                    f"- `{label}` gradient shape mismatch: Rust={len(rust_grad)} Fortran={len(fortran_grad)}"
-                )
-            if math.isnan(stress_delta):
-                notes.append(
-                    f"- `{label}` stress shape mismatch: Rust={len(rust_stress)} Fortran={len(fortran_stress)}"
-                )
+            case_manifest["rust_runs"].append(
+                {
+                    "rep": rep,
+                    "returncode": rc,
+                    "elapsed_s": elapsed_s,
+                    "max_rss_mib": max_rss_mib,
+                    "json": str(rust_json.relative_to(ROOT_DIR)),
+                    "gradient": str(rust_grad.relative_to(ROOT_DIR)),
+                    "log": str(rust_log.relative_to(ROOT_DIR)),
+                    "command": rust_cmd,
+                }
+            )
+            if rc != 0:
+                rust_failed = True
+                rust_failure = summarize_failure(rust_log)
+                break
+            rust_results.append(parse_json(rust_json))
+            rust_times.append(elapsed_s)
+            rust_rss.append(max_rss_mib)
+
+        fortran_results: list[dict[str, object]] = []
+        fortran_times: list[float] = []
+        fortran_rss: list[float] = []
+        fortran_failed = False
+        fortran_failure = ""
+        for rep in range(args.repeats):
+            fortran_json = case_dir / f"fortran.{rep}.json"
+            fortran_grad = case_dir / f"fortran.{rep}.txt"
+            fortran_log = case_dir / f"fortran.{rep}.log"
+            fortran_cmd = [
+                str(FORTRAN_BIN),
+                "run",
+                str(case),
+                "--method",
+                "gfn2",
+                "--guess",
+                "sad",
+                "--json",
+                str(fortran_json),
+                "--grad",
+                str(fortran_grad),
+                "-s",
+                *fortran_case_args,
+            ]
+            fortran_env = one_core_env({"DYLD_LIBRARY_PATH": str(FORTRAN_BUILD_DIR)})
+            rc, elapsed_s, max_rss_mib = run_measured(
+                fortran_cmd, env=fortran_env, output_path=fortran_log, time_flags=time_flags
+            )
+            case_manifest["fortran_runs"].append(
+                {
+                    "rep": rep,
+                    "returncode": rc,
+                    "elapsed_s": elapsed_s,
+                    "max_rss_mib": max_rss_mib,
+                    "json": str(fortran_json.relative_to(ROOT_DIR)),
+                    "gradient": str(fortran_grad.relative_to(ROOT_DIR)),
+                    "log": str(fortran_log.relative_to(ROOT_DIR)),
+                    "command": fortran_cmd,
+                }
+            )
+            if rc != 0:
+                fortran_failed = True
+                fortran_failure = summarize_failure(fortran_log)
+                break
+            fortran_results.append(parse_json(fortran_json))
+            fortran_times.append(elapsed_s)
+            fortran_rss.append(max_rss_mib)
+
+        if rust_failed or fortran_failed:
+            rows.append(
+                f"| {label} | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | fail |"
+            )
+            case_manifest["status"] = "fail"
+            if rust_failed:
+                notes.append(f"- `{label}` Rust failed: `{rust_failure}`")
+                case_manifest["failure"] = {"side": "rust", "message": rust_failure}
+            if fortran_failed:
+                notes.append(f"- `{label}` Fortran failed: `{fortran_failure}`")
+                case_manifest["failure"] = {"side": "fortran", "message": fortran_failure}
+            (case_dir / "manifest.json").write_text(
+                json.dumps(case_manifest, indent=2, sort_keys=True) + "\n"
+            )
+            manifest_cases.append(case_manifest)
+            continue
+
+        rust = rust_results[-1]
+        fortran = fortran_results[-1]
+        rust_energy = float(rust["energy"])
+        fortran_energy = float(fortran["energy"])
+        rust_grad = [float(x) for x in rust.get("gradient", [])]
+        fortran_grad = [float(x) for x in fortran.get("gradient", [])]
+        rust_stress = [float(x) for x in rust.get("virial", [])]
+        fortran_stress = [float(x) for x in fortran.get("virial", [])]
+
+        energy_delta = rust_energy - fortran_energy
+        gradient_delta = max_abs_delta(rust_grad, fortran_grad)
+        stress_delta = max_abs_delta(rust_stress, fortran_stress)
+        rust_time_s = statistics.median(rust_times)
+        fortran_time_s = statistics.median(fortran_times)
+        rust_rss_mib = statistics.median(rust_rss)
+        fortran_rss_mib = statistics.median(fortran_rss)
+        time_ratio = rust_time_s / fortran_time_s if fortran_time_s > 0 else None
+        rss_ratio = rust_rss_mib / fortran_rss_mib if fortran_rss_mib > 0 else None
+
+        rows.append(
+            "| {label} | {energy_delta:+.12e} | {gradient_delta:.12e} | {stress_delta:.12e} | "
+            "{rust_time:.6f} | {fortran_time:.6f} | {rust_rss:.2f} | {fortran_rss:.2f} | "
+            "{time_ratio} | {rss_ratio} | ok |".format(
+                label=label,
+                energy_delta=energy_delta,
+                gradient_delta=gradient_delta,
+                stress_delta=stress_delta,
+                rust_time=rust_time_s,
+                fortran_time=fortran_time_s,
+                rust_rss=rust_rss_mib,
+                fortran_rss=fortran_rss_mib,
+                time_ratio=fmt_float(time_ratio, 3),
+                rss_ratio=fmt_float(rss_ratio, 3),
+            )
+        )
+        case_manifest["status"] = "ok"
+        case_manifest["deltas"] = {
+            "energy_ha": energy_delta,
+            "max_gradient": gradient_delta,
+            "max_stress": stress_delta,
+        }
+        case_manifest["performance"] = {
+            "rust_time_s_median": rust_time_s,
+            "fortran_time_s_median": fortran_time_s,
+            "rust_rss_mib_median": rust_rss_mib,
+            "fortran_rss_mib_median": fortran_rss_mib,
+            "time_ratio_rust_over_fortran": time_ratio,
+            "rss_ratio_rust_over_fortran": rss_ratio,
+        }
+        if math.isnan(gradient_delta):
+            notes.append(
+                f"- `{label}` gradient shape mismatch: Rust={len(rust_grad)} Fortran={len(fortran_grad)}"
+            )
+        if math.isnan(stress_delta):
+            notes.append(
+                f"- `{label}` stress shape mismatch: Rust={len(rust_stress)} Fortran={len(fortran_stress)}"
+            )
+        (case_dir / "manifest.json").write_text(
+            json.dumps(case_manifest, indent=2, sort_keys=True) + "\n"
+        )
+        manifest_cases.append(case_manifest)
 
     report_lines = [
         "# CLI Parity + Perf Matrix (`ctb run` vs `tblite run`)",
@@ -346,7 +437,9 @@ def main() -> int:
         f"- Rust binary: `{RUST_BIN.relative_to(ROOT_DIR)}`",
         f"- Fortran binary: `{FORTRAN_BIN.relative_to(ROOT_DIR)}`",
         f"- Repeats per case: {args.repeats}",
+        f"- Cached artifacts: `{artifact_dir.relative_to(ROOT_DIR)}`",
         f"- Time tool: `{('/usr/bin/time ' + ' '.join(time_flags)) if time_flags else 'wait4 ru_maxrss fallback'}`",
+        f"- Threads: `{', '.join(f'{key}={value}' for key, value in ONE_CORE_ENV.items())}`",
         "- Scope: production CLI path only, comparing `ctb run` directly against `tblite run`",
         "- Both sides are invoked with `--method gfn2 --guess sad --json <file> --grad <file> -s`, plus shared case-specific charge/spin overrides when required",
         "",
@@ -360,7 +453,22 @@ def main() -> int:
         report_lines.extend(["Notes:", *notes, ""])
 
     REPORT_FILE.write_text("\n".join(report_lines))
+    (artifact_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "report": str(REPORT_FILE.relative_to(ROOT_DIR)),
+                "repeats": args.repeats,
+                "time_tool": "/usr/bin/time " + " ".join(time_flags) if time_flags else "wait4",
+                "threads": ONE_CORE_ENV,
+                "cases": manifest_cases,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    )
     print(f"Wrote CLI parity+perf report: {REPORT_FILE}")
+    print(f"Cached CLI parity+perf artifacts: {artifact_dir}")
     return 0
 
 

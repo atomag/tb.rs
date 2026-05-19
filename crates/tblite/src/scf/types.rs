@@ -12,8 +12,10 @@ pub struct ScfSettings {
     pub mixer: MixerSettings,
     /// Initial guess type
     pub initial_guess: InitialGuess,
-    /// Level shifting parameter
+    /// Temporary level-shift parameter used only for rescue SCF runs.
     pub level_shift: Option<f64>,
+    /// Whether failed/nonconverged SCF attempts may use hot-smearing and level-shift rescue.
+    pub rescue: ScfRescueSettings,
     /// Electronic temperature for smearing
     pub temperature: f64,
     /// Generalized eigensolver used for AO diagonalization.
@@ -45,21 +47,31 @@ pub enum MixerSettings {
     },
     /// Pulay/DIIS mixer
     Pulay { max_vectors: usize, damping: f64 },
-    /// Kerker damping mixer with screening
-    Kerker { alpha: f64, k0: f64 },
-    /// Apply residual preconditioning before the selected mixer sees the SCC residual.
-    Preconditioned {
-        inner: Box<MixerSettings>,
-        preconditioner: ResidualPreconditioner,
-    },
+    /// Automatically choose a low-overhead default for production SCF runs.
+    Auto { memory: usize, damping: f64 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ResidualPreconditioner {
-    /// Kerker-like screening for SCC population residuals.
-    Kerker { screening: f64, min_scale: f64 },
-    /// Thomas-Fermi-like screening for SCC population residuals.
-    ThomasFermi { screening: f64, min_scale: f64 },
+#[derive(Debug, Clone)]
+pub struct ScfRescueSettings {
+    /// Enable hot-smearing/level-shift retry only after a cold SCF attempt fails to converge.
+    pub enabled: bool,
+    /// Electronic temperature for the hot rescue run, in Hartree.
+    pub hot_temperature: f64,
+    /// Temporary AO-MO virtual level shift for the hot rescue run, in Hartree.
+    pub level_shift: Option<f64>,
+    /// Maximum number of iterations for the hot rescue run.
+    pub hot_max_iter: Option<usize>,
+}
+
+impl Default for ScfRescueSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hot_temperature: 3000.0 * 3.166_811_563e-6,
+            level_shift: Some(0.2),
+            hot_max_iter: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -78,12 +90,13 @@ impl Default for ScfSettings {
     fn default() -> Self {
         Self {
             convergence: ConvergenceCriteria::default(),
-            mixer: MixerSettings::Broyden {
+            mixer: MixerSettings::Auto {
                 memory: ConvergenceCriteria::default().max_iter,
                 damping: 0.4,
             },
             initial_guess: InitialGuess::Sad,
             level_shift: None,
+            rescue: ScfRescueSettings::default(),
             temperature: 0.0,
             eigensolver: ScfEigensolver::default(),
             build_xmat: false,
@@ -112,4 +125,24 @@ pub struct ScfResult {
     pub delta_p: f64,
     /// SCF diagnostic information
     pub info: ScfInfo,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_scf_settings_use_auto_mixer_and_rescue() {
+        let settings = ScfSettings::default();
+
+        match settings.mixer {
+            MixerSettings::Auto { memory, damping } => {
+                assert_eq!(memory, settings.convergence.max_iter);
+                assert_eq!(damping, 0.4);
+            }
+            other => panic!("expected Auto mixer by default, got {other:?}"),
+        }
+        assert!(settings.rescue.enabled);
+        assert_eq!(settings.rescue.level_shift, Some(0.2));
+    }
 }

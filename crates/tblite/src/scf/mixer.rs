@@ -1,6 +1,5 @@
 use crate::error::Result;
 use crate::lapack;
-use crate::scf::types::ResidualPreconditioner;
 use ndarray::{s, Array1, Array2};
 
 /// Mixer trait for SCF convergence acceleration.
@@ -40,6 +39,9 @@ pub trait Mixer {
 
     /// Get the current mixer error estimate.
     fn get_error(&self) -> f64;
+
+    /// Provide an optional HOMO-LUMO gap estimate for gap-aware DIIS guards.
+    fn set_gap(&mut self, _gap: Option<f64>) {}
 
     /// Reset the mixer state.
     fn reset(&mut self);
@@ -459,6 +461,13 @@ pub struct PulayMixer {
     mixed: Array1<f64>,
     current_input: Array1<f64>,
     latest_error: Array1<f64>,
+    previous_error_norm: Option<f64>,
+    stagnation_count: usize,
+    gap: Option<f64>,
+    coeff_cap: f64,
+    ridge_gap: f64,
+    gap_temperature: f64,
+    min_gap_factor: f64,
     // Workspace for DIIS solve (avoid allocations)
     b_workspace: Array2<f64>,
     rhs_workspace: Array1<f64>,
@@ -475,12 +484,31 @@ impl PulayMixer {
             mixed: Array1::zeros(dim),
             current_input: Array1::zeros(dim),
             latest_error: Array1::zeros(dim),
+            previous_error_norm: None,
+            stagnation_count: 0,
+            gap: None,
+            coeff_cap: 64.0,
+            ridge_gap: 1.0e-12,
+            gap_temperature: 3000.0 * 3.166_811_563e-6,
+            min_gap_factor: 0.2,
             b_workspace: Array2::zeros((max_vectors + 1, max_vectors + 1)),
             rhs_workspace: Array1::zeros(max_vectors + 1),
         }
     }
 
-    fn solve_diis_coefficients(&mut self) -> Result<Array1<f64>> {
+    fn gap_factor(&self) -> f64 {
+        let Some(gap) = self.gap else {
+            return 1.0;
+        };
+        if !gap.is_finite() || gap <= 0.0 || self.gap_temperature <= 0.0 {
+            return self.min_gap_factor;
+        }
+        (gap / (4.0 * self.gap_temperature))
+            .tanh()
+            .clamp(self.min_gap_factor, 1.0)
+    }
+
+    fn solve_diis_coefficients_with_ridge(&mut self, ridge: f64) -> Result<Array1<f64>> {
         let n = self.errors.len();
         let mut b = self.b_workspace.slice_mut(s![..n + 1, ..n + 1]);
         b.fill(0.0);
@@ -488,6 +516,7 @@ impl PulayMixer {
             for j in 0..n {
                 b[[i, j]] = self.errors[i].dot(&self.errors[j]);
             }
+            b[[i, i]] += ridge;
         }
         for i in 0..n {
             b[[i, n]] = 1.0;
@@ -508,7 +537,52 @@ impl PulayMixer {
         Ok(coeffs.slice(s![..n]).to_owned())
     }
 
+    fn solve_guarded_diis_coefficients(&mut self) -> Result<Array1<f64>> {
+        let coeffs = self.solve_diis_coefficients_with_ridge(0.0)?;
+        let abs_sum: f64 = coeffs.iter().map(|c| c.abs()).sum();
+        if abs_sum.is_finite() && abs_sum <= self.coeff_cap {
+            return Ok(coeffs);
+        }
+
+        let s = self.gap_factor();
+        let mut ridge = (self.ridge_gap * (1.0 - s).powi(2)).max(1.0e-14);
+        let cap = (16.0 + s * (self.coeff_cap - 16.0)).min(self.coeff_cap);
+        for _ in 0..4 {
+            let coeffs = self.solve_diis_coefficients_with_ridge(ridge)?;
+            let abs_sum: f64 = coeffs.iter().map(|c| c.abs()).sum();
+            if abs_sum.is_finite() && abs_sum <= cap {
+                return Ok(coeffs);
+            }
+            ridge *= 100.0;
+        }
+        Err(crate::error::Error::InvalidInput(
+            "DIIS coefficient guard rejected ill-conditioned history".to_string(),
+        ))
+    }
+
     fn commit_latest_error(&mut self) {
+        let error_norm = rms_norm(&self.latest_error);
+        if let Some(previous) = self.previous_error_norm {
+            if previous > 0.0 {
+                let ratio = error_norm / previous;
+                if ratio > 2.0 {
+                    self.vectors.clear();
+                    self.errors.clear();
+                    self.stagnation_count = 0;
+                } else if error_norm > 1.0e-8 && ratio > 0.98 {
+                    self.stagnation_count += 1;
+                    if self.stagnation_count >= 4 {
+                        self.vectors.clear();
+                        self.errors.clear();
+                        self.stagnation_count = 0;
+                    }
+                } else {
+                    self.stagnation_count = 0;
+                }
+            }
+        }
+        self.previous_error_norm = Some(error_norm);
+
         if self.vectors.len() >= self.max_vectors {
             self.vectors.remove(0);
             self.errors.remove(0);
@@ -532,7 +606,7 @@ impl Mixer for PulayMixer {
         }
 
         if self.vectors.len() >= 2 {
-            match self.solve_diis_coefficients() {
+            match self.solve_guarded_diis_coefficients() {
                 Ok(coeffs) => {
                     self.mixed.fill(0.0);
                     for (i, c) in coeffs.iter().enumerate() {
@@ -591,12 +665,19 @@ impl Mixer for PulayMixer {
         rms_norm(&self.latest_error)
     }
 
+    fn set_gap(&mut self, gap: Option<f64>) {
+        self.gap = gap;
+    }
+
     fn reset(&mut self) {
         self.vectors.clear();
         self.errors.clear();
         self.mixed.fill(0.0);
         self.current_input.fill(0.0);
         self.latest_error.fill(0.0);
+        self.previous_error_norm = None;
+        self.stagnation_count = 0;
+        self.gap = None;
         self.b_workspace.fill(0.0);
         self.rhs_workspace.fill(0.0);
     }
@@ -669,194 +750,12 @@ impl Mixer for LinearMixer {
     }
 }
 
-/// Kerker damping mixer with k0 parameter for charge screening.
-///
-/// Uses Kerker damping: dq_mixed = dq / (1 + (|k0| * |dq|)^2)
-/// This suppresses large charge fluctuations which are often unphysical.
-///
-/// Reference: Kerker, G. K.; Roothaan, C. C. J. Phys. Rev. 1959, 114, 687.
-pub struct KerkerMixer {
-    alpha: f64,
-    k0: f64,
-    mixed: Array1<f64>,
-    current_input: Array1<f64>,
-    latest_error: Array1<f64>,
-}
-
-impl KerkerMixer {
-    pub fn new(dim: usize, alpha: f64, k0: f64) -> Self {
-        Self {
-            alpha,
-            k0,
-            mixed: Array1::zeros(dim),
-            current_input: Array1::zeros(dim),
-            latest_error: Array1::zeros(dim),
-        }
-    }
-}
-
-impl Mixer for KerkerMixer {
-    fn next(&mut self) -> Result<()> {
-        let dq_norm_sq = self.latest_error.dot(&self.latest_error);
-        let kerker_factor = 1.0 / (1.0 + (self.k0 * dq_norm_sq.sqrt()).powi(2));
-        let effective_alpha = self.alpha * kerker_factor;
-        self.mixed = &self.current_input + &(effective_alpha * &self.latest_error);
-        Ok(())
-    }
-
-    fn set(&mut self, vector: &Array1<f64>) {
-        debug_assert_eq!(vector.len(), self.current_input.len());
-        self.current_input.assign(vector);
-    }
-
-    fn diff(&mut self, vector: &Array1<f64>) {
-        debug_assert_eq!(vector.len(), self.current_input.len());
-        self.latest_error = vector - &self.current_input;
-    }
-
-    fn get(&self) -> Array1<f64> {
-        self.mixed.clone()
-    }
-
-    fn write_into(&self, out: &mut Array1<f64>) {
-        debug_assert_eq!(out.len(), self.mixed.len());
-        out.assign(&self.mixed);
-    }
-
-    fn set_segment(&mut self, offset: usize, values: &[f64]) {
-        assign_segment(&mut self.current_input, offset, values);
-    }
-
-    fn diff_segment(&mut self, offset: usize, values: &[f64]) {
-        diff_segment(&mut self.latest_error, &self.current_input, offset, values);
-    }
-
-    fn write_segment(&self, offset: usize, out: &mut [f64]) {
-        write_segment(&self.mixed, offset, out);
-    }
-
-    fn get_error(&self) -> f64 {
-        rms_norm(&self.latest_error)
-    }
-
-    fn reset(&mut self) {
-        self.mixed.fill(0.0);
-        self.current_input.fill(0.0);
-        self.latest_error.fill(0.0);
-    }
-}
-
-fn preconditioner_scale(preconditioner: ResidualPreconditioner, residual: &Array1<f64>) -> f64 {
-    let q2 = rms_norm(residual).powi(2);
-    let (screening, min_scale) = match preconditioner {
-        ResidualPreconditioner::Kerker {
-            screening,
-            min_scale,
-        }
-        | ResidualPreconditioner::ThomasFermi {
-            screening,
-            min_scale,
-        } => (screening.abs(), min_scale),
-    };
-    let denom = q2 + screening * screening;
-    let scale = if denom > 0.0 { q2 / denom } else { 1.0 };
-    scale.clamp(min_scale.clamp(0.0, 1.0), 1.0)
-}
-
-/// Residual preconditioner wrapper for SCC population/multipole mixers.
-pub struct PreconditionedMixer {
-    inner: Box<dyn Mixer>,
-    preconditioner: ResidualPreconditioner,
-    current_input: Array1<f64>,
-    latest_output: Array1<f64>,
-    latest_error: Array1<f64>,
-    conditioned_output: Array1<f64>,
-}
-
-impl PreconditionedMixer {
-    pub fn new(dim: usize, inner: Box<dyn Mixer>, preconditioner: ResidualPreconditioner) -> Self {
-        Self {
-            inner,
-            preconditioner,
-            current_input: Array1::zeros(dim),
-            latest_output: Array1::zeros(dim),
-            latest_error: Array1::zeros(dim),
-            conditioned_output: Array1::zeros(dim),
-        }
-    }
-
-    fn apply_preconditioner(&mut self) {
-        self.latest_error = &self.latest_output - &self.current_input;
-        let scale = preconditioner_scale(self.preconditioner, &self.latest_error);
-        self.conditioned_output = &self.current_input + &(scale * &self.latest_error);
-    }
-}
-
-impl Mixer for PreconditionedMixer {
-    fn next(&mut self) -> Result<()> {
-        self.inner.next()
-    }
-
-    fn set(&mut self, vector: &Array1<f64>) {
-        debug_assert_eq!(vector.len(), self.current_input.len());
-        self.current_input.assign(vector);
-        self.inner.set(vector);
-    }
-
-    fn diff(&mut self, vector: &Array1<f64>) {
-        debug_assert_eq!(vector.len(), self.latest_output.len());
-        self.latest_output.assign(vector);
-        self.apply_preconditioner();
-        self.inner.diff(&self.conditioned_output);
-    }
-
-    fn get(&self) -> Array1<f64> {
-        self.inner.get()
-    }
-
-    fn write_into(&self, out: &mut Array1<f64>) {
-        self.inner.write_into(out);
-    }
-
-    fn set_segment(&mut self, offset: usize, values: &[f64]) {
-        assign_segment(&mut self.current_input, offset, values);
-        self.inner.set_segment(offset, values);
-    }
-
-    fn diff_segment(&mut self, offset: usize, values: &[f64]) {
-        assign_segment(&mut self.latest_output, offset, values);
-    }
-
-    fn finalize_diff(&mut self) {
-        self.apply_preconditioner();
-        self.inner.diff(&self.conditioned_output);
-    }
-
-    fn write_segment(&self, offset: usize, out: &mut [f64]) {
-        self.inner.write_segment(offset, out);
-    }
-
-    fn get_error(&self) -> f64 {
-        rms_norm(&self.latest_error)
-    }
-
-    fn reset(&mut self) {
-        self.inner.reset();
-        self.current_input.fill(0.0);
-        self.latest_output.fill(0.0);
-        self.latest_error.fill(0.0);
-        self.conditioned_output.fill(0.0);
-    }
-}
-
 /// Enum wrapper for all mixer types, providing a unified interface.
 pub enum MixerEnum {
     Damp(LinearMixer),
     Broyden(BroydenMixer),
     AdaptiveBroyden(AdaptiveBroydenMixer),
     DIIS(PulayMixer),
-    Kerker(KerkerMixer),
-    Preconditioned(PreconditionedMixer),
 }
 
 impl MixerEnum {
@@ -891,10 +790,6 @@ impl MixerEnum {
     pub fn new_diis(dim: usize, max_vectors: usize, damping: f64) -> Self {
         MixerEnum::DIIS(PulayMixer::new(dim, max_vectors, damping))
     }
-
-    pub fn new_kerker(dim: usize, alpha: f64, k0: f64) -> Self {
-        MixerEnum::Kerker(KerkerMixer::new(dim, alpha, k0))
-    }
 }
 
 impl Mixer for MixerEnum {
@@ -904,8 +799,6 @@ impl Mixer for MixerEnum {
             MixerEnum::Broyden(m) => m.next(),
             MixerEnum::AdaptiveBroyden(m) => m.next(),
             MixerEnum::DIIS(m) => m.next(),
-            MixerEnum::Kerker(m) => m.next(),
-            MixerEnum::Preconditioned(m) => m.next(),
         }
     }
 
@@ -915,8 +808,6 @@ impl Mixer for MixerEnum {
             MixerEnum::Broyden(m) => m.set(vector),
             MixerEnum::AdaptiveBroyden(m) => m.set(vector),
             MixerEnum::DIIS(m) => m.set(vector),
-            MixerEnum::Kerker(m) => m.set(vector),
-            MixerEnum::Preconditioned(m) => m.set(vector),
         }
     }
 
@@ -926,8 +817,6 @@ impl Mixer for MixerEnum {
             MixerEnum::Broyden(m) => m.diff(vector),
             MixerEnum::AdaptiveBroyden(m) => m.diff(vector),
             MixerEnum::DIIS(m) => m.diff(vector),
-            MixerEnum::Kerker(m) => m.diff(vector),
-            MixerEnum::Preconditioned(m) => m.diff(vector),
         }
     }
 
@@ -937,8 +826,6 @@ impl Mixer for MixerEnum {
             MixerEnum::Broyden(m) => m.get(),
             MixerEnum::AdaptiveBroyden(m) => m.get(),
             MixerEnum::DIIS(m) => m.get(),
-            MixerEnum::Kerker(m) => m.get(),
-            MixerEnum::Preconditioned(m) => m.get(),
         }
     }
 
@@ -948,8 +835,6 @@ impl Mixer for MixerEnum {
             MixerEnum::Broyden(m) => m.write_into(out),
             MixerEnum::AdaptiveBroyden(m) => m.write_into(out),
             MixerEnum::DIIS(m) => m.write_into(out),
-            MixerEnum::Kerker(m) => m.write_into(out),
-            MixerEnum::Preconditioned(m) => m.write_into(out),
         }
     }
 
@@ -959,8 +844,6 @@ impl Mixer for MixerEnum {
             MixerEnum::Broyden(m) => m.set_segment(offset, values),
             MixerEnum::AdaptiveBroyden(m) => m.set_segment(offset, values),
             MixerEnum::DIIS(m) => m.set_segment(offset, values),
-            MixerEnum::Kerker(m) => m.set_segment(offset, values),
-            MixerEnum::Preconditioned(m) => m.set_segment(offset, values),
         }
     }
 
@@ -970,8 +853,6 @@ impl Mixer for MixerEnum {
             MixerEnum::Broyden(m) => m.diff_segment(offset, values),
             MixerEnum::AdaptiveBroyden(m) => m.diff_segment(offset, values),
             MixerEnum::DIIS(m) => m.diff_segment(offset, values),
-            MixerEnum::Kerker(m) => m.diff_segment(offset, values),
-            MixerEnum::Preconditioned(m) => m.diff_segment(offset, values),
         }
     }
 
@@ -981,8 +862,6 @@ impl Mixer for MixerEnum {
             MixerEnum::Broyden(m) => m.write_segment(offset, out),
             MixerEnum::AdaptiveBroyden(m) => m.write_segment(offset, out),
             MixerEnum::DIIS(m) => m.write_segment(offset, out),
-            MixerEnum::Kerker(m) => m.write_segment(offset, out),
-            MixerEnum::Preconditioned(m) => m.write_segment(offset, out),
         }
     }
 
@@ -992,8 +871,6 @@ impl Mixer for MixerEnum {
             MixerEnum::Broyden(m) => m.finalize_diff(),
             MixerEnum::AdaptiveBroyden(m) => m.finalize_diff(),
             MixerEnum::DIIS(m) => m.finalize_diff(),
-            MixerEnum::Kerker(m) => m.finalize_diff(),
-            MixerEnum::Preconditioned(m) => m.finalize_diff(),
         }
     }
 
@@ -1003,8 +880,15 @@ impl Mixer for MixerEnum {
             MixerEnum::Broyden(m) => m.get_error(),
             MixerEnum::AdaptiveBroyden(m) => m.get_error(),
             MixerEnum::DIIS(m) => m.get_error(),
-            MixerEnum::Kerker(m) => m.get_error(),
-            MixerEnum::Preconditioned(m) => m.get_error(),
+        }
+    }
+
+    fn set_gap(&mut self, gap: Option<f64>) {
+        match self {
+            MixerEnum::Damp(m) => m.set_gap(gap),
+            MixerEnum::Broyden(m) => m.set_gap(gap),
+            MixerEnum::AdaptiveBroyden(m) => m.set_gap(gap),
+            MixerEnum::DIIS(m) => m.set_gap(gap),
         }
     }
 
@@ -1014,8 +898,6 @@ impl Mixer for MixerEnum {
             MixerEnum::Broyden(m) => m.reset(),
             MixerEnum::AdaptiveBroyden(m) => m.reset(),
             MixerEnum::DIIS(m) => m.reset(),
-            MixerEnum::Kerker(m) => m.reset(),
-            MixerEnum::Preconditioned(m) => m.reset(),
         }
     }
 }
@@ -1153,6 +1035,18 @@ mod tests {
     }
 
     #[test]
+    fn test_pulay_mixer_accepts_gap_signal_for_guarded_diis() {
+        let mut mixer = PulayMixer::new(2, 4, 0.4);
+
+        mixer.set_gap(Some(1.0e-4));
+        mixer.set(&array![0.0, 0.0]);
+        mixer.diff(&array![0.2, 0.0]);
+        mixer.next().unwrap();
+
+        assert!(mixer.get().iter().all(|value| value.is_finite()));
+    }
+
+    #[test]
     fn test_adaptive_broyden_reduces_damping_when_residual_grows() {
         let mut mixer = AdaptiveBroydenMixer::new(2, 4, 0.4, 0.1, 0.8, 1.2, 0.5);
         let q_in = array![0.0, 0.0];
@@ -1166,60 +1060,6 @@ mod tests {
         mixer.diff(&array![2.0, 0.0]);
         mixer.next().unwrap();
         assert!((mixer.current_damping() - 0.2).abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_preconditioned_mixer_scales_residual_but_reports_original_error() {
-        let inner: Box<dyn Mixer> = Box::new(LinearMixer::new(2, 1.0));
-        let mut mixer = PreconditionedMixer::new(
-            2,
-            inner,
-            ResidualPreconditioner::Kerker {
-                screening: 0.5,
-                min_scale: 0.1,
-            },
-        );
-        let q_in = array![0.0, 0.0];
-        let q_out = array![1.0, 0.0];
-
-        mixer.set(&q_in);
-        mixer.diff(&q_out);
-        mixer.next().unwrap();
-
-        let mixed = mixer.get();
-        let q2 = 0.5_f64;
-        let scale = q2 / (q2 + 0.25);
-        assert!((mixed[0] - scale).abs() < 1e-12);
-        assert!(mixed[1].abs() < 1e-12);
-        assert!((mixer.get_error() - rms_norm(&q_out)).abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_preconditioned_mixer_segment_io_matches_flat_vectors() {
-        let q_in = array![0.5, 0.3, -0.2, 0.8];
-        let q_out = array![1.0, 0.5, -0.1, 0.2];
-        let preconditioner = ResidualPreconditioner::ThomasFermi {
-            screening: 0.5,
-            min_scale: 0.1,
-        };
-
-        let mut flat =
-            PreconditionedMixer::new(4, Box::new(LinearMixer::new(4, 1.0)), preconditioner);
-        flat.set(&q_in);
-        flat.diff(&q_out);
-        flat.next().unwrap();
-
-        let mut segmented =
-            PreconditionedMixer::new(4, Box::new(LinearMixer::new(4, 1.0)), preconditioner);
-        segmented.set_segment(0, &[q_in[0], q_in[1]]);
-        segmented.set_segment(2, &[q_in[2], q_in[3]]);
-        segmented.diff_segment(0, &[q_out[0], q_out[1]]);
-        segmented.diff_segment(2, &[q_out[2], q_out[3]]);
-        segmented.finalize_diff();
-        segmented.next().unwrap();
-
-        assert_eq!(segmented.get(), flat.get());
-        assert!((segmented.get_error() - flat.get_error()).abs() < 1e-12);
     }
 
     #[test]

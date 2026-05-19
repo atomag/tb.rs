@@ -2058,15 +2058,22 @@ impl CoreHamiltonian {
                             ))
                         })?;
                     let shpoly_i = 1.0 + self.get_shpoly(type_i, local_ish) * rr;
+                    let nao_i = basis.nao_sh[ish];
 
                     for local_jsh in 0..nsh_j {
                         let jsh = js + local_jsh;
-                        let iao_j = basis.iao_sh[jsh];
-                        let nao_i = basis.nao_sh[ish];
-                        let nao_j = basis.nao_sh[jsh];
                         let se_j = shell_selfenergy
                             .map(|se| se[jsh])
                             .unwrap_or_else(|| self.get_selfenergy(type_j, local_jsh));
+                        let hscale = self.get_hscale(type_j, type_i, local_jsh, local_ish);
+                        let shpoly_j = 1.0 + self.get_shpoly(type_j, local_jsh) * rr;
+                        let hij = 0.5 * (se_i + se_j) * hscale * shpoly_i * shpoly_j;
+                        if hij == 0.0 {
+                            continue;
+                        }
+
+                        let iao_j = basis.iao_sh[jsh];
+                        let nao_j = basis.nao_sh[jsh];
                         let idx_j = shell_cgto_indices[jsh];
                         let cgto_j = basis
                             .cgtos
@@ -2074,16 +2081,9 @@ impl CoreHamiltonian {
                             .and_then(|shells| shells.first())
                             .ok_or_else(|| {
                                 Error::InvalidInput(format!(
-                                    "missing CGTO for shell j: atom={jat} shell={local_jsh} idx={idx_j}"
-                                ))
+                                "missing CGTO for shell j: atom={jat} shell={local_jsh} idx={idx_j}"
+                            ))
                             })?;
-
-                        let hscale = self.get_hscale(type_j, type_i, local_jsh, local_ish);
-                        let shpoly_j = 1.0 + self.get_shpoly(type_j, local_jsh) * rr;
-                        let hij = 0.5 * (se_i + se_j) * hscale * shpoly_i * shpoly_j;
-                        if hij == 0.0 {
-                            continue;
-                        }
 
                         let span = AoShellBlockSpan {
                             row_shell: jsh,

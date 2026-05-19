@@ -490,7 +490,7 @@ pub fn multipole_grad_cgto_h0_into(
                         LX[2][mli + LMAP[cgtoi.angular]],
                     ];
 
-                    let (s, d, _q, ds, dd, dq) = multipole_grad_3d(
+                    let (s, d, ds, dd, dq) = multipole_grad_3d_h0(
                         &rpj,
                         &rpi,
                         cgtoj.exponents[jp],
@@ -804,6 +804,114 @@ fn multipole_grad_3d(
     ];
 
     (s3d, d3d, q3d, ds3d, dd3d, dq3d)
+}
+
+/// H0 derivative variant of `multipole_grad_3d`.
+///
+/// The H0 derivative contraction consumes overlap, dipole gradients, and quadrupole
+/// gradients, but not the undifferentiated quadrupole integral. Avoiding that return
+/// removes six Cartesian products per primitive/cartesian pair without changing any
+/// consumed value.
+fn multipole_grad_3d_h0(
+    rpj: &[Real; 3],
+    rpi: &[Real; 3],
+    _aj: Real,
+    ai: Real,
+    lj: &[usize; 3],
+    li: &[usize; 3],
+    s1d: &[Real],
+) -> (Real, [Real; 3], [Real; 3], [[Real; 3]; 3], [[Real; 6]; 3]) {
+    let mut v1d = [[0.0; 3]; 3];
+    let mut g1d = [[0.0; 3]; 3];
+
+    for k in 0..3 {
+        let rpc = rpj[k];
+        let mut vi = [0.0; MAXL + 2];
+        let mut vj = [0.0; MAXL + 2];
+        let mut gi = [0.0; MAXL + 2];
+        let mut vv = [0.0; MAXL2 + 4];
+        let mut gg = [0.0; MAXL2 + 4];
+
+        vi[li[k]] = 1.0;
+        vj[lj[k]] = 1.0;
+        gi[li[k] + 1] = 2.0 * ai;
+        if li[k] > 0 {
+            gi[li[k] - 1] = -(li[k] as Real);
+        }
+
+        horizontal_shift(rpi[k], li[k].saturating_sub(1), &mut gi);
+        horizontal_shift(rpi[k], li[k] + 1, &mut gi);
+        horizontal_shift(rpi[k], li[k], &mut vi);
+        horizontal_shift(rpj[k], lj[k], &mut vj);
+        form_product(&vi, &vj, li[k], lj[k], &mut vv);
+        form_product(&gi, &vj, li[k] + 1, lj[k], &mut gg);
+
+        for l in 0..=li[k] + lj[k] + 1 {
+            v1d[k][0] += s1d[l] * vv[l];
+            v1d[k][1] += (s1d[l + 1] + rpc * s1d[l]) * vv[l];
+            v1d[k][2] += (s1d[l + 2] + 2.0 * rpc * s1d[l + 1] + rpc * rpc * s1d[l]) * vv[l];
+            g1d[k][0] += s1d[l] * gg[l];
+            g1d[k][1] += (s1d[l + 1] + rpc * s1d[l]) * gg[l];
+            g1d[k][2] += (s1d[l + 2] + 2.0 * rpc * s1d[l + 1] + rpc * rpc * s1d[l]) * gg[l];
+        }
+    }
+
+    let s3d = v1d[0][0] * v1d[1][0] * v1d[2][0];
+    let d3d = [
+        v1d[0][1] * v1d[1][0] * v1d[2][0],
+        v1d[0][0] * v1d[1][1] * v1d[2][0],
+        v1d[0][0] * v1d[1][0] * v1d[2][1],
+    ];
+    let ds3d = [
+        g1d[0][0] * v1d[1][0] * v1d[2][0],
+        v1d[0][0] * g1d[1][0] * v1d[2][0],
+        v1d[0][0] * v1d[1][0] * g1d[2][0],
+    ];
+    let dd3d = [
+        [
+            g1d[0][1] * v1d[1][0] * v1d[2][0],
+            g1d[0][0] * v1d[1][1] * v1d[2][0],
+            g1d[0][0] * v1d[1][0] * v1d[2][1],
+        ],
+        [
+            v1d[0][1] * g1d[1][0] * v1d[2][0],
+            v1d[0][0] * g1d[1][1] * v1d[2][0],
+            v1d[0][0] * g1d[1][0] * v1d[2][1],
+        ],
+        [
+            v1d[0][1] * v1d[1][0] * g1d[2][0],
+            v1d[0][0] * v1d[1][1] * g1d[2][0],
+            v1d[0][0] * v1d[1][0] * g1d[2][1],
+        ],
+    ];
+    let dq3d = [
+        [
+            g1d[0][2] * v1d[1][0] * v1d[2][0],
+            g1d[0][1] * v1d[1][1] * v1d[2][0],
+            g1d[0][0] * v1d[1][2] * v1d[2][0],
+            g1d[0][1] * v1d[1][0] * v1d[2][1],
+            g1d[0][0] * v1d[1][1] * v1d[2][1],
+            g1d[0][0] * v1d[1][0] * v1d[2][2],
+        ],
+        [
+            v1d[0][2] * g1d[1][0] * v1d[2][0],
+            v1d[0][1] * g1d[1][1] * v1d[2][0],
+            v1d[0][0] * g1d[1][2] * v1d[2][0],
+            v1d[0][1] * g1d[1][0] * v1d[2][1],
+            v1d[0][0] * g1d[1][1] * v1d[2][1],
+            v1d[0][0] * g1d[1][0] * v1d[2][2],
+        ],
+        [
+            v1d[0][2] * v1d[1][0] * g1d[2][0],
+            v1d[0][1] * v1d[1][1] * g1d[2][0],
+            v1d[0][0] * v1d[1][2] * g1d[2][0],
+            v1d[0][1] * v1d[1][0] * g1d[2][1],
+            v1d[0][0] * v1d[1][1] * g1d[2][1],
+            v1d[0][0] * v1d[1][0] * g1d[2][2],
+        ],
+    ];
+
+    (s3d, d3d, ds3d, dd3d, dq3d)
 }
 
 fn shift_operator(

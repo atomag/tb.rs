@@ -26,22 +26,20 @@ use crate::scf::info::ScfInfo;
 use crate::scf::mixed_state::{
     active_mixer_info, mixer_diff_from_wfn, mixer_dimension, mixer_get_into_wfn, mixer_set_from_wfn,
 };
-use crate::scf::mixer::{
-    AdaptiveBroydenMixer, BroydenMixer, KerkerMixer, LinearMixer, Mixer, PreconditionedMixer,
-    PulayMixer,
-};
+use crate::scf::mixer::{AdaptiveBroydenMixer, BroydenMixer, LinearMixer, Mixer, PulayMixer};
 use crate::scf::runtime::{
     PreparedGfn2ScfRuntime, PreparedSinglepointScfState, RestartWavefunctionGuard,
     ScfGeometryCache, ScfScratch, ScfTimingSummary,
 };
 use crate::scf::scc_potential::update_scc_potential_for_fock;
 use crate::scf::solver::GeneralizedEigenSolver;
-use crate::scf::spin::validate_spin_occupation_model;
+use crate::scf::spin::{validate_spin_occupation_model, SpinOccupation};
 use crate::scf::types::{InitialGuess, MixerSettings, ScfResult, ScfSettings};
 use crate::spin::SpinPolarization;
 use crate::wavefunction::{apply_fermi_occupation, Wavefunction};
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
+use ndarray::Array2;
 use std::time::Instant;
 
 fn build_mixer(settings: &MixerSettings, mixer_dim: usize) -> Box<dyn Mixer> {
@@ -71,15 +69,105 @@ fn build_mixer(settings: &MixerSettings, mixer_dim: usize) -> Box<dyn Mixer> {
             max_vectors,
             damping,
         } => Box::new(PulayMixer::new(mixer_dim, *max_vectors, *damping)),
-        MixerSettings::Kerker { alpha, k0 } => Box::new(KerkerMixer::new(mixer_dim, *alpha, *k0)),
-        MixerSettings::Preconditioned {
-            inner,
-            preconditioner,
-        } => Box::new(PreconditionedMixer::new(
-            mixer_dim,
-            build_mixer(inner, mixer_dim),
-            *preconditioner,
-        )),
+        MixerSettings::Auto { memory, damping } => {
+            Box::new(BroydenMixer::new(mixer_dim, *memory, *damping))
+        }
+    }
+}
+
+fn resolve_auto_mixer(
+    settings: &MixerSettings,
+    structure: &Structure,
+    _hamiltonian: &CoreHamiltonian,
+    spin: SpinOccupation,
+    _spin_polarization: Option<&SpinPolarization>,
+) -> MixerSettings {
+    match settings {
+        MixerSettings::Auto { memory, damping }
+            if structure.total_charge.abs() > 1.0e-12 || spin.nuhf > 0 =>
+        {
+            MixerSettings::Broyden {
+                memory: *memory,
+                damping: *damping,
+            }
+        }
+        MixerSettings::Auto { memory, damping } => MixerSettings::Broyden {
+            memory: (*memory).max(300),
+            damping: damping.min(0.25),
+        },
+        other => other.clone(),
+    }
+}
+
+fn wavefunction_min_homo_lumo_gap(wfn: &Wavefunction) -> Option<f64> {
+    let mut gap: Option<f64> = None;
+    for ispin in 0..wfn.nspin.min(wfn.emo.len()) {
+        let energies = &wfn.emo[ispin];
+        let nel = if wfn.nspin == 1 {
+            0.5 * wfn.nel.iter().sum::<f64>()
+        } else {
+            *wfn.nel.get(ispin).unwrap_or(&0.0)
+        };
+        let nocc = nel.ceil() as usize;
+        if nocc == 0 || nocc >= energies.len() {
+            continue;
+        }
+        let candidate = energies[nocc] - energies[nocc - 1];
+        if candidate.is_finite() && candidate >= 0.0 {
+            gap = Some(gap.map_or(candidate, |old| old.min(candidate)));
+        }
+    }
+    gap
+}
+
+fn apply_virtual_level_shift(
+    fock: &mut Array2<f64>,
+    overlap: &Array2<f64>,
+    previous_coeff: &Array2<f64>,
+    previous_occ: &[f64],
+    shift: f64,
+) {
+    if shift <= 0.0
+        || fock.nrows() != overlap.nrows()
+        || fock.ncols() != overlap.ncols()
+        || previous_coeff.nrows() != overlap.nrows()
+    {
+        return;
+    }
+    let nao = fock.nrows();
+    let norb = previous_coeff.ncols().min(previous_occ.len());
+    if norb == 0 {
+        return;
+    }
+    let sc = overlap.dot(previous_coeff);
+    for iorb in 0..norb {
+        let occ = previous_occ[iorb].clamp(0.0, 2.0);
+        let virtual_weight = (1.0 - 0.5 * occ).clamp(0.0, 1.0);
+        if virtual_weight <= 1.0e-12 {
+            continue;
+        }
+        let scale = shift * virtual_weight;
+        for mu in 0..nao {
+            let left = sc[[mu, iorb]] * scale;
+            if left.abs() <= 0.0 {
+                continue;
+            }
+            for nu in 0..nao {
+                fock[[mu, nu]] += left * sc[[nu, iorb]];
+            }
+        }
+    }
+}
+
+fn previous_occupation_for_logical_spin(wfn: &Wavefunction, ispin: usize) -> Option<Vec<f64>> {
+    if wfn.nspin == 1 {
+        let alpha = wfn.focc.first()?;
+        let beta = wfn.focc.get(1)?;
+        Some(alpha.iter().zip(beta.iter()).map(|(a, b)| a + b).collect())
+    } else {
+        wfn.focc
+            .get(ispin)
+            .map(|occ| occ.iter().map(|value| 2.0 * value).collect())
     }
 }
 
@@ -233,7 +321,14 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         scratch.multipole = Multipole::from_gfn2(structure, cn).ok();
     }
 
-    let mut mixer = build_mixer(&settings.mixer, mixer_dim);
+    let resolved_mixer = resolve_auto_mixer(
+        &settings.mixer,
+        structure,
+        hamiltonian,
+        spin,
+        spin_polarization,
+    );
+    let mut mixer = build_mixer(&resolved_mixer, mixer_dim);
 
     let initial_wfn = if let Some(restart_wfn) = settings.restart_wfn.take() {
         restart_wfn
@@ -308,6 +403,19 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             let _ = multipole.update(structure, cn);
         }
 
+        let level_shift_inputs = if iter > 0 {
+            settings.level_shift.filter(|shift| *shift > 0.0).map(|_| {
+                (0..wfn.nspin.min(wfn.coeff.len()))
+                    .filter_map(|ispin| {
+                        previous_occupation_for_logical_spin(&wfn, ispin)
+                            .map(|occ| (ispin, wfn.coeff[ispin].clone(), occ))
+                    })
+                    .collect::<Vec<_>>()
+            })
+        } else {
+            None
+        };
+
         let build_started = timing.as_ref().map(|_| Instant::now());
         let potential_started = timing.as_ref().map(|_| Instant::now());
         {
@@ -373,6 +481,13 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 sparse_kernel_cache,
             );
         }
+        if let (Some(shift), Some(inputs)) = (settings.level_shift, level_shift_inputs.as_ref()) {
+            for (ispin, previous_coeff, previous_occ) in inputs {
+                if let Some(fock) = wfn.coeff.get_mut(*ispin) {
+                    apply_virtual_level_shift(fock, overlap, previous_coeff, previous_occ, shift);
+                }
+            }
+        }
         if let Some(stats) = timing.as_mut() {
             if let Some(started) = build_started {
                 stats.fock_build_time += started.elapsed();
@@ -432,6 +547,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         if let (Some(stats), Some(started)) = (timing.as_mut(), occupation_started) {
             stats.occupation_time += started.elapsed();
         }
+        mixer.set_gap(wavefunction_min_homo_lumo_gap(&wfn));
 
         let density_started = timing.as_ref().map(|_| Instant::now());
         wfn.update_density();
@@ -700,6 +816,35 @@ mod tests {
         match err {
             Error::Basis(msg) => assert!(msg.contains("missing CGTO mapping")),
             other => panic!("expected Basis error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_auto_mixer_preserves_native_broyden_for_open_shell_systems() {
+        let mut structure =
+            Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+        structure.num_unpaired = 1;
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let spin = validate_spin_occupation_model(&structure, 1, true).unwrap();
+
+        let resolved = resolve_auto_mixer(
+            &MixerSettings::Auto {
+                memory: 250,
+                damping: 0.4,
+            },
+            &structure,
+            &h0,
+            spin,
+            None,
+        );
+
+        match resolved {
+            MixerSettings::Broyden { memory, damping } => {
+                assert_eq!(memory, 250);
+                assert_eq!(damping, 0.4);
+            }
+            other => panic!("expected native Broyden settings, got {other:?}"),
         }
     }
 
