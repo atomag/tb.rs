@@ -1,0 +1,72 @@
+{
+  "cached_input": "reports/cli_parity_perf_artifacts/LuF3.xyz/LuF3.xyz",
+  "deltas": {
+    "energy_ha": -2.113349495402872e-10,
+    "max_gradient": 4.251191291215761e-07,
+    "max_stress": 2.470323241604566e-06
+  },
+  "fortran_extra_args": [],
+  "fortran_runs": [
+    {
+      "command": [
+        "/Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite",
+        "run",
+        "/Users/boyu/code/ctb.rs/tests/parity_systems/LuF3.xyz",
+        "--method",
+        "gfn2",
+        "--guess",
+        "sad",
+        "--json",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/LuF3.xyz/fortran.0.json",
+        "--grad",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/LuF3.xyz/fortran.0.txt",
+        "-s"
+      ],
+      "elapsed_s": 0.007285166997462511,
+      "gradient": "reports/cli_parity_perf_artifacts/LuF3.xyz/fortran.0.txt",
+      "json": "reports/cli_parity_perf_artifacts/LuF3.xyz/fortran.0.json",
+      "log": "reports/cli_parity_perf_artifacts/LuF3.xyz/fortran.0.log",
+      "max_rss_mib": 8.40625,
+      "rep": 0,
+      "returncode": 0
+    }
+  ],
+  "input": "tests/parity_systems/LuF3.xyz",
+  "label": "LuF3.xyz",
+  "performance": {
+    "fortran_rss_mib_median": 8.40625,
+    "fortran_time_s_median": 0.007285166997462511,
+    "rss_ratio_rust_over_fortran": 1.3661710037174721,
+    "rust_rss_mib_median": 11.484375,
+    "rust_time_s_median": 0.008046915994782466,
+    "time_ratio_rust_over_fortran": 1.1045616384065429
+  },
+  "repeats": 1,
+  "rust_extra_args": [],
+  "rust_runs": [
+    {
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/ctb",
+        "run",
+        "/Users/boyu/code/ctb.rs/tests/parity_systems/LuF3.xyz",
+        "--method",
+        "gfn2",
+        "--guess",
+        "sad",
+        "--json",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/LuF3.xyz/rust.0.json",
+        "--grad",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/LuF3.xyz/rust.0.txt",
+        "-s"
+      ],
+      "elapsed_s": 0.008046915994782466,
+      "gradient": "reports/cli_parity_perf_artifacts/LuF3.xyz/rust.0.txt",
+      "json": "reports/cli_parity_perf_artifacts/LuF3.xyz/rust.0.json",
+      "log": "reports/cli_parity_perf_artifacts/LuF3.xyz/rust.0.log",
+      "max_rss_mib": 11.484375,
+      "rep": 0,
+      "returncode": 0
+    }
+  ],
+  "status": "ok"
+}

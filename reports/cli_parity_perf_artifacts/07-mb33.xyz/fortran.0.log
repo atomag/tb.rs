@@ -1,0 +1,51 @@
+xTB calculator
+ | screened Coulomb repulsion
+ | Coulomb electrostatics
+ |  * isotropic Klopman-Ohno-Mataga-Nishimoto electrostatics
+ |  * anisotropic electrostatics
+ |  * onsite third-order electrostatics
+ | self-consistent DFT-D4 dispersion
+
+------------------------------------------------------------
+  cycle        total energy    energy error   density error
+------------------------------------------------------------
+      1     -25.77426718192  -2.5968241E+01   3.1167435E-01
+      2     -25.98596098486  -2.1169380E-01   2.3138880E-01
+      3     -26.08152831491  -9.5567330E-02   1.2638005E-01
+      4     -26.11235396140  -3.0825646E-02   1.3833654E-01
+      5     -26.27127786978  -1.5892391E-01   4.0229631E-02
+      6     -26.27523779228  -3.9599225E-03   2.2950154E-02
+      7     -26.27537762171  -1.3982943E-04   1.5336320E-02
+      8     -26.27624987932  -8.7225761E-04   6.7429060E-03
+      9     -26.27650239554  -2.5251623E-04   3.4397593E-03
+     10     -26.27651861244  -1.6216900E-05   1.4117779E-03
+     11     -26.27652195119  -3.3387439E-06   9.5769687E-04
+     12     -26.27652422098  -2.2697945E-06   3.2415099E-04
+     13     -26.27652461656  -3.9557482E-07   1.5162294E-04
+     14     -26.27652468510  -6.8544207E-08   5.0500291E-05
+     15     -26.27652469158  -6.4779044E-09   2.8698606E-05
+     16     -26.27652469415  -2.5675924E-09   1.1349886E-05
+------------------------------------------------------------
+
+ total:                                   0.012 sec
+[Info] Tight-binding results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/07-mb33.xyz/fortran.0.txt'
+[Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/07-mb33.xyz/fortran.0.json'
+
+        0.01 real         0.01 user         0.00 sys
+            10158080  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                 822  page reclaims
+                  12  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   2  voluntary context switches
+                   5  involuntary context switches
+           193969933  instructions retired
+            44750409  cycles elapsed
+             3867008  peak memory footprint

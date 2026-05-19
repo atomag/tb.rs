@@ -1,0 +1,54 @@
+$ /usr/bin/time -l /Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite run /Users/boyu/code/ctb.rs/tests/parity_systems/LaCl3_crystal.poscar --method gfn2 --guess sad --json /Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/LaCl3_crystal.poscar.fortran.nograd.json -s
+xTB calculator
+ | screened Coulomb repulsion
+ | Coulomb electrostatics
+ |  * isotropic Klopman-Ohno-Mataga-Nishimoto electrostatics
+ |  * anisotropic electrostatics
+ |  * onsite third-order electrostatics
+ | self-consistent DFT-D4 dispersion
+
+------------------------------------------------------------
+  cycle        total energy    energy error   density error
+------------------------------------------------------------
+      1     -30.15424920812  -3.0167318E+01   2.7143313E-01
+      2     -30.44873531195  -2.9448610E-01   2.0960103E-01
+      3     -30.45266075733  -3.9254454E-03   2.1078959E-01
+      4     -30.47460040506  -2.1939648E-02   2.5836351E-01
+      5     -30.45819747906   1.6402926E-02   2.3099466E-01
+      6     -30.46536793755  -7.1704585E-03   7.0932466E-02
+      7     -30.46710272469  -1.7347871E-03   9.4421961E-02
+      8     -30.46597756662   1.1251581E-03   1.6710452E-01
+      9     -30.46785662225  -1.8790556E-03   8.4385493E-02
+     10     -30.46795273628  -9.6114035E-05   7.5868780E-02
+     11     -30.46826018210  -3.0744582E-04   4.8056227E-02
+     12     -30.46855596190  -2.9577980E-04   4.4340683E-03
+     13     -30.46856234885  -6.3869496E-06   3.1195795E-03
+     14     -30.46856373779  -1.3889390E-06   3.1135528E-03
+     15     -30.46856506729  -1.3295006E-06   4.1454367E-04
+     16     -30.46856512776  -6.0469738E-08   2.5335429E-04
+     17     -30.46856513514  -7.3778956E-09   1.3061426E-04
+     18     -30.46856513675  -1.6134472E-09   7.1539414E-05
+     19     -30.46856513705  -2.9918112E-10   3.5825876E-05
+     20     -30.46856513731  -2.5756464E-10   6.5592741E-06
+------------------------------------------------------------
+
+ total:                                   0.046 sec
+[Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/LaCl3_crystal.poscar.fortran.nograd.json'
+        0.05 real         0.04 user         0.00 sys
+            10256384  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                 827  page reclaims
+                  13  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   3  voluntary context switches
+                   6  involuntary context switches
+          1114938414  instructions retired
+           215460283  cycles elapsed
+             3948904  peak memory footprint

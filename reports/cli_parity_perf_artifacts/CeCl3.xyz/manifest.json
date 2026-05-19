@@ -1,0 +1,94 @@
+{
+  "cached_input": "reports/cli_parity_perf_artifacts/CeCl3.xyz/CeCl3.xyz",
+  "deltas": {
+    "energy_ha": 5.329070518200751e-15,
+    "max_gradient": 2.242010253665494e-10,
+    "max_stress": 2.151857192433937e-09
+  },
+  "fortran_extra_args": [
+    "--spin-polarized",
+    "--iterations",
+    "1000",
+    "--acc",
+    "0.001"
+  ],
+  "fortran_runs": [
+    {
+      "command": [
+        "/Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite",
+        "run",
+        "/Users/boyu/code/ctb.rs/tests/parity_systems/CeCl3.xyz",
+        "--method",
+        "gfn2",
+        "--guess",
+        "sad",
+        "--json",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/CeCl3.xyz/fortran.0.json",
+        "--grad",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/CeCl3.xyz/fortran.0.txt",
+        "-s",
+        "--spin-polarized",
+        "--iterations",
+        "1000",
+        "--acc",
+        "0.001"
+      ],
+      "elapsed_s": 0.1422764580056537,
+      "gradient": "reports/cli_parity_perf_artifacts/CeCl3.xyz/fortran.0.txt",
+      "json": "reports/cli_parity_perf_artifacts/CeCl3.xyz/fortran.0.json",
+      "log": "reports/cli_parity_perf_artifacts/CeCl3.xyz/fortran.0.log",
+      "max_rss_mib": 13.484375,
+      "rep": 0,
+      "returncode": 0
+    }
+  ],
+  "input": "tests/parity_systems/CeCl3.xyz",
+  "label": "CeCl3.xyz",
+  "performance": {
+    "fortran_rss_mib_median": 13.484375,
+    "fortran_time_s_median": 0.1422764580056537,
+    "rss_ratio_rust_over_fortran": 1.243337195828505,
+    "rust_rss_mib_median": 16.765625,
+    "rust_time_s_median": 0.0542864590024692,
+    "time_ratio_rust_over_fortran": 0.3815561601927987
+  },
+  "repeats": 1,
+  "rust_extra_args": [
+    "--spin-polarized",
+    "--iterations",
+    "1000",
+    "--accuracy",
+    "0.001"
+  ],
+  "rust_runs": [
+    {
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/ctb",
+        "run",
+        "/Users/boyu/code/ctb.rs/tests/parity_systems/CeCl3.xyz",
+        "--method",
+        "gfn2",
+        "--guess",
+        "sad",
+        "--json",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/CeCl3.xyz/rust.0.json",
+        "--grad",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/CeCl3.xyz/rust.0.txt",
+        "-s",
+        "--spin-polarized",
+        "--iterations",
+        "1000",
+        "--accuracy",
+        "0.001"
+      ],
+      "elapsed_s": 0.0542864590024692,
+      "gradient": "reports/cli_parity_perf_artifacts/CeCl3.xyz/rust.0.txt",
+      "json": "reports/cli_parity_perf_artifacts/CeCl3.xyz/rust.0.json",
+      "log": "reports/cli_parity_perf_artifacts/CeCl3.xyz/rust.0.log",
+      "max_rss_mib": 16.765625,
+      "rep": 0,
+      "returncode": 0
+    }
+  ],
+  "status": "ok"
+}

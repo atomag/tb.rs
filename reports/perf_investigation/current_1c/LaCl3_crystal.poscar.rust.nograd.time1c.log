@@ -1,0 +1,19 @@
+$ /usr/bin/time -l /Users/boyu/code/ctb.rs/target/release/ctb run /Users/boyu/code/ctb.rs/tests/parity_systems/LaCl3_crystal.poscar --method gfn2 --guess sad --json /Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/LaCl3_crystal.poscar.rust.nograd.json -s
+        0.08 real         0.08 user         0.00 sys
+            15319040  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                1119  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                   6  involuntary context switches
+          2164220424  instructions retired
+           382204338  cycles elapsed
+            12157264  peak memory footprint

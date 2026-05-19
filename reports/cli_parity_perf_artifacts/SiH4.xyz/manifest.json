@@ -1,0 +1,72 @@
+{
+  "cached_input": "reports/cli_parity_perf_artifacts/SiH4.xyz/SiH4.xyz",
+  "deltas": {
+    "energy_ha": -6.868861035513874e-11,
+    "max_gradient": 9.496028838262838e-08,
+    "max_stress": 6.144331627620792e-07
+  },
+  "fortran_extra_args": [],
+  "fortran_runs": [
+    {
+      "command": [
+        "/Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite",
+        "run",
+        "/Users/boyu/code/ctb.rs/tests/parity_systems/SiH4.xyz",
+        "--method",
+        "gfn2",
+        "--guess",
+        "sad",
+        "--json",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/SiH4.xyz/fortran.0.json",
+        "--grad",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/SiH4.xyz/fortran.0.txt",
+        "-s"
+      ],
+      "elapsed_s": 0.006432624999433756,
+      "gradient": "reports/cli_parity_perf_artifacts/SiH4.xyz/fortran.0.txt",
+      "json": "reports/cli_parity_perf_artifacts/SiH4.xyz/fortran.0.json",
+      "log": "reports/cli_parity_perf_artifacts/SiH4.xyz/fortran.0.log",
+      "max_rss_mib": 8.28125,
+      "rep": 0,
+      "returncode": 0
+    }
+  ],
+  "input": "tests/parity_systems/SiH4.xyz",
+  "label": "SiH4.xyz",
+  "performance": {
+    "fortran_rss_mib_median": 8.28125,
+    "fortran_time_s_median": 0.006432624999433756,
+    "rss_ratio_rust_over_fortran": 1.3735849056603773,
+    "rust_rss_mib_median": 11.375,
+    "rust_time_s_median": 0.007276541000464931,
+    "time_ratio_rust_over_fortran": 1.1311930978574785
+  },
+  "repeats": 1,
+  "rust_extra_args": [],
+  "rust_runs": [
+    {
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/ctb",
+        "run",
+        "/Users/boyu/code/ctb.rs/tests/parity_systems/SiH4.xyz",
+        "--method",
+        "gfn2",
+        "--guess",
+        "sad",
+        "--json",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/SiH4.xyz/rust.0.json",
+        "--grad",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/SiH4.xyz/rust.0.txt",
+        "-s"
+      ],
+      "elapsed_s": 0.007276541000464931,
+      "gradient": "reports/cli_parity_perf_artifacts/SiH4.xyz/rust.0.txt",
+      "json": "reports/cli_parity_perf_artifacts/SiH4.xyz/rust.0.json",
+      "log": "reports/cli_parity_perf_artifacts/SiH4.xyz/rust.0.log",
+      "max_rss_mib": 11.375,
+      "rep": 0,
+      "returncode": 0
+    }
+  ],
+  "status": "ok"
+}

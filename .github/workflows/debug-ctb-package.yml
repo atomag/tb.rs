@@ -1,0 +1,44 @@
+name: debug-ctb-package
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+jobs:
+  package:
+    name: Build debug_ctb source package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Build debug_ctb.zip
+        run: python3 scripts/make_debug_ctb_archive.py --output debug_ctb.zip
+
+      - name: Validate archive contents
+        run: |
+          python3 scripts/make_debug_ctb_archive.py --output debug_ctb.zip --check
+          unzip -l debug_ctb.zip | grep -F 'debug_ctb/Cargo.toml'
+          unzip -l debug_ctb.zip | grep -F 'debug_ctb/app/src/main.rs'
+          unzip -l debug_ctb.zip | grep -F 'debug_ctb/reports/cli_parity_perf_artifacts/manifest.json'
+          unzip -l debug_ctb.zip | grep -F 'debug_ctb/reports/perf_investigation/current_1c_diagnosis.md'
+          if unzip -l debug_ctb.zip | grep -E 'debug_ctb/(target/|prebuilt/|ref/tblite/build/|ref/tblite/build_local/|.*\.(dylib|so|a|rlib|exe)$|.*\.dSYM/)'; then
+            echo "debug_ctb.zip contains binary/build artifacts" >&2
+            exit 1
+          fi
+
+      - name: Record checksum
+        run: sha256sum debug_ctb.zip > debug_ctb.zip.sha256
+
+      - name: Upload debug source package
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug_ctb
+          path: |
+            debug_ctb.zip
+            debug_ctb.zip.sha256
+          if-no-files-found: error

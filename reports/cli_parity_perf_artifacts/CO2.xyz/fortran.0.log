@@ -1,0 +1,42 @@
+xTB calculator
+ | screened Coulomb repulsion
+ | Coulomb electrostatics
+ |  * isotropic Klopman-Ohno-Mataga-Nishimoto electrostatics
+ |  * anisotropic electrostatics
+ |  * onsite third-order electrostatics
+ | self-consistent DFT-D4 dispersion
+
+------------------------------------------------------------
+  cycle        total energy    energy error   density error
+------------------------------------------------------------
+      1     -10.04381558265  -1.0151445E+01   3.9048095E-01
+      2     -10.29417377255  -2.5035819E-01   1.3215617E-01
+      3     -10.30591321753  -1.1739445E-02   8.9254250E-02
+      4     -10.30636454178  -4.5132425E-04   2.0628631E-02
+      5     -10.30732145583  -9.5691404E-04   1.0018776E-03
+      6     -10.30732299561  -1.5397799E-06   1.2984363E-04
+      7     -10.30732299980  -4.1975916E-09   1.2161238E-05
+------------------------------------------------------------
+
+ total:                                   0.000 sec
+[Info] Tight-binding results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/CO2.xyz/fortran.0.txt'
+[Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/CO2.xyz/fortran.0.json'
+
+        0.00 real         0.00 user         0.00 sys
+             8552448  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                 724  page reclaims
+                  12  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   2  voluntary context switches
+                   6  involuntary context switches
+            50538704  instructions retired
+            15597235  cycles elapsed
+             2244992  peak memory footprint

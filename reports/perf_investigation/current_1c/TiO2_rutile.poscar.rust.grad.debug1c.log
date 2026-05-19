@@ -1,0 +1,53 @@
+$ /usr/bin/time -l /Users/boyu/code/ctb.rs/target/release/ctb run /Users/boyu/code/ctb.rs/tests/parity_systems/TiO2_rutile.poscar --method gfn2 --guess sad --json /Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/TiO2_rutile.poscar.rust.grad.debug.json --grad /Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/TiO2_rutile.poscar.rust.grad.debug.txt -s
+DBG_H0_FORWARD total_ms=52.323
+DBG_H0_FORWARD_BUCKET name=translations total_ms=0.025
+DBG_H0_FORWARD_BUCKET name=adjacency total_ms=0.131
+DBG_H0_FORWARD_BUCKET name=dense_offsite total_ms=52.066
+DBG_H0_FORWARD_BUCKET name=dense_onsite total_ms=0.085
+DBG_H0_FORWARD_COUNTER name=dense_onsite_shell_pairs total=24
+DBG_H0_FORWARD_BUCKET name=sparse_materialization total_ms=0.008
+DBG_H0_FORWARD_BUCKET name=symmetrize total_ms=0.000
+DBG_SCF_TIMING iterations=26 nspin=1 fock_calls=26 solver_calls=26 total_loop_ms=3.389
+DBG_SCF_TIMING_BUCKET name=build_fock_from_h0 total_ms=0.273 avg_ms=0.011 pct=8.07
+DBG_SCF_TIMING_BUCKET name=build_scc_potential_with_coulomb total_ms=0.049 avg_ms=0.002 pct=1.45
+DBG_SCF_TIMING_BUCKET name=fock_assembly_other total_ms=0.224 avg_ms=0.009 pct=6.62
+DBG_SCF_TIMING_BUCKET name=eigensolver.prepare_overlap total_ms=0.011 avg_ms=0.011 pct=0.34
+DBG_SCF_TIMING_BUCKET name=eigensolver.solve total_ms=2.710 avg_ms=0.104 pct=79.95
+DBG_SCF_TIMING_BUCKET name=occupation total_ms=0.004 avg_ms=0.000 pct=0.13
+DBG_SCF_TIMING_BUCKET name=density_build total_ms=0.069 avg_ms=0.003 pct=2.05
+DBG_SCF_TIMING_BUCKET name=mulliken_refresh total_ms=0.115 avg_ms=0.004 pct=3.39
+DBG_SCF_TIMING_BUCKET name=energy total_ms=0.071 avg_ms=0.003 pct=2.09
+DBG_SCF_TIMING_BUCKET name=mixer.next total_ms=0.102 avg_ms=0.004 pct=3.01
+DBG_SCF_TIMING_BUCKET name=mixer.get total_ms=0.004 avg_ms=0.000 pct=0.12
+DBG_SCF_TIMING_BUCKET name=mixer.set total_ms=0.006 avg_ms=0.000 pct=0.17
+DBG_SCF_TIMING_BUCKET name=mixer.diff total_ms=0.005 avg_ms=0.000 pct=0.16
+DBG_SCF_TIMING_BUCKET name=dipole_diagnostics total_ms=0.000 avg_ms=0.000 pct=0.00
+DBG_H0_TIMING total_ms=100.952 shell_pairs=45592 kernel_calls=45592
+DBG_H0_BUCKET name=prepare total_ms=0.000
+DBG_H0_BUCKET name=kernel total_ms=93.227
+DBG_H0_BUCKET name=contraction total_ms=5.801
+DBG_FINAL_DERIV_TIMING total_ms=102.834
+DBG_FINAL_DERIV_BUCKET name=shell_coulomb total_ms=1.179
+DBG_FINAL_DERIV_BUCKET name=multipole_coulomb total_ms=0.331
+DBG_FINAL_DERIV_BUCKET name=dispersion total_ms=0.324
+DBG_FINAL_DERIV_BUCKET name=interactions total_ms=0.000
+DBG_FINAL_DERIV_BUCKET name=hamiltonian total_ms=100.997
+DBG_FINAL_DERIV_BUCKET name=cn_chain total_ms=0.000
+        0.20 real         0.19 user         0.00 sys
+            14729216  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                1085  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                   8  involuntary context switches
+          5351335882  instructions retired
+           897688228  cycles elapsed
+            11534672  peak memory footprint

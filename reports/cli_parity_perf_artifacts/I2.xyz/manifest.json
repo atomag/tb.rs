@@ -1,0 +1,72 @@
+{
+  "cached_input": "reports/cli_parity_perf_artifacts/I2.xyz/I2.xyz",
+  "deltas": {
+    "energy_ha": -2.3216983890961274e-12,
+    "max_gradient": 3.735625482756671e-07,
+    "max_stress": 1.8777762116686803e-06
+  },
+  "fortran_extra_args": [],
+  "fortran_runs": [
+    {
+      "command": [
+        "/Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite",
+        "run",
+        "/Users/boyu/code/ctb.rs/tests/parity_systems/I2.xyz",
+        "--method",
+        "gfn2",
+        "--guess",
+        "sad",
+        "--json",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/I2.xyz/fortran.0.json",
+        "--grad",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/I2.xyz/fortran.0.txt",
+        "-s"
+      ],
+      "elapsed_s": 0.006157208001241088,
+      "gradient": "reports/cli_parity_perf_artifacts/I2.xyz/fortran.0.txt",
+      "json": "reports/cli_parity_perf_artifacts/I2.xyz/fortran.0.json",
+      "log": "reports/cli_parity_perf_artifacts/I2.xyz/fortran.0.log",
+      "max_rss_mib": 8.21875,
+      "rep": 0,
+      "returncode": 0
+    }
+  ],
+  "input": "tests/parity_systems/I2.xyz",
+  "label": "I2.xyz",
+  "performance": {
+    "fortran_rss_mib_median": 8.21875,
+    "fortran_time_s_median": 0.006157208001241088,
+    "rss_ratio_rust_over_fortran": 1.355513307984791,
+    "rust_rss_mib_median": 11.140625,
+    "rust_time_s_median": 0.006951125003979541,
+    "time_ratio_rust_over_fortran": 1.1289410724111362
+  },
+  "repeats": 1,
+  "rust_extra_args": [],
+  "rust_runs": [
+    {
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/ctb",
+        "run",
+        "/Users/boyu/code/ctb.rs/tests/parity_systems/I2.xyz",
+        "--method",
+        "gfn2",
+        "--guess",
+        "sad",
+        "--json",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/I2.xyz/rust.0.json",
+        "--grad",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/I2.xyz/rust.0.txt",
+        "-s"
+      ],
+      "elapsed_s": 0.006951125003979541,
+      "gradient": "reports/cli_parity_perf_artifacts/I2.xyz/rust.0.txt",
+      "json": "reports/cli_parity_perf_artifacts/I2.xyz/rust.0.json",
+      "log": "reports/cli_parity_perf_artifacts/I2.xyz/rust.0.log",
+      "max_rss_mib": 11.140625,
+      "rep": 0,
+      "returncode": 0
+    }
+  ],
+  "status": "ok"
+}

@@ -1,0 +1,43 @@
+xTB calculator
+ | screened Coulomb repulsion
+ | Coulomb electrostatics
+ |  * isotropic Klopman-Ohno-Mataga-Nishimoto electrostatics
+ |  * anisotropic electrostatics
+ |  * onsite third-order electrostatics
+ | self-consistent DFT-D4 dispersion
+
+------------------------------------------------------------
+  cycle        total energy    energy error   density error
+------------------------------------------------------------
+      1     -14.94713736983  -1.4988373E+01   4.1168162E-01
+      2     -15.25248365975  -3.0534629E-01   1.0891747E-01
+      3     -15.25907913313  -6.5954734E-03   6.4190629E-02
+      4     -15.25921452900  -1.3539586E-04   4.0310316E-03
+      5     -15.25921899204  -4.4630405E-06   2.7399757E-03
+      6     -15.25922016819  -1.1761575E-06   2.3268106E-04
+      7     -15.25922017564  -7.4485467E-09   5.2567670E-05
+      8     -15.25922017801  -2.3704203E-09   7.7438137E-06
+------------------------------------------------------------
+
+ total:                                   0.001 sec
+[Info] Tight-binding results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/NO3_minus.xyz/fortran.0.txt'
+[Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/NO3_minus.xyz/fortran.0.json'
+
+        0.00 real         0.00 user         0.00 sys
+             8683520  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                 732  page reclaims
+                  12  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   2  voluntary context switches
+                   5  involuntary context switches
+            54707683  instructions retired
+            16655420  cycles elapsed
+             2359656  peak memory footprint
