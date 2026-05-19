@@ -26,7 +26,9 @@ FORBIDDEN_PARTS = {
     "build_local",
 }
 REQUIRED_ENTRIES = {
+    ".cargo/config.toml",
     "Cargo.toml",
+    "Cargo.lock",
     "app/src/main.rs",
     "scripts/run_cli_parity_perf_matrix.py",
     "scripts/make_debug_ctb_archive.py",
@@ -84,6 +86,13 @@ def validate_archive(path: Path, prefix: str) -> None:
             raise SystemExit(
                 "debug archive is missing required entries: " + ", ".join(missing)
             )
+        if not any(name.startswith("vendor/") for name in stripped):
+            raise SystemExit("debug archive is missing vendored Cargo dependencies")
+        if not any(
+            name.startswith("ref/tblite/src/tblite/solvation/data/") and name.endswith(".fh")
+            for name in stripped
+        ):
+            raise SystemExit("debug archive is missing tblite solvation reference data")
         forbidden = []
         for name in names:
             rel = name[len(prefix) + 1 :] if name.startswith(f"{prefix}/") else name

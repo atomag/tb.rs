@@ -8,10 +8,10 @@ on:
 
 jobs:
   package:
-    name: Build debug_ctb source package
+    name: Build and release debug_ctb source package
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -31,6 +31,13 @@ jobs:
             exit 1
           fi
 
+      - name: Verify packaged source compiles offline
+        run: |
+          rm -rf /tmp/debug_ctb_offline
+          unzip -q debug_ctb.zip -d /tmp/debug_ctb_offline
+          cd /tmp/debug_ctb_offline/debug_ctb
+          CARGO_NET_OFFLINE=true cargo build --workspace --locked --offline
+
       - name: Record checksum
         run: sha256sum debug_ctb.zip > debug_ctb.zip.sha256
 
@@ -42,3 +49,33 @@ jobs:
             debug_ctb.zip
             debug_ctb.zip.sha256
           if-no-files-found: error
+
+      - name: Publish debug_ctb release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="debug-ctb-${GITHUB_SHA::12}"
+          title="debug_ctb ${GITHUB_SHA::12}"
+          {
+            echo "debug_ctb source package for ${GITHUB_SHA}"
+            echo
+            echo "This release contains source, vendored Cargo dependencies, and cached 1c tblite parity/perf fixtures."
+            echo "It was validated by unpacking debug_ctb.zip and running:"
+            echo
+            echo '```'
+            echo 'CARGO_NET_OFFLINE=true cargo build --workspace --locked --offline'
+            echo '```'
+            echo
+            echo "SHA256:"
+            cat debug_ctb.zip.sha256
+          } > release_notes.md
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" debug_ctb.zip debug_ctb.zip.sha256 --clobber
+            gh release edit "$tag" --title "$title" --notes-file release_notes.md --latest
+          else
+            gh release create "$tag" debug_ctb.zip debug_ctb.zip.sha256 \
+              --title "$title" \
+              --notes-file release_notes.md \
+              --latest
+          fi
