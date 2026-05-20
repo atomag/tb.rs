@@ -23,7 +23,7 @@ jobs:
 
       - name: Build static x86_64 Linux tblite binary
         run: |
-          meson setup ref/tblite/build-static \
+          meson setup ref/tblite/build-static ref/tblite \
             --buildtype=release \
             --default-library=static \
             -Dapi=false \
