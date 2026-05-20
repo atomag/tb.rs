@@ -1,10 +1,9 @@
-$ /usr/bin/time -l /Users/boyu/code/ctb.rs/target/release/ctb run /Users/boyu/code/ctb.rs/tests/parity_systems/TiO2_rutile.poscar --method gfn2 --guess sad --json /Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/TiO2_rutile.poscar.rust.nograd.json -s
-        0.07 real         0.07 user         0.00 sys
-            13893632  maximum resident set size
+        0.06 real         0.06 user         0.00 sys
+            13975552  maximum resident set size
                    0  average shared memory size
                    0  average unshared data size
                    0  average unshared stack size
-                1032  page reclaims
+                1037  page reclaims
                    0  page faults
                    0  swaps
                    0  block input operations
@@ -12,8 +11,8 @@ $ /usr/bin/time -l /Users/boyu/code/ctb.rs/target/release/ctb run /Users/boyu/co
                    0  messages sent
                    0  messages received
                    0  signals received
-                   1  voluntary context switches
-                   7  involuntary context switches
-          1833249901  instructions retired
-           325315624  cycles elapsed
-            10731856  peak memory footprint
+                   0  voluntary context switches
+                   6  involuntary context switches
+          1687252951  instructions retired
+           289723084  cycles elapsed
+            10977616  peak memory footprint

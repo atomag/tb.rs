@@ -33,11 +33,11 @@
         "--acc",
         "0.001"
       ],
-      "elapsed_s": 0.1422764580056537,
+      "elapsed_s": 0.14543533299001865,
       "gradient": "reports/cli_parity_perf_artifacts/CeCl3.xyz/fortran.0.txt",
       "json": "reports/cli_parity_perf_artifacts/CeCl3.xyz/fortran.0.json",
       "log": "reports/cli_parity_perf_artifacts/CeCl3.xyz/fortran.0.log",
-      "max_rss_mib": 13.484375,
+      "max_rss_mib": 13.3125,
       "rep": 0,
       "returncode": 0
     }
@@ -45,12 +45,12 @@
   "input": "tests/parity_systems/CeCl3.xyz",
   "label": "CeCl3.xyz",
   "performance": {
-    "fortran_rss_mib_median": 13.484375,
-    "fortran_time_s_median": 0.1422764580056537,
-    "rss_ratio_rust_over_fortran": 1.243337195828505,
-    "rust_rss_mib_median": 16.765625,
-    "rust_time_s_median": 0.0542864590024692,
-    "time_ratio_rust_over_fortran": 0.3815561601927987
+    "fortran_rss_mib_median": 13.3125,
+    "fortran_time_s_median": 0.14543533299001865,
+    "rss_ratio_rust_over_fortran": 1.2370892018779343,
+    "rust_rss_mib_median": 16.46875,
+    "rust_time_s_median": 0.05627470900071785,
+    "time_ratio_rust_over_fortran": 0.38693973358303535
   },
   "repeats": 1,
   "rust_extra_args": [
@@ -81,11 +81,11 @@
         "--accuracy",
         "0.001"
       ],
-      "elapsed_s": 0.0542864590024692,
+      "elapsed_s": 0.05627470900071785,
       "gradient": "reports/cli_parity_perf_artifacts/CeCl3.xyz/rust.0.txt",
       "json": "reports/cli_parity_perf_artifacts/CeCl3.xyz/rust.0.json",
       "log": "reports/cli_parity_perf_artifacts/CeCl3.xyz/rust.0.log",
-      "max_rss_mib": 16.765625,
+      "max_rss_mib": 16.46875,
       "rep": 0,
       "returncode": 0
     }

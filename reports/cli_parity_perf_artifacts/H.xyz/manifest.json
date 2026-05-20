@@ -29,7 +29,7 @@
         "1",
         "--spin-polarized"
       ],
-      "elapsed_s": 0.005902417004108429,
+      "elapsed_s": 0.006634999997913837,
       "gradient": "reports/cli_parity_perf_artifacts/H.xyz/fortran.0.txt",
       "json": "reports/cli_parity_perf_artifacts/H.xyz/fortran.0.json",
       "log": "reports/cli_parity_perf_artifacts/H.xyz/fortran.0.log",
@@ -42,11 +42,11 @@
   "label": "H.xyz",
   "performance": {
     "fortran_rss_mib_median": 7.9375,
-    "fortran_time_s_median": 0.005902417004108429,
-    "rss_ratio_rust_over_fortran": 1.2874015748031495,
-    "rust_rss_mib_median": 10.21875,
-    "rust_time_s_median": 0.006823417003033683,
-    "time_ratio_rust_over_fortran": 1.1560377720320647
+    "fortran_time_s_median": 0.006634999997913837,
+    "rss_ratio_rust_over_fortran": 1.3051181102362204,
+    "rust_rss_mib_median": 10.359375,
+    "rust_time_s_median": 0.007251458999235183,
+    "time_ratio_rust_over_fortran": 1.092910173551646
   },
   "repeats": 1,
   "rust_extra_args": [
@@ -73,11 +73,11 @@
         "1",
         "--spin-polarized"
       ],
-      "elapsed_s": 0.006823417003033683,
+      "elapsed_s": 0.007251458999235183,
       "gradient": "reports/cli_parity_perf_artifacts/H.xyz/rust.0.txt",
       "json": "reports/cli_parity_perf_artifacts/H.xyz/rust.0.json",
       "log": "reports/cli_parity_perf_artifacts/H.xyz/rust.0.log",
-      "max_rss_mib": 10.21875,
+      "max_rss_mib": 10.359375,
       "rep": 0,
       "returncode": 0
     }

@@ -22,11 +22,11 @@
         "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/LaCl3.xyz/fortran.0.txt",
         "-s"
       ],
-      "elapsed_s": 0.009276999997382518,
+      "elapsed_s": 0.009725458003231324,
       "gradient": "reports/cli_parity_perf_artifacts/LaCl3.xyz/fortran.0.txt",
       "json": "reports/cli_parity_perf_artifacts/LaCl3.xyz/fortran.0.json",
       "log": "reports/cli_parity_perf_artifacts/LaCl3.xyz/fortran.0.log",
-      "max_rss_mib": 8.9375,
+      "max_rss_mib": 8.875,
       "rep": 0,
       "returncode": 0
     }
@@ -34,12 +34,12 @@
   "input": "tests/parity_systems/LaCl3.xyz",
   "label": "LaCl3.xyz",
   "performance": {
-    "fortran_rss_mib_median": 8.9375,
-    "fortran_time_s_median": 0.009276999997382518,
-    "rss_ratio_rust_over_fortran": 1.3951048951048952,
-    "rust_rss_mib_median": 12.46875,
-    "rust_time_s_median": 0.009804166002140846,
-    "time_ratio_rust_over_fortran": 1.0568250517308468
+    "fortran_rss_mib_median": 8.875,
+    "fortran_time_s_median": 0.009725458003231324,
+    "rss_ratio_rust_over_fortran": 1.3996478873239437,
+    "rust_rss_mib_median": 12.421875,
+    "rust_time_s_median": 0.009981041002902202,
+    "time_ratio_rust_over_fortran": 1.0262797905852825
   },
   "repeats": 1,
   "rust_extra_args": [],
@@ -59,11 +59,11 @@
         "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/LaCl3.xyz/rust.0.txt",
         "-s"
       ],
-      "elapsed_s": 0.009804166002140846,
+      "elapsed_s": 0.009981041002902202,
       "gradient": "reports/cli_parity_perf_artifacts/LaCl3.xyz/rust.0.txt",
       "json": "reports/cli_parity_perf_artifacts/LaCl3.xyz/rust.0.json",
       "log": "reports/cli_parity_perf_artifacts/LaCl3.xyz/rust.0.log",
-      "max_rss_mib": 12.46875,
+      "max_rss_mib": 12.421875,
       "rep": 0,
       "returncode": 0
     }

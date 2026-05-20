@@ -35,16 +35,16 @@ xTB calculator
      24     -19.56210877966  -4.4752824E-10   3.1520899E-06
 ------------------------------------------------------------
 
- total:                                   0.166 sec
+ total:                                   0.169 sec
 [Info] Tight-binding results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.0.txt'
 [Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.0.json'
 
-        0.17 real         0.16 user         0.00 sys
-            10125312  maximum resident set size
+        0.17 real         0.17 user         0.00 sys
+            10108928  maximum resident set size
                    0  average shared memory size
                    0  average unshared data size
                    0  average unshared stack size
-                 819  page reclaims
+                 818  page reclaims
                   13  page faults
                    0  swaps
                    0  block input operations
@@ -52,8 +52,8 @@ xTB calculator
                    0  messages sent
                    0  messages received
                    0  signals received
-                   2  voluntary context switches
-                  11  involuntary context switches
-          4027600340  instructions retired
-           750292536  cycles elapsed
-             3785064  peak memory footprint
+                   4  voluntary context switches
+                   8  involuntary context switches
+          4022513486  instructions retired
+           749706268  cycles elapsed
+             3768680  peak memory footprint

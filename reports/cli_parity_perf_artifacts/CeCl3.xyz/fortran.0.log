@@ -344,25 +344,25 @@ xTB calculator
     331     -14.55510938884  -2.4868996E-14   1.2284774E-08
 ------------------------------------------------------------
 
- total:                                   0.136 sec
+ total:                                   0.138 sec
 [Info] Tight-binding results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/CeCl3.xyz/fortran.0.txt'
 [Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/CeCl3.xyz/fortran.0.json'
 
         0.14 real         0.13 user         0.00 sys
-            14139392  maximum resident set size
+            13959168  maximum resident set size
                    0  average shared memory size
                    0  average unshared data size
                    0  average unshared stack size
-                1064  page reclaims
-                  13  page faults
+                1051  page reclaims
+                  15  page faults
                    0  swaps
                    0  block input operations
                    0  block output operations
                    0  messages sent
                    0  messages received
                    0  signals received
-                   2  voluntary context switches
-                   7  involuntary context switches
-          2350224647  instructions retired
-           504238423  cycles elapsed
-             7799168  peak memory footprint
+                   4  voluntary context switches
+                  13  involuntary context switches
+          2350931376  instructions retired
+           512286394  cycles elapsed
+             7618944  peak memory footprint

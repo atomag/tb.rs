@@ -31,16 +31,16 @@ xTB calculator
      20     -30.46856513731  -2.5756464E-10   6.5592741E-06
 ------------------------------------------------------------
 
- total:                                   0.154 sec
+ total:                                   0.162 sec
 [Info] Tight-binding results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/LaCl3_crystal.poscar/fortran.0.txt'
 [Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/LaCl3_crystal.poscar/fortran.0.json'
 
-        0.15 real         0.15 user         0.00 sys
-            10649600  maximum resident set size
+        0.16 real         0.16 user         0.00 sys
+            10813440  maximum resident set size
                    0  average shared memory size
                    0  average unshared data size
                    0  average unshared stack size
-                 851  page reclaims
+                 861  page reclaims
                   13  page faults
                    0  swaps
                    0  block input operations
@@ -48,8 +48,8 @@ xTB calculator
                    0  messages sent
                    0  messages received
                    0  signals received
-                   2  voluntary context switches
+                   4  voluntary context switches
                    7  involuntary context switches
-          3935081198  instructions retired
-           693434263  cycles elapsed
-             4309352  peak memory footprint
+          3931858373  instructions retired
+           700746559  cycles elapsed
+             4473192  peak memory footprint

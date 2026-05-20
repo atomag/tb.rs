@@ -1,4 +1,3 @@
-$ /usr/bin/time -l /Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite run /Users/boyu/code/ctb.rs/tests/parity_systems/CeCl3_crystal.poscar --method gfn2 --guess sad --json /Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/CeCl3_crystal.poscar.fortran.nograd.json -s --spin-polarized --iterations 1000 --acc 0.001
 xTB calculator
  | screened Coulomb repulsion
  | Coulomb electrostatics
@@ -42,11 +41,11 @@ xTB calculator
  total:                                   0.062 sec
 [Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/CeCl3_crystal.poscar.fortran.nograd.json'
         0.06 real         0.06 user         0.00 sys
-            10747904  maximum resident set size
+            10633216  maximum resident set size
                    0  average shared memory size
                    0  average unshared data size
                    0  average unshared stack size
-                 857  page reclaims
+                 850  page reclaims
                   13  page faults
                    0  swaps
                    0  block input operations
@@ -54,8 +53,8 @@ xTB calculator
                    0  messages sent
                    0  messages received
                    0  signals received
-                   0  voluntary context switches
+                   2  voluntary context switches
                    7  involuntary context switches
-          1389444127  instructions retired
-           268194876  cycles elapsed
-             4440448  peak memory footprint
+          1387221960  instructions retired
+           270027390  cycles elapsed
+             4342168  peak memory footprint

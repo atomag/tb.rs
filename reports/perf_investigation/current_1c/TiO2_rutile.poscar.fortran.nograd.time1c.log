@@ -1,4 +1,3 @@
-$ /usr/bin/time -l /Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite run /Users/boyu/code/ctb.rs/tests/parity_systems/TiO2_rutile.poscar --method gfn2 --guess sad --json /Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/TiO2_rutile.poscar.fortran.nograd.json -s
 xTB calculator
  | screened Coulomb repulsion
  | Coulomb electrostatics
@@ -36,14 +35,14 @@ xTB calculator
      24     -19.56210877966  -4.4752824E-10   3.1520899E-06
 ------------------------------------------------------------
 
- total:                                   0.043 sec
+ total:                                   0.045 sec
 [Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/TiO2_rutile.poscar.fortran.nograd.json'
         0.04 real         0.04 user         0.00 sys
-             9601024  maximum resident set size
+             9551872  maximum resident set size
                    0  average shared memory size
                    0  average unshared data size
                    0  average unshared stack size
-                 787  page reclaims
+                 784  page reclaims
                   13  page faults
                    0  swaps
                    0  block input operations
@@ -52,7 +51,7 @@ xTB calculator
                    0  messages received
                    0  signals received
                    2  voluntary context switches
-                   6  involuntary context switches
-          1020764980  instructions retired
-           204369301  cycles elapsed
-             3293544  peak memory footprint
+                   5  involuntary context switches
+          1019956659  instructions retired
+           204265642  cycles elapsed
+             3244392  peak memory footprint

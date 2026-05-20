@@ -692,15 +692,119 @@ fn h0_production_shell_pair_kind(li: usize, lj: usize) -> H0ProductionShellPairK
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum H0MultipoleWriteSide {
+    Forward,
+    Reverse,
+}
+
+struct SparseMultipoleShellPairWriter<'a> {
+    accumulator: &'a mut SparseIntegralAccumulator,
+    span: AoShellBlockSpan,
+    reverse_span: AoShellBlockSpan,
+    forward_block_idx: Option<usize>,
+    reverse_block_idx: Option<usize>,
+}
+
+impl<'a> SparseMultipoleShellPairWriter<'a> {
+    fn new(
+        accumulator: &'a mut SparseIntegralAccumulator,
+        span: AoShellBlockSpan,
+        reverse_span: AoShellBlockSpan,
+    ) -> Self {
+        Self {
+            accumulator,
+            span,
+            reverse_span,
+            forward_block_idx: None,
+            reverse_block_idx: None,
+        }
+    }
+
+    #[inline]
+    fn add_forward(
+        &mut self,
+        row_offset: usize,
+        col_offset: usize,
+        dipole_values: [Real; 3],
+        quadrupole_values: [Real; 6],
+    ) {
+        self.accumulator.add_multipole_entry_cached(
+            &mut self.forward_block_idx,
+            self.span,
+            row_offset,
+            col_offset,
+            dipole_values,
+            quadrupole_values,
+        );
+    }
+
+    #[inline]
+    fn add_reverse(
+        &mut self,
+        row_offset: usize,
+        col_offset: usize,
+        dipole_values: [Real; 3],
+        quadrupole_values: [Real; 6],
+    ) {
+        self.accumulator.add_multipole_entry_cached(
+            &mut self.reverse_block_idx,
+            self.reverse_span,
+            row_offset,
+            col_offset,
+            dipole_values,
+            quadrupole_values,
+        );
+    }
+}
+
+enum H0MultipoleWriter<'a> {
+    Dense {
+        dipole: &'a mut [Array2<Real>; 3],
+        quadrupole: &'a mut [Array2<Real>; 6],
+    },
+    Sparse(SparseMultipoleShellPairWriter<'a>),
+}
+
+impl<'a> H0MultipoleWriter<'a> {
+    #[inline]
+    fn add(
+        &mut self,
+        side: H0MultipoleWriteSide,
+        row: usize,
+        col: usize,
+        row_offset: usize,
+        col_offset: usize,
+        dipole_values: [Real; 3],
+        quadrupole_values: [Real; 6],
+    ) {
+        match self {
+            H0MultipoleWriter::Dense { dipole, quadrupole } => {
+                for component in 0..3 {
+                    dipole[component][[row, col]] += dipole_values[component];
+                }
+                for component in 0..6 {
+                    quadrupole[component][[row, col]] += quadrupole_values[component];
+                }
+            }
+            H0MultipoleWriter::Sparse(writer) => match side {
+                H0MultipoleWriteSide::Forward => {
+                    writer.add_forward(row_offset, col_offset, dipole_values, quadrupole_values)
+                }
+                H0MultipoleWriteSide::Reverse => {
+                    writer.add_reverse(row_offset, col_offset, dipole_values, quadrupole_values)
+                }
+            },
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn accumulate_h0_shell_pair_fixed<const NROWS: usize, const NCOLS: usize>(
     overlap: &mut Array2<Real>,
     hamiltonian: &mut Array2<Real>,
-    dipole: &mut Option<[Array2<Real>; 3]>,
-    quadrupole: &mut Option<[Array2<Real>; 6]>,
-    sparse_accumulator: &mut Option<&mut SparseIntegralAccumulator>,
+    multipole_writer: &mut H0MultipoleWriter<'_>,
     span: AoShellBlockSpan,
-    reverse_span: AoShellBlockSpan,
     hij: Real,
     reverse_shift: Option<&[Real; 3]>,
     s_block: &Array2<Real>,
@@ -735,16 +839,15 @@ fn accumulate_h0_shell_pair_fixed<const NROWS: usize, const NCOLS: usize>(
                 q_block[5][[row_offset, col_offset]],
             ];
 
-            if let (Some(dipole), Some(quadrupole)) = (dipole.as_mut(), quadrupole.as_mut()) {
-                for k in 0..3 {
-                    dipole[k][[row, col]] += d_values[k];
-                }
-                for k in 0..6 {
-                    quadrupole[k][[row, col]] += q_values[k];
-                }
-            } else if let Some(acc) = sparse_accumulator.as_deref_mut() {
-                acc.add_multipole_entry(span, row_offset, col_offset, d_values, q_values);
-            }
+            multipole_writer.add(
+                H0MultipoleWriteSide::Forward,
+                row,
+                col,
+                row_offset,
+                col_offset,
+                d_values,
+                q_values,
+            );
 
             if let Some(shift_vec) = reverse_shift {
                 let (dj, qj) = shift_operator_values(shift_vec, s, &d_values, &q_values);
@@ -752,16 +855,15 @@ fn accumulate_h0_shell_pair_fixed<const NROWS: usize, const NCOLS: usize>(
                 hamiltonian[[col, row]] += hij * s;
                 reverse_overlap_nonzero |= s != 0.0;
 
-                if let (Some(dipole), Some(quadrupole)) = (dipole.as_mut(), quadrupole.as_mut()) {
-                    for k in 0..3 {
-                        dipole[k][[col, row]] += dj[k];
-                    }
-                    for k in 0..6 {
-                        quadrupole[k][[col, row]] += qj[k];
-                    }
-                } else if let Some(acc) = sparse_accumulator.as_deref_mut() {
-                    acc.add_multipole_entry(reverse_span, col_offset, row_offset, dj, qj);
-                }
+                multipole_writer.add(
+                    H0MultipoleWriteSide::Reverse,
+                    col,
+                    row,
+                    col_offset,
+                    row_offset,
+                    dj,
+                    qj,
+                );
             }
         }
     }
@@ -773,11 +875,8 @@ fn accumulate_h0_shell_pair_fixed<const NROWS: usize, const NCOLS: usize>(
 fn accumulate_h0_shell_pair_generic(
     overlap: &mut Array2<Real>,
     hamiltonian: &mut Array2<Real>,
-    dipole: &mut Option<[Array2<Real>; 3]>,
-    quadrupole: &mut Option<[Array2<Real>; 6]>,
-    sparse_accumulator: &mut Option<&mut SparseIntegralAccumulator>,
+    multipole_writer: &mut H0MultipoleWriter<'_>,
     span: AoShellBlockSpan,
-    reverse_span: AoShellBlockSpan,
     hij: Real,
     reverse_shift: Option<&[Real; 3]>,
     s_block: &Array2<Real>,
@@ -810,16 +909,15 @@ fn accumulate_h0_shell_pair_generic(
                 q_block[5][[row_offset, col_offset]],
             ];
 
-            if let (Some(dipole), Some(quadrupole)) = (dipole.as_mut(), quadrupole.as_mut()) {
-                for k in 0..3 {
-                    dipole[k][[row, col]] += d_values[k];
-                }
-                for k in 0..6 {
-                    quadrupole[k][[row, col]] += q_values[k];
-                }
-            } else if let Some(acc) = sparse_accumulator.as_deref_mut() {
-                acc.add_multipole_entry(span, row_offset, col_offset, d_values, q_values);
-            }
+            multipole_writer.add(
+                H0MultipoleWriteSide::Forward,
+                row,
+                col,
+                row_offset,
+                col_offset,
+                d_values,
+                q_values,
+            );
 
             if let Some(shift_vec) = reverse_shift {
                 let (dj, qj) = shift_operator_values(shift_vec, s, &d_values, &q_values);
@@ -827,16 +925,15 @@ fn accumulate_h0_shell_pair_generic(
                 hamiltonian[[col, row]] += hij * s;
                 reverse_overlap_nonzero |= s != 0.0;
 
-                if let (Some(dipole), Some(quadrupole)) = (dipole.as_mut(), quadrupole.as_mut()) {
-                    for k in 0..3 {
-                        dipole[k][[col, row]] += dj[k];
-                    }
-                    for k in 0..6 {
-                        quadrupole[k][[col, row]] += qj[k];
-                    }
-                } else if let Some(acc) = sparse_accumulator.as_deref_mut() {
-                    acc.add_multipole_entry(reverse_span, col_offset, row_offset, dj, qj);
-                }
+                multipole_writer.add(
+                    H0MultipoleWriteSide::Reverse,
+                    col,
+                    row,
+                    col_offset,
+                    row_offset,
+                    dj,
+                    qj,
+                );
             }
         }
     }
@@ -849,11 +946,8 @@ fn accumulate_h0_shell_pair_dispatch(
     kind: H0ProductionShellPairKind,
     overlap: &mut Array2<Real>,
     hamiltonian: &mut Array2<Real>,
-    dipole: &mut Option<[Array2<Real>; 3]>,
-    quadrupole: &mut Option<[Array2<Real>; 6]>,
-    sparse_accumulator: &mut Option<&mut SparseIntegralAccumulator>,
+    multipole_writer: &mut H0MultipoleWriter<'_>,
     span: AoShellBlockSpan,
-    reverse_span: AoShellBlockSpan,
     hij: Real,
     reverse_shift: Option<&[Real; 3]>,
     s_block: &Array2<Real>,
@@ -864,11 +958,8 @@ fn accumulate_h0_shell_pair_dispatch(
         H0ProductionShellPairKind::Ss => accumulate_h0_shell_pair_fixed::<1, 1>(
             overlap,
             hamiltonian,
-            dipole,
-            quadrupole,
-            sparse_accumulator,
+            multipole_writer,
             span,
-            reverse_span,
             hij,
             reverse_shift,
             s_block,
@@ -878,11 +969,8 @@ fn accumulate_h0_shell_pair_dispatch(
         H0ProductionShellPairKind::Sp => accumulate_h0_shell_pair_fixed::<1, 3>(
             overlap,
             hamiltonian,
-            dipole,
-            quadrupole,
-            sparse_accumulator,
+            multipole_writer,
             span,
-            reverse_span,
             hij,
             reverse_shift,
             s_block,
@@ -892,11 +980,8 @@ fn accumulate_h0_shell_pair_dispatch(
         H0ProductionShellPairKind::Ps => accumulate_h0_shell_pair_fixed::<3, 1>(
             overlap,
             hamiltonian,
-            dipole,
-            quadrupole,
-            sparse_accumulator,
+            multipole_writer,
             span,
-            reverse_span,
             hij,
             reverse_shift,
             s_block,
@@ -906,11 +991,8 @@ fn accumulate_h0_shell_pair_dispatch(
         H0ProductionShellPairKind::Pp => accumulate_h0_shell_pair_fixed::<3, 3>(
             overlap,
             hamiltonian,
-            dipole,
-            quadrupole,
-            sparse_accumulator,
+            multipole_writer,
             span,
-            reverse_span,
             hij,
             reverse_shift,
             s_block,
@@ -920,11 +1002,8 @@ fn accumulate_h0_shell_pair_dispatch(
         H0ProductionShellPairKind::Sd => accumulate_h0_shell_pair_fixed::<1, 5>(
             overlap,
             hamiltonian,
-            dipole,
-            quadrupole,
-            sparse_accumulator,
+            multipole_writer,
             span,
-            reverse_span,
             hij,
             reverse_shift,
             s_block,
@@ -934,11 +1013,8 @@ fn accumulate_h0_shell_pair_dispatch(
         H0ProductionShellPairKind::Ds => accumulate_h0_shell_pair_fixed::<5, 1>(
             overlap,
             hamiltonian,
-            dipole,
-            quadrupole,
-            sparse_accumulator,
+            multipole_writer,
             span,
-            reverse_span,
             hij,
             reverse_shift,
             s_block,
@@ -948,11 +1024,8 @@ fn accumulate_h0_shell_pair_dispatch(
         H0ProductionShellPairKind::Pd => accumulate_h0_shell_pair_fixed::<3, 5>(
             overlap,
             hamiltonian,
-            dipole,
-            quadrupole,
-            sparse_accumulator,
+            multipole_writer,
             span,
-            reverse_span,
             hij,
             reverse_shift,
             s_block,
@@ -962,11 +1035,8 @@ fn accumulate_h0_shell_pair_dispatch(
         H0ProductionShellPairKind::Dp => accumulate_h0_shell_pair_fixed::<5, 3>(
             overlap,
             hamiltonian,
-            dipole,
-            quadrupole,
-            sparse_accumulator,
+            multipole_writer,
             span,
-            reverse_span,
             hij,
             reverse_shift,
             s_block,
@@ -976,11 +1046,8 @@ fn accumulate_h0_shell_pair_dispatch(
         H0ProductionShellPairKind::Dd => accumulate_h0_shell_pair_fixed::<5, 5>(
             overlap,
             hamiltonian,
-            dipole,
-            quadrupole,
-            sparse_accumulator,
+            multipole_writer,
             span,
-            reverse_span,
             hij,
             reverse_shift,
             s_block,
@@ -990,11 +1057,8 @@ fn accumulate_h0_shell_pair_dispatch(
         H0ProductionShellPairKind::Generic => accumulate_h0_shell_pair_generic(
             overlap,
             hamiltonian,
-            dipole,
-            quadrupole,
-            sparse_accumulator,
+            multipole_writer,
             span,
-            reverse_span,
             hij,
             reverse_shift,
             s_block,
@@ -1068,8 +1132,9 @@ impl SparseIntegralAccumulator {
         idx
     }
 
-    fn add_multipole_entry(
+    fn add_multipole_entry_cached(
         &mut self,
+        cached_block_idx: &mut Option<usize>,
         span: AoShellBlockSpan,
         row_offset: usize,
         col_offset: usize,
@@ -1082,7 +1147,14 @@ impl SparseIntegralAccumulator {
             return;
         }
 
-        let block_idx = self.ensure_block(span);
+        let block_idx = match *cached_block_idx {
+            Some(idx) => idx,
+            None => {
+                let idx = self.ensure_block(span);
+                *cached_block_idx = Some(idx);
+                idx
+            }
+        };
         let block = &mut self.multipole_blocks[block_idx];
         for (component, value) in dipole_values.into_iter().enumerate() {
             block.add_dipole_value(component, row_offset, col_offset, value);
@@ -2107,22 +2179,36 @@ impl CoreHamiltonian {
                         let q_block = &multipole_workspace.quadrupole;
                         let pair_kind =
                             h0_production_shell_pair_kind(cgto_i.angular, cgto_j.angular);
-                        let (overlap_nonzero, reverse_overlap_nonzero) =
+                        let (overlap_nonzero, reverse_overlap_nonzero) = {
+                            let mut multipole_writer = if let (Some(dipole), Some(quadrupole)) =
+                                (dipole.as_mut(), quadrupole.as_mut())
+                            {
+                                H0MultipoleWriter::Dense { dipole, quadrupole }
+                            } else {
+                                let acc = sparse_accumulator.as_deref_mut().ok_or_else(|| {
+                                    Error::InvalidInput(
+                                        "missing H0 multipole integral writer".to_string(),
+                                    )
+                                })?;
+                                H0MultipoleWriter::Sparse(SparseMultipoleShellPairWriter::new(
+                                    acc,
+                                    span,
+                                    reverse_span,
+                                ))
+                            };
                             accumulate_h0_shell_pair_dispatch(
                                 pair_kind,
                                 &mut overlap,
                                 &mut hamiltonian,
-                                &mut dipole,
-                                &mut quadrupole,
-                                &mut sparse_accumulator,
+                                &mut multipole_writer,
                                 span,
-                                reverse_span,
                                 hij,
                                 (iat != jat).then_some(&vec),
                                 s_block,
                                 d_block,
                                 q_block,
-                            );
+                            )
+                        };
 
                         if let Some(acc) = sparse_accumulator.as_deref_mut() {
                             if overlap_nonzero {
@@ -2212,22 +2298,36 @@ impl CoreHamiltonian {
                     let d_block = &multipole_workspace.dipole;
                     let q_block = &multipole_workspace.quadrupole;
                     let pair_kind = h0_production_shell_pair_kind(cgto_i.angular, cgto_j.angular);
-                    let (overlap_nonzero, reverse_overlap_nonzero) =
+                    let (overlap_nonzero, reverse_overlap_nonzero) = {
+                        let mut multipole_writer = if let (Some(dipole), Some(quadrupole)) =
+                            (dipole.as_mut(), quadrupole.as_mut())
+                        {
+                            H0MultipoleWriter::Dense { dipole, quadrupole }
+                        } else {
+                            let acc = sparse_accumulator.as_deref_mut().ok_or_else(|| {
+                                Error::InvalidInput(
+                                    "missing H0 multipole integral writer".to_string(),
+                                )
+                            })?;
+                            H0MultipoleWriter::Sparse(SparseMultipoleShellPairWriter::new(
+                                acc,
+                                span,
+                                reverse_span,
+                            ))
+                        };
                         accumulate_h0_shell_pair_dispatch(
                             pair_kind,
                             &mut overlap,
                             &mut hamiltonian,
-                            &mut dipole,
-                            &mut quadrupole,
-                            &mut sparse_accumulator,
+                            &mut multipole_writer,
                             span,
-                            reverse_span,
                             hij,
                             (local_ish != local_jsh).then_some(&vec0),
                             s_block,
                             d_block,
                             q_block,
-                        );
+                        )
+                    };
 
                     if let Some(acc) = sparse_accumulator.as_deref_mut() {
                         if overlap_nonzero {

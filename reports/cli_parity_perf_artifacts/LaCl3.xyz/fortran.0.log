@@ -34,11 +34,11 @@ xTB calculator
 [Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/LaCl3.xyz/fortran.0.json'
 
         0.00 real         0.00 user         0.00 sys
-             9371648  maximum resident set size
+             9306112  maximum resident set size
                    0  average shared memory size
                    0  average unshared data size
                    0  average unshared stack size
-                 773  page reclaims
+                 769  page reclaims
                   13  page faults
                    0  swaps
                    0  block input operations
@@ -46,8 +46,8 @@ xTB calculator
                    0  messages sent
                    0  messages received
                    0  signals received
-                   2  voluntary context switches
-                   5  involuntary context switches
-           107489972  instructions retired
-            27326810  cycles elapsed
-             3064216  peak memory footprint
+                   4  voluntary context switches
+                   6  involuntary context switches
+           107539533  instructions retired
+            27521217  cycles elapsed
+             2982272  peak memory footprint
