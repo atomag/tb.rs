@@ -32,7 +32,7 @@ jobs:
             -Dpython=false \
             -Dc_link_args=-static \
             -Dfortran_link_args=-static
-          meson compile -C ref/tblite/build-static tblite
+          meson compile -C ref/tblite/build-static app/tblite:executable
           mkdir -p package-bin/x86_64-linux
           cp ref/tblite/build-static/app/tblite package-bin/x86_64-linux/tblite
           chmod 755 package-bin/x86_64-linux/tblite
