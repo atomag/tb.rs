@@ -19,15 +19,17 @@ jobs:
       - name: Install tblite binary build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gfortran meson ninja-build pkg-config libopenblas-dev file
+          sudo apt-get install -y gfortran meson ninja-build pkg-config libopenblas-dev libopenblas-pthread-dev file
 
       - name: Build static x86_64 Linux tblite binary
         run: |
           meson setup ref/tblite/build-static ref/tblite \
             --buildtype=release \
             --default-library=static \
+            -Dprefer_static=true \
             -Dapi=false \
-            -Dlapack=openblas \
+            -Dlapack=custom \
+            -Dcustom_libraries=openblas \
             -Dopenmp=false \
             -Dpython=false \
             -Dc_link_args=-static \
