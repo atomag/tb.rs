@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Build the debug_ctb source archive from the Git index.
+"""Build the debug_ctb release archive from the Git index.
 
-The archive is intentionally source/cache only. It packages the staged tree so
-local unrelated working-tree edits do not leak into the debug artifact.
+The archive packages the staged tree so local unrelated working-tree edits do
+not leak into the debug artifact. CI can add generated release files, such as
+the x86_64 Linux tblite binary, with --extra-file.
 """
 
 from __future__ import annotations
 
 import argparse
+import stat
 import subprocess
 import sys
 import zipfile
@@ -36,7 +38,17 @@ REQUIRED_ENTRIES = {
     "reports/cli_parity_perf_matrix.md",
     "reports/cli_parity_perf_artifacts/manifest.json",
     "reports/perf_investigation/current_1c_diagnosis.md",
+    "ref/tblite/README.md",
+    "ref/tblite/meson.build",
+    "ref/tblite/src/tblite/context.f90",
 }
+LINUX_TBLITE_BINARY = "bin/x86_64-linux/tblite"
+
+
+class ExtraFile:
+    def __init__(self, source: Path, archive_path: str) -> None:
+        self.source = source
+        self.archive_path = archive_path
 
 
 def git(args: list[str], *, text: bool = True) -> str | bytes:
@@ -73,7 +85,7 @@ def index_blob(path: str) -> bytes:
     return git(["show", f":{path}"], text=False)
 
 
-def validate_archive(path: Path, prefix: str) -> None:
+def validate_archive(path: Path, prefix: str, require_linux_binary: bool) -> None:
     with zipfile.ZipFile(path) as archive:
         names = set(archive.namelist())
         stripped = {
@@ -93,6 +105,13 @@ def validate_archive(path: Path, prefix: str) -> None:
             for name in stripped
         ):
             raise SystemExit("debug archive is missing tblite solvation reference data")
+        if require_linux_binary:
+            binary = f"{prefix}/{LINUX_TBLITE_BINARY}"
+            if binary not in names:
+                raise SystemExit(f"debug archive is missing {LINUX_TBLITE_BINARY}")
+            info = archive.getinfo(binary)
+            if info.file_size == 0:
+                raise SystemExit(f"debug archive contains empty {LINUX_TBLITE_BINARY}")
         forbidden = []
         for name in names:
             rel = name[len(prefix) + 1 :] if name.startswith(f"{prefix}/") else name
@@ -108,7 +127,33 @@ def validate_archive(path: Path, prefix: str) -> None:
             raise SystemExit(f"debug archive contains forbidden entries: {preview}")
 
 
-def build_archive(output: Path, prefix: str) -> None:
+def parse_extra_file(value: str) -> ExtraFile:
+    source, separator, archive_path = value.partition("=")
+    if not separator or not source or not archive_path:
+        raise argparse.ArgumentTypeError("expected SOURCE=ARCHIVE_PATH")
+    destination = Path(archive_path)
+    if destination.is_absolute() or ".." in destination.parts:
+        raise argparse.ArgumentTypeError("archive path must be relative and cannot contain '..'")
+    source_path = Path(source)
+    if not source_path.is_file():
+        raise argparse.ArgumentTypeError(f"extra file does not exist: {source}")
+    return ExtraFile(source_path, destination.as_posix())
+
+
+def zip_info(path: str, mode: int = 0o644) -> zipfile.ZipInfo:
+    info = zipfile.ZipInfo(path)
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.date_time = (2026, 5, 20, 0, 0, 0)
+    info.external_attr = (stat.S_IFREG | mode) << 16
+    return info
+
+
+def build_archive(
+    output: Path,
+    prefix: str,
+    extra_files: list[ExtraFile],
+    require_linux_binary: bool,
+) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     output_name = output.relative_to(ROOT).as_posix() if output.is_relative_to(ROOT) else output.name
     files = [path for path in index_files() if not should_skip(path, output_name)]
@@ -116,11 +161,14 @@ def build_archive(output: Path, prefix: str) -> None:
         output.unlink()
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for rel in files:
-            info = zipfile.ZipInfo(f"{prefix}/{rel}")
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.date_time = (2026, 5, 20, 0, 0, 0)
-            archive.writestr(info, index_blob(rel))
-    validate_archive(output, prefix)
+            archive.writestr(zip_info(f"{prefix}/{rel}"), index_blob(rel))
+        for extra in extra_files:
+            mode = extra.source.stat().st_mode & 0o777
+            archive.writestr(
+                zip_info(f"{prefix}/{extra.archive_path}", mode or 0o644),
+                extra.source.read_bytes(),
+            )
+    validate_archive(output, prefix, require_linux_binary)
 
 
 def main() -> int:
@@ -132,14 +180,27 @@ def main() -> int:
         action="store_true",
         help="Only validate an existing archive instead of rebuilding it.",
     )
+    parser.add_argument(
+        "--extra-file",
+        action="append",
+        default=[],
+        type=parse_extra_file,
+        metavar="SOURCE=ARCHIVE_PATH",
+        help="Add a generated file to the archive at ARCHIVE_PATH.",
+    )
+    parser.add_argument(
+        "--require-linux-binary",
+        action="store_true",
+        help=f"Require {LINUX_TBLITE_BINARY} to be present and non-empty.",
+    )
     args = parser.parse_args()
     output = Path(args.output)
     if not output.is_absolute():
         output = ROOT / output
     if args.check:
-        validate_archive(output, args.prefix)
+        validate_archive(output, args.prefix, args.require_linux_binary)
     else:
-        build_archive(output, args.prefix)
+        build_archive(output, args.prefix, args.extra_file, args.require_linux_binary)
         print(output)
     return 0
 

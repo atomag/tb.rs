@@ -16,14 +16,51 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Install tblite binary build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gfortran meson ninja-build pkg-config libopenblas-dev file
+
+      - name: Build static x86_64 Linux tblite binary
+        run: |
+          meson setup ref/tblite/build-static \
+            --buildtype=release \
+            --default-library=static \
+            -Dapi=false \
+            -Dlapack=openblas \
+            -Dopenmp=false \
+            -Dpython=false \
+            -Dc_link_args=-static \
+            -Dfortran_link_args=-static
+          meson compile -C ref/tblite/build-static tblite
+          mkdir -p package-bin/x86_64-linux
+          cp ref/tblite/build-static/app/tblite package-bin/x86_64-linux/tblite
+          chmod 755 package-bin/x86_64-linux/tblite
+          file package-bin/x86_64-linux/tblite
+          if ! ldd package-bin/x86_64-linux/tblite 2>&1 | tee /tmp/tblite-ldd.txt | grep -q 'not a dynamic executable'; then
+            echo "tblite binary is dynamically linked" >&2
+            cat /tmp/tblite-ldd.txt >&2
+            exit 1
+          fi
+          ./package-bin/x86_64-linux/tblite --version
+          (cd package-bin/x86_64-linux && sha256sum tblite > tblite.sha256)
+
       - name: Build debug_ctb.zip
-        run: python3 scripts/make_debug_ctb_archive.py --output debug_ctb.zip
+        run: |
+          python3 scripts/make_debug_ctb_archive.py \
+            --output debug_ctb.zip \
+            --require-linux-binary \
+            --extra-file package-bin/x86_64-linux/tblite=bin/x86_64-linux/tblite \
+            --extra-file package-bin/x86_64-linux/tblite.sha256=bin/x86_64-linux/tblite.sha256
 
       - name: Validate archive contents
         run: |
-          python3 scripts/make_debug_ctb_archive.py --output debug_ctb.zip --check
+          python3 scripts/make_debug_ctb_archive.py --output debug_ctb.zip --check --require-linux-binary
           unzip -l debug_ctb.zip | grep -F 'debug_ctb/Cargo.toml'
           unzip -l debug_ctb.zip | grep -F 'debug_ctb/app/src/main.rs'
+          unzip -l debug_ctb.zip | grep -F 'debug_ctb/bin/x86_64-linux/tblite'
+          unzip -l debug_ctb.zip | grep -F 'debug_ctb/ref/tblite/README.md'
+          unzip -l debug_ctb.zip | grep -F 'debug_ctb/ref/tblite/src/tblite/context.f90'
           unzip -l debug_ctb.zip | grep -F 'debug_ctb/reports/cli_parity_perf_artifacts/manifest.json'
           unzip -l debug_ctb.zip | grep -F 'debug_ctb/reports/perf_investigation/current_1c_diagnosis.md'
           if unzip -l debug_ctb.zip | grep -E 'debug_ctb/(target/|prebuilt/|ref/tblite/build/|ref/tblite/build_local/|.*\.(dylib|so|a|rlib|exe)$|.*\.dSYM/)'; then
@@ -36,6 +73,9 @@ jobs:
           rm -rf /tmp/debug_ctb_offline
           unzip -q debug_ctb.zip -d /tmp/debug_ctb_offline
           cd /tmp/debug_ctb_offline/debug_ctb
+          test -x bin/x86_64-linux/tblite
+          (cd bin/x86_64-linux && sha256sum -c tblite.sha256)
+          ./bin/x86_64-linux/tblite --version
           CARGO_NET_OFFLINE=true cargo build --workspace --locked --offline
 
       - name: Record checksum
@@ -60,8 +100,12 @@ jobs:
           {
             echo "debug_ctb source package for ${GITHUB_SHA}"
             echo
-            echo "This release contains source, vendored Cargo dependencies, and cached 1c tblite parity/perf fixtures."
-            echo "It was validated by unpacking debug_ctb.zip and running:"
+            echo "This release contains:"
+            echo "- a statically linked x86_64 Linux reference tblite binary at bin/x86_64-linux/tblite"
+            echo "- reference tblite source under ref/tblite"
+            echo "- ctb.rs source, vendored Cargo dependencies, and cached 1c tblite parity/perf fixtures"
+            echo
+            echo "It was validated by unpacking debug_ctb.zip, checking the binary checksum, running the binary, and running:"
             echo
             echo '```'
             echo 'CARGO_NET_OFFLINE=true cargo build --workspace --locked --offline'
