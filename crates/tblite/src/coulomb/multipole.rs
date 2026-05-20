@@ -77,6 +77,8 @@ mod tblite_impl {
 
     use crate::cutoff::get_lattice_points_cutoff;
     use crate::error::Result;
+    use crate::hmatrix::{HlrMatrix, HlrOptions as PairHlrOptions, HlrWorkspace};
+    use crate::pairwise::{unordered_pair_count, upper_triangle_row_start};
     use crate::scf::potential::ScfPotentialScratch;
     use crate::wignerseitz::WignerSeitzCell;
     use crate::xtb::gfn2_coulomb_data::{
@@ -89,6 +91,818 @@ mod tblite_impl {
     const SQRT_PI: f64 = 1.772_453_850_905_516_1;
     const TWO_PI: f64 = 2.0 * PI;
     const MPSCALE_Q: [f64; 6] = [1.0, 2.0, 1.0, 2.0, 2.0, 1.0];
+
+    #[derive(Debug, Clone, Default)]
+    struct Multipole0dHlrScratch {
+        workspace: HlrWorkspace,
+        input: Vec<f64>,
+        output: Vec<f64>,
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct Multipole0dHlrOperator {
+        nat: usize,
+        sd: [HlrMatrix; 3],
+        dd: [HlrMatrix; 9],
+        sq: [HlrMatrix; 6],
+        scratch: RefCell<Multipole0dHlrScratch>,
+    }
+
+    impl Multipole0dHlrOperator {
+        pub fn from_structure(
+            structure: &Structure,
+            rad: &[f64],
+            kdmp3: f64,
+            kdmp5: f64,
+            options: PairHlrOptions,
+        ) -> Self {
+            let nat = structure.natoms.min(rad.len());
+            let coords: Vec<[f64; 3]> = structure
+                .positions
+                .iter()
+                .take(nat)
+                .map(|p| [p.x, p.y, p.z])
+                .collect();
+            let radii = &rad[..nat];
+
+            let sd: [HlrMatrix; 3] = std::array::from_fn(|k| {
+                HlrMatrix::from_kernel(&coords, options, |jat, iat| {
+                    multipole_0d_pair_channels(&coords, radii, kdmp3, kdmp5, jat, iat).0[k]
+                })
+            });
+            let dd: [HlrMatrix; 9] = std::array::from_fn(|idx| {
+                let k = idx / 3;
+                let l = idx % 3;
+                HlrMatrix::from_kernel(&coords, options, |jat, iat| {
+                    multipole_0d_pair_channels(&coords, radii, kdmp3, kdmp5, jat, iat).1[k][l]
+                })
+            });
+            let sq: [HlrMatrix; 6] = std::array::from_fn(|m| {
+                HlrMatrix::from_kernel(&coords, options, |jat, iat| {
+                    multipole_0d_pair_channels(&coords, radii, kdmp3, kdmp5, jat, iat).2[m]
+                })
+            });
+
+            Self {
+                nat,
+                sd,
+                dd,
+                sq,
+                scratch: RefCell::new(Multipole0dHlrScratch::default()),
+            }
+        }
+
+        pub fn storage_entries(&self) -> usize {
+            self.sd
+                .iter()
+                .map(HlrMatrix::storage_entries)
+                .sum::<usize>()
+                + self
+                    .dd
+                    .iter()
+                    .map(HlrMatrix::storage_entries)
+                    .sum::<usize>()
+                + self
+                    .sq
+                    .iter()
+                    .map(HlrMatrix::storage_entries)
+                    .sum::<usize>()
+        }
+
+        pub fn dense_equivalent_entries(&self) -> usize {
+            18 * self.nat * self.nat
+        }
+
+        pub fn energy_aes(&self, charges: &[f64], dpat: &Array2<f64>, qpat: &Array2<f64>) -> f64 {
+            let nat = self
+                .nat
+                .min(charges.len())
+                .min(dpat.ncols())
+                .min(qpat.ncols());
+            if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
+                return 0.0;
+            }
+
+            let mut vd = Array2::zeros((3, nat));
+            let mut vq = Array2::zeros((6, nat));
+            let mut vat = vec![0.0; nat];
+
+            self.compute_contractions_kernel_mapped(
+                charges,
+                dpat,
+                qpat,
+                nat,
+                |iat, value| vat[iat] += value,
+                true,
+                Some(&mut vd),
+                None::<&mut Array2<f64>>,
+                1.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+            );
+            let mut e01 = 0.0;
+            for iat in 0..nat {
+                e01 += charges[iat] * vat[iat];
+                for k in 0..3 {
+                    e01 += dpat[[k, iat]] * vd[[k, iat]];
+                }
+            }
+
+            vd.fill(0.0);
+            self.compute_contractions_kernel_mapped(
+                charges,
+                dpat,
+                qpat,
+                nat,
+                |_, _| {},
+                false,
+                Some(&mut vd),
+                None::<&mut Array2<f64>>,
+                0.0,
+                0.0,
+                0.5,
+                0.0,
+                0.0,
+                &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+            );
+            let mut e11 = 0.0;
+            for iat in 0..nat {
+                for k in 0..3 {
+                    e11 += dpat[[k, iat]] * vd[[k, iat]];
+                }
+            }
+
+            vat.fill(0.0);
+            self.compute_contractions_kernel_mapped(
+                charges,
+                dpat,
+                qpat,
+                nat,
+                |iat, value| vat[iat] += value,
+                true,
+                None::<&mut Array2<f64>>,
+                Some(&mut vq),
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+            );
+            let mut e02 = 0.0;
+            for iat in 0..nat {
+                e02 += charges[iat] * vat[iat];
+                for m in 0..6 {
+                    e02 += qpat[[m, iat]] * vq[[m, iat]];
+                }
+            }
+
+            0.5 * e01 + e11 + 0.5 * e02
+        }
+
+        #[inline(always)]
+        fn compute_contractions_kernel_mapped<FVat, SVdp, SVqp>(
+            &self,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+            nat: usize,
+            mut add_vat: FVat,
+            write_vat: bool,
+            mut vdp: Option<&mut ArrayBase<SVdp, Ix2>>,
+            mut vqp: Option<&mut ArrayBase<SVqp, Ix2>>,
+            alpha_sd: f64,
+            alpha_sd_trans: f64,
+            alpha_dd: f64,
+            alpha_sq: f64,
+            alpha_sq_trans: f64,
+            quadrupole_component_map: &[usize; 6],
+        ) where
+            FVat: FnMut(usize, f64),
+            SVdp: DataMut<Elem = f64>,
+            SVqp: DataMut<Elem = f64>,
+        {
+            let nat = nat.min(self.nat);
+            let do_sd = alpha_sd != 0.0;
+            let do_sd_trans = alpha_sd_trans != 0.0;
+            let do_dd = alpha_dd != 0.0;
+            let do_sq = alpha_sq != 0.0;
+            let do_sq_trans = alpha_sq_trans != 0.0;
+
+            let mut scratch = self.scratch.borrow_mut();
+            scratch.input.resize(nat, 0.0);
+            scratch.output.resize(nat, 0.0);
+            let scratch = &mut *scratch;
+            let Multipole0dHlrScratch {
+                workspace,
+                input,
+                output,
+            } = scratch;
+            output.fill(0.0);
+
+            if let Some(ref mut out_vdp) = vdp {
+                if do_sd {
+                    for k in 0..3 {
+                        output.fill(0.0);
+                        self.sd[k].matvec_with_workspace(
+                            &charges[..nat],
+                            output,
+                            alpha_sd,
+                            workspace,
+                        );
+                        for jat in 0..nat {
+                            out_vdp[[k, jat]] += output[jat];
+                        }
+                    }
+                }
+                if do_dd {
+                    for k in 0..3 {
+                        output.fill(0.0);
+                        for l in 0..3 {
+                            for iat in 0..nat {
+                                input[iat] = dpat[[l, iat]];
+                            }
+                            self.dd[3 * k + l]
+                                .matvec_with_workspace(input, output, alpha_dd, workspace);
+                        }
+                        for jat in 0..nat {
+                            out_vdp[[k, jat]] += output[jat];
+                        }
+                    }
+                }
+            }
+
+            if write_vat && do_sd_trans {
+                for k in 0..3 {
+                    for jat in 0..nat {
+                        input[jat] = dpat[[k, jat]];
+                    }
+                    output.fill(0.0);
+                    self.sd[k].transpose_matvec_with_workspace(
+                        input,
+                        output,
+                        alpha_sd_trans,
+                        workspace,
+                    );
+                    for iat in 0..nat {
+                        add_vat(iat, output[iat]);
+                    }
+                }
+            }
+
+            if let Some(ref mut out_vqp) = vqp {
+                if do_sq {
+                    for m in 0..6 {
+                        output.fill(0.0);
+                        self.sq[m].matvec_with_workspace(
+                            &charges[..nat],
+                            output,
+                            alpha_sq,
+                            workspace,
+                        );
+                        for jat in 0..nat {
+                            out_vqp[[quadrupole_component_map[m], jat]] += output[jat];
+                        }
+                    }
+                }
+            }
+
+            if write_vat && do_sq_trans {
+                for m in 0..6 {
+                    for jat in 0..nat {
+                        input[jat] = qpat[[m, jat]];
+                    }
+                    output.fill(0.0);
+                    self.sq[m].transpose_matvec_with_workspace(
+                        input,
+                        output,
+                        alpha_sq_trans,
+                        workspace,
+                    );
+                    for iat in 0..nat {
+                        add_vat(iat, output[iat]);
+                    }
+                }
+            }
+        }
+    }
+
+    fn multipole_0d_pair_channels(
+        positions: &[[f64; 3]],
+        rad: &[f64],
+        kdmp3: f64,
+        kdmp5: f64,
+        jat: usize,
+        iat: usize,
+    ) -> ([f64; 3], [[f64; 3]; 3], [f64; 6]) {
+        let mut amat_dd = [[0.0; 3]; 3];
+        if iat == jat || iat >= positions.len() || jat >= positions.len() {
+            return ([0.0; 3], amat_dd, [0.0; 6]);
+        }
+
+        let pair = Multipole0dPairRecord::new(
+            positions[iat][0] - positions[jat][0],
+            positions[iat][1] - positions[jat][1],
+            positions[iat][2] - positions[jat][2],
+            0.5 * (rad[jat] + rad[iat]),
+            kdmp3,
+            kdmp5,
+        );
+        for l in 0..3 {
+            let mut unit = [0.0; 3];
+            unit[l] = 1.0;
+            let column = pair.dd_apply(unit);
+            for k in 0..3 {
+                amat_dd[k][l] = column[k];
+            }
+        }
+
+        (pair.sd_vec(), amat_dd, pair.qshape())
+    }
+
+    #[derive(Debug, Clone, Copy, Default)]
+    struct Multipole0dPairRecord {
+        rx: f64,
+        ry: f64,
+        rz: f64,
+        sd: f64,
+        q5: f64,
+    }
+
+    impl Multipole0dPairRecord {
+        #[inline(always)]
+        fn new(rx: f64, ry: f64, rz: f64, radius: f64, kdmp3: f64, kdmp5: f64) -> Self {
+            let r2 = rx * rx + ry * ry + rz * rz;
+            if r2 <= EPS * EPS {
+                return Self::default();
+            }
+
+            let g1 = r2.sqrt().recip();
+            let g2 = g1 * g1;
+            let g3 = g1 * g2;
+            let g5 = g3 * g2;
+            let rr = radius * g1;
+            let fdmp3 = (1.0 + 6.0 * rr.powf(kdmp3)).recip();
+            let fdmp5 = (1.0 + 6.0 * rr.powf(kdmp5)).recip();
+
+            Self {
+                rx,
+                ry,
+                rz,
+                sd: g3 * fdmp3,
+                q5: g5 * fdmp5,
+            }
+        }
+
+        #[inline(always)]
+        fn r2(self) -> f64 {
+            self.rx * self.rx + self.ry * self.ry + self.rz * self.rz
+        }
+
+        #[inline(always)]
+        fn dot(self, mu: [f64; 3]) -> f64 {
+            self.rx * mu[0] + self.ry * mu[1] + self.rz * mu[2]
+        }
+
+        #[inline(always)]
+        fn sd_vec(self) -> [f64; 3] {
+            [self.rx * self.sd, self.ry * self.sd, self.rz * self.sd]
+        }
+
+        #[inline(always)]
+        fn qshape(self) -> [f64; 6] {
+            let x = self.rx;
+            let y = self.ry;
+            let z = self.rz;
+            let q5 = self.q5;
+            [
+                x * x * q5,
+                2.0 * x * y * q5,
+                y * y * q5,
+                2.0 * x * z * q5,
+                2.0 * y * z * q5,
+                z * z * q5,
+            ]
+        }
+
+        #[inline(always)]
+        fn dd_apply(self, mu: [f64; 3]) -> [f64; 3] {
+            let diag = self.r2() * self.q5;
+            let rank = 3.0 * self.q5 * self.dot(mu);
+            [
+                diag * mu[0] - rank * self.rx,
+                diag * mu[1] - rank * self.ry,
+                diag * mu[2] - rank * self.rz,
+            ]
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct Multipole0dPairOperator {
+        nat: usize,
+        pairs: Box<[Multipole0dPairRecord]>,
+    }
+
+    impl Multipole0dPairOperator {
+        pub fn from_structure(structure: &Structure, rad: &[f64], kdmp3: f64, kdmp5: f64) -> Self {
+            let nat = structure.natoms.min(rad.len());
+            let mut pairs = Vec::with_capacity(unordered_pair_count(nat));
+            for a in 0..nat {
+                let pa = structure.positions[a];
+                let ra = rad[a];
+                for b in (a + 1)..nat {
+                    let pb = structure.positions[b];
+                    pairs.push(Multipole0dPairRecord::new(
+                        pb.x - pa.x,
+                        pb.y - pa.y,
+                        pb.z - pa.z,
+                        0.5 * (ra + rad[b]),
+                        kdmp3,
+                        kdmp5,
+                    ));
+                }
+            }
+            Self {
+                nat,
+                pairs: pairs.into_boxed_slice(),
+            }
+        }
+
+        #[inline(always)]
+        pub fn natoms(&self) -> usize {
+            self.nat
+        }
+
+        #[inline(always)]
+        fn row_start(&self, a: usize) -> usize {
+            upper_triangle_row_start(self.nat, a)
+        }
+
+        pub fn storage_entries(&self) -> usize {
+            5 * self.pairs.len()
+        }
+
+        pub fn dense_equivalent_entries(&self) -> usize {
+            18 * self.nat * self.nat
+        }
+
+        pub fn payload_bytes(&self) -> usize {
+            std::mem::size_of_val(self.pairs.as_ref())
+        }
+
+        pub fn energy_aes(&self, charges: &[f64], dpat: &Array2<f64>, qpat: &Array2<f64>) -> f64 {
+            let nat = self
+                .nat
+                .min(charges.len())
+                .min(dpat.ncols())
+                .min(qpat.ncols());
+            if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
+                return 0.0;
+            }
+
+            if dpat.is_standard_layout() && qpat.is_standard_layout() {
+                if let (Some(d), Some(q)) =
+                    (dpat.as_slice_memory_order(), qpat.as_slice_memory_order())
+                {
+                    return self.energy_aes_slices(charges, d, q, nat);
+                }
+            }
+
+            let mut energy = 0.0;
+            for a in 0..nat {
+                let start = self.row_start(a);
+                let row = &self.pairs[start..start + nat - a - 1];
+                for (off, &pair) in row.iter().enumerate() {
+                    let b = a + 1 + off;
+                    let da = [dpat[[0, a]], dpat[[1, a]], dpat[[2, a]]];
+                    let db = [dpat[[0, b]], dpat[[1, b]], dpat[[2, b]]];
+                    let r_da = pair.dot(da);
+                    let r_db = pair.dot(db);
+
+                    energy += pair.sd * (charges[b] * r_da - charges[a] * r_db);
+                    energy += pair.q5 * (pair.r2() * dot3(da, db) - 3.0 * r_da * r_db);
+
+                    let qshape = pair.qshape();
+                    let mut qa = 0.0;
+                    let mut qb = 0.0;
+                    for (m, qm) in qshape.into_iter().enumerate() {
+                        qa += qpat[[m, a]] * qm;
+                        qb += qpat[[m, b]] * qm;
+                    }
+                    energy += charges[b] * qa + charges[a] * qb;
+                }
+            }
+            energy
+        }
+
+        #[inline(always)]
+        fn energy_aes_slices(&self, charges: &[f64], d: &[f64], qpat: &[f64], nat: usize) -> f64 {
+            let mut energy = 0.0;
+            for a in 0..nat {
+                let start = self.row_start(a);
+                let row = &self.pairs[start..start + nat - a - 1];
+                let da0 = d[a];
+                let da1 = d[nat + a];
+                let da2 = d[2 * nat + a];
+                for (off, &pair) in row.iter().enumerate() {
+                    let b = a + 1 + off;
+                    let db0 = d[b];
+                    let db1 = d[nat + b];
+                    let db2 = d[2 * nat + b];
+                    let r_da = pair.rx * da0 + pair.ry * da1 + pair.rz * da2;
+                    let r_db = pair.rx * db0 + pair.ry * db1 + pair.rz * db2;
+                    let r2 = pair.rx * pair.rx + pair.ry * pair.ry + pair.rz * pair.rz;
+
+                    energy += pair.sd * (charges[b] * r_da - charges[a] * r_db);
+                    energy +=
+                        pair.q5 * (r2 * (da0 * db0 + da1 * db1 + da2 * db2) - 3.0 * r_da * r_db);
+
+                    let q0 = pair.rx * pair.rx * pair.q5;
+                    let q1 = 2.0 * pair.rx * pair.ry * pair.q5;
+                    let q2 = pair.ry * pair.ry * pair.q5;
+                    let q3 = 2.0 * pair.rx * pair.rz * pair.q5;
+                    let q4 = 2.0 * pair.ry * pair.rz * pair.q5;
+                    let q5 = pair.rz * pair.rz * pair.q5;
+
+                    let qa = qpat[a] * q0
+                        + qpat[nat + a] * q1
+                        + qpat[2 * nat + a] * q2
+                        + qpat[3 * nat + a] * q3
+                        + qpat[4 * nat + a] * q4
+                        + qpat[5 * nat + a] * q5;
+                    let qb = qpat[b] * q0
+                        + qpat[nat + b] * q1
+                        + qpat[2 * nat + b] * q2
+                        + qpat[3 * nat + b] * q3
+                        + qpat[4 * nat + b] * q4
+                        + qpat[5 * nat + b] * q5;
+                    energy += charges[b] * qa + charges[a] * qb;
+                }
+            }
+            energy
+        }
+
+        #[inline(always)]
+        fn compute_contractions_kernel_mapped<FVat, SVdp, SVqp>(
+            &self,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+            nat: usize,
+            mut add_vat: FVat,
+            write_vat: bool,
+            mut vdp: Option<&mut ArrayBase<SVdp, Ix2>>,
+            mut vqp: Option<&mut ArrayBase<SVqp, Ix2>>,
+            alpha_sd: f64,
+            alpha_sd_trans: f64,
+            alpha_dd: f64,
+            alpha_sq: f64,
+            alpha_sq_trans: f64,
+            quadrupole_component_map: &[usize; 6],
+        ) where
+            FVat: FnMut(usize, f64),
+            SVdp: DataMut<Elem = f64>,
+            SVqp: DataMut<Elem = f64>,
+        {
+            let nat = nat.min(self.nat);
+            let do_sd = alpha_sd != 0.0;
+            let do_sd_trans = alpha_sd_trans != 0.0;
+            let do_dd = alpha_dd != 0.0;
+            let do_sq = alpha_sq != 0.0;
+            let do_sq_trans = alpha_sq_trans != 0.0;
+
+            if *quadrupole_component_map == crate::coulomb::multipole::IDENTITY_QPAT_INDEX
+                && dpat.is_standard_layout()
+                && qpat.is_standard_layout()
+                && vdp.as_ref().map_or(true, |out| out.is_standard_layout())
+                && vqp.as_ref().map_or(true, |out| out.is_standard_layout())
+            {
+                if let (Some(d), Some(q)) =
+                    (dpat.as_slice_memory_order(), qpat.as_slice_memory_order())
+                {
+                    let vdp_slice = vdp
+                        .as_deref_mut()
+                        .map(|out| out.as_slice_memory_order_mut().expect("standard vdp slice"));
+                    let vqp_slice = vqp
+                        .as_deref_mut()
+                        .map(|out| out.as_slice_memory_order_mut().expect("standard vqp slice"));
+                    self.compute_contractions_kernel_slices(
+                        charges,
+                        d,
+                        q,
+                        nat,
+                        &mut add_vat,
+                        write_vat,
+                        vdp_slice,
+                        vqp_slice,
+                        alpha_sd,
+                        alpha_sd_trans,
+                        alpha_dd,
+                        alpha_sq,
+                        alpha_sq_trans,
+                        do_sd,
+                        do_sd_trans,
+                        do_dd,
+                        do_sq,
+                        do_sq_trans,
+                    );
+                    return;
+                }
+            }
+
+            for a in 0..nat {
+                let start = self.row_start(a);
+                let row = &self.pairs[start..start + nat - a - 1];
+                for (off, &pair) in row.iter().enumerate() {
+                    let b = a + 1 + off;
+                    let sd_vec = pair.sd_vec();
+                    if let Some(ref mut out_vdp) = vdp {
+                        if do_sd {
+                            let qb = alpha_sd * charges[b];
+                            let qa = alpha_sd * charges[a];
+                            out_vdp[[0, a]] += sd_vec[0] * qb;
+                            out_vdp[[1, a]] += sd_vec[1] * qb;
+                            out_vdp[[2, a]] += sd_vec[2] * qb;
+                            out_vdp[[0, b]] -= sd_vec[0] * qa;
+                            out_vdp[[1, b]] -= sd_vec[1] * qa;
+                            out_vdp[[2, b]] -= sd_vec[2] * qa;
+                        }
+                        if do_dd {
+                            let da = [dpat[[0, a]], dpat[[1, a]], dpat[[2, a]]];
+                            let db = [dpat[[0, b]], dpat[[1, b]], dpat[[2, b]]];
+                            let adb = pair.dd_apply(db);
+                            let ada = pair.dd_apply(da);
+                            out_vdp[[0, a]] += alpha_dd * adb[0];
+                            out_vdp[[1, a]] += alpha_dd * adb[1];
+                            out_vdp[[2, a]] += alpha_dd * adb[2];
+                            out_vdp[[0, b]] += alpha_dd * ada[0];
+                            out_vdp[[1, b]] += alpha_dd * ada[1];
+                            out_vdp[[2, b]] += alpha_dd * ada[2];
+                        }
+                    }
+
+                    if write_vat && do_sd_trans {
+                        let da = [dpat[[0, a]], dpat[[1, a]], dpat[[2, a]]];
+                        let db = [dpat[[0, b]], dpat[[1, b]], dpat[[2, b]]];
+                        add_vat(b, alpha_sd_trans * dot3(sd_vec, da));
+                        add_vat(a, -alpha_sd_trans * dot3(sd_vec, db));
+                    }
+
+                    if do_sq || do_sq_trans {
+                        let qshape = pair.qshape();
+                        if let Some(ref mut out_vqp) = vqp {
+                            if do_sq {
+                                let qb = alpha_sq * charges[b];
+                                let qa = alpha_sq * charges[a];
+                                for (m, qm) in qshape.into_iter().enumerate() {
+                                    let row = quadrupole_component_map[m];
+                                    out_vqp[[row, a]] += qm * qb;
+                                    out_vqp[[row, b]] += qm * qa;
+                                }
+                            }
+                        }
+                        if write_vat && do_sq_trans {
+                            let mut qa = 0.0;
+                            let mut qb = 0.0;
+                            for (m, qm) in qshape.into_iter().enumerate() {
+                                qa += qm * qpat[[m, a]];
+                                qb += qm * qpat[[m, b]];
+                            }
+                            add_vat(b, alpha_sq_trans * qa);
+                            add_vat(a, alpha_sq_trans * qb);
+                        }
+                    }
+                }
+            }
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        #[inline(always)]
+        fn compute_contractions_kernel_slices<FVat>(
+            &self,
+            charges: &[f64],
+            d: &[f64],
+            qpat: &[f64],
+            nat: usize,
+            add_vat: &mut FVat,
+            write_vat: bool,
+            mut vdp: Option<&mut [f64]>,
+            mut vqp: Option<&mut [f64]>,
+            alpha_sd: f64,
+            alpha_sd_trans: f64,
+            alpha_dd: f64,
+            alpha_sq: f64,
+            alpha_sq_trans: f64,
+            do_sd: bool,
+            do_sd_trans: bool,
+            do_dd: bool,
+            do_sq: bool,
+            do_sq_trans: bool,
+        ) where
+            FVat: FnMut(usize, f64),
+        {
+            for a in 0..nat {
+                let start = self.row_start(a);
+                let row = &self.pairs[start..start + nat - a - 1];
+                let da0 = d[a];
+                let da1 = d[nat + a];
+                let da2 = d[2 * nat + a];
+                for (off, &pair) in row.iter().enumerate() {
+                    let b = a + 1 + off;
+                    let rxsd = pair.rx * pair.sd;
+                    let rysd = pair.ry * pair.sd;
+                    let rzsd = pair.rz * pair.sd;
+
+                    if let Some(out) = vdp.as_deref_mut() {
+                        if do_sd {
+                            let qb = alpha_sd * charges[b];
+                            let qa = alpha_sd * charges[a];
+                            out[a] += rxsd * qb;
+                            out[nat + a] += rysd * qb;
+                            out[2 * nat + a] += rzsd * qb;
+                            out[b] -= rxsd * qa;
+                            out[nat + b] -= rysd * qa;
+                            out[2 * nat + b] -= rzsd * qa;
+                        }
+
+                        if do_dd {
+                            let db0 = d[b];
+                            let db1 = d[nat + b];
+                            let db2 = d[2 * nat + b];
+                            let r2 = pair.rx * pair.rx + pair.ry * pair.ry + pair.rz * pair.rz;
+                            let diag = r2 * pair.q5;
+                            let rank_a =
+                                3.0 * pair.q5 * (pair.rx * da0 + pair.ry * da1 + pair.rz * da2);
+                            let rank_b =
+                                3.0 * pair.q5 * (pair.rx * db0 + pair.ry * db1 + pair.rz * db2);
+                            out[a] += alpha_dd * (diag * db0 - rank_b * pair.rx);
+                            out[nat + a] += alpha_dd * (diag * db1 - rank_b * pair.ry);
+                            out[2 * nat + a] += alpha_dd * (diag * db2 - rank_b * pair.rz);
+                            out[b] += alpha_dd * (diag * da0 - rank_a * pair.rx);
+                            out[nat + b] += alpha_dd * (diag * da1 - rank_a * pair.ry);
+                            out[2 * nat + b] += alpha_dd * (diag * da2 - rank_a * pair.rz);
+                        }
+                    }
+
+                    if write_vat && do_sd_trans {
+                        let db0 = d[b];
+                        let db1 = d[nat + b];
+                        let db2 = d[2 * nat + b];
+                        add_vat(b, alpha_sd_trans * (rxsd * da0 + rysd * da1 + rzsd * da2));
+                        add_vat(a, -alpha_sd_trans * (rxsd * db0 + rysd * db1 + rzsd * db2));
+                    }
+
+                    if do_sq || do_sq_trans {
+                        let q0 = pair.rx * pair.rx * pair.q5;
+                        let q1 = 2.0 * pair.rx * pair.ry * pair.q5;
+                        let q2 = pair.ry * pair.ry * pair.q5;
+                        let q3 = 2.0 * pair.rx * pair.rz * pair.q5;
+                        let q4 = 2.0 * pair.ry * pair.rz * pair.q5;
+                        let q5 = pair.rz * pair.rz * pair.q5;
+
+                        if do_sq {
+                            if let Some(out) = vqp.as_deref_mut() {
+                                let qb = alpha_sq * charges[b];
+                                let qa = alpha_sq * charges[a];
+                                out[a] += q0 * qb;
+                                out[nat + a] += q1 * qb;
+                                out[2 * nat + a] += q2 * qb;
+                                out[3 * nat + a] += q3 * qb;
+                                out[4 * nat + a] += q4 * qb;
+                                out[5 * nat + a] += q5 * qb;
+                                out[b] += q0 * qa;
+                                out[nat + b] += q1 * qa;
+                                out[2 * nat + b] += q2 * qa;
+                                out[3 * nat + b] += q3 * qa;
+                                out[4 * nat + b] += q4 * qa;
+                                out[5 * nat + b] += q5 * qa;
+                            }
+                        }
+
+                        if write_vat && do_sq_trans {
+                            let qa = q0 * qpat[a]
+                                + q1 * qpat[nat + a]
+                                + q2 * qpat[2 * nat + a]
+                                + q3 * qpat[3 * nat + a]
+                                + q4 * qpat[4 * nat + a]
+                                + q5 * qpat[5 * nat + a];
+                            let qb = q0 * qpat[b]
+                                + q1 * qpat[nat + b]
+                                + q2 * qpat[2 * nat + b]
+                                + q3 * qpat[3 * nat + b]
+                                + q4 * qpat[4 * nat + b]
+                                + q5 * qpat[5 * nat + b];
+                            add_vat(b, alpha_sq_trans * qa);
+                            add_vat(a, alpha_sq_trans * qb);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[derive(Debug, Clone)]
     struct MultipolePeriodicGeometry {
@@ -116,6 +930,12 @@ mod tblite_impl {
         pub amat_sd: Array3<f64>,
         pub amat_dd: Array4<f64>,
         pub amat_sq: Array3<f64>,
+        /// Optional HLR representation for non-periodic 0D AES pair channels.
+        pub hlr0d: Option<Multipole0dHlrOperator>,
+        /// Optional exact packed pair representation for non-periodic 0D AES.
+        /// Stores one five-scalar record per unordered atom pair instead of
+        /// dense 3 + 9 + 6 scalar channel matrices.
+        pub pair0d: Option<Multipole0dPairOperator>,
         /// Hash of coordination numbers used to build this multipole.
         /// Used to detect when matrices need to be rebuilt.
         pub cn_hash: u64,
@@ -160,6 +980,48 @@ mod tblite_impl {
                 }
             }
             hasher.finish()
+        }
+
+        #[inline(always)]
+        fn use_pair0d_env() -> bool {
+            std::env::var_os("CTB_AES0D_PAIR").is_some()
+        }
+
+        #[inline(always)]
+        fn channel_natoms(&self) -> usize {
+            if let Some(pair0d) = self.pair0d.as_ref() {
+                pair0d.natoms()
+            } else if let Some(hlr0d) = self.hlr0d.as_ref() {
+                hlr0d.nat
+            } else {
+                self.amat_sd.shape()[1]
+            }
+        }
+
+        #[inline(always)]
+        fn set_dense_0d_storage_empty(&mut self) {
+            self.amat_sd = Array3::zeros((3, 0, 0));
+            self.amat_dd = Array4::zeros((3, 0, 3, 0));
+            self.amat_sq = Array3::zeros((6, 0, 0));
+        }
+
+        #[inline(always)]
+        fn ensure_dense_storage(&mut self, nat: usize) {
+            if self.amat_sd.shape() != [3, nat, nat] {
+                self.amat_sd = Array3::zeros((3, nat, nat));
+            } else {
+                self.amat_sd.fill(0.0);
+            }
+            if self.amat_dd.shape() != [3, nat, 3, nat] {
+                self.amat_dd = Array4::zeros((3, nat, 3, nat));
+            } else {
+                self.amat_dd.fill(0.0);
+            }
+            if self.amat_sq.shape() != [6, nat, nat] {
+                self.amat_sq = Array3::zeros((6, nat, nat));
+            } else {
+                self.amat_sq.fill(0.0);
+            }
         }
 
         fn build_periodic_geometry(
@@ -248,12 +1110,54 @@ mod tblite_impl {
                 dmrdcn[iat] = -t2 * GFN2_MP_KEXP * t1 / (1.0 + t1);
             }
 
-            let mut amat_sd = Array3::zeros((3, nat, nat));
-            let mut amat_dd = Array4::zeros((3, nat, 3, nat));
-            let mut amat_sq = Array3::zeros((6, nat, nat));
+            let periodic = is_periodic_3d(structure);
+            let use_pair0d = !periodic && Self::use_pair0d_env();
+            let hlr_options = if !periodic && !use_pair0d {
+                PairHlrOptions::from_env("CTB_AES0D_HLR")
+            } else {
+                None
+            };
+            let use_dense_0d = !periodic && !use_pair0d && hlr_options.is_none();
             let periodic_geometry = Self::build_periodic_geometry(structure)?;
 
-            if is_periodic_3d(structure) {
+            let mut amat_sd = if periodic || use_dense_0d {
+                Array3::zeros((3, nat, nat))
+            } else {
+                Array3::zeros((3, 0, 0))
+            };
+            let mut amat_dd = if periodic || use_dense_0d {
+                Array4::zeros((3, nat, 3, nat))
+            } else {
+                Array4::zeros((3, 0, 3, 0))
+            };
+            let mut amat_sq = if periodic || use_dense_0d {
+                Array3::zeros((6, nat, nat))
+            } else {
+                Array3::zeros((6, 0, 0))
+            };
+
+            let pair0d = if use_pair0d {
+                Some(Multipole0dPairOperator::from_structure(
+                    structure,
+                    &mrad,
+                    GFN2_MP_DMP3,
+                    GFN2_MP_DMP5,
+                ))
+            } else {
+                None
+            };
+
+            let hlr0d = hlr_options.map(|options| {
+                Multipole0dHlrOperator::from_structure(
+                    structure,
+                    &mrad,
+                    GFN2_MP_DMP3,
+                    GFN2_MP_DMP5,
+                    options,
+                )
+            });
+
+            if periodic {
                 build_multipole_matrix_3d(
                     structure,
                     &mrad,
@@ -264,7 +1168,7 @@ mod tblite_impl {
                     &mut amat_dd,
                     &mut amat_sq,
                 )?;
-            } else {
+            } else if pair0d.is_none() && hlr0d.is_none() {
                 build_multipole_matrix_0d(
                     structure,
                     &mrad,
@@ -308,7 +1212,7 @@ mod tblite_impl {
                     "DBG_MPMAT_NORMS {:.12} {:.12} {:.12}",
                     sd_norm, dd_norm, sq_norm
                 );
-                if structure.natoms > 0 {
+                if amat_sd.shape()[1] > 0 {
                     eprintln!(
                         "DBG_MPMAT_A11_SD {:.12} {:.12} {:.12}",
                         amat_sd[[0, 0, 0]],
@@ -324,6 +1228,19 @@ mod tblite_impl {
                         amat_sq[[4, 0, 0]],
                         amat_sq[[5, 0, 0]]
                     );
+                } else if let Some(pair0d) = pair0d.as_ref() {
+                    eprintln!(
+                        "DBG_MPMAT_PAIR0D nat={} payload_bytes={} storage_entries={}",
+                        pair0d.natoms(),
+                        pair0d.payload_bytes(),
+                        pair0d.storage_entries()
+                    );
+                } else if let Some(hlr0d) = hlr0d.as_ref() {
+                    eprintln!(
+                        "DBG_MPMAT_HLR0D nat={} storage_entries={}",
+                        hlr0d.nat,
+                        hlr0d.storage_entries()
+                    );
                 }
                 eprintln!("DBG_MPMAT_BUILT cn_hash={}", cn_hash);
             }
@@ -336,6 +1253,8 @@ mod tblite_impl {
                 amat_sd,
                 amat_dd,
                 amat_sq,
+                hlr0d,
+                pair0d,
                 cn_hash,
                 periodic_geometry: RefCell::new(periodic_geometry),
             })
@@ -372,12 +1291,16 @@ mod tblite_impl {
                 self.dmrdcn[iat] = -t2 * GFN2_MP_KEXP * t1 / (1.0 + t1);
             }
 
-            // Clear matrices in place (preserve allocations)
-            self.amat_sd.fill(0.0);
-            self.amat_dd.fill(0.0);
-            self.amat_sq.fill(0.0);
+            let periodic = is_periodic_3d(structure);
+            let use_pair0d = !periodic && (self.pair0d.is_some() || Self::use_pair0d_env());
+            let use_hlr0d = !periodic
+                && !use_pair0d
+                && (self.hlr0d.is_some() || std::env::var_os("CTB_AES0D_HLR").is_some());
 
-            if is_periodic_3d(structure) {
+            if periodic {
+                self.pair0d = None;
+                self.hlr0d = None;
+                self.ensure_dense_storage(nat);
                 let signature = Self::structure_signature(structure);
                 let rebuild = self
                     .periodic_geometry
@@ -389,12 +1312,6 @@ mod tblite_impl {
                     *self.periodic_geometry.borrow_mut() =
                         Self::build_periodic_geometry(structure)?;
                 }
-            } else {
-                self.periodic_geometry.borrow_mut().take();
-            }
-
-            // Rebuild matrices
-            if is_periodic_3d(structure) {
                 build_multipole_matrix_3d(
                     structure,
                     &self.mrad,
@@ -406,15 +1323,42 @@ mod tblite_impl {
                     &mut self.amat_sq,
                 )?;
             } else {
-                build_multipole_matrix_0d(
-                    structure,
-                    &self.mrad,
-                    GFN2_MP_DMP3,
-                    GFN2_MP_DMP5,
-                    &mut self.amat_sd,
-                    &mut self.amat_dd,
-                    &mut self.amat_sq,
-                );
+                self.periodic_geometry.borrow_mut().take();
+                if use_pair0d {
+                    self.hlr0d = None;
+                    self.set_dense_0d_storage_empty();
+                    self.pair0d = Some(Multipole0dPairOperator::from_structure(
+                        structure,
+                        &self.mrad,
+                        GFN2_MP_DMP3,
+                        GFN2_MP_DMP5,
+                    ));
+                } else if use_hlr0d {
+                    self.pair0d = None;
+                    self.set_dense_0d_storage_empty();
+                    let options = PairHlrOptions::from_env("CTB_AES0D_HLR")
+                        .unwrap_or_else(PairHlrOptions::default);
+                    self.hlr0d = Some(Multipole0dHlrOperator::from_structure(
+                        structure,
+                        &self.mrad,
+                        GFN2_MP_DMP3,
+                        GFN2_MP_DMP5,
+                        options,
+                    ));
+                } else {
+                    self.pair0d = None;
+                    self.hlr0d = None;
+                    self.ensure_dense_storage(nat);
+                    build_multipole_matrix_0d(
+                        structure,
+                        &self.mrad,
+                        GFN2_MP_DMP3,
+                        GFN2_MP_DMP5,
+                        &mut self.amat_sd,
+                        &mut self.amat_dd,
+                        &mut self.amat_sq,
+                    );
+                }
             }
 
             self.cn_hash = new_hash;
@@ -465,9 +1409,15 @@ mod tblite_impl {
                 .len()
                 .min(dpat.ncols())
                 .min(qpat.ncols())
-                .min(self.amat_sd.shape()[1]);
+                .min(self.channel_natoms());
             if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
                 return 0.0;
+            }
+            if let Some(pair0d) = self.pair0d.as_ref() {
+                return pair0d.energy_aes(charges, dpat, qpat);
+            }
+            if let Some(hlr0d) = self.hlr0d.as_ref() {
+                return hlr0d.energy_aes(charges, dpat, qpat);
             }
 
             // Note: This function uses the original implementation rather than the
@@ -562,7 +1512,7 @@ mod tblite_impl {
                 .len()
                 .min(dpat.ncols())
                 .min(qpat.ncols())
-                .min(self.amat_sd.shape()[1]);
+                .min(self.channel_natoms());
             if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
                 return 0.0;
             }
@@ -630,7 +1580,7 @@ mod tblite_impl {
                 .min(qpat.ncols())
                 .min(vdp.ncols())
                 .min(vqp.ncols())
-                .min(self.amat_sd.shape()[1]);
+                .min(self.channel_natoms());
             if nat == 0
                 || dpat.nrows() < 3
                 || qpat.nrows() < 6
@@ -1220,6 +2170,46 @@ mod tblite_impl {
             let do_sq = alpha_sq != 0.0;
             let do_sq_trans = alpha_sq_trans != 0.0;
 
+            if let Some(pair0d) = self.pair0d.as_ref() {
+                pair0d.compute_contractions_kernel_mapped(
+                    charges,
+                    dpat,
+                    qpat,
+                    nat,
+                    add_vat,
+                    write_vat,
+                    vdp,
+                    vqp,
+                    alpha_sd,
+                    alpha_sd_trans,
+                    alpha_dd,
+                    alpha_sq,
+                    alpha_sq_trans,
+                    quadrupole_component_map,
+                );
+                return;
+            }
+
+            if let Some(hlr0d) = self.hlr0d.as_ref() {
+                hlr0d.compute_contractions_kernel_mapped(
+                    charges,
+                    dpat,
+                    qpat,
+                    nat,
+                    add_vat,
+                    write_vat,
+                    vdp,
+                    vqp,
+                    alpha_sd,
+                    alpha_sd_trans,
+                    alpha_dd,
+                    alpha_sq,
+                    alpha_sq_trans,
+                    quadrupole_component_map,
+                );
+                return;
+            }
+
             if let Some(ref mut out_vdp) = vdp {
                 if do_sd || do_dd {
                     for jat in 0..nat {
@@ -1325,7 +2315,7 @@ mod tblite_impl {
                 .min(potential.vat.nrows())
                 .min(potential.vdp.shape()[1])
                 .min(potential.vqp.shape()[1])
-                .min(self.amat_sd.shape()[1]);
+                .min(self.channel_natoms());
             if nat == 0
                 || dpat.nrows() < 3
                 || qpat.nrows() < 6
@@ -1394,7 +2384,7 @@ mod tblite_impl {
             alpha_sq: f64,
             alpha_sq_trans: f64,
         ) -> Option<(f64, f64, f64)> {
-            let nat = charges.len().min(self.amat_sd.shape()[1]);
+            let nat = charges.len().min(self.channel_natoms());
             if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
                 return Some((0.0, 0.0, 0.0));
             }
@@ -2342,9 +3332,715 @@ mod tblite_impl {
                 amat_sd: Array3::zeros((3, nat, nat)),
                 amat_dd: Array4::zeros((3, nat, 3, nat)),
                 amat_sq: Array3::zeros((6, nat, nat)),
+                hlr0d: None,
+                pair0d: None,
                 cn_hash: 0,
                 periodic_geometry: std::cell::RefCell::new(None),
             }
+        }
+
+        fn real_fixture_structure(path: &str) -> Structure {
+            let text = std::fs::read_to_string(path)
+                .or_else(|_| std::fs::read_to_string(format!("../../{path}")))
+                .or_else(|_| std::fs::read_to_string(format!("../{path}")))
+                .expect("read xyz fixture");
+            let mut lines = text.lines();
+            let nat: usize = lines
+                .next()
+                .expect("xyz atom count")
+                .trim()
+                .parse()
+                .expect("xyz nat");
+            let _comment = lines.next();
+            let mut elements = Vec::with_capacity(nat);
+            let mut positions = Vec::with_capacity(nat);
+            for line in lines.take(nat) {
+                let mut fields = line.split_whitespace();
+                let sym = fields.next().expect("element symbol");
+                let x: f64 = fields.next().expect("x").parse().expect("x parse");
+                let y: f64 = fields.next().expect("y").parse().expect("y parse");
+                let z: f64 = fields.next().expect("z").parse().expect("z parse");
+                let element = match sym {
+                    "H" => Element::Hydrogen,
+                    "C" => Element::Carbon,
+                    "N" => Element::Nitrogen,
+                    "O" => Element::Oxygen,
+                    "F" => Element::Fluorine,
+                    "P" => Element::Phosphorus,
+                    "S" => Element::Sulfur,
+                    "Cl" => Element::Chlorine,
+                    "Br" => Element::Bromine,
+                    "I" => Element::Iodine,
+                    _ => panic!("unsupported fixture element symbol: {sym}"),
+                };
+                elements.push(element);
+                positions.push(Point3::new(x, y, z));
+            }
+            Structure::new(elements, positions).unwrap()
+        }
+
+        fn replicate_real_fixture(
+            base: &Structure,
+            nx: usize,
+            ny: usize,
+            nz: usize,
+            spacing: f64,
+        ) -> Structure {
+            let mut elements = Vec::with_capacity(base.natoms * nx * ny * nz);
+            let mut positions = Vec::with_capacity(base.natoms * nx * ny * nz);
+            for ix in 0..nx {
+                for iy in 0..ny {
+                    for iz in 0..nz {
+                        let shift = [
+                            spacing * ix as f64,
+                            spacing * iy as f64,
+                            spacing * iz as f64,
+                        ];
+                        for (elem, pos) in base.elements.iter().zip(base.positions.iter()) {
+                            elements.push(*elem);
+                            positions.push(Point3::new(
+                                pos.x + shift[0],
+                                pos.y + shift[1],
+                                pos.z + shift[2],
+                            ));
+                        }
+                    }
+                }
+            }
+            Structure::new(elements, positions).unwrap()
+        }
+
+        fn fill_real_multipoles(nat: usize) -> (Vec<f64>, Array2<f64>, Array2<f64>) {
+            let charges: Vec<f64> = (0..nat).map(|i| 0.05 * ((i as f64) * 0.37).sin()).collect();
+            let mut dpat = Array2::zeros((3, nat));
+            let mut qpat = Array2::zeros((6, nat));
+            for i in 0..nat {
+                for k in 0..3 {
+                    dpat[[k, i]] = 0.03 * ((i + 7 * k) as f64 * 0.19).cos();
+                }
+                for m in 0..6 {
+                    qpat[[m, i]] = 0.02 * ((i + 11 * m) as f64 * 0.13).sin();
+                }
+            }
+            (charges, dpat, qpat)
+        }
+
+        #[test]
+        #[ignore]
+        fn experiment_aes0d_pair_real_fixtures() {
+            use std::time::Instant;
+
+            let water = real_fixture_structure("bench_data/water.xyz");
+            let ethanol = real_fixture_structure("bench_data/ethanol.xyz");
+            let caffeine = real_fixture_structure("bench_data/caffeine.xyz");
+            let cases = vec![
+                ("water", water),
+                ("ethanol", ethanol),
+                ("caffeine", caffeine.clone()),
+                (
+                    "caffeine_2x2x2",
+                    replicate_real_fixture(&caffeine, 2, 2, 2, 12.0),
+                ),
+                (
+                    "caffeine_3x3x2",
+                    replicate_real_fixture(&caffeine, 3, 3, 2, 12.0),
+                ),
+            ];
+
+            for (name, structure) in cases {
+                unsafe {
+                    std::env::remove_var("CTB_AES0D_PAIR");
+                    std::env::remove_var("CTB_AES0D_HLR");
+                }
+                let build_dense_start = Instant::now();
+                let mut dense = Multipole::from_gfn2(&structure, None).unwrap();
+                dense.hlr0d = None;
+                dense.pair0d = None;
+                let build_dense_ms = build_dense_start.elapsed().as_secs_f64() * 1.0e3;
+
+                let mut pair = dense.clone();
+                let build_pair_start = Instant::now();
+                pair.set_dense_0d_storage_empty();
+                pair.hlr0d = None;
+                pair.pair0d = Some(Multipole0dPairOperator::from_structure(
+                    &structure,
+                    &pair.mrad,
+                    GFN2_MP_DMP3,
+                    GFN2_MP_DMP5,
+                ));
+                let build_pair_ms = build_pair_start.elapsed().as_secs_f64() * 1.0e3;
+
+                let nat = structure.natoms;
+                let (charges, dpat, qpat) = fill_real_multipoles(nat);
+                let mut vat_dense = vec![0.0; nat];
+                let mut vdp_dense = Array2::zeros((3, nat));
+                let mut vqp_dense = Array2::zeros((6, nat));
+                let mut vat_pair = vec![0.0; nat];
+                let mut vdp_pair = Array2::zeros((3, nat));
+                let mut vqp_pair = Array2::zeros((6, nat));
+
+                dense.compute_contractions_kernel_mapped(
+                    &charges,
+                    &dpat,
+                    &qpat,
+                    nat,
+                    |iat, delta| vat_dense[iat] += delta,
+                    true,
+                    Some(&mut vdp_dense),
+                    Some(&mut vqp_dense),
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+                );
+                pair.compute_contractions_kernel_mapped(
+                    &charges,
+                    &dpat,
+                    &qpat,
+                    nat,
+                    |iat, delta| vat_pair[iat] += delta,
+                    true,
+                    Some(&mut vdp_pair),
+                    Some(&mut vqp_pair),
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+                );
+                let max_vat = vat_dense
+                    .iter()
+                    .zip(vat_pair.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0_f64, f64::max);
+                let max_vdp = vdp_dense
+                    .iter()
+                    .zip(vdp_pair.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0_f64, f64::max);
+                let max_vqp = vqp_dense
+                    .iter()
+                    .zip(vqp_pair.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0_f64, f64::max);
+                let max_diff = max_vat.max(max_vdp).max(max_vqp);
+
+                let reps = if nat <= 32 {
+                    200
+                } else if nat <= 256 {
+                    10
+                } else {
+                    2
+                };
+                let dense_start = Instant::now();
+                for _ in 0..reps {
+                    vat_dense.fill(0.0);
+                    vdp_dense.fill(0.0);
+                    vqp_dense.fill(0.0);
+                    dense.compute_contractions_kernel_mapped(
+                        &charges,
+                        &dpat,
+                        &qpat,
+                        nat,
+                        |iat, delta| vat_dense[iat] += delta,
+                        true,
+                        Some(&mut vdp_dense),
+                        Some(&mut vqp_dense),
+                        1.0,
+                        1.0,
+                        1.0,
+                        1.0,
+                        1.0,
+                        &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+                    );
+                }
+                let dense_apply_ms = dense_start.elapsed().as_secs_f64() * 1.0e3 / reps as f64;
+
+                let pair_start = Instant::now();
+                for _ in 0..reps {
+                    vat_pair.fill(0.0);
+                    vdp_pair.fill(0.0);
+                    vqp_pair.fill(0.0);
+                    pair.compute_contractions_kernel_mapped(
+                        &charges,
+                        &dpat,
+                        &qpat,
+                        nat,
+                        |iat, delta| vat_pair[iat] += delta,
+                        true,
+                        Some(&mut vdp_pair),
+                        Some(&mut vqp_pair),
+                        1.0,
+                        1.0,
+                        1.0,
+                        1.0,
+                        1.0,
+                        &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+                    );
+                }
+                let pair_apply_ms = pair_start.elapsed().as_secs_f64() * 1.0e3 / reps as f64;
+                let dense_entries = 18 * nat * nat;
+                let pair_entries = pair
+                    .pair0d
+                    .as_ref()
+                    .map(|op| op.storage_entries())
+                    .unwrap_or(0);
+
+                eprintln!(
+                    "REAL_AES0D_PAIR name={name} nat={nat} reps={reps} dense_build_ms={build_dense_ms:.3} pair_build_ms={build_pair_ms:.3} dense_entries={dense_entries} pair_entries={pair_entries} dense_apply_ms={dense_apply_ms:.6} pair_apply_ms={pair_apply_ms:.6} speedup={:.3} entry_ratio={:.3} max_diff={:.3e}",
+                    dense_apply_ms / pair_apply_ms,
+                    dense_entries as f64 / pair_entries.max(1) as f64,
+                    max_diff,
+                );
+                assert!(
+                    max_diff <= 1.0e-13,
+                    "AES0D pair parity failed for {name}: {max_diff:e}"
+                );
+            }
+        }
+
+        #[test]
+        #[ignore]
+        fn experiment_aes0d_hlr_real_fixtures() {
+            use std::time::Instant;
+
+            let water = real_fixture_structure("bench_data/water.xyz");
+            let ethanol = real_fixture_structure("bench_data/ethanol.xyz");
+            let caffeine = real_fixture_structure("bench_data/caffeine.xyz");
+            let cases = vec![
+                ("water", water),
+                ("ethanol", ethanol),
+                ("caffeine", caffeine.clone()),
+                (
+                    "caffeine_2x2x2",
+                    replicate_real_fixture(&caffeine, 2, 2, 2, 12.0),
+                ),
+                (
+                    "caffeine_3x3x2",
+                    replicate_real_fixture(&caffeine, 3, 3, 2, 12.0),
+                ),
+            ];
+
+            for (name, structure) in cases {
+                let build_dense_start = Instant::now();
+                let mut dense = Multipole::from_gfn2(&structure, None).unwrap();
+                dense.hlr0d = None;
+                let build_dense_ms = build_dense_start.elapsed().as_secs_f64() * 1.0e3;
+                let mut hlr = dense.clone();
+                let options = PairHlrOptions {
+                    leaf_size: 64,
+                    eta: 1.5,
+                    max_rank: 32,
+                    rel_tol: 1.0e-12,
+                    abs_tol: 1.0e-14,
+                    min_compress_entries: 512,
+                    min_compression_ratio: 0.90,
+                };
+                let build_hlr_start = Instant::now();
+                hlr.hlr0d = Some(Multipole0dHlrOperator::from_structure(
+                    &structure,
+                    &hlr.mrad,
+                    GFN2_MP_DMP3,
+                    GFN2_MP_DMP5,
+                    options,
+                ));
+                let build_hlr_ms = build_hlr_start.elapsed().as_secs_f64() * 1.0e3;
+
+                let nat = structure.natoms;
+                let (charges, dpat, qpat) = fill_real_multipoles(nat);
+                let mut vat_dense = vec![0.0; nat];
+                let mut vdp_dense = Array2::zeros((3, nat));
+                let mut vqp_dense = Array2::zeros((6, nat));
+                let mut vat_hlr = vec![0.0; nat];
+                let mut vdp_hlr = Array2::zeros((3, nat));
+                let mut vqp_hlr = Array2::zeros((6, nat));
+
+                dense.compute_contractions_kernel_mapped(
+                    &charges,
+                    &dpat,
+                    &qpat,
+                    nat,
+                    |iat, delta| vat_dense[iat] += delta,
+                    true,
+                    Some(&mut vdp_dense),
+                    Some(&mut vqp_dense),
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+                );
+                hlr.compute_contractions_kernel_mapped(
+                    &charges,
+                    &dpat,
+                    &qpat,
+                    nat,
+                    |iat, delta| vat_hlr[iat] += delta,
+                    true,
+                    Some(&mut vdp_hlr),
+                    Some(&mut vqp_hlr),
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+                );
+                let max_vat = vat_dense
+                    .iter()
+                    .zip(vat_hlr.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0_f64, f64::max);
+                let max_vdp = vdp_dense
+                    .iter()
+                    .zip(vdp_hlr.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0_f64, f64::max);
+                let max_vqp = vqp_dense
+                    .iter()
+                    .zip(vqp_hlr.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0_f64, f64::max);
+                let max_diff = max_vat.max(max_vdp).max(max_vqp);
+
+                let reps = if nat <= 32 {
+                    500
+                } else if nat <= 256 {
+                    30
+                } else {
+                    5
+                };
+                let dense_start = Instant::now();
+                for _ in 0..reps {
+                    vat_dense.fill(0.0);
+                    vdp_dense.fill(0.0);
+                    vqp_dense.fill(0.0);
+                    dense.compute_contractions_kernel_mapped(
+                        &charges,
+                        &dpat,
+                        &qpat,
+                        nat,
+                        |iat, delta| vat_dense[iat] += delta,
+                        true,
+                        Some(&mut vdp_dense),
+                        Some(&mut vqp_dense),
+                        1.0,
+                        1.0,
+                        1.0,
+                        1.0,
+                        1.0,
+                        &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+                    );
+                }
+                let dense_apply_ms = dense_start.elapsed().as_secs_f64() * 1.0e3;
+
+                let hlr_start = Instant::now();
+                for _ in 0..reps {
+                    vat_hlr.fill(0.0);
+                    vdp_hlr.fill(0.0);
+                    vqp_hlr.fill(0.0);
+                    hlr.compute_contractions_kernel_mapped(
+                        &charges,
+                        &dpat,
+                        &qpat,
+                        nat,
+                        |iat, delta| vat_hlr[iat] += delta,
+                        true,
+                        Some(&mut vdp_hlr),
+                        Some(&mut vqp_hlr),
+                        1.0,
+                        1.0,
+                        1.0,
+                        1.0,
+                        1.0,
+                        &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+                    );
+                }
+                let hlr_apply_ms = hlr_start.elapsed().as_secs_f64() * 1.0e3;
+                let hlr_entries = hlr
+                    .hlr0d
+                    .as_ref()
+                    .map(|op| op.storage_entries())
+                    .unwrap_or(0);
+                let dense_entries = 18 * nat * nat;
+
+                eprintln!(
+                    "REAL_AES0D_HLR name={name} nat={nat} reps={reps} dense_build_ms={build_dense_ms:.3} hlr_build_ms={build_hlr_ms:.3} dense_entries={dense_entries} hlr_stored={hlr_entries} dense_apply_ms={dense_apply_ms:.3} hlr_apply_ms={hlr_apply_ms:.3} speedup={:.3} max_diff={:.3e}",
+                    dense_apply_ms / hlr_apply_ms,
+                    max_diff,
+                );
+                assert!(
+                    max_diff <= 1.0e-9,
+                    "AES0D HLR parity failed for {name}: {max_diff:e}"
+                );
+            }
+        }
+
+        #[test]
+        fn test_multipole_0d_hlr_contractions_match_dense() {
+            let nat = 40;
+            let elements = (0..nat).map(|_| Element::Carbon).collect::<Vec<_>>();
+            let positions = (0..nat)
+                .map(|i| {
+                    let x = (i % 10) as f64 * 1.7;
+                    let y = (i / 10) as f64 * 1.3;
+                    let z = ((i * 7) % 9) as f64 * 0.2;
+                    Point3::new(x, y, z)
+                })
+                .collect::<Vec<_>>();
+            let structure = Structure::new(elements, positions).unwrap();
+            let mut dense = Multipole::from_gfn2(&structure, None).unwrap();
+            dense.hlr0d = None;
+            let mut hlr = dense.clone();
+            let options = PairHlrOptions {
+                leaf_size: 8,
+                eta: 1.5,
+                max_rank: 16,
+                rel_tol: 1.0e-12,
+                abs_tol: 1.0e-14,
+                min_compress_entries: 1,
+                min_compression_ratio: 1.0,
+            };
+            hlr.hlr0d = Some(Multipole0dHlrOperator::from_structure(
+                &structure,
+                &hlr.mrad,
+                GFN2_MP_DMP3,
+                GFN2_MP_DMP5,
+                options,
+            ));
+
+            let charges: Vec<f64> = (0..nat).map(|i| ((i as f64) * 0.17).sin()).collect();
+            let mut dpat = Array2::zeros((3, nat));
+            let mut qpat = Array2::zeros((6, nat));
+            for i in 0..nat {
+                for k in 0..3 {
+                    dpat[[k, i]] = ((i + 3 * k) as f64 * 0.11).cos();
+                }
+                for m in 0..6 {
+                    qpat[[m, i]] = ((i + 5 * m) as f64 * 0.07).sin();
+                }
+            }
+
+            let mut vat_dense = vec![0.0; nat];
+            let mut vdp_dense = Array2::zeros((3, nat));
+            let mut vqp_dense = Array2::zeros((6, nat));
+            dense.compute_contractions_kernel_mapped(
+                &charges,
+                &dpat,
+                &qpat,
+                nat,
+                |iat, delta| vat_dense[iat] += delta,
+                true,
+                Some(&mut vdp_dense),
+                Some(&mut vqp_dense),
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+            );
+
+            let mut vat_hlr = vec![0.0; nat];
+            let mut vdp_hlr = Array2::zeros((3, nat));
+            let mut vqp_hlr = Array2::zeros((6, nat));
+            hlr.compute_contractions_kernel_mapped(
+                &charges,
+                &dpat,
+                &qpat,
+                nat,
+                |iat, delta| vat_hlr[iat] += delta,
+                true,
+                Some(&mut vdp_hlr),
+                Some(&mut vqp_hlr),
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+            );
+
+            let max_vat = vat_dense
+                .iter()
+                .zip(&vat_hlr)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
+            let max_vdp = vdp_dense
+                .iter()
+                .zip(vdp_hlr.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
+            let max_vqp = vqp_dense
+                .iter()
+                .zip(vqp_hlr.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
+            assert!(max_vat < 1.0e-9, "max_vat={:e}", max_vat);
+            assert!(max_vdp < 1.0e-9, "max_vdp={:e}", max_vdp);
+            assert!(max_vqp < 1.0e-9, "max_vqp={:e}", max_vqp);
+
+            let e_dense = dense.energy_aes(&charges, &dpat, &qpat);
+            let e_hlr = hlr.energy_aes(&charges, &dpat, &qpat);
+            let e_diff = (e_dense - e_hlr).abs();
+            assert!(e_diff < 1.0e-9, "e_diff={:e}", e_diff);
+        }
+
+        #[test]
+        fn test_multipole_0d_pair_operator_matches_dense() {
+            unsafe {
+                std::env::remove_var("CTB_AES0D_PAIR");
+                std::env::remove_var("CTB_AES0D_HLR");
+            }
+            let nat = 36;
+            let elements = (0..nat)
+                .map(|i| match i % 4 {
+                    0 => Element::Carbon,
+                    1 => Element::Nitrogen,
+                    2 => Element::Oxygen,
+                    _ => Element::Hydrogen,
+                })
+                .collect::<Vec<_>>();
+            let positions = (0..nat)
+                .map(|i| {
+                    let x = (i % 9) as f64 * 1.41 + 0.07 * ((i * 3) as f64).sin();
+                    let y = (i / 9) as f64 * 1.27 + 0.05 * ((i * 5) as f64).cos();
+                    let z = ((i * 7) % 11) as f64 * 0.31 + 0.03 * ((i * 2) as f64).sin();
+                    Point3::new(x, y, z)
+                })
+                .collect::<Vec<_>>();
+            let structure = Structure::new(elements, positions).unwrap();
+            let mut dense = Multipole::from_gfn2(&structure, None).unwrap();
+            dense.hlr0d = None;
+            dense.pair0d = None;
+
+            let mut pair = dense.clone();
+            pair.set_dense_0d_storage_empty();
+            pair.hlr0d = None;
+            pair.pair0d = Some(Multipole0dPairOperator::from_structure(
+                &structure,
+                &pair.mrad,
+                GFN2_MP_DMP3,
+                GFN2_MP_DMP5,
+            ));
+
+            let charges: Vec<f64> = (0..nat).map(|i| ((i as f64) * 0.17).sin() * 0.1).collect();
+            let mut dpat = Array2::zeros((3, nat));
+            let mut qpat = Array2::zeros((6, nat));
+            for i in 0..nat {
+                for k in 0..3 {
+                    dpat[[k, i]] = ((i + 3 * k) as f64 * 0.11).cos() * 0.03;
+                }
+                for m in 0..6 {
+                    qpat[[m, i]] = ((i + 5 * m) as f64 * 0.07).sin() * 0.02;
+                }
+            }
+
+            let mut vat_dense = vec![0.0; nat];
+            let mut vdp_dense = Array2::zeros((3, nat));
+            let mut vqp_dense = Array2::zeros((6, nat));
+            dense.compute_contractions_kernel_mapped(
+                &charges,
+                &dpat,
+                &qpat,
+                nat,
+                |iat, delta| vat_dense[iat] += delta,
+                true,
+                Some(&mut vdp_dense),
+                Some(&mut vqp_dense),
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+            );
+
+            let mut vat_pair = vec![0.0; nat];
+            let mut vdp_pair = Array2::zeros((3, nat));
+            let mut vqp_pair = Array2::zeros((6, nat));
+            pair.compute_contractions_kernel_mapped(
+                &charges,
+                &dpat,
+                &qpat,
+                nat,
+                |iat, delta| vat_pair[iat] += delta,
+                true,
+                Some(&mut vdp_pair),
+                Some(&mut vqp_pair),
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
+            );
+
+            let max_vat = vat_dense
+                .iter()
+                .zip(&vat_pair)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
+            let max_vdp = vdp_dense
+                .iter()
+                .zip(vdp_pair.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
+            let max_vqp = vqp_dense
+                .iter()
+                .zip(vqp_pair.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
+            let e_dense = dense.energy_aes(&charges, &dpat, &qpat);
+            let e_pair = pair.energy_aes(&charges, &dpat, &qpat);
+            assert!(max_vat < 1.0e-14, "max_vat={:e}", max_vat);
+            assert!(max_vdp < 1.0e-14, "max_vdp={:e}", max_vdp);
+            assert!(max_vqp < 1.0e-14, "max_vqp={:e}", max_vqp);
+            assert!(
+                (e_dense - e_pair).abs() < 1.0e-14,
+                "energy diff={:e}",
+                e_dense - e_pair
+            );
+            let op = pair.pair0d.as_ref().unwrap();
+            assert_eq!(op.natoms(), nat);
+            assert!(op.storage_entries() < op.dense_equivalent_entries());
+        }
+
+        #[test]
+        fn test_multipole_from_gfn2_pair_env_omits_dense_0d_matrices() {
+            unsafe {
+                std::env::set_var("CTB_AES0D_PAIR", "1");
+                std::env::remove_var("CTB_AES0D_HLR");
+            }
+            let structure = Structure::new(
+                vec![
+                    Element::Carbon,
+                    Element::Oxygen,
+                    Element::Hydrogen,
+                    Element::Hydrogen,
+                ],
+                vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(1.2, 0.0, 0.0),
+                    Point3::new(-0.5, 0.8, 0.1),
+                    Point3::new(-0.4, -0.7, 0.2),
+                ],
+            )
+            .unwrap();
+            let model = Multipole::from_gfn2(&structure, None).unwrap();
+            unsafe {
+                std::env::remove_var("CTB_AES0D_PAIR");
+            }
+            assert!(model.pair0d.is_some());
+            assert!(model.hlr0d.is_none());
+            assert_eq!(model.amat_sd.shape(), &[3, 0, 0]);
+            assert_eq!(model.amat_dd.shape(), &[3, 0, 3, 0]);
+            assert_eq!(model.amat_sq.shape(), &[6, 0, 0]);
+            assert_eq!(model.channel_natoms(), structure.natoms);
         }
 
         #[test]

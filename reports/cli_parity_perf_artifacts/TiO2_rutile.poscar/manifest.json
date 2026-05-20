@@ -22,11 +22,11 @@
         "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.0.txt",
         "-s"
       ],
-      "elapsed_s": 0.17196187499939697,
+      "elapsed_s": 0.1761470420024125,
       "gradient": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.0.txt",
       "json": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.0.json",
       "log": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.0.log",
-      "max_rss_mib": 9.65625,
+      "max_rss_mib": 9.640625,
       "rep": 0,
       "returncode": 0
     }
@@ -34,12 +34,12 @@
   "input": "tests/parity_systems/TiO2_rutile.poscar",
   "label": "TiO2_rutile.poscar",
   "performance": {
-    "fortran_rss_mib_median": 9.65625,
-    "fortran_time_s_median": 0.17196187499939697,
-    "rss_ratio_rust_over_fortran": 1.4822006472491909,
-    "rust_rss_mib_median": 14.3125,
-    "rust_time_s_median": 0.21162441700289492,
-    "time_ratio_rust_over_fortran": 1.2306472990227457
+    "fortran_rss_mib_median": 9.640625,
+    "fortran_time_s_median": 0.1761470420024125,
+    "rss_ratio_rust_over_fortran": 1.5024311183144246,
+    "rust_rss_mib_median": 14.484375,
+    "rust_time_s_median": 0.19608666600834113,
+    "time_ratio_rust_over_fortran": 1.113198744521952
   },
   "repeats": 1,
   "rust_extra_args": [],
@@ -59,11 +59,11 @@
         "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.0.txt",
         "-s"
       ],
-      "elapsed_s": 0.21162441700289492,
+      "elapsed_s": 0.19608666600834113,
       "gradient": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.0.txt",
       "json": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.0.json",
       "log": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.0.log",
-      "max_rss_mib": 14.3125,
+      "max_rss_mib": 14.484375,
       "rep": 0,
       "returncode": 0
     }

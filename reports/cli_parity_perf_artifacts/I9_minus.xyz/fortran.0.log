@@ -62,16 +62,16 @@ xTB calculator
      51     -34.75335586537  -1.2419079E-09   7.4763192E-06
 ------------------------------------------------------------
 
- total:                                   0.033 sec
+ total:                                   0.034 sec
 [Info] Tight-binding results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/I9_minus.xyz/fortran.0.txt'
 [Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/I9_minus.xyz/fortran.0.json'
 
         0.03 real         0.03 user         0.00 sys
-            10665984  maximum resident set size
+            10747904  maximum resident set size
                    0  average shared memory size
                    0  average unshared data size
                    0  average unshared stack size
-                 853  page reclaims
+                 858  page reclaims
                   12  page faults
                    0  swaps
                    0  block input operations
@@ -79,8 +79,8 @@ xTB calculator
                    0  messages sent
                    0  messages received
                    0  signals received
-                   2  voluntary context switches
+                   4  voluntary context switches
                    6  involuntary context switches
-           671718758  instructions retired
-           142277470  cycles elapsed
-             4358528  peak memory footprint
+           671668997  instructions retired
+           143213505  cycles elapsed
+             4424040  peak memory footprint

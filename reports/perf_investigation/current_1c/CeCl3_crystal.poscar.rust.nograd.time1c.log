@@ -1,10 +1,9 @@
-$ /usr/bin/time -l /Users/boyu/code/ctb.rs/target/release/ctb run /Users/boyu/code/ctb.rs/tests/parity_systems/CeCl3_crystal.poscar --method gfn2 --guess sad --json /Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/CeCl3_crystal.poscar.rust.nograd.json -s --spin-polarized --iterations 1000 --accuracy 0.001
-        0.10 real         0.10 user         0.00 sys
-            18219008  maximum resident set size
+        0.09 real         0.09 user         0.00 sys
+            18530304  maximum resident set size
                    0  average shared memory size
                    0  average unshared data size
                    0  average unshared stack size
-                1296  page reclaims
+                1315  page reclaims
                    0  page faults
                    0  swaps
                    0  block input operations
@@ -13,7 +12,7 @@ $ /usr/bin/time -l /Users/boyu/code/ctb.rs/target/release/ctb run /Users/boyu/co
                    0  messages received
                    0  signals received
                    0  voluntary context switches
-                   6  involuntary context switches
-          2747982315  instructions retired
-           446572821  cycles elapsed
-            15073640  peak memory footprint
+                   7  involuntary context switches
+          2614509385  instructions retired
+           419567067  cycles elapsed
+            15548776  peak memory footprint

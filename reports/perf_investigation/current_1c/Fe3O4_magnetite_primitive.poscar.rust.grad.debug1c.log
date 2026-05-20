@@ -1,44 +1,43 @@
-$ /usr/bin/time -l /Users/boyu/code/ctb.rs/target/release/ctb run /Users/boyu/code/ctb.rs/tests/parity_systems/Fe3O4_magnetite_primitive.poscar --method gfn2 --guess sad --json /Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/Fe3O4_magnetite_primitive.poscar.rust.grad.debug.json --grad /Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/Fe3O4_magnetite_primitive.poscar.rust.grad.debug.txt -s --spin 4 --spin-polarized
-DBG_H0_FORWARD total_ms=130.120
-DBG_H0_FORWARD_BUCKET name=translations total_ms=0.017
-DBG_H0_FORWARD_BUCKET name=adjacency total_ms=0.314
-DBG_H0_FORWARD_BUCKET name=dense_offsite total_ms=129.494
-DBG_H0_FORWARD_BUCKET name=dense_onsite total_ms=0.252
+DBG_H0_FORWARD total_ms=129.503
+DBG_H0_FORWARD_BUCKET name=translations total_ms=0.018
+DBG_H0_FORWARD_BUCKET name=adjacency total_ms=0.327
+DBG_H0_FORWARD_BUCKET name=dense_offsite total_ms=128.915
+DBG_H0_FORWARD_BUCKET name=dense_onsite total_ms=0.196
 DBG_H0_FORWARD_COUNTER name=dense_onsite_shell_pairs total=60
-DBG_H0_FORWARD_BUCKET name=sparse_materialization total_ms=0.035
+DBG_H0_FORWARD_BUCKET name=sparse_materialization total_ms=0.036
 DBG_H0_FORWARD_BUCKET name=symmetrize total_ms=0.000
-DBG_SCF_TIMING iterations=70 nspin=2 fock_calls=70 solver_calls=140 total_loop_ms=167.664
-DBG_SCF_TIMING_BUCKET name=build_fock_from_h0 total_ms=5.640 avg_ms=0.081 pct=3.36
-DBG_SCF_TIMING_BUCKET name=build_scc_potential_with_coulomb total_ms=0.365 avg_ms=0.005 pct=0.22
-DBG_SCF_TIMING_BUCKET name=fock_assembly_other total_ms=5.275 avg_ms=0.075 pct=3.15
-DBG_SCF_TIMING_BUCKET name=eigensolver.prepare_overlap total_ms=0.058 avg_ms=0.058 pct=0.03
-DBG_SCF_TIMING_BUCKET name=eigensolver.solve total_ms=150.863 avg_ms=1.078 pct=89.98
-DBG_SCF_TIMING_BUCKET name=occupation total_ms=0.077 avg_ms=0.001 pct=0.05
-DBG_SCF_TIMING_BUCKET name=density_build total_ms=3.533 avg_ms=0.050 pct=2.11
-DBG_SCF_TIMING_BUCKET name=mulliken_refresh total_ms=4.006 avg_ms=0.057 pct=2.39
-DBG_SCF_TIMING_BUCKET name=energy total_ms=1.030 avg_ms=0.015 pct=0.61
-DBG_SCF_TIMING_BUCKET name=mixer.next total_ms=2.321 avg_ms=0.033 pct=1.38
-DBG_SCF_TIMING_BUCKET name=mixer.get total_ms=0.038 avg_ms=0.001 pct=0.02
-DBG_SCF_TIMING_BUCKET name=mixer.set total_ms=0.032 avg_ms=0.000 pct=0.02
+DBG_SCF_TIMING iterations=70 nspin=2 fock_calls=70 solver_calls=140 total_loop_ms=172.583
+DBG_SCF_TIMING_BUCKET name=build_fock_from_h0 total_ms=5.892 avg_ms=0.084 pct=3.41
+DBG_SCF_TIMING_BUCKET name=build_scc_potential_with_coulomb total_ms=0.378 avg_ms=0.005 pct=0.22
+DBG_SCF_TIMING_BUCKET name=fock_assembly_other total_ms=5.513 avg_ms=0.079 pct=3.19
+DBG_SCF_TIMING_BUCKET name=eigensolver.prepare_overlap total_ms=0.044 avg_ms=0.044 pct=0.03
+DBG_SCF_TIMING_BUCKET name=eigensolver.solve total_ms=154.927 avg_ms=1.107 pct=89.77
+DBG_SCF_TIMING_BUCKET name=occupation total_ms=0.079 avg_ms=0.001 pct=0.05
+DBG_SCF_TIMING_BUCKET name=density_build total_ms=3.607 avg_ms=0.052 pct=2.09
+DBG_SCF_TIMING_BUCKET name=mulliken_refresh total_ms=4.224 avg_ms=0.060 pct=2.45
+DBG_SCF_TIMING_BUCKET name=energy total_ms=1.065 avg_ms=0.015 pct=0.62
+DBG_SCF_TIMING_BUCKET name=mixer.next total_ms=2.590 avg_ms=0.037 pct=1.50
+DBG_SCF_TIMING_BUCKET name=mixer.get total_ms=0.039 avg_ms=0.001 pct=0.02
+DBG_SCF_TIMING_BUCKET name=mixer.set total_ms=0.033 avg_ms=0.000 pct=0.02
 DBG_SCF_TIMING_BUCKET name=mixer.diff total_ms=0.039 avg_ms=0.001 pct=0.02
 DBG_SCF_TIMING_BUCKET name=dipole_diagnostics total_ms=0.000 avg_ms=0.000 pct=0.00
-DBG_H0_TIMING total_ms=325.711 shell_pairs=145028 kernel_calls=145028
+DBG_H0_TIMING total_ms=338.320 shell_pairs=145028 kernel_calls=145028
 DBG_H0_BUCKET name=prepare total_ms=0.001
-DBG_H0_BUCKET name=kernel total_ms=299.089
-DBG_H0_BUCKET name=contraction total_ms=20.231
-DBG_FINAL_DERIV_TIMING total_ms=339.460
-DBG_FINAL_DERIV_BUCKET name=shell_coulomb total_ms=7.425
-DBG_FINAL_DERIV_BUCKET name=multipole_coulomb total_ms=5.419
-DBG_FINAL_DERIV_BUCKET name=dispersion total_ms=0.828
+DBG_H0_BUCKET name=kernel total_ms=310.153
+DBG_H0_BUCKET name=contraction total_ms=21.524
+DBG_FINAL_DERIV_TIMING total_ms=352.888
+DBG_FINAL_DERIV_BUCKET name=shell_coulomb total_ms=7.825
+DBG_FINAL_DERIV_BUCKET name=multipole_coulomb total_ms=5.827
+DBG_FINAL_DERIV_BUCKET name=dispersion total_ms=0.833
 DBG_FINAL_DERIV_BUCKET name=interactions total_ms=0.000
-DBG_FINAL_DERIV_BUCKET name=hamiltonian total_ms=325.785
+DBG_FINAL_DERIV_BUCKET name=hamiltonian total_ms=338.398
 DBG_FINAL_DERIV_BUCKET name=cn_chain total_ms=0.001
-        0.73 real         0.72 user         0.00 sys
-            19709952  maximum resident set size
+        0.75 real         0.74 user         0.00 sys
+            20168704  maximum resident set size
                    0  average shared memory size
                    0  average unshared data size
                    0  average unshared stack size
-                1389  page reclaims
+                1416  page reclaims
                    0  page faults
                    0  swaps
                    0  block input operations
@@ -48,6 +47,6 @@ DBG_FINAL_DERIV_BUCKET name=cn_chain total_ms=0.001
                    0  signals received
                    0  voluntary context switches
                   17  involuntary context switches
-         20202400518  instructions retired
-          3248468100  cycles elapsed
-            16531792  peak memory footprint
+         19717295536  instructions retired
+          3139014298  cycles elapsed
+            17138000  peak memory footprint

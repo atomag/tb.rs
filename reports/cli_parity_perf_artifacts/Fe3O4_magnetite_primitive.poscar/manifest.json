@@ -29,11 +29,11 @@
         "4",
         "--spin-polarized"
       ],
-      "elapsed_s": 0.5811557909983094,
+      "elapsed_s": 0.5849505420046626,
       "gradient": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.0.txt",
       "json": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.0.json",
       "log": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.0.log",
-      "max_rss_mib": 11.859375,
+      "max_rss_mib": 12.03125,
       "rep": 0,
       "returncode": 0
     }
@@ -41,12 +41,12 @@
   "input": "tests/parity_systems/Fe3O4_magnetite_primitive.poscar",
   "label": "Fe3O4_magnetite_primitive.poscar",
   "performance": {
-    "fortran_rss_mib_median": 11.859375,
-    "fortran_time_s_median": 0.5811557909983094,
-    "rss_ratio_rust_over_fortran": 1.603425559947299,
-    "rust_rss_mib_median": 19.015625,
-    "rust_time_s_median": 0.7207469580025645,
-    "time_ratio_rust_over_fortran": 1.2401957773912318
+    "fortran_rss_mib_median": 12.03125,
+    "fortran_time_s_median": 0.5849505420046626,
+    "rss_ratio_rust_over_fortran": 1.6545454545454545,
+    "rust_rss_mib_median": 19.90625,
+    "rust_time_s_median": 0.7233180000039283,
+    "time_ratio_rust_over_fortran": 1.2365455676390549
   },
   "repeats": 1,
   "rust_extra_args": [
@@ -73,11 +73,11 @@
         "4",
         "--spin-polarized"
       ],
-      "elapsed_s": 0.7207469580025645,
+      "elapsed_s": 0.7233180000039283,
       "gradient": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.0.txt",
       "json": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.0.json",
       "log": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.0.log",
-      "max_rss_mib": 19.015625,
+      "max_rss_mib": 19.90625,
       "rep": 0,
       "returncode": 0
     }

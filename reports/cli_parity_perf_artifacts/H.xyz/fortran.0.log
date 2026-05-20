@@ -33,8 +33,8 @@ xTB calculator
                    0  messages sent
                    0  messages received
                    0  signals received
-                   2  voluntary context switches
+                   4  voluntary context switches
                    6  involuntary context switches
-            46154830  instructions retired
-            15184069  cycles elapsed
+            45516061  instructions retired
+            15907891  cycles elapsed
              2031976  peak memory footprint

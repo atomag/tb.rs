@@ -1,4 +1,3 @@
-$ /usr/bin/time -l /Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite run /Users/boyu/code/ctb.rs/tests/parity_systems/LaCl3_crystal.poscar --method gfn2 --guess sad --json /Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/LaCl3_crystal.poscar.fortran.nograd.json -s
 xTB calculator
  | screened Coulomb repulsion
  | Coulomb electrostatics
@@ -32,7 +31,7 @@ xTB calculator
      20     -30.46856513731  -2.5756464E-10   6.5592741E-06
 ------------------------------------------------------------
 
- total:                                   0.046 sec
+ total:                                   0.048 sec
 [Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/LaCl3_crystal.poscar.fortran.nograd.json'
         0.05 real         0.04 user         0.00 sys
             10256384  maximum resident set size
@@ -47,8 +46,8 @@ xTB calculator
                    0  messages sent
                    0  messages received
                    0  signals received
-                   3  voluntary context switches
+                   2  voluntary context switches
                    6  involuntary context switches
-          1114938414  instructions retired
-           215460283  cycles elapsed
-             3948904  peak memory footprint
+          1116005621  instructions retired
+           214456482  cycles elapsed
+             3965312  peak memory footprint
