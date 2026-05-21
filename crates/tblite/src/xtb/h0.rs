@@ -2827,9 +2827,7 @@ impl CoreHamiltonian {
             )));
         }
 
-        let charge_density = spin_inputs.charge_density;
         let magnet_density = spin_inputs.magnet_density;
-        let charge_xmat = spin_inputs.charge_xmat;
         let vao_charge = pot.vao.column(0).to_vec();
         let vao_magnet = if pot.nspin > 1 {
             magnet_density.as_ref().map(|_| pot.vao.column(1).to_vec())
@@ -2850,9 +2848,9 @@ impl CoreHamiltonian {
             stats.preparation_time += started.elapsed();
         }
 
-        let atom_work = h0_gradient_atom_work(basis, &context.adjacency);
-        let total_work = atom_work.iter().sum();
-        let ranges = h0_gradient_atom_ranges(&atom_work, h0_gradient_thread_count(nat, total_work));
+        let atom_work = context.atom_work();
+        let total_work = context.total_shell_pair_work();
+        let ranges = h0_gradient_atom_ranges(atom_work, h0_gradient_thread_count(nat, total_work));
         let collect_timing = timing.is_some();
         let partials = std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(ranges.len());
@@ -3163,23 +3161,6 @@ impl H0GradientTimingSummary {
     }
 }
 
-fn h0_gradient_atom_work(basis: &BasisSet, adjacency: &AdjacencyList) -> Vec<usize> {
-    let mut work = vec![0usize; basis.nsh_at.len()];
-    for (iat, item) in work.iter_mut().enumerate() {
-        let nsh_i = basis.nsh_at[iat];
-        let start = adjacency.inl()[iat];
-        let end = adjacency.inl()[iat + 1];
-        for idx in start..end {
-            let jat = adjacency.nlat()[idx];
-            if iat == jat {
-                continue;
-            }
-            *item += nsh_i * basis.nsh_at[jat];
-        }
-    }
-    work
-}
-
 fn h0_gradient_thread_count(nat: usize, total_work: usize) -> usize {
     if nat < 2 || total_work < 20_000 {
         return 1;
@@ -3245,39 +3226,108 @@ fn h0_gradient_partial_for_range(
     collect_timing: bool,
 ) -> Result<H0GradientPartial> {
     let nat = structure.natoms;
-    let mut partial = H0GradientPartial::new(nat, collect_timing);
-    let charge_density = spin_inputs.charge_density;
-    let magnet_density = spin_inputs.magnet_density;
     let charge_xmat = spin_inputs.charge_xmat;
-    let mut multipole_grad = MultipoleGradH0Workspace::default();
+    if let (Some(magnet_density), Some(vao_magnet)) = (spin_inputs.magnet_density, vao_magnet) {
+        let spin = H0UnrestrictedSpinContraction {
+            charge_density: spin_inputs.charge_density,
+            magnet_density,
+            vao_charge,
+            vao_magnet,
+        };
+        h0_gradient_partial_for_range_with_spin(
+            atom_range,
+            h0,
+            nat,
+            basis,
+            context,
+            atom_type_indices,
+            shell_meta,
+            &spin,
+            charge_xmat,
+            atom_potentials,
+            shell_selfenergy,
+            dsedcn,
+            collect_timing,
+        )
+    } else {
+        let spin = H0RestrictedSpinContraction {
+            charge_density: spin_inputs.charge_density,
+            vao_charge,
+        };
+        h0_gradient_partial_for_range_with_spin(
+            atom_range,
+            h0,
+            nat,
+            basis,
+            context,
+            atom_type_indices,
+            shell_meta,
+            &spin,
+            charge_xmat,
+            atom_potentials,
+            shell_selfenergy,
+            dsedcn,
+            collect_timing,
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+struct H0MultipoleGradWorkspaceCache {
+    entries: Vec<MultipoleGradH0Workspace>,
+}
+
+impl Default for H0MultipoleGradWorkspaceCache {
+    fn default() -> Self {
+        let count = (MAXL + 1) * (MAXL + 1);
+        Self {
+            entries: (0..count)
+                .map(|_| MultipoleGradH0Workspace::default())
+                .collect(),
+        }
+    }
+}
+
+impl H0MultipoleGradWorkspaceCache {
+    #[inline]
+    fn get_mut(&mut self, angular_j: usize, angular_i: usize) -> &mut MultipoleGradH0Workspace {
+        let idx = angular_j * (MAXL + 1) + angular_i;
+        &mut self.entries[idx]
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
+    atom_range: Range<usize>,
+    h0: &CoreHamiltonian,
+    nat: usize,
+    basis: &BasisSet,
+    context: &HamiltonianDerivativeContext,
+    atom_type_indices: &[usize],
+    shell_meta: &[H0ShellMeta],
+    spin: &S,
+    charge_xmat: &Array2<Real>,
+    atom_potentials: &H0DerivativeAtomPotentials,
+    shell_selfenergy: &[Real],
+    dsedcn: &[Real],
+    collect_timing: bool,
+) -> Result<H0GradientPartial> {
+    let mut partial = H0GradientPartial::new(nat, collect_timing);
+    let mut multipole_grad_workspaces = H0MultipoleGradWorkspaceCache::default();
 
     for iat in atom_range {
         let type_i = atom_type_indices[iat];
         let is = basis.ish_at[iat];
         let nsh_i = basis.nsh_at[iat];
-        let pos_i = structure.positions[iat];
-        let start = context.adjacency.inl()[iat];
-        let end = context.adjacency.inl()[iat + 1];
 
-        for idx in start..end {
-            let jat = context.adjacency.nlat()[idx];
-            let itr = context.adjacency.nltr()[idx];
-            if iat == jat {
-                continue;
-            }
+        for pair in context.atom_pairs_for_atom(iat) {
+            debug_assert_eq!(pair.iat, iat);
+            let jat = pair.jat;
             let type_j = atom_type_indices[jat];
             let js = basis.ish_at[jat];
             let nsh_j = basis.nsh_at[jat];
-            let pos_j = structure.positions[jat];
-            let vec = [
-                pos_i.x - pos_j.x - context.translations[[0, itr]],
-                pos_i.y - pos_j.y - context.translations[[1, itr]],
-                pos_i.z - pos_j.z - context.translations[[2, itr]],
-            ];
-            let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
-            if r2 <= Real::EPSILON {
-                continue;
-            }
+            let vec = pair.vec;
+            let r2 = pair.r2;
 
             let rr = ((r2.sqrt()) / (h0.rad[type_j] + h0.rad[type_i]).max(1.0e-12)).sqrt();
 
@@ -3286,11 +3336,7 @@ fn h0_gradient_partial_for_range(
                 let meta_i = shell_meta[ish];
                 let ii = meta_i.iao_start;
                 let nao_i = meta_i.nao;
-                let cgto_i = basis
-                    .cgtos
-                    .get(meta_i.cgto_index)
-                    .and_then(|shells| shells.first())
-                    .expect("validated shell-to-CGTO mapping for shell i");
+                let cgto_i = &basis.cgtos[meta_i.cgto_index][0];
                 let shpolyi = 1.0 + meta_i.shpoly * rr;
 
                 for local_jsh in 0..nsh_j {
@@ -3298,16 +3344,14 @@ fn h0_gradient_partial_for_range(
                     let meta_j = shell_meta[jsh];
                     let jj = meta_j.iao_start;
                     let nao_j = meta_j.nao;
-                    let cgto_j = basis
-                        .cgtos
-                        .get(meta_j.cgto_index)
-                        .and_then(|shells| shells.first())
-                        .expect("validated shell-to-CGTO mapping for shell j");
+                    let cgto_j = &basis.cgtos[meta_j.cgto_index][0];
 
                     let vdp_i = &atom_potentials.vdp[iat];
                     let vdp_j = &atom_potentials.vdp[jat];
                     let vqp_i = &atom_potentials.vqp[iat];
                     let vqp_j = &atom_potentials.vqp[jat];
+                    let multipole_grad =
+                        multipole_grad_workspaces.get_mut(cgto_j.angular, cgto_i.angular);
 
                     if collect_timing {
                         partial.timing.shell_pairs += 1;
@@ -3323,7 +3367,7 @@ fn h0_gradient_partial_for_range(
                         vdp_j,
                         vqp_i,
                         vqp_j,
-                        &mut multipole_grad,
+                        multipole_grad,
                     );
                     if let Some(started) = kernel_started {
                         partial.timing.kernel_calls += 1;
@@ -3340,7 +3384,8 @@ fn h0_gradient_partial_for_range(
                     };
                     let dsv = [dsv_scale * vec[0], dsv_scale * vec[1], dsv_scale * vec[2]];
 
-                    let hscale = h0.get_hscale(type_j, type_i, local_jsh, local_ish);
+                    debug_assert!(local_jsh < h0.mshell && local_ish < h0.mshell);
+                    let hscale = h0.hscale[[local_jsh, local_ish, type_j, type_i]];
                     let hs = hscale * shpoly;
                     let hij = 0.5 * (shell_selfenergy[ish] + shell_selfenergy[jsh]) * hs;
                     let dhdcni = dsedcn[ish] * hs;
@@ -3351,47 +3396,23 @@ fn h0_gradient_partial_for_range(
                     let contraction_started = collect_timing.then(Instant::now);
                     let kernel_slices = h0_weighted_kernel_slices(&multipole_grad);
 
-                    if let (Some(magnet_density), Some(vao_magnet)) = (magnet_density, vao_magnet) {
-                        accumulate_shell_pair_uhf_weighted(
-                            &kernel_slices,
-                            multipole_grad.nao_i_stride(),
-                            charge_density,
-                            magnet_density,
-                            charge_xmat,
-                            vao_charge,
-                            vao_magnet,
-                            ii,
-                            jj,
-                            nao_i,
-                            nao_j,
-                            hij,
-                            dhdcni,
-                            dhdcnj,
-                            &dsv,
-                            &mut d_g,
-                            &mut dcni,
-                            &mut dcnj,
-                        );
-                    } else {
-                        accumulate_shell_pair_rhf_weighted(
-                            &kernel_slices,
-                            multipole_grad.nao_i_stride(),
-                            charge_density,
-                            charge_xmat,
-                            vao_charge,
-                            ii,
-                            jj,
-                            nao_i,
-                            nao_j,
-                            hij,
-                            dhdcni,
-                            dhdcnj,
-                            &dsv,
-                            &mut d_g,
-                            &mut dcni,
-                            &mut dcnj,
-                        );
-                    }
+                    accumulate_shell_pair_weighted_with_spin(
+                        &kernel_slices,
+                        multipole_grad.nao_i_stride(),
+                        spin,
+                        charge_xmat,
+                        ii,
+                        jj,
+                        nao_i,
+                        nao_j,
+                        hij,
+                        dhdcni,
+                        dhdcnj,
+                        &dsv,
+                        &mut d_g,
+                        &mut dcni,
+                        &mut dcnj,
+                    );
                     if let Some(started) = contraction_started {
                         partial.timing.contraction_time += started.elapsed();
                     }
@@ -3535,12 +3556,57 @@ fn h0_weighted_kernel_slices(workspace: &MultipoleGradH0Workspace) -> H0Weighted
 }
 
 #[allow(clippy::too_many_arguments)]
-fn accumulate_shell_pair_rhf_weighted(
+trait H0SpinContraction {
+    fn charge_density_at(&self, row: usize, col: usize) -> Real;
+
+    fn overlap_force_at(&self, row: usize, col: usize, charge_density: Real) -> Real;
+}
+
+struct H0RestrictedSpinContraction<'a> {
+    charge_density: &'a Array2<Real>,
+    vao_charge: &'a [Real],
+}
+
+impl H0SpinContraction for H0RestrictedSpinContraction<'_> {
+    #[inline]
+    fn charge_density_at(&self, row: usize, col: usize) -> Real {
+        self.charge_density[[row, col]]
+    }
+
+    #[inline]
+    fn overlap_force_at(&self, row: usize, col: usize, charge_density: Real) -> Real {
+        -charge_density * (self.vao_charge[row] + self.vao_charge[col])
+    }
+}
+
+struct H0UnrestrictedSpinContraction<'a> {
+    charge_density: &'a Array2<Real>,
+    magnet_density: &'a Array2<Real>,
+    vao_charge: &'a [Real],
+    vao_magnet: &'a [Real],
+}
+
+impl H0SpinContraction for H0UnrestrictedSpinContraction<'_> {
+    #[inline]
+    fn charge_density_at(&self, row: usize, col: usize) -> Real {
+        self.charge_density[[row, col]]
+    }
+
+    #[inline]
+    fn overlap_force_at(&self, row: usize, col: usize, charge_density: Real) -> Real {
+        let charge_force = -charge_density * (self.vao_charge[row] + self.vao_charge[col]);
+        let magnet_density = self.magnet_density[[row, col]];
+        let magnet_force = -magnet_density * (self.vao_magnet[row] + self.vao_magnet[col]);
+        charge_force + magnet_force
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accumulate_shell_pair_weighted_with_spin<S: H0SpinContraction>(
     kernel: &H0WeightedKernelSlices<'_>,
     nao_i_stride: usize,
-    charge_density: &Array2<Real>,
+    spin: &S,
     charge_xmat: &Array2<Real>,
-    vao_charge: &[Real],
     ii: usize,
     jj: usize,
     nao_i: usize,
@@ -3559,73 +3625,18 @@ fn accumulate_shell_pair_rhf_weighted(
             let col = ii + iao;
             let ij = jao * nao_i_stride + iao;
 
-            let pij = charge_density[[row, col]];
-            let overlap_force = -pij * (vao_charge[row] + vao_charge[col]);
-            for dir in 0..3 {
-                d_g[dir] += overlap_force * kernel.dstmp[dir][ij];
-            }
-
+            let pij = spin.charge_density_at(row, col);
             let hpij = pij * hij;
-            let val = 2.0 * hpij - 2.0 * charge_xmat[[row, col]];
+            let dstmp_coeff =
+                spin.overlap_force_at(row, col, pij) + 2.0 * hpij - 2.0 * charge_xmat[[row, col]];
             for dir in 0..3 {
-                d_g[dir] += val * kernel.dstmp[dir][ij] + 2.0 * hpij * kernel.stmp[ij] * dsv[dir]
+                d_g[dir] += dstmp_coeff * kernel.dstmp[dir][ij]
+                    + 2.0 * hpij * kernel.stmp[ij] * dsv[dir]
                     - pij * kernel.weighted[dir][ij];
             }
 
             *dcni += dhdcni * pij * kernel.stmp[ij];
             *dcnj += dhdcnj * pij * kernel.stmp[ij];
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn accumulate_shell_pair_uhf_weighted(
-    kernel: &H0WeightedKernelSlices<'_>,
-    nao_i_stride: usize,
-    charge_density: &Array2<Real>,
-    magnet_density: &Array2<Real>,
-    charge_xmat: &Array2<Real>,
-    vao_charge: &[Real],
-    vao_magnet: &[Real],
-    ii: usize,
-    jj: usize,
-    nao_i: usize,
-    nao_j: usize,
-    hij: Real,
-    dhdcni: Real,
-    dhdcnj: Real,
-    dsv: &[Real; 3],
-    d_g: &mut [Real; 3],
-    dcni: &mut Real,
-    dcnj: &mut Real,
-) {
-    for iao in 0..nao_i {
-        for jao in 0..nao_j {
-            let row = jj + jao;
-            let col = ii + iao;
-            let ij = jao * nao_i_stride + iao;
-
-            let pij_charge = charge_density[[row, col]];
-            let overlap_force_charge = -pij_charge * (vao_charge[row] + vao_charge[col]);
-            for dir in 0..3 {
-                d_g[dir] += overlap_force_charge * kernel.dstmp[dir][ij];
-            }
-
-            let pij_magnet = magnet_density[[row, col]];
-            let overlap_force_magnet = -pij_magnet * (vao_magnet[row] + vao_magnet[col]);
-            for dir in 0..3 {
-                d_g[dir] += overlap_force_magnet * kernel.dstmp[dir][ij];
-            }
-
-            let hpij = pij_charge * hij;
-            let val = 2.0 * hpij - 2.0 * charge_xmat[[row, col]];
-            for dir in 0..3 {
-                d_g[dir] += val * kernel.dstmp[dir][ij] + 2.0 * hpij * kernel.stmp[ij] * dsv[dir]
-                    - pij_charge * kernel.weighted[dir][ij];
-            }
-
-            *dcni += dhdcni * pij_charge * kernel.stmp[ij];
-            *dcnj += dhdcnj * pij_charge * kernel.stmp[ij];
         }
     }
 }
@@ -3641,6 +3652,15 @@ pub struct HamiltonianGradientResult {
     pub d_edcn: Array1<Real>,
 }
 
+/// One offsite atom-pair traversal item for H0 derivatives.
+#[derive(Debug, Clone, Copy)]
+struct H0DerivativeAtomPair {
+    iat: usize,
+    jat: usize,
+    vec: [Real; 3],
+    r2: Real,
+}
+
 /// Driver-owned periodic traversal objects for the H0 derivative path.
 #[derive(Debug, Clone)]
 pub struct HamiltonianDerivativeContext {
@@ -3648,6 +3668,32 @@ pub struct HamiltonianDerivativeContext {
     pub translations: Array2<Real>,
     /// Reduced CSR adjacency map referencing `translations`.
     pub adjacency: AdjacencyList,
+    /// Offsite atom-pair traversal records in the same atom/list order as `adjacency`.
+    atom_pairs: Vec<H0DerivativeAtomPair>,
+    /// Prefix offsets into `atom_pairs`, one range per source atom.
+    atom_pair_offsets: Vec<usize>,
+    /// Shell-pair work units per source atom, after self/zero-distance pairs are removed.
+    atom_work: Vec<usize>,
+    total_shell_pair_work: usize,
+}
+
+impl HamiltonianDerivativeContext {
+    #[inline]
+    fn atom_pairs_for_atom(&self, iat: usize) -> &[H0DerivativeAtomPair] {
+        let start = self.atom_pair_offsets[iat];
+        let end = self.atom_pair_offsets[iat + 1];
+        &self.atom_pairs[start..end]
+    }
+
+    #[inline]
+    fn atom_work(&self) -> &[usize] {
+        &self.atom_work
+    }
+
+    #[inline]
+    fn total_shell_pair_work(&self) -> usize {
+        self.total_shell_pair_work
+    }
 }
 
 pub(crate) fn build_hamiltonian_derivative_context(
@@ -3656,11 +3702,12 @@ pub(crate) fn build_hamiltonian_derivative_context(
     accuracy: Real,
 ) -> Result<HamiltonianDerivativeContext> {
     let cutoff = basis.realspace_cutoff(Some(accuracy));
-    build_hamiltonian_derivative_context_with_cutoff(structure, cutoff)
+    build_hamiltonian_derivative_context_with_cutoff(structure, basis, cutoff)
 }
 
 pub(crate) fn build_hamiltonian_derivative_context_with_cutoff(
     structure: &Structure,
+    basis: &BasisSet,
     cutoff: Real,
 ) -> Result<HamiltonianDerivativeContext> {
     let translations = if let Some(ref lattice) = structure.lattice {
@@ -3686,11 +3733,68 @@ pub(crate) fn build_hamiltonian_derivative_context_with_cutoff(
         cutoff,
         false,
     );
+    let (atom_pairs, atom_pair_offsets, atom_work, total_shell_pair_work) =
+        build_h0_derivative_atom_pair_traversal(structure, basis, &translations, &adjacency);
 
     Ok(HamiltonianDerivativeContext {
         translations,
         adjacency,
+        atom_pairs,
+        atom_pair_offsets,
+        atom_work,
+        total_shell_pair_work,
     })
+}
+
+fn build_h0_derivative_atom_pair_traversal(
+    structure: &Structure,
+    basis: &BasisSet,
+    translations: &Array2<Real>,
+    adjacency: &AdjacencyList,
+) -> (Vec<H0DerivativeAtomPair>, Vec<usize>, Vec<usize>, usize) {
+    let nat = structure.natoms;
+    let mut atom_pairs = Vec::new();
+    let mut atom_pair_offsets = Vec::with_capacity(nat + 1);
+    let mut atom_work = vec![0usize; nat];
+    let mut total_shell_pair_work = 0usize;
+
+    for (iat, atom_work_i) in atom_work.iter_mut().enumerate() {
+        atom_pair_offsets.push(atom_pairs.len());
+        let pos_i = structure.positions[iat];
+        let nsh_i = basis.nsh_at[iat];
+        let start = adjacency.inl()[iat];
+        let end = adjacency.inl()[iat + 1];
+        for idx in start..end {
+            let jat = adjacency.nlat()[idx];
+            if iat == jat {
+                continue;
+            }
+            let itr = adjacency.nltr()[idx];
+            let pos_j = structure.positions[jat];
+            let vec = [
+                pos_i.x - pos_j.x - translations[[0, itr]],
+                pos_i.y - pos_j.y - translations[[1, itr]],
+                pos_i.z - pos_j.z - translations[[2, itr]],
+            ];
+            let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+            if r2 <= Real::EPSILON {
+                continue;
+            }
+
+            atom_pairs.push(H0DerivativeAtomPair { iat, jat, vec, r2 });
+            let pair_work = nsh_i * basis.nsh_at[jat];
+            *atom_work_i += pair_work;
+            total_shell_pair_work += pair_work;
+        }
+    }
+    atom_pair_offsets.push(atom_pairs.len());
+
+    (
+        atom_pairs,
+        atom_pair_offsets,
+        atom_work,
+        total_shell_pair_work,
+    )
 }
 
 fn shift_operator_values(
@@ -4199,7 +4303,9 @@ mod tests {
                 PeriodicBoundary::Bulk,
             );
 
-        let ctx = build_hamiltonian_derivative_context_with_cutoff(&structure, 2.2).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let ctx =
+            build_hamiltonian_derivative_context_with_cutoff(&structure, &basis, 2.2).unwrap();
         let mut has_pos_a = false;
         let mut has_neg_a = false;
         let mut has_wrong_a = false;
@@ -4228,6 +4334,7 @@ mod tests {
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
         let context = build_hamiltonian_derivative_context_with_cutoff(
             &structure,
+            &basis,
             basis.realspace_cutoff(None),
         )
         .unwrap();
@@ -4292,6 +4399,7 @@ mod tests {
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
         let context = build_hamiltonian_derivative_context_with_cutoff(
             &structure,
+            &basis,
             basis.realspace_cutoff(None),
         )
         .unwrap();
