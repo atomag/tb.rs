@@ -357,6 +357,12 @@ impl MultipoleGradH0Workspace {
     }
 
     #[inline]
+    pub(crate) fn h0_weighted_component(&self, dir: usize) -> &[Real] {
+        let start = dir * self.n_ao_pair;
+        &self.ddtmpi[start..start + self.n_ao_pair]
+    }
+
+    #[inline]
     pub(crate) fn ddtmpi_component(&self, dir: usize, comp: usize) -> &[Real] {
         let start = (dir * 3 + comp) * self.n_ao_pair;
         &self.ddtmpi[start..start + self.n_ao_pair]
@@ -426,6 +432,27 @@ impl MultipoleGradH0Workspace {
         fill_array2_grid(&mut self.dd3dj, 0.0);
         fill_array2_grid(&mut self.dq3di, 0.0);
         fill_array2_grid(&mut self.dq3dj, 0.0);
+    }
+
+    fn reset_weighted(&mut self) {
+        // Weighted H0 derivative path: `stmp`, `dstmp`, and the first three
+        // `ddtmpi` blocks are fully overwritten by transforms.  Only clear the
+        // Cartesian sources required to build those transformed outputs.
+        self.s3d.fill(0.0);
+        fill_array2(&mut self.d3dj, 0.0);
+        fill_array2(&mut self.ds3d, 0.0);
+        fill_array2_grid(&mut self.dd3dj, 0.0);
+        fill_array2_grid(&mut self.dq3dj, 0.0);
+    }
+
+    fn reset_weighted_direct(&mut self) {
+        // Direct weighted H0 path: only the overlap grid, overlap-gradient grids,
+        // and three already-weighted Cartesian derivative grids are accumulated.
+        self.s3d.fill(0.0);
+        fill_array2(&mut self.ds3d, 0.0);
+        for dir in 0..3 {
+            self.dd3di[dir][0].fill(0.0);
+        }
     }
 }
 
@@ -657,6 +684,625 @@ pub fn multipole_grad_cgto_h0_into(
     apply_traceless_cartesian_projection_gradient_flat(&mut workspace.dqtmpj, workspace.n_ao_pair);
     reorder_quadrupole_gradient_to_internal_flat(&mut workspace.dqtmpi, workspace.n_ao_pair);
     reorder_quadrupole_gradient_to_internal_flat(&mut workspace.dqtmpj, workspace.n_ao_pair);
+}
+
+#[inline]
+fn h0_raw_quadrupole_weights(v: &[Real; 6]) -> [Real; 6] {
+    // Current H0 code projects raw Cartesian quadrupoles to traceless form and
+    // then swaps components 2 and 3 before dotting with `v`.
+    // Return P^T R^T v in the raw `(xx, xy, yy, xz, yz, zz)` order, so the
+    // weighted kernel can contract before transform/projection/reorder.
+    [
+        v[0] - 0.5 * v[3] - 0.5 * v[5],
+        1.5 * v[1],
+        -0.5 * v[0] + v[3] - 0.5 * v[5],
+        1.5 * v[2],
+        1.5 * v[4],
+        -0.5 * v[0] - 0.5 * v[3] + v[5],
+    ]
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct H0OneDimMoment {
+    v: [Real; 3],
+    g: [Real; 3],
+}
+
+#[inline(always)]
+fn multipole_grad_1d_h0_values(
+    rpc: Real,
+    rpi: Real,
+    ai: Real,
+    li: usize,
+    lj: usize,
+    s1d: &[Real],
+) -> H0OneDimMoment {
+    let mut vi = [0.0; MAXL + 2];
+    let mut vj = [0.0; MAXL + 2];
+    let mut gi = [0.0; MAXL + 2];
+    let mut vv = [0.0; MAXL2 + 4];
+    let mut gg = [0.0; MAXL2 + 4];
+
+    vi[li] = 1.0;
+    vj[lj] = 1.0;
+    gi[li + 1] = 2.0 * ai;
+    if li > 0 {
+        gi[li - 1] = -(li as Real);
+    }
+
+    horizontal_shift(rpi, li.saturating_sub(1), &mut gi);
+    horizontal_shift(rpi, li + 1, &mut gi);
+    horizontal_shift(rpi, li, &mut vi);
+    horizontal_shift(rpc, lj, &mut vj);
+    form_product(&vi, &vj, li, lj, &mut vv);
+    form_product(&gi, &vj, li + 1, lj, &mut gg);
+
+    let mut out = H0OneDimMoment::default();
+    for l in 0..=li + lj + 1 {
+        let first = s1d[l + 1] + rpc * s1d[l];
+        let second = s1d[l + 2] + 2.0 * rpc * s1d[l + 1] + rpc * rpc * s1d[l];
+        out.v[0] += s1d[l] * vv[l];
+        out.v[1] += first * vv[l];
+        out.v[2] += second * vv[l];
+        out.g[0] += s1d[l] * gg[l];
+        out.g[1] += first * gg[l];
+        out.g[2] += second * gg[l];
+    }
+    out
+}
+
+#[inline(always)]
+fn dot3(lhs: &[Real; 3], rhs: &[Real; 3]) -> Real {
+    lhs[0] * rhs[0] + lhs[1] * rhs[1] + lhs[2] * rhs[2]
+}
+
+#[inline(always)]
+fn dot6(lhs: &[Real; 6], rhs: &[Real; 6]) -> Real {
+    lhs[0] * rhs[0]
+        + lhs[1] * rhs[1]
+        + lhs[2] * rhs[2]
+        + lhs[3] * rhs[3]
+        + lhs[4] * rhs[4]
+        + lhs[5] * rhs[5]
+}
+
+#[derive(Debug, Clone, Copy)]
+struct H0WeightedCoefficients {
+    dq_weight: [Real; 6],
+    dd_weight: [Real; 3],
+    ds_weight: Real,
+    s_weight: [Real; 3],
+    d_weight: [[Real; 3]; 3],
+}
+
+#[inline(always)]
+fn h0_weighted_coefficients(
+    vec: &[Real; 3],
+    vdp_i: &[Real; 3],
+    vdp_j: &[Real; 3],
+    vqp_i_raw: &[Real; 6],
+    vqp_j_raw: &[Real; 6],
+) -> H0WeightedCoefficients {
+    let x = vec[0];
+    let y = vec[1];
+    let z = vec[2];
+    let qi = vqp_i_raw;
+    let dq_weight = [
+        qi[0] + vqp_j_raw[0],
+        qi[1] + vqp_j_raw[1],
+        qi[2] + vqp_j_raw[2],
+        qi[3] + vqp_j_raw[3],
+        qi[4] + vqp_j_raw[4],
+        qi[5] + vqp_j_raw[5],
+    ];
+    let dd_weight = [
+        vdp_i[0] + vdp_j[0] - 2.0 * x * qi[0] - y * qi[1] - z * qi[3],
+        vdp_i[1] + vdp_j[1] - x * qi[1] - 2.0 * y * qi[2] - z * qi[4],
+        vdp_i[2] + vdp_j[2] - x * qi[3] - y * qi[4] - 2.0 * z * qi[5],
+    ];
+    let ds_weight = -(x * vdp_i[0] + y * vdp_i[1] + z * vdp_i[2])
+        + x * x * qi[0]
+        + x * y * qi[1]
+        + y * y * qi[2]
+        + x * z * qi[3]
+        + y * z * qi[4]
+        + z * z * qi[5];
+    let s_weight = [
+        -vdp_i[0] + 2.0 * x * qi[0] + y * qi[1] + z * qi[3],
+        -vdp_i[1] + x * qi[1] + 2.0 * y * qi[2] + z * qi[4],
+        -vdp_i[2] + x * qi[3] + y * qi[4] + 2.0 * z * qi[5],
+    ];
+    let d_weight = [
+        [-2.0 * qi[0], -qi[1], -qi[3]],
+        [-qi[1], -2.0 * qi[2], -qi[4]],
+        [-qi[3], -qi[4], -2.0 * qi[5]],
+    ];
+    H0WeightedCoefficients {
+        dq_weight,
+        dd_weight,
+        ds_weight,
+        s_weight,
+        d_weight,
+    }
+}
+
+#[inline(always)]
+fn h0_weighted_direction_contract(
+    dir: usize,
+    s: Real,
+    d: &[Real; 3],
+    ds_dir: Real,
+    dd_j: &[Real; 3],
+    dq_j: &[Real; 6],
+    coeff: &H0WeightedCoefficients,
+) -> Real {
+    dot6(dq_j, &coeff.dq_weight)
+        + dot3(dd_j, &coeff.dd_weight)
+        + ds_dir * coeff.ds_weight
+        + s * coeff.s_weight[dir]
+        + dot3(d, &coeff.d_weight[dir])
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn h0_weighted_products_from_1d(
+    x: H0OneDimMoment,
+    y: H0OneDimMoment,
+    z: H0OneDimMoment,
+    coeff: &H0WeightedCoefficients,
+) -> (Real, [Real; 3], [Real; 3]) {
+    let xv = x.v;
+    let yv = y.v;
+    let zv = z.v;
+    let xg = x.g;
+    let yg = y.g;
+    let zg = z.g;
+
+    let s = xv[0] * yv[0] * zv[0];
+    let d = [
+        xv[1] * yv[0] * zv[0],
+        xv[0] * yv[1] * zv[0],
+        xv[0] * yv[0] * zv[1],
+    ];
+    let ds = [
+        xg[0] * yv[0] * zv[0],
+        xv[0] * yg[0] * zv[0],
+        xv[0] * yv[0] * zg[0],
+    ];
+
+    let dd0 = [
+        xg[1] * yv[0] * zv[0],
+        xg[0] * yv[1] * zv[0],
+        xg[0] * yv[0] * zv[1],
+    ];
+    let dd1 = [
+        xv[1] * yg[0] * zv[0],
+        xv[0] * yg[1] * zv[0],
+        xv[0] * yg[0] * zv[1],
+    ];
+    let dd2 = [
+        xv[1] * yv[0] * zg[0],
+        xv[0] * yv[1] * zg[0],
+        xv[0] * yv[0] * zg[1],
+    ];
+
+    let dq0 = [
+        xg[2] * yv[0] * zv[0],
+        xg[1] * yv[1] * zv[0],
+        xg[0] * yv[2] * zv[0],
+        xg[1] * yv[0] * zv[1],
+        xg[0] * yv[1] * zv[1],
+        xg[0] * yv[0] * zv[2],
+    ];
+    let dq1 = [
+        xv[2] * yg[0] * zv[0],
+        xv[1] * yg[1] * zv[0],
+        xv[0] * yg[2] * zv[0],
+        xv[1] * yg[0] * zv[1],
+        xv[0] * yg[1] * zv[1],
+        xv[0] * yg[0] * zv[2],
+    ];
+    let dq2 = [
+        xv[2] * yv[0] * zg[0],
+        xv[1] * yv[1] * zg[0],
+        xv[0] * yv[2] * zg[0],
+        xv[1] * yv[0] * zg[1],
+        xv[0] * yv[1] * zg[1],
+        xv[0] * yv[0] * zg[2],
+    ];
+
+    let weighted = [
+        h0_weighted_direction_contract(0, s, &d, ds[0], &dd0, &dq0, coeff),
+        h0_weighted_direction_contract(1, s, &d, ds[1], &dd1, &dq1, coeff),
+        h0_weighted_direction_contract(2, s, &d, ds[2], &dd2, &dq2, coeff),
+    ];
+
+    (s, ds, weighted)
+}
+
+/// H0 derivative kernel with potential contraction fused into the integral path.
+///
+/// The final Hamiltonian derivative never consumes the individual dipole- and
+/// quadrupole-gradient tensors; it consumes only their dot product with the atom
+/// dipole/quadrupole potentials.  Because the Cartesian-to-spherical transform is
+/// linear, we form the weighted Cartesian tensor first and transform just three
+/// direction blocks instead of materializing all 54 dipole/quadrupole blocks.
+pub fn multipole_grad_cgto_h0_weighted_into(
+    cgtoj: &Cgto,
+    cgtoi: &Cgto,
+    r2: Real,
+    vec: &[Real; 3],
+    intcut: Real,
+    vdp_i: &[Real; 3],
+    vdp_j: &[Real; 3],
+    vqp_i: &[Real; 6],
+    vqp_j: &[Real; 6],
+    workspace: &mut MultipoleGradH0Workspace,
+) {
+    match (cgtoj.angular, cgtoi.angular) {
+        (0, 0) => multipole_grad_cgto_h0_weighted_spd_pair_into::<0, 0, 1, 1, 1, 1>(
+            cgtoj, cgtoi, r2, vec, intcut, vdp_i, vdp_j, vqp_i, vqp_j, workspace,
+        ),
+        (0, 1) => multipole_grad_cgto_h0_weighted_spd_pair_into::<0, 1, 1, 3, 1, 3>(
+            cgtoj, cgtoi, r2, vec, intcut, vdp_i, vdp_j, vqp_i, vqp_j, workspace,
+        ),
+        (0, 2) => multipole_grad_cgto_h0_weighted_spd_pair_into::<0, 2, 1, 6, 1, 5>(
+            cgtoj, cgtoi, r2, vec, intcut, vdp_i, vdp_j, vqp_i, vqp_j, workspace,
+        ),
+        (1, 0) => multipole_grad_cgto_h0_weighted_spd_pair_into::<1, 0, 3, 1, 3, 1>(
+            cgtoj, cgtoi, r2, vec, intcut, vdp_i, vdp_j, vqp_i, vqp_j, workspace,
+        ),
+        (1, 1) => multipole_grad_cgto_h0_weighted_spd_pair_into::<1, 1, 3, 3, 3, 3>(
+            cgtoj, cgtoi, r2, vec, intcut, vdp_i, vdp_j, vqp_i, vqp_j, workspace,
+        ),
+        (1, 2) => multipole_grad_cgto_h0_weighted_spd_pair_into::<1, 2, 3, 6, 3, 5>(
+            cgtoj, cgtoi, r2, vec, intcut, vdp_i, vdp_j, vqp_i, vqp_j, workspace,
+        ),
+        (2, 0) => multipole_grad_cgto_h0_weighted_spd_pair_into::<2, 0, 6, 1, 5, 1>(
+            cgtoj, cgtoi, r2, vec, intcut, vdp_i, vdp_j, vqp_i, vqp_j, workspace,
+        ),
+        (2, 1) => multipole_grad_cgto_h0_weighted_spd_pair_into::<2, 1, 6, 3, 5, 3>(
+            cgtoj, cgtoi, r2, vec, intcut, vdp_i, vdp_j, vqp_i, vqp_j, workspace,
+        ),
+        (2, 2) => multipole_grad_cgto_h0_weighted_spd_pair_into::<2, 2, 6, 6, 5, 5>(
+            cgtoj, cgtoi, r2, vec, intcut, vdp_i, vdp_j, vqp_i, vqp_j, workspace,
+        ),
+        _ => multipole_grad_cgto_h0_weighted_generic_into(
+            cgtoj, cgtoi, r2, vec, intcut, vdp_i, vdp_j, vqp_i, vqp_j, workspace,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn multipole_grad_cgto_h0_weighted_generic_into(
+    cgtoj: &Cgto,
+    cgtoi: &Cgto,
+    r2: Real,
+    vec: &[Real; 3],
+    intcut: Real,
+    vdp_i: &[Real; 3],
+    vdp_j: &[Real; 3],
+    vqp_i: &[Real; 6],
+    vqp_j: &[Real; 6],
+    workspace: &mut MultipoleGradH0Workspace,
+) {
+    let angular_i = cgtoi.angular;
+    let angular_j = cgtoj.angular;
+    let nao_i = MSAO[angular_i];
+    let nao_j = MSAO[angular_j];
+    let cart_rows = MLAO[angular_j];
+    let cart_cols = MLAO[angular_i];
+    workspace.ensure_dims(nao_i, nao_j, cart_rows, cart_cols);
+    workspace.reset_weighted();
+    let vqp_i_raw = h0_raw_quadrupole_weights(vqp_i);
+    let vqp_j_raw = h0_raw_quadrupole_weights(vqp_j);
+
+    let mut li_cart = [[0usize; 3]; MLAO[MAXL]];
+    let mut lj_cart = [[0usize; 3]; MLAO[MAXL]];
+    let lmap_i = LMAP[angular_i];
+    let lmap_j = LMAP[angular_j];
+    for (mli, entry) in li_cart.iter_mut().enumerate().take(cart_cols) {
+        *entry = [
+            LX[0][mli + lmap_i],
+            LX[1][mli + lmap_i],
+            LX[2][mli + lmap_i],
+        ];
+    }
+    for (mlj, entry) in lj_cart.iter_mut().enumerate().take(cart_rows) {
+        *entry = [
+            LX[0][mlj + lmap_j],
+            LX[1][mlj + lmap_j],
+            LX[2][mlj + lmap_j],
+        ];
+    }
+
+    const PI_3_OVER_2: Real = 5.56832799683170784528481798212;
+    let max_s1d_l = angular_i + angular_j + 3;
+
+    for ip in 0..cgtoi.nprim {
+        let ai = cgtoi.exponents[ip];
+        let ci = cgtoi.coefficients[ip];
+        for jp in 0..cgtoj.nprim {
+            let aj = cgtoj.exponents[jp];
+            let eab = ai + aj;
+            let oab: Real = 1.0 / eab;
+            let est = ai * aj * r2 * oab;
+            if est > intcut {
+                continue;
+            }
+
+            let pre = (-est).exp() * PI_3_OVER_2 * oab * oab.sqrt();
+            let rpi = [-vec[0] * aj * oab, -vec[1] * aj * oab, -vec[2] * aj * oab];
+            let rpj = [vec[0] * ai * oab, vec[1] * ai * oab, vec[2] * ai * oab];
+
+            let mut s1d = [0.0; MAXL2 + 4];
+            for l in 0..=max_s1d_l {
+                s1d[l] = overlap_1d(l, eab);
+            }
+            let cc = ci * cgtoj.coefficients[jp] * pre;
+
+            for (mli, li) in li_cart.iter().enumerate().take(cart_cols) {
+                for (mlj, lj) in lj_cart.iter().enumerate().take(cart_rows) {
+                    let (s, d, ds, dd, dq) = multipole_grad_3d_h0(&rpj, &rpi, aj, ai, lj, li, &s1d);
+
+                    workspace.s3d[[mlj, mli]] += cc * s;
+                    for ic in 0..3 {
+                        workspace.d3dj[ic][[mlj, mli]] += cc * d[ic];
+                        workspace.ds3d[ic][[mlj, mli]] += cc * ds[ic];
+                        for jc in 0..3 {
+                            workspace.dd3dj[ic][jc][[mlj, mli]] += cc * dd[ic][jc];
+                        }
+                        for qc in 0..6 {
+                            workspace.dq3dj[ic][qc][[mlj, mli]] += cc * dq[ic][qc];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    const ZERO_QI: [Real; 6] = [0.0; 6];
+    for mli in 0..cart_cols {
+        for mlj in 0..cart_rows {
+            let di = [
+                workspace.d3dj[0][[mlj, mli]],
+                workspace.d3dj[1][[mlj, mli]],
+                workspace.d3dj[2][[mlj, mli]],
+            ];
+            let ds = [
+                workspace.ds3d[0][[mlj, mli]],
+                workspace.ds3d[1][[mlj, mli]],
+                workspace.ds3d[2][[mlj, mli]],
+            ];
+            let ddi = [
+                [
+                    workspace.dd3dj[0][0][[mlj, mli]],
+                    workspace.dd3dj[0][1][[mlj, mli]],
+                    workspace.dd3dj[0][2][[mlj, mli]],
+                ],
+                [
+                    workspace.dd3dj[1][0][[mlj, mli]],
+                    workspace.dd3dj[1][1][[mlj, mli]],
+                    workspace.dd3dj[1][2][[mlj, mli]],
+                ],
+                [
+                    workspace.dd3dj[2][0][[mlj, mli]],
+                    workspace.dd3dj[2][1][[mlj, mli]],
+                    workspace.dd3dj[2][2][[mlj, mli]],
+                ],
+            ];
+            let dqi = [
+                [
+                    workspace.dq3dj[0][0][[mlj, mli]],
+                    workspace.dq3dj[0][1][[mlj, mli]],
+                    workspace.dq3dj[0][2][[mlj, mli]],
+                    workspace.dq3dj[0][3][[mlj, mli]],
+                    workspace.dq3dj[0][4][[mlj, mli]],
+                    workspace.dq3dj[0][5][[mlj, mli]],
+                ],
+                [
+                    workspace.dq3dj[1][0][[mlj, mli]],
+                    workspace.dq3dj[1][1][[mlj, mli]],
+                    workspace.dq3dj[1][2][[mlj, mli]],
+                    workspace.dq3dj[1][3][[mlj, mli]],
+                    workspace.dq3dj[1][4][[mlj, mli]],
+                    workspace.dq3dj[1][5][[mlj, mli]],
+                ],
+                [
+                    workspace.dq3dj[2][0][[mlj, mli]],
+                    workspace.dq3dj[2][1][[mlj, mli]],
+                    workspace.dq3dj[2][2][[mlj, mli]],
+                    workspace.dq3dj[2][3][[mlj, mli]],
+                    workspace.dq3dj[2][4][[mlj, mli]],
+                    workspace.dq3dj[2][5][[mlj, mli]],
+                ],
+            ];
+
+            let (ddi_shifted, dqi_shifted) = shift_operator(
+                vec,
+                workspace.s3d[[mlj, mli]],
+                &di,
+                &ZERO_QI,
+                &ds,
+                &ddi,
+                &dqi,
+            );
+
+            for dir in 0..3 {
+                let weighted_i = ddi_shifted[dir][0] * vdp_i[0]
+                    + ddi_shifted[dir][1] * vdp_i[1]
+                    + ddi_shifted[dir][2] * vdp_i[2]
+                    + dqi_shifted[dir][0] * vqp_i_raw[0]
+                    + dqi_shifted[dir][1] * vqp_i_raw[1]
+                    + dqi_shifted[dir][2] * vqp_i_raw[2]
+                    + dqi_shifted[dir][3] * vqp_i_raw[3]
+                    + dqi_shifted[dir][4] * vqp_i_raw[4]
+                    + dqi_shifted[dir][5] * vqp_i_raw[5];
+                let weighted_j = workspace.dd3dj[dir][0][[mlj, mli]] * vdp_j[0]
+                    + workspace.dd3dj[dir][1][[mlj, mli]] * vdp_j[1]
+                    + workspace.dd3dj[dir][2][[mlj, mli]] * vdp_j[2]
+                    + workspace.dq3dj[dir][0][[mlj, mli]] * vqp_j_raw[0]
+                    + workspace.dq3dj[dir][1][[mlj, mli]] * vqp_j_raw[1]
+                    + workspace.dq3dj[dir][2][[mlj, mli]] * vqp_j_raw[2]
+                    + workspace.dq3dj[dir][3][[mlj, mli]] * vqp_j_raw[3]
+                    + workspace.dq3dj[dir][4][[mlj, mli]] * vqp_j_raw[4]
+                    + workspace.dq3dj[dir][5][[mlj, mli]] * vqp_j_raw[5];
+                workspace.dd3di[dir][0][[mlj, mli]] = weighted_i + weighted_j;
+            }
+        }
+    }
+
+    use crate::integral::overlap::transform0_row_major_into;
+    transform0_row_major_into(angular_j, angular_i, &workspace.s3d, &mut workspace.stmp);
+
+    for k in 0..3 {
+        let ds3d = &workspace.ds3d[k];
+        let dstmp_start = k * workspace.n_ao_pair;
+        let dstmp_end = dstmp_start + workspace.n_ao_pair;
+        transform0_row_major_into(
+            angular_j,
+            angular_i,
+            ds3d,
+            &mut workspace.dstmp[dstmp_start..dstmp_end],
+        );
+
+        let weighted3d = &workspace.dd3di[k][0];
+        let weighted_start = k * workspace.n_ao_pair;
+        let weighted_end = weighted_start + workspace.n_ao_pair;
+        transform0_row_major_into(
+            angular_j,
+            angular_i,
+            weighted3d,
+            &mut workspace.ddtmpi[weighted_start..weighted_end],
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn multipole_grad_cgto_h0_weighted_spd_pair_into<
+    const ANGULAR_J: usize,
+    const ANGULAR_I: usize,
+    const CART_ROWS: usize,
+    const CART_COLS: usize,
+    const NAO_J: usize,
+    const NAO_I: usize,
+>(
+    cgtoj: &Cgto,
+    cgtoi: &Cgto,
+    r2: Real,
+    vec: &[Real; 3],
+    intcut: Real,
+    vdp_i: &[Real; 3],
+    vdp_j: &[Real; 3],
+    vqp_i: &[Real; 6],
+    vqp_j: &[Real; 6],
+    workspace: &mut MultipoleGradH0Workspace,
+) {
+    debug_assert_eq!(cgtoj.angular, ANGULAR_J);
+    debug_assert_eq!(cgtoi.angular, ANGULAR_I);
+    workspace.ensure_dims(NAO_I, NAO_J, CART_ROWS, CART_COLS);
+    workspace.reset_weighted_direct();
+
+    let vqp_i_raw = h0_raw_quadrupole_weights(vqp_i);
+    let vqp_j_raw = h0_raw_quadrupole_weights(vqp_j);
+    let weighted_coeff = h0_weighted_coefficients(vec, vdp_i, vdp_j, &vqp_i_raw, &vqp_j_raw);
+
+    let mut li_cart = [[0usize; 3]; CART_COLS];
+    let mut lj_cart = [[0usize; 3]; CART_ROWS];
+    let lmap_i = LMAP[ANGULAR_I];
+    let lmap_j = LMAP[ANGULAR_J];
+    for (mli, entry) in li_cart.iter_mut().enumerate() {
+        *entry = [
+            LX[0][mli + lmap_i],
+            LX[1][mli + lmap_i],
+            LX[2][mli + lmap_i],
+        ];
+    }
+    for (mlj, entry) in lj_cart.iter_mut().enumerate() {
+        *entry = [
+            LX[0][mlj + lmap_j],
+            LX[1][mlj + lmap_j],
+            LX[2][mlj + lmap_j],
+        ];
+    }
+
+    const PI_3_OVER_2: Real = 5.56832799683170784528481798212;
+    let max_s1d_l = ANGULAR_I + ANGULAR_J + 3;
+
+    for ip in 0..cgtoi.nprim {
+        let ai = cgtoi.exponents[ip];
+        let ci = cgtoi.coefficients[ip];
+        for jp in 0..cgtoj.nprim {
+            let aj = cgtoj.exponents[jp];
+            let eab = ai + aj;
+            let oab: Real = 1.0 / eab;
+            let est = ai * aj * r2 * oab;
+            if est > intcut {
+                continue;
+            }
+
+            let pre = (-est).exp() * PI_3_OVER_2 * oab * oab.sqrt();
+            let rpi = [-vec[0] * aj * oab, -vec[1] * aj * oab, -vec[2] * aj * oab];
+            let rpj = [vec[0] * ai * oab, vec[1] * ai * oab, vec[2] * ai * oab];
+
+            let mut s1d = [0.0; MAXL2 + 4];
+            for l in 0..=max_s1d_l {
+                s1d[l] = overlap_1d(l, eab);
+            }
+            let cc = ci * cgtoj.coefficients[jp] * pre;
+
+            let mut one_dim = [[[H0OneDimMoment::default(); 3]; 3]; 3];
+            for dim in 0..3 {
+                for li in 0..=ANGULAR_I {
+                    for lj in 0..=ANGULAR_J {
+                        one_dim[dim][li][lj] =
+                            multipole_grad_1d_h0_values(rpj[dim], rpi[dim], ai, li, lj, &s1d);
+                    }
+                }
+            }
+
+            for (mli, li) in li_cart.iter().enumerate() {
+                for (mlj, lj) in lj_cart.iter().enumerate() {
+                    let (s, ds, weighted) = h0_weighted_products_from_1d(
+                        one_dim[0][li[0]][lj[0]],
+                        one_dim[1][li[1]][lj[1]],
+                        one_dim[2][li[2]][lj[2]],
+                        &weighted_coeff,
+                    );
+
+                    workspace.s3d[[mlj, mli]] += cc * s;
+                    for dir in 0..3 {
+                        workspace.ds3d[dir][[mlj, mli]] += cc * ds[dir];
+                        workspace.dd3di[dir][0][[mlj, mli]] += cc * weighted[dir];
+                    }
+                }
+            }
+        }
+    }
+
+    use crate::integral::overlap::transform0_row_major_into;
+    transform0_row_major_into(ANGULAR_J, ANGULAR_I, &workspace.s3d, &mut workspace.stmp);
+
+    for dir in 0..3 {
+        let dstmp_start = dir * workspace.n_ao_pair;
+        let dstmp_end = dstmp_start + workspace.n_ao_pair;
+        transform0_row_major_into(
+            ANGULAR_J,
+            ANGULAR_I,
+            &workspace.ds3d[dir],
+            &mut workspace.dstmp[dstmp_start..dstmp_end],
+        );
+
+        let weighted_start = dir * workspace.n_ao_pair;
+        let weighted_end = weighted_start + workspace.n_ao_pair;
+        transform0_row_major_into(
+            ANGULAR_J,
+            ANGULAR_I,
+            &workspace.dd3di[dir][0],
+            &mut workspace.ddtmpi[weighted_start..weighted_end],
+        );
+    }
 }
 
 fn zeros_array2<const N: usize>(rows: usize, cols: usize) -> [Array2<Real>; N] {
@@ -1371,6 +2017,94 @@ mod tests {
         assert_eq!(workspace.ddtmpj.len(), 9 * n_ao_pair);
         assert_eq!(workspace.dqtmpi.len(), 18 * n_ao_pair);
         assert_eq!(workspace.dqtmpj.len(), 18 * n_ao_pair);
+    }
+
+    fn test_cgto_for_angular(angular: usize) -> Cgto {
+        match angular {
+            0 => Cgto {
+                angular: 0,
+                nprim: 2,
+                exponents: vec![1.1, 0.55],
+                coefficients: vec![0.8, 0.35],
+                gamma: 0.0,
+            },
+            1 => Cgto {
+                angular: 1,
+                nprim: 2,
+                exponents: vec![0.9, 0.42],
+                coefficients: vec![0.7, 0.45],
+                gamma: 0.0,
+            },
+            2 => Cgto {
+                angular: 2,
+                nprim: 2,
+                exponents: vec![0.8, 0.31],
+                coefficients: vec![0.6, 0.25],
+                gamma: 0.0,
+            },
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn test_h0_weighted_spd_kernel_matches_full_h0_contraction() {
+        let vec: [Real; 3] = [0.73, -0.41, 0.29];
+        let r2: Real = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+        let intcut = 1e12;
+        let vdp_i: [Real; 3] = [0.17, -0.23, 0.31];
+        let vdp_j: [Real; 3] = [-0.19, 0.29, -0.37];
+        let vqp_i: [Real; 6] = [0.11, -0.07, 0.05, -0.13, 0.17, -0.19];
+        let vqp_j: [Real; 6] = [-0.03, 0.09, -0.15, 0.21, -0.27, 0.33];
+
+        for angular_j in 0..=2 {
+            for angular_i in 0..=2 {
+                let cgtoj = test_cgto_for_angular(angular_j);
+                let cgtoi = test_cgto_for_angular(angular_i);
+
+                let mut full = MultipoleGradH0Workspace::default();
+                multipole_grad_cgto_h0_into(&cgtoj, &cgtoi, r2, &vec, intcut, &mut full);
+
+                let mut weighted = MultipoleGradH0Workspace::default();
+                multipole_grad_cgto_h0_weighted_into(
+                    &cgtoj,
+                    &cgtoi,
+                    r2,
+                    &vec,
+                    intcut,
+                    &vdp_i,
+                    &vdp_j,
+                    &vqp_i,
+                    &vqp_j,
+                    &mut weighted,
+                );
+
+                for ij in 0..full.n_ao_pair {
+                    assert!((weighted.stmp_at_ij(ij) - full.stmp_at_ij(ij)).abs() < 1.0e-12);
+                    for dir in 0..3 {
+                        assert!(
+                            (weighted.dstmp_at_ij(dir, ij) - full.dstmp_at_ij(dir, ij)).abs()
+                                < 1.0e-12
+                        );
+
+                        let mut expected = 0.0;
+                        for comp in 0..3 {
+                            expected += full.ddtmpi_at_ij(dir, comp, ij) * vdp_i[comp];
+                            expected += full.ddtmpj_at_ij(dir, comp, ij) * vdp_j[comp];
+                        }
+                        for comp in 0..6 {
+                            expected += full.dqtmpi_at_ij(dir, comp, ij) * vqp_i[comp];
+                            expected += full.dqtmpj_at_ij(dir, comp, ij) * vqp_j[comp];
+                        }
+                        assert!(
+                            (weighted.h0_weighted_component(dir)[ij] - expected).abs() < 2.0e-11,
+                            "angular_j={angular_j} angular_i={angular_i} dir={dir} ij={ij} weighted={} expected={}",
+                            weighted.h0_weighted_component(dir)[ij],
+                            expected
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
