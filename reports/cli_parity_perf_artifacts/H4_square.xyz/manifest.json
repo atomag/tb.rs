@@ -1,9 +1,9 @@
 {
   "cached_input": "reports/cli_parity_perf_artifacts/H4_square.xyz/H4_square.xyz",
   "deltas": {
-    "energy_ha": 8.881784197001252e-15,
-    "max_gradient": 5.007543949549914e-08,
-    "max_stress": 2.6495912032551555e-07
+    "energy_ha": -6.661338147750939e-16,
+    "max_gradient": 5.007399743071558e-08,
+    "max_stress": 2.6495232293560766e-07
   },
   "fortran_extra_args": [],
   "fortran_runs": [
@@ -22,12 +22,58 @@
         "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/H4_square.xyz/fortran.0.txt",
         "-s"
       ],
-      "elapsed_s": 0.0061172089917818084,
+      "elapsed_s": 0.0061286249838303775,
       "gradient": "reports/cli_parity_perf_artifacts/H4_square.xyz/fortran.0.txt",
       "json": "reports/cli_parity_perf_artifacts/H4_square.xyz/fortran.0.json",
       "log": "reports/cli_parity_perf_artifacts/H4_square.xyz/fortran.0.log",
-      "max_rss_mib": 7.96875,
+      "max_rss_mib": 8.015625,
       "rep": 0,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "/Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite",
+        "run",
+        "/Users/boyu/code/ctb.rs/tests/parity_systems/H4_square.xyz",
+        "--method",
+        "gfn2",
+        "--guess",
+        "sad",
+        "--json",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/H4_square.xyz/fortran.1.json",
+        "--grad",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/H4_square.xyz/fortran.1.txt",
+        "-s"
+      ],
+      "elapsed_s": 0.005711624980904162,
+      "gradient": "reports/cli_parity_perf_artifacts/H4_square.xyz/fortran.1.txt",
+      "json": "reports/cli_parity_perf_artifacts/H4_square.xyz/fortran.1.json",
+      "log": "reports/cli_parity_perf_artifacts/H4_square.xyz/fortran.1.log",
+      "max_rss_mib": 7.96875,
+      "rep": 1,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "/Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite",
+        "run",
+        "/Users/boyu/code/ctb.rs/tests/parity_systems/H4_square.xyz",
+        "--method",
+        "gfn2",
+        "--guess",
+        "sad",
+        "--json",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/H4_square.xyz/fortran.2.json",
+        "--grad",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/H4_square.xyz/fortran.2.txt",
+        "-s"
+      ],
+      "elapsed_s": 0.005565250001382083,
+      "gradient": "reports/cli_parity_perf_artifacts/H4_square.xyz/fortran.2.txt",
+      "json": "reports/cli_parity_perf_artifacts/H4_square.xyz/fortran.2.json",
+      "log": "reports/cli_parity_perf_artifacts/H4_square.xyz/fortran.2.log",
+      "max_rss_mib": 7.96875,
+      "rep": 2,
       "returncode": 0
     }
   ],
@@ -35,13 +81,13 @@
   "label": "H4_square.xyz",
   "performance": {
     "fortran_rss_mib_median": 7.96875,
-    "fortran_time_s_median": 0.0061172089917818084,
-    "rss_ratio_rust_over_fortran": 1.3333333333333333,
-    "rust_rss_mib_median": 10.625,
-    "rust_time_s_median": 0.006436083000153303,
-    "time_ratio_rust_over_fortran": 1.0521273686741597
+    "fortran_time_s_median": 0.005711624980904162,
+    "rss_ratio_rust_over_fortran": 1.3254901960784313,
+    "rust_rss_mib_median": 10.5625,
+    "rust_time_s_median": 0.006429917004425079,
+    "time_ratio_rust_over_fortran": 1.12575966137875
   },
-  "repeats": 1,
+  "repeats": 3,
   "rust_extra_args": [],
   "rust_runs": [
     {
@@ -59,12 +105,58 @@
         "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/H4_square.xyz/rust.0.txt",
         "-s"
       ],
-      "elapsed_s": 0.006436083000153303,
+      "elapsed_s": 0.006641291984124109,
       "gradient": "reports/cli_parity_perf_artifacts/H4_square.xyz/rust.0.txt",
       "json": "reports/cli_parity_perf_artifacts/H4_square.xyz/rust.0.json",
       "log": "reports/cli_parity_perf_artifacts/H4_square.xyz/rust.0.log",
-      "max_rss_mib": 10.625,
+      "max_rss_mib": 10.5625,
       "rep": 0,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/ctb",
+        "run",
+        "/Users/boyu/code/ctb.rs/tests/parity_systems/H4_square.xyz",
+        "--method",
+        "gfn2",
+        "--guess",
+        "sad",
+        "--json",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/H4_square.xyz/rust.1.json",
+        "--grad",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/H4_square.xyz/rust.1.txt",
+        "-s"
+      ],
+      "elapsed_s": 0.006424584018532187,
+      "gradient": "reports/cli_parity_perf_artifacts/H4_square.xyz/rust.1.txt",
+      "json": "reports/cli_parity_perf_artifacts/H4_square.xyz/rust.1.json",
+      "log": "reports/cli_parity_perf_artifacts/H4_square.xyz/rust.1.log",
+      "max_rss_mib": 10.46875,
+      "rep": 1,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/ctb",
+        "run",
+        "/Users/boyu/code/ctb.rs/tests/parity_systems/H4_square.xyz",
+        "--method",
+        "gfn2",
+        "--guess",
+        "sad",
+        "--json",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/H4_square.xyz/rust.2.json",
+        "--grad",
+        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/H4_square.xyz/rust.2.txt",
+        "-s"
+      ],
+      "elapsed_s": 0.006429917004425079,
+      "gradient": "reports/cli_parity_perf_artifacts/H4_square.xyz/rust.2.txt",
+      "json": "reports/cli_parity_perf_artifacts/H4_square.xyz/rust.2.json",
+      "log": "reports/cli_parity_perf_artifacts/H4_square.xyz/rust.2.log",
+      "max_rss_mib": 10.59375,
+      "rep": 2,
       "returncode": 0
     }
   ],

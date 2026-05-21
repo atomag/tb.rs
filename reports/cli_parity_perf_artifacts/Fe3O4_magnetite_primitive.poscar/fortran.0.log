@@ -83,17 +83,17 @@ xTB calculator
      70     -52.92783068593  -1.2411483E-08   1.3497688E-05
 ------------------------------------------------------------
 
- total:                                   0.578 sec
+ total:                                   0.604 sec
 [Info] Tight-binding results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.0.txt'
 [Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.0.json'
 
-        0.58 real         0.57 user         0.00 sys
-            12615680  maximum resident set size
+        0.60 real         0.60 user         0.00 sys
+            12435456  maximum resident set size
                    0  average shared memory size
                    0  average unshared data size
                    0  average unshared stack size
-                 970  page reclaims
-                  14  page faults
+                 960  page reclaims
+                  13  page faults
                    0  swaps
                    0  block input operations
                    0  block output operations
@@ -101,7 +101,7 @@ xTB calculator
                    0  messages received
                    0  signals received
                    4  voluntary context switches
-                  10  involuntary context switches
-         13580045441  instructions retired
-          2479906719  cycles elapsed
-             6259048  peak memory footprint
+                  17  involuntary context switches
+         13583954437  instructions retired
+          2483038479  cycles elapsed
+             6095232  peak memory footprint

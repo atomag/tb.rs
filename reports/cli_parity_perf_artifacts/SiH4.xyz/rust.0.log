@@ -4,7 +4,7 @@
                    0  average shared memory size
                    0  average unshared data size
                    0  average unshared stack size
-                 905  page reclaims
+                 902  page reclaims
                    0  page faults
                    0  swaps
                    0  block input operations
@@ -14,6 +14,6 @@
                    0  signals received
                    0  voluntary context switches
                    8  involuntary context switches
-            90961709  instructions retired
-            19608917  cycles elapsed
-             8749392  peak memory footprint
+            89603373  instructions retired
+            20758210  cycles elapsed
+             8831312  peak memory footprint
