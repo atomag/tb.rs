@@ -2,8 +2,8 @@
   "cached_input": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/Fe3O4_magnetite_primitive.poscar",
   "deltas": {
     "energy_ha": 2.1316282072803006e-14,
-    "max_gradient": 4.55724304593199e-11,
-    "max_stress": 1.0123711808099345e-09
+    "max_gradient": 4.557242135202165e-11,
+    "max_stress": 1.0123711946877223e-09
   },
   "fortran_extra_args": [
     "--spin",
@@ -29,64 +29,12 @@
         "4",
         "--spin-polarized"
       ],
-      "elapsed_s": 0.6109518749872223,
+      "elapsed_s": 0.5831868330133148,
       "gradient": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.0.txt",
       "json": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.0.json",
       "log": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.0.log",
-      "max_rss_mib": 11.859375,
-      "rep": 0,
-      "returncode": 0
-    },
-    {
-      "command": [
-        "/Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite",
-        "run",
-        "/Users/boyu/code/ctb.rs/tests/parity_systems/Fe3O4_magnetite_primitive.poscar",
-        "--method",
-        "gfn2",
-        "--guess",
-        "sad",
-        "--json",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.1.json",
-        "--grad",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.1.txt",
-        "-s",
-        "--spin",
-        "4",
-        "--spin-polarized"
-      ],
-      "elapsed_s": 0.5834560420189518,
-      "gradient": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.1.txt",
-      "json": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.1.json",
-      "log": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.1.log",
       "max_rss_mib": 11.984375,
-      "rep": 1,
-      "returncode": 0
-    },
-    {
-      "command": [
-        "/Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite",
-        "run",
-        "/Users/boyu/code/ctb.rs/tests/parity_systems/Fe3O4_magnetite_primitive.poscar",
-        "--method",
-        "gfn2",
-        "--guess",
-        "sad",
-        "--json",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.2.json",
-        "--grad",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.2.txt",
-        "-s",
-        "--spin",
-        "4",
-        "--spin-polarized"
-      ],
-      "elapsed_s": 0.5785323749878444,
-      "gradient": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.2.txt",
-      "json": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.2.json",
-      "log": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/fortran.2.log",
-      "max_rss_mib": 12.0,
-      "rep": 2,
+      "rep": 0,
       "returncode": 0
     }
   ],
@@ -94,13 +42,13 @@
   "label": "Fe3O4_magnetite_primitive.poscar",
   "performance": {
     "fortran_rss_mib_median": 11.984375,
-    "fortran_time_s_median": 0.5834560420189518,
-    "rss_ratio_rust_over_fortran": 1.5541069100391134,
-    "rust_rss_mib_median": 18.625,
-    "rust_time_s_median": 0.5320606250024866,
-    "time_ratio_rust_over_fortran": 0.9119121008009105
+    "fortran_time_s_median": 0.5831868330133148,
+    "rss_ratio_rust_over_fortran": 1.5867014341590613,
+    "rust_rss_mib_median": 19.015625,
+    "rust_time_s_median": 0.3668221249827184,
+    "time_ratio_rust_over_fortran": 0.6289958967135039
   },
-  "repeats": 3,
+  "repeats": 1,
   "rust_extra_args": [
     "--spin",
     "4",
@@ -125,64 +73,12 @@
         "4",
         "--spin-polarized"
       ],
-      "elapsed_s": 0.542425749998074,
+      "elapsed_s": 0.3668221249827184,
       "gradient": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.0.txt",
       "json": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.0.json",
       "log": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.0.log",
-      "max_rss_mib": 18.625,
+      "max_rss_mib": 19.015625,
       "rep": 0,
-      "returncode": 0
-    },
-    {
-      "command": [
-        "/Users/boyu/code/ctb.rs/target/release/ctb",
-        "run",
-        "/Users/boyu/code/ctb.rs/tests/parity_systems/Fe3O4_magnetite_primitive.poscar",
-        "--method",
-        "gfn2",
-        "--guess",
-        "sad",
-        "--json",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.1.json",
-        "--grad",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.1.txt",
-        "-s",
-        "--spin",
-        "4",
-        "--spin-polarized"
-      ],
-      "elapsed_s": 0.5201844170223922,
-      "gradient": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.1.txt",
-      "json": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.1.json",
-      "log": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.1.log",
-      "max_rss_mib": 18.75,
-      "rep": 1,
-      "returncode": 0
-    },
-    {
-      "command": [
-        "/Users/boyu/code/ctb.rs/target/release/ctb",
-        "run",
-        "/Users/boyu/code/ctb.rs/tests/parity_systems/Fe3O4_magnetite_primitive.poscar",
-        "--method",
-        "gfn2",
-        "--guess",
-        "sad",
-        "--json",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.2.json",
-        "--grad",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.2.txt",
-        "-s",
-        "--spin",
-        "4",
-        "--spin-polarized"
-      ],
-      "elapsed_s": 0.5320606250024866,
-      "gradient": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.2.txt",
-      "json": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.2.json",
-      "log": "reports/cli_parity_perf_artifacts/Fe3O4_magnetite_primitive.poscar/rust.2.log",
-      "max_rss_mib": 18.390625,
-      "rep": 2,
       "returncode": 0
     }
   ],

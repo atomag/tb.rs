@@ -2,8 +2,8 @@
   "cached_input": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/NO3_minus.xyz",
   "deltas": {
     "energy_ha": 0.0,
-    "max_gradient": 1.1018143167995263e-15,
-    "max_stress": 1.8596235662471372e-15
+    "max_gradient": 1.212836619262042e-15,
+    "max_stress": 1.942890293094024e-15
   },
   "fortran_extra_args": [
     "--charge",
@@ -27,76 +27,26 @@
         "--charge",
         "-1"
       ],
-      "elapsed_s": 0.006705500010866672,
+      "elapsed_s": 0.006578750006156042,
       "gradient": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/fortran.0.txt",
       "json": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/fortran.0.json",
       "log": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/fortran.0.log",
-      "max_rss_mib": 8.25,
+      "max_rss_mib": 8.296875,
       "rep": 0,
-      "returncode": 0
-    },
-    {
-      "command": [
-        "/Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite",
-        "run",
-        "/Users/boyu/code/ctb.rs/tests/parity_systems/NO3_minus.xyz",
-        "--method",
-        "gfn2",
-        "--guess",
-        "sad",
-        "--json",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/NO3_minus.xyz/fortran.1.json",
-        "--grad",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/NO3_minus.xyz/fortran.1.txt",
-        "-s",
-        "--charge",
-        "-1"
-      ],
-      "elapsed_s": 0.005918750015553087,
-      "gradient": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/fortran.1.txt",
-      "json": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/fortran.1.json",
-      "log": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/fortran.1.log",
-      "max_rss_mib": 8.28125,
-      "rep": 1,
-      "returncode": 0
-    },
-    {
-      "command": [
-        "/Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite",
-        "run",
-        "/Users/boyu/code/ctb.rs/tests/parity_systems/NO3_minus.xyz",
-        "--method",
-        "gfn2",
-        "--guess",
-        "sad",
-        "--json",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/NO3_minus.xyz/fortran.2.json",
-        "--grad",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/NO3_minus.xyz/fortran.2.txt",
-        "-s",
-        "--charge",
-        "-1"
-      ],
-      "elapsed_s": 0.005594041023869067,
-      "gradient": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/fortran.2.txt",
-      "json": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/fortran.2.json",
-      "log": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/fortran.2.log",
-      "max_rss_mib": 8.25,
-      "rep": 2,
       "returncode": 0
     }
   ],
   "input": "tests/parity_systems/NO3_minus.xyz",
   "label": "NO3_minus.xyz",
   "performance": {
-    "fortran_rss_mib_median": 8.25,
-    "fortran_time_s_median": 0.005918750015553087,
-    "rss_ratio_rust_over_fortran": 1.3465909090909092,
-    "rust_rss_mib_median": 11.109375,
-    "rust_time_s_median": 0.006828000012319535,
-    "time_ratio_rust_over_fortran": 1.153621963147143
+    "fortran_rss_mib_median": 8.296875,
+    "fortran_time_s_median": 0.006578750006156042,
+    "rss_ratio_rust_over_fortran": 1.3182674199623352,
+    "rust_rss_mib_median": 10.9375,
+    "rust_time_s_median": 0.0065091249998658895,
+    "time_ratio_rust_over_fortran": 0.9894166815542464
   },
-  "repeats": 3,
+  "repeats": 1,
   "rust_extra_args": [
     "--charge=-1"
   ],
@@ -117,60 +67,12 @@
         "-s",
         "--charge=-1"
       ],
-      "elapsed_s": 0.006828000012319535,
+      "elapsed_s": 0.0065091249998658895,
       "gradient": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/rust.0.txt",
       "json": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/rust.0.json",
       "log": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/rust.0.log",
-      "max_rss_mib": 11.109375,
+      "max_rss_mib": 10.9375,
       "rep": 0,
-      "returncode": 0
-    },
-    {
-      "command": [
-        "/Users/boyu/code/ctb.rs/target/release/ctb",
-        "run",
-        "/Users/boyu/code/ctb.rs/tests/parity_systems/NO3_minus.xyz",
-        "--method",
-        "gfn2",
-        "--guess",
-        "sad",
-        "--json",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/NO3_minus.xyz/rust.1.json",
-        "--grad",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/NO3_minus.xyz/rust.1.txt",
-        "-s",
-        "--charge=-1"
-      ],
-      "elapsed_s": 0.006772291992092505,
-      "gradient": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/rust.1.txt",
-      "json": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/rust.1.json",
-      "log": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/rust.1.log",
-      "max_rss_mib": 11.109375,
-      "rep": 1,
-      "returncode": 0
-    },
-    {
-      "command": [
-        "/Users/boyu/code/ctb.rs/target/release/ctb",
-        "run",
-        "/Users/boyu/code/ctb.rs/tests/parity_systems/NO3_minus.xyz",
-        "--method",
-        "gfn2",
-        "--guess",
-        "sad",
-        "--json",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/NO3_minus.xyz/rust.2.json",
-        "--grad",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/NO3_minus.xyz/rust.2.txt",
-        "-s",
-        "--charge=-1"
-      ],
-      "elapsed_s": 0.006880250002723187,
-      "gradient": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/rust.2.txt",
-      "json": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/rust.2.json",
-      "log": "reports/cli_parity_perf_artifacts/NO3_minus.xyz/rust.2.log",
-      "max_rss_mib": 11.109375,
-      "rep": 2,
       "returncode": 0
     }
   ],

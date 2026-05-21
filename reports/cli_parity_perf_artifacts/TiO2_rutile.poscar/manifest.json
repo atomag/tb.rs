@@ -2,8 +2,8 @@
   "cached_input": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/TiO2_rutile.poscar",
   "deltas": {
     "energy_ha": 1.4381384971784428e-10,
-    "max_gradient": 1.1778356569062953e-06,
-    "max_stress": 2.50490837722106e-05
+    "max_gradient": 1.177835656927112e-06,
+    "max_stress": 2.5049083772543668e-05
   },
   "fortran_extra_args": [],
   "fortran_runs": [
@@ -22,72 +22,26 @@
         "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.0.txt",
         "-s"
       ],
-      "elapsed_s": 0.17678616699413396,
+      "elapsed_s": 0.17215741699328646,
       "gradient": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.0.txt",
       "json": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.0.json",
       "log": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.0.log",
-      "max_rss_mib": 9.59375,
+      "max_rss_mib": 9.609375,
       "rep": 0,
-      "returncode": 0
-    },
-    {
-      "command": [
-        "/Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite",
-        "run",
-        "/Users/boyu/code/ctb.rs/tests/parity_systems/TiO2_rutile.poscar",
-        "--method",
-        "gfn2",
-        "--guess",
-        "sad",
-        "--json",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.1.json",
-        "--grad",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.1.txt",
-        "-s"
-      ],
-      "elapsed_s": 0.173528624989558,
-      "gradient": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.1.txt",
-      "json": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.1.json",
-      "log": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.1.log",
-      "max_rss_mib": 9.625,
-      "rep": 1,
-      "returncode": 0
-    },
-    {
-      "command": [
-        "/Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite",
-        "run",
-        "/Users/boyu/code/ctb.rs/tests/parity_systems/TiO2_rutile.poscar",
-        "--method",
-        "gfn2",
-        "--guess",
-        "sad",
-        "--json",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.2.json",
-        "--grad",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.2.txt",
-        "-s"
-      ],
-      "elapsed_s": 0.21276350002153777,
-      "gradient": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.2.txt",
-      "json": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.2.json",
-      "log": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/fortran.2.log",
-      "max_rss_mib": 9.8125,
-      "rep": 2,
       "returncode": 0
     }
   ],
   "input": "tests/parity_systems/TiO2_rutile.poscar",
   "label": "TiO2_rutile.poscar",
   "performance": {
-    "fortran_rss_mib_median": 9.625,
-    "fortran_time_s_median": 0.17678616699413396,
-    "rss_ratio_rust_over_fortran": 1.4448051948051948,
-    "rust_rss_mib_median": 13.90625,
-    "rust_time_s_median": 0.12892195899621584,
-    "time_ratio_rust_over_fortran": 0.7292536581806973
+    "fortran_rss_mib_median": 9.609375,
+    "fortran_time_s_median": 0.17215741699328646,
+    "rss_ratio_rust_over_fortran": 1.440650406504065,
+    "rust_rss_mib_median": 13.84375,
+    "rust_time_s_median": 0.08041716599836946,
+    "time_ratio_rust_over_fortran": 0.46711415286571967
   },
-  "repeats": 3,
+  "repeats": 1,
   "rust_extra_args": [],
   "rust_runs": [
     {
@@ -105,58 +59,12 @@
         "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.0.txt",
         "-s"
       ],
-      "elapsed_s": 0.12824287498369813,
+      "elapsed_s": 0.08041716599836946,
       "gradient": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.0.txt",
       "json": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.0.json",
       "log": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.0.log",
-      "max_rss_mib": 13.9375,
+      "max_rss_mib": 13.84375,
       "rep": 0,
-      "returncode": 0
-    },
-    {
-      "command": [
-        "/Users/boyu/code/ctb.rs/target/release/ctb",
-        "run",
-        "/Users/boyu/code/ctb.rs/tests/parity_systems/TiO2_rutile.poscar",
-        "--method",
-        "gfn2",
-        "--guess",
-        "sad",
-        "--json",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.1.json",
-        "--grad",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.1.txt",
-        "-s"
-      ],
-      "elapsed_s": 0.12926162499934435,
-      "gradient": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.1.txt",
-      "json": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.1.json",
-      "log": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.1.log",
-      "max_rss_mib": 13.828125,
-      "rep": 1,
-      "returncode": 0
-    },
-    {
-      "command": [
-        "/Users/boyu/code/ctb.rs/target/release/ctb",
-        "run",
-        "/Users/boyu/code/ctb.rs/tests/parity_systems/TiO2_rutile.poscar",
-        "--method",
-        "gfn2",
-        "--guess",
-        "sad",
-        "--json",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.2.json",
-        "--grad",
-        "/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.2.txt",
-        "-s"
-      ],
-      "elapsed_s": 0.12892195899621584,
-      "gradient": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.2.txt",
-      "json": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.2.json",
-      "log": "reports/cli_parity_perf_artifacts/TiO2_rutile.poscar/rust.2.log",
-      "max_rss_mib": 13.90625,
-      "rep": 2,
       "returncode": 0
     }
   ],

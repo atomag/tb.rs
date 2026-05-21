@@ -43,11 +43,11 @@ xTB calculator
 [Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/cli_parity_perf_artifacts/CeCl3_crystal.poscar/fortran.0.json'
 
         0.17 real         0.16 user         0.00 sys
-            11321344  maximum resident set size
+            11288576  maximum resident set size
                    0  average shared memory size
                    0  average unshared data size
                    0  average unshared stack size
-                 892  page reclaims
+                 890  page reclaims
                   13  page faults
                    0  swaps
                    0  block input operations
@@ -57,6 +57,6 @@ xTB calculator
                    0  signals received
                    4  voluntary context switches
                    7  involuntary context switches
-          4177262352  instructions retired
-           731280923  cycles elapsed
-             4981120  peak memory footprint
+          4179191414  instructions retired
+           731968477  cycles elapsed
+             4964760  peak memory footprint

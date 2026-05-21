@@ -300,6 +300,7 @@ impl ElectronicStressCalculator {
         let dsedcn = vec![0.0; self.basis.nsh];
         let context = build_hamiltonian_derivative_context_with_cutoff(
             mol,
+            &self.basis,
             self.basis.realspace_cutoff(None),
         )?;
         let mut scratch = FinalDerivativeScratch::default();
