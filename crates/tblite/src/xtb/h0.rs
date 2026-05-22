@@ -11,7 +11,8 @@ use crate::basis::BasisSet;
 use crate::cutoff::get_lattice_points_cutoff;
 use crate::integral::multipole::{multipole_cgto_into, MultipoleCgtoWorkspace};
 use crate::integral::multipole_grad::{
-    multipole_grad_cgto_h0_weighted_into, MultipoleGradH0Workspace,
+    multipole_grad_cgto_h0_weighted_contract_spd_into, multipole_grad_cgto_h0_weighted_into,
+    MultipoleGradH0DirectWorkspace, MultipoleGradH0Workspace,
 };
 use crate::integral::overlap::{
     form_product, horizontal_shift, overlap_1d, overlap_cgto, LMAP, LX, MAXL, MAXL2, MLAO, MSAO,
@@ -3296,6 +3297,75 @@ impl H0MultipoleGradWorkspaceCache {
     }
 }
 
+#[derive(Debug, Clone)]
+struct H0MultipoleGradDirectWorkspaceCache {
+    entries: Vec<MultipoleGradH0DirectWorkspace>,
+}
+
+impl Default for H0MultipoleGradDirectWorkspaceCache {
+    fn default() -> Self {
+        let count = (MAXL + 1) * (MAXL + 1);
+        Self {
+            entries: (0..count)
+                .map(|_| MultipoleGradH0DirectWorkspace::default())
+                .collect(),
+        }
+    }
+}
+
+impl H0MultipoleGradDirectWorkspaceCache {
+    #[inline]
+    fn get_mut(
+        &mut self,
+        angular_j: usize,
+        angular_i: usize,
+    ) -> &mut MultipoleGradH0DirectWorkspace {
+        let idx = angular_j * (MAXL + 1) + angular_i;
+        &mut self.entries[idx]
+    }
+}
+
+#[inline]
+fn use_direct_h0_derivative_contraction() -> bool {
+    std::env::var_os("TBLITE_H0_DERIVATIVE_LEGACY").is_none()
+}
+
+#[inline]
+fn can_use_direct_h0_derivative_contraction(cgtoj: &Cgto, cgtoi: &Cgto) -> bool {
+    cgtoj.angular <= 2 && cgtoi.angular <= 2
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_h0_direct_weights_with_spin<S: H0SpinContraction>(
+    workspace: &mut MultipoleGradH0DirectWorkspace,
+    angular_j: usize,
+    angular_i: usize,
+    spin: &S,
+    charge_xmat: &Array2<Real>,
+    ii: usize,
+    jj: usize,
+    nao_i: usize,
+    nao_j: usize,
+    hij: Real,
+) {
+    workspace.ensure_dims_from_angular(angular_j, angular_i);
+    debug_assert_eq!(workspace.nao_i_stride(), nao_i);
+    let (sph_density, sph_dstmp_coeff) = workspace.spherical_weight_buffers_mut();
+    for iao in 0..nao_i {
+        for jao in 0..nao_j {
+            let row = jj + jao;
+            let col = ii + iao;
+            let ij = jao * nao_i + iao;
+            let pij = spin.charge_density_at(row, col);
+            let hpij = pij * hij;
+            sph_density[ij] = pij;
+            sph_dstmp_coeff[ij] =
+                spin.overlap_force_at(row, col, pij) + 2.0 * hpij - 2.0 * charge_xmat[[row, col]];
+        }
+    }
+    workspace.back_transform_spherical_weights(angular_j, angular_i);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
     atom_range: Range<usize>,
@@ -3313,7 +3383,9 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
     collect_timing: bool,
 ) -> Result<H0GradientPartial> {
     let mut partial = H0GradientPartial::new(nat, collect_timing);
+    let use_direct_contract = use_direct_h0_derivative_contraction();
     let mut multipole_grad_workspaces = H0MultipoleGradWorkspaceCache::default();
+    let mut multipole_grad_direct_workspaces = H0MultipoleGradDirectWorkspaceCache::default();
 
     for iat in atom_range {
         let type_i = atom_type_indices[iat];
@@ -3350,28 +3422,9 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                     let vdp_j = &atom_potentials.vdp[jat];
                     let vqp_i = &atom_potentials.vqp[iat];
                     let vqp_j = &atom_potentials.vqp[jat];
-                    let multipole_grad =
-                        multipole_grad_workspaces.get_mut(cgto_j.angular, cgto_i.angular);
 
                     if collect_timing {
                         partial.timing.shell_pairs += 1;
-                    }
-                    let kernel_started = collect_timing.then(Instant::now);
-                    multipole_grad_cgto_h0_weighted_into(
-                        cgto_j,
-                        cgto_i,
-                        r2,
-                        &vec,
-                        basis.intcut,
-                        vdp_i,
-                        vdp_j,
-                        vqp_i,
-                        vqp_j,
-                        multipole_grad,
-                    );
-                    if let Some(started) = kernel_started {
-                        partial.timing.kernel_calls += 1;
-                        partial.timing.kernel_time += started.elapsed();
                     }
                     let shpolyj = 1.0 + meta_j.shpoly * rr;
                     let shpoly = shpolyi * shpolyj;
@@ -3393,28 +3446,97 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                     let mut d_g = [0.0; 3];
                     let mut dcni = 0.0;
                     let mut dcnj = 0.0;
-                    let contraction_started = collect_timing.then(Instant::now);
-                    let kernel_slices = h0_weighted_kernel_slices(&multipole_grad);
 
-                    accumulate_shell_pair_weighted_with_spin(
-                        &kernel_slices,
-                        multipole_grad.nao_i_stride(),
-                        spin,
-                        charge_xmat,
-                        ii,
-                        jj,
-                        nao_i,
-                        nao_j,
-                        hij,
-                        dhdcni,
-                        dhdcnj,
-                        &dsv,
-                        &mut d_g,
-                        &mut dcni,
-                        &mut dcnj,
-                    );
-                    if let Some(started) = contraction_started {
-                        partial.timing.contraction_time += started.elapsed();
+                    if use_direct_contract
+                        && can_use_direct_h0_derivative_contraction(cgto_j, cgto_i)
+                    {
+                        let direct_workspace = multipole_grad_direct_workspaces
+                            .get_mut(cgto_j.angular, cgto_i.angular);
+                        let contraction_started = collect_timing.then(Instant::now);
+                        prepare_h0_direct_weights_with_spin(
+                            direct_workspace,
+                            cgto_j.angular,
+                            cgto_i.angular,
+                            spin,
+                            charge_xmat,
+                            ii,
+                            jj,
+                            nao_i,
+                            nao_j,
+                            hij,
+                        );
+                        if let Some(started) = contraction_started {
+                            partial.timing.contraction_time += started.elapsed();
+                        }
+
+                        let kernel_started = collect_timing.then(Instant::now);
+                        multipole_grad_cgto_h0_weighted_contract_spd_into(
+                            cgto_j,
+                            cgto_i,
+                            r2,
+                            &vec,
+                            basis.intcut,
+                            vdp_i,
+                            vdp_j,
+                            vqp_i,
+                            vqp_j,
+                            direct_workspace.cart_dstmp_coeff(),
+                            direct_workspace.cart_density(),
+                            hij,
+                            dhdcni,
+                            dhdcnj,
+                            &dsv,
+                            &mut d_g,
+                            &mut dcni,
+                            &mut dcnj,
+                        );
+                        if let Some(started) = kernel_started {
+                            partial.timing.kernel_calls += 1;
+                            partial.timing.kernel_time += started.elapsed();
+                        }
+                    } else {
+                        let multipole_grad =
+                            multipole_grad_workspaces.get_mut(cgto_j.angular, cgto_i.angular);
+                        let kernel_started = collect_timing.then(Instant::now);
+                        multipole_grad_cgto_h0_weighted_into(
+                            cgto_j,
+                            cgto_i,
+                            r2,
+                            &vec,
+                            basis.intcut,
+                            vdp_i,
+                            vdp_j,
+                            vqp_i,
+                            vqp_j,
+                            multipole_grad,
+                        );
+                        if let Some(started) = kernel_started {
+                            partial.timing.kernel_calls += 1;
+                            partial.timing.kernel_time += started.elapsed();
+                        }
+
+                        let contraction_started = collect_timing.then(Instant::now);
+                        let kernel_slices = h0_weighted_kernel_slices(&multipole_grad);
+                        accumulate_shell_pair_weighted_with_spin(
+                            &kernel_slices,
+                            multipole_grad.nao_i_stride(),
+                            spin,
+                            charge_xmat,
+                            ii,
+                            jj,
+                            nao_i,
+                            nao_j,
+                            hij,
+                            dhdcni,
+                            dhdcnj,
+                            &dsv,
+                            &mut d_g,
+                            &mut dcni,
+                            &mut dcnj,
+                        );
+                        if let Some(started) = contraction_started {
+                            partial.timing.contraction_time += started.elapsed();
+                        }
                     }
 
                     partial.d_edcn[iat] += dcni;

@@ -832,6 +832,82 @@ pub(crate) fn transform0_row_major_into(
     }
 }
 
+#[inline]
+fn for_each_trafo_term(l: usize, row: usize, mut f: impl FnMut(usize, Real)) {
+    match l {
+        0 | 1 => f(row, 1.0),
+        2 => {
+            let s3: Real = 3.0f64.sqrt();
+            let s3_4: Real = s3 * 0.5;
+            let mut idx = [0usize; 3];
+            let mut coeff = [0.0; 3];
+            let nterm = fill_d_trafo_terms(row, s3, s3_4, &mut idx, &mut coeff);
+            for term in 0..nterm {
+                f(idx[term], coeff[term]);
+            }
+        }
+        _ => {
+            let Some((matrix, nrow, ncol)) = trafo_matrix(l) else {
+                panic_unsupported_trafo_moment();
+            };
+            debug_assert!(row < nrow);
+            for col in 0..ncol {
+                let coeff = matrix[row * ncol + col];
+                if coeff != 0.0 {
+                    f(col, coeff);
+                }
+            }
+        }
+    }
+}
+
+/// Back-transform two row-major spherical AO-pair weight blocks into Cartesian AO-pair weights.
+///
+/// If the forward transform is `S = T_j C T_i^T`, this computes the exact
+/// dual weights `W_cart = T_j^T W_sph T_i` for direct Cartesian contraction.
+pub(crate) fn transform0_back_row_major_pair_into(
+    lj: usize,
+    li: usize,
+    sphr_a: &[Real],
+    sphr_b: &[Real],
+    cart_a: &mut [Real],
+    cart_b: &mut [Real],
+) {
+    debug_assert!(
+        is_supported_trafo_moment(li) && is_supported_trafo_moment(lj),
+        "unsupported spherical-to-Cartesian angular momentum"
+    );
+
+    let rows = MSAO[lj];
+    let cols = MSAO[li];
+    let cart_rows = MLAO[lj];
+    let cart_cols = MLAO[li];
+    debug_assert_eq!(sphr_a.len(), rows * cols);
+    debug_assert_eq!(sphr_b.len(), rows * cols);
+    debug_assert_eq!(cart_a.len(), cart_rows * cart_cols);
+    debug_assert_eq!(cart_b.len(), cart_rows * cart_cols);
+
+    cart_a.fill(0.0);
+    cart_b.fill(0.0);
+    for js in 0..rows {
+        for is in 0..cols {
+            let weight_a = sphr_a[js * cols + is];
+            let weight_b = sphr_b[js * cols + is];
+            if weight_a == 0.0 && weight_b == 0.0 {
+                continue;
+            }
+            for_each_trafo_term(lj, js, |jc, tj| {
+                for_each_trafo_term(li, is, |ic, ti| {
+                    let scale = tj * ti;
+                    let cart_idx = jc * cart_cols + ic;
+                    cart_a[cart_idx] += scale * weight_a;
+                    cart_b[cart_idx] += scale * weight_b;
+                });
+            });
+        }
+    }
+}
+
 /// Integral screening function
 ///
 /// Checks if an integral should be screened based on distance and exponents.
