@@ -7,7 +7,8 @@
 
 use crate::basis::r#type::Cgto;
 use crate::integral::overlap::{
-    form_product, horizontal_shift, overlap_1d, LMAP, LX, MAXL, MAXL2, MLAO, MSAO,
+    form_product, horizontal_shift, overlap_1d, transform0_back_row_major_pair_into, LMAP, LX,
+    MAXL, MAXL2, MLAO, MSAO,
 };
 use mctc::env::Real;
 use ndarray::Array2;
@@ -453,6 +454,111 @@ impl MultipoleGradH0Workspace {
         for dir in 0..3 {
             self.dd3di[dir][0].fill(0.0);
         }
+    }
+}
+
+/// Reusable workspace for direct H0 weighted-gradient contraction.
+///
+/// The direct path needs only two spherical AO-pair weights and their Cartesian
+/// duals.  It avoids the legacy materialized `stmp`, `dstmp`, `ddtmp`, and
+/// `dqtmp` output buffers used by the fallback path.
+#[derive(Debug, Clone)]
+pub struct MultipoleGradH0DirectWorkspace {
+    nao_i: usize,
+    nao_j: usize,
+    n_ao_pair: usize,
+    cart_rows: usize,
+    cart_cols: usize,
+    n_cart_pair: usize,
+    sph_density: Vec<Real>,
+    sph_dstmp_coeff: Vec<Real>,
+    cart_density: Vec<Real>,
+    cart_dstmp_coeff: Vec<Real>,
+}
+
+impl Default for MultipoleGradH0DirectWorkspace {
+    fn default() -> Self {
+        Self {
+            nao_i: 0,
+            nao_j: 0,
+            n_ao_pair: 0,
+            cart_rows: 0,
+            cart_cols: 0,
+            n_cart_pair: 0,
+            sph_density: Vec::new(),
+            sph_dstmp_coeff: Vec::new(),
+            cart_density: Vec::new(),
+            cart_dstmp_coeff: Vec::new(),
+        }
+    }
+}
+
+impl MultipoleGradH0DirectWorkspace {
+    #[inline]
+    pub(crate) fn ensure_dims_from_angular(&mut self, angular_j: usize, angular_i: usize) {
+        self.ensure_dims(
+            MSAO[angular_i],
+            MSAO[angular_j],
+            MLAO[angular_j],
+            MLAO[angular_i],
+        );
+    }
+
+    fn ensure_dims(&mut self, nao_i: usize, nao_j: usize, cart_rows: usize, cart_cols: usize) {
+        let same_dims = self.nao_i == nao_i
+            && self.nao_j == nao_j
+            && self.cart_rows == cart_rows
+            && self.cart_cols == cart_cols;
+        if same_dims {
+            return;
+        }
+
+        self.nao_i = nao_i;
+        self.nao_j = nao_j;
+        self.n_ao_pair = nao_i * nao_j;
+        self.cart_rows = cart_rows;
+        self.cart_cols = cart_cols;
+        self.n_cart_pair = cart_rows * cart_cols;
+        self.sph_density = vec![0.0; self.n_ao_pair];
+        self.sph_dstmp_coeff = vec![0.0; self.n_ao_pair];
+        self.cart_density = vec![0.0; self.n_cart_pair];
+        self.cart_dstmp_coeff = vec![0.0; self.n_cart_pair];
+    }
+
+    #[inline]
+    pub(crate) fn nao_i_stride(&self) -> usize {
+        self.nao_i
+    }
+
+    #[inline]
+    pub(crate) fn spherical_weight_buffers_mut(&mut self) -> (&mut [Real], &mut [Real]) {
+        (&mut self.sph_density, &mut self.sph_dstmp_coeff)
+    }
+
+    #[inline]
+    pub(crate) fn back_transform_spherical_weights(&mut self, angular_j: usize, angular_i: usize) {
+        debug_assert_eq!(self.nao_j, MSAO[angular_j]);
+        debug_assert_eq!(self.nao_i, MSAO[angular_i]);
+        debug_assert_eq!(self.cart_rows, MLAO[angular_j]);
+        debug_assert_eq!(self.cart_cols, MLAO[angular_i]);
+        transform0_back_row_major_pair_into(
+            angular_j,
+            angular_i,
+            &self.sph_density,
+            &self.sph_dstmp_coeff,
+            &mut self.cart_density,
+            &mut self.cart_dstmp_coeff,
+        );
+    }
+
+    #[inline]
+    pub(crate) fn cart_density(&self) -> &[Real] {
+        &self.cart_density
+    }
+
+    #[inline]
+    pub(crate) fn cart_dstmp_coeff(&self) -> &[Real] {
+        &self.cart_dstmp_coeff
     }
 }
 
@@ -918,6 +1024,332 @@ fn h0_weighted_products_from_1d(
     ];
 
     (s, ds, weighted)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn multipole_grad_cgto_h0_weighted_contract_spd_into(
+    cgtoj: &Cgto,
+    cgtoi: &Cgto,
+    r2: Real,
+    vec: &[Real; 3],
+    intcut: Real,
+    vdp_i: &[Real; 3],
+    vdp_j: &[Real; 3],
+    vqp_i: &[Real; 6],
+    vqp_j: &[Real; 6],
+    cart_dstmp_coeff: &[Real],
+    cart_density: &[Real],
+    hij: Real,
+    dhdcni: Real,
+    dhdcnj: Real,
+    dsv: &[Real; 3],
+    d_g: &mut [Real; 3],
+    dcni: &mut Real,
+    dcnj: &mut Real,
+) {
+    match (cgtoj.angular, cgtoi.angular) {
+        (0, 0) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<0, 0, 1, 1>(
+            cgtoj,
+            cgtoi,
+            r2,
+            vec,
+            intcut,
+            vdp_i,
+            vdp_j,
+            vqp_i,
+            vqp_j,
+            cart_dstmp_coeff,
+            cart_density,
+            hij,
+            dhdcni,
+            dhdcnj,
+            dsv,
+            d_g,
+            dcni,
+            dcnj,
+        ),
+        (0, 1) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<0, 1, 1, 3>(
+            cgtoj,
+            cgtoi,
+            r2,
+            vec,
+            intcut,
+            vdp_i,
+            vdp_j,
+            vqp_i,
+            vqp_j,
+            cart_dstmp_coeff,
+            cart_density,
+            hij,
+            dhdcni,
+            dhdcnj,
+            dsv,
+            d_g,
+            dcni,
+            dcnj,
+        ),
+        (0, 2) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<0, 2, 1, 6>(
+            cgtoj,
+            cgtoi,
+            r2,
+            vec,
+            intcut,
+            vdp_i,
+            vdp_j,
+            vqp_i,
+            vqp_j,
+            cart_dstmp_coeff,
+            cart_density,
+            hij,
+            dhdcni,
+            dhdcnj,
+            dsv,
+            d_g,
+            dcni,
+            dcnj,
+        ),
+        (1, 0) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<1, 0, 3, 1>(
+            cgtoj,
+            cgtoi,
+            r2,
+            vec,
+            intcut,
+            vdp_i,
+            vdp_j,
+            vqp_i,
+            vqp_j,
+            cart_dstmp_coeff,
+            cart_density,
+            hij,
+            dhdcni,
+            dhdcnj,
+            dsv,
+            d_g,
+            dcni,
+            dcnj,
+        ),
+        (1, 1) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<1, 1, 3, 3>(
+            cgtoj,
+            cgtoi,
+            r2,
+            vec,
+            intcut,
+            vdp_i,
+            vdp_j,
+            vqp_i,
+            vqp_j,
+            cart_dstmp_coeff,
+            cart_density,
+            hij,
+            dhdcni,
+            dhdcnj,
+            dsv,
+            d_g,
+            dcni,
+            dcnj,
+        ),
+        (1, 2) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<1, 2, 3, 6>(
+            cgtoj,
+            cgtoi,
+            r2,
+            vec,
+            intcut,
+            vdp_i,
+            vdp_j,
+            vqp_i,
+            vqp_j,
+            cart_dstmp_coeff,
+            cart_density,
+            hij,
+            dhdcni,
+            dhdcnj,
+            dsv,
+            d_g,
+            dcni,
+            dcnj,
+        ),
+        (2, 0) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<2, 0, 6, 1>(
+            cgtoj,
+            cgtoi,
+            r2,
+            vec,
+            intcut,
+            vdp_i,
+            vdp_j,
+            vqp_i,
+            vqp_j,
+            cart_dstmp_coeff,
+            cart_density,
+            hij,
+            dhdcni,
+            dhdcnj,
+            dsv,
+            d_g,
+            dcni,
+            dcnj,
+        ),
+        (2, 1) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<2, 1, 6, 3>(
+            cgtoj,
+            cgtoi,
+            r2,
+            vec,
+            intcut,
+            vdp_i,
+            vdp_j,
+            vqp_i,
+            vqp_j,
+            cart_dstmp_coeff,
+            cart_density,
+            hij,
+            dhdcni,
+            dhdcnj,
+            dsv,
+            d_g,
+            dcni,
+            dcnj,
+        ),
+        (2, 2) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<2, 2, 6, 6>(
+            cgtoj,
+            cgtoi,
+            r2,
+            vec,
+            intcut,
+            vdp_i,
+            vdp_j,
+            vqp_i,
+            vqp_j,
+            cart_dstmp_coeff,
+            cart_density,
+            hij,
+            dhdcni,
+            dhdcnj,
+            dsv,
+            d_g,
+            dcni,
+            dcnj,
+        ),
+        _ => unreachable!("direct H0 weighted contraction is specialized for s/p/d shells"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn multipole_grad_cgto_h0_weighted_contract_spd_pair_into<
+    const ANGULAR_J: usize,
+    const ANGULAR_I: usize,
+    const CART_ROWS: usize,
+    const CART_COLS: usize,
+>(
+    cgtoj: &Cgto,
+    cgtoi: &Cgto,
+    r2: Real,
+    vec: &[Real; 3],
+    intcut: Real,
+    vdp_i: &[Real; 3],
+    vdp_j: &[Real; 3],
+    vqp_i: &[Real; 6],
+    vqp_j: &[Real; 6],
+    cart_dstmp_coeff: &[Real],
+    cart_density: &[Real],
+    hij: Real,
+    dhdcni: Real,
+    dhdcnj: Real,
+    dsv: &[Real; 3],
+    d_g: &mut [Real; 3],
+    dcni: &mut Real,
+    dcnj: &mut Real,
+) {
+    debug_assert_eq!(cgtoj.angular, ANGULAR_J);
+    debug_assert_eq!(cgtoi.angular, ANGULAR_I);
+    debug_assert_eq!(cart_dstmp_coeff.len(), CART_ROWS * CART_COLS);
+    debug_assert_eq!(cart_density.len(), CART_ROWS * CART_COLS);
+
+    let vqp_i_raw = h0_raw_quadrupole_weights(vqp_i);
+    let vqp_j_raw = h0_raw_quadrupole_weights(vqp_j);
+    let weighted_coeff = h0_weighted_coefficients(vec, vdp_i, vdp_j, &vqp_i_raw, &vqp_j_raw);
+
+    let mut li_cart = [[0usize; 3]; CART_COLS];
+    let mut lj_cart = [[0usize; 3]; CART_ROWS];
+    let lmap_i = LMAP[ANGULAR_I];
+    let lmap_j = LMAP[ANGULAR_J];
+    for (mli, entry) in li_cart.iter_mut().enumerate() {
+        *entry = [
+            LX[0][mli + lmap_i],
+            LX[1][mli + lmap_i],
+            LX[2][mli + lmap_i],
+        ];
+    }
+    for (mlj, entry) in lj_cart.iter_mut().enumerate() {
+        *entry = [
+            LX[0][mlj + lmap_j],
+            LX[1][mlj + lmap_j],
+            LX[2][mlj + lmap_j],
+        ];
+    }
+
+    const PI_3_OVER_2: Real = 5.56832799683170784528481798212;
+    let max_s1d_l = ANGULAR_I + ANGULAR_J + 3;
+
+    for ip in 0..cgtoi.nprim {
+        let ai = cgtoi.exponents[ip];
+        let ci = cgtoi.coefficients[ip];
+        for jp in 0..cgtoj.nprim {
+            let aj = cgtoj.exponents[jp];
+            let eab = ai + aj;
+            let oab: Real = 1.0 / eab;
+            let est = ai * aj * r2 * oab;
+            if est > intcut {
+                continue;
+            }
+
+            let pre = (-est).exp() * PI_3_OVER_2 * oab * oab.sqrt();
+            let rpi = [-vec[0] * aj * oab, -vec[1] * aj * oab, -vec[2] * aj * oab];
+            let rpj = [vec[0] * ai * oab, vec[1] * ai * oab, vec[2] * ai * oab];
+
+            let mut s1d = [0.0; MAXL2 + 4];
+            for l in 0..=max_s1d_l {
+                s1d[l] = overlap_1d(l, eab);
+            }
+            let cc = ci * cgtoj.coefficients[jp] * pre;
+
+            let mut one_dim = [[[H0OneDimMoment::default(); 3]; 3]; 3];
+            for dim in 0..3 {
+                for li in 0..=ANGULAR_I {
+                    for lj in 0..=ANGULAR_J {
+                        one_dim[dim][li][lj] =
+                            multipole_grad_1d_h0_values(rpj[dim], rpi[dim], ai, li, lj, &s1d);
+                    }
+                }
+            }
+
+            for (mli, li) in li_cart.iter().enumerate() {
+                for (mlj, lj) in lj_cart.iter().enumerate() {
+                    let cart_idx = mlj * CART_COLS + mli;
+                    let a_weight = cart_dstmp_coeff[cart_idx];
+                    let p_weight = cart_density[cart_idx];
+                    if a_weight == 0.0 && p_weight == 0.0 {
+                        continue;
+                    }
+
+                    let (s, ds, weighted) = h0_weighted_products_from_1d(
+                        one_dim[0][li[0]][lj[0]],
+                        one_dim[1][li[1]][lj[1]],
+                        one_dim[2][li[2]][lj[2]],
+                        &weighted_coeff,
+                    );
+
+                    let scaled_s = cc * s;
+                    for dir in 0..3 {
+                        d_g[dir] += a_weight * cc * ds[dir]
+                            + p_weight * (2.0 * hij * dsv[dir] * scaled_s - cc * weighted[dir]);
+                    }
+                    let cn_contribution = p_weight * scaled_s;
+                    *dcni += dhdcni * cn_contribution;
+                    *dcnj += dhdcnj * cn_contribution;
+                }
+            }
+        }
+    }
 }
 
 /// H0 derivative kernel with potential contraction fused into the integral path.
@@ -2103,6 +2535,119 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn test_h0_direct_weighted_contract_matches_legacy_spd_contraction() {
+        let vec: [Real; 3] = [0.73, -0.41, 0.29];
+        let r2: Real = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+        let intcut = 1e12;
+        let vdp_i: [Real; 3] = [0.17, -0.23, 0.31];
+        let vdp_j: [Real; 3] = [-0.19, 0.29, -0.37];
+        let vqp_i: [Real; 6] = [0.11, -0.07, 0.05, -0.13, 0.17, -0.19];
+        let vqp_j: [Real; 6] = [-0.03, 0.09, -0.15, 0.21, -0.27, 0.33];
+        let hij = -0.42;
+        let dhdcni = 0.19;
+        let dhdcnj = -0.27;
+        let dsv: [Real; 3] = [0.03, -0.05, 0.07];
+
+        for angular_j in 0..=2 {
+            for angular_i in 0..=2 {
+                let cgtoj = test_cgto_for_angular(angular_j);
+                let cgtoi = test_cgto_for_angular(angular_i);
+                let nao_j = MSAO[angular_j];
+                let nao_i = MSAO[angular_i];
+                let n_ao_pair = nao_j * nao_i;
+                let mut sph_density = vec![0.0; n_ao_pair];
+                let mut sph_dstmp_coeff = vec![0.0; n_ao_pair];
+                for jao in 0..nao_j {
+                    for iao in 0..nao_i {
+                        let ij = jao * nao_i + iao;
+                        sph_density[ij] = 0.11 + 0.07 * (jao as Real) - 0.03 * (iao as Real);
+                        sph_dstmp_coeff[ij] = -0.17 + 0.05 * (jao as Real) + 0.02 * (iao as Real);
+                    }
+                }
+
+                let mut legacy = MultipoleGradH0Workspace::default();
+                multipole_grad_cgto_h0_weighted_into(
+                    &cgtoj,
+                    &cgtoi,
+                    r2,
+                    &vec,
+                    intcut,
+                    &vdp_i,
+                    &vdp_j,
+                    &vqp_i,
+                    &vqp_j,
+                    &mut legacy,
+                );
+
+                let mut legacy_d_g = [0.0; 3];
+                let mut legacy_dcni = 0.0;
+                let mut legacy_dcnj = 0.0;
+                for jao in 0..nao_j {
+                    for iao in 0..nao_i {
+                        let ij = jao * nao_i + iao;
+                        let a_weight = sph_dstmp_coeff[ij];
+                        let p_weight = sph_density[ij];
+                        let scaled_s = legacy.stmp_at_ij(ij);
+                        for dir in 0..3 {
+                            legacy_d_g[dir] += a_weight * legacy.dstmp_at_ij(dir, ij)
+                                + p_weight
+                                    * (2.0 * hij * dsv[dir] * scaled_s
+                                        - legacy.h0_weighted_component(dir)[ij]);
+                        }
+                        let cn_contribution = p_weight * scaled_s;
+                        legacy_dcni += dhdcni * cn_contribution;
+                        legacy_dcnj += dhdcnj * cn_contribution;
+                    }
+                }
+
+                let mut direct_workspace = MultipoleGradH0DirectWorkspace::default();
+                direct_workspace.ensure_dims_from_angular(angular_j, angular_i);
+                {
+                    let (density, dstmp_coeff) = direct_workspace.spherical_weight_buffers_mut();
+                    density.copy_from_slice(&sph_density);
+                    dstmp_coeff.copy_from_slice(&sph_dstmp_coeff);
+                }
+                direct_workspace.back_transform_spherical_weights(angular_j, angular_i);
+
+                let mut direct_d_g = [0.0; 3];
+                let mut direct_dcni = 0.0;
+                let mut direct_dcnj = 0.0;
+                multipole_grad_cgto_h0_weighted_contract_spd_into(
+                    &cgtoj,
+                    &cgtoi,
+                    r2,
+                    &vec,
+                    intcut,
+                    &vdp_i,
+                    &vdp_j,
+                    &vqp_i,
+                    &vqp_j,
+                    direct_workspace.cart_dstmp_coeff(),
+                    direct_workspace.cart_density(),
+                    hij,
+                    dhdcni,
+                    dhdcnj,
+                    &dsv,
+                    &mut direct_d_g,
+                    &mut direct_dcni,
+                    &mut direct_dcnj,
+                );
+
+                for dir in 0..3 {
+                    assert!(
+                        (direct_d_g[dir] - legacy_d_g[dir]).abs() < 3.0e-11,
+                        "angular_j={angular_j} angular_i={angular_i} dir={dir} direct={} legacy={}",
+                        direct_d_g[dir],
+                        legacy_d_g[dir]
+                    );
+                }
+                assert!((direct_dcni - legacy_dcni).abs() < 3.0e-11);
+                assert!((direct_dcnj - legacy_dcnj).abs() < 3.0e-11);
             }
         }
     }
