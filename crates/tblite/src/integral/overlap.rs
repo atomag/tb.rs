@@ -887,6 +887,100 @@ pub(crate) fn transform0_back_row_major_pair_into(
     debug_assert_eq!(cart_a.len(), cart_rows * cart_cols);
     debug_assert_eq!(cart_b.len(), cart_rows * cart_cols);
 
+    if lj <= 2 && li <= 2 {
+        let cart_cols = MLAO[li];
+        match (li, lj) {
+            (0 | 1, 0 | 1) => {
+                cart_a.copy_from_slice(sphr_a);
+                cart_b.copy_from_slice(sphr_b);
+            }
+            (0 | 1, 2) => {
+                cart_a.fill(0.0);
+                cart_b.fill(0.0);
+                let s3: Real = 3.0f64.sqrt();
+                let s3_4: Real = s3 * 0.5;
+                let mut j_idx = [0usize; 3];
+                let mut j_coeff = [0.0; 3];
+                for js in 0..5 {
+                    let nj = fill_d_trafo_terms(js, s3, s3_4, &mut j_idx, &mut j_coeff);
+                    for is in 0..cols {
+                        let sphr_idx = js * cols + is;
+                        let weight_a = sphr_a[sphr_idx];
+                        let weight_b = sphr_b[sphr_idx];
+                        if weight_a == 0.0 && weight_b == 0.0 {
+                            continue;
+                        }
+                        for jt in 0..nj {
+                            let cart_idx = j_idx[jt] * cart_cols + is;
+                            let scale = j_coeff[jt];
+                            cart_a[cart_idx] += scale * weight_a;
+                            cart_b[cart_idx] += scale * weight_b;
+                        }
+                    }
+                }
+            }
+            (2, 0 | 1) => {
+                cart_a.fill(0.0);
+                cart_b.fill(0.0);
+                let s3: Real = 3.0f64.sqrt();
+                let s3_4: Real = s3 * 0.5;
+                let mut i_idx = [0usize; 3];
+                let mut i_coeff = [0.0; 3];
+                for js in 0..rows {
+                    for is in 0..5 {
+                        let ni = fill_d_trafo_terms(is, s3, s3_4, &mut i_idx, &mut i_coeff);
+                        let sphr_idx = js * cols + is;
+                        let weight_a = sphr_a[sphr_idx];
+                        let weight_b = sphr_b[sphr_idx];
+                        if weight_a == 0.0 && weight_b == 0.0 {
+                            continue;
+                        }
+                        for it in 0..ni {
+                            let cart_idx = js * cart_cols + i_idx[it];
+                            let scale = i_coeff[it];
+                            cart_a[cart_idx] += scale * weight_a;
+                            cart_b[cart_idx] += scale * weight_b;
+                        }
+                    }
+                }
+            }
+            (2, 2) => {
+                cart_a.fill(0.0);
+                cart_b.fill(0.0);
+                let s3: Real = 3.0f64.sqrt();
+                let s3_4: Real = s3 * 0.5;
+                let mut j_idx = [0usize; 3];
+                let mut j_coeff = [0.0; 3];
+                let mut i_idx = [0usize; 3];
+                let mut i_coeff = [0.0; 3];
+                for js in 0..5 {
+                    let nj = fill_d_trafo_terms(js, s3, s3_4, &mut j_idx, &mut j_coeff);
+                    for is in 0..5 {
+                        let ni = fill_d_trafo_terms(is, s3, s3_4, &mut i_idx, &mut i_coeff);
+                        let sphr_idx = js * cols + is;
+                        let weight_a = sphr_a[sphr_idx];
+                        let weight_b = sphr_b[sphr_idx];
+                        if weight_a == 0.0 && weight_b == 0.0 {
+                            continue;
+                        }
+                        for jt in 0..nj {
+                            let jc = j_idx[jt];
+                            let tj = j_coeff[jt];
+                            for it in 0..ni {
+                                let cart_idx = jc * cart_cols + i_idx[it];
+                                let scale = tj * i_coeff[it];
+                                cart_a[cart_idx] += scale * weight_a;
+                                cart_b[cart_idx] += scale * weight_b;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => unreachable!("SPD back-transform only supports l <= 2"),
+        }
+        return;
+    }
+
     cart_a.fill(0.0);
     cart_b.fill(0.0);
     for js in 0..rows {
@@ -1248,6 +1342,72 @@ mod tests {
             norm_gg.is_finite() && norm_gg > 0.0,
             "g-g transformation should be finite and non-zero"
         );
+    }
+
+    #[test]
+    fn test_transform0_back_row_major_pair_is_adjoint_for_spd() {
+        for lj in 0..=2 {
+            for li in 0..=2 {
+                let cart_rows = MLAO[lj];
+                let cart_cols = MLAO[li];
+                let rows = MSAO[lj];
+                let cols = MSAO[li];
+                let n_sphr = rows * cols;
+                let n_cart = cart_rows * cart_cols;
+                let cart = Array2::from_shape_fn((cart_rows, cart_cols), |(row, col)| {
+                    0.27 + 0.31 * row as Real - 0.19 * col as Real + 0.07 * (row * col) as Real
+                });
+                let mut sphr = vec![0.0; n_sphr];
+                transform0_row_major_into(lj, li, &cart, &mut sphr);
+
+                let weight_a: Vec<Real> = (0..n_sphr)
+                    .map(|idx| 0.11 + 0.03 * idx as Real - 0.005 * (idx % 3) as Real)
+                    .collect();
+                let weight_b: Vec<Real> = (0..n_sphr)
+                    .map(|idx| -0.17 + 0.02 * idx as Real + 0.007 * (idx % 2) as Real)
+                    .collect();
+                let mut cart_a = vec![9.0; n_cart];
+                let mut cart_b = vec![-9.0; n_cart];
+                transform0_back_row_major_pair_into(
+                    lj,
+                    li,
+                    &weight_a,
+                    &weight_b,
+                    &mut cart_a,
+                    &mut cart_b,
+                );
+
+                let lhs_a: Real = weight_a
+                    .iter()
+                    .zip(sphr.iter())
+                    .map(|(weight, value)| weight * value)
+                    .sum();
+                let lhs_b: Real = weight_b
+                    .iter()
+                    .zip(sphr.iter())
+                    .map(|(weight, value)| weight * value)
+                    .sum();
+                let rhs_a: Real = cart_a
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, weight)| weight * cart[[idx / cart_cols, idx % cart_cols]])
+                    .sum();
+                let rhs_b: Real = cart_b
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, weight)| weight * cart[[idx / cart_cols, idx % cart_cols]])
+                    .sum();
+
+                assert!(
+                    (lhs_a - rhs_a).abs() < 1.0e-12,
+                    "lj={lj} li={li} block=a lhs={lhs_a} rhs={rhs_a}"
+                );
+                assert!(
+                    (lhs_b - rhs_b).abs() < 1.0e-12,
+                    "lj={lj} li={li} block=b lhs={lhs_b} rhs={rhs_b}"
+                );
+            }
+        }
     }
 
     #[test]
