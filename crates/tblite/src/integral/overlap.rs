@@ -10,10 +10,10 @@
 //! - Osamura-Yoshida recurrence relations
 
 use crate::basis::r#type::Cgto;
-use crate::cutoff::get_lattice_points_cutoff;
+use crate::cutoff::lattice_translations_for_cutoff as get_lattice_translations;
 pub use crate::integral::recurrence::{form_product, horizontal_shift, overlap_1d};
 use mctc::env::{Error, Real, Result};
-use mctc::io::{Lattice, PeriodicBoundary, Structure};
+use mctc::io::{Lattice, Structure};
 use ndarray::Array2;
 
 /// Overlap integral type
@@ -1140,64 +1140,6 @@ pub trait Basis {
     fn intcut(&self) -> Real;
     /// Real-space cutoff for lattice sums
     fn cutoff(&self) -> Real;
-}
-
-/// Get lattice translations within cutoff
-///
-/// Generates all lattice translation vectors within the specified cutoff
-/// for periodic boundary conditions.
-///
-/// # Arguments
-/// * `lattice` - The periodic lattice
-/// * `cutoff` - The real-space cutoff
-///
-/// # Returns
-/// Vector of translation vectors [x, y, z]
-fn periodic_flags(periodic: PeriodicBoundary) -> [bool; 3] {
-    match periodic {
-        PeriodicBoundary::None => [false, false, false],
-        PeriodicBoundary::Chain => [true, false, false],
-        PeriodicBoundary::Slab => [true, true, false],
-        PeriodicBoundary::Bulk => [true, true, true],
-    }
-}
-
-fn get_lattice_translations(structure: &Structure, cutoff: Real) -> Result<Vec<[Real; 3]>> {
-    let Some(lattice) = structure.lattice.as_ref() else {
-        return Ok(vec![[0.0, 0.0, 0.0]]);
-    };
-
-    let periodic = periodic_flags(structure.periodic);
-    if !periodic.iter().any(|&p| p) {
-        return Ok(vec![[0.0, 0.0, 0.0]]);
-    }
-
-    let lat = ndarray::Array2::from_shape_vec(
-        (3, 3),
-        vec![
-            lattice.vectors[(0, 0)],
-            lattice.vectors[(0, 1)],
-            lattice.vectors[(0, 2)],
-            lattice.vectors[(1, 0)],
-            lattice.vectors[(1, 1)],
-            lattice.vectors[(1, 2)],
-            lattice.vectors[(2, 0)],
-            lattice.vectors[(2, 1)],
-            lattice.vectors[(2, 2)],
-        ],
-    )
-    .map_err(|e| {
-        Error::InvalidInput(format!(
-            "invalid lattice shape for overlap translations: {e}"
-        ))
-    })?;
-
-    let trans = get_lattice_points_cutoff(&periodic, lat.view(), cutoff)?;
-    let mut out = Vec::with_capacity(trans.ncols());
-    for i in 0..trans.ncols() {
-        out.push([trans[[0, i]], trans[[1, i]], trans[[2, i]]]);
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

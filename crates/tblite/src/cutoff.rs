@@ -5,6 +5,7 @@
 //! Reference: tblite/src/tblite/cutoff.f90
 
 use mctc::env::{Real, Result};
+use mctc::io::{Lattice, PeriodicBoundary, Structure};
 use ndarray::{Array2, ArrayView2};
 
 /// Cutoff type enumeration
@@ -267,6 +268,98 @@ pub fn get_lattice_points_cutoff(
 
     let rep = get_translations(lat.view(), rthr);
     get_lattice_points_rep_3d(lat, &rep, true)
+}
+
+pub fn periodic_flags(periodic: PeriodicBoundary) -> [bool; 3] {
+    match periodic {
+        PeriodicBoundary::None => [false, false, false],
+        PeriodicBoundary::Chain => [true, false, false],
+        PeriodicBoundary::Slab => [true, true, false],
+        PeriodicBoundary::Bulk => [true, true, true],
+    }
+}
+
+pub fn lattice_array(lattice: &Lattice) -> Array2<Real> {
+    let mut lat = Array2::zeros((3, 3));
+    for row in 0..3 {
+        for col in 0..3 {
+            lat[[row, col]] = lattice.vectors[(row, col)];
+        }
+    }
+    lat
+}
+
+fn origin_lattice_points() -> Array2<Real> {
+    let mut trans = Array2::zeros((3, 1));
+    trans[[0, 0]] = 0.0;
+    trans[[1, 0]] = 0.0;
+    trans[[2, 0]] = 0.0;
+    trans
+}
+
+pub fn lattice_points_for_structure_cutoff(
+    structure: &Structure,
+    cutoff: Real,
+) -> Result<Array2<Real>> {
+    let Some(lattice) = structure.lattice.as_ref() else {
+        return Ok(origin_lattice_points());
+    };
+
+    let periodic = periodic_flags(structure.periodic);
+    let lat = lattice_array(lattice);
+    get_lattice_points_cutoff(&periodic, lat.view(), cutoff)
+}
+
+pub fn lattice_translations_for_cutoff(
+    structure: &Structure,
+    cutoff: Real,
+) -> Result<Vec<[Real; 3]>> {
+    let points = lattice_points_for_structure_cutoff(structure, cutoff)?;
+    let mut out = Vec::with_capacity(points.ncols());
+    for i in 0..points.ncols() {
+        out.push([points[[0, i]], points[[1, i]], points[[2, i]]]);
+    }
+    Ok(out)
+}
+
+pub fn lattice_translations_for_lattice(lattice: &Lattice, cutoff: Real) -> Vec<[Real; 3]> {
+    let a = [
+        lattice.vectors[(0, 0)],
+        lattice.vectors[(1, 0)],
+        lattice.vectors[(2, 0)],
+    ];
+    let b = [
+        lattice.vectors[(0, 1)],
+        lattice.vectors[(1, 1)],
+        lattice.vectors[(2, 1)],
+    ];
+    let c = [
+        lattice.vectors[(0, 2)],
+        lattice.vectors[(1, 2)],
+        lattice.vectors[(2, 2)],
+    ];
+
+    let a_len = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    let b_len = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
+    let c_len = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+
+    let na = ((cutoff / a_len) as usize) + 1;
+    let nb = ((cutoff / b_len) as usize) + 1;
+    let nc = ((cutoff / c_len) as usize) + 1;
+
+    let mut translations = Vec::new();
+    for i in -(na as isize)..=(na as isize) {
+        for j in -(nb as isize)..=(nb as isize) {
+            for k in -(nc as isize)..=(nc as isize) {
+                translations.push([
+                    i as Real * a[0] + j as Real * b[0] + k as Real * c[0],
+                    i as Real * a[1] + j as Real * b[1] + k as Real * c[1],
+                    i as Real * a[2] + j as Real * b[2] + k as Real * c[2],
+                ]);
+            }
+        }
+    }
+    translations
 }
 
 /// Generate a supercell based on a realspace cutoff

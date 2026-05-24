@@ -13,7 +13,8 @@
 //! using the Osamura-Yoshida recurrence relations with modified angular momentum terms.
 
 use crate::basis::r#type::Cgto;
-use crate::integral::overlap::transform0 as overlap_transform0;
+use crate::cutoff::lattice_translations_for_lattice;
+use crate::integral::overlap;
 use crate::integral::recurrence::{form_product, horizontal_shift, overlap_1d};
 use mctc::env::{Real, Result};
 use mctc::io::{Lattice, Structure};
@@ -23,52 +24,29 @@ use ndarray::Array2;
 pub type KineticIntegrals = Array2<Real>;
 
 // Maximum angular momentum supported
-pub const MAXL: usize = 6;
-pub const MAXL2: usize = MAXL * 2;
+pub const MAXL: usize = overlap::MAXL;
+pub const MAXL2: usize = overlap::MAXL2;
 
 /// Number of spherical atomic orbitals per angular momentum [1, 3, 5, 7, 9, 11, 13]
-pub const MSAO: [usize; MAXL + 1] = [1, 3, 5, 7, 9, 11, 13];
+pub const MSAO: [usize; MAXL + 1] = overlap::MSAO;
 
 /// Number of Cartesian atomic orbitals per angular momentum [1, 3, 6, 10, 15, 21, 28]
-pub const MLAO: [usize; MAXL + 1] = [1, 3, 6, 10, 15, 21, 28];
+pub const MLAO: [usize; MAXL + 1] = overlap::MLAO;
 
 /// Mapping for spherical AO indexing [0, 1, 4, 9, 16, 25, 36]
-pub const SMAP: [usize; MAXL + 1] = [0, 1, 4, 9, 16, 25, 36];
+pub const SMAP: [usize; MAXL + 1] = overlap::SMAP;
 
 /// Mapping for Cartesian AO indexing [0, 1, 4, 10, 20, 35, 56]
-pub const LMAP: [usize; MAXL + 1] = [0, 1, 4, 10, 20, 35, 56];
+pub const LMAP: [usize; MAXL + 1] = overlap::LMAP;
 
 /// Square root of pi
-pub const SQRT_PI: Real = 1.772_453_850_905_516_1;
+pub const SQRT_PI: Real = overlap::SQRT_PI;
 /// Square root of pi cubed
-pub const SQRT_PI3: Real = SQRT_PI * SQRT_PI * SQRT_PI;
+pub const SQRT_PI3: Real = overlap::SQRT_PI3;
 
 /// Angular momentum mapping for Cartesian Gaussians
 /// x (+1), y (-1), z (0) in [-1, 0, 1] sorting
-#[rustfmt::skip]
-pub const LX: [[usize; 84]; 3] = [
-    // x angular momentum component
-    [
-        0, 0, 0, 1, 2, 0, 0, 1, 1, 0, 3, 0, 0, 2, 2, 1, 0, 1, 0, 1, 4,
-        0, 0, 3, 3, 1, 0, 1, 0, 2, 2, 0, 2, 1, 1, 5, 0, 0, 3, 3, 2, 2,
-        0, 0, 4, 4, 1, 0, 0, 1, 1, 3, 1, 2, 2, 1, 6, 0, 0, 3, 3, 0, 5,
-        5, 1, 0, 0, 1, 4, 4, 2, 0, 2, 0, 3, 3, 1, 2, 2, 1, 4, 1, 1, 2,
-    ],
-    // y angular momentum component
-    [
-        0, 1, 0, 0, 0, 2, 0, 1, 0, 1, 0, 3, 0, 1, 0, 2, 2, 0, 1, 1, 0,
-        4, 0, 1, 0, 3, 3, 0, 1, 2, 0, 2, 1, 2, 1, 0, 5, 0, 2, 0, 3, 0,
-        3, 2, 1, 0, 4, 4, 1, 0, 1, 1, 3, 2, 1, 2, 0, 6, 0, 3, 0, 3, 1,
-        0, 0, 1, 5, 5, 2, 0, 0, 2, 4, 4, 2, 1, 3, 1, 3, 2, 1, 4, 1, 2,
-    ],
-    // z angular momentum component
-    [
-        0, 0, 1, 0, 0, 0, 2, 0, 1, 1, 0, 0, 3, 0, 1, 0, 1, 2, 2, 1, 0,
-        0, 4, 0, 1, 0, 1, 3, 3, 0, 2, 2, 1, 1, 2, 0, 0, 5, 0, 2, 0, 3,
-        2, 3, 0, 1, 0, 1, 4, 4, 3, 1, 1, 1, 2, 2, 0, 0, 6, 0, 3, 3, 0,
-        1, 5, 5, 1, 0, 0, 2, 4, 4, 0, 2, 1, 2, 2, 3, 1, 3, 1, 1, 4, 2,
-    ],
-];
+pub const LX: [[usize; 84]; 3] = overlap::LX;
 
 /// Compute 3D overlap integral (needed for Osamura-Yoshida method)
 fn overlap_3d(
@@ -174,7 +152,7 @@ fn kinetic_3d(
 /// This is a re-export of the overlap module's transform0 function for convenience.
 /// The transformation is the same for kinetic energy integrals as for overlap integrals.
 pub fn transform0(lj: usize, li: usize, cart: &Array2<Real>, sphr: &mut Array2<Real>) {
-    overlap_transform0(lj, li, cart, sphr);
+    overlap::transform0(lj, li, cart, sphr);
 }
 
 /// Compute kinetic energy between two CGTO functions
@@ -285,7 +263,7 @@ pub fn compute_kinetic(
 
     // Get periodic images if lattice is provided
     let translations = if let Some(lat) = lattice {
-        get_lattice_translations(lat, basis.cutoff())
+        lattice_translations_for_lattice(lat, basis.cutoff())
     } else {
         vec![[0.0, 0.0, 0.0]]
     };
@@ -372,51 +350,6 @@ pub trait Basis {
     fn intcut(&self) -> Real;
     /// Real-space cutoff for lattice sums
     fn cutoff(&self) -> Real;
-}
-
-/// Get lattice translations within cutoff
-fn get_lattice_translations(lattice: &Lattice, cutoff: Real) -> Vec<[Real; 3]> {
-    // Determine maximum number of cells in each direction
-    let a = [
-        lattice.vectors[(0, 0)],
-        lattice.vectors[(1, 0)],
-        lattice.vectors[(2, 0)],
-    ];
-    let b = [
-        lattice.vectors[(0, 1)],
-        lattice.vectors[(1, 1)],
-        lattice.vectors[(2, 1)],
-    ];
-    let c = [
-        lattice.vectors[(0, 2)],
-        lattice.vectors[(1, 2)],
-        lattice.vectors[(2, 2)],
-    ];
-
-    let a_len = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-    let b_len = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
-    let c_len = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
-
-    let na = ((cutoff / a_len) as usize) + 1;
-    let nb = ((cutoff / b_len) as usize) + 1;
-    let nc = ((cutoff / c_len) as usize) + 1;
-
-    let mut translations = Vec::new();
-
-    for i in -(na as isize)..=(na as isize) {
-        for j in -(nb as isize)..=(nb as isize) {
-            for k in -(nc as isize)..=(nc as isize) {
-                let trans = [
-                    i as Real * a[0] + j as Real * b[0] + k as Real * c[0],
-                    i as Real * a[1] + j as Real * b[1] + k as Real * c[1],
-                    i as Real * a[2] + j as Real * b[2] + k as Real * c[2],
-                ];
-                translations.push(trans);
-            }
-        }
-    }
-
-    translations
 }
 
 #[cfg(test)]

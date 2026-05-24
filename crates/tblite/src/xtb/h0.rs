@@ -8,7 +8,7 @@
 use crate::adjlist::AdjacencyList;
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
-use crate::cutoff::get_lattice_points_cutoff;
+use crate::cutoff::{lattice_points_for_structure_cutoff, lattice_translations_for_cutoff};
 use crate::integral::multipole::{multipole_cgto_into, MultipoleCgtoWorkspace};
 use crate::integral::multipole_grad::{
     multipole_grad_cgto_h0_weighted_contract_spd_into, multipole_grad_cgto_h0_weighted_into,
@@ -19,11 +19,13 @@ use crate::integral::overlap::{
     SQRT_PI3,
 };
 use crate::scf::potential::FinalizedScfPotential;
+use crate::xtb::gfn1::Gfn1Parameters;
 use crate::xtb::gfn2::Gfn2Parameters;
+use crate::xtb::ipea1::Ipea1Parameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
 use mctc::data::atomic_radius;
 use mctc::env::{Error, Real, Result};
-use mctc::io::{Element, PeriodicBoundary, Structure};
+use mctc::io::{Element, Structure};
 use ndarray::{Array1, Array2, Array4};
 use std::mem::size_of;
 use std::ops::Range;
@@ -1424,6 +1426,21 @@ enum CoreMethod {
     Ipea1,
 }
 
+struct H0ParameterTables<'a> {
+    method: CoreMethod,
+    selfenergy: &'a [Vec<Real>],
+    kcn: &'a [Vec<Real>],
+    kq1: &'a [Vec<Real>],
+    kq2: &'a [Vec<Real>],
+    hscale: &'a [Vec<Vec<Vec<Real>>>],
+    shpoly: &'a [Vec<Real>],
+    refocc: &'a [Vec<Real>],
+    ksig: &'a [Vec<Real>],
+    kpi: &'a [Vec<Real>],
+    kdel: &'a [Vec<Real>],
+    angular_shell_values: bool,
+}
+
 fn shell_cutoff_radius(atomic_number: usize) -> Real {
     // Match the Fortran tb_h0spec default, which sources radii from get_atomic_rad.
     let radius = atomic_radius(atomic_number);
@@ -1434,361 +1451,204 @@ fn shell_cutoff_radius(atomic_number: usize) -> Real {
     }
 }
 
+#[inline]
+fn h0_basis_shell_angular(
+    basis: &BasisSet,
+    ntyp: usize,
+    type_idx: usize,
+    shell: usize,
+) -> Option<usize> {
+    let idx = shell * ntyp + type_idx;
+    basis
+        .cgtos
+        .get(idx)
+        .and_then(|shells| shells.first())
+        .map(|cgto| cgto.angular)
+}
+
+#[inline]
+fn h0_shell_value_index(
+    basis: &BasisSet,
+    ntyp: usize,
+    type_idx: usize,
+    shell: usize,
+    angular_shell_values: bool,
+) -> Option<usize> {
+    if angular_shell_values {
+        if shell < basis.nsh_id[type_idx] {
+            h0_basis_shell_angular(basis, ntyp, type_idx, shell)
+        } else {
+            None
+        }
+    } else {
+        Some(shell)
+    }
+}
+
 impl CoreHamiltonian {
+    fn from_parameter_tables(
+        structure: &Structure,
+        basis: &BasisSet,
+        tables: H0ParameterTables<'_>,
+    ) -> Result<Self> {
+        let unique_elements = get_unique_elements(structure);
+        let ntyp = unique_elements.len().max(1);
+        let mshell = basis.max_shell_per_element();
+
+        let mut selfenergy = Array2::zeros((mshell, ntyp));
+        let mut kcn = Array2::zeros((mshell, ntyp));
+        let kcn_en = Array2::zeros((mshell, ntyp));
+        let mut kq1 = Array2::zeros((mshell, ntyp));
+        let mut kq2 = Array2::zeros((mshell, ntyp));
+        let mut hscale = Array4::zeros((mshell, mshell, ntyp, ntyp));
+        let mut shpoly = Array2::zeros((mshell, ntyp));
+        let mut rad = Array1::zeros(ntyp);
+        let mut refocc = Array2::zeros((mshell, ntyp));
+        let mut ksig = Array2::ones((ntyp, ntyp));
+        let mut kpi = Array2::ones((ntyp, ntyp));
+        let mut kdel = Array2::ones((ntyp, ntyp));
+
+        for (type_idx, &element) in unique_elements.iter().enumerate() {
+            let z = element.atomic_number() as usize;
+            rad[[type_idx]] = shell_cutoff_radius(z);
+
+            for shell in 0..mshell {
+                if shell < tables.selfenergy[z].len() {
+                    selfenergy[[shell, type_idx]] = tables.selfenergy[z][shell];
+                }
+                if shell < tables.kq1[z].len() {
+                    kq1[[shell, type_idx]] = tables.kq1[z][shell];
+                }
+                if shell < tables.kq2[z].len() {
+                    kq2[[shell, type_idx]] = tables.kq2[z][shell];
+                }
+
+                if let Some(param_idx) =
+                    h0_shell_value_index(basis, ntyp, type_idx, shell, tables.angular_shell_values)
+                {
+                    if param_idx < tables.kcn[z].len() {
+                        kcn[[shell, type_idx]] = tables.kcn[z][param_idx];
+                    }
+                    if param_idx < tables.shpoly[z].len() {
+                        shpoly[[shell, type_idx]] = tables.shpoly[z][param_idx];
+                    }
+                    if param_idx < tables.refocc[z].len() {
+                        refocc[[shell, type_idx]] = tables.refocc[z][param_idx];
+                    }
+                }
+            }
+
+            for (other_type_idx, &other_element) in unique_elements.iter().enumerate() {
+                let other_z = other_element.atomic_number() as usize;
+
+                for shell_i in 0..mshell {
+                    for shell_j in 0..mshell {
+                        if shell_i < tables.hscale[z][other_z].len()
+                            && shell_j < tables.hscale[z][other_z][shell_i].len()
+                        {
+                            hscale[[shell_i, shell_j, type_idx, other_type_idx]] =
+                                tables.hscale[z][other_z][shell_i][shell_j];
+                        }
+                    }
+                }
+
+                ksig[[type_idx, other_type_idx]] = tables.ksig[z][other_z];
+                kpi[[type_idx, other_type_idx]] = tables.kpi[z][other_z];
+                kdel[[type_idx, other_type_idx]] = tables.kdel[z][other_z];
+            }
+        }
+
+        Ok(Self {
+            method: tables.method,
+            ntyp,
+            mshell,
+            element_map: unique_elements,
+            selfenergy,
+            kcn,
+            kcn_en,
+            kq1,
+            kq2,
+            hscale,
+            shpoly,
+            rad,
+            refocc,
+            ksig,
+            kpi,
+            kdel,
+        })
+    }
+
     /// Create a new GFN2-xTB Hamiltonian
     ///
     /// # Arguments
     /// * `structure` - Molecular structure
     /// * `basis` - Basis set
     pub fn new_gfn2(structure: &Structure, basis: &BasisSet) -> Result<Self> {
-        // Get unique element types
-        let unique_elements = get_unique_elements(structure);
-        let ntyp = unique_elements.len().max(1);
-        let mshell = basis.max_shell_per_element();
-
         let params = Gfn2Parameters::default();
-
-        // Allocate arrays
-        let mut selfenergy = Array2::zeros((mshell, ntyp));
-        let mut kcn = Array2::zeros((mshell, ntyp));
-        let kcn_en = Array2::zeros((mshell, ntyp));
-        let mut kq1 = Array2::zeros((mshell, ntyp));
-        let mut kq2 = Array2::zeros((mshell, ntyp));
-        let mut hscale = Array4::zeros((mshell, mshell, ntyp, ntyp));
-        let mut shpoly = Array2::zeros((mshell, ntyp));
-        let mut rad = Array1::zeros(ntyp);
-        let mut refocc = Array2::zeros((mshell, ntyp));
-        let mut ksig = Array2::ones((ntyp, ntyp));
-        let mut kpi = Array2::ones((ntyp, ntyp));
-        let mut kdel = Array2::ones((ntyp, ntyp));
-
-        // Populate parameters from Gfn2Parameters
-        for (type_idx, &element) in unique_elements.iter().enumerate() {
-            let z = element.atomic_number() as usize;
-            rad[[type_idx]] = shell_cutoff_radius(z);
-
-            // Populate selfenergy
-            for shell in 0..mshell {
-                if shell < params.selfenergy[z].len() {
-                    selfenergy[[shell, type_idx]] = params.selfenergy[z][shell];
-                }
-            }
-
-            // Populate kcn
-            for shell in 0..mshell {
-                let idx = shell * ntyp + type_idx;
-                let ang = basis
-                    .cgtos
-                    .get(idx)
-                    .and_then(|shells| shells.first())
-                    .map(|cgto| cgto.angular);
-                if let Some(ang) = ang {
-                    if shell < basis.nsh_id[type_idx] && ang < params.kcn[z].len() {
-                        kcn[[shell, type_idx]] = params.kcn[z][ang];
-                    }
-                }
-            }
-
-            // Populate kq1 and kq2 (charge shifts)
-            for shell in 0..mshell {
-                if shell < params.kq1[z].len() {
-                    kq1[[shell, type_idx]] = params.kq1[z][shell];
-                }
-                if shell < params.kq2[z].len() {
-                    kq2[[shell, type_idx]] = params.kq2[z][shell];
-                }
-            }
-
-            // Populate shpoly
-            for shell in 0..mshell {
-                let idx = shell * ntyp + type_idx;
-                let ang = basis
-                    .cgtos
-                    .get(idx)
-                    .and_then(|shells| shells.first())
-                    .map(|cgto| cgto.angular);
-                if let Some(ang) = ang {
-                    if shell < basis.nsh_id[type_idx] && ang < params.shpoly[z].len() {
-                        shpoly[[shell, type_idx]] = params.shpoly[z][ang];
-                    }
-                }
-            }
-
-            // Populate refocc
-            for shell in 0..mshell {
-                let idx = shell * ntyp + type_idx;
-                let ang = basis
-                    .cgtos
-                    .get(idx)
-                    .and_then(|shells| shells.first())
-                    .map(|cgto| cgto.angular);
-                if let Some(ang) = ang {
-                    if shell < basis.nsh_id[type_idx] && ang < params.refocc[z].len() {
-                        refocc[[shell, type_idx]] = params.refocc[z][ang];
-                    }
-                }
-            }
-
-            // Populate hscale (element-element specific)
-            for (other_type_idx, &other_element) in unique_elements.iter().enumerate() {
-                let other_z = other_element.atomic_number() as usize;
-
-                for shell_i in 0..mshell {
-                    for shell_j in 0..mshell {
-                        if shell_i < params.hscale[z][other_z].len()
-                            && shell_j < params.hscale[z][other_z][shell_i].len()
-                        {
-                            hscale[[shell_i, shell_j, type_idx, other_type_idx]] =
-                                params.hscale[z][other_z][shell_i][shell_j];
-                        }
-                    }
-                }
-
-                // Populate diatomic scaling
-                ksig[[type_idx, other_type_idx]] = params.ksig[z][other_z];
-                kpi[[type_idx, other_type_idx]] = params.kpi[z][other_z];
-                kdel[[type_idx, other_type_idx]] = params.kdel[z][other_z];
-            }
-        }
-
-        Ok(Self {
-            method: CoreMethod::Gfn2,
-            ntyp,
-            mshell,
-            element_map: unique_elements,
-            selfenergy,
-            kcn,
-            kcn_en,
-            kq1,
-            kq2,
-            hscale,
-            shpoly,
-            rad,
-            refocc,
-            ksig,
-            kpi,
-            kdel,
-        })
+        Self::from_parameter_tables(
+            structure,
+            basis,
+            H0ParameterTables {
+                method: CoreMethod::Gfn2,
+                selfenergy: &params.selfenergy,
+                kcn: &params.kcn,
+                kq1: &params.kq1,
+                kq2: &params.kq2,
+                hscale: &params.hscale,
+                shpoly: &params.shpoly,
+                refocc: &params.refocc,
+                ksig: &params.ksig,
+                kpi: &params.kpi,
+                kdel: &params.kdel,
+                angular_shell_values: true,
+            },
+        )
     }
 
     /// Create a new GFN1-xTB Hamiltonian
     pub fn new_gfn1(structure: &Structure, basis: &BasisSet) -> Result<Self> {
-        use crate::xtb::gfn1::Gfn1Parameters;
-
-        // Get unique element types
-        let unique_elements = get_unique_elements(structure);
-        let ntyp = unique_elements.len().max(1);
-        let mshell = basis.max_shell_per_element();
-
         let params = Gfn1Parameters::default();
-
-        // Allocate arrays
-        let mut selfenergy = Array2::zeros((mshell, ntyp));
-        let mut kcn = Array2::zeros((mshell, ntyp));
-        let kcn_en = Array2::zeros((mshell, ntyp));
-        let mut kq1 = Array2::zeros((mshell, ntyp));
-        let mut kq2 = Array2::zeros((mshell, ntyp));
-        let mut hscale = Array4::zeros((mshell, mshell, ntyp, ntyp));
-        let mut shpoly = Array2::zeros((mshell, ntyp));
-        let mut rad = Array1::zeros(ntyp);
-        let mut refocc = Array2::zeros((mshell, ntyp));
-        let mut ksig = Array2::ones((ntyp, ntyp));
-        let mut kpi = Array2::ones((ntyp, ntyp));
-        let mut kdel = Array2::ones((ntyp, ntyp));
-
-        // Populate parameters from Gfn1Parameters
-        for (type_idx, &element) in unique_elements.iter().enumerate() {
-            let z = element.atomic_number() as usize;
-            rad[[type_idx]] = shell_cutoff_radius(z);
-
-            // Populate selfenergy
-            for shell in 0..mshell {
-                if shell < params.selfenergy[z].len() {
-                    selfenergy[[shell, type_idx]] = params.selfenergy[z][shell];
-                }
-            }
-
-            // Populate kcn
-            for shell in 0..mshell {
-                if shell < params.kcn[z].len() {
-                    kcn[[shell, type_idx]] = params.kcn[z][shell];
-                }
-            }
-
-            // Populate kq1 and kq2 (charge shifts)
-            for shell in 0..mshell {
-                if shell < params.kq1[z].len() {
-                    kq1[[shell, type_idx]] = params.kq1[z][shell];
-                }
-                if shell < params.kq2[z].len() {
-                    kq2[[shell, type_idx]] = params.kq2[z][shell];
-                }
-            }
-
-            // Populate shpoly
-            for shell in 0..mshell {
-                if shell < params.shpoly[z].len() {
-                    shpoly[[shell, type_idx]] = params.shpoly[z][shell];
-                }
-            }
-
-            // Populate refocc
-            for shell in 0..mshell {
-                if shell < params.refocc[z].len() {
-                    refocc[[shell, type_idx]] = params.refocc[z][shell];
-                }
-            }
-
-            // Populate hscale (element-element specific)
-            for (other_type_idx, &other_element) in unique_elements.iter().enumerate() {
-                let other_z = other_element.atomic_number() as usize;
-
-                for shell_i in 0..mshell {
-                    for shell_j in 0..mshell {
-                        if shell_i < params.hscale[z][other_z].len()
-                            && shell_j < params.hscale[z][other_z][shell_i].len()
-                        {
-                            hscale[[shell_i, shell_j, type_idx, other_type_idx]] =
-                                params.hscale[z][other_z][shell_i][shell_j];
-                        }
-                    }
-                }
-
-                // Populate diatomic scaling
-                ksig[[type_idx, other_type_idx]] = params.ksig[z][other_z];
-                kpi[[type_idx, other_type_idx]] = params.kpi[z][other_z];
-                kdel[[type_idx, other_type_idx]] = params.kdel[z][other_z];
-            }
-        }
-
-        Ok(Self {
-            method: CoreMethod::Gfn1,
-            ntyp,
-            mshell,
-            element_map: unique_elements,
-            selfenergy,
-            kcn,
-            kcn_en,
-            kq1,
-            kq2,
-            hscale,
-            shpoly,
-            rad,
-            refocc,
-            ksig,
-            kpi,
-            kdel,
-        })
+        Self::from_parameter_tables(
+            structure,
+            basis,
+            H0ParameterTables {
+                method: CoreMethod::Gfn1,
+                selfenergy: &params.selfenergy,
+                kcn: &params.kcn,
+                kq1: &params.kq1,
+                kq2: &params.kq2,
+                hscale: &params.hscale,
+                shpoly: &params.shpoly,
+                refocc: &params.refocc,
+                ksig: &params.ksig,
+                kpi: &params.kpi,
+                kdel: &params.kdel,
+                angular_shell_values: false,
+            },
+        )
     }
 
     /// Create a new IPEA1-xTB Hamiltonian
     pub fn new_ipea1(structure: &Structure, basis: &BasisSet) -> Result<Self> {
-        use crate::xtb::ipea1::Ipea1Parameters;
-
-        // Get unique element types
-        let unique_elements = get_unique_elements(structure);
-        let ntyp = unique_elements.len().max(1);
-        let mshell = basis.max_shell_per_element();
-
         let params = Ipea1Parameters::default();
-
-        // Allocate arrays
-        let mut selfenergy = Array2::zeros((mshell, ntyp));
-        let mut kcn = Array2::zeros((mshell, ntyp));
-        let kcn_en = Array2::zeros((mshell, ntyp));
-        let mut kq1 = Array2::zeros((mshell, ntyp));
-        let mut kq2 = Array2::zeros((mshell, ntyp));
-        let mut hscale = Array4::zeros((mshell, mshell, ntyp, ntyp));
-        let mut shpoly = Array2::zeros((mshell, ntyp));
-        let mut rad = Array1::zeros(ntyp);
-        let mut refocc = Array2::zeros((mshell, ntyp));
-        let mut ksig = Array2::ones((ntyp, ntyp));
-        let mut kpi = Array2::ones((ntyp, ntyp));
-        let mut kdel = Array2::ones((ntyp, ntyp));
-
-        // Populate parameters from Ipea1Parameters
-        for (type_idx, &element) in unique_elements.iter().enumerate() {
-            let z = element.atomic_number() as usize;
-            rad[[type_idx]] = shell_cutoff_radius(z);
-
-            // Populate selfenergy
-            for shell in 0..mshell {
-                if shell < params.selfenergy[z].len() {
-                    selfenergy[[shell, type_idx]] = params.selfenergy[z][shell];
-                }
-            }
-
-            // Populate kcn
-            for shell in 0..mshell {
-                if shell < params.kcn[z].len() {
-                    kcn[[shell, type_idx]] = params.kcn[z][shell];
-                }
-            }
-
-            // Populate kq1 and kq2 (charge shifts)
-            for shell in 0..mshell {
-                if shell < params.kq1[z].len() {
-                    kq1[[shell, type_idx]] = params.kq1[z][shell];
-                }
-                if shell < params.kq2[z].len() {
-                    kq2[[shell, type_idx]] = params.kq2[z][shell];
-                }
-            }
-
-            // Populate shpoly
-            for shell in 0..mshell {
-                if shell < params.shpoly[z].len() {
-                    shpoly[[shell, type_idx]] = params.shpoly[z][shell];
-                }
-            }
-
-            // Populate refocc
-            for shell in 0..mshell {
-                if shell < params.refocc[z].len() {
-                    refocc[[shell, type_idx]] = params.refocc[z][shell];
-                }
-            }
-
-            // Populate hscale (element-element specific)
-            for (other_type_idx, &other_element) in unique_elements.iter().enumerate() {
-                let other_z = other_element.atomic_number() as usize;
-
-                for shell_i in 0..mshell {
-                    for shell_j in 0..mshell {
-                        if shell_i < params.hscale[z][other_z].len()
-                            && shell_j < params.hscale[z][other_z][shell_i].len()
-                        {
-                            hscale[[shell_i, shell_j, type_idx, other_type_idx]] =
-                                params.hscale[z][other_z][shell_i][shell_j];
-                        }
-                    }
-                }
-
-                // Populate diatomic scaling
-                ksig[[type_idx, other_type_idx]] = params.ksig[z][other_z];
-                kpi[[type_idx, other_type_idx]] = params.kpi[z][other_z];
-                kdel[[type_idx, other_type_idx]] = params.kdel[z][other_z];
-            }
-        }
-
-        Ok(Self {
-            method: CoreMethod::Ipea1,
-            ntyp,
-            mshell,
-            element_map: unique_elements,
-            selfenergy,
-            kcn,
-            kcn_en,
-            kq1,
-            kq2,
-            hscale,
-            shpoly,
-            rad,
-            refocc,
-            ksig,
-            kpi,
-            kdel,
-        })
+        Self::from_parameter_tables(
+            structure,
+            basis,
+            H0ParameterTables {
+                method: CoreMethod::Ipea1,
+                selfenergy: &params.selfenergy,
+                kcn: &params.kcn,
+                kq1: &params.kq1,
+                kq2: &params.kq2,
+                hscale: &params.hscale,
+                shpoly: &params.shpoly,
+                refocc: &params.refocc,
+                ksig: &params.ksig,
+                kpi: &params.kpi,
+                kdel: &params.kdel,
+                angular_shell_values: false,
+            },
+        )
     }
 
     /// Returns true when this Hamiltonian was constructed from GFN2 parameters.
@@ -3832,22 +3692,7 @@ pub(crate) fn build_hamiltonian_derivative_context_with_cutoff(
     basis: &BasisSet,
     cutoff: Real,
 ) -> Result<HamiltonianDerivativeContext> {
-    let translations = if let Some(ref lattice) = structure.lattice {
-        let periodic = periodic_flags(structure.periodic);
-        let mut lattice_arr = Array2::zeros((3, 3));
-        for row in 0..3 {
-            for col in 0..3 {
-                lattice_arr[[row, col]] = lattice.vectors[(row, col)];
-            }
-        }
-        get_lattice_points_cutoff(&periodic, lattice_arr.view(), cutoff)?
-    } else {
-        let mut trans = Array2::zeros((3, 1));
-        trans[[0, 0]] = 0.0;
-        trans[[1, 0]] = 0.0;
-        trans[[2, 0]] = 0.0;
-        trans
-    };
+    let translations = lattice_points_for_structure_cutoff(structure, cutoff)?;
 
     let adjacency = AdjacencyList::from_structure_with_cartesian_translations(
         structure,
@@ -3957,51 +3802,6 @@ fn get_unique_elements(structure: &Structure) -> Vec<mctc::io::Element> {
         }
     }
     unique
-}
-
-fn periodic_flags(periodic: PeriodicBoundary) -> [bool; 3] {
-    match periodic {
-        PeriodicBoundary::None => [false, false, false],
-        PeriodicBoundary::Chain => [true, false, false],
-        PeriodicBoundary::Slab => [true, true, false],
-        PeriodicBoundary::Bulk => [true, true, true],
-    }
-}
-
-fn lattice_translations_for_cutoff(structure: &Structure, cutoff: Real) -> Result<Vec<[Real; 3]>> {
-    let Some(lattice) = structure.lattice.as_ref() else {
-        return Ok(vec![[0.0, 0.0, 0.0]]);
-    };
-
-    let periodic = periodic_flags(structure.periodic);
-    if !periodic.iter().any(|&p| p) {
-        return Ok(vec![[0.0, 0.0, 0.0]]);
-    }
-
-    let lat = Array2::from_shape_vec(
-        (3, 3),
-        vec![
-            lattice.vectors[(0, 0)],
-            lattice.vectors[(0, 1)],
-            lattice.vectors[(0, 2)],
-            lattice.vectors[(1, 0)],
-            lattice.vectors[(1, 1)],
-            lattice.vectors[(1, 2)],
-            lattice.vectors[(2, 0)],
-            lattice.vectors[(2, 1)],
-            lattice.vectors[(2, 2)],
-        ],
-    )
-    .map_err(|e| {
-        Error::InvalidInput(format!("invalid lattice shape for translation setup: {e}"))
-    })?;
-
-    let trans = get_lattice_points_cutoff(&periodic, lat.view(), cutoff)?;
-    let mut out = Vec::with_capacity(trans.ncols());
-    for i in 0..trans.ncols() {
-        out.push([trans[[0, i]], trans[[1, i]], trans[[2, i]]]);
-    }
-    Ok(out)
 }
 
 impl HamiltonianSpec for CoreHamiltonian {
@@ -4177,6 +3977,50 @@ mod tests {
             assert!((h0.kcn[[shell, type_idx]] - params.kcn[z][l]).abs() < 1.0e-12);
             assert!((h0.shpoly[[shell, type_idx]] - params.shpoly[z][l]).abs() < 1.0e-12);
             assert!((h0.refocc[[shell, type_idx]] - params.refocc[z][l]).abs() < 1.0e-12);
+        }
+    }
+
+    #[test]
+    fn test_gfn1_and_ipea1_shell_parameter_mapping_uses_shell_index() {
+        let structure =
+            Structure::new(vec![Element::Manganese], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+        let basis = BasisSet::new_gfn1(&structure).unwrap();
+        let z = Element::Manganese.atomic_number() as usize;
+
+        let h0_gfn1 = CoreHamiltonian::new_gfn1(&structure, &basis).unwrap();
+        let params_gfn1 = Gfn1Parameters::default();
+        let type_idx = h0_gfn1
+            .element_map
+            .iter()
+            .position(|&e| e == Element::Manganese)
+            .unwrap();
+        for shell in 0..basis.nsh_id[type_idx] {
+            assert!((h0_gfn1.kcn[[shell, type_idx]] - params_gfn1.kcn[z][shell]).abs() < 1.0e-12);
+            assert!(
+                (h0_gfn1.shpoly[[shell, type_idx]] - params_gfn1.shpoly[z][shell]).abs() < 1.0e-12
+            );
+            assert!(
+                (h0_gfn1.refocc[[shell, type_idx]] - params_gfn1.refocc[z][shell]).abs() < 1.0e-12
+            );
+        }
+
+        let h0_ipea1 = CoreHamiltonian::new_ipea1(&structure, &basis).unwrap();
+        let params_ipea1 = Ipea1Parameters::default();
+        let type_idx = h0_ipea1
+            .element_map
+            .iter()
+            .position(|&e| e == Element::Manganese)
+            .unwrap();
+        for shell in 0..basis.nsh_id[type_idx] {
+            assert!((h0_ipea1.kcn[[shell, type_idx]] - params_ipea1.kcn[z][shell]).abs() < 1.0e-12);
+            assert!(
+                (h0_ipea1.shpoly[[shell, type_idx]] - params_ipea1.shpoly[z][shell]).abs()
+                    < 1.0e-12
+            );
+            assert!(
+                (h0_ipea1.refocc[[shell, type_idx]] - params_ipea1.refocc[z][shell]).abs()
+                    < 1.0e-12
+            );
         }
     }
 
