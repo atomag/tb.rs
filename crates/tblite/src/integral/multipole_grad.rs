@@ -14,6 +14,37 @@ use mctc::env::Real;
 use ndarray::Array2;
 use std::array::from_fn;
 
+#[inline(always)]
+fn cartesian_exponent(angular: usize, cart: usize) -> [usize; 3] {
+    let idx = cart + LMAP[angular];
+    [LX[0][idx], LX[1][idx], LX[2][idx]]
+}
+
+#[inline(always)]
+fn cartesian_exponents<const ANGULAR: usize, const CART: usize>() -> [[usize; 3]; CART] {
+    from_fn(|cart| cartesian_exponent(ANGULAR, cart))
+}
+
+#[inline(always)]
+fn cartesian_exponent_pair<
+    const ANGULAR_J: usize,
+    const ANGULAR_I: usize,
+    const CART_ROWS: usize,
+    const CART_COLS: usize,
+>() -> ([[usize; 3]; CART_ROWS], [[usize; 3]; CART_COLS]) {
+    (
+        cartesian_exponents::<ANGULAR_J, CART_ROWS>(),
+        cartesian_exponents::<ANGULAR_I, CART_COLS>(),
+    )
+}
+
+#[inline(always)]
+fn fill_cartesian_exponents(out: &mut [[usize; 3]], angular: usize, cart_count: usize) {
+    for (cart, entry) in out.iter_mut().enumerate().take(cart_count) {
+        *entry = cartesian_exponent(angular, cart);
+    }
+}
+
 /// Computes multipole integral gradients between two contracted Gaussian type orbitals
 ///
 /// Calculates gradients of overlap, dipole, and quadrupole integrals with respect to atomic positions.
@@ -582,6 +613,11 @@ pub fn multipole_grad_cgto_h0_into(
     workspace.ensure_dims(nao_i, nao_j, cart_rows, cart_cols);
     workspace.reset();
 
+    let mut li_cart = [[0usize; 3]; MLAO[MAXL]];
+    let mut lj_cart = [[0usize; 3]; MLAO[MAXL]];
+    fill_cartesian_exponents(&mut li_cart, cgtoi.angular, cart_cols);
+    fill_cartesian_exponents(&mut lj_cart, cgtoj.angular, cart_rows);
+
     for ip in 0..cgtoi.nprim {
         for jp in 0..cgtoj.nprim {
             let eab = cgtoi.exponents[ip] + cgtoj.exponents[jp];
@@ -610,19 +646,8 @@ pub fn multipole_grad_cgto_h0_into(
             }
             let cc = cgtoi.coefficients[ip] * cgtoj.coefficients[jp] * pre;
 
-            for mli in 0..MLAO[cgtoi.angular] {
-                for mlj in 0..MLAO[cgtoj.angular] {
-                    let lj = [
-                        LX[0][mlj + LMAP[cgtoj.angular]],
-                        LX[1][mlj + LMAP[cgtoj.angular]],
-                        LX[2][mlj + LMAP[cgtoj.angular]],
-                    ];
-                    let li = [
-                        LX[0][mli + LMAP[cgtoi.angular]],
-                        LX[1][mli + LMAP[cgtoi.angular]],
-                        LX[2][mli + LMAP[cgtoi.angular]],
-                    ];
-
+            for (mli, li) in li_cart.iter().enumerate().take(cart_cols) {
+                for (mlj, lj) in lj_cart.iter().enumerate().take(cart_rows) {
                     let (s, d, ds, dd, dq) = multipole_grad_3d_h0(
                         &rpj,
                         &rpi,
@@ -1268,24 +1293,8 @@ fn multipole_grad_cgto_h0_weighted_contract_spd_pair_into<
     let vqp_j_raw = h0_raw_quadrupole_weights(vqp_j);
     let weighted_coeff = h0_weighted_coefficients(vec, vdp_i, vdp_j, &vqp_i_raw, &vqp_j_raw);
 
-    let mut li_cart = [[0usize; 3]; CART_COLS];
-    let mut lj_cart = [[0usize; 3]; CART_ROWS];
-    let lmap_i = LMAP[ANGULAR_I];
-    let lmap_j = LMAP[ANGULAR_J];
-    for (mli, entry) in li_cart.iter_mut().enumerate() {
-        *entry = [
-            LX[0][mli + lmap_i],
-            LX[1][mli + lmap_i],
-            LX[2][mli + lmap_i],
-        ];
-    }
-    for (mlj, entry) in lj_cart.iter_mut().enumerate() {
-        *entry = [
-            LX[0][mlj + lmap_j],
-            LX[1][mlj + lmap_j],
-            LX[2][mlj + lmap_j],
-        ];
-    }
+    let (lj_cart, li_cart) =
+        cartesian_exponent_pair::<ANGULAR_J, ANGULAR_I, CART_ROWS, CART_COLS>();
 
     const PI_3_OVER_2: Real = 5.56832799683170784528481798212;
     let max_s1d_l = ANGULAR_I + ANGULAR_J + 3;
@@ -1431,22 +1440,8 @@ fn multipole_grad_cgto_h0_weighted_generic_into(
 
     let mut li_cart = [[0usize; 3]; MLAO[MAXL]];
     let mut lj_cart = [[0usize; 3]; MLAO[MAXL]];
-    let lmap_i = LMAP[angular_i];
-    let lmap_j = LMAP[angular_j];
-    for (mli, entry) in li_cart.iter_mut().enumerate().take(cart_cols) {
-        *entry = [
-            LX[0][mli + lmap_i],
-            LX[1][mli + lmap_i],
-            LX[2][mli + lmap_i],
-        ];
-    }
-    for (mlj, entry) in lj_cart.iter_mut().enumerate().take(cart_rows) {
-        *entry = [
-            LX[0][mlj + lmap_j],
-            LX[1][mlj + lmap_j],
-            LX[2][mlj + lmap_j],
-        ];
-    }
+    fill_cartesian_exponents(&mut li_cart, angular_i, cart_cols);
+    fill_cartesian_exponents(&mut lj_cart, angular_j, cart_rows);
 
     const PI_3_OVER_2: Real = 5.56832799683170784528481798212;
     let max_s1d_l = angular_i + angular_j + 3;
@@ -1640,24 +1635,8 @@ fn multipole_grad_cgto_h0_weighted_spd_pair_into<
     let vqp_j_raw = h0_raw_quadrupole_weights(vqp_j);
     let weighted_coeff = h0_weighted_coefficients(vec, vdp_i, vdp_j, &vqp_i_raw, &vqp_j_raw);
 
-    let mut li_cart = [[0usize; 3]; CART_COLS];
-    let mut lj_cart = [[0usize; 3]; CART_ROWS];
-    let lmap_i = LMAP[ANGULAR_I];
-    let lmap_j = LMAP[ANGULAR_J];
-    for (mli, entry) in li_cart.iter_mut().enumerate() {
-        *entry = [
-            LX[0][mli + lmap_i],
-            LX[1][mli + lmap_i],
-            LX[2][mli + lmap_i],
-        ];
-    }
-    for (mlj, entry) in lj_cart.iter_mut().enumerate() {
-        *entry = [
-            LX[0][mlj + lmap_j],
-            LX[1][mlj + lmap_j],
-            LX[2][mlj + lmap_j],
-        ];
-    }
+    let (lj_cart, li_cart) =
+        cartesian_exponent_pair::<ANGULAR_J, ANGULAR_I, CART_ROWS, CART_COLS>();
 
     const PI_3_OVER_2: Real = 5.56832799683170784528481798212;
     let max_s1d_l = ANGULAR_I + ANGULAR_J + 3;

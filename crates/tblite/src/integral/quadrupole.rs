@@ -3,14 +3,13 @@
 //! Reference: tblite/src/tblite/integral/multipole.f90 (quadrupole part)
 
 use crate::basis::r#type::{BasisSet, Cgto};
-use crate::cutoff::get_lattice_points_cutoff;
+use crate::cutoff::lattice_translations_for_cutoff;
 use crate::integral::overlap::{
     form_product, horizontal_shift, overlap_1d, transform0, LMAP, LX, MAXL, MAXL2, MLAO, MSAO,
 };
-use mctc::env::Error;
 use mctc::env::{Real, Result};
-use mctc::io::{Lattice, PeriodicBoundary, Structure};
-use ndarray::{Array2, ArrayView2};
+use mctc::io::{Lattice, Structure};
+use ndarray::Array2;
 
 /// Quadrupole integral type [6, nao, nao] for xx, xy, xz, yy, yz, zz components
 pub type QuadrupoleIntegrals = [Array2<Real>; 6];
@@ -300,49 +299,6 @@ pub fn compute_quadrupole(
     }
 
     Ok(quadrupole)
-}
-
-fn periodic_flags(periodic: PeriodicBoundary) -> [bool; 3] {
-    match periodic {
-        PeriodicBoundary::None => [false, false, false],
-        PeriodicBoundary::Chain => [true, false, false],
-        PeriodicBoundary::Slab => [true, true, false],
-        PeriodicBoundary::Bulk => [true, true, true],
-    }
-}
-
-fn lattice_translations_for_cutoff(structure: &Structure, cutoff: Real) -> Result<Vec<[Real; 3]>> {
-    let Some(lattice) = structure.lattice.as_ref() else {
-        return Ok(vec![[0.0, 0.0, 0.0]]);
-    };
-
-    let periodic = periodic_flags(structure.periodic);
-    if !periodic.iter().any(|&p| p) {
-        return Ok(vec![[0.0, 0.0, 0.0]]);
-    }
-
-    let lattice_arr = Array2::from_shape_vec(
-        (3, 3),
-        vec![
-            lattice.vectors[(0, 0)],
-            lattice.vectors[(0, 1)],
-            lattice.vectors[(0, 2)],
-            lattice.vectors[(1, 0)],
-            lattice.vectors[(1, 1)],
-            lattice.vectors[(1, 2)],
-            lattice.vectors[(2, 0)],
-            lattice.vectors[(2, 1)],
-            lattice.vectors[(2, 2)],
-        ],
-    )
-    .map_err(|e| Error::InvalidInput(format!("invalid lattice shape for translations: {e}")))?;
-
-    let dtrans = get_lattice_points_cutoff(&periodic, ArrayView2::from(&lattice_arr), cutoff)?;
-    let mut translations = Vec::with_capacity(dtrans.ncols());
-    for i in 0..dtrans.ncols() {
-        translations.push([dtrans[[0, i]], dtrans[[1, i]], dtrans[[2, i]]]);
-    }
-    Ok(translations)
 }
 
 #[cfg(test)]
