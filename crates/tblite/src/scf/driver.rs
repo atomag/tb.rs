@@ -77,23 +77,15 @@ fn build_mixer(settings: &MixerSettings, mixer_dim: usize) -> Box<dyn Mixer> {
 
 fn resolve_auto_mixer(
     settings: &MixerSettings,
-    structure: &Structure,
+    _structure: &Structure,
     _hamiltonian: &CoreHamiltonian,
-    spin: SpinOccupation,
+    _spin: SpinOccupation,
     _spin_polarization: Option<&SpinPolarization>,
 ) -> MixerSettings {
     match settings {
-        MixerSettings::Auto { memory, damping }
-            if structure.total_charge.abs() > 1.0e-12 || spin.nuhf > 0 =>
-        {
-            MixerSettings::Broyden {
-                memory: *memory,
-                damping: *damping,
-            }
-        }
         MixerSettings::Auto { memory, damping } => MixerSettings::Broyden {
-            memory: (*memory).max(300),
-            damping: damping.min(0.25),
+            memory: *memory,
+            damping: *damping,
         },
         other => other.clone(),
     }
@@ -837,6 +829,37 @@ mod tests {
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
         let spin = validate_spin_occupation_model(&structure, 1, true).unwrap();
+
+        let resolved = resolve_auto_mixer(
+            &MixerSettings::Auto {
+                memory: 250,
+                damping: 0.4,
+            },
+            &structure,
+            &h0,
+            spin,
+            None,
+        );
+
+        match resolved {
+            MixerSettings::Broyden { memory, damping } => {
+                assert_eq!(memory, 250);
+                assert_eq!(damping, 0.4);
+            }
+            other => panic!("expected native Broyden settings, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_auto_mixer_preserves_native_broyden_for_neutral_closed_shell_systems() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let spin = validate_spin_occupation_model(&structure, 2, false).unwrap();
 
         let resolved = resolve_auto_mixer(
             &MixerSettings::Auto {
