@@ -16,7 +16,6 @@ use crate::post_processing::xtb_ml::features::XtbmlFeatureType;
 use crate::post_processing::xtb_ml::geometry::XtbmlGeometryFeatures;
 use crate::post_processing::xtb_ml::orbital_energy::XtbmlOrbitalFeatures;
 use crate::wavefunction::Wavefunction;
-use crate::xtb::XtbCalculator;
 
 /// xTB ML post-processing type combining all features
 pub struct XtbmlType {
@@ -150,7 +149,7 @@ impl PostProcessingType for XtbmlType {
         mol: &Structure,
         wfn: &Wavefunction,
         cache_list: &mut [ContainerCache],
-        ctx: &mut Context,
+        _ctx: &mut Context,
         _prlevel: i32,
         dict: &mut DoubleDictionary,
     ) -> crate::error::Result<()> {
@@ -166,14 +165,11 @@ impl PostProcessingType for XtbmlType {
         // Get integrals from cache if available
         let integrals = get_integrals_from_cache(cache_list);
 
-        // Get calculator from context (placeholder)
-        let calc = get_calc_from_context(ctx);
-
         // Compute geometry features
         if self.comp_geometry {
             self.timer.push("geometry");
             self.geometry
-                .compute_features(mol, wfn, &integrals, &calc, cache_list)?;
+                .compute_features(mol, wfn, &integrals, cache_list)?;
 
             // Extended features
             if self.comp_convolution {
@@ -181,7 +177,6 @@ impl PostProcessingType for XtbmlType {
                     mol,
                     wfn,
                     &integrals,
-                    &calc,
                     cache_list,
                     &self.convolution,
                 )?;
@@ -194,7 +189,7 @@ impl PostProcessingType for XtbmlType {
             self.timer.push("density");
             self.density.return_xyz = self.tensor;
             self.density
-                .compute_features(mol, wfn, &integrals, &calc, cache_list)?;
+                .compute_features(mol, wfn, &integrals, cache_list)?;
 
             // Extended features
             if self.comp_convolution {
@@ -202,7 +197,6 @@ impl PostProcessingType for XtbmlType {
                     mol,
                     wfn,
                     &integrals,
-                    &calc,
                     cache_list,
                     &self.convolution,
                 )?;
@@ -214,7 +208,7 @@ impl PostProcessingType for XtbmlType {
         if self.comp_orbital_energy {
             self.timer.push("orbital_energy");
             self.orbital_energy
-                .compute_features(mol, wfn, &integrals, &calc, cache_list)?;
+                .compute_features(mol, wfn, &integrals, cache_list)?;
 
             // Extended features
             if self.comp_convolution {
@@ -222,7 +216,6 @@ impl PostProcessingType for XtbmlType {
                     mol,
                     wfn,
                     &integrals,
-                    &calc,
                     cache_list,
                     &self.convolution,
                 )?;
@@ -234,7 +227,7 @@ impl PostProcessingType for XtbmlType {
         if self.comp_energy {
             self.timer.push("energy");
             self.energy
-                .compute_features(mol, wfn, &integrals, &calc, cache_list)?;
+                .compute_features(mol, wfn, &integrals, cache_list)?;
 
             // Extended features
             if self.comp_convolution {
@@ -242,7 +235,6 @@ impl PostProcessingType for XtbmlType {
                     mol,
                     wfn,
                     &integrals,
-                    &calc,
                     cache_list,
                     &self.convolution,
                 )?;
@@ -270,16 +262,6 @@ impl PostProcessingType for XtbmlType {
 fn get_integrals_from_cache(_cache_list: &mut [ContainerCache]) -> () {
     // Placeholder - actual implementation would extract from cache
     // Using () as IntegralType is not available in this crate
-}
-
-#[allow(clippy::unnecessary_mut_passed)]
-/// Get calculator from context
-#[allow(invalid_value)]
-fn get_calc_from_context(_ctx: &mut Context) -> XtbCalculator {
-    // Placeholder - use unsafe zeroed as a temporary hack since Default is not implemented
-    // Actual implementation would extract calculator from context
-    // SAFETY: This is intentionally a placeholder; callers must replace with a real value
-    unsafe { std::mem::zeroed() }
 }
 
 /// Pack all features into dictionary
@@ -349,5 +331,21 @@ mod tests {
         let xtbml = XtbmlType::default();
         let info = xtbml.info(0, "  ");
         assert!(info.contains("xTB ML features"));
+    }
+
+    #[test]
+    fn test_xtbml_default_compute_does_not_require_calculator() {
+        let mut xtbml = XtbmlType::default();
+        let mol = Structure::default();
+        let wfn = Wavefunction::default();
+        let mut cache_list: Vec<ContainerCache> = Vec::new();
+        let mut ctx = Context::new();
+        let mut dict = DoubleDictionary::new();
+
+        xtbml
+            .compute(&mol, &wfn, &mut cache_list, &mut ctx, 0, &mut dict)
+            .expect("default xTB-ML compute should not require calculator state");
+
+        assert!(dict.is_empty());
     }
 }

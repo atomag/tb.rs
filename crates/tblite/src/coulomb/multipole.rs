@@ -3448,10 +3448,8 @@ mod tblite_impl {
             ];
 
             for (name, structure) in cases {
-                unsafe {
-                    std::env::remove_var("CTB_AES0D_PAIR");
-                    std::env::remove_var("CTB_AES0D_HLR");
-                }
+                std::env::remove_var("CTB_AES0D_PAIR");
+                std::env::remove_var("CTB_AES0D_HLR");
                 let build_dense_start = Instant::now();
                 let mut dense = Multipole::from_gfn2(&structure, None).unwrap();
                 dense.hlr0d = None;
@@ -3892,10 +3890,8 @@ mod tblite_impl {
 
         #[test]
         fn test_multipole_0d_pair_operator_matches_dense() {
-            unsafe {
-                std::env::remove_var("CTB_AES0D_PAIR");
-                std::env::remove_var("CTB_AES0D_HLR");
-            }
+            std::env::remove_var("CTB_AES0D_PAIR");
+            std::env::remove_var("CTB_AES0D_HLR");
             let nat = 36;
             let elements = (0..nat)
                 .map(|i| match i % 4 {
@@ -4012,10 +4008,8 @@ mod tblite_impl {
 
         #[test]
         fn test_multipole_from_gfn2_pair_env_omits_dense_0d_matrices() {
-            unsafe {
-                std::env::set_var("CTB_AES0D_PAIR", "1");
-                std::env::remove_var("CTB_AES0D_HLR");
-            }
+            std::env::set_var("CTB_AES0D_PAIR", "1");
+            std::env::remove_var("CTB_AES0D_HLR");
             let structure = Structure::new(
                 vec![
                     Element::Carbon,
@@ -4032,9 +4026,7 @@ mod tblite_impl {
             )
             .unwrap();
             let model = Multipole::from_gfn2(&structure, None).unwrap();
-            unsafe {
-                std::env::remove_var("CTB_AES0D_PAIR");
-            }
+            std::env::remove_var("CTB_AES0D_PAIR");
             assert!(model.pair0d.is_some());
             assert!(model.hlr0d.is_none());
             assert_eq!(model.amat_sd.shape(), &[3, 0, 0]);

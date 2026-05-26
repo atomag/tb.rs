@@ -27,6 +27,7 @@ mod dlamrg;
 mod dlanst;
 mod dlansy;
 mod dlapy2;
+mod dlar1v;
 mod dlarf1f;
 mod dlarf1l;
 mod dlarfb;
@@ -51,10 +52,12 @@ mod dormtr;
 mod drot;
 mod dscal;
 mod dstedc;
+mod dstemr;
 mod dsteqr;
 mod dsterf;
 mod dswap;
 mod dsyevd;
+mod dsyevr;
 mod dsygst;
 mod dsymv;
 mod dsyr2;
@@ -1909,6 +1912,59 @@ pub(crate) mod tests {
             rel_residual < 1.0e-8,
             "standard eigensolver residual too large: {rel_residual:.3e}"
         );
+    }
+
+    #[test]
+    fn test_dsyevr_full_spectrum_vectors_matches_symmetric_reference() {
+        let n = 6usize;
+        let mut a = Array2::zeros((n, n));
+        for i in 0..n {
+            for j in i..n {
+                let value = if i == j {
+                    2.0 + 0.31 * i as Real
+                } else {
+                    (((i + 2) * (j + 5)) as Real).sin() * 0.12
+                        + (((i + j + 3) as Real) * 0.19).cos() * 0.04
+                };
+                a[[i, j]] = value;
+                a[[j, i]] = value;
+            }
+        }
+
+        let (expected_values, expected_vectors) = symmetric_eigenpairs_upper_pure_rust(&a).unwrap();
+        let mut work = a.clone();
+        let (m, actual_values, actual_vectors) = dsyevr::dsyevr('V', 'A', 'U', &mut work).unwrap();
+
+        assert_eq!(m, n);
+        for i in 0..n {
+            assert!(
+                (actual_values[i] - expected_values[i]).abs() < 1.0e-10,
+                "eigenvalue {i} mismatch: {} vs {}",
+                actual_values[i],
+                expected_values[i]
+            );
+        }
+
+        let lambda = Array2::from_diag(&actual_values);
+        let residual = a.dot(&actual_vectors) - actual_vectors.dot(&lambda);
+        let residual_norm = residual.iter().map(|v| v * v).sum::<Real>().sqrt();
+        let a_norm = a.iter().map(|v| v * v).sum::<Real>().sqrt();
+        assert!(
+            residual_norm / a_norm.max(1.0) < 1.0e-10,
+            "DSYEVR residual too large"
+        );
+
+        let ortho = actual_vectors.t().dot(&actual_vectors) - Array2::<Real>::eye(n);
+        let ortho_max = ortho.iter().map(|v| v.abs()).fold(0.0_f64, Real::max);
+        assert!(ortho_max < 1.0e-10, "DSYEVR vectors not orthonormal");
+
+        for j in 0..n {
+            let dot = actual_vectors.column(j).dot(&expected_vectors.column(j));
+            assert!(
+                dot.abs() > 1.0 - 1.0e-8,
+                "eigenvector {j} differs from reference beyond sign"
+            );
+        }
     }
 
     #[test]

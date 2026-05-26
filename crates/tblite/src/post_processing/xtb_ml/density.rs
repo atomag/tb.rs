@@ -11,7 +11,6 @@ use crate::post_processing::xtb_ml::convolution::XtbmlConvolution;
 use crate::post_processing::xtb_ml::features::XtbmlFeature;
 use crate::post_processing::xtb_ml::features::XtbmlFeatureType;
 use crate::wavefunction::Wavefunction;
-use crate::xtb::XtbCalculator;
 use ndarray::{Array2, Array3};
 
 /// Density-based features type
@@ -161,7 +160,6 @@ impl XtbmlDensityFeatures {
         _mol: &Structure,
         _wfn: &Wavefunction,
         _integrals: &(),
-        _calc: &XtbCalculator,
         _cache_list: &mut [ContainerCache],
     ) -> crate::error::Result<()> {
         // Stub implementation - actual computation requires IntegralType and proper type conversions
@@ -174,7 +172,6 @@ impl XtbmlDensityFeatures {
         _mol: &Structure,
         _wfn: &Wavefunction,
         _integrals: &(),
-        _calc: &XtbCalculator,
         _cache_list: &mut [ContainerCache],
         _convolution: &XtbmlConvolution,
     ) -> crate::error::Result<()> {

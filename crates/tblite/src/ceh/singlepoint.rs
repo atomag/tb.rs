@@ -251,17 +251,6 @@ pub fn ceh_singlepoint(
         }
     }
 
-    // For debugging: print convergence info for LiH/SiH4
-    #[cfg(debug_assertions)]
-    {
-        if structure.natoms == 2 || structure.natoms == 5 {
-            eprintln!(
-                "SCF debug: natoms={}, dq_max={:.2e}, converged={}",
-                structure.natoms, last_dq_max, converged
-            );
-        }
-    }
-
     // Build final wavefunction with converged charges
     let mut wavefunction = Wavefunction::new(&calculator.basis, structure)?;
     wavefunction.nocc = nocc;
@@ -343,10 +332,6 @@ pub fn ceh_singlepoint_spin_polarized(
 
     // Calculate total electrons and set up spin
     let nel_total = nocc;
-    eprintln!(
-        "DEBUG ceh_singlepoint_spin_polarized: nocc={}, num_unpaired={}",
-        nocc, structure.num_unpaired
-    );
     let nuhf = if structure.num_unpaired as i32 % 2 == nel_total.round() as i32 % 2 {
         structure.num_unpaired as Real
     } else {
@@ -355,10 +340,6 @@ pub fn ceh_singlepoint_spin_polarized(
 
     // Get alpha/beta electron counts
     let (nel_alpha, nel_beta) = alpha_beta_occupation(nel_total, nuhf);
-    eprintln!(
-        "DEBUG ceh_singlepoint_spin_polarized: nel_total={}, nuhf={}, nel_alpha={}, nel_beta={}",
-        nel_total, nuhf, nel_alpha, nel_beta
-    );
 
     // Step 2: Calculate scaled self-energies using precomputed CN values
     let mol_id: Vec<usize> = structure

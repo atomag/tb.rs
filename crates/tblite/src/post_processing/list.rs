@@ -10,8 +10,16 @@ use std::any::Any;
 use crate::api::double_dictionary::DoubleDictionary;
 use crate::container::ContainerCache;
 use crate::context::Context;
+use crate::param::post_processing::PostProcessingRecord as PostProcessingParamRecord;
 use crate::post_processing::r#type::PostProcessingType;
 use crate::wavefunction::Wavefunction;
+
+pub use crate::param::molmom::MolmomRecord;
+pub use crate::param::xtbml::XtbmlRecord;
+pub use crate::post_processing::molmom::MolecularMoments;
+pub use crate::post_processing::wbo::WibergBondOrders;
+pub use crate::post_processing::xtb_ml::xtbml::XtbmlType;
+pub use crate::post_processing::xtb_ml::xtbml::XtbmlType as XtbmlFeatures;
 
 /// Post-processing record storing boxed post-processing type
 struct PostProcessingRecord {
@@ -114,50 +122,13 @@ impl PostProcessingList {
     }
 }
 
-/// Add post-processing items from parameter list
-pub fn add_post_processing(
-    list: &mut PostProcessingList,
-    param: &[Box<dyn SerdeRecord>],
-) -> crate::error::Result<()> {
-    for par in param {
-        if let Some(molmom) = par.downcast_ref::<MolmomRecord>() {
-            let pp = MolecularMoments::new(molmom);
-            list.push(Box::new(pp));
-        } else if let Some(xtbml) = par.downcast_ref::<XtbmlRecord>() {
-            let pp = XtbmlFeatures::new(xtbml);
-            list.push(Box::new(pp));
-        }
-    }
-    Ok(())
-}
-
-/// Trait for serialization records (similar to serde_record in Fortran)
+/// Trait for post-processing parameter records accepted by legacy callers.
 pub trait SerdeRecord: Any + Send + Sync {
-    /// Get the record type name
+    /// Get the record type name.
     fn name(&self) -> &str;
 
-    /// Convert to `Any` for downcasting
+    /// Convert to `Any` for downcasting.
     fn as_any(&self) -> &dyn Any;
-}
-
-/// Extension trait for downcasting from SerdeRecord
-pub trait SerdeRecordDowncast {
-    fn downcast_ref<T: 'static>(&self) -> Option<&T>;
-}
-
-impl SerdeRecordDowncast for dyn SerdeRecord {
-    fn downcast_ref<T: 'static>(&self) -> Option<&T> {
-        (self as &dyn Any).downcast_ref::<T>()
-    }
-}
-
-/// Molecular multipole moment record
-#[derive(Debug, Clone)]
-pub struct MolmomRecord {
-    /// Compute molecular dipole
-    pub moldipm: bool,
-    /// Compute molecular quadrupole
-    pub molqp: bool,
 }
 
 impl SerdeRecord for MolmomRecord {
@@ -170,13 +141,6 @@ impl SerdeRecord for MolmomRecord {
     }
 }
 
-/// XTB-ML features record
-#[derive(Debug, Clone)]
-pub struct XtbmlRecord {
-    /// Use XYZ format for geometry
-    pub use_xyz: bool,
-}
-
 impl SerdeRecord for XtbmlRecord {
     fn name(&self) -> &str {
         "xtbml_features_record"
@@ -187,83 +151,55 @@ impl SerdeRecord for XtbmlRecord {
     }
 }
 
-/// Molecular moments post-processing (placeholder for actual implementation)
-#[derive(Debug, Clone)]
-pub struct MolecularMoments {
-    pub label: String,
-    pub comp_dipm: bool,
-    pub comp_qm: bool,
+/// Extension trait for downcasting from legacy `SerdeRecord` values.
+pub trait SerdeRecordDowncast {
+    fn downcast_ref<T: 'static>(&self) -> Option<&T>;
 }
 
-impl MolecularMoments {
-    /// Create new molecular moments post-processing from record
-    pub fn new(record: &MolmomRecord) -> Self {
-        Self {
-            label: "Molecular Multipole Moments".to_string(),
-            comp_dipm: record.moldipm,
-            comp_qm: record.molqp,
+impl SerdeRecordDowncast for dyn SerdeRecord {
+    fn downcast_ref<T: 'static>(&self) -> Option<&T> {
+        self.as_any().downcast_ref::<T>()
+    }
+}
+
+/// Source of post-processing parameters.
+pub trait PostProcessingParamSource {
+    /// Add the represented post-processing item to the list.
+    fn add_to_post_processing(&self, list: &mut PostProcessingList);
+}
+
+impl PostProcessingParamSource for PostProcessingParamRecord {
+    fn add_to_post_processing(&self, list: &mut PostProcessingList) {
+        match self {
+            PostProcessingParamRecord::MolecularMultipole(molmom) => {
+                list.push(Box::new(MolecularMoments::new(molmom)));
+            }
+            PostProcessingParamRecord::Xtbml(xtbml) => {
+                list.push(Box::new(XtbmlType::new(xtbml)));
+            }
         }
     }
 }
 
-impl PostProcessingType for MolecularMoments {
-    fn label(&self) -> &str {
-        &self.label
-    }
-
-    fn info(&self, _verbosity: i32, indent: &str) -> String {
-        format!("{}{}", indent, self.label)
-    }
-}
-
-/// XTB-ML features post-processing (placeholder for actual implementation)
-#[derive(Debug, Clone)]
-pub struct XtbmlFeatures {
-    pub label: String,
-}
-
-impl XtbmlFeatures {
-    /// Create new XTB-ML features post-processing from record
-    pub fn new(_record: &XtbmlRecord) -> Self {
-        Self {
-            label: "xTB ML Features".to_string(),
+impl PostProcessingParamSource for Box<dyn SerdeRecord> {
+    fn add_to_post_processing(&self, list: &mut PostProcessingList) {
+        if let Some(molmom) = self.as_ref().as_any().downcast_ref::<MolmomRecord>() {
+            list.push(Box::new(MolecularMoments::new(molmom)));
+        } else if let Some(xtbml) = self.as_ref().as_any().downcast_ref::<XtbmlRecord>() {
+            list.push(Box::new(XtbmlType::new(xtbml)));
         }
     }
 }
 
-impl PostProcessingType for XtbmlFeatures {
-    fn label(&self) -> &str {
-        &self.label
+/// Add post-processing items from parameter list
+pub fn add_post_processing<T: PostProcessingParamSource>(
+    list: &mut PostProcessingList,
+    param: &[T],
+) -> crate::error::Result<()> {
+    for par in param {
+        par.add_to_post_processing(list);
     }
-
-    fn info(&self, _verbosity: i32, indent: &str) -> String {
-        format!("{}{}", indent, self.label)
-    }
-}
-
-/// Wiberg bond orders post-processing (placeholder for actual implementation)
-#[derive(Debug, Clone)]
-pub struct WibergBondOrders {
-    pub label: String,
-}
-
-impl WibergBondOrders {
-    /// Create new Wiberg bond orders post-processing
-    pub fn new() -> Self {
-        Self {
-            label: "Mayer-Wiberg bond orders".to_string(),
-        }
-    }
-}
-
-impl PostProcessingType for WibergBondOrders {
-    fn label(&self) -> &str {
-        &self.label
-    }
-
-    fn info(&self, _verbosity: i32, indent: &str) -> String {
-        format!("{}{}", indent, self.label)
-    }
+    Ok(())
 }
 
 /// Add post-processing from CLI config string
@@ -279,23 +215,20 @@ pub fn add_post_processing_cli(
             Ok(())
         }
         "molmom" => {
-            let record = MolmomRecord {
-                moldipm: true,
-                molqp: true,
-            };
+            let record = MolmomRecord::populate_default_param();
             let pp = MolecularMoments::new(&record);
             list.push(Box::new(pp));
             Ok(())
         }
         "xtbml" => {
-            let record = XtbmlRecord { use_xyz: false };
-            let pp = XtbmlFeatures::new(&record);
+            let record = XtbmlRecord::populate_default_param(Some(false));
+            let pp = XtbmlType::new(&record);
             list.push(Box::new(pp));
             Ok(())
         }
         "xtbml-xyz" | "xtbml_xyz" => {
-            let record = XtbmlRecord { use_xyz: true };
-            let pp = XtbmlFeatures::new(&record);
+            let record = XtbmlRecord::populate_default_param(Some(true));
+            let pp = XtbmlType::new(&record);
             list.push(Box::new(pp));
             Ok(())
         }
@@ -391,5 +324,36 @@ mod tests {
         assert_eq!(list.len(), 1);
         let info = list.info(0, "");
         assert!(info.contains("Molecular Multipole Moments"));
+    }
+
+    #[test]
+    fn test_add_post_processing_from_param_records_uses_real_types() {
+        let mut list = PostProcessingList::new();
+        let params = vec![
+            PostProcessingParamRecord::MolecularMultipole(MolmomRecord::populate_default_param()),
+            PostProcessingParamRecord::Xtbml(XtbmlRecord::default()),
+        ];
+
+        add_post_processing(&mut list, &params).unwrap();
+
+        assert_eq!(list.len(), 2);
+        let info = list.info(0, "");
+        assert!(info.contains("Molecular Multipole Moments"));
+        assert!(info.contains("xTB ML features post-processing"));
+    }
+
+    #[test]
+    fn test_add_post_processing_accepts_legacy_boxed_records() {
+        let mut list = PostProcessingList::new();
+        let params: Vec<Box<dyn SerdeRecord>> = vec![
+            Box::new(MolmomRecord::populate_default_param()),
+            Box::new(XtbmlRecord::default()),
+        ];
+
+        add_post_processing(&mut list, &params).unwrap();
+
+        assert_eq!(list.len(), 2);
+        assert!(params[0].downcast_ref::<MolmomRecord>().is_some());
+        assert!(params[1].downcast_ref::<XtbmlRecord>().is_some());
     }
 }

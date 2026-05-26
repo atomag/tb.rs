@@ -1,3 +1,5 @@
+#[cfg(test)]
+use std::cell::Cell;
 use std::time::Instant;
 
 use crate::{Error, Real, Result};
@@ -7,6 +9,32 @@ use super::{
     copy_symmetric_from_upper_into, reduce_generalized_to_standard_in_place,
     trsm_blocked::{solve_left_upper_nonunit_packed_in_place_with_scratch, TrsmBlockedScratch},
 };
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SygvrStandardStage {
+    Dsyevr,
+}
+
+#[cfg(test)]
+thread_local! {
+    static LAST_SYGVR_STANDARD_STAGE: Cell<Option<SygvrStandardStage>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+fn record_sygvr_standard_stage(stage: SygvrStandardStage) {
+    LAST_SYGVR_STANDARD_STAGE.with(|slot| slot.set(Some(stage)));
+}
+
+#[cfg(test)]
+fn reset_last_sygvr_standard_stage_for_tests() {
+    LAST_SYGVR_STANDARD_STAGE.with(|slot| slot.set(None));
+}
+
+#[cfg(test)]
+fn last_sygvr_standard_stage_for_tests() -> Option<SygvrStandardStage> {
+    LAST_SYGVR_STANDARD_STAGE.with(Cell::get)
+}
 
 pub(crate) struct SygvrSolver {
     n: usize,
@@ -354,9 +382,11 @@ impl SygvrSolver {
         } else {
             None
         };
-        let (eigenvalues, eigenvectors) = super::symmetric_eigenpairs_upper(hamiltonian)?;
+        #[cfg(test)]
+        record_sygvr_standard_stage(SygvrStandardStage::Dsyevr);
+        let (m, eigenvalues, eigenvectors) = super::dsyevr::dsyevr('V', 'A', 'U', hamiltonian)?;
         let mut solved = SolveResult {
-            m: eigenvalues.len(),
+            m,
             eigenvalues,
             eigenvectors,
         };
@@ -490,5 +520,20 @@ mod tests {
         assert!(solver.hmat.is_none());
         let _ = solver.solve(&h, &s).unwrap();
         assert_eq!(solver.hmat.as_ref().map(Array2::dim), Some((2, 2)));
+    }
+
+    #[test]
+    fn test_sygvr_standard_stage_uses_dsyevr_mrrr_path() {
+        let h = array![[1.0, 0.5], [0.5, 2.0]];
+        let s = array![[1.0, 0.2], [0.2, 1.0]];
+
+        reset_last_sygvr_standard_stage_for_tests();
+        let mut solver = SygvrSolver::new(2).unwrap();
+        let _ = solver.solve(&h, &s).unwrap();
+
+        assert_eq!(
+            last_sygvr_standard_stage_for_tests(),
+            Some(SygvrStandardStage::Dsyevr)
+        );
     }
 }

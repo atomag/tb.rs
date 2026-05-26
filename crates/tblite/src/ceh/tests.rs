@@ -1037,37 +1037,6 @@ fn test_q_lih() {
 }
 
 #[test]
-fn debug_lih_charges() {
-    let structure = make_lih();
-    let calc = CehCalculator::new(&structure).unwrap();
-    let result = ceh_singlepoint(&calc, &structure, 1.0).unwrap();
-
-    println!("LiH debug:");
-    println!("  Charges: {:?}", result.charges.as_slice().unwrap());
-    println!("  Dipole: {:?}", result.dipole);
-    println!("  Energy: {}", result.energy);
-    println!("  nocc: {}", result.wavefunction.nocc);
-    println!("  nel: {:?}", result.wavefunction.nel);
-    println!("  n0at: {:?}", result.wavefunction.n0at);
-    println!("  n0sh: {:?}", result.wavefunction.n0sh);
-    println!(
-        "  focc: {:?}",
-        result.wavefunction.focc[0].as_slice().unwrap()
-    );
-
-    // Basis info
-    println!("  Basis:");
-    println!("    nao: {}", calc.basis.nao);
-    println!("    nsh: {}", calc.basis.nsh);
-    println!("    nsh_at: {:?}", calc.basis.nsh_at);
-    println!("    ish_at: {:?}", calc.basis.ish_at);
-    println!("    iao_sh: {:?}", calc.basis.iao_sh);
-    println!("    nao_sh: {:?}", calc.basis.nao_sh);
-
-    // Don't fail, just print
-}
-
-#[test]
 fn test_q_sih4() {
     let structure = make_sih4();
     // Reference charges from Fortran test_ceh.f90

@@ -2,23 +2,19 @@ target/
 **/target/
 .DS_Store
 
+# Local editor/agent state
+.claude/settings.local.json
+
 # Temporary and test files
 *.tmp
 *.test
 *.log
 *.zip
+flamegraph*.svg
+tblite*.txt
 
 # Test directories
 test_*/
-tests/*
-!tests/solver_fixtures/
-!tests/solver_fixtures/*.json
-!crates/tblite/tests/
-crates/tblite/tests/*
-!crates/tblite/tests/common/
-!crates/tblite/tests/common/*.rs
-!crates/tblite/tests/test_dispersion.rs
-!crates/tblite/tests/test_solvation_*.rs
 tmp_*/
 
 # Python cache
@@ -41,7 +37,12 @@ check_lx
 h2o*.xyz
 
 # Reports and docs (generated)
-reports/
+reports/*
+!reports/cli_parity_perf_matrix.md
+!reports/tblite_fixture_parity.md
+!reports/tblite_fixture_parity.json
+!reports/solvation_parity_perf.md
+!reports/solvation_parity_perf.json
 
 # Reference implementations (kept locally but not tracked)
 ref/

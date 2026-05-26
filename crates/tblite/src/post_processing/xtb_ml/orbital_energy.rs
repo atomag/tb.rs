@@ -11,7 +11,6 @@ use crate::post_processing::xtb_ml::convolution::XtbmlConvolution;
 use crate::post_processing::xtb_ml::features::XtbmlFeature;
 use crate::post_processing::xtb_ml::features::XtbmlFeatureType;
 use crate::wavefunction::Wavefunction;
-use crate::xtb::XtbCalculator;
 
 /// Auto-ev conversion factor (from mctc_io_convert)
 const AUTO_EV: f64 = 27.211386245988; // 1 Eh in eV
@@ -104,7 +103,6 @@ impl XtbmlOrbitalFeatures {
         _mol: &Structure,
         _wfn: &Wavefunction,
         _integrals: &(),
-        _calc: &XtbCalculator,
         _cache_list: &mut [ContainerCache],
     ) -> crate::error::Result<()> {
         // Stub implementation - actual computation has many type issues
@@ -117,7 +115,6 @@ impl XtbmlOrbitalFeatures {
         _mol: &Structure,
         _wfn: &Wavefunction,
         _integrals: &(),
-        _calc: &XtbCalculator,
         _cache_list: &mut [ContainerCache],
         _convolution: &XtbmlConvolution,
     ) -> crate::error::Result<()> {

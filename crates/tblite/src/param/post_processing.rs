@@ -124,16 +124,16 @@ impl PostProcessingParamList {
     /// Deserialize records from a TOML table
     pub fn load_from_toml(&mut self, table: &toml::Value) -> Result<()> {
         // Try molecular-multipole section
-        if let Some(molmom_val) = table.get("molecular-multipole") {
+        if table.get("molecular-multipole").is_some() {
             let mut record = MolmomRecord::default();
-            record.load_from_toml(molmom_val)?;
+            record.load_from_toml(table)?;
             self.push(PostProcessingRecord::MolecularMultipole(record));
         }
 
         // Try xtbml section
-        if let Some(xtbml_val) = table.get("xtbml") {
+        if table.get("xtbml").is_some() {
             let mut record = XtbmlRecord::default();
-            record.load_from_toml(xtbml_val)?;
+            record.load_from_toml(table)?;
             self.push(PostProcessingRecord::Xtbml(record));
         }
 

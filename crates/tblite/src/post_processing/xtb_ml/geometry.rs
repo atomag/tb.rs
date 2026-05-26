@@ -10,7 +10,6 @@ use crate::post_processing::xtb_ml::convolution::XtbmlConvolution;
 use crate::post_processing::xtb_ml::features::XtbmlFeature;
 use crate::post_processing::xtb_ml::features::XtbmlFeatureType;
 use crate::wavefunction::Wavefunction;
-use crate::xtb::XtbCalculator;
 
 /// Geometry-based features type
 #[derive(Default, Clone, Debug)]
@@ -44,7 +43,6 @@ impl XtbmlGeometryFeatures {
         _mol: &Structure,
         _wfn: &Wavefunction,
         _integrals: &(),
-        _calc: &XtbCalculator,
         _cache_list: &mut [ContainerCache],
     ) -> crate::error::Result<()> {
         // Stub implementation
@@ -57,7 +55,6 @@ impl XtbmlGeometryFeatures {
         _mol: &Structure,
         _wfn: &Wavefunction,
         _integrals: &(),
-        _calc: &XtbCalculator,
         _cache_list: &mut [ContainerCache],
         _convolution: &XtbmlConvolution,
     ) -> crate::error::Result<()> {

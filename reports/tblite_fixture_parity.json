@@ -1,0 +1,1054 @@
+{
+  "cases": [
+    {
+      "case": {
+        "charge": 1,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/01_h3+/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/01_h3+",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": 3.3306690738754696e-16,
+        "energy_ha_per_atom_abs": 1.1102230246251565e-16,
+        "max_force": 1.1102230246251565e-16,
+        "max_force_per_atom": 3.700743415417188e-17,
+        "max_virial": 2.3592239273284576e-16,
+        "max_virial_per_atom": 7.864079757761526e-17
+      },
+      "fortran": {
+        "elapsed_s_median": 0.007206041016615927,
+        "energy": -0.8989438125591589,
+        "max_rss_mib_median": 7.984375
+      },
+      "label": "validation/01_h3+",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.283757338551859,
+        "time_ratio_rust_over_fortran": 45.83938659135438
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.33032049995381385,
+        "energy": -0.8989438125591586,
+        "iterations": 3,
+        "max_rss_mib_median": 10.25
+      },
+      "source": "validation",
+      "status": "pass"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/02_heada/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/02_heada",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": 6.126654739091464e-11,
+        "energy_ha_per_atom_abs": 2.2691313848486903e-12,
+        "max_force": 4.2955069485314107e-07,
+        "max_force_per_atom": 1.590928499456078e-08,
+        "max_virial": 6.354698320908559e-06,
+        "max_virial_per_atom": 2.3535919707068737e-07
+      },
+      "fortran": {
+        "elapsed_s_median": 0.013811749988235533,
+        "energy": -31.094973800487654,
+        "max_rss_mib_median": 9.90625
+      },
+      "label": "validation/02_heada",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.4936908517350158,
+        "time_ratio_rust_over_fortran": 1.0588206477824145
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.014624166069552302,
+        "energy": -31.094973800426388,
+        "iterations": 9,
+        "max_rss_mib_median": 14.796875
+      },
+      "source": "validation",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": -1,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/03_etlicl-/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/03_etlicl-",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": 0.0,
+        "energy_ha_per_atom_abs": 0.0,
+        "max_force": 1.5447712553573467e-15,
+        "max_force_per_atom": 1.7164125059526074e-16,
+        "max_virial": 3.321128094757597e-15,
+        "max_virial_per_atom": 3.6901423275084414e-16
+      },
+      "fortran": {
+        "elapsed_s_median": 0.008404292049817741,
+        "energy": -11.881873615282968,
+        "max_rss_mib_median": 8.6875
+      },
+      "label": "validation/03_etlicl-",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.3273381294964028,
+        "time_ratio_rust_over_fortran": 1.0470394087215844
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.00879962497856468,
+        "energy": -11.881873615282968,
+        "iterations": 12,
+        "max_rss_mib_median": 11.53125
+      },
+      "source": "validation",
+      "status": "pass"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/04_nebeo/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/04_nebeo",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": -1.1138236999386208e-09,
+        "energy_ha_per_atom_abs": 3.7127456664620695e-10,
+        "max_force": 6.972139549171752e-07,
+        "max_force_per_atom": 2.324046516390584e-07,
+        "max_virial": 1.9010858189477675e-06,
+        "max_virial_per_atom": 6.336952729825892e-07
+      },
+      "fortran": {
+        "elapsed_s_median": 0.007652916945517063,
+        "energy": -10.667437233087242,
+        "max_rss_mib_median": 8.328125
+      },
+      "label": "validation/04_nebeo",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.3395872420262664,
+        "time_ratio_rust_over_fortran": 1.006772971807989
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.007704749936237931,
+        "energy": -10.667437234201065,
+        "iterations": 21,
+        "max_rss_mib_median": 11.15625
+      },
+      "source": "validation",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/05_b3o3me3/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/05_b3o3me3",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": 9.180212146020494e-11,
+        "energy_ha_per_atom_abs": 5.100117858900275e-12,
+        "max_force": 2.9569794735805066e-06,
+        "max_force_per_atom": 1.6427663742113927e-07,
+        "max_virial": 1.8815120461528057e-05,
+        "max_virial_per_atom": 1.045284470084892e-06
+      },
+      "fortran": {
+        "elapsed_s_median": 0.011305707972496748,
+        "energy": -27.18197583858013,
+        "max_rss_mib_median": 9.171875
+      },
+      "label": "validation/05_b3o3me3",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.434412265758092,
+        "time_ratio_rust_over_fortran": 1.0807151565790483
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.012218249961733818,
+        "energy": -27.181975838488327,
+        "iterations": 12,
+        "max_rss_mib_median": 13.15625
+      },
+      "source": "validation",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/06_bic221/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/06_bic221",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": -2.2320278958432027e-10,
+        "energy_ha_per_atom_abs": 1.4880185972288017e-11,
+        "max_force": 9.816159971583888e-07,
+        "max_force_per_atom": 6.544106647722592e-08,
+        "max_virial": 4.981659631336788e-06,
+        "max_virial_per_atom": 3.3211064208911917e-07
+      },
+      "fortran": {
+        "elapsed_s_median": 0.010034458013251424,
+        "energy": -18.998673433501175,
+        "max_rss_mib_median": 8.859375
+      },
+      "label": "validation/06_bic221",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.4426807760141094,
+        "time_ratio_rust_over_fortran": 1.0457797497122177
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.01049383298959583,
+        "energy": -18.998673433724377,
+        "iterations": 9,
+        "max_rss_mib_median": 12.78125
+      },
+      "source": "validation",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/07_bipyrrol/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/07_bipyrrol",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": 1.4168222151056398e-11,
+        "energy_ha_per_atom_abs": 7.871234528364665e-13,
+        "max_force": 3.3117551155020103e-06,
+        "max_force_per_atom": 1.8398639530566724e-07,
+        "max_virial": 4.264112329788183e-06,
+        "max_virial_per_atom": 2.3689512943267684e-07
+      },
+      "fortran": {
+        "elapsed_s_median": 0.013178874971345067,
+        "energy": -34.13950554869787,
+        "max_rss_mib_median": 9.515625
+      },
+      "label": "validation/07_bipyrrol",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.4367816091954022,
+        "time_ratio_rust_over_fortran": 1.1458742165167446
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.015101333032362163,
+        "energy": -34.1395055486837,
+        "iterations": 12,
+        "max_rss_mib_median": 13.671875
+      },
+      "source": "validation",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/08_ketene/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/08_ketene",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": 2.353424122247816e-10,
+        "energy_ha_per_atom_abs": 4.706848244495632e-11,
+        "max_force": 8.538603677457623e-06,
+        "max_force_per_atom": 1.7077207354915247e-06,
+        "max_virial": 4.458856000366662e-06,
+        "max_virial_per_atom": 8.917712000733324e-07
+      },
+      "fortran": {
+        "elapsed_s_median": 0.007836082950234413,
+        "energy": -9.317430102164106,
+        "max_rss_mib_median": 8.328125
+      },
+      "label": "validation/08_ketene",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.3076923076923077,
+        "time_ratio_rust_over_fortran": 1.0397254760854915
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.008147375076077878,
+        "energy": -9.317430101928764,
+        "iterations": 10,
+        "max_rss_mib_median": 10.890625
+      },
+      "source": "validation",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/09_fccf/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/09_fccf",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": -3.0471625223071896e-11,
+        "energy_ha_per_atom_abs": 7.617906305767974e-12,
+        "max_force": 1.5707343404419705e-07,
+        "max_force_per_atom": 3.926835851104926e-08,
+        "max_virial": 7.227030402769119e-07,
+        "max_virial_per_atom": 1.8067576006922798e-07
+      },
+      "fortran": {
+        "elapsed_s_median": 0.007744082948192954,
+        "energy": -13.637606259932017,
+        "max_rss_mib_median": 8.28125
+      },
+      "label": "validation/09_fccf",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.3037735849056604,
+        "time_ratio_rust_over_fortran": 1.0470413432019516
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.00810837501194328,
+        "energy": -13.637606259962489,
+        "iterations": 8,
+        "max_rss_mib_median": 10.796875
+      },
+      "source": "validation",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/10_nenacl/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/10_nenacl",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": -3.4233771373237687e-10,
+        "energy_ha_per_atom_abs": 1.1411257124412562e-10,
+        "max_force": 1.20831635496213e-06,
+        "max_force_per_atom": 4.0277211832071e-07,
+        "max_virial": 6.359699167790556e-06,
+        "max_virial_per_atom": 2.119899722596852e-06
+      },
+      "fortran": {
+        "elapsed_s_median": 0.008392916060984135,
+        "energy": -10.757666086494817,
+        "max_rss_mib_median": 8.390625
+      },
+      "label": "validation/10_nenacl",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.3109869646182495,
+        "time_ratio_rust_over_fortran": 1.0755201083021475
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.00902674999088049,
+        "energy": -10.757666086837155,
+        "iterations": 16,
+        "max_rss_mib_median": 11.0
+      },
+      "source": "validation",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 1,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/11_crown6+/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/11_crown6+",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": -5.400124791776761e-13,
+        "energy_ha_per_atom_abs": 1.255842974831805e-14,
+        "max_force": 8.795048023202412e-16,
+        "max_force_per_atom": 2.0453600053959097e-17,
+        "max_virial": 1.672273430841642e-14,
+        "max_virial_per_atom": 3.889007978701493e-16
+      },
+      "fortran": {
+        "elapsed_s_median": 0.0250462080584839,
+        "energy": -62.24795743458356,
+        "max_rss_mib_median": 11.515625
+      },
+      "label": "validation/11_crown6+",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.5345997286295794,
+        "time_ratio_rust_over_fortran": 1.3871444705442748
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.0347427090164274,
+        "energy": -62.2479574345841,
+        "iterations": 10,
+        "max_rss_mib_median": 17.671875
+      },
+      "source": "validation",
+      "status": "pass"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/12_mgcl2h2o2/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/12_mgcl2h2o2",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": -6.218670023372397e-10,
+        "energy_ha_per_atom_abs": 6.909633359302664e-11,
+        "max_force": 2.2816626472077495e-06,
+        "max_force_per_atom": 2.5351807191197216e-07,
+        "max_virial": 1.2696952779361892e-05,
+        "max_virial_per_atom": 1.4107725310402102e-06
+      },
+      "fortran": {
+        "elapsed_s_median": 0.009597499971278012,
+        "energy": -20.339397361148304,
+        "max_rss_mib_median": 8.875
+      },
+      "label": "validation/12_mgcl2h2o2",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.318661971830986,
+        "time_ratio_rust_over_fortran": 1.028436160317854
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.009870416019111872,
+        "energy": -20.33939736177017,
+        "iterations": 16,
+        "max_rss_mib_median": 11.703125
+      },
+      "source": "validation",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/13_al3n3h6/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/13_al3n3h6",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": -2.8133939622421167e-10,
+        "energy_ha_per_atom_abs": 2.3444949685350973e-11,
+        "max_force": 6.925078454081413e-07,
+        "max_force_per_atom": 5.77089871173451e-08,
+        "max_virial": 3.345103221571999e-07,
+        "max_virial_per_atom": 2.787586017976666e-08
+      },
+      "fortran": {
+        "elapsed_s_median": 0.01150129095185548,
+        "energy": -15.180209196543831,
+        "max_rss_mib_median": 9.0625
+      },
+      "label": "validation/13_al3n3h6",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.4155172413793105,
+        "time_ratio_rust_over_fortran": 1.1521822229322423
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.013251582975499332,
+        "energy": -15.180209196825171,
+        "iterations": 15,
+        "max_rss_mib_median": 12.828125
+      },
+      "source": "validation",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": -1,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/14_sif5-/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/14_sif5-",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": 2.4868995751603507e-14,
+        "energy_ha_per_atom_abs": 4.144832625267251e-15,
+        "max_force": 4.874572967494828e-16,
+        "max_force_per_atom": 8.124288279158047e-17,
+        "max_virial": 2.0261570199409107e-15,
+        "max_virial_per_atom": 3.3769283665681843e-16
+      },
+      "fortran": {
+        "elapsed_s_median": 0.008622625027783215,
+        "energy": -25.93358709823296,
+        "max_rss_mib_median": 8.6875
+      },
+      "label": "validation/14_sif5-",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.3273381294964028,
+        "time_ratio_rust_over_fortran": 1.0509463054687
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.009061915916390717,
+        "energy": -25.933587098232934,
+        "iterations": 11,
+        "max_rss_mib_median": 11.53125
+      },
+      "source": "validation",
+      "status": "pass"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/15_ylid/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/15_ylid",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": -2.7418067816142866e-11,
+        "energy_ha_per_atom_abs": 3.916866830877552e-12,
+        "max_force": 3.2950622853070675e-06,
+        "max_force_per_atom": 4.7072318361529535e-07,
+        "max_virial": 4.212854817768619e-06,
+        "max_virial_per_atom": 6.018364025383741e-07
+      },
+      "fortran": {
+        "elapsed_s_median": 0.008048166986554861,
+        "energy": -7.124044140908969,
+        "max_rss_mib_median": 8.453125
+      },
+      "label": "validation/15_ylid",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.3290203327171903,
+        "time_ratio_rust_over_fortran": 1.0054204904188764
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.008091791998595,
+        "energy": -7.1240441409363875,
+        "iterations": 11,
+        "max_rss_mib_median": 11.234375
+      },
+      "source": "validation",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/16_fshsf2/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/16_fshsf2",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": -7.717915195826208e-11,
+        "energy_ha_per_atom_abs": 1.286319199304368e-11,
+        "max_force": 3.949647865039013e-06,
+        "max_force_per_atom": 6.582746441731688e-07,
+        "max_virial": 5.4263778408031316e-06,
+        "max_virial_per_atom": 9.04396306800522e-07
+      },
+      "fortran": {
+        "elapsed_s_median": 0.008861250011250377,
+        "energy": -21.16165043162818,
+        "max_rss_mib_median": 8.734375
+      },
+      "label": "validation/16_fshsf2",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.3220035778175314,
+        "time_ratio_rust_over_fortran": 1.0667936167894403
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.009453124948777258,
+        "energy": -21.161650431705358,
+        "iterations": 12,
+        "max_rss_mib_median": 11.546875
+      },
+      "source": "validation",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/17_c6cl6/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/17_c6cl6",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": 1.3002932064409833e-11,
+        "energy_ha_per_atom_abs": 1.0835776720341528e-12,
+        "max_force": 4.875393974667665e-07,
+        "max_force_per_atom": 4.062828312223054e-08,
+        "max_virial": 9.279783345361725e-07,
+        "max_virial_per_atom": 7.733152787801438e-08
+      },
+      "fortran": {
+        "elapsed_s_median": 0.016076874919235706,
+        "energy": -40.15477926464237,
+        "max_rss_mib_median": 10.09375
+      },
+      "label": "validation/17_c6cl6",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.3637770897832817,
+        "time_ratio_rust_over_fortran": 1.123267116538111
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.018058624933473766,
+        "energy": -40.15477926462937,
+        "iterations": 8,
+        "max_rss_mib_median": 13.765625
+      },
+      "source": "validation",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/18_nebz/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/18_nebz",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": 6.683364972559502e-11,
+        "energy_ha_per_atom_abs": 5.141049978891925e-12,
+        "max_force": 8.184298926506434e-08,
+        "max_force_per_atom": 6.295614558851103e-09,
+        "max_virial": 1.6336863746524433e-06,
+        "max_virial_per_atom": 1.2566818266557256e-07
+      },
+      "fortran": {
+        "elapsed_s_median": 0.009394709020853043,
+        "energy": -21.811998178244995,
+        "max_rss_mib_median": 8.9375
+      },
+      "label": "validation/18_nebz",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.3916083916083917,
+        "time_ratio_rust_over_fortran": 1.1071568012148114
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.010401415987871587,
+        "energy": -21.81199817817816,
+        "iterations": 8,
+        "max_rss_mib_median": 12.4375
+      },
+      "source": "validation",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 1,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/19_knapht+/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/19_knapht+",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": 5.3290705182007514e-14,
+        "energy_ha_per_atom_abs": 2.804773956947764e-15,
+        "max_force": 8.15645294360845e-16,
+        "max_force_per_atom": 4.292869970320237e-17,
+        "max_virial": 1.1185496973098452e-14,
+        "max_virial_per_atom": 5.887103670051817e-16
+      },
+      "fortran": {
+        "elapsed_s_median": 0.01387487503234297,
+        "energy": -25.324216191561465,
+        "max_rss_mib_median": 9.515625
+      },
+      "label": "validation/19_knapht+",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.4137931034482758,
+        "time_ratio_rust_over_fortran": 1.1014904240424548
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.015283041982911527,
+        "energy": -25.324216191561412,
+        "iterations": 15,
+        "max_rss_mib_median": 13.453125
+      },
+      "source": "validation",
+      "status": "pass"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/validation/20_cacp2/coord",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "validation/20_cacp2",
+        "max_iterations": null,
+        "notes": "tblite validation coord fixture",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": 4.448601487183623e-10,
+        "energy_ha_per_atom_abs": 2.11838166056363e-11,
+        "max_force": 2.5797895079372746e-07,
+        "max_force_per_atom": 1.228471194255845e-08,
+        "max_virial": 5.985479215514511e-06,
+        "max_virial_per_atom": 2.850228197864053e-07
+      },
+      "fortran": {
+        "elapsed_s_median": 0.017043375060893595,
+        "energy": -26.900824696790014,
+        "max_rss_mib_median": 9.796875
+      },
+      "label": "validation/20_cacp2",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.4864433811802233,
+        "time_ratio_rust_over_fortran": 1.2765321418171212
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.02175641607027501,
+        "energy": -26.900824696345154,
+        "iterations": 22,
+        "max_rss_mib_median": 14.5625
+      },
+      "source": "validation",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/cli/01-ala-xab.xyz",
+        "input_format": "auto",
+        "input_unit": "angstrom",
+        "label": "cli/01b-gfn2xtb",
+        "max_iterations": null,
+        "notes": "tblite CLI XYZ input",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": 5.5952469324438425e-09,
+        "energy_ha_per_atom_abs": 2.5432940602017465e-10,
+        "max_force": 1.6220809667923802e-05,
+        "max_force_per_atom": 7.373095303601729e-07,
+        "max_virial": 3.725253488193886e-05,
+        "max_virial_per_atom": 1.69329704008813e-06
+      },
+      "fortran": {
+        "elapsed_s_median": 0.013277958962135017,
+        "energy": -32.96247200755924,
+        "max_rss_mib_median": 9.515625
+      },
+      "label": "cli/01b-gfn2xtb",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.4564860426929394,
+        "time_ratio_rust_over_fortran": 1.0524521120393708
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.013974415953271091,
+        "energy": -32.962472001963995,
+        "iterations": 11,
+        "max_rss_mib_median": 13.859375
+      },
+      "source": "cli",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": 200.0,
+        "input": "ref/tblite/test/cli/02-trp-xao.mol",
+        "input_format": "sdf",
+        "input_unit": "angstrom",
+        "label": "cli/02b-gfn2xtb",
+        "max_iterations": null,
+        "notes": "tblite CLI MOL input; upstream CEH guess is not used",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": 2.2897950202604989e-10,
+        "energy_ha_per_atom_abs": 6.36054172294583e-12,
+        "max_force": 4.98083088836844e-06,
+        "max_force_per_atom": 1.3835641356579e-07,
+        "max_virial": 1.3374905650676006e-05,
+        "max_virial_per_atom": 3.7152515696322236e-07
+      },
+      "fortran": {
+        "elapsed_s_median": 0.025480665965005755,
+        "energy": -55.591060488446814,
+        "max_rss_mib_median": 11.171875
+      },
+      "label": "cli/02b-gfn2xtb",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.593006993006993,
+        "time_ratio_rust_over_fortran": 1.3628977362809933
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.0347275419626385,
+        "energy": -55.591060488217835,
+        "iterations": 12,
+        "max_rss_mib_median": 17.796875
+      },
+      "source": "cli",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/cli/03-ser-xar.sdf",
+        "input_format": "sdf",
+        "input_unit": "angstrom",
+        "label": "cli/03b-gfn2xtb",
+        "max_iterations": 110,
+        "notes": "tblite CLI SDF input",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": 1.3952572430753207e-09,
+        "energy_ha_per_atom_abs": 6.066335839457916e-11,
+        "max_force": 3.986773045213873e-06,
+        "max_force_per_atom": 1.733379584875597e-07,
+        "max_virial": 1.770279694813734e-05,
+        "max_virial_per_atom": 7.696868238320582e-07
+      },
+      "fortran": {
+        "elapsed_s_median": 0.014268667087890208,
+        "energy": -37.03445569360867,
+        "max_rss_mib_median": 9.640625
+      },
+      "label": "cli/03b-gfn2xtb",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.505672609400324,
+        "time_ratio_rust_over_fortran": 1.1378719512052342
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.01623591606039554,
+        "energy": -37.03445569221341,
+        "iterations": 12,
+        "max_rss_mib_median": 14.515625
+      },
+      "source": "cli",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": 400.0,
+        "input": "ref/tblite/test/cli/03-ser-xar.sdf",
+        "input_format": "sdf",
+        "input_unit": "angstrom",
+        "label": "cli/04b-gfn2xtb-spin",
+        "max_iterations": null,
+        "notes": "tblite CLI spin-polarized SDF input",
+        "spin_polarized": true,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": -1.9417711882852018e-10,
+        "energy_ha_per_atom_abs": 8.442483427326964e-12,
+        "max_force": 3.836433602515121e-06,
+        "max_force_per_atom": 1.6680146097891832e-07,
+        "max_virial": 1.5196022186345082e-05,
+        "max_virial_per_atom": 6.606966167976123e-07
+      },
+      "fortran": {
+        "elapsed_s_median": 0.016504833009094,
+        "energy": -37.03445569208925,
+        "max_rss_mib_median": 9.953125
+      },
+      "label": "cli/04b-gfn2xtb-spin",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.5996860282574568,
+        "time_ratio_rust_over_fortran": 1.2504998397606761
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.020639291033148766,
+        "energy": -37.03445569228343,
+        "iterations": 11,
+        "max_rss_mib_median": 15.921875
+      },
+      "source": "cli",
+      "status": "fail"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": null,
+        "input": "ref/tblite/test/cli/06-ammonia.tmol",
+        "input_format": "coord",
+        "input_unit": "bohr",
+        "label": "cli/06a-ammonia-tmol",
+        "max_iterations": null,
+        "notes": "tblite CLI Turbomole input, exercised with GFN2",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": 6.424372145374946e-11,
+        "energy_ha_per_atom_abs": 4.015232590859341e-12,
+        "max_force": 7.650895751882061e-08,
+        "max_force_per_atom": 4.781809844926288e-09,
+        "max_virial": 1.1231284458290691e-06,
+        "max_virial_per_atom": 7.019552786431682e-08
+      },
+      "fortran": {
+        "elapsed_s_median": 0.31203895807266235,
+        "energy": -17.733381865308065,
+        "max_rss_mib_median": 9.15625
+      },
+      "label": "cli/06a-ammonia-tmol",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 1.4402730375426622,
+        "time_ratio_rust_over_fortran": 0.577630463420187
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.18024320795666426,
+        "energy": -17.73338186524382,
+        "iterations": 8,
+        "max_rss_mib_median": 13.1875
+      },
+      "source": "cli",
+      "status": "fail"
+    }
+  ],
+  "metadata": {
+    "fail_tol_per_atom": 1e-08,
+    "fortran_binary": "ref/tblite/build/app/tblite",
+    "repeats": 1,
+    "rust_binary": "target/release/parity_properties",
+    "threads": "OMP_NUM_THREADS=1",
+    "time_tool": "/usr/bin/time -l"
+  },
+  "unsupported": [
+    {
+      "input": "/Users/boyu/code/ctb.rs/ref/tblite/test/cli/02-trp-xao.mol",
+      "label": "cli/02b-gfn2xtb-ceh-guess",
+      "reason": "Rust parity fixture path does not currently expose tblite's CEH initial guess; the runner uses a SAD-normalized comparison for cli/02b-gfn2xtb"
+    },
+    {
+      "input": "/Users/boyu/code/ctb.rs/ref/tblite/test/cli/04-val-xaj.gen",
+      "label": "cli/04a-gfn1xtb-gen",
+      "reason": "Rust mctc reader does not currently support DFTB+ GEN input"
+    },
+    {
+      "input": "/Users/boyu/code/ctb.rs/ref/tblite/test/cli/05-met-xbf.qchem",
+      "label": "cli/05b-gfn2xtb-qchem",
+      "reason": "Rust mctc reader does not currently support the qchem fixture format"
+    }
+  ]
+}
