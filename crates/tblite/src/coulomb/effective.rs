@@ -355,13 +355,7 @@ impl EffectiveCoulomb {
             let mut quadrupoles_storage = None;
             let dipoles = dipoles_fortran_or_gather(wfn, nat, 0, &mut dipoles_storage);
             let quadrupoles = quadrupoles_fortran_or_gather(wfn, nat, 0, &mut quadrupoles_storage);
-            let mut vat = vec![0.0; nat];
-            let mut vdp = Array2::zeros((3, nat));
-            let mut vqp = Array2::zeros((6, nat));
-            mp.accumulate_potential(charges, dipoles, quadrupoles, &mut vat, &mut vdp, &mut vqp);
-            for (dst, src) in pot_vec.iter_mut().zip(vat.iter()) {
-                *dst += *src;
-            }
+            mp.accumulate_atomic_potential(charges, dipoles, quadrupoles, &mut pot_vec);
         }
 
         Array1::from_vec(pot_vec)
@@ -403,30 +397,7 @@ impl EffectiveCoulomb {
             let dipoles = dipoles_fortran_or_gather(wfn, nat, ispin, &mut dipoles_storage);
             let quadrupoles =
                 quadrupoles_fortran_or_gather(wfn, nat, ispin, &mut quadrupoles_storage);
-            let mut vat = vec![0.0; nat];
-            let mut vdp = Array2::zeros((3, nat));
-            let mut vqp_fortran = Array2::zeros((6, nat));
-            mp.accumulate_potential(
-                charges,
-                dipoles,
-                quadrupoles,
-                &mut vat,
-                &mut vdp,
-                &mut vqp_fortran,
-            );
-
-            for iat in 0..nat {
-                pot.vat[[iat, ispin]] += vat[iat];
-                for ic in 0..3 {
-                    pot.vdp[[ic, iat, ispin]] += vdp[[ic, iat]];
-                }
-                pot.vqp[[0, iat, ispin]] += vqp_fortran[[0, iat]];
-                pot.vqp[[1, iat, ispin]] += vqp_fortran[[1, iat]];
-                pot.vqp[[2, iat, ispin]] += vqp_fortran[[3, iat]];
-                pot.vqp[[3, iat, ispin]] += vqp_fortran[[2, iat]];
-                pot.vqp[[4, iat, ispin]] += vqp_fortran[[4, iat]];
-                pot.vqp[[5, iat, ispin]] += vqp_fortran[[5, iat]];
-            }
+            mp.accumulate_potential_into_potential(charges, dipoles, quadrupoles, pot, ispin);
         }
     }
 

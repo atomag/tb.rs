@@ -79,7 +79,7 @@ mod tblite_impl {
     use crate::error::Result;
     use crate::hmatrix::{HlrMatrix, HlrOptions as PairHlrOptions, HlrWorkspace};
     use crate::pairwise::{unordered_pair_count, upper_triangle_row_start};
-    use crate::scf::potential::ScfPotentialScratch;
+    use crate::scf::potential::{Potential, ScfPotentialScratch};
     use crate::wignerseitz::WignerSeitzCell;
     use crate::xtb::gfn2_coulomb_data::{
         GFN2_MP_DKERNEL, GFN2_MP_DMP3, GFN2_MP_DMP5, GFN2_MP_KEXP, GFN2_MP_QKERNEL, GFN2_MP_RAD,
@@ -1024,6 +1024,37 @@ mod tblite_impl {
             }
         }
 
+        #[cfg(test)]
+        fn rebuild_dense_0d_for_test(&mut self, structure: &Structure) {
+            debug_assert!(!is_periodic_3d(structure));
+            let nat = structure.natoms.min(self.mrad.len());
+            self.pair0d = None;
+            self.hlr0d = None;
+            self.ensure_dense_storage(nat);
+            build_multipole_matrix_0d(
+                structure,
+                &self.mrad,
+                GFN2_MP_DMP3,
+                GFN2_MP_DMP5,
+                &mut self.amat_sd,
+                &mut self.amat_dd,
+                &mut self.amat_sq,
+            );
+        }
+
+        #[cfg(test)]
+        fn rebuild_pair_0d_for_test(&mut self, structure: &Structure) {
+            debug_assert!(!is_periodic_3d(structure));
+            self.hlr0d = None;
+            self.set_dense_0d_storage_empty();
+            self.pair0d = Some(Multipole0dPairOperator::from_structure(
+                structure,
+                &self.mrad,
+                GFN2_MP_DMP3,
+                GFN2_MP_DMP5,
+            ));
+        }
+
         fn build_periodic_geometry(
             structure: &Structure,
         ) -> Result<Option<MultipolePeriodicGeometry>> {
@@ -1650,6 +1681,77 @@ mod tblite_impl {
                 &mut vdp_spin,
                 &mut vqp_spin,
                 &crate::coulomb::multipole::FORTRAN_TO_INTERNAL_QPAT_INDEX,
+            );
+        }
+
+        /// Accumulate tblite multipole potential shifts directly into a finalized potential.
+        ///
+        /// Inputs are in Fortran multipole order:
+        /// - `dpat`: `[3, nat]`
+        /// - `qpat`: `[6, nat]` as `(xx, xy, yy, xz, yz, zz)`.
+        pub fn accumulate_potential_into_potential(
+            &self,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+            potential: &mut Potential,
+            ispin: usize,
+        ) {
+            let nat = self.compute_contractions_kernel_into_potential(
+                charges, dpat, qpat, potential, ispin, 1.0, 1.0, 1.0, 1.0, 1.0,
+            );
+            if nat == 0 {
+                return;
+            }
+
+            let mut vdp_spin = potential.vdp.slice_mut(s![.., ..nat, ispin]);
+            let mut vqp_spin = potential.vqp.slice_mut(s![.., ..nat, ispin]);
+            self.accumulate_local_kernel_terms_mapped(
+                dpat,
+                qpat,
+                nat,
+                &mut vdp_spin,
+                &mut vqp_spin,
+                &crate::coulomb::multipole::FORTRAN_TO_INTERNAL_QPAT_INDEX,
+            );
+        }
+
+        /// Accumulate only the atomic charge-channel multipole potential into `vat`.
+        pub fn accumulate_atomic_potential(
+            &self,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+            vat: &mut [f64],
+        ) {
+            let nat = charges
+                .len()
+                .min(vat.len())
+                .min(dpat.ncols())
+                .min(qpat.ncols())
+                .min(self.channel_natoms());
+            if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
+                return;
+            }
+
+            let mut add_vat = |iat: usize, delta: f64| {
+                vat[iat] += delta;
+            };
+            self.compute_contractions_kernel_mapped(
+                charges,
+                dpat,
+                qpat,
+                nat,
+                &mut add_vat,
+                true,
+                None::<&mut Array2<f64>>,
+                None::<&mut Array2<f64>>,
+                0.0,
+                1.0,
+                0.0,
+                0.0,
+                1.0,
+                &crate::coulomb::multipole::IDENTITY_QPAT_INDEX,
             );
         }
 
@@ -2301,6 +2403,66 @@ mod tblite_impl {
             dpat: &Array2<f64>,
             qpat: &Array2<f64>,
             potential: &mut ScfPotentialScratch,
+            ispin: usize,
+            alpha_sd: f64,
+            alpha_sd_trans: f64,
+            alpha_dd: f64,
+            alpha_sq: f64,
+            alpha_sq_trans: f64,
+        ) -> usize {
+            let nat = charges
+                .len()
+                .min(dpat.ncols())
+                .min(qpat.ncols())
+                .min(potential.vat.nrows())
+                .min(potential.vdp.shape()[1])
+                .min(potential.vqp.shape()[1])
+                .min(self.channel_natoms());
+            if nat == 0
+                || dpat.nrows() < 3
+                || qpat.nrows() < 6
+                || ispin >= potential.vat.ncols()
+                || ispin >= potential.vdp.shape()[2]
+                || ispin >= potential.vqp.shape()[2]
+            {
+                return 0;
+            }
+
+            let vat = &mut potential.vat;
+            let vdp = &mut potential.vdp;
+            let vqp = &mut potential.vqp;
+
+            let mut vat_spin = vat.column_mut(ispin);
+            let mut vdp_spin = vdp.slice_mut(s![.., ..nat, ispin]);
+            let mut vqp_spin = vqp.slice_mut(s![.., ..nat, ispin]);
+            let mut add_vat = |iat: usize, delta: f64| {
+                vat_spin[iat] += delta;
+            };
+            self.compute_contractions_kernel_mapped(
+                charges,
+                dpat,
+                qpat,
+                nat,
+                &mut add_vat,
+                true,
+                Some(&mut vdp_spin),
+                Some(&mut vqp_spin),
+                alpha_sd,
+                alpha_sd_trans,
+                alpha_dd,
+                alpha_sq,
+                alpha_sq_trans,
+                &crate::coulomb::multipole::FORTRAN_TO_INTERNAL_QPAT_INDEX,
+            );
+            nat
+        }
+
+        fn compute_contractions_kernel_into_potential(
+            &self,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+            potential: &mut Potential,
             ispin: usize,
             alpha_sd: f64,
             alpha_sd_trans: f64,
@@ -3448,24 +3610,14 @@ mod tblite_impl {
             ];
 
             for (name, structure) in cases {
-                std::env::remove_var("CTB_AES0D_PAIR");
-                std::env::remove_var("CTB_AES0D_HLR");
                 let build_dense_start = Instant::now();
                 let mut dense = Multipole::from_gfn2(&structure, None).unwrap();
-                dense.hlr0d = None;
-                dense.pair0d = None;
+                dense.rebuild_dense_0d_for_test(&structure);
                 let build_dense_ms = build_dense_start.elapsed().as_secs_f64() * 1.0e3;
 
                 let mut pair = dense.clone();
                 let build_pair_start = Instant::now();
-                pair.set_dense_0d_storage_empty();
-                pair.hlr0d = None;
-                pair.pair0d = Some(Multipole0dPairOperator::from_structure(
-                    &structure,
-                    &pair.mrad,
-                    GFN2_MP_DMP3,
-                    GFN2_MP_DMP5,
-                ));
+                pair.rebuild_pair_0d_for_test(&structure);
                 let build_pair_ms = build_pair_start.elapsed().as_secs_f64() * 1.0e3;
 
                 let nat = structure.natoms;
@@ -3625,7 +3777,7 @@ mod tblite_impl {
             for (name, structure) in cases {
                 let build_dense_start = Instant::now();
                 let mut dense = Multipole::from_gfn2(&structure, None).unwrap();
-                dense.hlr0d = None;
+                dense.rebuild_dense_0d_for_test(&structure);
                 let build_dense_ms = build_dense_start.elapsed().as_secs_f64() * 1.0e3;
                 let mut hlr = dense.clone();
                 let options = PairHlrOptions {
@@ -3792,7 +3944,7 @@ mod tblite_impl {
                 .collect::<Vec<_>>();
             let structure = Structure::new(elements, positions).unwrap();
             let mut dense = Multipole::from_gfn2(&structure, None).unwrap();
-            dense.hlr0d = None;
+            dense.rebuild_dense_0d_for_test(&structure);
             let mut hlr = dense.clone();
             let options = PairHlrOptions {
                 leaf_size: 8,
@@ -3890,8 +4042,6 @@ mod tblite_impl {
 
         #[test]
         fn test_multipole_0d_pair_operator_matches_dense() {
-            std::env::remove_var("CTB_AES0D_PAIR");
-            std::env::remove_var("CTB_AES0D_HLR");
             let nat = 36;
             let elements = (0..nat)
                 .map(|i| match i % 4 {
@@ -3911,18 +4061,10 @@ mod tblite_impl {
                 .collect::<Vec<_>>();
             let structure = Structure::new(elements, positions).unwrap();
             let mut dense = Multipole::from_gfn2(&structure, None).unwrap();
-            dense.hlr0d = None;
-            dense.pair0d = None;
+            dense.rebuild_dense_0d_for_test(&structure);
 
             let mut pair = dense.clone();
-            pair.set_dense_0d_storage_empty();
-            pair.hlr0d = None;
-            pair.pair0d = Some(Multipole0dPairOperator::from_structure(
-                &structure,
-                &pair.mrad,
-                GFN2_MP_DMP3,
-                GFN2_MP_DMP5,
-            ));
+            pair.rebuild_pair_0d_for_test(&structure);
 
             let charges: Vec<f64> = (0..nat).map(|i| ((i as f64) * 0.17).sin() * 0.1).collect();
             let mut dpat = Array2::zeros((3, nat));
@@ -4007,9 +4149,7 @@ mod tblite_impl {
         }
 
         #[test]
-        fn test_multipole_from_gfn2_pair_env_omits_dense_0d_matrices() {
-            std::env::set_var("CTB_AES0D_PAIR", "1");
-            std::env::remove_var("CTB_AES0D_HLR");
+        fn test_multipole_pair_storage_omits_dense_0d_matrices() {
             let structure = Structure::new(
                 vec![
                     Element::Carbon,
@@ -4025,8 +4165,8 @@ mod tblite_impl {
                 ],
             )
             .unwrap();
-            let model = Multipole::from_gfn2(&structure, None).unwrap();
-            std::env::remove_var("CTB_AES0D_PAIR");
+            let mut model = Multipole::from_gfn2(&structure, None).unwrap();
+            model.rebuild_pair_0d_for_test(&structure);
             assert!(model.pair0d.is_some());
             assert!(model.hlr0d.is_none());
             assert_eq!(model.amat_sd.shape(), &[3, 0, 0]);
@@ -4382,6 +4522,82 @@ mod tblite_impl {
                 assert!((potential.vqp[[3, iat, 0]] - vqp[[2, iat]]).abs() < 1.0e-12);
                 assert!((potential.vqp[[4, iat, 0]] - vqp[[4, iat]]).abs() < 1.0e-12);
                 assert!((potential.vqp[[5, iat, 0]] - vqp[[5, iat]]).abs() < 1.0e-12);
+            }
+        }
+
+        #[test]
+        fn test_accumulate_potential_into_potential_matches_buffered_path() {
+            let structure = Structure::new(
+                vec![Element::Titanium, Element::Oxygen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
+            )
+            .unwrap();
+            let model = Multipole::from_gfn2(&structure, None).unwrap();
+
+            let charges = vec![0.35, -0.27];
+            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                .unwrap();
+            let qpat = Array2::from_shape_vec(
+                (6, 2),
+                vec![
+                    0.09, -0.04, 0.02, 0.03, -0.05, 0.06, -0.01, 0.08, 0.07, -0.02, 0.04, -0.03,
+                ],
+            )
+            .unwrap();
+
+            let mut vat = vec![0.0; structure.natoms];
+            let mut vdp = Array2::zeros((3, structure.natoms));
+            let mut vqp = Array2::zeros((6, structure.natoms));
+            model.accumulate_potential(&charges, &dpat, &qpat, &mut vat, &mut vdp, &mut vqp);
+
+            let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
+            let mut potential = crate::scf::potential::Potential::new(&structure, &basis, 1, false);
+            model.accumulate_potential_into_potential(&charges, &dpat, &qpat, &mut potential, 0);
+
+            for iat in 0..structure.natoms {
+                assert!((potential.vat[[iat, 0]] - vat[iat]).abs() < 1.0e-12);
+                for ic in 0..3 {
+                    assert!((potential.vdp[[ic, iat, 0]] - vdp[[ic, iat]]).abs() < 1.0e-12);
+                }
+                assert!((potential.vqp[[0, iat, 0]] - vqp[[0, iat]]).abs() < 1.0e-12);
+                assert!((potential.vqp[[1, iat, 0]] - vqp[[1, iat]]).abs() < 1.0e-12);
+                assert!((potential.vqp[[2, iat, 0]] - vqp[[3, iat]]).abs() < 1.0e-12);
+                assert!((potential.vqp[[3, iat, 0]] - vqp[[2, iat]]).abs() < 1.0e-12);
+                assert!((potential.vqp[[4, iat, 0]] - vqp[[4, iat]]).abs() < 1.0e-12);
+                assert!((potential.vqp[[5, iat, 0]] - vqp[[5, iat]]).abs() < 1.0e-12);
+            }
+        }
+
+        #[test]
+        fn test_accumulate_atomic_potential_matches_buffered_vat_path() {
+            let structure = Structure::new(
+                vec![Element::Titanium, Element::Oxygen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
+            )
+            .unwrap();
+            let model = Multipole::from_gfn2(&structure, None).unwrap();
+
+            let charges = vec![0.35, -0.27];
+            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                .unwrap();
+            let qpat = Array2::from_shape_vec(
+                (6, 2),
+                vec![
+                    0.09, -0.04, 0.02, 0.03, -0.05, 0.06, -0.01, 0.08, 0.07, -0.02, 0.04, -0.03,
+                ],
+            )
+            .unwrap();
+
+            let mut vat = vec![0.0; structure.natoms];
+            let mut vdp = Array2::zeros((3, structure.natoms));
+            let mut vqp = Array2::zeros((6, structure.natoms));
+            model.accumulate_potential(&charges, &dpat, &qpat, &mut vat, &mut vdp, &mut vqp);
+
+            let mut atomic = vec![0.0; structure.natoms];
+            model.accumulate_atomic_potential(&charges, &dpat, &qpat, &mut atomic);
+
+            for iat in 0..structure.natoms {
+                assert!((atomic[iat] - vat[iat]).abs() < 1.0e-12);
             }
         }
 

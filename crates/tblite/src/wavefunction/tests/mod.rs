@@ -478,6 +478,86 @@ fn test_compute_shell_multipoles_diagonal_partition() {
 }
 
 #[test]
+fn test_compute_shell_multipoles_streamed_matches_dense_diagonal_for_asymmetric_inputs() {
+    let density =
+        Array2::from_shape_vec((3, 3), vec![1.0, 2.0, -1.0, 0.5, 3.0, 4.0, -2.0, 1.5, 5.0])
+            .unwrap();
+    let overlap =
+        Array2::from_shape_vec((3, 3), vec![0.7, -0.2, 0.1, 1.1, 0.8, 0.4, -0.5, 0.3, 0.9])
+            .unwrap();
+    let dipole_integrals = [
+        Array2::from_shape_vec((3, 3), vec![1.0, 0.2, 0.3, -0.4, 0.5, 0.6, 0.7, -0.8, 0.9])
+            .unwrap(),
+        Array2::from_shape_vec(
+            (3, 3),
+            vec![0.9, -0.7, 0.5, 0.3, -0.1, 0.2, -0.4, 0.6, -0.8],
+        )
+        .unwrap(),
+        Array2::from_shape_vec((3, 3), vec![0.4, 0.8, -0.6, 1.2, -1.0, 0.2, 0.1, -0.3, 0.5])
+            .unwrap(),
+    ];
+    let quadrupole_integrals = [
+        overlap.clone(),
+        dipole_integrals[0].clone(),
+        dipole_integrals[1].clone(),
+        dipole_integrals[2].clone(),
+        Array2::from_shape_vec(
+            (3, 3),
+            vec![0.6, -0.1, 0.8, -0.9, 1.0, -1.1, 1.2, -1.3, 1.4],
+        )
+        .unwrap(),
+        Array2::from_shape_vec(
+            (3, 3),
+            vec![-0.5, 0.7, -0.9, 1.1, -1.3, 1.5, -1.7, 1.9, -2.1],
+        )
+        .unwrap(),
+    ];
+    let ao_to_shell = vec![0, 1, 0];
+
+    let (pop, dip, quad) = compute_shell_multipoles(
+        &density,
+        &overlap,
+        &dipole_integrals,
+        &quadrupole_integrals,
+        &ao_to_shell,
+        2,
+    );
+
+    let ps = density.dot(&overlap);
+    let pd = dipole_integrals
+        .iter()
+        .map(|matrix| density.dot(matrix))
+        .collect::<Vec<_>>();
+    let pq = quadrupole_integrals
+        .iter()
+        .map(|matrix| density.dot(matrix))
+        .collect::<Vec<_>>();
+    let mut expected_pop = Array1::<f64>::zeros(2);
+    let mut expected_dip = Array2::<f64>::zeros((3, 2));
+    let mut expected_quad = Array2::<f64>::zeros((6, 2));
+    for ao in 0..3 {
+        let shell = ao_to_shell[ao];
+        expected_pop[shell] += ps[[ao, ao]];
+        for ic in 0..3 {
+            expected_dip[[ic, shell]] += pd[ic][[ao, ao]];
+        }
+        for ic in 0..6 {
+            expected_quad[[ic, shell]] += pq[ic][[ao, ao]];
+        }
+    }
+
+    for shell in 0..2 {
+        assert!((pop[shell] - expected_pop[shell]).abs() < 1e-12);
+        for ic in 0..3 {
+            assert!((dip[[ic, shell]] - expected_dip[[ic, shell]]).abs() < 1e-12);
+        }
+        for ic in 0..6 {
+            assert!((quad[[ic, shell]] - expected_quad[[ic, shell]]).abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
 fn test_molecular_moment_helpers() {
     let charges = Array1::from_vec(vec![1.0, -1.0]);
     let positions = Array2::from_shape_vec((2, 3), vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0]).unwrap();

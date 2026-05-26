@@ -568,6 +568,26 @@ fn apply_sparse_multipole_shifts<P, F>(
     }
 }
 
+fn apply_sparse_overlap_shifts<F>(
+    overlap: &Array2<f64>,
+    integrals: &HamiltonianIntegrals,
+    mut apply_shift: F,
+) where
+    F: FnMut(usize, usize, usize, usize, f64),
+{
+    for col_shell in 0..integrals.overlap_shells.len() {
+        for span in integrals.overlap_blocks(col_shell) {
+            for col_offset in 0..span.ncols {
+                let mu = span.col_start + col_offset;
+                for row_offset in 0..span.nrows {
+                    let nu = span.row_start + row_offset;
+                    apply_shift(col_shell, span.row_shell, mu, nu, overlap[[mu, nu]]);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn apply_prepared_density_dependent_potential_from_integrals_cached(
     fock: &mut Array2<f64>,
     overlap: &Array2<f64>,
@@ -578,20 +598,10 @@ pub(crate) fn apply_prepared_density_dependent_potential_from_integrals_cached(
     integrals: &HamiltonianIntegrals,
     sparse_cache: &SparseIntegralKernelCache,
 ) {
-    for col_shell in 0..integrals.overlap_shells.len() {
-        for span in integrals.overlap_blocks(col_shell) {
-            for col_offset in 0..span.ncols {
-                let mu = span.col_start + col_offset;
-                let vao_mu = potential.vao[[mu, ispin]];
-                for row_offset in 0..span.nrows {
-                    let nu = span.row_start + row_offset;
-                    let vao_nu = potential.vao[[nu, ispin]];
-                    let base = overlap[[mu, nu]] * 0.5 * (vao_mu + vao_nu);
-                    fock[[mu, nu]] -= scale * base;
-                }
-            }
-        }
-    }
+    apply_sparse_overlap_shifts(overlap, integrals, |_, _, mu, nu, overlap_value| {
+        let base = overlap_value * 0.5 * (potential.vao[[mu, ispin]] + potential.vao[[nu, ispin]]);
+        fock[[mu, nu]] -= scale * base;
+    });
 
     apply_sparse_multipole_shifts(
         basis,
@@ -639,21 +649,15 @@ pub(crate) fn apply_prepared_density_dependent_potential_from_scratch_integrals_
     integrals: &HamiltonianIntegrals,
     sparse_cache: &SparseIntegralKernelCache,
 ) {
-    for col_shell in 0..integrals.overlap_shells.len() {
-        let vsh_col = potential.vsh[[col_shell, ispin]];
-        for span in integrals.overlap_blocks(col_shell) {
-            let vsh_row = potential.vsh[[span.row_shell, ispin]];
-            let shell_scale = 0.5 * (vsh_col + vsh_row);
-            for col_offset in 0..span.ncols {
-                let mu = span.col_start + col_offset;
-                for row_offset in 0..span.nrows {
-                    let nu = span.row_start + row_offset;
-                    let base = overlap[[mu, nu]] * shell_scale;
-                    fock[[mu, nu]] -= scale * base;
-                }
-            }
-        }
-    }
+    apply_sparse_overlap_shifts(
+        overlap,
+        integrals,
+        |col_shell, row_shell, mu, nu, overlap_value| {
+            let shell_scale =
+                0.5 * (potential.vsh[[col_shell, ispin]] + potential.vsh[[row_shell, ispin]]);
+            fock[[mu, nu]] -= scale * overlap_value * shell_scale;
+        },
+    );
 
     apply_sparse_multipole_shifts(
         basis,
@@ -707,22 +711,17 @@ pub(crate) fn apply_prepared_density_dependent_potential_pair_from_scratch_integ
     integrals: &HamiltonianIntegrals,
     sparse_cache: &SparseIntegralKernelCache,
 ) {
-    for col_shell in 0..integrals.overlap_shells.len() {
-        let vsh_col = potential.vsh[[col_shell, ispin]];
-        for span in integrals.overlap_blocks(col_shell) {
-            let vsh_row = potential.vsh[[span.row_shell, ispin]];
-            let shell_scale = 0.5 * (vsh_col + vsh_row);
-            for col_offset in 0..span.ncols {
-                let mu = span.col_start + col_offset;
-                for row_offset in 0..span.nrows {
-                    let nu = span.row_start + row_offset;
-                    let base = overlap[[mu, nu]] * shell_scale;
-                    fock_a[[mu, nu]] -= scale_a * base;
-                    fock_b[[mu, nu]] -= scale_b * base;
-                }
-            }
-        }
-    }
+    apply_sparse_overlap_shifts(
+        overlap,
+        integrals,
+        |col_shell, row_shell, mu, nu, overlap_value| {
+            let shell_scale =
+                0.5 * (potential.vsh[[col_shell, ispin]] + potential.vsh[[row_shell, ispin]]);
+            let base = overlap_value * shell_scale;
+            fock_a[[mu, nu]] -= scale_a * base;
+            fock_b[[mu, nu]] -= scale_b * base;
+        },
+    );
 
     apply_sparse_multipole_shifts(
         basis,
@@ -767,25 +766,18 @@ fn apply_prepared_density_dependent_potential_dual_channel_from_scratch_integral
         )));
     }
 
-    for col_shell in 0..integrals.overlap_shells.len() {
-        let charge_col = potential.vsh[[col_shell, 0]];
-        let magnet_col = potential.vsh[[col_shell, 1]];
-        for span in integrals.overlap_blocks(col_shell) {
-            let charge_row = potential.vsh[[span.row_shell, 0]];
-            let magnet_row = potential.vsh[[span.row_shell, 1]];
-            let charge_shell_scale = 0.5 * (charge_col + charge_row);
-            let magnet_shell_scale = 0.5 * (magnet_col + magnet_row);
-            for col_offset in 0..span.ncols {
-                let mu = span.col_start + col_offset;
-                for row_offset in 0..span.nrows {
-                    let nu = span.row_start + row_offset;
-                    let overlap_value = overlap[[mu, nu]];
-                    charge_fock[[mu, nu]] -= charge_scale * overlap_value * charge_shell_scale;
-                    magnet_fock[[mu, nu]] -= magnet_scale * overlap_value * magnet_shell_scale;
-                }
-            }
-        }
-    }
+    apply_sparse_overlap_shifts(
+        overlap,
+        integrals,
+        |col_shell, row_shell, mu, nu, overlap_value| {
+            let charge_shell_scale =
+                0.5 * (potential.vsh[[col_shell, 0]] + potential.vsh[[row_shell, 0]]);
+            let magnet_shell_scale =
+                0.5 * (potential.vsh[[col_shell, 1]] + potential.vsh[[row_shell, 1]]);
+            charge_fock[[mu, nu]] -= charge_scale * overlap_value * charge_shell_scale;
+            magnet_fock[[mu, nu]] -= magnet_scale * overlap_value * magnet_shell_scale;
+        },
+    );
 
     for col_shell in 0..integrals.multipole_fock_shells.len() {
         for entry in sparse_cache.multipole_fock_refs(col_shell) {

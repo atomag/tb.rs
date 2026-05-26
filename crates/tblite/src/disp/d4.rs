@@ -147,6 +147,12 @@ pub struct DispersionCache {
     /// This lets the factorized matvec write only the atoms that belong to the
     /// current target species, without a branch over all atoms.
     pub species_atoms: Vec<Vec<usize>>,
+    /// Lattice translations used for the two-body dispersion pair traversal.
+    ///
+    /// `update_with_cache` already builds these points to form the SCF
+    /// dispersion kernel. Retaining them avoids rebuilding the same translation
+    /// list in the self-consistent gradient path.
+    pub disp_lattice_points: Option<Array2<Real>>,
     /// Potential vectors [mref, nat, ncoup]
     pub vvec: Option<Array3<Real>>,
     /// Weighted references [mref, nat, ncoup]
@@ -161,6 +167,8 @@ pub struct DispersionCache {
     //========================================================================
     /// The charge vector that produced the cached state (pub for testing)
     pub cached_q: Option<Vec<Real>>,
+    /// Whether `gwvec` matches the current `cached_q`
+    pub cached_weights_valid: bool,
     /// Cached gwdcn for current q (derivative of weighted refs w.r.t. CN) (pub for testing)
     pub cached_gwdcn: Option<Array3<Real>>,
     /// Cached C6 matrix (pub for testing)
@@ -215,11 +223,13 @@ impl DispersionCache {
             disp_contract: None,
             element_indices: Vec::new(),
             species_atoms: Vec::new(),
+            disp_lattice_points: None,
             vvec: None,
             gwvec: None,
             dgwdq: None,
             debug_potential_calls: 0,
             cached_q: None,
+            cached_weights_valid: false,
             cached_gwdcn: None,
             cached_c6: None,
             cached_dc6dcn: None,
@@ -234,6 +244,7 @@ impl DispersionCache {
     /// Invalidate the charge-keyed cache when charges change
     fn invalidate_q_cache(&mut self) {
         self.cached_q = None;
+        self.cached_weights_valid = false;
         self.cached_gwdcn = None;
         self.cached_c6 = None;
         self.cached_dc6dcn = None;
@@ -376,6 +387,51 @@ impl DispersionCache {
 }
 
 impl DispersionCache {
+    /// Ensure weighted reference coefficients are present for `q`.
+    ///
+    /// The Fortran implementation has separate weights-only and derivative
+    /// branches. Keeping that split here avoids computing `gwdcn`/`dgwdq` for
+    /// scalar energy calls while still centralizing charge-key invalidation.
+    fn ensure_weight_state(
+        &mut self,
+        model: &dyn DispersionModel,
+        structure: &Structure,
+        q: &[Real],
+        derivatives: bool,
+    ) -> bool {
+        let nat = structure.natoms;
+        let mref = model.get_max_ref();
+        let ncoup = model.ncoup();
+
+        if !self.q_matches_cache(q) {
+            self.invalidate_q_cache();
+            self.cached_q = Some(q.to_vec());
+        }
+        self.ensure_allocated(mref, nat, ncoup);
+
+        if self.cached_weights_valid && (!derivatives || self.cached_weight_derivatives_valid) {
+            return true;
+        }
+
+        let gwvec = self.gwvec.as_mut().expect("gwvec must be allocated");
+        self.cached_full_vvec_valid = false;
+
+        if derivatives {
+            let gwdcn = self
+                .cached_gwdcn
+                .as_mut()
+                .expect("cached_gwdcn must be allocated");
+            let dgwdq = self.dgwdq.as_mut().expect("dgwdq must be allocated");
+            model.weight_references(structure, &self.cn, q, gwvec, Some(gwdcn), Some(dgwdq));
+            self.cached_weight_derivatives_valid = true;
+        } else {
+            model.weight_references(structure, &self.cn, q, gwvec, None, None);
+        }
+
+        self.cached_weights_valid = true;
+        false
+    }
+
     /// Ensure the full derivative-side D4 state is computed for the given
     /// charge vector. A charge cache hit is only valid when the derivative
     /// tensors were built for the same `cached_q`.
@@ -391,19 +447,16 @@ impl DispersionCache {
         let mref = model.get_max_ref();
         let ncoup = model.ncoup();
 
-        self.ensure_allocated(mref, nat, ncoup);
-
-        // Check if we have a cache hit
-        if self.q_matches_cache(q) && self.cached_gradient_state_valid {
-            // Cache hit - values are already valid
+        if self.cached_gradient_state_valid && self.q_matches_cache(q) {
             return true;
         }
 
-        // Cache miss - need to recompute
-        // Update cached_q
-        self.cached_q = Some(q.to_vec());
+        self.ensure_weight_state(model, structure, q, true);
+        self.ensure_allocated(mref, nat, ncoup);
+        if self.cached_gradient_state_valid {
+            return true;
+        }
 
-        // Get mutable references to the cache arrays
         let gwvec = self.gwvec.as_mut().expect("gwvec must be allocated");
         let gwdcn = self
             .cached_gwdcn
@@ -423,12 +476,6 @@ impl DispersionCache {
             .as_mut()
             .expect("cached_dc6dq must be allocated");
 
-        // Compute weight references and derivatives
-        self.cached_full_vvec_valid = false;
-        model.weight_references(structure, &self.cn, q, gwvec, Some(gwdcn), Some(dgwdq));
-        self.cached_weight_derivatives_valid = true;
-
-        // Compute C6 and derivatives
         model.get_atomic_c6(
             structure,
             gwvec,
@@ -1152,6 +1199,7 @@ impl D4Dispersion {
         // Get lattice points for dispersion matrix
         let lattr_disp =
             crate::cutoff::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.disp2)?;
+        d4_cache.disp_lattice_points = Some(lattr_disp.clone());
 
         let element_indices = element_indices_for_model(structure, model);
         let species_atoms = species_atoms_for_indices(&element_indices, model.unique_vec().len());
@@ -1226,8 +1274,8 @@ impl D4Dispersion {
             d4_cache.element_indices = element_indices;
             d4_cache.species_atoms = species_atoms;
         } else if let Some(ref mut dispmat) = d4_cache.dispmat {
-            d4_cache.element_indices.clear();
-            d4_cache.species_atoms.clear();
+            d4_cache.element_indices = element_indices;
+            d4_cache.species_atoms = species_atoms;
             get_dispersion_matrix(
                 structure,
                 model,
@@ -1405,8 +1453,12 @@ impl D4Dispersion {
         let vvec_eff = &vvec * &dgwdq;
         let vat = vvec_eff.sum_axis(ndarray::Axis(0));
 
-        let (pair_gradient, pair_sigma, dedcn) =
-            self.get_dispersion2_derivs(structure, &c6, &dc6dcn)?;
+        let (pair_gradient, pair_sigma, dedcn) = self.get_dispersion2_derivs(
+            structure,
+            &c6,
+            &dc6dcn,
+            d4_cache.disp_lattice_points.as_ref(),
+        )?;
         let mut chain_gradient = Array2::zeros((nat, 3));
         let mut chain_sigma = Array2::zeros((3, 3));
         for iat in 0..nat {
@@ -1467,6 +1519,7 @@ impl D4Dispersion {
         structure: &Structure,
         c6: &Array2<Real>,
         dc6dcn: &Array2<Real>,
+        disp_lattice_points: Option<&Array2<Real>>,
     ) -> Result<(Array2<Real>, Array2<Real>, Array1<Real>)> {
         let nat = structure.natoms;
         let mut gradient = Array2::zeros((nat, 3));
@@ -1476,6 +1529,7 @@ impl D4Dispersion {
             structure,
             c6,
             dc6dcn,
+            disp_lattice_points,
             &mut gradient,
             &mut sigma,
             &mut dedcn,
@@ -1488,6 +1542,7 @@ impl D4Dispersion {
         structure: &Structure,
         c6: &Array2<Real>,
         dc6dcn: &Array2<Real>,
+        disp_lattice_points: Option<&Array2<Real>>,
         gradient: &mut Array2<Real>,
         sigma: &mut Array2<Real>,
         dedcn: &mut Array1<Real>,
@@ -1547,9 +1602,18 @@ impl D4Dispersion {
             }
         };
 
-        let lat_arr = get_lat_arr(&structure.lattice);
-        let lattr =
-            crate::cutoff::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.disp2)?;
+        let lattr_storage;
+        let lattr = if let Some(cached) = disp_lattice_points {
+            cached
+        } else {
+            let lat_arr = get_lat_arr(&structure.lattice);
+            lattr_storage = crate::cutoff::get_lattice_points_cutoff(
+                &periodic,
+                lat_arr.view(),
+                self.cutoff.disp2,
+            )?;
+            &lattr_storage
+        };
 
         let n_trans = lattr.shape()[1];
         let cutoff2 = self.cutoff.disp2 * self.cutoff.disp2;
@@ -2589,14 +2653,87 @@ impl DispersionType for D4Dispersion {
     /// Reference: tblite/disp/d4.f90::get_energy
     fn get_energy(
         &self,
-        _ctx: &Context,
+        ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
         wavefunction: &Wavefunction,
     ) -> Result<Real> {
-        Ok(self
-            .get_energy_energies(_ctx, structure, cache, wavefunction)?
-            .sum())
+        let mut energy = 0.0;
+        self.get_energy_into(ctx, structure, cache, wavefunction, &mut energy)?;
+        Ok(energy)
+    }
+
+    fn get_energy_into(
+        &self,
+        _ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+        energy: &mut Real,
+    ) -> Result<()> {
+        let nat = structure.natoms;
+        if nat < 2 {
+            return Ok(());
+        }
+
+        let d4_cache = self.require_cache(cache)?;
+        let model = self.model.as_model();
+        let mref = model.get_max_ref();
+        let ncoup = model.ncoup();
+        let q = wavefunction_charge_slice(wavefunction, nat);
+        d4_cache.ensure_weight_state(model, structure, q.as_ref(), false);
+
+        if ncoup == 1 {
+            if !d4_cache.cached_full_vvec_valid {
+                apply_standard_d4_cached_kernel_into(model, structure, d4_cache)?;
+                d4_cache.cached_full_vvec_valid = true;
+            }
+
+            let gwvec = d4_cache
+                .gwvec
+                .as_ref()
+                .expect("D4 cache allocation must provide gwvec");
+            let vvec = d4_cache
+                .vvec
+                .as_ref()
+                .expect("D4 cache allocation must provide vvec");
+            for iat in 0..nat {
+                for iref in 0..mref {
+                    *energy += 0.5 * vvec[[iref, iat, 0]] * gwvec[[iref, iat, 0]];
+                }
+            }
+            return Ok(());
+        }
+
+        let gwvec = d4_cache
+            .gwvec
+            .as_ref()
+            .expect("D4 cache allocation must provide gwvec");
+        let dispmat = d4_cache.dispmat.as_ref().ok_or_else(|| {
+            Error::InvalidInput("D4 dispersion matrix cache not available after update".to_string())
+        })?;
+        let fallback_indices;
+        let element_indices = if d4_cache.element_indices.len() == nat {
+            d4_cache.element_indices.as_slice()
+        } else {
+            fallback_indices = self.get_element_indices(structure);
+            fallback_indices.as_slice()
+        };
+        for iat in 0..nat {
+            let izp = element_indices[iat];
+            for jat in 0..nat {
+                let jzp = element_indices[jat];
+                for iref in 0..model.get_ref_count(izp).min(mref) {
+                    for jref in 0..model.get_ref_count(jzp).min(mref) {
+                        *energy += 0.5
+                            * dispmat[[iref, iat, jref, jat]]
+                            * gwvec[[iref, iat, jat]]
+                            * gwvec[[jref, jat, iat]];
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn get_energy_energies(
@@ -2614,21 +2751,8 @@ impl DispersionType for D4Dispersion {
         let model = self.model.as_model();
         let mref = model.get_max_ref();
         let ncoup = model.ncoup();
-        d4_cache.ensure_allocated(mref, nat, ncoup);
         let q = wavefunction_charge_slice(wavefunction, nat);
-
-        // Use cached state if q matches, otherwise compute and cache
-        if !d4_cache.q_matches_cache(q.as_ref()) {
-            // Cache miss - need to compute gwvec
-            d4_cache.invalidate_q_cache();
-            d4_cache.cached_q = Some(q.as_ref().to_vec());
-            let gwvec = d4_cache
-                .gwvec
-                .as_mut()
-                .expect("D4 cache allocation must provide gwvec");
-            model.weight_references(structure, &d4_cache.cn, q.as_ref(), gwvec, None, None);
-        }
-        // Cache hit - gwvec is already valid for this q
+        d4_cache.ensure_weight_state(model, structure, q.as_ref(), false);
 
         let mut energies = Array1::zeros(nat);
 
@@ -2661,7 +2785,13 @@ impl DispersionType for D4Dispersion {
         let dispmat = d4_cache.dispmat.as_ref().ok_or_else(|| {
             Error::InvalidInput("D4 dispersion matrix cache not available after update".to_string())
         })?;
-        let element_indices = self.get_element_indices(structure);
+        let fallback_indices;
+        let element_indices = if d4_cache.element_indices.len() == nat {
+            d4_cache.element_indices.as_slice()
+        } else {
+            fallback_indices = self.get_element_indices(structure);
+            fallback_indices.as_slice()
+        };
         for iat in 0..nat {
             let izp = element_indices[iat];
             for jat in 0..nat {
@@ -2725,6 +2855,7 @@ impl DispersionType for D4Dispersion {
                 structure,
                 c6,
                 dc6dcn,
+                d4_cache.disp_lattice_points.as_ref(),
                 &mut pair_gradient,
                 &mut pair_sigma,
                 &mut dedcn,
@@ -2764,7 +2895,15 @@ impl DispersionType for D4Dispersion {
                 );
             }
         } else {
-            self.get_dispersion2_derivs_into(structure, c6, dc6dcn, gradient, sigma, &mut dedcn)?;
+            self.get_dispersion2_derivs_into(
+                structure,
+                c6,
+                dc6dcn,
+                d4_cache.disp_lattice_points.as_ref(),
+                gradient,
+                sigma,
+                &mut dedcn,
+            )?;
             accumulate_d4_cn_chain_rule(d4_cache, &dedcn, gradient, sigma);
         }
 
@@ -2837,7 +2976,6 @@ impl D4Dispersion {
         let model = self.model.as_model();
         let mref = model.get_max_ref();
         let ncoup = model.ncoup();
-        d4_cache.ensure_allocated(mref, structure.natoms, ncoup);
         let q = wavefunction_charge_slice(wavefunction, structure.natoms);
 
         // First check that the geometry-side dispersion storage exists and
@@ -2857,45 +2995,7 @@ impl D4Dispersion {
         d4_cache.debug_potential_calls += 1;
         let debug_iter = d4_cache.debug_potential_calls;
 
-        // Check if we need to compute or if cache is valid
-        // Note: get_energy only computes gwvec, not gwdcn/dgwdq
-        // So we need to compute if q changed OR if gwdcn/dgwdq are not available
-        let cache_hit = d4_cache.q_matches_cache(q.as_ref());
-        let has_gwdcn_dgwdq = d4_cache.cached_weight_derivatives_valid;
-
-        if !cache_hit || !has_gwdcn_dgwdq {
-            // Cache miss or incomplete - need to compute
-            if !cache_hit {
-                d4_cache.invalidate_q_cache();
-                d4_cache.cached_q = Some(q.as_ref().to_vec());
-            }
-
-            // Ensure arrays are allocated
-            d4_cache.ensure_allocated(mref, structure.natoms, ncoup);
-
-            let gwvec = d4_cache
-                .gwvec
-                .as_mut()
-                .expect("D4 cache allocation must provide gwvec");
-            let gwdcn = d4_cache
-                .cached_gwdcn
-                .as_mut()
-                .expect("D4 cache allocation must provide cached_gwdcn");
-            let dgwdq = d4_cache
-                .dgwdq
-                .as_mut()
-                .expect("D4 cache allocation must provide dgwdq");
-            d4_cache.cached_full_vvec_valid = false;
-            model.weight_references(
-                structure,
-                &d4_cache.cn,
-                q.as_ref(),
-                gwvec,
-                Some(gwdcn),
-                Some(dgwdq),
-            );
-            d4_cache.cached_weight_derivatives_valid = true;
-        }
+        d4_cache.ensure_weight_state(model, structure, q.as_ref(), true);
         // Now cache is guaranteed to have valid gwvec, gwdcn, dgwdq.
         if ncoup > 1 {
             let gwvec = d4_cache
@@ -2907,7 +3007,13 @@ impl D4Dispersion {
                 .as_ref()
                 .expect("D4 cache allocation must provide dgwdq");
             let dispmat = d4_cache.dispmat.as_ref().expect("dispmat must exist");
-            let element_indices = self.get_element_indices(structure);
+            let fallback_indices;
+            let element_indices = if d4_cache.element_indices.len() == structure.natoms {
+                d4_cache.element_indices.as_slice()
+            } else {
+                fallback_indices = self.get_element_indices(structure);
+                fallback_indices.as_slice()
+            };
             for iat in 0..nat {
                 let izp = element_indices[iat];
                 for jat in 0..structure.natoms {
@@ -3998,6 +4104,69 @@ mod tests {
         for iat in 0..structure.natoms {
             assert!((actual[iat] - baseline[iat] - expected[iat]).abs() < 1.0e-14);
         }
+    }
+
+    #[test]
+    fn test_d4_update_caches_geometry_side_work_for_scf_and_gradient() {
+        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96, 0.0, 0.0),
+            Point3::new(-0.24, 0.93, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let d4 = D4Dispersion::from_gfn2(&structure);
+
+        let mut cache = ContainerCache::new();
+        d4.update_with_cache(&structure, &mut cache).unwrap();
+        let d4_cache = cache
+            .raw
+            .as_mut()
+            .and_then(|raw| raw.downcast_mut::<DispersionCache>())
+            .expect("typed D4 cache");
+
+        assert_eq!(d4_cache.element_indices.len(), structure.natoms);
+        assert_eq!(
+            d4_cache.species_atoms.iter().flatten().count(),
+            structure.natoms
+        );
+        assert!(
+            d4_cache.disp_lattice_points.is_some(),
+            "dispersion lattice translations should be retained for gradient reuse"
+        );
+    }
+
+    #[test]
+    fn test_d4_get_energy_into_accumulates_without_replacing_existing_value() {
+        use crate::wavefunction::Wavefunction;
+
+        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96, 0.0, 0.0),
+            Point3::new(-0.24, 0.93, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let d4 = D4Dispersion::from_gfn2(&structure);
+        let ctx = Context::default();
+
+        let mut wf = Wavefunction::default();
+        wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
+
+        let mut expected_cache = ContainerCache::new();
+        d4.update_with_cache(&structure, &mut expected_cache)
+            .unwrap();
+        let expected = d4
+            .get_energy(&ctx, &structure, &mut expected_cache, &wf)
+            .unwrap();
+
+        let mut cache = ContainerCache::new();
+        d4.update_with_cache(&structure, &mut cache).unwrap();
+        let mut actual = 1.25;
+        d4.get_energy_into(&ctx, &structure, &mut cache, &wf, &mut actual)
+            .unwrap();
+
+        assert!((actual - 1.25 - expected).abs() < 1.0e-14);
     }
 }
 

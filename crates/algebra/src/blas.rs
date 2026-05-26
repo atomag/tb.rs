@@ -3,26 +3,42 @@
 use crate::{Error, Real, Result};
 use ndarray::{Array1, Array2};
 
-fn index_pair(matrix: &Array2<Real>, i: usize, j: usize, uplo: &str) -> Real {
-    let uplo = uplo.to_ascii_lowercase();
-    match uplo.as_str() {
-        "u" | "upper" => {
-            if j >= i {
-                matrix[[i, j]]
-            } else {
-                matrix[[j, i]]
-            }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SymmetricStorage {
+    Upper,
+    Lower,
+    Full,
+}
+
+impl SymmetricStorage {
+    fn parse(uplo: &str) -> Self {
+        let uplo = uplo.trim();
+        if uplo.eq_ignore_ascii_case("u") || uplo.eq_ignore_ascii_case("upper") {
+            Self::Upper
+        } else if uplo.eq_ignore_ascii_case("l") || uplo.eq_ignore_ascii_case("lower") {
+            Self::Lower
+        } else {
+            Self::Full
         }
-        "l" | "lower" => {
-            if i >= j {
-                matrix[[i, j]]
-            } else {
-                matrix[[j, i]]
+    }
+
+    fn get(self, matrix: &Array2<Real>, i: usize, j: usize) -> Real {
+        match self {
+            Self::Upper => {
+                if j >= i {
+                    matrix[[i, j]]
+                } else {
+                    matrix[[j, i]]
+                }
             }
-        }
-        _ => {
-            // Default behavior: use full matrix as provided.
-            matrix[[i, j]]
+            Self::Lower => {
+                if i >= j {
+                    matrix[[i, j]]
+                } else {
+                    matrix[[j, i]]
+                }
+            }
+            Self::Full => matrix[[i, j]],
         }
     }
 }
@@ -68,6 +84,7 @@ pub fn symv(
 
     let alpha = alpha.unwrap_or(1.0);
     let beta = beta.unwrap_or(0.0);
+    let storage = SymmetricStorage::parse(uplo);
     let mut result = Array1::zeros(matrix.nrows());
     for (i, item) in result.iter_mut().enumerate() {
         *item = beta * y[i];
@@ -76,7 +93,7 @@ pub fn symv(
     for i in 0..matrix.nrows() {
         let mut sum = 0.0;
         for j in 0..matrix.ncols() {
-            sum += index_pair(matrix, i, j, uplo) * x[j];
+            sum += storage.get(matrix, i, j) * x[j];
         }
         result[i] += alpha * sum;
     }
@@ -172,10 +189,10 @@ pub fn trsm(
 }
 
 fn parse_uplo(uplo: &str) -> Result<bool> {
-    match uplo.trim().to_ascii_lowercase().as_str() {
-        "u" | "upper" => Ok(true),
-        "l" | "lower" => Ok(false),
-        _ => Err(Error::InvalidInput(
+    match SymmetricStorage::parse(uplo) {
+        SymmetricStorage::Upper => Ok(true),
+        SymmetricStorage::Lower => Ok(false),
+        SymmetricStorage::Full => Err(Error::InvalidInput(
             "trsm: uplo must be 'U' or 'L'".to_string(),
         )),
     }
@@ -307,6 +324,16 @@ mod tests {
         let result = symv(&a, &x, &y, "U", Some(1.5), Some(2.0)).unwrap();
         assert!((result[0] - 7.0).abs() < 1e-12);
         assert!((result[1] - 12.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_symv_lower_word_uses_mirrored_lower_storage() {
+        let a = array![[2.0, 100.0], [1.5, 3.0]];
+        let x = array![2.0, -1.0];
+        let y = array![0.0, 0.0];
+        let result = symv(&a, &x, &y, "lower", None, None).unwrap();
+        assert!((result[0] - 2.5).abs() < 1e-12);
+        assert!((result[1] - 0.0).abs() < 1e-12);
     }
 
     #[test]

@@ -66,28 +66,21 @@ pub fn compute_shell_multipoles(
         return (shell_population, shell_dipole, shell_quadrupole);
     }
 
-    let ps = density.dot(overlap);
-    let pd = dipole_integrals
-        .iter()
-        .map(|m| density.dot(m))
-        .collect::<Vec<_>>();
-    let pq = quadrupole_integrals
-        .iter()
-        .map(|m| density.dot(m))
-        .collect::<Vec<_>>();
-
-    let max_ao = ps.nrows().min(ao_to_shell.len());
+    let max_ao = density.nrows().min(ao_to_shell.len());
     for ao in 0..max_ao {
         let ish = ao_to_shell[ao];
         if ish >= n_shells {
             continue;
         }
-        shell_population[ish] += ps[[ao, ao]];
-        for i in 0..3 {
-            shell_dipole[[i, ish]] += pd[i][[ao, ao]];
-        }
-        for i in 0..6 {
-            shell_quadrupole[[i, ish]] += pq[i][[ao, ao]];
+        for nu in 0..density.ncols() {
+            let density_value = density[[ao, nu]];
+            shell_population[ish] += density_value * overlap[[nu, ao]];
+            for i in 0..3 {
+                shell_dipole[[i, ish]] += density_value * dipole_integrals[i][[nu, ao]];
+            }
+            for i in 0..6 {
+                shell_quadrupole[[i, ish]] += density_value * quadrupole_integrals[i][[nu, ao]];
+            }
         }
     }
 

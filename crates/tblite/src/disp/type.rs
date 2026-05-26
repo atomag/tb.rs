@@ -78,6 +78,18 @@ pub trait DispersionType {
         wavefunction: &Wavefunction,
     ) -> Result<Real, crate::error::Error>;
 
+    fn get_energy_into(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+        energy: &mut Real,
+    ) -> Result<(), crate::error::Error> {
+        *energy += self.get_energy(ctx, structure, cache, wavefunction)?;
+        Ok(())
+    }
+
     fn get_energy_energies(
         &self,
         ctx: &Context,
