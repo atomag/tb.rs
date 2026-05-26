@@ -286,7 +286,7 @@ enum Solver {
 /// SCC mixer algorithm
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
 enum RunMixer {
-    /// Automatic low-overhead mixer selection
+    /// Reference-matching native tblite Broyden defaults
     Auto,
     /// Native tblite modified Broyden mixer
     Broyden,

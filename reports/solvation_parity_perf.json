@@ -1,4 +1,5 @@
 {
+  "accuracy": 0.001,
   "artifact_dir": "reports/solvation_parity_perf_artifacts",
   "cases": [
     {
@@ -7,18 +8,18 @@
       "deltas": {
         "electrostatic_only": {
           "energy_ha": -7.105427357601002e-15,
-          "max_gradient": 9.54097911787244e-16,
-          "max_virial": 1.824929096727601e-15
+          "max_gradient": 1.0907073855204175e-15,
+          "max_virial": 1.4849232954361469e-15
         },
         "full": {
           "energy_ha": -7.105427357601002e-15,
-          "max_gradient": 9.54097911787244e-16,
-          "max_virial": 1.824929096727601e-15
+          "max_gradient": 1.0907073855204175e-15,
+          "max_virial": 1.4849232954361469e-15
         },
         "vacuum": {
           "energy_ha": 0.0,
-          "max_gradient": 5.898059818321144e-16,
-          "max_virial": 1.9567680809018384e-15
+          "max_gradient": 8.144526719711109e-16,
+          "max_virial": 3.4833247397614286e-15
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/01e-gfn2xtb-solv.json",
@@ -30,23 +31,23 @@
       "checked_fixture": "crates/tblite/tests/fixtures/solvation/02e-gfn2xtb-solv.json",
       "deltas": {
         "electrostatic_only": {
-          "energy_ha": 0.0,
-          "max_gradient": 9.688430613330468e-16,
-          "max_virial": 5.856426454897701e-15
+          "energy_ha": 7.105427357601002e-15,
+          "max_gradient": 1.4438320330989463e-15,
+          "max_virial": 4.912736883966318e-15
         },
         "full": {
           "energy_ha": 0.0,
-          "max_gradient": 8.300651832549022e-16,
-          "max_virial": 4.9404924595819466e-15
+          "max_gradient": 9.913944665207453e-16,
+          "max_virial": 4.246603069191224e-15
         },
         "vacuum": {
-          "energy_ha": 0.0,
-          "max_gradient": 9.653736143810931e-16,
-          "max_virial": 2.858824288409778e-15
+          "energy_ha": -4.263256414560601e-14,
+          "max_gradient": 7.723856276786734e-16,
+          "max_virial": 3.4139358007223564e-15
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/02e-gfn2xtb-solv.json",
-      "max_abs_delta": 5.856426454897701e-15,
+      "max_abs_delta": 4.263256414560601e-14,
       "status": "ok"
     },
     {
@@ -55,18 +56,18 @@
       "deltas": {
         "electrostatic_only": null,
         "full": {
-          "energy_ha": -7.105427357601002e-15,
-          "max_gradient": 1.5178830414797062e-15,
-          "max_virial": 4.198030811863873e-15
+          "energy_ha": -1.4210854715202004e-14,
+          "max_gradient": 1.3986208025063007e-15,
+          "max_virial": 7.369105325949477e-15
         },
         "vacuum": {
           "energy_ha": 7.105427357601002e-15,
-          "max_gradient": 6.175615574477433e-16,
-          "max_virial": 1.6757428777935957e-15
+          "max_gradient": 7.73686670285656e-16,
+          "max_virial": 3.982925100842749e-15
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/03e-gfn2xtb-solv.json",
-      "max_abs_delta": 7.105427357601002e-15,
+      "max_abs_delta": 1.4210854715202004e-14,
       "status": "ok"
     },
     {
@@ -74,23 +75,23 @@
       "checked_fixture": "crates/tblite/tests/fixtures/solvation/04e-gfn2xtb-solv.json",
       "deltas": {
         "electrostatic_only": {
-          "energy_ha": 2.1316282072803006e-14,
-          "max_gradient": 9.159339953157541e-16,
-          "max_virial": 1.5352302762394743e-15
+          "energy_ha": -1.4210854715202004e-14,
+          "max_gradient": 1.8318679906315083e-15,
+          "max_virial": 5.3013149425851225e-15
         },
         "full": {
-          "energy_ha": 0.0,
-          "max_gradient": 7.147060721024445e-16,
-          "max_virial": 1.7555401576885288e-15
+          "energy_ha": 1.4210854715202004e-14,
+          "max_gradient": 5.685556192513985e-16,
+          "max_virial": 4.565792188770956e-15
         },
         "vacuum": {
-          "energy_ha": 1.4210854715202004e-14,
-          "max_gradient": 4.590511998303626e-16,
-          "max_virial": 2.0539125955565396e-15
+          "energy_ha": 0.0,
+          "max_gradient": 1.0321604682062002e-15,
+          "max_virial": 2.1649348980190553e-15
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/04e-gfn2xtb-solv.json",
-      "max_abs_delta": 2.1316282072803006e-14,
+      "max_abs_delta": 1.4210854715202004e-14,
       "status": "ok"
     },
     {
@@ -98,23 +99,23 @@
       "checked_fixture": "crates/tblite/tests/fixtures/solvation/05e-gfn2xtb-solv.json",
       "deltas": {
         "electrostatic_only": {
-          "energy_ha": -1.4210854715202004e-14,
-          "max_gradient": 5.595567412197688e-16,
-          "max_virial": 2.7200464103316335e-15
+          "energy_ha": 2.842170943040401e-14,
+          "max_gradient": 7.650130529057719e-16,
+          "max_virial": 2.282896094385478e-15
         },
         "full": {
-          "energy_ha": -1.4210854715202004e-14,
-          "max_gradient": 5.595567412197688e-16,
-          "max_virial": 2.7200464103316335e-15
+          "energy_ha": 2.842170943040401e-14,
+          "max_gradient": 7.650130529057719e-16,
+          "max_virial": 2.282896094385478e-15
         },
         "vacuum": {
-          "energy_ha": 2.1316282072803006e-14,
-          "max_gradient": 7.710845850716908e-16,
-          "max_virial": 3.7539416020138106e-15
+          "energy_ha": 0.0,
+          "max_gradient": 1.250735626179278e-15,
+          "max_virial": 2.7200464103316335e-15
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/05e-gfn2xtb-solv.json",
-      "max_abs_delta": 2.1316282072803006e-14,
+      "max_abs_delta": 2.842170943040401e-14,
       "status": "ok"
     },
     {
@@ -123,18 +124,18 @@
       "deltas": {
         "electrostatic_only": null,
         "full": {
-          "energy_ha": 5.329070518200751e-15,
-          "max_gradient": 5.507747036226363e-16,
-          "max_virial": 1.2004286453759505e-15
+          "energy_ha": -3.552713678800501e-15,
+          "max_gradient": 1.2802394777980397e-16,
+          "max_virial": 5.377642775528102e-16
         },
         "vacuum": {
-          "energy_ha": 3.552713678800501e-15,
-          "max_gradient": 3.0878077872387166e-16,
-          "max_virial": 1.061650767297806e-15
+          "energy_ha": -8.881784197001252e-15,
+          "max_gradient": 2.211772431870429e-16,
+          "max_virial": 7.147060721024445e-16
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/bf3_gfn2_cpcm_water.json",
-      "max_abs_delta": 5.329070518200751e-15,
+      "max_abs_delta": 8.881784197001252e-15,
       "status": "ok"
     },
     {
@@ -143,18 +144,18 @@
       "deltas": {
         "electrostatic_only": null,
         "full": {
-          "energy_ha": -6.217248937900877e-15,
-          "max_gradient": 1.269473316885317e-16,
-          "max_virial": 1.3877787807814457e-16
+          "energy_ha": 0.0,
+          "max_gradient": 1.3877787807814457e-17,
+          "max_virial": 2.7755575615628914e-17
         },
         "vacuum": {
-          "energy_ha": 3.552713678800501e-15,
-          "max_gradient": 2.6961049932822367e-16,
-          "max_virial": 1.942890293094024e-16
+          "energy_ha": 0.0,
+          "max_gradient": 1.3877787807814457e-17,
+          "max_virial": 2.7755575615628914e-17
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/h2o_plus_gfn2_cpcm_water.json",
-      "max_abs_delta": 6.217248937900877e-15,
+      "max_abs_delta": 2.7755575615628914e-17,
       "status": "ok"
     },
     {
@@ -163,13 +164,13 @@
       "deltas": {
         "electrostatic_only": {
           "energy_ha": 0.0,
-          "max_gradient": 8.673617379884035e-19,
+          "max_gradient": 1.734723475976807e-18,
           "max_virial": 6.938893903907228e-18
         },
         "full": {
           "energy_ha": 0.0,
-          "max_gradient": 4.70197740328915e-38,
-          "max_virial": 3.469446951953614e-18
+          "max_gradient": 2.6020852139652106e-18,
+          "max_virial": 6.938893903907228e-18
         },
         "vacuum": {
           "energy_ha": 0.0,
@@ -187,22 +188,22 @@
       "deltas": {
         "electrostatic_only": {
           "energy_ha": 0.0,
-          "max_gradient": 9.293313152313533e-17,
-          "max_virial": 4.137315490204685e-16
-        },
-        "full": {
-          "energy_ha": -8.881784197001252e-16,
-          "max_gradient": 4.124305064134859e-16,
-          "max_virial": 2.105954299835844e-15
-        },
-        "vacuum": {
-          "energy_ha": 0.0,
           "max_gradient": 0.0,
           "max_virial": 0.0
+        },
+        "full": {
+          "energy_ha": -5.329070518200751e-15,
+          "max_gradient": 2.0296264668928643e-16,
+          "max_virial": 1.0182826803983858e-15
+        },
+        "vacuum": {
+          "energy_ha": -8.881784197001252e-16,
+          "max_gradient": 3.436920886779049e-16,
+          "max_virial": 1.74946862552261e-15
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/i2_gfn2_gbsa_water_reference.json",
-      "max_abs_delta": 2.105954299835844e-15,
+      "max_abs_delta": 5.329070518200751e-15,
       "status": "ok"
     },
     {
@@ -210,23 +211,23 @@
       "checked_fixture": "crates/tblite/tests/fixtures/solvation/kmno4_gfn2_gbsa_water_reference.json",
       "deltas": {
         "electrostatic_only": {
-          "energy_ha": 3.552713678800501e-15,
-          "max_gradient": 1.332581134512479e-13,
-          "max_virial": 2.2147093167721485e-13
+          "energy_ha": -3.552713678800501e-15,
+          "max_gradient": 1.033895191682177e-15,
+          "max_virial": 4.773959005888173e-15
         },
         "full": {
-          "energy_ha": 0.0,
-          "max_gradient": 1.0784958419890675e-12,
-          "max_virial": 2.8476967814219332e-12
+          "energy_ha": 7.105427357601002e-15,
+          "max_gradient": 2.1548065928495756e-13,
+          "max_virial": 3.9243647361281153e-13
         },
         "vacuum": {
-          "energy_ha": 3.552713678800501e-15,
-          "max_gradient": 1.560110443610263e-10,
-          "max_virial": 5.744093381910582e-10
+          "energy_ha": -3.552713678800501e-15,
+          "max_gradient": 5.147823833873133e-11,
+          "max_virial": 2.401544518804144e-10
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/kmno4_gfn2_gbsa_water_reference.json",
-      "max_abs_delta": 5.744093381910582e-10,
+      "max_abs_delta": 2.401544518804144e-10,
       "status": "ok"
     },
     {
@@ -235,18 +236,18 @@
       "deltas": {
         "electrostatic_only": null,
         "full": {
-          "energy_ha": 5.329070518200751e-15,
-          "max_gradient": 1.6292089205505178e-14,
-          "max_virial": 1.2778536909174854e-13
+          "energy_ha": -2.3092638912203256e-14,
+          "max_gradient": 8.44593492366208e-16,
+          "max_virial": 6.686491638152603e-15
         },
         "vacuum": {
-          "energy_ha": 0.0,
-          "max_gradient": 2.0583578244637302e-16,
-          "max_virial": 1.8366384801904445e-15
+          "energy_ha": 7.105427357601002e-15,
+          "max_gradient": 3.384879182499745e-16,
+          "max_virial": 2.1610317701981074e-15
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/lacl3_gfn2_cpcm_water.json",
-      "max_abs_delta": 1.2778536909174854e-13,
+      "max_abs_delta": 2.3092638912203256e-14,
       "status": "ok"
     },
     {
@@ -255,18 +256,18 @@
       "deltas": {
         "electrostatic_only": null,
         "full": {
-          "energy_ha": -1.0658141036401503e-14,
-          "max_gradient": 1.0026701691145945e-15,
-          "max_virial": 6.897260540483785e-15
+          "energy_ha": -8.881784197001252e-15,
+          "max_gradient": 2.1098574276567916e-16,
+          "max_virial": 1.6514567491299204e-15
         },
         "vacuum": {
-          "energy_ha": 3.552713678800501e-15,
-          "max_gradient": 1.0061396160665481e-15,
-          "max_virial": 5.370703881624195e-15
+          "energy_ha": -3.552713678800501e-15,
+          "max_gradient": 1.5334955527634975e-15,
+          "max_virial": 8.881784197001252e-15
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/luf3_gfn2_cpcm_water.json",
-      "max_abs_delta": 1.0658141036401503e-14,
+      "max_abs_delta": 8.881784197001252e-15,
       "status": "ok"
     },
     {
@@ -274,23 +275,23 @@
       "checked_fixture": "crates/tblite/tests/fixtures/solvation/nh4_plus_gfn2_alpb_water_reference.json",
       "deltas": {
         "electrostatic_only": {
-          "energy_ha": 8.881784197001252e-16,
-          "max_gradient": 3.5297228177877344e-16,
-          "max_virial": 4.85722573273506e-16
+          "energy_ha": 0.0,
+          "max_gradient": 3.469446951953614e-18,
+          "max_virial": 5.551115123125783e-17
         },
         "full": {
           "energy_ha": 0.0,
-          "max_gradient": 2.3592239273284576e-16,
-          "max_virial": 6.38378239159465e-16
+          "max_gradient": 1.0419185132718665e-17,
+          "max_virial": 5.551115123125783e-17
         },
         "vacuum": {
-          "energy_ha": 1.7763568394002505e-15,
-          "max_gradient": 4.527562663841673e-16,
-          "max_virial": 6.938893903907228e-16
+          "energy_ha": 0.0,
+          "max_gradient": 8.505771213577231e-18,
+          "max_virial": 5.551115123125783e-17
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/nh4_plus_gfn2_alpb_water_reference.json",
-      "max_abs_delta": 1.7763568394002505e-15,
+      "max_abs_delta": 5.551115123125783e-17,
       "status": "ok"
     },
     {
@@ -299,18 +300,18 @@
       "deltas": {
         "electrostatic_only": null,
         "full": {
-          "energy_ha": 1.7763568394002505e-15,
-          "max_gradient": 3.0940167253329245e-16,
-          "max_virial": 5.273559366969494e-16
+          "energy_ha": 0.0,
+          "max_gradient": 1.3877787807814457e-17,
+          "max_virial": 4.163336342344337e-17
         },
         "vacuum": {
-          "energy_ha": 1.7763568394002505e-15,
-          "max_gradient": 4.527562663841673e-16,
-          "max_virial": 6.938893903907228e-16
+          "energy_ha": 0.0,
+          "max_gradient": 8.507902082533957e-18,
+          "max_virial": 5.551115123125783e-17
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/nh4_plus_gfn2_cpcm_water.json",
-      "max_abs_delta": 1.7763568394002505e-15,
+      "max_abs_delta": 5.551115123125783e-17,
       "status": "ok"
     },
     {
@@ -319,18 +320,18 @@
       "deltas": {
         "electrostatic_only": null,
         "full": {
-          "energy_ha": 0.0,
-          "max_gradient": 7.771561172376096e-16,
-          "max_virial": 1.7520707107365752e-15
+          "energy_ha": -1.7763568394002505e-15,
+          "max_gradient": 4.345482307321902e-16,
+          "max_virial": 1.110403110043581e-15
         },
         "vacuum": {
-          "energy_ha": -1.7763568394002505e-15,
-          "max_gradient": 2.501438006315376e-15,
-          "max_virial": 3.049643870767227e-15
+          "energy_ha": 0.0,
+          "max_gradient": 4.619728009777747e-17,
+          "max_virial": 1.3877787807814457e-16
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/no3_minus_gfn2_cpcm_water.json",
-      "max_abs_delta": 3.049643870767227e-15,
+      "max_abs_delta": 1.7763568394002505e-15,
       "status": "ok"
     },
     {
@@ -338,23 +339,23 @@
       "checked_fixture": "crates/tblite/tests/fixtures/solvation/no3_minus_gfn2_gbsa_water_reference.json",
       "deltas": {
         "electrostatic_only": {
-          "energy_ha": -8.881784197001252e-15,
-          "max_gradient": 5.819997261902188e-16,
-          "max_virial": 1.3530843112619095e-15
+          "energy_ha": -3.552713678800501e-15,
+          "max_gradient": 7.205389116831973e-16,
+          "max_virial": 8.126768851824036e-16
         },
         "full": {
-          "energy_ha": -1.7763568394002505e-15,
-          "max_gradient": 1.3105835861004778e-15,
-          "max_virial": 3.4382219293860317e-15
+          "energy_ha": 0.0,
+          "max_gradient": 3.854406589194544e-17,
+          "max_virial": 9.71445146547012e-17
         },
         "vacuum": {
-          "energy_ha": -1.7763568394002505e-15,
-          "max_gradient": 2.501438006315376e-15,
-          "max_virial": 3.049643870767227e-15
+          "energy_ha": -5.329070518200751e-15,
+          "max_gradient": 4.534301860378551e-16,
+          "max_virial": 8.083811398051921e-16
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/no3_minus_gfn2_gbsa_water_reference.json",
-      "max_abs_delta": 8.881784197001252e-15,
+      "max_abs_delta": 5.329070518200751e-15,
       "status": "ok"
     },
     {
@@ -364,13 +365,13 @@
         "electrostatic_only": null,
         "full": {
           "energy_ha": 3.552713678800501e-15,
-          "max_gradient": 1.4944940397698477e-16,
-          "max_virial": 1.3509961670780794e-16
+          "max_gradient": 7.609624912136015e-17,
+          "max_virial": 3.122502256758253e-16
         },
         "vacuum": {
-          "energy_ha": -1.7763568394002505e-15,
-          "max_gradient": 2.2638141361497333e-16,
-          "max_virial": 9.315465065995454e-16
+          "energy_ha": 0.0,
+          "max_gradient": 2.238441294453336e-16,
+          "max_virial": 5.915407053080912e-16
         }
       },
       "live_fixture": "reports/solvation_parity_perf_artifacts/fortran_generated/xef2_gfn2_cpcm_water.json",
@@ -379,17 +380,17 @@
     }
   ],
   "fortran": {
-    "elapsed_s_median": 0.5024785839486867,
-    "max_rss_mib_median": 21.6875,
+    "elapsed_s_median": 0.5024433750659227,
+    "max_rss_mib_median": 21.578125,
     "status": "pass"
   },
-  "fortran_command": "python3 scripts/generate_solvation_parity_fixtures.py --tblite-bin /Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite --output-dir /Users/boyu/code/ctb.rs/reports/solvation_parity_perf_artifacts/fortran_generated",
+  "fortran_command": "python3 scripts/generate_solvation_parity_fixtures.py --tblite-bin /Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite --output-dir /Users/boyu/code/ctb.rs/reports/solvation_parity_perf_artifacts/fortran_generated --accuracy 0.001",
   "fortran_generated_dir": "reports/solvation_parity_perf_artifacts/fortran_generated",
   "repeats": 1,
   "rust": {
-    "elapsed_s_median": 3.2517257920699194,
-    "max_rss_mib_median": 284.515625,
-    "status": "fail"
+    "elapsed_s_median": 36.75034304196015,
+    "max_rss_mib_median": 44.78125,
+    "status": "pass"
   },
   "rust_command": "cargo test -p tblite --test solvation_parity test_solvation_fortran_parity_against_checked_in_fixtures -- --nocapture",
   "time_tool": "/usr/bin/time -l"

@@ -23,7 +23,7 @@ class ParityCaseArgsTest(unittest.TestCase):
                 "unpaired": 4,
                 "spin_polarized": True,
                 "max_iterations": None,
-                "accuracy": None,
+                "accuracy": 0.001,
             },
         )
         self.assertEqual(
@@ -33,7 +33,7 @@ class ParityCaseArgsTest(unittest.TestCase):
                 "unpaired": 0,
                 "spin_polarized": False,
                 "max_iterations": None,
-                "accuracy": None,
+                "accuracy": 0.001,
             },
         )
         self.assertEqual(
@@ -60,15 +60,15 @@ class ParityCaseArgsTest(unittest.TestCase):
     def test_rust_and_fortran_helpers_translate_flags_per_tool(self) -> None:
         self.assertEqual(
             parity_properties_rust_args_for("H2O_plus.xyz"),
-            ["--charge=1", "--unpaired", "1", "--spin-polarized"],
+            ["--charge=1", "--unpaired", "1", "--spin-polarized", "--accuracy", "0.001"],
         )
         self.assertEqual(
             ctb_run_rust_args_for("H2O_plus.xyz"),
-            ["--charge=1", "--spin", "1", "--spin-polarized"],
+            ["--charge=1", "--spin", "1", "--spin-polarized", "--accuracy", "0.001"],
         )
         self.assertEqual(
             fortran_args_for("H2O_plus.xyz"),
-            ["--charge", "1", "--spin", "1", "--spin-polarized"],
+            ["--charge", "1", "--spin", "1", "--spin-polarized", "--acc", "0.001"],
         )
         self.assertEqual(
             parity_properties_rust_args_for("CeCl3.xyz"),
@@ -82,9 +82,12 @@ class ParityCaseArgsTest(unittest.TestCase):
             fortran_args_for("CeCl3.xyz"),
             ["--spin-polarized", "--iterations", "1000", "--acc", "0.001"],
         )
-        self.assertEqual(ctb_run_rust_args_for("NO3_minus.xyz"), ["--charge=-1"])
-        self.assertEqual(ctb_run_rust_args_for("BF3.xyz"), [])
-        self.assertEqual(fortran_args_for("BF3.xyz"), [])
+        self.assertEqual(
+            ctb_run_rust_args_for("NO3_minus.xyz"),
+            ["--charge=-1", "--accuracy", "0.001"],
+        )
+        self.assertEqual(ctb_run_rust_args_for("BF3.xyz"), ["--accuracy", "0.001"])
+        self.assertEqual(fortran_args_for("BF3.xyz"), ["--acc", "0.001"])
         self.assertEqual(
             case_config_for("BF3.xyz"),
             {
@@ -92,12 +95,12 @@ class ParityCaseArgsTest(unittest.TestCase):
                 "unpaired": 0,
                 "spin_polarized": False,
                 "max_iterations": None,
-                "accuracy": None,
+                "accuracy": 0.001,
             },
         )
         self.assertEqual(
             ctb_run_rust_args_for("Fe3O4_magnetite_primitive.poscar"),
-            ["--spin", "4", "--spin-polarized"],
+            ["--spin", "4", "--spin-polarized", "--accuracy", "0.001"],
         )
 
 

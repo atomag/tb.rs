@@ -3,7 +3,8 @@
 - JSON data: `reports/tblite_fixture_parity.json`
 - Rust binary: `target/release/parity_properties`
 - Fortran binary: `ref/tblite/build/app/tblite run`
-- Repeats per case: `1`
+- Repeats per case: `3`
+- Accuracy factor: `0.001`
 - Per-atom fail tolerance: `1.0e-08`
 - Time tool: `/usr/bin/time -l`
 - Threads: `OMP_NUM_THREADS=1` on both sides
@@ -11,31 +12,31 @@
 
 | Fixture | Status | dE (Ha) | max|dF| | max|dV| | Rust iter | Rust time s | Fortran time s | Time R/F | Rust RSS MiB | Fortran RSS MiB | RSS R/F |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| validation/01_h3+ | pass | 3.330669073875e-16 | 1.110223024625e-16 | 2.359223927328e-16 | 3 | 0.3303 | 0.0072 | 45.839 | 10.25 | 7.98 | 1.284 |
-| validation/02_heada | fail | 6.126654739091e-11 | 4.295506948531e-07 | 6.354698320909e-06 | 9 | 0.0146 | 0.0138 | 1.059 | 14.80 | 9.91 | 1.494 |
-| validation/03_etlicl- | pass | 0.000000000000e+00 | 1.544771255357e-15 | 3.321128094758e-15 | 12 | 0.0088 | 0.0084 | 1.047 | 11.53 | 8.69 | 1.327 |
-| validation/04_nebeo | fail | -1.113823699939e-09 | 6.972139549172e-07 | 1.901085818948e-06 | 21 | 0.0077 | 0.0077 | 1.007 | 11.16 | 8.33 | 1.340 |
-| validation/05_b3o3me3 | fail | 9.180212146020e-11 | 2.956979473581e-06 | 1.881512046153e-05 | 12 | 0.0122 | 0.0113 | 1.081 | 13.16 | 9.17 | 1.434 |
-| validation/06_bic221 | fail | -2.232027895843e-10 | 9.816159971584e-07 | 4.981659631337e-06 | 9 | 0.0105 | 0.0100 | 1.046 | 12.78 | 8.86 | 1.443 |
-| validation/07_bipyrrol | fail | 1.416822215106e-11 | 3.311755115502e-06 | 4.264112329788e-06 | 12 | 0.0151 | 0.0132 | 1.146 | 13.67 | 9.52 | 1.437 |
-| validation/08_ketene | fail | 2.353424122248e-10 | 8.538603677458e-06 | 4.458856000367e-06 | 10 | 0.0081 | 0.0078 | 1.040 | 10.89 | 8.33 | 1.308 |
-| validation/09_fccf | fail | -3.047162522307e-11 | 1.570734340442e-07 | 7.227030402769e-07 | 8 | 0.0081 | 0.0077 | 1.047 | 10.80 | 8.28 | 1.304 |
-| validation/10_nenacl | fail | -3.423377137324e-10 | 1.208316354962e-06 | 6.359699167791e-06 | 16 | 0.0090 | 0.0084 | 1.076 | 11.00 | 8.39 | 1.311 |
-| validation/11_crown6+ | pass | -5.400124791777e-13 | 8.795048023202e-16 | 1.672273430842e-14 | 10 | 0.0347 | 0.0250 | 1.387 | 17.67 | 11.52 | 1.535 |
-| validation/12_mgcl2h2o2 | fail | -6.218670023372e-10 | 2.281662647208e-06 | 1.269695277936e-05 | 16 | 0.0099 | 0.0096 | 1.028 | 11.70 | 8.88 | 1.319 |
-| validation/13_al3n3h6 | fail | -2.813393962242e-10 | 6.925078454081e-07 | 3.345103221572e-07 | 15 | 0.0133 | 0.0115 | 1.152 | 12.83 | 9.06 | 1.416 |
-| validation/14_sif5- | pass | 2.486899575160e-14 | 4.874572967495e-16 | 2.026157019941e-15 | 11 | 0.0091 | 0.0086 | 1.051 | 11.53 | 8.69 | 1.327 |
-| validation/15_ylid | fail | -2.741806781614e-11 | 3.295062285307e-06 | 4.212854817769e-06 | 11 | 0.0081 | 0.0080 | 1.005 | 11.23 | 8.45 | 1.329 |
-| validation/16_fshsf2 | fail | -7.717915195826e-11 | 3.949647865039e-06 | 5.426377840803e-06 | 12 | 0.0095 | 0.0089 | 1.067 | 11.55 | 8.73 | 1.322 |
-| validation/17_c6cl6 | fail | 1.300293206441e-11 | 4.875393974668e-07 | 9.279783345362e-07 | 8 | 0.0181 | 0.0161 | 1.123 | 13.77 | 10.09 | 1.364 |
-| validation/18_nebz | fail | 6.683364972560e-11 | 8.184298926506e-08 | 1.633686374652e-06 | 8 | 0.0104 | 0.0094 | 1.107 | 12.44 | 8.94 | 1.392 |
-| validation/19_knapht+ | pass | 5.329070518201e-14 | 8.156452943608e-16 | 1.118549697310e-14 | 15 | 0.0153 | 0.0139 | 1.101 | 13.45 | 9.52 | 1.414 |
-| validation/20_cacp2 | fail | 4.448601487184e-10 | 2.579789507937e-07 | 5.985479215515e-06 | 22 | 0.0218 | 0.0170 | 1.277 | 14.56 | 9.80 | 1.486 |
-| cli/01b-gfn2xtb | fail | 5.595246932444e-09 | 1.622080966792e-05 | 3.725253488194e-05 | 11 | 0.0140 | 0.0133 | 1.052 | 13.86 | 9.52 | 1.456 |
-| cli/02b-gfn2xtb | fail | 2.289795020260e-10 | 4.980830888368e-06 | 1.337490565068e-05 | 12 | 0.0347 | 0.0255 | 1.363 | 17.80 | 11.17 | 1.593 |
-| cli/03b-gfn2xtb | fail | 1.395257243075e-09 | 3.986773045214e-06 | 1.770279694814e-05 | 12 | 0.0162 | 0.0143 | 1.138 | 14.52 | 9.64 | 1.506 |
-| cli/04b-gfn2xtb-spin | fail | -1.941771188285e-10 | 3.836433602515e-06 | 1.519602218635e-05 | 11 | 0.0206 | 0.0165 | 1.250 | 15.92 | 9.95 | 1.600 |
-| cli/06a-ammonia-tmol | fail | 6.424372145375e-11 | 7.650895751882e-08 | 1.123128445829e-06 | 8 | 0.1802 | 0.3120 | 0.578 | 13.19 | 9.16 | 1.440 |
+| validation/01_h3+ | pass | -6.661338147751e-16 | 1.110223024625e-16 | 1.665334536938e-16 | 4 | 0.0081 | 0.0071 | 1.139 | 10.23 | 8.00 | 1.279 |
+| validation/02_heada | pass | 5.684341886081e-14 | 1.082033768141e-15 | 1.550615105067e-14 | 12 | 0.0155 | 0.0147 | 1.051 | 14.80 | 9.89 | 1.496 |
+| validation/03_etlicl- | pass | 1.421085471520e-14 | 6.696032617270e-16 | 3.134645321090e-15 | 17 | 0.0094 | 0.0096 | 0.974 | 11.55 | 8.73 | 1.322 |
+| validation/04_nebeo | pass | -1.598721155460e-14 | 4.787836793696e-16 | 1.887379141863e-15 | 17 | 0.0090 | 0.0084 | 1.062 | 10.78 | 8.38 | 1.287 |
+| validation/05_b3o3me3 | pass | 3.197442310920e-14 | 9.922618282587e-16 | 3.233524559221e-15 | 14 | 0.0137 | 0.0128 | 1.070 | 12.98 | 9.16 | 1.418 |
+| validation/06_bic221 | pass | 3.907985046681e-14 | 9.431691538886e-15 | 2.914335439641e-15 | 12 | 0.0112 | 0.0105 | 1.069 | 12.48 | 8.92 | 1.399 |
+| validation/07_bipyrrol | pass | 7.105427357601e-15 | 1.557006260033e-12 | 4.912736883966e-15 | 16 | 0.0162 | 0.0142 | 1.138 | 13.41 | 9.41 | 1.425 |
+| validation/08_ketene | pass | -3.552713678801e-15 | 1.040834085586e-15 | 3.122502256758e-15 | 13 | 0.0078 | 0.0071 | 1.097 | 11.03 | 8.34 | 1.322 |
+| validation/09_fccf | pass | -3.552713678801e-15 | 3.902919654131e-13 | 6.730727086790e-16 | 10 | 0.0081 | 0.0075 | 1.077 | 10.75 | 8.31 | 1.293 |
+| validation/10_nenacl | pass | 5.329070518201e-15 | 7.634518017774e-15 | 3.974598428158e-14 | 17 | 0.0087 | 0.0086 | 1.012 | 10.95 | 8.45 | 1.296 |
+| validation/11_crown6+ | pass | -1.264766069653e-12 | 1.065120214250e-15 | 1.997013665545e-14 | 14 | 0.0450 | 0.0303 | 1.485 | 17.44 | 11.69 | 1.492 |
+| validation/12_mgcl2h2o2 | pass | 0.000000000000e+00 | 1.742204470967e-15 | 8.611167334749e-15 | 19 | 0.0106 | 0.0098 | 1.085 | 11.59 | 8.78 | 1.320 |
+| validation/13_al3n3h6 | pass | -1.776356839400e-15 | 9.181479361520e-14 | 5.958324111877e-13 | 17 | 0.0141 | 0.0132 | 1.062 | 12.64 | 9.17 | 1.378 |
+| validation/14_sif5- | pass | 1.776356839400e-14 | 1.017145569075e-15 | 4.350686477750e-15 | 15 | 0.0097 | 0.0098 | 0.990 | 11.61 | 8.70 | 1.334 |
+| validation/15_ylid | pass | -4.440892098501e-15 | 4.760224190797e-16 | 1.165734175856e-15 | 14 | 0.0088 | 0.0085 | 1.036 | 11.20 | 8.47 | 1.323 |
+| validation/16_fshsf2 | pass | -2.131628207280e-14 | 1.072059108154e-15 | 2.472848315005e-15 | 16 | 0.0107 | 0.0099 | 1.078 | 11.62 | 8.77 | 1.326 |
+| validation/17_c6cl6 | pass | -7.105427357601e-15 | 2.885539029940e-14 | 5.551115123126e-15 | 10 | 0.0204 | 0.0174 | 1.176 | 13.77 | 10.20 | 1.349 |
+| validation/18_nebz | pass | -3.197442310920e-14 | 5.663004787326e-15 | 3.094746681143e-15 | 10 | 0.0106 | 0.0106 | 1.004 | 12.45 | 9.06 | 1.374 |
+| validation/19_knapht+ | pass | 2.486899575160e-14 | 2.368764906446e-15 | 1.229060797427e-14 | 19 | 0.0175 | 0.0150 | 1.164 | 13.41 | 9.45 | 1.418 |
+| validation/20_cacp2 | pass | -9.592326932761e-14 | 4.406652126532e-12 | 4.605874015517e-11 | 22 | 0.0215 | 0.0187 | 1.149 | 14.03 | 10.03 | 1.399 |
+| cli/01b-gfn2xtb | pass | -7.105427357601e-15 | 1.094610513341e-15 | 3.795574965437e-15 | 16 | 0.0167 | 0.0150 | 1.117 | 13.67 | 9.42 | 1.451 |
+| cli/02b-gfn2xtb | pass | 1.492139745096e-13 | 1.007223818239e-15 | 2.325917236590e-14 | 18 | 0.0465 | 0.0313 | 1.486 | 17.03 | 11.31 | 1.506 |
+| cli/03b-gfn2xtb | pass | 4.263256414561e-14 | 1.155325835001e-15 | 1.602884491803e-15 | 17 | 0.0191 | 0.0173 | 1.104 | 13.73 | 9.67 | 1.420 |
+| cli/04b-gfn2xtb-spin | pass | 4.263256414561e-14 | 7.945033519974e-16 | 3.309852392164e-15 | 17 | 0.0267 | 0.0218 | 1.223 | 15.58 | 9.94 | 1.568 |
+| cli/06a-ammonia-tmol | pass | -1.065814103640e-14 | 7.788908407136e-16 | 2.035871471406e-14 | 11 | 0.1753 | 0.3129 | 0.560 | 13.08 | 9.12 | 1.433 |
 
 Unsupported tblite CLI fixtures:
 
@@ -50,26 +51,3 @@ Case notes:
 - `cli/03b-gfn2xtb`: tblite CLI SDF input
 - `cli/04b-gfn2xtb-spin`: tblite CLI spin-polarized SDF input
 - `cli/06a-ammonia-tmol`: tblite CLI Turbomole input, exercised with GFN2
-
-Failures:
-
-- `validation/02_heada` failed gate: |dE|/atom=2.269e-12, max|dF|/atom=1.591e-08, max|dV|/atom=2.354e-07, converged=True
-- `validation/04_nebeo` failed gate: |dE|/atom=3.713e-10, max|dF|/atom=2.324e-07, max|dV|/atom=6.337e-07, converged=True
-- `validation/05_b3o3me3` failed gate: |dE|/atom=5.100e-12, max|dF|/atom=1.643e-07, max|dV|/atom=1.045e-06, converged=True
-- `validation/06_bic221` failed gate: |dE|/atom=1.488e-11, max|dF|/atom=6.544e-08, max|dV|/atom=3.321e-07, converged=True
-- `validation/07_bipyrrol` failed gate: |dE|/atom=7.871e-13, max|dF|/atom=1.840e-07, max|dV|/atom=2.369e-07, converged=True
-- `validation/08_ketene` failed gate: |dE|/atom=4.707e-11, max|dF|/atom=1.708e-06, max|dV|/atom=8.918e-07, converged=True
-- `validation/09_fccf` failed gate: |dE|/atom=7.618e-12, max|dF|/atom=3.927e-08, max|dV|/atom=1.807e-07, converged=True
-- `validation/10_nenacl` failed gate: |dE|/atom=1.141e-10, max|dF|/atom=4.028e-07, max|dV|/atom=2.120e-06, converged=True
-- `validation/12_mgcl2h2o2` failed gate: |dE|/atom=6.910e-11, max|dF|/atom=2.535e-07, max|dV|/atom=1.411e-06, converged=True
-- `validation/13_al3n3h6` failed gate: |dE|/atom=2.344e-11, max|dF|/atom=5.771e-08, max|dV|/atom=2.788e-08, converged=True
-- `validation/15_ylid` failed gate: |dE|/atom=3.917e-12, max|dF|/atom=4.707e-07, max|dV|/atom=6.018e-07, converged=True
-- `validation/16_fshsf2` failed gate: |dE|/atom=1.286e-11, max|dF|/atom=6.583e-07, max|dV|/atom=9.044e-07, converged=True
-- `validation/17_c6cl6` failed gate: |dE|/atom=1.084e-12, max|dF|/atom=4.063e-08, max|dV|/atom=7.733e-08, converged=True
-- `validation/18_nebz` failed gate: |dE|/atom=5.141e-12, max|dF|/atom=6.296e-09, max|dV|/atom=1.257e-07, converged=True
-- `validation/20_cacp2` failed gate: |dE|/atom=2.118e-11, max|dF|/atom=1.228e-08, max|dV|/atom=2.850e-07, converged=True
-- `cli/01b-gfn2xtb` failed gate: |dE|/atom=2.543e-10, max|dF|/atom=7.373e-07, max|dV|/atom=1.693e-06, converged=True
-- `cli/02b-gfn2xtb` failed gate: |dE|/atom=6.361e-12, max|dF|/atom=1.384e-07, max|dV|/atom=3.715e-07, converged=True
-- `cli/03b-gfn2xtb` failed gate: |dE|/atom=6.066e-11, max|dF|/atom=1.733e-07, max|dV|/atom=7.697e-07, converged=True
-- `cli/04b-gfn2xtb-spin` failed gate: |dE|/atom=8.442e-12, max|dF|/atom=1.668e-07, max|dV|/atom=6.607e-07, converged=True
-- `cli/06a-ammonia-tmol` failed gate: |dE|/atom=4.015e-12, max|dF|/atom=4.782e-09, max|dV|/atom=7.020e-08, converged=True

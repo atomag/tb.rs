@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 
+DEFAULT_PARITY_ACCURACY = 1.0e-3
+
 DEFAULT_CASE_CONFIG = {
     "charge": 0,
     "unpaired": 0,
     "spin_polarized": False,
     "max_iterations": None,
-    "accuracy": None,
+    "accuracy": DEFAULT_PARITY_ACCURACY,
 }
 
 CASE_CONFIG = {
@@ -58,7 +60,10 @@ CASE_CONFIG = {
 
 
 def case_config_for(case_name: str) -> dict[str, object]:
-    cfg = CASE_CONFIG.get(case_name, DEFAULT_CASE_CONFIG)
+    cfg = {
+        **DEFAULT_CASE_CONFIG,
+        **CASE_CONFIG.get(case_name, {}),
+    }
     return {
         "charge": int(cfg["charge"]),
         "unpaired": int(cfg["unpaired"]),

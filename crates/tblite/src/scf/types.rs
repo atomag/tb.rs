@@ -47,7 +47,7 @@ pub enum MixerSettings {
     },
     /// Pulay/DIIS mixer
     Pulay { max_vectors: usize, damping: f64 },
-    /// Automatically choose a low-overhead default for production SCF runs.
+    /// Reference-matching native tblite Broyden defaults for production SCF runs.
     Auto { memory: usize, damping: f64 },
 }
 

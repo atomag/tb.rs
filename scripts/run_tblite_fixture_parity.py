@@ -28,6 +28,7 @@ DEFAULT_JSON = REPORT_DIR / "tblite_fixture_parity.json"
 DEFAULT_MARKDOWN = REPORT_DIR / "tblite_fixture_parity.md"
 DEFAULT_REPEATS = 1
 DEFAULT_FAIL_TOL_PER_ATOM = 1.0e-8
+DEFAULT_ACCURACY = 1.0e-3
 
 
 VALIDATION_ORDER = [
@@ -157,6 +158,12 @@ def parse_args() -> argparse.Namespace:
         default=DEFAULT_FAIL_TOL_PER_ATOM,
     )
     parser.add_argument(
+        "--accuracy",
+        type=float,
+        default=DEFAULT_ACCURACY,
+        help=f"tblite accuracy factor passed to Rust --accuracy and Fortran --acc (default: {DEFAULT_ACCURACY:g}).",
+    )
+    parser.add_argument(
         "--skip-rust-build",
         action="store_true",
         help="Use existing target/release/parity_properties.",
@@ -169,6 +176,8 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be >= 1")
+    if args.accuracy <= 0.0:
+        parser.error("--accuracy must be > 0")
     return args
 
 
@@ -336,7 +345,7 @@ def select_cases(args: argparse.Namespace) -> tuple[list[dict[str, object]], lis
     return cases, unsupported
 
 
-def rust_args_for(case: dict[str, object]) -> list[str]:
+def rust_args_for(case: dict[str, object], accuracy: float) -> list[str]:
     args = [
         str(RUST_BIN),
         str(case["input"]),
@@ -361,10 +370,16 @@ def rust_args_for(case: dict[str, object]) -> list[str]:
         args.extend(["--etemp", str(float(case["etemp"]))])
     if case["max_iterations"] is not None:
         args.extend(["--iterations", str(int(case["max_iterations"]))])
+    args.extend(["--accuracy", f"{accuracy:g}"])
     return args
 
 
-def fortran_args_for(case: dict[str, object], json_path: Path, grad_path: Path) -> list[str]:
+def fortran_args_for(
+    case: dict[str, object],
+    json_path: Path,
+    grad_path: Path,
+    accuracy: float,
+) -> list[str]:
     args = [
         str(FORTRAN_BIN),
         "run",
@@ -392,6 +407,7 @@ def fortran_args_for(case: dict[str, object], json_path: Path, grad_path: Path) 
         args.extend(["--etemp", str(float(case["etemp"]))])
     if case["max_iterations"] is not None:
         args.extend(["--iterations", str(int(case["max_iterations"]))])
+    args.extend(["--acc", f"{accuracy:g}"])
     return args
 
 
@@ -463,6 +479,7 @@ def run_case(
     repeats: int,
     time_flags: list[str] | None,
     fail_tol_per_atom: float,
+    accuracy: float,
 ) -> dict[str, object]:
     label = str(case["label"])
     safe_label = re.sub(r"[^A-Za-z0-9_.-]+", "_", label)
@@ -475,7 +492,7 @@ def run_case(
         env = os.environ.copy()
         env["OMP_NUM_THREADS"] = "1"
         rc, elapsed_s, max_rss_mib = run_measured(
-            rust_args_for(case),
+            rust_args_for(case, accuracy),
             env=env,
             output_path=out,
             time_flags=time_flags,
@@ -504,7 +521,7 @@ def run_case(
         env["OMP_NUM_THREADS"] = "1"
         env["DYLD_LIBRARY_PATH"] = str(build_dir)
         rc, elapsed_s, max_rss_mib = run_measured(
-            fortran_args_for(case, json_path, grad_path),
+            fortran_args_for(case, json_path, grad_path, accuracy),
             env=env,
             output_path=out,
             time_flags=time_flags,
@@ -623,6 +640,7 @@ def write_markdown(
         f"- Rust binary: `{display_path(RUST_BIN)}`",
         f"- Fortran binary: `{display_path(FORTRAN_BIN)} run`",
         f"- Repeats per case: `{args.repeats}`",
+        f"- Accuracy factor: `{args.accuracy:g}`",
         f"- Per-atom fail tolerance: `{args.fail_tol_per_atom:.1e}`",
         f"- Time tool: `{('/usr/bin/time ' + ' '.join(time_flags)) if time_flags else 'wait4 ru_maxrss fallback'}`",
         "- Threads: `OMP_NUM_THREADS=1` on both sides",
@@ -751,6 +769,7 @@ def main() -> int:
                     repeats=args.repeats,
                     time_flags=time_flags,
                     fail_tol_per_atom=args.fail_tol_per_atom,
+                    accuracy=args.accuracy,
                 )
             )
 
@@ -759,6 +778,7 @@ def main() -> int:
             "rust_binary": display_path(RUST_BIN),
             "fortran_binary": display_path(FORTRAN_BIN),
             "repeats": args.repeats,
+            "accuracy": args.accuracy,
             "fail_tol_per_atom": args.fail_tol_per_atom,
             "threads": "OMP_NUM_THREADS=1",
             "time_tool": "/usr/bin/time " + " ".join(time_flags) if time_flags else "wait4",

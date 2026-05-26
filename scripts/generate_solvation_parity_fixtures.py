@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TBLITE = ROOT / "ref" / "tblite" / "build" / "app" / "tblite"
 DEFAULT_OUT = ROOT / "crates" / "tblite" / "tests" / "fixtures" / "solvation"
+DEFAULT_ACCURACY = 1.0e-3
 
 
 @dataclass(frozen=True)
@@ -273,7 +274,7 @@ CASES = [
 ]
 
 
-def run_tblite(tblite_bin: Path, input_path: Path, args: list[str]) -> dict:
+def run_tblite(tblite_bin: Path, input_path: Path, args: list[str], accuracy: float) -> dict:
     with tempfile.TemporaryDirectory(prefix="solv-fixture-") as tmpdir:
         tmpdir = Path(tmpdir)
         json_path = tmpdir / "result.json"
@@ -288,6 +289,8 @@ def run_tblite(tblite_bin: Path, input_path: Path, args: list[str]) -> dict:
             str(args[1]),
             "--spin",
             str(args[2]),
+            "--acc",
+            f"{accuracy:g}",
             *args[3:],
             "--json",
             str(json_path),
@@ -310,12 +313,13 @@ def run_tblite(tblite_bin: Path, input_path: Path, args: list[str]) -> dict:
             return json.load(handle)
 
 
-def run_case(tblite_bin: Path, case: FixtureCase) -> dict:
+def run_case(tblite_bin: Path, case: FixtureCase, accuracy: float) -> dict:
     input_path = ROOT / case.input_path
     vacuum = run_tblite(
         tblite_bin,
         input_path,
         [case.method, str(case.charge), str(case.unpaired)],
+        accuracy,
     )
     parametrized_solvation = case.include_cds or case.include_shift or case.include_cm5
 
@@ -331,6 +335,7 @@ def run_case(tblite_bin: Path, case: FixtureCase) -> dict:
                 "--gbe",
                 case.solvent,
             ],
+            accuracy,
         )
         if parametrized_solvation:
             full = run_tblite(
@@ -345,6 +350,7 @@ def run_case(tblite_bin: Path, case: FixtureCase) -> dict:
                     "--solv-state",
                     case.solution_state,
                 ],
+                accuracy,
             )
         else:
             full = electrostatic_only
@@ -359,6 +365,7 @@ def run_case(tblite_bin: Path, case: FixtureCase) -> dict:
                 "--gb",
                 case.solvent,
             ],
+            accuracy,
         )
         if parametrized_solvation:
             full = run_tblite(
@@ -373,6 +380,7 @@ def run_case(tblite_bin: Path, case: FixtureCase) -> dict:
                     "--solv-state",
                     case.solution_state,
                 ],
+                accuracy,
             )
         else:
             full = electrostatic_only
@@ -387,6 +395,7 @@ def run_case(tblite_bin: Path, case: FixtureCase) -> dict:
                 "--cpcm",
                 case.solvent,
             ],
+            accuracy,
         )
     else:
         raise ValueError(f"unsupported solvation kind: {case.solvation_kind}")
@@ -397,6 +406,7 @@ def run_case(tblite_bin: Path, case: FixtureCase) -> dict:
         "method": case.method,
         "charge": case.charge,
         "unpaired": case.unpaired,
+        "accuracy": accuracy,
         "solvation_kind": case.solvation_kind,
         "born_kernel": case.born_kernel,
         "solvent": case.solvent,
@@ -414,6 +424,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tblite-bin", type=Path, default=DEFAULT_TBLITE)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--accuracy", type=float, default=DEFAULT_ACCURACY)
     parser.add_argument(
         "--case",
         action="append",
@@ -434,7 +445,7 @@ def main() -> None:
             raise SystemExit(f"unknown case name(s): {', '.join(missing)}")
 
     for case in selected_cases:
-        payload = run_case(args.tblite_bin, case)
+        payload = run_case(args.tblite_bin, case, args.accuracy)
         out_path = args.output_dir / f"{case.name}.json"
         with out_path.open("w") as handle:
             json.dump(payload, handle, indent=2)

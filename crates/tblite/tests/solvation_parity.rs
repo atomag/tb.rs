@@ -14,6 +14,8 @@ use tblite::wavefunction::Wavefunction;
 use tblite::xtb::singlepoint::AccuracySettings;
 use tblite::xtb::{xtb_singlepoint, XtbCalculator};
 
+const SOLVATION_PARITY_ACCURACY: Real = 1.0e-3;
+
 #[derive(Debug, serde::Deserialize)]
 struct FortranResultFixture {
     version: String,
@@ -30,6 +32,8 @@ struct SolvationParityFixture {
     method: String,
     charge: i32,
     unpaired: usize,
+    #[serde(default)]
+    accuracy: Option<Real>,
     solvation_kind: String,
     born_kernel: Option<String>,
     solvent: String,
@@ -224,13 +228,21 @@ fn build_nonparametrized_electrostatic_calc(
 fn run_calc_with_gradient(
     structure: &Structure,
     calc: &XtbCalculator,
+    accuracy_factor: Real,
 ) -> tblite::error::Result<tblite::xtb::singlepoint::SinglepointResult> {
     let mut wfn = Wavefunction::new(&calc.basis, structure)?;
     let accuracy = AccuracySettings {
         compute_gradient: true,
+        energy_threshold: 1.0e-6 * accuracy_factor,
+        density_threshold: 2.0e-5 * accuracy_factor,
+        integral_cutoff: accuracy_factor,
         ..AccuracySettings::default()
     };
     xtb_singlepoint(structure, calc, &mut wfn, accuracy)
+}
+
+fn fixture_accuracy(fixture: &SolvationParityFixture) -> Real {
+    fixture.accuracy.unwrap_or(SOLVATION_PARITY_ACCURACY)
 }
 
 fn reshape_gradient(flat: &[Real], natoms: usize) -> Array2<Real> {
@@ -487,6 +499,7 @@ fn test_electrostatic_only_builders_match_fortran_gbe_gb_defaults() {
         method: "gfn2".to_string(),
         charge: 1,
         unpaired: 0,
+        accuracy: None,
         solvation_kind: "alpb".to_string(),
         born_kernel: Some("still".to_string()),
         solvent: "water".to_string(),
@@ -516,6 +529,7 @@ fn test_electrostatic_only_builders_match_fortran_gbe_gb_defaults() {
         method: "gfn2".to_string(),
         charge: -1,
         unpaired: 0,
+        accuracy: None,
         solvation_kind: "gbsa".to_string(),
         born_kernel: Some("p16".to_string()),
         solvent: "water".to_string(),
@@ -615,9 +629,10 @@ fn test_solvation_parity_fixtures_load_and_execute() {
     for path in paths {
         let fixture = load_fixture(&path);
         let structure = load_structure_from_fixture(&fixture);
+        let accuracy = fixture_accuracy(&fixture);
 
         let vacuum_calc = new_calc_for_method(&structure, fixture.method.as_str());
-        let vacuum = run_calc_with_gradient(&structure, &vacuum_calc).unwrap();
+        let vacuum = run_calc_with_gradient(&structure, &vacuum_calc, accuracy).unwrap();
         assert!(
             vacuum.energy.is_finite(),
             "{} vacuum energy must be finite",
@@ -626,7 +641,7 @@ fn test_solvation_parity_fixtures_load_and_execute() {
 
         if fixture.electrostatic_only.is_some() {
             let electro_calc = build_calc(&structure, &fixture, false);
-            let electro = run_calc_with_gradient(&structure, &electro_calc).unwrap();
+            let electro = run_calc_with_gradient(&structure, &electro_calc, accuracy).unwrap();
             assert!(
                 electro.energy.is_finite(),
                 "{} electrostatic-only energy must be finite",
@@ -635,7 +650,7 @@ fn test_solvation_parity_fixtures_load_and_execute() {
         }
 
         let full_calc = build_calc(&structure, &fixture, true);
-        let full = run_calc_with_gradient(&structure, &full_calc).unwrap();
+        let full = run_calc_with_gradient(&structure, &full_calc, accuracy).unwrap();
         assert!(
             full.energy.is_finite(),
             "{} full energy must be finite",
@@ -670,9 +685,10 @@ fn test_cpcm_fortran_parity_against_checked_in_fixtures() {
     for path in paths {
         let fixture = load_fixture(&path);
         let structure = load_structure_from_fixture(&fixture);
+        let accuracy = fixture_accuracy(&fixture);
 
         let vacuum_calc = new_calc_for_method(&structure, fixture.method.as_str());
-        let vacuum = run_calc_with_gradient(&structure, &vacuum_calc).unwrap();
+        let vacuum = run_calc_with_gradient(&structure, &vacuum_calc, accuracy).unwrap();
         let vacuum_stress = vacuum.stress.as_ref().unwrap();
         let expected_vacuum_stress = reshape_virial(&fixture.vacuum.virial);
         assert!(
@@ -689,7 +705,7 @@ fn test_cpcm_fortran_parity_against_checked_in_fixtures() {
         );
 
         let full_calc = build_calc(&structure, &fixture, true);
-        let full = run_calc_with_gradient(&structure, &full_calc).unwrap();
+        let full = run_calc_with_gradient(&structure, &full_calc, accuracy).unwrap();
         let full_grad = full.gradient.as_ref().unwrap();
         let full_stress = full.stress.as_ref().unwrap();
         let expected_grad = reshape_gradient(&fixture.full.gradient, structure.natoms);
@@ -724,9 +740,10 @@ fn test_solvation_fortran_parity_against_checked_in_fixtures() {
     for path in fixture_paths() {
         let fixture = load_fixture(&path);
         let structure = load_structure_from_fixture(&fixture);
+        let accuracy = fixture_accuracy(&fixture);
 
         let vacuum_calc = new_calc_for_method(&structure, fixture.method.as_str());
-        let vacuum = run_calc_with_gradient(&structure, &vacuum_calc).unwrap();
+        let vacuum = run_calc_with_gradient(&structure, &vacuum_calc, accuracy).unwrap();
         let vacuum_stress = vacuum.stress.as_ref().unwrap();
         let expected_vacuum_stress = reshape_virial(&fixture.vacuum.virial);
         assert!(
@@ -751,7 +768,7 @@ fn test_solvation_fortran_parity_against_checked_in_fixtures() {
 
         if let Some(expected) = &fixture.electrostatic_only {
             let electro_calc = build_calc(&structure, &fixture, false);
-            let electro = run_calc_with_gradient(&structure, &electro_calc).unwrap();
+            let electro = run_calc_with_gradient(&structure, &electro_calc, accuracy).unwrap();
             let grad = electro.gradient.as_ref().unwrap();
             let stress = electro.stress.as_ref().unwrap();
             let expected_grad = reshape_gradient(&expected.gradient, structure.natoms);
@@ -784,7 +801,7 @@ fn test_solvation_fortran_parity_against_checked_in_fixtures() {
         }
 
         let full_calc = build_calc(&structure, &fixture, true);
-        let full = run_calc_with_gradient(&structure, &full_calc).unwrap();
+        let full = run_calc_with_gradient(&structure, &full_calc, accuracy).unwrap();
         let full_grad = full.gradient.as_ref().unwrap();
         let full_stress = full.stress.as_ref().unwrap();
         let expected_grad = reshape_gradient(&fixture.full.gradient, structure.natoms);

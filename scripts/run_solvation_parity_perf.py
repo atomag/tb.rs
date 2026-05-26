@@ -24,6 +24,7 @@ REPORT_DIR = ROOT_DIR / "reports"
 DEFAULT_ARTIFACT_DIR = REPORT_DIR / "solvation_parity_perf_artifacts"
 DEFAULT_JSON = REPORT_DIR / "solvation_parity_perf.json"
 DEFAULT_MARKDOWN = REPORT_DIR / "solvation_parity_perf.md"
+DEFAULT_ACCURACY = 1.0e-3
 TIME_BIN = Path("/usr/bin/time")
 
 
@@ -218,6 +219,7 @@ def write_markdown(path: Path, payload: dict[str, object]) -> None:
         f"- Fortran generator: `{payload['fortran_command']}`",
         f"- Cached artifacts: `{payload['artifact_dir']}`",
         f"- Repeats per suite command: `{payload['repeats']}`",
+        f"- Accuracy factor: `{payload['accuracy']}`",
         f"- Time tool: `{payload['time_tool']}`",
         "- Rust parity is checked by the solvation fixture test against checked-in Fortran fixtures.",
         "- Fortran parity is refreshed by regenerating all solvation fixture JSON into the artifact cache and comparing it with the checked-in cache.",
@@ -257,6 +259,7 @@ def main() -> int:
     parser.add_argument("--artifact-dir", default=str(DEFAULT_ARTIFACT_DIR))
     parser.add_argument("--json-output", default=str(DEFAULT_JSON))
     parser.add_argument("--markdown-output", default=str(DEFAULT_MARKDOWN))
+    parser.add_argument("--accuracy", type=float, default=DEFAULT_ACCURACY)
     args = parser.parse_args()
 
     if args.repeats < 1:
@@ -287,6 +290,8 @@ def main() -> int:
         str(FORTRAN_BIN),
         "--output-dir",
         str(live_fortran_dir),
+        "--accuracy",
+        f"{args.accuracy:g}",
     ]
 
     rust_times: list[float] = []
@@ -326,6 +331,7 @@ def main() -> int:
         "artifact_dir": str(artifact_dir.relative_to(ROOT_DIR)),
         "fortran_generated_dir": str(live_fortran_dir.relative_to(ROOT_DIR)),
         "repeats": args.repeats,
+        "accuracy": args.accuracy,
         "time_tool": "/usr/bin/time " + " ".join(time_flags) if time_flags else "wait4",
         "rust_command": " ".join(rust_cmd),
         "fortran_command": " ".join(fortran_cmd),
