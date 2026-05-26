@@ -79,13 +79,3 @@ pub fn add_cn_chain_rule_to_stress(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_stress_basic() {
-        // Basic test that stress computation doesn't crash
-    }
-}

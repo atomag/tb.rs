@@ -6,7 +6,6 @@ use crate::coulomb::{
 use crate::error::Result;
 use crate::scf::geometry::{build_gfn2_third_order_interaction, build_scf_geometry_cache};
 use crate::scf::potential::ScfPotentialScratch;
-use crate::scf::types::ScfSettings;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::h0::{
     CoreHamiltonian, HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
@@ -452,16 +451,19 @@ impl ScfTimingSummary {
     }
 }
 
-pub(crate) struct RestartWavefunctionGuard {
-    settings: *mut ScfSettings,
+pub(crate) struct RestartWavefunctionGuard<'a> {
+    restart_slot: &'a mut Option<Wavefunction>,
     wavefunction: Option<Wavefunction>,
     committed: bool,
 }
 
-impl RestartWavefunctionGuard {
-    pub(crate) fn new(settings: *mut ScfSettings, wavefunction: Wavefunction) -> Self {
+impl<'a> RestartWavefunctionGuard<'a> {
+    pub(crate) fn new(
+        restart_slot: &'a mut Option<Wavefunction>,
+        wavefunction: Wavefunction,
+    ) -> Self {
         Self {
-            settings,
+            restart_slot,
             wavefunction: Some(wavefunction),
             committed: false,
         }
@@ -475,7 +477,7 @@ impl RestartWavefunctionGuard {
     }
 }
 
-impl Deref for RestartWavefunctionGuard {
+impl Deref for RestartWavefunctionGuard<'_> {
     type Target = Wavefunction;
 
     fn deref(&self) -> &Self::Target {
@@ -485,7 +487,7 @@ impl Deref for RestartWavefunctionGuard {
     }
 }
 
-impl DerefMut for RestartWavefunctionGuard {
+impl DerefMut for RestartWavefunctionGuard<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.wavefunction
             .as_mut()
@@ -493,18 +495,13 @@ impl DerefMut for RestartWavefunctionGuard {
     }
 }
 
-impl Drop for RestartWavefunctionGuard {
+impl Drop for RestartWavefunctionGuard<'_> {
     fn drop(&mut self) {
         if self.committed {
             return;
         }
         if let Some(wfn) = self.wavefunction.take() {
-            // SAFETY: pointer comes from a live `&mut ScfSettings` passed into
-            // `scf_iterate_with_coulomb_model`, and this guard never outlives
-            // that call frame.
-            unsafe {
-                (*self.settings).restart_wfn = Some(wfn);
-            }
+            *self.restart_slot = Some(wfn);
         }
     }
 }

@@ -355,13 +355,3 @@ pub fn ceh_gradient_with_stress(
 
     Ok((gradient, sigma, d_edcn))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_gradient_basic() {
-        // Basic test that gradient computation doesn't crash
-    }
-}

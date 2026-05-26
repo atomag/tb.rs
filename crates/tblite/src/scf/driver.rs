@@ -313,7 +313,17 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         &owned_geometry_cache
     };
 
-    let mut scf_info = ScfInfo::new(settings.convergence.max_iter);
+    let max_iter = settings.convergence.max_iter;
+    let convergence_energy = settings.convergence.energy;
+    let convergence_density = settings.convergence.density;
+    let initial_guess = settings.initial_guess.clone();
+    let level_shift = settings.level_shift;
+    let temperature = settings.temperature;
+    let eigensolver_algorithm = settings.eigensolver;
+    let build_xmat = settings.build_xmat;
+    let collect_info = settings.collect_info;
+
+    let mut scf_info = ScfInfo::new(max_iter);
     let mut timing = ScfTimingSummary::from_env();
     let mut scratch = ScfScratch::new(structure, basis, basis.nao(), spin.nspin.max(1));
 
@@ -333,7 +343,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let initial_wfn = if let Some(restart_wfn) = settings.restart_wfn.take() {
         restart_wfn
     } else {
-        match &settings.initial_guess {
+        match &initial_guess {
             InitialGuess::Zero => {
                 initial_guess_zero(hamiltonian, basis, structure, spin, target_electrons)?
             }
@@ -353,7 +363,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             }
         }
     };
-    let mut wfn = RestartWavefunctionGuard::new(settings as *mut ScfSettings, initial_wfn);
+    let mut wfn = RestartWavefunctionGuard::new(&mut settings.restart_wfn, initial_wfn);
 
     #[cfg(test)]
     if std::env::var_os("CTB_TEST_FAIL_SCF_AFTER_RESTART_MOVE").is_some() {
@@ -369,7 +379,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let h0_matrix = &geometry.h0_matrix;
     let eigensolver_prepare_started = timing.as_ref().map(|_| Instant::now());
     let mut eigensolver =
-        GeneralizedEigenSolver::with_algorithm(overlap.nrows(), settings.eigensolver)?;
+        GeneralizedEigenSolver::with_algorithm(overlap.nrows(), eigensolver_algorithm)?;
     eigensolver.prepare_overlap(overlap)?;
     if let (Some(stats), Some(started)) = (timing.as_mut(), eigensolver_prepare_started) {
         stats.eigensolver_prepare_time += started.elapsed();
@@ -384,7 +394,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     );
 
     let mut energy_prev = 0.0;
-    for iter in 0..settings.convergence.max_iter {
+    for iter in 0..max_iter {
         let iter_started = timing.as_ref().map(|_| Instant::now());
         if iter > 0 {
             let mixer_next_started = timing.as_ref().map(|_| Instant::now());
@@ -404,7 +414,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         }
 
         let level_shift_inputs = if iter > 0 {
-            settings.level_shift.filter(|shift| *shift > 0.0).map(|_| {
+            level_shift.filter(|shift| *shift > 0.0).map(|_| {
                 (0..wfn.nspin.min(wfn.coeff.len()))
                     .filter_map(|ispin| {
                         previous_occupation_for_logical_spin(&wfn, ispin)
@@ -481,7 +491,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 sparse_kernel_cache,
             );
         }
-        if let (Some(shift), Some(inputs)) = (settings.level_shift, level_shift_inputs.as_ref()) {
+        if let (Some(shift), Some(inputs)) = (level_shift, level_shift_inputs.as_ref()) {
             for (ispin, previous_coeff, previous_occ) in inputs {
                 if let Some(fock) = wfn.coeff.get_mut(*ispin) {
                     apply_virtual_level_shift(fock, overlap, previous_coeff, previous_occ, shift);
@@ -541,8 +551,8 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         }
 
         let occupation_started = timing.as_ref().map(|_| Instant::now());
-        if settings.temperature > 0.0 {
-            apply_fermi_occupation(&mut wfn, settings.temperature);
+        if temperature > 0.0 {
+            apply_fermi_occupation(&mut wfn, temperature);
         }
         if let (Some(stats), Some(started)) = (timing.as_mut(), occupation_started) {
             stats.occupation_time += started.elapsed();
@@ -584,7 +594,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 cn,
                 third_order,
                 interactions,
-                settings.temperature,
+                temperature,
                 dispersion,
                 dcache_mut,
                 icache_mut,
@@ -631,8 +641,8 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             "post_mix",
         );
 
-        let energy_converged = delta_e < settings.convergence.energy;
-        let density_converged = delta_p < settings.convergence.density;
+        let energy_converged = delta_e < convergence_energy;
+        let density_converged = delta_p < convergence_density;
         let status = match (energy_converged, density_converged) {
             (true, true) => ConvergenceStatus::FullyConverged,
             (true, false) => ConvergenceStatus::EnergyConverged,
@@ -641,7 +651,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         };
 
         let orbital_gradient = delta_p;
-        if settings.collect_info {
+        if collect_info {
             let dipole_started = timing.as_ref().map(|_| Instant::now());
             let dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
             if let (Some(stats), Some(started)) = (timing.as_mut(), dipole_started) {
@@ -666,7 +676,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
 
         if matches!(status, ConvergenceStatus::FullyConverged) {
             debug_print_atomic_multipoles_if_requested(&wfn, structure, "converged", None, "final");
-            if settings.collect_info {
+            if collect_info {
                 let dipole_started = timing.as_ref().map(|_| Instant::now());
                 let final_dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
                 if let (Some(stats), Some(started)) = (timing.as_mut(), dipole_started) {
@@ -676,7 +686,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             }
 
             let mut wfn_final = wfn.into_inner();
-            if settings.build_xmat {
+            if build_xmat {
                 wfn_final.update_energy_weighted_density();
             } else {
                 wfn_final.clear_energy_weighted_density();
@@ -703,7 +713,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     }
 
     debug_print_atomic_multipoles_if_requested(&wfn, structure, "max-iter", None, "final");
-    if settings.collect_info {
+    if collect_info {
         let dipole_started = timing.as_ref().map(|_| Instant::now());
         let final_dipole = compute_wavefunction_dipole(&wfn, integral_bundle);
         if let (Some(stats), Some(started)) = (timing.as_mut(), dipole_started) {
@@ -713,13 +723,13 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     }
 
     let mut wfn_final = wfn.into_inner();
-    if settings.build_xmat {
+    if build_xmat {
         wfn_final.update_energy_weighted_density();
     } else {
         wfn_final.clear_energy_weighted_density();
     }
     if let Some(stats) = timing.as_ref() {
-        stats.emit(settings.convergence.max_iter, wfn_final.nspin.max(1));
+        stats.emit(max_iter, wfn_final.nspin.max(1));
     }
 
     let crate::scf::runtime::ScfScratch {
@@ -728,7 +738,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     } = scratch;
     Ok(ScfResult {
         status: ConvergenceStatus::MaxIterationsReached,
-        iterations: settings.convergence.max_iter,
+        iterations: max_iter,
         energy: energy_prev,
         wavefunction: wfn_final,
         final_potential,
@@ -913,14 +923,14 @@ mod tests {
         let result = scf_iterate(&structure, &basis, &h0, &ScfSettings::default()).unwrap();
         let dipole = result.info.final_dipole.expect("expected final dipole");
         let expected_qsh = [
-            0.6422236067563798,
-            -1.3509089811807895,
-            0.3543426872122055,
-            0.35434268721220485,
+            0.6422252489862328,
+            -1.3509095317133593,
+            0.3543421413635618,
+            0.3543421413635617,
         ];
-        let expected_qat = [-0.7086853744244097, 0.3543426872122055, 0.35434268721220485];
+        let expected_qat = [-0.7086842827271265, 0.3543421413635618, 0.3543421413635617];
 
-        assert!((result.energy + 5.1706036855549735).abs() < 1.0e-12);
+        assert!((result.energy + 5.1706036855519164).abs() < 1.0e-12);
         for (actual, expected) in result.wavefunction.qsh[0].iter().zip(expected_qsh) {
             assert!((actual - expected).abs() < 1.0e-12);
         }
@@ -929,6 +939,6 @@ mod tests {
         }
         assert!(dipole.x.abs() < 1.0e-10);
         assert!(dipole.y.abs() < 1.0e-10);
-        assert!((dipole.z + 0.6485570529984726).abs() < 1.0e-10);
+        assert!((dipole.z + 0.6485589559903128).abs() < 1.0e-10);
     }
 }

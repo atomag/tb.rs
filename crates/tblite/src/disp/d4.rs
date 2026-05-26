@@ -3167,10 +3167,8 @@ mod tests {
 
     #[test]
     fn test_d4_hlr_force_builds_direct_operator_without_dense_kernel() {
-        unsafe {
-            std::env::set_var("CTB_D4_HLR", "1");
-            std::env::set_var("CTB_D4_HLR_FORCE", "1");
-        }
+        std::env::set_var("CTB_D4_HLR", "1");
+        std::env::set_var("CTB_D4_HLR_FORCE", "1");
         let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
         let positions = vec![
             Point3::new(0.0, 0.0, 0.0),
@@ -3181,10 +3179,8 @@ mod tests {
         let d4 = D4Dispersion::from_gfn2(&structure);
         let mut cache = ContainerCache::new();
         d4.update_with_cache(&structure, &mut cache).unwrap();
-        unsafe {
-            std::env::remove_var("CTB_D4_HLR");
-            std::env::remove_var("CTB_D4_HLR_FORCE");
-        }
+        std::env::remove_var("CTB_D4_HLR");
+        std::env::remove_var("CTB_D4_HLR_FORCE");
         let d4_cache = cache
             .raw
             .as_mut()
