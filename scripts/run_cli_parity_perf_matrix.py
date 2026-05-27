@@ -227,6 +227,8 @@ def main() -> int:
 
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     artifact_dir = Path(args.artifact_dir)
+    if not artifact_dir.is_absolute():
+        artifact_dir = ROOT_DIR / artifact_dir
     artifact_dir.mkdir(parents=True, exist_ok=True)
     ensure_fortran_binary()
     ensure_rust_binary()

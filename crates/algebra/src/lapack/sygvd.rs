@@ -134,7 +134,6 @@ pub(crate) struct SygvdSolver {
 struct SolveResult {
     m: usize,
     eigenvalues: Array1<Real>,
-    eigenvectors: Array2<Real>,
 }
 
 impl SygvdSolver {
@@ -328,14 +327,10 @@ impl SygvdSolver {
         let handoff_started = Instant::now();
         let solved =
             Self::solve_hamiltonian_in_place(hamiltonian, bmat, bmat_diag_inv, trsm_scratch)?;
-        let SolveResult {
-            m,
-            eigenvalues,
-            eigenvectors,
-        } = solved;
+        let SolveResult { m, eigenvalues } = solved;
 
         if eigenvalues.iter().any(|value| !value.is_finite())
-            || eigenvectors.iter().any(|value| !value.is_finite())
+            || hamiltonian.iter().any(|value| !value.is_finite())
         {
             return Err(Error::Numerical(
                 "generalized_eigenvalue: non-finite solution encountered".to_string(),
@@ -355,19 +350,15 @@ impl SygvdSolver {
                 .assign(&eigenvalues.slice(s![..nvals]));
         }
 
-        let m = m.min(n).min(eigenvectors.ncols());
-        if m == n && eigenvectors.dim() == (n, n) {
-            *eigenvectors_out = eigenvectors;
-        } else {
-            if eigenvectors_out.dim() != (n, n) {
-                *eigenvectors_out = Array2::zeros((n, n));
-            } else if m < n {
-                eigenvectors_out.fill(0.0);
-            }
-            eigenvectors_out
-                .slice_mut(s![.., ..m])
-                .assign(&eigenvectors.slice(s![.., ..m]));
+        let m = m.min(n).min(hamiltonian.ncols());
+        if eigenvectors_out.dim() != (n, n) {
+            *eigenvectors_out = Array2::zeros((n, n));
+        } else if m < n {
+            eigenvectors_out.fill(0.0);
         }
+        eigenvectors_out
+            .slice_mut(s![.., ..m])
+            .assign(&hamiltonian.slice(s![.., ..m]));
         if std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok() {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_into n={} ms={:.3}",
@@ -389,14 +380,10 @@ impl SygvdSolver {
         let handoff_started = Instant::now();
         let solved =
             Self::solve_hamiltonian_in_place(hamiltonian, bmat, bmat_diag_inv, trsm_scratch)?;
-        let SolveResult {
-            m,
-            eigenvalues,
-            eigenvectors,
-        } = solved;
+        let SolveResult { m, eigenvalues } = solved;
 
         if eigenvalues.iter().any(|value| !value.is_finite())
-            || eigenvectors.iter().any(|value| !value.is_finite())
+            || hamiltonian.iter().any(|value| !value.is_finite())
         {
             return Err(Error::Numerical(
                 "generalized_eigenvalue: non-finite solution encountered".to_string(),
@@ -416,16 +403,9 @@ impl SygvdSolver {
                 .assign(&eigenvalues.slice(s![..nvals]));
         }
 
-        let m = m.min(n).min(eigenvectors.ncols());
-        if m == n && eigenvectors.dim() == (n, n) {
-            *hamiltonian = eigenvectors;
-        } else {
-            if m < n {
-                hamiltonian.fill(0.0);
-            }
-            hamiltonian
-                .slice_mut(s![.., ..m])
-                .assign(&eigenvectors.slice(s![.., ..m]));
+        let m = m.min(n).min(hamiltonian.ncols());
+        if m < n {
+            hamiltonian.slice_mut(s![.., m..]).fill(0.0);
         }
         if std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok() {
             eprintln!(
@@ -454,18 +434,16 @@ impl SygvdSolver {
         let mut eigenvalues_work = vec![0.0; hamiltonian.nrows()];
         super::dsyevd::dsyevd('V', 'U', hamiltonian, &mut eigenvalues_work)?;
         let eigenvalues = Array1::from_vec(eigenvalues_work);
-        let eigenvectors = hamiltonian.clone();
-        let mut solved = SolveResult {
+        let solved = SolveResult {
             m: eigenvalues.len(),
             eigenvalues,
-            eigenvectors,
         };
         let solve_ms = 1.0e3 * solve_started.elapsed().as_secs_f64();
 
         let backtransform_started = Instant::now();
         solve_left_upper_nonunit_packed_in_place_with_scratch(
             bmat.view(),
-            solved.eigenvectors.slice_mut(s![.., ..solved.m]),
+            hamiltonian.slice_mut(s![.., ..solved.m]),
             false,
             Some(bmat_diag_inv),
             trsm_scratch,
