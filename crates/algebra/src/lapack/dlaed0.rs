@@ -372,13 +372,39 @@ fn merge_submatrix_dlaed1(
 // ---------------------------------------------------------------------------
 
 fn apply_index_permutation(n: usize, d: &mut [Real], q: &mut Array2<Real>, indxq: &[usize]) {
-    let d_old = d[..n].to_vec();
-    let q_old = q.clone();
-    for j in 0..n {
-        let source = indxq[j];
-        d[j] = d_old[source];
-        for i in 0..n {
-            q[[i, j]] = q_old[[i, source]];
+    let mut dest_of_source = vec![0usize; n];
+    for dest in 0..n {
+        dest_of_source[indxq[dest]] = dest;
+    }
+
+    let mut visited = vec![false; n];
+    let mut column = vec![ZERO; n];
+    for start in 0..n {
+        if visited[start] {
+            continue;
+        }
+        let mut current = start;
+        let mut d_value = d[start];
+        for row in 0..n {
+            column[row] = q[[row, start]];
+        }
+
+        loop {
+            visited[current] = true;
+            let dest = dest_of_source[current];
+            if dest == start {
+                d[dest] = d_value;
+                for row in 0..n {
+                    q[[row, dest]] = column[row];
+                }
+                break;
+            }
+
+            std::mem::swap(&mut d_value, &mut d[dest]);
+            for row in 0..n {
+                std::mem::swap(&mut column[row], &mut q[[row, dest]]);
+            }
+            current = dest;
         }
     }
 }

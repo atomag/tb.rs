@@ -5,7 +5,6 @@
 use crate::{Error, Real, Result};
 use ndarray::{s, Array2};
 
-use super::dgemm::dgemm;
 use super::dlaed0::dlaed0;
 use super::dlamch::dlamch_eps;
 use super::dlanst::{dlanst, NormType};
@@ -134,10 +133,7 @@ pub(crate) fn dstedc(
                 dsteqr('I', &mut d_sub, &mut e_sub, &mut q)?;
             }
 
-            let z_old = z.slice(s![..n, start..=finish]).to_owned();
-            let mut z_new = Array2::<Real>::zeros((n, m));
-            dgemm('N', 'N', n, m, m, ONE, &z_old, &q, ZERO, &mut z_new)?;
-            z.slice_mut(s![..n, start..=finish]).assign(&z_new);
+            multiply_z_block_by_q_in_place(z, n, start, m, &q);
         } else {
             let mut q = Array2::<Real>::zeros((m, m));
             if m > smlsiz {
@@ -180,9 +176,37 @@ pub(crate) fn dstedc(
 }
 
 fn set_identity_prefix(z: &mut Array2<Real>, n: usize) {
-    for j in 0..n {
-        for i in 0..n {
+    for i in 0..n {
+        for j in 0..n {
             z[[i, j]] = if i == j { ONE } else { ZERO };
+        }
+    }
+}
+
+fn multiply_z_block_by_q_in_place(
+    z: &mut Array2<Real>,
+    n: usize,
+    start_col: usize,
+    m: usize,
+    q: &Array2<Real>,
+) {
+    let mut source_row = vec![ZERO; m];
+    let mut output_row = vec![ZERO; m];
+    for row in 0..n {
+        for col in 0..m {
+            source_row[col] = z[[row, start_col + col]];
+            output_row[col] = ZERO;
+        }
+        for left in 0..m {
+            let scale = source_row[left];
+            if scale != ZERO {
+                for col in 0..m {
+                    output_row[col] += scale * q[[left, col]];
+                }
+            }
+        }
+        for col in 0..m {
+            z[[row, start_col + col]] = output_row[col];
         }
     }
 }
