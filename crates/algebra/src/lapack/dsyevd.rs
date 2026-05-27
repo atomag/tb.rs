@@ -8,11 +8,11 @@ use ndarray::Array2;
 use super::dlamch::{dlamch_eps, dlamch_sfmin};
 use super::dlansy::dlansy;
 use super::dlascl::{dlascl_lower, dlascl_upper};
-use super::dormtr::dormtr;
+use super::dormtr::{dormtr_with_scratch, DormtrScratch};
 use super::dscal::dscal;
-use super::dstedc::dstedc;
+use super::dstedc::{dstedc_with_scratch, DstedcScratch};
 use super::dsterf::dsterf;
-use super::dsytrd::dsytrd;
+use super::dsytrd::{dsytrd_with_scratch, DsytrdScratch};
 use super::ilaenv::ilaenv;
 use super::support::{lsame, xerbla};
 use std::time::Instant;
@@ -20,8 +20,50 @@ use std::time::Instant;
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
 
+pub(crate) struct DsyevdScratch {
+    work: Vec<Real>,
+    iwork: Vec<usize>,
+    norm_work: Vec<Real>,
+    e: Vec<Real>,
+    tau: Vec<Real>,
+    z: Array2<Real>,
+    dormtr_work: Vec<Real>,
+    dormtr: DormtrScratch,
+    dsytrd: DsytrdScratch,
+    dstedc: DstedcScratch,
+}
+
+impl DsyevdScratch {
+    pub(crate) fn new() -> Self {
+        Self {
+            work: Vec::new(),
+            iwork: Vec::new(),
+            norm_work: Vec::new(),
+            e: Vec::new(),
+            tau: Vec::new(),
+            z: Array2::zeros((0, 0)),
+            dormtr_work: Vec::new(),
+            dormtr: DormtrScratch::new(),
+            dsytrd: DsytrdScratch::new(),
+            dstedc: DstedcScratch::new(),
+        }
+    }
+}
+
 #[allow(dead_code)]
 pub(crate) fn dsyevd(jobz: char, uplo: char, a: &mut Array2<Real>, w: &mut [Real]) -> Result<()> {
+    let mut scratch = DsyevdScratch::new();
+    dsyevd_with_scratch(jobz, uplo, a, w, &mut scratch)
+}
+
+#[allow(dead_code)]
+pub(crate) fn dsyevd_with_scratch(
+    jobz: char,
+    uplo: char,
+    a: &mut Array2<Real>,
+    w: &mut [Real],
+    scratch: &mut DsyevdScratch,
+) -> Result<()> {
     let n = a.nrows();
     if a.ncols() != n {
         return Err(Error::InvalidInput(
@@ -69,10 +111,10 @@ pub(crate) fn dsyevd(jobz: char, uplo: char, a: &mut Array2<Real>, w: &mut [Real
         );
     }
 
-    let mut work = vec![ZERO; lopt.max(lwmin).max(1)];
-    let mut iwork = vec![0usize; liwmin.max(1)];
-    work[0] = lopt as Real;
-    iwork[0] = liwmin;
+    scratch.work.resize(lopt.max(lwmin).max(1), ZERO);
+    scratch.iwork.resize(liwmin.max(1), 0);
+    scratch.work[0] = lopt as Real;
+    scratch.iwork[0] = liwmin;
 
     if n == 0 {
         return Ok(());
@@ -92,8 +134,8 @@ pub(crate) fn dsyevd(jobz: char, uplo: char, a: &mut Array2<Real>, w: &mut [Real
     let rmin = smlnum.sqrt();
     let rmax = bignum.sqrt();
 
-    let mut norm_work = Vec::new();
-    let anrm = dlansy('M', uplo, n, a, &mut norm_work)?;
+    scratch.norm_work.clear();
+    let anrm = dlansy('M', uplo, n, a, &mut scratch.norm_work)?;
     let mut iscale = 0usize;
     let mut sigma = ONE;
     if anrm > ZERO && anrm < rmin {
@@ -112,35 +154,66 @@ pub(crate) fn dsyevd(jobz: char, uplo: char, a: &mut Array2<Real>, w: &mut [Real
         }
     }
 
-    let mut e = vec![ZERO; n.saturating_sub(1)];
-    let mut tau = vec![ZERO; n.saturating_sub(1)];
+    scratch.e.resize(n.saturating_sub(1), ZERO);
+    scratch.e.fill(ZERO);
+    scratch.tau.resize(n.saturating_sub(1), ZERO);
+    scratch.tau.fill(ZERO);
     let debug_timing = std::env::var_os("TB_DEBUG_DSYEVD_TIMING").is_some();
     let dsytrd_started = debug_timing.then(Instant::now);
-    dsytrd(uplo, a, &mut w[..n], &mut e, &mut tau)?;
+    dsytrd_with_scratch(
+        uplo,
+        a,
+        &mut w[..n],
+        &mut scratch.e,
+        &mut scratch.tau,
+        &mut scratch.dsytrd,
+    )?;
     let dsytrd_ms = dsytrd_started
         .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
         .unwrap_or(0.0);
 
     if !wantz {
-        dsterf(&mut w[..n], &mut e)?;
+        dsterf(&mut w[..n], &mut scratch.e)?;
         if debug_timing {
             eprintln!("DBG_DSYEVD_TIMING n={} dsytrd_ms={:.3}", n, dsytrd_ms);
         }
     } else {
-        let mut z = Array2::<Real>::zeros((n, n));
+        if scratch.z.dim() != (n, n) {
+            scratch.z = Array2::<Real>::zeros((n, n));
+        } else {
+            scratch.z.fill(ZERO);
+        }
         let dstedc_started = debug_timing.then(Instant::now);
-        dstedc('I', &mut w[..n], &mut e, &mut z)?;
+        dstedc_with_scratch(
+            'I',
+            &mut w[..n],
+            &mut scratch.e,
+            &mut scratch.z,
+            &mut scratch.dstedc,
+        )?;
         let dstedc_ms = dstedc_started
             .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
             .unwrap_or(0.0);
-        let mut dormtr_work = vec![ZERO; n.max(1)];
+        scratch.dormtr_work.resize(n.max(1), ZERO);
+        scratch.dormtr_work.fill(ZERO);
         let dormtr_started = debug_timing.then(Instant::now);
-        dormtr('L', uplo, 'N', n, n, a, &tau, &mut z, &mut dormtr_work)?;
+        dormtr_with_scratch(
+            'L',
+            uplo,
+            'N',
+            n,
+            n,
+            a,
+            &scratch.tau,
+            &mut scratch.z,
+            &mut scratch.dormtr_work,
+            &mut scratch.dormtr,
+        )?;
         let dormtr_ms = dormtr_started
             .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
             .unwrap_or(0.0);
         let handoff_started = debug_timing.then(Instant::now);
-        *a = z;
+        std::mem::swap(a, &mut scratch.z);
         let handoff_ms = handoff_started
             .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
             .unwrap_or(0.0);
@@ -156,8 +229,8 @@ pub(crate) fn dsyevd(jobz: char, uplo: char, a: &mut Array2<Real>, w: &mut [Real
         dscal(n, ONE / sigma, &mut w[..n], 1);
     }
 
-    work[0] = lopt as Real;
-    iwork[0] = liwmin;
+    scratch.work[0] = lopt as Real;
+    scratch.iwork[0] = liwmin;
 
     Ok(())
 }

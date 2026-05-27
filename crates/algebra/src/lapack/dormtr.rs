@@ -10,6 +10,7 @@ use super::dormqr::dormqr;
 use super::ilaenv::ilaenv;
 use super::support::{lsame, xerbla};
 
+#[cfg(test)]
 fn copy_submatrix(
     src: &Array2<Real>,
     row_start: usize,
@@ -17,26 +18,59 @@ fn copy_submatrix(
     rows: usize,
     cols: usize,
 ) -> Result<Array2<Real>> {
+    let mut out = Array2::zeros((rows, cols));
+    copy_submatrix_into(src, row_start, col_start, rows, cols, &mut out)?;
+    Ok(out)
+}
+
+fn copy_submatrix_into(
+    src: &Array2<Real>,
+    row_start: usize,
+    col_start: usize,
+    rows: usize,
+    cols: usize,
+    out: &mut Array2<Real>,
+) -> Result<()> {
     if src.nrows() < row_start + rows || src.ncols() < col_start + cols {
         return Err(Error::InvalidInput(
             "DORMTR: cannot extract requested submatrix".to_string(),
         ));
     }
+    if out.nrows() < rows || out.ncols() < cols {
+        return Err(Error::InvalidInput(
+            "DORMTR: scratch submatrix is too small".to_string(),
+        ));
+    }
 
-    let mut out = Array2::zeros((rows, cols));
     for row in 0..rows {
         for col in 0..cols {
             out[[row, col]] = src[[row_start + row, col_start + col]];
         }
     }
 
-    Ok(out)
+    Ok(())
 }
 
 fn write_submatrix(dst: &mut Array2<Real>, row_start: usize, col_start: usize, src: &Array2<Real>) {
     for row in 0..src.nrows() {
         for col in 0..src.ncols() {
             dst[[row_start + row, col_start + col]] = src[[row, col]];
+        }
+    }
+}
+
+pub(crate) struct DormtrScratch {
+    v: Vec<Real>,
+    a_block: Array2<Real>,
+    c_block: Array2<Real>,
+}
+
+impl DormtrScratch {
+    pub(crate) fn new() -> Self {
+        Self {
+            v: Vec::new(),
+            a_block: Array2::zeros((0, 0)),
+            c_block: Array2::zeros((0, 0)),
         }
     }
 }
@@ -52,6 +86,23 @@ pub(crate) fn dormtr(
     tau: &[Real],
     c: &mut Array2<Real>,
     work: &mut [Real],
+) -> Result<()> {
+    let mut scratch = DormtrScratch::new();
+    dormtr_with_scratch(side, uplo, trans, m, n, a, tau, c, work, &mut scratch)
+}
+
+#[allow(clippy::many_single_char_names)]
+pub(crate) fn dormtr_with_scratch(
+    side: char,
+    uplo: char,
+    trans: char,
+    m: usize,
+    n: usize,
+    a: &Array2<Real>,
+    tau: &[Real],
+    c: &mut Array2<Real>,
+    work: &mut [Real],
+    scratch: &mut DormtrScratch,
 ) -> Result<()> {
     let left = lsame(side, 'L');
     let upper = lsame(uplo, 'U');
@@ -162,7 +213,7 @@ pub(crate) fn dormtr(
             ));
         }
 
-        apply_shifted_upper_ql_reflectors(side, trans, mi, ni, k, a, tau, c, work)?;
+        apply_shifted_upper_ql_reflectors(side, trans, mi, ni, k, a, tau, c, work, &mut scratch.v)?;
     } else {
         if a.ncols() < nq {
             return Err(Error::InvalidInput(
@@ -188,11 +239,23 @@ pub(crate) fn dormtr(
             (0usize, 1usize)
         };
 
-        let a_block = copy_submatrix(a, 1, 0, nq - 1, k)?;
-        let mut c_block = copy_submatrix(c, i1, i2, mi, ni)?;
+        ensure_matrix(&mut scratch.a_block, nq - 1, k);
+        copy_submatrix_into(a, 1, 0, nq - 1, k, &mut scratch.a_block)?;
+        ensure_matrix(&mut scratch.c_block, mi, ni);
+        copy_submatrix_into(c, i1, i2, mi, ni, &mut scratch.c_block)?;
 
-        dormqr(side, trans, mi, ni, k, &a_block, tau, &mut c_block, work)?;
-        write_submatrix(c, i1, i2, &c_block);
+        dormqr(
+            side,
+            trans,
+            mi,
+            ni,
+            k,
+            &scratch.a_block,
+            tau,
+            &mut scratch.c_block,
+            work,
+        )?;
+        write_submatrix(c, i1, i2, &scratch.c_block);
     }
 
     if !work.is_empty() {
@@ -200,6 +263,12 @@ pub(crate) fn dormtr(
     }
 
     Ok(())
+}
+
+fn ensure_matrix(matrix: &mut Array2<Real>, rows: usize, cols: usize) {
+    if matrix.dim() != (rows, cols) {
+        *matrix = Array2::zeros((rows, cols));
+    }
 }
 
 #[allow(clippy::many_single_char_names)]
@@ -213,6 +282,7 @@ fn apply_shifted_upper_ql_reflectors(
     tau: &[Real],
     c: &mut Array2<Real>,
     work: &mut [Real],
+    v: &mut Vec<Real>,
 ) -> Result<()> {
     let left = lsame(side, 'L');
     let notran = lsame(trans, 'N');
@@ -235,15 +305,15 @@ fn apply_shifted_upper_ql_reflectors(
         )));
     }
 
-    let mut v = vec![0.0; nq.max(1)];
+    v.resize(nq.max(1), 0.0);
     let forward = (left && notran) || (!left && !notran);
     if forward {
         for i in 1..=k {
-            apply_shifted_upper_ql_reflector(side, m, n, k, i, a, tau, c, work, &mut v)?;
+            apply_shifted_upper_ql_reflector(side, m, n, k, i, a, tau, c, work, v)?;
         }
     } else {
         for i in (1..=k).rev() {
-            apply_shifted_upper_ql_reflector(side, m, n, k, i, a, tau, c, work, &mut v)?;
+            apply_shifted_upper_ql_reflector(side, m, n, k, i, a, tau, c, work, v)?;
         }
     }
 

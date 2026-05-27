@@ -5,7 +5,7 @@
 use crate::{Error, Real, Result};
 use ndarray::{s, Array2};
 
-use super::dlaed0::dlaed0;
+use super::dlaed0::{dlaed0_with_scratch, Dlaed0Scratch};
 use super::dlamch::dlamch_eps;
 use super::dlanst::{dlanst, NormType};
 use super::dsteqr::dsteqr;
@@ -16,12 +16,48 @@ use super::support::{lsame, xerbla};
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
 
+pub(crate) struct DstedcScratch {
+    d_sub: Vec<Real>,
+    e_sub: Vec<Real>,
+    q: Array2<Real>,
+    qstore: Array2<Real>,
+    z_source_row: Vec<Real>,
+    z_output_row: Vec<Real>,
+    dlaed0: Dlaed0Scratch,
+}
+
+impl DstedcScratch {
+    pub(crate) fn new() -> Self {
+        Self {
+            d_sub: Vec::new(),
+            e_sub: Vec::new(),
+            q: Array2::zeros((0, 0)),
+            qstore: Array2::zeros((0, 0)),
+            z_source_row: Vec::new(),
+            z_output_row: Vec::new(),
+            dlaed0: Dlaed0Scratch::new(),
+        }
+    }
+}
+
 #[allow(dead_code)]
 pub(crate) fn dstedc(
     compz: char,
     d: &mut [Real],
     e: &mut [Real],
     z: &mut Array2<Real>,
+) -> Result<()> {
+    let mut scratch = DstedcScratch::new();
+    dstedc_with_scratch(compz, d, e, z, &mut scratch)
+}
+
+#[allow(dead_code)]
+pub(crate) fn dstedc_with_scratch(
+    compz: char,
+    d: &mut [Real],
+    e: &mut [Real],
+    z: &mut Array2<Real>,
+    scratch: &mut DstedcScratch,
 ) -> Result<()> {
     let n = d.len();
     let e = if e.len() == n.saturating_sub(1) {
@@ -107,15 +143,17 @@ pub(crate) fn dstedc(
             continue;
         }
 
-        let mut d_sub = d[start..=finish].to_vec();
-        let mut e_sub = e[start..finish].to_vec();
+        scratch.d_sub.resize(m, ZERO);
+        scratch.d_sub.copy_from_slice(&d[start..=finish]);
+        scratch.e_sub.resize(m.saturating_sub(1), ZERO);
+        scratch.e_sub.copy_from_slice(&e[start..finish]);
         let sub_norm = if m > smlsiz {
-            let norm = dlanst(NormType::Max, &d_sub, &e_sub);
+            let norm = dlanst(NormType::Max, &scratch.d_sub, &scratch.e_sub);
             if norm != ZERO {
-                for value in &mut d_sub {
+                for value in &mut scratch.d_sub {
                     *value /= norm;
                 }
-                for value in &mut e_sub {
+                for value in &mut scratch.e_sub {
                     *value /= norm;
                 }
             }
@@ -124,33 +162,62 @@ pub(crate) fn dstedc(
             ONE
         };
 
+        ensure_square(&mut scratch.q, m);
+        scratch.q.fill(ZERO);
         if icompz == 1 {
-            let mut q = Array2::<Real>::zeros((m, m));
             if m > smlsiz {
-                let mut qstore = Array2::<Real>::zeros((m, m));
-                dlaed0(2, m, m, &mut d_sub, &mut e_sub, &mut q, &mut qstore)?;
+                ensure_square(&mut scratch.qstore, m);
+                scratch.qstore.fill(ZERO);
+                dlaed0_with_scratch(
+                    2,
+                    m,
+                    m,
+                    &mut scratch.d_sub,
+                    &mut scratch.e_sub,
+                    &mut scratch.q,
+                    &mut scratch.qstore,
+                    &mut scratch.dlaed0,
+                )?;
             } else {
-                dsteqr('I', &mut d_sub, &mut e_sub, &mut q)?;
+                dsteqr('I', &mut scratch.d_sub, &mut scratch.e_sub, &mut scratch.q)?;
             }
 
-            multiply_z_block_by_q_in_place(z, n, start, m, &q);
+            multiply_z_block_by_q_in_place(
+                z,
+                n,
+                start,
+                m,
+                &scratch.q,
+                &mut scratch.z_source_row,
+                &mut scratch.z_output_row,
+            );
         } else {
-            let mut q = Array2::<Real>::zeros((m, m));
             if m > smlsiz {
-                let mut qstore = Array2::<Real>::zeros((m, m));
-                dlaed0(2, m, m, &mut d_sub, &mut e_sub, &mut q, &mut qstore)?;
+                ensure_square(&mut scratch.qstore, m);
+                scratch.qstore.fill(ZERO);
+                dlaed0_with_scratch(
+                    2,
+                    m,
+                    m,
+                    &mut scratch.d_sub,
+                    &mut scratch.e_sub,
+                    &mut scratch.q,
+                    &mut scratch.qstore,
+                    &mut scratch.dlaed0,
+                )?;
             } else {
-                dsteqr('I', &mut d_sub, &mut e_sub, &mut q)?;
+                dsteqr('I', &mut scratch.d_sub, &mut scratch.e_sub, &mut scratch.q)?;
             }
-            z.slice_mut(s![start..=finish, start..=finish]).assign(&q);
+            z.slice_mut(s![start..=finish, start..=finish])
+                .assign(&scratch.q);
         }
 
         if m > smlsiz && sub_norm != ZERO {
-            for value in &mut d_sub {
+            for value in &mut scratch.d_sub {
                 *value *= sub_norm;
             }
         }
-        d[start..=finish].copy_from_slice(&d_sub);
+        d[start..=finish].copy_from_slice(&scratch.d_sub);
         start = finish + 1;
     }
 
@@ -183,15 +250,23 @@ fn set_identity_prefix(z: &mut Array2<Real>, n: usize) {
     }
 }
 
+fn ensure_square(matrix: &mut Array2<Real>, n: usize) {
+    if matrix.dim() != (n, n) {
+        *matrix = Array2::zeros((n, n));
+    }
+}
+
 fn multiply_z_block_by_q_in_place(
     z: &mut Array2<Real>,
     n: usize,
     start_col: usize,
     m: usize,
     q: &Array2<Real>,
+    source_row: &mut Vec<Real>,
+    output_row: &mut Vec<Real>,
 ) {
-    let mut source_row = vec![ZERO; m];
-    let mut output_row = vec![ZERO; m];
+    source_row.resize(m, ZERO);
+    output_row.resize(m, ZERO);
     for row in 0..n {
         for col in 0..m {
             source_row[col] = z[[row, start_col + col]];

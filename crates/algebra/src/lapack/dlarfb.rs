@@ -3,9 +3,9 @@
 //! Translated from LAPACK's `dlarfb.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::{s, Array2};
 
-use super::dgemm::dgemm;
+use super::dgemm::dgemm_view;
 use super::dtrmm::dtrmm;
 use super::support::{lsame, xerbla};
 
@@ -105,18 +105,35 @@ fn dlarfb_column_forward_left(
     dtrmm('R', 'L', 'N', 'U', n, k, ONE, &v1, work)?;
 
     if m > k {
-        let c2 = copy_rect(c, k, 0, m - k, n)?;
-        let v2 = copy_rect(v, k, 0, m - k, k)?;
-        dgemm('T', 'N', n, k, m - k, ONE, &c2, &v2, ONE, work)?;
+        dgemm_view(
+            'T',
+            'N',
+            n,
+            k,
+            m - k,
+            ONE,
+            c.slice(s![k..m, 0..n]),
+            v.slice(s![k..m, 0..k]),
+            ONE,
+            work.view_mut(),
+        )?;
     }
 
     dtrmm('R', 'U', transt, 'N', n, k, ONE, t, work)?;
 
     if m > k {
-        let v2 = copy_rect(v, k, 0, m - k, k)?;
-        let mut c2 = copy_rect(c, k, 0, m - k, n)?;
-        dgemm('N', 'T', m - k, n, k, NEG_ONE, &v2, work, ONE, &mut c2)?;
-        write_rect(c, k, 0, &c2)?;
+        dgemm_view(
+            'N',
+            'T',
+            m - k,
+            n,
+            k,
+            NEG_ONE,
+            v.slice(s![k..m, 0..k]),
+            work.view(),
+            ONE,
+            c.slice_mut(s![k..m, 0..n]),
+        )?;
     }
 
     dtrmm('R', 'L', 'T', 'U', n, k, ONE, &v1, work)?;
@@ -149,18 +166,35 @@ fn dlarfb_column_forward_right(
     dtrmm('R', 'L', 'N', 'U', m, k, ONE, &v1, work)?;
 
     if n > k {
-        let c2 = copy_rect(c, 0, k, m, n - k)?;
-        let v2 = copy_rect(v, k, 0, n - k, k)?;
-        dgemm('N', 'N', m, k, n - k, ONE, &c2, &v2, ONE, work)?;
+        dgemm_view(
+            'N',
+            'N',
+            m,
+            k,
+            n - k,
+            ONE,
+            c.slice(s![0..m, k..n]),
+            v.slice(s![k..n, 0..k]),
+            ONE,
+            work.view_mut(),
+        )?;
     }
 
     dtrmm('R', 'U', trans, 'N', m, k, ONE, t, work)?;
 
     if n > k {
-        let v2 = copy_rect(v, k, 0, n - k, k)?;
-        let mut c2 = copy_rect(c, 0, k, m, n - k)?;
-        dgemm('N', 'T', m, n - k, k, NEG_ONE, work, &v2, ONE, &mut c2)?;
-        write_rect(c, 0, k, &c2)?;
+        dgemm_view(
+            'N',
+            'T',
+            m,
+            n - k,
+            k,
+            NEG_ONE,
+            work.view(),
+            v.slice(s![k..n, 0..k]),
+            ONE,
+            c.slice_mut(s![0..m, k..n]),
+        )?;
     }
 
     dtrmm('R', 'L', 'T', 'U', m, k, ONE, &v1, work)?;
@@ -194,18 +228,35 @@ fn dlarfb_column_backward_left(
     dtrmm('R', 'U', 'N', 'U', n, k, ONE, &v2, work)?;
 
     if m > k {
-        let c1 = copy_rect(c, 0, 0, m - k, n)?;
-        let v1 = copy_rect(v, 0, 0, m - k, k)?;
-        dgemm('T', 'N', n, k, m - k, ONE, &c1, &v1, ONE, work)?;
+        dgemm_view(
+            'T',
+            'N',
+            n,
+            k,
+            m - k,
+            ONE,
+            c.slice(s![0..m - k, 0..n]),
+            v.slice(s![0..m - k, 0..k]),
+            ONE,
+            work.view_mut(),
+        )?;
     }
 
     dtrmm('R', 'L', transt, 'N', n, k, ONE, t, work)?;
 
     if m > k {
-        let v1 = copy_rect(v, 0, 0, m - k, k)?;
-        let mut c1 = copy_rect(c, 0, 0, m - k, n)?;
-        dgemm('N', 'T', m - k, n, k, NEG_ONE, &v1, work, ONE, &mut c1)?;
-        write_rect(c, 0, 0, &c1)?;
+        dgemm_view(
+            'N',
+            'T',
+            m - k,
+            n,
+            k,
+            NEG_ONE,
+            v.slice(s![0..m - k, 0..k]),
+            work.view(),
+            ONE,
+            c.slice_mut(s![0..m - k, 0..n]),
+        )?;
     }
 
     dtrmm('R', 'U', 'T', 'U', n, k, ONE, &v2, work)?;
@@ -238,18 +289,35 @@ fn dlarfb_column_backward_right(
     dtrmm('R', 'U', 'N', 'U', m, k, ONE, &v2, work)?;
 
     if n > k {
-        let c1 = copy_rect(c, 0, 0, m, n - k)?;
-        let v1 = copy_rect(v, 0, 0, n - k, k)?;
-        dgemm('N', 'N', m, k, n - k, ONE, &c1, &v1, ONE, work)?;
+        dgemm_view(
+            'N',
+            'N',
+            m,
+            k,
+            n - k,
+            ONE,
+            c.slice(s![0..m, 0..n - k]),
+            v.slice(s![0..n - k, 0..k]),
+            ONE,
+            work.view_mut(),
+        )?;
     }
 
     dtrmm('R', 'L', trans, 'N', m, k, ONE, t, work)?;
 
     if n > k {
-        let v1 = copy_rect(v, 0, 0, n - k, k)?;
-        let mut c1 = copy_rect(c, 0, 0, m, n - k)?;
-        dgemm('N', 'T', m, n - k, k, NEG_ONE, work, &v1, ONE, &mut c1)?;
-        write_rect(c, 0, 0, &c1)?;
+        dgemm_view(
+            'N',
+            'T',
+            m,
+            n - k,
+            k,
+            NEG_ONE,
+            work.view(),
+            v.slice(s![0..n - k, 0..k]),
+            ONE,
+            c.slice_mut(s![0..m, 0..n - k]),
+        )?;
     }
 
     dtrmm('R', 'U', 'T', 'U', m, k, ONE, &v2, work)?;
@@ -281,26 +349,6 @@ fn copy_rect(
         }
     }
     Ok(out)
-}
-
-fn write_rect(
-    a: &mut Array2<Real>,
-    row_offset: usize,
-    col_offset: usize,
-    values: &Array2<Real>,
-) -> Result<()> {
-    if a.nrows() < row_offset + values.nrows() || a.ncols() < col_offset + values.ncols() {
-        return Err(Error::InvalidInput(
-            "DLARFB: cannot write rectangular submatrix".to_string(),
-        ));
-    }
-
-    for row in 0..values.nrows() {
-        for col in 0..values.ncols() {
-            a[[row_offset + row, col_offset + col]] = values[[row, col]];
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

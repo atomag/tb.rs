@@ -6,7 +6,7 @@
 //! - `C := alpha*op(A)*op(B) + beta*C`, where op(X)=X or X**T.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::{Array2, ArrayView2, ArrayViewMut2};
 
 use super::support::{lsame, xerbla};
 
@@ -25,6 +25,33 @@ pub(crate) fn dgemm(
     b: &Array2<Real>,
     beta: Real,
     c: &mut Array2<Real>,
+) -> Result<()> {
+    dgemm_view(
+        transa,
+        transb,
+        m,
+        n,
+        k,
+        alpha,
+        a.view(),
+        b.view(),
+        beta,
+        c.view_mut(),
+    )
+}
+
+#[allow(clippy::many_single_char_names)]
+pub(crate) fn dgemm_view(
+    transa: char,
+    transb: char,
+    m: usize,
+    n: usize,
+    k: usize,
+    alpha: Real,
+    a: ArrayView2<'_, Real>,
+    b: ArrayView2<'_, Real>,
+    beta: Real,
+    mut c: ArrayViewMut2<'_, Real>,
 ) -> Result<()> {
     let (lda, ncols_a) = a.dim();
     let (ldb, ncols_b) = b.dim();
@@ -279,6 +306,44 @@ mod tests {
         assert_eq!(c[[0, 1]], 22.0);
         assert_eq!(c[[1, 0]], 43.0);
         assert_eq!(c[[1, 1]], 50.0);
+    }
+
+    #[test]
+    fn test_dgemm_view_writes_strided_submatrix() {
+        let a = array![
+            [99.0, 99.0, 99.0, 99.0],
+            [99.0, 1.0, 2.0, 99.0],
+            [99.0, 3.0, 4.0, 99.0],
+            [99.0, 99.0, 99.0, 99.0],
+        ];
+        let b = array![
+            [99.0, 99.0, 99.0, 99.0],
+            [99.0, 5.0, 6.0, 99.0],
+            [99.0, 7.0, 8.0, 99.0],
+            [99.0, 99.0, 99.0, 99.0],
+        ];
+        let mut c = Array2::<Real>::from_elem((4, 4), -1.0);
+
+        dgemm_view(
+            'N',
+            'N',
+            2,
+            2,
+            2,
+            1.0,
+            a.slice(ndarray::s![1..3, 1..3]),
+            b.slice(ndarray::s![1..3, 1..3]),
+            0.0,
+            c.slice_mut(ndarray::s![1..3, 1..3]),
+        )
+        .unwrap();
+
+        assert_eq!(c[[1, 1]], 19.0);
+        assert_eq!(c[[1, 2]], 22.0);
+        assert_eq!(c[[2, 1]], 43.0);
+        assert_eq!(c[[2, 2]], 50.0);
+        assert_eq!(c[[0, 0]], -1.0);
+        assert_eq!(c[[3, 3]], -1.0);
     }
 
     #[test]

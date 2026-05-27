@@ -10,6 +10,22 @@ use super::dsytd2::dsytd2;
 use super::ilaenv::ilaenv;
 use super::support::{lsame, xerbla};
 
+const ZERO: Real = 0.0;
+
+pub(crate) struct DsytrdScratch {
+    work: Array2<Real>,
+    sub_a: Array2<Real>,
+}
+
+impl DsytrdScratch {
+    pub(crate) fn new() -> Self {
+        Self {
+            work: Array2::zeros((0, 0)),
+            sub_a: Array2::zeros((0, 0)),
+        }
+    }
+}
+
 /// Reduce a real symmetric matrix to real symmetric tridiagonal form.
 pub(crate) fn dsytrd(
     uplo: char,
@@ -17,6 +33,19 @@ pub(crate) fn dsytrd(
     d: &mut [Real],
     e: &mut [Real],
     tau: &mut [Real],
+) -> Result<()> {
+    let mut scratch = DsytrdScratch::new();
+    dsytrd_with_scratch(uplo, a, d, e, tau, &mut scratch)
+}
+
+/// Reduce a real symmetric matrix to real symmetric tridiagonal form.
+pub(crate) fn dsytrd_with_scratch(
+    uplo: char,
+    a: &mut Array2<Real>,
+    d: &mut [Real],
+    e: &mut [Real],
+    tau: &mut [Real],
+    scratch: &mut DsytrdScratch,
 ) -> Result<()> {
     let n = a.nrows();
     if a.ncols() != n {
@@ -83,12 +112,13 @@ pub(crate) fn dsytrd(
                 }
 
                 let n_panel = i + nb;
-                let mut work = Array2::zeros((n_panel, nb));
-                dlatrd(uplo, n_panel, nb, a, e, tau, &mut work)?;
+                ensure_matrix(&mut scratch.work, n_panel, nb);
+                scratch.work.fill(ZERO);
+                dlatrd(uplo, n_panel, nb, a, e, tau, &mut scratch.work)?;
 
                 let update_n = i;
                 if update_n > 0 {
-                    syr2k_update_from_panel(a, &work, 'U', 0, 0, i, 0, 0, update_n, nb)?;
+                    syr2k_update_from_panel(a, &scratch.work, 'U', 0, 0, i, 0, 0, update_n, nb)?;
                 }
 
                 for j in i..(i + nb) {
@@ -103,7 +133,7 @@ pub(crate) fn dsytrd(
             }
         }
 
-        reduce_unblocked_submatrix(uplo, 0, kk, a, &mut d[..kk], e, tau)?;
+        reduce_unblocked_submatrix(uplo, 0, kk, a, &mut d[..kk], e, tau, scratch)?;
         return Ok(());
     }
 
@@ -111,22 +141,35 @@ pub(crate) fn dsytrd(
     if nb > 1 {
         while i < n - nx {
             let n_panel = n - i;
-            let mut sub_a = copy_square_submatrix(a, i, n_panel)?;
-            let mut work = Array2::zeros((n_panel, nb));
+            ensure_matrix(&mut scratch.sub_a, n_panel, n_panel);
+            copy_square_submatrix_into(a, i, n_panel, &mut scratch.sub_a)?;
+            ensure_matrix(&mut scratch.work, n_panel, nb);
+            scratch.work.fill(ZERO);
             dlatrd(
                 uplo,
                 n_panel,
                 nb,
-                &mut sub_a,
+                &mut scratch.sub_a,
                 &mut e[i..],
                 &mut tau[i..],
-                &mut work,
+                &mut scratch.work,
             )?;
-            write_square_submatrix(a, i, &sub_a)?;
+            write_square_submatrix(a, i, &scratch.sub_a)?;
 
             let update_n = n_panel - nb;
             if update_n > 0 {
-                syr2k_update_from_panel(a, &work, 'L', i + nb, i + nb, i, nb, 0, update_n, nb)?;
+                syr2k_update_from_panel(
+                    a,
+                    &scratch.work,
+                    'L',
+                    i + nb,
+                    i + nb,
+                    i,
+                    nb,
+                    0,
+                    update_n,
+                    nb,
+                )?;
             }
 
             for j in i..(i + nb) {
@@ -138,7 +181,16 @@ pub(crate) fn dsytrd(
         }
     }
 
-    reduce_unblocked_submatrix(uplo, i, n - i, a, &mut d[i..], &mut e[i..], &mut tau[i..])
+    reduce_unblocked_submatrix(
+        uplo,
+        i,
+        n - i,
+        a,
+        &mut d[i..],
+        &mut e[i..],
+        &mut tau[i..],
+        scratch,
+    )
 }
 
 fn reduce_unblocked_submatrix(
@@ -149,10 +201,21 @@ fn reduce_unblocked_submatrix(
     d: &mut [Real],
     e: &mut [Real],
     tau: &mut [Real],
+    scratch: &mut DsytrdScratch,
 ) -> Result<()> {
-    let mut sub_a = copy_square_submatrix(a, offset, n)?;
-    dsytd2(uplo, &mut sub_a, d, e, tau)?;
-    write_square_submatrix(a, offset, &sub_a)
+    if offset == 0 && n == a.nrows() {
+        return dsytd2(uplo, a, d, e, tau);
+    }
+    ensure_matrix(&mut scratch.sub_a, n, n);
+    copy_square_submatrix_into(a, offset, n, &mut scratch.sub_a)?;
+    dsytd2(uplo, &mut scratch.sub_a, d, e, tau)?;
+    write_square_submatrix(a, offset, &scratch.sub_a)
+}
+
+fn ensure_matrix(matrix: &mut Array2<Real>, rows: usize, cols: usize) {
+    if matrix.dim() != (rows, cols) {
+        *matrix = Array2::zeros((rows, cols));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -217,20 +280,29 @@ fn syr2k_update_from_panel(
     Ok(())
 }
 
-fn copy_square_submatrix(a: &Array2<Real>, offset: usize, n: usize) -> Result<Array2<Real>> {
+fn copy_square_submatrix_into(
+    a: &Array2<Real>,
+    offset: usize,
+    n: usize,
+    out: &mut Array2<Real>,
+) -> Result<()> {
     if a.nrows() < offset + n || a.ncols() < offset + n {
         return Err(Error::InvalidInput(
             "DSYTRD: cannot extract square submatrix".to_string(),
         ));
     }
+    if out.nrows() < n || out.ncols() < n {
+        return Err(Error::InvalidInput(
+            "DSYTRD: scratch submatrix is too small".to_string(),
+        ));
+    }
 
-    let mut out = Array2::zeros((n, n));
     for row in 0..n {
         for col in 0..n {
             out[[row, col]] = a[[offset + row, offset + col]];
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 fn write_square_submatrix(a: &mut Array2<Real>, offset: usize, sub_a: &Array2<Real>) -> Result<()> {

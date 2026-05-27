@@ -7,6 +7,7 @@ use ndarray::{s, Array1, Array2};
 
 use super::{
     cholesky_lower_in_place, cholesky_upper_in_place, copy_symmetric_from_upper_into,
+    dsyevd::DsyevdScratch,
     dsygst::{
         dsygst_itype1_lower_in_place, dsygst_itype1_upper_in_place, dsygst_itype2_3_lower_in_place,
         dsygst_itype2_3_upper_in_place,
@@ -128,6 +129,8 @@ pub(crate) struct SygvdSolver {
     bmat: Array2<Real>,
     bmat_diag_inv: Vec<Real>,
     trsm_scratch: TrsmBlockedScratch,
+    dsyevd_scratch: DsyevdScratch,
+    eigenvalues_work: Vec<Real>,
     overlap_prepared: bool,
 }
 
@@ -144,6 +147,8 @@ impl SygvdSolver {
             bmat: Array2::zeros((0, 0)),
             bmat_diag_inv: Vec::new(),
             trsm_scratch: TrsmBlockedScratch::new(),
+            dsyevd_scratch: DsyevdScratch::new(),
+            eigenvalues_work: Vec::new(),
             overlap_prepared: false,
         };
         solver.ensure_capacity(n);
@@ -198,11 +203,13 @@ impl SygvdSolver {
         self.ensure_capacity(n);
 
         self.prepare_overlap(overlap)?;
-        let (hmat_slot, bmat, bmat_diag_inv, trsm_scratch) = (
+        let (hmat_slot, bmat, bmat_diag_inv, trsm_scratch, dsyevd_scratch, eigenvalues_work) = (
             &mut self.hmat,
             &self.bmat,
             &self.bmat_diag_inv,
             &mut self.trsm_scratch,
+            &mut self.dsyevd_scratch,
+            &mut self.eigenvalues_work,
         );
         if hmat_slot.as_ref().map(Array2::dim) != Some((n, n)) {
             *hmat_slot = Some(Array2::zeros((n, n)));
@@ -217,6 +224,8 @@ impl SygvdSolver {
             bmat,
             bmat_diag_inv,
             trsm_scratch,
+            dsyevd_scratch,
+            eigenvalues_work,
             eigenvalues_out,
             eigenvectors_out,
         )
@@ -250,12 +259,16 @@ impl SygvdSolver {
         let bmat = &self.bmat;
         let bmat_diag_inv = &self.bmat_diag_inv;
         let trsm_scratch = &mut self.trsm_scratch;
+        let dsyevd_scratch = &mut self.dsyevd_scratch;
+        let eigenvalues_work = &mut self.eigenvalues_work;
         Self::write_solution_from_hamiltonian(
             hamiltonian,
             n,
             bmat,
             bmat_diag_inv,
             trsm_scratch,
+            dsyevd_scratch,
+            eigenvalues_work,
             eigenvalues_out,
             eigenvectors_out,
         )
@@ -288,12 +301,16 @@ impl SygvdSolver {
         let bmat = &self.bmat;
         let bmat_diag_inv = &self.bmat_diag_inv;
         let trsm_scratch = &mut self.trsm_scratch;
+        let dsyevd_scratch = &mut self.dsyevd_scratch;
+        let eigenvalues_work = &mut self.eigenvalues_work;
         Self::write_values_into_hamiltonian(
             hamiltonian,
             n,
             bmat,
             bmat_diag_inv,
             trsm_scratch,
+            dsyevd_scratch,
+            eigenvalues_work,
             eigenvalues_out,
         )
     }
@@ -306,6 +323,9 @@ impl SygvdSolver {
         }
         if self.bmat_diag_inv.len() != n {
             self.bmat_diag_inv.resize(n, 0.0);
+        }
+        if self.eigenvalues_work.len() != n {
+            self.eigenvalues_work.resize(n, 0.0);
         }
         if self.hmat.as_ref().map(Array2::dim) != Some((n, n)) {
             self.hmat = None;
@@ -321,12 +341,20 @@ impl SygvdSolver {
         bmat: &Array2<Real>,
         bmat_diag_inv: &[Real],
         trsm_scratch: &mut TrsmBlockedScratch,
+        dsyevd_scratch: &mut DsyevdScratch,
+        eigenvalues_work: &mut Vec<Real>,
         eigenvalues_out: &mut Array1<Real>,
         eigenvectors_out: &mut Array2<Real>,
     ) -> Result<()> {
         let handoff_started = Instant::now();
-        let solved =
-            Self::solve_hamiltonian_in_place(hamiltonian, bmat, bmat_diag_inv, trsm_scratch)?;
+        let solved = Self::solve_hamiltonian_in_place(
+            hamiltonian,
+            bmat,
+            bmat_diag_inv,
+            trsm_scratch,
+            dsyevd_scratch,
+            eigenvalues_work,
+        )?;
         let SolveResult { m, eigenvalues } = solved;
 
         if eigenvalues.iter().any(|value| !value.is_finite())
@@ -375,11 +403,19 @@ impl SygvdSolver {
         bmat: &Array2<Real>,
         bmat_diag_inv: &[Real],
         trsm_scratch: &mut TrsmBlockedScratch,
+        dsyevd_scratch: &mut DsyevdScratch,
+        eigenvalues_work: &mut Vec<Real>,
         eigenvalues_out: &mut Array1<Real>,
     ) -> Result<()> {
         let handoff_started = Instant::now();
-        let solved =
-            Self::solve_hamiltonian_in_place(hamiltonian, bmat, bmat_diag_inv, trsm_scratch)?;
+        let solved = Self::solve_hamiltonian_in_place(
+            hamiltonian,
+            bmat,
+            bmat_diag_inv,
+            trsm_scratch,
+            dsyevd_scratch,
+            eigenvalues_work,
+        )?;
         let SolveResult { m, eigenvalues } = solved;
 
         if eigenvalues.iter().any(|value| !value.is_finite())
@@ -422,6 +458,8 @@ impl SygvdSolver {
         bmat: &Array2<Real>,
         bmat_diag_inv: &[Real],
         trsm_scratch: &mut TrsmBlockedScratch,
+        dsyevd_scratch: &mut DsyevdScratch,
+        eigenvalues_work: &mut Vec<Real>,
     ) -> Result<SolveResult> {
         let debug_timing = std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok();
         let reduce_started = Instant::now();
@@ -431,9 +469,15 @@ impl SygvdSolver {
         let solve_started = Instant::now();
         #[cfg(test)]
         record_sygvd_standard_stage(SygvdStandardStage::Dsyevd);
-        let mut eigenvalues_work = vec![0.0; hamiltonian.nrows()];
-        super::dsyevd::dsyevd('V', 'U', hamiltonian, &mut eigenvalues_work)?;
-        let eigenvalues = Array1::from_vec(eigenvalues_work);
+        eigenvalues_work.resize(hamiltonian.nrows(), 0.0);
+        super::dsyevd::dsyevd_with_scratch(
+            'V',
+            'U',
+            hamiltonian,
+            eigenvalues_work,
+            dsyevd_scratch,
+        )?;
+        let eigenvalues = Array1::from_vec(eigenvalues_work.clone());
         let solved = SolveResult {
             m: eigenvalues.len(),
             eigenvalues,

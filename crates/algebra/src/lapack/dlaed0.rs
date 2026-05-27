@@ -8,7 +8,7 @@
 use crate::{Error, Real, Result};
 use ndarray::{s, Array2};
 
-use super::dgemm::dgemm;
+use super::dgemm::dgemm_view;
 use super::dlaed1::dlaed1;
 use super::dlaed7::dlaed7;
 use super::dsteqr::dsteqr;
@@ -17,6 +17,30 @@ use super::support::xerbla;
 
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
+
+pub(crate) struct Dlaed0Scratch {
+    dest_of_source: Vec<usize>,
+    visited: Vec<bool>,
+    column: Vec<Real>,
+    d_sub: Vec<Real>,
+    indxq_sub: Vec<usize>,
+    q_sub: Array2<Real>,
+    leaf_q: Array2<Real>,
+}
+
+impl Dlaed0Scratch {
+    pub(crate) fn new() -> Self {
+        Self {
+            dest_of_source: Vec::new(),
+            visited: Vec::new(),
+            column: Vec::new(),
+            d_sub: Vec::new(),
+            indxq_sub: Vec::new(),
+            q_sub: Array2::zeros((0, 0)),
+            leaf_q: Array2::zeros((0, 0)),
+        }
+    }
+}
 
 #[allow(dead_code)]
 pub(crate) fn dlaed0(
@@ -27,6 +51,21 @@ pub(crate) fn dlaed0(
     e: &mut [Real],
     q: &mut Array2<Real>,
     qstore: &mut Array2<Real>,
+) -> Result<()> {
+    let mut scratch = Dlaed0Scratch::new();
+    dlaed0_with_scratch(icompq, qsiz, n, d, e, q, qstore, &mut scratch)
+}
+
+#[allow(dead_code)]
+pub(crate) fn dlaed0_with_scratch(
+    icompq: i32,
+    qsiz: usize,
+    n: usize,
+    d: &mut [Real],
+    e: &mut [Real],
+    q: &mut Array2<Real>,
+    qstore: &mut Array2<Real>,
+    scratch: &mut Dlaed0Scratch,
 ) -> Result<()> {
     let mut info = 0;
     if !(0..=2).contains(&icompq) {
@@ -161,7 +200,7 @@ pub(crate) fn dlaed0(
             } else {
                 (iwork[i - 1], iwork[i] - iwork[i - 1])
             };
-            solve_leaf_submatrix(submat, matsiz, d, e, q)?;
+            solve_leaf_submatrix(submat, matsiz, d, e, q, scratch)?;
             for k in 0..matsiz {
                 indxq[submat + k] = k;
             }
@@ -177,22 +216,32 @@ pub(crate) fn dlaed0(
 
             // DSTEQR into flat storage at qptr[curr].
             let off = qptr[curr];
-            solve_leaf_into_flat(submat, matsiz, d, e, &mut qstore_flat[off..], matsiz)?;
+            solve_leaf_into_flat(
+                submat,
+                matsiz,
+                d,
+                e,
+                &mut qstore_flat[off..],
+                matsiz,
+                scratch,
+            )?;
 
             if icompq == 1 {
                 // DGEMM: QSTORE(:, SUBMAT:SUBMAT+MATSIZ-1) =
                 //        Q(:, SUBMAT:SUBMAT+MATSIZ-1) * eigenblock
                 let eig_block = array2_from_flat_col_major(&qstore_flat[off..], matsiz, matsiz);
-                let q_sub = q.slice(s![..qsiz, submat..submat + matsiz]).to_owned();
-                let mut c = Array2::<Real>::zeros((qsiz, matsiz));
-                dgemm(
-                    'N', 'N', qsiz, matsiz, matsiz, ONE, &q_sub, &eig_block, ZERO, &mut c,
+                dgemm_view(
+                    'N',
+                    'N',
+                    qsiz,
+                    matsiz,
+                    matsiz,
+                    ONE,
+                    q.slice(s![..qsiz, submat..submat + matsiz]),
+                    eig_block.view(),
+                    ZERO,
+                    qstore.slice_mut(s![..qsiz, submat..submat + matsiz]),
                 )?;
-                for jj in 0..matsiz {
-                    for ii in 0..qsiz {
-                        qstore[[ii, submat + jj]] = c[[ii, jj]];
-                    }
-                }
             }
 
             qptr[curr + 1] = qptr[curr] + matsiz * matsiz;
@@ -219,7 +268,7 @@ pub(crate) fn dlaed0(
             };
 
             if icompq == 2 {
-                merge_submatrix_dlaed1(submat, matsiz, msd2, d, e, q, &mut indxq)?;
+                merge_submatrix_dlaed1(submat, matsiz, msd2, d, e, q, &mut indxq, scratch)?;
             } else {
                 let curprb = i / 2;
 
@@ -281,7 +330,7 @@ pub(crate) fn dlaed0(
         }
         d[..n].copy_from_slice(&work);
     } else if icompq == 2 {
-        apply_index_permutation(n, d, q, &indxq);
+        apply_index_permutation(n, d, q, &indxq, scratch);
     } else {
         // ICOMPQ=0: permute D only.
         let d_old = d[..n].to_vec();
@@ -303,16 +352,18 @@ fn solve_leaf_submatrix(
     d: &mut [Real],
     e: &mut [Real],
     q: &mut Array2<Real>,
+    scratch: &mut Dlaed0Scratch,
 ) -> Result<()> {
-    let mut q_sub = Array2::<Real>::zeros((matsiz, matsiz));
+    ensure_square(&mut scratch.leaf_q, matsiz);
+    scratch.leaf_q.fill(ZERO);
     dsteqr(
         'I',
         &mut d[submat..submat + matsiz],
         &mut e[submat..submat + matsiz.saturating_sub(1)],
-        &mut q_sub,
+        &mut scratch.leaf_q,
     )?;
     q.slice_mut(s![submat..submat + matsiz, submat..submat + matsiz])
-        .assign(&q_sub);
+        .assign(&scratch.leaf_q);
     Ok(())
 }
 
@@ -327,14 +378,16 @@ fn solve_leaf_into_flat(
     e: &mut [Real],
     flat: &mut [Real],
     ld: usize,
+    scratch: &mut Dlaed0Scratch,
 ) -> Result<()> {
     let d_sub = &mut d[submat..submat + matsiz];
     let e_sub = &mut e[submat..submat + matsiz.saturating_sub(1)];
-    let mut q_sub = Array2::<Real>::zeros((matsiz, matsiz));
-    dsteqr('I', d_sub, e_sub, &mut q_sub)?;
+    ensure_square(&mut scratch.leaf_q, matsiz);
+    scratch.leaf_q.fill(ZERO);
+    dsteqr('I', d_sub, e_sub, &mut scratch.leaf_q)?;
     for j in 0..matsiz {
         for i in 0..matsiz {
-            flat[i + j * ld] = q_sub[[i, j]];
+            flat[i + j * ld] = scratch.leaf_q[[i, j]];
         }
     }
     Ok(())
@@ -352,18 +405,34 @@ fn merge_submatrix_dlaed1(
     e: &mut [Real],
     q: &mut Array2<Real>,
     indxq: &mut [usize],
+    scratch: &mut Dlaed0Scratch,
 ) -> Result<()> {
     let end = submat + matsiz;
-    let mut d_sub = d[submat..end].to_vec();
-    let mut q_sub = q.slice(s![submat..end, submat..end]).to_owned();
-    let mut indxq_sub = indxq[submat..end].to_vec();
+    scratch.d_sub.resize(matsiz, ZERO);
+    scratch.d_sub.copy_from_slice(&d[submat..end]);
+    ensure_square(&mut scratch.q_sub, matsiz);
+    for row in 0..matsiz {
+        for col in 0..matsiz {
+            scratch.q_sub[[row, col]] = q[[submat + row, submat + col]];
+        }
+    }
+    scratch.indxq_sub.resize(matsiz, 0);
+    scratch.indxq_sub.copy_from_slice(&indxq[submat..end]);
     let rho = e[submat + msd2 - 1];
 
-    dlaed1(matsiz, &mut d_sub, &mut q_sub, &mut indxq_sub, rho, msd2)?;
+    dlaed1(
+        matsiz,
+        &mut scratch.d_sub,
+        &mut scratch.q_sub,
+        &mut scratch.indxq_sub,
+        rho,
+        msd2,
+    )?;
 
-    d[submat..end].copy_from_slice(&d_sub);
-    q.slice_mut(s![submat..end, submat..end]).assign(&q_sub);
-    indxq[submat..end].copy_from_slice(&indxq_sub);
+    d[submat..end].copy_from_slice(&scratch.d_sub);
+    q.slice_mut(s![submat..end, submat..end])
+        .assign(&scratch.q_sub);
+    indxq[submat..end].copy_from_slice(&scratch.indxq_sub);
     Ok(())
 }
 
@@ -371,38 +440,51 @@ fn merge_submatrix_dlaed1(
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn apply_index_permutation(n: usize, d: &mut [Real], q: &mut Array2<Real>, indxq: &[usize]) {
-    let mut dest_of_source = vec![0usize; n];
+fn ensure_square(matrix: &mut Array2<Real>, n: usize) {
+    if matrix.dim() != (n, n) {
+        *matrix = Array2::zeros((n, n));
+    }
+}
+
+fn apply_index_permutation(
+    n: usize,
+    d: &mut [Real],
+    q: &mut Array2<Real>,
+    indxq: &[usize],
+    scratch: &mut Dlaed0Scratch,
+) {
+    scratch.dest_of_source.resize(n, 0);
     for dest in 0..n {
-        dest_of_source[indxq[dest]] = dest;
+        scratch.dest_of_source[indxq[dest]] = dest;
     }
 
-    let mut visited = vec![false; n];
-    let mut column = vec![ZERO; n];
+    scratch.visited.resize(n, false);
+    scratch.visited.fill(false);
+    scratch.column.resize(n, ZERO);
     for start in 0..n {
-        if visited[start] {
+        if scratch.visited[start] {
             continue;
         }
         let mut current = start;
         let mut d_value = d[start];
         for row in 0..n {
-            column[row] = q[[row, start]];
+            scratch.column[row] = q[[row, start]];
         }
 
         loop {
-            visited[current] = true;
-            let dest = dest_of_source[current];
+            scratch.visited[current] = true;
+            let dest = scratch.dest_of_source[current];
             if dest == start {
                 d[dest] = d_value;
                 for row in 0..n {
-                    q[[row, dest]] = column[row];
+                    q[[row, dest]] = scratch.column[row];
                 }
                 break;
             }
 
             std::mem::swap(&mut d_value, &mut d[dest]);
             for row in 0..n {
-                std::mem::swap(&mut column[row], &mut q[[row, dest]]);
+                std::mem::swap(&mut scratch.column[row], &mut q[[row, dest]]);
             }
             current = dest;
         }

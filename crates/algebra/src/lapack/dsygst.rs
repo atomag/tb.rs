@@ -7,6 +7,10 @@ use super::trsm_blocked::{
 
 pub(crate) const DSYGST_BLOCK_SIZE: usize = 32;
 
+fn use_blocked(n: usize) -> bool {
+    n > 1 && DSYGST_BLOCK_SIZE > 1 && DSYGST_BLOCK_SIZE < n
+}
+
 fn validate_inputs(a: &Array2<Real>, b: &Array2<Real>, routine: &str) -> Result<()> {
     if a.nrows() != a.ncols() || b.nrows() != b.ncols() {
         return Err(Error::InvalidInput(format!(
@@ -105,6 +109,7 @@ fn dsygs2_itype1_upper_range_in_place(
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(crate) fn dsygs2_itype1_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygs2")?;
     dsygs2_itype1_upper_range_in_place(a, b, 0, a.nrows())
@@ -171,6 +176,7 @@ fn dsygs2_itype1_lower_range_in_place(
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(crate) fn dsygs2_itype1_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygs2")?;
     dsygs2_itype1_lower_range_in_place(a, b, 0, a.nrows())
@@ -224,6 +230,7 @@ fn dsygs2_itype2_3_upper_range_in_place(
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(crate) fn dsygs2_itype2_3_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygs2")?;
     dsygs2_itype2_3_upper_range_in_place(a, b, 0, a.nrows())
@@ -277,6 +284,7 @@ fn dsygs2_itype2_3_lower_range_in_place(
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(crate) fn dsygs2_itype2_3_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygs2")?;
     dsygs2_itype2_3_lower_range_in_place(a, b, 0, a.nrows())
@@ -688,14 +696,65 @@ fn trmm_left_lower_transpose_nonunit_in_place(
     }
 }
 
+fn apply_itype1_upper_trailing_update(
+    a: &mut Array2<Real>,
+    k: usize,
+    kb: usize,
+    trailing: usize,
+    b: &Array2<Real>,
+) {
+    symm_left_upper_accumulate(a, k, k, kb, k + kb, trailing, b, -0.5);
+    syr2k_upper_transpose_in_place(a, k + kb, trailing, k, kb, b, -1.0);
+    symm_left_upper_accumulate(a, k, k, kb, k + kb, trailing, b, -0.5);
+}
+
+fn apply_itype1_lower_trailing_update(
+    a: &mut Array2<Real>,
+    k: usize,
+    kb: usize,
+    trailing: usize,
+    b: &Array2<Real>,
+) {
+    symm_right_lower_accumulate(a, k, k + kb, trailing, k, kb, b, -0.5);
+    syr2k_lower_notrans_in_place(a, k + kb, trailing, k, kb, b, -1.0);
+    symm_right_lower_accumulate(a, k, k + kb, trailing, k, kb, b, -0.5);
+}
+
+fn apply_itype2_3_upper_leading_update(
+    a: &mut Array2<Real>,
+    k: usize,
+    kb: usize,
+    b: &Array2<Real>,
+) {
+    symm_right_upper_accumulate(a, k, 0, k, k, kb, b, 0.5);
+    syr2k_upper_notrans_in_place(a, 0, k, k, kb, b, 1.0);
+    symm_right_upper_accumulate(a, k, 0, k, k, kb, b, 0.5);
+}
+
+fn apply_itype2_3_lower_leading_update(
+    a: &mut Array2<Real>,
+    k: usize,
+    kb: usize,
+    b: &Array2<Real>,
+) {
+    symm_left_lower_accumulate(a, k, k, kb, 0, k, b, 0.5);
+    syr2k_lower_trans_in_place(a, 0, k, k, kb, b, 1.0);
+    symm_left_lower_accumulate(a, k, k, kb, 0, k, b, 0.5);
+}
+
 pub(crate) fn dsygst_itype1_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
 
     let n = a.nrows();
-    if n <= 1 || DSYGST_BLOCK_SIZE <= 1 || DSYGST_BLOCK_SIZE >= n {
-        return dsygs2_itype1_upper_in_place(a, b);
+    if !use_blocked(n) {
+        return dsygs2_itype1_upper_range_in_place(a, b, 0, n);
     }
 
+    dsygst_itype1_upper_blocked_checked(a, b)
+}
+
+fn dsygst_itype1_upper_blocked_checked(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    let n = a.nrows();
     let mut trsm_scratch = TrsmBlockedScratch::new();
     for k in (0..n).step_by(DSYGST_BLOCK_SIZE) {
         let kb = (n - k).min(DSYGST_BLOCK_SIZE);
@@ -715,15 +774,14 @@ pub(crate) fn dsygst_itype1_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real
             b,
             &mut trsm_scratch,
         )?;
-        symm_left_upper_accumulate(a, k, k, kb, k + kb, trailing, b, -0.5);
-        syr2k_upper_transpose_in_place(a, k + kb, trailing, k, kb, b, -1.0);
-        symm_left_upper_accumulate(a, k, k, kb, k + kb, trailing, b, -0.5);
+        apply_itype1_upper_trailing_update(a, k, kb, trailing, b);
         trsm_right_upper_nonunit_in_place(a, k, kb, k + kb, trailing, b)?;
     }
 
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(crate) fn dsygst_itype1_lower_blocked_in_place(
     a: &mut Array2<Real>,
     b: &Array2<Real>,
@@ -731,10 +789,15 @@ pub(crate) fn dsygst_itype1_lower_blocked_in_place(
     validate_inputs(a, b, "dsygst")?;
 
     let n = a.nrows();
-    if n <= 1 || DSYGST_BLOCK_SIZE <= 1 || DSYGST_BLOCK_SIZE >= n {
-        return dsygs2_itype1_lower_in_place(a, b);
+    if !use_blocked(n) {
+        return dsygs2_itype1_lower_range_in_place(a, b, 0, n);
     }
 
+    dsygst_itype1_lower_blocked_checked(a, b)
+}
+
+fn dsygst_itype1_lower_blocked_checked(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    let n = a.nrows();
     for k in (0..n).step_by(DSYGST_BLOCK_SIZE) {
         let kb = (n - k).min(DSYGST_BLOCK_SIZE);
         dsygs2_itype1_lower_range_in_place(a, b, k, kb)?;
@@ -745,15 +808,14 @@ pub(crate) fn dsygst_itype1_lower_blocked_in_place(
         }
 
         trsm_right_lower_transpose_nonunit_in_place(a, k + kb, trailing, k, kb, b)?;
-        symm_right_lower_accumulate(a, k, k + kb, trailing, k, kb, b, -0.5);
-        syr2k_lower_notrans_in_place(a, k + kb, trailing, k, kb, b, -1.0);
-        symm_right_lower_accumulate(a, k, k + kb, trailing, k, kb, b, -0.5);
+        apply_itype1_lower_trailing_update(a, k, kb, trailing, b);
         trsm_left_lower_nonunit_in_place(a, k + kb, trailing, k, kb, b)?;
     }
 
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(crate) fn dsygst_itype2_3_upper_blocked_in_place(
     a: &mut Array2<Real>,
     b: &Array2<Real>,
@@ -761,18 +823,21 @@ pub(crate) fn dsygst_itype2_3_upper_blocked_in_place(
     validate_inputs(a, b, "dsygst")?;
 
     let n = a.nrows();
-    if n <= 1 || DSYGST_BLOCK_SIZE <= 1 || DSYGST_BLOCK_SIZE >= n {
-        return dsygs2_itype2_3_upper_in_place(a, b);
+    if !use_blocked(n) {
+        return dsygs2_itype2_3_upper_range_in_place(a, b, 0, n);
     }
 
+    dsygst_itype2_3_upper_blocked_checked(a, b)
+}
+
+fn dsygst_itype2_3_upper_blocked_checked(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    let n = a.nrows();
     for k in (0..n).step_by(DSYGST_BLOCK_SIZE) {
         let kb = (n - k).min(DSYGST_BLOCK_SIZE);
 
         if k > 0 {
             trmm_left_upper_nonunit_in_place(a, 0, k, k, kb, b);
-            symm_right_upper_accumulate(a, k, 0, k, k, kb, b, 0.5);
-            syr2k_upper_notrans_in_place(a, 0, k, k, kb, b, 1.0);
-            symm_right_upper_accumulate(a, k, 0, k, k, kb, b, 0.5);
+            apply_itype2_3_upper_leading_update(a, k, kb, b);
             trmm_right_upper_transpose_nonunit_in_place(a, 0, k, k, kb, b);
         }
 
@@ -782,6 +847,7 @@ pub(crate) fn dsygst_itype2_3_upper_blocked_in_place(
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(crate) fn dsygst_itype2_3_lower_blocked_in_place(
     a: &mut Array2<Real>,
     b: &Array2<Real>,
@@ -789,18 +855,21 @@ pub(crate) fn dsygst_itype2_3_lower_blocked_in_place(
     validate_inputs(a, b, "dsygst")?;
 
     let n = a.nrows();
-    if n <= 1 || DSYGST_BLOCK_SIZE <= 1 || DSYGST_BLOCK_SIZE >= n {
-        return dsygs2_itype2_3_lower_in_place(a, b);
+    if !use_blocked(n) {
+        return dsygs2_itype2_3_lower_range_in_place(a, b, 0, n);
     }
 
+    dsygst_itype2_3_lower_blocked_checked(a, b)
+}
+
+fn dsygst_itype2_3_lower_blocked_checked(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    let n = a.nrows();
     for k in (0..n).step_by(DSYGST_BLOCK_SIZE) {
         let kb = (n - k).min(DSYGST_BLOCK_SIZE);
 
         if k > 0 {
             trmm_right_lower_nonunit_in_place(a, k, kb, 0, k, b);
-            symm_left_lower_accumulate(a, k, k, kb, 0, k, b, 0.5);
-            syr2k_lower_trans_in_place(a, 0, k, k, kb, b, 1.0);
-            symm_left_lower_accumulate(a, k, k, kb, 0, k, b, 0.5);
+            apply_itype2_3_lower_leading_update(a, k, kb, b);
             trmm_left_lower_transpose_nonunit_in_place(a, k, kb, 0, k, b);
         }
 
@@ -814,33 +883,33 @@ pub(crate) fn dsygst_itype1_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real
     validate_inputs(a, b, "dsygst")?;
 
     let n = a.nrows();
-    if n <= 1 || DSYGST_BLOCK_SIZE <= 1 || DSYGST_BLOCK_SIZE >= n {
-        return dsygs2_itype1_lower_in_place(a, b);
+    if !use_blocked(n) {
+        return dsygs2_itype1_lower_range_in_place(a, b, 0, n);
     }
 
-    dsygst_itype1_lower_blocked_in_place(a, b)
+    dsygst_itype1_lower_blocked_checked(a, b)
 }
 
 pub(crate) fn dsygst_itype2_3_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
 
     let n = a.nrows();
-    if n <= 1 || DSYGST_BLOCK_SIZE <= 1 || DSYGST_BLOCK_SIZE >= n {
-        return dsygs2_itype2_3_upper_in_place(a, b);
+    if !use_blocked(n) {
+        return dsygs2_itype2_3_upper_range_in_place(a, b, 0, n);
     }
 
-    dsygst_itype2_3_upper_blocked_in_place(a, b)
+    dsygst_itype2_3_upper_blocked_checked(a, b)
 }
 
 pub(crate) fn dsygst_itype2_3_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
 
     let n = a.nrows();
-    if n <= 1 || DSYGST_BLOCK_SIZE <= 1 || DSYGST_BLOCK_SIZE >= n {
-        return dsygs2_itype2_3_lower_in_place(a, b);
+    if !use_blocked(n) {
+        return dsygs2_itype2_3_lower_range_in_place(a, b, 0, n);
     }
 
-    dsygst_itype2_3_lower_blocked_in_place(a, b)
+    dsygst_itype2_3_lower_blocked_checked(a, b)
 }
 
 #[cfg(test)]
