@@ -5,7 +5,6 @@
 use crate::{Error, Real, Result};
 use ndarray::Array2;
 
-use super::dlacpy::dlacpy;
 use super::dlamch::{dlamch_eps, dlamch_sfmin};
 use super::dlansy::dlansy;
 use super::dlascl::{dlascl_lower, dlascl_upper};
@@ -16,6 +15,7 @@ use super::dsterf::dsterf;
 use super::dsytrd::dsytrd;
 use super::ilaenv::ilaenv;
 use super::support::{lsame, xerbla};
+use std::time::Instant;
 
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
@@ -114,16 +114,42 @@ pub(crate) fn dsyevd(jobz: char, uplo: char, a: &mut Array2<Real>, w: &mut [Real
 
     let mut e = vec![ZERO; n.saturating_sub(1)];
     let mut tau = vec![ZERO; n.saturating_sub(1)];
+    let debug_timing = std::env::var_os("TB_DEBUG_DSYEVD_TIMING").is_some();
+    let dsytrd_started = debug_timing.then(Instant::now);
     dsytrd(uplo, a, &mut w[..n], &mut e, &mut tau)?;
+    let dsytrd_ms = dsytrd_started
+        .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
+        .unwrap_or(0.0);
 
     if !wantz {
         dsterf(&mut w[..n], &mut e)?;
+        if debug_timing {
+            eprintln!("DBG_DSYEVD_TIMING n={} dsytrd_ms={:.3}", n, dsytrd_ms);
+        }
     } else {
         let mut z = Array2::<Real>::zeros((n, n));
+        let dstedc_started = debug_timing.then(Instant::now);
         dstedc('I', &mut w[..n], &mut e, &mut z)?;
+        let dstedc_ms = dstedc_started
+            .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
         let mut dormtr_work = vec![ZERO; n.max(1)];
+        let dormtr_started = debug_timing.then(Instant::now);
         dormtr('L', uplo, 'N', n, n, a, &tau, &mut z, &mut dormtr_work)?;
-        dlacpy('A', &z.view(), a)?;
+        let dormtr_ms = dormtr_started
+            .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        let handoff_started = debug_timing.then(Instant::now);
+        *a = z;
+        let handoff_ms = handoff_started
+            .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        if debug_timing {
+            eprintln!(
+                "DBG_DSYEVD_TIMING n={} dsytrd_ms={:.3} dstedc_ms={:.3} dormtr_ms={:.3} handoff_ms={:.3}",
+                n, dsytrd_ms, dstedc_ms, dormtr_ms, handoff_ms
+            );
+        }
     }
 
     if iscale == 1 {

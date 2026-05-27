@@ -86,12 +86,10 @@ pub(crate) fn dlatrd(
 
                 let mut y = read_col(a, i1 - 1, 0, m);
                 let x = read_row(w, i1 - 1, iw + 1, ncols_block);
-                let a_block = copy_submatrix(a, 0, i1, m, ncols_block);
-                dgemv('N', m, ncols_block, -ONE, &a_block, &x, 1, ONE, &mut y, 1)?;
+                dgemv_submatrix('N', m, ncols_block, -ONE, a, 0, i1, &x, ONE, &mut y)?;
 
                 let x = read_row(a, i1 - 1, i1, ncols_block);
-                let w_block = copy_submatrix(w, 0, iw + 1, m, ncols_block);
-                dgemv('N', m, ncols_block, -ONE, &w_block, &x, 1, ONE, &mut y, 1)?;
+                dgemv_submatrix('N', m, ncols_block, -ONE, w, 0, iw + 1, &x, ONE, &mut y)?;
                 write_col(a, i1 - 1, 0, &y);
             }
 
@@ -109,65 +107,51 @@ pub(crate) fn dlatrd(
                 write_col(a, i1 - 1, 0, &x_tail);
 
                 // Compute W(1:i, iw).
-                let mut w_col = read_col(w, iw, 0, k);
+                let mut w_col = vec![ZERO; k];
                 let x = read_col(a, i1 - 1, 0, k);
-                let a_block = copy_submatrix(a, 0, 0, k, k);
-                dsymv('U', k, ONE, &a_block, &x, 1, ZERO, &mut w_col, 1)?;
+                dsymv_upper_submatrix(k, ONE, a, 0, &x, ZERO, &mut w_col)?;
 
                 if i1 < n {
                     let ncols_block = n - i1;
 
-                    let mut w_lower = read_col(w, iw, i1, ncols_block);
-                    let w_block = copy_submatrix(w, 0, iw + 1, k, ncols_block);
-                    let a_row = copy_submatrix(a, 0, i1, k, ncols_block);
+                    let mut w_lower = vec![ZERO; ncols_block];
 
-                    dgemv(
+                    dgemv_submatrix(
                         'T',
                         k,
                         ncols_block,
                         ONE,
-                        &w_block,
+                        w,
+                        0,
+                        iw + 1,
                         &x,
-                        1,
                         ZERO,
                         &mut w_lower,
-                        1,
                     )?;
-                    dgemv(
+                    dgemv_submatrix(
                         'N',
                         k,
                         ncols_block,
                         -ONE,
-                        &a_row,
+                        a,
+                        0,
+                        i1,
                         &w_lower,
-                        1,
                         ONE,
                         &mut w_col,
-                        1,
                     )?;
-                    dgemv(
-                        'T',
-                        k,
-                        ncols_block,
-                        ONE,
-                        &a_row,
-                        &x,
-                        1,
-                        ZERO,
-                        &mut w_lower,
-                        1,
-                    )?;
-                    dgemv(
+                    dgemv_submatrix('T', k, ncols_block, ONE, a, 0, i1, &x, ZERO, &mut w_lower)?;
+                    dgemv_submatrix(
                         'N',
                         k,
                         ncols_block,
                         -ONE,
-                        &w_block,
+                        w,
+                        0,
+                        iw + 1,
                         &w_lower,
-                        1,
                         ONE,
                         &mut w_col,
-                        1,
                     )?;
                     write_col(w, iw, i1, &w_lower);
                 }
@@ -247,6 +231,115 @@ fn copy_submatrix(
         }
     }
     out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dgemv_submatrix(
+    trans: char,
+    m: usize,
+    n: usize,
+    alpha: Real,
+    a: &Array2<Real>,
+    row_start: usize,
+    col_start: usize,
+    x: &[Real],
+    beta: Real,
+    y: &mut [Real],
+) -> Result<()> {
+    if a.nrows() < row_start + m || a.ncols() < col_start + n {
+        return Err(Error::InvalidInput(
+            "DLATRD: submatrix DGEMV dimensions exceed source matrix".to_string(),
+        ));
+    }
+
+    if lsame(trans, 'N') {
+        if x.len() < n || y.len() < m {
+            return Err(Error::InvalidInput(
+                "DLATRD: submatrix DGEMV vector length mismatch".to_string(),
+            ));
+        }
+        if beta == ZERO {
+            y[..m].fill(ZERO);
+        } else if beta != ONE {
+            for value in &mut y[..m] {
+                *value *= beta;
+            }
+        }
+        if alpha == ZERO {
+            return Ok(());
+        }
+        for j in 0..n {
+            let temp = alpha * x[j];
+            for i in 0..m {
+                y[i] += temp * a[[row_start + i, col_start + j]];
+            }
+        }
+    } else {
+        if x.len() < m || y.len() < n {
+            return Err(Error::InvalidInput(
+                "DLATRD: submatrix DGEMV vector length mismatch".to_string(),
+            ));
+        }
+        if beta == ZERO {
+            y[..n].fill(ZERO);
+        } else if beta != ONE {
+            for value in &mut y[..n] {
+                *value *= beta;
+            }
+        }
+        if alpha == ZERO {
+            return Ok(());
+        }
+        for j in 0..n {
+            let mut temp = ZERO;
+            for i in 0..m {
+                temp += a[[row_start + i, col_start + j]] * x[i];
+            }
+            y[j] += alpha * temp;
+        }
+    }
+
+    Ok(())
+}
+
+fn dsymv_upper_submatrix(
+    n: usize,
+    alpha: Real,
+    a: &Array2<Real>,
+    offset: usize,
+    x: &[Real],
+    beta: Real,
+    y: &mut [Real],
+) -> Result<()> {
+    if a.nrows() < offset + n || a.ncols() < offset + n || x.len() < n || y.len() < n {
+        return Err(Error::InvalidInput(
+            "DLATRD: submatrix DSYMV dimensions exceed inputs".to_string(),
+        ));
+    }
+
+    if beta == ZERO {
+        y[..n].fill(ZERO);
+    } else if beta != ONE {
+        for value in &mut y[..n] {
+            *value *= beta;
+        }
+    }
+    if alpha == ZERO {
+        return Ok(());
+    }
+
+    for j in 0..n {
+        let temp1 = alpha * x[j];
+        let mut temp2 = ZERO;
+        for i in 0..j {
+            let aij = a[[offset + i, offset + j]];
+            y[i] += temp1 * aij;
+            temp2 += aij * x[i];
+        }
+        y[j] += temp1 * a[[offset + j, offset + j]] + alpha * temp2;
+    }
+
+    Ok(())
 }
 
 fn read_row(src: &Array2<Real>, row: usize, start: usize, len: usize) -> Vec<Real> {

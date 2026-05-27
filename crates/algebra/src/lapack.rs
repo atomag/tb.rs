@@ -8,6 +8,7 @@ mod ddot;
 mod dgemm;
 mod dgemv;
 mod dger;
+#[allow(dead_code)]
 mod dlacpy;
 mod dlae2;
 mod dlaed0;
@@ -44,8 +45,10 @@ mod dlassq;
 mod dlasv2;
 mod dlatrd;
 mod dnrm2;
+#[allow(dead_code)]
 mod dorm2l;
 mod dorm2r;
+#[allow(dead_code)]
 mod dormql;
 mod dormqr;
 mod dormtr;
@@ -61,6 +64,7 @@ mod dsyevr;
 mod dsygst;
 mod dsymv;
 mod dsyr2;
+#[allow(dead_code)]
 mod dsyr2k;
 mod dsytd2;
 mod dsytrd;

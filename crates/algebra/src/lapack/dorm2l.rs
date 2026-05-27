@@ -11,38 +11,6 @@ use super::support::{lsame, xerbla};
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
 
-fn copy_top_left(src: &Array2<Real>, m: usize, n: usize) -> Result<Array2<Real>> {
-    let (src_rows, src_cols) = src.dim();
-    if src_rows < m || src_cols < n {
-        return Err(Error::InvalidInput(
-            "DORM2L: cannot extract submatrix from C".to_string(),
-        ));
-    }
-    let mut out = Array2::zeros((m, n));
-    for i in 0..m {
-        for j in 0..n {
-            out[[i, j]] = src[[i, j]];
-        }
-    }
-    Ok(out)
-}
-
-fn write_top_left(dst: &mut Array2<Real>, src: &Array2<Real>) -> Result<()> {
-    let (src_rows, src_cols) = src.dim();
-    let (dst_rows, dst_cols) = dst.dim();
-    if dst_rows < src_rows || dst_cols < src_cols {
-        return Err(Error::InvalidInput(
-            "DORM2L: cannot write submatrix back to C".to_string(),
-        ));
-    }
-    for i in 0..src_rows {
-        for j in 0..src_cols {
-            dst[[i, j]] = src[[i, j]];
-        }
-    }
-    Ok(())
-}
-
 #[allow(clippy::many_single_char_names)]
 pub(crate) fn dorm2l(
     side: char,
@@ -108,6 +76,7 @@ pub(crate) fn dorm2l(
         )));
     }
 
+    let mut v = vec![ZERO; nq.max(1)];
     let forward = (left && notran) || (!left && !notran);
     if forward {
         for i in 1..=k {
@@ -115,20 +84,13 @@ pub(crate) fn dorm2l(
             let ni = if left { n } else { n - k + i };
 
             let lastv = if left { mi } else { ni };
-            let mut v = vec![ZERO; lastv.max(1)];
             for row in 0..lastv {
                 v[row] = a[[row, i - 1]];
             }
             v[lastv - 1] = ONE;
             let tau_i = tau[i - 1];
 
-            if mi == m && ni == n {
-                dlarf1l(side, mi, ni, &v, 1, tau_i, c, work)?;
-            } else {
-                let mut c_sub = copy_top_left(c, mi, ni)?;
-                dlarf1l(side, mi, ni, &v, 1, tau_i, &mut c_sub, work)?;
-                write_top_left(c, &c_sub)?;
-            }
+            dlarf1l(side, mi, ni, &v[..lastv], 1, tau_i, c, work)?;
         }
     } else {
         for i in (1..=k).rev() {
@@ -136,20 +98,13 @@ pub(crate) fn dorm2l(
             let ni = if left { n } else { n - k + i };
 
             let lastv = if left { mi } else { ni };
-            let mut v = vec![ZERO; lastv.max(1)];
             for row in 0..lastv {
                 v[row] = a[[row, i - 1]];
             }
             v[lastv - 1] = ONE;
             let tau_i = tau[i - 1];
 
-            if mi == m && ni == n {
-                dlarf1l(side, mi, ni, &v, 1, tau_i, c, work)?;
-            } else {
-                let mut c_sub = copy_top_left(c, mi, ni)?;
-                dlarf1l(side, mi, ni, &v, 1, tau_i, &mut c_sub, work)?;
-                write_top_left(c, &c_sub)?;
-            }
+            dlarf1l(side, mi, ni, &v[..lastv], 1, tau_i, c, work)?;
         }
     }
 

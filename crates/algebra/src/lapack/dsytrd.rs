@@ -6,12 +6,9 @@ use crate::{Error, Real, Result};
 use ndarray::Array2;
 
 use super::dlatrd::dlatrd;
-use super::dsyr2k::dsyr2k;
 use super::dsytd2::dsytd2;
 use super::ilaenv::ilaenv;
 use super::support::{lsame, xerbla};
-
-const ONE: Real = 1.0;
 
 /// Reduce a real symmetric matrix to real symmetric tridiagonal form.
 pub(crate) fn dsytrd(
@@ -91,11 +88,7 @@ pub(crate) fn dsytrd(
 
                 let update_n = i;
                 if update_n > 0 {
-                    let v = copy_rect(a, 0, i, update_n, nb)?;
-                    let w = copy_rect(&work, 0, 0, update_n, nb)?;
-                    let mut c = copy_square_submatrix(a, 0, update_n)?;
-                    dsyr2k(uplo, 'N', update_n, nb, -ONE, &v, &w, ONE, &mut c)?;
-                    write_square_submatrix_triangle(a, 0, &c, uplo)?;
+                    syr2k_update_from_panel(a, &work, 'U', 0, 0, i, 0, 0, update_n, nb)?;
                 }
 
                 for j in i..(i + nb) {
@@ -133,11 +126,7 @@ pub(crate) fn dsytrd(
 
             let update_n = n_panel - nb;
             if update_n > 0 {
-                let v = copy_rect(a, i + nb, i, update_n, nb)?;
-                let w = copy_rect(&work, nb, 0, update_n, nb)?;
-                let mut c = copy_square_submatrix(a, i + nb, update_n)?;
-                dsyr2k(uplo, 'N', update_n, nb, -ONE, &v, &w, ONE, &mut c)?;
-                write_square_submatrix_triangle(a, i + nb, &c, uplo)?;
+                syr2k_update_from_panel(a, &work, 'L', i + nb, i + nb, i, nb, 0, update_n, nb)?;
             }
 
             for j in i..(i + nb) {
@@ -166,26 +155,66 @@ fn reduce_unblocked_submatrix(
     write_square_submatrix(a, offset, &sub_a)
 }
 
-fn copy_rect(
-    a: &Array2<Real>,
-    row_offset: usize,
-    col_offset: usize,
-    rows: usize,
-    cols: usize,
-) -> Result<Array2<Real>> {
-    if a.nrows() < row_offset + rows || a.ncols() < col_offset + cols {
+#[allow(clippy::too_many_arguments)]
+fn syr2k_update_from_panel(
+    a: &mut Array2<Real>,
+    work: &Array2<Real>,
+    uplo: char,
+    c_offset: usize,
+    v_row_offset: usize,
+    v_col_offset: usize,
+    w_row_offset: usize,
+    w_col_offset: usize,
+    n: usize,
+    k: usize,
+) -> Result<()> {
+    if a.nrows() < c_offset + n
+        || a.ncols() < c_offset + n
+        || a.nrows() < v_row_offset + n
+        || a.ncols() < v_col_offset + k
+        || work.nrows() < w_row_offset + n
+        || work.ncols() < w_col_offset + k
+    {
         return Err(Error::InvalidInput(
-            "DSYTRD: cannot extract rectangular submatrix".to_string(),
+            "DSYTRD: panel update dimensions exceed source matrices".to_string(),
         ));
     }
 
-    let mut out = Array2::zeros((rows, cols));
-    for row in 0..rows {
-        for col in 0..cols {
-            out[[row, col]] = a[[row_offset + row, col_offset + col]];
+    if lsame(uplo, 'U') {
+        for j in 0..n {
+            for l in 0..k {
+                let v_jl = a[[v_row_offset + j, v_col_offset + l]];
+                let w_jl = work[[w_row_offset + j, w_col_offset + l]];
+                if v_jl != 0.0 || w_jl != 0.0 {
+                    let temp1 = -w_jl;
+                    let temp2 = -v_jl;
+                    for row in 0..=j {
+                        a[[c_offset + row, c_offset + j]] +=
+                            a[[v_row_offset + row, v_col_offset + l]] * temp1
+                                + work[[w_row_offset + row, w_col_offset + l]] * temp2;
+                    }
+                }
+            }
+        }
+    } else {
+        for j in 0..n {
+            for l in 0..k {
+                let v_jl = a[[v_row_offset + j, v_col_offset + l]];
+                let w_jl = work[[w_row_offset + j, w_col_offset + l]];
+                if v_jl != 0.0 || w_jl != 0.0 {
+                    let temp1 = -w_jl;
+                    let temp2 = -v_jl;
+                    for row in j..n {
+                        a[[c_offset + row, c_offset + j]] +=
+                            a[[v_row_offset + row, v_col_offset + l]] * temp1
+                                + work[[w_row_offset + row, w_col_offset + l]] * temp2;
+                    }
+                }
+            }
         }
     }
-    Ok(out)
+
+    Ok(())
 }
 
 fn copy_square_submatrix(a: &Array2<Real>, offset: usize, n: usize) -> Result<Array2<Real>> {
@@ -215,35 +244,6 @@ fn write_square_submatrix(a: &mut Array2<Real>, offset: usize, sub_a: &Array2<Re
     for row in 0..n {
         for col in 0..n {
             a[[offset + row, offset + col]] = sub_a[[row, col]];
-        }
-    }
-    Ok(())
-}
-
-fn write_square_submatrix_triangle(
-    a: &mut Array2<Real>,
-    offset: usize,
-    sub_a: &Array2<Real>,
-    uplo: char,
-) -> Result<()> {
-    let n = sub_a.nrows();
-    if sub_a.ncols() != n || a.nrows() < offset + n || a.ncols() < offset + n {
-        return Err(Error::InvalidInput(
-            "DSYTRD: cannot write triangular submatrix".to_string(),
-        ));
-    }
-
-    if lsame(uplo, 'U') {
-        for col in 0..n {
-            for row in 0..=col {
-                a[[offset + row, offset + col]] = sub_a[[row, col]];
-            }
-        }
-    } else {
-        for col in 0..n {
-            for row in col..n {
-                a[[offset + row, offset + col]] = sub_a[[row, col]];
-            }
         }
     }
     Ok(())

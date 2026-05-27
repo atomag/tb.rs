@@ -5,7 +5,7 @@
 use crate::{Error, Real, Result};
 use ndarray::Array2;
 
-use super::dormql::dormql;
+use super::dlarf1l::dlarf1l;
 use super::dormqr::dormqr;
 use super::ilaenv::ilaenv;
 use super::support::{lsame, xerbla};
@@ -162,8 +162,7 @@ pub(crate) fn dormtr(
             ));
         }
 
-        let a_block = copy_submatrix(a, 0, 1, nq, k)?;
-        dormql(side, trans, mi, ni, k, &a_block, tau, c, work)?;
+        apply_shifted_upper_ql_reflectors(side, trans, mi, ni, k, a, tau, c, work)?;
     } else {
         if a.ncols() < nq {
             return Err(Error::InvalidInput(
@@ -201,6 +200,77 @@ pub(crate) fn dormtr(
     }
 
     Ok(())
+}
+
+#[allow(clippy::many_single_char_names)]
+fn apply_shifted_upper_ql_reflectors(
+    side: char,
+    trans: char,
+    m: usize,
+    n: usize,
+    k: usize,
+    a: &Array2<Real>,
+    tau: &[Real],
+    c: &mut Array2<Real>,
+    work: &mut [Real],
+) -> Result<()> {
+    let left = lsame(side, 'L');
+    let notran = lsame(trans, 'N');
+    let nq = if left { m } else { n };
+
+    if k == 0 || m == 0 || n == 0 {
+        return Ok(());
+    }
+    if k > nq || a.nrows() < nq.max(1) || a.ncols() < k + 1 || tau.len() < k {
+        return Err(Error::InvalidInput(
+            "DORMTR: shifted upper reflector dimensions are inconsistent".to_string(),
+        ));
+    }
+    let min_work = if left { n } else { m };
+    if work.len() < min_work {
+        return Err(Error::InvalidInput(format!(
+            "DORMTR: WORK length {} is less than required {}",
+            work.len(),
+            min_work
+        )));
+    }
+
+    let mut v = vec![0.0; nq.max(1)];
+    let forward = (left && notran) || (!left && !notran);
+    if forward {
+        for i in 1..=k {
+            apply_shifted_upper_ql_reflector(side, m, n, k, i, a, tau, c, work, &mut v)?;
+        }
+    } else {
+        for i in (1..=k).rev() {
+            apply_shifted_upper_ql_reflector(side, m, n, k, i, a, tau, c, work, &mut v)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn apply_shifted_upper_ql_reflector(
+    side: char,
+    m: usize,
+    n: usize,
+    k: usize,
+    i: usize,
+    a: &Array2<Real>,
+    tau: &[Real],
+    c: &mut Array2<Real>,
+    work: &mut [Real],
+    v: &mut [Real],
+) -> Result<()> {
+    let left = lsame(side, 'L');
+    let mi = if left { m - k + i } else { m };
+    let ni = if left { n } else { n - k + i };
+    let lastv = if left { mi } else { ni };
+    for row in 0..lastv {
+        v[row] = a[[row, i]];
+    }
+    v[lastv - 1] = 1.0;
+    dlarf1l(side, mi, ni, &v[..lastv], 1, tau[i - 1], c, work)
 }
 
 #[cfg(test)]
