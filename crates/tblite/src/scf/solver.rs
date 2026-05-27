@@ -59,19 +59,7 @@ pub fn solve_generalized_eigenvalue_with_solver(
         solver.algorithm(),
     )?;
 
-    if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
-        let ortho_err = check_orthonormality(&coeffs, overlap);
-        let residual = check_generalized_residual(hamiltonian, overlap, &coeffs, &eigs);
-        let first_eval = eigs.get(0).copied().unwrap_or(0.0);
-        eprintln!(
-            "DBG_SCF_SOLVER alg={} ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
-            solver.debug_name(),
-            ortho_err,
-            residual,
-            first_eval,
-            coeffs.nrows()
-        );
-    }
+    debug_solver_report_if_requested(solver, hamiltonian, overlap, &coeffs, &eigs);
     Ok((eigs, coeffs))
 }
 
@@ -94,19 +82,7 @@ impl GeneralizedEigenSolver {
     ) -> Result<(Array1<f64>, Array2<f64>)> {
         let (eigs, coeffs) = self.inner.solve(hamiltonian, overlap)?;
 
-        if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
-            let ortho_err = check_orthonormality(&coeffs, overlap);
-            let residual = check_generalized_residual(hamiltonian, overlap, &coeffs, &eigs);
-            let first_eval = eigs.get(0).copied().unwrap_or(0.0);
-            eprintln!(
-                "DBG_SCF_SOLVER alg={} ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
-                self.algorithm.debug_name(),
-                ortho_err,
-                residual,
-                first_eval,
-                coeffs.nrows()
-            );
-        }
+        debug_solver_report_if_requested(self.algorithm, hamiltonian, overlap, &coeffs, &eigs);
         Ok((eigs, coeffs))
     }
 
@@ -120,20 +96,13 @@ impl GeneralizedEigenSolver {
         self.inner
             .solve_into(hamiltonian, overlap, eigenvalues, eigenvectors)?;
 
-        if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
-            let ortho_err = check_orthonormality(eigenvectors, overlap);
-            let residual =
-                check_generalized_residual(hamiltonian, overlap, eigenvectors, eigenvalues);
-            let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
-            eprintln!(
-                "DBG_SCF_SOLVER alg={} ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
-                self.algorithm.debug_name(),
-                ortho_err,
-                residual,
-                first_eval,
-                eigenvectors.nrows()
-            );
-        }
+        debug_solver_report_if_requested(
+            self.algorithm,
+            hamiltonian,
+            overlap,
+            eigenvectors,
+            eigenvalues,
+        );
         Ok(())
     }
 
@@ -149,21 +118,17 @@ impl GeneralizedEigenSolver {
         eigenvalues: &mut Array1<f64>,
         eigenvectors: &mut Array2<f64>,
     ) -> Result<()> {
+        let hamiltonian_before = solver_debug_enabled().then(|| hamiltonian.clone());
         self.inner
             .solve_into_prepared_in_place(hamiltonian, eigenvalues, eigenvectors)?;
 
-        if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
-            let ortho_err = check_orthonormality(eigenvectors, overlap);
-            let residual =
-                check_generalized_residual(hamiltonian, overlap, eigenvectors, eigenvalues);
-            let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
-            eprintln!(
-                "DBG_SCF_SOLVER alg={} ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
-                self.algorithm.debug_name(),
-                ortho_err,
-                residual,
-                first_eval,
-                eigenvectors.nrows()
+        if let Some(hamiltonian_before) = hamiltonian_before.as_ref() {
+            print_solver_debug_report(
+                self.algorithm,
+                hamiltonian_before,
+                overlap,
+                eigenvectors,
+                eigenvalues,
             );
         }
         Ok(())
@@ -175,34 +140,57 @@ impl GeneralizedEigenSolver {
         overlap: &Array2<f64>,
         eigenvalues: &mut Array1<f64>,
     ) -> Result<()> {
-        let hamiltonian_before = if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
-            Some(hamiltonian.clone())
-        } else {
-            None
-        };
+        let hamiltonian_before = solver_debug_enabled().then(|| hamiltonian.clone());
         self.inner
             .solve_values_into_prepared_in_place(hamiltonian, eigenvalues)?;
 
-        if std::env::var("CTB_DEBUG_SOLVER").is_ok() {
-            let ortho_err = check_orthonormality(hamiltonian, overlap);
-            let residual = hamiltonian_before
-                .as_ref()
-                .map(|h_before| {
-                    check_generalized_residual(h_before, overlap, hamiltonian, eigenvalues)
-                })
-                .unwrap_or(0.0);
-            let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
-            eprintln!(
-                "DBG_SCF_SOLVER alg={} ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
-                self.algorithm.debug_name(),
-                ortho_err,
-                residual,
-                first_eval,
-                hamiltonian.nrows()
+        if let Some(hamiltonian_before) = hamiltonian_before.as_ref() {
+            print_solver_debug_report(
+                self.algorithm,
+                hamiltonian_before,
+                overlap,
+                hamiltonian,
+                eigenvalues,
             );
         }
         Ok(())
     }
+}
+
+fn solver_debug_enabled() -> bool {
+    std::env::var_os("TB_DEBUG_SOLVER").is_some()
+}
+
+fn debug_solver_report_if_requested(
+    algorithm: ScfEigensolver,
+    hamiltonian: &Array2<f64>,
+    overlap: &Array2<f64>,
+    coeffs: &Array2<f64>,
+    eigenvalues: &Array1<f64>,
+) {
+    if solver_debug_enabled() {
+        print_solver_debug_report(algorithm, hamiltonian, overlap, coeffs, eigenvalues);
+    }
+}
+
+fn print_solver_debug_report(
+    algorithm: ScfEigensolver,
+    hamiltonian: &Array2<f64>,
+    overlap: &Array2<f64>,
+    coeffs: &Array2<f64>,
+    eigenvalues: &Array1<f64>,
+) {
+    let ortho_err = check_orthonormality(coeffs, overlap);
+    let residual = check_generalized_residual(hamiltonian, overlap, coeffs, eigenvalues);
+    let first_eval = eigenvalues.get(0).copied().unwrap_or(0.0);
+    eprintln!(
+        "DBG_SCF_SOLVER alg={} ortho={:.12e} residual={:.12e} eval1={:.12e} n={}",
+        algorithm.debug_name(),
+        ortho_err,
+        residual,
+        first_eval,
+        coeffs.nrows()
+    );
 }
 
 /// Check orthonormality of MO coefficients
@@ -220,15 +208,14 @@ pub fn check_generalized_residual(
     eigenvalues: &Array1<f64>,
 ) -> f64 {
     let hc = hamiltonian.dot(coeffs);
-    let mut ce = coeffs.clone();
-    let ncols = ce.ncols().min(eigenvalues.len());
+    let mut sce = overlap.dot(coeffs);
+    let ncols = sce.ncols().min(eigenvalues.len());
     for col in 0..ncols {
         let eval = eigenvalues[col];
-        for row in 0..ce.nrows() {
-            ce[[row, col]] *= eval;
+        for row in 0..sce.nrows() {
+            sce[[row, col]] *= eval;
         }
     }
-    let sce = overlap.dot(&ce);
     (hc - sce).mapv(|x| x.abs()).sum()
 }
 
@@ -381,6 +368,28 @@ mod tests {
 
         let ortho = check_orthonormality(&coeffs, &s);
         assert!(ortho < 1e-10);
+    }
+
+    #[test]
+    fn test_generalized_residual_matches_explicit_scaled_coefficients() {
+        let hamiltonian = array![[1.0, 0.4, 0.1], [0.4, 2.0, 0.3], [0.1, 0.3, 1.5]];
+        let overlap = array![[1.0, 0.2, 0.0], [0.2, 1.0, 0.1], [0.0, 0.1, 1.0]];
+        let coeffs = array![[0.7, 0.1, 0.2], [0.2, 0.8, 0.3], [0.1, 0.4, 0.9]];
+        let eigenvalues = array![0.5, 1.2, 2.1];
+
+        let residual = check_generalized_residual(&hamiltonian, &overlap, &coeffs, &eigenvalues);
+
+        let mut scaled_coeffs = coeffs.clone();
+        for col in 0..scaled_coeffs.ncols() {
+            for row in 0..scaled_coeffs.nrows() {
+                scaled_coeffs[[row, col]] *= eigenvalues[col];
+            }
+        }
+        let expected = (hamiltonian.dot(&coeffs) - overlap.dot(&scaled_coeffs))
+            .mapv(f64::abs)
+            .sum();
+
+        assert!((residual - expected).abs() < 1.0e-14);
     }
 
     #[test]

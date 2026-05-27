@@ -8,7 +8,7 @@
 use crate::basis::r#type::{BasisSet, Cgto};
 use crate::ceh::ceh_data;
 use crate::ceh::diat_trafo::diat_trafo;
-use crate::integral::dipole::{dipole_cgto, Basis as DipoleBasis};
+use crate::integral::dipole::dipole_cgto;
 use crate::integral::overlap::{MSAO, SMAP};
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
@@ -631,41 +631,24 @@ pub fn get_occupation(
     let mut n0at = vec![0.0; nat];
     let mut n0sh = vec![0.0; nsh];
 
-    // Calculate reference occupations per atom and shell
+    let mol_id: Vec<usize> = structure
+        .elements
+        .iter()
+        .map(|element| {
+            let z = element.atomic_number() as usize;
+            hamiltonian.get_typ(z).unwrap_or(0)
+        })
+        .collect();
+
     for iat in 0..nat {
-        let z = structure.elements[iat].atomic_number() as usize;
-        if let Some(izp) = hamiltonian.get_typ(z) {
-            let ish_start = basis.ish_at[iat];
-            let nsh_atom = basis.nsh_at[iat];
+        let izp = mol_id[iat];
+        let ish_start = basis.ish_at[iat];
+        let nsh_atom = basis.nsh_at[iat];
 
-            // Create valence mask: mark first shell of each angular momentum as valence
-            // This follows Fortran: valence(ish) = (ang_idx(ang) == 0)
-            let mut ang_idx: [usize; 4] = [0, 0, 0, 0]; // Track first occurrence of each ang (0=s, 1=p, 2=d, 3=f)
-            let mut valence = vec![false; nsh_atom];
-
-            for ish in 0..nsh_atom {
-                // Get angular momentum for this shell from the basis CGTO
-                let cgto = basis.cgto(ish, izp);
-                let il = cgto.angular;
-                valence[ish] = ang_idx[il] == 0;
-                if valence[ish] {
-                    ang_idx[il] = ish + 1; // Store 1-based index
-                }
-            }
-
-            // Assign reference occupations only to valence shells
-            for ish in 0..nsh_atom {
-                let ref_occ = if valence[ish] {
-                    // Get angular momentum and look up reference_occ by ang, not by shell index
-                    let cgto = basis.cgto(ish, izp);
-                    let ang = cgto.angular;
-                    hamiltonian.get_reference_occ(izp, ang)
-                } else {
-                    0.0 // Core shells have zero reference occupation
-                };
-                n0at[iat] += ref_occ;
-                n0sh[ish_start + ish] = ref_occ;
-            }
+        for ish in 0..nsh_atom {
+            let ref_occ = hamiltonian.get_reference_occ(izp, ish);
+            n0at[iat] += ref_occ;
+            n0sh[ish_start + ish] = ref_occ;
         }
     }
 

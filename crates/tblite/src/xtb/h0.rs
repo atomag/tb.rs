@@ -514,7 +514,7 @@ impl HamiltonianIntegrals {
     }
 
     pub(crate) fn debug_sparse_summary_if_requested(&self, label: &str) {
-        if std::env::var_os("CTB_DEBUG_SPARSE_INTS").is_none() {
+        if std::env::var_os("TB_DEBUG_SPARSE_INTS").is_none() {
             return;
         }
 
@@ -2850,7 +2850,7 @@ struct H0ForwardTimingSummary {
 
 impl H0ForwardTimingSummary {
     fn from_env() -> Option<Self> {
-        std::env::var_os("CTB_DEBUG_H0_FORWARD_TIMING").map(|_| Self::default())
+        std::env::var_os("TB_DEBUG_H0_FORWARD_TIMING").map(|_| Self::default())
     }
 
     fn emit(&self) {
@@ -2990,7 +2990,7 @@ fn build_h0_derivative_atom_potentials(
 
 impl H0GradientTimingSummary {
     fn from_env() -> Option<Self> {
-        std::env::var_os("CTB_DEBUG_H0_TIMING").map(|_| Self::default())
+        std::env::var_os("TB_DEBUG_H0_TIMING").map(|_| Self::default())
     }
 
     fn emit(&self) {
@@ -3029,7 +3029,7 @@ fn h0_gradient_thread_count(nat: usize, total_work: usize) -> usize {
     let available = std::thread::available_parallelism()
         .map(usize::from)
         .unwrap_or(1);
-    let requested = std::env::var("CTB_H0_THREADS")
+    let requested = std::env::var("TB_H0_THREADS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&value| value > 0)

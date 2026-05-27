@@ -9,6 +9,7 @@ use crate::basis::BasisSet;
 use crate::ceh::calculator::CehCalculator;
 use crate::ceh::hamiltonian::{get_hamiltonian, get_occupation};
 use crate::error::Result;
+use crate::scf::fock::prepare_shell_potential_for_fock;
 use crate::scf::mixer::{BroydenMixer, Mixer};
 use crate::scf::potential::ScfPotentialScratch;
 use crate::scf::solver::solve_generalized_eigenvalue;
@@ -47,12 +48,11 @@ pub struct CehSpinPolarizedResult {
     pub nel_beta: Real,
 }
 
-/// Run the CEH singlepoint calculation with SCF iteration to converge charges
+/// Run the CEH singlepoint calculation.
 ///
-/// This is the main entry point for performing a CEH calculation, equivalent
-/// to the xTB singlepoint calculation but for the CEH Hamiltonian.
-/// The calculation uses a self-consistent field (SCF) iteration to converge
-/// the atomic charges until ||Δq|| < 1e-6 or max 100 iterations.
+/// CEH follows the Fortran reference as a non-iterative Hückel calculation:
+/// build an effective charge-dependent potential from the EN-weighted CN
+/// charge guess, diagonalize once, and then evaluate Mulliken charges.
 ///
 /// Reference: tblite/src/tblite/ceh/singlepoint.f90::ceh_singlepoint
 ///
@@ -68,48 +68,17 @@ pub fn ceh_singlepoint(
     structure: &Structure,
     _accuracy: Real,
 ) -> Result<CehSinglepointResult> {
-    // SCF convergence parameters
-    let max_iter = 100;
-    let conv_thresh = 1e-6;
-
-    // Step 1: Set up occupation numbers
-    // get_occupation returns (nocc, n0at, n0sh) where nocc is the total number of
-    // valence electrons (sum of reference occupations) minus the total charge
     let (nocc, n0at, n0sh) = get_occupation(structure, &calculator.basis, &calculator.h0);
-
-    // Calculate total electrons and set up spin
-    // nocc already accounts for charge, so we use it directly
     let nel_total = nocc;
     let nuhf = if structure.num_unpaired as i32 % 2 == nel_total.round() as i32 % 2 {
         structure.num_unpaired as Real
     } else {
         (nel_total.round() as i32 % 2) as Real
     };
-
-    // Get alpha/beta electron counts
     let (nel_alpha, nel_beta) = alpha_beta_occupation(nel_total, nuhf);
 
-    // Step 2: Calculate scaled self-energies using precomputed CN values
-    let mol_id: Vec<usize> = structure
-        .elements
-        .iter()
-        .map(|e| {
-            let z = e.atomic_number() as usize;
-            calculator.h0.get_typ(z).unwrap_or(0)
-        })
-        .collect();
-
-    let nshell: Vec<usize> = (0..calculator.h0.ntyp)
-        .map(|typ| {
-            // Find an atom with this type to get its shell count
-            mol_id
-                .iter()
-                .position(|&t| t == typ)
-                .map(|iat| calculator.basis.nsh_at[iat])
-                .unwrap_or(1)
-        })
-        .collect();
-
+    let mol_id = molecule_type_ids(calculator, structure);
+    let nshell = type_shell_counts(calculator, &mol_id);
     let scaled = calculator.h0.get_scaled_selfenergy(
         &mol_id,
         &calculator.basis.ish_at,
@@ -118,7 +87,6 @@ pub fn ceh_singlepoint(
         Some(calculator.cn_en.as_slice().unwrap()),
     );
 
-    // Step 3: Build Hamiltonian (this is the H0 part, doesn't change during SCF)
     let ham_result = get_hamiltonian(
         structure,
         &calculator.basis,
@@ -126,132 +94,29 @@ pub fn ceh_singlepoint(
         scaled.values.as_slice().unwrap(),
     )?;
 
-    // Step 4: Set up initial charge guess from EN-weighted CN
-    // Reference: tblite/src/tblite/ceh/singlepoint.f90 lines 183-195
     let qat_guess = calculator.h0.get_effective_qat(
         &mol_id,
         calculator.cn_en.as_slice().unwrap(),
         structure.total_charge,
         structure.natoms,
     );
-
-    // SCF loop: iterate until charges converge
-    let mut qat_current = qat_guess;
-    // Initialize shell charges from atomic charges (uniform distribution within each atom)
-    let mut qsh_current: Array1<Real> = Array1::zeros(calculator.basis.nsh);
-    for ish in 0..calculator.basis.nsh {
-        let iat = calculator.basis.sh2at[ish];
-        qsh_current[ish] = qat_current[iat] / (calculator.basis.nsh_at[iat] as Real);
-    }
     let n0sh_arr = Array1::from_vec(n0sh.clone());
 
-    // Initialize mixer with Broyden by default (matching xTB default)
-    let mixer_dim = structure.natoms;
-    let mut mixer: Box<dyn Mixer> = Box::new(BroydenMixer::new(mixer_dim, max_iter, 0.4));
-    mixer.set(&qat_current);
+    let potential = initial_ceh_potential(calculator, structure, &qat_guess)?;
+    let mut hamiltonian = ham_result.hamiltonian.clone();
+    apply_coulomb_potential_to_hamiltonian(
+        &mut hamiltonian,
+        &potential,
+        &ham_result.overlap,
+        &calculator.basis,
+    )?;
 
-    let mut eigenvalues_out = Array1::<Real>::zeros(0);
-    let mut eigenvectors_out = Array2::<Real>::zeros((0, 0));
-    let mut focc_out = Array1::<Real>::zeros(0);
-    let mut density_out = Array2::<Real>::zeros((0, 0));
-    let mut energy = 0.0;
-    let mut last_dq_max = 0.0;
-    let mut converged = false;
+    let (eigenvalues, eigenvectors) =
+        solve_generalized_eigenvalue(&hamiltonian, &ham_result.overlap)?;
+    let focc = compute_occupations(&eigenvalues, nel_total, nuhf);
+    let density = compute_density_matrix(&eigenvectors, &focc);
+    let energy = compute_energy(&eigenvalues, &focc);
 
-    for iteration in 0..max_iter {
-        // Apply mixing to get charged for this iteration
-        if iteration > 0 {
-            mixer.next()?;
-            mixer.write_into(&mut qat_current);
-            // Update shell charges from mixed atomic charges
-            for ish in 0..calculator.basis.nsh {
-                let iat = calculator.basis.sh2at[ish];
-                qsh_current[ish] = qat_current[iat] / (calculator.basis.nsh_at[iat] as Real);
-            }
-        }
-
-        // Compute Coulomb potential from current shell charges
-        let mut potential = ScfPotentialScratch::new(structure, &calculator.basis, 1);
-        potential.reset();
-
-        // Get shell-resolved potentials from the CEH Coulomb
-        // This uses shell-resolved charges and shell-resolved Coulomb matrix
-        // matching the Fortran reference implementation
-        let shell_pot = calculator.coulomb.compute_shell_resolved_potential(
-            structure,
-            &calculator.basis,
-            qsh_current.as_slice().unwrap(),
-        );
-
-        // Store shell-resolved potential in vsh
-        for ish in 0..calculator.basis.nsh {
-            potential.vsh[[ish, 0]] = shell_pot[ish];
-        }
-
-        // Propagate shell potential to atom potential (for consistency)
-        for ish in 0..calculator.basis.nsh {
-            let iat = calculator.basis.sh2at[ish];
-            potential.vat[[iat, 0]] += shell_pot[ish];
-        }
-
-        // Apply Coulomb potential to Hamiltonian
-        // H1 = H0 - 0.5 * S * (vsh_i + vsh_j)
-        let mut hamiltonian = ham_result.hamiltonian.clone();
-        apply_coulomb_potential_to_hamiltonian(
-            &mut hamiltonian,
-            &potential,
-            &ham_result.overlap,
-            &calculator.basis,
-        )?;
-
-        // Diagonalize the effective Hamiltonian
-        let (eigenvalues, eigenvectors) =
-            solve_generalized_eigenvalue(&hamiltonian, &ham_result.overlap)?;
-
-        // Compute occupations based on Aufbau principle
-        let focc = compute_occupations(&eigenvalues, nel_total, nuhf);
-
-        // Compute density matrix: P = C * f * C^T
-        let density = compute_density_matrix(&eigenvectors, &focc);
-
-        // Build 3D density [nao, nao, nspin=1] for closed-shell
-        let density_3d = Array3::from_shape_vec(
-            (density.nrows(), density.ncols(), 1),
-            density.clone().into_raw_vec_and_offset().0,
-        )?;
-
-        // Compute shell-resolved Mulliken charges
-        let qsh_cm = get_mulliken_shell_charges(
-            &calculator.basis,
-            &ham_result.overlap,
-            &density_3d,
-            &n0sh_arr,
-        );
-
-        // Convert shell charges to atomic charges
-        let qat_new = get_qat_from_qsh(&calculator.basis, &qsh_cm);
-
-        // Store the input charges before mixing
-        mixer.set(&qat_current);
-        // Record the residual (new - old charges)
-        mixer.diff(&qat_new);
-        last_dq_max = mixer.get_error();
-
-        // Store results for final output
-        eigenvalues_out = eigenvalues.clone();
-        eigenvectors_out = eigenvectors.clone();
-        focc_out = focc.clone();
-        density_out = density.clone();
-        energy = compute_energy(&eigenvalues, &focc);
-
-        if last_dq_max < conv_thresh {
-            // Converged!
-            converged = true;
-            break;
-        }
-    }
-
-    // Build final wavefunction with converged charges
     let mut wavefunction = Wavefunction::new(&calculator.basis, structure)?;
     wavefunction.nocc = nocc;
     wavefunction.nuhf = nuhf;
@@ -260,17 +125,17 @@ pub fn ceh_singlepoint(
     wavefunction.n0sh = n0sh.clone();
 
     // Set MO coefficients and energies
-    wavefunction.coeff = vec![eigenvectors_out.clone()];
-    wavefunction.emo = vec![eigenvalues_out.clone()];
-    wavefunction.focc = vec![focc_out.clone(), Array1::zeros(focc_out.len())];
+    wavefunction.coeff = vec![eigenvectors.clone()];
+    wavefunction.emo = vec![eigenvalues.clone()];
+    wavefunction.focc = vec![focc.clone(), Array1::zeros(focc.len())];
 
     // Store density
-    wavefunction.density = vec![density_out.clone()];
+    wavefunction.density = vec![density.clone()];
 
     // Build 3D density for final charge/dipole computation
     let density_3d = Array3::from_shape_vec(
-        (density_out.nrows(), density_out.ncols(), 1),
-        density_out.into_raw_vec_and_offset().0,
+        (density.nrows(), density.ncols(), 1),
+        density.into_raw_vec_and_offset().0,
     )?;
 
     // Compute shell-resolved Mulliken charges
@@ -300,6 +165,56 @@ pub fn ceh_singlepoint(
         dipole,
         wavefunction,
     })
+}
+
+fn molecule_type_ids(calculator: &CehCalculator, structure: &Structure) -> Vec<usize> {
+    structure
+        .elements
+        .iter()
+        .map(|e| {
+            let z = e.atomic_number() as usize;
+            calculator.h0.get_typ(z).unwrap_or(0)
+        })
+        .collect()
+}
+
+fn type_shell_counts(calculator: &CehCalculator, mol_id: &[usize]) -> Vec<usize> {
+    (0..calculator.h0.ntyp)
+        .map(|typ| {
+            mol_id
+                .iter()
+                .position(|&t| t == typ)
+                .map(|iat| calculator.basis.nsh_at[iat])
+                .unwrap_or(1)
+        })
+        .collect()
+}
+
+fn initial_ceh_potential(
+    calculator: &CehCalculator,
+    structure: &Structure,
+    qat_guess: &Array1<Real>,
+) -> Result<ScfPotentialScratch> {
+    let mut potential = ScfPotentialScratch::new(structure, &calculator.basis, 1);
+    potential.reset();
+
+    let charge_pot = calculator
+        .coulomb
+        .charge
+        .potential(qat_guess.as_slice().unwrap_or(&[]), &structure.positions);
+    for iat in 0..structure.natoms.min(charge_pot.len()) {
+        potential.vat[[iat, 0]] += charge_pot[iat];
+    }
+
+    let mut potential_wfn = Wavefunction::new(&calculator.basis, structure)?;
+    potential_wfn.qat = vec![qat_guess.clone()];
+    potential_wfn.qsh = vec![Array1::zeros(calculator.basis.nsh)];
+    calculator
+        .thirdorder
+        .potential(&potential_wfn, structure, &mut potential);
+
+    prepare_shell_potential_for_fock(&mut potential, &calculator.basis, structure);
+    Ok(potential)
 }
 
 /// Run spin-polarized (UHF) CEH singlepoint calculation
@@ -342,24 +257,8 @@ pub fn ceh_singlepoint_spin_polarized(
     let (nel_alpha, nel_beta) = alpha_beta_occupation(nel_total, nuhf);
 
     // Step 2: Calculate scaled self-energies using precomputed CN values
-    let mol_id: Vec<usize> = structure
-        .elements
-        .iter()
-        .map(|e| {
-            let z = e.atomic_number() as usize;
-            calculator.h0.get_typ(z).unwrap_or(0)
-        })
-        .collect();
-
-    let nshell: Vec<usize> = (0..calculator.h0.ntyp)
-        .map(|typ| {
-            mol_id
-                .iter()
-                .position(|&t| t == typ)
-                .map(|iat| calculator.basis.nsh_at[iat])
-                .unwrap_or(1)
-        })
-        .collect();
+    let mol_id = molecule_type_ids(calculator, structure);
+    let nshell = type_shell_counts(calculator, &mol_id);
 
     let scaled = calculator.h0.get_scaled_selfenergy(
         &mol_id,
@@ -408,10 +307,6 @@ pub fn ceh_singlepoint_spin_polarized(
     let mut eigenvectors_beta_out = Array2::<Real>::zeros((0, 0));
     let mut focc_beta_out = Array1::<Real>::zeros(0);
     let mut density_beta_out = Array2::<Real>::zeros((0, 0));
-
-    let mut energy = 0.0;
-    let mut last_dq_max = 0.0;
-    let mut converged = false;
 
     for iteration in 0..max_iter {
         // Apply mixing to get charged for this iteration
@@ -491,7 +386,7 @@ pub fn ceh_singlepoint_spin_polarized(
         mixer.set(&qat_current);
         // Record the residual (new - old charges)
         mixer.diff(&qat_new);
-        last_dq_max = mixer.get_error();
+        let last_dq_max = mixer.get_error();
 
         // Store results
         eigenvalues_alpha_out = eigenvalues.clone();
@@ -503,12 +398,7 @@ pub fn ceh_singlepoint_spin_polarized(
         focc_beta_out = focc_beta.clone();
         density_beta_out = density_beta.clone();
 
-        // Total energy (alpha + beta contributions)
-        energy =
-            compute_energy(&eigenvalues, &focc_alpha) + compute_energy(&eigenvalues, &focc_beta);
-
         if last_dq_max < conv_thresh {
-            converged = true;
             break;
         }
     }
@@ -709,120 +599,6 @@ fn compute_density_matrix(coeff: &Array2<Real>, focc: &Array1<Real>) -> Array2<R
     }
 
     density
-}
-
-/// Compute Mulliken shell and atomic charges
-fn compute_mulliken_charges(
-    basis: &BasisSet,
-    overlap: &Array2<Real>,
-    density: &Array2<Real>,
-    n0sh: &[Real],
-) -> (Array1<Real>, Array1<Real>) {
-    let nsh = basis.nsh;
-    let nat = basis
-        .ao2at
-        .iter()
-        .copied()
-        .max()
-        .map(|m| m + 1)
-        .unwrap_or(0);
-
-    let mut qsh = Array1::zeros(nsh);
-    let mut qat = Array1::zeros(nat);
-
-    // Compute shell populations: qsh[ish] = -sum_{mu in ish} (P * S)_{mu mu}
-    // (do NOT add n0sh here - that matches Fortran's get_mulliken_shell_charges)
-    for iao in 0..basis.nao {
-        let ish = basis.ao2sh[iao];
-        let iat = basis.ao2at[iao];
-
-        // Compute (P * S)_{iao, iao}
-        let mut ps_ii = 0.0;
-        for jao in 0..basis.nao {
-            ps_ii += density[[jao, iao]] * overlap[[jao, iao]];
-        }
-
-        qsh[ish] -= ps_ii;
-        qat[iat] -= ps_ii;
-    }
-
-    // Add reference occupation only to atomic charges (NOT shell charges)
-    // Fortran: qat = sum(qsh) + n0sh
-    // The n0sh is added once at the end, not to each shell separately
-    for ish in 0..nsh {
-        let iat = basis.sh2at[ish];
-        if ish < n0sh.len() {
-            qat[iat] += n0sh[ish];
-        }
-    }
-
-    (qsh, qat)
-}
-
-/// Compute atomic dipoles from density and dipole integrals
-fn compute_atomic_dipoles(
-    basis: &BasisSet,
-    dpint: &Array3<Real>,
-    density: &Array2<Real>,
-) -> Array2<Real> {
-    let nat = basis.ao2at.iter().copied().max().unwrap_or(0) + 1;
-    let mut dpat = Array2::zeros((3, nat));
-
-    // dpat[:, iat] = -sum_{mu, nu} P_{mu, nu} * dpint[:, nu, mu] for AOs on atom iat
-    for iao in 0..basis.nao {
-        let iat = basis.ao2at[iao];
-
-        for jao in 0..basis.nao {
-            let p_mu_nu = density[[jao, iao]];
-
-            for k in 0..3 {
-                dpat[[k, iat]] -= p_mu_nu * dpint[[k, jao, iao]];
-            }
-        }
-    }
-
-    dpat
-}
-
-/// Compute molecular dipole moment
-fn compute_molecular_dipole(
-    structure: &Structure,
-    qat: &Array1<Real>,
-    dpat: &Array2<Real>,
-) -> [Real; 3] {
-    let nat = structure.natoms;
-    let mut dipole = [0.0; 3];
-
-    // Dipole = sum_i r_i * q_i + sum_i d_i
-    for iat in 0..nat {
-        let pos = &structure.positions[iat];
-        let q = qat[iat];
-
-        dipole[0] += pos.x * q;
-        dipole[1] += pos.y * q;
-        dipole[2] += pos.z * q;
-
-        // Add atomic dipole
-        dipole[0] += dpat[[0, iat]];
-        dipole[1] += dpat[[1, iat]];
-        dipole[2] += dpat[[2, iat]];
-    }
-
-    dipole
-}
-
-/// Compute H0 energy from original Hamiltonian and density matrix
-///
-/// E_H0 = sum_{mu,nu} H0[mu,nu] * P[nu,mu] = Tr(H0 * P)
-fn compute_h0_energy(h0: &Array2<Real>, density: &Array2<Real>) -> Real {
-    let nao = h0.nrows();
-    let mut energy = 0.0;
-    for mu in 0..nao {
-        for nu in 0..nao {
-            energy += h0[[mu, nu]] * density[[nu, mu]];
-        }
-    }
-    energy
 }
 
 /// Compute total energy from orbital energies and occupations

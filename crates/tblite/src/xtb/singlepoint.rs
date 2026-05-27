@@ -152,7 +152,7 @@ pub(crate) fn xtb_singlepoint_with_runtime(
 }
 
 fn debug_exit_after_stage(stage: &str) -> bool {
-    std::env::var_os("CTB_DEBUG_EXIT_AFTER_STAGE")
+    std::env::var_os("TB_DEBUG_EXIT_AFTER_STAGE")
         .map(|value| value == stage)
         .unwrap_or(false)
 }
@@ -371,7 +371,7 @@ fn run_scf(
         coulomb_model.enable_periodic(mol, 1.0e-6)?;
     }
 
-    let mut scf_result = run_prepared_coulomb_scf(
+    let scf_result = run_prepared_coulomb_scf(
         mol,
         &xtb_calc.basis,
         &xtb_calc.h0,
@@ -384,69 +384,6 @@ fn run_scf(
         Some(&mut dispersion_cache),
         Some(&mut interaction_cache),
     );
-
-    if let Ok(first) = &scf_result {
-        if !first.status.is_fully_converged() && scf_settings.rescue.enabled {
-            let rescue = scf_settings.rescue.clone();
-            let pulay_mixer = MixerSettings::Pulay {
-                max_vectors: accuracy.max_iterations.min(16).max(1),
-                damping: accuracy
-                    .mixer_damping
-                    .unwrap_or(xtb_calc.mixer_damping)
-                    .min(0.4),
-            };
-
-            let mut hot_settings = scf_settings.clone();
-            hot_settings.rescue.enabled = false;
-            hot_settings.temperature = rescue.hot_temperature;
-            hot_settings.level_shift = rescue.level_shift;
-            hot_settings.restart_wfn = Some(first.wavefunction.clone());
-            hot_settings.mixer = pulay_mixer.clone();
-            if let Some(max_iter) = rescue.hot_max_iter {
-                hot_settings.convergence.max_iter = max_iter;
-            }
-
-            let hot_result = run_prepared_coulomb_scf(
-                mol,
-                &xtb_calc.basis,
-                &xtb_calc.h0,
-                Some(&coulomb_model),
-                xtb_calc.spin_polarization.as_ref(),
-                &mut hot_settings,
-                &mut runtime.scf,
-                Some(&xtb_calc.interactions),
-                Some(xtb_calc.dispersion.as_ref()),
-                Some(&mut dispersion_cache),
-                Some(&mut interaction_cache),
-            );
-
-            if let Ok(hot) = hot_result {
-                let mut cold_settings = scf_settings.clone();
-                cold_settings.rescue.enabled = false;
-                cold_settings.temperature = accuracy.electronic_temperature;
-                cold_settings.level_shift = None;
-                cold_settings.restart_wfn = Some(hot.wavefunction.clone());
-                cold_settings.mixer = pulay_mixer;
-
-                let cold_result = run_prepared_coulomb_scf(
-                    mol,
-                    &xtb_calc.basis,
-                    &xtb_calc.h0,
-                    Some(&coulomb_model),
-                    xtb_calc.spin_polarization.as_ref(),
-                    &mut cold_settings,
-                    &mut runtime.scf,
-                    Some(&xtb_calc.interactions),
-                    Some(xtb_calc.dispersion.as_ref()),
-                    Some(&mut dispersion_cache),
-                    Some(&mut interaction_cache),
-                );
-                if let Ok(cold) = cold_result {
-                    scf_result = Ok(cold);
-                }
-            }
-        }
-    }
 
     runtime.dispersion_cache = dispersion_cache;
     runtime.interaction_cache = interaction_cache;
@@ -692,7 +629,7 @@ struct FinalDerivativeTimingSummary {
 
 impl FinalDerivativeTimingSummary {
     fn from_env() -> Option<Self> {
-        std::env::var_os("CTB_DEBUG_FINAL_DERIV_TIMING").map(|_| Self::default())
+        std::env::var_os("TB_DEBUG_FINAL_DERIV_TIMING").map(|_| Self::default())
     }
 
     fn emit(&self) {
@@ -844,11 +781,11 @@ fn prepare_singlepoint_runtime(
 }
 
 fn debug_exit_in_runtime_stage(stage: &str) {
-    if std::env::var_os("CTB_DEBUG_RUNTIME_STAGE").is_none() {
+    if std::env::var_os("TB_DEBUG_RUNTIME_STAGE").is_none() {
         return;
     }
     eprintln!("DBG_RUNTIME_STAGE stage={stage}");
-    if std::env::var_os("CTB_DEBUG_EXIT_AFTER_RUNTIME_STAGE")
+    if std::env::var_os("TB_DEBUG_EXIT_AFTER_RUNTIME_STAGE")
         .map(|value| value == stage)
         .unwrap_or(false)
     {
@@ -955,7 +892,7 @@ fn prepare_classical_prescf(
         total_energies += &interaction_energies;
         let total_energy = total_energies.sum();
 
-        if std::env::var("CTB_DEBUG_CLASSICAL").is_ok() {
+        if std::env::var("TB_DEBUG_CLASSICAL").is_ok() {
             eprintln!(
                 "DBG_CLASSICAL {:.12} {:.12} {:.12} {:.12} {:.12}",
                 repulsion_energies.sum(),
@@ -1589,15 +1526,15 @@ fn apply_cn_chain_rule(
 }
 
 fn final_derivative_debug_enabled() -> bool {
-    std::env::var("CTB_DEBUG_FINAL_DERIVS").is_ok()
+    std::env::var("TB_DEBUG_FINAL_DERIVS").is_ok()
 }
 
 fn final_derivative_full_debug_enabled() -> bool {
-    std::env::var("CTB_DEBUG_FINAL_DERIVS_FULL").is_ok()
+    std::env::var("TB_DEBUG_FINAL_DERIVS_FULL").is_ok()
 }
 
 fn h0_density_debug_enabled() -> bool {
-    std::env::var("CTB_DEBUG_H0_DENSITY").is_ok()
+    std::env::var("TB_DEBUG_H0_DENSITY").is_ok()
 }
 
 fn fro_norm(matrix: &Array2<Real>) -> Real {
@@ -2253,7 +2190,7 @@ mod tests {
         )
         .unwrap();
 
-        let env_key = "CTB_TEST_FAIL_SCF_AFTER_RESTART_MOVE";
+        let env_key = "TB_TEST_FAIL_SCF_AFTER_RESTART_MOVE";
         let prev = std::env::var_os(env_key);
         std::env::set_var(env_key, "1");
         let result = run_scf(

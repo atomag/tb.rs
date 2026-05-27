@@ -377,7 +377,7 @@ fn build_shell_coulomb_matrix(
         build_amat_0d(structure, basis, hubbard, model.charge.gexp)
     };
 
-    if std::env::var("CTB_DEBUG_SHELL_AMAT").is_ok() {
+    if std::env::var("TB_DEBUG_SHELL_AMAT").is_ok() {
         let n = amat.nrows().min(amat.ncols());
         let norm = amat.iter().map(|v| v * v).sum::<f64>().sqrt();
         let a11 = if n > 0 { amat[[0, 0]] } else { 0.0 };
@@ -388,7 +388,7 @@ fn build_shell_coulomb_matrix(
         );
     }
 
-    if std::env::var("CTB_DEBUG_SHELL_AMAT_FULL").is_ok() {
+    if std::env::var("TB_DEBUG_SHELL_AMAT_FULL").is_ok() {
         let nrow = amat.nrows();
         let ncol = amat.ncols();
         for i in 0..nrow {
@@ -486,7 +486,7 @@ fn accumulate_shell_coulomb_derivs_3d(
     }
     let alpha = geometry.alpha;
     let dtrans = &geometry.dtrans;
-    if std::env::var("CTB_DEBUG_DIR_TRANS").is_ok() {
+    if std::env::var("TB_DEBUG_DIR_TRANS").is_ok() {
         eprintln!("DBG_DIR_TRANS n={}", dtrans.ncols());
         for itr in 0..dtrans.ncols() {
             eprintln!(
@@ -500,9 +500,9 @@ fn accumulate_shell_coulomb_derivs_3d(
     }
     let rtrans = &geometry.rtrans;
     let ws = &geometry.ws;
-    let debug_split = std::env::var("CTB_DEBUG_SHELL_SIGMA_SPLIT").is_ok();
-    let debug_pair_vecs = std::env::var("CTB_DEBUG_SHELL_PAIR_VECS").is_ok();
-    let debug_pair_summary = std::env::var("CTB_DEBUG_SHELL_PAIR_SUMMARY").is_ok();
+    let debug_split = std::env::var("TB_DEBUG_SHELL_SIGMA_SPLIT").is_ok();
+    let debug_pair_vecs = std::env::var("TB_DEBUG_SHELL_PAIR_VECS").is_ok();
+    let debug_pair_summary = std::env::var("TB_DEBUG_SHELL_PAIR_SUMMARY").is_ok();
     let mut pair_sigma = [[0.0_f64; 3]; 3];
     let mut self_sigma = [[0.0_f64; 3]; 3];
     let mut pair_dir_sigma = [[0.0_f64; 3]; 3];
@@ -725,7 +725,7 @@ fn contract_shell_coulomb_derivs(
 }
 
 fn debug_shell_deriv_tensors_enabled() -> bool {
-    std::env::var("CTB_DEBUG_SHELL_DERIV_TENSORS").is_ok()
+    std::env::var("TB_DEBUG_SHELL_DERIV_TENSORS").is_ok()
 }
 
 fn debug_print_shell_deriv_tensors_if_requested(

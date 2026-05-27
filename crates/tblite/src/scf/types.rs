@@ -12,10 +12,8 @@ pub struct ScfSettings {
     pub mixer: MixerSettings,
     /// Initial guess type
     pub initial_guess: InitialGuess,
-    /// Temporary level-shift parameter used only for rescue SCF runs.
+    /// Temporary AO-MO virtual level shift.
     pub level_shift: Option<f64>,
-    /// Whether failed/nonconverged SCF attempts may use hot-smearing and level-shift rescue.
-    pub rescue: ScfRescueSettings,
     /// Electronic temperature for smearing
     pub temperature: f64,
     /// Generalized eigensolver used for AO diagonalization.
@@ -52,29 +50,6 @@ pub enum MixerSettings {
 }
 
 #[derive(Debug, Clone)]
-pub struct ScfRescueSettings {
-    /// Enable hot-smearing/level-shift retry only after a cold SCF attempt fails to converge.
-    pub enabled: bool,
-    /// Electronic temperature for the hot rescue run, in Hartree.
-    pub hot_temperature: f64,
-    /// Temporary AO-MO virtual level shift for the hot rescue run, in Hartree.
-    pub level_shift: Option<f64>,
-    /// Maximum number of iterations for the hot rescue run.
-    pub hot_max_iter: Option<usize>,
-}
-
-impl Default for ScfRescueSettings {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            hot_temperature: 3000.0 * 3.166_811_563e-6,
-            level_shift: Some(0.2),
-            hot_max_iter: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
 pub enum InitialGuess {
     /// Fortran unit-test style zero charge guess
     Zero,
@@ -96,7 +71,6 @@ impl Default for ScfSettings {
             },
             initial_guess: InitialGuess::Sad,
             level_shift: None,
-            rescue: ScfRescueSettings::default(),
             temperature: 0.0,
             eigensolver: ScfEigensolver::default(),
             build_xmat: false,
@@ -132,7 +106,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_default_scf_settings_use_auto_mixer_and_rescue() {
+    fn test_default_scf_settings_use_auto_mixer() {
         let settings = ScfSettings::default();
 
         match settings.mixer {
@@ -142,7 +116,5 @@ mod tests {
             }
             other => panic!("expected Auto mixer by default, got {other:?}"),
         }
-        assert!(settings.rescue.enabled);
-        assert_eq!(settings.rescue.level_shift, Some(0.2));
     }
 }

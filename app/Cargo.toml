@@ -1,13 +1,13 @@
 [package]
-name = "ctb"
+name = "tb"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Command-line interface for ctb.rs tight-binding calculations"
+description = "Command-line interface for tb.rs tight-binding calculations"
 
 [[bin]]
-name = "ctb"
+name = "tb"
 path = "src/main.rs"
 
 [dependencies]
