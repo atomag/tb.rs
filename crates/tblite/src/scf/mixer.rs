@@ -187,7 +187,9 @@ impl BroydenMixer {
         if iter == 1 {
             self.dqlast.assign(&self.dq);
             self.qlast_in.assign(&self.q_in);
-            self.q_in = &self.q_in + &(self.damp * &self.dq);
+            for idx in 0..self.ndim {
+                self.q_in[idx] += self.damp * self.dq[idx];
+            }
             return Ok(());
         }
 
@@ -246,17 +248,17 @@ impl BroydenMixer {
 
         self.solve_beta_transposed_in_place(hist_len)?;
 
-        let q_before = self.q_in.clone();
-        let qlast = self.qlast_in.clone();
         for idx in 0..self.ndim {
             self.u[[idx, slot]] =
-                self.damp * self.df[[idx, slot]] + inv * (q_before[idx] - qlast[idx]);
+                self.damp * self.df[[idx, slot]] + inv * (self.q_in[idx] - self.qlast_in[idx]);
         }
 
         self.dqlast.assign(&self.dq);
-        self.qlast_in.assign(&q_before);
+        self.qlast_in.assign(&self.q_in);
 
-        self.q_in = &q_before + &(self.damp * &self.dq);
+        for idx in 0..self.ndim {
+            self.q_in[idx] += self.damp * self.dq[idx];
+        }
         for j in start..=itn {
             let i = (j - 1) % self.memory;
             let coeff = self.omega[i] * self.c_workspace[i];
