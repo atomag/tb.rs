@@ -171,15 +171,34 @@ pub(crate) fn dstemr(
                 let pivmin = pivmin_for(block_e, safmin);
                 for (local_j, &lambda) in block_values.iter().enumerate() {
                     if wantz {
+                        let cluster_start_col =
+                            cluster_start_column(&block_values, local_j, output_col, tnorm, eps);
                         let representation = ldlt_representation(block_d, block_e, lambda, pivmin);
-                        let mut local_vector = robust_vector_from_representation(
+                        let mut local_vector = match robust_vector_from_representation(
                             &representation,
                             ZERO,
                             pivmin,
                             MINRGP * eps * tnorm.max(ONE),
-                        )?;
-                        let cluster_start_col =
-                            cluster_start_column(&block_values, local_j, output_col, tnorm, eps);
+                        ) {
+                            Ok(vector) => vector,
+                            Err(err) => {
+                                if let Some(completion) = clustered_inverse_iteration_vector(
+                                    block_d,
+                                    block_e,
+                                    lambda,
+                                    &global_vectors,
+                                    block_start,
+                                    cluster_start_col,
+                                    output_col,
+                                    pivmin,
+                                    tnorm.max(ONE),
+                                ) {
+                                    completion
+                                } else {
+                                    return Err(err);
+                                }
+                            }
+                        };
                         orthogonalize_against_previous(
                             &mut local_vector,
                             &global_vectors,
@@ -504,13 +523,22 @@ fn robust_vector_from_representation(
             false,
             twist,
         )?;
+        debug_assert!(result.negcnt >= -1);
+        debug_assert!(result.isuppz[0] <= result.isuppz[1]);
+        debug_assert!(result.mingma.is_finite() || result.mingma.is_infinite());
+        if !dlar1v_result_is_usable(&result, &z) {
+            return Err(Error::Numerical(
+                "DSTEMR: DLAR1V produced a non-finite vector".to_string(),
+            ));
+        }
         for value in &mut z {
             *value *= result.nrminv;
         }
-        debug_assert!(result.negcnt >= -1);
-        debug_assert!(result.ztz.is_finite());
-        debug_assert!(result.isuppz[0] <= result.isuppz[1]);
-        debug_assert!(result.mingma.is_finite() || result.mingma.is_infinite());
+        if z.iter().any(|value| !value.is_finite()) {
+            return Err(Error::Numerical(
+                "DSTEMR: DLAR1V normalization produced a non-finite vector".to_string(),
+            ));
+        }
         if result.resid <= 64.0 * dlamch_eps() || !result.rqcorr.is_finite() {
             return Ok(z);
         }
@@ -524,6 +552,15 @@ fn robust_vector_from_representation(
         ));
     }
     Ok(z)
+}
+
+fn dlar1v_result_is_usable(result: &super::dlar1v::Dlar1vResult, z: &[Real]) -> bool {
+    result.ztz.is_finite()
+        && result.ztz > ZERO
+        && result.nrminv.is_finite()
+        && result.nrminv > ZERO
+        && result.resid.is_finite()
+        && z.iter().all(|value| value.is_finite())
 }
 
 fn cluster_start_column(
@@ -762,7 +799,7 @@ fn normalize(vector: &mut [Real], context: NormalizeContext) -> Result<()> {
         .sum::<Real>()
         .sqrt();
     if norm == ZERO || !norm.is_finite() {
-        if std::env::var("CTB_DEBUG_MRRR").is_ok() {
+        if std::env::var("TB_DEBUG_MRRR").is_ok() {
             eprintln!(
                 "DBG_MRRR normalize_failed block_start={} block_n={} local_j={} output_col={} lambda={:.16e} norm={:.16e} finite={} max_abs={:.16e}",
                 context.block_start,
@@ -828,6 +865,42 @@ mod tests {
         assert_eq!(result.m, d_orig.len());
         for pair in result.w.windows(2) {
             assert!(pair[0] <= pair[1]);
+        }
+
+        let n = d_orig.len();
+        let mut t = Array2::<Real>::zeros((n, n));
+        for i in 0..n {
+            t[[i, i]] = d_orig[i];
+            if i + 1 < n {
+                t[[i, i + 1]] = e_orig[i];
+                t[[i + 1, i]] = e_orig[i];
+            }
+        }
+        let lhs = t.dot(&result.z);
+        let mut rhs = result.z.clone();
+        for j in 0..n {
+            for i in 0..n {
+                rhs[[i, j]] *= result.w[j];
+            }
+        }
+        assert!(max_abs(&(lhs - rhs)) < 1.0e-9);
+
+        let ortho = result.z.t().dot(&result.z) - Array2::<Real>::eye(n);
+        assert!(max_abs(&ortho) < 1.0e-9);
+    }
+
+    #[test]
+    fn dstemr_handles_singular_shifted_representation() {
+        let mut d = vec![0.0, 0.0, 0.0];
+        let mut e = vec![1.0, 1.0];
+        let d_orig = d.clone();
+        let e_orig = e.clone();
+
+        let result = dstemr('V', 'A', &mut d, &mut e, 0.0, 0.0, 1, d_orig.len(), true).unwrap();
+
+        assert_eq!(result.m, d_orig.len());
+        for value in result.z.iter() {
+            assert!(value.is_finite());
         }
 
         let n = d_orig.len();

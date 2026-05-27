@@ -984,7 +984,7 @@ mod tblite_impl {
 
         #[inline(always)]
         fn use_pair0d_env() -> bool {
-            std::env::var_os("CTB_AES0D_PAIR").is_some()
+            std::env::var_os("TB_AES0D_PAIR").is_some()
         }
 
         #[inline(always)]
@@ -1144,7 +1144,7 @@ mod tblite_impl {
             let periodic = is_periodic_3d(structure);
             let use_pair0d = !periodic && Self::use_pair0d_env();
             let hlr_options = if !periodic && !use_pair0d {
-                PairHlrOptions::from_env("CTB_AES0D_HLR")
+                PairHlrOptions::from_env("TB_AES0D_HLR")
             } else {
                 None
             };
@@ -1213,7 +1213,7 @@ mod tblite_impl {
 
             let cn_hash = Self::compute_cn_hash(cn);
 
-            if std::env::var("CTB_DEBUG_MPMAT").is_ok() {
+            if std::env::var("TB_DEBUG_MPMAT").is_ok() {
                 let mrad_norm = mrad.iter().map(|v| v * v).sum::<f64>().sqrt();
                 let sd_norm = amat_sd.iter().map(|v| v * v).sum::<f64>().sqrt();
                 let dd_norm = amat_dd.iter().map(|v| v * v).sum::<f64>().sqrt();
@@ -1326,7 +1326,7 @@ mod tblite_impl {
             let use_pair0d = !periodic && (self.pair0d.is_some() || Self::use_pair0d_env());
             let use_hlr0d = !periodic
                 && !use_pair0d
-                && (self.hlr0d.is_some() || std::env::var_os("CTB_AES0D_HLR").is_some());
+                && (self.hlr0d.is_some() || std::env::var_os("TB_AES0D_HLR").is_some());
 
             if periodic {
                 self.pair0d = None;
@@ -1367,7 +1367,7 @@ mod tblite_impl {
                 } else if use_hlr0d {
                     self.pair0d = None;
                     self.set_dense_0d_storage_empty();
-                    let options = PairHlrOptions::from_env("CTB_AES0D_HLR")
+                    let options = PairHlrOptions::from_env("TB_AES0D_HLR")
                         .unwrap_or_else(PairHlrOptions::default);
                     self.hlr0d = Some(Multipole0dHlrOperator::from_structure(
                         structure,
@@ -1394,7 +1394,7 @@ mod tblite_impl {
 
             self.cn_hash = new_hash;
 
-            if std::env::var("CTB_DEBUG_MPMAT").is_ok() {
+            if std::env::var("TB_DEBUG_MPMAT").is_ok() {
                 eprintln!("DBG_MPMAT_REBUILT cn_hash={}", self.cn_hash);
             }
 
@@ -2744,7 +2744,7 @@ mod tblite_impl {
         let dtrans = &geometry.dtrans;
         let rtrans = &geometry.rtrans;
         let wsc = &geometry.wsc;
-        if std::env::var("CTB_DEBUG_MPMAT").is_ok() {
+        if std::env::var("TB_DEBUG_MPMAT").is_ok() {
             eprintln!(
                 "DBG_MPMAT_EWALD alpha={:.12} dtrans={} rtrans={} wsc_nimg11={} wsc_nimg12={}",
                 alpha,

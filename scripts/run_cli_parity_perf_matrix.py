@@ -14,14 +14,14 @@ import sys
 import time
 from pathlib import Path
 
-from parity_case_args import ctb_run_rust_args_for, fortran_args_for
+from parity_case_args import tb_run_rust_args_for, fortran_args_for
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 FIXTURE_DIR = ROOT_DIR / "tests" / "parity_systems"
 FORTRAN_SOURCE_DIR = ROOT_DIR / "ref" / "tblite"
 FORTRAN_BUILD_DIR = FORTRAN_SOURCE_DIR / "build"
 FORTRAN_BIN = FORTRAN_BUILD_DIR / "app" / "tblite"
-RUST_BIN = ROOT_DIR / "target" / "release" / "ctb"
+RUST_BIN = ROOT_DIR / "target" / "release" / "tb"
 TIME_BIN = Path("/usr/bin/time")
 REPORT_DIR = ROOT_DIR / "reports"
 REPORT_FILE = REPORT_DIR / "cli_parity_perf_matrix.md"
@@ -34,7 +34,7 @@ ONE_CORE_ENV = {
     "VECLIB_MAXIMUM_THREADS": "1",
     "NUMEXPR_NUM_THREADS": "1",
     "RAYON_NUM_THREADS": "1",
-    "CTB_H0_THREADS": "1",
+    "TB_H0_THREADS": "1",
 }
 
 
@@ -60,9 +60,9 @@ def ensure_fortran_binary() -> None:
 def ensure_rust_binary() -> None:
     env = os.environ.copy()
     env["RUSTFLAGS"] = "-Awarnings"
-    run(["cargo", "build", "-q", "-p", "ctb", "--release", "--bin", "ctb"], env=env)
+    run(["cargo", "build", "-q", "-p", "tb", "--release", "--bin", "tb"], env=env)
     if not RUST_BIN.is_file():
-        raise RuntimeError(f"Rust ctb binary not found after build: {RUST_BIN}")
+        raise RuntimeError(f"Rust tb binary not found after build: {RUST_BIN}")
 
 
 def detect_time_flags() -> list[str] | None:
@@ -201,7 +201,7 @@ def safe_label(label: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Run apples-to-apples ctb run vs tblite run parity and perf comparisons."
+        description="Run apples-to-apples tb run vs tblite run parity and perf comparisons."
     )
     parser.add_argument(
         "--cases",
@@ -243,7 +243,7 @@ def main() -> int:
         case_dir.mkdir(parents=True, exist_ok=True)
         cached_input = case_dir / case.name
         shutil.copy2(case, cached_input)
-        rust_case_args = ctb_run_rust_args_for(label)
+        rust_case_args = tb_run_rust_args_for(label)
         fortran_case_args = fortran_args_for(label)
         case_manifest: dict[str, object] = {
             "label": label,
@@ -432,7 +432,7 @@ def main() -> int:
         manifest_cases.append(case_manifest)
 
     report_lines = [
-        "# CLI Parity + Perf Matrix (`ctb run` vs `tblite run`)",
+        "# CLI Parity + Perf Matrix (`tb run` vs `tblite run`)",
         "",
         f"- Rust binary: `{RUST_BIN.relative_to(ROOT_DIR)}`",
         f"- Fortran binary: `{FORTRAN_BIN.relative_to(ROOT_DIR)}`",
@@ -440,7 +440,7 @@ def main() -> int:
         f"- Cached artifacts: `{artifact_dir.relative_to(ROOT_DIR)}`",
         f"- Time tool: `{('/usr/bin/time ' + ' '.join(time_flags)) if time_flags else 'wait4 ru_maxrss fallback'}`",
         f"- Threads: `{', '.join(f'{key}={value}' for key, value in ONE_CORE_ENV.items())}`",
-        "- Scope: production CLI path only, comparing `ctb run` directly against `tblite run`",
+        "- Scope: production CLI path only, comparing `tb run` directly against `tblite run`",
         "- Both sides are invoked with `--method gfn2 --guess sad --json <file> --grad <file> -s`, plus shared case-specific charge/spin overrides when required",
         "",
         "| Fixture | Energy Delta (Ha) | Max Grad Delta | Max Stress Delta | Rust Time s | Fortran Time s | Rust RSS MiB | Fortran RSS MiB | Time Ratio R/F | RSS Ratio R/F | Status |",

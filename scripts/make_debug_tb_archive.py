@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the debug_ctb release archive from the Git index.
+"""Build the debug_tb release archive from the Git index.
 
 The archive packages the staged tree so local unrelated working-tree edits do
 not leak into the debug artifact. CI can add generated release files, such as
@@ -17,8 +17,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_OUTPUT = ROOT / "debug_ctb.zip"
-DEFAULT_PREFIX = "debug_ctb"
+DEFAULT_OUTPUT = ROOT / "debug_tb.zip"
+DEFAULT_PREFIX = "debug_tb"
 BINARY_SUFFIXES = {".dylib", ".so", ".a", ".rlib", ".exe"}
 FORBIDDEN_PARTS = {
     ".git",
@@ -33,8 +33,8 @@ REQUIRED_ENTRIES = {
     "Cargo.lock",
     "app/src/main.rs",
     "scripts/run_cli_parity_perf_matrix.py",
-    "scripts/make_debug_ctb_archive.py",
-    ".github/workflows/debug-ctb-package.yml",
+    "scripts/make_debug_tb_archive.py",
+    ".github/workflows/debug-tb-package.yml",
     "reports/cli_parity_perf_matrix.md",
     "reports/cli_parity_perf_artifacts/manifest.json",
     "reports/perf_investigation/current_1c_diagnosis.md",

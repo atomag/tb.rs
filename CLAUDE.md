@@ -1,4 +1,4 @@
-# ctb.rs - Tight-Binding Quantum Chemistry in Rust
+# tb.rs - Tight-Binding Quantum Chemistry in Rust
 
 This is a Rust implementation of the extended tight-binding methods from the tblite library.
 

@@ -248,7 +248,7 @@ fn debug_print_h0_integrals_if_requested(
     cn: Option<&[f64]>,
     shell_selfenergy: Option<&[f64]>,
 ) {
-    if std::env::var_os("CTB_DEBUG_H0INTS").is_none() {
+    if std::env::var_os("TB_DEBUG_H0INTS").is_none() {
         return;
     }
 

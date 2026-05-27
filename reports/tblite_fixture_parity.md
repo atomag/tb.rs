@@ -40,9 +40,9 @@
 
 Unsupported tblite CLI fixtures:
 
-- `cli/02b-gfn2xtb-ceh-guess`: Rust parity fixture path does not currently expose tblite's CEH initial guess; the runner uses a SAD-normalized comparison for cli/02b-gfn2xtb (`/Users/boyu/code/ctb.rs/ref/tblite/test/cli/02-trp-xao.mol`)
-- `cli/04a-gfn1xtb-gen`: Rust mctc reader does not currently support DFTB+ GEN input (`/Users/boyu/code/ctb.rs/ref/tblite/test/cli/04-val-xaj.gen`)
-- `cli/05b-gfn2xtb-qchem`: Rust mctc reader does not currently support the qchem fixture format (`/Users/boyu/code/ctb.rs/ref/tblite/test/cli/05-met-xbf.qchem`)
+- `cli/02b-gfn2xtb-ceh-guess`: Rust parity fixture path does not currently expose tblite's CEH initial guess; the runner uses a SAD-normalized comparison for cli/02b-gfn2xtb (`/Users/boyu/code/tb.rs/ref/tblite/test/cli/02-trp-xao.mol`)
+- `cli/04a-gfn1xtb-gen`: Rust mctc reader does not currently support DFTB+ GEN input (`/Users/boyu/code/tb.rs/ref/tblite/test/cli/04-val-xaj.gen`)
+- `cli/05b-gfn2xtb-qchem`: Rust mctc reader does not currently support the qchem fixture format (`/Users/boyu/code/tb.rs/ref/tblite/test/cli/05-met-xbf.qchem`)
 
 Case notes:
 

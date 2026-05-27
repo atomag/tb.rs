@@ -1,4 +1,4 @@
-# AI Agent Instructions for ctb.rs
+# AI Agent Instructions for tb.rs
 
 ## CRITICAL RULE: No Simplifications Allowed
 

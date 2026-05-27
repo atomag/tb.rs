@@ -879,7 +879,7 @@ def main() -> int:
         env = os.environ.copy()
         env["RUSTFLAGS"] = "-Awarnings"
         run(
-            ["cargo", "build", "-q", "-p", "ctb", "--bin", "parity_properties"],
+            ["cargo", "build", "-q", "-p", "tb", "--bin", "parity_properties"],
             cwd=ROOT_DIR,
             env=env,
         )
@@ -897,13 +897,13 @@ def main() -> int:
     try:
         rust_env = os.environ.copy()
         rust_env["OMP_NUM_THREADS"] = "1"
-        rust_env["CTB_DEBUG_ENERGY"] = "1"
-        rust_env["CTB_DEBUG_MULTIPOLE_ITER"] = "1"
-        rust_env["CTB_DEBUG_PROJECTOR"] = "1"
-        rust_env["CTB_DEBUG_FOCK"] = "1"
-        rust_env["CTB_DEBUG_POT"] = "1"
-        rust_env["CTB_DEBUG_D4_CACHE"] = "1"
-        rust_env["CTB_DEBUG_D4_POT"] = "1"
+        rust_env["TB_DEBUG_ENERGY"] = "1"
+        rust_env["TB_DEBUG_MULTIPOLE_ITER"] = "1"
+        rust_env["TB_DEBUG_PROJECTOR"] = "1"
+        rust_env["TB_DEBUG_FOCK"] = "1"
+        rust_env["TB_DEBUG_POT"] = "1"
+        rust_env["TB_DEBUG_D4_CACHE"] = "1"
+        rust_env["TB_DEBUG_D4_POT"] = "1"
         with rust_log.open("w") as handle:
             rust_cmd = [
                 str(RUST_BIN),

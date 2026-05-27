@@ -8,7 +8,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from parity_case_args import (  # noqa: E402
     case_config_for,
-    ctb_run_rust_args_for,
+    tb_run_rust_args_for,
     fortran_args_for,
     parity_properties_rust_args_for,
 )
@@ -63,7 +63,7 @@ class ParityCaseArgsTest(unittest.TestCase):
             ["--charge=1", "--unpaired", "1", "--spin-polarized", "--accuracy", "0.001"],
         )
         self.assertEqual(
-            ctb_run_rust_args_for("H2O_plus.xyz"),
+            tb_run_rust_args_for("H2O_plus.xyz"),
             ["--charge=1", "--spin", "1", "--spin-polarized", "--accuracy", "0.001"],
         )
         self.assertEqual(
@@ -75,7 +75,7 @@ class ParityCaseArgsTest(unittest.TestCase):
             ["--spin-polarized", "--iterations", "1000", "--accuracy", "0.001"],
         )
         self.assertEqual(
-            ctb_run_rust_args_for("CeCl3.xyz"),
+            tb_run_rust_args_for("CeCl3.xyz"),
             ["--spin-polarized", "--iterations", "1000", "--accuracy", "0.001"],
         )
         self.assertEqual(
@@ -83,10 +83,10 @@ class ParityCaseArgsTest(unittest.TestCase):
             ["--spin-polarized", "--iterations", "1000", "--acc", "0.001"],
         )
         self.assertEqual(
-            ctb_run_rust_args_for("NO3_minus.xyz"),
+            tb_run_rust_args_for("NO3_minus.xyz"),
             ["--charge=-1", "--accuracy", "0.001"],
         )
-        self.assertEqual(ctb_run_rust_args_for("BF3.xyz"), ["--accuracy", "0.001"])
+        self.assertEqual(tb_run_rust_args_for("BF3.xyz"), ["--accuracy", "0.001"])
         self.assertEqual(fortran_args_for("BF3.xyz"), ["--acc", "0.001"])
         self.assertEqual(
             case_config_for("BF3.xyz"),
@@ -99,7 +99,7 @@ class ParityCaseArgsTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            ctb_run_rust_args_for("Fe3O4_magnetite_primitive.poscar"),
+            tb_run_rust_args_for("Fe3O4_magnetite_primitive.poscar"),
             ["--spin", "4", "--spin-polarized", "--accuracy", "0.001"],
         )
 

@@ -384,7 +384,7 @@
     "max_rss_mib_median": 21.578125,
     "status": "pass"
   },
-  "fortran_command": "python3 scripts/generate_solvation_parity_fixtures.py --tblite-bin /Users/boyu/code/ctb.rs/ref/tblite/build/app/tblite --output-dir /Users/boyu/code/ctb.rs/reports/solvation_parity_perf_artifacts/fortran_generated --accuracy 0.001",
+  "fortran_command": "python3 scripts/generate_solvation_parity_fixtures.py --tblite-bin /Users/boyu/code/tb.rs/ref/tblite/build/app/tblite --output-dir /Users/boyu/code/tb.rs/reports/solvation_parity_perf_artifacts/fortran_generated --accuracy 0.001",
   "fortran_generated_dir": "reports/solvation_parity_perf_artifacts/fortran_generated",
   "repeats": 1,
   "rust": {

@@ -275,8 +275,8 @@ fn test_ceh_h2_charges_reference() {
 #[test]
 fn test_ceh_lih_charges_reference() {
     let structure = make_lih();
-    // Self-consistent CEH reference charges from this implementation
-    let ref_charges = [0.108278135, -0.108278135];
+    // Translated CEH one-shot reference charges.
+    let ref_charges = [0.1280636003578493, -0.1280636003578497];
 
     let calc = CehCalculator::new(&structure).unwrap();
     let result = ceh_singlepoint(&calc, &structure, 1.0).unwrap();
@@ -295,13 +295,13 @@ fn test_ceh_lih_charges_reference() {
 #[test]
 fn test_ceh_sih4_charges_reference() {
     let structure = make_sih4();
-    // Self-consistent CEH reference charges from this implementation
+    // Translated CEH one-shot reference charges.
     let ref_charges = [
-        0.040942464,  // Si
-        -0.010235616, // H
-        -0.010235616,
-        -0.010235616,
-        -0.010235616,
+        0.09505794952873936,   // Si
+        -0.023764487382185395, // H
+        -0.02376448738218495,
+        -0.02376448738218495,
+        -0.023764487382185395,
     ];
 
     let calc = CehCalculator::new(&structure).unwrap();

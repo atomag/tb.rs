@@ -32,7 +32,7 @@ xTB calculator
 ------------------------------------------------------------
 
  total:                                   0.048 sec
-[Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/LaCl3_crystal.poscar.fortran.nograd.json'
+[Info] JSON dump of results written to '/Users/boyu/code/tb.rs/reports/perf_investigation/current_1c/LaCl3_crystal.poscar.fortran.nograd.json'
         0.05 real         0.04 user         0.00 sys
             10256384  maximum resident set size
                    0  average shared memory size

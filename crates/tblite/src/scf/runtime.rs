@@ -304,7 +304,7 @@ pub(crate) struct ScfTimingSummary {
 
 impl ScfTimingSummary {
     pub(crate) fn from_env() -> Option<Self> {
-        std::env::var_os("CTB_DEBUG_SCF_TIMING").map(|_| Self::default())
+        std::env::var_os("TB_DEBUG_SCF_TIMING").map(|_| Self::default())
     }
 
     fn pct(part: Duration, whole: Duration) -> f64 {

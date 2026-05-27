@@ -96,7 +96,7 @@ pub(crate) fn compute_scf_energy_fortran(
         + e_axc
         + e_entropy;
 
-    if std::env::var("CTB_DEBUG_ENERGY").is_ok() {
+    if std::env::var("TB_DEBUG_ENERGY").is_ok() {
         eprintln!(
             "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_3rd={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
             iter,

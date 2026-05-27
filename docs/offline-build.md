@@ -11,19 +11,19 @@ the prune script drops stale package sources from `vendor/`.
 Build without network access:
 
 ```sh
-cargo build --locked --offline -p ctb --bin ctb
+cargo build --locked --offline -p tb --bin tb
 ```
 
 Build the release binary without network access:
 
 ```sh
-cargo build --locked --offline --release -p ctb --bin ctb
+cargo build --locked --offline --release -p tb --bin tb
 ```
 
 Run the focused CLI tests without network access:
 
 ```sh
-cargo test --locked --offline -p ctb run_
+cargo test --locked --offline -p tb run_
 ```
 
 When `Cargo.lock` changes, refresh the vendor tree from a networked machine and commit both the

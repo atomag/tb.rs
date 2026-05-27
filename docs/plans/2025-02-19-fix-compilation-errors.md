@@ -2,7 +2,7 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task.
 
-**Goal:** Fix all remaining compilation errors in the ctb.rs project to achieve a successful build.
+**Goal:** Fix all remaining compilation errors in the tb.rs project to achieve a successful build.
 
 **Current Status:**
 - Multiple import path errors (e.g., `crate::env` should be `mctc::env`)

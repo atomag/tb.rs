@@ -1887,7 +1887,7 @@ $end
     #[test]
     fn read_structure_auto_detect_xyz() {
         let path = std::env::temp_dir().join(format!(
-            "ctb-rs-read-xyz-{}.xyz",
+            "tb-rs-read-xyz-{}.xyz",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|t| t.as_nanos())
@@ -1903,7 +1903,7 @@ $end
     #[test]
     fn read_structure_unknown_extension() {
         let path = std::env::temp_dir().join(format!(
-            "ctb-rs-read-unknown-{}",
+            "tb-rs-read-unknown-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|t| t.as_nanos())

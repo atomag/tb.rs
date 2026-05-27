@@ -6,7 +6,7 @@ Scope
 This note documents the current H0 hotspots in the Rust `tblite` path,
 the extra work Rust is doing relative to the checked-in Fortran `tblite`
 reference, and the next optimization order aimed at lowering the current
-`ctb run` / `tblite run` time ratio without changing numerical behavior.
+`tb run` / `tblite run` time ratio without changing numerical behavior.
 
 It covers both:
 
@@ -336,7 +336,7 @@ Implemented in this pass:
 - This removes the old hot shell-pair-loop `HashMap`/`HashSet` ownership
   bookkeeping from the forward H0 construction path.
 - Forward H0 timing buckets were added behind:
-  - `CTB_DEBUG_H0_FORWARD_TIMING=1`
+  - `TB_DEBUG_H0_FORWARD_TIMING=1`
 - Derivative-side wrapper overhead was reduced further by:
   - precomputing atom-resolved `vdp` / `vqp` arrays once per derivative call
   - collapsing the shell-pair workspace slice gathering into one helper
@@ -375,7 +375,7 @@ Verification completed in this pass:
   - `Fe3O4_magnetite_primitive.poscar`
   - `LaCl3_crystal.poscar`
 
-Forward timing probe (`CTB_DEBUG_H0_FORWARD_TIMING=1`) on
+Forward timing probe (`TB_DEBUG_H0_FORWARD_TIMING=1`) on
 `test_fused_geometry_builder_matches_legacy_tio2_periodic_path`:
 
 - total = `2379.436 ms`

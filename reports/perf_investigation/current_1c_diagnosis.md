@@ -2,14 +2,14 @@
 
 - Generated: `2026-05-21 15:11:18 JST`
 - Git: `6e8192b` on `main` plus dirty `patch.tmp` merge.
-- Thread env: `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `VECLIB_MAXIMUM_THREADS=1`, `NUMEXPR_NUM_THREADS=1`, `RAYON_NUM_THREADS=1`, `CTB_H0_THREADS=1`.
+- Thread env: `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `VECLIB_MAXIMUM_THREADS=1`, `NUMEXPR_NUM_THREADS=1`, `RAYON_NUM_THREADS=1`, `TB_H0_THREADS=1`.
 - Main cache: `reports/cli_parity_perf_artifacts/`; diagnostics: `reports/perf_investigation/current_1c/`.
 - Patch note: includes the weighted H0 derivative kernel in `crates/tblite/src/integral/multipole_grad.rs` and direct s/p/d H0 forward shell-pair path in `crates/tblite/src/xtb/h0.rs`.
 
 ## Full Fixture Matrix
 
 - Command: `python3 scripts/run_cli_parity_perf_matrix.py --repeats 3`
-- Scope: all 21 `tests/parity_systems` fixtures, production `ctb run` vs Fortran `tblite run`, gradients enabled.
+- Scope: all 21 `tests/parity_systems` fixtures, production `tb run` vs Fortran `tblite run`, gradients enabled.
 - Result: all 21 fixtures are `ok`; refreshed report is `reports/cli_parity_perf_matrix.md`.
 
 | Heavy case | R/F time | Rust s | Fortran s | R/F RSS | RSS delta MiB | dE Ha | max dG | max dS |

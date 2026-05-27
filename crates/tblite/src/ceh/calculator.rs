@@ -321,7 +321,7 @@ fn build_ceh_coulomb(
 
     // Create third-order interaction
     // Reference: new_onsite_thirdorder in Fortran
-    let thirdorder = ThirdOrderInteraction::new(structure, hubbard_derivs, Some(&basis.nsh_id));
+    let thirdorder = ThirdOrderInteraction::new(structure, hubbard_derivs, None);
 
     Ok((coulomb, thirdorder))
 }

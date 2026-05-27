@@ -846,12 +846,12 @@ class RunContext:
         env = os.environ.copy()
         env["OMP_NUM_THREADS"] = "1"
         if debug_cycle:
-            env["CTB_DEBUG_ENERGY"] = "1"
-            env["CTB_DEBUG_MULTIPOLE_ITER"] = "1"
-            env["CTB_DEBUG_PROJECTOR"] = "1"
-            env["CTB_DEBUG_FOCK"] = "1"
+            env["TB_DEBUG_ENERGY"] = "1"
+            env["TB_DEBUG_MULTIPOLE_ITER"] = "1"
+            env["TB_DEBUG_PROJECTOR"] = "1"
+            env["TB_DEBUG_FOCK"] = "1"
         if debug_state_full:
-            env["CTB_DEBUG_SCF_STATE_FULL"] = "1"
+            env["TB_DEBUG_SCF_STATE_FULL"] = "1"
         rc = run_capture(cmd, cwd=ROOT_DIR, env=env, log_path=log_path)
         lines = log_path.read_text().splitlines() if log_path.is_file() else []
         values = parse_rust_key_values(lines)
@@ -1839,7 +1839,7 @@ def main() -> int:
         env = os.environ.copy()
         env["RUSTFLAGS"] = "-Awarnings"
         run(
-            ["cargo", "build", "-q", "-p", "ctb", "--bin", "parity_properties"],
+            ["cargo", "build", "-q", "-p", "tb", "--bin", "parity_properties"],
             cwd=ROOT_DIR,
             env=env,
         )

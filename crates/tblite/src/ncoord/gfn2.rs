@@ -138,7 +138,7 @@ impl NCoordType for Gfn2NCoord {
 
         let cutoff2 = self.cutoff * self.cutoff;
         let trans = lattice_points_for_cutoff(structure, self.cutoff);
-        if std::env::var("CTB_DEBUG_CNSE").is_ok() {
+        if std::env::var("TB_DEBUG_CNSE").is_ok() {
             eprintln!("DBG_CN_NTRANS {}", trans.ncols());
         }
 

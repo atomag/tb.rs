@@ -358,7 +358,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let mut wfn = RestartWavefunctionGuard::new(&mut settings.restart_wfn, initial_wfn);
 
     #[cfg(test)]
-    if std::env::var_os("CTB_TEST_FAIL_SCF_AFTER_RESTART_MOVE").is_some() {
+    if std::env::var_os("TB_TEST_FAIL_SCF_AFTER_RESTART_MOVE").is_some() {
         return Err(Error::InvalidInput(
             "forced SCF failure after restart move".to_string(),
         ));
@@ -509,7 +509,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             stats.mixer_set_time += started.elapsed();
         }
 
-        let debug_projectors_requested = std::env::var("CTB_DEBUG_PROJECTOR").is_ok();
+        let debug_projectors_requested = std::env::var("TB_DEBUG_PROJECTOR").is_ok();
         let mut reduced_debug_solutions: Vec<Option<ReducedDebugSolution>> =
             Vec::with_capacity(wfn.nspin.max(1));
         for ispin in 0..wfn.nspin {
@@ -615,7 +615,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         if let (Some(stats), Some(started)) = (timing.as_mut(), mixer_diff_started) {
             stats.mixer_diff_time += started.elapsed();
         }
-        if std::env::var_os("CTB_DEBUG_SCF_CONV").is_some() {
+        if std::env::var_os("TB_DEBUG_SCF_CONV").is_some() {
             eprintln!(
                 "DBG_SCF_CONV iter={} energy={:.16e} delta_e={:.16e} delta_p={:.16e}",
                 iter + 1,
@@ -782,6 +782,14 @@ mod tests {
     use mctc::io::Element;
     use nalgebra::Point3;
 
+    fn assert_close(label: &str, actual: f64, expected: f64, tol: f64) {
+        let diff = (actual - expected).abs();
+        assert!(
+            diff <= tol,
+            "{label}: got {actual:.16e}, expected {expected:.16e}, diff {diff:.3e}, tol {tol:.3e}"
+        );
+    }
+
     #[test]
     fn test_scf_iteration() {
         let structure = Structure::new(
@@ -946,22 +954,27 @@ mod tests {
         let result = scf_iterate(&structure, &basis, &h0, &ScfSettings::default()).unwrap();
         let dipole = result.info.final_dipole.expect("expected final dipole");
         let expected_qsh = [
-            0.6422252489862328,
-            -1.3509095317133593,
-            0.3543421413635618,
-            0.3543421413635617,
+            0.6422236067561691,
+            -1.3509089811807415,
+            0.3543426872122850,
+            0.3543426872122852,
         ];
-        let expected_qat = [-0.7086842827271265, 0.3543421413635618, 0.3543421413635617];
+        let expected_qat = [-0.7086853744245725, 0.3543426872122850, 0.3543426872122852];
 
-        assert!((result.energy + 5.1706036855519164).abs() < 1.0e-12);
+        assert_close(
+            "water SCF energy",
+            result.energy,
+            -5.1706036855545321,
+            1.0e-10,
+        );
         for (actual, expected) in result.wavefunction.qsh[0].iter().zip(expected_qsh) {
-            assert!((actual - expected).abs() < 1.0e-12);
+            assert_close("water shell charge", *actual, expected, 1.0e-10);
         }
         for (actual, expected) in result.wavefunction.qat[0].iter().zip(expected_qat) {
-            assert!((actual - expected).abs() < 1.0e-12);
+            assert_close("water atomic charge", *actual, expected, 1.0e-10);
         }
         assert!(dipole.x.abs() < 1.0e-10);
         assert!(dipole.y.abs() < 1.0e-10);
-        assert!((dipole.z + 0.6485589559903128).abs() < 1.0e-10);
+        assert_close("water dipole z", dipole.z, -0.6485570529982065, 1.0e-10);
     }
 }

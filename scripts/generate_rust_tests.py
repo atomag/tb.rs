@@ -180,10 +180,10 @@ def write_rust_test_file():
         test_code = test_code.replace("    /// Test kinetic energy integrals calculated by SymPy",
                                     product_test + "\n    /// Test kinetic energy integrals calculated by SymPy")
 
-    with open("/Users/boyu/code/ctb.rs/scripts/quantum_integral_tests.rs", "w") as f:
+    with open("/Users/boyu/code/tb.rs/scripts/quantum_integral_tests.rs", "w") as f:
         f.write(test_code)
 
-    print("✓ Generated Rust test code: /Users/boyu/code/ctb.rs/scripts/quantum_integral_tests.rs")
+    print("✓ Generated Rust test code: /Users/boyu/code/tb.rs/scripts/quantum_integral_tests.rs")
 
 
 def verify_all_test_cases():

@@ -368,7 +368,7 @@ impl SygvdSolver {
                 .slice_mut(s![.., ..m])
                 .assign(&eigenvectors.slice(s![.., ..m]));
         }
-        if std::env::var("CTB_DEBUG_EIGEN_TIMING").is_ok() {
+        if std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok() {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_into n={} ms={:.3}",
                 n,
@@ -427,7 +427,7 @@ impl SygvdSolver {
                 .slice_mut(s![.., ..m])
                 .assign(&eigenvectors.slice(s![.., ..m]));
         }
-        if std::env::var("CTB_DEBUG_EIGEN_TIMING").is_ok() {
+        if std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok() {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_values n={} ms={:.3}",
                 n,
@@ -443,7 +443,7 @@ impl SygvdSolver {
         bmat_diag_inv: &[Real],
         trsm_scratch: &mut TrsmBlockedScratch,
     ) -> Result<SolveResult> {
-        let debug_timing = std::env::var("CTB_DEBUG_EIGEN_TIMING").is_ok();
+        let debug_timing = std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok();
         let reduce_started = Instant::now();
         reduce_generalized_to_standard_in_place(hamiltonian, bmat)?;
         let reduce_ms = 1.0e3 * reduce_started.elapsed().as_secs_f64();

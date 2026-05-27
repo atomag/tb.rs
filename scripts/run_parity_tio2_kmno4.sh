@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FORTRAN_BIN="$ROOT_DIR/tblite/build_shared/app/tblite"
 FORTRAN_LIB_DIR="$ROOT_DIR/tblite/build_shared"
-RUST_BIN="$ROOT_DIR/target/debug/ctb"
+RUST_BIN="$ROOT_DIR/target/debug/tb"
 REPORT_DIR="$ROOT_DIR/reports"
 REPORT_FILE="$REPORT_DIR/tblite_parity_tio2_kmno4.md"
 
@@ -17,7 +17,7 @@ fi
 
 (
   cd "$ROOT_DIR"
-  RUSTFLAGS='-Awarnings' cargo build -q -p ctb --bin ctb
+  RUSTFLAGS='-Awarnings' cargo build -q -p tb --bin tb
 )
 
 tmp_dir="$(mktemp -d)"
@@ -64,7 +64,7 @@ run_case() {
 {
   echo "# TiO2/KMnO4 GFN2-xTB Parity vs Fortran tblite"
   echo
-  echo "| System | Rust ctb.rs (Ha) | Fortran tblite (Ha) | Delta Rust-Fortran (Ha) | |Delta| (Ha) | Rust Converged | Rust Iterations |"
+  echo "| System | Rust tb.rs (Ha) | Fortran tblite (Ha) | Delta Rust-Fortran (Ha) | |Delta| (Ha) | Rust Converged | Rust Iterations |"
   echo "| --- | ---: | ---: | ---: | ---: | :---: | ---: |"
   run_case "TiO2_rutile_PBC" "tests/parity_systems/TiO2_rutile.poscar"
   run_case "KMnO4_gas_phase" "tests/parity_systems/KMnO4.xyz"

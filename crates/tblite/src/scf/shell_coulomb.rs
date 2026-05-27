@@ -80,7 +80,7 @@ fn build_shell_coulomb_matrix(structure: &Structure, basis: &BasisSet) -> Array2
         build_amat_0d(structure, basis, &hardness, GFN2_GEXP)
     };
 
-    if std::env::var("CTB_DEBUG_SHELL_AMAT").is_ok() {
+    if std::env::var("TB_DEBUG_SHELL_AMAT").is_ok() {
         let n = amat.nrows().min(amat.ncols());
         let norm = amat.iter().map(|v| v * v).sum::<f64>().sqrt();
         let a11 = if n > 0 { amat[[0, 0]] } else { 0.0 };

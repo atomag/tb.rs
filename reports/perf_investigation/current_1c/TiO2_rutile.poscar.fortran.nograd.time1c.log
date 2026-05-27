@@ -36,7 +36,7 @@ xTB calculator
 ------------------------------------------------------------
 
  total:                                   0.045 sec
-[Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/TiO2_rutile.poscar.fortran.nograd.json'
+[Info] JSON dump of results written to '/Users/boyu/code/tb.rs/reports/perf_investigation/current_1c/TiO2_rutile.poscar.fortran.nograd.json'
         0.04 real         0.04 user         0.00 sys
              9551872  maximum resident set size
                    0  average shared memory size

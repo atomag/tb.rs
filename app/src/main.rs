@@ -1,6 +1,6 @@
-//! ctb - Command-line interface for ctb.rs tight-binding calculations
+//! tb - Command-line interface for tb.rs tight-binding calculations
 //!
-//! This is the main entry point for the ctb.rs quantum chemistry package,
+//! This is the main entry point for the tb.rs quantum chemistry package,
 //! implementing tight-binding calculations with GFN1-xTB, GFN2-xTB, and IPEA1-xTB methods.
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -20,9 +20,9 @@ use tblite::xtb::calculator::XtbCalculator;
 use tblite::xtb::optimization::{xtb_optimize, OptimizationSettings};
 use tblite::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
 
-/// ctb.rs - Extended Tight-Binding Quantum Chemistry
+/// tb.rs - Extended Tight-Binding Quantum Chemistry
 #[derive(Parser)]
-#[command(name = "ctb")]
+#[command(name = "tb")]
 #[command(about = "Extended tight-binding quantum chemistry calculations")]
 #[command(version)]
 struct Cli {
@@ -947,7 +947,7 @@ mod tests {
     #[test]
     fn test_run_accepts_tblite_scf_controls() {
         let parsed = Cli::try_parse_from([
-            "ctb",
+            "tb",
             "run",
             "tests/parity_systems/CeCl3.xyz",
             "--iterations",
@@ -963,7 +963,7 @@ mod tests {
         ]);
 
         let cli = parsed.unwrap_or_else(|err| {
-            panic!("ctb run should accept tblite-style SCF control options: {err}")
+            panic!("tb run should accept tblite-style SCF control options: {err}")
         });
 
         match cli.command {
@@ -983,8 +983,8 @@ mod tests {
 
     #[test]
     fn test_run_defaults_to_auto_mixer() {
-        let cli = Cli::try_parse_from(["ctb", "run", "tests/parity_systems/CeCl3.xyz"])
-            .expect("ctb run should accept default SCF controls");
+        let cli = Cli::try_parse_from(["tb", "run", "tests/parity_systems/CeCl3.xyz"])
+            .expect("tb run should accept default SCF controls");
 
         match cli.command {
             Commands::Run { mixer, .. } => assert_eq!(mixer, RunMixer::Auto),
@@ -995,7 +995,7 @@ mod tests {
     #[test]
     fn test_run_accepts_sygvd_solver_option() {
         let parsed = Cli::try_parse_from([
-            "ctb",
+            "tb",
             "run",
             "tests/parity_systems/CeCl3.xyz",
             "--solver",
@@ -1003,7 +1003,7 @@ mod tests {
         ]);
 
         if let Err(err) = parsed {
-            panic!("ctb run should accept an explicit sygvd solver option: {err}");
+            panic!("tb run should accept an explicit sygvd solver option: {err}");
         }
     }
 
@@ -1052,8 +1052,8 @@ mod tests {
 
     #[test]
     fn test_run_defaults_to_sygvd_solver() {
-        let cli = Cli::try_parse_from(["ctb", "run", "tests/parity_systems/CeCl3.xyz"])
-            .expect("ctb run default invocation should parse");
+        let cli = Cli::try_parse_from(["tb", "run", "tests/parity_systems/CeCl3.xyz"])
+            .expect("tb run default invocation should parse");
 
         match cli.command {
             Commands::Run { solver, .. } => assert!(matches!(solver, Solver::Sygvd)),
@@ -1227,7 +1227,7 @@ fn write_xyz_frame(
     writeln!(writer, "{}", structure.natoms)?;
     writeln!(
         writer,
-        "ctb.rs MD step t={} fs E={:+.10} Ha",
+        "tb.rs MD step t={} fs E={:+.10} Ha",
         time_fs, energy
     )?;
     for (element, pos) in structure.elements.iter().zip(structure.positions.iter()) {

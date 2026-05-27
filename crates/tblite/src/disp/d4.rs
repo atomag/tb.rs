@@ -123,7 +123,7 @@ pub struct DispersionCache {
     pub disp_kernel: Option<Array2<Real>>,
     /// Optional hierarchical low-rank scalar pair kernel [nat, nat].
     ///
-    /// This is enabled only by `CTB_D4_HLR`; the default path keeps the exact
+    /// This is enabled only by `TB_D4_HLR`; the default path keeps the exact
     /// dense scalar kernel from the previous no-overhead D4 factorization.
     pub disp_kernel_hlr: Option<HlrMatrix>,
     /// Reusable HLR matvec workspace for the scalar pair kernel.
@@ -280,7 +280,7 @@ impl DispersionCache {
                 // for D4 HLR.  The update step will either keep the directly
                 // built HLR operator or allocate the dense kernel only if HLR
                 // fails the storage gate.
-                if HlrOptions::from_env("CTB_D4_HLR").is_some() {
+                if HlrOptions::from_env("TB_D4_HLR").is_some() {
                     self.disp_kernel = None;
                 } else {
                     self.disp_kernel = Some(Array2::zeros((nat, nat)));
@@ -861,7 +861,7 @@ impl D4Dispersion {
         }
         let energy = energies.sum();
 
-        if std::env::var_os("CTB_DEBUG_D4_NONSC").is_some() {
+        if std::env::var_os("TB_DEBUG_D4_NONSC").is_some() {
             let cn_norm = d4_cache.cn.iter().map(|v| v * v).sum::<Real>().sqrt();
             let c6_norm = c6.iter().map(|v| v * v).sum::<Real>().sqrt();
             let c6_max = c6.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
@@ -1207,7 +1207,7 @@ impl D4Dispersion {
         // Calculate dispersion storage.  Standard D4 needs only the scalar pair
         // kernel K_ij; the reference C6 block is applied lazily in the matvec.
         if ncoup == 1 {
-            if let Some(options) = HlrOptions::from_env("CTB_D4_HLR") {
+            if let Some(options) = HlrOptions::from_env("TB_D4_HLR") {
                 let coords = structure_coords(structure);
                 let hlr = HlrMatrix::from_kernel(&coords, options, |iat, jat| {
                     get_dispersion_kernel_entry(
@@ -1222,7 +1222,7 @@ impl D4Dispersion {
                     )
                 });
                 let dense_entries = structure.natoms * structure.natoms;
-                let force_hlr = std::env::var_os("CTB_D4_HLR_FORCE").is_some();
+                let force_hlr = std::env::var_os("TB_D4_HLR_FORCE").is_some();
                 if force_hlr || hlr.storage_entries() < dense_entries {
                     d4_cache.disp_kernel_hlr = Some(hlr);
                     d4_cache.disp_kernel_hlr_workspace = Some(HlrWorkspace::new());
@@ -2395,7 +2395,7 @@ fn array4_value(values: &Array4<Real>, i: usize, j: usize, k: usize, l: usize) -
 }
 
 fn debug_print_d4_cache_if_requested(cache: &DispersionCache) {
-    if std::env::var_os("CTB_DEBUG_D4_CACHE").is_none() {
+    if std::env::var_os("TB_DEBUG_D4_CACHE").is_none() {
         return;
     }
     if let Some(dispmat) = cache.dispmat.as_ref() {
@@ -2451,7 +2451,7 @@ fn debug_print_d4_potential_if_requested(
     vvec: &Array2<Real>,
     potential: &Array1<Real>,
 ) {
-    if std::env::var_os("CTB_DEBUG_D4_POT").is_none() {
+    if std::env::var_os("TB_DEBUG_D4_POT").is_none() {
         return;
     }
     eprintln!(
@@ -2484,7 +2484,7 @@ fn debug_print_d4_deriv_if_requested(
     pair_sigma: &Array2<Real>,
     chain_sigma: &Array2<Real>,
 ) {
-    if std::env::var_os("CTB_DEBUG_D4_DERIV").is_none() {
+    if std::env::var_os("TB_DEBUG_D4_DERIV").is_none() {
         return;
     }
     eprintln!(
@@ -2517,7 +2517,7 @@ fn debug_print_d4_gradient_if_requested(
     sigma: &Array2<Real>,
     dedcn: Option<&Array1<Real>>,
 ) {
-    if std::env::var_os("CTB_DEBUG_D4_GRAD").is_none() {
+    if std::env::var_os("TB_DEBUG_D4_GRAD").is_none() {
         return;
     }
 
@@ -2543,15 +2543,15 @@ fn debug_print_d4_gradient_if_requested(
 }
 
 fn d4_pair_split_debug_enabled() -> bool {
-    std::env::var_os("CTB_DEBUG_D4_PAIR_SPLIT").is_some()
+    std::env::var_os("TB_DEBUG_D4_PAIR_SPLIT").is_some()
 }
 
 fn d4_gradient_debug_enabled() -> bool {
-    std::env::var_os("CTB_DEBUG_D4_GRAD").is_some()
+    std::env::var_os("TB_DEBUG_D4_GRAD").is_some()
 }
 
 fn d4_deriv_debug_enabled() -> bool {
-    std::env::var_os("CTB_DEBUG_D4_DERIV").is_some()
+    std::env::var_os("TB_DEBUG_D4_DERIV").is_some()
 }
 
 fn wavefunction_charge_slice<'a>(wavefunction: &'a Wavefunction, nat: usize) -> Cow<'a, [Real]> {
@@ -3047,7 +3047,7 @@ impl D4Dispersion {
             }
         }
 
-        if ncoup == 1 && std::env::var_os("CTB_DEBUG_D4_POT").is_some() {
+        if ncoup == 1 && std::env::var_os("TB_DEBUG_D4_POT").is_some() {
             let gwvec = d4_cache
                 .gwvec
                 .as_ref()
@@ -3273,8 +3273,8 @@ mod tests {
 
     #[test]
     fn test_d4_hlr_force_builds_direct_operator_without_dense_kernel() {
-        std::env::set_var("CTB_D4_HLR", "1");
-        std::env::set_var("CTB_D4_HLR_FORCE", "1");
+        std::env::set_var("TB_D4_HLR", "1");
+        std::env::set_var("TB_D4_HLR_FORCE", "1");
         let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
         let positions = vec![
             Point3::new(0.0, 0.0, 0.0),
@@ -3285,8 +3285,8 @@ mod tests {
         let d4 = D4Dispersion::from_gfn2(&structure);
         let mut cache = ContainerCache::new();
         d4.update_with_cache(&structure, &mut cache).unwrap();
-        std::env::remove_var("CTB_D4_HLR");
-        std::env::remove_var("CTB_D4_HLR_FORCE");
+        std::env::remove_var("TB_D4_HLR");
+        std::env::remove_var("TB_D4_HLR_FORCE");
         let d4_cache = cache
             .raw
             .as_mut()

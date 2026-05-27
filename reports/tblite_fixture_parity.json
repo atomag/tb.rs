@@ -1037,17 +1037,17 @@
   },
   "unsupported": [
     {
-      "input": "/Users/boyu/code/ctb.rs/ref/tblite/test/cli/02-trp-xao.mol",
+      "input": "/Users/boyu/code/tb.rs/ref/tblite/test/cli/02-trp-xao.mol",
       "label": "cli/02b-gfn2xtb-ceh-guess",
       "reason": "Rust parity fixture path does not currently expose tblite's CEH initial guess; the runner uses a SAD-normalized comparison for cli/02b-gfn2xtb"
     },
     {
-      "input": "/Users/boyu/code/ctb.rs/ref/tblite/test/cli/04-val-xaj.gen",
+      "input": "/Users/boyu/code/tb.rs/ref/tblite/test/cli/04-val-xaj.gen",
       "label": "cli/04a-gfn1xtb-gen",
       "reason": "Rust mctc reader does not currently support DFTB+ GEN input"
     },
     {
-      "input": "/Users/boyu/code/ctb.rs/ref/tblite/test/cli/05-met-xbf.qchem",
+      "input": "/Users/boyu/code/tb.rs/ref/tblite/test/cli/05-met-xbf.qchem",
       "label": "cli/05b-gfn2xtb-qchem",
       "reason": "Rust mctc reader does not currently support the qchem fixture format"
     }

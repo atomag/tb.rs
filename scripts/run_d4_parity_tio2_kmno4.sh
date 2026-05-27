@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FORTRAN_BIN="$ROOT_DIR/tblite/build_shared/app/tblite"
 FORTRAN_LIB_DIR="$ROOT_DIR/tblite/build_shared"
-RUST_BIN="$ROOT_DIR/target/debug/ctb"
+RUST_BIN="$ROOT_DIR/target/debug/tb"
 REPORT_DIR="$ROOT_DIR/reports"
 REPORT_FILE="$REPORT_DIR/d4_parity_tio2_kmno4.md"
 
@@ -17,7 +17,7 @@ fi
 
 (
   cd "$ROOT_DIR"
-  RUSTFLAGS='-Awarnings' cargo build -q -p ctb --bin ctb
+  RUSTFLAGS='-Awarnings' cargo build -q -p tb --bin tb
 )
 
 tmp_dir="$(mktemp -d)"
@@ -52,7 +52,7 @@ run_case() {
 
   (
     cd "$ROOT_DIR"
-    CTB_DEBUG_CLASSICAL=1 \
+    TB_DEBUG_CLASSICAL=1 \
       "$RUST_BIN" energy "$input" --method gfn2 --guess sad --output "$r_txt" >"$r_log" 2>&1
   )
 
@@ -93,7 +93,7 @@ run_case() {
   echo "# D4 Term Parity (TiO2 + KMnO4)"
   echo
   echo "Fortran term = printed \`dispersion energy\` in verbose output."
-  echo "Rust term = \`DBG_CLASSICAL\` dispersion component from \`CTB_DEBUG_CLASSICAL=1\`."
+  echo "Rust term = \`DBG_CLASSICAL\` dispersion component from \`TB_DEBUG_CLASSICAL=1\`."
   echo
   echo "| System | Fortran D4 (Ha) | Rust D4 (Ha) | D4 Delta R-F (Ha) | |D4 Delta| (Ha) | Fortran Repulsion (Ha) | Rust Repulsion (Ha) | Rep Delta R-F (Ha) | Total Delta R-F (Ha) | Rust qnorm |"
   echo "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"

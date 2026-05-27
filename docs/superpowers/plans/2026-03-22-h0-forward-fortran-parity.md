@@ -157,7 +157,7 @@ struct H0ForwardTiming {
 Use one guard such as:
 
 ```rust
-let timing = std::env::var_os("CTB_DEBUG_H0_FORWARD_TIMING").is_some();
+let timing = std::env::var_os("TB_DEBUG_H0_FORWARD_TIMING").is_some();
 ```
 
 Expected output should identify which buckets are Fortran-equivalent and which are Rust-only.
@@ -167,7 +167,7 @@ Expected output should identify which buckets are Fortran-equivalent and which a
 Run:
 
 ```bash
-CTB_DEBUG_H0_FORWARD_TIMING=1 cargo test -p tblite build_scf_geometry_cache --lib -- --nocapture
+TB_DEBUG_H0_FORWARD_TIMING=1 cargo test -p tblite build_scf_geometry_cache --lib -- --nocapture
 python3 scripts/run_cli_parity_perf_matrix.py --repeats 3 --cases TiO2_rutile.poscar Fe3O4_magnetite_primitive.poscar LaCl3_crystal.poscar
 ```
 
@@ -593,7 +593,7 @@ Expected:
 Run:
 
 ```bash
-CTB_DEBUG_H0_FORWARD_TIMING=1 cargo test -p tblite build_scf_geometry_cache --lib -- --nocapture
+TB_DEBUG_H0_FORWARD_TIMING=1 cargo test -p tblite build_scf_geometry_cache --lib -- --nocapture
 ```
 
 Expected:

@@ -52,7 +52,7 @@ def ensure_rust_binary() -> None:
     env = os.environ.copy()
     env["RUSTFLAGS"] = "-Awarnings"
     subprocess.run(
-        ["cargo", "build", "-q", "-p", "ctb", "--release", "--bin", "parity_properties"],
+        ["cargo", "build", "-q", "-p", "tb", "--release", "--bin", "parity_properties"],
         cwd=ROOT_DIR,
         env=env,
         check=True,

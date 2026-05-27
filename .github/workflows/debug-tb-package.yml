@@ -1,4 +1,4 @@
-name: debug-ctb-package
+name: debug-tb-package
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
 
 jobs:
   package:
-    name: Build and release debug_ctb source package
+    name: Build and release debug_tb source package
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -47,80 +47,80 @@ jobs:
           ./package-bin/x86_64-linux/tblite --version
           (cd package-bin/x86_64-linux && sha256sum tblite > tblite.sha256)
 
-      - name: Build debug_ctb.zip
+      - name: Build debug_tb.zip
         run: |
-          python3 scripts/make_debug_ctb_archive.py \
-            --output debug_ctb.zip \
+          python3 scripts/make_debug_tb_archive.py \
+            --output debug_tb.zip \
             --require-linux-binary \
             --extra-file package-bin/x86_64-linux/tblite=bin/x86_64-linux/tblite \
             --extra-file package-bin/x86_64-linux/tblite.sha256=bin/x86_64-linux/tblite.sha256
 
       - name: Validate archive contents
         run: |
-          python3 scripts/make_debug_ctb_archive.py --output debug_ctb.zip --check --require-linux-binary
-          unzip -l debug_ctb.zip | grep -F 'debug_ctb/Cargo.toml'
-          unzip -l debug_ctb.zip | grep -F 'debug_ctb/app/src/main.rs'
-          unzip -l debug_ctb.zip | grep -F 'debug_ctb/bin/x86_64-linux/tblite'
-          unzip -l debug_ctb.zip | grep -F 'debug_ctb/ref/tblite/README.md'
-          unzip -l debug_ctb.zip | grep -F 'debug_ctb/ref/tblite/src/tblite/context.f90'
-          unzip -l debug_ctb.zip | grep -F 'debug_ctb/reports/cli_parity_perf_artifacts/manifest.json'
-          unzip -l debug_ctb.zip | grep -F 'debug_ctb/reports/perf_investigation/current_1c_diagnosis.md'
-          if unzip -l debug_ctb.zip | grep -E 'debug_ctb/(target/|prebuilt/|ref/tblite/build/|ref/tblite/build_local/|.*\.(dylib|so|a|rlib|exe)$|.*\.dSYM/)'; then
-            echo "debug_ctb.zip contains binary/build artifacts" >&2
+          python3 scripts/make_debug_tb_archive.py --output debug_tb.zip --check --require-linux-binary
+          unzip -l debug_tb.zip | grep -F 'debug_tb/Cargo.toml'
+          unzip -l debug_tb.zip | grep -F 'debug_tb/app/src/main.rs'
+          unzip -l debug_tb.zip | grep -F 'debug_tb/bin/x86_64-linux/tblite'
+          unzip -l debug_tb.zip | grep -F 'debug_tb/ref/tblite/README.md'
+          unzip -l debug_tb.zip | grep -F 'debug_tb/ref/tblite/src/tblite/context.f90'
+          unzip -l debug_tb.zip | grep -F 'debug_tb/reports/cli_parity_perf_artifacts/manifest.json'
+          unzip -l debug_tb.zip | grep -F 'debug_tb/reports/perf_investigation/current_1c_diagnosis.md'
+          if unzip -l debug_tb.zip | grep -E 'debug_tb/(target/|prebuilt/|ref/tblite/build/|ref/tblite/build_local/|.*\.(dylib|so|a|rlib|exe)$|.*\.dSYM/)'; then
+            echo "debug_tb.zip contains binary/build artifacts" >&2
             exit 1
           fi
 
       - name: Verify packaged source compiles offline
         run: |
-          rm -rf /tmp/debug_ctb_offline
-          unzip -q debug_ctb.zip -d /tmp/debug_ctb_offline
-          cd /tmp/debug_ctb_offline/debug_ctb
+          rm -rf /tmp/debug_tb_offline
+          unzip -q debug_tb.zip -d /tmp/debug_tb_offline
+          cd /tmp/debug_tb_offline/debug_tb
           test -x bin/x86_64-linux/tblite
           (cd bin/x86_64-linux && sha256sum -c tblite.sha256)
           ./bin/x86_64-linux/tblite --version
           CARGO_NET_OFFLINE=true cargo build --workspace --locked --offline
 
       - name: Record checksum
-        run: sha256sum debug_ctb.zip > debug_ctb.zip.sha256
+        run: sha256sum debug_tb.zip > debug_tb.zip.sha256
 
       - name: Upload debug source package
         uses: actions/upload-artifact@v4
         with:
-          name: debug_ctb
+          name: debug_tb
           path: |
-            debug_ctb.zip
-            debug_ctb.zip.sha256
+            debug_tb.zip
+            debug_tb.zip.sha256
           if-no-files-found: error
 
-      - name: Publish debug_ctb release
+      - name: Publish debug_tb release
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="debug-ctb-${GITHUB_SHA::12}"
-          title="debug_ctb ${GITHUB_SHA::12}"
+          tag="debug-tb-${GITHUB_SHA::12}"
+          title="debug_tb ${GITHUB_SHA::12}"
           {
-            echo "debug_ctb source package for ${GITHUB_SHA}"
+            echo "debug_tb source package for ${GITHUB_SHA}"
             echo
             echo "This release contains:"
             echo "- a statically linked x86_64 Linux reference tblite binary at bin/x86_64-linux/tblite"
             echo "- reference tblite source under ref/tblite"
-            echo "- ctb.rs source, vendored Cargo dependencies, and cached 1c tblite parity/perf fixtures"
+            echo "- tb.rs source, vendored Cargo dependencies, and cached 1c tblite parity/perf fixtures"
             echo
-            echo "It was validated by unpacking debug_ctb.zip, checking the binary checksum, running the binary, and running:"
+            echo "It was validated by unpacking debug_tb.zip, checking the binary checksum, running the binary, and running:"
             echo
             echo '```'
             echo 'CARGO_NET_OFFLINE=true cargo build --workspace --locked --offline'
             echo '```'
             echo
             echo "SHA256:"
-            cat debug_ctb.zip.sha256
+            cat debug_tb.zip.sha256
           } > release_notes.md
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" debug_ctb.zip debug_ctb.zip.sha256 --clobber
+            gh release upload "$tag" debug_tb.zip debug_tb.zip.sha256 --clobber
             gh release edit "$tag" --title "$title" --notes-file release_notes.md --latest
           else
-            gh release create "$tag" debug_ctb.zip debug_ctb.zip.sha256 \
+            gh release create "$tag" debug_tb.zip debug_tb.zip.sha256 \
               --title "$title" \
               --notes-file release_notes.md \
               --latest

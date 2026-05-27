@@ -101,7 +101,7 @@ def ensure_fortran_binary(build_dir: Path, *, rebuild: bool) -> Path:
 def ensure_rust_binary() -> None:
     env = os.environ.copy()
     env["RUSTFLAGS"] = "-Awarnings"
-    run(["cargo", "build", "-q", "-p", "ctb", "--release", "--bin", "parity_properties"], env=env)
+    run(["cargo", "build", "-q", "-p", "tb", "--release", "--bin", "parity_properties"], env=env)
     if not RUST_BIN.is_file():
         raise RuntimeError(f"Rust parity binary not found after build: {RUST_BIN}")
 

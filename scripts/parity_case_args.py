@@ -95,7 +95,7 @@ def parity_properties_rust_args_for(case_name: str) -> list[str]:
     return args
 
 
-def ctb_run_rust_args_for(case_name: str) -> list[str]:
+def tb_run_rust_args_for(case_name: str) -> list[str]:
     cfg = case_config_for(case_name)
     args: list[str] = []
     charge = int(cfg["charge"])

@@ -84,7 +84,7 @@ xTB calculator
 ------------------------------------------------------------
 
  total:                                   0.221 sec
-[Info] JSON dump of results written to '/Users/boyu/code/ctb.rs/reports/perf_investigation/current_1c/Fe3O4_magnetite_primitive.poscar.fortran.nograd.json'
+[Info] JSON dump of results written to '/Users/boyu/code/tb.rs/reports/perf_investigation/current_1c/Fe3O4_magnetite_primitive.poscar.fortran.nograd.json'
         0.22 real         0.22 user         0.00 sys
             12091392  maximum resident set size
                    0  average shared memory size

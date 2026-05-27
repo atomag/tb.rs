@@ -96,7 +96,7 @@ def main() -> int:
 
     env = os.environ.copy()
     env["RUSTFLAGS"] = "-Awarnings"
-    run(["cargo", "build", "-q", "-p", "ctb", "--bin", "parity_properties"], env=env)
+    run(["cargo", "build", "-q", "-p", "tb", "--bin", "parity_properties"], env=env)
 
     if not RUST_BIN.is_file():
         raise RuntimeError(f"Rust parity binary not found: {RUST_BIN}")
