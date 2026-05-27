@@ -1,4 +1,4 @@
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::lapack;
 use ndarray::{s, Array1, Array2};
 
@@ -98,19 +98,17 @@ pub struct BroydenMixer {
     memory: usize,
     iter: usize,
     damp: f64,
-    df: Array2<f64>,
-    u: Array2<f64>,
-    a: Array2<f64>,
+    df: Vec<f64>,
+    u: Vec<f64>,
+    a: Vec<f64>,
     dq: Array1<f64>,
     dqlast: Array1<f64>,
     qlast_in: Array1<f64>,
-    omega: Array1<f64>,
+    omega: Vec<f64>,
     q_in: Array1<f64>,
-    // Workspace for linear solve (avoid allocations in update())
     beta_workspace: Vec<f64>,
-    c_workspace: Array1<f64>,
-    beta_matrix: Array2<f64>,
-    c_matrix: Array2<f64>,
+    c_workspace: Vec<f64>,
+    pivot_workspace: Vec<usize>,
 }
 
 impl BroydenMixer {
@@ -121,18 +119,17 @@ impl BroydenMixer {
             memory,
             iter: 0,
             damp: damping,
-            df: Array2::zeros((dim, memory)),
-            u: Array2::zeros((dim, memory)),
-            a: Array2::zeros((memory, memory)),
+            df: vec![0.0; dim * memory],
+            u: vec![0.0; dim * memory],
+            a: vec![0.0; memory * memory],
             dq: Array1::zeros(dim),
             dqlast: Array1::zeros(dim),
             qlast_in: Array1::zeros(dim),
-            omega: Array1::zeros(memory),
+            omega: vec![0.0; memory],
             q_in: Array1::zeros(dim),
             beta_workspace: vec![0.0; memory * memory],
-            c_workspace: Array1::zeros(memory),
-            beta_matrix: Array2::zeros((memory, memory)),
-            c_matrix: Array2::zeros((memory, 1)),
+            c_workspace: vec![0.0; memory],
+            pivot_workspace: vec![0; memory],
         }
     }
 
@@ -150,8 +147,12 @@ impl BroydenMixer {
         self.omega.fill(0.0);
         self.beta_workspace.fill(0.0);
         self.c_workspace.fill(0.0);
-        self.beta_matrix.fill(0.0);
-        self.c_matrix.fill(0.0);
+        self.pivot_workspace.fill(0);
+    }
+
+    #[inline]
+    fn square_index(n: usize, row: usize, col: usize) -> usize {
+        row * n + col
     }
 
     #[inline]
@@ -159,20 +160,85 @@ impl BroydenMixer {
         row * n + col
     }
 
+    #[inline]
+    fn dot_history_columns(values: &[f64], ndim: usize, left_col: usize, right_col: usize) -> f64 {
+        let left = left_col * ndim;
+        let right = right_col * ndim;
+        let mut dot = 0.0;
+        for idx in 0..ndim {
+            dot += values[left + idx] * values[right + idx];
+        }
+        dot
+    }
+
+    #[inline]
+    fn dot_history_column_slice(values: &[f64], ndim: usize, col: usize, rhs: &[f64]) -> f64 {
+        let base = col * ndim;
+        let mut dot = 0.0;
+        for idx in 0..ndim {
+            dot += values[base + idx] * rhs[idx];
+        }
+        dot
+    }
+
     fn solve_beta_transposed_in_place(&mut self, n: usize) -> Result<()> {
-        for row in 0..n {
-            self.c_matrix[[row, 0]] = self.c_workspace[row];
-            for col in 0..n {
-                self.beta_matrix[[row, col]] = self.beta_workspace[Self::beta_index(n, row, col)];
+        let beta = &mut self.beta_workspace[..n * n];
+        let pivots = &mut self.pivot_workspace[..n];
+
+        for k in 0..n {
+            let mut pivot = k;
+            let mut pivot_abs = beta[Self::beta_index(n, k, k)].abs();
+            for row in (k + 1)..n {
+                let value_abs = beta[Self::beta_index(n, row, k)].abs();
+                if value_abs > pivot_abs {
+                    pivot_abs = value_abs;
+                    pivot = row;
+                }
+            }
+            if pivot_abs == 0.0 {
+                return Err(Error::Linalg(
+                    "Broyden mixer beta solve encountered a singular matrix".to_string(),
+                ));
+            }
+            pivots[k] = pivot;
+            if pivot != k {
+                for col in 0..n {
+                    beta.swap(Self::beta_index(n, k, col), Self::beta_index(n, pivot, col));
+                }
+            }
+
+            let diag = beta[Self::beta_index(n, k, k)];
+            for row in (k + 1)..n {
+                let factor_index = Self::beta_index(n, row, k);
+                beta[factor_index] /= diag;
+                let factor = beta[factor_index];
+                for col in (k + 1)..n {
+                    let update_index = Self::beta_index(n, row, col);
+                    beta[update_index] -= factor * beta[Self::beta_index(n, k, col)];
+                }
             }
         }
 
-        let beta = self.beta_matrix.slice(s![..n, ..n]).to_owned();
-        let c = self.c_matrix.slice(s![..n, ..1]).to_owned();
-        let (factors, pivots) = lapack::getrf(&beta)?;
-        let solution = lapack::getrs_t(&factors, &c, &Array1::from(pivots))?;
+        let c = &mut self.c_workspace[..n];
         for row in 0..n {
-            self.c_workspace[row] = solution[[row, 0]];
+            let mut sum = c[row];
+            for col in 0..row {
+                sum -= beta[Self::beta_index(n, col, row)] * c[col];
+            }
+            c[row] = sum / beta[Self::beta_index(n, row, row)];
+        }
+        for row in (0..n).rev() {
+            let mut sum = c[row];
+            for col in (row + 1)..n {
+                sum -= beta[Self::beta_index(n, col, row)] * c[col];
+            }
+            c[row] = sum;
+        }
+        for k in (0..n).rev() {
+            let pivot = pivots[k];
+            if pivot != k {
+                c.swap(k, pivot);
+            }
         }
         Ok(())
     }
@@ -213,26 +279,38 @@ impl BroydenMixer {
         }
         self.omega[slot] = omega;
 
-        let delta_df = &self.dq - &self.dqlast;
-        let mut inv = delta_df.dot(&delta_df).sqrt();
+        let dq = self
+            .dq
+            .as_slice()
+            .expect("BroydenMixer dq storage is contiguous");
+        let dqlast = self
+            .dqlast
+            .as_slice()
+            .expect("BroydenMixer dqlast storage is contiguous");
+        let mut inv = 0.0;
+        for idx in 0..self.ndim {
+            let delta = dq[idx] - dqlast[idx];
+            inv += delta * delta;
+        }
+        inv = inv.sqrt();
         inv = inv.max(f64::EPSILON);
         inv = 1.0 / inv;
+        let df_slot_base = slot * self.ndim;
         for idx in 0..self.ndim {
-            self.df[[idx, slot]] = inv * delta_df[idx];
+            self.df[df_slot_base + idx] = inv * (dq[idx] - dqlast[idx]);
         }
 
         let beta_len = hist_len * hist_len;
         self.beta_workspace[..beta_len].fill(0.0);
-        self.c_workspace.slice_mut(s![..hist_len]).fill(0.0);
+        self.c_workspace[..hist_len].fill(0.0);
 
         for j in start..=itn {
             let i = (j - 1) % self.memory;
-            let df_i = self.df.column(i);
-            let df_slot = self.df.column(slot);
-            let a_is = df_i.dot(&df_slot);
-            self.a[[i, slot]] = a_is;
-            self.a[[slot, i]] = a_is;
-            self.c_workspace[i] = self.omega[i] * df_i.dot(&self.dq);
+            let a_is = Self::dot_history_columns(&self.df, self.ndim, i, slot);
+            self.a[Self::square_index(self.memory, i, slot)] = a_is;
+            self.a[Self::square_index(self.memory, slot, i)] = a_is;
+            self.c_workspace[i] =
+                self.omega[i] * Self::dot_history_column_slice(&self.df, self.ndim, i, dq);
         }
 
         for j in start..=itn {
@@ -240,7 +318,9 @@ impl BroydenMixer {
             let row_limit = (slot + 1).min(hist_len);
             for row in 0..row_limit {
                 let beta_idx = Self::beta_index(hist_len, row, i);
-                self.beta_workspace[beta_idx] = self.omega[row] * self.omega[i] * self.a[[row, i]];
+                self.beta_workspace[beta_idx] = self.omega[row]
+                    * self.omega[i]
+                    * self.a[Self::square_index(self.memory, row, i)];
             }
             let diag_idx = Self::beta_index(hist_len, i, i);
             self.beta_workspace[diag_idx] += OMEGA0 * OMEGA0;
@@ -248,9 +328,10 @@ impl BroydenMixer {
 
         self.solve_beta_transposed_in_place(hist_len)?;
 
+        let u_slot_base = slot * self.ndim;
         for idx in 0..self.ndim {
-            self.u[[idx, slot]] =
-                self.damp * self.df[[idx, slot]] + inv * (self.q_in[idx] - self.qlast_in[idx]);
+            self.u[u_slot_base + idx] = self.damp * self.df[df_slot_base + idx]
+                + inv * (self.q_in[idx] - self.qlast_in[idx]);
         }
 
         self.dqlast.assign(&self.dq);
@@ -262,8 +343,9 @@ impl BroydenMixer {
         for j in start..=itn {
             let i = (j - 1) % self.memory;
             let coeff = self.omega[i] * self.c_workspace[i];
+            let u_base = i * self.ndim;
             for idx in 0..self.ndim {
-                self.q_in[idx] -= coeff * self.u[[idx, i]];
+                self.q_in[idx] -= coeff * self.u[u_base + idx];
             }
         }
 
@@ -449,8 +531,7 @@ impl Mixer for BroydenMixer {
         self.q_in.fill(0.0);
         self.beta_workspace.fill(0.0);
         self.c_workspace.fill(0.0);
-        self.beta_matrix.fill(0.0);
-        self.c_matrix.fill(0.0);
+        self.pivot_workspace.fill(0);
     }
 }
 
