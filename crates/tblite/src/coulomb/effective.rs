@@ -127,6 +127,8 @@ fn quadrupoles_fortran_or_gather<'a>(
 pub struct EffectiveCoulomb {
     pub charge: ChargeCoulomb,
     pub multipole: Option<Multipole>,
+    /// Whether this model needs atom-resolved GFN2 multipole SCF channels.
+    pub uses_multipole_channels: bool,
     /// Use multipole expansion for interactions beyond this distance
     pub multipole_cutoff: Real,
     /// Ewald summation for periodic systems (None for non-periodic)
@@ -139,7 +141,7 @@ impl EffectiveCoulomb {
     /// Return the active SCF channels used by the Coulomb model.
     pub fn variable_info(&self) -> PotentialInfo {
         let mut info = PotentialInfo::shell_resolved();
-        if self.multipole.is_some() {
+        if self.uses_multipole_channels || self.multipole.is_some() {
             info = info
                 .with_dipole(Resolution::AtomResolved)
                 .with_quadrupole(Resolution::AtomResolved);
@@ -147,11 +149,14 @@ impl EffectiveCoulomb {
         info
     }
 
-    /// Create from GFN2 parameters
+    /// Create from GFN2 defaults using system-specific static tables.
     pub fn from_gfn2(structure: &Structure) -> Self {
+        let mut charge = ChargeCoulomb::from_gfn2();
+        charge.set_gfn2_hubbard_for_structure(structure);
         Self {
-            charge: ChargeCoulomb::from_gfn2(),
-            multipole: Multipole::from_gfn2(structure, None).ok(),
+            charge,
+            multipole: None,
+            uses_multipole_channels: true,
             multipole_cutoff: 15.0, // Bohr
             ewald: None,            // Initialize as None, set later if periodic
             wignerseitz: None,
@@ -163,6 +168,7 @@ impl EffectiveCoulomb {
         Self {
             charge: ChargeCoulomb::from_gfn1(),
             multipole: None,
+            uses_multipole_channels: false,
             multipole_cutoff: 15.0,
             ewald: None,
             wignerseitz: None,
@@ -174,6 +180,7 @@ impl EffectiveCoulomb {
         Self {
             charge: ChargeCoulomb::from_ipea1(),
             multipole: None,
+            uses_multipole_channels: false,
             multipole_cutoff: 15.0,
             ewald: None,
             wignerseitz: None,
@@ -184,10 +191,18 @@ impl EffectiveCoulomb {
     pub fn from_gfn2_params(params: &Gfn2Parameters, structure: &Structure) -> Self {
         let mut charge = ChargeCoulomb::from_gfn2();
         charge.gexp = params.gexp;
-        charge.set_hubbard_parameters(params.hubbard.clone());
+        charge.set_hubbard_parameters_from_nested(&params.hubbard);
+        charge.set_atom_types(
+            structure
+                .elements
+                .iter()
+                .map(|element| element.atomic_number() as usize)
+                .collect(),
+        );
         Self {
             charge,
-            multipole: Multipole::from_gfn2(structure, None).ok(),
+            multipole: None,
+            uses_multipole_channels: true,
             multipole_cutoff: 15.0, // Bohr
             ewald: None,
             wignerseitz: None,
@@ -560,7 +575,9 @@ mod tests {
         let coulomb = EffectiveCoulomb::from_gfn2(&structure);
         assert!((coulomb.charge.cutoff - 40.0).abs() < 1e-8);
         assert!((coulomb.charge.damp - 2.0).abs() < 1e-8);
-        assert!(coulomb.multipole.is_some());
+        assert!(coulomb.multipole.is_none());
+        assert!(coulomb.uses_multipole_channels);
+        assert_eq!(coulomb.variable_info().dipole, Resolution::AtomResolved);
         assert!((coulomb.multipole_cutoff - 15.0).abs() < 1e-8);
     }
 
@@ -581,7 +598,9 @@ mod tests {
         wfn.dpat[0][(0, 1)] = 0.1;
 
         let mut pot = Potential::new(&structure, &basis, 1, false);
-        EffectiveCoulomb::from_gfn2(&structure).accumulate_potential(&wfn, &structure, &mut pot);
+        let mut coulomb = EffectiveCoulomb::from_gfn2(&structure);
+        coulomb.multipole = Multipole::from_gfn2(&structure, None).ok();
+        coulomb.accumulate_potential(&wfn, &structure, &mut pot);
 
         assert!(pot.vat[[0, 0]].is_finite());
         assert!(pot.vat[[1, 0]].is_finite());

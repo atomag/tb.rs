@@ -311,6 +311,7 @@ fn build_ceh_coulomb(
     let coulomb = EffectiveCoulomb {
         charge: charge_coulomb,
         multipole: None, // CEH doesn't use multipole Coulomb
+        uses_multipole_channels: false,
         multipole_cutoff: 20.0,
         ewald: None, // Will be enabled for periodic systems
         wignerseitz: None,

@@ -285,6 +285,7 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
     let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
         Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
     })?;
+    let atom_types = model.charge.atom_types.as_deref();
     if qsh.len() < basis.nsh {
         return Err(Error::InvalidInput(format!(
             "shell charge length {} is smaller than basis shell count {}",
@@ -313,6 +314,7 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
             structure,
             basis,
             hubbard,
+            atom_types,
             qsh,
             periodic_geometry,
             dadr,
@@ -323,6 +325,7 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
             structure,
             basis,
             hubbard,
+            atom_types,
             model.charge.gexp,
             qsh,
             dadr,
@@ -366,15 +369,23 @@ fn build_shell_coulomb_matrix(
     let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
         Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
     })?;
+    let atom_types = model.charge.atom_types.as_deref();
 
     let amat = if structure.periodic != mctc::io::PeriodicBoundary::None {
-        if let Some(amat) = build_amat_3d(model, structure, basis, hubbard, periodic_geometry) {
+        if let Some(amat) = build_amat_3d(
+            model,
+            structure,
+            basis,
+            hubbard,
+            atom_types,
+            periodic_geometry,
+        ) {
             amat
         } else {
-            build_amat_0d(structure, basis, hubbard, model.charge.gexp)
+            build_amat_0d(structure, basis, hubbard, atom_types, model.charge.gexp)
         }
     } else {
-        build_amat_0d(structure, basis, hubbard, model.charge.gexp)
+        build_amat_0d(structure, basis, hubbard, atom_types, model.charge.gexp)
     };
 
     if std::env::var("TB_DEBUG_SHELL_AMAT").is_ok() {
@@ -407,6 +418,7 @@ fn accumulate_shell_coulomb_derivs_0d(
     structure: &Structure,
     basis: &BasisSet,
     hubbard: &ndarray::Array4<f64>,
+    atom_types: Option<&[usize]>,
     gexp: f64,
     qsh: &Array1<f64>,
     dadr: &mut Array3<f64>,
@@ -435,7 +447,7 @@ fn accumulate_shell_coulomb_derivs_0d(
                 for local_jsh in 0..nsh_j {
                     let jsh = jj + local_jsh;
                     let gam = shell_pair_hubbard(
-                        hubbard, basis, structure, iat, jat, local_ish, local_jsh,
+                        hubbard, atom_types, basis, structure, iat, jat, local_ish, local_jsh,
                     );
                     let dtmp = 1.0 / (rpow + gam.powf(-gexp));
                     let dcoeff = -r1.powf(gexp - 2.0) * dtmp * dtmp.powf(1.0 / gexp);
@@ -459,6 +471,7 @@ fn accumulate_shell_coulomb_derivs_3d(
     structure: &Structure,
     basis: &BasisSet,
     hubbard: &ndarray::Array4<f64>,
+    atom_types: Option<&[usize]>,
     qsh: &Array1<f64>,
     periodic_geometry: Option<&ShellPeriodicGeometry>,
     dadr: &mut Array3<f64>,
@@ -554,7 +567,7 @@ fn accumulate_shell_coulomb_derivs_3d(
                             continue;
                         }
                         let gam = shell_pair_hubbard(
-                            hubbard, basis, structure, iat, jat, local_ish, local_jsh,
+                            hubbard, atom_types, basis, structure, iat, jat, local_ish, local_jsh,
                         );
                         let (dgd, dsd) = damat_dir_3d(
                             vec,
@@ -626,7 +639,7 @@ fn accumulate_shell_coulomb_derivs_3d(
                         continue;
                     }
                     let gam = shell_pair_hubbard(
-                        hubbard, basis, structure, iat, iat, local_ish, local_jsh,
+                        hubbard, atom_types, basis, structure, iat, iat, local_ish, local_jsh,
                     );
                     let (_dgd, dsd) = damat_dir_3d(
                         vec,
@@ -653,8 +666,9 @@ fn accumulate_shell_coulomb_derivs_3d(
                 if qi.abs() < EWD_TOL {
                     continue;
                 }
-                let gam =
-                    shell_pair_hubbard(hubbard, basis, structure, iat, iat, local_ish, local_ish);
+                let gam = shell_pair_hubbard(
+                    hubbard, atom_types, basis, structure, iat, iat, local_ish, local_ish,
+                );
                 let (_dgd, dsd) = damat_dir_3d(
                     vec,
                     gam,
@@ -829,6 +843,7 @@ fn build_amat_0d(
     structure: &Structure,
     basis: &BasisSet,
     hubbard: &ndarray::Array4<f64>,
+    atom_types: Option<&[usize]>,
     gexp: f64,
 ) -> Array2<f64> {
     let mut amat = Array2::zeros((basis.nsh, basis.nsh));
@@ -853,7 +868,7 @@ fn build_amat_0d(
                     for local_jsh in 0..nsh_j {
                         let jsh = jj + local_jsh;
                         let gam = shell_pair_hubbard(
-                            hubbard, basis, structure, iat, jat, local_ish, local_jsh,
+                            hubbard, atom_types, basis, structure, iat, jat, local_ish, local_jsh,
                         );
                         let val = 1.0 / (r_g + gam.powf(-gexp)).powf(1.0 / gexp);
                         amat[[jsh, ish]] += val;
@@ -866,13 +881,13 @@ fn build_amat_0d(
                     for local_jsh in 0..local_ish {
                         let jsh = ii + local_jsh;
                         let gam = shell_pair_hubbard(
-                            hubbard, basis, structure, iat, iat, local_ish, local_jsh,
+                            hubbard, atom_types, basis, structure, iat, iat, local_ish, local_jsh,
                         );
                         amat[[jsh, ish]] += gam;
                         amat[[ish, jsh]] += gam;
                     }
                     amat[[ish, ish]] += shell_pair_hubbard(
-                        hubbard, basis, structure, iat, iat, local_ish, local_ish,
+                        hubbard, atom_types, basis, structure, iat, iat, local_ish, local_ish,
                     );
                 }
             }
@@ -887,6 +902,7 @@ fn build_amat_3d(
     structure: &Structure,
     basis: &BasisSet,
     hubbard: &ndarray::Array4<f64>,
+    atom_types: Option<&[usize]>,
     periodic_geometry: Option<&ShellPeriodicGeometry>,
 ) -> Option<Array2<f64>> {
     let geometry_storage;
@@ -938,7 +954,7 @@ fn build_amat_3d(
                     for local_jsh in 0..nsh_j {
                         let jsh = jj + local_jsh;
                         let gam = shell_pair_hubbard(
-                            hubbard, basis, structure, iat, jat, local_ish, local_jsh,
+                            hubbard, atom_types, basis, structure, iat, jat, local_ish, local_jsh,
                         );
                         let dtmp = amat_dir_3d(vec, gam, gexp, rcut, alpha, &dtrans);
                         let aval = (dtmp + rtmp) * wsw;
@@ -966,7 +982,7 @@ fn build_amat_3d(
                 for local_jsh in 0..local_ish {
                     let jsh = ii + local_jsh;
                     let gam = shell_pair_hubbard(
-                        hubbard, basis, structure, iat, iat, local_ish, local_jsh,
+                        hubbard, atom_types, basis, structure, iat, iat, local_ish, local_jsh,
                     );
                     let dtmp = amat_dir_3d(vec, gam, gexp, rcut, alpha, &dtrans);
                     let aval = (dtmp + rtmp + gam) * wsw;
@@ -974,8 +990,9 @@ fn build_amat_3d(
                     amat[[ish, jsh]] += aval;
                 }
 
-                let gam =
-                    shell_pair_hubbard(hubbard, basis, structure, iat, iat, local_ish, local_ish);
+                let gam = shell_pair_hubbard(
+                    hubbard, atom_types, basis, structure, iat, iat, local_ish, local_ish,
+                );
                 let dtmp = amat_dir_3d(vec, gam, gexp, rcut, alpha, &dtrans);
                 let aval = (dtmp + rtmp + gam) * wsw;
                 amat[[ish, ish]] += aval;
@@ -988,6 +1005,7 @@ fn build_amat_3d(
 
 fn shell_pair_hubbard(
     hubbard: &ndarray::Array4<f64>,
+    atom_types: Option<&[usize]>,
     _basis: &BasisSet,
     structure: &Structure,
     iat: usize,
@@ -995,8 +1013,12 @@ fn shell_pair_hubbard(
     local_ish: usize,
     local_jsh: usize,
 ) -> f64 {
-    let zi = structure.elements[iat].atomic_number() as usize;
-    let zj = structure.elements[jat].atomic_number() as usize;
+    let zi = atom_types
+        .and_then(|types| types.get(iat).copied())
+        .unwrap_or_else(|| structure.elements[iat].atomic_number() as usize);
+    let zj = atom_types
+        .and_then(|types| types.get(jat).copied())
+        .unwrap_or_else(|| structure.elements[jat].atomic_number() as usize);
     let ish = local_ish.min(hubbard.shape()[1].saturating_sub(1));
     let jsh = local_jsh.min(hubbard.shape()[0].saturating_sub(1));
     let zi = zi.min(hubbard.shape()[3].saturating_sub(1));
@@ -1463,6 +1485,7 @@ mod tests {
         structure: &Structure,
         basis: &BasisSet,
         hubbard: &ndarray::Array4<f64>,
+        atom_types: Option<&[usize]>,
         gexp: f64,
         qsh: &Array1<f64>,
         dadr: &mut Array3<f64>,
@@ -1488,12 +1511,13 @@ mod tests {
                     for local_jsh in 0..nsh_j {
                         let jsh = jj + local_jsh;
                         let qj = qsh[jsh];
-                        let gam = hubbard[[
-                            local_jsh,
-                            local_ish,
-                            structure.elements[jat].atomic_number() as usize,
-                            structure.elements[iat].atomic_number() as usize,
-                        ]];
+                        let zi = atom_types
+                            .and_then(|types| types.get(iat).copied())
+                            .unwrap_or_else(|| structure.elements[iat].atomic_number() as usize);
+                        let zj = atom_types
+                            .and_then(|types| types.get(jat).copied())
+                            .unwrap_or_else(|| structure.elements[jat].atomic_number() as usize);
+                        let gam = hubbard[[local_jsh, local_ish, zj, zi]];
                         let dtmp = 1.0 / (r1.powf(gexp) + gam.powf(-gexp));
                         let dcoeff = -r1.powf(gexp - 2.0) * dtmp * dtmp.powf(1.0 / gexp);
                         let d_g = [dcoeff * vec[0], dcoeff * vec[1], dcoeff * vec[2]];
@@ -1517,14 +1541,25 @@ mod tests {
             Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
         let calc = XtbCalculator::new_gfn2(&structure).unwrap();
         let hubbard = calc.coulomb.charge.hubbard.as_ref().unwrap();
+        assert_eq!(hubbard.shape(), &[3, 3, 1, 1]);
+        assert_eq!(calc.coulomb.charge.atom_types.as_deref(), Some(&[0][..]));
 
         let expected_h = GFN2_HUBBARD_PARAMETER[1] * (1.0 + GFN2_SHELL_HUBBARD_DELTA[1][0]);
-        assert!((hubbard[[0, 0, 1, 1]] - expected_h).abs() < 1.0e-12);
+        assert!((hubbard[[0, 0, 0, 0]] - expected_h).abs() < 1.0e-12);
+
+        let co_structure = Structure::new(
+            vec![Element::Carbon, Element::Oxygen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let co_calc = XtbCalculator::new_gfn2(&co_structure).unwrap();
+        let co_hubbard = co_calc.coulomb.charge.hubbard.as_ref().unwrap();
+        let atom_types = co_calc.coulomb.charge.atom_types.as_ref().unwrap();
 
         let carbon_p = GFN2_HUBBARD_PARAMETER[6] * (1.0 + GFN2_SHELL_HUBBARD_DELTA[6][1]);
         let oxygen_s = GFN2_HUBBARD_PARAMETER[8] * (1.0 + GFN2_SHELL_HUBBARD_DELTA[8][0]);
         let expected_co = 0.5 * (carbon_p + oxygen_s);
-        assert!((hubbard[[0, 1, 8, 6]] - expected_co).abs() < 1.0e-12);
+        assert!((co_hubbard[[0, 1, atom_types[1], atom_types[0]]] - expected_co).abs() < 1.0e-12);
     }
 
     #[test]
@@ -1622,6 +1657,7 @@ mod tests {
             &structure,
             &basis,
             hubbard,
+            calc.coulomb.charge.atom_types.as_deref(),
             calc.coulomb.charge.gexp,
             &qsh,
             &mut dadr_actual,
@@ -1634,6 +1670,7 @@ mod tests {
             &structure,
             &basis,
             hubbard,
+            calc.coulomb.charge.atom_types.as_deref(),
             calc.coulomb.charge.gexp,
             &qsh,
             &mut dadr_reference,
@@ -1646,33 +1683,38 @@ mod tests {
 
     #[test]
     fn test_shell_coulomb_cache_matches_legacy_gfn2_path() {
-        let structure = Structure::new(
-            vec![Element::Carbon, Element::Oxygen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let basis = calc.basis.clone();
-        let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        for elements in [
+            [Element::Carbon, Element::Oxygen],
+            [Element::Lithium, Element::Oxygen],
+        ] {
+            let structure = Structure::new(
+                elements.to_vec(),
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.4, 0.0, 0.0)],
+            )
+            .unwrap();
+            let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+            let basis = calc.basis.clone();
+            let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
+            let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
 
-        for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
-            *q = match ish % 3 {
-                0 => 0.35,
-                1 => -0.18,
-                _ => 0.09,
-            };
+            for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
+                *q = match ish % 3 {
+                    0 => 0.35,
+                    1 => -0.18,
+                    _ => 0.09,
+                };
+            }
+
+            let new_potential = shell_coulomb_potential(&mut cache, &wfn).unwrap();
+            let legacy_potential = legacy_shell_coulomb_potential(&structure, &basis, &wfn);
+            for (lhs, rhs) in new_potential.iter().zip(legacy_potential.iter()) {
+                assert!((lhs - rhs).abs() < 1.0e-12);
+            }
+
+            let new_energy = shell_coulomb_energy(&mut cache, &wfn).unwrap();
+            let legacy_energy = legacy_shell_coulomb_energy(&structure, &basis, &wfn);
+            assert!((new_energy - legacy_energy).abs() < 1.0e-12);
         }
-
-        let new_potential = shell_coulomb_potential(&mut cache, &wfn).unwrap();
-        let legacy_potential = legacy_shell_coulomb_potential(&structure, &basis, &wfn);
-        for (lhs, rhs) in new_potential.iter().zip(legacy_potential.iter()) {
-            assert!((lhs - rhs).abs() < 1.0e-12);
-        }
-
-        let new_energy = shell_coulomb_energy(&mut cache, &wfn).unwrap();
-        let legacy_energy = legacy_shell_coulomb_energy(&structure, &basis, &wfn);
-        assert!((new_energy - legacy_energy).abs() < 1.0e-12);
     }
 
     #[test]

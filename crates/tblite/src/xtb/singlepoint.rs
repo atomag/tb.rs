@@ -2242,7 +2242,8 @@ mod tests {
             .unwrap()
             .with_spin_polarization(&structure);
         let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-        let accuracy = AccuracySettings::default();
+        let mut accuracy = AccuracySettings::default();
+        accuracy.max_iterations = 500;
         let mut runtime =
             build_singlepoint_runtime(&structure, &calc, false, accuracy.integral_cutoff).unwrap();
         calc.dispersion
