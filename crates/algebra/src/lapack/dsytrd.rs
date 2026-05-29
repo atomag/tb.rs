@@ -5,7 +5,7 @@
 use crate::{Error, Real, Result};
 use ndarray::Array2;
 
-use super::dlatrd::dlatrd;
+use super::dlatrd::{dlatrd_with_scratch, DlatrdScratch};
 use super::dsytd2::dsytd2;
 use super::ilaenv::ilaenv;
 use super::support::{lsame, xerbla};
@@ -15,6 +15,7 @@ const ZERO: Real = 0.0;
 pub(crate) struct DsytrdScratch {
     work: Array2<Real>,
     sub_a: Array2<Real>,
+    dlatrd: DlatrdScratch,
 }
 
 impl DsytrdScratch {
@@ -22,6 +23,7 @@ impl DsytrdScratch {
         Self {
             work: Array2::zeros((0, 0)),
             sub_a: Array2::zeros((0, 0)),
+            dlatrd: DlatrdScratch::new(),
         }
     }
 }
@@ -114,7 +116,16 @@ pub(crate) fn dsytrd_with_scratch(
                 let n_panel = i + nb;
                 ensure_matrix(&mut scratch.work, n_panel, nb);
                 scratch.work.fill(ZERO);
-                dlatrd(uplo, n_panel, nb, a, e, tau, &mut scratch.work)?;
+                dlatrd_with_scratch(
+                    uplo,
+                    n_panel,
+                    nb,
+                    a,
+                    e,
+                    tau,
+                    &mut scratch.work,
+                    &mut scratch.dlatrd,
+                )?;
 
                 let update_n = i;
                 if update_n > 0 {
@@ -145,7 +156,7 @@ pub(crate) fn dsytrd_with_scratch(
             copy_square_submatrix_into(a, i, n_panel, &mut scratch.sub_a)?;
             ensure_matrix(&mut scratch.work, n_panel, nb);
             scratch.work.fill(ZERO);
-            dlatrd(
+            dlatrd_with_scratch(
                 uplo,
                 n_panel,
                 nb,
@@ -153,6 +164,7 @@ pub(crate) fn dsytrd_with_scratch(
                 &mut e[i..],
                 &mut tau[i..],
                 &mut scratch.work,
+                &mut scratch.dlatrd,
             )?;
             write_square_submatrix(a, i, &scratch.sub_a)?;
 
@@ -244,35 +256,29 @@ fn syr2k_update_from_panel(
     }
 
     if lsame(uplo, 'U') {
-        for j in 0..n {
-            for l in 0..k {
-                let v_jl = a[[v_row_offset + j, v_col_offset + l]];
-                let w_jl = work[[w_row_offset + j, w_col_offset + l]];
-                if v_jl != 0.0 || w_jl != 0.0 {
-                    let temp1 = -w_jl;
-                    let temp2 = -v_jl;
-                    for row in 0..=j {
-                        a[[c_offset + row, c_offset + j]] +=
-                            a[[v_row_offset + row, v_col_offset + l]] * temp1
-                                + work[[w_row_offset + row, w_col_offset + l]] * temp2;
-                    }
+        for row in 0..n {
+            for col in row..n {
+                let mut update = ZERO;
+                for l in 0..k {
+                    update += a[[v_row_offset + row, v_col_offset + l]]
+                        * work[[w_row_offset + col, w_col_offset + l]]
+                        + work[[w_row_offset + row, w_col_offset + l]]
+                            * a[[v_row_offset + col, v_col_offset + l]];
                 }
+                a[[c_offset + row, c_offset + col]] -= update;
             }
         }
     } else {
-        for j in 0..n {
-            for l in 0..k {
-                let v_jl = a[[v_row_offset + j, v_col_offset + l]];
-                let w_jl = work[[w_row_offset + j, w_col_offset + l]];
-                if v_jl != 0.0 || w_jl != 0.0 {
-                    let temp1 = -w_jl;
-                    let temp2 = -v_jl;
-                    for row in j..n {
-                        a[[c_offset + row, c_offset + j]] +=
-                            a[[v_row_offset + row, v_col_offset + l]] * temp1
-                                + work[[w_row_offset + row, w_col_offset + l]] * temp2;
-                    }
+        for row in 0..n {
+            for col in 0..=row {
+                let mut update = ZERO;
+                for l in 0..k {
+                    update += a[[v_row_offset + row, v_col_offset + l]]
+                        * work[[w_row_offset + col, w_col_offset + l]]
+                        + work[[w_row_offset + row, w_col_offset + l]]
+                            * a[[v_row_offset + col, v_col_offset + l]];
                 }
+                a[[c_offset + row, c_offset + col]] -= update;
             }
         }
     }

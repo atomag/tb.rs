@@ -8,18 +8,46 @@
 //! GIVCOL stores 0-based column indices.
 //! PERM stores 0-based permutation indices.
 
-use crate::{Real, Result};
-use ndarray::Array2;
+use crate::{Error, Real, Result};
+use ndarray::{s, Array2, ArrayView2, ShapeBuilder};
 
-use super::dgemm::dgemm;
+use super::dgemm::dgemm_view;
 use super::dlaed8::dlaed8;
-use super::dlaed9::dlaed9;
+use super::dlaed9::{dlaed9_with_scratch, Dlaed9Scratch};
 use super::dlaeda::dlaeda;
 use super::dlamrg::dlamrg;
 use super::support::xerbla;
 
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
+
+pub(crate) struct Dlaed7Scratch {
+    z: Vec<Real>,
+    ztemp: Vec<Real>,
+    dlambda: Vec<Real>,
+    w: Vec<Real>,
+    q2: Vec<Real>,
+    indxp: Vec<usize>,
+    indx: Vec<usize>,
+    s_q: Array2<Real>,
+    dlaed9: Dlaed9Scratch,
+}
+
+impl Dlaed7Scratch {
+    pub(crate) fn new() -> Self {
+        Self {
+            z: Vec::new(),
+            ztemp: Vec::new(),
+            dlambda: Vec::new(),
+            w: Vec::new(),
+            q2: Vec::new(),
+            indxp: Vec::new(),
+            indx: Vec::new(),
+            s_q: Array2::zeros((0, 0)),
+            dlaed9: Dlaed9Scratch::new(),
+        }
+    }
+}
 
 #[allow(dead_code)]
 pub(crate) fn dlaed7(
@@ -43,6 +71,54 @@ pub(crate) fn dlaed7(
     givcol: &mut [[usize; 2]],
     givnum: &mut [[Real; 2]],
 ) -> Result<()> {
+    let mut scratch = Dlaed7Scratch::new();
+    dlaed7_with_scratch(
+        icompq,
+        n,
+        qsiz,
+        tlvls,
+        curlvl,
+        curpbm,
+        d,
+        q,
+        ldq,
+        indxq,
+        rho,
+        cutpnt,
+        qstore,
+        qptr,
+        prmptr,
+        perm,
+        givptr,
+        givcol,
+        givnum,
+        &mut scratch,
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn dlaed7_with_scratch(
+    icompq: i32,
+    n: usize,
+    qsiz: usize,
+    tlvls: usize,
+    curlvl: usize,
+    curpbm: usize,
+    d: &mut [Real],
+    q: &mut Array2<Real>,
+    ldq: usize,
+    indxq: &mut [usize],
+    rho: &mut Real,
+    cutpnt: usize,
+    qstore: &mut [Real],
+    qptr: &mut [usize],
+    prmptr: &mut [usize],
+    perm: &mut [usize],
+    givptr: &mut [usize],
+    givcol: &mut [[usize; 2]],
+    givnum: &mut [[Real; 2]],
+    scratch: &mut Dlaed7Scratch,
+) -> Result<()> {
     // Test the input parameters.
     let mut info = 0i32;
     if !(0..=1).contains(&icompq) {
@@ -65,14 +141,13 @@ pub(crate) fn dlaed7(
 
     let ldq2 = if icompq == 1 { qsiz } else { n };
 
-    // Allocate working space.
-    let mut z = vec![ZERO; n];
-    let mut ztemp = vec![ZERO; n];
-    let mut dlambda = vec![ZERO; n];
-    let mut w = vec![ZERO; n];
-    let mut q2 = vec![ZERO; n * ldq2];
-    let mut indxp = vec![0usize; n];
-    let mut indx = vec![0usize; n];
+    scratch.z.resize(n, ZERO);
+    scratch.ztemp.resize(n, ZERO);
+    scratch.dlambda.resize(n, ZERO);
+    scratch.w.resize(n, ZERO);
+    scratch.q2.resize(n * ldq2, ZERO);
+    scratch.indxp.resize(n, 0);
+    scratch.indx.resize(n, 0);
 
     // --- Compute PTR and CURR (1-based) for the current tree position.
 
@@ -89,8 +164,19 @@ pub(crate) fn dlaed7(
     // --- Form the z-vector (last row of Q_1 and first row of Q_2).
 
     dlaeda(
-        n, tlvls, curlvl, curpbm, prmptr, perm, givptr, givcol, givnum, qstore, qptr, &mut z,
-        &mut ztemp,
+        n,
+        tlvls,
+        curlvl,
+        curpbm,
+        prmptr,
+        perm,
+        givptr,
+        givcol,
+        givnum,
+        qstore,
+        qptr,
+        &mut scratch.z[..n],
+        &mut scratch.ztemp[..n],
     )?;
 
     // At the final level we can overwrite earlier stored data.
@@ -119,17 +205,17 @@ pub(crate) fn dlaed7(
         indxq,
         rho,
         cutpnt,
-        &mut z,
-        &mut dlambda,
-        &mut q2,
+        &mut scratch.z[..n],
+        &mut scratch.dlambda[..n],
+        &mut scratch.q2[..n * ldq2],
         ldq2,
-        &mut w,
+        &mut scratch.w[..n],
         &mut perm[prm_start..],
         &mut givptr[curr],
         &mut givcol[giv_start..],
         &mut givnum[giv_start..],
-        &mut indxp,
-        &mut indx,
+        &mut scratch.indxp[..n],
+        &mut scratch.indx[..n],
     )?;
 
     // Update pointer offsets after DLAED8.
@@ -142,38 +228,42 @@ pub(crate) fn dlaed7(
     // --- Solve Secular Equation.
 
     if k != 0 {
-        // Temporary K-by-K matrix for DLAED9's Q. Fortran uses WORK(IS) with LDQ=K.
-        let mut s_q = Array2::<Real>::zeros((k, k));
+        ensure_square(&mut scratch.s_q, k);
 
-        dlaed9(
+        dlaed9_with_scratch(
             k,
             1,
             k,
             n,
             d,
-            &mut s_q,
+            &mut scratch.s_q,
             k,
             *rho,
-            &dlambda,
-            &mut w,
+            &scratch.dlambda,
+            &mut scratch.w,
             &mut qstore[qptr[curr - 1]..],
             k,
+            &mut scratch.dlaed9,
         )?;
 
         if icompq == 1 {
             // DGEMM: Q(1:QSIZ, 1:K) = Q2(1:QSIZ, 1:K) * S(K-by-K)
             // where Q2 is flat column-major with LDQ2, and S is the
             // secular equation eigenvectors stored in QSTORE.
-            let a_q2 = flat_col_major_to_array2(&q2, qsiz, k, ldq2);
-            let b_s = flat_col_major_to_array2(&qstore[qptr[curr - 1]..], k, k, k);
-            let mut c = Array2::<Real>::zeros((qsiz, k));
-            dgemm('N', 'N', qsiz, k, k, ONE, &a_q2, &b_s, ZERO, &mut c)?;
-            // Assign result into Q's first K columns.
-            for j in 0..k {
-                for i in 0..qsiz {
-                    q[[i, j]] = c[[i, j]];
-                }
-            }
+            let a_q2 = flat_col_major_view(&scratch.q2, qsiz, k, ldq2, 0)?;
+            let b_s = flat_col_major_view(qstore, k, k, k, qptr[curr - 1])?;
+            dgemm_view(
+                'N',
+                'N',
+                qsiz,
+                k,
+                k,
+                ONE,
+                a_q2,
+                b_s,
+                ZERO,
+                q.slice_mut(s![0..qsiz, 0..k]),
+            )?;
         }
 
         // QPTR(CURR+1) = QPTR(CURR) + K**2
@@ -197,9 +287,32 @@ pub(crate) fn dlaed7(
     Ok(())
 }
 
-/// Create an Array2 from flat column-major storage.
-fn flat_col_major_to_array2(flat: &[Real], rows: usize, cols: usize, ld: usize) -> Array2<Real> {
-    Array2::from_shape_fn((rows, cols), |(i, j)| flat[i + j * ld])
+fn ensure_square(matrix: &mut Array2<Real>, n: usize) {
+    if matrix.dim() != (n, n) {
+        *matrix = Array2::zeros((n, n));
+    }
+}
+
+fn flat_col_major_view(
+    flat: &[Real],
+    rows: usize,
+    cols: usize,
+    ld: usize,
+    offset: usize,
+) -> Result<ArrayView2<'_, Real>> {
+    if rows == 0 || cols == 0 {
+        return ArrayView2::from_shape((rows, cols).strides((1, ld.max(1))), &[])
+            .map_err(|err| Error::InvalidInput(format!("DLAED7: invalid empty view: {err}")));
+    }
+    let needed = offset + (cols - 1) * ld + rows;
+    if flat.len() < needed {
+        return Err(Error::InvalidInput(format!(
+            "DLAED7: Fortran workspace view needs {needed} values, got {}",
+            flat.len()
+        )));
+    }
+    ArrayView2::from_shape((rows, cols).strides((1, ld)), &flat[offset..])
+        .map_err(|err| Error::InvalidInput(format!("DLAED7: invalid workspace view: {err}")))
 }
 
 #[cfg(test)]

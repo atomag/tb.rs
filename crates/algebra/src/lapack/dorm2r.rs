@@ -3,41 +3,17 @@
 //! Translated from LAPACK's `dorm2r.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
 
-use super::dlarf1f::dlarf1f;
+use super::dlarf1f::dlarf1f_view;
 use super::support::{lsame, xerbla};
 
-fn copy_submatrix(
-    src: &Array2<Real>,
-    row_start: usize,
-    col_start: usize,
-    rows: usize,
-    cols: usize,
-) -> Array2<Real> {
-    let mut out = Array2::zeros((rows, cols));
-    for row in 0..rows {
-        for col in 0..cols {
-            out[[row, col]] = src[[row_start + row, col_start + col]];
-        }
-    }
-    out
-}
-
-fn write_submatrix(
-    dst: &mut Array2<Real>,
-    row_start: usize,
-    col_start: usize,
-    block: &Array2<Real>,
-) {
-    for row in 0..block.nrows() {
-        for col in 0..block.ncols() {
-            dst[[row_start + row, col_start + col]] = block[[row, col]];
-        }
-    }
-}
-
-fn reflector_vector(a: &Array2<Real>, start: usize, col: usize, len: usize) -> Result<Vec<Real>> {
+fn reflector_vector(
+    a: &ArrayView2<'_, Real>,
+    start: usize,
+    col: usize,
+    len: usize,
+) -> Result<Vec<Real>> {
     if col >= a.ncols() {
         return Err(Error::InvalidInput(
             "DORM2R: A matrix does not contain the requested reflector column".to_string(),
@@ -66,6 +42,21 @@ pub(crate) fn dorm2r(
     a: &Array2<Real>,
     tau: &[Real],
     c: &mut Array2<Real>,
+    work: &mut [Real],
+) -> Result<()> {
+    dorm2r_view(side, trans, m, n, k, a.view(), tau, c.view_mut(), work)
+}
+
+#[allow(clippy::many_single_char_names)]
+pub(crate) fn dorm2r_view(
+    side: char,
+    trans: char,
+    m: usize,
+    n: usize,
+    k: usize,
+    a: ArrayView2<'_, Real>,
+    tau: &[Real],
+    mut c: ArrayViewMut2<'_, Real>,
     work: &mut [Real],
 ) -> Result<()> {
     let left = lsame(side, 'L');
@@ -134,16 +125,30 @@ pub(crate) fn dorm2r(
         let index = i as usize;
         if left {
             let mi = m - index;
-            let mut block = copy_submatrix(c, index, 0, mi, n);
-            let v = reflector_vector(a, index, index, mi)?;
-            dlarf1f(side, mi, n, &v, 1, tau[index], &mut block, work)?;
-            write_submatrix(c, index, 0, &block);
+            let v = reflector_vector(&a, index, index, mi)?;
+            dlarf1f_view(
+                side,
+                mi,
+                n,
+                &v,
+                1,
+                tau[index],
+                c.slice_mut(s![index..m, 0..n]),
+                work,
+            )?;
         } else {
             let ni = n - index;
-            let mut block = copy_submatrix(c, 0, index, m, ni);
-            let v = reflector_vector(a, index, index, ni)?;
-            dlarf1f(side, m, ni, &v, 1, tau[index], &mut block, work)?;
-            write_submatrix(c, 0, index, &block);
+            let v = reflector_vector(&a, index, index, ni)?;
+            dlarf1f_view(
+                side,
+                m,
+                ni,
+                &v,
+                1,
+                tau[index],
+                c.slice_mut(s![0..m, index..n]),
+                work,
+            )?;
         }
 
         if i_step > 0 {

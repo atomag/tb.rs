@@ -3,9 +3,9 @@
 //! Translated from LAPACK's `dorm2l.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
 
-use super::dlarf1l::dlarf1l;
+use super::dlarf1l::dlarf1l_view;
 use super::support::{lsame, xerbla};
 
 const ZERO: Real = 0.0;
@@ -21,6 +21,21 @@ pub(crate) fn dorm2l(
     a: &Array2<Real>,
     tau: &[Real],
     c: &mut Array2<Real>,
+    work: &mut [Real],
+) -> Result<()> {
+    dorm2l_view(side, trans, m, n, k, a.view(), tau, c.view_mut(), work)
+}
+
+#[allow(clippy::many_single_char_names)]
+pub(crate) fn dorm2l_view(
+    side: char,
+    trans: char,
+    m: usize,
+    n: usize,
+    k: usize,
+    a: ArrayView2<'_, Real>,
+    tau: &[Real],
+    mut c: ArrayViewMut2<'_, Real>,
     work: &mut [Real],
 ) -> Result<()> {
     let left = lsame(side, 'L');
@@ -90,7 +105,16 @@ pub(crate) fn dorm2l(
             v[lastv - 1] = ONE;
             let tau_i = tau[i - 1];
 
-            dlarf1l(side, mi, ni, &v[..lastv], 1, tau_i, c, work)?;
+            dlarf1l_view(
+                side,
+                mi,
+                ni,
+                &v[..lastv],
+                1,
+                tau_i,
+                c.slice_mut(s![0..mi, 0..ni]),
+                work,
+            )?;
         }
     } else {
         for i in (1..=k).rev() {
@@ -104,7 +128,16 @@ pub(crate) fn dorm2l(
             v[lastv - 1] = ONE;
             let tau_i = tau[i - 1];
 
-            dlarf1l(side, mi, ni, &v[..lastv], 1, tau_i, c, work)?;
+            dlarf1l_view(
+                side,
+                mi,
+                ni,
+                &v[..lastv],
+                1,
+                tau_i,
+                c.slice_mut(s![0..mi, 0..ni]),
+                work,
+            )?;
         }
     }
 

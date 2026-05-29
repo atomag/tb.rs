@@ -3,9 +3,7 @@
 //! Reference: tblite/src/tblite/wavefunction/guess.f90
 
 use crate::error::{Error, Result};
-use dftd4::charges::solve_eeq_charges;
-use dftd4::model::D4Model;
-use dftd4::ncoord::get_coordination_number_d4;
+use dftd4::charges::solve_eeq2019_charges;
 use mctc::io::Structure;
 use ndarray::Array1;
 
@@ -22,16 +20,14 @@ pub fn sad_guess_atomic_charges(nat: usize, total_charge: f64) -> Array1<f64> {
 
 /// EEQ guess for atom-resolved charges.
 ///
-/// Uses the D4 EEQ backend and enforces total-charge conservation by applying
-/// a uniform correction if numerical drift is present.
+/// Uses the multicharge EEQ2019 backend and enforces total-charge conservation
+/// by applying a uniform correction if numerical drift is present.
 pub fn eeq_guess_atomic_charges(structure: &Structure) -> Result<Array1<f64>> {
     if structure.natoms == 0 {
         return Ok(Array1::zeros(0));
     }
 
-    let model = D4Model::new(structure, Some(dftd4::model::D4QMod::Eeq));
-    let cn = get_coordination_number_d4(structure, &model, 30.0);
-    let mut charges = solve_eeq_charges(structure, &cn, structure.total_charge)
+    let mut charges = solve_eeq2019_charges(structure, structure.total_charge)
         .ok_or_else(|| Error::External("EEQ charge solver failed".to_string()))?
         .charges;
 

@@ -4,16 +4,26 @@
 //! Translated from LAPACK's `dlaed3.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::{s, Array2, ArrayView2, ShapeBuilder};
 
 use super::dcopy::dcopy;
-use super::dgemm::dgemm;
+use super::dgemm::dgemm_view;
 use super::dlaed4::dlaed4;
 use super::dnrm2::dnrm2;
 use super::support::xerbla;
 
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
+
+pub(crate) struct Dlaed3Scratch {
+    delta: Vec<Real>,
+}
+
+impl Dlaed3Scratch {
+    pub(crate) fn new() -> Self {
+        Self { delta: Vec::new() }
+    }
+}
 
 #[allow(dead_code)]
 pub(crate) fn dlaed3(
@@ -29,6 +39,40 @@ pub(crate) fn dlaed3(
     ctot: &[usize],
     w: &mut [Real],
     s: &mut [Real],
+) -> Result<()> {
+    let mut scratch = Dlaed3Scratch::new();
+    dlaed3_with_scratch(
+        k,
+        n,
+        n1,
+        d,
+        q,
+        rho,
+        d_lambda,
+        q2,
+        indx,
+        ctot,
+        w,
+        s,
+        &mut scratch,
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn dlaed3_with_scratch(
+    k: usize,
+    n: usize,
+    n1: usize,
+    d: &mut [Real],
+    q: &mut Array2<Real>,
+    rho: Real,
+    d_lambda: &[Real],
+    q2: &[Real],
+    indx: &[usize],
+    ctot: &[usize],
+    w: &mut [Real],
+    s: &mut [Real],
+    scratch: &mut Dlaed3Scratch,
 ) -> Result<()> {
     let n2 = n
         .checked_sub(n1)
@@ -124,9 +168,10 @@ pub(crate) fn dlaed3(
     }
 
     //  10: Find eigenvalues by inverse iteration and corresponding eigenvectors.
+    scratch.delta.resize(k, ZERO);
     for j in 0..k {
-        let mut delta = vec![ZERO; k];
-        let dlam = dlaed4(k, j, d_lambda, &w[..k], &mut delta, rho)?;
+        let delta = &mut scratch.delta[..k];
+        let dlam = dlaed4(k, j, d_lambda, &w[..k], delta, rho)?;
         d[j] = dlam;
         for i in 0..k {
             q[[i, j]] = delta[i];
@@ -194,15 +239,20 @@ pub(crate) fn dlaed3(
 
     if n23 != 0 {
         copy_rows_to_fortran_workspace(q, ctot[0], n23, k, s, n23);
-        let a = fortran_matrix_from_slice(q2, n2, n23, iq2);
-        let b = fortran_matrix_from_workspace_slice(s, n23, k, n23);
-        let mut c = Array2::<Real>::zeros((n2, k));
-        dgemm('N', 'N', n2, k, n23, ONE, &a, &b, ZERO, &mut c)?;
-        for i in 0..n2 {
-            for j in 0..k {
-                q[[n1 + i, j]] = c[[i, j]];
-            }
-        }
+        let a = fortran_matrix_view(q2, n2, n23, n2, iq2)?;
+        let b = fortran_matrix_view(s, n23, k, n23, 0)?;
+        dgemm_view(
+            'N',
+            'N',
+            n2,
+            k,
+            n23,
+            ONE,
+            a,
+            b,
+            ZERO,
+            q.slice_mut(s![n1..n1 + n2, 0..k]),
+        )?;
     } else {
         for i in 0..n2 {
             for j in 0..k {
@@ -213,15 +263,20 @@ pub(crate) fn dlaed3(
 
     copy_rows_to_fortran_workspace(q, 0, n12, k, s, n12);
     if n12 != 0 {
-        let a = fortran_matrix_from_slice(q2, n1, n12, 0);
-        let b = fortran_matrix_from_workspace_slice(s, n12, k, n12);
-        let mut c = Array2::<Real>::zeros((n1, k));
-        dgemm('N', 'N', n1, k, n12, ONE, &a, &b, ZERO, &mut c)?;
-        for i in 0..n1 {
-            for j in 0..k {
-                q[[i, j]] = c[[i, j]];
-            }
-        }
+        let a = fortran_matrix_view(q2, n1, n12, n1, 0)?;
+        let b = fortran_matrix_view(s, n12, k, n12, 0)?;
+        dgemm_view(
+            'N',
+            'N',
+            n1,
+            k,
+            n12,
+            ONE,
+            a,
+            b,
+            ZERO,
+            q.slice_mut(s![0..n1, 0..k]),
+        )?;
     } else {
         for i in 0..n1 {
             for j in 0..k {
@@ -248,34 +303,26 @@ fn copy_rows_to_fortran_workspace(
     }
 }
 
-fn fortran_matrix_from_slice(
+fn fortran_matrix_view(
     source: &[Real],
     rows: usize,
     cols: usize,
+    ld: usize,
     offset: usize,
-) -> Array2<Real> {
-    let mut matrix = Array2::<Real>::zeros((rows, cols));
-    for j in 0..cols {
-        for i in 0..rows {
-            matrix[[i, j]] = source[offset + j * rows + i];
-        }
+) -> Result<ArrayView2<'_, Real>> {
+    if rows == 0 || cols == 0 {
+        return ArrayView2::from_shape((rows, cols).strides((1, ld.max(1))), &[])
+            .map_err(|err| Error::InvalidInput(format!("DLAED3: invalid empty view: {err}")));
     }
-    matrix
-}
-
-fn fortran_matrix_from_workspace_slice(
-    source: &[Real],
-    rows: usize,
-    cols: usize,
-    lds: usize,
-) -> Array2<Real> {
-    let mut matrix = Array2::<Real>::zeros((rows, cols));
-    for j in 0..cols {
-        for i in 0..rows {
-            matrix[[i, j]] = source[i + j * lds];
-        }
+    let needed = offset + (cols - 1) * ld + rows;
+    if source.len() < needed {
+        return Err(Error::InvalidInput(format!(
+            "DLAED3: Fortran workspace view needs {needed} values, got {}",
+            source.len()
+        )));
     }
-    matrix
+    ArrayView2::from_shape((rows, cols).strides((1, ld)), &source[offset..])
+        .map_err(|err| Error::InvalidInput(format!("DLAED3: invalid workspace view: {err}")))
 }
 
 #[cfg(test)]

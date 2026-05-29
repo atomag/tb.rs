@@ -7,6 +7,20 @@ use super::trsm_blocked::{
 
 pub(crate) const DSYGST_BLOCK_SIZE: usize = 32;
 
+pub(crate) struct DsygstScratch {
+    trsm: TrsmBlockedScratch,
+    unblocked_work: Vec<Real>,
+}
+
+impl DsygstScratch {
+    pub(crate) fn new() -> Self {
+        Self {
+            trsm: TrsmBlockedScratch::new(),
+            unblocked_work: Vec::new(),
+        }
+    }
+}
+
 fn use_blocked(n: usize) -> bool {
     n > 1 && DSYGST_BLOCK_SIZE > 1 && DSYGST_BLOCK_SIZE < n
 }
@@ -187,12 +201,14 @@ fn dsygs2_itype2_3_upper_range_in_place(
     b: &Array2<Real>,
     start: usize,
     n: usize,
+    work: &mut Vec<Real>,
 ) -> Result<()> {
     for kk in 0..n {
         let k = start + kk;
         let akk = a[[k, k]];
         let bkk = b[[k, k]];
-        let mut column = vec![0.0; kk];
+        work.resize(kk, 0.0);
+        let column = &mut work[..kk];
         for i in start..k {
             column[i - start] = a[[i, k]];
         }
@@ -233,7 +249,8 @@ fn dsygs2_itype2_3_upper_range_in_place(
 #[allow(dead_code)]
 pub(crate) fn dsygs2_itype2_3_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygs2")?;
-    dsygs2_itype2_3_upper_range_in_place(a, b, 0, a.nrows())
+    let mut scratch = DsygstScratch::new();
+    dsygs2_itype2_3_upper_range_in_place(a, b, 0, a.nrows(), &mut scratch.unblocked_work)
 }
 
 fn dsygs2_itype2_3_lower_range_in_place(
@@ -241,12 +258,14 @@ fn dsygs2_itype2_3_lower_range_in_place(
     b: &Array2<Real>,
     start: usize,
     n: usize,
+    work: &mut Vec<Real>,
 ) -> Result<()> {
     for kk in 0..n {
         let k = start + kk;
         let akk = a[[k, k]];
         let bkk = b[[k, k]];
-        let mut row = vec![0.0; kk];
+        work.resize(kk, 0.0);
+        let row = &mut work[..kk];
         for i in start..k {
             row[i - start] = a[[k, i]];
         }
@@ -287,7 +306,8 @@ fn dsygs2_itype2_3_lower_range_in_place(
 #[allow(dead_code)]
 pub(crate) fn dsygs2_itype2_3_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygs2")?;
-    dsygs2_itype2_3_lower_range_in_place(a, b, 0, a.nrows())
+    let mut scratch = DsygstScratch::new();
+    dsygs2_itype2_3_lower_range_in_place(a, b, 0, a.nrows(), &mut scratch.unblocked_work)
 }
 
 fn trsm_left_upper_transpose_nonunit_in_place(
@@ -743,6 +763,15 @@ fn apply_itype2_3_lower_leading_update(
 }
 
 pub(crate) fn dsygst_itype1_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    let mut scratch = DsygstScratch::new();
+    dsygst_itype1_upper_in_place_with_scratch(a, b, &mut scratch)
+}
+
+pub(crate) fn dsygst_itype1_upper_in_place_with_scratch(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+    scratch: &mut DsygstScratch,
+) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
 
     let n = a.nrows();
@@ -750,12 +779,15 @@ pub(crate) fn dsygst_itype1_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real
         return dsygs2_itype1_upper_range_in_place(a, b, 0, n);
     }
 
-    dsygst_itype1_upper_blocked_checked(a, b)
+    dsygst_itype1_upper_blocked_checked(a, b, scratch)
 }
 
-fn dsygst_itype1_upper_blocked_checked(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+fn dsygst_itype1_upper_blocked_checked(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+    scratch: &mut DsygstScratch,
+) -> Result<()> {
     let n = a.nrows();
-    let mut trsm_scratch = TrsmBlockedScratch::new();
     for k in (0..n).step_by(DSYGST_BLOCK_SIZE) {
         let kb = (n - k).min(DSYGST_BLOCK_SIZE);
         dsygs2_itype1_upper_range_in_place(a, b, k, kb)?;
@@ -772,7 +804,7 @@ fn dsygst_itype1_upper_blocked_checked(a: &mut Array2<Real>, b: &Array2<Real>) -
             k + kb,
             trailing,
             b,
-            &mut trsm_scratch,
+            &mut scratch.trsm,
         )?;
         apply_itype1_upper_trailing_update(a, k, kb, trailing, b);
         trsm_right_upper_nonunit_in_place(a, k, kb, k + kb, trailing, b)?;
@@ -786,6 +818,15 @@ pub(crate) fn dsygst_itype1_lower_blocked_in_place(
     a: &mut Array2<Real>,
     b: &Array2<Real>,
 ) -> Result<()> {
+    let mut scratch = DsygstScratch::new();
+    dsygst_itype1_lower_blocked_in_place_with_scratch(a, b, &mut scratch)
+}
+
+pub(crate) fn dsygst_itype1_lower_blocked_in_place_with_scratch(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+    scratch: &mut DsygstScratch,
+) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
 
     let n = a.nrows();
@@ -793,10 +834,14 @@ pub(crate) fn dsygst_itype1_lower_blocked_in_place(
         return dsygs2_itype1_lower_range_in_place(a, b, 0, n);
     }
 
-    dsygst_itype1_lower_blocked_checked(a, b)
+    dsygst_itype1_lower_blocked_checked(a, b, scratch)
 }
 
-fn dsygst_itype1_lower_blocked_checked(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+fn dsygst_itype1_lower_blocked_checked(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+    _scratch: &mut DsygstScratch,
+) -> Result<()> {
     let n = a.nrows();
     for k in (0..n).step_by(DSYGST_BLOCK_SIZE) {
         let kb = (n - k).min(DSYGST_BLOCK_SIZE);
@@ -820,17 +865,30 @@ pub(crate) fn dsygst_itype2_3_upper_blocked_in_place(
     a: &mut Array2<Real>,
     b: &Array2<Real>,
 ) -> Result<()> {
+    let mut scratch = DsygstScratch::new();
+    dsygst_itype2_3_upper_blocked_in_place_with_scratch(a, b, &mut scratch)
+}
+
+pub(crate) fn dsygst_itype2_3_upper_blocked_in_place_with_scratch(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+    scratch: &mut DsygstScratch,
+) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
 
     let n = a.nrows();
     if !use_blocked(n) {
-        return dsygs2_itype2_3_upper_range_in_place(a, b, 0, n);
+        return dsygs2_itype2_3_upper_range_in_place(a, b, 0, n, &mut scratch.unblocked_work);
     }
 
-    dsygst_itype2_3_upper_blocked_checked(a, b)
+    dsygst_itype2_3_upper_blocked_checked(a, b, scratch)
 }
 
-fn dsygst_itype2_3_upper_blocked_checked(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+fn dsygst_itype2_3_upper_blocked_checked(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+    scratch: &mut DsygstScratch,
+) -> Result<()> {
     let n = a.nrows();
     for k in (0..n).step_by(DSYGST_BLOCK_SIZE) {
         let kb = (n - k).min(DSYGST_BLOCK_SIZE);
@@ -841,7 +899,7 @@ fn dsygst_itype2_3_upper_blocked_checked(a: &mut Array2<Real>, b: &Array2<Real>)
             trmm_right_upper_transpose_nonunit_in_place(a, 0, k, k, kb, b);
         }
 
-        dsygs2_itype2_3_upper_range_in_place(a, b, k, kb)?;
+        dsygs2_itype2_3_upper_range_in_place(a, b, k, kb, &mut scratch.unblocked_work)?;
     }
 
     Ok(())
@@ -852,17 +910,30 @@ pub(crate) fn dsygst_itype2_3_lower_blocked_in_place(
     a: &mut Array2<Real>,
     b: &Array2<Real>,
 ) -> Result<()> {
+    let mut scratch = DsygstScratch::new();
+    dsygst_itype2_3_lower_blocked_in_place_with_scratch(a, b, &mut scratch)
+}
+
+pub(crate) fn dsygst_itype2_3_lower_blocked_in_place_with_scratch(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+    scratch: &mut DsygstScratch,
+) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
 
     let n = a.nrows();
     if !use_blocked(n) {
-        return dsygs2_itype2_3_lower_range_in_place(a, b, 0, n);
+        return dsygs2_itype2_3_lower_range_in_place(a, b, 0, n, &mut scratch.unblocked_work);
     }
 
-    dsygst_itype2_3_lower_blocked_checked(a, b)
+    dsygst_itype2_3_lower_blocked_checked(a, b, scratch)
 }
 
-fn dsygst_itype2_3_lower_blocked_checked(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+fn dsygst_itype2_3_lower_blocked_checked(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+    scratch: &mut DsygstScratch,
+) -> Result<()> {
     let n = a.nrows();
     for k in (0..n).step_by(DSYGST_BLOCK_SIZE) {
         let kb = (n - k).min(DSYGST_BLOCK_SIZE);
@@ -873,13 +944,22 @@ fn dsygst_itype2_3_lower_blocked_checked(a: &mut Array2<Real>, b: &Array2<Real>)
             trmm_left_lower_transpose_nonunit_in_place(a, k, kb, 0, k, b);
         }
 
-        dsygs2_itype2_3_lower_range_in_place(a, b, k, kb)?;
+        dsygs2_itype2_3_lower_range_in_place(a, b, k, kb, &mut scratch.unblocked_work)?;
     }
 
     Ok(())
 }
 
 pub(crate) fn dsygst_itype1_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    let mut scratch = DsygstScratch::new();
+    dsygst_itype1_lower_in_place_with_scratch(a, b, &mut scratch)
+}
+
+pub(crate) fn dsygst_itype1_lower_in_place_with_scratch(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+    scratch: &mut DsygstScratch,
+) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
 
     let n = a.nrows();
@@ -887,29 +967,47 @@ pub(crate) fn dsygst_itype1_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real
         return dsygs2_itype1_lower_range_in_place(a, b, 0, n);
     }
 
-    dsygst_itype1_lower_blocked_checked(a, b)
+    dsygst_itype1_lower_blocked_checked(a, b, scratch)
 }
 
 pub(crate) fn dsygst_itype2_3_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    let mut scratch = DsygstScratch::new();
+    dsygst_itype2_3_upper_in_place_with_scratch(a, b, &mut scratch)
+}
+
+pub(crate) fn dsygst_itype2_3_upper_in_place_with_scratch(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+    scratch: &mut DsygstScratch,
+) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
 
     let n = a.nrows();
     if !use_blocked(n) {
-        return dsygs2_itype2_3_upper_range_in_place(a, b, 0, n);
+        return dsygs2_itype2_3_upper_range_in_place(a, b, 0, n, &mut scratch.unblocked_work);
     }
 
-    dsygst_itype2_3_upper_blocked_checked(a, b)
+    dsygst_itype2_3_upper_blocked_checked(a, b, scratch)
 }
 
 pub(crate) fn dsygst_itype2_3_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    let mut scratch = DsygstScratch::new();
+    dsygst_itype2_3_lower_in_place_with_scratch(a, b, &mut scratch)
+}
+
+pub(crate) fn dsygst_itype2_3_lower_in_place_with_scratch(
+    a: &mut Array2<Real>,
+    b: &Array2<Real>,
+    scratch: &mut DsygstScratch,
+) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
 
     let n = a.nrows();
     if !use_blocked(n) {
-        return dsygs2_itype2_3_lower_range_in_place(a, b, 0, n);
+        return dsygs2_itype2_3_lower_range_in_place(a, b, 0, n, &mut scratch.unblocked_work);
     }
 
-    dsygst_itype2_3_lower_blocked_checked(a, b)
+    dsygst_itype2_3_lower_blocked_checked(a, b, scratch)
 }
 
 #[cfg(test)]

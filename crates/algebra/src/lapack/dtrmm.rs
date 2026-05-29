@@ -8,7 +8,7 @@
 //! where `op(A)` is either `A` or `A^T` and `A` is triangular.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::{Array2, ArrayView2, ArrayViewMut2};
 
 use super::support::{lsame, xerbla};
 
@@ -26,6 +26,31 @@ pub(crate) fn dtrmm(
     alpha: Real,
     a: &Array2<Real>,
     b: &mut Array2<Real>,
+) -> Result<()> {
+    dtrmm_view(
+        side,
+        uplo,
+        transa,
+        diag,
+        m,
+        n,
+        alpha,
+        a.view(),
+        b.view_mut(),
+    )
+}
+
+#[allow(clippy::many_single_char_names)]
+pub(crate) fn dtrmm_view(
+    side: char,
+    uplo: char,
+    transa: char,
+    diag: char,
+    m: usize,
+    n: usize,
+    alpha: Real,
+    a: ArrayView2<'_, Real>,
+    mut b: ArrayViewMut2<'_, Real>,
 ) -> Result<()> {
     let (lda, ncols_a) = a.dim();
     let (ldb, ncols_b) = b.dim();

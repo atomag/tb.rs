@@ -20,10 +20,10 @@ use crate::integral::overlap::{
 };
 use crate::scf::potential::FinalizedScfPotential;
 use crate::xtb::gfn1::Gfn1Parameters;
-use crate::xtb::gfn2::Gfn2Parameters;
 use crate::xtb::ipea1::Ipea1Parameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
-use mctc::data::atomic_radius;
+use crate::xtb::{gfn2_basis_data, gfn2_h0_data};
+use mctc::data::{atomic_radius, pauling_en};
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Element, Structure};
 use ndarray::{Array1, Array2, Array4};
@@ -1485,6 +1485,51 @@ fn h0_shell_value_index(
     }
 }
 
+#[inline]
+fn gfn2_h0_kdiag(l: usize) -> Real {
+    if l == 0 {
+        1.85
+    } else {
+        2.23
+    }
+}
+
+#[inline]
+fn gfn2_h0_kshell(k: usize, l: usize) -> Real {
+    if (k == 2 && (l == 0 || l == 1)) || (l == 2 && (k == 0 || k == 1)) {
+        2.0
+    } else {
+        (gfn2_h0_kdiag(l) + gfn2_h0_kdiag(k)) * 0.5
+    }
+}
+
+#[inline]
+fn gfn2_h0_hscale(iz: usize, jz: usize, ish: usize, jsh: usize) -> Real {
+    if iz == 0
+        || jz == 0
+        || iz > gfn2_basis_data::MAX_ELEM
+        || jz > gfn2_basis_data::MAX_ELEM
+        || ish >= gfn2_basis_data::NSHELL[iz]
+        || jsh >= gfn2_basis_data::NSHELL[jz]
+    {
+        return 0.0;
+    }
+
+    let il = gfn2_basis_data::ANG_SHELL[iz][ish];
+    let jl = gfn2_basis_data::ANG_SHELL[jz][jsh];
+    let zeta_i = gfn2_basis_data::ZETA[iz][ish] as Real;
+    let zeta_j = gfn2_basis_data::ZETA[jz][jsh] as Real;
+    let denom = zeta_i + zeta_j;
+    if denom <= 0.0 {
+        return 0.0;
+    }
+
+    let pref = 2.0 * (zeta_i * zeta_j).sqrt() / denom;
+    let zij = pref.powf(0.5);
+    let enp = 1.0 + 0.02 * (pauling_en(iz) - pauling_en(jz)).powi(2);
+    zij * gfn2_h0_kshell(jl, il) * enp
+}
+
 impl CoreHamiltonian {
     fn from_parameter_tables(
         structure: &Structure,
@@ -1584,25 +1629,72 @@ impl CoreHamiltonian {
     /// * `structure` - Molecular structure
     /// * `basis` - Basis set
     pub fn new_gfn2(structure: &Structure, basis: &BasisSet) -> Result<Self> {
-        let params = Gfn2Parameters::default();
-        Self::from_parameter_tables(
-            structure,
-            basis,
-            H0ParameterTables {
-                method: CoreMethod::Gfn2,
-                selfenergy: &params.selfenergy,
-                kcn: &params.kcn,
-                kq1: &params.kq1,
-                kq2: &params.kq2,
-                hscale: &params.hscale,
-                shpoly: &params.shpoly,
-                refocc: &params.refocc,
-                ksig: &params.ksig,
-                kpi: &params.kpi,
-                kdel: &params.kdel,
-                angular_shell_values: true,
-            },
-        )
+        let unique_elements = get_unique_elements(structure);
+        let ntyp = unique_elements.len().max(1);
+        let mshell = basis.max_shell_per_element();
+
+        let mut selfenergy = Array2::zeros((mshell, ntyp));
+        let mut kcn = Array2::zeros((mshell, ntyp));
+        let kcn_en = Array2::zeros((mshell, ntyp));
+        let kq1 = Array2::zeros((mshell, ntyp));
+        let kq2 = Array2::zeros((mshell, ntyp));
+        let mut hscale = Array4::zeros((mshell, mshell, ntyp, ntyp));
+        let mut shpoly = Array2::zeros((mshell, ntyp));
+        let mut rad = Array1::zeros(ntyp);
+        let mut refocc = Array2::zeros((mshell, ntyp));
+        let ksig = Array2::ones((ntyp, ntyp));
+        let kpi = Array2::ones((ntyp, ntyp));
+        let kdel = Array2::ones((ntyp, ntyp));
+
+        for (type_idx, &element) in unique_elements.iter().enumerate() {
+            let z = element.atomic_number() as usize;
+            if z == 0 || z > gfn2_basis_data::MAX_ELEM {
+                continue;
+            }
+            rad[[type_idx]] = shell_cutoff_radius(z);
+
+            for shell in 0..mshell {
+                if shell < gfn2_basis_data::MAX_SHELL {
+                    selfenergy[[shell, type_idx]] = gfn2_h0_data::GFN2_SELFENERGY[z][shell];
+                }
+                if let Some(param_idx) = h0_shell_value_index(basis, ntyp, type_idx, shell, true) {
+                    if param_idx < gfn2_basis_data::MAX_SHELL {
+                        kcn[[shell, type_idx]] = gfn2_h0_data::GFN2_KCN[z][param_idx];
+                        shpoly[[shell, type_idx]] = gfn2_h0_data::GFN2_SHPOLY[z][param_idx];
+                        refocc[[shell, type_idx]] = gfn2_h0_data::GFN2_REFOCC[z][param_idx];
+                    }
+                }
+            }
+
+            for (other_type_idx, &other_element) in unique_elements.iter().enumerate() {
+                let other_z = other_element.atomic_number() as usize;
+                for shell_i in 0..mshell {
+                    for shell_j in 0..mshell {
+                        hscale[[shell_i, shell_j, type_idx, other_type_idx]] =
+                            gfn2_h0_hscale(z, other_z, shell_i, shell_j);
+                    }
+                }
+            }
+        }
+
+        Ok(Self {
+            method: CoreMethod::Gfn2,
+            ntyp,
+            mshell,
+            element_map: unique_elements,
+            selfenergy,
+            kcn,
+            kcn_en,
+            kq1,
+            kq2,
+            hscale,
+            shpoly,
+            rad,
+            refocc,
+            ksig,
+            kpi,
+            kdel,
+        })
     }
 
     /// Create a new GFN1-xTB Hamiltonian
@@ -3978,6 +4070,63 @@ mod tests {
             assert!((h0.shpoly[[shell, type_idx]] - params.shpoly[z][l]).abs() < 1.0e-12);
             assert!((h0.refocc[[shell, type_idx]] - params.refocc[z][l]).abs() < 1.0e-12);
         }
+    }
+
+    #[test]
+    fn test_gfn2_direct_static_h0_matches_legacy_parameter_tables() {
+        let structure = Structure::new(
+            vec![
+                Element::Manganese,
+                Element::Oxygen,
+                Element::Lithium,
+                Element::Oxygen,
+            ],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(2.1, 0.1, -0.2),
+                Point3::new(-0.3, 0.4, 1.7),
+                Point3::new(0.5, -0.2, -1.4),
+            ],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let direct = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let params = Gfn2Parameters::default();
+        let legacy = CoreHamiltonian::from_parameter_tables(
+            &structure,
+            &basis,
+            H0ParameterTables {
+                method: CoreMethod::Gfn2,
+                selfenergy: &params.selfenergy,
+                kcn: &params.kcn,
+                kq1: &params.kq1,
+                kq2: &params.kq2,
+                hscale: &params.hscale,
+                shpoly: &params.shpoly,
+                refocc: &params.refocc,
+                ksig: &params.ksig,
+                kpi: &params.kpi,
+                kdel: &params.kdel,
+                angular_shell_values: true,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(direct.element_map, legacy.element_map);
+        assert_eq!(direct.selfenergy, legacy.selfenergy);
+        assert_eq!(direct.kcn, legacy.kcn);
+        assert_eq!(direct.kq1, legacy.kq1);
+        assert_eq!(direct.kq2, legacy.kq2);
+        assert_eq!(direct.shpoly, legacy.shpoly);
+        assert_eq!(direct.refocc, legacy.refocc);
+        assert_eq!(direct.ksig, legacy.ksig);
+        assert_eq!(direct.kpi, legacy.kpi);
+        assert_eq!(direct.kdel, legacy.kdel);
+        assert!(direct
+            .hscale
+            .iter()
+            .zip(legacy.hscale.iter())
+            .all(|(lhs, rhs)| (lhs - rhs).abs() < 1.0e-15));
     }
 
     #[test]

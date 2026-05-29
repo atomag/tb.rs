@@ -79,9 +79,12 @@ mod support;
 mod sygvd;
 mod sygvr;
 mod trsm_blocked;
+mod vector_view;
 
 use crate::{Error, Real, Result};
-use dsygst::dsygst_itype1_upper_in_place;
+use dsygst::{
+    dsygst_itype1_upper_in_place, dsygst_itype1_upper_in_place_with_scratch, DsygstScratch,
+};
 use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, ArrayViewMut2, Data};
 use std::cell::RefCell;
@@ -1278,6 +1281,15 @@ pub(crate) fn reduce_generalized_to_standard_in_place(
     Ok(())
 }
 
+pub(crate) fn reduce_generalized_to_standard_in_place_with_scratch(
+    hamiltonian: &mut Array2<Real>,
+    overlap_cholesky_upper: &Array2<Real>,
+    scratch: &mut DsygstScratch,
+) -> Result<()> {
+    dsygst_itype1_upper_in_place_with_scratch(hamiltonian, overlap_cholesky_upper, scratch)?;
+    Ok(())
+}
+
 /// Solve generalized symmetric eigenvalue problem `H C = S C E`.
 pub fn solve_generalized_eigenvalue(
     hamiltonian: &Array2<Real>,
@@ -1429,6 +1441,28 @@ impl GeneralizedEigenSolver {
         match (&self.algorithm, &mut self.backend) {
             (GeneralizedEigenAlgorithm::Sygvr, GeneralizedEigenBackend::Sygvr(solver)) => {
                 solver.solve_values_into_prepared_in_place(hamiltonian, eigenvalues)
+            }
+            (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
+                solver.solve_values_into_prepared_in_place(hamiltonian, eigenvalues)
+            }
+            _ => Err(Error::Numerical(
+                "generalized_eigenvalue: solver/backend mismatch".to_string(),
+            )),
+        }
+    }
+
+    /// Solve using pre-prepared overlap data and overwrite `hamiltonian`
+    /// with eigenvectors for columns `1..=iu` when the configured solver
+    /// supports an index range.
+    pub fn solve_values_up_to_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+        iu: usize,
+    ) -> Result<()> {
+        match (&self.algorithm, &mut self.backend) {
+            (GeneralizedEigenAlgorithm::Sygvr, GeneralizedEigenBackend::Sygvr(solver)) => {
+                solver.solve_values_up_to_prepared_in_place(hamiltonian, eigenvalues, iu)
             }
             (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
                 solver.solve_values_into_prepared_in_place(hamiltonian, eigenvalues)

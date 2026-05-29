@@ -3,10 +3,10 @@
 //! Translated from LAPACK's `dlarf1l.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::{Array2, ArrayViewMut2};
 
-use super::iladlc::iladlc;
-use super::iladlr::iladlr;
+use super::iladlc::iladlc_view;
+use super::iladlr::iladlr_view;
 use super::support::{lsame, xerbla};
 
 const ZERO: Real = 0.0;
@@ -48,6 +48,20 @@ pub(crate) fn dlarf1l(
     c: &mut Array2<Real>,
     work: &mut [Real],
 ) -> Result<()> {
+    dlarf1l_view(side, m, n, v, incv, tau, c.view_mut(), work)
+}
+
+#[allow(clippy::many_single_char_names)]
+pub(crate) fn dlarf1l_view(
+    side: char,
+    m: usize,
+    n: usize,
+    v: &[Real],
+    incv: isize,
+    tau: Real,
+    mut c: ArrayViewMut2<'_, Real>,
+    work: &mut [Real],
+) -> Result<()> {
     let applyleft = lsame(side, 'L');
     if !applyleft && !lsame(side, 'R') {
         return Err(xerbla("DLARF1L", 1));
@@ -86,9 +100,9 @@ pub(crate) fn dlarf1l(
 
     let lastc = if tau != ZERO {
         if applyleft {
-            iladlc(lastv, n, c)
+            iladlc_view(lastv, n, c.view())
         } else {
-            iladlr(m, lastv, c)
+            iladlr_view(m, lastv, c.view())
         }
     } else {
         0

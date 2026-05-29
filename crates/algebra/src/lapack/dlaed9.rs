@@ -13,6 +13,16 @@ use super::dcopy::dcopy;
 use super::dlaed4::dlaed4;
 use super::support::xerbla;
 
+pub(crate) struct Dlaed9Scratch {
+    delta: Vec<Real>,
+}
+
+impl Dlaed9Scratch {
+    pub(crate) fn new() -> Self {
+        Self { delta: Vec::new() }
+    }
+}
+
 #[allow(dead_code)]
 pub(crate) fn dlaed9(
     k: usize,
@@ -27,6 +37,40 @@ pub(crate) fn dlaed9(
     w: &mut [Real],
     s: &mut [Real],
     lds: usize,
+) -> Result<()> {
+    let mut scratch = Dlaed9Scratch::new();
+    dlaed9_with_scratch(
+        k,
+        kstart,
+        kstop,
+        n,
+        d,
+        q,
+        ldq,
+        rho,
+        dlambda,
+        w,
+        s,
+        lds,
+        &mut scratch,
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn dlaed9_with_scratch(
+    k: usize,
+    kstart: usize,
+    kstop: usize,
+    n: usize,
+    d: &mut [Real],
+    q: &mut Array2<Real>,
+    ldq: usize,
+    rho: Real,
+    dlambda: &[Real],
+    w: &mut [Real],
+    s: &mut [Real],
+    lds: usize,
+    scratch: &mut Dlaed9Scratch,
 ) -> Result<()> {
     // Test the input parameters.
     let mut info = 0i32;
@@ -53,9 +97,10 @@ pub(crate) fn dlaed9(
     // Find roots of the secular equation.
     let ks = kstart - 1; // 0-based
     let ke = kstop - 1;
+    scratch.delta.resize(k, 0.0);
     for j in ks..=ke {
-        let mut delta = vec![0.0; k];
-        let dlam = dlaed4(k, j, dlambda, w, &mut delta, rho)?;
+        let delta = &mut scratch.delta[..k];
+        let dlam = dlaed4(k, j, dlambda, w, delta, rho)?;
         if j < d.len() {
             d[j] = dlam;
         }

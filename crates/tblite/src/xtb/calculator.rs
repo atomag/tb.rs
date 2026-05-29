@@ -22,7 +22,7 @@ use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::h0::CoreHamiltonian;
 use crate::xtb::optimization::{xtb_optimize, OptimizationResult, OptimizationSettings};
-use crate::xtb::{Gfn1Parameters, Gfn2Parameters, Ipea1Parameters};
+use crate::xtb::{Gfn1Parameters, Ipea1Parameters};
 use mctc::env::Real;
 use mctc::io::Structure;
 
@@ -84,8 +84,7 @@ impl XtbCalculator {
         let h0 = CoreHamiltonian::new_gfn2(structure, &basis)?;
 
         // Initialize interaction components
-        let gfn2_params = Gfn2Parameters::default();
-        let mut coulomb = EffectiveCoulomb::from_gfn2_params(&gfn2_params, structure);
+        let mut coulomb = EffectiveCoulomb::from_gfn2(structure);
         if structure.periodic != mctc::io::PeriodicBoundary::None {
             coulomb.enable_periodic(structure, 1e-6)?;
         }

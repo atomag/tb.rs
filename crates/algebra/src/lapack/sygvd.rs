@@ -10,10 +10,10 @@ use super::{
     dsyevd::DsyevdScratch,
     dsygst::{
         dsygst_itype1_lower_in_place, dsygst_itype1_upper_in_place, dsygst_itype2_3_lower_in_place,
-        dsygst_itype2_3_upper_in_place,
+        dsygst_itype2_3_upper_in_place, DsygstScratch,
     },
     dtrmm::dtrmm,
-    reduce_generalized_to_standard_in_place, solve_left_triangular_in_place,
+    reduce_generalized_to_standard_in_place_with_scratch, solve_left_triangular_in_place,
     support::{lsame, xerbla},
     trsm_blocked::{solve_left_upper_nonunit_packed_in_place_with_scratch, TrsmBlockedScratch},
 };
@@ -128,6 +128,7 @@ pub(crate) struct SygvdSolver {
     hmat: Option<Array2<Real>>,
     bmat: Array2<Real>,
     bmat_diag_inv: Vec<Real>,
+    dsygst_scratch: DsygstScratch,
     trsm_scratch: TrsmBlockedScratch,
     dsyevd_scratch: DsyevdScratch,
     eigenvalues_work: Vec<Real>,
@@ -146,6 +147,7 @@ impl SygvdSolver {
             hmat: None,
             bmat: Array2::zeros((0, 0)),
             bmat_diag_inv: Vec::new(),
+            dsygst_scratch: DsygstScratch::new(),
             trsm_scratch: TrsmBlockedScratch::new(),
             dsyevd_scratch: DsyevdScratch::new(),
             eigenvalues_work: Vec::new(),
@@ -203,10 +205,19 @@ impl SygvdSolver {
         self.ensure_capacity(n);
 
         self.prepare_overlap(overlap)?;
-        let (hmat_slot, bmat, bmat_diag_inv, trsm_scratch, dsyevd_scratch, eigenvalues_work) = (
+        let (
+            hmat_slot,
+            bmat,
+            bmat_diag_inv,
+            dsygst_scratch,
+            trsm_scratch,
+            dsyevd_scratch,
+            eigenvalues_work,
+        ) = (
             &mut self.hmat,
             &self.bmat,
             &self.bmat_diag_inv,
+            &mut self.dsygst_scratch,
             &mut self.trsm_scratch,
             &mut self.dsyevd_scratch,
             &mut self.eigenvalues_work,
@@ -223,6 +234,7 @@ impl SygvdSolver {
             n,
             bmat,
             bmat_diag_inv,
+            dsygst_scratch,
             trsm_scratch,
             dsyevd_scratch,
             eigenvalues_work,
@@ -258,6 +270,7 @@ impl SygvdSolver {
         let n = hamiltonian.nrows();
         let bmat = &self.bmat;
         let bmat_diag_inv = &self.bmat_diag_inv;
+        let dsygst_scratch = &mut self.dsygst_scratch;
         let trsm_scratch = &mut self.trsm_scratch;
         let dsyevd_scratch = &mut self.dsyevd_scratch;
         let eigenvalues_work = &mut self.eigenvalues_work;
@@ -266,6 +279,7 @@ impl SygvdSolver {
             n,
             bmat,
             bmat_diag_inv,
+            dsygst_scratch,
             trsm_scratch,
             dsyevd_scratch,
             eigenvalues_work,
@@ -300,6 +314,7 @@ impl SygvdSolver {
         let n = hamiltonian.nrows();
         let bmat = &self.bmat;
         let bmat_diag_inv = &self.bmat_diag_inv;
+        let dsygst_scratch = &mut self.dsygst_scratch;
         let trsm_scratch = &mut self.trsm_scratch;
         let dsyevd_scratch = &mut self.dsyevd_scratch;
         let eigenvalues_work = &mut self.eigenvalues_work;
@@ -308,6 +323,7 @@ impl SygvdSolver {
             n,
             bmat,
             bmat_diag_inv,
+            dsygst_scratch,
             trsm_scratch,
             dsyevd_scratch,
             eigenvalues_work,
@@ -340,6 +356,7 @@ impl SygvdSolver {
         n: usize,
         bmat: &Array2<Real>,
         bmat_diag_inv: &[Real],
+        dsygst_scratch: &mut DsygstScratch,
         trsm_scratch: &mut TrsmBlockedScratch,
         dsyevd_scratch: &mut DsyevdScratch,
         eigenvalues_work: &mut Vec<Real>,
@@ -351,6 +368,7 @@ impl SygvdSolver {
             hamiltonian,
             bmat,
             bmat_diag_inv,
+            dsygst_scratch,
             trsm_scratch,
             dsyevd_scratch,
             eigenvalues_work,
@@ -402,6 +420,7 @@ impl SygvdSolver {
         n: usize,
         bmat: &Array2<Real>,
         bmat_diag_inv: &[Real],
+        dsygst_scratch: &mut DsygstScratch,
         trsm_scratch: &mut TrsmBlockedScratch,
         dsyevd_scratch: &mut DsyevdScratch,
         eigenvalues_work: &mut Vec<Real>,
@@ -412,6 +431,7 @@ impl SygvdSolver {
             hamiltonian,
             bmat,
             bmat_diag_inv,
+            dsygst_scratch,
             trsm_scratch,
             dsyevd_scratch,
             eigenvalues_work,
@@ -457,13 +477,14 @@ impl SygvdSolver {
         hamiltonian: &mut Array2<Real>,
         bmat: &Array2<Real>,
         bmat_diag_inv: &[Real],
+        dsygst_scratch: &mut DsygstScratch,
         trsm_scratch: &mut TrsmBlockedScratch,
         dsyevd_scratch: &mut DsyevdScratch,
         eigenvalues_work: &mut Vec<Real>,
     ) -> Result<SolveResult> {
         let debug_timing = std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok();
         let reduce_started = Instant::now();
-        reduce_generalized_to_standard_in_place(hamiltonian, bmat)?;
+        reduce_generalized_to_standard_in_place_with_scratch(hamiltonian, bmat, dsygst_scratch)?;
         let reduce_ms = 1.0e3 * reduce_started.elapsed().as_secs_f64();
 
         let solve_started = Instant::now();

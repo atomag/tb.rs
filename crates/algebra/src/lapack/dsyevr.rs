@@ -10,20 +10,69 @@ use ndarray::{Array1, Array2};
 use super::dlamch::{dlamch_eps, dlamch_sfmin};
 use super::dlansy::dlansy;
 use super::dlascl::{dlascl_lower, dlascl_upper};
-use super::dormtr::dormtr;
+use super::dormtr::{dormtr_with_scratch, DormtrScratch};
 use super::dscal::dscal;
-use super::dstemr::dstemr;
-use super::dsytrd::dsytrd;
+use super::dstemr::{dstemr_with_range, DstemrScratch, EigenRange};
+use super::dsytrd::{dsytrd_with_scratch, DsytrdScratch};
 use super::support::{lsame, xerbla};
 
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
+
+pub(crate) struct DsyevrScratch {
+    d: Vec<Real>,
+    e: Vec<Real>,
+    tau: Vec<Real>,
+    dsytrd: DsytrdScratch,
+    dstemr: DstemrScratch,
+    dormtr: DormtrScratch,
+    dormtr_work: Vec<Real>,
+}
+
+impl DsyevrScratch {
+    pub(crate) fn new() -> Self {
+        Self {
+            d: Vec::new(),
+            e: Vec::new(),
+            tau: Vec::new(),
+            dsytrd: DsytrdScratch::new(),
+            dstemr: DstemrScratch::new(),
+            dormtr: DormtrScratch::new(),
+            dormtr_work: Vec::new(),
+        }
+    }
+}
 
 pub(crate) fn dsyevr(
     jobz: char,
     range: char,
     uplo: char,
     a: &mut Array2<Real>,
+) -> Result<(usize, Array1<Real>, Array2<Real>)> {
+    if !lsame(range, 'A') {
+        return Err(Error::InvalidInput(
+            "DSYEVR: compatibility wrapper supports RANGE='A'; use dsyevr_with_range".to_string(),
+        ));
+    }
+    dsyevr_with_range(jobz, EigenRange::All, uplo, a)
+}
+
+pub(crate) fn dsyevr_with_range(
+    jobz: char,
+    range: EigenRange,
+    uplo: char,
+    a: &mut Array2<Real>,
+) -> Result<(usize, Array1<Real>, Array2<Real>)> {
+    let mut scratch = DsyevrScratch::new();
+    dsyevr_with_range_and_scratch(jobz, range, uplo, a, &mut scratch)
+}
+
+pub(crate) fn dsyevr_with_range_and_scratch(
+    jobz: char,
+    range: EigenRange,
+    uplo: char,
+    a: &mut Array2<Real>,
+    scratch: &mut DsyevrScratch,
 ) -> Result<(usize, Array1<Real>, Array2<Real>)> {
     let n = a.nrows();
     if a.ncols() != n {
@@ -33,14 +82,11 @@ pub(crate) fn dsyevr(
     }
 
     let wantz = lsame(jobz, 'V');
-    let alleig = lsame(range, 'A');
     let lower = lsame(uplo, 'L');
     let upper = lsame(uplo, 'U');
     let mut info = 0;
     if !wantz && !lsame(jobz, 'N') {
         info = -1;
-    } else if !alleig {
-        info = -2;
     } else if !lower && !upper {
         info = -3;
     }
@@ -52,6 +98,14 @@ pub(crate) fn dsyevr(
         return Ok((0, Array1::zeros(0), Array2::zeros((0, 0))));
     }
     if n == 1 {
+        let selected = match range {
+            EigenRange::All => true,
+            EigenRange::Index { il, iu } => il == 1 && iu == 1,
+            EigenRange::Value { vl, vu } => a[[0, 0]] > vl && a[[0, 0]] <= vu,
+        };
+        if !selected {
+            return Ok((0, Array1::zeros(0), Array2::zeros((1, 0))));
+        }
         let mut z = Array2::zeros((1, if wantz { 1 } else { 0 }));
         if wantz {
             z[[0, 0]] = ONE;
@@ -86,24 +140,26 @@ pub(crate) fn dsyevr(
         }
     }
 
-    let mut d = vec![ZERO; n];
-    let mut e = vec![ZERO; n.saturating_sub(1)];
-    let mut tau = vec![ZERO; n.saturating_sub(1)];
-    dsytrd(uplo, a, &mut d, &mut e, &mut tau)?;
+    scratch.d.resize(n, ZERO);
+    scratch.e.resize(n.saturating_sub(1), ZERO);
+    scratch.tau.resize(n.saturating_sub(1), ZERO);
+    dsytrd_with_scratch(
+        uplo,
+        a,
+        &mut scratch.d,
+        &mut scratch.e,
+        &mut scratch.tau,
+        &mut scratch.dsytrd,
+    )?;
 
-    let mut d_work = d.clone();
-    let mut e_work = e.clone();
     let tryrac = true;
-    let mut stemr = dstemr(
+    let mut stemr = dstemr_with_range(
         jobz,
         range,
-        &mut d_work,
-        &mut e_work,
-        ZERO,
-        ZERO,
-        1,
-        n,
+        &mut scratch.d,
+        &mut scratch.e,
         tryrac,
+        &mut scratch.dstemr,
     )?;
     if wantz && stemr.isuppz.len() != 2 * stemr.m {
         return Err(Error::Numerical(
@@ -112,8 +168,20 @@ pub(crate) fn dsyevr(
     }
 
     if wantz && stemr.m > 0 {
-        let mut work = vec![ZERO; stemr.m.max(1)];
-        dormtr('L', uplo, 'N', n, stemr.m, a, &tau, &mut stemr.z, &mut work)?;
+        let work_len = stemr.m.max(1) * 64 + 65 * 64;
+        scratch.dormtr_work.resize(work_len, ZERO);
+        dormtr_with_scratch(
+            'L',
+            uplo,
+            'N',
+            n,
+            stemr.m,
+            a,
+            &scratch.tau,
+            &mut stemr.z,
+            &mut scratch.dormtr_work[..work_len],
+            &mut scratch.dormtr,
+        )?;
     }
 
     if iscale {
@@ -149,6 +217,40 @@ mod tests {
             assert!(pair[0] <= pair[1]);
         }
         let ortho = z.t().dot(&z) - Array2::<Real>::eye(4);
+        assert!(max_abs(&ortho) < 1.0e-9);
+
+        let lhs = original.dot(&z);
+        let mut rhs = z.clone();
+        for j in 0..m {
+            for i in 0..4 {
+                rhs[[i, j]] *= w[j];
+            }
+        }
+        assert!(max_abs(&(lhs - rhs)) < 1.0e-8);
+    }
+
+    #[test]
+    fn dsyevr_index_range_backtransforms_selected_columns_only() {
+        let original = array![
+            [4.0, 0.4, -0.2, 0.1],
+            [0.4, 3.0, 0.3, -0.15],
+            [-0.2, 0.3, 2.0, 0.25],
+            [0.1, -0.15, 0.25, 1.5],
+        ];
+        let mut full_work = original.clone();
+        let (full_m, full_w, _) = dsyevr('V', 'A', 'U', &mut full_work).unwrap();
+        assert_eq!(full_m, 4);
+
+        let mut a = original.clone();
+        let (m, w, z) =
+            dsyevr_with_range('V', EigenRange::Index { il: 2, iu: 3 }, 'U', &mut a).unwrap();
+
+        assert_eq!(m, 2);
+        assert_eq!(z.dim(), (4, 2));
+        assert!((w[0] - full_w[1]).abs() < 1.0e-10);
+        assert!((w[1] - full_w[2]).abs() < 1.0e-10);
+
+        let ortho = z.t().dot(&z) - Array2::<Real>::eye(2);
         assert!(max_abs(&ortho) < 1.0e-9);
 
         let lhs = original.dot(&z);

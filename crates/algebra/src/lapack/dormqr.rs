@@ -3,11 +3,11 @@
 //! Translated from LAPACK's `dormqr.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
 
-use super::dlarfb::dlarfb;
-use super::dlarft::dlarft;
-use super::dorm2r::dorm2r;
+use super::dlarfb::dlarfb_view;
+use super::dlarft::dlarft_view;
+use super::dorm2r::dorm2r_view;
 use super::ilaenv::ilaenv;
 use super::support::{lsame, xerbla};
 
@@ -15,36 +15,16 @@ const NBMAX: usize = 64;
 const LDT: usize = NBMAX + 1;
 const TSIZE: usize = LDT * NBMAX;
 
-fn copy_submatrix(
-    src: &Array2<Real>,
-    row_start: usize,
-    col_start: usize,
-    rows: usize,
-    cols: usize,
-) -> Result<Array2<Real>> {
-    if src.nrows() < row_start + rows || src.ncols() < col_start + cols {
-        return Err(Error::InvalidInput(
-            "DORMQR: cannot extract requested submatrix".to_string(),
-        ));
-    }
-    let mut out = Array2::zeros((rows, cols));
-    for row in 0..rows {
-        for col in 0..cols {
-            out[[row, col]] = src[[row_start + row, col_start + col]];
-        }
-    }
-    Ok(out)
+pub(crate) struct DormqrScratch {
+    t: Array2<Real>,
+    work_matrix: Array2<Real>,
 }
 
-fn write_submatrix(
-    dst: &mut Array2<Real>,
-    row_start: usize,
-    col_start: usize,
-    values: &Array2<Real>,
-) {
-    for row in 0..values.nrows() {
-        for col in 0..values.ncols() {
-            dst[[row_start + row, col_start + col]] = values[[row, col]];
+impl DormqrScratch {
+    pub(crate) fn new() -> Self {
+        Self {
+            t: Array2::zeros((0, 0)),
+            work_matrix: Array2::zeros((0, 0)),
         }
     }
 }
@@ -60,6 +40,34 @@ pub(crate) fn dormqr(
     tau: &[Real],
     c: &mut Array2<Real>,
     work: &mut [Real],
+) -> Result<()> {
+    let mut scratch = DormqrScratch::new();
+    dormqr_with_scratch(
+        side,
+        trans,
+        m,
+        n,
+        k,
+        a.view(),
+        tau,
+        c.view_mut(),
+        work,
+        &mut scratch,
+    )
+}
+
+#[allow(clippy::many_single_char_names)]
+pub(crate) fn dormqr_with_scratch(
+    side: char,
+    trans: char,
+    m: usize,
+    n: usize,
+    k: usize,
+    a: ArrayView2<'_, Real>,
+    tau: &[Real],
+    mut c: ArrayViewMut2<'_, Real>,
+    work: &mut [Real],
+    scratch: &mut DormqrScratch,
 ) -> Result<()> {
     let left = lsame(side, 'L');
     let notran = lsame(trans, 'N');
@@ -153,7 +161,7 @@ pub(crate) fn dormqr(
                 min_work
             )));
         }
-        return dorm2r(side, trans, m, n, k, a, tau, c, work);
+        return dorm2r_view(side, trans, m, n, k, a, tau, c, work);
     }
 
     let i3: isize = if (left && !notran) || (!left && notran) {
@@ -174,9 +182,18 @@ pub(crate) fn dormqr(
         let i0 = i as usize;
         let ib = std::cmp::min(nb, k - i0);
 
-        let a_block = copy_submatrix(a, i0, i0, nq - i0, ib)?;
-        let mut t = Array2::zeros((LDT, ib));
-        dlarft('F', 'C', nq - i0, ib, &a_block, &tau[i0..(i0 + ib)], &mut t)?;
+        ensure_matrix(&mut scratch.t, LDT, ib);
+        scratch.t.fill(0.0);
+        let a_block_for_t = a.slice(s![i0..nq, i0..(i0 + ib)]);
+        dlarft_view(
+            'F',
+            'C',
+            nq - i0,
+            ib,
+            a_block_for_t,
+            &tau[i0..(i0 + ib)],
+            &mut scratch.t,
+        )?;
 
         let (mi, ni, ic, jc) = if left {
             (m - i0, n, i0, 0usize)
@@ -184,9 +201,9 @@ pub(crate) fn dormqr(
             (m, n - i0, 0usize, i0)
         };
 
-        let mut c_block = copy_submatrix(c, ic, jc, mi, ni)?;
-        let mut work_matrix = Array2::zeros((nw, ib));
-        dlarfb(
+        ensure_matrix(&mut scratch.work_matrix, nw, ib);
+        let a_block = a.slice(s![i0..nq, i0..(i0 + ib)]);
+        dlarfb_view(
             side,
             trans,
             'F',
@@ -194,12 +211,11 @@ pub(crate) fn dormqr(
             mi,
             ni,
             ib,
-            &a_block,
-            &t,
-            &mut c_block,
-            &mut work_matrix,
+            a_block,
+            scratch.t.view(),
+            c.slice_mut(s![ic..(ic + mi), jc..(jc + ni)]),
+            scratch.work_matrix.view_mut(),
         )?;
-        write_submatrix(c, ic, jc, &c_block);
 
         if i3 > 0 {
             i += i3;
@@ -212,6 +228,12 @@ pub(crate) fn dormqr(
         work[0] = lworkopt as Real;
     }
     Ok(())
+}
+
+fn ensure_matrix(matrix: &mut Array2<Real>, rows: usize, cols: usize) {
+    if matrix.dim() != (rows, cols) {
+        *matrix = Array2::zeros((rows, cols));
+    }
 }
 
 #[cfg(test)]

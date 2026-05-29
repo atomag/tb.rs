@@ -194,7 +194,7 @@ pub(crate) fn dsyevd_with_scratch(
         let dstedc_ms = dstedc_started
             .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
             .unwrap_or(0.0);
-        scratch.dormtr_work.resize(n.max(1), ZERO);
+        scratch.dormtr_work.resize(n.max(1) * 64 + 65 * 64, ZERO);
         scratch.dormtr_work.fill(ZERO);
         let dormtr_started = debug_timing.then(Instant::now);
         dormtr_with_scratch(

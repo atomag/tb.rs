@@ -3,10 +3,10 @@
 //! Translated from LAPACK's `dlarfb.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::{s, Array2};
+use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
 
 use super::dgemm::dgemm_view;
-use super::dtrmm::dtrmm;
+use super::dtrmm::dtrmm_view;
 use super::support::{lsame, xerbla};
 
 const ONE: Real = 1.0;
@@ -25,6 +25,35 @@ pub(crate) fn dlarfb(
     t: &Array2<Real>,
     c: &mut Array2<Real>,
     work: &mut Array2<Real>,
+) -> Result<()> {
+    dlarfb_view(
+        side,
+        trans,
+        direct,
+        storev,
+        m,
+        n,
+        k,
+        v.view(),
+        t.view(),
+        c.view_mut(),
+        work.view_mut(),
+    )
+}
+
+#[allow(clippy::many_single_char_names)]
+pub(crate) fn dlarfb_view(
+    side: char,
+    trans: char,
+    direct: char,
+    storev: char,
+    m: usize,
+    n: usize,
+    k: usize,
+    v: ArrayView2<'_, Real>,
+    t: ArrayView2<'_, Real>,
+    c: ArrayViewMut2<'_, Real>,
+    work: ArrayViewMut2<'_, Real>,
 ) -> Result<()> {
     let left = lsame(side, 'L');
     if !left && !lsame(side, 'R') {
@@ -90,10 +119,10 @@ fn dlarfb_column_forward_left(
     m: usize,
     n: usize,
     k: usize,
-    v: &Array2<Real>,
-    t: &Array2<Real>,
-    c: &mut Array2<Real>,
-    work: &mut Array2<Real>,
+    v: ArrayView2<'_, Real>,
+    t: ArrayView2<'_, Real>,
+    mut c: ArrayViewMut2<'_, Real>,
+    mut work: ArrayViewMut2<'_, Real>,
 ) -> Result<()> {
     for j in 0..k {
         for i in 0..n {
@@ -101,8 +130,17 @@ fn dlarfb_column_forward_left(
         }
     }
 
-    let v1 = copy_rect(v, 0, 0, k, k)?;
-    dtrmm('R', 'L', 'N', 'U', n, k, ONE, &v1, work)?;
+    dtrmm_view(
+        'R',
+        'L',
+        'N',
+        'U',
+        n,
+        k,
+        ONE,
+        v.slice(s![0..k, 0..k]),
+        work.view_mut(),
+    )?;
 
     if m > k {
         dgemm_view(
@@ -119,7 +157,7 @@ fn dlarfb_column_forward_left(
         )?;
     }
 
-    dtrmm('R', 'U', transt, 'N', n, k, ONE, t, work)?;
+    dtrmm_view('R', 'U', transt, 'N', n, k, ONE, t, work.view_mut())?;
 
     if m > k {
         dgemm_view(
@@ -136,7 +174,17 @@ fn dlarfb_column_forward_left(
         )?;
     }
 
-    dtrmm('R', 'L', 'T', 'U', n, k, ONE, &v1, work)?;
+    dtrmm_view(
+        'R',
+        'L',
+        'T',
+        'U',
+        n,
+        k,
+        ONE,
+        v.slice(s![0..k, 0..k]),
+        work.view_mut(),
+    )?;
     for j in 0..k {
         for i in 0..n {
             c[[j, i]] -= work[[i, j]];
@@ -151,10 +199,10 @@ fn dlarfb_column_forward_right(
     m: usize,
     n: usize,
     k: usize,
-    v: &Array2<Real>,
-    t: &Array2<Real>,
-    c: &mut Array2<Real>,
-    work: &mut Array2<Real>,
+    v: ArrayView2<'_, Real>,
+    t: ArrayView2<'_, Real>,
+    mut c: ArrayViewMut2<'_, Real>,
+    mut work: ArrayViewMut2<'_, Real>,
 ) -> Result<()> {
     for j in 0..k {
         for i in 0..m {
@@ -162,8 +210,17 @@ fn dlarfb_column_forward_right(
         }
     }
 
-    let v1 = copy_rect(v, 0, 0, k, k)?;
-    dtrmm('R', 'L', 'N', 'U', m, k, ONE, &v1, work)?;
+    dtrmm_view(
+        'R',
+        'L',
+        'N',
+        'U',
+        m,
+        k,
+        ONE,
+        v.slice(s![0..k, 0..k]),
+        work.view_mut(),
+    )?;
 
     if n > k {
         dgemm_view(
@@ -180,7 +237,7 @@ fn dlarfb_column_forward_right(
         )?;
     }
 
-    dtrmm('R', 'U', trans, 'N', m, k, ONE, t, work)?;
+    dtrmm_view('R', 'U', trans, 'N', m, k, ONE, t, work.view_mut())?;
 
     if n > k {
         dgemm_view(
@@ -197,7 +254,17 @@ fn dlarfb_column_forward_right(
         )?;
     }
 
-    dtrmm('R', 'L', 'T', 'U', m, k, ONE, &v1, work)?;
+    dtrmm_view(
+        'R',
+        'L',
+        'T',
+        'U',
+        m,
+        k,
+        ONE,
+        v.slice(s![0..k, 0..k]),
+        work.view_mut(),
+    )?;
     for j in 0..k {
         for i in 0..m {
             c[[i, j]] -= work[[i, j]];
@@ -213,10 +280,10 @@ fn dlarfb_column_backward_left(
     m: usize,
     n: usize,
     k: usize,
-    v: &Array2<Real>,
-    t: &Array2<Real>,
-    c: &mut Array2<Real>,
-    work: &mut Array2<Real>,
+    v: ArrayView2<'_, Real>,
+    t: ArrayView2<'_, Real>,
+    mut c: ArrayViewMut2<'_, Real>,
+    mut work: ArrayViewMut2<'_, Real>,
 ) -> Result<()> {
     for j in 0..k {
         for i in 0..n {
@@ -224,8 +291,17 @@ fn dlarfb_column_backward_left(
         }
     }
 
-    let v2 = copy_rect(v, m - k, 0, k, k)?;
-    dtrmm('R', 'U', 'N', 'U', n, k, ONE, &v2, work)?;
+    dtrmm_view(
+        'R',
+        'U',
+        'N',
+        'U',
+        n,
+        k,
+        ONE,
+        v.slice(s![m - k..m, 0..k]),
+        work.view_mut(),
+    )?;
 
     if m > k {
         dgemm_view(
@@ -242,7 +318,7 @@ fn dlarfb_column_backward_left(
         )?;
     }
 
-    dtrmm('R', 'L', transt, 'N', n, k, ONE, t, work)?;
+    dtrmm_view('R', 'L', transt, 'N', n, k, ONE, t, work.view_mut())?;
 
     if m > k {
         dgemm_view(
@@ -259,7 +335,17 @@ fn dlarfb_column_backward_left(
         )?;
     }
 
-    dtrmm('R', 'U', 'T', 'U', n, k, ONE, &v2, work)?;
+    dtrmm_view(
+        'R',
+        'U',
+        'T',
+        'U',
+        n,
+        k,
+        ONE,
+        v.slice(s![m - k..m, 0..k]),
+        work.view_mut(),
+    )?;
     for j in 0..k {
         for i in 0..n {
             c[[m - k + j, i]] -= work[[i, j]];
@@ -274,10 +360,10 @@ fn dlarfb_column_backward_right(
     m: usize,
     n: usize,
     k: usize,
-    v: &Array2<Real>,
-    t: &Array2<Real>,
-    c: &mut Array2<Real>,
-    work: &mut Array2<Real>,
+    v: ArrayView2<'_, Real>,
+    t: ArrayView2<'_, Real>,
+    mut c: ArrayViewMut2<'_, Real>,
+    mut work: ArrayViewMut2<'_, Real>,
 ) -> Result<()> {
     for j in 0..k {
         for i in 0..m {
@@ -285,8 +371,17 @@ fn dlarfb_column_backward_right(
         }
     }
 
-    let v2 = copy_rect(v, n - k, 0, k, k)?;
-    dtrmm('R', 'U', 'N', 'U', m, k, ONE, &v2, work)?;
+    dtrmm_view(
+        'R',
+        'U',
+        'N',
+        'U',
+        m,
+        k,
+        ONE,
+        v.slice(s![n - k..n, 0..k]),
+        work.view_mut(),
+    )?;
 
     if n > k {
         dgemm_view(
@@ -303,7 +398,7 @@ fn dlarfb_column_backward_right(
         )?;
     }
 
-    dtrmm('R', 'L', trans, 'N', m, k, ONE, t, work)?;
+    dtrmm_view('R', 'L', trans, 'N', m, k, ONE, t, work.view_mut())?;
 
     if n > k {
         dgemm_view(
@@ -320,35 +415,23 @@ fn dlarfb_column_backward_right(
         )?;
     }
 
-    dtrmm('R', 'U', 'T', 'U', m, k, ONE, &v2, work)?;
+    dtrmm_view(
+        'R',
+        'U',
+        'T',
+        'U',
+        m,
+        k,
+        ONE,
+        v.slice(s![n - k..n, 0..k]),
+        work.view_mut(),
+    )?;
     for j in 0..k {
         for i in 0..m {
             c[[i, n - k + j]] -= work[[i, j]];
         }
     }
     Ok(())
-}
-
-fn copy_rect(
-    a: &Array2<Real>,
-    row_offset: usize,
-    col_offset: usize,
-    rows: usize,
-    cols: usize,
-) -> Result<Array2<Real>> {
-    if a.nrows() < row_offset + rows || a.ncols() < col_offset + cols {
-        return Err(Error::InvalidInput(
-            "DLARFB: cannot extract rectangular submatrix".to_string(),
-        ));
-    }
-
-    let mut out = Array2::zeros((rows, cols));
-    for row in 0..rows {
-        for col in 0..cols {
-            out[[row, col]] = a[[row_offset + row, col_offset + col]];
-        }
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

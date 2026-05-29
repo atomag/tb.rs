@@ -36,11 +36,14 @@ use crate::scf::solver::GeneralizedEigenSolver;
 use crate::scf::spin::{validate_spin_occupation_model, SpinOccupation};
 use crate::scf::types::{InitialGuess, MixerSettings, ScfResult, ScfSettings};
 use crate::spin::SpinPolarization;
+use crate::wavefunction::fermi::get_fermi_filling_into;
 use crate::wavefunction::{apply_fermi_occupation, Wavefunction};
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
-use ndarray::Array2;
+use ndarray::{Array1, Array2};
 use std::time::Instant;
+
+const THERMAL_BOUNDARY_OCC_CUTOFF: f64 = 1.0e-12;
 
 fn build_mixer(settings: &MixerSettings, mixer_dim: usize) -> Box<dyn Mixer> {
     match settings {
@@ -73,6 +76,61 @@ fn build_mixer(settings: &MixerSettings, mixer_dim: usize) -> Box<dyn Mixer> {
             Box::new(BroydenMixer::new(mixer_dim, *memory, *damping))
         }
     }
+}
+
+fn range_i_nocc_target(wfn: &Wavefunction, ispin: usize) -> f64 {
+    if wfn.nspin == 1 {
+        wfn.nel
+            .first()
+            .copied()
+            .unwrap_or(0.0)
+            .max(wfn.nel.get(1).copied().unwrap_or(0.0))
+    } else {
+        wfn.nel.get(ispin).copied().unwrap_or(0.0)
+    }
+}
+
+fn range_i_initial_iu(target: f64, temperature: f64, ncols: usize) -> usize {
+    let occupied = target.ceil().max(1.0) as usize;
+    let frontier = if temperature > 0.0 { 16 } else { 2 };
+    occupied.saturating_add(frontier).min(ncols).max(1)
+}
+
+fn range_i_is_profitable(iu: usize, ncols: usize) -> bool {
+    iu < ncols && iu.saturating_mul(4) <= ncols.saturating_mul(3)
+}
+
+fn range_i_grow_iu(target: f64, current: usize, ncols: usize) -> usize {
+    let occupied = target.ceil().max(1.0) as usize;
+    let frontier = current.saturating_sub(occupied).max(16);
+    current.saturating_add(frontier).min(ncols)
+}
+
+fn range_i_boundary_focc(
+    target: f64,
+    temperature: f64,
+    eigenvalues: &Array1<f64>,
+    iu: usize,
+    ncols: usize,
+) -> Option<f64> {
+    if temperature <= 0.0 || iu == 0 || iu >= ncols || eigenvalues.len() < ncols {
+        return None;
+    }
+    let mut occ = Array1::zeros(eigenvalues.len());
+    let _ = get_fermi_filling_into(target, temperature, eigenvalues, &mut occ);
+    occ.get(iu - 1).copied()
+}
+
+fn range_i_boundary_active(
+    target: f64,
+    temperature: f64,
+    eigenvalues: &Array1<f64>,
+    iu: usize,
+    ncols: usize,
+) -> bool {
+    range_i_boundary_focc(target, temperature, eigenvalues, iu, ncols)
+        .map(|occ| !occ.is_finite() || occ.abs() > THERMAL_BOUNDARY_OCC_CUTOFF)
+        .unwrap_or(false)
 }
 
 fn resolve_auto_mixer(
@@ -515,6 +573,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         for ispin in 0..wfn.nspin {
             let solver_started = timing.as_ref().map(|_| Instant::now());
             let unrestricted_solver = wfn.nspin == 2;
+            let nocc_target = range_i_nocc_target(&wfn, ispin);
+            let range_i_iu = eigensolver_algorithm
+                .supports_index_range()
+                .then(|| range_i_initial_iu(nocc_target, temperature, overlap.nrows()))
+                .filter(|&iu| range_i_is_profitable(iu, overlap.nrows()));
             let wfn_ref: &mut Wavefunction = &mut wfn;
             let Wavefunction {
                 coeff: coeff_channels,
@@ -531,7 +594,47 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 fock.mapv_inplace(|value| 2.0 * value);
             }
             crate::scf::debug::debug_print_fock_array_if_requested(iter + 1, ispin, fock);
-            eigensolver.solve_values_into_prepared_in_place(fock, overlap, emo)?;
+            if let Some(iu) = range_i_iu {
+                let mut iu = iu;
+                let fock_before_range_i = (temperature > 0.0).then(|| fock.clone());
+                loop {
+                    eigensolver.solve_values_up_to_prepared_in_place(fock, overlap, emo, iu)?;
+                    if !range_i_boundary_active(nocc_target, temperature, emo, iu, overlap.nrows())
+                    {
+                        break;
+                    }
+
+                    let next_iu = range_i_grow_iu(nocc_target, iu, overlap.nrows());
+                    if std::env::var_os("TB_DEBUG_RANGE_I_SCF").is_some() {
+                        let boundary_occ = range_i_boundary_focc(
+                            nocc_target,
+                            temperature,
+                            emo,
+                            iu,
+                            overlap.nrows(),
+                        )
+                        .unwrap_or(f64::NAN);
+                        eprintln!(
+                            "DBG_RANGE_I_SCF iter={} spin={} iu={} boundary_occ={:.6e} next_iu={}",
+                            iter + 1,
+                            ispin,
+                            iu,
+                            boundary_occ,
+                            next_iu
+                        );
+                    }
+                    if let Some(original) = fock_before_range_i.as_ref() {
+                        fock.assign(original);
+                    }
+                    if next_iu <= iu || next_iu >= fock.ncols() {
+                        eigensolver.solve_values_into_prepared_in_place(fock, overlap, emo)?;
+                        break;
+                    }
+                    iu = next_iu;
+                }
+            } else {
+                eigensolver.solve_values_into_prepared_in_place(fock, overlap, emo)?;
+            }
             debug_print_coeff_array_if_requested(iter + 1, ispin, fock);
             if let (Some(stats), Some(started)) = (timing.as_mut(), solver_started) {
                 stats.eigensolver_time += started.elapsed();

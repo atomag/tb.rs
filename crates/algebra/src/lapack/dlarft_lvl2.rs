@@ -3,7 +3,7 @@
 //! Translated from LAPACK's `dlarft_lvl2.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::{Array2, ArrayView2};
 
 use super::support::{lsame, xerbla};
 
@@ -17,6 +17,19 @@ pub(crate) fn dlarft_lvl2(
     n: usize,
     k: usize,
     v: &Array2<Real>,
+    tau: &[Real],
+    t: &mut Array2<Real>,
+) -> Result<()> {
+    dlarft_lvl2_view(direct, storev, n, k, v.view(), tau, t)
+}
+
+#[allow(clippy::many_single_char_names)]
+pub(crate) fn dlarft_lvl2_view(
+    direct: char,
+    storev: char,
+    n: usize,
+    k: usize,
+    v: ArrayView2<'_, Real>,
     tau: &[Real],
     t: &mut Array2<Real>,
 ) -> Result<()> {
@@ -68,7 +81,7 @@ pub(crate) fn dlarft_lvl2(
             } else {
                 let lastv;
                 if colv {
-                    lastv = last_nonzero_forward_col(n, i, v);
+                    lastv = last_nonzero_forward_col(n, i, &v);
                     for j in 1..i {
                         t[[j - 1, i0]] = -tau[i0] * v[[i0, j - 1]];
                     }
@@ -81,7 +94,7 @@ pub(crate) fn dlarft_lvl2(
                         t[[jj, i0]] += -tau[i0] * sum;
                     }
                 } else {
-                    lastv = last_nonzero_forward_row(n, i, v);
+                    lastv = last_nonzero_forward_row(n, i, &v);
                     for j in 1..i {
                         t[[j - 1, i0]] = -tau[i0] * v[[j - 1, i0]];
                     }
@@ -117,7 +130,7 @@ pub(crate) fn dlarft_lvl2(
                     let lastv;
                     let implicit = n - k + i;
                     if colv {
-                        lastv = first_nonzero_backward_col(i, v);
+                        lastv = first_nonzero_backward_col(i, &v);
                         for j in (i + 1)..=k {
                             t[[j - 1, i0]] = -tau[i0] * v[[implicit - 1, j - 1]];
                         }
@@ -130,7 +143,7 @@ pub(crate) fn dlarft_lvl2(
                             t[[jj, i0]] += -tau[i0] * sum;
                         }
                     } else {
-                        lastv = first_nonzero_backward_row(i, v);
+                        lastv = first_nonzero_backward_row(i, &v);
                         for j in (i + 1)..=k {
                             t[[j - 1, i0]] = -tau[i0] * v[[j - 1, implicit - 1]];
                         }
@@ -159,7 +172,7 @@ pub(crate) fn dlarft_lvl2(
     Ok(())
 }
 
-fn last_nonzero_forward_col(n: usize, i: usize, v: &Array2<Real>) -> usize {
+fn last_nonzero_forward_col(n: usize, i: usize, v: &ArrayView2<'_, Real>) -> usize {
     for lastv in ((i + 1)..=n).rev() {
         if v[[lastv - 1, i - 1]] != ZERO {
             return lastv;
@@ -168,7 +181,7 @@ fn last_nonzero_forward_col(n: usize, i: usize, v: &Array2<Real>) -> usize {
     i
 }
 
-fn last_nonzero_forward_row(n: usize, i: usize, v: &Array2<Real>) -> usize {
+fn last_nonzero_forward_row(n: usize, i: usize, v: &ArrayView2<'_, Real>) -> usize {
     for lastv in ((i + 1)..=n).rev() {
         if v[[i - 1, lastv - 1]] != ZERO {
             return lastv;
@@ -177,7 +190,7 @@ fn last_nonzero_forward_row(n: usize, i: usize, v: &Array2<Real>) -> usize {
     i
 }
 
-fn first_nonzero_backward_col(i: usize, v: &Array2<Real>) -> usize {
+fn first_nonzero_backward_col(i: usize, v: &ArrayView2<'_, Real>) -> usize {
     for lastv in 1..i {
         if v[[lastv - 1, i - 1]] != ZERO {
             return lastv;
@@ -186,7 +199,7 @@ fn first_nonzero_backward_col(i: usize, v: &Array2<Real>) -> usize {
     i
 }
 
-fn first_nonzero_backward_row(i: usize, v: &Array2<Real>) -> usize {
+fn first_nonzero_backward_row(i: usize, v: &ArrayView2<'_, Real>) -> usize {
     for lastv in 1..i {
         if v[[i - 1, lastv - 1]] != ZERO {
             return lastv;

@@ -23,7 +23,7 @@ pub(crate) struct Dlar1vResult {
     pub rqcorr: Real,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub(crate) fn dlar1v(
     n: usize,
     b1: usize,
@@ -38,6 +38,29 @@ pub(crate) fn dlar1v(
     z: &mut [Real],
     wantnc: bool,
     r: Option<usize>,
+) -> Result<Dlar1vResult> {
+    let mut work = vec![ZERO; 4 * n];
+    dlar1v_with_work(
+        n, b1, bn, lambda, d, l, ld, lld, pivmin, gaptol, z, wantnc, r, &mut work,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dlar1v_with_work(
+    n: usize,
+    b1: usize,
+    bn: usize,
+    lambda: Real,
+    d: &[Real],
+    l: &[Real],
+    ld: &[Real],
+    lld: &[Real],
+    pivmin: Real,
+    gaptol: Real,
+    z: &mut [Real],
+    wantnc: bool,
+    r: Option<usize>,
+    work: &mut [Real],
 ) -> Result<Dlar1vResult> {
     if n == 0 {
         return Err(Error::InvalidInput(
@@ -59,8 +82,14 @@ pub(crate) fn dlar1v(
             "DLAR1V: L/LD/LLD length is smaller than N-1".to_string(),
         ));
     }
-
+    if work.len() < 4 * n {
+        return Err(Error::InvalidInput(
+            "DLAR1V: WORK length is smaller than 4*N".to_string(),
+        ));
+    }
     z.fill(ZERO);
+    let work = &mut work[..4 * n];
+    work.fill(ZERO);
 
     let eps = dlamch_eps();
     let (r1, r2) = match r {
@@ -79,7 +108,6 @@ pub(crate) fn dlar1v(
     let indumn = n;
     let inds = 2 * n;
     let indp = 3 * n;
-    let mut work = vec![ZERO; 4 * n];
 
     if b1 == 0 {
         work[inds + b1] = ZERO;

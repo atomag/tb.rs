@@ -8,9 +8,41 @@ use crate::{Error, Real, Result};
 use ndarray::Array2;
 
 use super::dlaed2::dlaed2;
-use super::dlaed3::dlaed3;
+use super::dlaed3::{dlaed3_with_scratch, Dlaed3Scratch};
 use super::dlamrg::dlamrg;
 use super::support::xerbla;
+
+pub(crate) struct Dlaed1Scratch {
+    z: Vec<Real>,
+    dlamda: Vec<Real>,
+    w: Vec<Real>,
+    q2: Vec<Real>,
+    indx: Vec<usize>,
+    indxc: Vec<usize>,
+    indxp: Vec<usize>,
+    coltyp: Vec<usize>,
+    s: Vec<Real>,
+    merged: Vec<usize>,
+    dlaed3: Dlaed3Scratch,
+}
+
+impl Dlaed1Scratch {
+    pub(crate) fn new() -> Self {
+        Self {
+            z: Vec::new(),
+            dlamda: Vec::new(),
+            w: Vec::new(),
+            q2: Vec::new(),
+            indx: Vec::new(),
+            indxc: Vec::new(),
+            indxp: Vec::new(),
+            coltyp: Vec::new(),
+            s: Vec::new(),
+            merged: Vec::new(),
+            dlaed3: Dlaed3Scratch::new(),
+        }
+    }
+}
 
 #[allow(dead_code)]
 pub(crate) fn dlaed1(
@@ -20,6 +52,20 @@ pub(crate) fn dlaed1(
     indxq: &mut [usize],
     rho: Real,
     cutpnt: usize,
+) -> Result<()> {
+    let mut scratch = Dlaed1Scratch::new();
+    dlaed1_with_scratch(n, d, q, indxq, rho, cutpnt, &mut scratch)
+}
+
+#[allow(dead_code)]
+pub(crate) fn dlaed1_with_scratch(
+    n: usize,
+    d: &mut [Real],
+    q: &mut Array2<Real>,
+    indxq: &mut [usize],
+    rho: Real,
+    cutpnt: usize,
+    scratch: &mut Dlaed1Scratch,
 ) -> Result<()> {
     let mut info = 0;
     if d.len() < n || indxq.len() < n {
@@ -44,7 +90,21 @@ pub(crate) fn dlaed1(
 
     // Form the z-vector which consists of the last row of Q_1 and the first
     // row of Q_2.
-    let mut z = vec![0.0; n];
+    let Dlaed1Scratch {
+        z,
+        dlamda,
+        w,
+        q2,
+        indx,
+        indxc,
+        indxp,
+        coltyp,
+        s,
+        merged,
+        dlaed3,
+    } = scratch;
+
+    z.resize(n, 0.0);
     for j in 0..cutpnt {
         z[j] = q[[cutpnt - 1, j]];
     }
@@ -52,13 +112,13 @@ pub(crate) fn dlaed1(
         z[j] = q[[cutpnt, j]];
     }
 
-    let mut dlamda = vec![0.0; n];
-    let mut w = vec![0.0; n];
-    let mut q2 = vec![0.0; n * n];
-    let mut indx = vec![0usize; n];
-    let mut indxc = vec![0usize; n];
-    let mut indxp = vec![0usize; n];
-    let mut coltyp = vec![0usize; n.max(4)];
+    dlamda.resize(n, 0.0);
+    w.resize(n, 0.0);
+    q2.resize(n * n, 0.0);
+    indx.resize(n, 0);
+    indxc.resize(n, 0);
+    indxp.resize(n, 0);
+    coltyp.resize(n.max(4), 0);
 
     let mut k = 0usize;
     let mut rho = rho;
@@ -70,28 +130,40 @@ pub(crate) fn dlaed1(
         q,
         indxq,
         &mut rho,
-        &mut z,
-        &mut dlamda,
-        &mut w,
-        &mut q2,
-        &mut indx,
-        &mut indxc,
-        &mut indxp,
-        &mut coltyp,
+        &mut z[..n],
+        &mut dlamda[..n],
+        &mut w[..n],
+        &mut q2[..n * n],
+        &mut indx[..n],
+        &mut indxc[..n],
+        &mut indxp[..n],
+        &mut coltyp[..n.max(4)],
     )?;
 
     if k != 0 {
         let n12 = coltyp[0] + coltyp[1];
         let n23 = coltyp[1] + coltyp[2];
         let s_rows = (cutpnt + 1).max(n12).max(n23).max(1);
-        let mut s = vec![0.0; s_rows * k];
+        s.resize(s_rows * k, 0.0);
 
-        dlaed3(
-            k, n, cutpnt, d, q, rho, &dlamda, &q2, &indxc, &coltyp, &mut w, &mut s,
+        dlaed3_with_scratch(
+            k,
+            n,
+            cutpnt,
+            d,
+            q,
+            rho,
+            &dlamda[..n],
+            &q2[..n * n],
+            &indxc[..n],
+            &coltyp[..n.max(4)],
+            &mut w[..n],
+            &mut s[..s_rows * k],
+            dlaed3,
         )?;
 
-        let mut merged = vec![0usize; n];
-        dlamrg(k, n - k, d, 1, -1, &mut merged);
+        merged.resize(n, 0);
+        dlamrg(k, n - k, d, 1, -1, &mut merged[..n]);
         for i in 0..n {
             indxq[i] = merged[i].checked_sub(1).ok_or_else(|| {
                 Error::Numerical("DLAED1: DLAMRG returned a zero index".to_string())

@@ -3,9 +3,11 @@
 //! Translated from the entry-point control flow of LAPACK's `dlarft.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::{Array2, ArrayView2};
 
+#[cfg(test)]
 use super::dlarft_lvl2::dlarft_lvl2;
+use super::dlarft_lvl2::dlarft_lvl2_view;
 use super::ilaenv::ilaenv;
 use super::support::{lsame, xerbla};
 
@@ -21,6 +23,18 @@ pub(crate) fn dlarft(
     n: usize,
     k: usize,
     v: &Array2<Real>,
+    tau: &[Real],
+    t: &mut Array2<Real>,
+) -> Result<()> {
+    dlarft_view(direct, storev, n, k, v.view(), tau, t)
+}
+
+pub(crate) fn dlarft_view(
+    direct: char,
+    storev: char,
+    n: usize,
+    k: usize,
+    v: ArrayView2<'_, Real>,
     tau: &[Real],
     t: &mut Array2<Real>,
 ) -> Result<()> {
@@ -61,7 +75,7 @@ pub(crate) fn dlarft(
         -1,
     );
     if (k as i32) < nx {
-        return dlarft_lvl2(direct, storev, n, k, v, tau, t);
+        return dlarft_lvl2_view(direct, storev, n, k, v, tau, t);
     }
 
     Err(Error::InvalidInput(

@@ -29,6 +29,10 @@ impl ScfEigensolver {
             Self::Sygvd => "sygvd",
         }
     }
+
+    pub(crate) fn supports_index_range(self) -> bool {
+        matches!(self, Self::Sygvr) && std::env::var_os("TB_DISABLE_RANGE_I_SCF").is_none()
+    }
 }
 
 pub struct GeneralizedEigenSolver {
@@ -143,6 +147,29 @@ impl GeneralizedEigenSolver {
         let hamiltonian_before = solver_debug_enabled().then(|| hamiltonian.clone());
         self.inner
             .solve_values_into_prepared_in_place(hamiltonian, eigenvalues)?;
+
+        if let Some(hamiltonian_before) = hamiltonian_before.as_ref() {
+            print_solver_debug_report(
+                self.algorithm,
+                hamiltonian_before,
+                overlap,
+                hamiltonian,
+                eigenvalues,
+            );
+        }
+        Ok(())
+    }
+
+    pub fn solve_values_up_to_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<f64>,
+        overlap: &Array2<f64>,
+        eigenvalues: &mut Array1<f64>,
+        iu: usize,
+    ) -> Result<()> {
+        let hamiltonian_before = solver_debug_enabled().then(|| hamiltonian.clone());
+        self.inner
+            .solve_values_up_to_prepared_in_place(hamiltonian, eigenvalues, iu)?;
 
         if let Some(hamiltonian_before) = hamiltonian_before.as_ref() {
             print_solver_debug_report(
@@ -629,6 +656,62 @@ mod tests {
         );
     }
 
+    fn assert_cecl3_saved_pair_partial_sygvr_matches_full_density(name: &str) {
+        let fixture = load_solver_fixture(name);
+        let overlap = fixture.overlap.to_array2();
+        let reference_fock = fixture.fock.to_array2();
+        let n = overlap.nrows();
+        let active = fixture
+            .occupations
+            .iter()
+            .rposition(|&occ| occ.abs() > 1.0e-12)
+            .map(|idx| idx + 1)
+            .unwrap_or(1);
+        let iu = active.saturating_add(16).min(n);
+
+        let mut full_coeff = reference_fock.clone();
+        let mut full_eval = Array1::zeros(n);
+        let mut full_solver =
+            GeneralizedEigenSolver::with_algorithm(n, ScfEigensolver::Sygvr).unwrap();
+        full_solver.prepare_overlap(&overlap).unwrap();
+        full_solver
+            .solve_values_into_prepared_in_place(&mut full_coeff, &overlap, &mut full_eval)
+            .unwrap();
+
+        let mut partial_coeff = reference_fock.clone();
+        let mut partial_eval = Array1::zeros(n);
+        let mut partial_solver =
+            GeneralizedEigenSolver::with_algorithm(n, ScfEigensolver::Sygvr).unwrap();
+        partial_solver.prepare_overlap(&overlap).unwrap();
+        partial_solver
+            .solve_values_up_to_prepared_in_place(
+                &mut partial_coeff,
+                &overlap,
+                &mut partial_eval,
+                iu,
+            )
+            .unwrap();
+
+        let full_density = reconstruct_density(&full_coeff, &fixture.occupations);
+        let partial_density = reconstruct_density(&partial_coeff, &fixture.occupations);
+        let density_diff = max_abs_diff(&full_density, &partial_density);
+        let eval_diff = full_eval
+            .iter()
+            .take(iu)
+            .zip(partial_eval.iter().take(iu))
+            .map(|(lhs, rhs)| (lhs - rhs).abs())
+            .fold(0.0_f64, f64::max);
+
+        assert!(
+            eval_diff < 1.0e-10,
+            "partial saved-pair eigenvalue drift too large for {name}: {eval_diff:e}"
+        );
+        assert!(
+            density_diff < 1.0e-10,
+            "partial saved-pair density drift too large for {name}: {density_diff:e}"
+        );
+    }
+
     #[test]
     fn test_cecl3_iter8_saved_pair_matches_reference_for_both_rust_solvers() {
         assert_cecl3_saved_pair_matches_reference_for_both_rust_solvers("cecl3_iter8_spin0.json");
@@ -638,6 +721,13 @@ mod tests {
     fn test_cecl3_branch_window_saved_pairs_match_reference_for_both_rust_solvers() {
         assert_cecl3_saved_pair_matches_reference_for_both_rust_solvers("cecl3_iter64_spin0.json");
         assert_cecl3_saved_pair_matches_reference_for_both_rust_solvers("cecl3_iter65_spin0.json");
+    }
+
+    #[test]
+    fn test_cecl3_saved_pair_partial_sygvr_matches_full_density() {
+        assert_cecl3_saved_pair_partial_sygvr_matches_full_density("cecl3_iter8_spin0.json");
+        assert_cecl3_saved_pair_partial_sygvr_matches_full_density("cecl3_iter64_spin0.json");
+        assert_cecl3_saved_pair_partial_sygvr_matches_full_density("cecl3_iter65_spin0.json");
     }
 
     #[test]

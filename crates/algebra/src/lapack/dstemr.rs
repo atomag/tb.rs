@@ -26,29 +26,90 @@ pub(crate) struct DstemrResult {
     pub isuppz: Vec<usize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum EigenRange {
+    All,
+    /// LAPACK-compatible 1-based inclusive index range.
+    Index {
+        il: usize,
+        iu: usize,
+    },
+    Value {
+        vl: Real,
+        vu: Real,
+    },
+}
+
+pub(crate) struct DstemrScratch {
+    e2: Vec<Real>,
+    probe_values: Vec<Real>,
+    range_values: Vec<Real>,
+    dlarre_entries: Vec<DlarreEntry>,
+    global_vectors: Array2<Real>,
+    isuppz: Vec<usize>,
+    vector_representation: LdltRepresentation,
+    fallback_representation: LdltRepresentation,
+    vector_work: Vec<Real>,
+    dlar1v_work: Vec<Real>,
+    bisection_selected: Vec<Option<Real>>,
+    bisection_stack: Vec<BisectionInterval>,
+}
+
+impl DstemrScratch {
+    pub(crate) fn new() -> Self {
+        Self {
+            e2: Vec::new(),
+            probe_values: Vec::new(),
+            range_values: Vec::new(),
+            dlarre_entries: Vec::new(),
+            global_vectors: Array2::zeros((0, 0)),
+            isuppz: Vec::new(),
+            vector_representation: LdltRepresentation::new(),
+            fallback_representation: LdltRepresentation::new(),
+            vector_work: Vec::new(),
+            dlar1v_work: Vec::new(),
+            bisection_selected: Vec::new(),
+            bisection_stack: Vec::new(),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn dstemr(
     jobz: char,
     range: char,
     d: &mut [Real],
     e: &mut [Real],
-    _vl: Real,
-    _vu: Real,
-    _il: usize,
-    _iu: usize,
+    vl: Real,
+    vu: Real,
+    il: usize,
+    iu: usize,
     tryrac: bool,
+) -> Result<DstemrResult> {
+    let eigen_range = match range.to_ascii_uppercase() {
+        'A' => EigenRange::All,
+        'I' => EigenRange::Index { il, iu },
+        'V' => EigenRange::Value { vl, vu },
+        _ => return Err(xerbla("DSTEMR", -2)),
+    };
+    let mut scratch = DstemrScratch::new();
+    dstemr_with_range(jobz, eigen_range, d, e, tryrac, &mut scratch)
+}
+
+pub(crate) fn dstemr_with_range(
+    jobz: char,
+    range: EigenRange,
+    d: &mut [Real],
+    e: &mut [Real],
+    tryrac: bool,
+    scratch: &mut DstemrScratch,
 ) -> Result<DstemrResult> {
     let n = d.len();
     let wantz = lsame(jobz, 'V');
-    let alleig = lsame(range, 'A');
     if !wantz && !lsame(jobz, 'N') {
         return Err(xerbla("DSTEMR", -1));
     }
-    if !alleig {
-        return Err(Error::InvalidInput(
-            "DSTEMR: translated Rust path currently supports RANGE='A'".to_string(),
-        ));
-    }
+    validate_range(range, n)?;
     if e.len() < n.saturating_sub(1) {
         return Err(Error::InvalidInput(format!(
             "DSTEMR: E length {} is less than required {}",
@@ -72,15 +133,17 @@ pub(crate) fn dstemr(
             z[[0, 0]] = ONE;
             isuppz.extend([0, 0]);
         }
-        return Ok(DstemrResult {
+        let result = DstemrResult {
             m: 1,
             w: vec![d[0]],
             z,
             isuppz,
-        });
+        };
+        return filter_precomputed_result(result, range);
     }
     if n == 2 {
-        return two_by_two(jobz, d, e);
+        let result = two_by_two(jobz, d, e)?;
+        return filter_precomputed_result(result, range);
     }
 
     let safmin = dlamch_sfmin();
@@ -108,11 +171,18 @@ pub(crate) fn dstemr(
     }
 
     let thresh = if tryrac { eps } else { -eps };
-    let mut e2 = vec![ZERO; n];
+    scratch.e2.resize(n, ZERO);
+    scratch.e2.fill(ZERO);
     for i in 0..n - 1 {
-        e2[i] = e[i] * e[i];
+        scratch.e2[i] = e[i] * e[i];
     }
-    let isplit = split_points(d, e, &mut e2, thresh, tnorm);
+    let isplit = split_points(d, e, &mut scratch.e2, thresh, tnorm);
+
+    if let EigenRange::Index { il, iu } = range {
+        return stemr_index_range(
+            jobz, d, e, &isplit, il, iu, safmin, eps, tnorm, scale, scratch,
+        );
+    }
 
     let mut entries = Vec::<EigenEntry>::with_capacity(n);
     let mut global_vectors = if wantz {
@@ -167,7 +237,8 @@ pub(crate) fn dstemr(
             _ => {
                 let block_d = &d[block_start..=block_end];
                 let block_e = &e[block_start..block_end];
-                let block_values = bisect_all_eigenvalues(block_d, block_e, safmin)?;
+                let block_e2 = &scratch.e2[block_start..block_end];
+                let block_values = bisect_all_eigenvalues(block_d, block_e, block_e2, safmin)?;
                 let pivmin = pivmin_for(block_e, safmin);
                 for (local_j, &lambda) in block_values.iter().enumerate() {
                     if wantz {
@@ -279,12 +350,1128 @@ pub(crate) fn dstemr(
         }
     }
 
+    filter_precomputed_result(
+        DstemrResult {
+            m: w.len(),
+            w,
+            z: z_sorted,
+            isuppz: support_sorted,
+        },
+        range,
+    )
+}
+
+fn validate_range(range: EigenRange, n: usize) -> Result<()> {
+    match range {
+        EigenRange::All => Ok(()),
+        EigenRange::Index { il, iu } => {
+            if n == 0 {
+                return Ok(());
+            }
+            if il == 0 || iu < il || iu > n {
+                return Err(Error::InvalidInput(format!(
+                    "DSTEMR: invalid index range IL={} IU={} for N={}",
+                    il, iu, n
+                )));
+            }
+            Ok(())
+        }
+        EigenRange::Value { vl, vu } => {
+            if vl >= vu {
+                return Err(Error::InvalidInput(format!(
+                    "DSTEMR: invalid value range VL={} VU={}",
+                    vl, vu
+                )));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn filter_precomputed_result(result: DstemrResult, range: EigenRange) -> Result<DstemrResult> {
+    match range {
+        EigenRange::All => Ok(result),
+        EigenRange::Index { il, iu } => filter_index_range(result, il, iu),
+        EigenRange::Value { vl, vu } => filter_value_range(result, vl, vu),
+    }
+}
+
+fn filter_index_range(result: DstemrResult, il: usize, iu: usize) -> Result<DstemrResult> {
+    if il == 0 || iu < il || iu > result.w.len() {
+        return Err(Error::InvalidInput(format!(
+            "DSTEMR: invalid index range IL={} IU={} for M={}",
+            il,
+            iu,
+            result.w.len()
+        )));
+    }
+    let start = il - 1;
+    let m = iu - start;
+    let wantz = result.z.ncols() != 0;
+    let n = result.z.nrows();
+    let mut z = if wantz {
+        Array2::<Real>::zeros((n, m))
+    } else {
+        Array2::<Real>::zeros((n, 0))
+    };
+    let mut isuppz = if wantz {
+        Vec::with_capacity(2 * m)
+    } else {
+        Vec::new()
+    };
+    if wantz {
+        for col in 0..m {
+            for row in 0..n {
+                z[[row, col]] = result.z[[row, start + col]];
+            }
+            isuppz.push(result.isuppz[2 * (start + col)]);
+            isuppz.push(result.isuppz[2 * (start + col) + 1]);
+        }
+    }
     Ok(DstemrResult {
-        m: w.len(),
-        w,
-        z: z_sorted,
-        isuppz: support_sorted,
+        m,
+        w: result.w[start..=iu - 1].to_vec(),
+        z,
+        isuppz,
     })
+}
+
+fn filter_value_range(result: DstemrResult, vl: Real, vu: Real) -> Result<DstemrResult> {
+    let selected = result
+        .w
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &value)| (value > vl && value <= vu).then_some(idx))
+        .collect::<Vec<_>>();
+    let wantz = result.z.ncols() != 0;
+    let n = result.z.nrows();
+    let m = selected.len();
+    let mut w = Vec::with_capacity(m);
+    let mut z = if wantz {
+        Array2::<Real>::zeros((n, m))
+    } else {
+        Array2::<Real>::zeros((n, 0))
+    };
+    let mut isuppz = if wantz {
+        Vec::with_capacity(2 * m)
+    } else {
+        Vec::new()
+    };
+    for (out_col, &src_col) in selected.iter().enumerate() {
+        w.push(result.w[src_col]);
+        if wantz {
+            for row in 0..n {
+                z[[row, out_col]] = result.z[[row, src_col]];
+            }
+            isuppz.push(result.isuppz[2 * src_col]);
+            isuppz.push(result.isuppz[2 * src_col + 1]);
+        }
+    }
+    Ok(DstemrResult { m, w, z, isuppz })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stemr_index_range(
+    jobz: char,
+    d: &[Real],
+    e: &[Real],
+    isplit: &[usize],
+    il: usize,
+    iu: usize,
+    safmin: Real,
+    eps: Real,
+    tnorm: Real,
+    scale: Real,
+    scratch: &mut DstemrScratch,
+) -> Result<DstemrResult> {
+    let n = d.len();
+    let wantz = lsame(jobz, 'V');
+    let debug_timing = std::env::var_os("TB_DEBUG_DSTEMR_TIMING").is_some();
+    let range_started = if debug_timing {
+        Some(std::time::Instant::now())
+    } else {
+        None
+    };
+    let rtol = if wantz {
+        (eps.sqrt() * 5.0e-8).max(4.0 * eps)
+    } else {
+        4.0 * eps
+    };
+    let (expanded_il, _expanded_iu) =
+        dlarre_index_range(d, e, isplit, il, iu, safmin, eps, tnorm, rtol, scratch)?;
+    let dlarre_ms = range_started
+        .as_ref()
+        .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
+        .unwrap_or(ZERO);
+    let expanded_m = scratch.dlarre_entries.len();
+
+    let vector_started = if debug_timing {
+        Some(std::time::Instant::now())
+    } else {
+        None
+    };
+    let mut orthogonalized_columns = 0usize;
+    let mut vector_stats = VectorStats::default();
+    if wantz {
+        ensure_matrix(&mut scratch.global_vectors, n, expanded_m);
+        scratch.global_vectors.fill(ZERO);
+        scratch.isuppz.clear();
+        scratch.isuppz.reserve(2 * expanded_m);
+        let use_root_rrr = std::env::var_os("TB_DSTEMR_DISABLE_ROOT_RRR").is_none();
+        let mut active_block = None;
+        for output_col in 0..expanded_m {
+            let entry = scratch.dlarre_entries[output_col];
+            let cluster_start_col =
+                cluster_start_column(&scratch.range_values, output_col, output_col, tnorm, eps);
+            orthogonalized_columns += output_col.saturating_sub(cluster_start_col);
+            if use_root_rrr && active_block != Some(entry.block_id) {
+                let block_d = &d[entry.block_start..=entry.block_end];
+                let block_e = &e[entry.block_start..entry.block_end];
+                ldlt_representation_into(
+                    block_d,
+                    block_e,
+                    entry.sigma,
+                    entry.pivmin,
+                    &mut scratch.vector_representation,
+                );
+                active_block = Some(entry.block_id);
+            }
+            scratch.range_values[output_col] = write_dlarrv_style_vector(
+                d,
+                e,
+                entry,
+                output_col,
+                cluster_start_col,
+                safmin,
+                eps,
+                tnorm,
+                use_root_rrr,
+                &mut scratch.global_vectors,
+                &mut scratch.isuppz,
+                &scratch.vector_representation,
+                &mut scratch.fallback_representation,
+                &mut scratch.vector_work,
+                &mut scratch.dlar1v_work,
+                &mut vector_stats,
+            )?;
+        }
+    } else {
+        scratch.global_vectors = Array2::zeros((n, 0));
+        scratch.isuppz.clear();
+    }
+    let vector_ms = vector_started
+        .as_ref()
+        .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
+        .unwrap_or(ZERO);
+
+    let output_started = if debug_timing {
+        Some(std::time::Instant::now())
+    } else {
+        None
+    };
+    let requested_m = iu - il + 1;
+    let offset = il - expanded_il;
+    let mut w = vec![ZERO; requested_m];
+    for (col, value) in w.iter_mut().enumerate() {
+        *value = scratch.range_values[offset + col];
+        if scale != ONE {
+            *value /= scale;
+        }
+    }
+
+    let mut z = if wantz {
+        Array2::<Real>::zeros((n, requested_m))
+    } else {
+        Array2::<Real>::zeros((n, 0))
+    };
+    let mut isuppz = if wantz {
+        Vec::with_capacity(2 * requested_m)
+    } else {
+        Vec::new()
+    };
+    if wantz {
+        for col in 0..requested_m {
+            let src_col = offset + col;
+            for row in 0..n {
+                z[[row, col]] = scratch.global_vectors[[row, src_col]];
+            }
+            isuppz.push(scratch.isuppz[2 * src_col]);
+            isuppz.push(scratch.isuppz[2 * src_col + 1]);
+        }
+    }
+    if debug_timing {
+        let output_ms = output_started
+            .as_ref()
+            .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
+            .unwrap_or(ZERO);
+        eprintln!(
+            "DBG_DSTEMR_TIMING n={} requested_m={} expanded_m={} dlarre_ms={:.3} vector_ms={:.3} output_ms={:.3} orth_cols={} root_fp={} block_vec={} inv_calls={} inv_success={}",
+            n,
+            requested_m,
+            expanded_m,
+            dlarre_ms,
+            vector_ms,
+            output_ms,
+            orthogonalized_columns,
+            vector_stats.root_fp_calls,
+            vector_stats.block_vector_calls,
+            vector_stats.inverse_completion_calls,
+            vector_stats.inverse_completion_successes
+        );
+    }
+
+    Ok(DstemrResult {
+        m: requested_m,
+        w,
+        z,
+        isuppz,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_index_cluster_values(
+    d: &[Real],
+    e: &[Real],
+    e2: &[Real],
+    il: usize,
+    iu: usize,
+    safmin: Real,
+    eps: Real,
+    tnorm: Real,
+    rtol: Real,
+    probe_values: &mut Vec<Real>,
+    range_values: &mut Vec<Real>,
+    selected: &mut Vec<Option<Real>>,
+    stack: &mut Vec<BisectionInterval>,
+) -> Result<(usize, usize)> {
+    let n = d.len();
+    let mut expanded_il = il;
+    let mut expanded_iu = iu;
+    loop {
+        let probe_il = expanded_il.saturating_sub(1).max(1);
+        let probe_iu = (expanded_iu + 1).min(n);
+        bisect_index_range_with_tolerance(
+            d,
+            &e[..n.saturating_sub(1)],
+            &e2[..n.saturating_sub(1)],
+            safmin,
+            probe_il,
+            probe_iu,
+            rtol,
+            probe_values,
+            selected,
+            stack,
+        )?;
+        let base = expanded_il - probe_il;
+        let mut changed = false;
+        if probe_il < expanded_il {
+            let lower = probe_values[base - 1];
+            let first = probe_values[base];
+            if same_boundary_cluster(lower, first, eps, tnorm) {
+                expanded_il = probe_il;
+                changed = true;
+            }
+        }
+        if probe_iu > expanded_iu {
+            let requested_last = base + (expanded_iu - expanded_il);
+            let last = probe_values[requested_last];
+            let upper = probe_values[requested_last + 1];
+            if same_boundary_cluster(last, upper, eps, tnorm) {
+                expanded_iu = probe_iu;
+                changed = true;
+            }
+        }
+        if !changed {
+            range_values.clear();
+            range_values
+                .extend_from_slice(&probe_values[base..base + (expanded_iu - expanded_il + 1)]);
+            return Ok((expanded_il, expanded_iu));
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DlarreEntry {
+    block_id: usize,
+    block_start: usize,
+    block_end: usize,
+    local_index: usize,
+    value: Real,
+    werr: Real,
+    wgap: Real,
+    sigma: Real,
+    pivmin: Real,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dlarre_index_range(
+    d: &[Real],
+    e: &[Real],
+    isplit: &[usize],
+    il: usize,
+    iu: usize,
+    safmin: Real,
+    eps: Real,
+    tnorm: Real,
+    rtol: Real,
+    scratch: &mut DstemrScratch,
+) -> Result<(usize, usize)> {
+    let n = d.len();
+    let (expanded_il, expanded_iu) = expand_index_cluster_values(
+        d,
+        e,
+        &scratch.e2[..n.saturating_sub(1)],
+        il,
+        iu,
+        safmin,
+        eps,
+        tnorm,
+        rtol,
+        &mut scratch.probe_values,
+        &mut scratch.range_values,
+        &mut scratch.bisection_selected,
+        &mut scratch.bisection_stack,
+    )?;
+
+    scratch.dlarre_entries.clear();
+    scratch.dlarre_entries.reserve(scratch.range_values.len());
+
+    for (col, &value) in scratch.range_values.iter().enumerate() {
+        let rank = expanded_il + col;
+        let (block_id, block_start, block_end) = locate_block_for_rank_with_id(
+            d,
+            e,
+            &scratch.e2[..n.saturating_sub(1)],
+            isplit,
+            value,
+            rank,
+            safmin,
+            eps,
+            tnorm,
+        );
+        let block_d = &d[block_start..=block_end];
+        let block_e2 = &scratch.e2[block_start..block_end];
+        let pivmin = pivmin_for_squares(block_e2, safmin);
+        let local_index = if isplit.len() == 1 {
+            rank
+        } else {
+            let probe = value + 128.0 * eps * value.abs().max(tnorm).max(ONE);
+            sturm_count_less_equal_squares(block_d, block_e2, probe, pivmin)
+                .max(1)
+                .min(block_d.len())
+        };
+        scratch.dlarre_entries.push(DlarreEntry {
+            block_id,
+            block_start,
+            block_end,
+            local_index,
+            value,
+            werr: ZERO,
+            wgap: ZERO,
+            sigma: ZERO,
+            pivmin,
+        });
+    }
+
+    assign_dlarre_block_metadata(
+        d,
+        e,
+        &scratch.e2[..n.saturating_sub(1)],
+        isplit,
+        eps,
+        safmin,
+        tnorm,
+        &mut scratch.dlarre_entries,
+    );
+    Ok((expanded_il, expanded_iu))
+}
+
+fn assign_dlarre_block_metadata(
+    d: &[Real],
+    e: &[Real],
+    e2: &[Real],
+    isplit: &[usize],
+    eps: Real,
+    safmin: Real,
+    tnorm: Real,
+    entries: &mut [DlarreEntry],
+) {
+    if entries.is_empty() {
+        return;
+    }
+    let mut block_start = 0usize;
+    for (block_id, &block_end) in isplit.iter().enumerate() {
+        let mut selected = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| (entry.block_id == block_id).then_some(idx))
+            .collect::<Vec<_>>();
+        if selected.is_empty() {
+            block_start = block_end + 1;
+            continue;
+        }
+        selected.sort_by_key(|&idx| entries[idx].local_index);
+
+        let block_d = &d[block_start..=block_end];
+        let block_e = &e[block_start..block_end];
+        let block_e2 = &e2[block_start..block_end];
+        let pivmin = pivmin_for_squares(block_e2, safmin);
+        let first_local = entries[*selected.first().unwrap()].local_index;
+        let last_local = entries[*selected.last().unwrap()].local_index;
+        let first_value = entries[*selected.first().unwrap()].value;
+        let last_value = entries[*selected.last().unwrap()].value;
+        let avgap = if selected.len() > 1 {
+            (last_value - first_value).abs() / (selected.len() - 1) as Real
+        } else {
+            ZERO
+        };
+        let first_right_gap = if selected.len() > 1 {
+            let right = entries[selected[1]].value;
+            (right - first_value).abs()
+        } else {
+            eps * first_value.abs().max(tnorm).max(ONE)
+        };
+        let last_left_gap = if selected.len() > 1 {
+            let left = entries[selected[selected.len() - 2]].value;
+            (last_value - left).abs()
+        } else {
+            eps * last_value.abs().max(tnorm).max(ONE)
+        };
+        let sigma = choose_dlarre_base_shift(
+            block_d,
+            block_e,
+            block_e2,
+            first_local,
+            last_local,
+            first_value,
+            last_value,
+            first_right_gap,
+            last_left_gap,
+            avgap,
+            eps,
+            pivmin,
+            tnorm,
+        );
+
+        for (pos, &entry_idx) in selected.iter().enumerate() {
+            let value = entries[entry_idx].value;
+            let rel_value = value - sigma;
+            let werr = 8.0 * eps * rel_value.abs().max(ONE) + 4.0 * safmin;
+            let left_gap = if pos == 0 {
+                eps * value.abs().max(tnorm).max(ONE)
+            } else {
+                let left = entries[selected[pos - 1]].value;
+                (value - left).abs()
+            };
+            let right_gap = if pos + 1 == selected.len() {
+                eps * value.abs().max(tnorm).max(ONE)
+            } else {
+                let right = entries[selected[pos + 1]].value;
+                (right - value).abs()
+            };
+            entries[entry_idx].werr = werr;
+            entries[entry_idx].wgap = left_gap.min(right_gap).max(ZERO);
+            entries[entry_idx].sigma = sigma;
+            entries[entry_idx].pivmin = pivmin;
+        }
+        block_start = block_end + 1;
+    }
+}
+
+fn choose_dlarre_base_shift(
+    d: &[Real],
+    e: &[Real],
+    e2: &[Real],
+    first_local: usize,
+    last_local: usize,
+    first_value: Real,
+    last_value: Real,
+    first_right_gap: Real,
+    last_left_gap: Real,
+    avgap: Real,
+    eps: Real,
+    pivmin: Real,
+    tnorm: Real,
+) -> Real {
+    let (gl, gu) = gershgorin_bounds(d, e);
+    let spdiam = (gu - gl).abs().max(tnorm).max(ONE);
+    let block_n = d.len();
+
+    let (sgndef, mut sigma) = if first_local == last_local {
+        (ONE, gl)
+    } else {
+        let pad = 100.0 * eps * first_value.abs().max(last_value.abs()).max(ONE);
+        let isleft = (first_value - pad).max(gl);
+        let isright = (last_value + pad).min(gu);
+        let width = (isright - isleft).abs().max(eps * spdiam);
+        let s1 = isleft + 0.25 * width;
+        let s2 = isright - 0.25 * width;
+        let cnt1 = sturm_count_less_equal_squares(d, e2, s1, pivmin);
+        let cnt2 = sturm_count_less_equal_squares(d, e2, s2, pivmin);
+        if cnt1.saturating_sub(first_local) >= last_local.saturating_sub(cnt2) {
+            (ONE, isleft)
+        } else {
+            (-ONE, isright)
+        }
+    };
+
+    let edge_gap = if sgndef == ONE {
+        first_right_gap
+    } else {
+        last_left_gap
+    };
+    let edge_value = if sgndef == ONE {
+        first_value
+    } else {
+        last_value
+    };
+    let edge_werr = 8.0 * eps * (edge_value - sigma).abs().max(ONE) + 4.0 * pivmin;
+    let mut tau = if first_local == last_local {
+        edge_werr
+    } else {
+        0.5 * edge_gap.max(avgap).max(edge_werr)
+    };
+    tau = tau
+        .max(8.0 * eps * spdiam * block_n as Real + 2.0 * pivmin)
+        .max(2.0 * eps * sigma.abs().max(ONE));
+    for attempt in 0..6 {
+        if dlarre_representation_growth_is_ok(d, e, e2, sigma, pivmin, spdiam) {
+            return sigma;
+        }
+        if attempt == 4 {
+            sigma = if sgndef == ONE {
+                gl - 2.0 * spdiam * eps * block_n as Real - 4.0 * pivmin
+            } else {
+                gu + 2.0 * spdiam * eps * block_n as Real + 4.0 * pivmin
+            };
+        } else {
+            sigma -= sgndef * tau;
+            tau *= 2.0;
+        }
+    }
+    if sgndef == ONE {
+        gl - tau
+    } else {
+        gu + tau
+    }
+}
+
+fn dlarre_representation_growth_is_ok(
+    d: &[Real],
+    e: &[Real],
+    e2: &[Real],
+    sigma: Real,
+    pivmin: Real,
+    spdiam: Real,
+) -> bool {
+    let n = d.len();
+    if n == 0 {
+        return true;
+    }
+    let mut pivot = d[0] - sigma;
+    let mut dmax = pivot.abs();
+    if pivot.abs() < pivmin || !pivot.is_finite() {
+        return false;
+    }
+    for i in 0..n - 1 {
+        let l = e[i] / pivot;
+        if !l.is_finite() {
+            return false;
+        }
+        pivot = d[i + 1] - sigma - e2[i] / pivot;
+        dmax = dmax.max(pivot.abs());
+        if pivot.abs() < pivmin || !pivot.is_finite() {
+            return false;
+        }
+    }
+    dmax <= 64.0 * spdiam.max(ONE)
+}
+
+fn same_boundary_cluster(left: Real, right: Real, eps: Real, tnorm: Real) -> bool {
+    let gap = (right - left).abs();
+    let scale = left.abs().max(right.abs()).max(tnorm).max(ONE);
+    gap <= 128.0 * eps * scale
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bisect_index_range_with_tolerance(
+    d: &[Real],
+    e: &[Real],
+    e2: &[Real],
+    safmin: Real,
+    il: usize,
+    iu: usize,
+    rtol: Real,
+    values: &mut Vec<Real>,
+    selected: &mut Vec<Option<Real>>,
+    stack: &mut Vec<BisectionInterval>,
+) -> Result<()> {
+    let n = d.len();
+    if il == 0 || iu < il || iu > n {
+        return Err(Error::InvalidInput(format!(
+            "DSTEMR: invalid bisection index range IL={} IU={} for N={}",
+            il, iu, n
+        )));
+    }
+    if e2.len() < n.saturating_sub(1) {
+        return Err(Error::InvalidInput(format!(
+            "DSTEMR: E2 length {} is less than required {}",
+            e2.len(),
+            n.saturating_sub(1)
+        )));
+    }
+    let (mut gl, mut gu) = gershgorin_bounds(d, e);
+    values.clear();
+    values.reserve(iu - il + 1);
+    if gl == gu {
+        values.resize(iu - il + 1, gl);
+        return Ok(());
+    }
+
+    let radius = (gu - gl).abs().max(ONE);
+    let eps = dlamch_eps();
+    let pad = 8.0 * eps * radius + 4.0 * safmin;
+    gl -= pad;
+    gu += pad;
+
+    let pivmin = pivmin_for_squares(e2, safmin);
+    let left_count = sturm_count_less_equal_squares(d, e2, gl, pivmin);
+    let right_count = sturm_count_less_equal_squares(d, e2, gu, pivmin);
+    if left_count >= iu || right_count < il {
+        return Err(Error::Numerical(
+            "DSTEMR: selected bisection bounds do not bracket requested ranks".to_string(),
+        ));
+    }
+
+    selected.clear();
+    selected.resize(iu - il + 1, None);
+    stack.clear();
+    stack.push(BisectionInterval {
+        left: gl,
+        right: gu,
+        left_count,
+        right_count,
+        depth: 0,
+    });
+    while let Some(interval) = stack.pop() {
+        let rank_first = interval.left_count + 1;
+        let rank_last = interval.right_count;
+        let selected_first = il.max(rank_first);
+        let selected_last = iu.min(rank_last);
+        if selected_first > selected_last {
+            continue;
+        }
+
+        let width = (interval.right - interval.left).abs();
+        let scale = interval.left.abs().max(interval.right.abs()).max(ONE);
+        let converged = width <= rtol.max(eps) * scale || interval.depth >= 512;
+        if converged || interval.left == interval.right {
+            let value = 0.5 * (interval.left + interval.right);
+            for rank in selected_first..=selected_last {
+                selected[rank - il] = Some(value);
+            }
+            continue;
+        }
+
+        let mid = 0.5 * (interval.left + interval.right);
+        if mid == interval.left || mid == interval.right {
+            let value = 0.5 * (interval.left + interval.right);
+            for rank in selected_first..=selected_last {
+                selected[rank - il] = Some(value);
+            }
+            continue;
+        }
+
+        let mid_count = sturm_count_less_equal_squares(d, e2, mid, pivmin);
+        if mid_count < interval.right_count {
+            stack.push(BisectionInterval {
+                left: mid,
+                right: interval.right,
+                left_count: mid_count,
+                right_count: interval.right_count,
+                depth: interval.depth + 1,
+            });
+        }
+        if interval.left_count < mid_count {
+            stack.push(BisectionInterval {
+                left: interval.left,
+                right: mid,
+                left_count: interval.left_count,
+                right_count: mid_count,
+                depth: interval.depth + 1,
+            });
+        }
+    }
+
+    for value in selected.iter() {
+        values.push(value.ok_or_else(|| {
+            Error::Numerical(
+                "DSTEMR: selected bisection failed to resolve a requested rank".to_string(),
+            )
+        })?);
+    }
+    for pair in values.windows(2) {
+        if pair[0] > pair[1] {
+            return Err(Error::Numerical(
+                "DSTEMR: selected bisection produced unordered eigenvalues".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_block_vector(
+    d: &[Real],
+    e: &[Real],
+    block_start: usize,
+    block_end: usize,
+    lambda: Real,
+    local_j_hint: Option<usize>,
+    output_col: usize,
+    cluster_start_col: usize,
+    safmin: Real,
+    eps: Real,
+    tnorm: Real,
+    global_vectors: &mut Array2<Real>,
+    isuppz: &mut Vec<usize>,
+    representation: &mut LdltRepresentation,
+    vector_work: &mut Vec<Real>,
+    dlar1v_work: &mut Vec<Real>,
+    vector_stats: &mut VectorStats,
+) -> Result<Real> {
+    let block_n = block_end - block_start + 1;
+    match block_n {
+        1 => {
+            global_vectors[[block_start, output_col]] = ONE;
+            isuppz.extend([block_start, block_start]);
+            Ok(d[block_start])
+        }
+        2 => {
+            let result = dlaev2(d[block_start], e[block_start], d[block_start + 1]);
+            let mut pairs = [
+                (result.rt2, [-result.sn1, result.cs1]),
+                (result.rt1, [result.cs1, result.sn1]),
+            ];
+            pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let pick = local_j_hint
+                .map(|local_j| local_j.min(1))
+                .unwrap_or_else(|| {
+                    if (pairs[0].0 - lambda).abs() <= (pairs[1].0 - lambda).abs() {
+                        0
+                    } else {
+                        1
+                    }
+                });
+            let vector = pairs[pick].1;
+            global_vectors[[block_start, output_col]] = vector[0];
+            global_vectors[[block_start + 1, output_col]] = vector[1];
+            let support = vector_support(&vector);
+            isuppz.extend([block_start + support[0], block_start + support[1]]);
+            Ok(pairs[pick].0)
+        }
+        _ => {
+            let block_d = &d[block_start..=block_end];
+            let block_e = &e[block_start..block_end];
+            let pivmin = pivmin_for(block_e, safmin);
+            ldlt_representation_into(block_d, block_e, lambda, pivmin, representation);
+            if let Err(err) = robust_vector_from_representation_with_work(
+                representation,
+                ZERO,
+                pivmin,
+                MINRGP * eps * tnorm.max(ONE),
+                vector_work,
+                dlar1v_work,
+            ) {
+                vector_stats.inverse_completion_calls += 1;
+                if let Some(completion) = clustered_inverse_iteration_vector(
+                    block_d,
+                    block_e,
+                    lambda,
+                    global_vectors,
+                    block_start,
+                    cluster_start_col,
+                    output_col,
+                    pivmin,
+                    tnorm.max(ONE),
+                ) {
+                    vector_stats.inverse_completion_successes += 1;
+                    *vector_work = completion;
+                } else {
+                    return Err(err);
+                }
+            }
+            orthogonalize_against_previous(
+                vector_work,
+                global_vectors,
+                block_start,
+                cluster_start_col,
+                output_col,
+            );
+            let post_orth_norm = vector_norm(vector_work);
+            if post_orth_norm <= 128.0 * eps || !post_orth_norm.is_finite() {
+                vector_stats.inverse_completion_calls += 1;
+                if let Some(completion) = clustered_inverse_iteration_vector(
+                    block_d,
+                    block_e,
+                    lambda,
+                    global_vectors,
+                    block_start,
+                    cluster_start_col,
+                    output_col,
+                    pivmin,
+                    tnorm.max(ONE),
+                ) {
+                    vector_stats.inverse_completion_successes += 1;
+                    *vector_work = completion;
+                }
+            }
+            let local_j = local_j_hint.unwrap_or_else(|| {
+                sturm_count_less_equal(block_d, block_e, lambda, pivmin)
+                    .saturating_sub(1)
+                    .min(block_n - 1)
+            });
+            normalize(
+                vector_work,
+                NormalizeContext {
+                    block_start,
+                    block_n,
+                    local_j,
+                    output_col,
+                    lambda,
+                },
+            )?;
+            let refined_lambda = tridiagonal_rayleigh_quotient(block_d, block_e, vector_work);
+            for (row, &value) in vector_work.iter().enumerate() {
+                global_vectors[[block_start + row, output_col]] = value;
+            }
+            let support = vector_support(vector_work);
+            isuppz.extend([block_start + support[0], block_start + support[1]]);
+            Ok(refined_lambda)
+        }
+    }
+}
+
+fn locate_block_for_rank_with_id(
+    d: &[Real],
+    e: &[Real],
+    e2: &[Real],
+    isplit: &[usize],
+    lambda: Real,
+    rank: usize,
+    safmin: Real,
+    eps: Real,
+    tnorm: Real,
+) -> (usize, usize, usize) {
+    if isplit.len() == 1 {
+        return (0, 0, d.len().saturating_sub(1));
+    }
+    let tol = 128.0 * eps * lambda.abs().max(tnorm).max(ONE);
+    let probe = lambda + tol;
+    let mut block_start = 0usize;
+    let mut cumulative = 0usize;
+    for (block_id, &block_end) in isplit.iter().enumerate() {
+        let block_n = block_end - block_start + 1;
+        let count = match block_n {
+            1 => usize::from(d[block_start] <= probe),
+            2 => {
+                let (rt1, rt2) = dlae2(d[block_start], e[block_start], d[block_start + 1]);
+                usize::from(rt1 <= probe) + usize::from(rt2 <= probe)
+            }
+            _ => {
+                let block_d = &d[block_start..=block_end];
+                let block_e2 = &e2[block_start..block_end];
+                sturm_count_less_equal_squares(
+                    block_d,
+                    block_e2,
+                    probe,
+                    pivmin_for_squares(block_e2, safmin),
+                )
+            }
+        };
+        cumulative += count;
+        if rank <= cumulative {
+            return (block_id, block_start, block_end);
+        }
+        block_start = block_end + 1;
+    }
+    let last = d.len().saturating_sub(1);
+    (isplit.len().saturating_sub(1), last, last)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_dlarrv_style_vector(
+    d: &[Real],
+    e: &[Real],
+    entry: DlarreEntry,
+    output_col: usize,
+    cluster_start_col: usize,
+    safmin: Real,
+    eps: Real,
+    tnorm: Real,
+    use_root_rrr: bool,
+    global_vectors: &mut Array2<Real>,
+    isuppz: &mut Vec<usize>,
+    root_representation: &LdltRepresentation,
+    fallback_representation: &mut LdltRepresentation,
+    vector_work: &mut Vec<Real>,
+    dlar1v_work: &mut Vec<Real>,
+    vector_stats: &mut VectorStats,
+) -> Result<Real> {
+    let block_n = entry.block_end - entry.block_start + 1;
+    match block_n {
+        1 => {
+            global_vectors[[entry.block_start, output_col]] = ONE;
+            isuppz.extend([entry.block_start, entry.block_start]);
+            Ok(d[entry.block_start])
+        }
+        2 => write_block_vector(
+            d,
+            e,
+            entry.block_start,
+            entry.block_end,
+            entry.value,
+            Some(entry.local_index.saturating_sub(1)),
+            output_col,
+            cluster_start_col,
+            safmin,
+            eps,
+            tnorm,
+            global_vectors,
+            isuppz,
+            fallback_representation,
+            vector_work,
+            dlar1v_work,
+            vector_stats,
+        ),
+        _ => {
+            if !use_root_rrr {
+                vector_stats.block_vector_calls += 1;
+                return write_block_vector(
+                    d,
+                    e,
+                    entry.block_start,
+                    entry.block_end,
+                    entry.value,
+                    Some(entry.local_index.saturating_sub(1)),
+                    output_col,
+                    cluster_start_col,
+                    safmin,
+                    eps,
+                    tnorm,
+                    global_vectors,
+                    isuppz,
+                    fallback_representation,
+                    vector_work,
+                    dlar1v_work,
+                    vector_stats,
+                );
+            }
+            let lambda = entry.value - entry.sigma;
+            let is_boundary = entry.local_index == 1 || entry.local_index == block_n;
+            let gaptol = if is_boundary {
+                ZERO
+            } else {
+                entry.wgap.max(entry.werr) * eps
+            };
+            vector_stats.root_fp_calls += 1;
+            if let Err(err) = fp_vector_from_representation_with_work(
+                root_representation,
+                lambda,
+                entry.pivmin,
+                gaptol,
+                vector_work,
+                dlar1v_work,
+            ) {
+                if std::env::var_os("TB_DEBUG_MRRR").is_some() {
+                    eprintln!(
+                        "DBG_MRRR root_vector_fallback block={} local_index={} lambda={:.16e} sigma={:.16e} err={}",
+                        entry.block_id,
+                        entry.local_index,
+                        entry.value,
+                        entry.sigma,
+                        err
+                    );
+                }
+                vector_stats.block_vector_calls += 1;
+                return write_block_vector(
+                    d,
+                    e,
+                    entry.block_start,
+                    entry.block_end,
+                    entry.value,
+                    Some(entry.local_index.saturating_sub(1)),
+                    output_col,
+                    cluster_start_col,
+                    safmin,
+                    eps,
+                    tnorm,
+                    global_vectors,
+                    isuppz,
+                    fallback_representation,
+                    vector_work,
+                    dlar1v_work,
+                    vector_stats,
+                );
+            }
+
+            orthogonalize_against_previous(
+                vector_work,
+                global_vectors,
+                entry.block_start,
+                cluster_start_col,
+                output_col,
+            );
+            let post_orth_norm = vector_norm(vector_work);
+            if post_orth_norm <= 128.0 * eps || !post_orth_norm.is_finite() {
+                let block_d = &d[entry.block_start..=entry.block_end];
+                let block_e = &e[entry.block_start..entry.block_end];
+                vector_stats.inverse_completion_calls += 1;
+                if let Some(completion) = clustered_inverse_iteration_vector(
+                    block_d,
+                    block_e,
+                    entry.value,
+                    global_vectors,
+                    entry.block_start,
+                    cluster_start_col,
+                    output_col,
+                    entry.pivmin,
+                    tnorm.max(ONE),
+                ) {
+                    vector_stats.inverse_completion_successes += 1;
+                    *vector_work = completion;
+                }
+            }
+            normalize(
+                vector_work,
+                NormalizeContext {
+                    block_start: entry.block_start,
+                    block_n,
+                    local_j: entry.local_index.saturating_sub(1),
+                    output_col,
+                    lambda: entry.value,
+                },
+            )?;
+            let block_d = &d[entry.block_start..=entry.block_end];
+            let block_e = &e[entry.block_start..entry.block_end];
+            let refined_lambda = tridiagonal_rayleigh_quotient(block_d, block_e, vector_work);
+            for (row, &value) in vector_work.iter().enumerate() {
+                global_vectors[[entry.block_start + row, output_col]] = value;
+            }
+            let support = vector_support(vector_work);
+            isuppz.extend([
+                entry.block_start + support[0],
+                entry.block_start + support[1],
+            ]);
+            Ok(refined_lambda)
+        }
+    }
+}
+
+fn ensure_matrix(matrix: &mut Array2<Real>, rows: usize, cols: usize) {
+    if matrix.dim() != (rows, cols) {
+        *matrix = Array2::zeros((rows, cols));
+    }
 }
 
 fn two_by_two(jobz: char, d: &[Real], e: &[Real]) -> Result<DstemrResult> {
@@ -357,8 +1544,15 @@ fn split_points(
     isplit
 }
 
-fn bisect_all_eigenvalues(d: &[Real], e: &[Real], safmin: Real) -> Result<Vec<Real>> {
+fn bisect_all_eigenvalues(d: &[Real], e: &[Real], e2: &[Real], safmin: Real) -> Result<Vec<Real>> {
     let n = d.len();
+    if e2.len() < n.saturating_sub(1) {
+        return Err(Error::InvalidInput(format!(
+            "DSTEMR: E2 length {} is less than required {}",
+            e2.len(),
+            n.saturating_sub(1)
+        )));
+    }
     let (mut gl, mut gu) = gershgorin_bounds(d, e);
     if gl == gu {
         return Ok(vec![gl; n]);
@@ -370,7 +1564,7 @@ fn bisect_all_eigenvalues(d: &[Real], e: &[Real], safmin: Real) -> Result<Vec<Re
     gl -= pad;
     gu += pad;
 
-    let pivmin = pivmin_for(e, safmin);
+    let pivmin = pivmin_for_squares(e2, safmin);
     let mut values = vec![ZERO; n];
     for k in 1..=n {
         let mut left = gl;
@@ -382,7 +1576,7 @@ fn bisect_all_eigenvalues(d: &[Real], e: &[Real], safmin: Real) -> Result<Vec<Re
             if mid == left || mid == right {
                 break;
             }
-            let count = sturm_count_less_equal(d, e, mid, pivmin);
+            let count = sturm_count_less_equal_squares(d, e2, mid, pivmin);
             if count < k {
                 left = mid;
             } else {
@@ -423,6 +1617,18 @@ fn gershgorin_bounds(d: &[Real], e: &[Real]) -> (Real, Real) {
     (gl, gu)
 }
 
+fn tridiagonal_rayleigh_quotient(d: &[Real], e: &[Real], vector: &[Real]) -> Real {
+    let n = d.len();
+    let mut value = ZERO;
+    for i in 0..n {
+        value += d[i] * vector[i] * vector[i];
+    }
+    for i in 0..n.saturating_sub(1) {
+        value += 2.0 * e[i] * vector[i] * vector[i + 1];
+    }
+    value
+}
+
 fn sturm_count_less_equal(d: &[Real], e: &[Real], x: Real, pivmin: Real) -> usize {
     let n = d.len();
     let mut count = 0usize;
@@ -433,6 +1639,24 @@ fn sturm_count_less_equal(d: &[Real], e: &[Real], x: Real, pivmin: Real) -> usiz
     pivot = guard_pivot(pivot, pivmin);
     for i in 1..n {
         pivot = (d[i] - x) - e[i - 1] * e[i - 1] / pivot;
+        if pivot <= ZERO {
+            count += 1;
+        }
+        pivot = guard_pivot(pivot, pivmin);
+    }
+    count
+}
+
+fn sturm_count_less_equal_squares(d: &[Real], e2: &[Real], x: Real, pivmin: Real) -> usize {
+    let n = d.len();
+    let mut count = 0usize;
+    let mut pivot = d[0] - x;
+    if pivot <= ZERO {
+        count += 1;
+    }
+    pivot = guard_pivot(pivot, pivmin);
+    for i in 1..n {
+        pivot = (d[i] - x) - e2[i - 1] / pivot;
         if pivot <= ZERO {
             count += 1;
         }
@@ -456,6 +1680,27 @@ fn pivmin_for(e: &[Real], safmin: Real) -> Real {
     safmin * ONE.max(emax * emax)
 }
 
+fn pivmin_for_squares(e2: &[Real], safmin: Real) -> Real {
+    let e2max = e2.iter().copied().fold(ZERO, Real::max);
+    safmin * ONE.max(e2max)
+}
+
+struct BisectionInterval {
+    left: Real,
+    right: Real,
+    left_count: usize,
+    right_count: usize,
+    depth: usize,
+}
+
+#[derive(Default)]
+struct VectorStats {
+    root_fp_calls: usize,
+    block_vector_calls: usize,
+    inverse_completion_calls: usize,
+    inverse_completion_successes: usize,
+}
+
 #[derive(Debug, Clone)]
 struct LdltRepresentation {
     d: Vec<Real>,
@@ -464,26 +1709,43 @@ struct LdltRepresentation {
     lld: Vec<Real>,
 }
 
-fn ldlt_representation(d: &[Real], e: &[Real], shift: Real, pivmin: Real) -> LdltRepresentation {
-    let n = d.len();
-    let mut diag = vec![ZERO; n];
-    let mut l = vec![ZERO; n.saturating_sub(1)];
-    let mut ld = vec![ZERO; n.saturating_sub(1)];
-    let mut lld = vec![ZERO; n.saturating_sub(1)];
-
-    diag[0] = guard_ldlt_pivot(d[0] - shift, pivmin);
-    for i in 0..n - 1 {
-        l[i] = e[i] / diag[i];
-        ld[i] = e[i];
-        lld[i] = l[i] * ld[i];
-        diag[i + 1] = guard_ldlt_pivot(d[i + 1] - shift - lld[i], pivmin);
+impl LdltRepresentation {
+    fn new() -> Self {
+        Self {
+            d: Vec::new(),
+            l: Vec::new(),
+            ld: Vec::new(),
+            lld: Vec::new(),
+        }
     }
+}
 
-    LdltRepresentation {
-        d: diag,
-        l,
-        ld,
-        lld,
+fn ldlt_representation(d: &[Real], e: &[Real], shift: Real, pivmin: Real) -> LdltRepresentation {
+    let mut representation = LdltRepresentation::new();
+    ldlt_representation_into(d, e, shift, pivmin, &mut representation);
+    representation
+}
+
+fn ldlt_representation_into(
+    d: &[Real],
+    e: &[Real],
+    shift: Real,
+    pivmin: Real,
+    representation: &mut LdltRepresentation,
+) {
+    let n = d.len();
+    representation.d.resize(n, ZERO);
+    representation.l.resize(n.saturating_sub(1), ZERO);
+    representation.ld.resize(n.saturating_sub(1), ZERO);
+    representation.lld.resize(n.saturating_sub(1), ZERO);
+
+    representation.d[0] = guard_ldlt_pivot(d[0] - shift, pivmin);
+    for i in 0..n - 1 {
+        representation.l[i] = e[i] / representation.d[i];
+        representation.ld[i] = e[i];
+        representation.lld[i] = representation.l[i] * representation.ld[i];
+        representation.d[i + 1] =
+            guard_ldlt_pivot(d[i + 1] - shift - representation.lld[i], pivmin);
     }
 }
 
@@ -503,12 +1765,34 @@ fn robust_vector_from_representation(
     pivmin: Real,
     gaptol: Real,
 ) -> Result<Vec<Real>> {
+    let mut z = Vec::new();
+    let mut dlar1v_work = Vec::new();
+    robust_vector_from_representation_with_work(
+        representation,
+        lambda,
+        pivmin,
+        gaptol,
+        &mut z,
+        &mut dlar1v_work,
+    )?;
+    Ok(z)
+}
+
+fn robust_vector_from_representation_with_work(
+    representation: &LdltRepresentation,
+    lambda: Real,
+    pivmin: Real,
+    gaptol: Real,
+    z: &mut Vec<Real>,
+    dlar1v_work: &mut Vec<Real>,
+) -> Result<()> {
     let n = representation.d.len();
-    let mut z = vec![ZERO; n];
+    z.resize(n, ZERO);
     let mut twist = None;
     let mut shifted_lambda = lambda;
+    dlar1v_work.resize(4 * n, ZERO);
     for _ in 0..8 {
-        let result = super::dlar1v::dlar1v(
+        let result = super::dlar1v::dlar1v_with_work(
             n,
             0,
             n - 1,
@@ -519,19 +1803,20 @@ fn robust_vector_from_representation(
             &representation.lld,
             pivmin,
             gaptol,
-            &mut z,
+            z,
             false,
             twist,
+            dlar1v_work,
         )?;
         debug_assert!(result.negcnt >= -1);
         debug_assert!(result.isuppz[0] <= result.isuppz[1]);
         debug_assert!(result.mingma.is_finite() || result.mingma.is_infinite());
-        if !dlar1v_result_is_usable(&result, &z) {
+        if !dlar1v_result_is_usable(&result, z) {
             return Err(Error::Numerical(
                 "DSTEMR: DLAR1V produced a non-finite vector".to_string(),
             ));
         }
-        for value in &mut z {
+        for value in z.iter_mut() {
             *value *= result.nrminv;
         }
         if z.iter().any(|value| !value.is_finite()) {
@@ -540,7 +1825,7 @@ fn robust_vector_from_representation(
             ));
         }
         if result.resid <= 64.0 * dlamch_eps() || !result.rqcorr.is_finite() {
-            return Ok(z);
+            return Ok(());
         }
         shifted_lambda += result.rqcorr;
         twist = Some(result.r);
@@ -551,7 +1836,51 @@ fn robust_vector_from_representation(
             "DSTEMR: DLAR1V did not produce a finite vector".to_string(),
         ));
     }
-    Ok(z)
+    Ok(())
+}
+
+fn fp_vector_from_representation_with_work(
+    representation: &LdltRepresentation,
+    lambda: Real,
+    pivmin: Real,
+    gaptol: Real,
+    z: &mut Vec<Real>,
+    dlar1v_work: &mut Vec<Real>,
+) -> Result<super::dlar1v::Dlar1vResult> {
+    let n = representation.d.len();
+    z.resize(n, ZERO);
+    dlar1v_work.resize(4 * n, ZERO);
+    let result = super::dlar1v::dlar1v_with_work(
+        n,
+        0,
+        n - 1,
+        lambda,
+        &representation.d,
+        &representation.l,
+        &representation.ld,
+        &representation.lld,
+        pivmin,
+        gaptol,
+        z,
+        false,
+        None,
+        dlar1v_work,
+    )?;
+    if !dlar1v_result_is_usable(&result, z) {
+        return Err(Error::Numerical(
+            "DSTEMR: DLAR1V produced a non-finite root-representation vector".to_string(),
+        ));
+    }
+    for value in z.iter_mut() {
+        *value *= result.nrminv;
+    }
+    if z.iter().any(|value| !value.is_finite()) {
+        return Err(Error::Numerical(
+            "DSTEMR: root-representation vector normalization produced a non-finite vector"
+                .to_string(),
+        ));
+    }
+    Ok(result)
 }
 
 fn dlar1v_result_is_usable(result: &super::dlar1v::Dlar1vResult, z: &[Real]) -> bool {
@@ -629,6 +1958,7 @@ fn clustered_inverse_iteration_vector(
             .fold(ONE, Real::max),
     );
     let shift_step = eps * scale.max(lambda.abs()).max(ONE);
+    let accept_residual = 1.0e-12 * scale.max(lambda.abs()).max(ONE);
     let shifts = [
         ZERO,
         16.0 * shift_step,
@@ -683,6 +2013,9 @@ fn clustered_inverse_iteration_vector(
 
             let residual = tridiagonal_residual_norm(d, e, lambda, &candidate);
             if residual.is_finite() && residual < best_residual {
+                if residual <= accept_residual {
+                    return Some(candidate);
+                }
                 best_residual = residual;
                 best_vector = Some(candidate);
             }
@@ -935,6 +2268,117 @@ mod tests {
         assert_eq!(result.w, vec![1.0, 2.0, 3.0]);
         let ortho = result.z.t().dot(&result.z) - Array2::<Real>::eye(3);
         assert!(max_abs(&ortho) < 1.0e-12);
+    }
+
+    #[test]
+    fn dstemr_index_range_matches_full_subset() {
+        let d0 = vec![2.0, 2.4, 3.0, 3.8, 4.2];
+        let e0 = vec![0.25, -0.15, 0.2, -0.1];
+        let mut d_full = d0.clone();
+        let mut e_full = e0.clone();
+        let full = dstemr(
+            'V',
+            'A',
+            &mut d_full,
+            &mut e_full,
+            0.0,
+            0.0,
+            1,
+            d0.len(),
+            true,
+        )
+        .unwrap();
+
+        let mut d = d0.clone();
+        let mut e = e0.clone();
+        let mut scratch = DstemrScratch::new();
+        let partial = dstemr_with_range(
+            'V',
+            EigenRange::Index { il: 2, iu: 4 },
+            &mut d,
+            &mut e,
+            true,
+            &mut scratch,
+        )
+        .unwrap();
+
+        assert_eq!(partial.m, 3);
+        assert_eq!(partial.z.dim(), (d0.len(), 3));
+        for col in 0..3 {
+            assert!((partial.w[col] - full.w[col + 1]).abs() < 1.0e-10);
+        }
+
+        let n = d0.len();
+        let mut t = Array2::<Real>::zeros((n, n));
+        for i in 0..n {
+            t[[i, i]] = d0[i];
+            if i + 1 < n {
+                t[[i, i + 1]] = e0[i];
+                t[[i + 1, i]] = e0[i];
+            }
+        }
+        let lhs = t.dot(&partial.z);
+        let mut rhs = partial.z.clone();
+        for j in 0..partial.m {
+            for i in 0..n {
+                rhs[[i, j]] *= partial.w[j];
+            }
+        }
+        assert!(max_abs(&(lhs - rhs)) < 1.0e-8);
+
+        let ortho = partial.z.t().dot(&partial.z) - Array2::<Real>::eye(partial.m);
+        assert!(max_abs(&ortho) < 1.0e-9);
+    }
+
+    #[test]
+    fn dstemr_index_range_crossing_split_blocks_matches_full_subset() {
+        let d0 = vec![1.0, 2.0, 4.0, 5.0, 8.0, 9.0];
+        let e0 = vec![0.15, 0.0, -0.2, 0.0, 0.1];
+        let mut d_full = d0.clone();
+        let mut e_full = e0.clone();
+        let full = dstemr(
+            'V',
+            'A',
+            &mut d_full,
+            &mut e_full,
+            0.0,
+            0.0,
+            1,
+            d0.len(),
+            true,
+        )
+        .unwrap();
+
+        let mut d = d0.clone();
+        let mut e = e0.clone();
+        let partial = dstemr('V', 'I', &mut d, &mut e, 0.0, 0.0, 2, 5, true).unwrap();
+
+        assert_eq!(partial.m, 4);
+        assert_eq!(partial.z.dim(), (d0.len(), 4));
+        for col in 0..partial.m {
+            assert!((partial.w[col] - full.w[col + 1]).abs() < 1.0e-10);
+        }
+
+        let n = d0.len();
+        let mut t = Array2::<Real>::zeros((n, n));
+        for i in 0..n {
+            t[[i, i]] = d0[i];
+            if i + 1 < n {
+                t[[i, i + 1]] = e0[i];
+                t[[i + 1, i]] = e0[i];
+            }
+        }
+        let lhs = t.dot(&partial.z);
+        let mut rhs = partial.z.clone();
+        for j in 0..partial.m {
+            for i in 0..n {
+                rhs[[i, j]] *= partial.w[j];
+            }
+        }
+        assert!(max_abs(&(lhs - rhs)) < 1.0e-8);
+
+        let ortho = partial.z.t().dot(&partial.z) - Array2::<Real>::eye(partial.m);
+        assert!(max_abs(&ortho) < 1.0e-9);
     }
 
     #[test]

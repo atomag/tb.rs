@@ -3,10 +3,10 @@
 //! Translated from LAPACK's `dormtr.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::{s, Array2};
 
-use super::dlarf1l::dlarf1l;
-use super::dormqr::dormqr;
+use super::dormql::{dormql_with_scratch, DormqlScratch};
+use super::dormqr::{dormqr_with_scratch, DormqrScratch};
 use super::ilaenv::ilaenv;
 use super::support::{lsame, xerbla};
 
@@ -18,59 +18,30 @@ fn copy_submatrix(
     rows: usize,
     cols: usize,
 ) -> Result<Array2<Real>> {
-    let mut out = Array2::zeros((rows, cols));
-    copy_submatrix_into(src, row_start, col_start, rows, cols, &mut out)?;
-    Ok(out)
-}
-
-fn copy_submatrix_into(
-    src: &Array2<Real>,
-    row_start: usize,
-    col_start: usize,
-    rows: usize,
-    cols: usize,
-    out: &mut Array2<Real>,
-) -> Result<()> {
     if src.nrows() < row_start + rows || src.ncols() < col_start + cols {
         return Err(Error::InvalidInput(
             "DORMTR: cannot extract requested submatrix".to_string(),
         ));
     }
-    if out.nrows() < rows || out.ncols() < cols {
-        return Err(Error::InvalidInput(
-            "DORMTR: scratch submatrix is too small".to_string(),
-        ));
-    }
-
+    let mut out = Array2::zeros((rows, cols));
     for row in 0..rows {
         for col in 0..cols {
             out[[row, col]] = src[[row_start + row, col_start + col]];
         }
     }
-
-    Ok(())
-}
-
-fn write_submatrix(dst: &mut Array2<Real>, row_start: usize, col_start: usize, src: &Array2<Real>) {
-    for row in 0..src.nrows() {
-        for col in 0..src.ncols() {
-            dst[[row_start + row, col_start + col]] = src[[row, col]];
-        }
-    }
+    Ok(out)
 }
 
 pub(crate) struct DormtrScratch {
-    v: Vec<Real>,
-    a_block: Array2<Real>,
-    c_block: Array2<Real>,
+    dormql: DormqlScratch,
+    dormqr: DormqrScratch,
 }
 
 impl DormtrScratch {
     pub(crate) fn new() -> Self {
         Self {
-            v: Vec::new(),
-            a_block: Array2::zeros((0, 0)),
-            c_block: Array2::zeros((0, 0)),
+            dormql: DormqlScratch::new(),
+            dormqr: DormqrScratch::new(),
         }
     }
 }
@@ -213,7 +184,18 @@ pub(crate) fn dormtr_with_scratch(
             ));
         }
 
-        apply_shifted_upper_ql_reflectors(side, trans, mi, ni, k, a, tau, c, work, &mut scratch.v)?;
+        dormql_with_scratch(
+            side,
+            trans,
+            mi,
+            ni,
+            k,
+            a.slice(s![0..k, 1..nq]),
+            tau,
+            c.slice_mut(s![0..mi, 0..ni]),
+            work,
+            &mut scratch.dormql,
+        )?;
     } else {
         if a.ncols() < nq {
             return Err(Error::InvalidInput(
@@ -239,23 +221,18 @@ pub(crate) fn dormtr_with_scratch(
             (0usize, 1usize)
         };
 
-        ensure_matrix(&mut scratch.a_block, nq - 1, k);
-        copy_submatrix_into(a, 1, 0, nq - 1, k, &mut scratch.a_block)?;
-        ensure_matrix(&mut scratch.c_block, mi, ni);
-        copy_submatrix_into(c, i1, i2, mi, ni, &mut scratch.c_block)?;
-
-        dormqr(
+        dormqr_with_scratch(
             side,
             trans,
             mi,
             ni,
             k,
-            &scratch.a_block,
+            a.slice(s![1..nq, 0..k]),
             tau,
-            &mut scratch.c_block,
+            c.slice_mut(s![i1..(i1 + mi), i2..(i2 + ni)]),
             work,
+            &mut scratch.dormqr,
         )?;
-        write_submatrix(c, i1, i2, &scratch.c_block);
     }
 
     if !work.is_empty() {
@@ -263,84 +240,6 @@ pub(crate) fn dormtr_with_scratch(
     }
 
     Ok(())
-}
-
-fn ensure_matrix(matrix: &mut Array2<Real>, rows: usize, cols: usize) {
-    if matrix.dim() != (rows, cols) {
-        *matrix = Array2::zeros((rows, cols));
-    }
-}
-
-#[allow(clippy::many_single_char_names)]
-fn apply_shifted_upper_ql_reflectors(
-    side: char,
-    trans: char,
-    m: usize,
-    n: usize,
-    k: usize,
-    a: &Array2<Real>,
-    tau: &[Real],
-    c: &mut Array2<Real>,
-    work: &mut [Real],
-    v: &mut Vec<Real>,
-) -> Result<()> {
-    let left = lsame(side, 'L');
-    let notran = lsame(trans, 'N');
-    let nq = if left { m } else { n };
-
-    if k == 0 || m == 0 || n == 0 {
-        return Ok(());
-    }
-    if k > nq || a.nrows() < nq.max(1) || a.ncols() < k + 1 || tau.len() < k {
-        return Err(Error::InvalidInput(
-            "DORMTR: shifted upper reflector dimensions are inconsistent".to_string(),
-        ));
-    }
-    let min_work = if left { n } else { m };
-    if work.len() < min_work {
-        return Err(Error::InvalidInput(format!(
-            "DORMTR: WORK length {} is less than required {}",
-            work.len(),
-            min_work
-        )));
-    }
-
-    v.resize(nq.max(1), 0.0);
-    let forward = (left && notran) || (!left && !notran);
-    if forward {
-        for i in 1..=k {
-            apply_shifted_upper_ql_reflector(side, m, n, k, i, a, tau, c, work, v)?;
-        }
-    } else {
-        for i in (1..=k).rev() {
-            apply_shifted_upper_ql_reflector(side, m, n, k, i, a, tau, c, work, v)?;
-        }
-    }
-
-    Ok(())
-}
-
-fn apply_shifted_upper_ql_reflector(
-    side: char,
-    m: usize,
-    n: usize,
-    k: usize,
-    i: usize,
-    a: &Array2<Real>,
-    tau: &[Real],
-    c: &mut Array2<Real>,
-    work: &mut [Real],
-    v: &mut [Real],
-) -> Result<()> {
-    let left = lsame(side, 'L');
-    let mi = if left { m - k + i } else { m };
-    let ni = if left { n } else { n - k + i };
-    let lastv = if left { mi } else { ni };
-    for row in 0..lastv {
-        v[row] = a[[row, i]];
-    }
-    v[lastv - 1] = 1.0;
-    dlarf1l(side, mi, ni, &v[..lastv], 1, tau[i - 1], c, work)
 }
 
 #[cfg(test)]
@@ -469,7 +368,7 @@ mod tests {
         }
 
         let mut actual = c.clone();
-        let mut work = vec![0.0; n];
+        let mut work = vec![0.0; n * 64 + 65 * 64];
         dormtr('L', 'U', 'N', m, n, &a, &tau, &mut actual, &mut work).unwrap();
 
         assert_matrix_close(&actual, &expected, 1e-12);
