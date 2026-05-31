@@ -6,7 +6,7 @@
 //! - `C := alpha*op(A)*op(B) + beta*C`, where op(X)=X or X**T.
 
 use crate::{Error, Real, Result};
-use ndarray::{Array2, ArrayView2, ArrayViewMut2};
+use ndarray::{linalg::general_mat_mul, Array2, ArrayView2, ArrayViewMut2};
 
 use super::support::{lsame, xerbla};
 
@@ -128,79 +128,9 @@ pub(crate) fn dgemm_view(
         return Ok(());
     }
 
-    // Start the operations.
-    if notb {
-        // B is not transposed.
-        if nota {
-            // NN: C := alpha*A*B + beta*C.
-            for j in 0..n {
-                if beta == ZERO {
-                    for i in 0..m {
-                        c[[i, j]] = ZERO;
-                    }
-                } else if beta != ONE {
-                    for i in 0..m {
-                        c[[i, j]] *= beta;
-                    }
-                }
-                for l in 0..k {
-                    let temp = alpha * b[[l, j]];
-                    for i in 0..m {
-                        c[[i, j]] += temp * a[[i, l]];
-                    }
-                }
-            }
-        } else {
-            // TN: C := alpha*A**T*B + beta*C.
-            for j in 0..n {
-                for i in 0..m {
-                    let mut temp = ZERO;
-                    for l in 0..k {
-                        temp += a[[l, i]] * b[[l, j]];
-                    }
-                    if beta == ZERO {
-                        c[[i, j]] = alpha * temp;
-                    } else {
-                        c[[i, j]] = alpha * temp + beta * c[[i, j]];
-                    }
-                }
-            }
-        }
-    } else if nota {
-        // NT: C := alpha*A*B**T + beta*C.
-        for j in 0..n {
-            if beta == ZERO {
-                for i in 0..m {
-                    c[[i, j]] = ZERO;
-                }
-            } else if beta != ONE {
-                for i in 0..m {
-                    c[[i, j]] *= beta;
-                }
-            }
-            for l in 0..k {
-                let temp = alpha * b[[j, l]];
-                for i in 0..m {
-                    c[[i, j]] += temp * a[[i, l]];
-                }
-            }
-        }
-    } else {
-        // TT: C := alpha*A**T*B**T + beta*C.
-        for j in 0..n {
-            for i in 0..m {
-                let mut temp = ZERO;
-                for l in 0..k {
-                    temp += a[[l, i]] * b[[j, l]];
-                }
-                if beta == ZERO {
-                    c[[i, j]] = alpha * temp;
-                } else {
-                    c[[i, j]] = alpha * temp + beta * c[[i, j]];
-                }
-            }
-        }
-    }
+    let a_op = if nota { a } else { a.reversed_axes() };
+    let b_op = if notb { b } else { b.reversed_axes() };
+    general_mat_mul(alpha, &a_op, &b_op, beta, &mut c);
 
     Ok(())
 }

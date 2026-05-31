@@ -15,6 +15,7 @@ const ZERO: Real = 0.0;
 pub(crate) struct DsytrdScratch {
     work: Array2<Real>,
     sub_a: Array2<Real>,
+    update: Vec<Real>,
     dlatrd: DlatrdScratch,
 }
 
@@ -23,6 +24,7 @@ impl DsytrdScratch {
         Self {
             work: Array2::zeros((0, 0)),
             sub_a: Array2::zeros((0, 0)),
+            update: Vec::new(),
             dlatrd: DlatrdScratch::new(),
         }
     }
@@ -95,6 +97,9 @@ pub(crate) fn dsytrd_with_scratch(
     let mut nb = ilaenv(1, "DSYTRD", &uplo.to_string(), n as i32, -1, -1, -1) as usize;
     if nb > 1 && nb < n {
         nx = nb.max(ilaenv(3, "DSYTRD", &uplo.to_string(), n as i32, -1, -1, -1) as usize);
+        // Fortran allows NX > N here and the blocked loop is skipped. Clamp
+        // before using Rust unsigned arithmetic for the loop bounds.
+        nx = nx.min(n);
     } else {
         nb = 1;
     }
@@ -129,7 +134,19 @@ pub(crate) fn dsytrd_with_scratch(
 
                 let update_n = i;
                 if update_n > 0 {
-                    syr2k_update_from_panel(a, &scratch.work, 'U', 0, 0, i, 0, 0, update_n, nb)?;
+                    syr2k_update_from_panel(
+                        a,
+                        &scratch.work,
+                        'U',
+                        0,
+                        0,
+                        i,
+                        0,
+                        0,
+                        update_n,
+                        nb,
+                        &mut scratch.update,
+                    )?;
                 }
 
                 for j in i..(i + nb) {
@@ -181,6 +198,7 @@ pub(crate) fn dsytrd_with_scratch(
                     0,
                     update_n,
                     nb,
+                    &mut scratch.update,
                 )?;
             }
 
@@ -242,6 +260,7 @@ fn syr2k_update_from_panel(
     w_col_offset: usize,
     n: usize,
     k: usize,
+    update: &mut Vec<Real>,
 ) -> Result<()> {
     if a.nrows() < c_offset + n
         || a.ncols() < c_offset + n
@@ -255,30 +274,35 @@ fn syr2k_update_from_panel(
         ));
     }
 
+    update.resize(n, ZERO);
     if lsame(uplo, 'U') {
         for row in 0..n {
-            for col in row..n {
-                let mut update = ZERO;
-                for l in 0..k {
-                    update += a[[v_row_offset + row, v_col_offset + l]]
-                        * work[[w_row_offset + col, w_col_offset + l]]
-                        + work[[w_row_offset + row, w_col_offset + l]]
-                            * a[[v_row_offset + col, v_col_offset + l]];
+            update[row..n].fill(ZERO);
+            for l in 0..k {
+                let a_row_l = a[[v_row_offset + row, v_col_offset + l]];
+                let w_row_l = work[[w_row_offset + row, w_col_offset + l]];
+                for col in row..n {
+                    update[col] += a_row_l * work[[w_row_offset + col, w_col_offset + l]]
+                        + w_row_l * a[[v_row_offset + col, v_col_offset + l]];
                 }
-                a[[c_offset + row, c_offset + col]] -= update;
+            }
+            for col in row..n {
+                a[[c_offset + row, c_offset + col]] -= update[col];
             }
         }
     } else {
         for row in 0..n {
-            for col in 0..=row {
-                let mut update = ZERO;
-                for l in 0..k {
-                    update += a[[v_row_offset + row, v_col_offset + l]]
-                        * work[[w_row_offset + col, w_col_offset + l]]
-                        + work[[w_row_offset + row, w_col_offset + l]]
-                            * a[[v_row_offset + col, v_col_offset + l]];
+            update[..=row].fill(ZERO);
+            for l in 0..k {
+                let a_row_l = a[[v_row_offset + row, v_col_offset + l]];
+                let w_row_l = work[[w_row_offset + row, w_col_offset + l]];
+                for col in 0..=row {
+                    update[col] += a_row_l * work[[w_row_offset + col, w_col_offset + l]]
+                        + w_row_l * a[[v_row_offset + col, v_col_offset + l]];
                 }
-                a[[c_offset + row, c_offset + col]] -= update;
+            }
+            for col in 0..=row {
+                a[[c_offset + row, c_offset + col]] -= update[col];
             }
         }
     }

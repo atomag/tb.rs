@@ -161,7 +161,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--guess",
         default="sad",
-        choices=["sad", "eeq"],
+        choices=["sad", "eeq", "ceh"],
         help="Initial guess used for both Rust and Fortran runs (default: sad)",
     )
     parser.add_argument(

@@ -3,7 +3,7 @@
 //! Translated from LAPACK's dsyevd.f.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::{s, Array2};
 
 use super::dlamch::{dlamch_eps, dlamch_sfmin};
 use super::dlansy::dlansy;
@@ -64,6 +64,18 @@ pub(crate) fn dsyevd_with_scratch(
     w: &mut [Real],
     scratch: &mut DsyevdScratch,
 ) -> Result<()> {
+    dsyevd_with_scratch_vector_limit(jobz, uplo, a, w, scratch, None)
+}
+
+#[allow(dead_code)]
+pub(crate) fn dsyevd_with_scratch_vector_limit(
+    jobz: char,
+    uplo: char,
+    a: &mut Array2<Real>,
+    w: &mut [Real],
+    scratch: &mut DsyevdScratch,
+    vector_limit: Option<usize>,
+) -> Result<()> {
     let n = a.nrows();
     if a.ncols() != n {
         return Err(Error::InvalidInput(
@@ -111,8 +123,8 @@ pub(crate) fn dsyevd_with_scratch(
         );
     }
 
-    scratch.work.resize(lopt.max(lwmin).max(1), ZERO);
-    scratch.iwork.resize(liwmin.max(1), 0);
+    scratch.work.resize(1, ZERO);
+    scratch.iwork.resize(1, 0);
     scratch.work[0] = lopt as Real;
     scratch.iwork[0] = liwmin;
 
@@ -122,7 +134,11 @@ pub(crate) fn dsyevd_with_scratch(
     if n == 1 {
         w[0] = a[[0, 0]];
         if wantz {
-            a[[0, 0]] = ONE;
+            a[[0, 0]] = if vector_limit.unwrap_or(1) > 0 {
+                ONE
+            } else {
+                ZERO
+            };
         }
         return Ok(());
     }
@@ -155,9 +171,7 @@ pub(crate) fn dsyevd_with_scratch(
     }
 
     scratch.e.resize(n.saturating_sub(1), ZERO);
-    scratch.e.fill(ZERO);
     scratch.tau.resize(n.saturating_sub(1), ZERO);
-    scratch.tau.fill(ZERO);
     let debug_timing = std::env::var_os("TB_DEBUG_DSYEVD_TIMING").is_some();
     let dsytrd_started = debug_timing.then(Instant::now);
     dsytrd_with_scratch(
@@ -178,10 +192,9 @@ pub(crate) fn dsyevd_with_scratch(
             eprintln!("DBG_DSYEVD_TIMING n={} dsytrd_ms={:.3}", n, dsytrd_ms);
         }
     } else {
+        let transform_cols = vector_limit.unwrap_or(n).min(n);
         if scratch.z.dim() != (n, n) {
             scratch.z = Array2::<Real>::zeros((n, n));
-        } else {
-            scratch.z.fill(ZERO);
         }
         let dstedc_started = debug_timing.then(Instant::now);
         dstedc_with_scratch(
@@ -194,15 +207,16 @@ pub(crate) fn dsyevd_with_scratch(
         let dstedc_ms = dstedc_started
             .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
             .unwrap_or(0.0);
-        scratch.dormtr_work.resize(n.max(1) * 64 + 65 * 64, ZERO);
-        scratch.dormtr_work.fill(ZERO);
+        scratch
+            .dormtr_work
+            .resize(transform_cols.max(1) * 64 + 65 * 64, ZERO);
         let dormtr_started = debug_timing.then(Instant::now);
         dormtr_with_scratch(
             'L',
             uplo,
             'N',
             n,
-            n,
+            transform_cols,
             a,
             &scratch.tau,
             &mut scratch.z,
@@ -217,6 +231,9 @@ pub(crate) fn dsyevd_with_scratch(
         let handoff_ms = handoff_started
             .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
             .unwrap_or(0.0);
+        if transform_cols < n {
+            a.slice_mut(s![.., transform_cols..]).fill(ZERO);
+        }
         if debug_timing {
             eprintln!(
                 "DBG_DSYEVD_TIMING n={} dsytrd_ms={:.3} dstedc_ms={:.3} dormtr_ms={:.3} handoff_ms={:.3}",
@@ -298,6 +315,44 @@ mod tests {
             }
         }
         assert!(max_abs(&(lhs - rhs)) < 1e-12);
+    }
+
+    #[test]
+    fn dsyevd_vector_limit_keeps_values_and_clears_unused_vectors() {
+        let original = array![
+            [4.0, 0.3, -0.2, 0.1],
+            [0.3, 3.0, 0.5, -0.4],
+            [-0.2, 0.5, 2.0, 0.6],
+            [0.1, -0.4, 0.6, 1.0],
+        ];
+        let mut full = original.clone();
+        let mut full_w = vec![0.0; 4];
+        dsyevd('V', 'U', &mut full, &mut full_w).unwrap();
+
+        let mut limited = original;
+        let mut limited_w = vec![0.0; 4];
+        let mut scratch = DsyevdScratch::new();
+        dsyevd_with_scratch_vector_limit(
+            'V',
+            'U',
+            &mut limited,
+            &mut limited_w,
+            &mut scratch,
+            Some(2),
+        )
+        .unwrap();
+
+        for i in 0..4 {
+            assert!((limited_w[i] - full_w[i]).abs() < 1.0e-12);
+        }
+        for row in 0..4 {
+            for col in 0..2 {
+                assert!((limited[[row, col]].abs() - full[[row, col]].abs()).abs() < 1.0e-12);
+            }
+            for col in 2..4 {
+                assert!(limited[[row, col]].abs() < 1.0e-14);
+            }
+        }
     }
 
     #[test]

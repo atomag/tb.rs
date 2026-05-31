@@ -158,6 +158,33 @@ impl GeneralizedEigenSolver {
             .solve_values_up_to_prepared_in_place(hamiltonian, eigenvalues, iu)
             .map_err(map_error)
     }
+
+    pub fn reduce_prepared_symmetric_in_place(&mut self, matrix: &mut Array2<Real>) -> Result<()> {
+        self.inner
+            .reduce_prepared_symmetric_in_place(matrix)
+            .map_err(map_error)
+    }
+
+    pub fn solve_standard_values_into_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+    ) -> Result<()> {
+        self.inner
+            .solve_standard_values_into_prepared_in_place(hamiltonian, eigenvalues)
+            .map_err(map_error)
+    }
+
+    pub fn solve_standard_values_up_to_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+        iu: usize,
+    ) -> Result<()> {
+        self.inner
+            .solve_standard_values_up_to_prepared_in_place(hamiltonian, eigenvalues, iu)
+            .map_err(map_error)
+    }
 }
 
 pub(crate) fn take_last_sygvr_reduced_solution(

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Build the debug_tb release archive from the Git index.
+"""Build the tb.rs source archive from the Git index.
 
 The archive packages the staged tree so local unrelated working-tree edits do
-not leak into the debug artifact. CI can add generated release files, such as
-the x86_64 Linux tblite binary, with --extra-file.
+not leak into the debug artifact.
 """
 
 from __future__ import annotations
@@ -17,8 +16,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_OUTPUT = ROOT / "debug_tb.zip"
-DEFAULT_PREFIX = "debug_tb"
+DEFAULT_OUTPUT = ROOT / "tb.rs.zip"
+DEFAULT_PREFIX = "tb.rs"
 BINARY_SUFFIXES = {".dylib", ".so", ".a", ".rlib", ".exe"}
 FORBIDDEN_PARTS = {
     ".git",
@@ -31,18 +30,15 @@ REQUIRED_ENTRIES = {
     ".cargo/config.toml",
     "Cargo.toml",
     "Cargo.lock",
+    "app/Cargo.toml",
     "app/src/main.rs",
-    "scripts/run_cli_parity_perf_matrix.py",
     "scripts/make_debug_tb_archive.py",
     ".github/workflows/debug-tb-package.yml",
-    "reports/cli_parity_perf_matrix.md",
-    "reports/cli_parity_perf_artifacts/manifest.json",
-    "reports/perf_investigation/current_1c_diagnosis.md",
+    "docs/offline-build.md",
     "ref/tblite/README.md",
     "ref/tblite/meson.build",
     "ref/tblite/src/tblite/context.f90",
 }
-LINUX_TBLITE_BINARY = "bin/x86_64-linux/tblite"
 
 
 class ExtraFile:
@@ -85,7 +81,7 @@ def index_blob(path: str) -> bytes:
     return git(["show", f":{path}"], text=False)
 
 
-def validate_archive(path: Path, prefix: str, require_linux_binary: bool) -> None:
+def validate_archive(path: Path, prefix: str) -> None:
     with zipfile.ZipFile(path) as archive:
         names = set(archive.namelist())
         stripped = {
@@ -96,22 +92,15 @@ def validate_archive(path: Path, prefix: str, require_linux_binary: bool) -> Non
         missing = sorted(REQUIRED_ENTRIES - stripped)
         if missing:
             raise SystemExit(
-                "debug archive is missing required entries: " + ", ".join(missing)
+                "source archive is missing required entries: " + ", ".join(missing)
             )
         if not any(name.startswith("vendor/") for name in stripped):
-            raise SystemExit("debug archive is missing vendored Cargo dependencies")
+            raise SystemExit("source archive is missing vendored Cargo dependencies")
         if not any(
             name.startswith("ref/tblite/src/tblite/solvation/data/") and name.endswith(".fh")
             for name in stripped
         ):
-            raise SystemExit("debug archive is missing tblite solvation reference data")
-        if require_linux_binary:
-            binary = f"{prefix}/{LINUX_TBLITE_BINARY}"
-            if binary not in names:
-                raise SystemExit(f"debug archive is missing {LINUX_TBLITE_BINARY}")
-            info = archive.getinfo(binary)
-            if info.file_size == 0:
-                raise SystemExit(f"debug archive contains empty {LINUX_TBLITE_BINARY}")
+            raise SystemExit("source archive is missing tblite solvation reference data")
         forbidden = []
         for name in names:
             rel = name[len(prefix) + 1 :] if name.startswith(f"{prefix}/") else name
@@ -124,7 +113,7 @@ def validate_archive(path: Path, prefix: str, require_linux_binary: bool) -> Non
                 forbidden.append(rel)
         if forbidden:
             preview = ", ".join(sorted(forbidden)[:20])
-            raise SystemExit(f"debug archive contains forbidden entries: {preview}")
+            raise SystemExit(f"source archive contains forbidden entries: {preview}")
 
 
 def parse_extra_file(value: str) -> ExtraFile:
@@ -152,7 +141,6 @@ def build_archive(
     output: Path,
     prefix: str,
     extra_files: list[ExtraFile],
-    require_linux_binary: bool,
 ) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     output_name = output.relative_to(ROOT).as_posix() if output.is_relative_to(ROOT) else output.name
@@ -168,7 +156,7 @@ def build_archive(
                 zip_info(f"{prefix}/{extra.archive_path}", mode or 0o644),
                 extra.source.read_bytes(),
             )
-    validate_archive(output, prefix, require_linux_binary)
+    validate_archive(output, prefix)
 
 
 def main() -> int:
@@ -188,19 +176,14 @@ def main() -> int:
         metavar="SOURCE=ARCHIVE_PATH",
         help="Add a generated file to the archive at ARCHIVE_PATH.",
     )
-    parser.add_argument(
-        "--require-linux-binary",
-        action="store_true",
-        help=f"Require {LINUX_TBLITE_BINARY} to be present and non-empty.",
-    )
     args = parser.parse_args()
     output = Path(args.output)
     if not output.is_absolute():
         output = ROOT / output
     if args.check:
-        validate_archive(output, args.prefix, args.require_linux_binary)
+        validate_archive(output, args.prefix)
     else:
-        build_archive(output, args.prefix, args.extra_file, args.require_linux_binary)
+        build_archive(output, args.prefix, args.extra_file)
         print(output)
     return 0
 

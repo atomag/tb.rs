@@ -20,6 +20,30 @@ use crate::pairwise::row_major;
 use crate::scf::info::PotentialInfo;
 use crate::wavefunction::Wavefunction;
 
+#[cfg(test)]
+thread_local! {
+    static D4_NONSC_ATOMWISE_ENERGY_CALLS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    static D4_NONSC_DERIVATIVE_CALLS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_d4_nonsc_call_counts_for_tests() {
+    D4_NONSC_ATOMWISE_ENERGY_CALLS.with(|calls| calls.set(0));
+    D4_NONSC_DERIVATIVE_CALLS.with(|calls| calls.set(0));
+}
+
+#[cfg(test)]
+fn d4_nonsc_atomwise_energy_call_count_for_tests() -> usize {
+    D4_NONSC_ATOMWISE_ENERGY_CALLS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn d4_nonsc_derivative_call_count_for_tests() -> usize {
+    D4_NONSC_DERIVATIVE_CALLS.with(std::cell::Cell::get)
+}
+
 // Re-exports from dftd4
 pub use dftd4::damping::RationalDampingParameters;
 pub use dftd4::dispersion::RealspaceCutoff;
@@ -128,9 +152,9 @@ pub struct DispersionCache {
     pub disp_kernel_hlr: Option<HlrMatrix>,
     /// Reusable HLR matvec workspace for the scalar pair kernel.
     pub disp_kernel_hlr_workspace: Option<HlrWorkspace>,
-    /// Reusable HLR input vector for D4 scalar-kernel matvecs.
+    /// Reusable row-major HLR input batch for D4 scalar-kernel matvecs.
     pub disp_kernel_hlr_input: Option<Vec<Real>>,
-    /// Reusable HLR output vector for D4 scalar-kernel matvecs.
+    /// Reusable row-major HLR output batch for D4 scalar-kernel matvecs.
     pub disp_kernel_hlr_output: Option<Vec<Real>>,
     /// Reusable standard-D4 species contraction scratch [mref, nat].
     ///
@@ -737,6 +761,9 @@ impl D4Dispersion {
         structure: &Structure,
         d4_cache: &DispersionCache,
     ) -> Result<Array1<Real>> {
+        #[cfg(test)]
+        D4_NONSC_ATOMWISE_ENERGY_CALLS.with(|calls| calls.set(calls.get() + 1));
+
         let nat = structure.natoms;
         if nat < 2 || self.param.s9.abs() < f64::EPSILON {
             return Ok(Array1::zeros(nat));
@@ -885,12 +912,40 @@ impl D4Dispersion {
         structure: &Structure,
         d4_cache: &DispersionCache,
     ) -> Result<(Real, Array2<Real>, Array2<Real>)> {
+        let (energy, _energies, gradient, sigma) =
+            self.compute_nonsc_gradient_sigma_impl(structure, d4_cache, false)?;
+        Ok((energy, gradient, sigma))
+    }
+
+    fn compute_nonsc_gradient_sigma_atomwise(
+        &self,
+        structure: &Structure,
+        d4_cache: &DispersionCache,
+    ) -> Result<(Real, Array1<Real>, Array2<Real>, Array2<Real>)> {
         let nat = structure.natoms;
+        let (energy, energies, gradient, sigma) =
+            self.compute_nonsc_gradient_sigma_impl(structure, d4_cache, true)?;
+        Ok((
+            energy,
+            energies.unwrap_or_else(|| Array1::zeros(nat)),
+            gradient,
+            sigma,
+        ))
+    }
+
+    fn compute_nonsc_gradient_sigma_impl(
+        &self,
+        structure: &Structure,
+        d4_cache: &DispersionCache,
+        collect_atomwise: bool,
+    ) -> Result<(Real, Option<Array1<Real>>, Array2<Real>, Array2<Real>)> {
+        let nat = structure.natoms;
+        let energies = collect_atomwise.then(|| Array1::zeros(nat));
         let mut gradient = Array2::zeros((nat, 3));
         let mut sigma = Array2::zeros((3, 3));
 
         if nat < 2 || self.param.s9.abs() < f64::EPSILON {
-            return Ok((0.0, gradient, sigma));
+            return Ok((0.0, energies, gradient, sigma));
         }
 
         let model = self.model.as_model();
@@ -942,8 +997,14 @@ impl D4Dispersion {
         let trans =
             crate::cutoff::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.disp3)?;
 
-        let (energy, pair_gradient, pair_sigma, dedcn) =
-            self.get_atm_dispersion_derivs(structure, &trans, &c6, &dc6dcn, &dc6dq)?;
+        let (energy, energies, pair_gradient, pair_sigma, dedcn) = self.get_atm_dispersion_derivs(
+            structure,
+            &trans,
+            &c6,
+            &dc6dcn,
+            &dc6dq,
+            collect_atomwise,
+        )?;
         gradient += &pair_gradient;
         sigma += &pair_sigma;
 
@@ -960,7 +1021,7 @@ impl D4Dispersion {
             }
         }
 
-        Ok((energy, gradient, sigma))
+        Ok((energy, energies, gradient, sigma))
     }
 
     fn get_atm_dispersion_derivs(
@@ -970,14 +1031,25 @@ impl D4Dispersion {
         c6: &Array2<Real>,
         dc6dcn: &Array2<Real>,
         dc6dq: &Array2<Real>,
-    ) -> Result<(Real, Array2<Real>, Array2<Real>, Array1<Real>)> {
+        collect_atomwise: bool,
+    ) -> Result<(
+        Real,
+        Option<Array1<Real>>,
+        Array2<Real>,
+        Array2<Real>,
+        Array1<Real>,
+    )> {
+        #[cfg(test)]
+        D4_NONSC_DERIVATIVE_CALLS.with(|calls| calls.set(calls.get() + 1));
+
         let nat = structure.natoms;
         let mut energy = 0.0;
+        let mut energies = collect_atomwise.then(|| Array1::zeros(nat));
         let mut gradient = Array2::zeros((nat, 3));
         let mut sigma = Array2::zeros((3, 3));
         let mut dedcn = Array1::zeros(nat);
         if nat < 2 || self.param.s9.abs() < f64::EPSILON {
-            return Ok((energy, gradient, sigma, dedcn));
+            return Ok((energy, energies, gradient, sigma, dedcn));
         }
 
         let cutoff2 = self.cutoff.disp3 * self.cutoff.disp3;
@@ -1097,6 +1169,12 @@ impl D4Dispersion {
 
                             let d_e = rr * c9 * triple;
                             energy -= d_e;
+                            if let Some(energies) = energies.as_mut() {
+                                let atom_energy = d_e / 3.0;
+                                energies[iat] -= atom_energy;
+                                energies[jat] -= atom_energy;
+                                energies[kat] -= atom_energy;
+                            }
 
                             for cart in 0..3 {
                                 gradient[[iat, cart]] -= d_gij[cart] + d_gik[cart];
@@ -1138,7 +1216,7 @@ impl D4Dispersion {
             }
         }
 
-        Ok((energy, gradient, sigma, dedcn))
+        Ok((energy, energies, gradient, sigma, dedcn))
     }
 
     /// Update dispersion cache
@@ -1226,8 +1304,8 @@ impl D4Dispersion {
                 if force_hlr || hlr.storage_entries() < dense_entries {
                     d4_cache.disp_kernel_hlr = Some(hlr);
                     d4_cache.disp_kernel_hlr_workspace = Some(HlrWorkspace::new());
-                    d4_cache.disp_kernel_hlr_input = Some(vec![0.0; structure.natoms]);
-                    d4_cache.disp_kernel_hlr_output = Some(vec![0.0; structure.natoms]);
+                    d4_cache.disp_kernel_hlr_input = Some(vec![0.0; mref * structure.natoms]);
+                    d4_cache.disp_kernel_hlr_output = Some(vec![0.0; mref * structure.natoms]);
                     d4_cache.disp_kernel = None;
                 } else {
                     d4_cache.disp_kernel_hlr = None;
@@ -1429,8 +1507,8 @@ impl D4Dispersion {
                 );
             } else if let Some(ref kernel) = d4_cache.disp_kernel_hlr {
                 let mut workspace = HlrWorkspace::new();
-                let mut hlr_input = vec![0.0; nat];
-                let mut hlr_output = vec![0.0; nat];
+                let mut hlr_input = vec![0.0; mref * nat];
+                let mut hlr_output = vec![0.0; mref * nat];
                 apply_dispersion_kernel_hlr_factorized_into(
                     model,
                     &element_indices,
@@ -2039,12 +2117,6 @@ fn apply_standard_d4_cached_kernel_into(
         let row_output = disp_kernel_hlr_output
             .as_mut()
             .expect("D4 cache allocation must provide disp_kernel_hlr_output");
-        if row_input.len() != element_indices.len() {
-            row_input.resize(element_indices.len(), 0.0);
-        }
-        if row_output.len() != element_indices.len() {
-            row_output.resize(element_indices.len(), 0.0);
-        }
         apply_dispersion_kernel_hlr_factorized_with_species_into(
             model,
             element_indices,
@@ -2071,8 +2143,8 @@ fn apply_dispersion_kernel_hlr_factorized_into(
     element_indices: &[usize],
     kernel: &HlrMatrix,
     workspace: &mut HlrWorkspace,
-    row_input: &mut [Real],
-    row_output: &mut [Real],
+    row_input: &mut Vec<Real>,
+    row_output: &mut Vec<Real>,
     gwvec: ArrayView2<'_, Real>,
     alpha: Real,
     scratch: ArrayViewMut2<'_, Real>,
@@ -2100,11 +2172,11 @@ fn apply_dispersion_kernel_hlr_factorized_with_species_into(
     species_atoms: &[Vec<usize>],
     kernel: &HlrMatrix,
     workspace: &mut HlrWorkspace,
-    row_input: &mut [Real],
-    row_output: &mut [Real],
+    row_input: &mut Vec<Real>,
+    row_output: &mut Vec<Real>,
     gwvec: ArrayView2<'_, Real>,
     alpha: Real,
-    mut scratch: ArrayViewMut2<'_, Real>,
+    scratch: ArrayViewMut2<'_, Real>,
     mut vvec: ArrayViewMut2<'_, Real>,
 ) {
     let nat = element_indices.len();
@@ -2123,40 +2195,73 @@ fn apply_dispersion_kernel_hlr_factorized_with_species_into(
         return;
     }
 
-    debug_assert!(row_input.len() >= nat);
-    debug_assert!(row_output.len() >= nat);
+    let active_ref_rows = species_atoms
+        .iter()
+        .enumerate()
+        .filter(|(_, atoms)| !atoms.is_empty())
+        .map(|(target_zp, _)| disp.get_ref_count(target_zp).min(mref))
+        .sum::<usize>();
+    if active_ref_rows == 0 {
+        return;
+    }
 
-    let row_input = &mut row_input[..nat];
-    let row_output = &mut row_output[..nat];
+    let batch_len = active_ref_rows * nat;
+    if row_input.len() != batch_len {
+        row_input.resize(batch_len, 0.0);
+    }
+    if row_output.len() != batch_len {
+        row_output.resize(batch_len, 0.0);
+    }
 
+    let mut batch_row = 0;
     for (target_zp, target_atoms) in species_atoms.iter().enumerate() {
         if target_atoms.is_empty() {
             continue;
         }
 
         let nref_target = disp.get_ref_count(target_zp).min(mref);
-        for jat in 0..nat {
-            let source_zp = element_indices[jat];
-            let nref_source = disp.get_ref_count(source_zp).min(mref);
-            for iref in 0..nref_target {
+        if nref_target == 0 {
+            continue;
+        }
+        for iref in 0..nref_target {
+            let input_row = &mut row_input
+                [row_major(batch_row + iref, 0, nat)..row_major(batch_row + iref + 1, 0, nat)];
+            for jat in 0..nat {
+                let source_zp = element_indices[jat];
+                let nref_source = disp.get_ref_count(source_zp).min(mref);
                 let mut acc = 0.0;
                 for jref in 0..nref_source {
                     acc += disp.get_c6_ref(target_zp, source_zp, iref, jref) * gwvec[[jref, jat]];
                 }
-                scratch[[iref, jat]] = acc;
+                input_row[jat] = acc;
             }
         }
+        batch_row += nref_target;
+    }
 
+    row_output[..batch_len].fill(0.0);
+    kernel.matmat_row_major_with_workspace(
+        active_ref_rows,
+        &row_input[..batch_len],
+        &mut row_output[..batch_len],
+        alpha,
+        workspace,
+    );
+
+    let mut batch_row = 0;
+    for (target_zp, target_atoms) in species_atoms.iter().enumerate() {
+        if target_atoms.is_empty() {
+            continue;
+        }
+        let nref_target = disp.get_ref_count(target_zp).min(mref);
         for iref in 0..nref_target {
-            for jat in 0..nat {
-                row_input[jat] = scratch[[iref, jat]];
-            }
-            row_output.fill(0.0);
-            kernel.matvec_with_workspace(&*row_input, row_output, alpha, workspace);
+            let output_row = &row_output
+                [row_major(batch_row + iref, 0, nat)..row_major(batch_row + iref + 1, 0, nat)];
             for &iat in target_atoms {
-                vvec[[iref, iat]] = row_output[iat];
+                vvec[[iref, iat]] = output_row[iat];
             }
         }
+        batch_row += nref_target;
     }
 }
 
@@ -2646,6 +2751,17 @@ impl DispersionType for D4Dispersion {
         self.update_with_cache(structure, cache)?;
         let d4_cache = self.require_cache(cache)?;
         self.compute_nonsc_gradient_sigma(structure, d4_cache)
+    }
+
+    fn get_engrad_nonsc_full_atomwise(
+        &self,
+        _ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> Result<(Real, Array1<Real>, Array2<Real>, Array2<Real>)> {
+        self.update_with_cache(structure, cache)?;
+        let d4_cache = self.require_cache(cache)?;
+        self.compute_nonsc_gradient_sigma_atomwise(structure, d4_cache)
     }
 
     /// Evaluate selfconsistent energy of the dispersion correction
@@ -3158,6 +3274,47 @@ mod tests {
     }
 
     #[test]
+    fn test_get_engrad_nonsc_full_atomwise_uses_single_d4_traversal() {
+        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96, 0.0, 0.0),
+            Point3::new(-0.24, 0.93, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let d4 = D4Dispersion::from_gfn2(&structure);
+        let ctx = Context::default();
+
+        let mut split_cache = ContainerCache::new();
+        let split_energies = d4
+            .get_engrad_nonsc_energies(&ctx, &structure, &mut split_cache)
+            .unwrap();
+        let (split_energy, split_gradient, split_sigma) = d4
+            .get_engrad_nonsc_full(&ctx, &structure, &mut split_cache)
+            .unwrap();
+
+        reset_d4_nonsc_call_counts_for_tests();
+        let mut combined_cache = ContainerCache::new();
+        let (energy, energies, gradient, sigma) = d4
+            .get_engrad_nonsc_full_atomwise(&ctx, &structure, &mut combined_cache)
+            .unwrap();
+
+        assert_eq!(d4_nonsc_derivative_call_count_for_tests(), 1);
+        assert_eq!(
+            d4_nonsc_atomwise_energy_call_count_for_tests(),
+            0,
+            "D4 full atomwise path should not rerun the atomwise energy traversal"
+        );
+        assert!((energy - split_energy).abs() < 1.0e-12);
+        assert_eq!(gradient, split_gradient);
+        assert_eq!(sigma, split_sigma);
+        assert_eq!(energies.len(), split_energies.len());
+        for iat in 0..energies.len() {
+            assert!((energies[iat] - split_energies[iat]).abs() < 1.0e-12);
+        }
+    }
+
+    #[test]
     fn test_d4_gradient_sigma_into_matches_wrapper() {
         use crate::wavefunction::Wavefunction;
 
@@ -3410,8 +3567,19 @@ mod tests {
         let mut workspace = HlrWorkspace::new();
         let mut hlr_v = Array2::zeros((mref, nat));
         let mut hlr_scratch = Array2::zeros((mref, nat));
-        let mut hlr_input = vec![0.0; nat];
-        let mut hlr_output = vec![0.0; nat];
+        let mut hlr_input = vec![0.0; mref * nat];
+        let mut hlr_output = vec![0.0; mref * nat];
+        let species_atoms = species_atoms_for_indices(&element_indices, model.unique_vec().len());
+        let active_ref_rows = species_atoms
+            .iter()
+            .enumerate()
+            .filter(|(_, atoms)| !atoms.is_empty())
+            .map(|(target_zp, _)| model.get_ref_count(target_zp).min(mref))
+            .sum::<usize>();
+        assert!(
+            active_ref_rows > mref,
+            "test fixture should exercise cross-species HLR batching"
+        );
         apply_dispersion_kernel_hlr_factorized_into(
             model,
             &element_indices,
@@ -3424,6 +3592,8 @@ mod tests {
             hlr_scratch.view_mut(),
             hlr_v.view_mut(),
         );
+        assert_eq!(hlr_input.len(), active_ref_rows * nat);
+        assert_eq!(hlr_output.len(), active_ref_rows * nat);
         let max_hlr_diff = dense_v
             .iter()
             .zip(hlr_v.iter())
@@ -3706,8 +3876,8 @@ mod tests {
             let mut exact_scratch = Array2::zeros((mref, nat));
             let mut hlr_scratch = Array2::zeros((mref, nat));
             let mut workspace = HlrWorkspace::new();
-            let mut hlr_input = vec![0.0; nat];
-            let mut hlr_output = vec![0.0; nat];
+            let mut hlr_input = vec![0.0; mref * nat];
+            let mut hlr_output = vec![0.0; mref * nat];
 
             apply_dispersion_kernel_factorized_into(
                 model,

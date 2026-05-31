@@ -1465,10 +1465,60 @@ impl GeneralizedEigenSolver {
                 solver.solve_values_up_to_prepared_in_place(hamiltonian, eigenvalues, iu)
             }
             (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
-                solver.solve_values_into_prepared_in_place(hamiltonian, eigenvalues)
+                solver.solve_values_up_to_prepared_in_place(hamiltonian, eigenvalues, iu)
             }
             _ => Err(Error::Numerical(
                 "generalized_eigenvalue: solver/backend mismatch".to_string(),
+            )),
+        }
+    }
+
+    /// Apply the prepared-overlap generalized-to-standard transformation to
+    /// a symmetric matrix in-place.
+    pub fn reduce_prepared_symmetric_in_place(&mut self, matrix: &mut Array2<Real>) -> Result<()> {
+        match (&self.algorithm, &mut self.backend) {
+            (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
+                solver.reduce_prepared_symmetric_in_place(matrix)
+            }
+            _ => Err(Error::InvalidInput(
+                "generalized_eigenvalue: prepared standard-space reduction requires SYGVD"
+                    .to_string(),
+            )),
+        }
+    }
+
+    /// Solve an already reduced standard symmetric eigenproblem, then
+    /// backtransform vectors with the prepared overlap factor.
+    pub fn solve_standard_values_into_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+    ) -> Result<()> {
+        match (&self.algorithm, &mut self.backend) {
+            (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
+                solver.solve_standard_values_into_prepared_in_place(hamiltonian, eigenvalues)
+            }
+            _ => Err(Error::InvalidInput(
+                "generalized_eigenvalue: prepared standard-space solve requires SYGVD".to_string(),
+            )),
+        }
+    }
+
+    /// Solve an already reduced standard symmetric eigenproblem and keep
+    /// vectors for columns `1..=iu`, then backtransform those vectors with the
+    /// prepared overlap factor.
+    pub fn solve_standard_values_up_to_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+        iu: usize,
+    ) -> Result<()> {
+        match (&self.algorithm, &mut self.backend) {
+            (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
+                solver.solve_standard_values_up_to_prepared_in_place(hamiltonian, eigenvalues, iu)
+            }
+            _ => Err(Error::InvalidInput(
+                "generalized_eigenvalue: prepared standard-space solve requires SYGVD".to_string(),
             )),
         }
     }

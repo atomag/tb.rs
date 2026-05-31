@@ -57,6 +57,8 @@ pub enum InitialGuess {
     Sad,
     /// EEQ charge-initialized SCC guess
     Eeq,
+    /// CEH charge-initialized SCC guess
+    Ceh,
     /// Read from previous calculation
     Restart { path: String },
 }

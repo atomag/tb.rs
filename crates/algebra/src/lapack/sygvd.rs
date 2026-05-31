@@ -136,8 +136,7 @@ pub(crate) struct SygvdSolver {
 }
 
 struct SolveResult {
-    m: usize,
-    eigenvalues: Array1<Real>,
+    vector_count: usize,
 }
 
 impl SygvdSolver {
@@ -328,6 +327,151 @@ impl SygvdSolver {
             dsyevd_scratch,
             eigenvalues_work,
             eigenvalues_out,
+            None,
+        )
+    }
+
+    pub(crate) fn solve_values_up_to_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues_out: &mut Array1<Real>,
+        iu: usize,
+    ) -> Result<()> {
+        if !self.overlap_prepared {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: overlap not prepared; call prepare_overlap first"
+                    .to_string(),
+            ));
+        }
+        if hamiltonian.nrows() != hamiltonian.ncols() {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: Hamiltonian matrix must be square".to_string(),
+            ));
+        }
+        if hamiltonian.nrows() != self.n || self.bmat.dim() != (self.n, self.n) {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: Hamiltonian dimension does not match prepared overlap"
+                    .to_string(),
+            ));
+        }
+
+        let n = hamiltonian.nrows();
+        let iu = iu.min(n).max(1);
+        let bmat = &self.bmat;
+        let bmat_diag_inv = &self.bmat_diag_inv;
+        let dsygst_scratch = &mut self.dsygst_scratch;
+        let trsm_scratch = &mut self.trsm_scratch;
+        let dsyevd_scratch = &mut self.dsyevd_scratch;
+        let eigenvalues_work = &mut self.eigenvalues_work;
+        Self::write_values_into_hamiltonian(
+            hamiltonian,
+            n,
+            bmat,
+            bmat_diag_inv,
+            dsygst_scratch,
+            trsm_scratch,
+            dsyevd_scratch,
+            eigenvalues_work,
+            eigenvalues_out,
+            Some(iu),
+        )
+    }
+
+    pub(crate) fn reduce_prepared_symmetric_in_place(
+        &mut self,
+        matrix: &mut Array2<Real>,
+    ) -> Result<()> {
+        if !self.overlap_prepared {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: overlap not prepared; call prepare_overlap first"
+                    .to_string(),
+            ));
+        }
+        if matrix.nrows() != matrix.ncols() {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: matrix must be square".to_string(),
+            ));
+        }
+        if matrix.nrows() != self.n || self.bmat.dim() != (self.n, self.n) {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: matrix dimension does not match prepared overlap"
+                    .to_string(),
+            ));
+        }
+
+        reduce_generalized_to_standard_in_place_with_scratch(
+            matrix,
+            &self.bmat,
+            &mut self.dsygst_scratch,
+        )
+    }
+
+    pub(crate) fn solve_standard_values_into_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues_out: &mut Array1<Real>,
+    ) -> Result<()> {
+        self.solve_standard_values_maybe_limited_prepared_in_place(
+            hamiltonian,
+            eigenvalues_out,
+            None,
+        )
+    }
+
+    pub(crate) fn solve_standard_values_up_to_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues_out: &mut Array1<Real>,
+        iu: usize,
+    ) -> Result<()> {
+        let n = hamiltonian.nrows();
+        self.solve_standard_values_maybe_limited_prepared_in_place(
+            hamiltonian,
+            eigenvalues_out,
+            Some(iu.min(n).max(1)),
+        )
+    }
+
+    fn solve_standard_values_maybe_limited_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues_out: &mut Array1<Real>,
+        vector_limit: Option<usize>,
+    ) -> Result<()> {
+        if !self.overlap_prepared {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: overlap not prepared; call prepare_overlap first"
+                    .to_string(),
+            ));
+        }
+        if hamiltonian.nrows() != hamiltonian.ncols() {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: Hamiltonian matrix must be square".to_string(),
+            ));
+        }
+        if hamiltonian.nrows() != self.n || self.bmat.dim() != (self.n, self.n) {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: Hamiltonian dimension does not match prepared overlap"
+                    .to_string(),
+            ));
+        }
+
+        let n = hamiltonian.nrows();
+        let bmat = &self.bmat;
+        let bmat_diag_inv = &self.bmat_diag_inv;
+        let trsm_scratch = &mut self.trsm_scratch;
+        let dsyevd_scratch = &mut self.dsyevd_scratch;
+        let eigenvalues_work = &mut self.eigenvalues_work;
+        Self::write_standard_values_into_hamiltonian(
+            hamiltonian,
+            n,
+            bmat,
+            bmat_diag_inv,
+            trsm_scratch,
+            dsyevd_scratch,
+            eigenvalues_work,
+            eigenvalues_out,
+            vector_limit,
         )
     }
 
@@ -372,10 +516,11 @@ impl SygvdSolver {
             trsm_scratch,
             dsyevd_scratch,
             eigenvalues_work,
+            None,
         )?;
-        let SolveResult { m, eigenvalues } = solved;
+        let SolveResult { vector_count } = solved;
 
-        if eigenvalues.iter().any(|value| !value.is_finite())
+        if eigenvalues_work.iter().any(|value| !value.is_finite())
             || hamiltonian.iter().any(|value| !value.is_finite())
         {
             return Err(Error::Numerical(
@@ -383,20 +528,9 @@ impl SygvdSolver {
             ));
         }
 
-        let nvals = eigenvalues.len().min(n);
-        if nvals == n {
-            *eigenvalues_out = eigenvalues;
-        } else {
-            if eigenvalues_out.len() != n {
-                *eigenvalues_out = Array1::zeros(n);
-            }
-            eigenvalues_out.fill(0.0);
-            eigenvalues_out
-                .slice_mut(s![..nvals])
-                .assign(&eigenvalues.slice(s![..nvals]));
-        }
+        copy_eigenvalues_out(eigenvalues_work, n, eigenvalues_out);
 
-        let m = m.min(n).min(hamiltonian.ncols());
+        let m = vector_count.min(n).min(hamiltonian.ncols());
         if eigenvectors_out.dim() != (n, n) {
             *eigenvectors_out = Array2::zeros((n, n));
         } else if m < n {
@@ -425,6 +559,7 @@ impl SygvdSolver {
         dsyevd_scratch: &mut DsyevdScratch,
         eigenvalues_work: &mut Vec<Real>,
         eigenvalues_out: &mut Array1<Real>,
+        vector_limit: Option<usize>,
     ) -> Result<()> {
         let handoff_started = Instant::now();
         let solved = Self::solve_hamiltonian_in_place(
@@ -435,10 +570,11 @@ impl SygvdSolver {
             trsm_scratch,
             dsyevd_scratch,
             eigenvalues_work,
+            vector_limit,
         )?;
-        let SolveResult { m, eigenvalues } = solved;
+        let SolveResult { vector_count } = solved;
 
-        if eigenvalues.iter().any(|value| !value.is_finite())
+        if eigenvalues_work.iter().any(|value| !value.is_finite())
             || hamiltonian.iter().any(|value| !value.is_finite())
         {
             return Err(Error::Numerical(
@@ -446,26 +582,62 @@ impl SygvdSolver {
             ));
         }
 
-        let nvals = eigenvalues.len().min(n);
-        if nvals == n {
-            *eigenvalues_out = eigenvalues;
-        } else {
-            if eigenvalues_out.len() != n {
-                *eigenvalues_out = Array1::zeros(n);
-            }
-            eigenvalues_out.fill(0.0);
-            eigenvalues_out
-                .slice_mut(s![..nvals])
-                .assign(&eigenvalues.slice(s![..nvals]));
-        }
+        copy_eigenvalues_out(eigenvalues_work, n, eigenvalues_out);
 
-        let m = m.min(n).min(hamiltonian.ncols());
+        let m = vector_count.min(n).min(hamiltonian.ncols());
         if m < n {
             hamiltonian.slice_mut(s![.., m..]).fill(0.0);
         }
         if std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok() {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_values n={} ms={:.3}",
+                n,
+                1.0e3 * handoff_started.elapsed().as_secs_f64()
+            );
+        }
+        Ok(())
+    }
+
+    fn write_standard_values_into_hamiltonian(
+        hamiltonian: &mut Array2<Real>,
+        n: usize,
+        bmat: &Array2<Real>,
+        bmat_diag_inv: &[Real],
+        trsm_scratch: &mut TrsmBlockedScratch,
+        dsyevd_scratch: &mut DsyevdScratch,
+        eigenvalues_work: &mut Vec<Real>,
+        eigenvalues_out: &mut Array1<Real>,
+        vector_limit: Option<usize>,
+    ) -> Result<()> {
+        let handoff_started = Instant::now();
+        let solved = Self::solve_standard_hamiltonian_in_place(
+            hamiltonian,
+            bmat,
+            bmat_diag_inv,
+            trsm_scratch,
+            dsyevd_scratch,
+            eigenvalues_work,
+            vector_limit,
+        )?;
+        let SolveResult { vector_count } = solved;
+
+        if eigenvalues_work.iter().any(|value| !value.is_finite())
+            || hamiltonian.iter().any(|value| !value.is_finite())
+        {
+            return Err(Error::Numerical(
+                "generalized_eigenvalue: non-finite solution encountered".to_string(),
+            ));
+        }
+
+        copy_eigenvalues_out(eigenvalues_work, n, eigenvalues_out);
+
+        let m = vector_count.min(n).min(hamiltonian.ncols());
+        if m < n {
+            hamiltonian.slice_mut(s![.., m..]).fill(0.0);
+        }
+        if std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok() {
+            eprintln!(
+                "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_standard_values n={} ms={:.3}",
                 n,
                 1.0e3 * handoff_started.elapsed().as_secs_f64()
             );
@@ -481,6 +653,7 @@ impl SygvdSolver {
         trsm_scratch: &mut TrsmBlockedScratch,
         dsyevd_scratch: &mut DsyevdScratch,
         eigenvalues_work: &mut Vec<Real>,
+        vector_limit: Option<usize>,
     ) -> Result<SolveResult> {
         let debug_timing = std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok();
         let reduce_started = Instant::now();
@@ -491,24 +664,24 @@ impl SygvdSolver {
         #[cfg(test)]
         record_sygvd_standard_stage(SygvdStandardStage::Dsyevd);
         eigenvalues_work.resize(hamiltonian.nrows(), 0.0);
-        super::dsyevd::dsyevd_with_scratch(
+        super::dsyevd::dsyevd_with_scratch_vector_limit(
             'V',
             'U',
             hamiltonian,
             eigenvalues_work,
             dsyevd_scratch,
+            vector_limit,
         )?;
-        let eigenvalues = Array1::from_vec(eigenvalues_work.clone());
-        let solved = SolveResult {
-            m: eigenvalues.len(),
-            eigenvalues,
-        };
+        let vector_count = vector_limit
+            .unwrap_or(eigenvalues_work.len())
+            .min(eigenvalues_work.len());
+        let solved = SolveResult { vector_count };
         let solve_ms = 1.0e3 * solve_started.elapsed().as_secs_f64();
 
         let backtransform_started = Instant::now();
         solve_left_upper_nonunit_packed_in_place_with_scratch(
             bmat.view(),
-            hamiltonian.slice_mut(s![.., ..solved.m]),
+            hamiltonian.slice_mut(s![.., ..solved.vector_count]),
             false,
             Some(bmat_diag_inv),
             trsm_scratch,
@@ -524,6 +697,75 @@ impl SygvdSolver {
             );
         }
         Ok(solved)
+    }
+
+    fn solve_standard_hamiltonian_in_place(
+        hamiltonian: &mut Array2<Real>,
+        bmat: &Array2<Real>,
+        bmat_diag_inv: &[Real],
+        trsm_scratch: &mut TrsmBlockedScratch,
+        dsyevd_scratch: &mut DsyevdScratch,
+        eigenvalues_work: &mut Vec<Real>,
+        vector_limit: Option<usize>,
+    ) -> Result<SolveResult> {
+        let debug_timing = std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok();
+        let solve_started = Instant::now();
+        #[cfg(test)]
+        record_sygvd_standard_stage(SygvdStandardStage::Dsyevd);
+        eigenvalues_work.resize(hamiltonian.nrows(), 0.0);
+        super::dsyevd::dsyevd_with_scratch_vector_limit(
+            'V',
+            'U',
+            hamiltonian,
+            eigenvalues_work,
+            dsyevd_scratch,
+            vector_limit,
+        )?;
+        let vector_count = vector_limit
+            .unwrap_or(eigenvalues_work.len())
+            .min(eigenvalues_work.len());
+        let solved = SolveResult { vector_count };
+        let solve_ms = 1.0e3 * solve_started.elapsed().as_secs_f64();
+
+        let backtransform_started = Instant::now();
+        solve_left_upper_nonunit_packed_in_place_with_scratch(
+            bmat.view(),
+            hamiltonian.slice_mut(s![.., ..solved.vector_count]),
+            false,
+            Some(bmat_diag_inv),
+            trsm_scratch,
+        )?;
+        let backtransform_ms = 1.0e3 * backtransform_started.elapsed().as_secs_f64();
+        if debug_timing {
+            eprintln!(
+                "DBG_EIGEN_TIMING solver=sygvd phase=core_standard n={} dsyevd_ms={:.3} backtransform_ms={:.3}",
+                hamiltonian.nrows(),
+                solve_ms,
+                backtransform_ms
+            );
+        }
+        Ok(solved)
+    }
+}
+
+fn copy_eigenvalues_out(eigenvalues: &[Real], n: usize, eigenvalues_out: &mut Array1<Real>) {
+    let nvals = eigenvalues.len().min(n);
+    if eigenvalues_out.len() != n {
+        *eigenvalues_out = Array1::zeros(n);
+    }
+    if nvals < n {
+        eigenvalues_out.fill(0.0);
+    }
+    if let Some(out) = eigenvalues_out.as_slice_mut() {
+        out[..nvals].copy_from_slice(&eigenvalues[..nvals]);
+    } else {
+        for (dst, src) in eigenvalues_out
+            .slice_mut(s![..nvals])
+            .iter_mut()
+            .zip(&eigenvalues[..nvals])
+        {
+            *dst = *src;
+        }
     }
 }
 
@@ -641,6 +883,33 @@ mod tests {
             for j in 0..2 {
                 assert!((h_work[[i, j]].abs() - vecs_ref[[i, j]].abs()).abs() < 1e-10);
             }
+        }
+    }
+
+    #[test]
+    fn test_sygvd_prepared_values_up_to_keeps_all_values_and_limits_vectors() {
+        let h = array![[1.0, 0.5, 0.1], [0.5, 2.0, 0.2], [0.1, 0.2, 3.0],];
+        let s = array![[1.0, 0.2, 0.0], [0.2, 1.0, 0.1], [0.0, 0.1, 1.0],];
+
+        let mut baseline = SygvdSolver::new(3).unwrap();
+        let (vals_ref, vecs_ref) = baseline.solve(&h, &s).unwrap();
+
+        let mut in_place = SygvdSolver::new(3).unwrap();
+        in_place.prepare_overlap(&s).unwrap();
+        let mut h_work = h.clone();
+        let mut vals = Array1::zeros(3);
+        in_place
+            .solve_values_up_to_prepared_in_place(&mut h_work, &mut vals, 2)
+            .unwrap();
+
+        for i in 0..3 {
+            assert!((vals[i] - vals_ref[i]).abs() < 1e-12);
+        }
+        for i in 0..3 {
+            for j in 0..2 {
+                assert!((h_work[[i, j]].abs() - vecs_ref[[i, j]].abs()).abs() < 1e-10);
+            }
+            assert!(h_work[[i, 2]].abs() < 1e-14);
         }
     }
 

@@ -4,7 +4,7 @@
 //! This mirrors the auxiliary blocked reduction used by `DSYTRD`.
 
 use crate::{Error, Real, Result};
-use ndarray::{s, Array2, ArrayView1};
+use ndarray::{linalg::general_mat_vec_mul, s, Array2, ArrayView1, ArrayViewMut1};
 
 use super::support::{lsame, xerbla};
 use super::vector_view::{ddot_view, dlarfg_view};
@@ -351,45 +351,20 @@ fn dgemv_submatrix(
                 "DLATRD: submatrix DGEMV vector length mismatch".to_string(),
             ));
         }
-        if beta == ZERO {
-            y[..m].fill(ZERO);
-        } else if beta != ONE {
-            for value in &mut y[..m] {
-                *value *= beta;
-            }
-        }
-        if alpha == ZERO {
-            return Ok(());
-        }
-        for j in 0..n {
-            let temp = alpha * x[j];
-            for i in 0..m {
-                y[i] += temp * a[[row_start + i, col_start + j]];
-            }
-        }
+        let a_view = a.slice(s![row_start..row_start + m, col_start..col_start + n]);
+        let mut y_view = ArrayViewMut1::from(&mut y[..m]);
+        general_mat_vec_mul(alpha, &a_view, &x, beta, &mut y_view);
     } else {
         if x.len() < m || y.len() < n {
             return Err(Error::InvalidInput(
                 "DLATRD: submatrix DGEMV vector length mismatch".to_string(),
             ));
         }
-        if beta == ZERO {
-            y[..n].fill(ZERO);
-        } else if beta != ONE {
-            for value in &mut y[..n] {
-                *value *= beta;
-            }
-        }
-        if alpha == ZERO {
-            return Ok(());
-        }
-        for j in 0..n {
-            let mut temp = ZERO;
-            for i in 0..m {
-                temp += a[[row_start + i, col_start + j]] * x[i];
-            }
-            y[j] += alpha * temp;
-        }
+        let a_view = a
+            .slice(s![row_start..row_start + m, col_start..col_start + n])
+            .reversed_axes();
+        let mut y_view = ArrayViewMut1::from(&mut y[..n]);
+        general_mat_vec_mul(alpha, &a_view, &x, beta, &mut y_view);
     }
 
     Ok(())

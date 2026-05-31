@@ -58,17 +58,17 @@ pub(crate) fn ilaenv(
                 }
             } else if c2 == "SY" {
                 if sname && c3 == "TRD" {
-                    nb = 32;
+                    nb = 4;
                 }
             } else if cname && c2 == "HE" && c3 == "TRD" {
                 nb = 32;
             } else if sname && c2 == "OR" && (c3.starts_with('G') || c3.starts_with('M')) {
                 if matches!(c4, "QR" | "RQ" | "LQ" | "QL" | "HR" | "TR" | "BR") {
-                    nb = 32;
+                    nb = 8;
                 }
             } else if cname && c2 == "UN" && (c3.starts_with('G') || c3.starts_with('M')) {
                 if matches!(c4, "QR" | "RQ" | "LQ" | "QL" | "HR" | "TR" | "BR") {
-                    nb = 32;
+                    nb = 16;
                 }
             }
             nb
@@ -98,7 +98,7 @@ pub(crate) fn ilaenv(
             let mut nx = 0;
             if c2 == "SY" {
                 if sname && c3 == "TRD" {
-                    nx = 32;
+                    nx = 16;
                 }
             } else if cname && c2 == "HE" && c3 == "TRD" {
                 nx = 32;
@@ -125,16 +125,16 @@ mod tests {
 
     #[test]
     fn ilaenv_dsytrd_values_match_reference_branches() {
-        assert_eq!(ilaenv(1, "DSYTRD", "U", 64, -1, -1, -1), 32);
+        assert_eq!(ilaenv(1, "DSYTRD", "U", 64, -1, -1, -1), 4);
         assert_eq!(ilaenv(2, "DSYTRD", "U", 64, -1, -1, -1), 2);
-        assert_eq!(ilaenv(3, "DSYTRD", "U", 64, -1, -1, -1), 32);
+        assert_eq!(ilaenv(3, "DSYTRD", "U", 64, -1, -1, -1), 16);
     }
 
     #[test]
     fn ilaenv_dormql_dormqr_values_match_reference_branches() {
-        assert_eq!(ilaenv(1, "DORMQL", "LN", 64, 16, 63, -1), 32);
+        assert_eq!(ilaenv(1, "DORMQL", "LN", 64, 16, 63, -1), 8);
         assert_eq!(ilaenv(2, "DORMQL", "LN", 64, 16, 63, -1), 2);
-        assert_eq!(ilaenv(1, "DORMQR", "RN", 16, 64, 63, -1), 32);
+        assert_eq!(ilaenv(1, "DORMQR", "RN", 16, 64, 63, -1), 8);
         assert_eq!(ilaenv(2, "DORMQR", "RN", 16, 64, 63, -1), 2);
     }
 

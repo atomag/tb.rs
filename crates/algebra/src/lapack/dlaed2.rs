@@ -10,7 +10,6 @@ use ndarray::Array2;
 use super::dlamch::dlamch_eps;
 use super::dlamrg::dlamrg;
 use super::dlapy2::dlapy2;
-use super::drot::drot;
 use super::dscal::dscal;
 use super::idamax::idamax;
 use super::support::xerbla;
@@ -411,18 +410,11 @@ fn copy_q2_to_matrix(
 }
 
 fn rotate_columns_in_place(q: &mut Array2<Real>, j: usize, k: usize, c: Real, s: Real) {
-    let mut left = vec![0.0; q.nrows()];
-    let mut right = vec![0.0; q.nrows()];
-
     for row in 0..q.nrows() {
-        left[row] = q[[row, j]];
-        right[row] = q[[row, k]];
-    }
-    drot(q.nrows(), &mut left, 1, &mut right, 1, c, s);
-
-    for row in 0..q.nrows() {
-        q[[row, j]] = left[row];
-        q[[row, k]] = right[row];
+        let left = q[[row, j]];
+        let right = q[[row, k]];
+        q[[row, j]] = c * left + s * right;
+        q[[row, k]] = c * right - s * left;
     }
 }
 

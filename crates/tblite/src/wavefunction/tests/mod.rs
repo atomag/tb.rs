@@ -327,6 +327,59 @@ fn test_density_and_xmat_reuse_orbital_scratch_for_stable_prefix_size() {
 }
 
 #[test]
+fn test_density_and_xmat_reuse_output_buffers_for_stable_shapes() {
+    let structure = Structure::new(
+        vec![Element::from_symbol("He").unwrap()],
+        vec![Point3::new(0.0, 0.0, 0.0)],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(2, 1);
+    wfn.coeff[0] = Array2::eye(basis.nao());
+    wfn.emo[0][0] = -0.5;
+    wfn.focc[0][0] = 1.0;
+    wfn.focc[1][0] = 1.0;
+
+    let density_ptr = wfn.density[0].as_ptr();
+    wfn.update_density();
+    assert_eq!(wfn.density[0].as_ptr(), density_ptr);
+
+    wfn.update_energy_weighted_density();
+    let xmat_ptr = wfn.xmat[0].as_ptr();
+    wfn.update_energy_weighted_density();
+    assert_eq!(wfn.xmat[0].as_ptr(), xmat_ptr);
+}
+
+#[test]
+fn test_density_and_xmat_use_active_prefix_with_finite_virtual_energies() {
+    let structure = Structure::new(
+        vec![Element::from_symbol("He").unwrap()],
+        vec![Point3::new(0.0, 0.0, 0.0)],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    assert!(basis.nao() >= 2);
+
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(2, 1);
+    wfn.coeff[0] = Array2::eye(basis.nao());
+    wfn.emo[0].fill(0.25);
+    wfn.emo[0][0] = -0.5;
+    wfn.focc[0][0] = 1.0;
+    wfn.focc[1][0] = 1.0;
+
+    wfn.update_density();
+    assert_eq!(wfn.orbital_scratch_dim(0), Some((basis.nao(), 1)));
+    assert!((wfn.density[0][[0, 0]] - 2.0).abs() < 1.0e-12);
+
+    wfn.update_energy_weighted_density();
+    assert_eq!(wfn.orbital_scratch_dim(0), Some((basis.nao(), 1)));
+    assert!((wfn.xmat[0][[0, 0]] + 1.0).abs() < 1.0e-12);
+}
+
+#[test]
 fn test_active_orbital_density_uses_nonzero_occupation_width() {
     let structure = Structure::new(
         vec![Element::from_symbol("He").unwrap()],

@@ -741,7 +741,7 @@ fn prepare_singlepoint_runtime(
     mol: &Structure,
     calc: &XtbCalculator,
     compute_derivatives: bool,
-    integral_cutoff: Real,
+    _integral_cutoff: Real,
 ) -> Result<()> {
     if compute_derivatives {
         let (cn, coord) = compute_coordination_derivatives(mol, calc).ok_or_else(|| {
@@ -765,15 +765,7 @@ fn prepare_singlepoint_runtime(
     debug_exit_in_runtime_stage("third_order");
     debug_exit_in_runtime_stage("multipole");
     debug_exit_in_runtime_stage("geometry");
-    runtime.derivative_context = if compute_derivatives {
-        Some(build_hamiltonian_derivative_context(
-            mol,
-            &calc.basis,
-            integral_cutoff,
-        )?)
-    } else {
-        None
-    };
+    runtime.derivative_context = None;
     runtime.dispersion_cache = ContainerCache::new();
     runtime.interaction_cache = ContainerCache::new();
     runtime.classical_prescf = None;
@@ -816,14 +808,9 @@ fn prepare_classical_prescf(
             )
         };
         let (dispersion_energies, dispersion_grad, dispersion_sigma) = if compute_derivatives {
-            let (energy, gradient, sigma) =
-                calc.dispersion
-                    .get_engrad_nonsc_full(&ctx, mol, &mut runtime.dispersion_cache)?;
-            let energies = calc.dispersion.get_engrad_nonsc_energies(
-                &ctx,
-                mol,
-                &mut runtime.dispersion_cache,
-            )?;
+            let (energy, energies, gradient, sigma) = calc
+                .dispersion
+                .get_engrad_nonsc_full_atomwise(&ctx, mol, &mut runtime.dispersion_cache)?;
             debug_assert!((energies.sum() - energy).abs() <= 1.0e-8);
             (energies, gradient, sigma)
         } else {
@@ -1149,7 +1136,7 @@ fn compute_final_derivatives(
     calc: &dyn Calculator,
     wfn: &Wavefunction,
     final_potential: H0FinalPotentialRef<'_>,
-    _accuracy: &AccuracySettings,
+    accuracy: &AccuracySettings,
     runtime: &mut SinglepointRuntime,
 ) -> Result<FinalDerivativeResult> {
     let xtb_calc = calc
@@ -1311,9 +1298,17 @@ fn compute_final_derivatives(
             Error::InvalidInput("missing cached shell selfenergy derivative runtime".to_string())
         })?;
         debug_print_h0_density_inputs_if_requested(&h0_inputs.spin_inputs, &h0_inputs.potential);
-        let deriv_context = runtime.derivative_context.as_ref().ok_or_else(|| {
-            Error::InvalidInput("missing cached Hamiltonian derivative context".to_string())
-        })?;
+        if runtime.derivative_context.is_none() {
+            runtime.derivative_context = Some(build_hamiltonian_derivative_context(
+                mol,
+                &xtb_calc.basis,
+                accuracy.integral_cutoff,
+            )?);
+        }
+        let deriv_context = runtime
+            .derivative_context
+            .as_ref()
+            .expect("Hamiltonian derivative context must be initialized");
 
         xtb_calc.h0.get_hamiltonian_gradient_into(
             mol,
@@ -1438,39 +1433,52 @@ pub(crate) fn build_h0_derivative_inputs<'a>(
             .first()
             .map(|density| density.nrows())
             .unwrap_or_default();
-        prepare_square_scratch(&mut scratch.charge_density, dim);
-        prepare_square_scratch(&mut scratch.magnet_density, dim);
-        prepare_square_scratch(&mut scratch.charge_xmat, dim);
-
         let density_alpha = &wfn.density[0];
         let density_beta = &wfn.density[1];
-        for row in 0..dim {
-            for col in 0..dim {
-                scratch.charge_density[[row, col]] =
-                    density_alpha[[row, col]] + density_beta[[row, col]];
-                scratch.magnet_density[[row, col]] =
-                    density_alpha[[row, col]] - density_beta[[row, col]];
-                let xmat_alpha = wfn
-                    .xmat
-                    .get(0)
-                    .filter(|xmat| xmat.dim() == (dim, dim))
-                    .map(|xmat| xmat[[row, col]])
-                    .unwrap_or(0.0);
-                let xmat_beta = wfn
-                    .xmat
-                    .get(1)
-                    .filter(|xmat| xmat.dim() == (dim, dim))
-                    .map(|xmat| xmat[[row, col]])
-                    .unwrap_or(0.0);
-                scratch.charge_xmat[[row, col]] = xmat_alpha + xmat_beta;
-            }
-        }
+        let xmat_alpha = wfn.xmat.get(0).filter(|xmat| xmat.dim() == (dim, dim));
+        let xmat_beta = wfn.xmat.get(1).filter(|xmat| xmat.dim() == (dim, dim));
 
-        HamiltonianSpinInputs::unrestricted(
-            &scratch.charge_density,
-            &scratch.magnet_density,
-            &scratch.charge_xmat,
-        )
+        if density_alpha.dim() == (dim, dim) && density_beta.dim() == (dim, dim) {
+            if let (Some(xmat_alpha), Some(xmat_beta)) = (xmat_alpha, xmat_beta) {
+                HamiltonianSpinInputs::unrestricted_factorized(
+                    density_alpha,
+                    density_beta,
+                    xmat_alpha,
+                    xmat_beta,
+                )
+            } else {
+                prepare_square_scratch(&mut scratch.charge_density, dim);
+                prepare_square_scratch(&mut scratch.magnet_density, dim);
+                prepare_square_scratch(&mut scratch.charge_xmat, dim);
+
+                for row in 0..dim {
+                    for col in 0..dim {
+                        scratch.charge_density[[row, col]] =
+                            density_alpha[[row, col]] + density_beta[[row, col]];
+                        scratch.magnet_density[[row, col]] =
+                            density_alpha[[row, col]] - density_beta[[row, col]];
+                        let xmat_alpha = xmat_alpha.map(|xmat| xmat[[row, col]]).unwrap_or(0.0);
+                        let xmat_beta = xmat_beta.map(|xmat| xmat[[row, col]]).unwrap_or(0.0);
+                        scratch.charge_xmat[[row, col]] = xmat_alpha + xmat_beta;
+                    }
+                }
+
+                HamiltonianSpinInputs::unrestricted(
+                    &scratch.charge_density,
+                    &scratch.magnet_density,
+                    &scratch.charge_xmat,
+                )
+            }
+        } else {
+            prepare_square_scratch(&mut scratch.charge_density, dim);
+            prepare_square_scratch(&mut scratch.magnet_density, dim);
+            prepare_square_scratch(&mut scratch.charge_xmat, dim);
+            HamiltonianSpinInputs::unrestricted(
+                &scratch.charge_density,
+                &scratch.magnet_density,
+                &scratch.charge_xmat,
+            )
+        }
     } else {
         let density = wfn
             .density
@@ -1616,8 +1624,8 @@ fn debug_print_h0_density_inputs_if_requested(
     let mut xmat_norm_sq = 0.0;
     for row in 0..rows {
         for col in 0..cols {
-            let p = spin_inputs.charge_density[[row, col]];
-            let x = spin_inputs.charge_xmat[[row, col]];
+            let p = spin_inputs.charge_density.value(row, col);
+            let x = spin_inputs.charge_xmat.value(row, col);
             density_norm_sq += p * p;
             xmat_norm_sq += x * x;
         }
@@ -1625,22 +1633,22 @@ fn debug_print_h0_density_inputs_if_requested(
     let density_norm = density_norm_sq.sqrt();
     let xmat_norm = xmat_norm_sq.sqrt();
     let p11 = if rows > 0 && cols > 0 {
-        spin_inputs.charge_density[[0, 0]]
+        spin_inputs.charge_density.value(0, 0)
     } else {
         0.0
     };
     let p21 = if rows > 1 && cols > 0 {
-        spin_inputs.charge_density[[1, 0]]
+        spin_inputs.charge_density.value(1, 0)
     } else {
         0.0
     };
     let x11 = if rows > 0 && cols > 0 {
-        spin_inputs.charge_xmat[[0, 0]]
+        spin_inputs.charge_xmat.value(0, 0)
     } else {
         0.0
     };
     let x21 = if rows > 1 && cols > 0 {
-        spin_inputs.charge_xmat[[1, 0]]
+        spin_inputs.charge_xmat.value(1, 0)
     } else {
         0.0
     };
@@ -1681,6 +1689,7 @@ mod runtime_guard_tests {
         let calc = XtbCalculator::new_gfn2(&structure).unwrap();
         let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
         wfn.qat[0] = ndarray::arr1(&[1.0, -1.0]);
+        wfn.density[0][[0, 0]] = 1.0;
 
         let potential = zero_final_potential(&structure, &calc, &wfn).unwrap();
         let mut runtime = build_singlepoint_runtime(
@@ -1690,6 +1699,10 @@ mod runtime_guard_tests {
             AccuracySettings::default().integral_cutoff,
         )
         .unwrap();
+        assert!(
+            runtime.derivative_context.is_none(),
+            "H0 derivative context should be built lazily after SCF scratch is released"
+        );
         let derivs = compute_final_derivatives(
             &structure,
             &calc,
@@ -1701,6 +1714,7 @@ mod runtime_guard_tests {
         .unwrap();
         assert_eq!(derivs.gradient.shape(), &[2, 3]);
         assert!(derivs.gradient.iter().any(|v| v.abs() > 1.0e-12));
+        assert!(runtime.derivative_context.is_some());
     }
 
     #[test]
@@ -1728,7 +1742,7 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    fn test_build_h0_derivative_inputs_precomputes_uhf_spin_views() {
+    fn test_build_h0_derivative_inputs_factorizes_uhf_spin_views() {
         let structure = Structure::new(
             vec![
                 Element::from_symbol("H").unwrap(),
@@ -1760,18 +1774,22 @@ mod runtime_guard_tests {
             &mut scratch,
         );
 
-        assert!((inputs.spin_inputs.charge_density[[0, 0]] - 2.0).abs() < 1.0e-12);
-        assert!(
-            (inputs
-                .spin_inputs
-                .magnet_density
-                .expect("uhf magnet density")[[0, 0]]
-                - 1.0)
-                .abs()
-                < 1.0e-12
-        );
-        assert!((inputs.spin_inputs.charge_xmat[[0, 0]] - 4.0).abs() < 1.0e-12);
+        let charge_density_00 = inputs.spin_inputs.charge_density.value(0, 0);
+        let magnet_density_00 = inputs
+            .spin_inputs
+            .magnet_density
+            .expect("uhf magnet density")
+            .value(0, 0);
+        let charge_xmat_00 = inputs.spin_inputs.charge_xmat.value(0, 0);
         assert_eq!(inputs.potential.nspin, 2);
+        drop(inputs);
+
+        assert!((charge_density_00 - 2.0).abs() < 1.0e-12);
+        assert!((magnet_density_00 - 1.0).abs() < 1.0e-12);
+        assert!((charge_xmat_00 - 4.0).abs() < 1.0e-12);
+        assert_eq!(scratch.charge_density.dim(), (0, 0));
+        assert_eq!(scratch.magnet_density.dim(), (0, 0));
+        assert_eq!(scratch.charge_xmat.dim(), (0, 0));
     }
 
     #[test]
@@ -1838,11 +1856,12 @@ mod runtime_guard_tests {
             inputs.spin_inputs.charge_xmat.dim(),
             (calc.basis.nao(), calc.basis.nao())
         );
-        assert!(inputs
-            .spin_inputs
-            .charge_xmat
-            .iter()
-            .all(|value| value.abs() < 1.0e-12));
+        let (rows, cols) = inputs.spin_inputs.charge_xmat.dim();
+        for row in 0..rows {
+            for col in 0..cols {
+                assert!(inputs.spin_inputs.charge_xmat.value(row, col).abs() < 1.0e-12);
+            }
+        }
     }
 
     #[test]

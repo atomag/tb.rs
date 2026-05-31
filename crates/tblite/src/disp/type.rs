@@ -70,6 +70,17 @@ pub trait DispersionType {
         Ok((energy, gradient, sigma))
     }
 
+    fn get_engrad_nonsc_full_atomwise(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> Result<(Real, Array1<Real>, Array2<Real>, Array2<Real>), crate::error::Error> {
+        let (energy, gradient, sigma) = self.get_engrad_nonsc_full(ctx, structure, cache)?;
+        let energies = self.get_engrad_nonsc_energies(ctx, structure, cache)?;
+        Ok((energy, energies, gradient, sigma))
+    }
+
     fn get_energy(
         &self,
         ctx: &Context,

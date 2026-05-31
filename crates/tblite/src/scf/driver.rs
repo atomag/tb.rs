@@ -13,14 +13,14 @@ use crate::scf::debug::{
 use crate::scf::energy::compute_scf_energy_fortran;
 use crate::scf::fock::{
     apply_prepared_density_dependent_potential_from_scratch_integrals_cached,
-    build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch,
+    build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch, OrthogonalFockCache,
 };
 use crate::scf::geometry::{
     build_scf_geometry_cache, compute_wavefunction_dipole, prepare_gfn2_scf_runtime,
 };
 use crate::scf::guess::{
-    initial_guess_eeq, initial_guess_restart, initial_guess_sad, initial_guess_zero,
-    reference_electron_count,
+    initial_guess_ceh, initial_guess_eeq, initial_guess_restart, initial_guess_sad,
+    initial_guess_zero, reference_electron_count,
 };
 use crate::scf::info::ScfInfo;
 use crate::scf::mixed_state::{
@@ -32,7 +32,7 @@ use crate::scf::runtime::{
     ScfGeometryCache, ScfScratch, ScfTimingSummary,
 };
 use crate::scf::scc_potential::update_scc_potential_for_fock;
-use crate::scf::solver::GeneralizedEigenSolver;
+use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
 use crate::scf::spin::{validate_spin_occupation_model, SpinOccupation};
 use crate::scf::types::{InitialGuess, MixerSettings, ScfResult, ScfSettings};
 use crate::spin::SpinPolarization;
@@ -90,14 +90,19 @@ fn range_i_nocc_target(wfn: &Wavefunction, ispin: usize) -> f64 {
     }
 }
 
-fn range_i_initial_iu(target: f64, temperature: f64, ncols: usize) -> usize {
+fn range_i_initial_iu(
+    target: f64,
+    temperature: f64,
+    ncols: usize,
+    eigensolver: ScfEigensolver,
+) -> usize {
     let occupied = target.ceil().max(1.0) as usize;
-    let frontier = if temperature > 0.0 { 16 } else { 2 };
+    let frontier = if temperature > 0.0 {
+        eigensolver.thermal_vector_frontier()
+    } else {
+        2
+    };
     occupied.saturating_add(frontier).min(ncols).max(1)
-}
-
-fn range_i_is_profitable(iu: usize, ncols: usize) -> bool {
-    iu < ncols && iu.saturating_mul(4) <= ncols.saturating_mul(3)
 }
 
 fn range_i_grow_iu(target: f64, current: usize, ncols: usize) -> usize {
@@ -131,6 +136,12 @@ fn range_i_boundary_active(
     range_i_boundary_focc(target, temperature, eigenvalues, iu, ncols)
         .map(|occ| !occ.is_finite() || occ.abs() > THERMAL_BOUNDARY_OCC_CUTOFF)
         .unwrap_or(false)
+}
+
+fn scale_unrestricted_solver_eigenvalues(eigenvalues: &mut Array1<f64>, unrestricted_solver: bool) {
+    if unrestricted_solver {
+        eigenvalues.mapv_inplace(|value| 2.0 * value);
+    }
 }
 
 fn resolve_auto_mixer(
@@ -408,6 +419,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 spin,
                 target_electrons,
             )?,
+            InitialGuess::Ceh => {
+                initial_guess_ceh(hamiltonian, basis, structure, spin, target_electrons)?
+            }
             InitialGuess::Restart { path } => {
                 initial_guess_restart(path, hamiltonian, basis, structure, spin, target_electrons)?
             }
@@ -434,6 +448,27 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     if let (Some(stats), Some(started)) = (timing.as_mut(), eigensolver_prepare_started) {
         stats.eigensolver_prepare_time += started.elapsed();
     }
+    let mut orthogonal_fock_cache = if std::env::var_os("TB_EXPERIMENT_ORTHOGONAL_FOCK").is_some()
+        && matches!(eigensolver_algorithm, ScfEigensolver::Sygvd)
+        && level_shift.is_none()
+    {
+        let orthogonal_started = timing.as_ref().map(|_| Instant::now());
+        let cache = OrthogonalFockCache::new_with_transform(
+            h0_matrix,
+            overlap,
+            basis,
+            integral_bundle,
+            |matrix| eigensolver.reduce_prepared_symmetric_in_place(matrix),
+        )?;
+        if let (Some(stats), Some(started)) = (timing.as_mut(), orthogonal_started) {
+            stats.eigensolver_prepare_time += started.elapsed();
+        }
+        Some(cache)
+    } else {
+        None
+    };
+    let use_standard_fock = orthogonal_fock_cache.is_some();
+    let mut range_i_fock_backups: Vec<Array2<f64>> = Vec::new();
 
     debug_print_atomic_multipoles_if_requested(
         &wfn,
@@ -502,7 +537,30 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         let potential_elapsed = potential_started.map(|started| started.elapsed());
         debug_print_potential_if_requested(iter + 1, &scratch.scc_potential);
 
-        if wfn.nspin == 2 {
+        if let Some(orthogonal_fock_cache) = orthogonal_fock_cache.as_mut() {
+            if wfn.nspin == 2 {
+                if wfn.coeff.len() < 2 {
+                    return Err(Error::InvalidInput(
+                        "missing spin-channel coefficient buffers".to_string(),
+                    ));
+                }
+                let potential = &scratch.scc_potential;
+                let (up_slice, down_slice) = wfn.coeff.split_at_mut(1);
+                orthogonal_fock_cache.build_spin_polarized_updown_pair_into(
+                    &mut up_slice[0],
+                    &mut down_slice[0],
+                    potential,
+                )?;
+            } else {
+                if wfn.coeff.is_empty() {
+                    return Err(Error::InvalidInput(
+                        "missing coefficient buffer for closed-shell SCF".to_string(),
+                    ));
+                }
+                let potential = &scratch.scc_potential;
+                orthogonal_fock_cache.build_restricted_into(&mut wfn.coeff[0], potential, 0);
+            }
+        } else if wfn.nspin == 2 {
             if wfn.coeff.len() < 2 {
                 return Err(Error::InvalidInput(
                     "missing spin-channel coefficient buffers".to_string(),
@@ -576,8 +634,15 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             let nocc_target = range_i_nocc_target(&wfn, ispin);
             let range_i_iu = eigensolver_algorithm
                 .supports_index_range()
-                .then(|| range_i_initial_iu(nocc_target, temperature, overlap.nrows()))
-                .filter(|&iu| range_i_is_profitable(iu, overlap.nrows()));
+                .then(|| {
+                    range_i_initial_iu(
+                        nocc_target,
+                        temperature,
+                        overlap.nrows(),
+                        eigensolver_algorithm,
+                    )
+                })
+                .filter(|&iu| eigensolver_algorithm.index_range_is_profitable(iu, overlap.nrows()));
             let wfn_ref: &mut Wavefunction = &mut wfn;
             let Wavefunction {
                 coeff: coeff_channels,
@@ -590,15 +655,28 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             let emo = emo_channels
                 .get_mut(ispin)
                 .ok_or_else(|| Error::InvalidInput("missing MO energy buffer".to_string()))?;
-            if unrestricted_solver {
-                fock.mapv_inplace(|value| 2.0 * value);
-            }
             crate::scf::debug::debug_print_fock_array_if_requested(iter + 1, ispin, fock);
             if let Some(iu) = range_i_iu {
                 let mut iu = iu;
-                let fock_before_range_i = (temperature > 0.0).then(|| fock.clone());
+                let fock_backup_available = if temperature > 0.0 {
+                    if range_i_fock_backups.len() <= ispin {
+                        range_i_fock_backups.resize_with(ispin + 1, || Array2::zeros((0, 0)));
+                    }
+                    if range_i_fock_backups[ispin].dim() != fock.dim() {
+                        range_i_fock_backups[ispin] = Array2::zeros(fock.dim());
+                    }
+                    range_i_fock_backups[ispin].assign(fock);
+                    true
+                } else {
+                    false
+                };
                 loop {
-                    eigensolver.solve_values_up_to_prepared_in_place(fock, overlap, emo, iu)?;
+                    if use_standard_fock {
+                        eigensolver.solve_standard_values_up_to_prepared_in_place(fock, emo, iu)?;
+                    } else {
+                        eigensolver.solve_values_up_to_prepared_in_place(fock, overlap, emo, iu)?;
+                    }
+                    scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
                     if !range_i_boundary_active(nocc_target, temperature, emo, iu, overlap.nrows())
                     {
                         break;
@@ -623,17 +701,27 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                             next_iu
                         );
                     }
-                    if let Some(original) = fock_before_range_i.as_ref() {
-                        fock.assign(original);
+                    if fock_backup_available {
+                        fock.assign(&range_i_fock_backups[ispin]);
                     }
                     if next_iu <= iu || next_iu >= fock.ncols() {
-                        eigensolver.solve_values_into_prepared_in_place(fock, overlap, emo)?;
+                        if use_standard_fock {
+                            eigensolver.solve_standard_values_into_prepared_in_place(fock, emo)?;
+                        } else {
+                            eigensolver.solve_values_into_prepared_in_place(fock, overlap, emo)?;
+                        }
+                        scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
                         break;
                     }
                     iu = next_iu;
                 }
             } else {
-                eigensolver.solve_values_into_prepared_in_place(fock, overlap, emo)?;
+                if use_standard_fock {
+                    eigensolver.solve_standard_values_into_prepared_in_place(fock, emo)?;
+                } else {
+                    eigensolver.solve_values_into_prepared_in_place(fock, overlap, emo)?;
+                }
+                scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
             }
             debug_print_coeff_array_if_requested(iter + 1, ispin, fock);
             if let (Some(stats), Some(started)) = (timing.as_mut(), solver_started) {
@@ -780,6 +868,13 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 scf_info.finalize(energy, &wfn, Some(final_dipole));
             }
 
+            drop(eigensolver);
+            drop(mixer);
+            drop(range_i_fock_backups);
+            let crate::scf::runtime::ScfScratch {
+                scc_potential: final_potential,
+                ..
+            } = scratch;
             let mut wfn_final = wfn.into_inner();
             if build_xmat {
                 wfn_final.update_energy_weighted_density();
@@ -790,10 +885,6 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 stats.emit(iter + 1, wfn_final.nspin.max(1));
             }
 
-            let crate::scf::runtime::ScfScratch {
-                scc_potential: final_potential,
-                ..
-            } = scratch;
             return Ok(ScfResult {
                 status,
                 iterations: iter + 1,
@@ -817,6 +908,13 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         scf_info.finalize(energy_prev, &wfn, Some(final_dipole));
     }
 
+    drop(eigensolver);
+    drop(mixer);
+    drop(range_i_fock_backups);
+    let crate::scf::runtime::ScfScratch {
+        scc_potential: final_potential,
+        ..
+    } = scratch;
     let mut wfn_final = wfn.into_inner();
     if build_xmat {
         wfn_final.update_energy_weighted_density();
@@ -827,10 +925,6 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         stats.emit(max_iter, wfn_final.nspin.max(1));
     }
 
-    let crate::scf::runtime::ScfScratch {
-        scc_potential: final_potential,
-        ..
-    } = scratch;
     Ok(ScfResult {
         status: ConvergenceStatus::MaxIterationsReached,
         iterations: max_iter,
@@ -891,6 +985,65 @@ mod tests {
             diff <= tol,
             "{label}: got {actual:.16e}, expected {expected:.16e}, diff {diff:.3e}, tol {tol:.3e}"
         );
+    }
+
+    #[test]
+    fn test_unrestricted_eigenvalue_scaling_matches_doubled_matrix_solve() {
+        let overlap = Array2::from_shape_vec(
+            (3, 3),
+            vec![1.0, 0.08, 0.02, 0.08, 1.0, -0.04, 0.02, -0.04, 1.0],
+        )
+        .unwrap();
+        let hamiltonian = Array2::from_shape_vec(
+            (3, 3),
+            vec![-0.7, 0.04, -0.02, 0.04, -0.2, 0.03, -0.02, 0.03, 0.4],
+        )
+        .unwrap();
+
+        let mut doubled_solver =
+            GeneralizedEigenSolver::with_algorithm(3, ScfEigensolver::Sygvd).unwrap();
+        doubled_solver.prepare_overlap(&overlap).unwrap();
+        let mut doubled_hamiltonian = hamiltonian.mapv(|value| 2.0 * value);
+        let mut doubled_eigenvalues = Array1::zeros(3);
+        let mut doubled_vectors = Array2::zeros((3, 3));
+        doubled_solver
+            .solve_into_prepared_in_place(
+                &mut doubled_hamiltonian,
+                &overlap,
+                &mut doubled_eigenvalues,
+                &mut doubled_vectors,
+            )
+            .unwrap();
+
+        let mut scaled_solver =
+            GeneralizedEigenSolver::with_algorithm(3, ScfEigensolver::Sygvd).unwrap();
+        scaled_solver.prepare_overlap(&overlap).unwrap();
+        let mut scaled_hamiltonian = hamiltonian.clone();
+        let mut scaled_eigenvalues = Array1::zeros(3);
+        let mut scaled_vectors = Array2::zeros((3, 3));
+        scaled_solver
+            .solve_into_prepared_in_place(
+                &mut scaled_hamiltonian,
+                &overlap,
+                &mut scaled_eigenvalues,
+                &mut scaled_vectors,
+            )
+            .unwrap();
+        scale_unrestricted_solver_eigenvalues(&mut scaled_eigenvalues, true);
+
+        for i in 0..3 {
+            assert_close(
+                "scaled unrestricted eigenvalue",
+                scaled_eigenvalues[i],
+                doubled_eigenvalues[i],
+                1.0e-11,
+            );
+        }
+        let scaled_projector = scaled_vectors.dot(&scaled_vectors.t());
+        let doubled_projector = doubled_vectors.dot(&doubled_vectors.t());
+        for (actual, expected) in scaled_projector.iter().zip(doubled_projector.iter()) {
+            assert!((actual - expected).abs() < 1.0e-11);
+        }
     }
 
     #[test]

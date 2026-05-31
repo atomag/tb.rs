@@ -302,6 +302,117 @@ impl HlrMatrix {
         }
     }
 
+    /// Apply this HLR matrix to a row-major batch of right hand sides.
+    ///
+    /// `x` and `y` are laid out as `[nrhs, ncols]` and `[nrhs, nrows]`.
+    /// The operation is `y[r, :] += alpha * A * x[r, :]` for every row
+    /// `r`, but each HLR block is visited only once for the whole batch.
+    pub fn matmat_row_major_with_workspace(
+        &self,
+        nrhs: usize,
+        x: &[f64],
+        y: &mut [f64],
+        alpha: f64,
+        workspace: &mut HlrWorkspace,
+    ) {
+        assert!(x.len() >= nrhs * self.ncols);
+        assert!(y.len() >= nrhs * self.nrows);
+        if nrhs == 0 {
+            return;
+        }
+
+        let x_len = nrhs * self.ncols;
+        let y_len = nrhs * self.nrows;
+        workspace.x_perm.resize(x_len, 0.0);
+        workspace.y_perm.resize(y_len, 0.0);
+        workspace.y_perm[..y_len].fill(0.0);
+        workspace.tmp.resize(nrhs * self.max_rank.max(1), 0.0);
+
+        for rhs in 0..nrhs {
+            let x_base = rhs * self.ncols;
+            for (pidx, &oidx) in self.perm.iter().enumerate() {
+                workspace.x_perm[x_base + pidx] = x[x_base + oidx];
+            }
+        }
+
+        for block in &self.blocks {
+            match block {
+                HlrBlock::Dense {
+                    row_start,
+                    row_end,
+                    col_start,
+                    col_end,
+                    values,
+                } => {
+                    let ncol = col_end - col_start;
+                    for (li, pi) in (*row_start..*row_end).enumerate() {
+                        let row = &values[li * ncol..(li + 1) * ncol];
+                        for rhs in 0..nrhs {
+                            let x_base = rhs * self.ncols;
+                            let mut acc = 0.0;
+                            for (lj, &aij) in row.iter().enumerate() {
+                                acc += aij * workspace.x_perm[x_base + col_start + lj];
+                            }
+                            workspace.y_perm[rhs * self.nrows + pi] += acc;
+                        }
+                    }
+                }
+                HlrBlock::LowRank {
+                    row_start,
+                    row_end,
+                    col_start,
+                    col_end,
+                    rank,
+                    u,
+                    v,
+                    ..
+                } => {
+                    let r = *rank;
+                    if r == 0 {
+                        continue;
+                    }
+                    let tmp_len = nrhs * r;
+                    workspace.tmp[..tmp_len].fill(0.0);
+                    for (lj, pj) in (*col_start..*col_end).enumerate() {
+                        for rhs in 0..nrhs {
+                            let xj = workspace.x_perm[rhs * self.ncols + pj];
+                            let tmp_base = rhs * r;
+                            for s in 0..r {
+                                workspace.tmp[tmp_base + s] += v[lj * r + s] * xj;
+                            }
+                        }
+                    }
+                    for (li, pi) in (*row_start..*row_end).enumerate() {
+                        for rhs in 0..nrhs {
+                            let tmp_base = rhs * r;
+                            let mut acc = 0.0;
+                            for s in 0..r {
+                                acc += u[li * r + s] * workspace.tmp[tmp_base + s];
+                            }
+                            workspace.y_perm[rhs * self.nrows + pi] += acc;
+                        }
+                    }
+                }
+            }
+        }
+
+        if alpha == 1.0 {
+            for rhs in 0..nrhs {
+                let y_base = rhs * self.nrows;
+                for (pidx, &oidx) in self.perm.iter().enumerate() {
+                    y[y_base + oidx] += workspace.y_perm[y_base + pidx];
+                }
+            }
+        } else {
+            for rhs in 0..nrhs {
+                let y_base = rhs * self.nrows;
+                for (pidx, &oidx) in self.perm.iter().enumerate() {
+                    y[y_base + oidx] += alpha * workspace.y_perm[y_base + pidx];
+                }
+            }
+        }
+    }
+
     pub fn transpose_matvec_into(&self, x: &[f64], y: &mut [f64], alpha: f64) {
         let mut workspace = HlrWorkspace::new();
         self.transpose_matvec_with_workspace(x, y, alpha, &mut workspace);
@@ -794,6 +905,59 @@ mod tests {
             .map(|(a, b)| (a - b).abs())
             .fold(0.0_f64, f64::max);
         assert!(max_t_diff < 1.0e-10, "max_t_diff={:e}", max_t_diff);
+    }
+
+    #[test]
+    fn test_hlr_batched_matvec_matches_repeated_matvecs() {
+        let n = 80;
+        let nrhs = 4;
+        let coords: Vec<[f64; 3]> = (0..n)
+            .map(|i| [i as f64, ((i * 13) % 17) as f64, ((i * 5) % 7) as f64])
+            .collect();
+        let entry = |i: usize, j: usize| {
+            let ai = 1.0 + 0.02 * i as f64;
+            let bi = -0.3 + 0.01 * i as f64;
+            let cj = 0.4 - 0.015 * j as f64;
+            let dj = 0.2 + 0.02 * j as f64;
+            ai * cj + bi * dj
+        };
+        let options = HlrOptions {
+            leaf_size: 10,
+            eta: 1.0,
+            max_rank: 4,
+            rel_tol: 1.0e-13,
+            abs_tol: 1.0e-13,
+            min_compress_entries: 1,
+            min_compression_ratio: 1.0,
+        };
+        let hlr = HlrMatrix::from_kernel(&coords, options, entry);
+        assert!(hlr.stats().low_rank_blocks > 0);
+
+        let x: Vec<f64> = (0..nrhs * n)
+            .map(|idx| ((idx as f64) * 0.071).cos())
+            .collect();
+        let mut expected = vec![0.125; nrhs * n];
+        let mut repeated_workspace = HlrWorkspace::new();
+        for rhs in 0..nrhs {
+            let start = rhs * n;
+            hlr.matvec_with_workspace(
+                &x[start..start + n],
+                &mut expected[start..start + n],
+                -0.75,
+                &mut repeated_workspace,
+            );
+        }
+
+        let mut actual = vec![0.125; nrhs * n];
+        let mut batch_workspace = HlrWorkspace::new();
+        hlr.matmat_row_major_with_workspace(nrhs, &x, &mut actual, -0.75, &mut batch_workspace);
+
+        let max_diff = expected
+            .iter()
+            .zip(&actual)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(max_diff < 1.0e-10, "max_diff={:e}", max_diff);
     }
 
     #[test]

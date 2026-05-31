@@ -14,7 +14,6 @@ use super::dcopy::dcopy;
 use super::dlamch::dlamch_eps;
 use super::dlamrg::dlamrg;
 use super::dlapy2::dlapy2;
-use super::drot::drot;
 use super::dscal::dscal;
 use super::idamax::idamax;
 use super::support::xerbla;
@@ -312,16 +311,11 @@ fn rotate_q_columns(
     c: Real,
     s: Real,
 ) {
-    let mut left = vec![0.0; qsiz];
-    let mut right = vec![0.0; qsiz];
     for row in 0..qsiz {
-        left[row] = q[[row, col_a]];
-        right[row] = q[[row, col_b]];
-    }
-    drot(qsiz, &mut left, 1, &mut right, 1, c, s);
-    for row in 0..qsiz {
-        q[[row, col_a]] = left[row];
-        q[[row, col_b]] = right[row];
+        let left = q[[row, col_a]];
+        let right = q[[row, col_b]];
+        q[[row, col_a]] = c * left + s * right;
+        q[[row, col_b]] = c * right - s * left;
     }
 }
 

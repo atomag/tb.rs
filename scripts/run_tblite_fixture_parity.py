@@ -78,7 +78,21 @@ CLI_CASES = [
         "spin_polarized": False,
         "etemp": 200.0,
         "max_iterations": None,
-        "notes": "tblite CLI MOL input; upstream CEH guess is not used",
+        "guess": "sad",
+        "notes": "tblite CLI MOL input; normalized to SAD guess",
+    },
+    {
+        "label": "cli/02b-gfn2xtb-ceh-guess",
+        "input": CLI_DIR / "02-trp-xao.mol",
+        "input_format": "sdf",
+        "input_unit": "angstrom",
+        "charge": 0,
+        "unpaired": 0,
+        "spin_polarized": False,
+        "etemp": 200.0,
+        "max_iterations": None,
+        "guess": "ceh",
+        "notes": "tblite CLI MOL input with CEH initial guess",
     },
     {
         "label": "cli/03b-gfn2xtb",
@@ -120,11 +134,6 @@ CLI_CASES = [
 
 
 UNSUPPORTED_CLI_CASES = [
-    {
-        "label": "cli/02b-gfn2xtb-ceh-guess",
-        "reason": "Rust parity fixture path does not currently expose tblite's CEH initial guess; the runner uses a SAD-normalized comparison for cli/02b-gfn2xtb",
-        "input": str(CLI_DIR / "02-trp-xao.mol"),
-    },
     {
         "label": "cli/04a-gfn1xtb-gen",
         "reason": "Rust mctc reader does not currently support DFTB+ GEN input",
@@ -346,13 +355,14 @@ def select_cases(args: argparse.Namespace) -> tuple[list[dict[str, object]], lis
 
 
 def rust_args_for(case: dict[str, object], accuracy: float) -> list[str]:
+    guess = str(case.get("guess", "sad"))
     args = [
         str(RUST_BIN),
         str(case["input"]),
         "--method",
         "gfn2",
         "--guess",
-        "sad",
+        guess,
         "--input-format",
         str(case["input_format"]),
         "--input-unit",
@@ -380,6 +390,7 @@ def fortran_args_for(
     grad_path: Path,
     accuracy: float,
 ) -> list[str]:
+    guess = str(case.get("guess", "sad"))
     args = [
         str(FORTRAN_BIN),
         "run",
@@ -387,7 +398,7 @@ def fortran_args_for(
         "--method",
         "gfn2",
         "--guess",
-        "sad",
+        guess,
         "--json",
         str(json_path),
         "--grad",
@@ -644,7 +655,7 @@ def write_markdown(
         f"- Per-atom fail tolerance: `{args.fail_tol_per_atom:.1e}`",
         f"- Time tool: `{('/usr/bin/time ' + ' '.join(time_flags)) if time_flags else 'wait4 ru_maxrss fallback'}`",
         "- Threads: `OMP_NUM_THREADS=1` on both sides",
-        "- Scope: GFN2, SAD guess, gradients/virials enabled",
+        "- Scope: GFN2, case-specific initial guess, gradients/virials enabled",
         "",
         "| Fixture | Status | dE (Ha) | max|dF| | max|dV| | Rust iter | Rust time s | Fortran time s | Time R/F | Rust RSS MiB | Fortran RSS MiB | RSS R/F |",
         "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",

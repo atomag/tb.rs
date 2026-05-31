@@ -90,6 +90,7 @@ enum InputUnit {
 enum Guess {
     Sad,
     Eeq,
+    Ceh,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -178,6 +179,7 @@ fn map_guess(guess: Guess) -> FixtureGuess {
     match guess {
         Guess::Sad => FixtureGuess::Sad,
         Guess::Eeq => FixtureGuess::Eeq,
+        Guess::Ceh => FixtureGuess::Ceh,
     }
 }
 
@@ -216,5 +218,19 @@ mod tests {
             .expect("default parity_properties invocation should parse");
 
         assert!(matches!(cli.solver, Solver::Sygvd));
+    }
+
+    #[test]
+    fn parity_properties_accepts_ceh_guess() {
+        let parsed = Cli::try_parse_from([
+            "parity_properties",
+            "tests/parity_systems/BF3.xyz",
+            "--guess",
+            "ceh",
+        ]);
+
+        if let Err(err) = parsed {
+            panic!("parity_properties should accept the Fortran CEH guess option: {err}");
+        }
     }
 }

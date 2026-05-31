@@ -7,6 +7,23 @@
 use mctc::env::{Real, Result};
 use mctc::io::{Lattice, PeriodicBoundary, Structure};
 use ndarray::{Array2, ArrayView2};
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+thread_local! {
+    static LATTICE_TRANSLATIONS_FOR_CUTOFF_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_lattice_translations_for_cutoff_call_count() {
+    LATTICE_TRANSLATIONS_FOR_CUTOFF_CALLS.with(|calls| calls.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn lattice_translations_for_cutoff_call_count() -> usize {
+    LATTICE_TRANSLATIONS_FOR_CUTOFF_CALLS.with(Cell::get)
+}
 
 /// Cutoff type enumeration
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -314,6 +331,9 @@ pub fn lattice_translations_for_cutoff(
     structure: &Structure,
     cutoff: Real,
 ) -> Result<Vec<[Real; 3]>> {
+    #[cfg(test)]
+    LATTICE_TRANSLATIONS_FOR_CUTOFF_CALLS.with(|calls| calls.set(calls.get() + 1));
+
     let points = lattice_points_for_structure_cutoff(structure, cutoff)?;
     let mut out = Vec::with_capacity(points.ncols());
     for i in 0..points.ncols() {

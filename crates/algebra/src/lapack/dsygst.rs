@@ -370,17 +370,22 @@ fn symm_left_upper_accumulate(
     col_count: usize,
     b: &Array2<Real>,
     alpha: Real,
+    work: &mut Vec<Real>,
 ) {
+    work.resize(col_count, 0.0);
     for row_off in 0..row_count {
         let row = row_start + row_off;
+        work[..col_count].fill(0.0);
+        for p_off in 0..row_count {
+            let p = a11_start + p_off;
+            let ap = sym_upper(a, row, p);
+            for col_off in 0..col_count {
+                work[col_off] += ap * b[[p, col_start + col_off]];
+            }
+        }
         for col_off in 0..col_count {
             let col = col_start + col_off;
-            let mut sum = 0.0;
-            for p_off in 0..row_count {
-                let p = a11_start + p_off;
-                sum += sym_upper(a, row, p) * b[[p, col]];
-            }
-            a[[row, col]] += alpha * sum;
+            a[[row, col]] += alpha * work[col_off];
         }
     }
 }
@@ -393,17 +398,24 @@ fn syr2k_upper_transpose_in_place(
     k_count: usize,
     b: &Array2<Real>,
     alpha: Real,
+    work: &mut Vec<Real>,
 ) {
+    work.resize(c_count, 0.0);
     for i_off in 0..c_count {
         let i = c_start + i_off;
+        work[i_off..c_count].fill(0.0);
+        for p_off in 0..k_count {
+            let p = a12_start + p_off;
+            let api = a[[p, i]];
+            let bpi = b[[p, i]];
+            for j_off in i_off..c_count {
+                let j = c_start + j_off;
+                work[j_off] += api * b[[p, j]] + bpi * a[[p, j]];
+            }
+        }
         for j_off in i_off..c_count {
             let j = c_start + j_off;
-            let mut sum = 0.0;
-            for p_off in 0..k_count {
-                let p = a12_start + p_off;
-                sum += a[[p, i]] * b[[p, j]] + b[[p, i]] * a[[p, j]];
-            }
-            a[[i, j]] += alpha * sum;
+            a[[i, j]] += alpha * work[j_off];
         }
     }
 }
@@ -722,10 +734,11 @@ fn apply_itype1_upper_trailing_update(
     kb: usize,
     trailing: usize,
     b: &Array2<Real>,
+    work: &mut Vec<Real>,
 ) {
-    symm_left_upper_accumulate(a, k, k, kb, k + kb, trailing, b, -0.5);
-    syr2k_upper_transpose_in_place(a, k + kb, trailing, k, kb, b, -1.0);
-    symm_left_upper_accumulate(a, k, k, kb, k + kb, trailing, b, -0.5);
+    symm_left_upper_accumulate(a, k, k, kb, k + kb, trailing, b, -0.5, work);
+    syr2k_upper_transpose_in_place(a, k + kb, trailing, k, kb, b, -1.0, work);
+    symm_left_upper_accumulate(a, k, k, kb, k + kb, trailing, b, -0.5, work);
 }
 
 fn apply_itype1_lower_trailing_update(
@@ -806,7 +819,7 @@ fn dsygst_itype1_upper_blocked_checked(
             b,
             &mut scratch.trsm,
         )?;
-        apply_itype1_upper_trailing_update(a, k, kb, trailing, b);
+        apply_itype1_upper_trailing_update(a, k, kb, trailing, b, &mut scratch.unblocked_work);
         trsm_right_upper_nonunit_in_place(a, k, kb, k + kb, trailing, b)?;
     }
 

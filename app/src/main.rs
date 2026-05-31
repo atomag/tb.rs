@@ -272,6 +272,8 @@ enum Guess {
     Sad,
     /// EEQ charge-initialized SCC guess
     Eeq,
+    /// CEH charge-initialized SCC guess
+    Ceh,
 }
 
 /// Generalized eigensolver backend
@@ -618,6 +620,7 @@ fn map_initial_guess(guess: Guess) -> InitialGuess {
     match guess {
         Guess::Sad => InitialGuess::Sad,
         Guess::Eeq => InitialGuess::Eeq,
+        Guess::Ceh => InitialGuess::Ceh,
     }
 }
 
@@ -1004,6 +1007,21 @@ mod tests {
 
         if let Err(err) = parsed {
             panic!("tb run should accept an explicit sygvd solver option: {err}");
+        }
+    }
+
+    #[test]
+    fn test_run_accepts_ceh_guess_option() {
+        let parsed = Cli::try_parse_from([
+            "tb",
+            "run",
+            "tests/parity_systems/BF3.xyz",
+            "--guess",
+            "ceh",
+        ]);
+
+        if let Err(err) = parsed {
+            panic!("tb run should accept the Fortran CEH guess option: {err}");
         }
     }
 

@@ -22,21 +22,21 @@
         "max_virial_per_atom": 5.551115123125783e-17
       },
       "fortran": {
-        "elapsed_s_median": 0.007093833992257714,
+        "elapsed_s_median": 0.006946707842871547,
         "energy": -0.8989438125591576,
-        "max_rss_mib_median": 8.0
+        "max_rss_mib_median": 8.046875
       },
       "label": "validation/01_h3+",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.279296875,
-        "time_ratio_rust_over_fortran": 1.1387177965185196
+        "rss_ratio_rust_over_fortran": 0.829126213592233,
+        "time_ratio_rust_over_fortran": 46.85187547491053
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.008077875012531877,
+        "elapsed_s_median": 0.32546629081480205,
         "energy": -0.8989438125591582,
         "iterations": 4,
-        "max_rss_mib_median": 10.234375
+        "max_rss_mib_median": 6.671875
       },
       "source": "validation",
       "status": "pass"
@@ -55,29 +55,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": 5.684341886080802e-14,
-        "energy_ha_per_atom_abs": 2.105311809659556e-15,
-        "max_force": 1.0820337681405334e-15,
-        "max_force_per_atom": 4.007532474594568e-17,
-        "max_virial": 1.5506151050670436e-14,
-        "max_virial_per_atom": 5.743018907655717e-16
+        "energy_ha": 4.973799150320701e-14,
+        "energy_ha_per_atom_abs": 1.8421478334521115e-15,
+        "max_force": 1.0664212568567422e-15,
+        "max_force_per_atom": 3.949708358728675e-17,
+        "max_virial": 1.4471822178119265e-14,
+        "max_virial_per_atom": 5.359934140044172e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.014748499961569905,
+        "elapsed_s_median": 0.013775792205706239,
         "energy": -31.09497380049683,
-        "max_rss_mib_median": 9.890625
+        "max_rss_mib_median": 9.953125
       },
       "label": "validation/02_heada",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.496050552922591,
-        "time_ratio_rust_over_fortran": 1.0507057025234698
+        "rss_ratio_rust_over_fortran": 0.9167974882260597,
+        "time_ratio_rust_over_fortran": 0.7799158805485739
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.015496333013288677,
-        "energy": -31.094973800496774,
+        "elapsed_s_median": 0.010743959108367562,
+        "energy": -31.09497380049678,
         "iterations": 12,
-        "max_rss_mib_median": 14.796875
+        "max_rss_mib_median": 9.125
       },
       "source": "validation",
       "status": "pass"
@@ -96,29 +96,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": 1.4210854715202004e-14,
-        "energy_ha_per_atom_abs": 1.578983857244667e-15,
-        "max_force": 6.696032617270475e-16,
-        "max_force_per_atom": 7.440036241411639e-17,
-        "max_virial": 3.1346453210900904e-15,
-        "max_virial_per_atom": 3.482939245655656e-16
+        "energy_ha": 1.0658141036401503e-14,
+        "energy_ha_per_atom_abs": 1.1842378929335002e-15,
+        "max_force": 9.827208491408612e-16,
+        "max_force_per_atom": 1.0919120546009569e-16,
+        "max_virial": 2.624636619152909e-15,
+        "max_virial_per_atom": 2.916262910169899e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.009648500010371208,
+        "elapsed_s_median": 0.00827437499538064,
         "energy": -11.881873615334674,
-        "max_rss_mib_median": 8.734375
+        "max_rss_mib_median": 8.71875
       },
       "label": "validation/03_etlicl-",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.3220035778175314,
-        "time_ratio_rust_over_fortran": 0.9740201084015653
+        "rss_ratio_rust_over_fortran": 0.8655913978494624,
+        "time_ratio_rust_over_fortran": 0.8002517293377797
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.009397833026014268,
-        "energy": -11.88187361533466,
+        "elapsed_s_median": 0.0066215828992426395,
+        "energy": -11.881873615334664,
         "iterations": 17,
-        "max_rss_mib_median": 11.546875
+        "max_rss_mib_median": 7.546875
       },
       "source": "validation",
       "status": "pass"
@@ -137,29 +137,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": -1.5987211554602254e-14,
-        "energy_ha_per_atom_abs": 5.329070518200751e-15,
-        "max_force": 4.787836793695988e-16,
-        "max_force_per_atom": 1.5959455978986625e-16,
-        "max_virial": 1.887379141862766e-15,
-        "max_virial_per_atom": 6.291263806209221e-16
+        "energy_ha": -1.2434497875801753e-14,
+        "energy_ha_per_atom_abs": 4.144832625267251e-15,
+        "max_force": 1.6445178552260131e-15,
+        "max_force_per_atom": 5.48172618408671e-16,
+        "max_virial": 7.632783294297951e-15,
+        "max_virial_per_atom": 2.5442610980993172e-15
       },
       "fortran": {
-        "elapsed_s_median": 0.008437874959781766,
+        "elapsed_s_median": 0.007063790922984481,
         "energy": -10.667437234833526,
-        "max_rss_mib_median": 8.375
+        "max_rss_mib_median": 8.328125
       },
       "label": "validation/04_nebeo",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.287313432835821,
-        "time_ratio_rust_over_fortran": 1.0620713122982621
+        "rss_ratio_rust_over_fortran": 0.8442776735459663,
+        "time_ratio_rust_over_fortran": 0.8349506873239442
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.008961624931544065,
-        "energy": -10.667437234833542,
+        "elapsed_s_median": 0.005897917086258531,
+        "energy": -10.667437234833539,
         "iterations": 17,
-        "max_rss_mib_median": 10.78125
+        "max_rss_mib_median": 7.03125
       },
       "source": "validation",
       "status": "pass"
@@ -178,29 +178,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": 3.197442310920451e-14,
-        "energy_ha_per_atom_abs": 1.7763568394002505e-15,
-        "max_force": 9.922618282587337e-16,
-        "max_force_per_atom": 5.5125657125485205e-17,
-        "max_virial": 3.2335245592207684e-15,
-        "max_virial_per_atom": 1.796402532900427e-16
+        "energy_ha": 4.263256414560601e-14,
+        "energy_ha_per_atom_abs": 2.3684757858670005e-15,
+        "max_force": 1.1084883011491797e-15,
+        "max_force_per_atom": 6.158268339717665e-17,
+        "max_virial": 2.5413698923060224e-15,
+        "max_virial_per_atom": 1.4118721623922346e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.01282737497240305,
+        "elapsed_s_median": 0.011397666996344924,
         "energy": -27.181975842612836,
-        "max_rss_mib_median": 9.15625
+        "max_rss_mib_median": 9.125
       },
       "label": "validation/05_b3o3me3",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.418088737201365,
-        "time_ratio_rust_over_fortran": 1.0703995973655966
+        "rss_ratio_rust_over_fortran": 0.910958904109589,
+        "time_ratio_rust_over_fortran": 0.7747894407339736
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.013730417005717754,
-        "energy": -27.181975842612804,
+        "elapsed_s_median": 0.008830792037770152,
+        "energy": -27.181975842612793,
         "iterations": 14,
-        "max_rss_mib_median": 12.984375
+        "max_rss_mib_median": 8.3125
       },
       "source": "validation",
       "status": "pass"
@@ -219,29 +219,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": 3.907985046680551e-14,
-        "energy_ha_per_atom_abs": 2.6053233644537005e-15,
-        "max_force": 9.4316915388859e-15,
-        "max_force_per_atom": 6.287794359257266e-16,
-        "max_virial": 2.914335439641036e-15,
-        "max_virial_per_atom": 1.942890293094024e-16
+        "energy_ha": 2.842170943040401e-14,
+        "energy_ha_per_atom_abs": 1.8947806286936005e-15,
+        "max_force": 7.91033905045424e-15,
+        "max_force_per_atom": 5.273559366969494e-16,
+        "max_virial": 3.802513859341161e-15,
+        "max_virial_per_atom": 2.535009239560774e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.010472374968230724,
+        "elapsed_s_median": 0.009362082928419113,
         "energy": -18.998673433736663,
-        "max_rss_mib_median": 8.921875
+        "max_rss_mib_median": 8.953125
       },
       "label": "validation/06_bic221",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.3992994746059544,
-        "time_ratio_rust_over_fortran": 1.0687084929540127
+        "rss_ratio_rust_over_fortran": 0.8900523560209425,
+        "time_ratio_rust_over_fortran": 0.786764010998303
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.011191916069947183,
-        "energy": -18.998673433736624,
+        "elapsed_s_median": 0.007365749916061759,
+        "energy": -18.998673433736634,
         "iterations": 12,
-        "max_rss_mib_median": 12.484375
+        "max_rss_mib_median": 7.96875
       },
       "source": "validation",
       "status": "pass"
@@ -260,29 +260,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": 7.105427357601002e-15,
-        "energy_ha_per_atom_abs": 3.9474596431116675e-16,
-        "max_force": 1.5570062600334111e-12,
-        "max_force_per_atom": 8.650034777963395e-14,
-        "max_virial": 4.912736883966318e-15,
-        "max_virial_per_atom": 2.7292982688701767e-16
+        "energy_ha": -7.815970093361102e-14,
+        "energy_ha_per_atom_abs": 4.342205607422835e-15,
+        "max_force": 1.4328260800056114e-12,
+        "max_force_per_atom": 7.960144888920063e-14,
+        "max_virial": 8.493206138382448e-15,
+        "max_virial_per_atom": 4.718447854656915e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.014245250029489398,
+        "elapsed_s_median": 0.013404708122834563,
         "energy": -34.13950554945961,
         "max_rss_mib_median": 9.40625
       },
       "label": "validation/07_bipyrrol",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.4252491694352158,
-        "time_ratio_rust_over_fortran": 1.1379612170286255
+        "rss_ratio_rust_over_fortran": 0.9019933554817275,
+        "time_ratio_rust_over_fortran": 0.7843699339668885
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.01621054206043482,
-        "energy": -34.1395055494596,
+        "elapsed_s_median": 0.01051425002515316,
+        "energy": -34.139505549459685,
         "iterations": 16,
-        "max_rss_mib_median": 13.40625
+        "max_rss_mib_median": 8.484375
       },
       "source": "validation",
       "status": "pass"
@@ -301,29 +301,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": -3.552713678800501e-15,
-        "energy_ha_per_atom_abs": 7.105427357601002e-16,
-        "max_force": 1.0408340855860843e-15,
-        "max_force_per_atom": 2.0816681711721685e-16,
-        "max_virial": 3.1225022567582528e-15,
-        "max_virial_per_atom": 6.245004513516506e-16
+        "energy_ha": -5.329070518200751e-15,
+        "energy_ha_per_atom_abs": 1.0658141036401502e-15,
+        "max_force": 1.6306400674181987e-15,
+        "max_force_per_atom": 3.2612801348363973e-16,
+        "max_virial": 7.28583859910259e-16,
+        "max_virial_per_atom": 1.457167719820518e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.0071189579321071506,
+        "elapsed_s_median": 0.006672374904155731,
         "energy": -9.3174301022243,
-        "max_rss_mib_median": 8.34375
+        "max_rss_mib_median": 8.359375
       },
       "label": "validation/08_ketene",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.3220973782771535,
-        "time_ratio_rust_over_fortran": 1.0971292505355112
+        "rss_ratio_rust_over_fortran": 0.8579439252336448,
+        "time_ratio_rust_over_fortran": 0.8888139466652374
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.007810416980646551,
-        "energy": -9.317430102224304,
+        "elapsed_s_median": 0.0059304998721927404,
+        "energy": -9.317430102224305,
         "iterations": 13,
-        "max_rss_mib_median": 11.03125
+        "max_rss_mib_median": 7.171875
       },
       "source": "validation",
       "status": "pass"
@@ -342,29 +342,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": -3.552713678800501e-15,
+        "energy_ha": 3.552713678800501e-15,
         "energy_ha_per_atom_abs": 8.881784197001252e-16,
-        "max_force": 3.9029196541306987e-13,
-        "max_force_per_atom": 9.757299135326747e-14,
-        "max_virial": 6.730727086790012e-16,
-        "max_virial_per_atom": 1.682681771697503e-16
+        "max_force": 3.064909437355823e-14,
+        "max_force_per_atom": 7.662273593389557e-15,
+        "max_virial": 1.9845236565174673e-15,
+        "max_virial_per_atom": 4.961309141293668e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.007510000024922192,
+        "elapsed_s_median": 0.006501208059489727,
         "energy": -13.637606260172914,
         "max_rss_mib_median": 8.3125
       },
       "label": "validation/09_fccf",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.2932330827067668,
-        "time_ratio_rust_over_fortran": 1.0768697653118273
+        "rss_ratio_rust_over_fortran": 0.8533834586466166,
+        "time_ratio_rust_over_fortran": 0.8289228720261054
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.00808729196432978,
-        "energy": -13.637606260172918,
+        "elapsed_s_median": 0.005389000056311488,
+        "energy": -13.63760626017291,
         "iterations": 10,
-        "max_rss_mib_median": 10.75
+        "max_rss_mib_median": 7.09375
       },
       "source": "validation",
       "status": "pass"
@@ -383,29 +383,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": 5.329070518200751e-15,
-        "energy_ha_per_atom_abs": 1.7763568394002505e-15,
-        "max_force": 7.634518017773928e-15,
-        "max_force_per_atom": 2.544839339257976e-15,
-        "max_virial": 3.9745984281580604e-14,
-        "max_virial_per_atom": 1.3248661427193534e-14
+        "energy_ha": 3.552713678800501e-15,
+        "energy_ha_per_atom_abs": 1.1842378929335002e-15,
+        "max_force": 2.8536201179818477e-15,
+        "max_force_per_atom": 9.512067059939493e-16,
+        "max_virial": 1.4106771306643395e-14,
+        "max_virial_per_atom": 4.702257102214465e-15
       },
       "fortran": {
-        "elapsed_s_median": 0.008585999952629209,
+        "elapsed_s_median": 0.007324999896809459,
         "energy": -10.7576660868408,
         "max_rss_mib_median": 8.453125
       },
       "label": "validation/10_nenacl",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.2957486136783734,
-        "time_ratio_rust_over_fortran": 1.0116759849995887
+        "rss_ratio_rust_over_fortran": 0.8484288354898336,
+        "time_ratio_rust_over_fortran": 0.7636404033167162
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.008686249959282577,
-        "energy": -10.757666086840795,
+        "elapsed_s_median": 0.00559366587549448,
+        "energy": -10.757666086840796,
         "iterations": 17,
-        "max_rss_mib_median": 10.953125
+        "max_rss_mib_median": 7.171875
       },
       "source": "validation",
       "status": "pass"
@@ -424,29 +424,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": -1.2647660696529783e-12,
-        "energy_ha_per_atom_abs": 2.941316441053438e-14,
-        "max_force": 1.0651202142497596e-15,
-        "max_force_per_atom": 2.4770237540692084e-17,
-        "max_virial": 1.9970136655445003e-14,
-        "max_virial_per_atom": 4.644217826847675e-16
+        "energy_ha": -1.1866063687193673e-12,
+        "energy_ha_per_atom_abs": 2.759549694696203e-14,
+        "max_force": 9.679756995950584e-16,
+        "max_force_per_atom": 2.2511062781280427e-17,
+        "max_virial": 1.8346435481930712e-14,
+        "max_virial_per_atom": 4.2666129027745843e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.030289624934084713,
+        "elapsed_s_median": 0.02758733299560845,
         "energy": -62.24795743466729,
-        "max_rss_mib_median": 11.6875
+        "max_rss_mib_median": 11.625
       },
       "label": "validation/11_crown6+",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.4919786096256684,
-        "time_ratio_rust_over_fortran": 1.4849845493355083
+        "rss_ratio_rust_over_fortran": 0.9395161290322581,
+        "time_ratio_rust_over_fortran": 0.8507467585410625
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.044979625032283366,
-        "energy": -62.24795743466856,
+        "elapsed_s_median": 0.023469834122806787,
+        "energy": -62.24795743466848,
         "iterations": 14,
-        "max_rss_mib_median": 17.4375
+        "max_rss_mib_median": 10.921875
       },
       "source": "validation",
       "status": "pass"
@@ -465,29 +465,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": 0.0,
-        "energy_ha_per_atom_abs": 0.0,
-        "max_force": 1.742204470966957e-15,
-        "max_force_per_atom": 1.935782745518841e-16,
-        "max_virial": 8.61116733474887e-15,
-        "max_virial_per_atom": 9.567963705276522e-16
+        "energy_ha": 7.105427357601002e-15,
+        "energy_ha_per_atom_abs": 7.894919286223335e-16,
+        "max_force": 3.0121846857078527e-16,
+        "max_force_per_atom": 3.3468718730087254e-17,
+        "max_virial": 1.6792123247455493e-15,
+        "max_virial_per_atom": 1.8657914719394992e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.009771166020072997,
+        "elapsed_s_median": 0.008543000090867281,
         "energy": -20.339397362376054,
         "max_rss_mib_median": 8.78125
       },
       "label": "validation/12_mgcl2h2o2",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.3202846975088969,
-        "time_ratio_rust_over_fortran": 1.0847307213765935
+        "rss_ratio_rust_over_fortran": 0.8665480427046264,
+        "time_ratio_rust_over_fortran": 0.8318554233732094
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.01059908396564424,
-        "energy": -20.339397362376054,
+        "elapsed_s_median": 0.007106540957465768,
+        "energy": -20.339397362376047,
         "iterations": 19,
-        "max_rss_mib_median": 11.59375
+        "max_rss_mib_median": 7.609375
       },
       "source": "validation",
       "status": "pass"
@@ -506,29 +506,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": -1.7763568394002505e-15,
-        "energy_ha_per_atom_abs": 1.4802973661668753e-16,
-        "max_force": 9.181479361519695e-14,
-        "max_force_per_atom": 7.651232801266413e-15,
-        "max_virial": 5.958324111876578e-13,
-        "max_virial_per_atom": 4.965270093230482e-14
+        "energy_ha": 2.842170943040401e-14,
+        "energy_ha_per_atom_abs": 2.3684757858670005e-15,
+        "max_force": 3.7698143218189983e-14,
+        "max_force_per_atom": 3.141511934849165e-15,
+        "max_virial": 3.062793074715131e-13,
+        "max_virial_per_atom": 2.552327562262609e-14
       },
       "fortran": {
-        "elapsed_s_median": 0.013236875063739717,
+        "elapsed_s_median": 0.011458291905000806,
         "energy": -15.180209196838137,
-        "max_rss_mib_median": 9.171875
+        "max_rss_mib_median": 9.109375
       },
       "label": "validation/13_al3n3h6",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.3781942078364566,
-        "time_ratio_rust_over_fortran": 1.0615704171460587
+        "rss_ratio_rust_over_fortran": 0.8765008576329331,
+        "time_ratio_rust_over_fortran": 0.7463590557362814
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.014051874983124435,
-        "energy": -15.180209196838138,
+        "elapsed_s_median": 0.008551999926567078,
+        "energy": -15.180209196838108,
         "iterations": 17,
-        "max_rss_mib_median": 12.640625
+        "max_rss_mib_median": 7.984375
       },
       "source": "validation",
       "status": "pass"
@@ -547,29 +547,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": 1.7763568394002505e-14,
-        "energy_ha_per_atom_abs": 2.960594732333751e-15,
-        "max_force": 1.017145569075153e-15,
-        "max_force_per_atom": 1.695242615125255e-16,
-        "max_virial": 4.350686477749832e-15,
-        "max_virial_per_atom": 7.251144129583054e-16
+        "energy_ha": 2.4868995751603507e-14,
+        "energy_ha_per_atom_abs": 4.144832625267251e-15,
+        "max_force": 1.0390993621101074e-15,
+        "max_force_per_atom": 1.7318322701835123e-16,
+        "max_virial": 6.855627177060342e-15,
+        "max_virial_per_atom": 1.1426045295100569e-15
       },
       "fortran": {
-        "elapsed_s_median": 0.00980025005992502,
+        "elapsed_s_median": 0.00794808310456574,
         "energy": -25.933587098239048,
-        "max_rss_mib_median": 8.703125
+        "max_rss_mib_median": 8.75
       },
       "label": "validation/14_sif5-",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.333931777378815,
-        "time_ratio_rust_over_fortran": 0.9899747464785471
+        "rss_ratio_rust_over_fortran": 0.8607142857142858,
+        "time_ratio_rust_over_fortran": 0.8362656710477799
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.009702000068500638,
-        "energy": -25.93358709823903,
+        "elapsed_s_median": 0.0066467090509831905,
+        "energy": -25.933587098239023,
         "iterations": 15,
-        "max_rss_mib_median": 11.609375
+        "max_rss_mib_median": 7.53125
       },
       "source": "validation",
       "status": "pass"
@@ -590,27 +590,27 @@
       "deltas": {
         "energy_ha": -4.440892098500626e-15,
         "energy_ha_per_atom_abs": 6.344131569286609e-16,
-        "max_force": 4.76022419079692e-16,
-        "max_force_per_atom": 6.800320272567029e-17,
-        "max_virial": 1.1657341758564144e-15,
-        "max_virial_per_atom": 1.6653345369377348e-16
+        "max_force": 4.51461784622964e-16,
+        "max_force_per_atom": 6.449454066042344e-17,
+        "max_virial": 1.609823385706477e-15,
+        "max_virial_per_atom": 2.299747693866396e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.008492082939483225,
+        "elapsed_s_median": 0.007008374901488423,
         "energy": -7.124044140956317,
         "max_rss_mib_median": 8.46875
       },
       "label": "validation/15_ylid",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.3228782287822878,
-        "time_ratio_rust_over_fortran": 1.0361759409853013
+        "rss_ratio_rust_over_fortran": 0.8468634686346863,
+        "time_ratio_rust_over_fortran": 0.8572719189869777
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.008799292030744255,
+        "elapsed_s_median": 0.006008083000779152,
         "energy": -7.124044140956322,
         "iterations": 14,
-        "max_rss_mib_median": 11.203125
+        "max_rss_mib_median": 7.171875
       },
       "source": "validation",
       "status": "pass"
@@ -631,27 +631,27 @@
       "deltas": {
         "energy_ha": -2.1316282072803006e-14,
         "energy_ha_per_atom_abs": 3.552713678800501e-15,
-        "max_force": 1.0720591081536668e-15,
-        "max_force_per_atom": 1.7867651802561113e-16,
-        "max_virial": 2.4728483150049385e-15,
-        "max_virial_per_atom": 4.1214138583415644e-16
+        "max_force": 1.1162945567910754e-15,
+        "max_force_per_atom": 1.8604909279851256e-16,
+        "max_virial": 2.1185310450366757e-15,
+        "max_virial_per_atom": 3.530885075061126e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.009904208010993898,
+        "elapsed_s_median": 0.008161165984347463,
         "energy": -21.161650431774834,
-        "max_rss_mib_median": 8.765625
+        "max_rss_mib_median": 8.734375
       },
       "label": "validation/16_fshsf2",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.3262032085561497,
-        "time_ratio_rust_over_fortran": 1.0778205506552403
+        "rss_ratio_rust_over_fortran": 0.853309481216458,
+        "time_ratio_rust_over_fortran": 0.8493986110498132
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.010674958932213485,
+        "elapsed_s_median": 0.006932083051651716,
         "energy": -21.161650431774856,
         "iterations": 16,
-        "max_rss_mib_median": 11.625
+        "max_rss_mib_median": 7.453125
       },
       "source": "validation",
       "status": "pass"
@@ -670,29 +670,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": -7.105427357601002e-15,
-        "energy_ha_per_atom_abs": 5.921189464667501e-16,
-        "max_force": 2.885539029939821e-14,
-        "max_force_per_atom": 2.4046158582831842e-15,
-        "max_virial": 5.551115123125783e-15,
-        "max_virial_per_atom": 4.625929269271486e-16
+        "energy_ha": -4.263256414560601e-14,
+        "energy_ha_per_atom_abs": 3.552713678800501e-15,
+        "max_force": 2.4544602461595844e-14,
+        "max_force_per_atom": 2.04538353846632e-15,
+        "max_virial": 9.749701295217904e-15,
+        "max_virial_per_atom": 8.124751079348254e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.017374415998347104,
+        "elapsed_s_median": 0.01546979183331132,
         "energy": -40.15477926464834,
-        "max_rss_mib_median": 10.203125
+        "max_rss_mib_median": 10.03125
       },
       "label": "validation/17_c6cl6",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.349157733537519,
-        "time_ratio_rust_over_fortran": 1.1763057248038105
+        "rss_ratio_rust_over_fortran": 0.8862928348909658,
+        "time_ratio_rust_over_fortran": 0.751494207375578
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.02043762500397861,
-        "energy": -40.15477926464835,
+        "elapsed_s_median": 0.01162545895203948,
+        "energy": -40.15477926464838,
         "iterations": 10,
-        "max_rss_mib_median": 13.765625
+        "max_rss_mib_median": 8.890625
       },
       "source": "validation",
       "status": "pass"
@@ -711,29 +711,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": -3.197442310920451e-14,
-        "energy_ha_per_atom_abs": 2.4595710084003467e-15,
-        "max_force": 5.663004787326287e-15,
-        "max_force_per_atom": 4.356157528712528e-16,
-        "max_virial": 3.094746681142624e-15,
-        "max_virial_per_atom": 2.3805743701097106e-16
+        "energy_ha": -2.4868995751603507e-14,
+        "energy_ha_per_atom_abs": 1.9129996732002696e-15,
+        "max_force": 9.290745256462785e-15,
+        "max_force_per_atom": 7.146727120355988e-16,
+        "max_virial": 1.790234627208065e-15,
+        "max_virial_per_atom": 1.3771035593908192e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.010571790975518525,
+        "elapsed_s_median": 0.008899125037714839,
         "energy": -21.811998178246714,
-        "max_rss_mib_median": 9.0625
+        "max_rss_mib_median": 9.0
       },
       "label": "validation/18_nebz",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.3741379310344828,
-        "time_ratio_rust_over_fortran": 1.003559095538136
+        "rss_ratio_rust_over_fortran": 0.8715277777777778,
+        "time_ratio_rust_over_fortran": 0.8090963893547631
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.010609416989609599,
-        "energy": -21.811998178246746,
+        "elapsed_s_median": 0.007200249936431646,
+        "energy": -21.81199817824674,
         "iterations": 10,
-        "max_rss_mib_median": 12.453125
+        "max_rss_mib_median": 7.84375
       },
       "source": "validation",
       "status": "pass"
@@ -752,29 +752,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": 2.4868995751603507e-14,
-        "energy_ha_per_atom_abs": 1.3088945132422897e-15,
-        "max_force": 2.36876490644633e-15,
-        "max_force_per_atom": 1.2467183718138579e-16,
-        "max_virial": 1.2290607974265991e-14,
-        "max_virial_per_atom": 6.468741039087363e-16
+        "energy_ha": 4.263256414560601e-14,
+        "energy_ha_per_atom_abs": 2.243819165558211e-15,
+        "max_force": 1.7780915628762273e-15,
+        "max_force_per_atom": 9.358376646716985e-17,
+        "max_virial": 1.0769163338864018e-14,
+        "max_virial_per_atom": 5.667980704665273e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.015045416075736284,
+        "elapsed_s_median": 0.014127125032246113,
         "energy": -25.324216192059357,
         "max_rss_mib_median": 9.453125
       },
       "label": "validation/19_knapht+",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.4181818181818182,
-        "time_ratio_rust_over_fortran": 1.1636185291855083
+        "rss_ratio_rust_over_fortran": 0.9223140495867769,
+        "time_ratio_rust_over_fortran": 0.7862386721238904
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.017507124925032258,
-        "energy": -25.324216192059332,
+        "elapsed_s_median": 0.011107292026281357,
+        "energy": -25.324216192059314,
         "iterations": 19,
-        "max_rss_mib_median": 13.40625
+        "max_rss_mib_median": 8.71875
       },
       "source": "validation",
       "status": "pass"
@@ -795,27 +795,27 @@
       "deltas": {
         "energy_ha": -9.592326932761353e-14,
         "energy_ha_per_atom_abs": 4.567774729886359e-15,
-        "max_force": 4.406652126531796e-12,
-        "max_force_per_atom": 2.0984057745389505e-13,
-        "max_virial": 4.605874015517486e-11,
-        "max_virial_per_atom": 2.1932733407226124e-12
+        "max_force": 6.371516161896018e-12,
+        "max_force_per_atom": 3.03405531518858e-13,
+        "max_virial": 3.31987215496099e-11,
+        "max_virial_per_atom": 1.5808915023623761e-12
       },
       "fortran": {
-        "elapsed_s_median": 0.018678708001971245,
+        "elapsed_s_median": 0.017488291952759027,
         "energy": -26.900824696815345,
-        "max_rss_mib_median": 10.03125
+        "max_rss_mib_median": 9.9375
       },
       "label": "validation/20_cacp2",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.398753894080997,
-        "time_ratio_rust_over_fortran": 1.1485537449684908
+        "rss_ratio_rust_over_fortran": 0.889937106918239,
+        "time_ratio_rust_over_fortran": 0.7929257491135662
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.02145350002683699,
+        "elapsed_s_median": 0.013866916997358203,
         "energy": -26.90082469681544,
         "iterations": 22,
-        "max_rss_mib_median": 14.03125
+        "max_rss_mib_median": 8.84375
       },
       "source": "validation",
       "status": "pass"
@@ -834,29 +834,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": -7.105427357601002e-15,
-        "energy_ha_per_atom_abs": 3.2297397080004555e-16,
-        "max_force": 1.0946105133413653e-15,
-        "max_force_per_atom": 4.9755023333698424e-17,
-        "max_virial": 3.795574965437254e-15,
-        "max_virial_per_atom": 1.7252613479260245e-16
+        "energy_ha": 0.0,
+        "energy_ha_per_atom_abs": 0.0,
+        "max_force": 1.160530005428484e-15,
+        "max_force_per_atom": 5.275136388311291e-17,
+        "max_virial": 1.3010426069826053e-15,
+        "max_virial_per_atom": 5.913830031739116e-17
       },
       "fortran": {
-        "elapsed_s_median": 0.014968000003136694,
+        "elapsed_s_median": 0.013319416902959347,
         "energy": -32.9624720076197,
-        "max_rss_mib_median": 9.421875
+        "max_rss_mib_median": 9.484375
       },
       "label": "cli/01b-gfn2xtb",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.451077943615257,
-        "time_ratio_rust_over_fortran": 1.117319749388798
+        "rss_ratio_rust_over_fortran": 0.9028006589785832,
+        "time_ratio_rust_over_fortran": 0.8195616369200261
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.01672404201235622,
-        "energy": -32.96247200761971,
+        "elapsed_s_median": 0.010916083119809628,
+        "energy": -32.9624720076197,
         "iterations": 16,
-        "max_rss_mib_median": 13.671875
+        "max_rss_mib_median": 8.5625
       },
       "source": "cli",
       "status": "pass"
@@ -865,39 +865,82 @@
       "case": {
         "charge": 0,
         "etemp": 200.0,
+        "guess": "sad",
         "input": "ref/tblite/test/cli/02-trp-xao.mol",
         "input_format": "sdf",
         "input_unit": "angstrom",
         "label": "cli/02b-gfn2xtb",
         "max_iterations": null,
-        "notes": "tblite CLI MOL input; upstream CEH guess is not used",
+        "notes": "tblite CLI MOL input; normalized to SAD guess",
         "spin_polarized": false,
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": 1.4921397450962104e-13,
-        "energy_ha_per_atom_abs": 4.144832625267251e-15,
-        "max_force": 1.0072238182390336e-15,
-        "max_force_per_atom": 2.797843939552871e-17,
-        "max_virial": 2.325917236589703e-14,
-        "max_virial_per_atom": 6.460881212749175e-16
+        "energy_ha": 1.1368683772161603e-13,
+        "energy_ha_per_atom_abs": 3.157967714489334e-15,
+        "max_force": 1.2524703496552547e-15,
+        "max_force_per_atom": 3.47908430459793e-17,
+        "max_virial": 2.2870594307278225e-14,
+        "max_virial_per_atom": 6.35294286313284e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.0312789169838652,
+        "elapsed_s_median": 0.028982375049963593,
         "energy": -55.591060488982144,
-        "max_rss_mib_median": 11.3125
+        "max_rss_mib_median": 11.234375
       },
       "label": "cli/02b-gfn2xtb",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.5055248618784531,
-        "time_ratio_rust_over_fortran": 1.4862860179862465
+        "rss_ratio_rust_over_fortran": 0.9388038942976356,
+        "time_ratio_rust_over_fortran": 0.8412584154290667
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.04648941697087139,
-        "energy": -55.591060488981995,
+        "elapsed_s_median": 0.024381666909903288,
+        "energy": -55.59106048898203,
         "iterations": 18,
-        "max_rss_mib_median": 17.03125
+        "max_rss_mib_median": 10.546875
+      },
+      "source": "cli",
+      "status": "pass"
+    },
+    {
+      "case": {
+        "charge": 0,
+        "etemp": 200.0,
+        "guess": "ceh",
+        "input": "ref/tblite/test/cli/02-trp-xao.mol",
+        "input_format": "sdf",
+        "input_unit": "angstrom",
+        "label": "cli/02b-gfn2xtb-ceh-guess",
+        "max_iterations": null,
+        "notes": "tblite CLI MOL input with CEH initial guess",
+        "spin_polarized": false,
+        "unpaired": 0
+      },
+      "deltas": {
+        "energy_ha": -7.105427357601002e-15,
+        "energy_ha_per_atom_abs": 1.9737298215558337e-16,
+        "max_force": 3.849308721597111e-09,
+        "max_force_per_atom": 1.0692524226658642e-10,
+        "max_virial": 1.1348546824496708e-08,
+        "max_virial_per_atom": 3.152374117915752e-10
+      },
+      "fortran": {
+        "elapsed_s_median": 0.03196791699156165,
+        "energy": -55.59106048898213,
+        "max_rss_mib_median": 11.515625
+      },
+      "label": "cli/02b-gfn2xtb-ceh-guess",
+      "performance": {
+        "rss_ratio_rust_over_fortran": 0.9470827679782904,
+        "time_ratio_rust_over_fortran": 0.9369028628294599
+      },
+      "rust": {
+        "converged": true,
+        "elapsed_s_median": 0.029950832948088646,
+        "energy": -55.59106048898214,
+        "iterations": 18,
+        "max_rss_mib_median": 10.90625
       },
       "source": "cli",
       "status": "pass"
@@ -918,27 +961,27 @@
       "deltas": {
         "energy_ha": 4.263256414560601e-14,
         "energy_ha_per_atom_abs": 1.853589745461131e-15,
-        "max_force": 1.1553258350005535e-15,
-        "max_force_per_atom": 5.0231558043502325e-17,
-        "max_virial": 1.6028844918025698e-15,
-        "max_virial_per_atom": 6.969063007837259e-17
+        "max_force": 1.5439038936193583e-15,
+        "max_force_per_atom": 6.712625624431993e-17,
+        "max_virial": 4.003741782554471e-15,
+        "max_virial_per_atom": 1.7407572967628133e-16
       },
       "fortran": {
-        "elapsed_s_median": 0.017279791994951665,
+        "elapsed_s_median": 0.014625875046476722,
         "energy": -37.034455693786505,
-        "max_rss_mib_median": 9.671875
+        "max_rss_mib_median": 9.703125
       },
       "label": "cli/03b-gfn2xtb",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.420032310177706,
-        "time_ratio_rust_over_fortran": 1.1040738287371084
+        "rss_ratio_rust_over_fortran": 0.9178743961352657,
+        "time_ratio_rust_over_fortran": 0.8223410918475069
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.01907816610764712,
+        "elapsed_s_median": 0.012027458054944873,
         "energy": -37.03445569378646,
         "iterations": 17,
-        "max_rss_mib_median": 13.734375
+        "max_rss_mib_median": 8.90625
       },
       "source": "cli",
       "status": "pass"
@@ -957,29 +1000,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": 4.263256414560601e-14,
-        "energy_ha_per_atom_abs": 1.853589745461131e-15,
-        "max_force": 7.945033519973776e-16,
-        "max_force_per_atom": 3.454362399988599e-17,
-        "max_virial": 3.309852392163748e-15,
-        "max_virial_per_atom": 1.4390662574624991e-16
+        "energy_ha": 4.973799150320701e-14,
+        "energy_ha_per_atom_abs": 2.162521369704653e-15,
+        "max_force": 6.96491475604688e-16,
+        "max_force_per_atom": 3.0282238069769044e-17,
+        "max_virial": 2.2447321779139884e-15,
+        "max_virial_per_atom": 9.759705121365167e-17
       },
       "fortran": {
-        "elapsed_s_median": 0.021832999889738858,
+        "elapsed_s_median": 0.020323167089372873,
         "energy": -37.034455693786505,
-        "max_rss_mib_median": 9.9375
+        "max_rss_mib_median": 9.90625
       },
       "label": "cli/04b-gfn2xtb-spin",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.5676100628930818,
-        "time_ratio_rust_over_fortran": 1.2234385149032807
+        "rss_ratio_rust_over_fortran": 0.917981072555205,
+        "time_ratio_rust_over_fortran": 0.7882240377178188
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.0267113329609856,
-        "energy": -37.03445569378646,
+        "elapsed_s_median": 0.016019208822399378,
+        "energy": -37.034455693786455,
         "iterations": 17,
-        "max_rss_mib_median": 15.578125
+        "max_rss_mib_median": 9.09375
       },
       "source": "cli",
       "status": "pass"
@@ -998,29 +1041,29 @@
         "unpaired": 0
       },
       "deltas": {
-        "energy_ha": -1.0658141036401503e-14,
-        "energy_ha_per_atom_abs": 6.661338147750939e-16,
-        "max_force": 7.788908407135864e-16,
-        "max_force_per_atom": 4.868067754459915e-17,
-        "max_virial": 2.0358714714063808e-14,
-        "max_virial_per_atom": 1.272419669628988e-15
+        "energy_ha": -1.7763568394002505e-14,
+        "energy_ha_per_atom_abs": 1.1102230246251565e-15,
+        "max_force": 7.775897981066038e-16,
+        "max_force_per_atom": 4.8599362381662736e-17,
+        "max_virial": 2.130240428499519e-14,
+        "max_virial_per_atom": 1.3314002678121994e-15
       },
       "fortran": {
-        "elapsed_s_median": 0.31293541693594307,
+        "elapsed_s_median": 0.3166365409269929,
         "energy": -17.73338186533869,
-        "max_rss_mib_median": 9.125
+        "max_rss_mib_median": 9.046875
       },
       "label": "cli/06a-ammonia-tmol",
       "performance": {
-        "rss_ratio_rust_over_fortran": 1.4332191780821917,
-        "time_ratio_rust_over_fortran": 0.5600842841268538
+        "rss_ratio_rust_over_fortran": 0.9343696027633851,
+        "time_ratio_rust_over_fortran": 0.35347231182356953
       },
       "rust": {
         "converged": true,
-        "elapsed_s_median": 0.17527020897250623,
-        "energy": -17.7333818653387,
+        "elapsed_s_median": 0.11192225012928247,
+        "energy": -17.733381865338707,
         "iterations": 11,
-        "max_rss_mib_median": 13.078125
+        "max_rss_mib_median": 8.453125
       },
       "source": "cli",
       "status": "pass"
@@ -1030,24 +1073,19 @@
     "accuracy": 0.001,
     "fail_tol_per_atom": 1e-08,
     "fortran_binary": "ref/tblite/build/app/tblite",
-    "repeats": 3,
+    "repeats": 1,
     "rust_binary": "target/release/parity_properties",
     "threads": "OMP_NUM_THREADS=1",
     "time_tool": "/usr/bin/time -l"
   },
   "unsupported": [
     {
-      "input": "/Users/boyu/code/tb.rs/ref/tblite/test/cli/02-trp-xao.mol",
-      "label": "cli/02b-gfn2xtb-ceh-guess",
-      "reason": "Rust parity fixture path does not currently expose tblite's CEH initial guess; the runner uses a SAD-normalized comparison for cli/02b-gfn2xtb"
-    },
-    {
-      "input": "/Users/boyu/code/tb.rs/ref/tblite/test/cli/04-val-xaj.gen",
+      "input": "/Users/boyu/code/ctb.rs/ref/tblite/test/cli/04-val-xaj.gen",
       "label": "cli/04a-gfn1xtb-gen",
       "reason": "Rust mctc reader does not currently support DFTB+ GEN input"
     },
     {
-      "input": "/Users/boyu/code/tb.rs/ref/tblite/test/cli/05-met-xbf.qchem",
+      "input": "/Users/boyu/code/ctb.rs/ref/tblite/test/cli/05-met-xbf.qchem",
       "label": "cli/05b-gfn2xtb-qchem",
       "reason": "Rust mctc reader does not currently support the qchem fixture format"
     }
