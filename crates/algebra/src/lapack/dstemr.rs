@@ -74,6 +74,74 @@ impl DstemrScratch {
     }
 }
 
+pub(crate) fn selected_eigenvectors_from_eigenvalues_into(
+    d: &[Real],
+    e: &[Real],
+    eigenvalues: &[Real],
+    vector_count: usize,
+    z: &mut Array2<Real>,
+    scratch: &mut DstemrScratch,
+) -> Result<()> {
+    let n = d.len();
+    if eigenvalues.len() < n {
+        return Err(Error::InvalidInput(format!(
+            "DSTEMR selected vectors: eigenvalue length {} is less than matrix order {}",
+            eigenvalues.len(),
+            n
+        )));
+    }
+    if n > 1 && e.len() < n - 1 {
+        return Err(Error::InvalidInput(format!(
+            "DSTEMR selected vectors: offdiagonal length {} is less than required {}",
+            e.len(),
+            n - 1
+        )));
+    }
+
+    let vector_count = vector_count.min(n);
+    ensure_matrix(z, n, n);
+    z.fill(ZERO);
+    if n == 0 || vector_count == 0 {
+        return Ok(());
+    }
+    if n == 1 {
+        z[[0, 0]] = ONE;
+        return Ok(());
+    }
+
+    let safmin = dlamch_sfmin();
+    let eps = dlamch_eps();
+    let tnorm = dlanst(NormType::Max, d, &e[..n - 1]).max(ONE);
+    scratch.isuppz.clear();
+    scratch.isuppz.reserve(2 * vector_count);
+    let mut vector_stats = VectorStats::default();
+
+    for col in 0..vector_count {
+        let cluster_start = cluster_start_column(eigenvalues, col, col, tnorm, eps);
+        write_block_vector(
+            d,
+            &e[..n - 1],
+            0,
+            n - 1,
+            eigenvalues[col],
+            Some(col),
+            col,
+            cluster_start,
+            safmin,
+            eps,
+            tnorm,
+            z,
+            &mut scratch.isuppz,
+            &mut scratch.vector_representation,
+            &mut scratch.vector_work,
+            &mut scratch.dlar1v_work,
+            &mut vector_stats,
+        )?;
+    }
+
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn dstemr(
     jobz: char,
