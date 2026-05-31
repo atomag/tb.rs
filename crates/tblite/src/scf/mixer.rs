@@ -2,6 +2,8 @@ use crate::error::{Error, Result};
 use crate::lapack;
 use ndarray::{s, Array1, Array2};
 
+const BROYDEN_HISTORY_GROWTH_CHUNK: usize = 8;
+
 /// Mixer trait for SCF convergence acceleration.
 ///
 /// This mirrors tblite's mixer phase ordering:
@@ -96,6 +98,7 @@ fn write_segment(source: &Array1<f64>, offset: usize, out: &mut [f64]) {
 pub struct BroydenMixer {
     ndim: usize,
     memory: usize,
+    history_capacity: usize,
     iter: usize,
     damp: f64,
     df: Vec<f64>,
@@ -117,19 +120,20 @@ impl BroydenMixer {
         Self {
             ndim: dim,
             memory,
+            history_capacity: 0,
             iter: 0,
             damp: damping,
-            df: vec![0.0; dim * memory],
-            u: vec![0.0; dim * memory],
-            a: vec![0.0; memory * memory],
+            df: Vec::new(),
+            u: Vec::new(),
+            a: Vec::new(),
             dq: Array1::zeros(dim),
             dqlast: Array1::zeros(dim),
             qlast_in: Array1::zeros(dim),
-            omega: vec![0.0; memory],
+            omega: Vec::new(),
             q_in: Array1::zeros(dim),
-            beta_workspace: vec![0.0; memory * memory],
-            c_workspace: vec![0.0; memory],
-            pivot_workspace: vec![0; memory],
+            beta_workspace: Vec::new(),
+            c_workspace: Vec::new(),
+            pivot_workspace: Vec::new(),
         }
     }
 
@@ -148,6 +152,55 @@ impl BroydenMixer {
         self.beta_workspace.fill(0.0);
         self.c_workspace.fill(0.0);
         self.pivot_workspace.fill(0);
+    }
+
+    fn ensure_history_capacity(&mut self, required: usize) {
+        let required = required.min(self.memory);
+        if required <= self.history_capacity {
+            return;
+        }
+        let new_capacity = required
+            .max(BROYDEN_HISTORY_GROWTH_CHUNK)
+            .div_ceil(BROYDEN_HISTORY_GROWTH_CHUNK)
+            .saturating_mul(BROYDEN_HISTORY_GROWTH_CHUNK)
+            .min(self.memory);
+        let old_capacity = self.history_capacity;
+
+        Self::resize_column_history(&mut self.df, self.ndim, old_capacity, new_capacity);
+        Self::resize_column_history(&mut self.u, self.ndim, old_capacity, new_capacity);
+        Self::resize_square_history(&mut self.a, old_capacity, new_capacity);
+        self.omega.resize(new_capacity, 0.0);
+        self.beta_workspace.resize(new_capacity * new_capacity, 0.0);
+        self.c_workspace.resize(new_capacity, 0.0);
+        self.pivot_workspace.resize(new_capacity, 0);
+        self.history_capacity = new_capacity;
+    }
+
+    fn resize_column_history(
+        values: &mut Vec<f64>,
+        ndim: usize,
+        old_capacity: usize,
+        new_capacity: usize,
+    ) {
+        let mut resized = vec![0.0; ndim * new_capacity];
+        for col in 0..old_capacity {
+            let old_start = col * ndim;
+            let new_start = col * ndim;
+            resized[new_start..new_start + ndim]
+                .copy_from_slice(&values[old_start..old_start + ndim]);
+        }
+        *values = resized;
+    }
+
+    fn resize_square_history(values: &mut Vec<f64>, old_capacity: usize, new_capacity: usize) {
+        let mut resized = vec![0.0; new_capacity * new_capacity];
+        for row in 0..old_capacity {
+            for col in 0..old_capacity {
+                resized[Self::square_index(new_capacity, row, col)] =
+                    values[Self::square_index(old_capacity, row, col)];
+            }
+        }
+        *values = resized;
     }
 
     #[inline]
@@ -267,6 +320,8 @@ impl BroydenMixer {
             1
         };
         let hist_len = self.memory.min(itn);
+        self.ensure_history_capacity(hist_len);
+        let history_capacity = self.history_capacity;
 
         let dq_norm = self.dq.dot(&self.dq).sqrt();
         let mut omega = if dq_norm > (WFAC / MAXW) {
@@ -307,8 +362,8 @@ impl BroydenMixer {
         for j in start..=itn {
             let i = (j - 1) % self.memory;
             let a_is = Self::dot_history_columns(&self.df, self.ndim, i, slot);
-            self.a[Self::square_index(self.memory, i, slot)] = a_is;
-            self.a[Self::square_index(self.memory, slot, i)] = a_is;
+            self.a[Self::square_index(history_capacity, i, slot)] = a_is;
+            self.a[Self::square_index(history_capacity, slot, i)] = a_is;
             self.c_workspace[i] =
                 self.omega[i] * Self::dot_history_column_slice(&self.df, self.ndim, i, dq);
         }
@@ -320,7 +375,7 @@ impl BroydenMixer {
                 let beta_idx = Self::beta_index(hist_len, row, i);
                 self.beta_workspace[beta_idx] = self.omega[row]
                     * self.omega[i]
-                    * self.a[Self::square_index(self.memory, row, i)];
+                    * self.a[Self::square_index(history_capacity, row, i)];
             }
             let diag_idx = Self::beta_index(hist_len, i, i);
             self.beta_workspace[diag_idx] += OMEGA0 * OMEGA0;
@@ -1005,6 +1060,47 @@ mod tests {
         assert!((mixed[0] - expected[0]).abs() < 1e-12);
         assert!((mixed[1] - expected[1]).abs() < 1e-12);
         assert!((mixer.get_error() - rms_norm(&(&q_out - &q_in))).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_broyden_history_storage_is_lazy() {
+        let mut mixer = BroydenMixer::new(8, 250, 0.4);
+        assert!(mixer.df.is_empty());
+        assert!(mixer.u.is_empty());
+        assert!(mixer.a.is_empty());
+        assert!(mixer.omega.is_empty());
+        assert!(mixer.beta_workspace.is_empty());
+
+        let q_in = Array1::zeros(8);
+        let q_out = Array1::from_elem(8, 0.1);
+        mixer.set(&q_in);
+        mixer.diff(&q_out);
+        mixer.next().unwrap();
+        assert!(mixer.df.is_empty());
+        assert!(mixer.u.is_empty());
+
+        mixer.set(&mixer.get());
+        mixer.diff(&Array1::from_elem(8, 0.2));
+        mixer.next().unwrap();
+        assert_eq!(mixer.df.len(), 8 * 8);
+        assert_eq!(mixer.u.len(), 8 * 8);
+        assert_eq!(mixer.a.len(), 8 * 8);
+        assert_eq!(mixer.omega.len(), 8);
+        assert_eq!(mixer.beta_workspace.len(), 8 * 8);
+        assert!(mixer.df.len() < 8 * 250);
+    }
+
+    #[test]
+    fn test_broyden_history_capacity_grows_in_fixed_chunks() {
+        let mut mixer = BroydenMixer::new(8, 250, 0.4);
+
+        mixer.ensure_history_capacity(70);
+
+        assert_eq!(mixer.history_capacity, 72);
+        assert_eq!(mixer.df.len(), 8 * 72);
+        assert_eq!(mixer.u.len(), 8 * 72);
+        assert_eq!(mixer.a.len(), 72 * 72);
+        assert_eq!(mixer.beta_workspace.len(), 72 * 72);
     }
 
     #[test]

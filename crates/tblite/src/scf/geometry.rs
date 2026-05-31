@@ -179,8 +179,8 @@ pub(crate) fn compute_wavefunction_dipole(
                     let col = block.span.col_start + col_offset;
                     let density_value = density[[row, col]];
                     for (ic, total_component) in total.iter_mut().enumerate() {
-                        *total_component +=
-                            density_value * block.dipole_value(ic, row_offset, col_offset);
+                        *total_component += density_value
+                            * integrals.dipole_value(block, ic, row_offset, col_offset);
                     }
                 }
             }

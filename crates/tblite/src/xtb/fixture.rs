@@ -38,6 +38,7 @@ pub enum FixtureMethod {
 pub enum FixtureGuess {
     Sad,
     Eeq,
+    Ceh,
 }
 
 /// Dispersion setup used for fixture generation.
@@ -456,6 +457,7 @@ fn map_initial_guess(guess: FixtureGuess) -> InitialGuess {
     match guess {
         FixtureGuess::Sad => InitialGuess::Sad,
         FixtureGuess::Eeq => InitialGuess::Eeq,
+        FixtureGuess::Ceh => InitialGuess::Ceh,
     }
 }
 
@@ -1040,6 +1042,23 @@ mod tests {
         let fixture =
             generate_singlepoint_fixture_from_file(&parity_system_path("BF3.xyz"), &request)
                 .expect("eeq-guess fixture generation should succeed");
+
+        assert!(fixture.result.converged);
+        assert!(fixture.result.energy.is_finite());
+        assert_eq!(fixture.structure.natoms, 4);
+        assert_eq!(fixture.result.gradient.as_ref().unwrap().rows, 4);
+        assert_eq!(fixture.result.stress.as_ref().unwrap().rows, 3);
+    }
+
+    #[test]
+    fn test_generate_singlepoint_fixture_ceh_guess_runs_tblite_runtime() {
+        let request = SinglepointFixtureRequest {
+            guess: FixtureGuess::Ceh,
+            ..SinglepointFixtureRequest::default()
+        };
+        let fixture =
+            generate_singlepoint_fixture_from_file(&parity_system_path("BF3.xyz"), &request)
+                .expect("ceh-guess fixture generation should succeed");
 
         assert!(fixture.result.converged);
         assert!(fixture.result.energy.is_finite());

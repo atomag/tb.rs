@@ -112,16 +112,17 @@ pub(crate) struct SparseMultipoleFockDescriptor {
 pub struct SparseMultipoleBlock {
     pub span: AoShellBlockSpan,
     pub reverse_block: Option<usize>,
-    values: Vec<Real>,
+    value_start: usize,
 }
 
 impl SparseMultipoleBlock {
-    fn zeroed(span: AoShellBlockSpan) -> Self {
-        let block_len = span.nrows * span.ncols;
+    fn zeroed(span: AoShellBlockSpan, values: &mut Vec<Real>) -> Self {
+        let value_start = values.len();
+        values.resize(value_start + Self::value_len_for_span(span), 0.0);
         Self {
             span,
             reverse_block: None,
-            values: vec![0.0; 9 * block_len],
+            value_start,
         }
     }
 
@@ -129,26 +130,29 @@ impl SparseMultipoleBlock {
         span: AoShellBlockSpan,
         dipole: [Vec<Real>; 3],
         quadrupole: [Vec<Real>; 6],
+        values: &mut Vec<Real>,
     ) -> Self {
         let block_len = span.nrows * span.ncols;
-        let mut block = Self::zeroed(span);
+        let block = Self::zeroed(span, values);
         for component in 0..3 {
             let start = component * block_len;
-            block.values[start..start + block_len].copy_from_slice(&dipole[component]);
+            let dst_start = block.value_start + start;
+            values[dst_start..dst_start + block_len].copy_from_slice(&dipole[component]);
         }
         for component in 0..6 {
             let start = (3 + component) * block_len;
-            block.values[start..start + block_len].copy_from_slice(&quadrupole[component]);
+            let dst_start = block.value_start + start;
+            values[dst_start..dst_start + block_len].copy_from_slice(&quadrupole[component]);
         }
         block
     }
 
-    fn block_len(&self) -> usize {
-        self.span.nrows * self.span.ncols
+    fn value_len_for_span(span: AoShellBlockSpan) -> usize {
+        9 * span.nrows * span.ncols
     }
 
-    pub(crate) fn values(&self) -> &[Real] {
-        &self.values
+    fn block_len(&self) -> usize {
+        self.span.nrows * self.span.ncols
     }
 
     #[inline]
@@ -157,32 +161,42 @@ impl SparseMultipoleBlock {
     }
 
     #[inline]
-    fn add_dipole_value(
-        &mut self,
-        component: usize,
-        row_offset: usize,
-        col_offset: usize,
-        value: Real,
-    ) {
-        let idx = self.component_index(component, row_offset, col_offset);
-        self.values[idx] += value;
+    fn value_index(&self, component: usize, row_offset: usize, col_offset: usize) -> usize {
+        self.value_start + self.component_index(component, row_offset, col_offset)
     }
 
     #[inline]
-    fn add_quadrupole_value(
-        &mut self,
+    #[cfg(test)]
+    fn add_dipole_value(
+        &self,
+        storage: &mut [Real],
         component: usize,
         row_offset: usize,
         col_offset: usize,
         value: Real,
     ) {
-        let idx = self.component_index(3 + component, row_offset, col_offset);
-        self.values[idx] += value;
+        let idx = self.value_index(component, row_offset, col_offset);
+        storage[idx] += value;
+    }
+
+    #[inline]
+    #[cfg(test)]
+    fn add_quadrupole_value(
+        &self,
+        storage: &mut [Real],
+        component: usize,
+        row_offset: usize,
+        col_offset: usize,
+        value: Real,
+    ) {
+        let idx = self.value_index(3 + component, row_offset, col_offset);
+        storage[idx] += value;
     }
 
     #[inline]
     fn add_multipole_values(
-        &mut self,
+        &self,
+        storage: &mut [Real],
         row_offset: usize,
         col_offset: usize,
         dipole_values: [Real; 3],
@@ -191,29 +205,33 @@ impl SparseMultipoleBlock {
         let block_len = self.block_len();
         let value_idx = row_offset * self.span.ncols + col_offset;
         for component in 0..3 {
-            self.values[component * block_len + value_idx] += dipole_values[component];
+            storage[self.value_start + component * block_len + value_idx] +=
+                dipole_values[component];
         }
         for component in 0..6 {
-            self.values[(3 + component) * block_len + value_idx] += quadrupole_values[component];
+            storage[self.value_start + (3 + component) * block_len + value_idx] +=
+                quadrupole_values[component];
         }
     }
 
     pub(crate) fn dipole_value(
         &self,
+        storage: &[Real],
         component: usize,
         row_offset: usize,
         col_offset: usize,
     ) -> Real {
-        self.values[self.component_index(component, row_offset, col_offset)]
+        storage[self.value_index(component, row_offset, col_offset)]
     }
 
     pub(crate) fn quadrupole_value(
         &self,
+        storage: &[Real],
         component: usize,
         row_offset: usize,
         col_offset: usize,
     ) -> Real {
-        self.values[self.component_index(3 + component, row_offset, col_offset)]
+        storage[self.value_index(3 + component, row_offset, col_offset)]
     }
 
     pub(crate) fn reverse<'a>(
@@ -234,6 +252,8 @@ pub struct HamiltonianIntegrals {
     pub overlap_shells: ShellColumnIndex<AoShellBlockSpan>,
     /// Sparse dipole/quadrupole shell blocks.
     pub multipole_blocks: Vec<SparseMultipoleBlock>,
+    /// Packed dipole/quadrupole values for all sparse multipole blocks.
+    multipole_values: Vec<Real>,
     /// Multipole block indices keyed by AO-column shell.
     pub multipole_shells: ShellColumnIndex<usize>,
     /// Multipole traversal refs keyed by AO-column shell for sparse Fock assembly.
@@ -244,8 +264,6 @@ pub struct HamiltonianIntegrals {
 pub(crate) struct SparseIntegralKernelCache {
     overlap_columns: Vec<Option<SparseShellColumnDescriptor>>,
     multipole_columns: Vec<Option<SparseShellColumnDescriptor>>,
-    multipole_block_ids_by_shell: Vec<Vec<usize>>,
-    multipole_fock_refs_by_shell: Vec<Vec<SparseMultipoleFockDescriptor>>,
 }
 
 impl SparseIntegralKernelCache {
@@ -262,7 +280,6 @@ impl SparseIntegralKernelCache {
         }
 
         let mut multipole_columns = vec![None; integrals.multipole_shells.len()];
-        let mut multipole_block_ids_by_shell = vec![Vec::new(); integrals.multipole_shells.len()];
         for col_shell in 0..integrals.multipole_shells.len() {
             let block_ids = integrals.multipole_block_ids(col_shell);
             if let Some(first) = block_ids.first() {
@@ -273,56 +290,11 @@ impl SparseIntegralKernelCache {
                     ncols: block.span.ncols,
                 });
             }
-            multipole_block_ids_by_shell[col_shell].extend_from_slice(block_ids);
-        }
-
-        let mut multipole_fock_refs_by_shell =
-            vec![Vec::new(); integrals.multipole_fock_shells.len()];
-        for entry_col_shell in 0..integrals.multipole_fock_shells.len() {
-            let refs = integrals.multipole_fock_refs(entry_col_shell);
-            let mut descriptors = Vec::with_capacity(refs.len());
-            for fock_ref in refs {
-                let block = &integrals.multipole_blocks[fock_ref.block_idx];
-                let (col_shell, row_shell, col_start, row_start, col_len, row_len) =
-                    if fock_ref.transposed {
-                        (
-                            block.span.row_shell,
-                            block.span.col_shell,
-                            block.span.row_start,
-                            block.span.col_start,
-                            block.span.nrows,
-                            block.span.ncols,
-                        )
-                    } else {
-                        (
-                            block.span.col_shell,
-                            block.span.row_shell,
-                            block.span.col_start,
-                            block.span.row_start,
-                            block.span.ncols,
-                            block.span.nrows,
-                        )
-                    };
-                descriptors.push(SparseMultipoleFockDescriptor {
-                    block_idx: fock_ref.block_idx,
-                    reverse_idx: block.reverse_block,
-                    transposed: fock_ref.transposed,
-                    col_shell,
-                    row_shell,
-                    col_start,
-                    row_start,
-                    col_len,
-                    row_len,
-                });
-            }
-            multipole_fock_refs_by_shell[entry_col_shell] = descriptors;
         }
 
         Self {
             overlap_columns,
             multipole_columns,
-            multipole_block_ids_by_shell,
-            multipole_fock_refs_by_shell,
         }
     }
 
@@ -332,20 +304,6 @@ impl SparseIntegralKernelCache {
 
     pub(crate) fn multipole_column(&self, col_shell: usize) -> Option<SparseShellColumnDescriptor> {
         self.multipole_columns.get(col_shell).copied().flatten()
-    }
-
-    pub(crate) fn multipole_block_ids(&self, col_shell: usize) -> &[usize] {
-        self.multipole_block_ids_by_shell
-            .get(col_shell)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-    }
-
-    pub(crate) fn multipole_fock_refs(&self, col_shell: usize) -> &[SparseMultipoleFockDescriptor] {
-        self.multipole_fock_refs_by_shell
-            .get(col_shell)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
     }
 }
 
@@ -430,6 +388,7 @@ impl HamiltonianIntegrals {
     ) -> Self {
         let mut overlap_shells = vec![Vec::new(); basis.nsh];
         let mut multipole_blocks = Vec::new();
+        let mut multipole_values = Vec::new();
 
         for col_shell in 0..basis.nsh {
             let col_start = basis.iao_sh[col_shell];
@@ -448,7 +407,12 @@ impl HamiltonianIntegrals {
                 if dense_overlap_block_nonzero(&overlap, span) {
                     overlap_shells[col_shell].push(span);
                 }
-                if let Some(block) = sparse_multipole_block_from_dense(span, &dipole, &quadrupole) {
+                if let Some(block) = sparse_multipole_block_from_dense(
+                    span,
+                    &dipole,
+                    &quadrupole,
+                    &mut multipole_values,
+                ) {
                     multipole_blocks.push(block);
                 }
             }
@@ -463,9 +427,32 @@ impl HamiltonianIntegrals {
             overlap,
             overlap_shells: ShellColumnIndex::from_columns(overlap_shells),
             multipole_blocks,
+            multipole_values,
             multipole_shells,
             multipole_fock_shells,
         }
+    }
+
+    #[inline]
+    pub(crate) fn dipole_value(
+        &self,
+        block: &SparseMultipoleBlock,
+        component: usize,
+        row_offset: usize,
+        col_offset: usize,
+    ) -> Real {
+        block.dipole_value(&self.multipole_values, component, row_offset, col_offset)
+    }
+
+    #[inline]
+    pub(crate) fn quadrupole_value(
+        &self,
+        block: &SparseMultipoleBlock,
+        component: usize,
+        row_offset: usize,
+        col_offset: usize,
+    ) -> Real {
+        block.quadrupole_value(&self.multipole_values, component, row_offset, col_offset)
     }
 
     pub(crate) fn overlap_blocks(&self, col_shell: usize) -> &[AoShellBlockSpan] {
@@ -480,6 +467,45 @@ impl HamiltonianIntegrals {
         self.multipole_fock_shells.column(col_shell)
     }
 
+    pub(crate) fn multipole_fock_descriptor(
+        &self,
+        fock_ref: MultipoleFockRef,
+    ) -> Option<SparseMultipoleFockDescriptor> {
+        let block = self.multipole_blocks.get(fock_ref.block_idx)?;
+        let (col_shell, row_shell, col_start, row_start, col_len, row_len) = if fock_ref.transposed
+        {
+            (
+                block.span.row_shell,
+                block.span.col_shell,
+                block.span.row_start,
+                block.span.col_start,
+                block.span.nrows,
+                block.span.ncols,
+            )
+        } else {
+            (
+                block.span.col_shell,
+                block.span.row_shell,
+                block.span.col_start,
+                block.span.row_start,
+                block.span.ncols,
+                block.span.nrows,
+            )
+        };
+
+        Some(SparseMultipoleFockDescriptor {
+            block_idx: fock_ref.block_idx,
+            reverse_idx: block.reverse_block,
+            transposed: fock_ref.transposed,
+            col_shell,
+            row_shell,
+            col_start,
+            row_start,
+            col_len,
+            row_len,
+        })
+    }
+
     pub fn materialize_dipole_dense(&self, nao: usize) -> [Array2<Real>; 3] {
         let mut dense = std::array::from_fn(|_| Array2::zeros((nao, nao)));
         for block in &self.multipole_blocks {
@@ -488,7 +514,8 @@ impl HamiltonianIntegrals {
                 for col_offset in 0..block.span.ncols {
                     let col = block.span.col_start + col_offset;
                     for (component, matrix) in dense.iter_mut().enumerate() {
-                        matrix[[row, col]] += block.dipole_value(component, row_offset, col_offset);
+                        matrix[[row, col]] +=
+                            self.dipole_value(block, component, row_offset, col_offset);
                     }
                 }
             }
@@ -505,7 +532,7 @@ impl HamiltonianIntegrals {
                     let col = block.span.col_start + col_offset;
                     for (component, matrix) in dense.iter_mut().enumerate() {
                         matrix[[row, col]] +=
-                            block.quadrupole_value(component, row_offset, col_offset);
+                            self.quadrupole_value(block, component, row_offset, col_offset);
                     }
                 }
             }
@@ -527,11 +554,7 @@ impl HamiltonianIntegrals {
             .iter()
             .map(|block| block.span.nrows * block.span.ncols)
             .sum::<usize>();
-        let value_count = self
-            .multipole_blocks
-            .iter()
-            .map(|block| block.values.len())
-            .sum::<usize>();
+        let value_count = self.multipole_values.len();
         let dense_multipole_values = 9usize.saturating_mul(nao).saturating_mul(nao);
         let dense_multipole_mib =
             (dense_multipole_values * size_of::<Real>()) as f64 / (1024.0 * 1024.0);
@@ -674,6 +697,7 @@ fn sparse_multipole_block_from_dense(
     span: AoShellBlockSpan,
     dipole: &[Array2<Real>; 3],
     quadrupole: &[Array2<Real>; 6],
+    values: &mut Vec<Real>,
 ) -> Option<SparseMultipoleBlock> {
     let mut dipole_values = std::array::from_fn(|_| vec![0.0; span.nrows * span.ncols]);
     let mut quadrupole_values = std::array::from_fn(|_| vec![0.0; span.nrows * span.ncols]);
@@ -697,8 +721,8 @@ fn sparse_multipole_block_from_dense(
         }
     }
 
-    any_nonzero.then_some(SparseMultipoleBlock {
-        ..SparseMultipoleBlock::from_component_arrays(span, dipole_values, quadrupole_values)
+    any_nonzero.then(|| {
+        SparseMultipoleBlock::from_component_arrays(span, dipole_values, quadrupole_values, values)
     })
 }
 
@@ -963,6 +987,7 @@ fn h0_forward_fill_d_trafo_terms(
     }
 }
 
+#[cfg(test)]
 #[inline]
 fn h0_forward_transform0_into(
     lj: usize,
@@ -1038,6 +1063,153 @@ fn h0_forward_transform0_into(
     }
 }
 
+#[inline]
+fn h0_forward_transform_components_into(
+    lj: usize,
+    li: usize,
+    cart: &[[Real; H0_FORWARD_MAX_CART_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS],
+    sphr: &mut [[Real; H0_FORWARD_MAX_SPH_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS],
+) {
+    let rows = MSAO[lj];
+    let cols = MSAO[li];
+    let cart_cols = MLAO[li];
+    let out_idx = |row: usize, col: usize| row * cols + col;
+    let cart_idx = |row: usize, col: usize| row * cart_cols + col;
+    let s3: Real = 3.0f64.sqrt();
+    let s3_4: Real = s3 * 0.5;
+
+    match (li, lj) {
+        (0 | 1, 0 | 1) => {
+            for row in 0..rows {
+                for col in 0..cols {
+                    let out = out_idx(row, col);
+                    let src = cart_idx(row, col);
+                    for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
+                        sphr[component][out] = cart[component][src];
+                    }
+                }
+            }
+        }
+        (0 | 1, 2) => {
+            let n_i = if li == 0 { 1 } else { 3 };
+            for i in 0..n_i {
+                let out0 = out_idx(0, i);
+                let out1 = out_idx(1, i);
+                let out2 = out_idx(2, i);
+                let out3 = out_idx(3, i);
+                let out4 = out_idx(4, i);
+                let c0 = cart_idx(0, i);
+                let c1 = cart_idx(1, i);
+                let c2 = cart_idx(2, i);
+                let c3 = cart_idx(3, i);
+                let c4 = cart_idx(4, i);
+                let c5 = cart_idx(5, i);
+                for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
+                    let cart_component = &cart[component];
+                    let sphr_component = &mut sphr[component];
+                    sphr_component[out0] = s3 * cart_component[c3];
+                    sphr_component[out1] = s3 * cart_component[c5];
+                    sphr_component[out2] =
+                        -0.5 * cart_component[c0] - 0.5 * cart_component[c1] + cart_component[c2];
+                    sphr_component[out3] = s3 * cart_component[c4];
+                    sphr_component[out4] = s3_4 * cart_component[c0] - s3_4 * cart_component[c1];
+                }
+            }
+        }
+        (2, 0 | 1) => {
+            let n_j = if lj == 0 { 1 } else { 3 };
+            for j in 0..n_j {
+                let out0 = out_idx(j, 0);
+                let out1 = out_idx(j, 1);
+                let out2 = out_idx(j, 2);
+                let out3 = out_idx(j, 3);
+                let out4 = out_idx(j, 4);
+                let c0 = cart_idx(j, 0);
+                let c1 = cart_idx(j, 1);
+                let c2 = cart_idx(j, 2);
+                let c3 = cart_idx(j, 3);
+                let c4 = cart_idx(j, 4);
+                let c5 = cart_idx(j, 5);
+                for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
+                    let cart_component = &cart[component];
+                    let sphr_component = &mut sphr[component];
+                    sphr_component[out0] = s3 * cart_component[c3];
+                    sphr_component[out1] = s3 * cart_component[c5];
+                    sphr_component[out2] =
+                        -0.5 * cart_component[c0] - 0.5 * cart_component[c1] + cart_component[c2];
+                    sphr_component[out3] = s3 * cart_component[c4];
+                    sphr_component[out4] = s3_4 * cart_component[c0] - s3_4 * cart_component[c1];
+                }
+            }
+        }
+        (2, 2) => {
+            let mut j_idx = [0usize; 3];
+            let mut j_coeff = [0.0; 3];
+            let mut i_idx = [0usize; 3];
+            let mut i_coeff = [0.0; 3];
+            for j in 0..5 {
+                let nj = h0_forward_fill_d_trafo_terms(j, s3, s3_4, &mut j_idx, &mut j_coeff);
+                for i in 0..5 {
+                    let ni = h0_forward_fill_d_trafo_terms(i, s3, s3_4, &mut i_idx, &mut i_coeff);
+                    let out = out_idx(j, i);
+                    for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
+                        let mut sum = 0.0;
+                        for jt in 0..nj {
+                            let jj = j_idx[jt];
+                            let dj = j_coeff[jt];
+                            for it in 0..ni {
+                                let ii = i_idx[it];
+                                let di = i_coeff[it];
+                                sum += dj * cart[component][cart_idx(jj, ii)] * di;
+                            }
+                        }
+                        sphr[component][out] = sum;
+                    }
+                }
+            }
+        }
+        _ => unreachable!("direct H0 forward path only supports s/p/d shell pairs"),
+    }
+}
+
+#[inline]
+fn cgto_pair_all_primitives_screened(cgto_j: &Cgto, cgto_i: &Cgto, r2: Real, intcut: Real) -> bool {
+    for ip in 0..cgto_i.nprim {
+        let ai = cgto_i.exponents[ip];
+        for jp in 0..cgto_j.nprim {
+            let aj = cgto_j.exponents[jp];
+            let est = ai * aj * r2 / (ai + aj);
+            if est <= intcut {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[inline]
+fn cgto_pair_screening_cutoff2(cgto_j: &Cgto, cgto_i: &Cgto, intcut: Real) -> Real {
+    let mut min_factor = Real::INFINITY;
+    for ip in 0..cgto_i.nprim {
+        let ai = cgto_i.exponents[ip];
+        for jp in 0..cgto_j.nprim {
+            let aj = cgto_j.exponents[jp];
+            let denom = ai + aj;
+            if denom > 0.0 {
+                min_factor = min_factor.min(ai * aj / denom);
+            }
+        }
+    }
+
+    if !min_factor.is_finite() {
+        return Real::NEG_INFINITY;
+    }
+    if min_factor <= 0.0 {
+        return Real::INFINITY;
+    }
+    intcut / min_factor
+}
+
 #[allow(clippy::too_many_arguments)]
 fn accumulate_h0_shell_pair_direct_spd(
     overlap: &mut Array2<Real>,
@@ -1055,6 +1227,9 @@ fn accumulate_h0_shell_pair_direct_spd(
     if cgto_i.angular > 2 || cgto_j.angular > 2 {
         return None;
     }
+    debug_assert!(!cgto_pair_all_primitives_screened(
+        cgto_j, cgto_i, r2, intcut,
+    ));
 
     let li = cgto_i.angular;
     let lj = cgto_j.angular;
@@ -1067,6 +1242,7 @@ fn accumulate_h0_shell_pair_direct_spd(
 
     let mut cart = [[0.0; H0_FORWARD_MAX_CART_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS];
     let max_lsum = li + lj;
+    let mut primitive_contributed = false;
 
     for ip in 0..cgto_i.nprim {
         for jp in 0..cgto_j.nprim {
@@ -1079,6 +1255,7 @@ fn accumulate_h0_shell_pair_direct_spd(
 
             let oab_sqrt = oab.sqrt();
             let pre = (-est).exp() * SQRT_PI3 * oab_sqrt * oab_sqrt * oab_sqrt;
+            primitive_contributed = true;
             let rpi = [
                 -vec[0] * cgto_j.exponents[jp] * oab,
                 -vec[1] * cgto_j.exponents[jp] * oab,
@@ -1165,66 +1342,107 @@ fn accumulate_h0_shell_pair_direct_spd(
         }
     }
 
-    let mut sphr = [[0.0; H0_FORWARD_MAX_SPH_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS];
-    for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
-        h0_forward_transform0_into(lj, li, &cart[component], &mut sphr[component]);
+    if !primitive_contributed {
+        return Some((false, false));
     }
+
+    let mut sphr = [[0.0; H0_FORWARD_MAX_SPH_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS];
+    h0_forward_transform_components_into(lj, li, &cart, &mut sphr);
 
     let mut overlap_nonzero = false;
     let mut reverse_overlap_nonzero = false;
 
-    for row_offset in 0..rows {
-        let row = span.row_start + row_offset;
-        for col_offset in 0..cols {
-            let col = span.col_start + col_offset;
-            let idx = row_offset * cols + col_offset;
-            let s = sphr[0][idx];
-            overlap[[row, col]] += s;
-            hamiltonian[[row, col]] += hij * s;
-            overlap_nonzero |= s != 0.0;
+    match multipole_writer {
+        H0MultipoleWriter::Dense { dipole, quadrupole } => {
+            for row_offset in 0..rows {
+                let row = span.row_start + row_offset;
+                for col_offset in 0..cols {
+                    let col = span.col_start + col_offset;
+                    let idx = row_offset * cols + col_offset;
+                    let s = sphr[0][idx];
+                    overlap[[row, col]] += s;
+                    hamiltonian[[row, col]] += hij * s;
+                    overlap_nonzero |= s != 0.0;
 
-            let d_values = [sphr[1][idx], sphr[2][idx], sphr[3][idx]];
-            let qxx = sphr[4][idx];
-            let qxy = sphr[5][idx];
-            let qxz = sphr[6][idx];
-            let qyy = sphr[7][idx];
-            let qyz = sphr[8][idx];
-            let qzz = sphr[9][idx];
-            let tr = 0.5 * (qxx + qyy + qzz);
-            let q_values = [
-                1.5 * qxx - tr,
-                1.5 * qxy,
-                1.5 * qxz,
-                1.5 * qyy - tr,
-                1.5 * qyz,
-                1.5 * qzz - tr,
-            ];
+                    let d_values = [sphr[1][idx], sphr[2][idx], sphr[3][idx]];
+                    let qxx = sphr[4][idx];
+                    let qxy = sphr[5][idx];
+                    let qxz = sphr[6][idx];
+                    let qyy = sphr[7][idx];
+                    let qyz = sphr[8][idx];
+                    let qzz = sphr[9][idx];
+                    let tr = 0.5 * (qxx + qyy + qzz);
+                    let q_values = [
+                        1.5 * qxx - tr,
+                        1.5 * qxy,
+                        1.5 * qxz,
+                        1.5 * qyy - tr,
+                        1.5 * qyz,
+                        1.5 * qzz - tr,
+                    ];
 
-            multipole_writer.add(
-                H0MultipoleWriteSide::Forward,
-                row,
-                col,
-                row_offset,
-                col_offset,
-                d_values,
-                q_values,
-            );
+                    for component in 0..3 {
+                        dipole[component][[row, col]] += d_values[component];
+                    }
+                    for component in 0..6 {
+                        quadrupole[component][[row, col]] += q_values[component];
+                    }
 
-            if let Some(shift_vec) = reverse_shift {
-                let (dj, qj) = shift_operator_values(shift_vec, s, &d_values, &q_values);
-                overlap[[col, row]] += s;
-                hamiltonian[[col, row]] += hij * s;
-                reverse_overlap_nonzero |= s != 0.0;
+                    if let Some(shift_vec) = reverse_shift {
+                        let (dj, qj) = shift_operator_values(shift_vec, s, &d_values, &q_values);
+                        overlap[[col, row]] += s;
+                        hamiltonian[[col, row]] += hij * s;
+                        reverse_overlap_nonzero |= s != 0.0;
 
-                multipole_writer.add(
-                    H0MultipoleWriteSide::Reverse,
-                    col,
-                    row,
-                    col_offset,
-                    row_offset,
-                    dj,
-                    qj,
-                );
+                        for component in 0..3 {
+                            dipole[component][[col, row]] += dj[component];
+                        }
+                        for component in 0..6 {
+                            quadrupole[component][[col, row]] += qj[component];
+                        }
+                    }
+                }
+            }
+        }
+        H0MultipoleWriter::Sparse(writer) => {
+            for row_offset in 0..rows {
+                let row = span.row_start + row_offset;
+                for col_offset in 0..cols {
+                    let col = span.col_start + col_offset;
+                    let idx = row_offset * cols + col_offset;
+                    let s = sphr[0][idx];
+                    overlap[[row, col]] += s;
+                    hamiltonian[[row, col]] += hij * s;
+                    overlap_nonzero |= s != 0.0;
+
+                    let d_values = [sphr[1][idx], sphr[2][idx], sphr[3][idx]];
+                    let qxx = sphr[4][idx];
+                    let qxy = sphr[5][idx];
+                    let qxz = sphr[6][idx];
+                    let qyy = sphr[7][idx];
+                    let qyz = sphr[8][idx];
+                    let qzz = sphr[9][idx];
+                    let tr = 0.5 * (qxx + qyy + qzz);
+                    let q_values = [
+                        1.5 * qxx - tr,
+                        1.5 * qxy,
+                        1.5 * qxz,
+                        1.5 * qyy - tr,
+                        1.5 * qyz,
+                        1.5 * qzz - tr,
+                    ];
+
+                    writer.add_forward(row_offset, col_offset, d_values, q_values);
+
+                    if let Some(shift_vec) = reverse_shift {
+                        let (dj, qj) = shift_operator_values(shift_vec, s, &d_values, &q_values);
+                        overlap[[col, row]] += s;
+                        hamiltonian[[col, row]] += hij * s;
+                        reverse_overlap_nonzero |= s != 0.0;
+
+                        writer.add_reverse(col_offset, row_offset, dj, qj);
+                    }
+                }
             }
         }
     }
@@ -1254,21 +1472,39 @@ struct SparseIntegralAccumulator {
     overlap_columns: Vec<Vec<AoShellBlockSpan>>,
     overlap_seen: Vec<bool>,
     multipole_blocks: Vec<SparseMultipoleBlock>,
+    multipole_values: Vec<Real>,
     multipole_index: Vec<usize>,
 }
 
 impl SparseIntegralAccumulator {
-    fn new(nsh: usize) -> Self {
+    fn new(nsh: usize, nao: usize) -> Self {
+        const PREALLOC_LIMIT_BYTES: usize = 1024 * 1024;
+
         let shell_pair_count = nsh
             .checked_mul(nsh)
             .expect("basis shell-pair index overflow");
+        let dense_value_count = 9usize.saturating_mul(nao).saturating_mul(nao);
+        let dense_value_bytes = dense_value_count.saturating_mul(size_of::<Real>());
+        let initial_value_capacity = if dense_value_bytes <= PREALLOC_LIMIT_BYTES {
+            dense_value_count
+        } else {
+            0
+        };
+        let block_metadata_bytes =
+            shell_pair_count.saturating_mul(size_of::<SparseMultipoleBlock>());
+        let initial_block_capacity = if block_metadata_bytes <= PREALLOC_LIMIT_BYTES {
+            shell_pair_count
+        } else {
+            0
+        };
         Self {
             nsh,
             overlap_columns: vec![Vec::new(); nsh],
             // A shell-pair span is uniquely identified by (column shell, row shell)
             // after construction, so dense tables avoid hashing every periodic hit.
             overlap_seen: vec![false; shell_pair_count],
-            multipole_blocks: Vec::new(),
+            multipole_blocks: Vec::with_capacity(initial_block_capacity),
+            multipole_values: Vec::with_capacity(initial_value_capacity),
             multipole_index: vec![usize::MAX; shell_pair_count],
         }
     }
@@ -1298,7 +1534,7 @@ impl SparseIntegralAccumulator {
 
         let idx = self.multipole_blocks.len();
         let reverse_span = Self::reverse_span(span);
-        let mut block = SparseMultipoleBlock::zeroed(span);
+        let mut block = SparseMultipoleBlock::zeroed(span, &mut self.multipole_values);
         if reverse_span == span {
             block.reverse_block = Some(idx);
         } else {
@@ -1337,6 +1573,7 @@ impl SparseIntegralAccumulator {
             }
         };
         self.multipole_blocks[block_idx].add_multipole_values(
+            &mut self.multipole_values,
             row_offset,
             col_offset,
             dipole_values,
@@ -1359,6 +1596,7 @@ impl SparseIntegralAccumulator {
             overlap,
             overlap_shells: ShellColumnIndex::from_columns(self.overlap_columns),
             multipole_blocks: self.multipole_blocks,
+            multipole_values: self.multipole_values,
             multipole_shells,
             multipole_fock_shells,
         }
@@ -2186,15 +2424,9 @@ impl CoreHamiltonian {
 
         let cutoff = basis.realspace_cutoff(None);
         let translations_started = timing.as_ref().map(|_| Instant::now());
-        let translations_vec = lattice_translations_for_cutoff(structure, cutoff)?;
+        let translations = lattice_points_for_structure_cutoff(structure, cutoff)?;
         if let (Some(stats), Some(started)) = (timing.as_deref_mut(), translations_started) {
             stats.translations_time += started.elapsed();
-        }
-        let mut translations = Array2::zeros((3, translations_vec.len().max(1)));
-        for (itr, tr) in translations_vec.iter().enumerate() {
-            translations[[0, itr]] = tr[0];
-            translations[[1, itr]] = tr[1];
-            translations[[2, itr]] = tr[2];
         }
         let adjacency_started = timing.as_ref().map(|_| Instant::now());
         let adjacency = AdjacencyList::from_structure_with_cartesian_translations(
@@ -2211,6 +2443,13 @@ impl CoreHamiltonian {
         prepare_atom_type_indices(structure, self, &mut atom_type_indices)?;
         let mut shell_cgto_indices = Vec::new();
         prepare_shell_cgto_indices(basis, &mut shell_cgto_indices)?;
+        let mut shell_pair_screening_cutoff2 = Vec::new();
+        prepare_shell_pair_screening_cutoffs(
+            basis,
+            &shell_cgto_indices,
+            basis.intcut,
+            &mut shell_pair_screening_cutoff2,
+        )?;
         let mut multipole_workspace = MultipoleCgtoWorkspace::default();
 
         let nat = structure.natoms;
@@ -2288,6 +2527,9 @@ impl CoreHamiltonian {
                                 "missing CGTO for shell j: atom={jat} shell={local_jsh} idx={idx_j}"
                             ))
                             })?;
+                        if r2 > shell_pair_screening_cutoff2[shell_pair_key(basis.nsh, jsh, ish)] {
+                            continue;
+                        }
 
                         let span = AoShellBlockSpan {
                             row_shell: jsh,
@@ -2418,9 +2660,12 @@ impl CoreHamiltonian {
                         .and_then(|shells| shells.first())
                         .ok_or_else(|| {
                             Error::InvalidInput(format!(
-                                "missing onsite CGTO for shell j: atom={iat} shell={local_jsh} idx={idx_j}"
-                            ))
+                            "missing onsite CGTO for shell j: atom={iat} shell={local_jsh} idx={idx_j}"
+                        ))
                         })?;
+                    if shell_pair_screening_cutoff2[shell_pair_key(basis.nsh, jsh, ish)] < 0.0 {
+                        continue;
+                    }
 
                     let hij = 0.5 * (se_i + se_j);
                     if hij == 0.0 {
@@ -2567,7 +2812,7 @@ impl CoreHamiltonian {
     ) -> Result<(HamiltonianIntegrals, Array2<Real>)> {
         let mut timing = H0ForwardTimingSummary::from_env();
         let total_started = timing.as_ref().map(|_| Instant::now());
-        let mut sparse_accumulator = SparseIntegralAccumulator::new(basis.nsh);
+        let mut sparse_accumulator = SparseIntegralAccumulator::new(basis.nsh, basis.nao());
         let dense = self.build_h0_dense_reference_impl(
             structure,
             basis,
@@ -2783,7 +3028,7 @@ impl CoreHamiltonian {
         let magnet_density = spin_inputs.magnet_density;
         let vao_charge = pot.vao.column(0).to_vec();
         let vao_magnet = if pot.nspin > 1 {
-            magnet_density.as_ref().map(|_| pot.vao.column(1).to_vec())
+            magnet_density.map(|_| pot.vao.column(1).to_vec())
         } else {
             None
         };
@@ -2796,6 +3041,17 @@ impl CoreHamiltonian {
             self,
             &workspace.atom_type_indices,
             &mut workspace.shell_meta,
+        )?;
+        let shell_cgto_indices = workspace
+            .shell_meta
+            .iter()
+            .map(|meta| meta.cgto_index)
+            .collect::<Vec<_>>();
+        prepare_shell_pair_screening_cutoffs(
+            basis,
+            &shell_cgto_indices,
+            basis.intcut,
+            &mut workspace.shell_pair_screening_cutoff2,
         )?;
         if let (Some(stats), Some(started)) = (timing.as_mut(), prep_started) {
             stats.preparation_time += started.elapsed();
@@ -2812,6 +3068,8 @@ impl CoreHamiltonian {
                 let vao_charge = vao_charge.as_slice();
                 let atom_type_indices = workspace.atom_type_indices.as_slice();
                 let shell_meta = workspace.shell_meta.as_slice();
+                let shell_pair_screening_cutoff2 =
+                    workspace.shell_pair_screening_cutoff2.as_slice();
                 let atom_potentials = &atom_potentials;
                 handles.push(scope.spawn(move || {
                     h0_gradient_partial_for_range(
@@ -2822,6 +3080,7 @@ impl CoreHamiltonian {
                         context,
                         atom_type_indices,
                         shell_meta,
+                        shell_pair_screening_cutoff2,
                         *spin_inputs,
                         vao_charge,
                         vao_magnet,
@@ -2855,7 +3114,7 @@ impl CoreHamiltonian {
                 let ii = basis.iao_sh[ish];
                 let mut dcni = 0.0;
                 for iao in 0..basis.nao_sh[ish] {
-                    dcni += dsedcn[ish] * spin_inputs.charge_density[[ii + iao, ii + iao]];
+                    dcni += dsedcn[ish] * spin_inputs.charge_density.value(ii + iao, ii + iao);
                 }
                 d_edcn[iat] += dcni;
             }
@@ -2870,20 +3129,61 @@ impl CoreHamiltonian {
     }
 }
 
+/// Exact density/X-matrix input used by Hamiltonian derivatives.
+#[derive(Debug, Clone, Copy)]
+pub enum HamiltonianMatrixInput<'a> {
+    Materialized(&'a Array2<Real>),
+    Sum(&'a Array2<Real>, &'a Array2<Real>),
+    Difference(&'a Array2<Real>, &'a Array2<Real>),
+}
+
+impl<'a> HamiltonianMatrixInput<'a> {
+    pub fn materialized(matrix: &'a Array2<Real>) -> Self {
+        Self::Materialized(matrix)
+    }
+
+    pub fn sum(left: &'a Array2<Real>, right: &'a Array2<Real>) -> Self {
+        debug_assert_eq!(left.dim(), right.dim());
+        Self::Sum(left, right)
+    }
+
+    pub fn difference(left: &'a Array2<Real>, right: &'a Array2<Real>) -> Self {
+        debug_assert_eq!(left.dim(), right.dim());
+        Self::Difference(left, right)
+    }
+
+    #[inline]
+    pub fn dim(self) -> (usize, usize) {
+        match self {
+            Self::Materialized(matrix) => matrix.dim(),
+            Self::Sum(left, _) | Self::Difference(left, _) => left.dim(),
+        }
+    }
+
+    #[inline]
+    pub fn value(self, row: usize, col: usize) -> Real {
+        match self {
+            Self::Materialized(matrix) => matrix[[row, col]],
+            Self::Sum(left, right) => left[[row, col]] + right[[row, col]],
+            Self::Difference(left, right) => left[[row, col]] - right[[row, col]],
+        }
+    }
+}
+
 /// Spin-resolved density/X-matrix views for Hamiltonian derivatives.
 #[derive(Debug, Clone, Copy)]
 pub struct HamiltonianSpinInputs<'a> {
-    pub charge_density: &'a Array2<Real>,
-    pub magnet_density: Option<&'a Array2<Real>>,
-    pub charge_xmat: &'a Array2<Real>,
+    pub charge_density: HamiltonianMatrixInput<'a>,
+    pub magnet_density: Option<HamiltonianMatrixInput<'a>>,
+    pub charge_xmat: HamiltonianMatrixInput<'a>,
 }
 
 impl<'a> HamiltonianSpinInputs<'a> {
     pub fn restricted(density: &'a Array2<Real>, xmat: &'a Array2<Real>) -> Self {
         Self {
-            charge_density: density,
+            charge_density: HamiltonianMatrixInput::materialized(density),
             magnet_density: None,
-            charge_xmat: xmat,
+            charge_xmat: HamiltonianMatrixInput::materialized(xmat),
         }
     }
 
@@ -2893,9 +3193,25 @@ impl<'a> HamiltonianSpinInputs<'a> {
         charge_xmat: &'a Array2<Real>,
     ) -> Self {
         Self {
-            charge_density,
-            magnet_density: Some(magnet_density),
-            charge_xmat,
+            charge_density: HamiltonianMatrixInput::materialized(charge_density),
+            magnet_density: Some(HamiltonianMatrixInput::materialized(magnet_density)),
+            charge_xmat: HamiltonianMatrixInput::materialized(charge_xmat),
+        }
+    }
+
+    pub fn unrestricted_factorized(
+        density_alpha: &'a Array2<Real>,
+        density_beta: &'a Array2<Real>,
+        xmat_alpha: &'a Array2<Real>,
+        xmat_beta: &'a Array2<Real>,
+    ) -> Self {
+        Self {
+            charge_density: HamiltonianMatrixInput::sum(density_alpha, density_beta),
+            magnet_density: Some(HamiltonianMatrixInput::difference(
+                density_alpha,
+                density_beta,
+            )),
+            charge_xmat: HamiltonianMatrixInput::sum(xmat_alpha, xmat_beta),
         }
     }
 }
@@ -2906,6 +3222,7 @@ pub struct HamiltonianGradientWorkspace {
     pub multipole_grad: MultipoleGradH0Workspace,
     atom_type_indices: Vec<usize>,
     shell_meta: Vec<H0ShellMeta>,
+    shell_pair_screening_cutoff2: Vec<Real>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -3170,6 +3487,7 @@ fn h0_gradient_partial_for_range(
     context: &HamiltonianDerivativeContext,
     atom_type_indices: &[usize],
     shell_meta: &[H0ShellMeta],
+    shell_pair_screening_cutoff2: &[Real],
     spin_inputs: HamiltonianSpinInputs<'_>,
     vao_charge: &[Real],
     vao_magnet: Option<&[Real]>,
@@ -3191,10 +3509,12 @@ fn h0_gradient_partial_for_range(
             atom_range,
             h0,
             nat,
+            structure,
             basis,
             context,
             atom_type_indices,
             shell_meta,
+            shell_pair_screening_cutoff2,
             &spin,
             charge_xmat,
             atom_potentials,
@@ -3211,10 +3531,12 @@ fn h0_gradient_partial_for_range(
             atom_range,
             h0,
             nat,
+            structure,
             basis,
             context,
             atom_type_indices,
             shell_meta,
+            shell_pair_screening_cutoff2,
             &spin,
             charge_xmat,
             atom_potentials,
@@ -3293,7 +3615,7 @@ fn prepare_h0_direct_weights_with_spin<S: H0SpinContraction>(
     angular_j: usize,
     angular_i: usize,
     spin: &S,
-    charge_xmat: &Array2<Real>,
+    charge_xmat: HamiltonianMatrixInput<'_>,
     ii: usize,
     jj: usize,
     nao_i: usize,
@@ -3308,11 +3630,10 @@ fn prepare_h0_direct_weights_with_spin<S: H0SpinContraction>(
             let row = jj + jao;
             let col = ii + iao;
             let ij = jao * nao_i + iao;
-            let pij = spin.charge_density_at(row, col);
+            let (pij, overlap_force) = spin.density_and_overlap_force_at(row, col);
             let hpij = pij * hij;
             sph_density[ij] = pij;
-            sph_dstmp_coeff[ij] =
-                spin.overlap_force_at(row, col, pij) + 2.0 * hpij - 2.0 * charge_xmat[[row, col]];
+            sph_dstmp_coeff[ij] = overlap_force + 2.0 * hpij - 2.0 * charge_xmat.value(row, col);
         }
     }
     workspace.back_transform_spherical_weights(angular_j, angular_i);
@@ -3323,12 +3644,14 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
     atom_range: Range<usize>,
     h0: &CoreHamiltonian,
     nat: usize,
+    structure: &Structure,
     basis: &BasisSet,
     context: &HamiltonianDerivativeContext,
     atom_type_indices: &[usize],
     shell_meta: &[H0ShellMeta],
+    shell_pair_screening_cutoff2: &[Real],
     spin: &S,
-    charge_xmat: &Array2<Real>,
+    charge_xmat: HamiltonianMatrixInput<'_>,
     atom_potentials: &H0DerivativeAtomPotentials,
     shell_selfenergy: &[Real],
     dsedcn: &[Real],
@@ -3344,14 +3667,12 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
         let is = basis.ish_at[iat];
         let nsh_i = basis.nsh_at[iat];
 
-        for pair in context.atom_pairs_for_atom(iat) {
-            debug_assert_eq!(pair.iat, iat);
-            let jat = pair.jat;
+        for &pair in context.atom_pairs_for_atom(iat) {
+            let (jat, vec) = context.atom_pair_vector(structure, iat, pair);
             let type_j = atom_type_indices[jat];
             let js = basis.ish_at[jat];
             let nsh_j = basis.nsh_at[jat];
-            let vec = pair.vec;
-            let r2 = pair.r2;
+            let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
 
             let rr = ((r2.sqrt()) / (h0.rad[type_j] + h0.rad[type_i]).max(1.0e-12)).sqrt();
 
@@ -3369,6 +3690,10 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                     let jj = meta_j.iao_start;
                     let nao_j = meta_j.nao;
                     let cgto_j = &basis.cgtos[meta_j.cgto_index][0];
+
+                    if r2 > shell_pair_screening_cutoff2[shell_pair_key(basis.nsh, jsh, ish)] {
+                        continue;
+                    }
 
                     let vdp_i = &atom_potentials.vdp[iat];
                     let vdp_j = &atom_potentials.vdp[jat];
@@ -3607,6 +3932,47 @@ fn prepare_shell_cgto_indices(basis: &BasisSet, out: &mut Vec<usize>) -> Result<
     Ok(())
 }
 
+fn prepare_shell_pair_screening_cutoffs(
+    basis: &BasisSet,
+    shell_cgto_indices: &[usize],
+    intcut: Real,
+    out: &mut Vec<Real>,
+) -> Result<()> {
+    if shell_cgto_indices.len() != basis.nsh {
+        return Err(Error::InvalidInput(format!(
+            "shell CGTO index length {} does not match basis shells {}",
+            shell_cgto_indices.len(),
+            basis.nsh
+        )));
+    }
+    out.resize(basis.nsh * basis.nsh, Real::NEG_INFINITY);
+    for col_shell in 0..basis.nsh {
+        let cgto_i = basis
+            .cgtos
+            .get(shell_cgto_indices[col_shell])
+            .and_then(|shells| shells.first())
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "missing CGTO for shell-pair screening column shell {col_shell}"
+                ))
+            })?;
+        for row_shell in 0..basis.nsh {
+            let cgto_j = basis
+                .cgtos
+                .get(shell_cgto_indices[row_shell])
+                .and_then(|shells| shells.first())
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "missing CGTO for shell-pair screening row shell {row_shell}"
+                    ))
+                })?;
+            out[shell_pair_key(basis.nsh, row_shell, col_shell)] =
+                cgto_pair_screening_cutoff2(cgto_j, cgto_i, intcut);
+        }
+    }
+    Ok(())
+}
+
 struct H0WeightedKernelSlices<'a> {
     stmp: &'a [Real],
     dstmp: [&'a [Real]; 3],
@@ -3631,47 +3997,52 @@ fn h0_weighted_kernel_slices(workspace: &MultipoleGradH0Workspace) -> H0Weighted
 
 #[allow(clippy::too_many_arguments)]
 trait H0SpinContraction {
-    fn charge_density_at(&self, row: usize, col: usize) -> Real;
-
-    fn overlap_force_at(&self, row: usize, col: usize, charge_density: Real) -> Real;
+    fn density_and_overlap_force_at(&self, row: usize, col: usize) -> (Real, Real);
 }
 
 struct H0RestrictedSpinContraction<'a> {
-    charge_density: &'a Array2<Real>,
+    charge_density: HamiltonianMatrixInput<'a>,
     vao_charge: &'a [Real],
 }
 
 impl H0SpinContraction for H0RestrictedSpinContraction<'_> {
     #[inline]
-    fn charge_density_at(&self, row: usize, col: usize) -> Real {
-        self.charge_density[[row, col]]
-    }
-
-    #[inline]
-    fn overlap_force_at(&self, row: usize, col: usize, charge_density: Real) -> Real {
-        -charge_density * (self.vao_charge[row] + self.vao_charge[col])
+    fn density_and_overlap_force_at(&self, row: usize, col: usize) -> (Real, Real) {
+        let charge_density = self.charge_density.value(row, col);
+        let force = -charge_density * (self.vao_charge[row] + self.vao_charge[col]);
+        (charge_density, force)
     }
 }
 
 struct H0UnrestrictedSpinContraction<'a> {
-    charge_density: &'a Array2<Real>,
-    magnet_density: &'a Array2<Real>,
+    charge_density: HamiltonianMatrixInput<'a>,
+    magnet_density: HamiltonianMatrixInput<'a>,
     vao_charge: &'a [Real],
     vao_magnet: &'a [Real],
 }
 
 impl H0SpinContraction for H0UnrestrictedSpinContraction<'_> {
     #[inline]
-    fn charge_density_at(&self, row: usize, col: usize) -> Real {
-        self.charge_density[[row, col]]
-    }
-
-    #[inline]
-    fn overlap_force_at(&self, row: usize, col: usize, charge_density: Real) -> Real {
+    fn density_and_overlap_force_at(&self, row: usize, col: usize) -> (Real, Real) {
+        let (charge_density, magnet_density) = match (self.charge_density, self.magnet_density) {
+            (
+                HamiltonianMatrixInput::Sum(charge_left, charge_right),
+                HamiltonianMatrixInput::Difference(magnet_left, magnet_right),
+            ) if std::ptr::eq(charge_left, magnet_left)
+                && std::ptr::eq(charge_right, magnet_right) =>
+            {
+                let left = charge_left[[row, col]];
+                let right = charge_right[[row, col]];
+                (left + right, left - right)
+            }
+            _ => (
+                self.charge_density.value(row, col),
+                self.magnet_density.value(row, col),
+            ),
+        };
         let charge_force = -charge_density * (self.vao_charge[row] + self.vao_charge[col]);
-        let magnet_density = self.magnet_density[[row, col]];
         let magnet_force = -magnet_density * (self.vao_magnet[row] + self.vao_magnet[col]);
-        charge_force + magnet_force
+        (charge_density, charge_force + magnet_force)
     }
 }
 
@@ -3680,7 +4051,7 @@ fn accumulate_shell_pair_weighted_with_spin<S: H0SpinContraction>(
     kernel: &H0WeightedKernelSlices<'_>,
     nao_i_stride: usize,
     spin: &S,
-    charge_xmat: &Array2<Real>,
+    charge_xmat: HamiltonianMatrixInput<'_>,
     ii: usize,
     jj: usize,
     nao_i: usize,
@@ -3699,10 +4070,9 @@ fn accumulate_shell_pair_weighted_with_spin<S: H0SpinContraction>(
             let col = ii + iao;
             let ij = jao * nao_i_stride + iao;
 
-            let pij = spin.charge_density_at(row, col);
+            let (pij, overlap_force) = spin.density_and_overlap_force_at(row, col);
             let hpij = pij * hij;
-            let dstmp_coeff =
-                spin.overlap_force_at(row, col, pij) + 2.0 * hpij - 2.0 * charge_xmat[[row, col]];
+            let dstmp_coeff = overlap_force + 2.0 * hpij - 2.0 * charge_xmat.value(row, col);
             for dir in 0..3 {
                 d_g[dir] += dstmp_coeff * kernel.dstmp[dir][ij]
                     + 2.0 * hpij * kernel.stmp[ij] * dsv[dir]
@@ -3729,19 +4099,15 @@ pub struct HamiltonianGradientResult {
 /// One offsite atom-pair traversal item for H0 derivatives.
 #[derive(Debug, Clone, Copy)]
 struct H0DerivativeAtomPair {
-    iat: usize,
-    jat: usize,
-    vec: [Real; 3],
-    r2: Real,
+    jat: u32,
+    translation_idx: u32,
 }
 
 /// Driver-owned periodic traversal objects for the H0 derivative path.
 #[derive(Debug, Clone)]
 pub struct HamiltonianDerivativeContext {
-    /// Cartesian lattice translation vectors [3, ntrans].
-    pub translations: Array2<Real>,
-    /// Reduced CSR adjacency map referencing `translations`.
-    pub adjacency: AdjacencyList,
+    /// Cartesian lattice translations [3, n_trans], shared by compact atom-pair records.
+    translations: Array2<Real>,
     /// Offsite atom-pair traversal records in the same atom/list order as `adjacency`.
     atom_pairs: Vec<H0DerivativeAtomPair>,
     /// Prefix offsets into `atom_pairs`, one range per source atom.
@@ -3757,6 +4123,31 @@ impl HamiltonianDerivativeContext {
         let start = self.atom_pair_offsets[iat];
         let end = self.atom_pair_offsets[iat + 1];
         &self.atom_pairs[start..end]
+    }
+
+    #[inline]
+    fn atom_pair_vector(
+        &self,
+        structure: &Structure,
+        iat: usize,
+        pair: H0DerivativeAtomPair,
+    ) -> (usize, [Real; 3]) {
+        let jat = pair.jat as usize;
+        let itr = pair.translation_idx as usize;
+        debug_assert!(iat < structure.natoms);
+        debug_assert!(jat < structure.natoms);
+        debug_assert!(itr < self.translations.ncols());
+
+        let pos_i = structure.positions[iat];
+        let pos_j = structure.positions[jat];
+        (
+            jat,
+            [
+                pos_i.x - pos_j.x - self.translations[[0, itr]],
+                pos_i.y - pos_j.y - self.translations[[1, itr]],
+                pos_i.z - pos_j.z - self.translations[[2, itr]],
+            ],
+        )
     }
 
     #[inline]
@@ -3785,19 +4176,11 @@ pub(crate) fn build_hamiltonian_derivative_context_with_cutoff(
     cutoff: Real,
 ) -> Result<HamiltonianDerivativeContext> {
     let translations = lattice_points_for_structure_cutoff(structure, cutoff)?;
-
-    let adjacency = AdjacencyList::from_structure_with_cartesian_translations(
-        structure,
-        &translations,
-        cutoff,
-        false,
-    );
     let (atom_pairs, atom_pair_offsets, atom_work, total_shell_pair_work) =
-        build_h0_derivative_atom_pair_traversal(structure, basis, &translations, &adjacency);
+        build_h0_derivative_atom_pair_traversal(structure, basis, cutoff, &translations);
 
     Ok(HamiltonianDerivativeContext {
         translations,
-        adjacency,
         atom_pairs,
         atom_pair_offsets,
         atom_work,
@@ -3808,45 +4191,55 @@ pub(crate) fn build_hamiltonian_derivative_context_with_cutoff(
 fn build_h0_derivative_atom_pair_traversal(
     structure: &Structure,
     basis: &BasisSet,
+    cutoff: Real,
     translations: &Array2<Real>,
-    adjacency: &AdjacencyList,
 ) -> (Vec<H0DerivativeAtomPair>, Vec<usize>, Vec<usize>, usize) {
     let nat = structure.natoms;
-    let mut atom_pairs = Vec::new();
-    let mut atom_pair_offsets = Vec::with_capacity(nat + 1);
     let mut atom_work = vec![0usize; nat];
     let mut total_shell_pair_work = 0usize;
+    let cutoff2 = cutoff * cutoff;
+    let self_tol = adjacency_self_tolerance(cutoff2);
 
-    for (iat, atom_work_i) in atom_work.iter_mut().enumerate() {
-        atom_pair_offsets.push(atom_pairs.len());
-        let pos_i = structure.positions[iat];
+    let mut atom_pair_counts = vec![0usize; nat];
+    for iat in 0..nat {
         let nsh_i = basis.nsh_at[iat];
-        let start = adjacency.inl()[iat];
-        let end = adjacency.inl()[iat + 1];
-        for idx in start..end {
-            let jat = adjacency.nlat()[idx];
-            if iat == jat {
-                continue;
-            }
-            let itr = adjacency.nltr()[idx];
-            let pos_j = structure.positions[jat];
-            let vec = [
-                pos_i.x - pos_j.x - translations[[0, itr]],
-                pos_i.y - pos_j.y - translations[[1, itr]],
-                pos_i.z - pos_j.z - translations[[2, itr]],
-            ];
-            let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
-            if r2 <= Real::EPSILON {
-                continue;
-            }
+        visit_h0_derivative_atom_pairs_for_atom(
+            structure,
+            cutoff2,
+            self_tol,
+            translations,
+            iat,
+            |jat, _translation_idx| {
+                atom_pair_counts[iat] += 1;
+                let pair_work = nsh_i * basis.nsh_at[jat];
+                atom_work[iat] += pair_work;
+                total_shell_pair_work += pair_work;
+            },
+        );
+    }
 
-            atom_pairs.push(H0DerivativeAtomPair { iat, jat, vec, r2 });
-            let pair_work = nsh_i * basis.nsh_at[jat];
-            *atom_work_i += pair_work;
-            total_shell_pair_work += pair_work;
-        }
+    let total_atom_pairs = atom_pair_counts.iter().sum();
+    let mut atom_pairs = Vec::with_capacity(total_atom_pairs);
+    let mut atom_pair_offsets = Vec::with_capacity(nat + 1);
+    for iat in 0..nat {
+        atom_pair_offsets.push(atom_pairs.len());
+        visit_h0_derivative_atom_pairs_for_atom(
+            structure,
+            cutoff2,
+            self_tol,
+            translations,
+            iat,
+            |jat, translation_idx| {
+                atom_pairs.push(H0DerivativeAtomPair {
+                    jat: u32::try_from(jat).expect("H0 derivative atom index exceeds u32"),
+                    translation_idx: u32::try_from(translation_idx)
+                        .expect("H0 derivative translation index exceeds u32"),
+                });
+            },
+        );
     }
     atom_pair_offsets.push(atom_pairs.len());
+    debug_assert_eq!(atom_pairs.len(), total_atom_pairs);
 
     (
         atom_pairs,
@@ -3854,6 +4247,46 @@ fn build_h0_derivative_atom_pair_traversal(
         atom_work,
         total_shell_pair_work,
     )
+}
+
+fn visit_h0_derivative_atom_pairs_for_atom<F>(
+    structure: &Structure,
+    cutoff2: Real,
+    self_tol: Real,
+    translations: &Array2<Real>,
+    iat: usize,
+    mut visit: F,
+) where
+    F: FnMut(usize, usize),
+{
+    let pos_i = structure.positions[iat];
+    for jat in 0..=iat {
+        if iat == jat {
+            continue;
+        }
+        let pos_j = structure.positions[jat];
+        for itr in 0..translations.ncols() {
+            let vec = [
+                pos_i.x - pos_j.x - translations[[0, itr]],
+                pos_i.y - pos_j.y - translations[[1, itr]],
+                pos_i.z - pos_j.z - translations[[2, itr]],
+            ];
+            let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+            if r2 < self_tol || r2 > cutoff2 {
+                continue;
+            }
+            visit(jat, itr);
+        }
+    }
+}
+
+fn adjacency_self_tolerance(value: Real) -> Real {
+    let x = value.abs();
+    if x == 0.0 {
+        Real::from_bits(1)
+    } else {
+        Real::from_bits(x.to_bits() + 1) - x
+    }
 }
 
 fn shift_operator_values(
@@ -4017,6 +4450,54 @@ mod tests {
     use mctc::io::{read_structure, CoordinateUnit, Element, Lattice, PeriodicBoundary};
     use nalgebra::{Matrix3, Point3};
     use ndarray::Array2;
+
+    fn zeroed_test_multipole_block(span: AoShellBlockSpan) -> (SparseMultipoleBlock, Vec<Real>) {
+        let mut values = Vec::new();
+        let block = SparseMultipoleBlock::zeroed(span, &mut values);
+        (block, values)
+    }
+
+    fn screening_test_cgto(exponents: &[Real]) -> Cgto {
+        Cgto {
+            angular: 0,
+            nprim: exponents.len(),
+            exponents: exponents.to_vec(),
+            coefficients: vec![1.0; exponents.len()],
+            gamma: 0.0,
+        }
+    }
+
+    #[test]
+    fn test_shell_pair_screening_respects_cutoff_boundary() {
+        let cgto_i = screening_test_cgto(&[1.0, 4.0]);
+        let cgto_j = screening_test_cgto(&[2.0]);
+        let intcut = 10.0;
+
+        assert!(!cgto_pair_all_primitives_screened(
+            &cgto_j, &cgto_i, 15.0, intcut,
+        ));
+        assert!(cgto_pair_all_primitives_screened(
+            &cgto_j, &cgto_i, 20.0, intcut,
+        ));
+    }
+
+    #[test]
+    fn test_shell_pair_screening_cutoff_matches_primitive_screening() {
+        let cgto_i = screening_test_cgto(&[0.4, 1.7]);
+        let cgto_j = screening_test_cgto(&[0.8, 2.1]);
+        let intcut = 10.0;
+        let cutoff2 = cgto_pair_screening_cutoff2(&cgto_j, &cgto_i, intcut);
+
+        assert!(!cgto_pair_all_primitives_screened(
+            &cgto_j, &cgto_i, cutoff2, intcut,
+        ));
+        assert!(cgto_pair_all_primitives_screened(
+            &cgto_j,
+            &cgto_i,
+            Real::from_bits(cutoff2.to_bits() + 1),
+            intcut,
+        ));
+    }
 
     #[test]
     fn test_hamiltonian_creation() {
@@ -4411,12 +4892,15 @@ mod tests {
 
     #[test]
     fn test_hamiltonian_derivative_context_preserves_column_lattice_vectors() {
-        let structure = Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)])
-            .unwrap()
-            .with_lattice(
-                Lattice::new(Matrix3::new(2.0, 0.5, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0)),
-                PeriodicBoundary::Bulk,
-            );
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.1, 0.0, 0.0)],
+        )
+        .unwrap()
+        .with_lattice(
+            Lattice::new(Matrix3::new(2.0, 0.5, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0)),
+            PeriodicBoundary::Bulk,
+        );
 
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let ctx =
@@ -4424,18 +4908,77 @@ mod tests {
         let mut has_pos_a = false;
         let mut has_neg_a = false;
         let mut has_wrong_a = false;
-        for itr in 0..ctx.translations.ncols() {
-            let tx = ctx.translations[[0, itr]];
-            let ty = ctx.translations[[1, itr]];
-            let tz = ctx.translations[[2, itr]];
-            has_pos_a |= (tx - 2.0).abs() < 1.0e-12 && ty.abs() < 1.0e-12 && tz.abs() < 1.0e-12;
-            has_neg_a |= (tx + 2.0).abs() < 1.0e-12 && ty.abs() < 1.0e-12 && tz.abs() < 1.0e-12;
+        for &pair in ctx.atom_pairs_for_atom(1) {
+            let (_jat, [vx, vy, vz]) = ctx.atom_pair_vector(&structure, 1, pair);
+            has_pos_a |= (vx - 2.1).abs() < 1.0e-12 && vy.abs() < 1.0e-12 && vz.abs() < 1.0e-12;
+            has_neg_a |= (vx + 1.9).abs() < 1.0e-12 && vy.abs() < 1.0e-12 && vz.abs() < 1.0e-12;
             has_wrong_a |=
-                (tx - 2.0).abs() < 1.0e-12 && (ty - 0.5).abs() < 1.0e-12 && tz.abs() < 1.0e-12;
+                (vx + 1.9).abs() < 1.0e-12 && (vy + 0.5).abs() < 1.0e-12 && vz.abs() < 1.0e-12;
         }
         assert!(has_pos_a);
         assert!(has_neg_a);
         assert!(!has_wrong_a);
+    }
+
+    #[test]
+    fn test_hamiltonian_derivative_context_atom_pairs_are_exactly_sized() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.6, 0.0, 0.0),
+                Point3::new(0.0, 0.7, 0.0),
+            ],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let ctx =
+            build_hamiltonian_derivative_context_with_cutoff(&structure, &basis, 2.0).unwrap();
+
+        assert_eq!(ctx.atom_pairs.len(), 3);
+        assert_eq!(ctx.atom_pairs.capacity(), ctx.atom_pairs.len());
+    }
+
+    #[test]
+    fn test_hamiltonian_derivative_context_uses_compact_atom_pair_records() {
+        assert!(
+            std::mem::size_of::<H0DerivativeAtomPair>() <= 8,
+            "H0 derivative atom-pair traversal should store compact indices, not full Cartesian vectors"
+        );
+    }
+
+    #[test]
+    fn test_fused_h0_uses_direct_lattice_point_array_without_vec_translation_copy() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.7, 0.1, 0.0)],
+        )
+        .unwrap()
+        .with_lattice(
+            Lattice::new(Matrix3::new(2.0, 0.5, 0.0, 0.0, 2.2, 0.0, 0.0, 0.0, 2.4)),
+            PeriodicBoundary::Bulk,
+        );
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+
+        crate::cutoff::reset_lattice_translations_for_cutoff_call_count();
+        h0.build_integrals_and_hamiltonian_fused(&structure, &basis, None)
+            .unwrap();
+
+        assert_eq!(
+            crate::cutoff::lattice_translations_for_cutoff_call_count(),
+            0,
+            "fused H0 should consume the lattice point matrix directly instead of copying through Vec<[Real; 3]>"
+        );
+    }
+
+    #[test]
+    fn test_hamiltonian_derivative_context_keeps_only_traversal_storage() {
+        assert!(
+            std::mem::size_of::<HamiltonianDerivativeContext>() <= 160,
+            "HamiltonianDerivativeContext should not retain bulky translation/adjacency storage"
+        );
     }
 
     #[test]
@@ -4571,6 +5114,71 @@ mod tests {
         assert_eq!(gradient, wrapper.gradient);
         assert_eq!(sigma, wrapper.sigma);
         assert_eq!(d_edcn, wrapper.d_edcn);
+    }
+
+    #[test]
+    fn test_factorized_uhf_spin_contraction_combines_density_and_overlap_force() {
+        let alpha = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let beta = Array2::from_shape_vec((2, 2), vec![0.25, 0.5, 0.75, 1.0]).unwrap();
+        let spin = H0UnrestrictedSpinContraction {
+            charge_density: HamiltonianMatrixInput::sum(&alpha, &beta),
+            magnet_density: HamiltonianMatrixInput::difference(&alpha, &beta),
+            vao_charge: &[0.2, -0.3],
+            vao_magnet: &[0.5, 0.7],
+        };
+
+        let (charge_density, overlap_force) = spin.density_and_overlap_force_at(1, 0);
+
+        let expected_charge = alpha[[1, 0]] + beta[[1, 0]];
+        let expected_magnet = alpha[[1, 0]] - beta[[1, 0]];
+        let expected_force = -expected_charge * (0.2 - 0.3) - expected_magnet * (0.5 + 0.7);
+        assert!((charge_density - expected_charge).abs() < 1.0e-12);
+        assert!((overlap_force - expected_force).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_fused_h0_forward_transform_matches_component_transform_for_spd_pairs() {
+        for lj in 0..=2 {
+            for li in 0..=2 {
+                let rows = MSAO[lj];
+                let cols = MSAO[li];
+                let cart_rows = MLAO[lj];
+                let cart_cols = MLAO[li];
+                let mut cart = [[0.0; H0_FORWARD_MAX_CART_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS];
+                for (component, block) in cart.iter_mut().enumerate() {
+                    for row in 0..cart_rows {
+                        for col in 0..cart_cols {
+                            let idx = row * cart_cols + col;
+                            block[idx] = 0.125 * (component as Real + 1.0) + 0.25 * row as Real
+                                - 0.375 * col as Real;
+                        }
+                    }
+                }
+
+                let mut expected =
+                    [[0.0; H0_FORWARD_MAX_SPH_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS];
+                for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
+                    h0_forward_transform0_into(lj, li, &cart[component], &mut expected[component]);
+                }
+
+                let mut actual = [[0.0; H0_FORWARD_MAX_SPH_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS];
+                h0_forward_transform_components_into(lj, li, &cart, &mut actual);
+
+                for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
+                    for idx in 0..rows * cols {
+                        assert!(
+                            (actual[component][idx] - expected[component][idx]).abs() < 1.0e-12,
+                            "component={component} li={li} lj={lj} idx={idx}: actual={} expected={}",
+                            actual[component][idx],
+                            expected[component][idx]
+                        );
+                    }
+                    for idx in rows * cols..H0_FORWARD_MAX_SPH_BLOCK {
+                        assert_eq!(actual[component][idx], 0.0);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -4913,17 +5521,52 @@ mod tests {
             nrows: 2,
             ncols: 2,
         };
-        let mut block = SparseMultipoleBlock::zeroed(span);
+        let (block, mut values) = zeroed_test_multipole_block(span);
 
-        block.add_dipole_value(0, 0, 0, 1.5);
-        block.add_dipole_value(0, 0, 0, -0.25);
-        block.add_dipole_value(2, 1, 1, 3.0);
-        block.add_quadrupole_value(4, 1, 0, -2.5);
-        block.add_quadrupole_value(4, 1, 0, 0.5);
+        block.add_dipole_value(&mut values, 0, 0, 0, 1.5);
+        block.add_dipole_value(&mut values, 0, 0, 0, -0.25);
+        block.add_dipole_value(&mut values, 2, 1, 1, 3.0);
+        block.add_quadrupole_value(&mut values, 4, 1, 0, -2.5);
+        block.add_quadrupole_value(&mut values, 4, 1, 0, 0.5);
 
-        assert!((block.dipole_value(0, 0, 0) - 1.25).abs() < 1.0e-12);
-        assert!((block.dipole_value(2, 1, 1) - 3.0).abs() < 1.0e-12);
-        assert!((block.quadrupole_value(4, 1, 0) + 2.0).abs() < 1.0e-12);
+        assert!((block.dipole_value(&values, 0, 0, 0) - 1.25).abs() < 1.0e-12);
+        assert!((block.dipole_value(&values, 2, 1, 1) - 3.0).abs() < 1.0e-12);
+        assert!((block.quadrupole_value(&values, 4, 1, 0) + 2.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_sparse_multipole_block_metadata_omits_owned_value_vector() {
+        assert!(
+            std::mem::size_of::<SparseMultipoleBlock>() <= 72,
+            "SparseMultipoleBlock should not retain a per-block Vec allocation handle"
+        );
+    }
+
+    #[test]
+    fn test_sparse_integral_accumulator_preallocates_small_block_metadata_exactly() {
+        let nsh = 34;
+        let small = SparseIntegralAccumulator::new(nsh, 86);
+        assert!(
+            nsh * nsh * std::mem::size_of::<SparseMultipoleBlock>() <= 1024 * 1024,
+            "test fixture should stay under the metadata preallocation threshold"
+        );
+        assert_eq!(small.multipole_blocks.capacity(), nsh * nsh);
+
+        let large_nsh = 512;
+        let large = SparseIntegralAccumulator::new(large_nsh, 0);
+        assert!(
+            large_nsh * large_nsh * std::mem::size_of::<SparseMultipoleBlock>() > 1024 * 1024,
+            "large fixture should exceed the metadata preallocation threshold"
+        );
+        assert_eq!(large.multipole_blocks.capacity(), 0);
+    }
+
+    #[test]
+    fn test_sparse_kernel_cache_does_not_duplicate_fock_descriptors() {
+        assert!(
+            std::mem::size_of::<SparseIntegralKernelCache>() <= 48,
+            "SparseIntegralKernelCache should keep only compact column descriptors"
+        );
     }
 
     #[test]
@@ -4936,15 +5579,16 @@ mod tests {
             nrows: 1,
             ncols: 1,
         };
-        let mut blocks = vec![SparseMultipoleBlock::zeroed(span)];
-        blocks[0].add_dipole_value(0, 0, 0, 2.0);
+        let (block, mut values) = zeroed_test_multipole_block(span);
+        let mut blocks = vec![block];
+        blocks[0].add_dipole_value(&mut values, 0, 0, 0, 2.0);
 
         finalize_multipole_blocks(3, &mut blocks);
 
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].span, span);
         assert_eq!(blocks[0].reverse_block, None);
-        assert!((blocks[0].dipole_value(0, 0, 0) - 2.0).abs() < 1.0e-12);
+        assert!((blocks[0].dipole_value(&values, 0, 0, 0) - 2.0).abs() < 1.0e-12);
     }
 
     #[test]
@@ -4957,8 +5601,9 @@ mod tests {
             nrows: 2,
             ncols: 1,
         };
-        let mut blocks = vec![SparseMultipoleBlock::zeroed(span)];
-        blocks[0].add_dipole_value(1, 1, 0, -3.0);
+        let (block, mut values) = zeroed_test_multipole_block(span);
+        let mut blocks = vec![block];
+        blocks[0].add_dipole_value(&mut values, 1, 1, 0, -3.0);
 
         finalize_multipole_blocks(3, &mut blocks);
         let actual_index = build_multipole_shell_index(3, &blocks);
@@ -5003,9 +5648,10 @@ mod tests {
             nrows: 1,
             ncols: 1,
         };
+        let mut values = Vec::new();
         let mut blocks = vec![
-            SparseMultipoleBlock::zeroed(forward_span),
-            SparseMultipoleBlock::zeroed(reverse_span),
+            SparseMultipoleBlock::zeroed(forward_span, &mut values),
+            SparseMultipoleBlock::zeroed(reverse_span, &mut values),
         ];
 
         finalize_multipole_blocks(2, &mut blocks);
@@ -5027,8 +5673,9 @@ mod tests {
             nrows: 2,
             ncols: 1,
         };
-        let mut blocks = vec![SparseMultipoleBlock::zeroed(span)];
-        blocks[0].add_dipole_value(1, 1, 0, -3.0);
+        let (block, mut values) = zeroed_test_multipole_block(span);
+        let mut blocks = vec![block];
+        blocks[0].add_dipole_value(&mut values, 1, 1, 0, -3.0);
 
         finalize_multipole_blocks(3, &mut blocks);
         let overlap_shells = ShellColumnIndex::from_columns(vec![vec![], vec![], vec![]]);
@@ -5038,14 +5685,17 @@ mod tests {
             overlap: Array2::zeros((6, 6)),
             overlap_shells,
             multipole_blocks: blocks,
+            multipole_values: values,
             multipole_shells,
             multipole_fock_shells,
         };
 
-        let cache = SparseIntegralKernelCache::from_integrals(&integrals);
-        let shell2_refs = cache.multipole_fock_refs(2);
+        let _cache = SparseIntegralKernelCache::from_integrals(&integrals);
+        let shell2_refs = integrals.multipole_fock_refs(2);
         assert_eq!(shell2_refs.len(), 1);
-        let reflected = shell2_refs[0];
+        let reflected = integrals
+            .multipole_fock_descriptor(shell2_refs[0])
+            .expect("reflected descriptor");
         assert!(reflected.transposed);
         assert_eq!(reflected.reverse_idx, None);
         assert_eq!(reflected.col_start, span.row_start);

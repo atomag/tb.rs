@@ -1,4 +1,6 @@
 use crate::basis::BasisSet;
+use crate::ceh::calculator::CehCalculator;
+use crate::ceh::singlepoint::ceh_singlepoint;
 use crate::error::{Error, Result};
 use crate::scf::fock::build_fock_matrix_into;
 use crate::scf::runtime::ScfGeometryCache;
@@ -92,6 +94,40 @@ pub(crate) fn initial_guess_eeq(
         }
     }
     wfn.update_density();
+    Ok(wfn)
+}
+
+pub(crate) fn initial_guess_ceh(
+    hamiltonian: &CoreHamiltonian,
+    basis: &BasisSet,
+    structure: &Structure,
+    spin: SpinOccupation,
+    target_electrons: usize,
+) -> Result<Wavefunction> {
+    let mut wfn = Wavefunction::new(basis, structure)?;
+    initialize_reference_occupations(&mut wfn, hamiltonian, basis, structure);
+    apply_spin_occupation_to_wavefunction(&mut wfn, spin, target_electrons);
+
+    let ceh_calculator = CehCalculator::new(structure)?;
+    let ceh_result = ceh_singlepoint(&ceh_calculator, structure, 1.0)?;
+    if ceh_result.charges.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "CEH guess produced {} atomic charges for {} atoms",
+            ceh_result.charges.len(),
+            structure.natoms
+        )));
+    }
+
+    let qsh = shell_partition(
+        &wfn.n0at,
+        &wfn.n0sh,
+        &basis.ish_at,
+        &basis.nsh_at,
+        &ceh_result.charges,
+    );
+    wfn.qat[0] = ceh_result.charges;
+    wfn.qsh[0] = qsh;
+
     Ok(wfn)
 }
 
@@ -462,5 +498,53 @@ mod tests {
         assert!((total_q - structure.total_charge).abs() < 1e-8);
         assert_eq!(wfn.qsh[0].len(), basis.nsh());
         assert!(wfn.density[0].iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn test_ceh_initial_guess_partitions_ceh_atomic_charges_to_xtb_shells() {
+        let structure = Structure::new(
+            vec![
+                Element::Boron,
+                Element::Fluorine,
+                Element::Fluorine,
+                Element::Fluorine,
+            ],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.30, 0.0, 0.0),
+                Point3::new(-0.65, 1.125833, 0.0),
+                Point3::new(-0.65, -1.125833, 0.0),
+            ],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let target_electrons = reference_electron_count(&h0, &basis, &structure);
+        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+
+        let wfn = initial_guess_ceh(&h0, &basis, &structure, spin, target_electrons).unwrap();
+
+        let total_q: f64 = wfn.qat[0].iter().sum();
+        assert!((total_q - structure.total_charge).abs() < 1e-8);
+        assert!(
+            wfn.qat[0].iter().any(|q| q.abs() > 1e-8),
+            "CEH should produce a non-SAD charge distribution for BF3"
+        );
+        let expected_qsh = shell_partition(
+            &wfn.n0at,
+            &wfn.n0sh,
+            &basis.ish_at,
+            &basis.nsh_at,
+            &wfn.qat[0],
+        );
+        let max_diff = expected_qsh
+            .iter()
+            .zip(wfn.qsh[0].iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            max_diff < 1e-12,
+            "CEH shell partition differs from xTB reference partition: {max_diff:e}"
+        );
     }
 }
