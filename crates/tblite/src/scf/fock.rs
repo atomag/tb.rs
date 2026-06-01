@@ -649,11 +649,32 @@ impl SparseMultipolePotentialAccess for UnitMultipolePotential {
     }
 }
 
+#[derive(Debug, Clone)]
+struct PackedUpperMatrix {
+    n: usize,
+    data: Vec<f64>,
+}
+
+impl PackedUpperMatrix {
+    fn from_upper(matrix: &Array2<f64>) -> Self {
+        let n = matrix.nrows().min(matrix.ncols());
+        let mut data = Vec::with_capacity(packed_upper_len(n));
+        for row in 0..n {
+            for col in row..n {
+                data.push(matrix[[row, col]]);
+            }
+        }
+        Self { n, data }
+    }
+}
+
 pub(crate) struct OrthogonalFockCache {
-    h0: Array2<f64>,
-    shell_terms: Vec<Array2<f64>>,
-    dipole_terms: Vec<Array2<f64>>,
-    quadrupole_terms: Vec<Array2<f64>>,
+    h0: PackedUpperMatrix,
+    shell_terms: Vec<PackedUpperMatrix>,
+    dipole_terms: Vec<PackedUpperMatrix>,
+    quadrupole_terms: Vec<PackedUpperMatrix>,
+    scratch_up: Vec<f64>,
+    scratch_down: Vec<f64>,
     nat: usize,
 }
 
@@ -671,7 +692,8 @@ impl OrthogonalFockCache {
         let nao = h0.nrows();
         let nat = basis.nsh_at.len();
         let mut h0_standard = h0.clone();
-        transform_and_mirror_upper(&mut h0_standard, &mut transform)?;
+        transform(&mut h0_standard)?;
+        let h0_standard = PackedUpperMatrix::from_upper(&h0_standard);
 
         let mut shell_terms = Vec::with_capacity(basis.nsh);
         for shell in 0..basis.nsh {
@@ -688,8 +710,8 @@ impl OrthogonalFockCache {
                     }
                 },
             );
-            transform_and_mirror_upper(&mut term, &mut transform)?;
-            shell_terms.push(term);
+            transform(&mut term)?;
+            shell_terms.push(PackedUpperMatrix::from_upper(&term));
         }
 
         let mut dipole_terms = Vec::with_capacity(3 * nat);
@@ -703,8 +725,8 @@ impl OrthogonalFockCache {
                 apply_sparse_multipole_shifts(basis, 0, integrals, &unit, |mu, nu, dip, quad| {
                     term[[mu, nu]] -= dip + quad;
                 });
-                transform_and_mirror_upper(&mut term, &mut transform)?;
-                dipole_terms.push(term);
+                transform(&mut term)?;
+                dipole_terms.push(PackedUpperMatrix::from_upper(&term));
             }
         }
 
@@ -719,8 +741,8 @@ impl OrthogonalFockCache {
                 apply_sparse_multipole_shifts(basis, 0, integrals, &unit, |mu, nu, dip, quad| {
                     term[[mu, nu]] -= dip + quad;
                 });
-                transform_and_mirror_upper(&mut term, &mut transform)?;
-                quadrupole_terms.push(term);
+                transform(&mut term)?;
+                quadrupole_terms.push(PackedUpperMatrix::from_upper(&term));
             }
         }
 
@@ -729,18 +751,30 @@ impl OrthogonalFockCache {
             shell_terms,
             dipole_terms,
             quadrupole_terms,
+            scratch_up: Vec::new(),
+            scratch_down: Vec::new(),
             nat,
         })
     }
 
     pub(crate) fn build_restricted_into(
-        &self,
+        &mut self,
         fock: &mut Array2<f64>,
         potential: &ScfPotentialScratch,
         ispin: usize,
     ) {
-        fock.assign(&self.h0);
-        self.add_potential_channel(fock, potential, ispin);
+        self.scratch_up.resize(self.h0.data.len(), 0.0);
+        self.scratch_up.copy_from_slice(&self.h0.data);
+        add_orthogonal_potential_channel_packed(
+            &mut self.scratch_up,
+            potential,
+            ispin,
+            self.nat,
+            &self.shell_terms,
+            &self.dipole_terms,
+            &self.quadrupole_terms,
+        );
+        scatter_packed_upper(fock, self.h0.n, &self.scratch_up);
     }
 
     pub(crate) fn build_spin_polarized_updown_pair_into(
@@ -764,149 +798,132 @@ impl OrthogonalFockCache {
                     .to_string(),
             ));
         }
-        if fock_up.dim() != self.h0.dim() || fock_down.dim() != self.h0.dim() {
+        if fock_up.dim() != (self.h0.n, self.h0.n) || fock_down.dim() != (self.h0.n, self.h0.n) {
             return Err(Error::InvalidInput(format!(
                 "spin-polarized orthogonal Fock buffer shape mismatch: up {:?}, down {:?}, expected {:?}",
                 fock_up.dim(),
                 fock_down.dim(),
-                self.h0.dim()
+                (self.h0.n, self.h0.n)
             )));
         }
 
-        assign_half_h0_pair(fock_up, fock_down, &self.h0);
-        add_orthogonal_potential_updown_pair(
-            fock_up,
-            fock_down,
-            potential,
-            self.nat,
-            &self.shell_terms,
-            &self.dipole_terms,
-            &self.quadrupole_terms,
-        );
-
-        Ok(())
-    }
-
-    fn add_potential_channel(
-        &self,
-        target: &mut Array2<f64>,
-        potential: &ScfPotentialScratch,
-        ispin: usize,
-    ) {
-        add_orthogonal_potential_channel(
-            target,
-            potential,
-            ispin,
-            self.nat,
-            &self.shell_terms,
-            &self.dipole_terms,
-            &self.quadrupole_terms,
-        );
-    }
-}
-
-fn assign_half_h0_pair(fock_up: &mut Array2<f64>, fock_down: &mut Array2<f64>, h0: &Array2<f64>) {
-    if let (Some(up), Some(down), Some(h0)) = (
-        fock_up.as_slice_mut(),
-        fock_down.as_slice_mut(),
-        h0.as_slice(),
-    ) {
-        for ((up, down), h0) in up.iter_mut().zip(down.iter_mut()).zip(h0.iter()) {
+        self.scratch_up.resize(self.h0.data.len(), 0.0);
+        self.scratch_down.resize(self.h0.data.len(), 0.0);
+        for ((up, down), h0) in self
+            .scratch_up
+            .iter_mut()
+            .zip(self.scratch_down.iter_mut())
+            .zip(self.h0.data.iter())
+        {
             let value = 0.5 * *h0;
             *up = value;
             *down = value;
         }
-        return;
-    }
+        add_orthogonal_potential_updown_pair_packed(
+            &mut self.scratch_up,
+            &mut self.scratch_down,
+            potential,
+            self.nat,
+            &self.shell_terms,
+            &self.dipole_terms,
+            &self.quadrupole_terms,
+        );
+        scatter_packed_upper(fock_up, self.h0.n, &self.scratch_up);
+        scatter_packed_upper(fock_down, self.h0.n, &self.scratch_down);
 
-    for ((up, down), h0) in fock_up.iter_mut().zip(fock_down.iter_mut()).zip(h0.iter()) {
-        let value = 0.5 * *h0;
-        *up = value;
-        *down = value;
+        Ok(())
     }
 }
 
-fn add_orthogonal_potential_channel(
-    target: &mut Array2<f64>,
-    potential: &ScfPotentialScratch,
-    ispin: usize,
-    nat: usize,
-    shell_terms: &[Array2<f64>],
-    dipole_terms: &[Array2<f64>],
-    quadrupole_terms: &[Array2<f64>],
-) {
+#[inline]
+fn packed_upper_len(n: usize) -> usize {
+    n * (n + 1) / 2
+}
+
+#[inline]
+fn packed_upper_row_offset(row: usize, n: usize) -> usize {
+    row * n - row * row.saturating_sub(1) / 2
+}
+
+fn scatter_packed_upper(target: &mut Array2<f64>, n: usize, packed: &[f64]) {
+    debug_assert_eq!(packed.len(), packed_upper_len(n));
+    let rows = n.min(target.nrows()).min(target.ncols());
+    let cols = target.ncols();
     if let Some(target_slice) = target.as_slice_mut() {
-        add_orthogonal_potential_channel_blocked(
-            target_slice,
-            potential,
-            ispin,
-            nat,
-            shell_terms,
-            dipole_terms,
-            quadrupole_terms,
-        );
+        for row in 0..rows {
+            let len = rows - row;
+            let packed_start = packed_upper_row_offset(row, n);
+            let target_start = row * cols + row;
+            target_slice[target_start..target_start + len]
+                .copy_from_slice(&packed[packed_start..packed_start + len]);
+        }
         return;
     }
 
+    for row in 0..rows {
+        let packed_start = packed_upper_row_offset(row, n);
+        for (offset, col) in (row..rows).enumerate() {
+            target[[row, col]] = packed[packed_start + offset];
+        }
+    }
+}
+
+fn add_orthogonal_potential_channel_packed(
+    target: &mut [f64],
+    potential: &ScfPotentialScratch,
+    ispin: usize,
+    nat: usize,
+    shell_terms: &[PackedUpperMatrix],
+    dipole_terms: &[PackedUpperMatrix],
+    quadrupole_terms: &[PackedUpperMatrix],
+) {
     for (shell, term) in shell_terms.iter().enumerate() {
         if shell < potential.vsh.nrows() && ispin < potential.vsh.ncols() {
-            add_scaled_matrix(target, potential.vsh[[shell, ispin]], term);
+            add_scaled_slice(target, potential.vsh[[shell, ispin]], &term.data);
         }
     }
     for component in 0..3 {
         for atom in 0..nat.min(potential.nat) {
             let idx = component * nat + atom;
-            add_scaled_matrix(
+            add_scaled_slice(
                 target,
                 potential.vdp[[component, atom, ispin]],
-                &dipole_terms[idx],
+                &dipole_terms[idx].data,
             );
         }
     }
     for component in 0..6 {
         for atom in 0..nat.min(potential.nat) {
             let idx = component * nat + atom;
-            add_scaled_matrix(
+            add_scaled_slice(
                 target,
                 potential.vqp[[component, atom, ispin]],
-                &quadrupole_terms[idx],
+                &quadrupole_terms[idx].data,
             );
         }
     }
 }
 
-fn add_orthogonal_potential_updown_pair(
-    fock_up: &mut Array2<f64>,
-    fock_down: &mut Array2<f64>,
+fn add_orthogonal_potential_updown_pair_packed(
+    fock_up: &mut [f64],
+    fock_down: &mut [f64],
     potential: &ScfPotentialScratch,
     nat: usize,
-    shell_terms: &[Array2<f64>],
-    dipole_terms: &[Array2<f64>],
-    quadrupole_terms: &[Array2<f64>],
+    shell_terms: &[PackedUpperMatrix],
+    dipole_terms: &[PackedUpperMatrix],
+    quadrupole_terms: &[PackedUpperMatrix],
 ) {
-    if let (Some(up), Some(down)) = (fock_up.as_slice_mut(), fock_down.as_slice_mut()) {
-        add_orthogonal_potential_updown_pair_blocked(
-            up,
-            down,
-            potential,
-            nat,
-            shell_terms,
-            dipole_terms,
-            quadrupole_terms,
-        );
-        return;
-    }
-
+    debug_assert_eq!(fock_up.len(), fock_down.len());
     for (shell, term) in shell_terms.iter().enumerate() {
         if shell < potential.vsh.nrows() && potential.vsh.ncols() >= 2 {
             let charge = potential.vsh[[shell, 0]];
             let magnet = potential.vsh[[shell, 1]];
-            add_scaled_pair_matrix(
+            add_scaled_pair_slice(
                 fock_up,
                 fock_down,
                 0.5 * (charge + magnet),
                 0.5 * (charge - magnet),
-                term,
+                &term.data,
             );
         }
     }
@@ -915,12 +932,12 @@ fn add_orthogonal_potential_updown_pair(
             let idx = component * nat + atom;
             let charge = potential.vdp[[component, atom, 0]];
             let magnet = potential.vdp[[component, atom, 1]];
-            add_scaled_pair_matrix(
+            add_scaled_pair_slice(
                 fock_up,
                 fock_down,
                 0.5 * (charge + magnet),
                 0.5 * (charge - magnet),
-                &dipole_terms[idx],
+                &dipole_terms[idx].data,
             );
         }
     }
@@ -929,147 +946,13 @@ fn add_orthogonal_potential_updown_pair(
             let idx = component * nat + atom;
             let charge = potential.vqp[[component, atom, 0]];
             let magnet = potential.vqp[[component, atom, 1]];
-            add_scaled_pair_matrix(
+            add_scaled_pair_slice(
                 fock_up,
                 fock_down,
                 0.5 * (charge + magnet),
                 0.5 * (charge - magnet),
-                &quadrupole_terms[idx],
+                &quadrupole_terms[idx].data,
             );
-        }
-    }
-}
-
-fn add_orthogonal_potential_channel_blocked(
-    target: &mut [f64],
-    potential: &ScfPotentialScratch,
-    ispin: usize,
-    nat: usize,
-    shell_terms: &[Array2<f64>],
-    dipole_terms: &[Array2<f64>],
-    quadrupole_terms: &[Array2<f64>],
-) {
-    const BLOCK_VALUES: usize = 512;
-    let len = target.len();
-    for start in (0..len).step_by(BLOCK_VALUES) {
-        let end = (start + BLOCK_VALUES).min(len);
-        let target_block = &mut target[start..end];
-
-        for (shell, term) in shell_terms.iter().enumerate() {
-            if shell < potential.vsh.nrows() && ispin < potential.vsh.ncols() {
-                add_scaled_slice(
-                    target_block,
-                    potential.vsh[[shell, ispin]],
-                    &term.as_slice().expect("orthogonal term is contiguous")[start..end],
-                );
-            }
-        }
-        for component in 0..3 {
-            for atom in 0..nat.min(potential.nat) {
-                let idx = component * nat + atom;
-                add_scaled_slice(
-                    target_block,
-                    potential.vdp[[component, atom, ispin]],
-                    &dipole_terms[idx]
-                        .as_slice()
-                        .expect("orthogonal term is contiguous")[start..end],
-                );
-            }
-        }
-        for component in 0..6 {
-            for atom in 0..nat.min(potential.nat) {
-                let idx = component * nat + atom;
-                add_scaled_slice(
-                    target_block,
-                    potential.vqp[[component, atom, ispin]],
-                    &quadrupole_terms[idx]
-                        .as_slice()
-                        .expect("orthogonal term is contiguous")[start..end],
-                );
-            }
-        }
-    }
-}
-
-fn add_orthogonal_potential_updown_pair_blocked(
-    fock_up: &mut [f64],
-    fock_down: &mut [f64],
-    potential: &ScfPotentialScratch,
-    nat: usize,
-    shell_terms: &[Array2<f64>],
-    dipole_terms: &[Array2<f64>],
-    quadrupole_terms: &[Array2<f64>],
-) {
-    debug_assert_eq!(fock_up.len(), fock_down.len());
-    const BLOCK_VALUES: usize = 512;
-    let len = fock_up.len().min(fock_down.len());
-    for start in (0..len).step_by(BLOCK_VALUES) {
-        let end = (start + BLOCK_VALUES).min(len);
-        let up_block = &mut fock_up[start..end];
-        let down_block = &mut fock_down[start..end];
-
-        for (shell, term) in shell_terms.iter().enumerate() {
-            if shell < potential.vsh.nrows() && potential.vsh.ncols() >= 2 {
-                let charge = potential.vsh[[shell, 0]];
-                let magnet = potential.vsh[[shell, 1]];
-                add_scaled_pair_slice(
-                    up_block,
-                    down_block,
-                    0.5 * (charge + magnet),
-                    0.5 * (charge - magnet),
-                    &term.as_slice().expect("orthogonal term is contiguous")[start..end],
-                );
-            }
-        }
-        for component in 0..3 {
-            for atom in 0..nat.min(potential.nat) {
-                let idx = component * nat + atom;
-                let charge = potential.vdp[[component, atom, 0]];
-                let magnet = potential.vdp[[component, atom, 1]];
-                add_scaled_pair_slice(
-                    up_block,
-                    down_block,
-                    0.5 * (charge + magnet),
-                    0.5 * (charge - magnet),
-                    &dipole_terms[idx]
-                        .as_slice()
-                        .expect("orthogonal term is contiguous")[start..end],
-                );
-            }
-        }
-        for component in 0..6 {
-            for atom in 0..nat.min(potential.nat) {
-                let idx = component * nat + atom;
-                let charge = potential.vqp[[component, atom, 0]];
-                let magnet = potential.vqp[[component, atom, 1]];
-                add_scaled_pair_slice(
-                    up_block,
-                    down_block,
-                    0.5 * (charge + magnet),
-                    0.5 * (charge - magnet),
-                    &quadrupole_terms[idx]
-                        .as_slice()
-                        .expect("orthogonal term is contiguous")[start..end],
-                );
-            }
-        }
-    }
-}
-
-fn transform_and_mirror_upper<F>(matrix: &mut Array2<f64>, transform: &mut F) -> Result<()>
-where
-    F: FnMut(&mut Array2<f64>) -> Result<()>,
-{
-    transform(matrix)?;
-    mirror_upper_to_lower(matrix);
-    Ok(())
-}
-
-fn mirror_upper_to_lower(matrix: &mut Array2<f64>) {
-    let n = matrix.nrows().min(matrix.ncols());
-    for col in 0..n {
-        for row in 0..col {
-            matrix[[col, row]] = matrix[[row, col]];
         }
     }
 }
@@ -1089,35 +972,6 @@ fn add_scaled_pair_slice(
     up_scale: f64,
     down_scale: f64,
     term: &[f64],
-) {
-    if up_scale == 0.0 && down_scale == 0.0 {
-        return;
-    }
-    for ((up, down), src) in fock_up
-        .iter_mut()
-        .zip(fock_down.iter_mut())
-        .zip(term.iter())
-    {
-        *up += up_scale * src;
-        *down += down_scale * src;
-    }
-}
-
-fn add_scaled_matrix(target: &mut Array2<f64>, scale: f64, term: &Array2<f64>) {
-    if scale == 0.0 {
-        return;
-    }
-    for (dst, src) in target.iter_mut().zip(term.iter()) {
-        *dst += scale * src;
-    }
-}
-
-fn add_scaled_pair_matrix(
-    fock_up: &mut Array2<f64>,
-    fock_down: &mut Array2<f64>,
-    up_scale: f64,
-    down_scale: f64,
-    term: &Array2<f64>,
 ) {
     if up_scale == 0.0 && down_scale == 0.0 {
         return;
@@ -1907,7 +1761,7 @@ mod tests {
         solver
             .prepare_overlap(&geometry.integrals.overlap)
             .expect("prepare overlap");
-        let cache = OrthogonalFockCache::new_with_transform(
+        let mut cache = OrthogonalFockCache::new_with_transform(
             &geometry.h0_matrix,
             &geometry.integrals.overlap,
             &basis,
@@ -1931,13 +1785,22 @@ mod tests {
             .reduce_prepared_symmetric_in_place(&mut assembled)
             .expect("reduce assembled fock");
 
-        let mut cached = Array2::zeros((nao, nao));
+        let mut cached = Array2::from_elem((nao, nao), -123.0);
         cache.build_restricted_into(&mut cached, &potential, 0);
 
         let mut max_diff = 0.0_f64;
         for col in 0..nao {
             for row in 0..=col {
                 max_diff = max_diff.max((assembled[[row, col]] - cached[[row, col]]).abs());
+            }
+        }
+        for col in 0..nao {
+            for row in col + 1..nao {
+                assert_eq!(
+                    cached[[row, col]],
+                    -123.0,
+                    "orthogonal Fock builder should leave unused lower triangle untouched"
+                );
             }
         }
         assert!(
@@ -2022,8 +1885,8 @@ mod tests {
             .reduce_prepared_symmetric_in_place(&mut magnet)
             .expect("reduce magnetization channel");
 
-        let mut actual_up = Array2::zeros((nao, nao));
-        let mut actual_down = Array2::zeros((nao, nao));
+        let mut actual_up = Array2::from_elem((nao, nao), -123.0);
+        let mut actual_down = Array2::from_elem((nao, nao), 456.0);
         cache
             .build_spin_polarized_updown_pair_fused_into(
                 &mut actual_up,
@@ -2039,6 +1902,20 @@ mod tests {
                 let expected_down = 0.5 * (charge[[row, col]] - magnet[[row, col]]);
                 max_diff = max_diff.max((actual_up[[row, col]] - expected_up).abs());
                 max_diff = max_diff.max((actual_down[[row, col]] - expected_down).abs());
+            }
+        }
+        for col in 0..nao {
+            for row in col + 1..nao {
+                assert_eq!(
+                    actual_up[[row, col]],
+                    -123.0,
+                    "orthogonal spin-pair builder should leave unused up lower triangle untouched"
+                );
+                assert_eq!(
+                    actual_down[[row, col]],
+                    456.0,
+                    "orthogonal spin-pair builder should leave unused down lower triangle untouched"
+                );
             }
         }
         assert!(
