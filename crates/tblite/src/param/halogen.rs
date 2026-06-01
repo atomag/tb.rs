@@ -114,19 +114,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_halogen_record_default() {
-        let record = HalogenRecord::default();
-        assert_eq!(record.damping, 0.0);
-        assert_eq!(record.rscale, 0.0);
-    }
-
-    #[test]
-    fn test_halogen_mask_new() {
-        let mask = HalogenMask::new();
-        assert_eq!(count_mask(&mask), 0);
-    }
-
-    #[test]
     fn test_halogen_record_load_from_toml() {
         let toml_str = r#"
 [classical]

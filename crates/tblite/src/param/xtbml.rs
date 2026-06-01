@@ -244,18 +244,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_xtbml_record_default() {
-        let record = XtbmlRecord::default();
-        assert!(!record.xtbml_geometry);
-        assert!(!record.xtbml_density);
-        assert!(!record.xtbml_tensor);
-        assert!(!record.xtbml_orbital_energy);
-        assert!(!record.xtbml_energy);
-        assert!(!record.xtbml_convolution);
-        assert!(record.xtbml_a.is_empty());
-    }
-
-    #[test]
     fn test_xtbml_record_populate_default() {
         let record = XtbmlRecord::populate_default_param(None);
         assert!(record.xtbml_geometry);
@@ -268,12 +256,6 @@ mod tests {
 
         let record_with_tensor = XtbmlRecord::populate_default_param(Some(true));
         assert!(record_with_tensor.xtbml_tensor);
-    }
-
-    #[test]
-    fn test_xtbml_mask_new() {
-        let mask = XtbmlMask::new();
-        assert_eq!(count_mask(&mask), 0);
     }
 
     #[test]

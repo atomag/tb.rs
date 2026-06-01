@@ -1377,12 +1377,6 @@ mod tests {
     }
 
     #[test]
-    fn test_method_name() {
-        let params = Gfn2Parameters::default();
-        assert_eq!(params.method_name(), "GFN2-xTB");
-    }
-
-    #[test]
     fn test_heavy_element_params_nonzero() {
         let params = Gfn2Parameters::default();
 

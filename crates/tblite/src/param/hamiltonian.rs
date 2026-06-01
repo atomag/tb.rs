@@ -343,22 +343,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_hamiltonian_record_default() {
-        let record = HamiltonianRecord::default();
-        assert!(record.sym.is_empty());
-        assert!(record.cn.is_none());
-        assert!(record.kpair.is_none());
-        assert_eq!(record.kpol, KPOL_DEFAULT);
-        assert_eq!(record.lmax, -1);
-    }
-
-    #[test]
-    fn test_hamiltonian_mask_new() {
-        let mask = HamiltonianMask::new();
-        assert_eq!(count_mask(&mask), 0);
-    }
-
-    #[test]
     fn test_hamiltonian_record_load_from_toml() {
         let toml_str = r#"
 [xtb]

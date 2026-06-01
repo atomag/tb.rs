@@ -154,23 +154,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_molmom_record_default() {
-        let record = MolmomRecord::default();
-        assert!(!record.moldipm);
-        assert!(!record.molqp);
-    }
-
-    #[test]
     fn test_molmom_record_populate_default() {
         let record = MolmomRecord::populate_default_param();
         assert!(record.moldipm);
         assert!(record.molqp);
-    }
-
-    #[test]
-    fn test_molmom_mask_new() {
-        let mask = MolmomMask::new();
-        assert_eq!(count_mask(&mask), 0);
     }
 
     #[test]

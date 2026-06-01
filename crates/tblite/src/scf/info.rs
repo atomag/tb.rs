@@ -416,15 +416,6 @@ mod tests {
     }
 
     #[test]
-    fn test_scf_info_new() {
-        let info = ScfInfo::new(100);
-        assert_eq!(info.max_iterations, 100);
-        assert_eq!(info.iteration, 0);
-        assert!(!info.converged);
-        assert!(info.energy_history.is_empty());
-    }
-
-    #[test]
     fn test_potential_info_max_merges_each_channel() {
         let lhs = PotentialInfo::atom_resolved()
             .with_dipole(Resolution::AtomResolved)

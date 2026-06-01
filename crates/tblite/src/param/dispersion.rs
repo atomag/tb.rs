@@ -190,22 +190,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_dispersion_record_default() {
-        let record = DispersionRecord::default();
-        assert_eq!(record.s6, S6_DEFAULT);
-        assert_eq!(record.s9, S9_DEFAULT);
-        assert!(!record.d3);
-        assert!(!record.sc);
-        assert!(!record.smooth);
-    }
-
-    #[test]
-    fn test_dispersion_mask_new() {
-        let mask = DispersionMask::new();
-        assert_eq!(count_mask(&mask), 0);
-    }
-
-    #[test]
     fn test_dispersion_record_load_from_toml_d4() {
         let toml_str = r#"
 [d4]

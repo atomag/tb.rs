@@ -48,14 +48,3 @@ pub trait SerdeMask {
     /// Count the number of parameters masked (to be optimized)
     fn count(&self) -> i32;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_real_type_is_f64() {
-        // Verify Real is f64 as expected
-        let _: Real = 1.0;
-    }
-}

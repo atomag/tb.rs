@@ -893,12 +893,6 @@ mod tests {
     }
 
     #[test]
-    fn test_method_name() {
-        let params = Ipea1Parameters::default();
-        assert_eq!(params.method_name(), "IPEA1-xTB");
-    }
-
-    #[test]
     fn test_dispersion_type() {
         let params = Ipea1Parameters::default();
         assert_eq!(

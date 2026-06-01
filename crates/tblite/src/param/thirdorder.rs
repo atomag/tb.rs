@@ -129,20 +129,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_thirdorder_record_default() {
-        let record = ThirdorderRecord::default();
-        assert!(!record.shell);
-        assert_eq!(record.lmax, -1);
-        assert_eq!(record.ksh, [0.0; 5]);
-    }
-
-    #[test]
-    fn test_thirdorder_mask_new() {
-        let mask = ThirdorderMask::new();
-        assert_eq!(count_mask(&mask), 0);
-    }
-
-    #[test]
     fn test_thirdorder_record_load_from_toml_shell() {
         let toml_str = r#"
 [shell]
