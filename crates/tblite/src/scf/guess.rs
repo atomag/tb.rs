@@ -1,10 +1,10 @@
 use crate::basis::BasisSet;
 use crate::ceh::calculator::CehCalculator;
-use crate::ceh::singlepoint::ceh_singlepoint;
+use crate::ceh::singlepoint::ceh_singlepoint_with_solver;
 use crate::error::{Error, Result};
 use crate::scf::fock::build_fock_matrix_into;
 use crate::scf::runtime::ScfGeometryCache;
-use crate::scf::solver::GeneralizedEigenSolver;
+use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
 use crate::scf::spin::{apply_spin_occupation_to_wavefunction, SpinOccupation};
 use crate::wavefunction::{
     eeq_guess_shell_charges, load_restart_data, sad_guess_atomic_charges, shell_partition,
@@ -103,13 +103,14 @@ pub(crate) fn initial_guess_ceh(
     structure: &Structure,
     spin: SpinOccupation,
     target_electrons: usize,
+    eigensolver: ScfEigensolver,
 ) -> Result<Wavefunction> {
     let mut wfn = Wavefunction::new(basis, structure)?;
     initialize_reference_occupations(&mut wfn, hamiltonian, basis, structure);
     apply_spin_occupation_to_wavefunction(&mut wfn, spin, target_electrons);
 
     let ceh_calculator = CehCalculator::new(structure)?;
-    let ceh_result = ceh_singlepoint(&ceh_calculator, structure, 1.0)?;
+    let ceh_result = ceh_singlepoint_with_solver(&ceh_calculator, structure, 1.0, eigensolver)?;
     if ceh_result.charges.len() != structure.natoms {
         return Err(Error::InvalidInput(format!(
             "CEH guess produced {} atomic charges for {} atoms",
@@ -522,7 +523,15 @@ mod tests {
         let target_electrons = reference_electron_count(&h0, &basis, &structure);
         let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
 
-        let wfn = initial_guess_ceh(&h0, &basis, &structure, spin, target_electrons).unwrap();
+        let wfn = initial_guess_ceh(
+            &h0,
+            &basis,
+            &structure,
+            spin,
+            target_electrons,
+            ScfEigensolver::Sygvd,
+        )
+        .unwrap();
 
         let total_q: f64 = wfn.qat[0].iter().sum();
         assert!((total_q - structure.total_charge).abs() < 1e-8);
