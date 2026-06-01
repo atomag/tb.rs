@@ -7,6 +7,7 @@
 
 pub mod atomic_ref;
 pub mod calculator;
+#[cfg(feature = "fixtures")]
 pub mod fixture;
 pub mod gfn1;
 pub mod gfn2;
@@ -22,12 +23,13 @@ pub mod spec;
 pub mod stress;
 
 pub use calculator::XtbCalculator;
+#[cfg(feature = "fixtures")]
 pub use fixture::{
     generate_singlepoint_fixture, generate_singlepoint_fixture_from_file, D4StateFixture,
     FinalStateFixture, FixtureGuess, FixtureMethod, FrontierFixture, MatrixFixture,
     SinglepointFixture, SinglepointFixtureRequest, SinglepointResultFixture, StructureFixture,
 };
-#[cfg(feature = "serde")]
+#[cfg(feature = "fixture-json")]
 pub use fixture::{read_singlepoint_fixture_json, write_singlepoint_fixture_json};
 pub use gfn1::Gfn1Parameters;
 pub use gfn2::Gfn2Parameters;

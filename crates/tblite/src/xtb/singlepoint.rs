@@ -105,13 +105,17 @@ pub(crate) fn xtb_singlepoint_with_runtime(
     // Follow Fortran tblite directly: no additional post-SCF atomic shift is applied.
     let scf_energy = scf_result.energy;
     let total_energy = classical_energy + scf_energy;
-    let energies = compute_singlepoint_energies_fortran(
-        mol,
-        xtb_calc,
-        wfn,
-        accuracy.electronic_temperature,
-        runtime,
-    )?;
+    let energies = if accuracy.atom_energy_mode == AtomEnergyMode::Atomwise {
+        compute_singlepoint_energies_fortran(
+            mol,
+            xtb_calc,
+            wfn,
+            accuracy.electronic_temperature,
+            runtime,
+        )?
+    } else {
+        Array1::zeros(0)
+    };
 
     // 5. Aggregate interaction-owned solvation reporting data.
     let solvation_summary = summarize_solvation_interactions(mol, xtb_calc, wfn, runtime)?;
@@ -275,6 +279,15 @@ fn summarize_solvation_interactions(
     Ok(summary)
 }
 
+/// Controls whether atom-resolved energy decomposition is evaluated after SCF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtomEnergyMode {
+    /// Skip the atomwise reporting pass. Scalar energy and derivatives are unchanged.
+    Off,
+    /// Evaluate atomwise energy decomposition for reporting/parity fixtures.
+    Atomwise,
+}
+
 /// Accuracy settings for single-point calculation
 #[derive(Debug, Clone)]
 pub struct AccuracySettings {
@@ -298,6 +311,8 @@ pub struct AccuracySettings {
     pub mixer_damping: Option<Real>,
     /// Optional explicit SCF mixer settings. `None` preserves native tblite Broyden defaults.
     pub mixer: Option<MixerSettings>,
+    /// Atomwise energy reporting mode.
+    pub atom_energy_mode: AtomEnergyMode,
 }
 
 impl Default for AccuracySettings {
@@ -313,6 +328,7 @@ impl Default for AccuracySettings {
             electronic_temperature: DEFAULT_ELECTRONIC_TEMPERATURE_AU,
             mixer_damping: None,
             mixer: None,
+            atom_energy_mode: AtomEnergyMode::Off,
         }
     }
 }
@@ -766,8 +782,6 @@ fn prepare_singlepoint_runtime(
     debug_exit_in_runtime_stage("multipole");
     debug_exit_in_runtime_stage("geometry");
     runtime.derivative_context = None;
-    runtime.dispersion_cache = ContainerCache::new();
-    runtime.interaction_cache = ContainerCache::new();
     runtime.classical_prescf = None;
     Ok(())
 }
@@ -957,9 +971,13 @@ fn compute_singlepoint_energies_fortran(
                     "missing GFN2 third-order interaction for per-atom energies".to_string(),
                 )
             })?;
-            let mut third_order_energies = eelec.to_vec();
-            third_order.energy(wfn, mol, &mut third_order_energies);
-            eelec = Array1::from(third_order_energies);
+            if let Some(energies) = eelec.as_slice_mut() {
+                third_order.energy_slice(wfn, mol, energies);
+            } else {
+                let mut third_order_energies = eelec.to_vec();
+                third_order.energy(wfn, mol, &mut third_order_energies);
+                eelec = Array1::from(third_order_energies);
+            }
 
             let multipole = multipole.ok_or_else(|| {
                 Error::InvalidInput(
@@ -1821,10 +1839,27 @@ mod runtime_guard_tests {
         .unwrap();
 
         assert!(result.energy.is_finite());
+        assert_eq!(result.energies.len(), 0);
         assert!(wfn
             .xmat
             .iter()
             .all(|x| x.iter().all(|&v| v.abs() < 1.0e-12)));
+
+        let mut atomwise_wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let atomwise = xtb_singlepoint(
+            &structure,
+            &calc,
+            &mut atomwise_wfn,
+            AccuracySettings {
+                compute_gradient: false,
+                atom_energy_mode: AtomEnergyMode::Atomwise,
+                ..AccuracySettings::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(atomwise.energies.len(), structure.natoms);
+        assert!(atomwise.energies.iter().all(|value| value.is_finite()));
     }
 
     #[test]

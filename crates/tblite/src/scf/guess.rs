@@ -489,7 +489,7 @@ mod tests {
         .unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None).unwrap();
+        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).unwrap();
 
         let target_electrons = reference_electron_count(&h0, &basis, &structure);
         let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();

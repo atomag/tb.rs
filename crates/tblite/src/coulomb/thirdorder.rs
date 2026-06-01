@@ -62,8 +62,8 @@ impl ThirdOrderInteraction {
         }
     }
 
-    /// Compute total third-order energy
-    pub fn energy(&self, wfn: &Wavefunction, structure: &Structure, energies: &mut Vec<f64>) {
+    /// Compute total third-order atomwise energy into a mutable slice.
+    pub fn energy_slice(&self, wfn: &Wavefunction, structure: &Structure, energies: &mut [f64]) {
         const ISPIN: usize = 0;
         if wfn.qat.is_empty() {
             return;
@@ -132,6 +132,11 @@ impl ThirdOrderInteraction {
                 energies[iat] += q.powi(3) * derivs[0] / 3.0;
             }
         }
+    }
+
+    /// Compute total third-order atomwise energy.
+    pub fn energy(&self, wfn: &Wavefunction, structure: &Structure, energies: &mut Vec<f64>) {
+        self.energy_slice(wfn, structure, energies.as_mut_slice());
     }
 
     /// Compute the total third-order energy without allocating per-atom storage.

@@ -14,7 +14,9 @@ use crate::error::{Error, Result};
 use crate::scf::{InitialGuess, ScfEigensolver};
 use crate::wavefunction::{get_molecular_dipole_moment, Wavefunction};
 use crate::xtb::calculator::XtbCalculator;
-use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
+use crate::xtb::singlepoint::{
+    xtb_singlepoint, AccuracySettings, AtomEnergyMode, SinglepointResult,
+};
 use mctc::env::Real;
 use mctc::io::{read_structure, CoordinateUnit, FileType, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2};
@@ -259,6 +261,7 @@ pub fn write_singlepoint_legacy_key_values<W: Write>(
             .accuracy
             .unwrap_or(AccuracySettings::default().integral_cutoff),
         electronic_temperature: map_electronic_temperature(request),
+        atom_energy_mode: AtomEnergyMode::Atomwise,
         ..AccuracySettings::default()
     };
     let result = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;
@@ -316,6 +319,7 @@ pub fn generate_singlepoint_fixture(
             .accuracy
             .unwrap_or(AccuracySettings::default().integral_cutoff),
         electronic_temperature: map_electronic_temperature(request),
+        atom_energy_mode: AtomEnergyMode::Atomwise,
         ..AccuracySettings::default()
     };
     let result = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;
@@ -346,7 +350,7 @@ pub fn generate_singlepoint_fixture_from_file(
     Ok(fixture)
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "fixture-json")]
 /// Persist a fixture as pretty-printed JSON.
 pub fn write_singlepoint_fixture_json(path: &Path, fixture: &SinglepointFixture) -> Result<()> {
     let file = std::fs::File::create(path)?;
@@ -359,7 +363,7 @@ pub fn write_singlepoint_fixture_json(path: &Path, fixture: &SinglepointFixture)
     })
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "fixture-json")]
 /// Load a fixture from JSON.
 pub fn read_singlepoint_fixture_json(path: &Path) -> Result<SinglepointFixture> {
     let file = std::fs::File::open(path)?;
@@ -1086,7 +1090,7 @@ mod tests {
         assert_eq!(direct_output, fixture_output);
     }
 
-    #[cfg(feature = "serde")]
+    #[cfg(feature = "fixture-json")]
     #[test]
     fn test_singlepoint_fixture_json_roundtrip() {
         let fixture = generate_singlepoint_fixture_from_file(

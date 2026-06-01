@@ -5,10 +5,16 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 description = "Command-line interface for tb.rs tight-binding calculations"
+autobins = false
 
 [[bin]]
 name = "tb"
 path = "src/main.rs"
+
+[[bin]]
+name = "parity_properties"
+path = "src/bin/parity_properties.rs"
+required-features = ["parity-tools"]
 
 [dependencies]
 mctc.workspace = true
@@ -17,13 +23,11 @@ tblite.workspace = true
 nalgebra.workspace = true
 ndarray.workspace = true
 anyhow.workspace = true
-tracing.workspace = true
 serde_json.workspace = true
-clap = { version = "4.5", features = ["derive"] }
+clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 
 [features]
 default = []
 accelerate-eigensolver = ["tblite/accelerate-eigensolver"]
-
-[dev-dependencies]
-tempfile.workspace = true
+qcschema = ["mctc/qcschema"]
+parity-tools = ["tblite/fixtures"]

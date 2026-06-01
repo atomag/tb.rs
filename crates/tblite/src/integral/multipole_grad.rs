@@ -342,6 +342,7 @@ impl MultipoleGradH0Workspace {
         self.nao_i
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) fn ij(&self, jao: usize, iao: usize) -> usize {
         jao * self.nao_i + iao
@@ -392,30 +393,6 @@ impl MultipoleGradH0Workspace {
     pub(crate) fn h0_weighted_component(&self, dir: usize) -> &[Real] {
         let start = dir * self.n_ao_pair;
         &self.ddtmpi[start..start + self.n_ao_pair]
-    }
-
-    #[inline]
-    pub(crate) fn ddtmpi_component(&self, dir: usize, comp: usize) -> &[Real] {
-        let start = (dir * 3 + comp) * self.n_ao_pair;
-        &self.ddtmpi[start..start + self.n_ao_pair]
-    }
-
-    #[inline]
-    pub(crate) fn ddtmpj_component(&self, dir: usize, comp: usize) -> &[Real] {
-        let start = (dir * 3 + comp) * self.n_ao_pair;
-        &self.ddtmpj[start..start + self.n_ao_pair]
-    }
-
-    #[inline]
-    pub(crate) fn dqtmpi_component(&self, dir: usize, comp: usize) -> &[Real] {
-        let start = (dir * 6 + comp) * self.n_ao_pair;
-        &self.dqtmpi[start..start + self.n_ao_pair]
-    }
-
-    #[inline]
-    pub(crate) fn dqtmpj_component(&self, dir: usize, comp: usize) -> &[Real] {
-        let start = (dir * 6 + comp) * self.n_ao_pair;
-        &self.dqtmpj[start..start + self.n_ao_pair]
     }
 
     fn ensure_dims(&mut self, nao_i: usize, nao_j: usize, cart_rows: usize, cart_cols: usize) {

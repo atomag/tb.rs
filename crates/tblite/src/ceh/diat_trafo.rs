@@ -463,7 +463,6 @@ fn d_harmtr(
     let sqv = (vec[0] * vec[0] + vec[2] * vec[2]).sqrt();
     let dpdx = if sqv > eps { -sinp / sqv } else { 0.0 };
     let dpdy = if sqv > eps { cospy / sqv } else { 0.0 };
-    let dpdz = 0.0;
     let dtdx = cost * cosp / len;
     let dtdy = cost * sinpy / len;
     let dtdz = -sint / len;
