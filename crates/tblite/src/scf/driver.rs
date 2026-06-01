@@ -419,9 +419,14 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 spin,
                 target_electrons,
             )?,
-            InitialGuess::Ceh => {
-                initial_guess_ceh(hamiltonian, basis, structure, spin, target_electrons)?
-            }
+            InitialGuess::Ceh => initial_guess_ceh(
+                hamiltonian,
+                basis,
+                structure,
+                spin,
+                target_electrons,
+                eigensolver_algorithm,
+            )?,
             InitialGuess::Restart { path } => {
                 initial_guess_restart(path, hamiltonian, basis, structure, spin, target_electrons)?
             }

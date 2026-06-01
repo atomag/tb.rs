@@ -12,7 +12,7 @@ use crate::error::Result;
 use crate::scf::fock::prepare_shell_potential_for_fock;
 use crate::scf::mixer::{BroydenMixer, Mixer};
 use crate::scf::potential::ScfPotentialScratch;
-use crate::scf::solver::solve_generalized_eigenvalue;
+use crate::scf::solver::{solve_generalized_eigenvalue_with_solver, ScfEigensolver};
 use crate::wavefunction::mulliken::{
     get_molecular_dipole_moment, get_mulliken_atomic_multipoles, get_mulliken_shell_charges,
     get_qat_from_qsh,
@@ -66,7 +66,17 @@ pub struct CehSpinPolarizedResult {
 pub fn ceh_singlepoint(
     calculator: &CehCalculator,
     structure: &Structure,
+    accuracy: Real,
+) -> Result<CehSinglepointResult> {
+    ceh_singlepoint_with_solver(calculator, structure, accuracy, ScfEigensolver::default())
+}
+
+/// Run a CEH singlepoint calculation with an explicit generalized eigensolver.
+pub(crate) fn ceh_singlepoint_with_solver(
+    calculator: &CehCalculator,
+    structure: &Structure,
     _accuracy: Real,
+    eigensolver: ScfEigensolver,
 ) -> Result<CehSinglepointResult> {
     let (nocc, n0at, n0sh) = get_occupation(structure, &calculator.basis, &calculator.h0);
     let nel_total = nocc;
@@ -112,7 +122,7 @@ pub fn ceh_singlepoint(
     )?;
 
     let (eigenvalues, eigenvectors) =
-        solve_generalized_eigenvalue(&hamiltonian, &ham_result.overlap)?;
+        solve_generalized_eigenvalue_with_solver(&hamiltonian, &ham_result.overlap, eigensolver)?;
     let focc = compute_occupations(&eigenvalues, nel_total, nuhf);
     let density = compute_density_matrix(&eigenvectors, &focc);
     let energy = compute_energy(&eigenvalues, &focc);
@@ -350,8 +360,11 @@ pub fn ceh_singlepoint_spin_polarized(
         )?;
 
         // Diagonalize the effective Hamiltonian (same for both spins)
-        let (eigenvalues, eigenvectors) =
-            solve_generalized_eigenvalue(&hamiltonian, &ham_result.overlap)?;
+        let (eigenvalues, eigenvectors) = solve_generalized_eigenvalue_with_solver(
+            &hamiltonian,
+            &ham_result.overlap,
+            ScfEigensolver::default(),
+        )?;
 
         // Compute separate alpha and beta occupations
         let focc_alpha = compute_occupations(&eigenvalues, nel_alpha, nuhf);
@@ -685,6 +698,28 @@ mod tests {
             total_charge.abs() < 5.0,
             "Total charge {} should be reasonable",
             total_charge
+        );
+    }
+
+    #[test]
+    fn test_ceh_singlepoint_with_solver_matches_default_charges() {
+        let structure = make_water_structure();
+        let calculator = CehCalculator::new(&structure).unwrap();
+
+        let default = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
+        let sygvd =
+            ceh_singlepoint_with_solver(&calculator, &structure, 1.0, ScfEigensolver::Sygvd)
+                .unwrap();
+
+        let max_charge_diff = default
+            .charges
+            .iter()
+            .zip(sygvd.charges.iter())
+            .map(|(lhs, rhs)| (lhs - rhs).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_charge_diff < 1.0e-10,
+            "CEH Sygvd charge guess drifted from default: {max_charge_diff:e}"
         );
     }
 }
