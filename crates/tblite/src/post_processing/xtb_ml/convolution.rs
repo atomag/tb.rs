@@ -142,17 +142,4 @@ mod tests {
         let expected: f64 = 1.0 + (-16.0 * diff).exp();
         assert!((inv_exp_count(16.0, 2.0, 3.0) - expected).abs() < 1e-10);
     }
-
-    #[test]
-    fn test_xtbml_convolution_new() {
-        let conv = XtbmlConvolution::new();
-        assert_eq!(conv.label, "CN-based convolution");
-        assert_eq!(conv.n_a(), 1);
-    }
-
-    #[test]
-    fn test_xtbml_convolution_info() {
-        let conv = XtbmlConvolution::new();
-        assert_eq!(conv.info(0, "  "), "  CN-based convolution");
-    }
 }

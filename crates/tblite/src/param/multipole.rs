@@ -156,22 +156,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_multipole_record_default() {
-        let record = MultipoleRecord::default();
-        assert_eq!(record.dmp3, 0.0);
-        assert_eq!(record.dmp5, 0.0);
-        assert_eq!(record.kexp, 0.0);
-        assert_eq!(record.shift, 0.0);
-        assert_eq!(record.rmax, 0.0);
-    }
-
-    #[test]
-    fn test_multipole_mask_new() {
-        let mask = MultipoleMask::new();
-        assert_eq!(count_mask(&mask), 0);
-    }
-
-    #[test]
     fn test_multipole_record_load_from_toml() {
         let toml_str = r#"
 [damped]

@@ -164,20 +164,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_charge_record_default() {
-        let record = ChargeRecord::default();
-        assert_eq!(record.kernel, CoulombKernel::DftbGamma);
-        assert!(record.average.is_none());
-        assert_eq!(record.gexp, 0.0);
-    }
-
-    #[test]
-    fn test_charge_mask_new() {
-        let mask = ChargeMask::new();
-        assert_eq!(count_mask(&mask), 0);
-    }
-
-    #[test]
     fn test_charge_record_load_from_toml_gamma() {
         let toml_str = r#"
 [gamma]

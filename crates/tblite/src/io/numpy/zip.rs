@@ -187,21 +187,6 @@ pub fn list_zip_file<R: std::io::Read + std::io::Seek>(
     })
 }
 
-/// Check if header signature is a local header.
-pub fn is_local_header(sig: u32) -> bool {
-    sig == ZIP_LOCAL_SIG
-}
-
-/// Check if header signature is a global header.
-pub fn is_global_header(sig: u32) -> bool {
-    sig == ZIP_GLOBAL_SIG
-}
-
-/// Check if header signature is a footer.
-pub fn is_footer_header(sig: u32) -> bool {
-    sig == ZIP_FOOTER_SIG
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum ZipError {
     #[error("I/O error: {0}")]
@@ -214,30 +199,4 @@ pub enum ZipError {
     ExpectedFooter(String, u32),
     #[error("Unsupported ZIP feature: {0}")]
     UnsupportedZipFeature(String),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_is_local_header() {
-        assert!(is_local_header(ZIP_LOCAL_SIG));
-        assert!(!is_local_header(ZIP_GLOBAL_SIG));
-        assert!(!is_local_header(ZIP_FOOTER_SIG));
-    }
-
-    #[test]
-    fn test_is_global_header() {
-        assert!(is_global_header(ZIP_GLOBAL_SIG));
-        assert!(!is_global_header(ZIP_LOCAL_SIG));
-        assert!(!is_global_header(ZIP_FOOTER_SIG));
-    }
-
-    #[test]
-    fn test_is_footer_header() {
-        assert!(is_footer_header(ZIP_FOOTER_SIG));
-        assert!(!is_footer_header(ZIP_LOCAL_SIG));
-        assert!(!is_footer_header(ZIP_GLOBAL_SIG));
-    }
 }

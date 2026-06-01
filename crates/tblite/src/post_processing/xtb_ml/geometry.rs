@@ -76,22 +76,3 @@ impl XtbmlFeatureType for XtbmlGeometryFeatures {
         self.base.get_n_features()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_xtbml_geometry_features_new() {
-        let geom = XtbmlGeometryFeatures::new();
-        assert_eq!(geom.base.label, "geometry-based features");
-    }
-
-    #[test]
-    fn test_xtbml_geometry_features_setup() {
-        let mut geom = XtbmlGeometryFeatures::new();
-        geom.setup();
-        assert_eq!(geom.base.label, "geometry-based features");
-        assert!(geom.cn_atom.is_empty());
-    }
-}

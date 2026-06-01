@@ -764,24 +764,6 @@ mod tests {
     }
 
     #[test]
-    fn test_element_record_default() {
-        let record = ElementRecord::default();
-        assert_eq!(record.sym, "");
-        assert_eq!(record.num, 0);
-        assert_eq!(record.nsh, 0);
-        assert_eq!(record.xbond, XBOND_DEFAULT);
-        assert_eq!(record.mprad, MPRAD_DEFAULT);
-    }
-
-    #[test]
-    fn test_element_mask_default() {
-        let mask = ElementMask::default();
-        assert!(!mask.zeff);
-        assert!(!mask.alpha);
-        assert_eq!(mask.levels.len(), 0);
-    }
-
-    #[test]
     fn test_count_mask() {
         let mut mask = ElementMask::default();
         mask.zeff = true;

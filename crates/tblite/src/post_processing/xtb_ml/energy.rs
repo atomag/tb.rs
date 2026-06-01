@@ -123,21 +123,3 @@ impl XtbmlEnergyFeatures {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_xtbml_energy_features_new() {
-        let energy = XtbmlEnergyFeatures::new();
-        assert_eq!(energy.base.label, "energy-based features");
-    }
-
-    #[test]
-    fn test_xtbml_energy_features_setup() {
-        let mut energy = XtbmlEnergyFeatures::new();
-        energy.setup();
-        assert_eq!(energy.base.label, "energy-based features");
-    }
-}

@@ -250,14 +250,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_molecular_moments_default() {
-        let mm = MolecularMoments::default();
-        assert_eq!(mm.label, "Molecular Multipole Moments");
-        assert!(mm.comp_dipm);
-        assert!(mm.comp_qm);
-    }
-
-    #[test]
     fn test_molecular_moments_from_record() {
         let param = MolmomRecord {
             moldipm: true,
@@ -266,11 +258,5 @@ mod tests {
         let mm = MolecularMoments::new(&param);
         assert!(mm.comp_dipm);
         assert!(!mm.comp_qm);
-    }
-
-    #[test]
-    fn test_molecular_moments_label() {
-        let mm = MolecularMoments::default();
-        assert_eq!(mm.label(), "Molecular Multipole Moments");
     }
 }

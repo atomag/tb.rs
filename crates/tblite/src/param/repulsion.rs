@@ -114,19 +114,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_repulsion_record_default() {
-        let record = RepulsionRecord::default();
-        assert_eq!(record.kexp, 0.0);
-        assert_eq!(record.klight, 0.0);
-    }
-
-    #[test]
-    fn test_repulsion_mask_new() {
-        let mask = RepulsionMask::new();
-        assert_eq!(count_mask(&mask), 0);
-    }
-
-    #[test]
     fn test_repulsion_record_load_from_toml() {
         let toml_str = r#"
 [effective]

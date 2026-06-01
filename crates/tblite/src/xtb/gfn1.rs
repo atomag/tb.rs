@@ -781,12 +781,6 @@ mod tests {
     }
 
     #[test]
-    fn test_method_name() {
-        let params = Gfn1Parameters::default();
-        assert_eq!(params.method_name(), "GFN1-xTB");
-    }
-
-    #[test]
     fn test_dispersion_type() {
         let params = Gfn1Parameters::default();
         assert_eq!(

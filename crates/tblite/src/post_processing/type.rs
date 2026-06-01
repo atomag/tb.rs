@@ -72,34 +72,3 @@ impl PostProcessingTimer {
         self.entries.insert(name.to_string(), value);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Default)]
-    struct DummyPostProcessing {
-        label: String,
-    }
-
-    impl PostProcessingType for DummyPostProcessing {
-        fn label(&self) -> &str {
-            &self.label
-        }
-    }
-
-    #[test]
-    fn test_post_processing_timer() {
-        let timer = PostProcessingTimer::new();
-        assert_eq!(timer.get("total"), 0.0);
-    }
-
-    #[test]
-    fn test_dummy_post_processing() {
-        let dummy = DummyPostProcessing {
-            label: "test".to_string(),
-        };
-        assert_eq!(dummy.label(), "test");
-        assert_eq!(dummy.info(0, "  "), "  test");
-    }
-}

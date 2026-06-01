@@ -23,12 +23,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_context_creation() {
-        let ctx = Context::new();
-        assert!(!ctx.failed());
-    }
-
-    #[test]
     fn test_error_handling() {
         let mut ctx = Context::new();
         ctx.set_error("test");

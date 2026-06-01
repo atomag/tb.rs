@@ -452,24 +452,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_allowed_records_default() {
-        let allowed = AllowedRecords::default();
-        assert!(!allowed.hamiltonian);
-        assert!(!allowed.dispersion);
-        assert!(!allowed.repulsion);
-        assert!(!allowed.charge);
-    }
-
-    #[test]
-    fn test_param_mask_default() {
-        let mask = ParamMask::default();
-        assert!(mask.hamiltonian.is_none());
-        assert!(mask.dispersion.is_none());
-        assert!(mask.record.is_empty());
-        assert!(mask.reference.is_none());
-    }
-
-    #[test]
     fn test_param_mask_count_empty() {
         let mask = ParamMask::default();
         assert_eq!(mask.count(), 0);

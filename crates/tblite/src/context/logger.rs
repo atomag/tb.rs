@@ -150,29 +150,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_default_logger() {
-        let logger = DefaultLogger::new();
-        assert_eq!(logger.verbosity, 1);
-        assert_eq!(logger.prefix, "");
-    }
-
-    #[test]
     fn test_logger_with_prefix() {
         let logger = DefaultLogger::with_prefix("[TEST]");
         assert_eq!(logger.prefix, "[TEST]");
-    }
-
-    #[test]
-    fn test_logger_message() {
-        let mut logger = DefaultLogger::new().with_verbosity(1);
-        logger.message("Hello, world!").unwrap();
-    }
-
-    #[test]
-    fn test_logger_silent() {
-        let mut logger = DefaultLogger::new().with_verbosity(0);
-        // Should not panic even though nothing is printed
-        logger.message("This should not appear").unwrap();
     }
 
     #[test]

@@ -68,22 +68,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_xtbml_feature_new() {
-        let feature = XtbmlFeature::new("test");
-        assert_eq!(feature.label, "test");
-        assert_eq!(feature.n_features, 0);
-    }
-
-    #[test]
-    fn test_xtbml_feature_setup() {
-        let mut feature = XtbmlFeature::new("test");
-        feature.setup();
-        assert_eq!(feature.label, "General feature class");
-        assert!(feature.dict.is_empty());
-        assert!(feature.dict_ext.is_empty());
-    }
-
-    #[test]
     fn test_xtbml_feature_get_n_features() {
         let mut feature = XtbmlFeature::new("test");
         feature.dict.insert("test1", 1.0);

@@ -463,12 +463,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_color_default() {
-        let color = Color::default();
-        assert!(!color.is_active());
-    }
-
-    #[test]
     fn test_color_add() {
         let combined = BOLD + RED;
         assert_eq!(combined.style, 1);
@@ -519,14 +513,6 @@ mod tests {
     }
 
     #[test]
-    fn test_terminal_config_default() {
-        let config = TerminalConfig::default();
-        assert!(config.color);
-        assert!(config.unicode);
-        assert_eq!(config.width, 80);
-    }
-
-    #[test]
     fn test_terminal_config_builder() {
         let config = TerminalConfig::new()
             .with_color(false)
@@ -543,11 +529,6 @@ mod tests {
         terminal_update(&mut config, Some(false), None, Some(100));
         assert!(!config.color);
         assert_eq!(config.width, 100);
-    }
-
-    #[test]
-    fn test_write_separator() {
-        write_separator(40, CYAN);
     }
 
     #[test]

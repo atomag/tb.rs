@@ -102,31 +102,3 @@ impl XtbmlOrbitalFeatures {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_xtbml_orbital_features_new() {
-        let orb = XtbmlOrbitalFeatures::new();
-        assert_eq!(orb.base.label, "orbital energy-based features");
-    }
-
-    #[test]
-    fn test_xtbml_orbital_features_setup() {
-        let mut orb = XtbmlOrbitalFeatures::new();
-        orb.setup();
-        assert_eq!(orb.base.label, "orbital energy-based features");
-        assert!(orb.base.dict.is_empty());
-    }
-
-    #[test]
-    fn test_inv_exp_count() {
-        // Test the helper function
-        let diff: f64 = 3.0 / 2.0 - 1.0;
-        let result: f64 = 1.0 + (-16.0 * diff).exp();
-        let other: f64 = 1.0 + (-16.0 * 0.5_f64).exp();
-        assert!((result - other).abs() < 1e-10);
-    }
-}

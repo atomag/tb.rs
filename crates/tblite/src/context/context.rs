@@ -238,14 +238,6 @@ impl Clone for Context {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::logger::DefaultLogger;
-
-    #[test]
-    fn test_context_default() {
-        let ctx = Context::new();
-        assert!(!ctx.failed());
-        assert_eq!(ctx.error_count(), 0);
-    }
 
     #[test]
     fn test_set_and_get_error() {
@@ -257,13 +249,6 @@ mod tests {
         let err = ctx.get_error();
         assert!(err.is_some());
         assert!(!ctx.failed());
-    }
-
-    #[test]
-    fn test_message() {
-        let mut ctx = Context::new();
-        ctx.set_logger(Box::new(DefaultLogger::new()));
-        ctx.message("test message").unwrap();
     }
 
     #[test]

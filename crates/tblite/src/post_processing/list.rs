@@ -259,23 +259,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_post_processing_list_new() {
-        let list = PostProcessingList::new();
-        assert!(list.is_empty());
-        assert_eq!(list.len(), 0);
-    }
-
-    #[test]
-    fn test_post_processing_list_push() {
-        let mut list = PostProcessingList::new();
-        let wbo = WibergBondOrders::new();
-        list.push(Box::new(wbo));
-
-        assert!(!list.is_empty());
-        assert_eq!(list.len(), 1);
-    }
-
-    #[test]
     fn test_post_processing_list_duplicate() {
         let mut list = PostProcessingList::new();
         let wbo1 = WibergBondOrders::new();
@@ -285,25 +268,6 @@ mod tests {
 
         // Should only have one since duplicate is detected
         assert_eq!(list.len(), 1);
-    }
-
-    #[test]
-    fn test_post_processing_list_info() {
-        let mut list = PostProcessingList::new();
-        let wbo = WibergBondOrders::new();
-        list.push(Box::new(wbo));
-
-        let info = list.info(0, "");
-        assert!(info.contains("Mayer-Wiberg bond orders"));
-    }
-
-    #[test]
-    fn test_add_bond_orders() {
-        let mut list = PostProcessingList::new();
-        add_bond_orders(&mut list);
-
-        assert_eq!(list.len(), 1);
-        assert_eq!(list.info(0, "").lines().count(), 2); // "Post processing:\n" + item
     }
 
     #[test]

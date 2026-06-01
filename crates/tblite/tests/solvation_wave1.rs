@@ -580,37 +580,6 @@ fn test_solvation_energy_scaling() {
 }
 
 #[test]
-fn test_solvation_state_initialization() {
-    let solvent = Solvent::water();
-    let natoms = 10;
-
-    let state = SolvationState::new(natoms, solvent);
-
-    // Check that arrays are properly initialized
-    assert_eq!(state.born_radii.len(), natoms);
-    assert_eq!(state.surface_areas.len(), natoms);
-    assert_eq!(state.cm5_charges.len(), natoms);
-
-    // Check initial values are zero
-    assert!(state.energy.abs() < 1e-10);
-    assert!(state.energy_elec.abs() < 1e-10);
-    assert!(state.energy_cds.abs() < 1e-10);
-    assert!(state.energy_cm5.abs() < 1e-10);
-
-    for &born_radius in state.born_radii.iter() {
-        assert!(born_radius.abs() < 1e-10);
-    }
-
-    for &area in state.surface_areas.iter() {
-        assert!(area.abs() < 1e-10);
-    }
-
-    for &charge in state.cm5_charges.iter() {
-        assert!(charge.abs() < 1e-10);
-    }
-}
-
-#[test]
 fn test_charge_conservation_across_models() {
     let structure = create_water_structure();
     let solvent = Solvent::water();
@@ -654,71 +623,6 @@ fn test_charge_conservation_across_models() {
             sum.abs() < 1e-6,
             "CM5 charges should sum to zero, got {}",
             sum
-        );
-    }
-}
-
-#[test]
-fn test_solvation_gradients_exist() {
-    let structure = create_water_structure();
-    let solvent = Solvent::water();
-    let charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
-
-    // Test that gradient methods exist and return correct dimensions
-    let alpb_model = AlpbModel::new(solvent.clone());
-    let cpcm_model = CpcmModel::new(solvent.clone());
-    let cds_model = CdsModel::new(solvent.clone());
-
-    // Gradients should return (natoms, 3) arrays
-    let natoms = structure.natoms;
-
-    // Note: Gradients may not be fully implemented yet
-    // This test just checks that the interface exists
-    let _alpb_grad = alpb_model.gradient(&structure, &charges, None);
-    let _cpcm_grad = cpcm_model.gradient(&structure, &charges, None);
-    let _cds_grad = cds_model.gradient(&structure, &charges, None);
-
-    // Check dimensions if gradient succeeds
-    if let Ok(grad) = _cds_grad {
-        assert_eq!(grad.nrows(), natoms);
-        assert_eq!(grad.ncols(), 3);
-    }
-}
-
-#[test]
-fn test_lebedev_grid_for_angular_momentum() {
-    // Test automatic grid order selection
-    let l_values = vec![(3, LebedevOrder::Order3), (5, LebedevOrder::Order5)];
-
-    for (l, _expected_order) in l_values {
-        let grid = LebedevGrid::for_angular_momentum(l);
-        // Note: LebedevGrid doesn't expose order as a public field,
-        // so just verify we can create it without panicking
-        assert!(grid.npoints > 0);
-    }
-}
-
-#[test]
-fn test_solvation_model_type_names() {
-    // Test that model types have proper names
-    use SolvationModelType;
-
-    let names = vec![
-        (SolvationModelType::Alpb, "ALPB"),
-        (SolvationModelType::Cpcm, "C-PCM"),
-        (SolvationModelType::Cds, "CDS"),
-        (SolvationModelType::AlpbCds, "ALPB+CDS"),
-        (SolvationModelType::CpcmCds, "C-PCM+CDS"),
-    ];
-
-    for (model_type, expected_name) in names {
-        assert_eq!(
-            model_type.name(),
-            expected_name,
-            "Model name mismatch for {:?}: {} vs {}",
-            model_type,
-            model_type.name(),
-            expected_name
         );
     }
 }

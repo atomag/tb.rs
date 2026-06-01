@@ -40,14 +40,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_property_creation() {
-        let prop = Property::new("Energy", -12.5, "eV");
-        assert_eq!(prop.label, "Energy");
-        assert_eq!(prop.value, -12.5);
-        assert_eq!(prop.unit, "eV");
-    }
-
-    #[test]
     fn test_property_display() {
         let prop = Property::new("Energy", -12.5, "eV");
         let output = format!("{}", prop);

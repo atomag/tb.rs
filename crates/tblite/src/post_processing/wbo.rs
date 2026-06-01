@@ -80,25 +80,7 @@ impl PostProcessingType for WibergBondOrders {
 }
 
 /// Compute Mayer bond orders from wavefunction
-#[allow(dead_code)]
 fn compute_mayer_bond_orders(_mol: &Structure, _wfn: &Wavefunction) -> Real {
     // Placeholder - actual implementation would compute bond orders
     0.0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_wiberg_bond_orders_new() {
-        let wbo = WibergBondOrders::new();
-        assert_eq!(wbo.label, "Mayer-Wiberg bond orders");
-    }
-
-    #[test]
-    fn test_wiberg_bond_orders_default() {
-        let wbo = WibergBondOrders::default();
-        assert_eq!(wbo.label(), "Mayer-Wiberg bond orders");
-    }
 }

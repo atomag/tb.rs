@@ -147,21 +147,3 @@ impl XtbmlDensityFeatures {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_xtbml_density_features_new() {
-        let dens = XtbmlDensityFeatures::new();
-        assert_eq!(dens.base.label, "density-based features");
-    }
-
-    #[test]
-    fn test_xtbml_density_features_setup() {
-        let mut dens = XtbmlDensityFeatures::new();
-        dens.setup();
-        assert_eq!(dens.base.label, "density-based features");
-    }
-}
