@@ -43,6 +43,7 @@ impl DsyevrScratch {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn dsyevr(
     jobz: char,
     range: char,
@@ -57,6 +58,7 @@ pub(crate) fn dsyevr(
     dsyevr_with_range(jobz, EigenRange::All, uplo, a)
 }
 
+#[cfg(test)]
 pub(crate) fn dsyevr_with_range(
     jobz: char,
     range: EigenRange,
@@ -101,6 +103,7 @@ pub(crate) fn dsyevr_with_range_and_scratch(
         let selected = match range {
             EigenRange::All => true,
             EigenRange::Index { il, iu } => il == 1 && iu == 1,
+            #[cfg(test)]
             EigenRange::Value { vl, vu } => a[[0, 0]] > vl && a[[0, 0]] <= vu,
         };
         if !selected {

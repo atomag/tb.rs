@@ -892,7 +892,16 @@ fn displaced_energy(
 mod tests {
     use super::*;
     use std::fs;
-    use tempfile::tempdir;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_path(name: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("tb-rs-{name}-{}-{unique}", std::process::id()))
+    }
 
     fn sample_result() -> SinglepointResult {
         SinglepointResult {
@@ -920,14 +929,14 @@ mod tests {
 
     #[test]
     fn test_write_json_run_output_matches_tblite_shape() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("tblite.json");
+        let path = temp_path("tblite.json");
         let result = sample_result();
 
         write_json_run_output(&path, &result).unwrap();
 
         let parsed: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let _ = fs::remove_file(&path);
         assert_eq!(parsed["energy"].as_f64().unwrap(), -1.25);
         assert_eq!(parsed["gradient"].as_array().unwrap().len(), 6);
         assert_eq!(parsed["virial"].as_array().unwrap().len(), 9);
@@ -935,13 +944,13 @@ mod tests {
 
     #[test]
     fn test_write_tagged_run_output_uses_tblite_headers() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("tblite.txt");
+        let path = temp_path("tblite.txt");
         let result = sample_result();
 
         write_tagged_run_output(&path, &result).unwrap();
 
         let text = fs::read_to_string(&path).unwrap();
+        let _ = fs::remove_file(&path);
         assert!(text.contains("energy             :real:0"));
         assert!(text.contains("gradient           :real:2:2,3"));
         assert!(text.contains("virial             :real:2:3,3"));

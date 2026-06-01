@@ -16,38 +16,13 @@ pub enum LamchType {
     /// Base of the machine
     Base,
     /// Precision (eps * base)
+    #[cfg(test)]
     Prec,
-    /// Number of digits in the mantissa
-    MantissaDigits,
-    /// Rounding mode (1.0 when rounding, 0.0 when chopping)
-    Rounding,
-    /// Minimum exponent before underflow
-    MinExponent,
     /// Underflow threshold
+    #[cfg(test)]
     UnderflowThreshold,
-    /// Maximum exponent before overflow
-    MaxExponent,
     /// Overflow threshold
     OverflowThreshold,
-}
-
-impl LamchType {
-    /// Create from character code (matches LAPACK interface)
-    pub fn from_char(c: char) -> Option<Self> {
-        match c.to_ascii_lowercase() {
-            'e' => Some(Self::Eps),
-            's' => Some(Self::SafeMin),
-            'b' => Some(Self::Base),
-            'p' => Some(Self::Prec),
-            'n' => Some(Self::MantissaDigits),
-            'r' => Some(Self::Rounding),
-            'm' => Some(Self::MinExponent),
-            'u' => Some(Self::UnderflowThreshold),
-            'l' => Some(Self::MaxExponent),
-            'o' => Some(Self::OverflowThreshold),
-            _ => None,
-        }
-    }
 }
 
 /// Get machine constant
@@ -71,12 +46,10 @@ pub fn dlamch(cmach: LamchType) -> Real {
             }
         }
         LamchType::Base => 2.0, // Binary floating point
+        #[cfg(test)]
         LamchType::Prec => Real::EPSILON * 2.0,
-        LamchType::MantissaDigits => Real::MANTISSA_DIGITS as Real,
-        LamchType::Rounding => 1.0, // Assume rounding, not chopping
-        LamchType::MinExponent => (Real::MIN_EXP - 1) as Real,
+        #[cfg(test)]
         LamchType::UnderflowThreshold => Real::MIN_POSITIVE,
-        LamchType::MaxExponent => Real::MAX_EXP as Real,
         LamchType::OverflowThreshold => Real::MAX,
     }
 }
@@ -102,16 +75,9 @@ pub fn dlamch_ovfl() -> Real {
 }
 
 /// Get underflow threshold
+#[cfg(test)]
 pub fn dlamch_unfl() -> Real {
     dlamch(LamchType::UnderflowThreshold)
-}
-
-/// DLAMC3: Force A and B to be stored prior to addition
-///
-/// This is intended to prevent optimizers from holding values in registers.
-/// In Rust, we use black_box to achieve similar effect.
-pub fn dlamc3(a: Real, b: Real) -> Real {
-    std::hint::black_box(a) + std::hint::black_box(b)
 }
 
 #[cfg(test)]

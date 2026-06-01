@@ -1839,7 +1839,17 @@ def main() -> int:
         env = os.environ.copy()
         env["RUSTFLAGS"] = "-Awarnings"
         run(
-            ["cargo", "build", "-q", "-p", "tb", "--bin", "parity_properties"],
+            [
+                "cargo",
+                "build",
+                "-q",
+                "-p",
+                "tb",
+                "--features",
+                "parity-tools",
+                "--bin",
+                "parity_properties",
+            ],
             cwd=ROOT_DIR,
             env=env,
         )

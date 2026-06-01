@@ -12,9 +12,6 @@ use crate::post_processing::xtb_ml::features::XtbmlFeature;
 use crate::post_processing::xtb_ml::features::XtbmlFeatureType;
 use crate::wavefunction::Wavefunction;
 
-/// Auto-ev conversion factor (from mctc_io_convert)
-const AUTO_EV: f64 = 27.211386245988; // 1 Eh in eV
-
 /// Orbital energy-based features type
 #[derive(Default)]
 pub struct XtbmlOrbitalFeatures {
@@ -63,23 +60,6 @@ impl XtbmlOrbitalFeatures {
         self.base.dict = DoubleDictionary::new();
         self.base.dict_ext = DoubleDictionary::new();
     }
-
-    /// Allocate memory for features
-    fn allocate(&mut self, nat: usize, nspin: usize) {
-        self.response = vec![0.0; nat];
-        self.egap = vec![vec![0.0; nspin]; nat];
-        self.chempot = vec![vec![0.0; nspin]; nat];
-        self.ehoao = vec![0.0; nat];
-        self.eluao = vec![0.0; nat];
-    }
-
-    /// Allocate memory for extended features
-    fn allocate_extended(&mut self, nat: usize, n_a: usize) {
-        self.ext_chempot = vec![vec![0.0; n_a]; nat];
-        self.ext_egap = vec![vec![0.0; n_a]; nat];
-        self.ext_eluao = vec![vec![0.0; n_a]; nat];
-        self.ext_ehoao = vec![vec![0.0; n_a]; nat];
-    }
 }
 
 impl XtbmlFeatureType for XtbmlOrbitalFeatures {
@@ -120,85 +100,6 @@ impl XtbmlOrbitalFeatures {
     ) -> crate::error::Result<()> {
         // Stub implementation - actual computation has many type issues
         Ok(())
-    }
-}
-
-/// Get beta coefficients
-fn get_beta(kernel: &[Vec<Vec<Real>>], cn: &[Vec<Real>]) -> Vec<Vec<Vec<Real>>> {
-    let nat = kernel.len();
-    let n_a = kernel[0][0].len();
-    let eps = 1e-12;
-
-    let mut beta = vec![vec![vec![0.0; n_a]; nat]; nat];
-
-    for k in 0..n_a {
-        for a in 0..nat {
-            for b in 0..nat {
-                beta[a][b][k] = 1.0 / (kernel[a][b][k] * (cn[b][k] + 1.0) + eps);
-            }
-        }
-    }
-
-    beta
-}
-
-/// Get extended chemical potential
-fn get_chem_pot_ext(beta: &[Vec<Vec<Real>>], chempot: &[Real], chempot_ext: &mut Vec<Vec<Real>>) {
-    let nat = chempot.len();
-    let n_a = beta[0][0].len();
-
-    for k in 0..n_a {
-        for a in 0..nat {
-            for b in 0..nat {
-                chempot_ext[a][k] += beta[a][b][k] * chempot[b];
-            }
-        }
-    }
-}
-
-/// Get extended energy gap
-fn get_e_gap_ext(beta: &[Vec<Vec<Real>>], e_gap: &[Real], e_gap_ext: &mut Vec<Vec<Real>>) {
-    let nat = e_gap.len();
-    let n_a = beta[0][0].len();
-
-    for k in 0..n_a {
-        for a in 0..nat {
-            for b in 0..nat {
-                e_gap_ext[a][k] += beta[a][b][k] * e_gap[b];
-            }
-        }
-    }
-}
-
-/// Compute extended HOAO
-fn get_ehoao_ext(
-    chempot_ext: &[Vec<Real>],
-    e_gap_ext: &[Vec<Real>],
-    ehoao_ext: &mut Vec<Vec<Real>>,
-) {
-    let nat = chempot_ext.len();
-    let n_a = chempot_ext[0].len();
-
-    for k in 0..n_a {
-        for a in 0..nat {
-            ehoao_ext[a][k] = chempot_ext[a][k] - e_gap_ext[a][k] / 2.0;
-        }
-    }
-}
-
-/// Compute extended LUAO
-fn get_eluao_ext(
-    chempot_ext: &[Vec<Real>],
-    e_gap_ext: &[Vec<Real>],
-    eluao_ext: &mut Vec<Vec<Real>>,
-) {
-    let nat = chempot_ext.len();
-    let n_a = chempot_ext[0].len();
-
-    for k in 0..n_a {
-        for a in 0..nat {
-            eluao_ext[a][k] = chempot_ext[a][k] + e_gap_ext[a][k] / 2.0;
-        }
     }
 }
 

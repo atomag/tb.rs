@@ -1,5 +1,5 @@
+use crate::error::Result;
 use crate::xtb::{gfn2_basis_data, gfn2_coulomb_data};
-use anyhow::Result;
 use mctc::env::Real;
 use mctc::io::Structure;
 use nalgebra::Point3;

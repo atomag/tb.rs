@@ -11,8 +11,6 @@ use crate::{Real, Result};
 pub enum LarrcJob {
     /// Compute Sturm count for tridiagonal matrix T
     Tridiagonal,
-    /// Compute Sturm count for L D L^T factorization
-    Ldlt,
 }
 
 /// Result of eigenvalue count
@@ -77,47 +75,6 @@ pub fn dlarrc(
                 if rpivot <= 0.0 {
                     rcnt += 1;
                 }
-            }
-        }
-        LarrcJob::Ldlt => {
-            // Sturm sequence count on L D L^T
-            let mut sl = -vl;
-            let mut su = -vu;
-
-            for i in 0..n - 1 {
-                let lpivot = d[i] + sl;
-                let rpivot = d[i] + su;
-                if lpivot <= 0.0 {
-                    lcnt += 1;
-                }
-                if rpivot <= 0.0 {
-                    rcnt += 1;
-                }
-
-                let tmp = e[i] * d[i] * e[i];
-
-                let tmp2 = tmp / lpivot;
-                if tmp2 == 0.0 {
-                    sl = tmp - vl;
-                } else {
-                    sl = sl * tmp2 - vl;
-                }
-
-                let tmp2 = tmp / rpivot;
-                if tmp2 == 0.0 {
-                    su = tmp - vu;
-                } else {
-                    su = su * tmp2 - vu;
-                }
-            }
-
-            let lpivot = d[n - 1] + sl;
-            let rpivot = d[n - 1] + su;
-            if lpivot <= 0.0 {
-                lcnt += 1;
-            }
-            if rpivot <= 0.0 {
-                rcnt += 1;
             }
         }
     }

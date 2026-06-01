@@ -95,8 +95,8 @@ pub fn dlasv2(f: Real, g: Real, h: Real) -> Dlasv2Result {
         }
     } else {
         let eps: Real = Real::EPSILON;
-        let mut gasmal = true;
-        let mut pmax = if ga > fa { 2 } else { pmax };
+        let gasmal = true;
+        let pmax = if ga > fa { 2 } else { pmax };
 
         let (ssmin, ssmax, clt, slt, crt, srt, gasmal) = if ga > fa && (fa / ga) < eps {
             // Case of very large GA

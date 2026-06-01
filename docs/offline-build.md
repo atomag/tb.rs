@@ -20,6 +20,18 @@ Build the release binary without network access:
 cargo build --locked --offline --release -p tb --bin tb
 ```
 
+Build with QCSchema JSON structure I/O support:
+
+```sh
+cargo build --locked --offline --release -p tb --bin tb --features qcschema
+```
+
+Build with the opt-in fat-LTO release profile when comparing maximum runtime performance:
+
+```sh
+cargo build --locked --offline --profile release-lto -p tb --bin tb
+```
+
 Run the focused CLI tests without network access:
 
 ```sh

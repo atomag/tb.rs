@@ -7,7 +7,8 @@ use crate::scf::runtime::{PreparedGfn2ScfRuntime, ScfGeometryCache};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_DERIVS, GFN2_SHELL_HUBBARD_DERIVS};
 use crate::xtb::h0::{
-    CoreHamiltonian, HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
+    CoreHamiltonian, H0PreparedMetadata, HamiltonianIntegrals, MullikenProjectionCache,
+    SparseIntegralKernelCache,
 };
 use mctc::io::Structure;
 use nalgebra::Vector3;
@@ -208,6 +209,7 @@ pub(crate) fn build_scf_geometry_cache(
     structure: &Structure,
     cn: Option<&[f64]>,
     shell_selfenergy: Option<&[f64]>,
+    h0_metadata: Option<&mut H0PreparedMetadata>,
 ) -> Result<ScfGeometryCache> {
     IntegralBasisAdapter::validate_for_structure(basis, structure)?;
     let owned_shell_selfenergy;
@@ -220,8 +222,13 @@ pub(crate) fn build_scf_geometry_cache(
     } else {
         None
     };
-    let (integrals, h0_matrix) =
-        hamiltonian.build_integrals_and_hamiltonian_fused(structure, basis, shell_selfenergy)?;
+    let (integrals, h0_matrix) = hamiltonian
+        .build_integrals_and_hamiltonian_fused_with_metadata_cache(
+            structure,
+            basis,
+            shell_selfenergy,
+            h0_metadata,
+        )?;
     debug_print_h0_integrals_if_requested(
         &integrals,
         &h0_matrix,
@@ -464,7 +471,7 @@ pub(crate) fn prepare_gfn2_scf_runtime(
 ) -> Result<PreparedGfn2ScfRuntime> {
     debug_assert!(hamiltonian.is_gfn2());
     Ok(PreparedGfn2ScfRuntime {
-        geometry: build_scf_geometry_cache(hamiltonian, basis, structure, cn, None)?,
+        geometry: build_scf_geometry_cache(hamiltonian, basis, structure, cn, None, None)?,
         multipole: Multipole::from_gfn2(structure, cn)?,
         third_order: build_gfn2_third_order_interaction(structure, basis, hamiltonian.mshell)?,
     })

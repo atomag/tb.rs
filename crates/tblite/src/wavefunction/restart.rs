@@ -7,6 +7,7 @@ use crate::error::{Error, Result};
 use crate::wavefunction::Wavefunction;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
+#[cfg(feature = "restart-json")]
 use std::fs;
 use std::path::Path;
 
@@ -140,12 +141,12 @@ pub fn build_restart_data(wfn: &Wavefunction, _structure: &Structure) -> Result<
     Ok(RestartData::from_wavefunction(wfn))
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "restart-json")]
 fn extract_value<'a>(value: &'a serde_json::Value, keys: &[&str]) -> Option<&'a serde_json::Value> {
     keys.iter().find_map(|key| value.get(*key))
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "restart-json")]
 fn parse_scalar(value: &serde_json::Value, field: &str) -> Result<f64> {
     if let Some(number) = value.as_f64() {
         return Ok(number);
@@ -169,7 +170,7 @@ fn parse_scalar(value: &serde_json::Value, field: &str) -> Result<f64> {
     )))
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "restart-json")]
 fn parse_vec1(value: &serde_json::Value, field: &str) -> Result<Vec<f64>> {
     let Some(values) = value.as_array() else {
         return Err(Error::Io(std::io::Error::new(
@@ -190,7 +191,7 @@ fn parse_vec1(value: &serde_json::Value, field: &str) -> Result<Vec<f64>> {
         .collect()
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "restart-json")]
 fn parse_vec2(value: &serde_json::Value, field: &str) -> Result<Vec<Vec<f64>>> {
     let Some(values) = value.as_array() else {
         return Err(Error::Io(std::io::Error::new(
@@ -204,7 +205,7 @@ fn parse_vec2(value: &serde_json::Value, field: &str) -> Result<Vec<Vec<f64>>> {
         .collect()
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "restart-json")]
 fn parse_vec3(value: &serde_json::Value, field: &str) -> Result<Vec<Vec<Vec<f64>>>> {
     let Some(values) = value.as_array() else {
         return Err(Error::Io(std::io::Error::new(
@@ -218,7 +219,7 @@ fn parse_vec3(value: &serde_json::Value, field: &str) -> Result<Vec<Vec<Vec<f64>
         .collect()
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "restart-json")]
 fn required_field<'a>(
     value: &'a serde_json::Value,
     field: &str,
@@ -232,7 +233,7 @@ fn required_field<'a>(
     })
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "restart-json")]
 fn prefixed_key(name: &str) -> String {
     format!("tblite0_{}", name)
 }
@@ -247,7 +248,7 @@ pub fn save_wavefunction(
     wfn: &Wavefunction,
     structure: &Structure,
 ) -> Result<()> {
-    #[cfg(feature = "serde")]
+    #[cfg(feature = "restart-json")]
     {
         let path = path.as_ref();
         let restart = build_restart_data(wfn, structure)?;
@@ -281,18 +282,18 @@ pub fn save_wavefunction(
         Ok(())
     }
 
-    #[cfg(not(feature = "serde"))]
+    #[cfg(not(feature = "restart-json"))]
     {
         let _ = (path.as_ref(), wfn, structure);
         Err(Error::InvalidInput(
-            "save_wavefunction requires the 'serde' feature".to_string(),
+            "save_wavefunction requires the 'restart-json' feature".to_string(),
         ))
     }
 }
 
 /// Load restart payload from JSON or upstream-like NPZ-compatible JSON keys.
 pub fn load_restart_data(path: impl AsRef<Path>) -> Result<RestartData> {
-    #[cfg(feature = "serde")]
+    #[cfg(feature = "restart-json")]
     {
         let path = path.as_ref();
         let payload = fs::read_to_string(path).map_err(|e| {
@@ -401,11 +402,11 @@ pub fn load_restart_data(path: impl AsRef<Path>) -> Result<RestartData> {
         })
     }
 
-    #[cfg(not(feature = "serde"))]
+    #[cfg(not(feature = "restart-json"))]
     {
         let _ = path.as_ref();
         Err(Error::InvalidInput(
-            "load_restart_data requires the 'serde' feature".to_string(),
+            "load_restart_data requires the 'restart-json' feature".to_string(),
         ))
     }
 }

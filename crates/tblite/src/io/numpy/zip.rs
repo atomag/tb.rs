@@ -25,7 +25,6 @@ pub fn list_zip_file<R: std::io::Read + std::io::Seek>(
     filename: &str,
 ) -> Result<ZipFile, ZipError> {
     let mut records = Vec::new();
-    let mut pos: u64 = 0;
 
     // Scan local headers to find where global headers start
     loop {
@@ -65,7 +64,6 @@ pub fn list_zip_file<R: std::io::Read + std::io::Seek>(
         // Seek past extra field and data
         let skip_amount = extra_field_size as i64 + nbytes_compressed as i64;
         reader.seek(std::io::SeekFrom::Current(skip_amount as i64))?;
-        pos = reader.stream_position()?;
     }
 
     // Now check for global header signature

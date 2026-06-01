@@ -13,10 +13,10 @@ pub enum NormType {
     /// Max absolute value ('M')
     Max,
     /// One norm/max column sum ('1' or 'O')
+    #[cfg(test)]
     One,
-    /// Infinity norm/max row sum ('I')
-    Inf,
     /// Frobenius norm ('F' or 'E')
+    #[cfg(test)]
     Frobenius,
 }
 
@@ -51,7 +51,8 @@ pub fn dlanst(norm: NormType, d: &[Real], e: &[Real]) -> Real {
             }
             anorm
         }
-        NormType::One | NormType::Inf => {
+        #[cfg(test)]
+        NormType::One => {
             // For symmetric tridiagonal, 1-norm = inf-norm
             // Find max column sum
             if n == 1 {
@@ -71,6 +72,7 @@ pub fn dlanst(norm: NormType, d: &[Real], e: &[Real]) -> Real {
                 anorm
             }
         }
+        #[cfg(test)]
         NormType::Frobenius => {
             // Frobenius norm: sqrt(sum of squares)
             let mut scale = 0.0;
@@ -121,11 +123,13 @@ pub fn dlanst_max(d: &[Real], e: &[Real]) -> Real {
 }
 
 /// Compute Frobenius norm
+#[cfg(test)]
 pub fn dlanst_fro(d: &[Real], e: &[Real]) -> Real {
     dlanst(NormType::Frobenius, d, e)
 }
 
 /// Compute one norm
+#[cfg(test)]
 pub fn dlanst_one(d: &[Real], e: &[Real]) -> Real {
     dlanst(NormType::One, d, e)
 }

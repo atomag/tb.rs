@@ -51,6 +51,7 @@ pub mod data;
 
 // Additional utilities
 pub mod adjlist;
+#[cfg(feature = "api")]
 pub mod api;
 pub mod ceh;
 pub mod container;
@@ -63,7 +64,9 @@ pub mod mesh;
 pub mod optimize;
 pub mod output;
 pub mod pairwise;
+#[cfg(feature = "param-io")]
 pub mod param;
+#[cfg(feature = "post-processing")]
 pub mod post_processing;
 pub mod wignerseitz;
 

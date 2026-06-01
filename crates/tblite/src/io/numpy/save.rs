@@ -7,7 +7,6 @@ use std::io::{BufWriter, Write};
 
 use super::constants::{MAGIC_NUMBER, MAGIC_STRING, TYPE_I4, TYPE_RDP};
 
-const NL: u8 = b'\n';
 const BLOCK_SIZE: usize = 64;
 
 /// Generate the magic header bytes for npy format.
@@ -146,20 +145,30 @@ pub fn save_npy_rdp_3d<R: AsRef<std::path::Path>>(
 mod tests {
     use super::*;
     use std::io::Read;
-    use tempfile::NamedTempFile;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_path(name: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("tblite-npy-{name}-{}-{unique}", std::process::id()))
+    }
 
     #[test]
     fn test_save_npy_rdp_1d() {
-        let tmp = NamedTempFile::new().unwrap();
+        let path = temp_path("rdp-1d.npy");
         let data = vec![1.0, 2.0, 3.0, 4.0];
-        save_npy_rdp(tmp.path(), &data).unwrap();
+        save_npy_rdp(&path, &data).unwrap();
 
         // Read back
         let mut buf = Vec::new();
-        std::fs::File::open(tmp.path())
+        std::fs::File::open(&path)
             .unwrap()
             .read_to_end(&mut buf)
             .unwrap();
+        let _ = std::fs::remove_file(&path);
         // Check magic
         assert_eq!(buf[0], MAGIC_NUMBER);
         assert_eq!(&buf[1..6], MAGIC_STRING.as_bytes());

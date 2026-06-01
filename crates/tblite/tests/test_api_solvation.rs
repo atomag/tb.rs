@@ -1,5 +1,7 @@
 //! Mirror coverage for `ref/tblite/src/tblite/api/solvation.f90`.
 
+#![cfg(feature = "api")]
+
 use mctc::io::{Element, PeriodicBoundary, Structure};
 use nalgebra::Point3;
 use tblite::api::{
@@ -12,7 +14,9 @@ use tblite::solvation::{
     get_solvent_data, CdsInput, MethodFamily, ShiftInput, SolutionState, SolvationInput,
 };
 use tblite::wavefunction::Wavefunction;
-use tblite::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
+use tblite::xtb::singlepoint::{
+    xtb_singlepoint, AccuracySettings, AtomEnergyMode, SinglepointResult,
+};
 use tblite::xtb::XtbCalculator;
 
 fn water() -> Structure {
@@ -64,6 +68,7 @@ fn direct_gfn2_alpb_water_reference(structure: &Structure) -> SinglepointResult 
         &mut wfn,
         AccuracySettings {
             compute_gradient: true,
+            atom_energy_mode: AtomEnergyMode::Atomwise,
             ..AccuracySettings::default()
         },
     )

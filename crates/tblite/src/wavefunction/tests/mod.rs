@@ -4,7 +4,9 @@ use mctc::io::Element;
 use mctc::io::Structure;
 use nalgebra::Point3;
 use ndarray::{Array1, Array2};
+#[cfg(feature = "restart-json")]
 use std::fs;
+#[cfg(feature = "restart-json")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
@@ -664,6 +666,7 @@ fn test_molecular_moment_helpers() {
     assert!((quad[5] - 0.6).abs() < 1e-12);
 }
 
+#[cfg(feature = "restart-json")]
 #[test]
 fn test_save_wavefunction_json_restart_roundtrip() {
     let structure = Structure::new(
@@ -733,6 +736,7 @@ fn test_save_wavefunction_json_restart_roundtrip() {
     });
 }
 
+#[cfg(feature = "restart-json")]
 #[test]
 fn test_load_restart_npz_compatible_keys() {
     let unique = SystemTime::now()
@@ -766,6 +770,7 @@ fn test_load_restart_npz_compatible_keys() {
     assert_eq!(restart.density, vec![vec![vec![2.0]]]);
 }
 
+#[cfg(feature = "restart-json")]
 #[test]
 fn test_save_wavefunction_npz_json_keyset() {
     let structure = Structure::new(

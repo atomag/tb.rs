@@ -47,6 +47,7 @@ impl DormtrScratch {
 }
 
 #[allow(clippy::many_single_char_names)]
+#[cfg(test)]
 pub(crate) fn dormtr(
     side: char,
     uplo: char,

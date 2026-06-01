@@ -30,6 +30,7 @@ impl DormqlScratch {
 }
 
 #[allow(clippy::many_single_char_names)]
+#[cfg(test)]
 pub(crate) fn dormql(
     side: char,
     trans: char,

@@ -3,7 +3,9 @@
 //! Translated from LAPACK's `dorm2r.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
+#[cfg(test)]
+use ndarray::Array2;
+use ndarray::{s, ArrayView2, ArrayViewMut2};
 
 use super::dlarf1f::dlarf1f_view;
 use super::support::{lsame, xerbla};
@@ -33,6 +35,7 @@ fn reflector_vector(
 }
 
 #[allow(clippy::many_single_char_names)]
+#[cfg(test)]
 pub(crate) fn dorm2r(
     side: char,
     trans: char,

@@ -11,7 +11,7 @@ use tblite::solvation::{
     SolvationInput, Solvent,
 };
 use tblite::wavefunction::Wavefunction;
-use tblite::xtb::singlepoint::AccuracySettings;
+use tblite::xtb::singlepoint::{AccuracySettings, AtomEnergyMode};
 use tblite::xtb::{xtb_singlepoint, XtbCalculator};
 
 const SOLVATION_PARITY_ACCURACY: Real = 1.0e-3;
@@ -236,6 +236,7 @@ fn run_calc_with_gradient(
         energy_threshold: 1.0e-6 * accuracy_factor,
         density_threshold: 2.0e-5 * accuracy_factor,
         integral_cutoff: accuracy_factor,
+        atom_energy_mode: AtomEnergyMode::Atomwise,
         ..AccuracySettings::default()
     };
     xtb_singlepoint(structure, calc, &mut wfn, accuracy)

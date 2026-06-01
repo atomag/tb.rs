@@ -3,7 +3,9 @@
 //! Translated from LAPACK's `dorm2l.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
+#[cfg(test)]
+use ndarray::Array2;
+use ndarray::{s, ArrayView2, ArrayViewMut2};
 
 use super::dlarf1l::dlarf1l_view;
 use super::support::{lsame, xerbla};
@@ -12,6 +14,7 @@ const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
 
 #[allow(clippy::many_single_char_names)]
+#[cfg(test)]
 pub(crate) fn dorm2l(
     side: char,
     trans: char,

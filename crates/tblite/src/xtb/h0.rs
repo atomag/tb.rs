@@ -260,6 +260,107 @@ pub struct HamiltonianIntegrals {
     pub multipole_fock_shells: ShellColumnIndex<MultipoleFockRef>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct H0PreparedMetadataKey {
+    natoms: usize,
+    elements: Vec<Element>,
+    element_map: Vec<Element>,
+    h0_ptr: usize,
+    mshell: usize,
+    ntyp: usize,
+    nsh: usize,
+    nao: usize,
+    intcut_bits: u64,
+    nsh_at: Vec<usize>,
+    ish_at: Vec<usize>,
+    sh2type: Vec<usize>,
+    nao_sh: Vec<usize>,
+    iao_sh: Vec<usize>,
+    nsh_id: Vec<usize>,
+    cgtos_ptr: usize,
+    cgtos_len: usize,
+}
+
+/// Reusable basis/element metadata for H0 forward and derivative kernels.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct H0PreparedMetadata {
+    key: Option<H0PreparedMetadataKey>,
+    atom_type_indices: Vec<usize>,
+    shell_cgto_indices: Vec<usize>,
+    shell_meta: Vec<H0ShellMeta>,
+    shell_pair_screening_cutoff2: Vec<Real>,
+}
+
+impl H0PreparedMetadata {
+    fn ensure(
+        &mut self,
+        structure: &Structure,
+        basis: &BasisSet,
+        h0: &CoreHamiltonian,
+    ) -> Result<()> {
+        let key = H0PreparedMetadataKey::from_inputs(structure, basis, h0);
+        if self.key.as_ref() == Some(&key) {
+            return Ok(());
+        }
+
+        prepare_atom_type_indices(structure, h0, &mut self.atom_type_indices)?;
+        prepare_shell_cgto_indices(basis, &mut self.shell_cgto_indices)?;
+        prepare_shell_metadata(basis, h0, &self.atom_type_indices, &mut self.shell_meta)?;
+        prepare_shell_pair_screening_cutoffs(
+            basis,
+            &self.shell_cgto_indices,
+            basis.intcut,
+            &mut self.shell_pair_screening_cutoff2,
+        )?;
+        self.key = Some(key);
+        Ok(())
+    }
+
+    #[inline]
+    fn atom_type_indices(&self) -> &[usize] {
+        &self.atom_type_indices
+    }
+
+    #[inline]
+    fn shell_cgto_indices(&self) -> &[usize] {
+        &self.shell_cgto_indices
+    }
+
+    #[inline]
+    fn shell_meta(&self) -> &[H0ShellMeta] {
+        &self.shell_meta
+    }
+
+    #[inline]
+    fn shell_pair_screening_cutoff2(&self) -> &[Real] {
+        &self.shell_pair_screening_cutoff2
+    }
+}
+
+impl H0PreparedMetadataKey {
+    fn from_inputs(structure: &Structure, basis: &BasisSet, h0: &CoreHamiltonian) -> Self {
+        Self {
+            natoms: structure.natoms,
+            elements: structure.elements.clone(),
+            element_map: h0.element_map.clone(),
+            h0_ptr: h0 as *const CoreHamiltonian as usize,
+            mshell: h0.mshell,
+            ntyp: h0.ntyp,
+            nsh: basis.nsh,
+            nao: basis.nao(),
+            intcut_bits: basis.intcut.to_bits(),
+            nsh_at: basis.nsh_at.clone(),
+            ish_at: basis.ish_at.clone(),
+            sh2type: basis.sh2type.clone(),
+            nao_sh: basis.nao_sh.clone(),
+            iao_sh: basis.iao_sh.clone(),
+            nsh_id: basis.nsh_id.clone(),
+            cgtos_ptr: basis.cgtos.as_ptr() as usize,
+            cgtos_len: basis.cgtos.len(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct SparseIntegralKernelCache {
     overlap_columns: Vec<Option<SparseShellColumnDescriptor>>,
@@ -1461,7 +1562,9 @@ pub struct HamiltonianAssembly {
 #[derive(Debug, Clone)]
 struct DenseH0Assembly {
     overlap: Array2<Real>,
+    #[cfg(test)]
     dipole: Option<[Array2<Real>; 3]>,
+    #[cfg(test)]
     quadrupole: Option<[Array2<Real>; 6]>,
     hamiltonian: Array2<Real>,
 }
@@ -2401,6 +2504,7 @@ impl CoreHamiltonian {
         shell_selfenergy: Option<&[Real]>,
         mut sparse_accumulator: Option<&mut SparseIntegralAccumulator>,
         symmetrize_hamiltonian: bool,
+        metadata_cache: Option<&mut H0PreparedMetadata>,
         mut timing: Option<&mut H0ForwardTimingSummary>,
     ) -> Result<DenseH0Assembly> {
         if let Some(se) = shell_selfenergy {
@@ -2439,17 +2543,17 @@ impl CoreHamiltonian {
             stats.adjacency_time += started.elapsed();
         }
 
-        let mut atom_type_indices = Vec::new();
-        prepare_atom_type_indices(structure, self, &mut atom_type_indices)?;
-        let mut shell_cgto_indices = Vec::new();
-        prepare_shell_cgto_indices(basis, &mut shell_cgto_indices)?;
-        let mut shell_pair_screening_cutoff2 = Vec::new();
-        prepare_shell_pair_screening_cutoffs(
-            basis,
-            &shell_cgto_indices,
-            basis.intcut,
-            &mut shell_pair_screening_cutoff2,
-        )?;
+        let mut local_metadata = H0PreparedMetadata::default();
+        let metadata = if let Some(cache) = metadata_cache {
+            cache.ensure(structure, basis, self)?;
+            cache
+        } else {
+            local_metadata.ensure(structure, basis, self)?;
+            &mut local_metadata
+        };
+        let atom_type_indices = metadata.atom_type_indices();
+        let shell_cgto_indices = metadata.shell_cgto_indices();
+        let shell_pair_screening_cutoff2 = metadata.shell_pair_screening_cutoff2();
         let mut multipole_workspace = MultipoleCgtoWorkspace::default();
 
         let nat = structure.natoms;
@@ -2780,35 +2884,71 @@ impl CoreHamiltonian {
 
         Ok(DenseH0Assembly {
             overlap,
+            #[cfg(test)]
             dipole,
+            #[cfg(test)]
             quadrupole,
             hamiltonian,
         })
     }
 
+    #[cfg(test)]
     fn build_h0_dense_reference(
         &self,
         structure: &Structure,
         basis: &BasisSet,
         shell_selfenergy: Option<&[Real]>,
     ) -> Result<DenseH0Assembly> {
-        self.build_h0_dense_reference_impl(structure, basis, shell_selfenergy, None, true, None)
+        self.build_h0_dense_reference_impl(
+            structure,
+            basis,
+            shell_selfenergy,
+            None,
+            true,
+            None,
+            None,
+        )
     }
 
+    #[cfg(test)]
     fn build_h0_dense_reference_without_symmetrize(
         &self,
         structure: &Structure,
         basis: &BasisSet,
         shell_selfenergy: Option<&[Real]>,
     ) -> Result<DenseH0Assembly> {
-        self.build_h0_dense_reference_impl(structure, basis, shell_selfenergy, None, false, None)
+        self.build_h0_dense_reference_impl(
+            structure,
+            basis,
+            shell_selfenergy,
+            None,
+            false,
+            None,
+            None,
+        )
     }
 
+    #[cfg(test)]
     pub(crate) fn build_integrals_and_hamiltonian_fused(
         &self,
         structure: &Structure,
         basis: &BasisSet,
         shell_selfenergy: Option<&[Real]>,
+    ) -> Result<(HamiltonianIntegrals, Array2<Real>)> {
+        self.build_integrals_and_hamiltonian_fused_with_metadata_cache(
+            structure,
+            basis,
+            shell_selfenergy,
+            None,
+        )
+    }
+
+    pub(crate) fn build_integrals_and_hamiltonian_fused_with_metadata_cache(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_selfenergy: Option<&[Real]>,
+        metadata_cache: Option<&mut H0PreparedMetadata>,
     ) -> Result<(HamiltonianIntegrals, Array2<Real>)> {
         let mut timing = H0ForwardTimingSummary::from_env();
         let total_started = timing.as_ref().map(|_| Instant::now());
@@ -2819,6 +2959,7 @@ impl CoreHamiltonian {
             shell_selfenergy,
             Some(&mut sparse_accumulator),
             true,
+            metadata_cache,
             timing.as_mut(),
         )?;
         let DenseH0Assembly {
@@ -3035,24 +3176,7 @@ impl CoreHamiltonian {
         let atom_potentials = build_h0_derivative_atom_potentials(pot, nat);
 
         let prep_started = timing.as_ref().map(|_| Instant::now());
-        prepare_atom_type_indices(structure, self, &mut workspace.atom_type_indices)?;
-        prepare_shell_metadata(
-            basis,
-            self,
-            &workspace.atom_type_indices,
-            &mut workspace.shell_meta,
-        )?;
-        let shell_cgto_indices = workspace
-            .shell_meta
-            .iter()
-            .map(|meta| meta.cgto_index)
-            .collect::<Vec<_>>();
-        prepare_shell_pair_screening_cutoffs(
-            basis,
-            &shell_cgto_indices,
-            basis.intcut,
-            &mut workspace.shell_pair_screening_cutoff2,
-        )?;
+        workspace.h0_metadata.ensure(structure, basis, self)?;
         if let (Some(stats), Some(started)) = (timing.as_mut(), prep_started) {
             stats.preparation_time += started.elapsed();
         }
@@ -3066,10 +3190,10 @@ impl CoreHamiltonian {
             for range in ranges {
                 let vao_magnet = vao_magnet.as_deref();
                 let vao_charge = vao_charge.as_slice();
-                let atom_type_indices = workspace.atom_type_indices.as_slice();
-                let shell_meta = workspace.shell_meta.as_slice();
+                let atom_type_indices = workspace.h0_metadata.atom_type_indices();
+                let shell_meta = workspace.h0_metadata.shell_meta();
                 let shell_pair_screening_cutoff2 =
-                    workspace.shell_pair_screening_cutoff2.as_slice();
+                    workspace.h0_metadata.shell_pair_screening_cutoff2();
                 let atom_potentials = &atom_potentials;
                 handles.push(scope.spawn(move || {
                     h0_gradient_partial_for_range(
@@ -3220,9 +3344,7 @@ impl<'a> HamiltonianSpinInputs<'a> {
 #[derive(Debug, Clone, Default)]
 pub struct HamiltonianGradientWorkspace {
     pub multipole_grad: MultipoleGradH0Workspace,
-    atom_type_indices: Vec<usize>,
-    shell_meta: Vec<H0ShellMeta>,
-    shell_pair_screening_cutoff2: Vec<Real>,
+    h0_metadata: H0PreparedMetadata,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -5449,8 +5571,16 @@ mod tests {
         );
 
         let mut timing = H0ForwardTimingSummary::default();
-        h0.build_h0_dense_reference_impl(&structure, &basis, None, None, false, Some(&mut timing))
-            .unwrap();
+        h0.build_h0_dense_reference_impl(
+            &structure,
+            &basis,
+            None,
+            None,
+            false,
+            None,
+            Some(&mut timing),
+        )
+        .unwrap();
 
         let expected_unique_pairs: usize =
             basis.nsh_at.iter().map(|&nsh| nsh * (nsh + 1) / 2).sum();

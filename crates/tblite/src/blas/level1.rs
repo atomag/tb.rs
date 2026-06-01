@@ -154,6 +154,7 @@ mod tests {
         assert!((c - 0.6).abs() < 1e-10);
         assert!((s - 0.8).abs() < 1e-10);
         assert!((r - 5.0).abs() < 1e-10);
+        assert!((z - 1.0 / c).abs() < 1e-10);
     }
 
     #[test]

@@ -28,22 +28,17 @@ pub(crate) fn dlaed4(
     delta: &mut [Real],
     rho: Real,
 ) -> Result<Real> {
-    let mut orgati = false;
-    let mut swtch = false;
-    let mut swtch3 = false;
+    let orgati: bool;
+    let mut swtch: bool;
+    let mut swtch3: bool;
 
-    let mut dltlb = ZERO;
-    let mut dltub = ZERO;
-    let mut tau = ZERO;
-    let mut ii: usize;
-    let mut ip1: usize;
-    let mut iim1: usize;
-    let mut iip1: usize;
+    let mut dltlb: Real;
+    let mut dltub: Real;
+    let mut tau: Real;
 
-    let mut del: Real;
-    let mut eps = ZERO;
-    let mut rhoinv = ZERO;
-    let mut dw = ZERO;
+    let eps: Real;
+    let rhoinv: Real;
+    let mut dw: Real;
     let mut psi;
     let mut dpsi;
     let mut phi;
@@ -87,7 +82,7 @@ pub(crate) fn dlaed4(
     //  The case I = N
     if i + 1 == n {
         //  Initialize some basic variables
-        ii = n - 1;
+        let ii = n - 1;
         niter = 1;
 
         //  Calculate initial guess
@@ -110,7 +105,7 @@ pub(crate) fn dlaed4(
             if c <= temp {
                 tau = rho;
             } else {
-                del = d[ii] - d[ii - 1];
+                let del = d[ii] - d[ii - 1];
                 a = -c * del + z[ii - 1] * z[ii - 1] + z[ii] * z[ii];
                 b = z[ii] * z[ii] * del;
                 if a < ZERO {
@@ -123,7 +118,7 @@ pub(crate) fn dlaed4(
             dltlb = midpt;
             dltub = rho;
         } else {
-            del = d[ii] - d[ii - 1];
+            let del = d[ii] - d[ii - 1];
             a = -c * del + z[ii - 1] * z[ii - 1] + z[ii] * z[ii];
             b = z[ii] * z[ii] * del;
             if a < ZERO {
@@ -293,8 +288,8 @@ pub(crate) fn dlaed4(
 
     //  The case for I < N
     niter = 1;
-    ip1 = i + 1;
-    del = d[ip1] - d[i];
+    let ip1 = i + 1;
+    let del = d[ip1] - d[i];
     let midpt = del / TWO;
     for j in 0..n {
         delta[j] = (d[j] - d[i]) - midpt;
@@ -350,9 +345,9 @@ pub(crate) fn dlaed4(
         }
     }
 
-    ii = if orgati { i } else { ip1 };
-    iim1 = if ii > 0 { ii - 1 } else { 0 };
-    iip1 = ii + 1;
+    let ii = if orgati { i } else { ip1 };
+    let iim1 = if ii > 0 { ii - 1 } else { 0 };
+    let iip1 = ii + 1;
 
     //  Evaluate PSI and derivative DPSI
     dpsi = ZERO;

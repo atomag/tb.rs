@@ -29,6 +29,7 @@ impl DlatrdScratch {
 
 /// Reduces the first or last `nb` columns of a real symmetric matrix.
 #[allow(clippy::many_single_char_names)]
+#[cfg(test)]
 pub(crate) fn dlatrd(
     uplo: char,
     n: usize,

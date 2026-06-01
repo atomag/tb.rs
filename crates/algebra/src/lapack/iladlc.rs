@@ -3,7 +3,9 @@
 //! Translated from LAPACK's `iladlc.f`.
 
 use crate::Real;
-use ndarray::{Array2, ArrayView2};
+#[cfg(test)]
+use ndarray::Array2;
+use ndarray::ArrayView2;
 
 const ZERO: Real = 0.0;
 
@@ -12,6 +14,7 @@ const ZERO: Real = 0.0;
 ///
 /// Returns the value in Fortran's 1-based convention, with `0` meaning that
 /// no non-zero was found.
+#[cfg(test)]
 pub(crate) fn iladlc(m: usize, n: usize, a: &Array2<Real>) -> usize {
     iladlc_view(m, n, a.view())
 }

@@ -9,13 +9,10 @@ description = "Molecular computation toolkit core library"
 [dependencies]
 ndarray.workspace = true
 nalgebra.workspace = true
-num-traits.workspace = true
-serde = { workspace = true, optional = true }
-serde_json.workspace = true
+serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
-tracing.workspace = true
 libm = "0.2"
 
 [features]
-default = ["serde"]
-serde = ["dep:serde"]
+default = []
+qcschema = ["dep:serde_json"]

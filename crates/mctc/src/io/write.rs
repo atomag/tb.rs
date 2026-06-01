@@ -1,5 +1,6 @@
 use crate::env::{Error, Real, Result};
 use nalgebra::{Matrix3, Point3, Vector3};
+#[cfg(feature = "qcschema")]
 use serde_json::json;
 use std::f64::consts::PI;
 use std::fs::File;
@@ -370,6 +371,7 @@ pub fn write_sdf<W: io::Write>(
 }
 
 /// Write a QCSchema JSON document to an opened text writer.
+#[cfg(feature = "qcschema")]
 pub fn write_qcschema<W: io::Write>(
     writer: &mut W,
     structure: &Structure,
@@ -427,6 +429,18 @@ pub fn write_qcschema<W: io::Write>(
     serde_json::to_writer_pretty(writer, &root)
         .map_err(|err| Error::InvalidInput(format!("Failed to serialize QCSchema JSON: {err}")))?;
     Ok(())
+}
+
+/// Write a QCSchema JSON document to an opened text writer.
+#[cfg(not(feature = "qcschema"))]
+pub fn write_qcschema<W: io::Write>(
+    _writer: &mut W,
+    _structure: &Structure,
+    _units: CoordinateUnit,
+) -> Result<()> {
+    Err(Error::FileFormat(
+        "QCSchema support requires the 'qcschema' feature".to_string(),
+    ))
 }
 
 fn write_structure_from_writer<R: io::Write>(
@@ -604,6 +618,7 @@ mod tests {
         assert_atoms_match(&structure, &parsed, 1e-6);
     }
 
+    #[cfg(feature = "qcschema")]
     #[test]
     fn write_and_read_qcschema() {
         let structure = bohr_structure();

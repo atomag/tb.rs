@@ -34,6 +34,7 @@ pub(crate) enum EigenRange {
         il: usize,
         iu: usize,
     },
+    #[cfg(test)]
     Value {
         vl: Real,
         vu: Real,
@@ -143,6 +144,7 @@ pub(crate) fn selected_eigenvectors_from_eigenvalues_into(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn dstemr(
     jobz: char,
     range: char,
@@ -157,6 +159,7 @@ pub(crate) fn dstemr(
     let eigen_range = match range.to_ascii_uppercase() {
         'A' => EigenRange::All,
         'I' => EigenRange::Index { il, iu },
+        #[cfg(test)]
         'V' => EigenRange::Value { vl, vu },
         _ => return Err(xerbla("DSTEMR", -2)),
     };
@@ -444,6 +447,7 @@ fn validate_range(range: EigenRange, n: usize) -> Result<()> {
             }
             Ok(())
         }
+        #[cfg(test)]
         EigenRange::Value { vl, vu } => {
             if vl >= vu {
                 return Err(Error::InvalidInput(format!(
@@ -460,6 +464,7 @@ fn filter_precomputed_result(result: DstemrResult, range: EigenRange) -> Result<
     match range {
         EigenRange::All => Ok(result),
         EigenRange::Index { il, iu } => filter_index_range(result, il, iu),
+        #[cfg(test)]
         EigenRange::Value { vl, vu } => filter_value_range(result, vl, vu),
     }
 }
@@ -504,6 +509,7 @@ fn filter_index_range(result: DstemrResult, il: usize, iu: usize) -> Result<Dste
     })
 }
 
+#[cfg(test)]
 fn filter_value_range(result: DstemrResult, vl: Real, vu: Real) -> Result<DstemrResult> {
     let selected = result
         .w

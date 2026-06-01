@@ -30,6 +30,7 @@ impl DormqrScratch {
 }
 
 #[allow(clippy::many_single_char_names)]
+#[cfg(test)]
 pub(crate) fn dormqr(
     side: char,
     trans: char,

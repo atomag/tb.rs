@@ -12,8 +12,6 @@ use super::crc32::{crc32_hash_i4, crc32_hash_rdp, crc32_hash_str};
 use super::save::npy_header_bytes;
 use super::zip::{list_zip_file, ZipFile};
 
-const BLOCK_SIZE: usize = 64;
-
 /// Save an i32 array to an npz file (ZIP archive of npy).
 pub fn save_npz_i4<R: AsRef<std::path::Path>>(
     filename: R,

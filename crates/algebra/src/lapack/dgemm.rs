@@ -6,7 +6,9 @@
 //! - `C := alpha*op(A)*op(B) + beta*C`, where op(X)=X or X**T.
 
 use crate::{Error, Real, Result};
-use ndarray::{linalg::general_mat_mul, Array2, ArrayView2, ArrayViewMut2};
+#[cfg(test)]
+use ndarray::Array2;
+use ndarray::{linalg::general_mat_mul, ArrayView2, ArrayViewMut2};
 
 use super::support::{lsame, xerbla};
 
@@ -14,6 +16,7 @@ const ONE: Real = 1.0;
 const ZERO: Real = 0.0;
 
 #[allow(clippy::many_single_char_names)]
+#[cfg(test)]
 pub(crate) fn dgemm(
     transa: char,
     transb: char,

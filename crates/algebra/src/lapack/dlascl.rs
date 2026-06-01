@@ -13,34 +13,12 @@ use ndarray::Array2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LasclType {
     /// Full matrix ('G')
+    #[cfg(test)]
     Full,
     /// Lower triangular ('L')
     Lower,
     /// Upper triangular ('U')
     Upper,
-    /// Upper Hessenberg ('H')
-    Hessenberg,
-    /// Symmetric band, lower half stored ('B')
-    SymBandLower,
-    /// Symmetric band, upper half stored ('Q')
-    SymBandUpper,
-    /// General band ('Z')
-    Band,
-}
-
-impl LasclType {
-    fn from_char(c: char) -> Option<Self> {
-        match c.to_ascii_uppercase() {
-            'G' => Some(Self::Full),
-            'L' => Some(Self::Lower),
-            'U' => Some(Self::Upper),
-            'H' => Some(Self::Hessenberg),
-            'B' => Some(Self::SymBandLower),
-            'Q' => Some(Self::SymBandUpper),
-            'Z' => Some(Self::Band),
-            _ => None,
-        }
-    }
 }
 
 /// Scale matrix A by CTO/CFROM without overflow
@@ -108,6 +86,7 @@ pub fn dlascl(
 
         // Apply scaling
         match mtype {
+            #[cfg(test)]
             LasclType::Full => {
                 for j in 0..n {
                     for i in 0..m {
@@ -129,21 +108,6 @@ pub fn dlascl(
                     }
                 }
             }
-            LasclType::Hessenberg => {
-                for j in 0..n {
-                    for i in 0..=(j + 1).min(m - 1) {
-                        a[[i, j]] *= mul;
-                    }
-                }
-            }
-            LasclType::SymBandLower | LasclType::SymBandUpper | LasclType::Band => {
-                // Band storage not implemented - fall back to full
-                for j in 0..n {
-                    for i in 0..m {
-                        a[[i, j]] *= mul;
-                    }
-                }
-            }
         }
 
         if done {
@@ -158,6 +122,7 @@ pub fn dlascl(
 }
 
 /// Scale full matrix by CTO/CFROM
+#[cfg(test)]
 pub fn dlascl_full(cfrom: Real, cto: Real, a: &mut Array2<Real>) -> Result<()> {
     dlascl(LasclType::Full, 0, 0, cfrom, cto, a)
 }

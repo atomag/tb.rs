@@ -49,21 +49,6 @@ pub fn dlacpy(uplo: char, a: &ArrayView2<Real>, b: &mut Array2<Real>) -> Result<
     Ok(())
 }
 
-/// Copy upper triangular part of matrix (including diagonal)
-pub fn dlacpy_upper(a: &ArrayView2<Real>, b: &mut Array2<Real>) -> Result<()> {
-    dlacpy('U', a, b)
-}
-
-/// Copy lower triangular part of matrix (including diagonal)
-pub fn dlacpy_lower(a: &ArrayView2<Real>, b: &mut Array2<Real>) -> Result<()> {
-    dlacpy('L', a, b)
-}
-
-/// Copy entire matrix
-pub fn dlacpy_full(a: &ArrayView2<Real>, b: &mut Array2<Real>) -> Result<()> {
-    dlacpy('A', a, b)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

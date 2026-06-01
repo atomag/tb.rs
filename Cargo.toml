@@ -9,6 +9,12 @@ members = [
 resolver = "2"
 
 [profile.release]
+debug = false
+lto = false
+codegen-units = 16
+
+[profile.release-lto]
+inherits = "release"
 debug = true
 lto = "fat"
 codegen-units = 1
@@ -28,8 +34,6 @@ ndarray = { version = "0.16" }
 # Numerical
 nalgebra = { version = "0.33", default-features = false, features = ["std"] }
 libm = "0.2"
-num-traits = "0.2"
-num-complex = "0.4"
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
@@ -40,15 +44,7 @@ toml = "0.8"
 thiserror = "1.0"
 anyhow = "1.0"
 
-# Logging
-tracing = "0.1"
-log = "0.4"
-
-# Testing
-criterion = { version = "0.5", features = ["html_reports"] }
-tempfile = "3.0"
-
 # Internal dependencies
-mctc = { path = "crates/mctc" }
-dftd4 = { path = "crates/dftd4" }
-tblite = { path = "crates/tblite" }
+mctc = { path = "crates/mctc", default-features = false }
+dftd4 = { path = "crates/dftd4", default-features = false }
+tblite = { path = "crates/tblite", default-features = false }

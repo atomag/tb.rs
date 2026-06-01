@@ -5,6 +5,7 @@ use std::path::Path;
 use crate::env::{Error, Real, Result};
 use crate::io::{Element, FileType, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3, Vector3};
+#[cfg(feature = "qcschema")]
 use serde_json::Value;
 
 // Match mctc-lib's `aatoau = 1.0_wp / autoaa` conversion used by tblite.
@@ -1255,6 +1256,7 @@ pub fn read_qchem<R: io::Read>(reader: R, units: CoordinateUnit) -> Result<Struc
     Ok(structure)
 }
 
+#[cfg(feature = "qcschema")]
 fn parse_qc_array_as_points(values: &[Value]) -> Result<Vec<Real>> {
     let mut flat = Vec::with_capacity(values.len());
     for (idx, entry) in values.iter().enumerate() {
@@ -1277,6 +1279,7 @@ fn parse_qc_array_as_points(values: &[Value]) -> Result<Vec<Real>> {
     Ok(flat)
 }
 
+#[cfg(feature = "qcschema")]
 fn parse_qc_strings(value: &Value) -> Result<Vec<String>> {
     match value {
         Value::Array(values) => values
@@ -1294,12 +1297,14 @@ fn parse_qc_strings(value: &Value) -> Result<Vec<String>> {
     }
 }
 
+#[cfg(feature = "qcschema")]
 fn parse_qc_total_charge(value: &Value) -> Result<Real> {
     value
         .as_f64()
         .ok_or_else(|| Error::InvalidInput("QCSchema molecular charge is not numeric".to_string()))
 }
 
+#[cfg(feature = "qcschema")]
 fn parse_qc_multiplicity(value: &Value) -> Result<usize> {
     if let Some(v) = value.as_u64() {
         if v > 0 {
@@ -1324,6 +1329,7 @@ fn parse_qc_multiplicity(value: &Value) -> Result<usize> {
     ))
 }
 
+#[cfg(feature = "qcschema")]
 fn parse_qc_unit_name(value: Option<&Value>) -> Option<CoordinateUnit> {
     value.and_then(|value| {
         value.as_str().and_then(|raw| {
@@ -1340,6 +1346,7 @@ fn parse_qc_unit_name(value: Option<&Value>) -> Option<CoordinateUnit> {
 }
 
 /// Read a structure from an opened text reader using QCSchema JSON.
+#[cfg(feature = "qcschema")]
 pub fn read_qcschema<R: io::Read>(reader: R, units: CoordinateUnit) -> Result<Structure> {
     let root: Value = serde_json::from_reader(reader)
         .map_err(|err| Error::InvalidInput(format!("Invalid QCSchema JSON: {err}")))?;
@@ -1405,6 +1412,14 @@ pub fn read_qcschema<R: io::Read>(reader: R, units: CoordinateUnit) -> Result<St
         structure.num_unpaired = parse_qc_multiplicity(mult)? - 1;
     }
     Ok(structure)
+}
+
+/// Read a structure from an opened text reader using QCSchema JSON.
+#[cfg(not(feature = "qcschema"))]
+pub fn read_qcschema<R: io::Read>(_reader: R, _units: CoordinateUnit) -> Result<Structure> {
+    Err(Error::FileFormat(
+        "QCSchema support requires the 'qcschema' feature".to_string(),
+    ))
 }
 
 fn read_structure_from_str_reader<R: io::Read>(
@@ -1853,6 +1868,7 @@ $end
         assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
     }
 
+    #[cfg(feature = "qcschema")]
     #[test]
     fn parse_qcschema_simple() {
         let text = r#"

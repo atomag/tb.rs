@@ -370,7 +370,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         cache
     } else {
         owned_geometry_cache =
-            build_scf_geometry_cache(hamiltonian, basis, structure, cn, shell_selfenergy)?;
+            build_scf_geometry_cache(hamiltonian, basis, structure, cn, shell_selfenergy, None)?;
         &owned_geometry_cache
     };
 

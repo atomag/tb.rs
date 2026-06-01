@@ -3,7 +3,9 @@
 //! Translated from LAPACK's `dlarf1f.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::{Array2, ArrayViewMut2};
+#[cfg(test)]
+use ndarray::Array2;
+use ndarray::ArrayViewMut2;
 
 use super::iladlc::iladlc_view;
 use super::iladlr::iladlr_view;
@@ -38,6 +40,7 @@ fn v_index(position: usize, lastv: usize, incv: isize) -> usize {
 /// Applies `H = I - tau * v * v**T`, where the first element of `v` is
 /// implicitly one and is not referenced from storage.
 #[allow(clippy::many_single_char_names)]
+#[cfg(test)]
 pub(crate) fn dlarf1f(
     side: char,
     m: usize,

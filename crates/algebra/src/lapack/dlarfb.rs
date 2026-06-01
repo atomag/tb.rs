@@ -3,7 +3,9 @@
 //! Translated from LAPACK's `dlarfb.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
+#[cfg(test)]
+use ndarray::Array2;
+use ndarray::{s, ArrayView2, ArrayViewMut2};
 
 use super::dgemm::dgemm_view;
 use super::dtrmm::dtrmm_view;
@@ -13,6 +15,7 @@ const ONE: Real = 1.0;
 const NEG_ONE: Real = -1.0;
 
 #[allow(clippy::many_single_char_names)]
+#[cfg(test)]
 pub(crate) fn dlarfb(
     side: char,
     trans: char,

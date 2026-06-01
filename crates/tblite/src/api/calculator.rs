@@ -11,7 +11,7 @@ use crate::api::result::{get_post_processing_dict_api, VpResult};
 use crate::error::{Error, Result};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
-use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings};
+use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, AtomEnergyMode};
 
 /// API-facing calculator handle.
 pub struct VpCalculator {
@@ -153,6 +153,7 @@ pub fn get_singlepoint_api(
     let mut wfn = Wavefunction::default();
     let mut accuracy = calculator.accuracy.clone();
     accuracy.max_iterations = calculator.max_iter;
+    accuracy.atom_energy_mode = AtomEnergyMode::Atomwise;
     let result_accuracy = accuracy.clone();
 
     let result =

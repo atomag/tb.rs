@@ -17,6 +17,7 @@ use super::support::{lsame, xerbla};
 /// `ILAENV(3, "DLARFT", ...)` returns 64, so the reference code enters
 /// `DLARFT_LVL2`. The larger recursive branch remains intentionally explicit
 /// instead of silently using a different algorithm.
+#[cfg(test)]
 pub(crate) fn dlarft(
     direct: char,
     storev: char,

@@ -7,10 +7,12 @@ use ndarray::{Array2, ArrayView2};
 
 use super::support::{lsame, xerbla};
 
+#[cfg(test)]
 const ONE: Real = 1.0;
 const ZERO: Real = 0.0;
 
 #[allow(clippy::many_single_char_names)]
+#[cfg(test)]
 pub(crate) fn dlarft_lvl2(
     direct: char,
     storev: char,

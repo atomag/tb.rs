@@ -31,6 +31,7 @@ impl DsytrdScratch {
 }
 
 /// Reduce a real symmetric matrix to real symmetric tridiagonal form.
+#[cfg(test)]
 pub(crate) fn dsytrd(
     uplo: char,
     a: &mut Array2<Real>,

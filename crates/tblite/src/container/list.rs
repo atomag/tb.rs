@@ -302,41 +302,6 @@ fn resize_node(list: &mut Vec<ContainerNode>, n: Option<usize>) {
     }
 }
 
-/// Inspect container cache and reallocate it in case of type mismatch
-fn taint(cache: &mut ContainerCache) -> &mut InteractionCacheList {
-    // Check if we already have a valid InteractionCacheList
-    if let Some(ref mut raw) = cache.raw {
-        if raw.downcast_mut::<InteractionCacheList>().is_some() {
-            return cache
-                .raw
-                .as_mut()
-                .unwrap()
-                .downcast_mut::<InteractionCacheList>()
-                .unwrap();
-        }
-    }
-
-    // Need to reallocate - clear the old raw first
-    cache.raw = None;
-
-    // Allocate new InteractionCacheList
-    cache.raw = Some(Box::new(InteractionCacheList::default()));
-    cache
-        .raw
-        .as_mut()
-        .unwrap()
-        .downcast_mut::<InteractionCacheList>()
-        .unwrap()
-}
-
-/// Get typed view of cache
-fn view(cache: &mut ContainerCache) -> Option<&mut InteractionCacheList> {
-    cache
-        .raw
-        .as_mut()
-        .and_then(|raw| raw.downcast_mut::<InteractionCacheList>())
-}
-
 /// Empty interaction for padding in resize operations
 struct EmptyInteraction;
 

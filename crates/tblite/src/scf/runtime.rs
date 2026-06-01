@@ -8,7 +8,8 @@ use crate::scf::geometry::{build_gfn2_third_order_interaction, build_scf_geometr
 use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::h0::{
-    CoreHamiltonian, HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
+    CoreHamiltonian, H0PreparedMetadata, HamiltonianIntegrals, MullikenProjectionCache,
+    SparseIntegralKernelCache,
 };
 use mctc::env::Real;
 use mctc::io::Element;
@@ -42,6 +43,7 @@ pub(crate) struct PreparedSinglepointScfState {
     shell_cache: Option<ShellCoulombCache>,
     multipole: Option<Multipole>,
     third_order: Option<ThirdOrderInteraction>,
+    h0_metadata: H0PreparedMetadata,
     geometry: Option<ScfGeometryCache>,
 }
 
@@ -153,13 +155,16 @@ impl PreparedSinglepointScfState {
                 self.multipole = None;
             }
 
-            self.geometry = Some(build_scf_geometry_cache(
+            let shell_selfenergy = self.shell_selfenergy.as_deref();
+            let geometry = build_scf_geometry_cache(
                 hamiltonian,
                 basis,
                 structure,
                 cn,
-                self.shell_selfenergy(),
-            )?);
+                shell_selfenergy,
+                Some(&mut self.h0_metadata),
+            )?;
+            self.geometry = Some(geometry);
             Ok(())
         })();
         self.cn = cn_owned;

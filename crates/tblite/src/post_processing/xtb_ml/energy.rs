@@ -12,9 +12,6 @@ use crate::post_processing::xtb_ml::features::XtbmlFeature;
 use crate::post_processing::xtb_ml::features::XtbmlFeatureType;
 use crate::wavefunction::Wavefunction;
 
-/// Auto-ev conversion factor (from mctc_io_convert)
-const AUTO_EV: f64 = 27.211386245988; // 1 Eh in eV
-
 /// Energy-based features type
 #[derive(Default)]
 pub struct XtbmlEnergyFeatures {
@@ -84,29 +81,6 @@ impl XtbmlEnergyFeatures {
         self.base.dict = DoubleDictionary::new();
         self.base.dict_ext = DoubleDictionary::new();
     }
-
-    /// Allocate features
-    fn allocate(&mut self, nat: usize, nspin: usize) {
-        self.e_total_atom = vec![0.0; nat];
-        self.homo_atom = vec![0.0; nat];
-        self.lumo_atom = vec![0.0; nat];
-        self.gap_atom = vec![0.0; nat];
-        self.hl_gap_atom = vec![0.0; nat];
-        self.e_weighted = vec![0.0; nspin];
-        self.homo_weighted = vec![0.0; nspin];
-        self.lumo_weighted = vec![0.0; nspin];
-        self.gap_weighted = vec![0.0; nspin];
-        self.hl_gap_weighted = vec![0.0; nspin];
-    }
-
-    /// Allocate extended features
-    fn allocate_extended(&mut self, nat: usize, n_a: usize) {
-        self.ext_e_total = vec![vec![0.0; n_a]; nat];
-        self.ext_homo = vec![vec![0.0; n_a]; nat];
-        self.ext_lumo = vec![vec![0.0; n_a]; nat];
-        self.ext_gap = vec![vec![0.0; n_a]; nat];
-        self.ext_hl_gap = vec![vec![0.0; n_a]; nat];
-    }
 }
 
 impl XtbmlFeatureType for XtbmlEnergyFeatures {
@@ -150,56 +124,9 @@ impl XtbmlEnergyFeatures {
     }
 }
 
-/// Find HOMO and LUMO indices
-fn find_homo_lumo(focc: &[Real]) -> (usize, usize) {
-    let occ_cutoff = 0.0001;
-    let mut ihomo = 0;
-    let mut ilumo = focc.len() - 1;
-
-    for i in 0..focc.len() {
-        if focc[i] > occ_cutoff {
-            ihomo = i;
-        }
-        if focc[i] < (1.0 - occ_cutoff) && ilumo == focc.len() - 1 {
-            ilumo = i;
-        }
-    }
-
-    (ihomo, ilumo)
-}
-
-/// Compute beta coefficients for energy-based features
-fn compute_beta(
-    kernel: &[Vec<Vec<Real>>],
-    cn: &[Vec<Real>],
-    nat: usize,
-    n_a: usize,
-) -> Vec<Vec<Vec<Real>>> {
-    let eps = 1e-12;
-    let mut beta = vec![vec![vec![0.0; n_a]; n_a]; nat];
-
-    for k in 0..n_a {
-        for a in 0..nat {
-            for b in 0..nat {
-                beta[a][b][k] = 1.0 / (kernel[a][b][k] * (cn[b][k] + 1.0) + eps);
-            }
-        }
-    }
-
-    beta
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_find_homo_lumo() {
-        let focc = vec![2.0, 2.0, 2.0, 0.0, 0.0];
-        let (ihomo, ilumo) = find_homo_lumo(&focc);
-        assert_eq!(ihomo, 2);
-        assert_eq!(ilumo, 3);
-    }
 
     #[test]
     fn test_xtbml_energy_features_new() {

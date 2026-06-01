@@ -5,46 +5,31 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 description = "Light-weight tight-binding framework for extended tight-binding Hamiltonians"
+autobenches = false
 
 [dependencies]
-mctc.workspace = true
+mctc = { workspace = true, default-features = false }
 algebra = { workspace = true, default-features = false }
-dftd4.workspace = true
+dftd4 = { workspace = true, default-features = false }
 ndarray.workspace = true
-num-traits.workspace = true
-num-complex.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 thiserror.workspace = true
-anyhow.workspace = true
-tracing.workspace = true
 nalgebra.workspace = true
 libm.workspace = true
-tempfile = { workspace = true, optional = true }
 
 [features]
-default = ["serde"]
-serde = ["dep:serde", "serde_json", "toml"]
-tempfile = ["dep:tempfile"]
+default = []
+api = ["param-io"]
+fixture-json = ["fixtures", "serde", "serde_json"]
+fixtures = []
+param-io = ["serde", "serde_json", "toml"]
+post-processing = ["api"]
+restart-json = ["serde", "serde_json"]
+serde = ["dep:serde"]
 accelerate-eigensolver = ["algebra/accelerate-eigensolver"]
 
 [dev-dependencies]
-criterion = { version = "0.5", features = ["html_reports"] }
-tempfile = { workspace = true }
-
-[[bench]]
-name = "multipole_benchmark"
-harness = false
-
-[[bench]]
-name = "d4_cache_benchmark"
-harness = false
-
-[[bench]]
-name = "fock_potential_benchmark"
-harness = false
-
-[[bench]]
-name = "mulliken_refresh_benchmark"
-harness = false
+serde.workspace = true
+serde_json.workspace = true

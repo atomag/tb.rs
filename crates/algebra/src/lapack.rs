@@ -6,9 +6,11 @@ mod daxpy;
 mod dcopy;
 mod ddot;
 mod dgemm;
+#[cfg(test)]
 mod dgemv;
+#[cfg(test)]
 mod dger;
-#[allow(dead_code)]
+#[cfg(test)]
 mod dlacpy;
 mod dlae2;
 mod dlaed0;
@@ -35,40 +37,45 @@ mod dlarfb;
 mod dlarfg;
 mod dlarft;
 mod dlarft_lvl2;
+#[cfg(test)]
 mod dlarrc;
 mod dlartg;
 mod dlascl;
+#[cfg(test)]
 mod dlaset;
+#[cfg(test)]
 mod dlasr;
 mod dlasrt;
 mod dlassq;
+#[cfg(test)]
 mod dlasv2;
 mod dlatrd;
 mod dnrm2;
-#[allow(dead_code)]
 mod dorm2l;
 mod dorm2r;
-#[allow(dead_code)]
 mod dormql;
 mod dormqr;
 mod dormtr;
+#[cfg(test)]
 mod drot;
 mod dscal;
 mod dstedc;
 mod dstemr;
 mod dsteqr;
 mod dsterf;
+#[cfg(test)]
 mod dswap;
 mod dsyevd;
 mod dsyevr;
 mod dsygst;
 mod dsymv;
 mod dsyr2;
-#[allow(dead_code)]
+#[cfg(test)]
 mod dsyr2k;
 mod dsytd2;
 mod dsytrd;
 mod dtrmm;
+#[cfg(test)]
 mod dtrmv;
 mod idamax;
 mod iladlc;
