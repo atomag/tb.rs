@@ -1,0 +1,515 @@
+use crate::basis::BasisSet;
+use crate::error::{Error, Result};
+use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
+use crate::xtb::h0::HamiltonianIntegrals;
+use ndarray::{Array1, Array2};
+use std::cmp::Ordering;
+
+#[derive(Debug, Clone)]
+struct UnionFind {
+    parent: Vec<usize>,
+    rank: Vec<u8>,
+}
+
+impl UnionFind {
+    fn new(n: usize) -> Self {
+        Self {
+            parent: (0..n).collect(),
+            rank: vec![0; n],
+        }
+    }
+
+    fn find(&mut self, x: usize) -> usize {
+        let parent = self.parent[x];
+        if parent != x {
+            let root = self.find(parent);
+            self.parent[x] = root;
+        }
+        self.parent[x]
+    }
+
+    fn union(&mut self, a: usize, b: usize) {
+        if a == b {
+            return;
+        }
+        let mut root_a = self.find(a);
+        let mut root_b = self.find(b);
+        if root_a == root_b {
+            return;
+        }
+        if self.rank[root_a] < self.rank[root_b] {
+            std::mem::swap(&mut root_a, &mut root_b);
+        }
+        self.parent[root_b] = root_a;
+        if self.rank[root_a] == self.rank[root_b] {
+            self.rank[root_a] = self.rank[root_a].saturating_add(1);
+        }
+    }
+}
+
+struct ScfAoBlock {
+    indices: Vec<usize>,
+    solver: GeneralizedEigenSolver,
+    overlap: Array2<f64>,
+    fock: Array2<f64>,
+    eigenvalues: Array1<f64>,
+}
+
+pub(crate) struct ScfBlockEigensolver {
+    blocks: Vec<ScfAoBlock>,
+    ao_to_block: Vec<usize>,
+    order: Vec<(f64, usize, usize)>,
+    validate_fock_blocks: bool,
+}
+
+impl ScfBlockEigensolver {
+    pub(crate) fn from_exact_scf_graph(
+        basis: &BasisSet,
+        integrals: &HamiltonianIntegrals,
+        h0_matrix: &Array2<f64>,
+        algorithm: ScfEigensolver,
+    ) -> Result<Option<Self>> {
+        let blocks = exact_scf_ao_blocks(basis, integrals, h0_matrix)?;
+        if blocks.len() <= 1 {
+            return Ok(None);
+        }
+
+        let ao_to_block = ao_to_block_map(basis.nao(), &blocks)?;
+        let mut solver_blocks = Vec::with_capacity(blocks.len());
+        for indices in blocks {
+            let n = indices.len();
+            let overlap = gather_square_block(&integrals.overlap, &indices);
+            let mut solver = GeneralizedEigenSolver::with_algorithm(n, algorithm)?;
+            solver.prepare_overlap(&overlap)?;
+            solver_blocks.push(ScfAoBlock {
+                indices,
+                solver,
+                overlap,
+                fock: Array2::zeros((n, n)),
+                eigenvalues: Array1::zeros(n),
+            });
+        }
+
+        Ok(Some(Self {
+            order: Vec::with_capacity(basis.nao()),
+            blocks: solver_blocks,
+            ao_to_block,
+            validate_fock_blocks: cfg!(debug_assertions)
+                || std::env::var_os("TB_DEBUG_BLOCK_SCF_VALIDATE").is_some(),
+        }))
+    }
+
+    pub(crate) fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+
+    pub(crate) fn max_block_size(&self) -> usize {
+        self.blocks
+            .iter()
+            .map(|block| block.indices.len())
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn block_sizes(&self) -> Vec<usize> {
+        self.blocks
+            .iter()
+            .map(|block| block.indices.len())
+            .collect()
+    }
+
+    pub(crate) fn solve_into(
+        &mut self,
+        fock_and_coeff: &mut Array2<f64>,
+        eigenvalues_out: &mut Array1<f64>,
+    ) -> Result<()> {
+        let n = fock_and_coeff.nrows();
+        if fock_and_coeff.ncols() != n || eigenvalues_out.len() < n {
+            return Err(Error::InvalidInput(
+                "block SCF eigensolver: incompatible Fock/eigenvalue dimensions".to_string(),
+            ));
+        }
+        if self.validate_fock_blocks {
+            self.validate_block_diagonal_fock(fock_and_coeff)?;
+        }
+
+        self.order.clear();
+        for (block_idx, block) in self.blocks.iter_mut().enumerate() {
+            gather_square_block_into(fock_and_coeff, &block.indices, &mut block.fock);
+            block.solver.solve_values_into_prepared_in_place(
+                &mut block.fock,
+                &block.overlap,
+                &mut block.eigenvalues,
+            )?;
+            for local_col in 0..block.indices.len() {
+                self.order
+                    .push((block.eigenvalues[local_col], block_idx, local_col));
+            }
+        }
+
+        self.order.sort_by(eigenpair_order);
+        fock_and_coeff.fill(0.0);
+        for (global_col, &(eigenvalue, block_idx, local_col)) in self.order.iter().enumerate() {
+            eigenvalues_out[global_col] = eigenvalue;
+            let block = &self.blocks[block_idx];
+            for (local_row, &global_row) in block.indices.iter().enumerate() {
+                fock_and_coeff[[global_row, global_col]] = block.fock[[local_row, local_col]];
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_block_diagonal_fock(&self, fock: &Array2<f64>) -> Result<()> {
+        let n = fock.nrows();
+        if fock.ncols() != n || self.ao_to_block.len() != n {
+            return Err(Error::InvalidInput(
+                "block SCF eigensolver: incompatible block validation dimensions".to_string(),
+            ));
+        }
+        for row in 0..n {
+            for col in 0..n {
+                if self.ao_to_block[row] != self.ao_to_block[col] && fock[[row, col]] != 0.0 {
+                    return Err(Error::InvalidInput(format!(
+                        "block SCF eigensolver: off-block Fock entry at ({row}, {col}) = {:.3e}",
+                        fock[[row, col]]
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn eigenpair_order(a: &(f64, usize, usize), b: &(f64, usize, usize)) -> Ordering {
+    a.0.total_cmp(&b.0)
+        .then_with(|| a.1.cmp(&b.1))
+        .then_with(|| a.2.cmp(&b.2))
+}
+
+fn gather_square_block(matrix: &Array2<f64>, indices: &[usize]) -> Array2<f64> {
+    let mut block = Array2::zeros((indices.len(), indices.len()));
+    gather_square_block_into(matrix, indices, &mut block);
+    block
+}
+
+fn gather_square_block_into(matrix: &Array2<f64>, indices: &[usize], block: &mut Array2<f64>) {
+    debug_assert_eq!(block.dim(), (indices.len(), indices.len()));
+    for (local_row, &global_row) in indices.iter().enumerate() {
+        for (local_col, &global_col) in indices.iter().enumerate() {
+            block[[local_row, local_col]] = matrix[[global_row, global_col]];
+        }
+    }
+}
+
+fn ao_to_block_map(n: usize, blocks: &[Vec<usize>]) -> Result<Vec<usize>> {
+    let mut ao_to_block = vec![usize::MAX; n];
+    for (block_idx, block) in blocks.iter().enumerate() {
+        for &ao in block {
+            if ao >= n {
+                return Err(Error::InvalidInput(
+                    "block SCF eigensolver: AO block index out of range".to_string(),
+                ));
+            }
+            if ao_to_block[ao] != usize::MAX {
+                return Err(Error::InvalidInput(
+                    "block SCF eigensolver: AO appears in multiple blocks".to_string(),
+                ));
+            }
+            ao_to_block[ao] = block_idx;
+        }
+    }
+    if ao_to_block.iter().any(|&block| block == usize::MAX) {
+        return Err(Error::InvalidInput(
+            "block SCF eigensolver: AO block partition is incomplete".to_string(),
+        ));
+    }
+    Ok(ao_to_block)
+}
+
+fn exact_scf_ao_blocks(
+    basis: &BasisSet,
+    integrals: &HamiltonianIntegrals,
+    h0_matrix: &Array2<f64>,
+) -> Result<Vec<Vec<usize>>> {
+    let n = basis.nao();
+    if integrals.overlap.dim() != (n, n) || h0_matrix.dim() != (n, n) {
+        return Err(Error::InvalidInput(
+            "block SCF eigensolver: integral/H0 dimension mismatch".to_string(),
+        ));
+    }
+
+    let mut uf = UnionFind::new(n);
+    union_atom_local_aos(basis, &mut uf)?;
+    union_overlap_blocks(n, integrals, &mut uf)?;
+    union_multipole_fock_blocks(n, integrals, &mut uf)?;
+    union_nonzero_dense_symmetric(h0_matrix, &mut uf);
+
+    let mut root_for_ao = Vec::with_capacity(n);
+    for ao in 0..n {
+        root_for_ao.push(uf.find(ao));
+    }
+
+    let mut root_to_block = vec![usize::MAX; n];
+    let mut blocks: Vec<Vec<usize>> = Vec::new();
+    for (ao, &root) in root_for_ao.iter().enumerate() {
+        let block_idx = if root_to_block[root] == usize::MAX {
+            let idx = blocks.len();
+            root_to_block[root] = idx;
+            blocks.push(Vec::new());
+            idx
+        } else {
+            root_to_block[root]
+        };
+        blocks[block_idx].push(ao);
+    }
+
+    blocks.retain(|block| !block.is_empty());
+    blocks.sort_by_key(|block| block[0]);
+    Ok(blocks)
+}
+
+fn union_atom_local_aos(basis: &BasisSet, uf: &mut UnionFind) -> Result<()> {
+    let n = basis.nao();
+    for atom in 0..basis.nsh_at.len() {
+        let start_shell = basis.ish_at[atom];
+        let end_shell = start_shell + basis.nsh_at[atom];
+        let mut first_ao = None;
+        for shell in start_shell..end_shell {
+            let shell_start = basis.iao_sh[shell];
+            let shell_len = basis.nao_sh[shell];
+            if shell_start + shell_len > n {
+                return Err(Error::InvalidInput(
+                    "block SCF eigensolver: shell AO span out of range".to_string(),
+                ));
+            }
+            for ao in shell_start..shell_start + shell_len {
+                if let Some(first) = first_ao {
+                    uf.union(first, ao);
+                } else {
+                    first_ao = Some(ao);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn union_overlap_blocks(
+    n: usize,
+    integrals: &HamiltonianIntegrals,
+    uf: &mut UnionFind,
+) -> Result<()> {
+    for col_shell in 0..integrals.overlap_shells.len() {
+        for span in integrals.overlap_blocks(col_shell) {
+            union_shell_span(
+                span.row_start,
+                span.nrows,
+                span.col_start,
+                span.ncols,
+                n,
+                uf,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn union_multipole_fock_blocks(
+    n: usize,
+    integrals: &HamiltonianIntegrals,
+    uf: &mut UnionFind,
+) -> Result<()> {
+    for col_shell in 0..integrals.multipole_fock_shells.len() {
+        for fock_ref in integrals.multipole_fock_refs(col_shell) {
+            let Some(descriptor) = integrals.multipole_fock_descriptor(*fock_ref) else {
+                continue;
+            };
+            union_shell_span(
+                descriptor.row_start,
+                descriptor.row_len,
+                descriptor.col_start,
+                descriptor.col_len,
+                n,
+                uf,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn union_shell_span(
+    row_start: usize,
+    nrows: usize,
+    col_start: usize,
+    ncols: usize,
+    n: usize,
+    uf: &mut UnionFind,
+) -> Result<()> {
+    if nrows == 0 || ncols == 0 {
+        return Ok(());
+    }
+    let row_end = row_start.checked_add(nrows).ok_or_else(|| {
+        Error::InvalidInput("block SCF eigensolver: row shell span overflow".to_string())
+    })?;
+    let col_end = col_start.checked_add(ncols).ok_or_else(|| {
+        Error::InvalidInput("block SCF eigensolver: column shell span overflow".to_string())
+    })?;
+    if row_end > n || col_end > n {
+        return Err(Error::InvalidInput(
+            "block SCF eigensolver: shell span out of range".to_string(),
+        ));
+    }
+    let anchor = row_start;
+    for row in row_start..row_end {
+        uf.union(anchor, row);
+    }
+    for col in col_start..col_end {
+        uf.union(anchor, col);
+    }
+    Ok(())
+}
+
+fn union_nonzero_dense_symmetric(matrix: &Array2<f64>, uf: &mut UnionFind) {
+    let n = matrix.nrows().min(matrix.ncols());
+    for row in 0..n {
+        for col in 0..row {
+            if matrix[[row, col]] != 0.0 || matrix[[col, row]] != 0.0 {
+                uf.union(row, col);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scf::geometry::build_scf_geometry_cache;
+    use crate::xtb::h0::CoreHamiltonian;
+    use mctc::io::{read_structure, CoordinateUnit, Structure};
+    use std::path::PathBuf;
+
+    fn two_water_structure(distance_bohr: f64) -> Structure {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../bench_data/water.xyz");
+        let single = read_structure(&path, None, CoordinateUnit::Angstrom)
+            .expect("water fixture must parse");
+        let mut elements = single.elements.clone();
+        elements.extend(single.elements.iter().copied());
+        let mut positions = single.positions.clone();
+        for position in &single.positions {
+            let mut shifted = *position;
+            shifted.x += distance_bohr;
+            positions.push(shifted);
+        }
+        Structure::new(elements, positions).expect("two-water structure")
+    }
+
+    #[test]
+    fn exact_scf_graph_splits_separated_waters() {
+        let structure = two_water_structure(120.0);
+        let basis = BasisSet::new_gfn2(&structure).expect("basis");
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+        let geometry =
+            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let blocks =
+            exact_scf_ao_blocks(&basis, &geometry.integrals, &geometry.h0_matrix).expect("blocks");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks.iter().map(Vec::len).collect::<Vec<_>>(), vec![6, 6]);
+    }
+
+    #[test]
+    fn exact_scf_graph_keeps_nearby_waters_connected() {
+        let structure = two_water_structure(4.0);
+        let basis = BasisSet::new_gfn2(&structure).expect("basis");
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+        let geometry =
+            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let blocks =
+            exact_scf_ao_blocks(&basis, &geometry.integrals, &geometry.h0_matrix).expect("blocks");
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].len(), basis.nao());
+    }
+
+    #[test]
+    fn block_eigensolver_matches_dense_separated_water_problem() {
+        let structure = two_water_structure(120.0);
+        let basis = BasisSet::new_gfn2(&structure).expect("basis");
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+        let geometry =
+            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let mut block_solver = ScfBlockEigensolver::from_exact_scf_graph(
+            &basis,
+            &geometry.integrals,
+            &geometry.h0_matrix,
+            ScfEigensolver::Sygvd,
+        )
+        .expect("block solver")
+        .expect("separated water blocks");
+        let mut dense_solver =
+            GeneralizedEigenSolver::with_algorithm(basis.nao(), ScfEigensolver::Sygvd)
+                .expect("dense solver");
+        dense_solver
+            .prepare_overlap(&geometry.integrals.overlap)
+            .expect("prepare overlap");
+
+        let mut block_coeff = geometry.h0_matrix.clone();
+        let mut block_eval = Array1::zeros(basis.nao());
+        block_solver
+            .solve_into(&mut block_coeff, &mut block_eval)
+            .expect("block solve");
+
+        let mut dense_coeff = geometry.h0_matrix.clone();
+        let mut dense_eval = Array1::zeros(basis.nao());
+        dense_solver
+            .solve_values_into_prepared_in_place(
+                &mut dense_coeff,
+                &geometry.integrals.overlap,
+                &mut dense_eval,
+            )
+            .expect("dense solve");
+
+        for idx in 0..basis.nao() {
+            assert!((block_eval[idx] - dense_eval[idx]).abs() < 1.0e-11);
+        }
+        let block_projector = block_coeff.dot(&block_coeff.t());
+        let dense_projector = dense_coeff.dot(&dense_coeff.t());
+        let projector_delta = (&block_projector - &dense_projector)
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            projector_delta < 1.0e-10,
+            "projector_delta={projector_delta:e}"
+        );
+    }
+
+    #[test]
+    fn block_eigensolver_rejects_off_block_fock_entries_when_validating() {
+        let structure = two_water_structure(120.0);
+        let basis = BasisSet::new_gfn2(&structure).expect("basis");
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+        let geometry =
+            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let mut block_solver = ScfBlockEigensolver::from_exact_scf_graph(
+            &basis,
+            &geometry.integrals,
+            &geometry.h0_matrix,
+            ScfEigensolver::Sygvd,
+        )
+        .expect("block solver")
+        .expect("separated water blocks");
+        block_solver.validate_fock_blocks = true;
+
+        let first_second_block_ao = block_solver.blocks[1].indices[0];
+        let mut fock = geometry.h0_matrix.clone();
+        fock[[0, first_second_block_ao]] = 1.0e-6;
+        let mut eigenvalues = Array1::zeros(basis.nao());
+        let err = block_solver
+            .solve_into(&mut fock, &mut eigenvalues)
+            .expect_err("off-block entry must be rejected");
+        assert!(
+            err.to_string().contains("off-block Fock entry"),
+            "unexpected error: {err}"
+        );
+    }
+}
