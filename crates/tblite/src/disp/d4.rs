@@ -3203,6 +3203,57 @@ mod tests {
     use super::*;
     use mctc::io::Element;
     use nalgebra::Point3;
+    use std::{
+        env,
+        ffi::OsString,
+        sync::{Mutex, MutexGuard},
+    };
+
+    static D4_HLR_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_d4_hlr_env() -> MutexGuard<'static, ()> {
+        D4_HLR_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    struct D4HlrEnvGuard {
+        hlr: Option<OsString>,
+        force: Option<OsString>,
+    }
+
+    impl D4HlrEnvGuard {
+        fn set(hlr: Option<&str>, force: Option<&str>) -> Self {
+            let guard = Self {
+                hlr: env::var_os("TB_D4_HLR"),
+                force: env::var_os("TB_D4_HLR_FORCE"),
+            };
+            set_env_var("TB_D4_HLR", hlr);
+            set_env_var("TB_D4_HLR_FORCE", force);
+            guard
+        }
+    }
+
+    impl Drop for D4HlrEnvGuard {
+        fn drop(&mut self) {
+            restore_env_var("TB_D4_HLR", self.hlr.take());
+            restore_env_var("TB_D4_HLR_FORCE", self.force.take());
+        }
+    }
+
+    fn set_env_var(key: &str, value: Option<&str>) {
+        match value {
+            Some(value) => env::set_var(key, value),
+            None => env::remove_var(key),
+        }
+    }
+
+    fn restore_env_var(key: &str, value: Option<OsString>) {
+        match value {
+            Some(value) => env::set_var(key, value),
+            None => env::remove_var(key),
+        }
+    }
 
     #[test]
     fn test_d4_new() {
@@ -3398,6 +3449,8 @@ mod tests {
 
     #[test]
     fn test_d4_standard_update_uses_kernel_not_dense_dispmat() {
+        let _env_lock = lock_d4_hlr_env();
+        let _env = D4HlrEnvGuard::set(None, None);
         let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
         let positions = vec![
             Point3::new(0.0, 0.0, 0.0),
@@ -3430,8 +3483,8 @@ mod tests {
 
     #[test]
     fn test_d4_hlr_force_builds_direct_operator_without_dense_kernel() {
-        std::env::set_var("TB_D4_HLR", "1");
-        std::env::set_var("TB_D4_HLR_FORCE", "1");
+        let _env_lock = lock_d4_hlr_env();
+        let _env = D4HlrEnvGuard::set(Some("1"), Some("1"));
         let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
         let positions = vec![
             Point3::new(0.0, 0.0, 0.0),
@@ -3442,8 +3495,6 @@ mod tests {
         let d4 = D4Dispersion::from_gfn2(&structure);
         let mut cache = ContainerCache::new();
         d4.update_with_cache(&structure, &mut cache).unwrap();
-        std::env::remove_var("TB_D4_HLR");
-        std::env::remove_var("TB_D4_HLR_FORCE");
         let d4_cache = cache
             .raw
             .as_mut()

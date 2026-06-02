@@ -1011,7 +1011,7 @@ struct H0ForwardOneDimMoment {
     m2: Real,
 }
 
-const H0_FORWARD_ONE_DIM_CACHE_ANGULAR: usize = MAXL + 1;
+const H0_FORWARD_ONE_DIM_CACHE_ANGULAR: usize = 3;
 const H0_FORWARD_MULTIPOLE_COMPONENTS: usize = 10;
 const H0_FORWARD_MAX_CART_BLOCK: usize = 36;
 const H0_FORWARD_MAX_SPH_BLOCK: usize = 25;
@@ -1288,6 +1288,86 @@ fn cgto_pair_all_primitives_screened(cgto_j: &Cgto, cgto_i: &Cgto, r2: Real, int
     true
 }
 
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn accumulate_h0_shell_pair_direct_spd_from_components<F>(
+    overlap: &mut Array2<Real>,
+    hamiltonian: &mut Array2<Real>,
+    multipole_writer: &mut H0MultipoleWriter<'_>,
+    span: AoShellBlockSpan,
+    hij: Real,
+    reverse_shift: Option<&[Real; 3]>,
+    mut component_value: F,
+) -> (bool, bool)
+where
+    F: FnMut(usize, usize) -> Real,
+{
+    let mut overlap_nonzero = false;
+    let mut reverse_overlap_nonzero = false;
+
+    for row_offset in 0..span.nrows {
+        let row = span.row_start + row_offset;
+        for col_offset in 0..span.ncols {
+            let col = span.col_start + col_offset;
+            let idx = row_offset * span.ncols + col_offset;
+            let s = component_value(0, idx);
+            overlap[[row, col]] += s;
+            hamiltonian[[row, col]] += hij * s;
+            overlap_nonzero |= s != 0.0;
+
+            let d_values = [
+                component_value(1, idx),
+                component_value(2, idx),
+                component_value(3, idx),
+            ];
+            let qxx = component_value(4, idx);
+            let qxy = component_value(5, idx);
+            let qxz = component_value(6, idx);
+            let qyy = component_value(7, idx);
+            let qyz = component_value(8, idx);
+            let qzz = component_value(9, idx);
+            let tr = 0.5 * (qxx + qyy + qzz);
+            let q_values = [
+                1.5 * qxx - tr,
+                1.5 * qxy,
+                1.5 * qxz,
+                1.5 * qyy - tr,
+                1.5 * qyz,
+                1.5 * qzz - tr,
+            ];
+
+            multipole_writer.add(
+                H0MultipoleWriteSide::Forward,
+                row,
+                col,
+                row_offset,
+                col_offset,
+                d_values,
+                q_values,
+            );
+
+            if let Some(shift_vec) = reverse_shift {
+                let (dj, qj) = shift_operator_values(shift_vec, s, &d_values, &q_values);
+                overlap[[col, row]] += s;
+                hamiltonian[[col, row]] += hij * s;
+                reverse_overlap_nonzero |= s != 0.0;
+
+                multipole_writer.add(
+                    H0MultipoleWriteSide::Reverse,
+                    col,
+                    row,
+                    col_offset,
+                    row_offset,
+                    dj,
+                    qj,
+                );
+            }
+        }
+    }
+
+    (overlap_nonzero, reverse_overlap_nonzero)
+}
+
 #[inline]
 fn cgto_pair_screening_cutoff2(cgto_j: &Cgto, cgto_i: &Cgto, intcut: Real) -> Real {
     let mut min_factor = Real::INFINITY;
@@ -1385,17 +1465,18 @@ fn accumulate_h0_shell_pair_direct_spd(
                 }
             }
 
-            for mli in 0..cart_cols {
-                let li_cart = [
-                    LX[0][mli + LMAP[li]],
-                    LX[1][mli + LMAP[li]],
-                    LX[2][mli + LMAP[li]],
+            for mlj in 0..cart_rows {
+                let row_offset = mlj * cart_cols;
+                let lj_cart = [
+                    LX[0][mlj + LMAP[lj]],
+                    LX[1][mlj + LMAP[lj]],
+                    LX[2][mlj + LMAP[lj]],
                 ];
-                for mlj in 0..cart_rows {
-                    let lj_cart = [
-                        LX[0][mlj + LMAP[lj]],
-                        LX[1][mlj + LMAP[lj]],
-                        LX[2][mlj + LMAP[lj]],
+                for mli in 0..cart_cols {
+                    let li_cart = [
+                        LX[0][mli + LMAP[li]],
+                        LX[1][mli + LMAP[li]],
+                        LX[2][mli + LMAP[li]],
                     ];
                     let mx = one_dim[0][li_cart[0]][lj_cart[0]];
                     let my = one_dim[1][li_cart[1]][lj_cart[1]];
@@ -1427,7 +1508,7 @@ fn accumulate_h0_shell_pair_direct_spd(
                     let xz = px * pz * overlap_value + px * mz1 + pz * mx1 + mxz;
                     let yz = py * pz * overlap_value + py * mz1 + pz * my1 + myz;
 
-                    let idx = mlj * cart_cols + mli;
+                    let idx = row_offset + mli;
                     cart[0][idx] += cc * overlap_value;
                     cart[1][idx] += cc * dipole_x;
                     cart[2][idx] += cc * dipole_y;
@@ -1447,108 +1528,31 @@ fn accumulate_h0_shell_pair_direct_spd(
         return Some((false, false));
     }
 
-    let mut sphr = [[0.0; H0_FORWARD_MAX_SPH_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS];
-    h0_forward_transform_components_into(lj, li, &cart, &mut sphr);
+    let result = if li <= 1 && lj <= 1 {
+        accumulate_h0_shell_pair_direct_spd_from_components(
+            overlap,
+            hamiltonian,
+            multipole_writer,
+            span,
+            hij,
+            reverse_shift,
+            |component, idx| cart[component][idx],
+        )
+    } else {
+        let mut sphr = [[0.0; H0_FORWARD_MAX_SPH_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS];
+        h0_forward_transform_components_into(lj, li, &cart, &mut sphr);
+        accumulate_h0_shell_pair_direct_spd_from_components(
+            overlap,
+            hamiltonian,
+            multipole_writer,
+            span,
+            hij,
+            reverse_shift,
+            |component, idx| sphr[component][idx],
+        )
+    };
 
-    let mut overlap_nonzero = false;
-    let mut reverse_overlap_nonzero = false;
-
-    match multipole_writer {
-        H0MultipoleWriter::Dense { dipole, quadrupole } => {
-            for row_offset in 0..rows {
-                let row = span.row_start + row_offset;
-                for col_offset in 0..cols {
-                    let col = span.col_start + col_offset;
-                    let idx = row_offset * cols + col_offset;
-                    let s = sphr[0][idx];
-                    overlap[[row, col]] += s;
-                    hamiltonian[[row, col]] += hij * s;
-                    overlap_nonzero |= s != 0.0;
-
-                    let d_values = [sphr[1][idx], sphr[2][idx], sphr[3][idx]];
-                    let qxx = sphr[4][idx];
-                    let qxy = sphr[5][idx];
-                    let qxz = sphr[6][idx];
-                    let qyy = sphr[7][idx];
-                    let qyz = sphr[8][idx];
-                    let qzz = sphr[9][idx];
-                    let tr = 0.5 * (qxx + qyy + qzz);
-                    let q_values = [
-                        1.5 * qxx - tr,
-                        1.5 * qxy,
-                        1.5 * qxz,
-                        1.5 * qyy - tr,
-                        1.5 * qyz,
-                        1.5 * qzz - tr,
-                    ];
-
-                    for component in 0..3 {
-                        dipole[component][[row, col]] += d_values[component];
-                    }
-                    for component in 0..6 {
-                        quadrupole[component][[row, col]] += q_values[component];
-                    }
-
-                    if let Some(shift_vec) = reverse_shift {
-                        let (dj, qj) = shift_operator_values(shift_vec, s, &d_values, &q_values);
-                        overlap[[col, row]] += s;
-                        hamiltonian[[col, row]] += hij * s;
-                        reverse_overlap_nonzero |= s != 0.0;
-
-                        for component in 0..3 {
-                            dipole[component][[col, row]] += dj[component];
-                        }
-                        for component in 0..6 {
-                            quadrupole[component][[col, row]] += qj[component];
-                        }
-                    }
-                }
-            }
-        }
-        H0MultipoleWriter::Sparse(writer) => {
-            for row_offset in 0..rows {
-                let row = span.row_start + row_offset;
-                for col_offset in 0..cols {
-                    let col = span.col_start + col_offset;
-                    let idx = row_offset * cols + col_offset;
-                    let s = sphr[0][idx];
-                    overlap[[row, col]] += s;
-                    hamiltonian[[row, col]] += hij * s;
-                    overlap_nonzero |= s != 0.0;
-
-                    let d_values = [sphr[1][idx], sphr[2][idx], sphr[3][idx]];
-                    let qxx = sphr[4][idx];
-                    let qxy = sphr[5][idx];
-                    let qxz = sphr[6][idx];
-                    let qyy = sphr[7][idx];
-                    let qyz = sphr[8][idx];
-                    let qzz = sphr[9][idx];
-                    let tr = 0.5 * (qxx + qyy + qzz);
-                    let q_values = [
-                        1.5 * qxx - tr,
-                        1.5 * qxy,
-                        1.5 * qxz,
-                        1.5 * qyy - tr,
-                        1.5 * qyz,
-                        1.5 * qzz - tr,
-                    ];
-
-                    writer.add_forward(row_offset, col_offset, d_values, q_values);
-
-                    if let Some(shift_vec) = reverse_shift {
-                        let (dj, qj) = shift_operator_values(shift_vec, s, &d_values, &q_values);
-                        overlap[[col, row]] += s;
-                        hamiltonian[[col, row]] += hij * s;
-                        reverse_overlap_nonzero |= s != 0.0;
-
-                        writer.add_reverse(col_offset, row_offset, dj, qj);
-                    }
-                }
-            }
-        }
-    }
-
-    Some((overlap_nonzero, reverse_overlap_nonzero))
+    Some(result)
 }
 
 /// Result of a concrete Hamiltonian assembly.
@@ -3700,7 +3704,7 @@ struct H0MultipoleGradDirectWorkspaceCache {
 
 impl Default for H0MultipoleGradDirectWorkspaceCache {
     fn default() -> Self {
-        let count = (MAXL + 1) * (MAXL + 1);
+        let count = 3 * 3;
         Self {
             entries: (0..count)
                 .map(|_| MultipoleGradH0DirectWorkspace::default())
@@ -3716,7 +3720,9 @@ impl H0MultipoleGradDirectWorkspaceCache {
         angular_j: usize,
         angular_i: usize,
     ) -> &mut MultipoleGradH0DirectWorkspace {
-        let idx = angular_j * (MAXL + 1) + angular_i;
+        debug_assert!(angular_j <= 2);
+        debug_assert!(angular_i <= 2);
+        let idx = angular_j * 3 + angular_i;
         &mut self.entries[idx]
     }
 }
@@ -3743,22 +3749,58 @@ fn prepare_h0_direct_weights_with_spin<S: H0SpinContraction>(
     nao_i: usize,
     nao_j: usize,
     hij: Real,
-) {
+) -> bool {
     workspace.ensure_dims_from_angular(angular_j, angular_i);
     debug_assert_eq!(workspace.nao_i_stride(), nao_i);
-    let (sph_density, sph_dstmp_coeff) = workspace.spherical_weight_buffers_mut();
-    for iao in 0..nao_i {
-        for jao in 0..nao_j {
-            let row = jj + jao;
-            let col = ii + iao;
-            let ij = jao * nao_i + iao;
-            let (pij, overlap_force) = spin.density_and_overlap_force_at(row, col);
-            let hpij = pij * hij;
-            sph_density[ij] = pij;
-            sph_dstmp_coeff[ij] = overlap_force + 2.0 * hpij - 2.0 * charge_xmat.value(row, col);
+
+    if angular_j <= 1 && angular_i <= 1 {
+        let mut any_cart_weight = false;
+        {
+            let (cart_density, cart_dstmp_coeff) = workspace.cartesian_weight_buffers_mut();
+            for iao in 0..nao_i {
+                for jao in 0..nao_j {
+                    let row = jj + jao;
+                    let col = ii + iao;
+                    let ij = jao * nao_i + iao;
+                    let (pij, overlap_force) = spin.density_and_overlap_force_at(row, col);
+                    let hpij = pij * hij;
+                    let dstmp_coeff =
+                        overlap_force + 2.0 * hpij - 2.0 * charge_xmat.value(row, col);
+                    cart_density[ij] = pij;
+                    cart_dstmp_coeff[ij] = dstmp_coeff;
+                    any_cart_weight |= pij != 0.0 || dstmp_coeff != 0.0;
+                }
+            }
+        }
+        workspace.set_cart_weights_nonzero(any_cart_weight);
+        return any_cart_weight;
+    }
+
+    let mut any_spherical_weight = false;
+    {
+        let (sph_density, sph_dstmp_coeff) = workspace.spherical_weight_buffers_mut();
+        for iao in 0..nao_i {
+            for jao in 0..nao_j {
+                let row = jj + jao;
+                let col = ii + iao;
+                let ij = jao * nao_i + iao;
+                let (pij, overlap_force) = spin.density_and_overlap_force_at(row, col);
+                let hpij = pij * hij;
+                let dstmp_coeff = overlap_force + 2.0 * hpij - 2.0 * charge_xmat.value(row, col);
+                sph_density[ij] = pij;
+                sph_dstmp_coeff[ij] = dstmp_coeff;
+                any_spherical_weight |= pij != 0.0 || dstmp_coeff != 0.0;
+            }
         }
     }
-    workspace.back_transform_spherical_weights(angular_j, angular_i);
+
+    if any_spherical_weight {
+        workspace.back_transform_spherical_weights(angular_j, angular_i);
+        workspace.cart_weights_nonzero()
+    } else {
+        workspace.mark_cart_weights_zero();
+        false
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3781,7 +3823,7 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
 ) -> Result<H0GradientPartial> {
     let mut partial = H0GradientPartial::new(nat, collect_timing);
     let use_direct_contract = use_direct_h0_derivative_contraction();
-    let mut multipole_grad_workspaces = H0MultipoleGradWorkspaceCache::default();
+    let mut multipole_grad_workspaces: Option<H0MultipoleGradWorkspaceCache> = None;
     let mut multipole_grad_direct_workspaces = H0MultipoleGradDirectWorkspaceCache::default();
 
     for iat in atom_range {
@@ -3852,7 +3894,7 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                         let direct_workspace = multipole_grad_direct_workspaces
                             .get_mut(cgto_j.angular, cgto_i.angular);
                         let contraction_started = collect_timing.then(Instant::now);
-                        prepare_h0_direct_weights_with_spin(
+                        let has_direct_weights = prepare_h0_direct_weights_with_spin(
                             direct_workspace,
                             cgto_j.angular,
                             cgto_i.angular,
@@ -3868,34 +3910,37 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                             partial.timing.contraction_time += started.elapsed();
                         }
 
-                        let kernel_started = collect_timing.then(Instant::now);
-                        multipole_grad_cgto_h0_weighted_contract_spd_into(
-                            cgto_j,
-                            cgto_i,
-                            r2,
-                            &vec,
-                            basis.intcut,
-                            vdp_i,
-                            vdp_j,
-                            vqp_i,
-                            vqp_j,
-                            direct_workspace.cart_dstmp_coeff(),
-                            direct_workspace.cart_density(),
-                            hij,
-                            dhdcni,
-                            dhdcnj,
-                            &dsv,
-                            &mut d_g,
-                            &mut dcni,
-                            &mut dcnj,
-                        );
-                        if let Some(started) = kernel_started {
-                            partial.timing.kernel_calls += 1;
-                            partial.timing.kernel_time += started.elapsed();
+                        if has_direct_weights {
+                            let kernel_started = collect_timing.then(Instant::now);
+                            multipole_grad_cgto_h0_weighted_contract_spd_into(
+                                cgto_j,
+                                cgto_i,
+                                r2,
+                                &vec,
+                                basis.intcut,
+                                vdp_i,
+                                vdp_j,
+                                vqp_i,
+                                vqp_j,
+                                direct_workspace.cart_dstmp_coeff(),
+                                direct_workspace.cart_density(),
+                                hij,
+                                dhdcni,
+                                dhdcnj,
+                                &dsv,
+                                &mut d_g,
+                                &mut dcni,
+                                &mut dcnj,
+                            );
+                            if let Some(started) = kernel_started {
+                                partial.timing.kernel_calls += 1;
+                                partial.timing.kernel_time += started.elapsed();
+                            }
                         }
                     } else {
-                        let multipole_grad =
-                            multipole_grad_workspaces.get_mut(cgto_j.angular, cgto_i.angular);
+                        let multipole_grad = multipole_grad_workspaces
+                            .get_or_insert_with(H0MultipoleGradWorkspaceCache::default)
+                            .get_mut(cgto_j.angular, cgto_i.angular);
                         let kernel_started = collect_timing.then(Instant::now);
                         multipole_grad_cgto_h0_weighted_into(
                             cgto_j,
