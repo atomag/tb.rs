@@ -61,64 +61,8 @@ pub(crate) fn build_fock_matrix_into(
     Ok(())
 }
 
-/// Kept for isolated tests/backward-compatibility; runtime Fock assembly uses
-/// `CoreHamiltonian::assemble_hamiltonian` instead.
-#[allow(dead_code)]
-pub(crate) fn apply_shell_scaling(
-    fock: &mut Array2<f64>,
-    hamiltonian: &CoreHamiltonian,
-    basis: &BasisSet,
-    structure: &Structure,
-) {
-    let nat = structure.natoms;
-
-    for i in 0..nat {
-        let element_i = structure.elements[i];
-        let type_i = hamiltonian
-            .element_map
-            .iter()
-            .position(|&e| e == element_i)
-            .unwrap_or(0);
-        let is = basis.ish_at[i];
-        let nsh_i = basis.nsh_at[i];
-
-        for j in (i + 1)..nat {
-            let element_j = structure.elements[j];
-            let type_j = hamiltonian
-                .element_map
-                .iter()
-                .position(|&e| e == element_j)
-                .unwrap_or(0);
-            let js = basis.ish_at[j];
-            let nsh_j = basis.nsh_at[j];
-
-            for ish in 0..nsh_i {
-                let shell_i = is + ish;
-                let iao_i = basis.iao_sh[shell_i];
-                let nao_i = basis.nao_sh[shell_i];
-
-                for jsh in 0..nsh_j {
-                    let shell_j = js + jsh;
-                    let iao_j = basis.iao_sh[shell_j];
-                    let nao_j = basis.nao_sh[shell_j];
-                    let hscale = hamiltonian.get_hscale(type_i, type_j, ish, jsh);
-
-                    for bf_i in 0..nao_i {
-                        for bf_j in 0..nao_j {
-                            let idx_i = iao_i + bf_i;
-                            let idx_j = iao_j + bf_j;
-                            fock[[idx_i, idx_j]] *= hscale;
-                            fock[[idx_j, idx_i]] *= hscale;
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// Apply Coulomb potential from atomic charges
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn apply_density_dependent_potential(
     fock: &mut Array2<f64>,
     overlap: &Array2<f64>,
@@ -165,6 +109,7 @@ pub(crate) fn prepare_shell_potential_for_fock(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_potential_for_fock(
     potential: &mut Potential,
     basis: &BasisSet,
@@ -1013,7 +958,7 @@ pub(crate) fn apply_prepared_density_dependent_potential_from_integrals_cached(
     );
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn apply_prepared_density_dependent_potential_from_scratch_integrals(
     fock: &mut Array2<f64>,
     overlap: &Array2<f64>,
@@ -1064,71 +1009,6 @@ pub(crate) fn apply_prepared_density_dependent_potential_from_scratch_integrals_
         |mu, nu, dip_shift, quad_shift| {
             fock[[mu, nu]] -= scale * dip_shift;
             fock[[mu, nu]] -= scale * quad_shift;
-        },
-    );
-}
-
-#[allow(dead_code)]
-pub(crate) fn apply_prepared_density_dependent_potential_pair_from_scratch_integrals(
-    fock_a: &mut Array2<f64>,
-    scale_a: f64,
-    fock_b: &mut Array2<f64>,
-    scale_b: f64,
-    overlap: &Array2<f64>,
-    potential: &ScfPotentialScratch,
-    basis: &BasisSet,
-    ispin: usize,
-    integrals: &HamiltonianIntegrals,
-) {
-    let sparse_cache = SparseIntegralKernelCache::from_integrals(integrals);
-    apply_prepared_density_dependent_potential_pair_from_scratch_integrals_cached(
-        fock_a,
-        scale_a,
-        fock_b,
-        scale_b,
-        overlap,
-        potential,
-        basis,
-        ispin,
-        integrals,
-        &sparse_cache,
-    );
-}
-
-pub(crate) fn apply_prepared_density_dependent_potential_pair_from_scratch_integrals_cached(
-    fock_a: &mut Array2<f64>,
-    scale_a: f64,
-    fock_b: &mut Array2<f64>,
-    scale_b: f64,
-    overlap: &Array2<f64>,
-    potential: &ScfPotentialScratch,
-    basis: &BasisSet,
-    ispin: usize,
-    integrals: &HamiltonianIntegrals,
-    _sparse_cache: &SparseIntegralKernelCache,
-) {
-    apply_sparse_overlap_shifts(
-        overlap,
-        integrals,
-        |col_shell, row_shell, mu, nu, overlap_value| {
-            let shell_scale =
-                0.5 * (potential.vsh[[col_shell, ispin]] + potential.vsh[[row_shell, ispin]]);
-            let base = overlap_value * shell_scale;
-            fock_a[[mu, nu]] -= scale_a * base;
-            fock_b[[mu, nu]] -= scale_b * base;
-        },
-    );
-
-    apply_sparse_multipole_shifts(
-        basis,
-        ispin,
-        integrals,
-        potential,
-        |mu, nu, dip_shift, quad_shift| {
-            fock_a[[mu, nu]] -= scale_a * dip_shift;
-            fock_b[[mu, nu]] -= scale_b * dip_shift;
-            fock_a[[mu, nu]] -= scale_a * quad_shift;
-            fock_b[[mu, nu]] -= scale_b * quad_shift;
         },
     );
 }

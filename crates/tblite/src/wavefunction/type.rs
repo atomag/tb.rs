@@ -1028,7 +1028,7 @@ impl Wavefunction {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn refresh_mulliken_channels(
         &mut self,
         overlap: &Array2<f64>,
@@ -1252,7 +1252,7 @@ impl Wavefunction {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn refresh_mulliken_channels_from_integrals(
         &mut self,
         integrals: &HamiltonianIntegrals,
@@ -1266,7 +1266,7 @@ impl Wavefunction {
         );
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn refresh_mulliken_channels_from_integrals_cached(
         &mut self,
         integrals: &HamiltonianIntegrals,
@@ -1509,6 +1509,7 @@ impl Wavefunction {
         self.finish_refresh_mulliken_channels(charge_nspin, multipole_nspin);
     }
 
+    #[cfg(test)]
     fn build_mulliken_projection_cache(&self) -> MullikenProjectionCache {
         let nao = self
             .density

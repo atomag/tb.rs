@@ -50,13 +50,11 @@ impl PostProcessingTimer {
     }
 
     /// Push a named timer (start timing) - no-op in this simplified implementation
-    #[allow(dead_code)]
     pub fn push(&mut self, _name: &str) {
         // Timing not yet implemented
     }
 
     /// Pop the current timer (stop timing) - no-op in this simplified implementation
-    #[allow(dead_code)]
     pub fn pop(&mut self) {
         // Timing not yet implemented
     }
@@ -67,7 +65,6 @@ impl PostProcessingTimer {
     }
 
     /// Set time for a named timer
-    #[allow(dead_code)]
     pub fn set(&mut self, name: &str, value: Real) {
         self.entries.insert(name.to_string(), value);
     }

@@ -6,7 +6,6 @@ use mctc::env::Real;
 use ndarray::Array2;
 
 /// Compute atomic frontier orbitals
-#[allow(dead_code)]
 pub fn atomic_frontier_orbitals(
     focc: &[Real],
     eps: &[Real],

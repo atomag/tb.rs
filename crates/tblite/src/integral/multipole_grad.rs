@@ -282,6 +282,7 @@ pub fn multipole_grad_cgto(
 enum MultipoleGradH0WorkspaceLayout {
     Empty,
     Full,
+    #[cfg(test)]
     WeightedDirect,
 }
 
@@ -392,12 +393,7 @@ impl MultipoleGradH0Workspace {
         self.dqtmpj[(dir * 6 + comp) * self.n_ao_pair + ij]
     }
 
-    #[inline]
-    pub(crate) fn dstmp_component(&self, dir: usize) -> &[Real] {
-        let start = dir * self.n_ao_pair;
-        &self.dstmp[start..start + self.n_ao_pair]
-    }
-
+    #[cfg(test)]
     #[inline]
     pub(crate) fn h0_weighted_component(&self, dir: usize) -> &[Real] {
         let start = dir * self.n_ao_pair;
@@ -437,6 +433,7 @@ impl MultipoleGradH0Workspace {
         self.dq3dj = zeros_array2_grid::<3, 6>(cart_rows, cart_cols);
     }
 
+    #[cfg(test)]
     fn ensure_weighted_direct_dims(
         &mut self,
         nao_i: usize,
@@ -501,6 +498,7 @@ impl MultipoleGradH0Workspace {
         fill_array2_grid(&mut self.dq3dj, 0.0);
     }
 
+    #[cfg(test)]
     fn reset_weighted(&mut self) {
         // Weighted H0 derivative path: `stmp`, `dstmp`, and the first three
         // `ddtmpi` blocks are fully overwritten by transforms.  Only clear the
@@ -512,6 +510,7 @@ impl MultipoleGradH0Workspace {
         fill_array2_grid(&mut self.dq3dj, 0.0);
     }
 
+    #[cfg(test)]
     fn reset_weighted_direct(&mut self) {
         // Direct weighted H0 path: only the overlap grid, overlap-gradient grids,
         // and three already-weighted Cartesian derivative grids are accumulated.
@@ -526,8 +525,8 @@ impl MultipoleGradH0Workspace {
 /// Reusable workspace for direct H0 weighted-gradient contraction.
 ///
 /// The direct path needs only two spherical AO-pair weights and their Cartesian
-/// duals.  It avoids the legacy materialized `stmp`, `dstmp`, `ddtmp`, and
-/// `dqtmp` output buffers used by the fallback path.
+/// duals.  It avoids the materialized `stmp`, `dstmp`, `ddtmp`, and `dqtmp`
+/// output buffers used by the full H0 workspace.
 #[derive(Debug, Clone)]
 pub struct MultipoleGradH0DirectWorkspace {
     nao_i: usize,
@@ -1090,6 +1089,7 @@ fn h0_weighted_coefficients(
 }
 
 #[allow(clippy::many_single_char_names)]
+#[cfg(test)]
 #[inline(always)]
 fn h0_weighted_products_from_1d(
     x: H0OneDimMoment,
@@ -1584,14 +1584,15 @@ fn multipole_grad_cgto_h0_weighted_contract_spd_pair_into<
     }
 }
 
-/// H0 derivative kernel with potential contraction fused into the integral path.
+/// Test oracle for the H0 derivative kernel with potential weights materialized.
 ///
 /// The final Hamiltonian derivative never consumes the individual dipole- and
 /// quadrupole-gradient tensors; it consumes only their dot product with the atom
 /// dipole/quadrupole potentials.  Because the Cartesian-to-spherical transform is
 /// linear, we form the weighted Cartesian tensor first and transform just three
 /// direction blocks instead of materializing all 54 dipole/quadrupole blocks.
-pub fn multipole_grad_cgto_h0_weighted_into(
+#[cfg(test)]
+fn multipole_grad_cgto_h0_weighted_into(
     cgtoj: &Cgto,
     cgtoi: &Cgto,
     r2: Real,
@@ -1638,6 +1639,7 @@ pub fn multipole_grad_cgto_h0_weighted_into(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn multipole_grad_cgto_h0_weighted_generic_into(
     cgtoj: &Cgto,
     cgtoi: &Cgto,
@@ -1829,6 +1831,7 @@ fn multipole_grad_cgto_h0_weighted_generic_into(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 #[inline(always)]
 fn multipole_grad_cgto_h0_weighted_spd_pair_into<
     const ANGULAR_J: usize,
