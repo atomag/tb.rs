@@ -734,7 +734,7 @@ fn zero_final_potential(
     ))
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn build_singlepoint_runtime(
     mol: &Structure,
     calc: &XtbCalculator,
