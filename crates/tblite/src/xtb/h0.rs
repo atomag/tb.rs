@@ -1013,6 +1013,7 @@ struct H0ForwardOneDimMoment {
 const H0_FORWARD_ONE_DIM_CACHE_ANGULAR: usize = 3;
 const H0_FORWARD_MULTIPOLE_COMPONENTS: usize = 10;
 const H0_FORWARD_MAX_CART_BLOCK: usize = 36;
+#[cfg(test)]
 const H0_FORWARD_MAX_SPH_BLOCK: usize = 25;
 
 #[inline(always)]
@@ -1164,115 +1165,6 @@ fn h0_forward_transform0_into(
 }
 
 #[inline]
-fn h0_forward_transform_components_into(
-    lj: usize,
-    li: usize,
-    cart: &[[Real; H0_FORWARD_MAX_CART_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS],
-    sphr: &mut [[Real; H0_FORWARD_MAX_SPH_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS],
-) {
-    let rows = MSAO[lj];
-    let cols = MSAO[li];
-    let cart_cols = MLAO[li];
-    let out_idx = |row: usize, col: usize| row * cols + col;
-    let cart_idx = |row: usize, col: usize| row * cart_cols + col;
-    let s3: Real = 3.0f64.sqrt();
-    let s3_4: Real = s3 * 0.5;
-
-    match (li, lj) {
-        (0 | 1, 0 | 1) => {
-            for row in 0..rows {
-                for col in 0..cols {
-                    let out = out_idx(row, col);
-                    let src = cart_idx(row, col);
-                    for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
-                        sphr[component][out] = cart[component][src];
-                    }
-                }
-            }
-        }
-        (0 | 1, 2) => {
-            let n_i = if li == 0 { 1 } else { 3 };
-            for i in 0..n_i {
-                let out0 = out_idx(0, i);
-                let out1 = out_idx(1, i);
-                let out2 = out_idx(2, i);
-                let out3 = out_idx(3, i);
-                let out4 = out_idx(4, i);
-                let c0 = cart_idx(0, i);
-                let c1 = cart_idx(1, i);
-                let c2 = cart_idx(2, i);
-                let c3 = cart_idx(3, i);
-                let c4 = cart_idx(4, i);
-                let c5 = cart_idx(5, i);
-                for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
-                    let cart_component = &cart[component];
-                    let sphr_component = &mut sphr[component];
-                    sphr_component[out0] = s3 * cart_component[c3];
-                    sphr_component[out1] = s3 * cart_component[c5];
-                    sphr_component[out2] =
-                        -0.5 * cart_component[c0] - 0.5 * cart_component[c1] + cart_component[c2];
-                    sphr_component[out3] = s3 * cart_component[c4];
-                    sphr_component[out4] = s3_4 * cart_component[c0] - s3_4 * cart_component[c1];
-                }
-            }
-        }
-        (2, 0 | 1) => {
-            let n_j = if lj == 0 { 1 } else { 3 };
-            for j in 0..n_j {
-                let out0 = out_idx(j, 0);
-                let out1 = out_idx(j, 1);
-                let out2 = out_idx(j, 2);
-                let out3 = out_idx(j, 3);
-                let out4 = out_idx(j, 4);
-                let c0 = cart_idx(j, 0);
-                let c1 = cart_idx(j, 1);
-                let c2 = cart_idx(j, 2);
-                let c3 = cart_idx(j, 3);
-                let c4 = cart_idx(j, 4);
-                let c5 = cart_idx(j, 5);
-                for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
-                    let cart_component = &cart[component];
-                    let sphr_component = &mut sphr[component];
-                    sphr_component[out0] = s3 * cart_component[c3];
-                    sphr_component[out1] = s3 * cart_component[c5];
-                    sphr_component[out2] =
-                        -0.5 * cart_component[c0] - 0.5 * cart_component[c1] + cart_component[c2];
-                    sphr_component[out3] = s3 * cart_component[c4];
-                    sphr_component[out4] = s3_4 * cart_component[c0] - s3_4 * cart_component[c1];
-                }
-            }
-        }
-        (2, 2) => {
-            let mut j_idx = [0usize; 3];
-            let mut j_coeff = [0.0; 3];
-            let mut i_idx = [0usize; 3];
-            let mut i_coeff = [0.0; 3];
-            for j in 0..5 {
-                let nj = h0_forward_fill_d_trafo_terms(j, s3, s3_4, &mut j_idx, &mut j_coeff);
-                for i in 0..5 {
-                    let ni = h0_forward_fill_d_trafo_terms(i, s3, s3_4, &mut i_idx, &mut i_coeff);
-                    let out = out_idx(j, i);
-                    for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
-                        let mut sum = 0.0;
-                        for jt in 0..nj {
-                            let jj = j_idx[jt];
-                            let dj = j_coeff[jt];
-                            for it in 0..ni {
-                                let ii = i_idx[it];
-                                let di = i_coeff[it];
-                                sum += dj * cart[component][cart_idx(jj, ii)] * di;
-                            }
-                        }
-                        sphr[component][out] = sum;
-                    }
-                }
-            }
-        }
-        _ => unreachable!("direct H0 forward path only supports s/p/d shell pairs"),
-    }
-}
-
-#[inline]
 fn cgto_pair_all_primitives_screened(cgto_j: &Cgto, cgto_i: &Cgto, r2: Real, intcut: Real) -> bool {
     for ip in 0..cgto_i.nprim {
         let ai = cgto_i.exponents[ip];
@@ -1287,44 +1179,186 @@ fn cgto_pair_all_primitives_screened(cgto_j: &Cgto, cgto_i: &Cgto, r2: Real, int
     true
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct H0ForwardTrafoTerms {
+    n: usize,
+    idx: [usize; 3],
+    coeff: [Real; 3],
+}
+
+#[inline(always)]
+fn h0_forward_spd_trafo_terms(
+    angular: usize,
+    spherical: usize,
+    s3: Real,
+    s3_4: Real,
+) -> H0ForwardTrafoTerms {
+    let mut terms = H0ForwardTrafoTerms::default();
+    terms.n = if angular == 2 {
+        h0_forward_fill_d_trafo_terms(spherical, s3, s3_4, &mut terms.idx, &mut terms.coeff)
+    } else {
+        terms.idx[0] = spherical;
+        terms.coeff[0] = 1.0;
+        1
+    };
+    terms
+}
+
+#[inline(always)]
+fn h0_forward_fill_shell_trafo_terms(
+    angular: usize,
+    count: usize,
+    out: &mut [H0ForwardTrafoTerms; 5],
+) {
+    let s3: Real = 3.0f64.sqrt();
+    let s3_4: Real = 0.5 * s3;
+    for (spherical, term) in out.iter_mut().enumerate().take(count) {
+        *term = h0_forward_spd_trafo_terms(angular, spherical, s3, s3_4);
+    }
+}
+
+#[inline(always)]
+fn h0_forward_transform_cart_block_values(
+    cart_cols: usize,
+    row_terms: &H0ForwardTrafoTerms,
+    col_terms: &H0ForwardTrafoTerms,
+    cart: &[[Real; H0_FORWARD_MAX_CART_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS],
+    out: &mut [Real; H0_FORWARD_MULTIPOLE_COMPONENTS],
+) {
+    let r0 = row_terms.idx[0] * cart_cols;
+    let c0 = col_terms.idx[0];
+    match (row_terms.n, col_terms.n) {
+        (1, 1) => {
+            let idx0 = r0 + c0;
+            let scale0 = row_terms.coeff[0] * col_terms.coeff[0];
+            for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
+                out[component] = scale0 * cart[component][idx0];
+            }
+        }
+        (2, 1) => {
+            let idx0 = r0 + c0;
+            let idx1 = row_terms.idx[1] * cart_cols + c0;
+            let scale0 = row_terms.coeff[0] * col_terms.coeff[0];
+            let scale1 = row_terms.coeff[1] * col_terms.coeff[0];
+            for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
+                let cart_component = &cart[component];
+                out[component] = scale0 * cart_component[idx0] + scale1 * cart_component[idx1];
+            }
+        }
+        (3, 1) => {
+            let idx0 = r0 + c0;
+            let idx1 = row_terms.idx[1] * cart_cols + c0;
+            let idx2 = row_terms.idx[2] * cart_cols + c0;
+            let scale0 = row_terms.coeff[0] * col_terms.coeff[0];
+            let scale1 = row_terms.coeff[1] * col_terms.coeff[0];
+            let scale2 = row_terms.coeff[2] * col_terms.coeff[0];
+            for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
+                let cart_component = &cart[component];
+                out[component] = scale0 * cart_component[idx0]
+                    + scale1 * cart_component[idx1]
+                    + scale2 * cart_component[idx2];
+            }
+        }
+        (1, 2) => {
+            let idx0 = r0 + c0;
+            let idx1 = r0 + col_terms.idx[1];
+            let scale0 = row_terms.coeff[0] * col_terms.coeff[0];
+            let scale1 = row_terms.coeff[0] * col_terms.coeff[1];
+            for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
+                let cart_component = &cart[component];
+                out[component] = scale0 * cart_component[idx0] + scale1 * cart_component[idx1];
+            }
+        }
+        (1, 3) => {
+            let idx0 = r0 + c0;
+            let idx1 = r0 + col_terms.idx[1];
+            let idx2 = r0 + col_terms.idx[2];
+            let scale0 = row_terms.coeff[0] * col_terms.coeff[0];
+            let scale1 = row_terms.coeff[0] * col_terms.coeff[1];
+            let scale2 = row_terms.coeff[0] * col_terms.coeff[2];
+            for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
+                let cart_component = &cart[component];
+                out[component] = scale0 * cart_component[idx0]
+                    + scale1 * cart_component[idx1]
+                    + scale2 * cart_component[idx2];
+            }
+        }
+        _ => {
+            for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
+                let cart_component = &cart[component];
+                let mut sum = 0.0;
+                for jt in 0..row_terms.n {
+                    let jj = row_terms.idx[jt];
+                    let dj = row_terms.coeff[jt];
+                    let row_start = jj * cart_cols;
+                    for it in 0..col_terms.n {
+                        sum += dj
+                            * cart_component[row_start + col_terms.idx[it]]
+                            * col_terms.coeff[it];
+                    }
+                }
+                out[component] = sum;
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline]
-fn accumulate_h0_shell_pair_direct_spd_from_components<F>(
+fn accumulate_h0_shell_pair_direct_spd_from_cart(
     overlap: &mut Array2<Real>,
     hamiltonian: &mut Array2<Real>,
     multipole_writer: &mut H0MultipoleWriter<'_>,
     span: AoShellBlockSpan,
     hij: Real,
     reverse_shift: Option<&[Real; 3]>,
-    mut component_value: F,
-) -> (bool, bool)
-where
-    F: FnMut(usize, usize) -> Real,
-{
+    lj: usize,
+    li: usize,
+    cart: &[[Real; H0_FORWARD_MAX_CART_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS],
+) -> (bool, bool) {
     let mut overlap_nonzero = false;
     let mut reverse_overlap_nonzero = false;
+    let mut values = [0.0; H0_FORWARD_MULTIPOLE_COMPONENTS];
+    let cart_cols = MLAO[li];
+    let direct_copy = lj <= 1 && li <= 1;
+    let mut row_terms = [H0ForwardTrafoTerms::default(); 5];
+    let mut col_terms = [H0ForwardTrafoTerms::default(); 5];
+    if !direct_copy {
+        h0_forward_fill_shell_trafo_terms(lj, span.nrows, &mut row_terms);
+        h0_forward_fill_shell_trafo_terms(li, span.ncols, &mut col_terms);
+    }
 
     for row_offset in 0..span.nrows {
         let row = span.row_start + row_offset;
         for col_offset in 0..span.ncols {
             let col = span.col_start + col_offset;
-            let idx = row_offset * span.ncols + col_offset;
-            let s = component_value(0, idx);
+            if direct_copy {
+                let idx = row_offset * cart_cols + col_offset;
+                for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
+                    values[component] = cart[component][idx];
+                }
+            } else {
+                h0_forward_transform_cart_block_values(
+                    cart_cols,
+                    &row_terms[row_offset],
+                    &col_terms[col_offset],
+                    cart,
+                    &mut values,
+                );
+            }
+
+            let s = values[0];
             overlap[[row, col]] += s;
             hamiltonian[[row, col]] += hij * s;
             overlap_nonzero |= s != 0.0;
 
-            let d_values = [
-                component_value(1, idx),
-                component_value(2, idx),
-                component_value(3, idx),
-            ];
-            let qxx = component_value(4, idx);
-            let qxy = component_value(5, idx);
-            let qxz = component_value(6, idx);
-            let qyy = component_value(7, idx);
-            let qyz = component_value(8, idx);
-            let qzz = component_value(9, idx);
+            let d_values = [values[1], values[2], values[3]];
+            let qxx = values[4];
+            let qxy = values[5];
+            let qxz = values[6];
+            let qyy = values[7];
+            let qyz = values[8];
+            let qzz = values[9];
             let tr = 0.5 * (qxx + qyy + qzz);
             let q_values = [
                 1.5 * qxx - tr,
@@ -1527,29 +1561,17 @@ fn accumulate_h0_shell_pair_direct_spd(
         return Some((false, false));
     }
 
-    let result = if li <= 1 && lj <= 1 {
-        accumulate_h0_shell_pair_direct_spd_from_components(
-            overlap,
-            hamiltonian,
-            multipole_writer,
-            span,
-            hij,
-            reverse_shift,
-            |component, idx| cart[component][idx],
-        )
-    } else {
-        let mut sphr = [[0.0; H0_FORWARD_MAX_SPH_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS];
-        h0_forward_transform_components_into(lj, li, &cart, &mut sphr);
-        accumulate_h0_shell_pair_direct_spd_from_components(
-            overlap,
-            hamiltonian,
-            multipole_writer,
-            span,
-            hij,
-            reverse_shift,
-            |component, idx| sphr[component][idx],
-        )
-    };
+    let result = accumulate_h0_shell_pair_direct_spd_from_cart(
+        overlap,
+        hamiltonian,
+        multipole_writer,
+        span,
+        hij,
+        reverse_shift,
+        lj,
+        li,
+        &cart,
+    );
 
     Some(result)
 }
@@ -5222,7 +5244,36 @@ mod tests {
                 }
 
                 let mut actual = [[0.0; H0_FORWARD_MAX_SPH_BLOCK]; H0_FORWARD_MULTIPOLE_COMPONENTS];
-                h0_forward_transform_components_into(lj, li, &cart, &mut actual);
+                let mut row_terms = [H0ForwardTrafoTerms::default(); 5];
+                let mut col_terms = [H0ForwardTrafoTerms::default(); 5];
+                let direct_copy = lj <= 1 && li <= 1;
+                if !direct_copy {
+                    h0_forward_fill_shell_trafo_terms(lj, rows, &mut row_terms);
+                    h0_forward_fill_shell_trafo_terms(li, cols, &mut col_terms);
+                }
+                let mut values = [0.0; H0_FORWARD_MULTIPOLE_COMPONENTS];
+                for row in 0..rows {
+                    for col in 0..cols {
+                        let out = row * cols + col;
+                        if direct_copy {
+                            let src = row * cart_cols + col;
+                            for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
+                                actual[component][out] = cart[component][src];
+                            }
+                        } else {
+                            h0_forward_transform_cart_block_values(
+                                cart_cols,
+                                &row_terms[row],
+                                &col_terms[col],
+                                &cart,
+                                &mut values,
+                            );
+                            for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
+                                actual[component][out] = values[component];
+                            }
+                        }
+                    }
+                }
 
                 for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
                     for idx in 0..rows * cols {
