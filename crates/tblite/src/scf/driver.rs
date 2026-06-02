@@ -709,7 +709,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 .ok_or_else(|| Error::InvalidInput("missing MO energy buffer".to_string()))?;
             crate::scf::debug::debug_print_fock_array_if_requested(iter + 1, ispin, fock);
             if let Some(block_solver) = block_eigensolver.as_mut() {
-                block_solver.solve_into(fock, emo)?;
+                block_solver.solve_into_for_spin(ispin, fock, emo)?;
                 scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
             } else {
                 let eigensolver = eigensolver
@@ -812,18 +812,29 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         mixer.set_gap(wavefunction_min_homo_lumo_gap(&wfn));
 
         let density_started = timing.as_ref().map(|_| Instant::now());
-        wfn.update_density();
+        if let Some(block_solver) = block_eigensolver.as_mut() {
+            block_solver.update_wavefunction_density(&mut wfn)?;
+        } else {
+            wfn.update_density();
+        }
         if let (Some(stats), Some(started)) = (timing.as_mut(), density_started) {
             stats.density_build_time += started.elapsed();
         }
         debug_print_wavefunction_arrays_if_requested(iter + 1, &wfn);
         debug_print_projectors_if_requested(iter + 1, &wfn, &reduced_debug_solutions);
         let mulliken_started = timing.as_ref().map(|_| Instant::now());
-        wfn.refresh_mulliken_channels_from_integrals_precomputed(
-            integral_bundle,
-            sparse_kernel_cache,
-            mulliken_projection_cache,
-        );
+        if block_eigensolver.is_some() {
+            wfn.refresh_mulliken_channels_from_integrals_sparse_blocks_precomputed(
+                integral_bundle,
+                mulliken_projection_cache,
+            );
+        } else {
+            wfn.refresh_mulliken_channels_from_integrals_precomputed(
+                integral_bundle,
+                sparse_kernel_cache,
+                mulliken_projection_cache,
+            );
+        }
         if let (Some(stats), Some(started)) = (timing.as_mut(), mulliken_started) {
             stats.mulliken_refresh_time += started.elapsed();
         }
@@ -946,7 +957,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             } = scratch;
             let mut wfn_final = wfn.into_inner();
             if build_xmat {
-                wfn_final.update_energy_weighted_density();
+                if let Some(block_solver) = block_eigensolver.as_mut() {
+                    block_solver.update_wavefunction_energy_weighted_density(&mut wfn_final)?;
+                } else {
+                    wfn_final.update_energy_weighted_density();
+                }
             } else {
                 wfn_final.clear_energy_weighted_density();
             }
@@ -986,7 +1001,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     } = scratch;
     let mut wfn_final = wfn.into_inner();
     if build_xmat {
-        wfn_final.update_energy_weighted_density();
+        if let Some(block_solver) = block_eigensolver.as_mut() {
+            block_solver.update_wavefunction_energy_weighted_density(&mut wfn_final)?;
+        } else {
+            wfn_final.update_energy_weighted_density();
+        }
     } else {
         wfn_final.clear_energy_weighted_density();
     }

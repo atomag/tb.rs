@@ -1509,6 +1509,127 @@ impl Wavefunction {
         self.finish_refresh_mulliken_channels(charge_nspin, multipole_nspin);
     }
 
+    pub(crate) fn refresh_mulliken_channels_from_integrals_sparse_blocks_precomputed(
+        &mut self,
+        integrals: &HamiltonianIntegrals,
+        projection_cache: &MullikenProjectionCache,
+    ) {
+        for q in &mut self.qsh {
+            q.fill(0.0);
+        }
+        for q in &mut self.qat {
+            q.fill(0.0);
+        }
+
+        let nat = self.n0at.len().max(self.atomic_numbers.len());
+        let max_nao = self
+            .density
+            .iter()
+            .map(|density| density.nrows())
+            .max()
+            .unwrap_or(0);
+        if nat == 0 || max_nao == 0 {
+            return;
+        }
+
+        for tensor in &mut self.dpat {
+            tensor.fill(0.0);
+        }
+        for tensor in &mut self.qpat {
+            tensor.fill(0.0);
+        }
+
+        let charge_nspin = self.nspin.min(self.density.len()).min(self.qsh.len());
+        let multipole_nspin = self
+            .nspin
+            .min(self.density.len())
+            .min(self.dpat.len())
+            .min(self.qpat.len());
+        const INTERNAL_TO_FORTRAN: [usize; 6] = [0, 1, 3, 2, 4, 5];
+
+        for ispin in 0..charge_nspin.max(multipole_nspin) {
+            let density = &self.density[ispin];
+            let nao = density.nrows();
+            if nao == 0 || density.ncols() != nao {
+                continue;
+            }
+
+            let charge_valid = ispin < charge_nspin
+                && integrals.overlap.nrows() == nao
+                && integrals.overlap.ncols() == nao;
+            let multipole_valid = ispin < multipole_nspin
+                && integrals.overlap.nrows() == nao
+                && integrals.overlap.ncols() == nao;
+            if !charge_valid && !multipole_valid {
+                continue;
+            }
+
+            if charge_valid {
+                for col_shell in 0..integrals.overlap_shells.len() {
+                    for span in integrals.overlap_blocks(col_shell) {
+                        for col_offset in 0..span.ncols {
+                            let mu = span.col_start + col_offset;
+                            let Some(ish) = projection_cache.charge_shell_of_ao(mu) else {
+                                continue;
+                            };
+                            let mut charge_acc = 0.0;
+                            for row_offset in 0..span.nrows {
+                                let nu = span.row_start + row_offset;
+                                charge_acc += density[[mu, nu]] * integrals.overlap[[nu, mu]];
+                            }
+                            self.qsh[ispin][ish] -= charge_acc;
+                        }
+                    }
+                }
+            }
+
+            if multipole_valid {
+                for block in &integrals.multipole_blocks {
+                    for col_offset in 0..block.span.ncols {
+                        let mu = block.span.col_start + col_offset;
+                        let dipole_atom = projection_cache.dipole_atom_of_ao(mu);
+                        let quadrupole_atom = projection_cache.quadrupole_atom_of_ao(mu);
+                        if dipole_atom.is_none() && quadrupole_atom.is_none() {
+                            continue;
+                        }
+                        let mut dipole_acc = [0.0; 3];
+                        let mut quadrupole_acc = [0.0; 6];
+                        for row_offset in 0..block.span.nrows {
+                            let nu = block.span.row_start + row_offset;
+                            let density_mp = density[[nu, mu]];
+                            if dipole_atom.is_some() {
+                                for (ic, acc) in dipole_acc.iter_mut().enumerate() {
+                                    *acc += density_mp
+                                        * integrals.dipole_value(block, ic, row_offset, col_offset);
+                                }
+                            }
+                            if quadrupole_atom.is_some() {
+                                for (ic, acc) in quadrupole_acc.iter_mut().enumerate() {
+                                    *acc += density_mp
+                                        * integrals
+                                            .quadrupole_value(block, ic, row_offset, col_offset);
+                                }
+                            }
+                        }
+                        if let Some(iat) = dipole_atom {
+                            for (ic, acc) in dipole_acc.iter().enumerate() {
+                                self.dpat[ispin][[ic, iat]] -= *acc;
+                            }
+                        }
+                        if let Some(iat) = quadrupole_atom {
+                            for (ic_internal, acc) in quadrupole_acc.iter().enumerate() {
+                                let ic_fortran = INTERNAL_TO_FORTRAN[ic_internal];
+                                self.qpat[ispin][[ic_fortran, iat]] -= *acc;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self.finish_refresh_mulliken_channels(charge_nspin, multipole_nspin);
+    }
+
     #[cfg(test)]
     fn build_mulliken_projection_cache(&self) -> MullikenProjectionCache {
         let nao = self
@@ -1983,14 +2104,24 @@ mod tests {
         dense.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
 
         let mut sparse = dense.clone();
+        let mut sparse_blocks = dense.clone();
+        let projection_cache = sparse_blocks.build_mulliken_projection_cache();
 
         dense.refresh_mulliken_channels(&overlap, &dipole_integrals, &quadrupole_integrals);
         sparse.refresh_mulliken_channels_from_integrals(&integrals);
+        sparse_blocks.refresh_mulliken_channels_from_integrals_sparse_blocks_precomputed(
+            &integrals,
+            &projection_cache,
+        );
 
         assert_eq!(dense.qsh, sparse.qsh);
         assert_eq!(dense.qat, sparse.qat);
         assert_eq!(dense.dpat, sparse.dpat);
         assert_eq!(dense.qpat, sparse.qpat);
+        assert_eq!(dense.qsh, sparse_blocks.qsh);
+        assert_eq!(dense.qat, sparse_blocks.qat);
+        assert_eq!(dense.dpat, sparse_blocks.dpat);
+        assert_eq!(dense.qpat, sparse_blocks.qpat);
     }
 
     #[test]
