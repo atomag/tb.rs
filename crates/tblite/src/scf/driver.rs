@@ -3,6 +3,7 @@ use crate::container::{ContainerCache, InteractionList};
 use crate::coulomb::{EffectiveCoulomb, Multipole, ShellCoulombCache, ThirdOrderInteraction};
 use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
+use crate::scf::block_solver::ScfBlockEigensolver;
 use crate::scf::convergence::ConvergenceStatus;
 use crate::scf::debug::{
     debug_print_atomic_multipoles_if_requested, debug_print_coeff_array_if_requested,
@@ -446,24 +447,53 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let mulliken_projection_cache = &geometry.mulliken_projection_cache;
     let overlap = &integral_bundle.overlap;
     let h0_matrix = &geometry.h0_matrix;
-    let eigensolver_prepare_started = timing.as_ref().map(|_| Instant::now());
-    let mut eigensolver =
-        GeneralizedEigenSolver::with_algorithm(overlap.nrows(), eigensolver_algorithm)?;
-    eigensolver.prepare_overlap(overlap)?;
-    if let (Some(stats), Some(started)) = (timing.as_mut(), eigensolver_prepare_started) {
-        stats.eigensolver_prepare_time += started.elapsed();
-    }
-    let mut orthogonal_fock_cache = if std::env::var_os("TB_EXPERIMENT_ORTHOGONAL_FOCK").is_some()
+    let orthogonal_fock_requested = std::env::var_os("TB_EXPERIMENT_ORTHOGONAL_FOCK").is_some()
         && matches!(eigensolver_algorithm, ScfEigensolver::Sygvd)
-        && level_shift.is_none()
-    {
+        && level_shift.is_none();
+
+    let block_prepare_started = timing.as_ref().map(|_| Instant::now());
+    let mut block_eigensolver = if orthogonal_fock_requested {
+        None
+    } else {
+        ScfBlockEigensolver::from_exact_scf_graph(
+            basis,
+            integral_bundle,
+            h0_matrix,
+            eigensolver_algorithm,
+        )?
+    };
+    if let (Some(stats), Some(started)) = (timing.as_mut(), block_prepare_started) {
+        if block_eigensolver.is_some() {
+            stats.eigensolver_prepare_time += started.elapsed();
+        }
+    }
+
+    let eigensolver_prepare_started = timing.as_ref().map(|_| Instant::now());
+    let mut eigensolver = if block_eigensolver.is_none() {
+        let mut solver =
+            GeneralizedEigenSolver::with_algorithm(overlap.nrows(), eigensolver_algorithm)?;
+        solver.prepare_overlap(overlap)?;
+        Some(solver)
+    } else {
+        None
+    };
+    if let (Some(stats), Some(started)) = (timing.as_mut(), eigensolver_prepare_started) {
+        if eigensolver.is_some() {
+            stats.eigensolver_prepare_time += started.elapsed();
+        }
+    }
+
+    let mut orthogonal_fock_cache = if orthogonal_fock_requested {
         let orthogonal_started = timing.as_ref().map(|_| Instant::now());
+        let dense_eigensolver = eigensolver
+            .as_mut()
+            .expect("orthogonal Fock cache requires the dense SCF eigensolver");
         let cache = OrthogonalFockCache::new_with_transform(
             h0_matrix,
             overlap,
             basis,
             integral_bundle,
-            |matrix| eigensolver.reduce_prepared_symmetric_in_place(matrix),
+            |matrix| dense_eigensolver.reduce_prepared_symmetric_in_place(matrix),
         )?;
         if let (Some(stats), Some(started)) = (timing.as_mut(), orthogonal_started) {
             stats.eigensolver_prepare_time += started.elapsed();
@@ -473,6 +503,17 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         None
     };
     let use_standard_fock = orthogonal_fock_cache.is_some();
+    if let Some(block_solver) = block_eigensolver.as_ref() {
+        if std::env::var_os("TB_DEBUG_BLOCK_SCF").is_some() {
+            eprintln!(
+                "DBG_BLOCK_SCF blocks={} max_block_size={} sizes={:?} nao={}",
+                block_solver.block_count(),
+                block_solver.max_block_size(),
+                block_solver.block_sizes(),
+                overlap.nrows()
+            );
+        }
+    }
     let mut range_i_fock_backups: Vec<Array2<f64>> = Vec::new();
 
     debug_print_atomic_multipoles_if_requested(
@@ -637,17 +678,23 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             let solver_started = timing.as_ref().map(|_| Instant::now());
             let unrestricted_solver = wfn.nspin == 2;
             let nocc_target = range_i_nocc_target(&wfn, ispin);
-            let range_i_iu = eigensolver_algorithm
-                .supports_index_range()
-                .then(|| {
-                    range_i_initial_iu(
-                        nocc_target,
-                        temperature,
-                        overlap.nrows(),
-                        eigensolver_algorithm,
-                    )
-                })
-                .filter(|&iu| eigensolver_algorithm.index_range_is_profitable(iu, overlap.nrows()));
+            let range_i_iu = if block_eigensolver.is_some() {
+                None
+            } else {
+                eigensolver_algorithm
+                    .supports_index_range()
+                    .then(|| {
+                        range_i_initial_iu(
+                            nocc_target,
+                            temperature,
+                            overlap.nrows(),
+                            eigensolver_algorithm,
+                        )
+                    })
+                    .filter(|&iu| {
+                        eigensolver_algorithm.index_range_is_profitable(iu, overlap.nrows())
+                    })
+            };
             let wfn_ref: &mut Wavefunction = &mut wfn;
             let Wavefunction {
                 coeff: coeff_channels,
@@ -661,72 +708,89 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 .get_mut(ispin)
                 .ok_or_else(|| Error::InvalidInput("missing MO energy buffer".to_string()))?;
             crate::scf::debug::debug_print_fock_array_if_requested(iter + 1, ispin, fock);
-            if let Some(iu) = range_i_iu {
-                let mut iu = iu;
-                let fock_backup_available = if temperature > 0.0 {
-                    if range_i_fock_backups.len() <= ispin {
-                        range_i_fock_backups.resize_with(ispin + 1, || Array2::zeros((0, 0)));
-                    }
-                    if range_i_fock_backups[ispin].dim() != fock.dim() {
-                        range_i_fock_backups[ispin] = Array2::zeros(fock.dim());
-                    }
-                    range_i_fock_backups[ispin].assign(fock);
-                    true
-                } else {
-                    false
-                };
-                loop {
-                    if use_standard_fock {
-                        eigensolver.solve_standard_values_up_to_prepared_in_place(fock, emo, iu)?;
+            if let Some(block_solver) = block_eigensolver.as_mut() {
+                block_solver.solve_into(fock, emo)?;
+                scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
+            } else {
+                let eigensolver = eigensolver
+                    .as_mut()
+                    .expect("dense SCF eigensolver must be prepared for the dense SCF path");
+                if let Some(iu) = range_i_iu {
+                    let mut iu = iu;
+                    let fock_backup_available = if temperature > 0.0 {
+                        if range_i_fock_backups.len() <= ispin {
+                            range_i_fock_backups.resize_with(ispin + 1, || Array2::zeros((0, 0)));
+                        }
+                        if range_i_fock_backups[ispin].dim() != fock.dim() {
+                            range_i_fock_backups[ispin] = Array2::zeros(fock.dim());
+                        }
+                        range_i_fock_backups[ispin].assign(fock);
+                        true
                     } else {
-                        eigensolver.solve_values_up_to_prepared_in_place(fock, overlap, emo, iu)?;
-                    }
-                    scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
-                    if !range_i_boundary_active(nocc_target, temperature, emo, iu, overlap.nrows())
-                    {
-                        break;
-                    }
-
-                    let next_iu = range_i_grow_iu(nocc_target, iu, overlap.nrows());
-                    if std::env::var_os("TB_DEBUG_RANGE_I_SCF").is_some() {
-                        let boundary_occ = range_i_boundary_focc(
+                        false
+                    };
+                    loop {
+                        if use_standard_fock {
+                            eigensolver
+                                .solve_standard_values_up_to_prepared_in_place(fock, emo, iu)?;
+                        } else {
+                            eigensolver
+                                .solve_values_up_to_prepared_in_place(fock, overlap, emo, iu)?;
+                        }
+                        scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
+                        if !range_i_boundary_active(
                             nocc_target,
                             temperature,
                             emo,
                             iu,
                             overlap.nrows(),
-                        )
-                        .unwrap_or(f64::NAN);
-                        eprintln!(
-                            "DBG_RANGE_I_SCF iter={} spin={} iu={} boundary_occ={:.6e} next_iu={}",
-                            iter + 1,
-                            ispin,
-                            iu,
-                            boundary_occ,
-                            next_iu
-                        );
-                    }
-                    if fock_backup_available {
-                        fock.assign(&range_i_fock_backups[ispin]);
-                    }
-                    if next_iu <= iu || next_iu >= fock.ncols() {
-                        if use_standard_fock {
-                            eigensolver.solve_standard_values_into_prepared_in_place(fock, emo)?;
-                        } else {
-                            eigensolver.solve_values_into_prepared_in_place(fock, overlap, emo)?;
+                        ) {
+                            break;
                         }
-                        scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
-                        break;
+
+                        let next_iu = range_i_grow_iu(nocc_target, iu, overlap.nrows());
+                        if std::env::var_os("TB_DEBUG_RANGE_I_SCF").is_some() {
+                            let boundary_occ = range_i_boundary_focc(
+                                nocc_target,
+                                temperature,
+                                emo,
+                                iu,
+                                overlap.nrows(),
+                            )
+                            .unwrap_or(f64::NAN);
+                            eprintln!(
+                                "DBG_RANGE_I_SCF iter={} spin={} iu={} boundary_occ={:.6e} next_iu={}",
+                                iter + 1,
+                                ispin,
+                                iu,
+                                boundary_occ,
+                                next_iu
+                            );
+                        }
+                        if fock_backup_available {
+                            fock.assign(&range_i_fock_backups[ispin]);
+                        }
+                        if next_iu <= iu || next_iu >= fock.ncols() {
+                            if use_standard_fock {
+                                eigensolver
+                                    .solve_standard_values_into_prepared_in_place(fock, emo)?;
+                            } else {
+                                eigensolver
+                                    .solve_values_into_prepared_in_place(fock, overlap, emo)?;
+                            }
+                            scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
+                            break;
+                        }
+                        iu = next_iu;
                     }
-                    iu = next_iu;
-                }
-            } else {
-                if use_standard_fock {
-                    eigensolver.solve_standard_values_into_prepared_in_place(fock, emo)?;
                 } else {
-                    eigensolver.solve_values_into_prepared_in_place(fock, overlap, emo)?;
+                    if use_standard_fock {
+                        eigensolver.solve_standard_values_into_prepared_in_place(fock, emo)?;
+                    } else {
+                        eigensolver.solve_values_into_prepared_in_place(fock, overlap, emo)?;
+                    }
+                    scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
                 }
-                scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
             }
             debug_print_coeff_array_if_requested(iter + 1, ispin, fock);
             if let (Some(stats), Some(started)) = (timing.as_mut(), solver_started) {

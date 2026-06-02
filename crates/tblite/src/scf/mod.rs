@@ -2,6 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/scf/*.f90
 
+pub(crate) mod block_solver;
 pub mod convergence;
 pub(crate) mod debug;
 pub(crate) mod driver;
