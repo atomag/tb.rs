@@ -1,6 +1,7 @@
 use crate::basis::BasisSet;
 use crate::error::{Error, Result};
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
+use crate::wavefunction::Wavefunction;
 use crate::xtb::h0::HamiltonianIntegrals;
 use ndarray::{Array1, Array2};
 use std::cmp::Ordering;
@@ -55,10 +56,18 @@ struct ScfAoBlock {
     eigenvalues: Array1<f64>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct BlockColumn {
+    global_col: usize,
+}
+
 pub(crate) struct ScfBlockEigensolver {
     blocks: Vec<ScfAoBlock>,
     ao_to_block: Vec<usize>,
     order: Vec<(f64, usize, usize)>,
+    spin_columns: Vec<Vec<Vec<BlockColumn>>>,
+    density_clean: Vec<bool>,
+    xmat_clean: Vec<bool>,
     validate_fock_blocks: bool,
 }
 
@@ -94,6 +103,9 @@ impl ScfBlockEigensolver {
             order: Vec::with_capacity(basis.nao()),
             blocks: solver_blocks,
             ao_to_block,
+            spin_columns: Vec::new(),
+            density_clean: Vec::new(),
+            xmat_clean: Vec::new(),
             validate_fock_blocks: cfg!(debug_assertions)
                 || std::env::var_os("TB_DEBUG_BLOCK_SCF_VALIDATE").is_some(),
         }))
@@ -118,8 +130,18 @@ impl ScfBlockEigensolver {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn solve_into(
         &mut self,
+        fock_and_coeff: &mut Array2<f64>,
+        eigenvalues_out: &mut Array1<f64>,
+    ) -> Result<()> {
+        self.solve_into_for_spin(0, fock_and_coeff, eigenvalues_out)
+    }
+
+    pub(crate) fn solve_into_for_spin(
+        &mut self,
+        ispin: usize,
         fock_and_coeff: &mut Array2<f64>,
         eigenvalues_out: &mut Array1<f64>,
     ) -> Result<()> {
@@ -147,13 +169,103 @@ impl ScfBlockEigensolver {
             }
         }
 
+        while self.spin_columns.len() <= ispin {
+            self.spin_columns.push(Vec::new());
+        }
+        self.spin_columns[ispin] = vec![Vec::new(); self.blocks.len()];
+
         self.order.sort_by(eigenpair_order);
         fock_and_coeff.fill(0.0);
         for (global_col, &(eigenvalue, block_idx, local_col)) in self.order.iter().enumerate() {
             eigenvalues_out[global_col] = eigenvalue;
+            self.spin_columns[ispin][block_idx].push(BlockColumn { global_col });
             let block = &self.blocks[block_idx];
             for (local_row, &global_row) in block.indices.iter().enumerate() {
                 fock_and_coeff[[global_row, global_col]] = block.fock[[local_row, local_col]];
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn update_wavefunction_density(&mut self, wfn: &mut Wavefunction) -> Result<()> {
+        self.update_wavefunction_projector(wfn, false)
+    }
+
+    pub(crate) fn update_wavefunction_energy_weighted_density(
+        &mut self,
+        wfn: &mut Wavefunction,
+    ) -> Result<()> {
+        self.update_wavefunction_projector(wfn, true)
+    }
+
+    fn update_wavefunction_projector(
+        &mut self,
+        wfn: &mut Wavefunction,
+        energy_weighted: bool,
+    ) -> Result<()> {
+        let Wavefunction {
+            nspin,
+            coeff,
+            emo,
+            focc,
+            density,
+            xmat,
+            ..
+        } = wfn;
+        let targets = if energy_weighted { xmat } else { density };
+        let clean = if energy_weighted {
+            &mut self.xmat_clean
+        } else {
+            &mut self.density_clean
+        };
+        let nchannels = (*nspin).min(coeff.len()).min(targets.len());
+        while clean.len() < nchannels {
+            clean.push(false);
+        }
+
+        for ispin in 0..nchannels {
+            let Some(columns_by_block) = self.spin_columns.get(ispin) else {
+                return Err(Error::InvalidInput(
+                    "block SCF eigensolver: missing spin column map for projector build"
+                        .to_string(),
+                ));
+            };
+            let coeff_channel = &coeff[ispin];
+            let nao = coeff_channel.nrows();
+            if coeff_channel.ncols() != nao {
+                return Err(Error::InvalidInput(
+                    "block SCF eigensolver: coefficient matrix must be square".to_string(),
+                ));
+            }
+            ensure_projector_target(&mut targets[ispin], nao, &mut clean[ispin]);
+            let target = &mut targets[ispin];
+
+            for (block_idx, block) in self.blocks.iter().enumerate() {
+                zero_projector_block(target, &block.indices);
+                if let Some(columns) = columns_by_block.get(block_idx) {
+                    for column in columns {
+                        let scale = projector_scale(
+                            *nspin,
+                            ispin,
+                            column.global_col,
+                            focc,
+                            emo.get(ispin),
+                            energy_weighted,
+                        );
+                        if scale != 0.0 && scale.is_finite() {
+                            for &mu in &block.indices {
+                                let left = scale * coeff_channel[[mu, column.global_col]];
+                                if left == 0.0 {
+                                    continue;
+                                }
+                                for &nu in &block.indices {
+                                    target[[mu, nu]] +=
+                                        left * coeff_channel[[nu, column.global_col]];
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -184,6 +296,59 @@ fn eigenpair_order(a: &(f64, usize, usize), b: &(f64, usize, usize)) -> Ordering
     a.0.total_cmp(&b.0)
         .then_with(|| a.1.cmp(&b.1))
         .then_with(|| a.2.cmp(&b.2))
+}
+
+fn ensure_projector_target(target: &mut Array2<f64>, nao: usize, clean: &mut bool) {
+    if target.dim() != (nao, nao) {
+        *target = Array2::zeros((nao, nao));
+        *clean = true;
+    } else if !*clean {
+        target.fill(0.0);
+        *clean = true;
+    }
+}
+
+fn zero_projector_block(target: &mut Array2<f64>, indices: &[usize]) {
+    for &mu in indices {
+        for &nu in indices {
+            target[[mu, nu]] = 0.0;
+        }
+    }
+}
+
+fn projector_scale(
+    nspin: usize,
+    ispin: usize,
+    col: usize,
+    focc: &[Array1<f64>],
+    emo: Option<&Array1<f64>>,
+    energy_weighted: bool,
+) -> f64 {
+    let occ = if nspin == 1 {
+        let alpha = focc
+            .first()
+            .and_then(|values| values.get(col))
+            .copied()
+            .unwrap_or(0.0);
+        let beta = focc
+            .get(1)
+            .and_then(|values| values.get(col))
+            .copied()
+            .unwrap_or(0.0);
+        alpha + beta
+    } else {
+        focc.get(ispin)
+            .and_then(|values| values.get(col))
+            .copied()
+            .unwrap_or(0.0)
+    };
+    if !energy_weighted || occ == 0.0 {
+        return occ;
+    }
+    occ * emo
+        .and_then(|values| values.get(col))
+        .copied()
+        .unwrap_or(0.0)
 }
 
 fn gather_square_block(matrix: &Array2<f64>, indices: &[usize]) -> Array2<f64> {
@@ -510,6 +675,82 @@ mod tests {
         assert!(
             err.to_string().contains("off-block Fock entry"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn block_projector_build_matches_dense_density_and_xmat() {
+        let structure = two_water_structure(120.0);
+        let basis = BasisSet::new_gfn2(&structure).expect("basis");
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+        let geometry =
+            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let mut block_solver = ScfBlockEigensolver::from_exact_scf_graph(
+            &basis,
+            &geometry.integrals,
+            &geometry.h0_matrix,
+            ScfEigensolver::Sygvd,
+        )
+        .expect("block solver")
+        .expect("separated water blocks");
+        let mut dense_solver =
+            GeneralizedEigenSolver::with_algorithm(basis.nao(), ScfEigensolver::Sygvd)
+                .expect("dense solver");
+        dense_solver
+            .prepare_overlap(&geometry.integrals.overlap)
+            .expect("prepare overlap");
+
+        let mut block_coeff = geometry.h0_matrix.clone();
+        let mut block_eval = Array1::zeros(basis.nao());
+        block_solver
+            .solve_into(&mut block_coeff, &mut block_eval)
+            .expect("block solve");
+
+        let mut dense_coeff = geometry.h0_matrix.clone();
+        let mut dense_eval = Array1::zeros(basis.nao());
+        dense_solver
+            .solve_values_into_prepared_in_place(
+                &mut dense_coeff,
+                &geometry.integrals.overlap,
+                &mut dense_eval,
+            )
+            .expect("dense solve");
+
+        let mut block_wfn = Wavefunction::new(&basis, &structure).expect("block wfn");
+        let mut dense_wfn = Wavefunction::new(&basis, &structure).expect("dense wfn");
+        for wfn in [&mut block_wfn, &mut dense_wfn] {
+            for col in 0..basis.nao() {
+                wfn.focc[0][col] = 0.75;
+                wfn.focc[1][col] = 0.25;
+            }
+        }
+        block_wfn.coeff[0].assign(&block_coeff);
+        block_wfn.emo[0].assign(&block_eval);
+        dense_wfn.coeff[0].assign(&dense_coeff);
+        dense_wfn.emo[0].assign(&dense_eval);
+
+        block_solver
+            .update_wavefunction_density(&mut block_wfn)
+            .expect("block density");
+        dense_wfn.update_density();
+        assert_matrix_close(&block_wfn.density[0], &dense_wfn.density[0], 1.0e-10);
+
+        block_solver
+            .update_wavefunction_energy_weighted_density(&mut block_wfn)
+            .expect("block xmat");
+        dense_wfn.update_energy_weighted_density();
+        assert_matrix_close(&block_wfn.xmat[0], &dense_wfn.xmat[0], 1.0e-10);
+    }
+
+    fn assert_matrix_close(actual: &Array2<f64>, expected: &Array2<f64>, tolerance: f64) {
+        assert_eq!(actual.dim(), expected.dim());
+        let max_abs = (actual - expected)
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_abs <= tolerance,
+            "max_abs={max_abs:e} tolerance={tolerance:e}"
         );
     }
 }
