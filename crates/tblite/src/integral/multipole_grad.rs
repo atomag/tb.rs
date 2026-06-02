@@ -946,50 +946,14 @@ fn multipole_grad_1d_h0_values(
 }
 
 #[inline(always)]
-fn add_shifted_monomial_spd(out: &mut [Real; 6], degree: usize, shift: Real, scale: Real) {
-    match degree {
-        0 => out[0] += scale,
-        1 => {
-            out[0] += scale * shift;
-            out[1] += scale;
-        }
-        2 => {
-            let shift2 = shift * shift;
-            out[0] += scale * shift2;
-            out[1] += scale * 2.0 * shift;
-            out[2] += scale;
-        }
-        3 => {
-            let shift2 = shift * shift;
-            out[0] += scale * shift2 * shift;
-            out[1] += scale * 3.0 * shift2;
-            out[2] += scale * 3.0 * shift;
-            out[3] += scale;
-        }
-        _ => unreachable!("SPD H0 derivative uses one-dimensional degrees <= 3"),
+fn h0_add_1d_moment(out: &mut [Real; 3], coeff: Real, l: usize, rpc: Real, s1d: &[Real]) {
+    if coeff == 0.0 {
+        return;
     }
-}
-
-#[inline(always)]
-fn shifted_monomial_spd(degree: usize, shift: Real) -> [Real; 6] {
-    let mut out = [0.0; 6];
-    add_shifted_monomial_spd(&mut out, degree, shift, 1.0);
-    out
-}
-
-#[inline(always)]
-fn form_product_spd(a: &[Real; 6], b: &[Real; 6], degree_a: usize, degree_b: usize) -> [Real; 6] {
-    let mut out = [0.0; 6];
-    for ia in 0..=degree_a {
-        let av = a[ia];
-        if av == 0.0 {
-            continue;
-        }
-        for ib in 0..=degree_b {
-            out[ia + ib] += av * b[ib];
-        }
-    }
-    out
+    let rpc2 = rpc * rpc;
+    out[0] += coeff * s1d[l];
+    out[1] += coeff * (s1d[l + 1] + rpc * s1d[l]);
+    out[2] += coeff * (s1d[l + 2] + 2.0 * rpc * s1d[l + 1] + rpc2 * s1d[l]);
 }
 
 #[inline(always)]
@@ -1004,27 +968,123 @@ fn multipole_grad_1d_h0_values_spd(
     debug_assert!(li <= 2);
     debug_assert!(lj <= 2);
 
-    let vi = shifted_monomial_spd(li, rpi);
-    let vj = shifted_monomial_spd(lj, rpc);
-    let mut gi = [0.0; 6];
-    add_shifted_monomial_spd(&mut gi, li + 1, rpi, 2.0 * ai);
-    if li > 0 {
-        add_shifted_monomial_spd(&mut gi, li - 1, rpi, -(li as Real));
+    // Closed-form s/p/d one-dimensional products.  The previous path built
+    // shifted monomial arrays and multiplied them with a small dynamic
+    // convolution for every primitive, Cartesian direction, and 1D angular
+    // pair.  GFN2 uses only s/p/d shells, so the nine possible 1D pairs can be
+    // expanded explicitly and accumulated directly into the three required
+    // moments.  This removes the per-pair temporary arrays, zero scans, and
+    // nested convolution loop from the H0 derivative hot path.
+    let a = rpi;
+    let b = rpc;
+    let a2 = a * a;
+    let b2 = b * b;
+    let a3 = a2 * a;
+    let two_ai = 2.0 * ai;
+    let mut out = H0OneDimMoment::default();
+
+    macro_rules! add_v {
+        ($coeff:expr, $l:expr) => {
+            h0_add_1d_moment(&mut out.v, $coeff, $l, b, s1d)
+        };
+    }
+    macro_rules! add_g {
+        ($coeff:expr, $l:expr) => {
+            h0_add_1d_moment(&mut out.g, $coeff, $l, b, s1d)
+        };
     }
 
-    let vv = form_product_spd(&vi, &vj, li, lj);
-    let gg = form_product_spd(&gi, &vj, li + 1, lj);
-    let mut out = H0OneDimMoment::default();
-    for l in 0..=li + lj + 1 {
-        let first = s1d[l + 1] + rpc * s1d[l];
-        let second = s1d[l + 2] + 2.0 * rpc * s1d[l + 1] + rpc * rpc * s1d[l];
-        out.v[0] += s1d[l] * vv[l];
-        out.v[1] += first * vv[l];
-        out.v[2] += second * vv[l];
-        out.g[0] += s1d[l] * gg[l];
-        out.g[1] += first * gg[l];
-        out.g[2] += second * gg[l];
+    match (li, lj) {
+        (0, 0) => {
+            add_v!(1.0, 0);
+            add_g!(two_ai * a, 0);
+            add_g!(two_ai, 1);
+        }
+        (0, 1) => {
+            add_v!(b, 0);
+            add_v!(1.0, 1);
+            add_g!(two_ai * a * b, 0);
+            add_g!(two_ai * (a + b), 1);
+            add_g!(two_ai, 2);
+        }
+        (1, 0) => {
+            add_v!(a, 0);
+            add_v!(1.0, 1);
+            add_g!(two_ai * a2 - 1.0, 0);
+            add_g!(4.0 * ai * a, 1);
+            add_g!(two_ai, 2);
+        }
+        (0, 2) => {
+            add_v!(b2, 0);
+            add_v!(2.0 * b, 1);
+            add_v!(1.0, 2);
+            add_g!(two_ai * a * b2, 0);
+            add_g!(4.0 * ai * a * b + two_ai * b2, 1);
+            add_g!(two_ai * a + 4.0 * ai * b, 2);
+            add_g!(two_ai, 3);
+        }
+        (2, 0) => {
+            add_v!(a2, 0);
+            add_v!(2.0 * a, 1);
+            add_v!(1.0, 2);
+            add_g!(two_ai * a3 - 2.0 * a, 0);
+            add_g!(6.0 * ai * a2 - 2.0, 1);
+            add_g!(6.0 * ai * a, 2);
+            add_g!(two_ai, 3);
+        }
+        (1, 1) => {
+            add_v!(a * b, 0);
+            add_v!(a + b, 1);
+            add_v!(1.0, 2);
+            add_g!((two_ai * a2 - 1.0) * b, 0);
+            add_g!(two_ai * a2 + 4.0 * ai * a * b - 1.0, 1);
+            add_g!(4.0 * ai * a + two_ai * b, 2);
+            add_g!(two_ai, 3);
+        }
+        (1, 2) => {
+            add_v!(a * b2, 0);
+            add_v!(2.0 * a * b + b2, 1);
+            add_v!(a + 2.0 * b, 2);
+            add_v!(1.0, 3);
+            add_g!((two_ai * a2 - 1.0) * b2, 0);
+            add_g!(4.0 * ai * a2 * b + 4.0 * ai * a * b2 - 2.0 * b, 1);
+            add_g!(two_ai * a2 + 8.0 * ai * a * b + two_ai * b2 - 1.0, 2);
+            add_g!(4.0 * ai * (a + b), 3);
+            add_g!(two_ai, 4);
+        }
+        (2, 1) => {
+            add_v!(a2 * b, 0);
+            add_v!(a2 + 2.0 * a * b, 1);
+            add_v!(2.0 * a + b, 2);
+            add_v!(1.0, 3);
+            add_g!((two_ai * a3 - 2.0 * a) * b, 0);
+            add_g!(two_ai * a3 + 6.0 * ai * a2 * b - 2.0 * a - 2.0 * b, 1);
+            add_g!(6.0 * ai * a2 + 6.0 * ai * a * b - 2.0, 2);
+            add_g!(6.0 * ai * a + two_ai * b, 3);
+            add_g!(two_ai, 4);
+        }
+        (2, 2) => {
+            add_v!(a2 * b2, 0);
+            add_v!(2.0 * a2 * b + 2.0 * a * b2, 1);
+            add_v!(a2 + 4.0 * a * b + b2, 2);
+            add_v!(2.0 * a + 2.0 * b, 3);
+            add_v!(1.0, 4);
+            add_g!((two_ai * a3 - 2.0 * a) * b2, 0);
+            add_g!(
+                4.0 * ai * a3 * b + 6.0 * ai * a2 * b2 - 4.0 * a * b - 2.0 * b2,
+                1
+            );
+            add_g!(
+                two_ai * a3 + 12.0 * ai * a2 * b + 6.0 * ai * a * b2 - 2.0 * a - 4.0 * b,
+                2
+            );
+            add_g!(6.0 * ai * a2 + 12.0 * ai * a * b + two_ai * b2 - 2.0, 3);
+            add_g!(6.0 * ai * a + 4.0 * ai * b, 4);
+            add_g!(two_ai, 5);
+        }
+        _ => unreachable!("SPD H0 derivative uses one-dimensional angular pairs <= d"),
     }
+
     out
 }
 
