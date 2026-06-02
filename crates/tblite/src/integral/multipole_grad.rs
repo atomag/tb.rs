@@ -278,12 +278,20 @@ pub fn multipole_grad_cgto(
     (stmp, dtmp, qtmp, dstmp, ddtmpi, ddtmpj, dqtmpi, dqtmpj)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MultipoleGradH0WorkspaceLayout {
+    Empty,
+    Full,
+    WeightedDirect,
+}
+
 /// Reusable workspace for the H0 Hamiltonian-gradient multipole kernel.
 ///
 /// This mirrors the Fortran strategy where large work arrays are allocated once and
 /// reused across shell-pair calls in `get_hamiltonian_gradient`.
 #[derive(Debug, Clone)]
 pub struct MultipoleGradH0Workspace {
+    layout: MultipoleGradH0WorkspaceLayout,
     nao_i: usize,
     nao_j: usize,
     n_ao_pair: usize,
@@ -314,6 +322,7 @@ pub struct MultipoleGradH0Workspace {
 impl Default for MultipoleGradH0Workspace {
     fn default() -> Self {
         Self {
+            layout: MultipoleGradH0WorkspaceLayout::Empty,
             nao_i: 0,
             nao_j: 0,
             n_ao_pair: 0,
@@ -396,7 +405,8 @@ impl MultipoleGradH0Workspace {
     }
 
     fn ensure_dims(&mut self, nao_i: usize, nao_j: usize, cart_rows: usize, cart_cols: usize) {
-        let same_dims = self.nao_i == nao_i
+        let same_dims = self.layout == MultipoleGradH0WorkspaceLayout::Full
+            && self.nao_i == nao_i
             && self.nao_j == nao_j
             && self.cart_rows == cart_rows
             && self.cart_cols == cart_cols;
@@ -404,6 +414,7 @@ impl MultipoleGradH0Workspace {
             return;
         }
 
+        self.layout = MultipoleGradH0WorkspaceLayout::Full;
         self.nao_i = nao_i;
         self.nao_j = nao_j;
         self.n_ao_pair = nao_i * nao_j;
@@ -424,6 +435,53 @@ impl MultipoleGradH0Workspace {
         self.dd3dj = zeros_array2_grid::<3, 3>(cart_rows, cart_cols);
         self.dq3di = zeros_array2_grid::<3, 6>(cart_rows, cart_cols);
         self.dq3dj = zeros_array2_grid::<3, 6>(cart_rows, cart_cols);
+    }
+
+    fn ensure_weighted_direct_dims(
+        &mut self,
+        nao_i: usize,
+        nao_j: usize,
+        cart_rows: usize,
+        cart_cols: usize,
+    ) {
+        let same_dims = self.layout == MultipoleGradH0WorkspaceLayout::WeightedDirect
+            && self.nao_i == nao_i
+            && self.nao_j == nao_j
+            && self.cart_rows == cart_rows
+            && self.cart_cols == cart_cols;
+        if same_dims {
+            return;
+        }
+
+        self.layout = MultipoleGradH0WorkspaceLayout::WeightedDirect;
+        self.nao_i = nao_i;
+        self.nao_j = nao_j;
+        self.n_ao_pair = nao_i * nao_j;
+        self.cart_rows = cart_rows;
+        self.cart_cols = cart_cols;
+
+        self.stmp = vec![0.0; self.n_ao_pair];
+        self.dstmp = vec![0.0; 3 * self.n_ao_pair];
+        self.ddtmpi = vec![0.0; 3 * self.n_ao_pair];
+        self.ddtmpj.clear();
+        self.dqtmpi.clear();
+        self.dqtmpj.clear();
+
+        self.s3d = Array2::zeros((cart_rows, cart_cols));
+        self.d3dj = zeros_array2::<3>(0, 0);
+        self.ds3d = zeros_array2::<3>(cart_rows, cart_cols);
+        self.dd3di = from_fn(|_dir| {
+            from_fn(|comp| {
+                if comp == 0 {
+                    Array2::zeros((cart_rows, cart_cols))
+                } else {
+                    Array2::zeros((0, 0))
+                }
+            })
+        });
+        self.dd3dj = zeros_array2_grid::<3, 3>(0, 0);
+        self.dq3di = zeros_array2_grid::<3, 6>(0, 0);
+        self.dq3dj = zeros_array2_grid::<3, 6>(0, 0);
     }
 
     fn reset(&mut self) {
@@ -482,6 +540,7 @@ pub struct MultipoleGradH0DirectWorkspace {
     sph_dstmp_coeff: Vec<Real>,
     cart_density: Vec<Real>,
     cart_dstmp_coeff: Vec<Real>,
+    weights_nonzero: bool,
 }
 
 impl Default for MultipoleGradH0DirectWorkspace {
@@ -497,6 +556,7 @@ impl Default for MultipoleGradH0DirectWorkspace {
             sph_dstmp_coeff: Vec::new(),
             cart_density: Vec::new(),
             cart_dstmp_coeff: Vec::new(),
+            weights_nonzero: false,
         }
     }
 }
@@ -531,6 +591,7 @@ impl MultipoleGradH0DirectWorkspace {
         self.sph_dstmp_coeff = vec![0.0; self.n_ao_pair];
         self.cart_density = vec![0.0; self.n_cart_pair];
         self.cart_dstmp_coeff = vec![0.0; self.n_cart_pair];
+        self.weights_nonzero = false;
     }
 
     #[inline]
@@ -541,6 +602,16 @@ impl MultipoleGradH0DirectWorkspace {
     #[inline]
     pub(crate) fn spherical_weight_buffers_mut(&mut self) -> (&mut [Real], &mut [Real]) {
         (&mut self.sph_density, &mut self.sph_dstmp_coeff)
+    }
+
+    #[inline]
+    pub(crate) fn cartesian_weight_buffers_mut(&mut self) -> (&mut [Real], &mut [Real]) {
+        (&mut self.cart_density, &mut self.cart_dstmp_coeff)
+    }
+
+    #[inline]
+    pub(crate) fn set_cart_weights_nonzero(&mut self, nonzero: bool) {
+        self.weights_nonzero = nonzero;
     }
 
     #[inline]
@@ -557,6 +628,21 @@ impl MultipoleGradH0DirectWorkspace {
             &mut self.cart_density,
             &mut self.cart_dstmp_coeff,
         );
+        self.weights_nonzero = self
+            .cart_density
+            .iter()
+            .chain(self.cart_dstmp_coeff.iter())
+            .any(|&weight| weight != 0.0);
+    }
+
+    #[inline]
+    pub(crate) fn mark_cart_weights_zero(&mut self) {
+        self.weights_nonzero = false;
+    }
+
+    #[inline]
+    pub(crate) fn cart_weights_nonzero(&self) -> bool {
+        self.weights_nonzero
     }
 
     #[inline]
@@ -816,6 +902,7 @@ struct H0OneDimMoment {
     g: [Real; 3],
 }
 
+#[cfg(test)]
 #[inline(always)]
 fn multipole_grad_1d_h0_values(
     rpc: Real,
@@ -860,18 +947,86 @@ fn multipole_grad_1d_h0_values(
 }
 
 #[inline(always)]
-fn dot3(lhs: &[Real; 3], rhs: &[Real; 3]) -> Real {
-    lhs[0] * rhs[0] + lhs[1] * rhs[1] + lhs[2] * rhs[2]
+fn add_shifted_monomial_spd(out: &mut [Real; 6], degree: usize, shift: Real, scale: Real) {
+    match degree {
+        0 => out[0] += scale,
+        1 => {
+            out[0] += scale * shift;
+            out[1] += scale;
+        }
+        2 => {
+            let shift2 = shift * shift;
+            out[0] += scale * shift2;
+            out[1] += scale * 2.0 * shift;
+            out[2] += scale;
+        }
+        3 => {
+            let shift2 = shift * shift;
+            out[0] += scale * shift2 * shift;
+            out[1] += scale * 3.0 * shift2;
+            out[2] += scale * 3.0 * shift;
+            out[3] += scale;
+        }
+        _ => unreachable!("SPD H0 derivative uses one-dimensional degrees <= 3"),
+    }
 }
 
 #[inline(always)]
-fn dot6(lhs: &[Real; 6], rhs: &[Real; 6]) -> Real {
-    lhs[0] * rhs[0]
-        + lhs[1] * rhs[1]
-        + lhs[2] * rhs[2]
-        + lhs[3] * rhs[3]
-        + lhs[4] * rhs[4]
-        + lhs[5] * rhs[5]
+fn shifted_monomial_spd(degree: usize, shift: Real) -> [Real; 6] {
+    let mut out = [0.0; 6];
+    add_shifted_monomial_spd(&mut out, degree, shift, 1.0);
+    out
+}
+
+#[inline(always)]
+fn form_product_spd(a: &[Real; 6], b: &[Real; 6], degree_a: usize, degree_b: usize) -> [Real; 6] {
+    let mut out = [0.0; 6];
+    for ia in 0..=degree_a {
+        let av = a[ia];
+        if av == 0.0 {
+            continue;
+        }
+        for ib in 0..=degree_b {
+            out[ia + ib] += av * b[ib];
+        }
+    }
+    out
+}
+
+#[inline(always)]
+fn multipole_grad_1d_h0_values_spd(
+    rpc: Real,
+    rpi: Real,
+    ai: Real,
+    li: usize,
+    lj: usize,
+    s1d: &[Real],
+) -> H0OneDimMoment {
+    debug_assert!(li <= 2);
+    debug_assert!(lj <= 2);
+
+    let vi = shifted_monomial_spd(li, rpi);
+    let vj = shifted_monomial_spd(lj, rpc);
+    let mut gi = [0.0; 6];
+    add_shifted_monomial_spd(&mut gi, li + 1, rpi, 2.0 * ai);
+    if li > 0 {
+        add_shifted_monomial_spd(&mut gi, li - 1, rpi, -(li as Real));
+    }
+
+    let vv = form_product_spd(&vi, &vj, li, lj);
+    let gg = form_product_spd(&gi, &vj, li + 1, lj);
+    let mut out = H0OneDimMoment::default();
+    for l in 0..=li + lj + 1 {
+        let first = s1d[l + 1] + rpc * s1d[l];
+        let second = s1d[l + 2] + 2.0 * rpc * s1d[l + 1] + rpc * rpc * s1d[l];
+        out.v[0] += s1d[l] * vv[l];
+        out.v[1] += first * vv[l];
+        out.v[2] += second * vv[l];
+        out.g[0] += s1d[l] * gg[l];
+        out.g[1] += first * gg[l];
+        out.g[2] += second * gg[l];
+    }
+    out
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -934,24 +1089,7 @@ fn h0_weighted_coefficients(
     }
 }
 
-#[inline(always)]
-fn h0_weighted_direction_contract(
-    dir: usize,
-    s: Real,
-    d: &[Real; 3],
-    ds_dir: Real,
-    dd_j: &[Real; 3],
-    dq_j: &[Real; 6],
-    coeff: &H0WeightedCoefficients,
-) -> Real {
-    dot6(dq_j, &coeff.dq_weight)
-        + dot3(dd_j, &coeff.dd_weight)
-        + ds_dir * coeff.ds_weight
-        + s * coeff.s_weight[dir]
-        + dot3(d, &coeff.d_weight[dir])
-}
-
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::many_single_char_names)]
 #[inline(always)]
 fn h0_weighted_products_from_1d(
     x: H0OneDimMoment,
@@ -959,73 +1097,176 @@ fn h0_weighted_products_from_1d(
     z: H0OneDimMoment,
     coeff: &H0WeightedCoefficients,
 ) -> (Real, [Real; 3], [Real; 3]) {
-    let xv = x.v;
-    let yv = y.v;
-    let zv = z.v;
-    let xg = x.g;
-    let yg = y.g;
-    let zg = z.g;
+    let [x0, x1, x2] = x.v;
+    let [y0, y1, y2] = y.v;
+    let [z0, z1, z2] = z.v;
+    let [gx0, gx1, gx2] = x.g;
+    let [gy0, gy1, gy2] = y.g;
+    let [gz0, gz1, gz2] = z.g;
 
-    let s = xv[0] * yv[0] * zv[0];
-    let d = [
-        xv[1] * yv[0] * zv[0],
-        xv[0] * yv[1] * zv[0],
-        xv[0] * yv[0] * zv[1],
-    ];
-    let ds = [
-        xg[0] * yv[0] * zv[0],
-        xv[0] * yg[0] * zv[0],
-        xv[0] * yv[0] * zg[0],
-    ];
+    let s = x0 * y0 * z0;
+    let d0 = x1 * y0 * z0;
+    let d1 = x0 * y1 * z0;
+    let d2 = x0 * y0 * z1;
+    let ds0 = gx0 * y0 * z0;
+    let ds1 = x0 * gy0 * z0;
+    let ds2 = x0 * y0 * gz0;
 
-    let dd0 = [
-        xg[1] * yv[0] * zv[0],
-        xg[0] * yv[1] * zv[0],
-        xg[0] * yv[0] * zv[1],
-    ];
-    let dd1 = [
-        xv[1] * yg[0] * zv[0],
-        xv[0] * yg[1] * zv[0],
-        xv[0] * yg[0] * zv[1],
-    ];
-    let dd2 = [
-        xv[1] * yv[0] * zg[0],
-        xv[0] * yv[1] * zg[0],
-        xv[0] * yv[0] * zg[1],
-    ];
+    let dq = &coeff.dq_weight;
+    let dd = &coeff.dd_weight;
+    let dw = &coeff.d_weight;
 
-    let dq0 = [
-        xg[2] * yv[0] * zv[0],
-        xg[1] * yv[1] * zv[0],
-        xg[0] * yv[2] * zv[0],
-        xg[1] * yv[0] * zv[1],
-        xg[0] * yv[1] * zv[1],
-        xg[0] * yv[0] * zv[2],
-    ];
-    let dq1 = [
-        xv[2] * yg[0] * zv[0],
-        xv[1] * yg[1] * zv[0],
-        xv[0] * yg[2] * zv[0],
-        xv[1] * yg[0] * zv[1],
-        xv[0] * yg[1] * zv[1],
-        xv[0] * yg[0] * zv[2],
-    ];
-    let dq2 = [
-        xv[2] * yv[0] * zg[0],
-        xv[1] * yv[1] * zg[0],
-        xv[0] * yv[2] * zg[0],
-        xv[1] * yv[0] * zg[1],
-        xv[0] * yv[1] * zg[1],
-        xv[0] * yv[0] * zg[2],
-    ];
+    let weighted0 = gx2 * y0 * z0 * dq[0]
+        + gx1 * y1 * z0 * dq[1]
+        + gx0 * y2 * z0 * dq[2]
+        + gx1 * y0 * z1 * dq[3]
+        + gx0 * y1 * z1 * dq[4]
+        + gx0 * y0 * z2 * dq[5]
+        + gx1 * y0 * z0 * dd[0]
+        + gx0 * y1 * z0 * dd[1]
+        + gx0 * y0 * z1 * dd[2]
+        + ds0 * coeff.ds_weight
+        + s * coeff.s_weight[0]
+        + d0 * dw[0][0]
+        + d1 * dw[0][1]
+        + d2 * dw[0][2];
 
-    let weighted = [
-        h0_weighted_direction_contract(0, s, &d, ds[0], &dd0, &dq0, coeff),
-        h0_weighted_direction_contract(1, s, &d, ds[1], &dd1, &dq1, coeff),
-        h0_weighted_direction_contract(2, s, &d, ds[2], &dd2, &dq2, coeff),
-    ];
+    let weighted1 = x2 * gy0 * z0 * dq[0]
+        + x1 * gy1 * z0 * dq[1]
+        + x0 * gy2 * z0 * dq[2]
+        + x1 * gy0 * z1 * dq[3]
+        + x0 * gy1 * z1 * dq[4]
+        + x0 * gy0 * z2 * dq[5]
+        + x1 * gy0 * z0 * dd[0]
+        + x0 * gy1 * z0 * dd[1]
+        + x0 * gy0 * z1 * dd[2]
+        + ds1 * coeff.ds_weight
+        + s * coeff.s_weight[1]
+        + d0 * dw[1][0]
+        + d1 * dw[1][1]
+        + d2 * dw[1][2];
 
-    (s, ds, weighted)
+    let weighted2 = x2 * y0 * gz0 * dq[0]
+        + x1 * y1 * gz0 * dq[1]
+        + x0 * y2 * gz0 * dq[2]
+        + x1 * y0 * gz1 * dq[3]
+        + x0 * y1 * gz1 * dq[4]
+        + x0 * y0 * gz2 * dq[5]
+        + x1 * y0 * gz0 * dd[0]
+        + x0 * y1 * gz0 * dd[1]
+        + x0 * y0 * gz1 * dd[2]
+        + ds2 * coeff.ds_weight
+        + s * coeff.s_weight[2]
+        + d0 * dw[2][0]
+        + d1 * dw[2][1]
+        + d2 * dw[2][2];
+
+    (s, [ds0, ds1, ds2], [weighted0, weighted1, weighted2])
+}
+
+#[allow(clippy::many_single_char_names)]
+#[inline(always)]
+fn accumulate_h0_weighted_products_from_1d(
+    x: H0OneDimMoment,
+    y: H0OneDimMoment,
+    z: H0OneDimMoment,
+    coeff: &H0WeightedCoefficients,
+    cc: Real,
+    a_weight: Real,
+    p_weight: Real,
+    hij_dsv: &[Real; 3],
+    d_g: &mut [Real; 3],
+) -> Real {
+    let [x0, x1, x2] = x.v;
+    let [y0, y1, y2] = y.v;
+    let [z0, z1, z2] = z.v;
+    let [gx0, gx1, gx2] = x.g;
+    let [gy0, gy1, gy2] = y.g;
+    let [gz0, gz1, gz2] = z.g;
+
+    let s = x0 * y0 * z0;
+    let scaled_s = cc * s;
+
+    if p_weight == 0.0 {
+        if a_weight != 0.0 {
+            let acc = a_weight * cc;
+            d_g[0] += acc * gx0 * y0 * z0;
+            d_g[1] += acc * x0 * gy0 * z0;
+            d_g[2] += acc * x0 * y0 * gz0;
+        }
+        return scaled_s;
+    }
+
+    let d0 = x1 * y0 * z0;
+    let d1 = x0 * y1 * z0;
+    let d2 = x0 * y0 * z1;
+    let ds0 = gx0 * y0 * z0;
+    let ds1 = x0 * gy0 * z0;
+    let ds2 = x0 * y0 * gz0;
+
+    if a_weight != 0.0 {
+        let acc = a_weight * cc;
+        d_g[0] += acc * ds0;
+        d_g[1] += acc * ds1;
+        d_g[2] += acc * ds2;
+    }
+
+    let dq = &coeff.dq_weight;
+    let dd = &coeff.dd_weight;
+    let dw = &coeff.d_weight;
+
+    let weighted0 = gx2 * y0 * z0 * dq[0]
+        + gx1 * y1 * z0 * dq[1]
+        + gx0 * y2 * z0 * dq[2]
+        + gx1 * y0 * z1 * dq[3]
+        + gx0 * y1 * z1 * dq[4]
+        + gx0 * y0 * z2 * dq[5]
+        + gx1 * y0 * z0 * dd[0]
+        + gx0 * y1 * z0 * dd[1]
+        + gx0 * y0 * z1 * dd[2]
+        + ds0 * coeff.ds_weight
+        + s * coeff.s_weight[0]
+        + d0 * dw[0][0]
+        + d1 * dw[0][1]
+        + d2 * dw[0][2];
+
+    let weighted1 = x2 * gy0 * z0 * dq[0]
+        + x1 * gy1 * z0 * dq[1]
+        + x0 * gy2 * z0 * dq[2]
+        + x1 * gy0 * z1 * dq[3]
+        + x0 * gy1 * z1 * dq[4]
+        + x0 * gy0 * z2 * dq[5]
+        + x1 * gy0 * z0 * dd[0]
+        + x0 * gy1 * z0 * dd[1]
+        + x0 * gy0 * z1 * dd[2]
+        + ds1 * coeff.ds_weight
+        + s * coeff.s_weight[1]
+        + d0 * dw[1][0]
+        + d1 * dw[1][1]
+        + d2 * dw[1][2];
+
+    let weighted2 = x2 * y0 * gz0 * dq[0]
+        + x1 * y1 * gz0 * dq[1]
+        + x0 * y2 * gz0 * dq[2]
+        + x1 * y0 * gz1 * dq[3]
+        + x0 * y1 * gz1 * dq[4]
+        + x0 * y0 * gz2 * dq[5]
+        + x1 * y0 * gz0 * dd[0]
+        + x0 * y1 * gz0 * dd[1]
+        + x0 * y0 * gz1 * dd[2]
+        + ds2 * coeff.ds_weight
+        + s * coeff.s_weight[2]
+        + d0 * dw[2][0]
+        + d1 * dw[2][1]
+        + d2 * dw[2][2];
+
+    let pcc = p_weight * cc;
+    let p_scaled_s = p_weight * scaled_s;
+    d_g[0] += p_scaled_s * hij_dsv[0] - pcc * weighted0;
+    d_g[1] += p_scaled_s * hij_dsv[1] - pcc * weighted1;
+    d_g[2] += p_scaled_s * hij_dsv[2] - pcc * weighted2;
+
+    scaled_s
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1269,6 +1510,7 @@ fn multipole_grad_cgto_h0_weighted_contract_spd_pair_into<
     let vqp_i_raw = h0_raw_quadrupole_weights(vqp_i);
     let vqp_j_raw = h0_raw_quadrupole_weights(vqp_j);
     let weighted_coeff = h0_weighted_coefficients(vec, vdp_i, vdp_j, &vqp_i_raw, &vqp_j_raw);
+    let hij_dsv = [2.0 * hij * dsv[0], 2.0 * hij * dsv[1], 2.0 * hij * dsv[2]];
 
     let (lj_cart, li_cart) =
         cartesian_exponent_pair::<ANGULAR_J, ANGULAR_I, CART_ROWS, CART_COLS>();
@@ -1303,32 +1545,36 @@ fn multipole_grad_cgto_h0_weighted_contract_spd_pair_into<
                 for li in 0..=ANGULAR_I {
                     for lj in 0..=ANGULAR_J {
                         one_dim[dim][li][lj] =
-                            multipole_grad_1d_h0_values(rpj[dim], rpi[dim], ai, li, lj, &s1d);
+                            multipole_grad_1d_h0_values_spd(rpj[dim], rpi[dim], ai, li, lj, &s1d);
                     }
                 }
             }
 
-            for (mli, li) in li_cart.iter().enumerate() {
-                for (mlj, lj) in lj_cart.iter().enumerate() {
-                    let cart_idx = mlj * CART_COLS + mli;
+            for (mlj, lj) in lj_cart.iter().enumerate() {
+                let row_offset = mlj * CART_COLS;
+                for (mli, li) in li_cart.iter().enumerate() {
+                    let cart_idx = row_offset + mli;
                     let a_weight = cart_dstmp_coeff[cart_idx];
                     let p_weight = cart_density[cart_idx];
                     if a_weight == 0.0 && p_weight == 0.0 {
                         continue;
                     }
 
-                    let (s, ds, weighted) = h0_weighted_products_from_1d(
-                        one_dim[0][li[0]][lj[0]],
-                        one_dim[1][li[1]][lj[1]],
-                        one_dim[2][li[2]][lj[2]],
-                        &weighted_coeff,
-                    );
+                    let x = one_dim[0][li[0]][lj[0]];
+                    let y = one_dim[1][li[1]][lj[1]];
+                    let z = one_dim[2][li[2]][lj[2]];
 
-                    let scaled_s = cc * s;
-                    for dir in 0..3 {
-                        d_g[dir] += a_weight * cc * ds[dir]
-                            + p_weight * (2.0 * hij * dsv[dir] * scaled_s - cc * weighted[dir]);
-                    }
+                    let scaled_s = accumulate_h0_weighted_products_from_1d(
+                        x,
+                        y,
+                        z,
+                        &weighted_coeff,
+                        cc,
+                        a_weight,
+                        p_weight,
+                        &hij_dsv,
+                        d_g,
+                    );
                     let cn_contribution = p_weight * scaled_s;
                     *dcni += dhdcni * cn_contribution;
                     *dcnj += dhdcnj * cn_contribution;
@@ -1605,7 +1851,7 @@ fn multipole_grad_cgto_h0_weighted_spd_pair_into<
 ) {
     debug_assert_eq!(cgtoj.angular, ANGULAR_J);
     debug_assert_eq!(cgtoi.angular, ANGULAR_I);
-    workspace.ensure_dims(NAO_I, NAO_J, CART_ROWS, CART_COLS);
+    workspace.ensure_weighted_direct_dims(NAO_I, NAO_J, CART_ROWS, CART_COLS);
     workspace.reset_weighted_direct();
 
     let vqp_i_raw = h0_raw_quadrupole_weights(vqp_i);
@@ -1645,13 +1891,13 @@ fn multipole_grad_cgto_h0_weighted_spd_pair_into<
                 for li in 0..=ANGULAR_I {
                     for lj in 0..=ANGULAR_J {
                         one_dim[dim][li][lj] =
-                            multipole_grad_1d_h0_values(rpj[dim], rpi[dim], ai, li, lj, &s1d);
+                            multipole_grad_1d_h0_values_spd(rpj[dim], rpi[dim], ai, li, lj, &s1d);
                     }
                 }
             }
 
-            for (mli, li) in li_cart.iter().enumerate() {
-                for (mlj, lj) in lj_cart.iter().enumerate() {
+            for (mlj, lj) in lj_cart.iter().enumerate() {
+                for (mli, li) in li_cart.iter().enumerate() {
                     let (s, ds, weighted) = h0_weighted_products_from_1d(
                         one_dim[0][li[0]][lj[0]],
                         one_dim[1][li[1]][lj[1]],
@@ -2405,6 +2651,39 @@ mod tests {
         assert_eq!(workspace.ddtmpj.len(), 9 * n_ao_pair);
         assert_eq!(workspace.dqtmpi.len(), 18 * n_ao_pair);
         assert_eq!(workspace.dqtmpj.len(), 18 * n_ao_pair);
+    }
+
+    #[test]
+    fn test_spd_one_dim_h0_values_match_generic_recurrence() {
+        let eab: Real = 1.7;
+        let mut s1d = [0.0; MAXL2 + 4];
+        for (l, value) in s1d.iter_mut().enumerate() {
+            *value = overlap_1d(l, eab);
+        }
+
+        let cases = [(-0.23, 0.41, 0.7), (0.0, -0.33, 1.2), (0.8, 0.15, 2.0)];
+        for li in 0..=2 {
+            for lj in 0..=2 {
+                for &(rpc, rpi, ai) in &cases {
+                    let generic = multipole_grad_1d_h0_values(rpc, rpi, ai, li, lj, &s1d);
+                    let spd = multipole_grad_1d_h0_values_spd(rpc, rpi, ai, li, lj, &s1d);
+                    for k in 0..3 {
+                        assert!(
+                            (spd.v[k] - generic.v[k]).abs() < 1.0e-12,
+                            "li={li} lj={lj} k={k} v_spd={} v_generic={}",
+                            spd.v[k],
+                            generic.v[k]
+                        );
+                        assert!(
+                            (spd.g[k] - generic.g[k]).abs() < 1.0e-12,
+                            "li={li} lj={lj} k={k} g_spd={} g_generic={}",
+                            spd.g[k],
+                            generic.g[k]
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn test_cgto_for_angular(angular: usize) -> Cgto {
