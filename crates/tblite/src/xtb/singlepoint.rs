@@ -1077,75 +1077,19 @@ fn accumulate_gfn2_multipole_energies(
     scratch: &mut MultipoleInputScratch,
     energies: &mut Array1<Real>,
 ) {
-    const MPSCALE_Q: [Real; 6] = [1.0, 2.0, 1.0, 2.0, 2.0, 1.0];
     let Some(inputs) = scratch.prepare(wfn, mol.natoms, 0) else {
         return;
     };
-    let charges = inputs.charges.as_ref();
-    let dpat = inputs.dipoles;
-    let qpat = inputs.quadrupoles_fortran;
-    let nat = mol
-        .natoms
-        .min(charges.len())
-        .min(dpat.ncols())
-        .min(qpat.ncols())
-        .min(multipole.amat_sd.shape()[1])
-        .min(energies.len());
-    if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
-        return;
-    }
 
-    let mut vd = Array2::<Real>::zeros((3, nat));
-    let mut vq = Array2::<Real>::zeros((6, nat));
-
-    for jat in 0..nat {
-        for k in 0..3 {
-            let mut sum = 0.0;
-            for iat in 0..nat {
-                sum += multipole.amat_sd[[k, jat, iat]] * charges[iat];
-            }
-            vd[[k, jat]] += sum;
-        }
-    }
-    for jat in 0..nat {
-        for k in 0..3 {
-            let mut sum = 0.0;
-            for iat in 0..nat {
-                for l in 0..3 {
-                    sum += multipole.amat_dd[[k, jat, l, iat]] * dpat[[l, iat]];
-                }
-            }
-            vd[[k, jat]] += 0.5 * sum;
-        }
-    }
-    for jat in 0..nat {
-        for m in 0..6 {
-            let mut sum = 0.0;
-            for iat in 0..nat {
-                sum += multipole.amat_sq[[m, jat, iat]] * charges[iat];
-            }
-            vq[[m, jat]] += sum;
-        }
-    }
-
-    for iat in 0..nat {
-        for k in 0..3 {
-            energies[iat] += dpat[[k, iat]] * vd[[k, iat]];
-        }
-        for m in 0..6 {
-            energies[iat] += qpat[[m, iat]] * vq[[m, iat]];
-        }
-        if let Some(kernel) = multipole.dkernel.get(iat) {
-            for k in 0..3 {
-                energies[iat] += kernel * dpat[[k, iat]] * dpat[[k, iat]];
-            }
-        }
-        if let Some(kernel) = multipole.qkernel.get(iat) {
-            for m in 0..6 {
-                energies[iat] += kernel * MPSCALE_Q[m] * qpat[[m, iat]] * qpat[[m, iat]];
-            }
-        }
-    }
+    let values = energies
+        .as_slice_mut()
+        .expect("atomwise energy storage must be contiguous");
+    multipole.accumulate_energy_by_atom(
+        inputs.charges.as_ref(),
+        inputs.dipoles,
+        inputs.quadrupoles_fortran,
+        values,
+    );
 }
 
 /// Compute the full post-SCF gradient and stress ladder in tblite order.

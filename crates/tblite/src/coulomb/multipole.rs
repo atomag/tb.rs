@@ -92,6 +92,13 @@ mod tblite_impl {
     const TWO_PI: f64 = 2.0 * PI;
     const MPSCALE_Q: [f64; 6] = [1.0, 2.0, 1.0, 2.0, 2.0, 1.0];
 
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Aes0dBackend {
+        Pair,
+        Hlr,
+        Dense,
+    }
+
     #[derive(Debug, Clone, Default)]
     struct Multipole0dHlrScratch {
         workspace: HlrWorkspace,
@@ -988,6 +995,38 @@ mod tblite_impl {
         }
 
         #[inline(always)]
+        fn force_dense0d_env() -> bool {
+            std::env::var_os("TB_AES0D_DENSE").is_some()
+        }
+
+        #[inline(always)]
+        fn legacy_aes_energy_env() -> bool {
+            std::env::var_os("TB_GFN2_LEGACY_AES_ENERGY").is_some()
+        }
+
+        fn select_0d_backend(
+            existing_pair: bool,
+            existing_hlr: bool,
+        ) -> (Aes0dBackend, Option<PairHlrOptions>) {
+            if Self::force_dense0d_env() {
+                return (Aes0dBackend::Dense, None);
+            }
+            if existing_pair || Self::use_pair0d_env() {
+                return (Aes0dBackend::Pair, None);
+            }
+            if existing_hlr {
+                return (
+                    Aes0dBackend::Hlr,
+                    Some(PairHlrOptions::from_env("TB_AES0D_HLR").unwrap_or_default()),
+                );
+            }
+            if let Some(options) = PairHlrOptions::from_env("TB_AES0D_HLR") {
+                return (Aes0dBackend::Hlr, Some(options));
+            }
+            (Aes0dBackend::Pair, None)
+        }
+
+        #[inline(always)]
         fn channel_natoms(&self) -> usize {
             if let Some(pair0d) = self.pair0d.as_ref() {
                 pair0d.natoms()
@@ -1142,32 +1181,31 @@ mod tblite_impl {
             }
 
             let periodic = is_periodic_3d(structure);
-            let use_pair0d = !periodic && Self::use_pair0d_env();
-            let hlr_options = if !periodic && !use_pair0d {
-                PairHlrOptions::from_env("TB_AES0D_HLR")
+            let (backend0d, hlr_options) = if periodic {
+                (Aes0dBackend::Dense, None)
             } else {
-                None
+                Self::select_0d_backend(false, false)
             };
-            let use_dense_0d = !periodic && !use_pair0d && hlr_options.is_none();
+            let use_dense_storage = periodic || backend0d == Aes0dBackend::Dense;
             let periodic_geometry = Self::build_periodic_geometry(structure)?;
 
-            let mut amat_sd = if periodic || use_dense_0d {
+            let mut amat_sd = if use_dense_storage {
                 Array3::zeros((3, nat, nat))
             } else {
                 Array3::zeros((3, 0, 0))
             };
-            let mut amat_dd = if periodic || use_dense_0d {
+            let mut amat_dd = if use_dense_storage {
                 Array4::zeros((3, nat, 3, nat))
             } else {
                 Array4::zeros((3, 0, 3, 0))
             };
-            let mut amat_sq = if periodic || use_dense_0d {
+            let mut amat_sq = if use_dense_storage {
                 Array3::zeros((6, nat, nat))
             } else {
                 Array3::zeros((6, 0, 0))
             };
 
-            let pair0d = if use_pair0d {
+            let pair0d = if !periodic && backend0d == Aes0dBackend::Pair {
                 Some(Multipole0dPairOperator::from_structure(
                     structure,
                     &mrad,
@@ -1178,15 +1216,17 @@ mod tblite_impl {
                 None
             };
 
-            let hlr0d = hlr_options.map(|options| {
-                Multipole0dHlrOperator::from_structure(
+            let hlr0d = if !periodic && backend0d == Aes0dBackend::Hlr {
+                Some(Multipole0dHlrOperator::from_structure(
                     structure,
                     &mrad,
                     GFN2_MP_DMP3,
                     GFN2_MP_DMP5,
-                    options,
-                )
-            });
+                    hlr_options.unwrap_or_default(),
+                ))
+            } else {
+                None
+            };
 
             if periodic {
                 build_multipole_matrix_3d(
@@ -1199,7 +1239,7 @@ mod tblite_impl {
                     &mut amat_dd,
                     &mut amat_sq,
                 )?;
-            } else if pair0d.is_none() && hlr0d.is_none() {
+            } else if backend0d == Aes0dBackend::Dense {
                 build_multipole_matrix_0d(
                     structure,
                     &mrad,
@@ -1323,10 +1363,11 @@ mod tblite_impl {
             }
 
             let periodic = is_periodic_3d(structure);
-            let use_pair0d = !periodic && (self.pair0d.is_some() || Self::use_pair0d_env());
-            let use_hlr0d = !periodic
-                && !use_pair0d
-                && (self.hlr0d.is_some() || std::env::var_os("TB_AES0D_HLR").is_some());
+            let (backend0d, hlr_options) = if periodic {
+                (Aes0dBackend::Dense, None)
+            } else {
+                Self::select_0d_backend(self.pair0d.is_some(), self.hlr0d.is_some())
+            };
 
             if periodic {
                 self.pair0d = None;
@@ -1355,40 +1396,42 @@ mod tblite_impl {
                 )?;
             } else {
                 self.periodic_geometry.borrow_mut().take();
-                if use_pair0d {
-                    self.hlr0d = None;
-                    self.set_dense_0d_storage_empty();
-                    self.pair0d = Some(Multipole0dPairOperator::from_structure(
-                        structure,
-                        &self.mrad,
-                        GFN2_MP_DMP3,
-                        GFN2_MP_DMP5,
-                    ));
-                } else if use_hlr0d {
-                    self.pair0d = None;
-                    self.set_dense_0d_storage_empty();
-                    let options = PairHlrOptions::from_env("TB_AES0D_HLR")
-                        .unwrap_or_else(PairHlrOptions::default);
-                    self.hlr0d = Some(Multipole0dHlrOperator::from_structure(
-                        structure,
-                        &self.mrad,
-                        GFN2_MP_DMP3,
-                        GFN2_MP_DMP5,
-                        options,
-                    ));
-                } else {
-                    self.pair0d = None;
-                    self.hlr0d = None;
-                    self.ensure_dense_storage(nat);
-                    build_multipole_matrix_0d(
-                        structure,
-                        &self.mrad,
-                        GFN2_MP_DMP3,
-                        GFN2_MP_DMP5,
-                        &mut self.amat_sd,
-                        &mut self.amat_dd,
-                        &mut self.amat_sq,
-                    );
+                match backend0d {
+                    Aes0dBackend::Pair => {
+                        self.hlr0d = None;
+                        self.set_dense_0d_storage_empty();
+                        self.pair0d = Some(Multipole0dPairOperator::from_structure(
+                            structure,
+                            &self.mrad,
+                            GFN2_MP_DMP3,
+                            GFN2_MP_DMP5,
+                        ));
+                    }
+                    Aes0dBackend::Hlr => {
+                        self.pair0d = None;
+                        self.set_dense_0d_storage_empty();
+                        self.hlr0d = Some(Multipole0dHlrOperator::from_structure(
+                            structure,
+                            &self.mrad,
+                            GFN2_MP_DMP3,
+                            GFN2_MP_DMP5,
+                            hlr_options.unwrap_or_default(),
+                        ));
+                    }
+                    Aes0dBackend::Dense => {
+                        self.pair0d = None;
+                        self.hlr0d = None;
+                        self.ensure_dense_storage(nat);
+                        build_multipole_matrix_0d(
+                            structure,
+                            &self.mrad,
+                            GFN2_MP_DMP3,
+                            GFN2_MP_DMP5,
+                            &mut self.amat_sd,
+                            &mut self.amat_dd,
+                            &mut self.amat_sq,
+                        );
+                    }
                 }
             }
 
@@ -1519,21 +1562,13 @@ mod tblite_impl {
             0.5 * e01 + e11 + 0.5 * e02
         }
 
-        /// Combined `(E_AES, E_AXC)` terms.
-        pub fn energy_terms(
-            &self,
-            charges: &[f64],
-            dpat: &Array2<f64>,
-            qpat: &Array2<f64>,
-        ) -> (f64, f64) {
-            let e_aes = self.energy_aes(charges, dpat, qpat);
-            let e_axc = self.energy_axc(dpat, qpat);
-            (e_aes, e_axc)
-        }
-
-        /// Total multipole contribution as evaluated in tblite's `get_energy`:
-        /// `d·(A_sd q + 0.5 A_dd d) + q·(A_sq q) + E_kernel`.
-        pub fn energy_total_fortran(
+        /// AES energy from the potential-form contraction.
+        ///
+        /// For symmetric 0D/3D AES operators, this is algebraically identical to the
+        /// legacy `0.5 * (forward + transposed)` energy expression, but it avoids the
+        /// extra dense transposed sweeps.  Packed pair/HLR backends keep their direct
+        /// energy paths because those do not materialize dense tensors.
+        fn energy_aes_fused_dense(
             &self,
             charges: &[f64],
             dpat: &Array2<f64>,
@@ -1548,20 +1583,13 @@ mod tblite_impl {
                 return 0.0;
             }
 
-            // Use the unified kernel with:
-            // - amat_sd × charges: alpha = 1.0 (for vd)
-            // - amat_sd^T × dpat: alpha = 0.0 (not needed for total energy formula)
-            // - amat_dd × dpat: alpha = 0.5 (for vd, scaled by 0.5)
-            // - amat_sq × charges: alpha = 1.0 (for vq)
-            // - amat_sq^T × qpat: alpha = 0.0 (not needed for total energy formula)
             let mut vd = Array2::zeros((3, nat));
             let mut vq = Array2::zeros((6, nat));
-
             self.compute_contractions_kernel(
                 charges,
                 dpat,
                 qpat,
-                None, // vat not needed
+                None,
                 Some(&mut vd),
                 Some(&mut vq),
                 1.0,
@@ -1571,7 +1599,6 @@ mod tblite_impl {
                 0.0,
             );
 
-            // Compute energy from the accumulated potentials
             let mut energy = 0.0;
             for iat in 0..nat {
                 for k in 0..3 {
@@ -1581,8 +1608,101 @@ mod tblite_impl {
                     energy += qpat[[m, iat]] * vq[[m, iat]];
                 }
             }
+            energy
+        }
 
-            energy + self.energy_axc(dpat, qpat)
+        #[inline(always)]
+        fn energy_aes_active_backend(
+            &self,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+        ) -> f64 {
+            if Self::legacy_aes_energy_env() || self.pair0d.is_some() || self.hlr0d.is_some() {
+                self.energy_aes(charges, dpat, qpat)
+            } else {
+                self.energy_aes_fused_dense(charges, dpat, qpat)
+            }
+        }
+
+        /// Add AES and AXC atomwise using the active backend.
+        pub fn accumulate_energy_by_atom(
+            &self,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+            energies: &mut [f64],
+        ) {
+            let nat = charges
+                .len()
+                .min(dpat.ncols())
+                .min(qpat.ncols())
+                .min(self.channel_natoms())
+                .min(self.dkernel.len())
+                .min(self.qkernel.len())
+                .min(energies.len());
+            if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
+                return;
+            }
+
+            let mut vd = Array2::zeros((3, nat));
+            let mut vq = Array2::zeros((6, nat));
+            self.compute_contractions_kernel(
+                charges,
+                dpat,
+                qpat,
+                None,
+                Some(&mut vd),
+                Some(&mut vq),
+                1.0,
+                0.0,
+                0.5,
+                1.0,
+                0.0,
+            );
+
+            for iat in 0..nat {
+                for k in 0..3 {
+                    energies[iat] += dpat[[k, iat]] * vd[[k, iat]];
+                }
+                for m in 0..6 {
+                    energies[iat] += qpat[[m, iat]] * vq[[m, iat]];
+                }
+
+                let d2 = dpat[[0, iat]] * dpat[[0, iat]]
+                    + dpat[[1, iat]] * dpat[[1, iat]]
+                    + dpat[[2, iat]] * dpat[[2, iat]];
+                energies[iat] += self.dkernel[iat] * d2;
+
+                let mut q2 = 0.0;
+                for m in 0..6 {
+                    q2 += MPSCALE_Q[m] * qpat[[m, iat]] * qpat[[m, iat]];
+                }
+                energies[iat] += self.qkernel[iat] * q2;
+            }
+        }
+
+        /// Combined `(E_AES, E_AXC)` terms.
+        pub fn energy_terms(
+            &self,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+        ) -> (f64, f64) {
+            let e_aes = self.energy_aes_active_backend(charges, dpat, qpat);
+            let e_axc = self.energy_axc(dpat, qpat);
+            (e_aes, e_axc)
+        }
+
+        /// Total multipole contribution as evaluated in tblite's `get_energy`:
+        /// `d·(A_sd q + 0.5 A_dd d) + q·(A_sq q) + E_kernel`.
+        pub fn energy_total_fortran(
+            &self,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+        ) -> f64 {
+            self.energy_aes_active_backend(charges, dpat, qpat) + self.energy_axc(dpat, qpat)
         }
 
         /// Accumulate tblite multipole potential shifts.
@@ -4165,8 +4285,7 @@ mod tblite_impl {
                 ],
             )
             .unwrap();
-            let mut model = Multipole::from_gfn2(&structure, None).unwrap();
-            model.rebuild_pair_0d_for_test(&structure);
+            let model = Multipole::from_gfn2(&structure, None).unwrap();
             assert!(model.pair0d.is_some());
             assert!(model.hlr0d.is_none());
             assert_eq!(model.amat_sd.shape(), &[3, 0, 0]);
@@ -4642,6 +4761,7 @@ mod tblite_impl {
             )
             .unwrap();
             let model = Multipole::from_gfn2(&structure, None).unwrap();
+            assert!(model.pair0d.is_some());
             assert!(model.amat_sd.iter().all(|v| v.is_finite()));
             assert!(model.amat_dd.iter().all(|v| v.is_finite()));
             assert!(model.amat_sq.iter().all(|v| v.is_finite()));
@@ -4654,7 +4774,8 @@ mod tblite_impl {
                 vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
             )
             .unwrap();
-            let model = Multipole::from_gfn2(&structure, None).unwrap();
+            let mut model = Multipole::from_gfn2(&structure, None).unwrap();
+            model.rebuild_dense_0d_for_test(&structure);
 
             let charges = vec![0.35, -0.27];
             let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
@@ -4681,13 +4802,59 @@ mod tblite_impl {
         }
 
         #[test]
+        fn test_atomwise_multipole_energy_matches_dense_and_total() {
+            let structure = Structure::new(
+                vec![Element::Titanium, Element::Oxygen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
+            )
+            .unwrap();
+            let mut dense = Multipole::from_gfn2(&structure, None).unwrap();
+            dense.rebuild_dense_0d_for_test(&structure);
+            let pair = Multipole::from_gfn2(&structure, None).unwrap();
+            assert!(pair.pair0d.is_some());
+
+            let charges = vec![0.35, -0.27];
+            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                .unwrap();
+            let qpat = Array2::from_shape_vec(
+                (6, 2),
+                vec![
+                    0.21, -0.16, 0.04, 0.03, -0.02, 0.11, -0.09, 0.06, -0.05, 0.08, 0.07, -0.13,
+                ],
+            )
+            .unwrap();
+
+            let mut dense_atoms = vec![0.0; structure.natoms];
+            dense.accumulate_energy_by_atom(&charges, &dpat, &qpat, &mut dense_atoms);
+            let mut pair_atoms = vec![0.0; structure.natoms];
+            pair.accumulate_energy_by_atom(&charges, &dpat, &qpat, &mut pair_atoms);
+
+            for iat in 0..structure.natoms {
+                assert!(
+                    (dense_atoms[iat] - pair_atoms[iat]).abs() < 1.0e-12,
+                    "atom {iat} dense={} pair={}",
+                    dense_atoms[iat],
+                    pair_atoms[iat]
+                );
+            }
+
+            let atom_sum = pair_atoms.iter().sum::<f64>();
+            let total = pair.energy_total_fortran(&charges, &dpat, &qpat);
+            assert!(
+                (atom_sum - total).abs() < 1.0e-12,
+                "atom_sum={atom_sum} total={total}"
+            );
+        }
+
+        #[test]
         fn test_unified_kernel_matches_individual_methods() {
             let structure = Structure::new(
                 vec![Element::Titanium, Element::Oxygen],
                 vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
             )
             .unwrap();
-            let model = Multipole::from_gfn2(&structure, None).unwrap();
+            let mut model = Multipole::from_gfn2(&structure, None).unwrap();
+            model.rebuild_dense_0d_for_test(&structure);
 
             let charges = vec![0.35, -0.27];
             let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
