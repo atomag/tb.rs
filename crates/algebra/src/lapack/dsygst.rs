@@ -249,8 +249,8 @@ fn dsygs2_itype2_3_upper_range_in_place(
 #[allow(dead_code)]
 pub(crate) fn dsygs2_itype2_3_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygs2")?;
-    let mut scratch = DsygstScratch::new();
-    dsygs2_itype2_3_upper_range_in_place(a, b, 0, a.nrows(), &mut scratch.unblocked_work)
+    let mut work = Vec::new();
+    dsygs2_itype2_3_upper_range_in_place(a, b, 0, a.nrows(), &mut work)
 }
 
 fn dsygs2_itype2_3_lower_range_in_place(
@@ -306,8 +306,8 @@ fn dsygs2_itype2_3_lower_range_in_place(
 #[allow(dead_code)]
 pub(crate) fn dsygs2_itype2_3_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygs2")?;
-    let mut scratch = DsygstScratch::new();
-    dsygs2_itype2_3_lower_range_in_place(a, b, 0, a.nrows(), &mut scratch.unblocked_work)
+    let mut work = Vec::new();
+    dsygs2_itype2_3_lower_range_in_place(a, b, 0, a.nrows(), &mut work)
 }
 
 fn trsm_left_upper_transpose_nonunit_in_place(
@@ -776,8 +776,13 @@ fn apply_itype2_3_lower_leading_update(
 }
 
 pub(crate) fn dsygst_itype1_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    validate_inputs(a, b, "dsygst")?;
+    let n = a.nrows();
+    if !use_blocked(n) {
+        return dsygs2_itype1_upper_range_in_place(a, b, 0, n);
+    }
     let mut scratch = DsygstScratch::new();
-    dsygst_itype1_upper_in_place_with_scratch(a, b, &mut scratch)
+    dsygst_itype1_upper_blocked_checked(a, b, &mut scratch)
 }
 
 pub(crate) fn dsygst_itype1_upper_in_place_with_scratch(
@@ -831,10 +836,16 @@ pub(crate) fn dsygst_itype1_lower_blocked_in_place(
     a: &mut Array2<Real>,
     b: &Array2<Real>,
 ) -> Result<()> {
+    validate_inputs(a, b, "dsygst")?;
+    let n = a.nrows();
+    if !use_blocked(n) {
+        return dsygs2_itype1_lower_range_in_place(a, b, 0, n);
+    }
     let mut scratch = DsygstScratch::new();
-    dsygst_itype1_lower_blocked_in_place_with_scratch(a, b, &mut scratch)
+    dsygst_itype1_lower_blocked_checked(a, b, &mut scratch)
 }
 
+#[allow(dead_code)]
 pub(crate) fn dsygst_itype1_lower_blocked_in_place_with_scratch(
     a: &mut Array2<Real>,
     b: &Array2<Real>,
@@ -878,10 +889,17 @@ pub(crate) fn dsygst_itype2_3_upper_blocked_in_place(
     a: &mut Array2<Real>,
     b: &Array2<Real>,
 ) -> Result<()> {
+    validate_inputs(a, b, "dsygst")?;
+    let n = a.nrows();
+    if !use_blocked(n) {
+        let mut work = Vec::new();
+        return dsygs2_itype2_3_upper_range_in_place(a, b, 0, n, &mut work);
+    }
     let mut scratch = DsygstScratch::new();
-    dsygst_itype2_3_upper_blocked_in_place_with_scratch(a, b, &mut scratch)
+    dsygst_itype2_3_upper_blocked_checked(a, b, &mut scratch)
 }
 
+#[allow(dead_code)]
 pub(crate) fn dsygst_itype2_3_upper_blocked_in_place_with_scratch(
     a: &mut Array2<Real>,
     b: &Array2<Real>,
@@ -923,10 +941,17 @@ pub(crate) fn dsygst_itype2_3_lower_blocked_in_place(
     a: &mut Array2<Real>,
     b: &Array2<Real>,
 ) -> Result<()> {
+    validate_inputs(a, b, "dsygst")?;
+    let n = a.nrows();
+    if !use_blocked(n) {
+        let mut work = Vec::new();
+        return dsygs2_itype2_3_lower_range_in_place(a, b, 0, n, &mut work);
+    }
     let mut scratch = DsygstScratch::new();
-    dsygst_itype2_3_lower_blocked_in_place_with_scratch(a, b, &mut scratch)
+    dsygst_itype2_3_lower_blocked_checked(a, b, &mut scratch)
 }
 
+#[allow(dead_code)]
 pub(crate) fn dsygst_itype2_3_lower_blocked_in_place_with_scratch(
     a: &mut Array2<Real>,
     b: &Array2<Real>,
@@ -964,10 +989,16 @@ fn dsygst_itype2_3_lower_blocked_checked(
 }
 
 pub(crate) fn dsygst_itype1_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    validate_inputs(a, b, "dsygst")?;
+    let n = a.nrows();
+    if !use_blocked(n) {
+        return dsygs2_itype1_lower_range_in_place(a, b, 0, n);
+    }
     let mut scratch = DsygstScratch::new();
-    dsygst_itype1_lower_in_place_with_scratch(a, b, &mut scratch)
+    dsygst_itype1_lower_blocked_checked(a, b, &mut scratch)
 }
 
+#[allow(dead_code)]
 pub(crate) fn dsygst_itype1_lower_in_place_with_scratch(
     a: &mut Array2<Real>,
     b: &Array2<Real>,
@@ -984,10 +1015,17 @@ pub(crate) fn dsygst_itype1_lower_in_place_with_scratch(
 }
 
 pub(crate) fn dsygst_itype2_3_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    validate_inputs(a, b, "dsygst")?;
+    let n = a.nrows();
+    if !use_blocked(n) {
+        let mut work = Vec::new();
+        return dsygs2_itype2_3_upper_range_in_place(a, b, 0, n, &mut work);
+    }
     let mut scratch = DsygstScratch::new();
-    dsygst_itype2_3_upper_in_place_with_scratch(a, b, &mut scratch)
+    dsygst_itype2_3_upper_blocked_checked(a, b, &mut scratch)
 }
 
+#[allow(dead_code)]
 pub(crate) fn dsygst_itype2_3_upper_in_place_with_scratch(
     a: &mut Array2<Real>,
     b: &Array2<Real>,
@@ -1004,10 +1042,17 @@ pub(crate) fn dsygst_itype2_3_upper_in_place_with_scratch(
 }
 
 pub(crate) fn dsygst_itype2_3_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
+    validate_inputs(a, b, "dsygst")?;
+    let n = a.nrows();
+    if !use_blocked(n) {
+        let mut work = Vec::new();
+        return dsygs2_itype2_3_lower_range_in_place(a, b, 0, n, &mut work);
+    }
     let mut scratch = DsygstScratch::new();
-    dsygst_itype2_3_lower_in_place_with_scratch(a, b, &mut scratch)
+    dsygst_itype2_3_lower_blocked_checked(a, b, &mut scratch)
 }
 
+#[allow(dead_code)]
 pub(crate) fn dsygst_itype2_3_lower_in_place_with_scratch(
     a: &mut Array2<Real>,
     b: &Array2<Real>,

@@ -64,6 +64,7 @@ pub mod mesh;
 pub mod optimize;
 pub mod output;
 pub mod pairwise;
+pub(crate) mod parallel;
 #[cfg(feature = "param-io")]
 pub mod param;
 #[cfg(feature = "post-processing")]

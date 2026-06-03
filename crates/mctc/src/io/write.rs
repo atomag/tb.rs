@@ -510,7 +510,16 @@ mod tests {
     use crate::io::Lattice;
     use nalgebra::{Matrix3, Point3};
     use std::io::Cursor;
+    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_temp_dir() -> PathBuf {
+        if cfg!(target_arch = "wasm32") {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        }
+    }
 
     fn bohr_structure() -> Structure {
         Structure::new(
@@ -649,7 +658,7 @@ mod tests {
     #[test]
     fn write_structure_auto_fallback() {
         let structure = bohr_structure();
-        let path = std::env::temp_dir().join(format!(
+        let path = test_temp_dir().join(format!(
             "tb-rs-write-nameless-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

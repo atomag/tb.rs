@@ -1469,7 +1469,16 @@ pub fn read_structure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_temp_dir() -> PathBuf {
+        if cfg!(target_arch = "wasm32") {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        }
+    }
 
     #[test]
     fn parse_xyz_simple() {
@@ -1902,7 +1911,7 @@ $end
 
     #[test]
     fn read_structure_auto_detect_xyz() {
-        let path = std::env::temp_dir().join(format!(
+        let path = test_temp_dir().join(format!(
             "tb-rs-read-xyz-{}.xyz",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -1918,7 +1927,7 @@ $end
 
     #[test]
     fn read_structure_unknown_extension() {
-        let path = std::env::temp_dir().join(format!(
+        let path = test_temp_dir().join(format!(
             "tb-rs-read-unknown-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

@@ -908,7 +908,11 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("tb-rs-{name}-{}-{unique}", std::process::id()))
+        if cfg!(target_arch = "wasm32") {
+            PathBuf::from("/tmp").join(format!("tb-rs-{name}-{unique}"))
+        } else {
+            std::env::temp_dir().join(format!("tb-rs-{name}-{}-{unique}", std::process::id()))
+        }
     }
 
     fn sample_result() -> SinglepointResult {

@@ -12,17 +12,17 @@ pub(crate) const TRSM_ROW_BLOCK: usize = TRSM_KC;
 pub(crate) const TRSM_RHS_BLOCK: usize = TRSM_NC;
 
 pub(crate) struct TrsmBlockedScratch {
-    pack_a: [Real; TRSM_MC * TRSM_KC],
-    pack_b: [Real; TRSM_KC * TRSM_NC],
-    diag_inv: [Real; TRSM_KC],
+    pack_a: Box<[Real]>,
+    pack_b: Box<[Real]>,
+    diag_inv: Box<[Real]>,
 }
 
 impl TrsmBlockedScratch {
     pub(crate) fn new() -> Self {
         Self {
-            pack_a: [0.0; TRSM_MC * TRSM_KC],
-            pack_b: [0.0; TRSM_KC * TRSM_NC],
-            diag_inv: [0.0; TRSM_KC],
+            pack_a: vec![0.0; TRSM_MC * TRSM_KC].into_boxed_slice(),
+            pack_b: vec![0.0; TRSM_KC * TRSM_NC].into_boxed_slice(),
+            diag_inv: vec![0.0; TRSM_KC].into_boxed_slice(),
         }
     }
 }
