@@ -46,6 +46,19 @@ use std::time::Instant;
 
 const THERMAL_BOUNDARY_OCC_CUTOFF: f64 = 1.0e-12;
 
+fn scf_env_flag(name: &str) -> bool {
+    std::env::var(name)
+        .map(|value| {
+            let value = value.trim().to_ascii_lowercase();
+            !(value.is_empty()
+                || value == "0"
+                || value == "false"
+                || value == "off"
+                || value == "no")
+        })
+        .unwrap_or(false)
+}
+
 fn build_mixer(settings: &MixerSettings, mixer_dim: usize) -> Box<dyn Mixer> {
     match settings {
         MixerSettings::None => Box::new(LinearMixer::new(mixer_dim, 1.0)),
@@ -524,6 +537,16 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         "initial",
     );
 
+    let block_local_occ_enabled = scf_env_flag("TB_SCF_BLOCK_LOCAL_OCC");
+    let symmetrize_blocks_enabled = scf_env_flag("TB_SCF_SYMMETRIZE_BLOCKS");
+    let debug_scf_experiments = scf_env_flag("TB_DEBUG_SCF_EXPERIMENTS");
+    if debug_scf_experiments {
+        eprintln!(
+            "DBG_SCF_EXPERIMENTS block_local_occ={} symmetrize_blocks={} kt={:.6e}",
+            block_local_occ_enabled, symmetrize_blocks_enabled, temperature,
+        );
+    }
+
     let mut energy_prev = 0.0;
     for iter in 0..max_iter {
         let iter_started = timing.as_ref().map(|_| Instant::now());
@@ -537,6 +560,16 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             mixer_get_into_wfn(&*mixer, &mut wfn, basis, nat, mixer_info);
             if let (Some(stats), Some(started)) = (timing.as_mut(), mixer_get_started) {
                 stats.mixer_get_time += started.elapsed();
+            }
+        }
+
+        if symmetrize_blocks_enabled {
+            if let Some(block_solver) = block_eigensolver.as_ref() {
+                let projected =
+                    block_solver.symmetrize_equivalent_block_state(&mut wfn, basis, structure)?;
+                if debug_scf_experiments && projected {
+                    eprintln!("DBG_SCF_EXPERIMENTS iter={} symmetrized=input", iter + 1);
+                }
             }
         }
 
@@ -806,6 +839,23 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         if temperature > 0.0 {
             apply_fermi_occupation(&mut wfn, temperature);
         }
+        if block_local_occ_enabled {
+            if let Some(block_solver) = block_eigensolver.as_ref() {
+                let assigned = block_solver.apply_block_local_occupation(
+                    &mut wfn,
+                    temperature,
+                    basis,
+                    structure,
+                )?;
+                if debug_scf_experiments && assigned > 0 {
+                    eprintln!(
+                        "DBG_SCF_EXPERIMENTS iter={} block_local_occ_assigned_blocks={}",
+                        iter + 1,
+                        assigned,
+                    );
+                }
+            }
+        }
         if let (Some(stats), Some(started)) = (timing.as_mut(), occupation_started) {
             stats.occupation_time += started.elapsed();
         }
@@ -830,6 +880,15 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         );
         if let (Some(stats), Some(started)) = (timing.as_mut(), mulliken_started) {
             stats.mulliken_refresh_time += started.elapsed();
+        }
+        if symmetrize_blocks_enabled {
+            if let Some(block_solver) = block_eigensolver.as_ref() {
+                let projected =
+                    block_solver.symmetrize_equivalent_block_state(&mut wfn, basis, structure)?;
+                if debug_scf_experiments && projected {
+                    eprintln!("DBG_SCF_EXPERIMENTS iter={} symmetrized=output", iter + 1);
+                }
+            }
         }
 
         let energy_started = timing.as_ref().map(|_| Instant::now());
