@@ -1,10 +1,14 @@
 use crate::basis::BasisSet;
 use crate::error::{Error, Result};
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
+use crate::wavefunction::fermi::get_fermi_filling_into;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::h0::HamiltonianIntegrals;
+use mctc::io::Structure;
 use ndarray::{Array1, Array2};
 use std::cmp::Ordering;
+
+const EQUIVALENT_BLOCK_TOL: f64 = 1.0e-10;
 
 #[derive(Debug, Clone)]
 struct UnionFind {
@@ -59,6 +63,7 @@ struct ScfAoBlock {
 #[derive(Debug, Clone, Copy)]
 struct BlockColumn {
     global_col: usize,
+    local_col: usize,
 }
 
 pub(crate) struct ScfBlockEigensolver {
@@ -178,7 +183,10 @@ impl ScfBlockEigensolver {
         fock_and_coeff.fill(0.0);
         for (global_col, &(eigenvalue, block_idx, local_col)) in self.order.iter().enumerate() {
             eigenvalues_out[global_col] = eigenvalue;
-            self.spin_columns[ispin][block_idx].push(BlockColumn { global_col });
+            self.spin_columns[ispin][block_idx].push(BlockColumn {
+                global_col,
+                local_col,
+            });
             let block = &self.blocks[block_idx];
             for (local_row, &global_row) in block.indices.iter().enumerate() {
                 fock_and_coeff[[global_row, global_col]] = block.fock[[local_row, local_col]];
@@ -196,6 +204,195 @@ impl ScfBlockEigensolver {
         wfn: &mut Wavefunction,
     ) -> Result<()> {
         self.update_wavefunction_projector(wfn, true)
+    }
+
+    /// Assign occupations independently inside each exact disconnected AO block.
+    ///
+    /// The global block eigensolver still sorts all block eigenpairs into a single MO list.  For
+    /// repeated noninteracting fragments that global list contains large exactly-degenerate runs,
+    /// so integer Aufbau can assign one fragment's electrons to another fragment purely by sort
+    /// tie-breaking.  This routine keeps the block-solved MO coefficients but rewrites `focc` so
+    /// that every block receives the same per-spin electron count.
+    pub(crate) fn apply_block_local_occupation(
+        &self,
+        wfn: &mut Wavefunction,
+        temperature: f64,
+        basis: &BasisSet,
+        structure: &Structure,
+    ) -> Result<usize> {
+        if self.blocks.len() <= 1 || !self.have_equal_block_sizes() {
+            return Ok(0);
+        }
+        if self
+            .equivalent_atom_shell_blocks(basis, structure)
+            .is_none()
+        {
+            return Ok(0);
+        }
+
+        let nblocks = self.blocks.len();
+        let nchannels = wfn
+            .raw_spin_channels()
+            .min(wfn.nel.len())
+            .min(wfn.focc.len());
+        if nchannels == 0 {
+            return Ok(0);
+        }
+
+        let mut assigned_blocks = 0usize;
+        for raw_spin in 0..nchannels {
+            let logical_spin = if wfn.nspin == 1 { 0 } else { raw_spin };
+            let Some(columns_by_block) = self.spin_columns.get(logical_spin) else {
+                continue;
+            };
+            if columns_by_block.len() < nblocks
+                || columns_by_block
+                    .iter()
+                    .take(nblocks)
+                    .any(|columns| columns.is_empty())
+            {
+                continue;
+            }
+            let Some(emo) = wfn.emo.get(logical_spin) else {
+                continue;
+            };
+            let target_per_block = wfn.nel[raw_spin] / nblocks as f64;
+            let Some(occ_channel) = wfn.focc.get_mut(raw_spin) else {
+                continue;
+            };
+            occ_channel.fill(0.0);
+
+            for columns in columns_by_block.iter().take(nblocks) {
+                let mut ordered = columns.clone();
+                ordered.sort_by_key(|column| column.local_col);
+                if temperature > 0.0 {
+                    let mut energies = Array1::zeros(ordered.len());
+                    for (idx, column) in ordered.iter().enumerate() {
+                        energies[idx] =
+                            emo.get(column.global_col).copied().unwrap_or(f64::INFINITY);
+                    }
+                    let mut local_occ = Array1::zeros(ordered.len());
+                    let _ = get_fermi_filling_into(
+                        target_per_block,
+                        temperature,
+                        &energies,
+                        &mut local_occ,
+                    );
+                    for (idx, column) in ordered.iter().enumerate() {
+                        if column.global_col < occ_channel.len() {
+                            occ_channel[column.global_col] = local_occ[idx];
+                        }
+                    }
+                } else {
+                    fill_local_aufbau(target_per_block, &ordered, occ_channel);
+                }
+                assigned_blocks += 1;
+            }
+        }
+
+        Ok(assigned_blocks)
+    }
+
+    /// Project charge, spin-charge, dipole and quadrupole mixed variables onto the equal-block
+    /// subspace for exact disconnected, equivalent AO blocks.
+    pub(crate) fn symmetrize_equivalent_block_state(
+        &self,
+        wfn: &mut Wavefunction,
+        basis: &BasisSet,
+        structure: &Structure,
+    ) -> Result<bool> {
+        let Some((atom_blocks, shell_blocks)) = self.equivalent_atom_shell_blocks(basis, structure)
+        else {
+            return Ok(false);
+        };
+
+        symmetrize_array1_channels(&mut wfn.qat, &atom_blocks);
+        symmetrize_array1_channels(&mut wfn.qsh, &shell_blocks);
+        symmetrize_moment_channels(&mut wfn.dpat, &atom_blocks, 3);
+        symmetrize_moment_channels(&mut wfn.qpat, &atom_blocks, 6);
+        Ok(true)
+    }
+
+    fn have_equal_block_sizes(&self) -> bool {
+        let Some(first) = self.blocks.first().map(|block| block.indices.len()) else {
+            return false;
+        };
+        self.blocks.iter().all(|block| block.indices.len() == first)
+    }
+
+    fn equivalent_atom_shell_blocks(
+        &self,
+        basis: &BasisSet,
+        structure: &Structure,
+    ) -> Option<(Vec<Vec<usize>>, Vec<Vec<usize>>)> {
+        if self.blocks.len() <= 1 {
+            return None;
+        }
+
+        let mut atom_blocks = Vec::with_capacity(self.blocks.len());
+        let mut shell_blocks = Vec::with_capacity(self.blocks.len());
+        for block in &self.blocks {
+            let mut atoms = Vec::<usize>::new();
+            let mut shells = Vec::<usize>::new();
+            for &ao in &block.indices {
+                let atom = *basis.ao2at.get(ao)?;
+                if atoms.last().copied() != Some(atom) && !atoms.contains(&atom) {
+                    atoms.push(atom);
+                }
+                let shell = *basis.ao2sh.get(ao)?;
+                if shells.last().copied() != Some(shell) && !shells.contains(&shell) {
+                    shells.push(shell);
+                }
+            }
+            atoms.sort_unstable();
+            shells.sort_unstable();
+            atom_blocks.push(atoms);
+            shell_blocks.push(shells);
+        }
+
+        let first_atoms = atom_blocks.first()?;
+        let first_shells = shell_blocks.first()?;
+        if first_atoms.is_empty() || first_shells.is_empty() {
+            return None;
+        }
+
+        for atoms in &atom_blocks[1..] {
+            if atoms.len() != first_atoms.len() {
+                return None;
+            }
+            for (lhs, rhs) in first_atoms.iter().zip(atoms.iter()) {
+                if structure.elements.get(*lhs)? != structure.elements.get(*rhs)? {
+                    return None;
+                }
+            }
+        }
+        for shells in &shell_blocks[1..] {
+            if shells.len() != first_shells.len() {
+                return None;
+            }
+            for (lhs, rhs) in first_shells.iter().zip(shells.iter()) {
+                if basis.nao_sh.get(*lhs)? != basis.nao_sh.get(*rhs)?
+                    || basis.sh2type.get(*lhs)? != basis.sh2type.get(*rhs)?
+                {
+                    return None;
+                }
+            }
+        }
+        if !self.have_equivalent_static_blocks() {
+            return None;
+        }
+
+        Some((atom_blocks, shell_blocks))
+    }
+
+    fn have_equivalent_static_blocks(&self) -> bool {
+        let Some(first) = self.blocks.first() else {
+            return false;
+        };
+        self.blocks.iter().skip(1).all(|block| {
+            matrix_max_abs_delta(&block.overlap, &first.overlap)
+                .is_some_and(|delta| delta <= EQUIVALENT_BLOCK_TOL)
+        })
     }
 
     fn update_wavefunction_projector(
@@ -279,7 +476,7 @@ impl ScfBlockEigensolver {
             ));
         }
         for row in 0..n {
-            for col in 0..n {
+            for col in row + 1..n {
                 if self.ao_to_block[row] != self.ao_to_block[col] && fock[[row, col]] != 0.0 {
                     return Err(Error::InvalidInput(format!(
                         "block SCF eigensolver: off-block Fock entry at ({row}, {col}) = {:.3e}",
@@ -351,6 +548,108 @@ fn projector_scale(
         .unwrap_or(0.0)
 }
 
+fn fill_local_aufbau(target: f64, ordered: &[BlockColumn], occ: &mut Array1<f64>) {
+    if target <= 0.0 || !target.is_finite() {
+        return;
+    }
+    let full = target.floor().max(0.0) as usize;
+    for column in ordered.iter().take(full.min(ordered.len())) {
+        if column.global_col < occ.len() {
+            occ[column.global_col] = 1.0;
+        }
+    }
+    let frac = target - full as f64;
+    if frac > 0.0 && full < ordered.len() {
+        let column = ordered[full];
+        if column.global_col < occ.len() {
+            occ[column.global_col] = frac;
+        }
+    }
+}
+
+fn symmetrize_array1_channels(channels: &mut [Array1<f64>], blocks: &[Vec<usize>]) {
+    if blocks.len() <= 1 {
+        return;
+    }
+    let nlocal = blocks[0].len();
+    for channel in channels {
+        for local in 0..nlocal {
+            let mut sum = 0.0;
+            let mut count = 0usize;
+            for block in blocks {
+                if let Some(&idx) = block.get(local) {
+                    if idx < channel.len() {
+                        sum += channel[idx];
+                        count += 1;
+                    }
+                }
+            }
+            if count == 0 {
+                continue;
+            }
+            let avg = sum / count as f64;
+            for block in blocks {
+                if let Some(&idx) = block.get(local) {
+                    if idx < channel.len() {
+                        channel[idx] = avg;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn symmetrize_moment_channels(
+    channels: &mut [Array2<f64>],
+    atom_blocks: &[Vec<usize>],
+    ncomp: usize,
+) {
+    if atom_blocks.len() <= 1 {
+        return;
+    }
+    let nlocal = atom_blocks[0].len();
+    for channel in channels {
+        let ncomp_eff = ncomp.min(channel.nrows());
+        for local in 0..nlocal {
+            for comp in 0..ncomp_eff {
+                let mut sum = 0.0;
+                let mut count = 0usize;
+                for block in atom_blocks {
+                    if let Some(&atom) = block.get(local) {
+                        if atom < channel.ncols() {
+                            sum += channel[[comp, atom]];
+                            count += 1;
+                        }
+                    }
+                }
+                if count == 0 {
+                    continue;
+                }
+                let avg = sum / count as f64;
+                for block in atom_blocks {
+                    if let Some(&atom) = block.get(local) {
+                        if atom < channel.ncols() {
+                            channel[[comp, atom]] = avg;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn matrix_max_abs_delta(lhs: &Array2<f64>, rhs: &Array2<f64>) -> Option<f64> {
+    if lhs.dim() != rhs.dim() {
+        return None;
+    }
+    Some(
+        (lhs - rhs)
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, f64::max),
+    )
+}
+
 fn gather_square_block(matrix: &Array2<f64>, indices: &[usize]) -> Array2<f64> {
     let mut block = Array2::zeros((indices.len(), indices.len()));
     gather_square_block_into(matrix, indices, &mut block);
@@ -361,7 +660,11 @@ fn gather_square_block_into(matrix: &Array2<f64>, indices: &[usize], block: &mut
     debug_assert_eq!(block.dim(), (indices.len(), indices.len()));
     for (local_row, &global_row) in indices.iter().enumerate() {
         for (local_col, &global_col) in indices.iter().enumerate() {
-            block[[local_row, local_col]] = matrix[[global_row, global_col]];
+            block[[local_row, local_col]] = if global_row <= global_col {
+                matrix[[global_row, global_col]]
+            } else {
+                matrix[[global_col, global_row]]
+            };
         }
     }
 }
@@ -569,6 +872,13 @@ mod tests {
         Structure::new(elements, positions).expect("two-water structure")
     }
 
+    fn distorted_second_water_structure(distance_bohr: f64) -> Structure {
+        let base = two_water_structure(distance_bohr);
+        let mut positions = base.positions.clone();
+        positions[4].x += 0.25;
+        Structure::new(base.elements.clone(), positions).expect("distorted two-water structure")
+    }
+
     #[test]
     fn exact_scf_graph_splits_separated_waters() {
         let structure = two_water_structure(120.0);
@@ -679,6 +989,32 @@ mod tests {
     }
 
     #[test]
+    fn block_eigensolver_validation_ignores_lower_triangle_scratch() {
+        let structure = two_water_structure(120.0);
+        let basis = BasisSet::new_gfn2(&structure).expect("basis");
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+        let geometry =
+            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let mut block_solver = ScfBlockEigensolver::from_exact_scf_graph(
+            &basis,
+            &geometry.integrals,
+            &geometry.h0_matrix,
+            ScfEigensolver::Sygvd,
+        )
+        .expect("block solver")
+        .expect("separated water blocks");
+        block_solver.validate_fock_blocks = true;
+
+        let first_second_block_ao = block_solver.blocks[1].indices[0];
+        let mut fock = geometry.h0_matrix.clone();
+        fock[[first_second_block_ao, 0]] = 1.0;
+        let mut eigenvalues = Array1::zeros(basis.nao());
+        block_solver
+            .solve_into(&mut fock, &mut eigenvalues)
+            .expect("lower triangle scratch should not affect upper-triangle solve contract");
+    }
+
+    #[test]
     fn block_projector_build_matches_dense_density_and_xmat() {
         let structure = two_water_structure(120.0);
         let basis = BasisSet::new_gfn2(&structure).expect("basis");
@@ -740,6 +1076,181 @@ mod tests {
             .expect("block xmat");
         dense_wfn.update_energy_weighted_density();
         assert_matrix_close(&block_wfn.xmat[0], &dense_wfn.xmat[0], 1.0e-10);
+    }
+
+    #[test]
+    fn block_local_occupation_assigns_equal_electrons_per_equivalent_block() {
+        let structure = two_water_structure(120.0);
+        let basis = BasisSet::new_gfn2(&structure).expect("basis");
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+        let geometry =
+            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let mut block_solver = ScfBlockEigensolver::from_exact_scf_graph(
+            &basis,
+            &geometry.integrals,
+            &geometry.h0_matrix,
+            ScfEigensolver::Sygvd,
+        )
+        .expect("block solver")
+        .expect("separated water blocks");
+
+        let mut coeff = geometry.h0_matrix.clone();
+        let mut eval = Array1::zeros(basis.nao());
+        block_solver
+            .solve_into(&mut coeff, &mut eval)
+            .expect("block solve");
+
+        let mut wfn = Wavefunction::new(&basis, &structure).expect("wfn");
+        wfn.coeff[0].assign(&coeff);
+        wfn.emo[0].assign(&eval);
+        for occ in &mut wfn.focc {
+            occ.fill(0.0);
+        }
+
+        let assigned = block_solver
+            .apply_block_local_occupation(&mut wfn, 0.0, &basis, &structure)
+            .expect("local occupation");
+        assert_eq!(assigned, 4);
+
+        let columns_by_block = &block_solver.spin_columns[0];
+        for raw_spin in 0..wfn.raw_spin_channels() {
+            let target = wfn.nel[raw_spin] / block_solver.block_count() as f64;
+            for columns in columns_by_block {
+                let actual = columns
+                    .iter()
+                    .map(|column| wfn.focc[raw_spin][column.global_col])
+                    .sum::<f64>();
+                assert!(
+                    (actual - target).abs() < 1.0e-12,
+                    "raw_spin={raw_spin} actual={actual} target={target}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn block_local_occupation_leaves_existing_occupations_without_columns() {
+        let structure = two_water_structure(120.0);
+        let basis = BasisSet::new_gfn2(&structure).expect("basis");
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+        let geometry =
+            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let block_solver = ScfBlockEigensolver::from_exact_scf_graph(
+            &basis,
+            &geometry.integrals,
+            &geometry.h0_matrix,
+            ScfEigensolver::Sygvd,
+        )
+        .expect("block solver")
+        .expect("separated water blocks");
+
+        let mut wfn = Wavefunction::new(&basis, &structure).expect("wfn");
+        for occ in &mut wfn.focc {
+            occ.fill(0.25);
+        }
+
+        let assigned = block_solver
+            .apply_block_local_occupation(&mut wfn, 0.0, &basis, &structure)
+            .expect("local occupation");
+        assert_eq!(assigned, 0);
+        for occ in &wfn.focc {
+            assert!(occ.iter().all(|value| (*value - 0.25).abs() < 1.0e-12));
+        }
+    }
+
+    #[test]
+    fn symmetrize_equivalent_block_state_averages_matching_blocks() {
+        let structure = two_water_structure(120.0);
+        let basis = BasisSet::new_gfn2(&structure).expect("basis");
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+        let geometry =
+            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let block_solver = ScfBlockEigensolver::from_exact_scf_graph(
+            &basis,
+            &geometry.integrals,
+            &geometry.h0_matrix,
+            ScfEigensolver::Sygvd,
+        )
+        .expect("block solver")
+        .expect("separated water blocks");
+        let (atom_blocks, shell_blocks) = block_solver
+            .equivalent_atom_shell_blocks(&basis, &structure)
+            .expect("equivalent blocks");
+
+        let mut wfn = Wavefunction::new(&basis, &structure).expect("wfn");
+        for (block_idx, atoms) in atom_blocks.iter().enumerate() {
+            for (local, &atom) in atoms.iter().enumerate() {
+                wfn.qat[0][atom] = 10.0 * block_idx as f64 + local as f64;
+                for comp in 0..3 {
+                    wfn.dpat[0][[comp, atom]] =
+                        100.0 * comp as f64 + 10.0 * block_idx as f64 + local as f64;
+                }
+                for comp in 0..6 {
+                    wfn.qpat[0][[comp, atom]] =
+                        200.0 * comp as f64 + 10.0 * block_idx as f64 + local as f64;
+                }
+            }
+        }
+        for (block_idx, shells) in shell_blocks.iter().enumerate() {
+            for (local, &shell) in shells.iter().enumerate() {
+                wfn.qsh[0][shell] = 10.0 * block_idx as f64 + local as f64;
+            }
+        }
+
+        assert!(block_solver
+            .symmetrize_equivalent_block_state(&mut wfn, &basis, &structure)
+            .expect("symmetrize"));
+
+        for (local, _) in atom_blocks[0].iter().enumerate() {
+            let expected = 5.0 + local as f64;
+            for atoms in &atom_blocks {
+                let atom = atoms[local];
+                assert!((wfn.qat[0][atom] - expected).abs() < 1.0e-12);
+                for comp in 0..3 {
+                    assert!(
+                        (wfn.dpat[0][[comp, atom]] - (100.0 * comp as f64 + expected)).abs()
+                            < 1.0e-12
+                    );
+                }
+                for comp in 0..6 {
+                    assert!(
+                        (wfn.qpat[0][[comp, atom]] - (200.0 * comp as f64 + expected)).abs()
+                            < 1.0e-12
+                    );
+                }
+            }
+        }
+        for (local, _) in shell_blocks[0].iter().enumerate() {
+            let expected = 5.0 + local as f64;
+            for shells in &shell_blocks {
+                assert!((wfn.qsh[0][shells[local]] - expected).abs() < 1.0e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn equivalent_block_projection_rejects_same_formula_distorted_blocks() {
+        let structure = distorted_second_water_structure(120.0);
+        let basis = BasisSet::new_gfn2(&structure).expect("basis");
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+        let geometry =
+            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let block_solver = ScfBlockEigensolver::from_exact_scf_graph(
+            &basis,
+            &geometry.integrals,
+            &geometry.h0_matrix,
+            ScfEigensolver::Sygvd,
+        )
+        .expect("block solver")
+        .expect("separated water blocks");
+        let mut wfn = Wavefunction::new(&basis, &structure).expect("wfn");
+
+        assert!(block_solver
+            .equivalent_atom_shell_blocks(&basis, &structure)
+            .is_none());
+        assert!(!block_solver
+            .symmetrize_equivalent_block_state(&mut wfn, &basis, &structure)
+            .expect("symmetrize"));
     }
 
     fn assert_matrix_close(actual: &Array2<f64>, expected: &Array2<f64>, tolerance: f64) {

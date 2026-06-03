@@ -67,6 +67,10 @@ enum Commands {
         #[arg(long, alias = "acc")]
         accuracy: Option<Real>,
 
+        /// Electronic Fermi occupation temperature in Hartree
+        #[arg(long)]
+        electronic_temperature: Option<Real>,
+
         /// Override the xTB SCF Broyden mixer damping
         #[arg(long)]
         mixer_damping: Option<Real>,
@@ -320,6 +324,7 @@ fn run() -> Result<()> {
             guess,
             iterations,
             accuracy,
+            electronic_temperature,
             mixer_damping,
             mixer,
             mixer_memory,
@@ -339,6 +344,9 @@ fn run() -> Result<()> {
             settings.eigensolver = map_solver(solver);
             settings.mixer_damping = mixer_damping;
             apply_run_scf_controls(&mut settings, iterations, accuracy);
+            if let Some(kt) = electronic_temperature {
+                settings.electronic_temperature = kt;
+            }
             apply_run_mixer_controls(
                 &mut settings,
                 mixer,
@@ -966,6 +974,8 @@ mod tests {
             "1000",
             "--accuracy",
             "0.001",
+            "--electronic-temperature",
+            "0.005",
             "--mixer-damping",
             "0.165",
             "--mixer",
@@ -981,11 +991,13 @@ mod tests {
         match cli.command {
             Commands::Run {
                 mixer_damping,
+                electronic_temperature,
                 mixer,
                 mixer_memory,
                 ..
             } => {
                 assert_eq!(mixer_damping, Some(0.165));
+                assert_eq!(electronic_temperature, Some(0.005));
                 assert_eq!(mixer, RunMixer::AdaptiveBroyden);
                 assert_eq!(mixer_memory, Some(12));
             }
