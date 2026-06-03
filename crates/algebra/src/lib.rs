@@ -3,19 +3,28 @@
 pub mod blas;
 pub mod lapack;
 
-use thiserror::Error;
+use std::fmt;
 
 pub type Real = f64;
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Error type for algebra operations.
-#[derive(Error, Debug)]
+#[derive(Debug)]
 pub enum Error {
     /// Invalid input (shape mismatch, NaNs, etc.).
-    #[error("Invalid input: {0}")]
     InvalidInput(String),
 
     /// Backend reported numerical problem.
-    #[error("Numerical error: {0}")]
     Numerical(String),
 }
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::InvalidInput(msg) => write!(f, "Invalid input: {msg}"),
+            Error::Numerical(msg) => write!(f, "Numerical error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

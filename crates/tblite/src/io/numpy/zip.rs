@@ -3,6 +3,7 @@
 //! Provide routines for handling zip files (listing, reading local headers).
 
 use super::constants::{ZIP_FOOTER_SIG, ZIP_GLOBAL_SIG, ZIP_LOCAL_SIG};
+use std::fmt;
 
 /// A record (file entry) in a ZIP archive.
 #[derive(Debug, Clone)]
@@ -187,16 +188,49 @@ pub fn list_zip_file<R: std::io::Read + std::io::Seek>(
     })
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum ZipError {
-    #[error("I/O error: {0}")]
-    IoError(#[from] std::io::Error),
-    #[error("Expected global header signature in '{0}', got 0x{1:08x}")]
+    IoError(std::io::Error),
     ExpectedGlobalHeader(String, u32),
-    #[error("Expected footer or global header in '{0}', got 0x{1:08x}")]
     ExpectedFooterOrGlobalHeader(String, u32),
-    #[error("Expected footer signature in '{0}', got 0x{1:08x}")]
     ExpectedFooter(String, u32),
-    #[error("Unsupported ZIP feature: {0}")]
     UnsupportedZipFeature(String),
+}
+
+impl fmt::Display for ZipError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ZipError::IoError(err) => write!(f, "I/O error: {err}"),
+            ZipError::ExpectedGlobalHeader(filename, signature) => write!(
+                f,
+                "Expected global header signature in '{filename}', got 0x{signature:08x}"
+            ),
+            ZipError::ExpectedFooterOrGlobalHeader(filename, signature) => write!(
+                f,
+                "Expected footer or global header in '{filename}', got 0x{signature:08x}"
+            ),
+            ZipError::ExpectedFooter(filename, signature) => write!(
+                f,
+                "Expected footer signature in '{filename}', got 0x{signature:08x}"
+            ),
+            ZipError::UnsupportedZipFeature(feature) => {
+                write!(f, "Unsupported ZIP feature: {feature}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ZipError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ZipError::IoError(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for ZipError {
+    fn from(err: std::io::Error) -> Self {
+        ZipError::IoError(err)
+    }
 }

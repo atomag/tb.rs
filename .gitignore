@@ -25,6 +25,7 @@ __pycache__/
 
 # External libraries
 lapack-*/
+vendor-runtime/
 
 # IDE
 .vscode/

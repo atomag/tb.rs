@@ -2,64 +2,51 @@
 //!
 //! Reference: tblite/src/tblite/context.f90 (error handling)
 
-use thiserror::Error;
+use std::fmt;
 
 /// Result type for tblite operations
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Error types for tblite calculations
-#[derive(Error, Debug)]
+#[derive(Debug)]
 pub enum Error {
     /// Invalid input data
-    #[error("Invalid input: {0}")]
     InvalidInput(String),
 
     /// Convergence failure
-    #[error("SCF did not converge: {0}")]
     Convergence(String),
 
     /// Numerical error
-    #[error("Numerical error: {0}")]
     Numerical(String),
 
     /// Basis set error
-    #[error("Basis set error: {0}")]
     Basis(String),
 
     /// Integral error
-    #[error("Integral error: {0}")]
     Integral(String),
 
     /// SCF solver error
-    #[error("SCF solver error: {0}")]
     ScfSolver(String),
 
     /// Linalg error
-    #[error("Linalg error: {0}")]
     Linalg(String),
 
     /// Shape error (from ndarray operations)
-    #[error("Shape error: {0}")]
-    Shape(#[from] ndarray::ShapeError),
+    Shape(ndarray::ShapeError),
 
     /// Parameter not found
-    #[error("Parameter not found: {0}")]
     Parameter(String),
 
     /// I/O error
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(std::io::Error),
 
     /// External library error
-    #[error("External library error: {0}")]
     External(String),
 
     /// MCTC library error
-    #[error("MCTC error: {0}")]
-    Mctc(#[from] mctc::Error),
+    Mctc(mctc::Error),
 
     /// General error message
-    #[error("{0}")]
     Message(String),
 }
 
@@ -67,6 +54,55 @@ impl Error {
     /// Create a new error with a message
     pub fn new(msg: String) -> Self {
         Error::Message(msg)
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::InvalidInput(msg) => write!(f, "Invalid input: {msg}"),
+            Error::Convergence(msg) => write!(f, "SCF did not converge: {msg}"),
+            Error::Numerical(msg) => write!(f, "Numerical error: {msg}"),
+            Error::Basis(msg) => write!(f, "Basis set error: {msg}"),
+            Error::Integral(msg) => write!(f, "Integral error: {msg}"),
+            Error::ScfSolver(msg) => write!(f, "SCF solver error: {msg}"),
+            Error::Linalg(msg) => write!(f, "Linalg error: {msg}"),
+            Error::Shape(err) => write!(f, "Shape error: {err}"),
+            Error::Parameter(msg) => write!(f, "Parameter not found: {msg}"),
+            Error::Io(err) => write!(f, "I/O error: {err}"),
+            Error::External(msg) => write!(f, "External library error: {msg}"),
+            Error::Mctc(err) => write!(f, "MCTC error: {err}"),
+            Error::Message(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Shape(err) => Some(err),
+            Error::Io(err) => Some(err),
+            Error::Mctc(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<ndarray::ShapeError> for Error {
+    fn from(err: ndarray::ShapeError) -> Self {
+        Error::Shape(err)
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(err: std::io::Error) -> Self {
+        Error::Io(err)
+    }
+}
+
+impl From<mctc::Error> for Error {
+    fn from(err: mctc::Error) -> Self {
+        Error::Mctc(err)
     }
 }
 

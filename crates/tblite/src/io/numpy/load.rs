@@ -2,6 +2,7 @@
 //!
 //! Implementation of npy input routines (loading .npy files).
 
+use std::fmt;
 use std::fs::File;
 use std::io::{BufReader, Read};
 
@@ -263,28 +264,74 @@ fn parse_tuple(s: &str) -> Result<Vec<usize>, NpyError> {
     Ok(result)
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum NpyError {
-    #[error("I/O error: {0}")]
-    IoError(#[from] std::io::Error),
-    #[error("Invalid magic byte: expected 0x{1:02x}, got 0x{0:02x}")]
+    IoError(std::io::Error),
     InvalidMagic(u8, u8),
-    #[error("Invalid magic string: expected '{0}', got '{1}'")]
     InvalidMagicString(String, String),
-    #[error("Unsupported numpy format version {0}.{1}")]
     UnsupportedVersion(u8, u8),
-    #[error("Descriptor length does not match")]
     DescriptorLengthMismatch,
-    #[error("Nul byte not allowed in descriptor string")]
     NulByteInDescriptor,
-    #[error("Type mismatch: file contains '{0}', expected '{1}'")]
     TypeMismatch(String, String),
-    #[error("Rank mismatch: file contains {0} dimensions, expected {1}")]
     RankMismatch(usize, usize),
-    #[error("Missing required field: {0}")]
     MissingField(String),
-    #[error("Invalid tuple value: {0}")]
     InvalidTupleValue(String),
+}
+
+impl fmt::Display for NpyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NpyError::IoError(err) => write!(f, "I/O error: {err}"),
+            NpyError::InvalidMagic(expected, actual) => {
+                write!(
+                    f,
+                    "Invalid magic byte: expected 0x{expected:02x}, got 0x{actual:02x}"
+                )
+            }
+            NpyError::InvalidMagicString(expected, actual) => {
+                write!(
+                    f,
+                    "Invalid magic string: expected '{expected}', got '{actual}'"
+                )
+            }
+            NpyError::UnsupportedVersion(major, minor) => {
+                write!(f, "Unsupported numpy format version {major}.{minor}")
+            }
+            NpyError::DescriptorLengthMismatch => f.write_str("Descriptor length does not match"),
+            NpyError::NulByteInDescriptor => {
+                f.write_str("Nul byte not allowed in descriptor string")
+            }
+            NpyError::TypeMismatch(actual, expected) => {
+                write!(
+                    f,
+                    "Type mismatch: file contains '{actual}', expected '{expected}'"
+                )
+            }
+            NpyError::RankMismatch(actual, expected) => {
+                write!(
+                    f,
+                    "Rank mismatch: file contains {actual} dimensions, expected {expected}"
+                )
+            }
+            NpyError::MissingField(field) => write!(f, "Missing required field: {field}"),
+            NpyError::InvalidTupleValue(value) => write!(f, "Invalid tuple value: {value}"),
+        }
+    }
+}
+
+impl std::error::Error for NpyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            NpyError::IoError(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for NpyError {
+    fn from(err: std::io::Error) -> Self {
+        NpyError::IoError(err)
+    }
 }
 
 #[cfg(test)]

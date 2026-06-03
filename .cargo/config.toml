@@ -3,3 +3,10 @@ replace-with = "vendored-sources"
 
 [source.vendored-sources]
 directory = "vendor"
+
+# Fast lean one-core release build:
+# CARGO_BUILD_JOBS=1 cargo build --locked --offline --release -p tb --bin tb
+#
+# Runtime-only vendor mode:
+# scripts/runtime_vendor.sh
+# cargo build --locked --offline --config 'source.vendored-sources.directory="vendor-runtime"' --release -p tb --bin tb

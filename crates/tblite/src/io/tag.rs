@@ -6,6 +6,7 @@
 //! Header: `tag:type:rank:dim1,dim2,...`
 //! Data: values in free-format, one per line or space-separated.
 
+use std::fmt;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -148,16 +149,42 @@ impl TaggedData {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum TaggedError {
-    #[error("I/O error: {0}")]
-    IoError(#[from] std::io::Error),
-    #[error("Parse error in {filename}: '{line}' - {error}")]
+    IoError(std::io::Error),
     ParseError {
         filename: String,
         line: String,
         error: String,
     },
+}
+
+impl fmt::Display for TaggedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TaggedError::IoError(err) => write!(f, "I/O error: {err}"),
+            TaggedError::ParseError {
+                filename,
+                line,
+                error,
+            } => write!(f, "Parse error in {filename}: '{line}' - {error}"),
+        }
+    }
+}
+
+impl std::error::Error for TaggedError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            TaggedError::IoError(err) => Some(err),
+            TaggedError::ParseError { .. } => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for TaggedError {
+    fn from(err: std::io::Error) -> Self {
+        TaggedError::IoError(err)
+    }
 }
 
 #[cfg(test)]

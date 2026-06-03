@@ -3,10 +3,14 @@
 //! This is the main entry point for the tb.rs quantum chemistry package,
 //! implementing tight-binding calculations with GFN1-xTB, GFN2-xTB, and IPEA1-xTB methods.
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{
+    builder::PossibleValuesParser, value_parser, Arg, ArgAction, ArgMatches, Command as ClapCommand,
+};
 use nalgebra::Vector3;
 use ndarray::{Array1, Array2};
+#[cfg(feature = "json-output")]
 use serde_json::json;
+use std::ffi::OsString;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
@@ -21,224 +25,76 @@ use tblite::xtb::optimization::{xtb_optimize, OptimizationSettings};
 use tblite::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
 
 /// tb.rs - Extended Tight-Binding Quantum Chemistry
-#[derive(Parser)]
-#[command(name = "tb")]
-#[command(about = "Extended tight-binding quantum chemistry calculations")]
-#[command(version)]
 struct Cli {
-    /// Subcommand to execute
-    #[command(subcommand)]
     command: Commands,
 }
 
-#[derive(Subcommand)]
 enum Commands {
-    /// Run a tblite-compatible single-point workflow
     Run {
-        /// Input geometry file
-        #[arg(value_name = "FILE")]
         input: PathBuf,
-
-        /// Method to use
-        #[arg(short, long, value_enum, default_value = "gfn2")]
         method: Method,
-
-        /// Charge of the system
-        #[arg(short, long, default_value = "0")]
         charge: i32,
-
-        /// Number of unpaired electrons
-        #[arg(long = "spin", default_value = "0")]
         unpaired: usize,
-
-        /// Use the spin-polarized xTB Hamiltonian
-        #[arg(long)]
-        spin_polarized: bool,
-
-        /// SCF initial guess
-        #[arg(long, value_enum, default_value = "sad")]
+        spin_pol: bool,
         guess: Guess,
-
-        /// Maximum number of SCF iterations
-        #[arg(long)]
         iterations: Option<usize>,
-
-        /// Numeric tblite accuracy factor for SCF thresholds and integral cutoff
-        #[arg(long, alias = "acc")]
         accuracy: Option<Real>,
-
-        /// Electronic Fermi occupation temperature in Hartree
-        #[arg(long)]
-        electronic_temperature: Option<Real>,
-
-        /// Override the xTB SCF Broyden mixer damping
-        #[arg(long)]
-        mixer_damping: Option<Real>,
-
-        /// SCC mixer algorithm for experimental convergence tuning
-        #[arg(long, value_enum, default_value = "auto")]
+        etemp: Option<Real>,
+        mix_damp: Option<Real>,
         mixer: RunMixer,
-
-        /// Mixer history length for Broyden/Pulay/DIIS variants
-        #[arg(long)]
-        mixer_memory: Option<usize>,
-
-        /// Minimum adaptive mixer damping
-        #[arg(long)]
-        mixer_min_damping: Option<Real>,
-
-        /// Maximum adaptive mixer damping
-        #[arg(long)]
-        mixer_max_damping: Option<Real>,
-
-        /// Generalized eigensolver used for AO diagonalization
-        #[arg(long, value_enum, default_value = "sygvd")]
+        mix_mem: Option<usize>,
+        mix_min: Option<Real>,
+        mix_max: Option<Real>,
         solver: Solver,
-
-        /// Write tagged energy/gradient/virial output
-        #[arg(long, num_args = 0..=1, value_name = "FILE", default_missing_value = "tblite.txt")]
         grad: Option<PathBuf>,
-
-        /// Write JSON energy/gradient/virial output
-        #[arg(long, num_args = 0..=1, value_name = "FILE", default_missing_value = "tblite.json")]
         json: Option<PathBuf>,
-
-        /// Quiet output compatible with `tblite run -s`
-        #[arg(short = 's', long)]
         silent: bool,
     },
 
-    /// Perform a single-point energy calculation
     Energy {
-        /// Input geometry file
-        #[arg(value_name = "FILE")]
         input: PathBuf,
-
-        /// Method to use
-        #[arg(short, long, value_enum, default_value = "gfn2")]
         method: Method,
-
-        /// Charge of the system
-        #[arg(short, long, default_value = "0")]
         charge: i32,
-
-        /// Number of unpaired electrons
-        #[arg(short = 'U', long, default_value = "0")]
         unpaired: usize,
-
-        /// Use the spin-polarized xTB Hamiltonian
-        #[arg(long)]
-        spin_polarized: bool,
-
-        /// Accuracy level
-        #[arg(short, long, value_enum, default_value = "normal")]
+        spin_pol: bool,
         accuracy: Accuracy,
-
-        /// SCF initial guess
-        #[arg(long, value_enum, default_value = "sad")]
         guess: Guess,
-
-        /// Output file
-        #[arg(short, long, value_name = "FILE")]
         output: Option<PathBuf>,
     },
 
-    /// Perform a geometry optimization
     Optimize {
-        /// Input geometry file
-        #[arg(value_name = "FILE")]
         input: PathBuf,
-
-        /// Method to use
-        #[arg(short, long, value_enum, default_value = "gfn2")]
         method: Method,
-
-        /// Charge of the system
-        #[arg(short, long, default_value = "0")]
         charge: i32,
-
-        /// Number of unpaired electrons
-        #[arg(short = 'U', long, default_value = "0")]
         unpaired: usize,
-
-        /// Use the spin-polarized xTB Hamiltonian
-        #[arg(long)]
-        spin_polarized: bool,
-
-        /// Accuracy level
-        #[arg(short, long, value_enum, default_value = "normal")]
+        spin_pol: bool,
         accuracy: Accuracy,
-
-        /// SCF initial guess
-        #[arg(long, value_enum, default_value = "sad")]
         guess: Guess,
-
-        /// Maximum number of optimization cycles
-        #[arg(long, default_value = "100")]
         max_cycles: usize,
-
-        /// Convergence threshold
-        #[arg(short, long, default_value = "0.001")]
         tolerance: f64,
-
-        /// Keep the lattice fixed for periodic structures
-        #[arg(long)]
         fixed_cell: bool,
-
-        /// Output file
-        #[arg(short, long, value_name = "FILE")]
         output: Option<PathBuf>,
     },
 
-    /// Calculate finite-difference frequencies / Hessian
     Frequencies {
-        /// Input geometry file
-        #[arg(value_name = "FILE")]
         input: PathBuf,
-
-        /// Method to use
-        #[arg(short, long, value_enum, default_value = "gfn2")]
         method: Method,
-
-        /// Numerical step size (Bohr)
-        #[arg(short, long, default_value = "0.005")]
         step_size: f64,
-
-        /// Output file
-        #[arg(short, long, value_name = "FILE")]
         output: Option<PathBuf>,
     },
 
-    /// Run a molecular dynamics simulation
     Dynamics {
-        /// Input geometry file
-        #[arg(value_name = "FILE")]
         input: PathBuf,
-
-        /// Method to use
-        #[arg(short, long, value_enum, default_value = "gfn2")]
         method: Method,
-
-        /// Simulation time in picoseconds
-        #[arg(short, long, default_value = "10.0")]
         time: f64,
-
-        /// Simulation temperature in Kelvin
-        #[arg(short, long, default_value = "300.0")]
         temperature: f64,
-
-        /// Time step in femtoseconds
-        #[arg(long, default_value = "1.0")]
         timestep: f64,
-
-        /// Trajectory output file
-        #[arg(short, long, value_name = "FILE")]
         trajectory: Option<PathBuf>,
     },
 }
 
 /// Available calculation methods
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy)]
 enum Method {
     /// GFN2-xTB method (default)
     Gfn2,
@@ -251,7 +107,7 @@ enum Method {
 }
 
 /// Accuracy levels
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy)]
 enum Accuracy {
     /// Crude accuracy (fastest)
     Crude,
@@ -270,7 +126,7 @@ enum Accuracy {
 }
 
 /// Available SCF initial guesses
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy)]
 enum Guess {
     /// Fortran-style SAD population guess
     Sad,
@@ -281,7 +137,7 @@ enum Guess {
 }
 
 /// Generalized eigensolver backend
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy)]
 enum Solver {
     /// Rust SYGVD/DSYEVD divide-and-conquer path
     Sygvd,
@@ -290,7 +146,7 @@ enum Solver {
 }
 
 /// SCC mixer algorithm
-#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RunMixer {
     /// Reference-matching native tblite Broyden defaults
     Auto,
@@ -302,6 +158,488 @@ enum RunMixer {
     Pulay,
     /// DIIS alias for Pulay mixer
     Diis,
+}
+
+impl Cli {
+    fn parse() -> Self {
+        Self::try_parse_from(std::env::args_os()).unwrap_or_else(|err| err.exit())
+    }
+
+    fn try_parse_from<I, T>(args: I) -> std::result::Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<OsString> + Clone,
+    {
+        let matches = cli_cmd().try_get_matches_from(args)?;
+        Ok(Self::from_matches(&matches))
+    }
+
+    fn from_matches(matches: &ArgMatches) -> Self {
+        let (command, matches) = matches
+            .subcommand()
+            .expect("clap requires a subcommand before dispatch");
+        let command = match command {
+            "run" => Commands::Run {
+                input: path_arg(matches, "input"),
+                method: Method::parse(str_arg(matches, "method")),
+                charge: val_arg(matches, "charge"),
+                unpaired: val_arg(matches, "unpaired"),
+                spin_pol: matches.get_flag("spin_pol"),
+                guess: Guess::parse(str_arg(matches, "guess")),
+                iterations: opt_arg(matches, "iterations"),
+                accuracy: opt_arg(matches, "accuracy"),
+                etemp: opt_arg(matches, "etemp"),
+                mix_damp: opt_arg(matches, "mix_damp"),
+                mixer: RunMixer::parse(str_arg(matches, "mixer")),
+                mix_mem: opt_arg(matches, "mix_mem"),
+                mix_min: opt_arg(matches, "mix_min"),
+                mix_max: opt_arg(matches, "mix_max"),
+                solver: Solver::parse(str_arg(matches, "solver")),
+                grad: opt_path(matches, "grad"),
+                #[cfg(feature = "json-output")]
+                json: opt_path(matches, "json"),
+                #[cfg(not(feature = "json-output"))]
+                json: None,
+                silent: matches.get_flag("silent"),
+            },
+            "energy" => Commands::Energy {
+                input: path_arg(matches, "input"),
+                method: Method::parse(str_arg(matches, "method")),
+                charge: val_arg(matches, "charge"),
+                unpaired: val_arg(matches, "unpaired"),
+                spin_pol: matches.get_flag("spin_pol"),
+                accuracy: Accuracy::parse(str_arg(matches, "accuracy")),
+                guess: Guess::parse(str_arg(matches, "guess")),
+                output: opt_path(matches, "output"),
+            },
+            "optimize" => Commands::Optimize {
+                input: path_arg(matches, "input"),
+                method: Method::parse(str_arg(matches, "method")),
+                charge: val_arg(matches, "charge"),
+                unpaired: val_arg(matches, "unpaired"),
+                spin_pol: matches.get_flag("spin_pol"),
+                accuracy: Accuracy::parse(str_arg(matches, "accuracy")),
+                guess: Guess::parse(str_arg(matches, "guess")),
+                max_cycles: val_arg(matches, "max_cycles"),
+                tolerance: val_arg(matches, "tolerance"),
+                fixed_cell: matches.get_flag("fixed_cell"),
+                output: opt_path(matches, "output"),
+            },
+            "frequencies" => Commands::Frequencies {
+                input: path_arg(matches, "input"),
+                method: Method::parse(str_arg(matches, "method")),
+                step_size: val_arg(matches, "step_size"),
+                output: opt_path(matches, "output"),
+            },
+            "dynamics" => Commands::Dynamics {
+                input: path_arg(matches, "input"),
+                method: Method::parse(str_arg(matches, "method")),
+                time: val_arg(matches, "time"),
+                temperature: val_arg(matches, "temperature"),
+                timestep: val_arg(matches, "timestep"),
+                trajectory: opt_path(matches, "trajectory"),
+            },
+            other => unreachable!("unknown clap subcommand '{other}'"),
+        };
+        Self { command }
+    }
+}
+
+impl Method {
+    const VALUES: &'static [&'static str] = &["gfn2", "gfn1", "ipea1", "ceh"];
+
+    fn parse(value: &str) -> Self {
+        match value {
+            "gfn2" => Self::Gfn2,
+            "gfn1" => Self::Gfn1,
+            "ipea1" => Self::Ipea1,
+            "ceh" => Self::Ceh,
+            _ => unreachable!("clap validated method value '{value}'"),
+        }
+    }
+}
+
+impl Accuracy {
+    const VALUES: &'static [&'static str] = &[
+        "crude", "sloppy", "loose", "normal", "tight", "vtight", "extreme",
+    ];
+
+    fn parse(value: &str) -> Self {
+        match value {
+            "crude" => Self::Crude,
+            "sloppy" => Self::Sloppy,
+            "loose" => Self::Loose,
+            "normal" => Self::Normal,
+            "tight" => Self::Tight,
+            "vtight" => Self::Vtight,
+            "extreme" => Self::Extreme,
+            _ => unreachable!("clap validated accuracy value '{value}'"),
+        }
+    }
+}
+
+impl Guess {
+    const VALUES: &'static [&'static str] = &["sad", "eeq", "ceh"];
+
+    fn parse(value: &str) -> Self {
+        match value {
+            "sad" => Self::Sad,
+            "eeq" => Self::Eeq,
+            "ceh" => Self::Ceh,
+            _ => unreachable!("clap validated guess value '{value}'"),
+        }
+    }
+}
+
+impl Solver {
+    const VALUES: &'static [&'static str] = &["sygvd", "sygvr"];
+
+    fn parse(value: &str) -> Self {
+        match value {
+            "sygvd" => Self::Sygvd,
+            "sygvr" => Self::Sygvr,
+            _ => unreachable!("clap validated solver value '{value}'"),
+        }
+    }
+}
+
+impl RunMixer {
+    const VALUES: &'static [&'static str] =
+        &["auto", "broyden", "adaptive-broyden", "pulay", "diis"];
+
+    fn parse(value: &str) -> Self {
+        match value {
+            "auto" => Self::Auto,
+            "broyden" => Self::Broyden,
+            "adaptive-broyden" => Self::AdaptiveBroyden,
+            "pulay" => Self::Pulay,
+            "diis" => Self::Diis,
+            _ => unreachable!("clap validated mixer value '{value}'"),
+        }
+    }
+}
+
+fn cli_cmd() -> ClapCommand {
+    ClapCommand::new("tb")
+        .about("Extended tight-binding quantum chemistry calculations")
+        .version(env!("CARGO_PKG_VERSION"))
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommand(run_cmd())
+        .subcommand(energy_cmd())
+        .subcommand(opt_cmd())
+        .subcommand(freq_cmd())
+        .subcommand(md_cmd())
+}
+
+fn run_cmd() -> ClapCommand {
+    let command = ClapCommand::new("run")
+        .about("Run a tblite-compatible single-point workflow")
+        .arg(input_arg())
+        .arg(method_arg())
+        .arg(charge_arg())
+        .arg(
+            Arg::new("unpaired")
+                .long("spin")
+                .help("Number of unpaired electrons")
+                .default_value("0")
+                .value_parser(value_parser!(usize)),
+        )
+        .arg(spin_arg())
+        .arg(guess_arg())
+        .arg(
+            Arg::new("iterations")
+                .long("iterations")
+                .help("Maximum number of SCF iterations")
+                .value_parser(value_parser!(usize)),
+        )
+        .arg(
+            Arg::new("accuracy")
+                .long("accuracy")
+                .alias("acc")
+                .help("Numeric tblite accuracy factor for SCF thresholds and integral cutoff")
+                .value_parser(value_parser!(Real)),
+        )
+        .arg(
+            Arg::new("etemp")
+                .long("electronic-temperature")
+                .help("Electronic Fermi occupation temperature in Hartree")
+                .value_parser(value_parser!(Real)),
+        )
+        .arg(
+            Arg::new("mix_damp")
+                .long("mixer-damping")
+                .help("Override the xTB SCF Broyden mixer damping")
+                .value_parser(value_parser!(Real)),
+        )
+        .arg(
+            Arg::new("mixer")
+                .long("mixer")
+                .help("SCC mixer algorithm for experimental convergence tuning")
+                .value_parser(value_names(RunMixer::VALUES))
+                .default_value("auto"),
+        )
+        .arg(
+            Arg::new("mix_mem")
+                .long("mixer-memory")
+                .help("Mixer history length for Broyden/Pulay/DIIS variants")
+                .value_parser(value_parser!(usize)),
+        )
+        .arg(
+            Arg::new("mix_min")
+                .long("mixer-min-damping")
+                .help("Minimum adaptive mixer damping")
+                .value_parser(value_parser!(Real)),
+        )
+        .arg(
+            Arg::new("mix_max")
+                .long("mixer-max-damping")
+                .help("Maximum adaptive mixer damping")
+                .value_parser(value_parser!(Real)),
+        )
+        .arg(solver_arg())
+        .arg(
+            Arg::new("grad")
+                .long("grad")
+                .help("Write tagged energy/gradient/virial output")
+                .num_args(0..=1)
+                .value_name("FILE")
+                .default_missing_value("tblite.txt")
+                .value_parser(value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("silent")
+                .short('s')
+                .long("silent")
+                .help("Quiet output compatible with `tblite run -s`")
+                .action(ArgAction::SetTrue),
+        );
+
+    #[cfg(feature = "json-output")]
+    let command = command.arg(
+        Arg::new("json")
+            .long("json")
+            .help("Write JSON energy/gradient/virial output")
+            .num_args(0..=1)
+            .value_name("FILE")
+            .default_missing_value("tblite.json")
+            .value_parser(value_parser!(PathBuf)),
+    );
+
+    command
+}
+
+fn energy_cmd() -> ClapCommand {
+    ClapCommand::new("energy")
+        .about("Perform a single-point energy calculation")
+        .arg(input_arg())
+        .arg(method_arg())
+        .arg(charge_arg())
+        .arg(unpaired_arg())
+        .arg(spin_arg())
+        .arg(accuracy_arg())
+        .arg(guess_arg())
+        .arg(output_arg())
+}
+
+fn opt_cmd() -> ClapCommand {
+    ClapCommand::new("optimize")
+        .about("Perform a geometry optimization")
+        .arg(input_arg())
+        .arg(method_arg())
+        .arg(charge_arg())
+        .arg(unpaired_arg())
+        .arg(spin_arg())
+        .arg(accuracy_arg())
+        .arg(guess_arg())
+        .arg(
+            Arg::new("max_cycles")
+                .long("max-cycles")
+                .help("Maximum number of optimization cycles")
+                .default_value("100")
+                .value_parser(value_parser!(usize)),
+        )
+        .arg(
+            Arg::new("tolerance")
+                .short('t')
+                .long("tolerance")
+                .help("Convergence threshold")
+                .default_value("0.001")
+                .value_parser(value_parser!(f64)),
+        )
+        .arg(
+            Arg::new("fixed_cell")
+                .long("fixed-cell")
+                .help("Keep the lattice fixed for periodic structures")
+                .action(ArgAction::SetTrue),
+        )
+        .arg(output_arg())
+}
+
+fn freq_cmd() -> ClapCommand {
+    ClapCommand::new("frequencies")
+        .about("Calculate finite-difference frequencies / Hessian")
+        .arg(input_arg())
+        .arg(method_arg())
+        .arg(
+            Arg::new("step_size")
+                .short('s')
+                .long("step-size")
+                .help("Numerical step size (Bohr)")
+                .default_value("0.005")
+                .value_parser(value_parser!(f64)),
+        )
+        .arg(output_arg())
+}
+
+fn md_cmd() -> ClapCommand {
+    ClapCommand::new("dynamics")
+        .about("Run a molecular dynamics simulation")
+        .arg(input_arg())
+        .arg(method_arg())
+        .arg(
+            Arg::new("time")
+                .short('t')
+                .long("time")
+                .help("Simulation time in picoseconds")
+                .default_value("10.0")
+                .value_parser(value_parser!(f64)),
+        )
+        .arg(
+            Arg::new("temperature")
+                .long("temperature")
+                .help("Simulation temperature in Kelvin")
+                .default_value("300.0")
+                .value_parser(value_parser!(f64)),
+        )
+        .arg(
+            Arg::new("timestep")
+                .long("timestep")
+                .help("Time step in femtoseconds")
+                .default_value("1.0")
+                .value_parser(value_parser!(f64)),
+        )
+        .arg(
+            Arg::new("trajectory")
+                .long("trajectory")
+                .help("Trajectory output file")
+                .value_name("FILE")
+                .value_parser(value_parser!(PathBuf)),
+        )
+}
+
+fn input_arg() -> Arg {
+    Arg::new("input")
+        .help("Input geometry file")
+        .value_name("FILE")
+        .required(true)
+        .value_parser(value_parser!(PathBuf))
+}
+
+fn method_arg() -> Arg {
+    Arg::new("method")
+        .short('m')
+        .long("method")
+        .help("Method to use")
+        .value_parser(value_names(Method::VALUES))
+        .default_value("gfn2")
+}
+
+fn charge_arg() -> Arg {
+    Arg::new("charge")
+        .short('c')
+        .long("charge")
+        .help("Charge of the system")
+        .default_value("0")
+        .value_parser(value_parser!(i32))
+}
+
+fn unpaired_arg() -> Arg {
+    Arg::new("unpaired")
+        .short('U')
+        .long("unpaired")
+        .help("Number of unpaired electrons")
+        .default_value("0")
+        .value_parser(value_parser!(usize))
+}
+
+fn spin_arg() -> Arg {
+    Arg::new("spin_pol")
+        .long("spin-polarized")
+        .help("Use the spin-polarized xTB Hamiltonian")
+        .action(ArgAction::SetTrue)
+}
+
+fn accuracy_arg() -> Arg {
+    Arg::new("accuracy")
+        .short('a')
+        .long("accuracy")
+        .help("Accuracy level")
+        .value_parser(value_names(Accuracy::VALUES))
+        .default_value("normal")
+}
+
+fn guess_arg() -> Arg {
+    Arg::new("guess")
+        .long("guess")
+        .help("SCF initial guess")
+        .value_parser(value_names(Guess::VALUES))
+        .default_value("sad")
+}
+
+fn solver_arg() -> Arg {
+    Arg::new("solver")
+        .long("solver")
+        .help("Generalized eigensolver used for AO diagonalization")
+        .value_parser(value_names(Solver::VALUES))
+        .default_value("sygvd")
+}
+
+fn output_arg() -> Arg {
+    Arg::new("output")
+        .short('o')
+        .long("output")
+        .help("Output file")
+        .value_name("FILE")
+        .value_parser(value_parser!(PathBuf))
+}
+
+fn str_arg<'a>(matches: &'a ArgMatches, name: &str) -> &'a str {
+    matches
+        .get_one::<String>(name)
+        .map(String::as_str)
+        .expect("clap populated required string argument")
+}
+
+fn value_names(values: &'static [&'static str]) -> PossibleValuesParser {
+    PossibleValuesParser::new(values.iter().copied())
+}
+
+fn val_arg<T>(matches: &ArgMatches, name: &str) -> T
+where
+    T: Copy + Send + Sync + 'static,
+{
+    *matches
+        .get_one::<T>(name)
+        .expect("clap populated required typed argument")
+}
+
+fn opt_arg<T>(matches: &ArgMatches, name: &str) -> Option<T>
+where
+    T: Copy + Send + Sync + 'static,
+{
+    matches.get_one::<T>(name).copied()
+}
+
+fn path_arg(matches: &ArgMatches, name: &str) -> PathBuf {
+    matches
+        .get_one::<PathBuf>(name)
+        .expect("clap populated required path argument")
+        .clone()
+}
+
+fn opt_path(matches: &ArgMatches, name: &str) -> Option<PathBuf> {
+    matches.get_one::<PathBuf>(name).cloned()
 }
 
 fn main() {
@@ -320,16 +658,16 @@ fn run() -> Result<()> {
             method,
             charge,
             unpaired,
-            spin_polarized,
+            spin_pol,
             guess,
             iterations,
             accuracy,
-            electronic_temperature,
-            mixer_damping,
+            etemp,
+            mix_damp,
             mixer,
-            mixer_memory,
-            mixer_min_damping,
-            mixer_max_damping,
+            mix_mem,
+            mix_min,
+            mix_max,
             solver,
             grad,
             json,
@@ -338,31 +676,28 @@ fn run() -> Result<()> {
             let mut structure = read_structure(&input, None, CoordinateUnit::Angstrom)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
             apply_electronic_state(&mut structure, charge, unpaired);
-            let calculator = build_calculator(method, &structure, spin_polarized)?;
+            let calculator = build_calculator(method, &structure, spin_pol)?;
             let mut settings = accuracy_settings(Accuracy::Normal);
             settings.initial_guess = Some(map_initial_guess(guess));
             settings.eigensolver = map_solver(solver);
-            settings.mixer_damping = mixer_damping;
-            apply_run_scf_controls(&mut settings, iterations, accuracy);
-            if let Some(kt) = electronic_temperature {
+            settings.mixer_damping = mix_damp;
+            apply_scf_opts(&mut settings, iterations, accuracy);
+            if let Some(kt) = etemp {
                 settings.electronic_temperature = kt;
             }
-            apply_run_mixer_controls(
-                &mut settings,
-                mixer,
-                mixer_memory,
-                mixer_min_damping,
-                mixer_max_damping,
-            );
+            apply_mixer_opts(&mut settings, mixer, mix_mem, mix_min, mix_max);
             let result =
                 run_singlepoint(calculator.as_ref(), &structure, grad.is_some(), &settings)?;
 
             if let Some(path) = grad.as_ref() {
-                write_tagged_run_output(path, &result)?;
+                write_tagged(path, &result)?;
             }
+            #[cfg(feature = "json-output")]
             if let Some(path) = json.as_ref() {
-                write_json_run_output(path, &result)?;
+                write_json(path, &result)?;
             }
+            #[cfg(not(feature = "json-output"))]
+            let _ = json;
             if !silent {
                 print_result_summary(&result, grad.is_some());
             }
@@ -373,7 +708,7 @@ fn run() -> Result<()> {
             method,
             charge,
             unpaired,
-            spin_polarized,
+            spin_pol,
             accuracy,
             guess,
             output,
@@ -382,7 +717,7 @@ fn run() -> Result<()> {
             let mut structure = read_structure(&input, None, CoordinateUnit::Angstrom)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
             apply_electronic_state(&mut structure, charge, unpaired);
-            let calculator = build_calculator(method, &structure, spin_polarized)?;
+            let calculator = build_calculator(method, &structure, spin_pol)?;
             let mut settings = accuracy_settings(accuracy);
             settings.initial_guess = Some(map_initial_guess(guess));
             let result = run_singlepoint(calculator.as_ref(), &structure, false, &settings)?;
@@ -397,7 +732,7 @@ fn run() -> Result<()> {
             method,
             charge,
             unpaired,
-            spin_polarized,
+            spin_pol,
             accuracy,
             guess,
             max_cycles,
@@ -409,7 +744,7 @@ fn run() -> Result<()> {
             let mut structure = read_structure(&input, None, CoordinateUnit::Angstrom)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
             apply_electronic_state(&mut structure, charge, unpaired);
-            let calculator = build_calculator(method, &structure, spin_polarized)?;
+            let calculator = build_calculator(method, &structure, spin_pol)?;
             let mut optimization = OptimizationSettings {
                 max_cycles,
                 optimize_cell: structure.periodic != PeriodicBoundary::None && !fixed_cell,
@@ -503,13 +838,13 @@ fn apply_electronic_state(structure: &mut Structure, charge: i32, unpaired: usiz
 fn build_calculator(
     method: Method,
     structure: &Structure,
-    spin_polarized: bool,
+    spin_pol: bool,
 ) -> Result<Box<dyn Calculator>> {
     match method {
         Method::Gfn2 => {
             let calc = XtbCalculator::new_gfn2(structure)
                 .map_err(|err| anyhow!("failed to build GFN2-xTB calculator: {err}"))?;
-            let calc = if spin_polarized {
+            let calc = if spin_pol {
                 calc.with_spin_polarization(structure)
             } else {
                 calc
@@ -519,7 +854,7 @@ fn build_calculator(
         Method::Gfn1 => {
             let calc = XtbCalculator::new_gfn1(structure)
                 .map_err(|err| anyhow!("failed to build GFN1-xTB calculator: {err}"))?;
-            let calc = if spin_polarized {
+            let calc = if spin_pol {
                 calc.with_spin_polarization(structure)
             } else {
                 calc
@@ -529,7 +864,7 @@ fn build_calculator(
         Method::Ipea1 => {
             let calc = XtbCalculator::new_ipea1(structure)
                 .map_err(|err| anyhow!("failed to build IPEA1-xTB calculator: {err}"))?;
-            let calc = if spin_polarized {
+            let calc = if spin_pol {
                 calc.with_spin_polarization(structure)
             } else {
                 calc
@@ -537,7 +872,7 @@ fn build_calculator(
             Ok(Box::new(calc))
         }
         Method::Ceh => {
-            if spin_polarized {
+            if spin_pol {
                 return Err(anyhow!("CEH method does not support spin polarization"));
             }
             let calc = tblite::ceh::CehCalculator::new(structure)
@@ -639,7 +974,7 @@ fn map_solver(solver: Solver) -> ScfEigensolver {
     }
 }
 
-fn apply_run_scf_controls(
+fn apply_scf_opts(
     settings: &mut AccuracySettings,
     iterations: Option<usize>,
     accuracy: Option<Real>,
@@ -654,7 +989,7 @@ fn apply_run_scf_controls(
     }
 }
 
-fn apply_run_mixer_controls(
+fn apply_mixer_opts(
     settings: &mut AccuracySettings,
     mixer: RunMixer,
     memory: Option<usize>,
@@ -755,7 +1090,8 @@ fn write_energy_output(path: &PathBuf, result: &SinglepointResult) -> Result<()>
         .with_context(|| format!("failed to write energy output to {}", path.display()))
 }
 
-fn write_json_run_output(path: &PathBuf, result: &SinglepointResult) -> Result<()> {
+#[cfg(feature = "json-output")]
+fn write_json(path: &PathBuf, result: &SinglepointResult) -> Result<()> {
     let mut payload = serde_json::Map::new();
     payload.insert("version".to_string(), json!(env!("CARGO_PKG_VERSION")));
     payload.insert("energy".to_string(), json!(result.energy));
@@ -771,7 +1107,7 @@ fn write_json_run_output(path: &PathBuf, result: &SinglepointResult) -> Result<(
         .with_context(|| format!("failed to write JSON run output to {}", path.display()))
 }
 
-fn write_tagged_run_output(path: &PathBuf, result: &SinglepointResult) -> Result<()> {
+fn write_tagged(path: &PathBuf, result: &SinglepointResult) -> Result<()> {
     let file = std::fs::File::create(path)
         .with_context(|| format!("failed to create tagged run output {}", path.display()))?;
     let mut writer = BufWriter::new(file);
@@ -807,6 +1143,7 @@ fn write_tagged_matrix<W: Write>(writer: &mut W, name: &str, matrix: &Array2<Rea
     Ok(())
 }
 
+#[cfg(feature = "json-output")]
 fn flatten_array2(matrix: &Array2<Real>) -> Vec<Real> {
     matrix.iter().copied().collect()
 }
@@ -939,12 +1276,13 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "json-output")]
     #[test]
-    fn test_write_json_run_output_matches_tblite_shape() {
+    fn json_shape() {
         let path = temp_path("tblite.json");
         let result = sample_result();
 
-        write_json_run_output(&path, &result).unwrap();
+        write_json(&path, &result).unwrap();
 
         let parsed: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -954,12 +1292,20 @@ mod tests {
         assert_eq!(parsed["virial"].as_array().unwrap().len(), 9);
     }
 
+    #[cfg(not(feature = "json-output"))]
     #[test]
-    fn test_write_tagged_run_output_uses_tblite_headers() {
+    fn json_needs_feature() {
+        let parsed = Cli::try_parse_from(["tb", "run", "tests/parity_systems/CeCl3.xyz", "--json"]);
+
+        assert!(parsed.is_err());
+    }
+
+    #[test]
+    fn tagged_headers() {
         let path = temp_path("tblite.txt");
         let result = sample_result();
 
-        write_tagged_run_output(&path, &result).unwrap();
+        write_tagged(&path, &result).unwrap();
 
         let text = fs::read_to_string(&path).unwrap();
         let _ = fs::remove_file(&path);
@@ -969,7 +1315,7 @@ mod tests {
     }
 
     #[test]
-    fn test_run_accepts_tblite_scf_controls() {
+    fn run_scf_opts() {
         let parsed = Cli::try_parse_from([
             "tb",
             "run",
@@ -994,23 +1340,23 @@ mod tests {
 
         match cli.command {
             Commands::Run {
-                mixer_damping,
-                electronic_temperature,
+                mix_damp,
+                etemp,
                 mixer,
-                mixer_memory,
+                mix_mem,
                 ..
             } => {
-                assert_eq!(mixer_damping, Some(0.165));
-                assert_eq!(electronic_temperature, Some(0.005));
+                assert_eq!(mix_damp, Some(0.165));
+                assert_eq!(etemp, Some(0.005));
                 assert_eq!(mixer, RunMixer::AdaptiveBroyden);
-                assert_eq!(mixer_memory, Some(12));
+                assert_eq!(mix_mem, Some(12));
             }
             _ => panic!("expected run command"),
         }
     }
 
     #[test]
-    fn test_run_defaults_to_auto_mixer() {
+    fn run_default_mixer() {
         let cli = Cli::try_parse_from(["tb", "run", "tests/parity_systems/CeCl3.xyz"])
             .expect("tb run should accept default SCF controls");
 
@@ -1021,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn test_run_accepts_sygvd_solver_option() {
+    fn run_solver_flag() {
         let parsed = Cli::try_parse_from([
             "tb",
             "run",
@@ -1036,7 +1382,7 @@ mod tests {
     }
 
     #[test]
-    fn test_run_accepts_ceh_guess_option() {
+    fn run_ceh_guess() {
         let parsed = Cli::try_parse_from([
             "tb",
             "run",
@@ -1051,9 +1397,9 @@ mod tests {
     }
 
     #[test]
-    fn test_run_mixer_controls_builds_explicit_broyden() {
+    fn mixer_broyden() {
         let mut settings = AccuracySettings::default();
-        apply_run_mixer_controls(&mut settings, RunMixer::Broyden, None, None, None);
+        apply_mixer_opts(&mut settings, RunMixer::Broyden, None, None, None);
 
         match settings.mixer {
             Some(MixerSettings::Broyden { memory, damping }) => {
@@ -1065,10 +1411,10 @@ mod tests {
     }
 
     #[test]
-    fn test_run_mixer_controls_build_adaptive_mixer() {
+    fn mixer_adaptive() {
         let mut settings = AccuracySettings::default();
         settings.mixer_damping = Some(0.165);
-        apply_run_mixer_controls(
+        apply_mixer_opts(
             &mut settings,
             RunMixer::AdaptiveBroyden,
             Some(12),
@@ -1094,7 +1440,7 @@ mod tests {
     }
 
     #[test]
-    fn test_run_defaults_to_sygvd_solver() {
+    fn run_default_solver() {
         let cli = Cli::try_parse_from(["tb", "run", "tests/parity_systems/CeCl3.xyz"])
             .expect("tb run default invocation should parse");
 

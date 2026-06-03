@@ -2,6 +2,7 @@
 //!
 //! Implementation of loading .npz files (ZIP archives of .npy).
 
+use std::fmt;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 
@@ -160,23 +161,63 @@ fn load_npz_buffer<R: AsRef<std::path::Path>>(
     })
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum NpzError {
-    #[error("I/O error: {0}")]
-    IoError(#[from] std::io::Error),
-    #[error("NPY error: {0}")]
-    NpyError(#[from] NpyError),
-    #[error(
-        "CRC mismatch for {filename}::{varname}: expected 0x{expected:08x}, got 0x{actual:08x}"
-    )]
+    IoError(std::io::Error),
+    NpyError(NpyError),
     CrcMismatch {
         filename: String,
         varname: String,
         expected: u32,
         actual: u32,
     },
-    #[error("Variable '{varname}' not found in npz archive '{filename}'")]
-    VariableNotFound { filename: String, varname: String },
+    VariableNotFound {
+        filename: String,
+        varname: String,
+    },
+}
+
+impl fmt::Display for NpzError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NpzError::IoError(err) => write!(f, "I/O error: {err}"),
+            NpzError::NpyError(err) => write!(f, "NPY error: {err}"),
+            NpzError::CrcMismatch {
+                filename,
+                varname,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "CRC mismatch for {filename}::{varname}: expected 0x{expected:08x}, got 0x{actual:08x}"
+            ),
+            NpzError::VariableNotFound { filename, varname } => {
+                write!(f, "Variable '{varname}' not found in npz archive '{filename}'")
+            }
+        }
+    }
+}
+
+impl std::error::Error for NpzError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            NpzError::IoError(err) => Some(err),
+            NpzError::NpyError(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for NpzError {
+    fn from(err: std::io::Error) -> Self {
+        NpzError::IoError(err)
+    }
+}
+
+impl From<NpyError> for NpzError {
+    fn from(err: NpyError) -> Self {
+        NpzError::NpyError(err)
+    }
 }
 
 #[cfg(test)]
