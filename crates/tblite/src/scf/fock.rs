@@ -399,6 +399,33 @@ fn apply_sparse_multipole_shifts<P, F>(
     ispin: usize,
     integrals: &HamiltonianIntegrals,
     potential: &P,
+    apply_shift: F,
+) where
+    P: SparseMultipolePotentialAccess,
+    F: FnMut(usize, usize, f64, f64),
+{
+    apply_sparse_multipole_shifts_impl(basis, ispin, integrals, potential, false, apply_shift);
+}
+
+fn apply_sparse_multipole_shifts_upper<P, F>(
+    basis: &BasisSet,
+    ispin: usize,
+    integrals: &HamiltonianIntegrals,
+    potential: &P,
+    apply_shift: F,
+) where
+    P: SparseMultipolePotentialAccess,
+    F: FnMut(usize, usize, f64, f64),
+{
+    apply_sparse_multipole_shifts_impl(basis, ispin, integrals, potential, true, apply_shift);
+}
+
+fn apply_sparse_multipole_shifts_impl<P, F>(
+    basis: &BasisSet,
+    ispin: usize,
+    integrals: &HamiltonianIntegrals,
+    potential: &P,
+    upper_only: bool,
     mut apply_shift: F,
 ) where
     P: SparseMultipolePotentialAccess,
@@ -449,6 +476,9 @@ fn apply_sparse_multipole_shifts<P, F>(
                 let mu = entry.col_start + col_offset;
                 for row_offset in 0..entry.row_len {
                     let nu = entry.row_start + row_offset;
+                    if upper_only && mu > nu {
+                        continue;
+                    }
 
                     let mut dip_shift = 0.0;
                     let mut quad_shift = 0.0;
@@ -542,6 +572,27 @@ fn apply_sparse_multipole_shifts<P, F>(
 fn apply_sparse_overlap_shifts<F>(
     overlap: &Array2<f64>,
     integrals: &HamiltonianIntegrals,
+    apply_shift: F,
+) where
+    F: FnMut(usize, usize, usize, usize, f64),
+{
+    apply_sparse_overlap_shifts_impl(overlap, integrals, false, apply_shift);
+}
+
+fn apply_sparse_overlap_shifts_upper<F>(
+    overlap: &Array2<f64>,
+    integrals: &HamiltonianIntegrals,
+    apply_shift: F,
+) where
+    F: FnMut(usize, usize, usize, usize, f64),
+{
+    apply_sparse_overlap_shifts_impl(overlap, integrals, true, apply_shift);
+}
+
+fn apply_sparse_overlap_shifts_impl<F>(
+    overlap: &Array2<f64>,
+    integrals: &HamiltonianIntegrals,
+    upper_only: bool,
     mut apply_shift: F,
 ) where
     F: FnMut(usize, usize, usize, usize, f64),
@@ -552,6 +603,9 @@ fn apply_sparse_overlap_shifts<F>(
                 let mu = span.col_start + col_offset;
                 for row_offset in 0..span.nrows {
                     let nu = span.row_start + row_offset;
+                    if upper_only && mu > nu {
+                        continue;
+                    }
                     apply_shift(col_shell, span.row_shell, mu, nu, overlap[[mu, nu]]);
                 }
             }
@@ -931,6 +985,70 @@ fn add_scaled_pair_slice(
     }
 }
 
+#[inline]
+fn assign_upper_from(target: &mut Array2<f64>, source: &Array2<f64>) {
+    debug_assert_eq!(target.dim(), source.dim());
+    let target_cols = target.ncols();
+    let source_cols = source.ncols();
+    let nrows = target.nrows().min(source.nrows());
+    let ncols = target_cols.min(source_cols);
+    if let (Some(dst), Some(src)) = (target.as_slice_mut(), source.as_slice()) {
+        let dst_cols = target_cols;
+        let src_cols = source_cols;
+        for row in 0..nrows {
+            let start_col = row;
+            if start_col >= ncols {
+                break;
+            }
+            let len = ncols - start_col;
+            let dst_start = row * dst_cols + start_col;
+            let src_start = row * src_cols + start_col;
+            dst[dst_start..dst_start + len].copy_from_slice(&src[src_start..src_start + len]);
+        }
+        return;
+    }
+
+    for row in 0..nrows {
+        for col in row..ncols {
+            target[[row, col]] = source[[row, col]];
+        }
+    }
+}
+
+pub(crate) fn build_restricted_fock_upper_from_scratch_integrals_cached(
+    fock: &mut Array2<f64>,
+    h0: &Array2<f64>,
+    overlap: &Array2<f64>,
+    potential: &ScfPotentialScratch,
+    basis: &BasisSet,
+    ispin: usize,
+    scale: f64,
+    integrals: &HamiltonianIntegrals,
+    _sparse_cache: &SparseIntegralKernelCache,
+) {
+    assign_upper_from(fock, h0);
+
+    apply_sparse_overlap_shifts_upper(
+        overlap,
+        integrals,
+        |col_shell, row_shell, mu, nu, overlap_value| {
+            let shell_scale =
+                0.5 * (potential.vsh[[col_shell, ispin]] + potential.vsh[[row_shell, ispin]]);
+            fock[[mu, nu]] -= scale * overlap_value * shell_scale;
+        },
+    );
+
+    apply_sparse_multipole_shifts_upper(
+        basis,
+        ispin,
+        integrals,
+        potential,
+        |mu, nu, dip_shift, quad_shift| {
+            fock[[mu, nu]] -= scale * (dip_shift + quad_shift);
+        },
+    );
+}
+
 pub(crate) fn apply_prepared_density_dependent_potential_from_integrals_cached(
     fock: &mut Array2<f64>,
     overlap: &Array2<f64>,
@@ -981,6 +1099,7 @@ pub(crate) fn apply_prepared_density_dependent_potential_from_scratch_integrals(
     );
 }
 
+#[cfg(test)]
 pub(crate) fn apply_prepared_density_dependent_potential_from_scratch_integrals_cached(
     fock: &mut Array2<f64>,
     overlap: &Array2<f64>,
@@ -1330,6 +1449,51 @@ mod tests {
     use ndarray::{s, Array2, Array3};
     use std::path::PathBuf;
 
+    fn assert_upper_restricted_builder_matches_sparse_fock(
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: &Array2<f64>,
+        integrals: &HamiltonianIntegrals,
+        potential: &Potential,
+        sparse_fock: &Array2<f64>,
+    ) {
+        let mut scratch = ScfPotentialScratch::new(structure, basis, 1);
+        scratch.vsh.assign(&potential.vsh);
+        for ish in 0..basis.nsh {
+            let iao = basis.iao_sh[ish];
+            if iao < potential.vao.nrows() {
+                scratch.vsh[[ish, 0]] = potential.vao[[iao, 0]];
+            }
+        }
+        scratch.vdp.assign(&potential.vdp);
+        scratch.vqp.assign(&potential.vqp);
+        let sparse_cache = SparseIntegralKernelCache::from_integrals(integrals);
+        let h0 = Array2::zeros(sparse_fock.dim());
+        let mut upper_only = Array2::from_elem(sparse_fock.dim(), 123.0);
+
+        build_restricted_fock_upper_from_scratch_integrals_cached(
+            &mut upper_only,
+            &h0,
+            overlap,
+            &scratch,
+            basis,
+            0,
+            1.0,
+            integrals,
+            &sparse_cache,
+        );
+
+        for row in 0..upper_only.nrows() {
+            for col in 0..upper_only.ncols() {
+                if row <= col {
+                    assert!((upper_only[[row, col]] - sparse_fock[[row, col]]).abs() < 1.0e-12);
+                } else {
+                    assert_eq!(upper_only[[row, col]], 123.0);
+                }
+            }
+        }
+    }
+
     #[test]
     fn test_sparse_fock_matches_dense_with_asymmetric_reverse_only_multipoles() {
         let structure = Structure::new(
@@ -1393,6 +1557,14 @@ mod tests {
         for (lhs, rhs) in dense_fock.iter().zip(sparse_fock.iter()) {
             assert!((lhs - rhs).abs() < 1.0e-12);
         }
+        assert_upper_restricted_builder_matches_sparse_fock(
+            &structure,
+            &basis,
+            &overlap,
+            &integrals,
+            &potential,
+            &sparse_fock,
+        );
     }
 
     #[test]
@@ -1458,6 +1630,14 @@ mod tests {
         for (lhs, rhs) in dense_fock.iter().zip(sparse_fock.iter()) {
             assert!((lhs - rhs).abs() < 1.0e-12);
         }
+        assert_upper_restricted_builder_matches_sparse_fock(
+            &structure,
+            &basis,
+            &overlap,
+            &integrals,
+            &potential,
+            &sparse_fock,
+        );
     }
 
     #[test]
@@ -1516,6 +1696,28 @@ mod tests {
 
         for (lhs, rhs) in prepared.iter().zip(legacy.iter()) {
             assert!((lhs - rhs).abs() < 1.0e-12);
+        }
+
+        let mut upper_only = Array2::from_elem(geometry.h0_matrix.dim(), 123.0);
+        build_restricted_fock_upper_from_scratch_integrals_cached(
+            &mut upper_only,
+            &geometry.h0_matrix,
+            &geometry.integrals.overlap,
+            &scratch.scc_potential,
+            &basis,
+            0,
+            1.0,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+        );
+        for row in 0..upper_only.nrows() {
+            for col in 0..upper_only.ncols() {
+                if row <= col {
+                    assert!((upper_only[[row, col]] - legacy[[row, col]]).abs() < 1.0e-12);
+                } else {
+                    assert_eq!(upper_only[[row, col]], 123.0);
+                }
+            }
         }
     }
 

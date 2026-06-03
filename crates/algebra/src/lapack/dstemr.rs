@@ -100,11 +100,12 @@ pub(crate) fn selected_eigenvectors_from_eigenvalues_into(
     }
 
     let vector_count = vector_count.min(n);
-    ensure_matrix(z, n, n);
-    z.fill(ZERO);
     if n == 0 || vector_count == 0 {
+        ensure_matrix(z, n, 0);
         return Ok(());
     }
+    ensure_matrix(z, n, vector_count);
+    z.fill(ZERO);
     if n == 1 {
         z[[0, 0]] = ONE;
         return Ok(());

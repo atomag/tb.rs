@@ -229,8 +229,13 @@ pub(crate) fn dsyevd_with_scratch_vector_limit(
         }
     } else {
         let transform_cols = vector_limit.unwrap_or(n).min(n);
-        if scratch.z.dim() != (n, n) {
-            scratch.z = Array2::<Real>::zeros((n, n));
+        let z_cols = if transform_cols < n {
+            transform_cols
+        } else {
+            n
+        };
+        if scratch.z.dim() != (n, z_cols) {
+            scratch.z = Array2::<Real>::zeros((n, z_cols));
         }
         let tridiag_started = debug_timing.then(Instant::now);
         if transform_cols < n {
@@ -286,13 +291,18 @@ pub(crate) fn dsyevd_with_scratch_vector_limit(
             .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
             .unwrap_or(0.0);
         let handoff_started = debug_timing.then(Instant::now);
-        std::mem::swap(a, &mut scratch.z);
+        if transform_cols < n {
+            if transform_cols > 0 {
+                a.slice_mut(s![.., ..transform_cols])
+                    .assign(&scratch.z.slice(s![.., ..transform_cols]));
+            }
+            a.slice_mut(s![.., transform_cols..]).fill(ZERO);
+        } else {
+            std::mem::swap(a, &mut scratch.z);
+        }
         let handoff_ms = handoff_started
             .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
             .unwrap_or(0.0);
-        if transform_cols < n {
-            a.slice_mut(s![.., transform_cols..]).fill(ZERO);
-        }
         if debug_timing {
             eprintln!(
                 "DBG_DSYEVD_TIMING n={} dsytrd_ms={:.3} tridiag_ms={:.3} dormtr_ms={:.3} handoff_ms={:.3}",
