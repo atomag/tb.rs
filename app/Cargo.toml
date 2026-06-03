@@ -23,11 +23,12 @@ tblite.workspace = true
 nalgebra.workspace = true
 ndarray.workspace = true
 anyhow.workspace = true
-serde_json.workspace = true
-clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+serde_json = { workspace = true, optional = true }
+clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context"] }
 
 [features]
 default = []
 accelerate-eigensolver = ["tblite/accelerate-eigensolver"]
+json-output = ["dep:serde_json"]
 qcschema = ["mctc/qcschema"]
-parity-tools = ["tblite/fixtures"]
+parity-tools = ["clap/derive", "tblite/fixtures"]
