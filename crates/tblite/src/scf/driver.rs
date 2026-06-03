@@ -113,6 +113,8 @@ fn range_i_initial_iu(
     let occupied = target.ceil().max(1.0) as usize;
     let frontier = if temperature > 0.0 {
         eigensolver.thermal_vector_frontier()
+    } else if matches!(eigensolver, ScfEigensolver::Sygvd) {
+        0
     } else {
         2
     };
@@ -1124,6 +1126,17 @@ mod tests {
         assert!(
             diff <= tol,
             "{label}: got {actual:.16e}, expected {expected:.16e}, diff {diff:.3e}, tol {tol:.3e}"
+        );
+    }
+
+    #[test]
+    fn zero_temperature_range_i_requests_only_occupied_sygvd_prefix() {
+        assert_eq!(range_i_initial_iu(5.0, 0.0, 16, ScfEigensolver::Sygvd), 5);
+        assert_eq!(range_i_initial_iu(5.2, 0.0, 16, ScfEigensolver::Sygvd), 6);
+        assert_eq!(range_i_initial_iu(5.0, 0.0, 16, ScfEigensolver::Sygvr), 7);
+        assert_eq!(
+            range_i_initial_iu(5.0, 300.0, 16, ScfEigensolver::Sygvd),
+            13
         );
     }
 
