@@ -17,6 +17,7 @@ use crate::integral::overlap::{
     form_product, horizontal_shift, overlap_1d, overlap_cgto, LMAP, LX, MAXL, MAXL2, MLAO, MSAO,
     SQRT_PI3,
 };
+use crate::parallel::{balanced_ranges, thread_count_from_env};
 use crate::scf::potential::FinalizedScfPotential;
 use crate::xtb::gfn1::Gfn1Parameters;
 use crate::xtb::ipea1::Ipea1Parameters;
@@ -3209,43 +3210,68 @@ impl CoreHamiltonian {
 
         let atom_work = context.atom_work();
         let total_work = context.total_shell_pair_work();
-        let ranges = h0_gradient_atom_ranges(atom_work, h0_gradient_thread_count(nat, total_work));
+        let thread_count = thread_count_from_env("TB_H0_THREADS", nat, total_work, 20_000);
+        let ranges = balanced_ranges(atom_work, thread_count);
         let collect_timing = timing.is_some();
-        let partials = std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(ranges.len());
-            for range in ranges {
-                let vao_magnet = vao_magnet.as_deref();
-                let vao_charge = vao_charge.as_slice();
-                let atom_type_indices = workspace.h0_metadata.atom_type_indices();
-                let shell_meta = workspace.h0_metadata.shell_meta();
-                let shell_pair_screening_cutoff2 =
-                    workspace.h0_metadata.shell_pair_screening_cutoff2();
-                let atom_potentials = &atom_potentials;
-                handles.push(scope.spawn(move || {
-                    h0_gradient_partial_for_range(
-                        range,
-                        self,
-                        structure,
-                        basis,
-                        context,
-                        atom_type_indices,
-                        shell_meta,
-                        shell_pair_screening_cutoff2,
-                        *spin_inputs,
-                        vao_charge,
-                        vao_magnet,
-                        atom_potentials,
-                        shell_selfenergy,
-                        dsedcn,
-                        collect_timing,
-                    )
-                }));
-            }
-            handles
+        let partials = if ranges.len() == 1 {
+            let range = ranges
                 .into_iter()
-                .map(|handle| handle.join().expect("parallel H0 gradient worker panicked"))
-                .collect::<Vec<_>>()
-        });
+                .next()
+                .expect("non-empty H0 gradient range");
+            vec![h0_gradient_partial_for_range(
+                range,
+                self,
+                structure,
+                basis,
+                context,
+                workspace.h0_metadata.atom_type_indices(),
+                workspace.h0_metadata.shell_meta(),
+                workspace.h0_metadata.shell_pair_screening_cutoff2(),
+                *spin_inputs,
+                vao_charge.as_slice(),
+                vao_magnet.as_deref(),
+                &atom_potentials,
+                shell_selfenergy,
+                dsedcn,
+                collect_timing,
+            )]
+        } else {
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(ranges.len());
+                for range in ranges {
+                    let vao_magnet = vao_magnet.as_deref();
+                    let vao_charge = vao_charge.as_slice();
+                    let atom_type_indices = workspace.h0_metadata.atom_type_indices();
+                    let shell_meta = workspace.h0_metadata.shell_meta();
+                    let shell_pair_screening_cutoff2 =
+                        workspace.h0_metadata.shell_pair_screening_cutoff2();
+                    let atom_potentials = &atom_potentials;
+                    handles.push(scope.spawn(move || {
+                        h0_gradient_partial_for_range(
+                            range,
+                            self,
+                            structure,
+                            basis,
+                            context,
+                            atom_type_indices,
+                            shell_meta,
+                            shell_pair_screening_cutoff2,
+                            *spin_inputs,
+                            vao_charge,
+                            vao_magnet,
+                            atom_potentials,
+                            shell_selfenergy,
+                            dsedcn,
+                            collect_timing,
+                        )
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().expect("parallel H0 gradient worker panicked"))
+                    .collect::<Vec<_>>()
+            })
+        };
         for partial in partials {
             let partial = partial?;
             let d_edcn_slice = d_edcn
@@ -3576,53 +3602,6 @@ impl H0GradientTimingSummary {
         self.shell_pairs += worker.shell_pairs;
         self.kernel_calls += worker.kernel_calls;
     }
-}
-
-fn h0_gradient_thread_count(nat: usize, total_work: usize) -> usize {
-    if nat < 2 || total_work < 20_000 {
-        return 1;
-    }
-    let available = std::thread::available_parallelism()
-        .map(usize::from)
-        .unwrap_or(1);
-    let requested = std::env::var("TB_H0_THREADS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|&value| value > 0)
-        .unwrap_or(available);
-    let work_limited = (total_work / 20_000).max(1);
-    requested.min(available).min(work_limited).min(nat).max(1)
-}
-
-fn h0_gradient_atom_ranges(atom_work: &[usize], thread_count: usize) -> Vec<Range<usize>> {
-    let nat = atom_work.len();
-    let thread_count = thread_count.min(nat).max(1);
-    if thread_count == 1 {
-        return std::iter::once(0..nat)
-            .filter(|range| !range.is_empty())
-            .collect();
-    }
-
-    let total_work: usize = atom_work.iter().sum();
-    let target = total_work.div_ceil(thread_count).max(1);
-    let mut ranges = Vec::with_capacity(thread_count);
-    let mut start = 0usize;
-    let mut work = 0usize;
-    for (iat, &atom_cost) in atom_work.iter().enumerate() {
-        work += atom_cost;
-        let remaining_atoms = nat - iat - 1;
-        let remaining_ranges = thread_count - ranges.len() - 1;
-        if ranges.len() + 1 < thread_count && work >= target && remaining_atoms >= remaining_ranges
-        {
-            ranges.push(start..iat + 1);
-            start = iat + 1;
-            work = 0;
-        }
-    }
-    if start < nat {
-        ranges.push(start..nat);
-    }
-    ranges
 }
 
 #[allow(clippy::too_many_arguments)]
