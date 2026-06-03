@@ -4,6 +4,9 @@ use crate::xtb::h0::{HamiltonianIntegrals, MullikenProjectionCache, SparseIntegr
 use mctc::io::Structure;
 use ndarray::{linalg::general_mat_mul, s, Array1, Array2, Array3};
 
+// Keep density/X assembly on the same effective support as range-I acceptance.
+pub(crate) const OCC_TAIL_CUTOFF: f64 = 1.0e-12;
+
 #[derive(Debug, Clone, Copy)]
 struct ActiveOrbital {
     col: usize,
@@ -321,6 +324,22 @@ impl Wavefunction {
         self.focc.get(ispin).cloned()
     }
 
+    pub(crate) fn trim_occ_tail_from(&mut self, ispin: usize, first_omitted: usize) {
+        if self.nspin == 1 {
+            for occ in self.focc.iter_mut().take(2) {
+                let start = first_omitted.min(occ.len());
+                for value in occ.iter_mut().skip(start) {
+                    *value = 0.0;
+                }
+            }
+        } else if let Some(occ) = self.focc.get_mut(ispin) {
+            let start = first_omitted.min(occ.len());
+            for value in occ.iter_mut().skip(start) {
+                *value = 0.0;
+            }
+        }
+    }
+
     /// Initialize occupation numbers based on electron count
     pub fn initialize_occupation(&mut self, n_electrons: usize, nspin: usize) {
         self.nspin = nspin;
@@ -431,6 +450,18 @@ impl Wavefunction {
         &mut orbital_active[ispin]
     }
 
+    fn occ_is_active(occupation: f64) -> bool {
+        occupation.is_finite() && occupation.abs() > OCC_TAIL_CUTOFF
+    }
+
+    fn material_occ(occupation: f64) -> f64 {
+        if Self::occ_is_active(occupation) {
+            occupation
+        } else {
+            0.0
+        }
+    }
+
     fn collect_active_orbitals<F>(
         active: &mut Vec<ActiveOrbital>,
         ncols: usize,
@@ -440,8 +471,8 @@ impl Wavefunction {
     {
         active.clear();
         for col in 0..ncols {
-            let scale = scale_for_column(col);
-            if scale != 0.0 && scale.is_finite() {
+            let scale = Self::material_occ(scale_for_column(col));
+            if scale != 0.0 {
                 active.push(ActiveOrbital { col, scale });
             }
         }
@@ -522,13 +553,12 @@ impl Wavefunction {
     where
         F: FnMut(usize) -> f64,
     {
-        let mut active = 0usize;
-        for col in 0..ncols {
-            if scale_for_column(col) != 0.0 {
-                active = col + 1;
+        for col in (0..ncols).rev() {
+            if Self::occ_is_active(scale_for_column(col)) {
+                return col + 1;
             }
         }
-        active
+        0
     }
 
     fn active_orbital_density_enabled() -> bool {
@@ -671,7 +701,9 @@ impl Wavefunction {
                     coeff_channel.nrows(),
                     norb,
                 );
-                Self::fill_scaled_columns(scratch, coeff_channel, |col| alpha[col] + beta[col]);
+                Self::fill_scaled_columns(scratch, coeff_channel, |col| {
+                    Self::material_occ(alpha[col] + beta[col])
+                });
                 Self::fill_projector_from_scaled_columns(
                     &mut density[ispin],
                     scratch,
@@ -703,7 +735,9 @@ impl Wavefunction {
                     coeff_channel.nrows(),
                     norb,
                 );
-                Self::fill_scaled_columns(scratch, coeff_channel, |col| focc_channel[col]);
+                Self::fill_scaled_columns(scratch, coeff_channel, |col| {
+                    Self::material_occ(focc_channel[col])
+                });
                 Self::fill_projector_from_scaled_columns(
                     &mut density[ispin],
                     scratch,
@@ -727,7 +761,6 @@ impl Wavefunction {
         let nchannels = (*nspin).min(coeff.len()).min(density.len());
         for ispin in 0..nchannels {
             let coeff_channel = &coeff[ispin];
-            let norb = coeff_channel.ncols();
             let active = Self::ensure_active_orbitals(orbital_active, ispin);
             if *nspin == 1 {
                 let Some(alpha) = focc.first() else {
@@ -738,13 +771,15 @@ impl Wavefunction {
                     density[ispin].fill(0.0);
                     continue;
                 };
-                Self::collect_active_orbitals(active, norb, |col| alpha[col] + beta[col]);
+                let ncols = coeff_channel.ncols().min(alpha.len()).min(beta.len());
+                Self::collect_active_orbitals(active, ncols, |col| alpha[col] + beta[col]);
             } else {
                 let Some(focc_channel) = focc.get(ispin) else {
                     density[ispin].fill(0.0);
                     continue;
                 };
-                Self::collect_active_orbitals(active, norb, |col| focc_channel[col]);
+                let ncols = coeff_channel.ncols().min(focc_channel.len());
+                Self::collect_active_orbitals(active, ncols, |col| focc_channel[col]);
             }
             let scratch = Self::ensure_orbital_scratch(
                 orbital_scratch,
@@ -797,7 +832,7 @@ impl Wavefunction {
                     .min(beta.len())
                     .min(emo_channel.len());
                 let norb = Self::active_prefix_column_count(ncols, |col| {
-                    let occ = alpha[col] + beta[col];
+                    let occ = Self::material_occ(alpha[col] + beta[col]);
                     if occ == 0.0 {
                         0.0
                     } else {
@@ -815,7 +850,7 @@ impl Wavefunction {
                     norb,
                 );
                 Self::fill_scaled_columns(scratch, coeff_channel, |col| {
-                    let occ = alpha[col] + beta[col];
+                    let occ = Self::material_occ(alpha[col] + beta[col]);
                     if occ == 0.0 {
                         0.0
                     } else {
@@ -838,7 +873,7 @@ impl Wavefunction {
                     .min(focc_channel.len())
                     .min(emo_channel.len());
                 let norb = Self::active_prefix_column_count(ncols, |col| {
-                    let occ = focc_channel[col];
+                    let occ = Self::material_occ(focc_channel[col]);
                     if occ == 0.0 {
                         0.0
                     } else {
@@ -856,7 +891,7 @@ impl Wavefunction {
                     norb,
                 );
                 Self::fill_scaled_columns(scratch, coeff_channel, |col| {
-                    let occ = focc_channel[col];
+                    let occ = Self::material_occ(focc_channel[col]);
                     if occ == 0.0 {
                         0.0
                     } else {
@@ -888,7 +923,6 @@ impl Wavefunction {
         for ispin in 0..nchannels {
             let coeff_channel = &coeff[ispin];
             let emo_channel = &emo[ispin];
-            let norb = coeff_channel.ncols();
             let active = Self::ensure_active_orbitals(orbital_active, ispin);
             if *nspin == 1 {
                 let Some(alpha) = focc.first() else {
@@ -911,8 +945,13 @@ impl Wavefunction {
                     xmat[ispin].fill(0.0);
                     continue;
                 };
-                Self::collect_active_orbitals(active, norb, |col| {
-                    let occ = alpha[col] + beta[col];
+                let ncols = coeff_channel
+                    .ncols()
+                    .min(alpha.len())
+                    .min(beta.len())
+                    .min(emo_channel.len());
+                Self::collect_active_orbitals(active, ncols, |col| {
+                    let occ = Self::material_occ(alpha[col] + beta[col]);
                     if occ == 0.0 {
                         0.0
                     } else {
@@ -930,8 +969,12 @@ impl Wavefunction {
                     xmat[ispin].fill(0.0);
                     continue;
                 };
-                Self::collect_active_orbitals(active, norb, |col| {
-                    let occ = focc_channel[col];
+                let ncols = coeff_channel
+                    .ncols()
+                    .min(focc_channel.len())
+                    .min(emo_channel.len());
+                Self::collect_active_orbitals(active, ncols, |col| {
+                    let occ = Self::material_occ(focc_channel[col]);
                     if occ == 0.0 {
                         0.0
                     } else {
