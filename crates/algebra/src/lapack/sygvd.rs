@@ -520,8 +520,9 @@ impl SygvdSolver {
         )?;
         let SolveResult { vector_count } = solved;
 
+        let m = vector_count.min(n).min(hamiltonian.ncols());
         if eigenvalues_work.iter().any(|value| !value.is_finite())
-            || hamiltonian.iter().any(|value| !value.is_finite())
+            || !prefix_columns_all_finite(hamiltonian, m)
         {
             return Err(Error::Numerical(
                 "generalized_eigenvalue: non-finite solution encountered".to_string(),
@@ -530,7 +531,6 @@ impl SygvdSolver {
 
         copy_eigenvalues_out(eigenvalues_work, n, eigenvalues_out);
 
-        let m = vector_count.min(n).min(hamiltonian.ncols());
         if eigenvectors_out.dim() != (n, n) {
             *eigenvectors_out = Array2::zeros((n, n));
         } else if m < n {
@@ -574,8 +574,9 @@ impl SygvdSolver {
         )?;
         let SolveResult { vector_count } = solved;
 
+        let m = vector_count.min(n).min(hamiltonian.ncols());
         if eigenvalues_work.iter().any(|value| !value.is_finite())
-            || hamiltonian.iter().any(|value| !value.is_finite())
+            || !prefix_columns_all_finite(hamiltonian, m)
         {
             return Err(Error::Numerical(
                 "generalized_eigenvalue: non-finite solution encountered".to_string(),
@@ -583,11 +584,6 @@ impl SygvdSolver {
         }
 
         copy_eigenvalues_out(eigenvalues_work, n, eigenvalues_out);
-
-        let m = vector_count.min(n).min(hamiltonian.ncols());
-        if m < n {
-            hamiltonian.slice_mut(s![.., m..]).fill(0.0);
-        }
         if std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok() {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_values n={} ms={:.3}",
@@ -621,8 +617,9 @@ impl SygvdSolver {
         )?;
         let SolveResult { vector_count } = solved;
 
+        let m = vector_count.min(n).min(hamiltonian.ncols());
         if eigenvalues_work.iter().any(|value| !value.is_finite())
-            || hamiltonian.iter().any(|value| !value.is_finite())
+            || !prefix_columns_all_finite(hamiltonian, m)
         {
             return Err(Error::Numerical(
                 "generalized_eigenvalue: non-finite solution encountered".to_string(),
@@ -630,11 +627,6 @@ impl SygvdSolver {
         }
 
         copy_eigenvalues_out(eigenvalues_work, n, eigenvalues_out);
-
-        let m = vector_count.min(n).min(hamiltonian.ncols());
-        if m < n {
-            hamiltonian.slice_mut(s![.., m..]).fill(0.0);
-        }
         if std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok() {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_standard_values n={} ms={:.3}",
@@ -746,6 +738,18 @@ impl SygvdSolver {
         }
         Ok(solved)
     }
+}
+
+fn prefix_columns_all_finite(matrix: &Array2<Real>, cols: usize) -> bool {
+    let cols = cols.min(matrix.ncols());
+    for row in 0..matrix.nrows() {
+        for col in 0..cols {
+            if !matrix[[row, col]].is_finite() {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn copy_eigenvalues_out(eigenvalues: &[Real], n: usize, eigenvalues_out: &mut Array1<Real>) {

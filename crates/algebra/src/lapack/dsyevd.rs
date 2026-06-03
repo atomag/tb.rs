@@ -466,6 +466,37 @@ mod tests {
     }
 
     #[test]
+    fn dsyevd_vector_limit_keeps_compact_selected_scratch() {
+        let n = 6;
+        let original = Array2::<Real>::from_shape_fn((n, n), |(i, j)| {
+            if i == j {
+                3.0 + i as Real
+            } else {
+                0.05 / (1.0 + i.abs_diff(j) as Real)
+            }
+        });
+        let mut limited = original;
+        let mut limited_w = vec![0.0; n];
+        let mut scratch = DsyevdScratch::new();
+        dsyevd_with_scratch_vector_limit(
+            'V',
+            'U',
+            &mut limited,
+            &mut limited_w,
+            &mut scratch,
+            Some(2),
+        )
+        .unwrap();
+
+        assert_eq!(scratch.z.dim(), (n, 2));
+        for row in 0..n {
+            for col in 2..n {
+                assert!(limited[[row, col]].abs() < 1.0e-14);
+            }
+        }
+    }
+
+    #[test]
     fn dsyevd_rejects_invalid_jobz() {
         let mut a = Array2::<Real>::eye(2);
         let mut w = vec![0.0; 2];
