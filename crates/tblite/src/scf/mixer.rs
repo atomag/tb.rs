@@ -3,6 +3,10 @@ use crate::lapack;
 use ndarray::{s, Array1, Array2};
 
 const BROYDEN_HISTORY_GROWTH_CHUNK: usize = 8;
+const BROYDEN_CACHE_RESIDENT_MIN_HISTORY: usize = 8;
+const BROYDEN_CACHE_RESIDENT_MAX_HISTORY: usize = 32;
+const BROYDEN_CACHE_RESIDENT_TARGET_BYTES: usize = 256 * 1024;
+const BROYDEN_CACHE_RESIDENT_AUTO_THRESHOLD: usize = 768;
 
 /// Mixer trait for SCF convergence acceleration.
 ///
@@ -137,6 +141,43 @@ impl BroydenMixer {
         }
     }
 
+    pub(crate) fn cache_resident_memory_limit(dim: usize, requested: usize) -> usize {
+        let requested = requested.max(1);
+        if requested <= BROYDEN_CACHE_RESIDENT_MAX_HISTORY {
+            return requested;
+        }
+
+        let mut limit = BROYDEN_CACHE_RESIDENT_MAX_HISTORY;
+        while limit > BROYDEN_CACHE_RESIDENT_MIN_HISTORY
+            && Self::history_working_set_bytes(dim, limit) > BROYDEN_CACHE_RESIDENT_TARGET_BYTES
+        {
+            limit /= 2;
+        }
+        requested.min(limit.max(BROYDEN_CACHE_RESIDENT_MIN_HISTORY))
+    }
+
+    pub(crate) fn cache_resident_auto_memory_limit(dim: usize, requested: usize) -> usize {
+        let requested = requested.max(1);
+        if requested < BROYDEN_CACHE_RESIDENT_AUTO_THRESHOLD {
+            requested
+        } else {
+            Self::cache_resident_memory_limit(dim, requested)
+        }
+    }
+
+    fn history_working_set_bytes(dim: usize, memory: usize) -> usize {
+        let scalar_bytes = std::mem::size_of::<f64>();
+        let column_history = 2usize.saturating_mul(dim).saturating_mul(memory);
+        let square_history = 2usize.saturating_mul(memory).saturating_mul(memory);
+        let vectors = 2usize.saturating_mul(dim);
+        let weights = 3usize.saturating_mul(memory);
+        column_history
+            .saturating_add(square_history)
+            .saturating_add(vectors)
+            .saturating_add(weights)
+            .saturating_mul(scalar_bytes)
+    }
+
     pub fn set_damping(&mut self, damping: f64) {
         self.damp = damping;
     }
@@ -234,6 +275,11 @@ impl BroydenMixer {
         dot
     }
 
+    fn history_slot_for_order(&self, itn: usize, hist_len: usize, order: usize) -> usize {
+        let first_iter = itn + 1 - hist_len;
+        (first_iter + order - 1) % self.memory
+    }
+
     fn solve_beta_transposed_in_place(&mut self, n: usize) -> Result<()> {
         let beta = &mut self.beta_workspace[..n * n];
         let pivots = &mut self.pivot_workspace[..n];
@@ -314,16 +360,31 @@ impl BroydenMixer {
 
         let itn = iter - 1;
         let slot = (itn - 1) % self.memory;
-        let start = if itn > self.memory {
-            itn - self.memory + 1
-        } else {
-            1
-        };
         let hist_len = self.memory.min(itn);
         self.ensure_history_capacity(hist_len);
         let history_capacity = self.history_capacity;
 
-        let dq_norm = self.dq.dot(&self.dq).sqrt();
+        let dq = self
+            .dq
+            .as_slice()
+            .expect("BroydenMixer dq storage is contiguous");
+        let dqlast = self
+            .dqlast
+            .as_slice()
+            .expect("BroydenMixer dqlast storage is contiguous");
+
+        let df_slot_base = slot * self.ndim;
+        let mut dq_norm_sq = 0.0;
+        let mut diff_norm_sq = 0.0;
+        for idx in 0..self.ndim {
+            let dq_value = dq[idx];
+            let delta = dq_value - dqlast[idx];
+            dq_norm_sq += dq_value * dq_value;
+            diff_norm_sq += delta * delta;
+            self.df[df_slot_base + idx] = delta;
+        }
+
+        let dq_norm = dq_norm_sq.sqrt();
         let mut omega = if dq_norm > (WFAC / MAXW) {
             WFAC / dq_norm
         } else {
@@ -334,51 +395,36 @@ impl BroydenMixer {
         }
         self.omega[slot] = omega;
 
-        let dq = self
-            .dq
-            .as_slice()
-            .expect("BroydenMixer dq storage is contiguous");
-        let dqlast = self
-            .dqlast
-            .as_slice()
-            .expect("BroydenMixer dqlast storage is contiguous");
-        let mut inv = 0.0;
+        let inv = 1.0 / diff_norm_sq.sqrt().max(f64::EPSILON);
         for idx in 0..self.ndim {
-            let delta = dq[idx] - dqlast[idx];
-            inv += delta * delta;
-        }
-        inv = inv.sqrt();
-        inv = inv.max(f64::EPSILON);
-        inv = 1.0 / inv;
-        let df_slot_base = slot * self.ndim;
-        for idx in 0..self.ndim {
-            self.df[df_slot_base + idx] = inv * (dq[idx] - dqlast[idx]);
+            self.df[df_slot_base + idx] *= inv;
         }
 
         let beta_len = hist_len * hist_len;
         self.beta_workspace[..beta_len].fill(0.0);
         self.c_workspace[..hist_len].fill(0.0);
 
-        for j in start..=itn {
-            let i = (j - 1) % self.memory;
+        for order in 0..hist_len {
+            let i = self.history_slot_for_order(itn, hist_len, order);
             let a_is = Self::dot_history_columns(&self.df, self.ndim, i, slot);
             self.a[Self::square_index(history_capacity, i, slot)] = a_is;
             self.a[Self::square_index(history_capacity, slot, i)] = a_is;
-            self.c_workspace[i] =
+            self.c_workspace[order] =
                 self.omega[i] * Self::dot_history_column_slice(&self.df, self.ndim, i, dq);
         }
 
-        for j in start..=itn {
-            let i = (j - 1) % self.memory;
-            let row_limit = (slot + 1).min(hist_len);
-            for row in 0..row_limit {
-                let beta_idx = Self::beta_index(hist_len, row, i);
-                self.beta_workspace[beta_idx] = self.omega[row]
-                    * self.omega[i]
-                    * self.a[Self::square_index(history_capacity, row, i)];
+        for row_order in 0..hist_len {
+            let row_slot = self.history_slot_for_order(itn, hist_len, row_order);
+            let row_weight = self.omega[row_slot];
+            for col_order in 0..hist_len {
+                let col_slot = self.history_slot_for_order(itn, hist_len, col_order);
+                let col_weight = self.omega[col_slot];
+                self.beta_workspace[Self::beta_index(hist_len, row_order, col_order)] = row_weight
+                    * col_weight
+                    * self.a[Self::square_index(history_capacity, row_slot, col_slot)];
             }
-            let diag_idx = Self::beta_index(hist_len, i, i);
-            self.beta_workspace[diag_idx] += OMEGA0 * OMEGA0;
+            self.beta_workspace[Self::beta_index(hist_len, row_order, row_order)] +=
+                OMEGA0 * OMEGA0;
         }
 
         self.solve_beta_transposed_in_place(hist_len)?;
@@ -395,9 +441,9 @@ impl BroydenMixer {
         for idx in 0..self.ndim {
             self.q_in[idx] += self.damp * self.dq[idx];
         }
-        for j in start..=itn {
-            let i = (j - 1) % self.memory;
-            let coeff = self.omega[i] * self.c_workspace[i];
+        for order in 0..hist_len {
+            let i = self.history_slot_for_order(itn, hist_len, order);
+            let coeff = self.omega[i] * self.c_workspace[order];
             let u_base = i * self.ndim;
             for idx in 0..self.ndim {
                 self.q_in[idx] -= coeff * self.u[u_base + idx];
@@ -1104,6 +1150,25 @@ mod tests {
     }
 
     #[test]
+    fn test_broyden_cache_resident_auto_caps_large_history() {
+        assert_eq!(BroydenMixer::cache_resident_memory_limit(32, 16), 16);
+        assert_eq!(BroydenMixer::cache_resident_memory_limit(32, 1000), 32);
+        assert_eq!(BroydenMixer::cache_resident_auto_memory_limit(32, 250), 250);
+        assert_eq!(BroydenMixer::cache_resident_auto_memory_limit(32, 1000), 32);
+        assert!(BroydenMixer::cache_resident_memory_limit(4096, 1000) <= 32);
+        assert!(BroydenMixer::cache_resident_memory_limit(4096, 1000) >= 8);
+    }
+
+    #[test]
+    fn test_broyden_history_slot_order_wraps_logically() {
+        let mixer = BroydenMixer::new(4, 3, 0.4);
+        let slots: Vec<usize> = (0..3)
+            .map(|order| mixer.history_slot_for_order(5, 3, order))
+            .collect();
+        assert_eq!(slots, vec![2, 0, 1]);
+    }
+
+    #[test]
     fn test_broyden_history_solve_uses_fortran_transposed_getrs() {
         let mut mixer = BroydenMixer::new(4, 3, 0.4);
         let sequence = [
@@ -1144,10 +1209,10 @@ mod tests {
 
         let mixed = mixer.get();
         let expected = array![
-            6.87523567266417672e2,
-            3.89672585935521283e2,
-            -1.73677826921287675e2,
-            9.47613822343099912e1,
+            -1.30391759457049339e-1,
+            -8.97757370144518785e-2,
+            -5.47721570673470257e-2,
+            -1.79577931684823777e-1,
         ];
         for idx in 0..expected.len() {
             assert!(

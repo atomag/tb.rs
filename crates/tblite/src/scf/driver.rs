@@ -38,13 +38,11 @@ use crate::scf::spin::{validate_spin_occupation_model, SpinOccupation};
 use crate::scf::types::{InitialGuess, MixerSettings, ScfResult, ScfSettings};
 use crate::spin::SpinPolarization;
 use crate::wavefunction::fermi::get_fermi_filling_into;
-use crate::wavefunction::{apply_fermi_occupation, Wavefunction};
+use crate::wavefunction::{apply_fermi_occupation, Wavefunction, OCC_TAIL_CUTOFF};
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
 use std::time::Instant;
-
-const THERMAL_BOUNDARY_OCC_CUTOFF: f64 = 1.0e-12;
 
 fn scf_env_flag(name: &str) -> bool {
     std::env::var(name)
@@ -87,7 +85,8 @@ fn build_mixer(settings: &MixerSettings, mixer_dim: usize) -> Box<dyn Mixer> {
             damping,
         } => Box::new(PulayMixer::new(mixer_dim, *max_vectors, *damping)),
         MixerSettings::Auto { memory, damping } => {
-            Box::new(BroydenMixer::new(mixer_dim, *memory, *damping))
+            let memory = BroydenMixer::cache_resident_auto_memory_limit(mixer_dim, *memory);
+            Box::new(BroydenMixer::new(mixer_dim, memory, *damping))
         }
     }
 }
@@ -150,7 +149,7 @@ fn range_i_boundary_active(
     ncols: usize,
 ) -> bool {
     range_i_boundary_focc(target, temperature, eigenvalues, iu, ncols)
-        .map(|occ| !occ.is_finite() || occ.abs() > THERMAL_BOUNDARY_OCC_CUTOFF)
+        .map(|occ| !occ.is_finite() || occ.abs() > OCC_TAIL_CUTOFF)
         .unwrap_or(false)
 }
 
@@ -162,6 +161,7 @@ fn scale_unrestricted_solver_eigenvalues(eigenvalues: &mut Array1<f64>, unrestri
 
 fn resolve_auto_mixer(
     settings: &MixerSettings,
+    mixer_dim: usize,
     _structure: &Structure,
     _hamiltonian: &CoreHamiltonian,
     _spin: SpinOccupation,
@@ -169,7 +169,7 @@ fn resolve_auto_mixer(
 ) -> MixerSettings {
     match settings {
         MixerSettings::Auto { memory, damping } => MixerSettings::Broyden {
-            memory: *memory,
+            memory: BroydenMixer::cache_resident_auto_memory_limit(mixer_dim, *memory),
             damping: *damping,
         },
         other => other.clone(),
@@ -410,6 +410,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
 
     let resolved_mixer = resolve_auto_mixer(
         &settings.mixer,
+        mixer_dim,
         structure,
         hamiltonian,
         spin,
@@ -709,6 +710,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         let debug_projectors_requested = std::env::var("TB_DEBUG_PROJECTOR").is_ok();
         let mut reduced_debug_solutions: Vec<Option<ReducedDebugSolution>> =
             Vec::with_capacity(wfn.nspin.max(1));
+        let mut range_i_limits: Vec<Option<usize>> = vec![None; wfn.nspin.max(1)];
         for ispin in 0..wfn.nspin {
             let solver_started = timing.as_ref().map(|_| Instant::now());
             let unrestricted_solver = wfn.nspin == 2;
@@ -764,7 +766,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                     } else {
                         false
                     };
-                    loop {
+                    let accepted_limit = loop {
                         if use_standard_fock {
                             eigensolver
                                 .solve_standard_values_up_to_prepared_in_place(fock, emo, iu)?;
@@ -780,7 +782,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                             iu,
                             overlap.nrows(),
                         ) {
-                            break;
+                            break Some(iu.min(fock.ncols()).min(emo.len()));
                         }
 
                         let next_iu = range_i_grow_iu(nocc_target, iu, overlap.nrows());
@@ -814,9 +816,14 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                                     .solve_values_into_prepared_in_place(fock, overlap, emo)?;
                             }
                             scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
-                            break;
+                            break None;
                         }
                         iu = next_iu;
+                    };
+                    if let Some(limit) = accepted_limit {
+                        if let Some(slot) = range_i_limits.get_mut(ispin) {
+                            *slot = Some(limit);
+                        }
                     }
                 } else {
                     if use_standard_fock {
@@ -856,6 +863,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                         assigned,
                     );
                 }
+            }
+        }
+        for (ispin, limit) in range_i_limits.iter().enumerate() {
+            if let Some(limit) = *limit {
+                wfn.trim_occ_tail_from(ispin, limit);
             }
         }
         if let (Some(stats), Some(started)) = (timing.as_mut(), occupation_started) {
@@ -1252,6 +1264,7 @@ mod tests {
                 memory: 250,
                 damping: 0.4,
             },
+            4,
             &structure,
             &h0,
             spin,
@@ -1283,6 +1296,7 @@ mod tests {
                 memory: 250,
                 damping: 0.4,
             },
+            4,
             &structure,
             &h0,
             spin,
