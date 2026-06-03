@@ -13,7 +13,7 @@ use crate::scf::debug::{
 };
 use crate::scf::energy::compute_scf_energy_fortran;
 use crate::scf::fock::{
-    apply_prepared_density_dependent_potential_from_scratch_integrals_cached,
+    build_restricted_fock_upper_from_scratch_integrals_cached,
     build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch, OrthogonalFockCache,
 };
 use crate::scf::geometry::{
@@ -633,9 +633,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 ));
             }
             let potential = &scratch.scc_potential;
-            wfn.coeff[0].assign(h0_matrix);
-            apply_prepared_density_dependent_potential_from_scratch_integrals_cached(
+            build_restricted_fock_upper_from_scratch_integrals_cached(
                 &mut wfn.coeff[0],
+                h0_matrix,
                 overlap,
                 potential,
                 basis,
@@ -823,18 +823,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         debug_print_wavefunction_arrays_if_requested(iter + 1, &wfn);
         debug_print_projectors_if_requested(iter + 1, &wfn, &reduced_debug_solutions);
         let mulliken_started = timing.as_ref().map(|_| Instant::now());
-        if block_eigensolver.is_some() {
-            wfn.refresh_mulliken_channels_from_integrals_sparse_blocks_precomputed(
-                integral_bundle,
-                mulliken_projection_cache,
-            );
-        } else {
-            wfn.refresh_mulliken_channels_from_integrals_precomputed(
-                integral_bundle,
-                sparse_kernel_cache,
-                mulliken_projection_cache,
-            );
-        }
+        wfn.refresh_mulliken_channels_from_integrals_precomputed(
+            integral_bundle,
+            sparse_kernel_cache,
+            mulliken_projection_cache,
+        );
         if let (Some(stats), Some(started)) = (timing.as_mut(), mulliken_started) {
             stats.mulliken_refresh_time += started.elapsed();
         }

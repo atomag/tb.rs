@@ -177,7 +177,7 @@ pub(crate) fn debug_print_fock_if_requested(iter: usize, fock: &Array2<f64>) {
         return;
     }
 
-    let (fro, trace, h11, h12, h22) = matrix_snapshot(fock);
+    let (fro, trace, h11, h12, h22) = symmetric_upper_matrix_snapshot(fock);
     eprintln!(
         "DBG_SCF_FOCK iter={} fro={:.16e} trace={:.16e} h11={:.16e} h12={:.16e} h22={:.16e}",
         iter, fro, trace, h11, h12, h22
@@ -199,7 +199,7 @@ pub(crate) fn debug_print_fock_array_if_requested(iter: usize, spin: usize, fock
         spin,
         fock.nrows(),
         fock.ncols(),
-        format_array2_csv(fock)
+        format_symmetric_upper_array2_csv(fock)
     );
 }
 
@@ -738,6 +738,51 @@ fn matrix_snapshot(matrix: &Array2<f64>) -> (f64, f64, f64, f64, f64) {
     let p12 = matrix.get((0, 1)).copied().unwrap_or(0.0);
     let p22 = matrix.get((1, 1)).copied().unwrap_or(0.0);
     (fro, trace, p11, p12, p22)
+}
+
+fn symmetric_upper_matrix_snapshot(matrix: &Array2<f64>) -> (f64, f64, f64, f64, f64) {
+    let n = matrix.nrows().min(matrix.ncols());
+    let mut fro_sq = 0.0;
+    let mut trace = 0.0;
+    for row in 0..n {
+        for col in row..n {
+            let value = matrix[[row, col]];
+            fro_sq += if row == col {
+                value * value
+            } else {
+                2.0 * value * value
+            };
+            if row == col {
+                trace += value;
+            }
+        }
+    }
+    let p11 = matrix.get((0, 0)).copied().unwrap_or(0.0);
+    let p12 = matrix.get((0, 1)).copied().unwrap_or(0.0);
+    let p22 = matrix.get((1, 1)).copied().unwrap_or(0.0);
+    (fro_sq.sqrt(), trace, p11, p12, p22)
+}
+
+fn format_symmetric_upper_array2_csv(values: &Array2<f64>) -> String {
+    let mut out = String::new();
+    for row in 0..values.nrows() {
+        if row > 0 {
+            out.push(';');
+        }
+        for col in 0..values.ncols() {
+            if col > 0 {
+                out.push(',');
+            }
+            let value = if row <= col {
+                values.get((row, col)).copied()
+            } else {
+                values.get((col, row)).copied()
+            }
+            .unwrap_or(0.0);
+            out.push_str(&format!("{value:.16e}"));
+        }
+    }
+    out
 }
 
 fn shell_charge_debug_summary(wfn: &Wavefunction, channel: usize) -> (f64, f64, f64) {

@@ -10,8 +10,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum ScfEigensolver {
-    #[default]
     Sygvr,
+    #[default]
     Sygvd,
 }
 
