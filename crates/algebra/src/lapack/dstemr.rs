@@ -611,7 +611,7 @@ fn stemr_index_range(
                 );
                 active_block = Some(entry.block_id);
             }
-            scratch.range_values[output_col] = write_dlarrv_style_vector(
+            write_dlarrv_style_vector(
                 d,
                 e,
                 entry,
@@ -1743,7 +1743,7 @@ fn sturm_count_less_equal_squares(d: &[Real], e2: &[Real], x: Real, pivmin: Real
 fn guard_pivot(pivot: Real, pivmin: Real) -> Real {
     if pivot.abs() >= pivmin {
         pivot
-    } else if pivot < ZERO {
+    } else if pivot <= ZERO {
         -pivmin
     } else {
         pivmin
@@ -2403,6 +2403,76 @@ mod tests {
 
         let ortho = partial.z.t().dot(&partial.z) - Array2::<Real>::eye(partial.m);
         assert!(max_abs(&ortho) < 1.0e-9);
+    }
+
+    #[test]
+    fn dstemr_index_full_range_matches_full_spectrum() {
+        let d0 = vec![2.0, 2.0, 2.0, 2.0];
+        let e0 = vec![1.0, 1.0, 1.0];
+        let mut d_full = d0.clone();
+        let mut e_full = e0.clone();
+        let full = dstemr(
+            'V',
+            'A',
+            &mut d_full,
+            &mut e_full,
+            0.0,
+            0.0,
+            1,
+            d0.len(),
+            true,
+        )
+        .unwrap();
+
+        let mut d = d0.clone();
+        let mut e = e0.clone();
+        let mut scratch = DstemrScratch::new();
+        let partial = dstemr_with_range(
+            'V',
+            EigenRange::Index {
+                il: 1,
+                iu: d0.len(),
+            },
+            &mut d,
+            &mut e,
+            true,
+            &mut scratch,
+        )
+        .unwrap();
+
+        assert_eq!(partial.m, full.m);
+        for col in 0..full.m {
+            assert!(
+                (partial.w[col] - full.w[col]).abs() < 1.0e-10,
+                "eigenvalue {col} mismatch: full={} index={}",
+                full.w[col],
+                partial.w[col]
+            );
+        }
+    }
+
+    #[test]
+    fn dstemr_toeplitz_tridiagonal_matches_known_eigenvalues() {
+        let expected = [
+            0.3819660112501051,
+            1.381966011250105,
+            2.618033988749895,
+            3.618033988749895,
+        ];
+        let mut d = vec![2.0, 2.0, 2.0, 2.0];
+        let mut e = vec![1.0, 1.0, 1.0];
+
+        let result = dstemr('V', 'A', &mut d, &mut e, 0.0, 0.0, 1, 4, true).unwrap();
+
+        assert_eq!(result.m, expected.len());
+        for idx in 0..result.m {
+            assert!(
+                (result.w[idx] - expected[idx]).abs() < 1.0e-10,
+                "eigenvalue {idx} mismatch: expected={} actual={}",
+                expected[idx],
+                result.w[idx]
+            );
+        }
     }
 
     #[test]

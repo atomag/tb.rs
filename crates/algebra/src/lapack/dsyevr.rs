@@ -265,4 +265,65 @@ mod tests {
         }
         assert!(max_abs(&(lhs - rhs)) < 1.0e-8);
     }
+
+    #[test]
+    fn dsyevr_index_full_range_matches_all_range() {
+        let original = array![
+            [2.0, 1.0, 0.0, 0.0],
+            [1.0, 2.0, 1.0, 0.0],
+            [0.0, 1.0, 2.0, 1.0],
+            [0.0, 0.0, 1.0, 2.0],
+        ];
+        let mut full_work = original.clone();
+        let (full_m, full_w, _) = dsyevr('V', 'A', 'U', &mut full_work).unwrap();
+        assert_eq!(full_m, 4);
+
+        let mut range_work = original.clone();
+        let (range_m, range_w, _) = dsyevr_with_range(
+            'V',
+            EigenRange::Index { il: 1, iu: 4 },
+            'U',
+            &mut range_work,
+        )
+        .unwrap();
+
+        assert_eq!(range_m, full_m);
+        for idx in 0..full_m {
+            assert!(
+                (range_w[idx] - full_w[idx]).abs() < 1.0e-10,
+                "eigenvalue {idx} mismatch: all={} index={}",
+                full_w[idx],
+                range_w[idx]
+            );
+        }
+    }
+
+    #[test]
+    fn dsyevr_toeplitz_tridiagonal_matches_known_eigenvalues() {
+        let original = array![
+            [2.0, 1.0, 0.0, 0.0],
+            [1.0, 2.0, 1.0, 0.0],
+            [0.0, 1.0, 2.0, 1.0],
+            [0.0, 0.0, 1.0, 2.0],
+        ];
+        let expected = [
+            0.3819660112501051,
+            1.381966011250105,
+            2.618033988749895,
+            3.618033988749895,
+        ];
+
+        let mut matrix = original.clone();
+        let (m, values, _) = dsyevr('V', 'A', 'U', &mut matrix).unwrap();
+
+        assert_eq!(m, expected.len());
+        for idx in 0..m {
+            assert!(
+                (values[idx] - expected[idx]).abs() < 1.0e-10,
+                "eigenvalue {idx} mismatch: expected={} actual={}",
+                expected[idx],
+                values[idx]
+            );
+        }
+    }
 }

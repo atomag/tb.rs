@@ -62,6 +62,47 @@ fn formaldehyde() -> Structure {
     .unwrap()
 }
 
+fn water_cation() -> Structure {
+    let mut structure = water();
+    structure.total_charge = 1.0;
+    structure.num_unpaired = 1;
+    structure
+}
+
+fn hydroxyl_radical() -> Structure {
+    let mut structure = Structure::new(
+        vec![Element::O, Element::H],
+        vec![[0.0, 0.0, 0.0].into(), [0.0, 0.0, 1.832].into()],
+    )
+    .unwrap();
+    structure.num_unpaired = 1;
+    structure
+}
+
+fn chlorine_monoxide_radical() -> Structure {
+    let mut structure = Structure::new(
+        vec![Element::Chlorine, Element::O],
+        vec![[0.0, 0.0, 0.0].into(), [0.0, 0.0, 2.970].into()],
+    )
+    .unwrap();
+    structure.num_unpaired = 1;
+    structure
+}
+
+fn iron_dichloride_high_spin() -> Structure {
+    let mut structure = Structure::new(
+        vec![Element::Iron, Element::Chlorine, Element::Chlorine],
+        vec![
+            [0.0, 0.0, 0.0].into(),
+            [0.0, 0.0, 4.0].into(),
+            [0.0, 0.0, -4.0].into(),
+        ],
+    )
+    .unwrap();
+    structure.num_unpaired = 4;
+    structure
+}
+
 fn quest_rows() -> Vec<QuestRow> {
     include_str!("fixtures/excitations/questdb_small.tsv")
         .lines()
@@ -153,6 +194,10 @@ fn stda_xtb_excitations_produce_sorted_closed_shell_spectrum() {
             .iter()
             .all(|v| v.is_finite()));
         assert!(!state.dominant_transitions.is_empty());
+        assert!(state
+            .dominant_transitions
+            .iter()
+            .all(|transition| transition.spin.is_none()));
         previous = state.energy_ev;
     }
 }
@@ -240,6 +285,61 @@ fn stda_xtb_excitations_work_for_varied_closed_shell_molecules() {
             .states
             .iter()
             .all(|state| state.oscillator_strength.unwrap() >= 0.0));
+    }
+}
+
+#[test]
+fn stda_xtb_open_shell_molecules_produce_sorted_spectra() {
+    for structure in [water_cation(), hydroxyl_radical()] {
+        let spectrum = spectrum(&structure, 3);
+        assert_eq!(spectrum.states.len(), 3);
+        let mut previous = 0.0;
+        for state in &spectrum.states {
+            assert!(state.energy_ev.is_finite());
+            assert!(state.energy_ev > previous);
+            assert!(state.oscillator_strength.unwrap().is_finite());
+            assert!(state.oscillator_strength.unwrap() >= 0.0);
+            assert!(state
+                .transition_dipole_au
+                .unwrap()
+                .iter()
+                .all(|value| value.is_finite()));
+            assert!(!state.dominant_transitions.is_empty());
+            assert!(state
+                .dominant_transitions
+                .iter()
+                .all(|transition| transition.spin.is_some()));
+            previous = state.energy_ev;
+        }
+    }
+}
+
+#[test]
+fn stda_xtb_open_shell_heavy_cases_are_finite() {
+    for structure in [chlorine_monoxide_radical(), iron_dichloride_high_spin()] {
+        let spectrum = spectrum(&structure, 2);
+        assert_eq!(spectrum.states.len(), 2);
+        assert!(spectrum.states[0].energy_ev > 0.0);
+        assert!(spectrum.states[1].energy_ev > spectrum.states[0].energy_ev);
+        assert!(spectrum
+            .states
+            .iter()
+            .all(|state| state.oscillator_strength.unwrap() >= 0.0));
+    }
+}
+
+#[test]
+fn stda_xtb_fecl2_high_spin_roots_track_std2_reference() {
+    let spectrum = spectrum(&iron_dichloride_high_spin(), 8);
+    let reference_ev = [3.130, 3.130, 3.184, 3.184, 3.429, 3.945, 3.945, 5.456];
+
+    for (state, reference) in spectrum.states.iter().zip(reference_ev) {
+        let error = (state.energy_ev - reference).abs();
+        assert!(
+            error < 0.16,
+            "computed {:.4} eV, std2 reference {reference:.4} eV, error {error:.4} eV",
+            state.energy_ev
+        );
     }
 }
 

@@ -1,19 +1,18 @@
 //! Partial eigenvalue decomposition for symmetric matrices
 //!
-//! Uses tridiagonal reduction followed by partial QL iteration.
-//! This is numerically stable and reduces work by only computing
-//! the required eigenvectors.
+//! Uses the translated DSYEVR selected-index path, reducing the
+//! tridiagonal solve and back-transform to the requested low roots.
 
 use crate::{Error, Real, Result};
 use ndarray::{Array1, Array2};
 
+use super::dstemr::EigenRange;
+use super::dsyevr::{dsyevr_with_range_and_scratch, DsyevrScratch};
+
 /// Compute the lowest `k` eigenpairs of a symmetric matrix.
 ///
-/// This uses tridiagonal reduction + partial QL iteration.
-/// The algorithm:
-/// 1. Tridiagonalize the matrix (Householder)
-/// 2. Run QL iteration but only accumulate first k eigenvectors
-/// 3. Back-transform to original basis
+/// This uses the in-tree Rust translation of LAPACK DSYEVR with a
+/// LAPACK-compatible 1-based inclusive index range.
 ///
 /// # Arguments
 /// * `matrix` - Symmetric matrix (only upper triangle is used)
@@ -36,26 +35,24 @@ pub fn symmetric_partial_eigenpairs_upper(
     if n == 0 {
         return Ok((Array1::zeros(0), Array2::zeros((0, 0))));
     }
-
     let k = k.min(n);
-
-    // Use the full decomposition but only request k eigenvectors
-    // This is done by calling the existing symmetric_eigenpairs_upper
-    // and then truncating the result
-    let (all_eigenvalues, all_eigenvectors) = super::symmetric_eigenpairs_upper_pure_rust(matrix)?;
-
-    // Extract first k eigenvalues
-    let mut eigenvalues = Array1::zeros(k);
-    for i in 0..k {
-        eigenvalues[i] = all_eigenvalues[i];
+    if k == 0 {
+        return Ok((Array1::zeros(0), Array2::zeros((n, 0))));
     }
 
-    // Extract first k eigenvectors
-    let mut eigenvectors = Array2::zeros((n, k));
-    for i in 0..n {
-        for j in 0..k {
-            eigenvectors[[i, j]] = all_eigenvectors[[i, j]];
-        }
+    let mut work = matrix.to_owned();
+    let mut scratch = DsyevrScratch::new();
+    let (found, eigenvalues, eigenvectors) = dsyevr_with_range_and_scratch(
+        'V',
+        EigenRange::Index { il: 1, iu: k },
+        'U',
+        &mut work,
+        &mut scratch,
+    )?;
+    if found != k {
+        return Err(Error::Numerical(format!(
+            "symmetric_partial_eigenpairs_upper: DSYEVR returned {found} eigenpairs but {k} were requested"
+        )));
     }
 
     Ok((eigenvalues, eigenvectors))

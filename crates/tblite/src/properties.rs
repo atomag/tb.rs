@@ -168,12 +168,23 @@ pub struct ExcitedState {
 /// Dominant orbital transition contribution.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrbitalTransition {
+    /// Spin channel for unrestricted transitions; absent for restricted transitions.
+    pub spin: Option<OrbitalSpin>,
     /// Occupied orbital index.
     pub occupied: usize,
     /// Virtual orbital index.
     pub virtual_orbital: usize,
     /// Signed transition amplitude or backend-specific weight.
     pub weight: Real,
+}
+
+/// Spin channel for an unrestricted orbital transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrbitalSpin {
+    /// Alpha-spin channel.
+    Alpha,
+    /// Beta-spin channel.
+    Beta,
 }
 
 /// Compute D4 reference atomic polarizabilities without constructing C6 matrices.

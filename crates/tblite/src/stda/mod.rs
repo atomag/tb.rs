@@ -1,7 +1,7 @@
 //! sTDA-xTB excited-state backend.
 //!
-//! This module is a clean Rust implementation of the molecular closed-shell
-//! sTDA-xTB path. It uses typed in-memory wavefunction data and does not route
+//! This module is a clean Rust implementation of the molecular sTDA-xTB path.
+//! It uses typed in-memory wavefunction data and does not route
 //! through the legacy `wfn.xtb` file format.
 
 mod basis;
@@ -13,8 +13,9 @@ use mctc::io::{PeriodicBoundary, Structure};
 
 use crate::error::{Error, Result};
 use crate::properties::{ExcitationMethod, ExcitationRequest, PropertyResult};
+use crate::scf::spin::validate_spin_occupation_model;
 
-/// Compute a closed-shell molecular sTDA-xTB excitation spectrum.
+/// Compute a molecular sTDA-xTB excitation spectrum.
 pub fn compute_spectrum(
     structure: &Structure,
     request: ExcitationRequest,
@@ -42,11 +43,6 @@ fn validate_request(structure: &Structure, request: ExcitationRequest) -> Result
             "sTDA-xTB is implemented for molecular, non-periodic structures".to_string(),
         ));
     }
-    if structure.num_unpaired != 0 {
-        return Err(Error::UnsupportedProperty(
-            "sTDA-xTB backend currently supports closed-shell systems only".to_string(),
-        ));
-    }
     if structure.total_charge.fract().abs() > 1.0e-8 {
         return Err(Error::InvalidInput(
             "sTDA-xTB requires an integral total charge".to_string(),
@@ -54,11 +50,7 @@ fn validate_request(structure: &Structure, request: ExcitationRequest) -> Result
     }
 
     let electrons = parameters::total_valence_electrons(structure)?;
-    if electrons % 2 != 0 {
-        return Err(Error::UnsupportedProperty(format!(
-            "sTDA-xTB closed-shell backend got an odd valence electron count ({electrons})"
-        )));
-    }
+    validate_spin_occupation_model(structure, electrons, true)?;
 
     Ok(())
 }
@@ -69,12 +61,8 @@ mod tests {
     use mctc::io::{Element, Structure};
 
     #[test]
-    fn rejects_open_shell_request() {
-        let mut structure = Structure::new(
-            vec![Element::O, Element::H],
-            vec![[0.0, 0.0, 0.0].into(), [0.0, 0.0, 1.8].into()],
-        )
-        .unwrap();
+    fn rejects_inconsistent_open_shell_request() {
+        let mut structure = Structure::new(vec![Element::O], vec![[0.0, 0.0, 0.0].into()]).unwrap();
         structure.num_unpaired = 1;
 
         let err = validate_request(
@@ -87,7 +75,27 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(matches!(err, Error::UnsupportedProperty(_)));
+        assert!(matches!(err, Error::InvalidInput(_)));
+    }
+
+    #[test]
+    fn accepts_molecular_open_shell_request() {
+        let mut structure = Structure::new(
+            vec![Element::O, Element::H],
+            vec![[0.0, 0.0, 0.0].into(), [0.0, 0.0, 1.8].into()],
+        )
+        .unwrap();
+        structure.num_unpaired = 1;
+
+        validate_request(
+            &structure,
+            ExcitationRequest {
+                method: ExcitationMethod::StdaXtb,
+                nstates: 1,
+                include_transition_vectors: false,
+            },
+        )
+        .unwrap();
     }
 
     #[test]

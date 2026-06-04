@@ -31,6 +31,7 @@ pub(crate) struct GlobalParams {
     pub(crate) kf: Real,
     pub(crate) kdiffa: Real,
     pub(crate) kdiffb: Real,
+    pub(crate) wllscal: Real,
     pub(crate) gscal: Real,
     pub(crate) zcnf: Real,
     pub(crate) tscal: Real,
@@ -38,6 +39,7 @@ pub(crate) struct GlobalParams {
     pub(crate) fpol: Real,
     pub(crate) ken: Real,
     pub(crate) lshift: Real,
+    pub(crate) lshifta: Real,
     pub(crate) split: Real,
     pub(crate) zqf: Real,
 }
@@ -51,6 +53,7 @@ impl Default for GlobalParams {
             kf: 0.0,
             kdiffa: 0.0,
             kdiffb: 0.0,
+            wllscal: 0.0,
             gscal: 0.0,
             zcnf: 0.0,
             tscal: 0.0,
@@ -58,6 +61,7 @@ impl Default for GlobalParams {
             fpol: 1.0,
             ken: 0.0,
             lshift: 0.0,
+            lshifta: 0.0,
             split: 0.0,
             zqf: 0.0,
         }
@@ -69,6 +73,7 @@ pub(crate) struct ElementParams {
     pub(crate) z: usize,
     pub(crate) shells: Vec<ShellParam>,
     pub(crate) en: Option<Real>,
+    pub(crate) gamma: Option<Real>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -221,6 +226,7 @@ where
             "kf" => global.kf = value,
             "kdiffa" => global.kdiffa = value,
             "kdiffb" => global.kdiffb = value,
+            "wllscal" => global.wllscal = value,
             "gscal" => global.gscal = value,
             "zcnf" => global.zcnf = value,
             "tscal" => global.tscal = value,
@@ -228,6 +234,7 @@ where
             "fpol" => global.fpol = value,
             "ken" => global.ken = value,
             "lshift" => global.lshift = value,
+            "lshifta" => global.lshifta = value,
             "split" => global.split = value,
             "zqf" => global.zqf = value,
             _ => {}
@@ -254,6 +261,7 @@ where
     let mut levels: Option<Vec<Real>> = None;
     let mut exponents: Option<Vec<Real>> = None;
     let mut en = None;
+    let mut gamma = None;
 
     for line in lines.by_ref() {
         let trimmed = line.trim();
@@ -283,7 +291,12 @@ where
                 });
             }
             mark_polarization_shells(&mut shells, fpol)?;
-            return Ok(ElementParams { z, shells, en });
+            return Ok(ElementParams {
+                z,
+                shells,
+                en,
+                gamma,
+            });
         }
         if let Some(value) = trimmed.strip_prefix("ao=") {
             kinds = Some(parse_shells(value.trim())?);
@@ -293,6 +306,8 @@ where
             exponents = Some(parse_numbers(trimmed));
         } else if trimmed.starts_with("EN=") {
             en = parse_numbers(trimmed).first().copied();
+        } else if trimmed.starts_with("GAM=") {
+            gamma = parse_numbers(trimmed).first().copied();
         }
     }
 
@@ -458,6 +473,24 @@ mod tests {
         assert_eq!(carbon.shells.len(), 3);
         assert_eq!(carbon.shells[2].kind, ShellKind::DiffuseSp);
         assert_eq!(carbon.shells[2].shell_type, ShellType::Diffuse);
+    }
+
+    #[test]
+    fn parses_element_gamma_overrides() {
+        let params = load(ParameterKind::Xtb).unwrap();
+        let chlorine = element(params, 17).unwrap();
+        let iron = element(params, 26).unwrap();
+
+        assert!((chlorine.gamma.unwrap() - 0.300).abs() < 1.0e-12);
+        assert!(iron.gamma.is_none());
+    }
+
+    #[test]
+    fn parses_open_shell_global_parameters() {
+        let params = load(ParameterKind::Xtb).unwrap();
+
+        assert!((params.global.wllscal - 2.6).abs() < 1.0e-12);
+        assert!((params.global.lshifta - 0.2).abs() < 1.0e-12);
     }
 
     #[test]
