@@ -15,7 +15,6 @@ use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
-use crate::hmatrix::{HlrMatrix, HlrOptions, HlrWorkspace};
 use crate::pairwise::row_major;
 use crate::scf::info::PotentialInfo;
 use crate::wavefunction::Wavefunction;
@@ -145,17 +144,6 @@ pub struct DispersionCache {
     /// The omitted reference-reference block is reconstructed from
     /// `DispersionModel::get_c6_ref` during the matrix-vector product.
     pub disp_kernel: Option<Array2<Real>>,
-    /// Optional hierarchical low-rank scalar pair kernel [nat, nat].
-    ///
-    /// This is enabled only by `TB_D4_HLR`; the default path keeps the exact
-    /// dense scalar kernel from the previous no-overhead D4 factorization.
-    pub disp_kernel_hlr: Option<HlrMatrix>,
-    /// Reusable HLR matvec workspace for the scalar pair kernel.
-    pub disp_kernel_hlr_workspace: Option<HlrWorkspace>,
-    /// Reusable row-major HLR input batch for D4 scalar-kernel matvecs.
-    pub disp_kernel_hlr_input: Option<Vec<Real>>,
-    /// Reusable row-major HLR output batch for D4 scalar-kernel matvecs.
-    pub disp_kernel_hlr_output: Option<Vec<Real>>,
     /// Reusable standard-D4 species contraction scratch [mref, nat].
     ///
     /// This avoids heap allocation during the repeated SCF matvec. It stores
@@ -240,10 +228,6 @@ impl DispersionCache {
             dcnd_l: Array3::zeros((3, 3, natoms)),
             dispmat: None,
             disp_kernel: None,
-            disp_kernel_hlr: None,
-            disp_kernel_hlr_workspace: None,
-            disp_kernel_hlr_input: None,
-            disp_kernel_hlr_output: None,
             disp_contract: None,
             element_indices: Vec::new(),
             species_atoms: Vec::new(),
@@ -294,25 +278,8 @@ impl DispersionCache {
                 .as_ref()
                 .map(|a| a.shape() == &[nat, nat])
                 .unwrap_or(false);
-            let hlr_kernel_valid = self
-                .disp_kernel_hlr
-                .as_ref()
-                .map(|a| a.nrows() == nat && a.ncols() == nat)
-                .unwrap_or(false);
-            if !dense_kernel_valid && !hlr_kernel_valid {
-                // Avoid allocating the dense scalar kernel when the caller asked
-                // for D4 HLR.  The update step will either keep the directly
-                // built HLR operator or allocate the dense kernel only if HLR
-                // fails the storage gate.
-                if HlrOptions::from_env("TB_D4_HLR").is_some() {
-                    self.disp_kernel = None;
-                } else {
-                    self.disp_kernel = Some(Array2::zeros((nat, nat)));
-                }
-                self.disp_kernel_hlr = None;
-                self.disp_kernel_hlr_workspace = None;
-                self.disp_kernel_hlr_input = None;
-                self.disp_kernel_hlr_output = None;
+            if !dense_kernel_valid {
+                self.disp_kernel = Some(Array2::zeros((nat, nat)));
                 self.cached_full_vvec_valid = false;
             }
             if self
@@ -339,10 +306,6 @@ impl DispersionCache {
                 self.cached_full_vvec_valid = false;
             }
             self.disp_kernel = None;
-            self.disp_kernel_hlr = None;
-            self.disp_kernel_hlr_workspace = None;
-            self.disp_kernel_hlr_input = None;
-            self.disp_kernel_hlr_output = None;
             self.disp_contract = None;
             self.element_indices.clear();
             self.species_atoms.clear();
@@ -1285,69 +1248,19 @@ impl D4Dispersion {
         // Calculate dispersion storage.  Standard D4 needs only the scalar pair
         // kernel K_ij; the reference C6 block is applied lazily in the matvec.
         if ncoup == 1 {
-            if let Some(options) = HlrOptions::from_env("TB_D4_HLR") {
-                let coords = structure_coords(structure);
-                let hlr = HlrMatrix::from_kernel(&coords, options, |iat, jat| {
-                    get_dispersion_kernel_entry(
-                        structure,
-                        model,
-                        &self.param,
-                        &lattr_disp,
-                        self.cutoff.disp2,
-                        &element_indices,
-                        iat,
-                        jat,
-                    )
-                });
-                let dense_entries = structure.natoms * structure.natoms;
-                let force_hlr = std::env::var_os("TB_D4_HLR_FORCE").is_some();
-                if force_hlr || hlr.storage_entries() < dense_entries {
-                    d4_cache.disp_kernel_hlr = Some(hlr);
-                    d4_cache.disp_kernel_hlr_workspace = Some(HlrWorkspace::new());
-                    d4_cache.disp_kernel_hlr_input = Some(vec![0.0; mref * structure.natoms]);
-                    d4_cache.disp_kernel_hlr_output = Some(vec![0.0; mref * structure.natoms]);
-                    d4_cache.disp_kernel = None;
-                } else {
-                    d4_cache.disp_kernel_hlr = None;
-                    d4_cache.disp_kernel_hlr_workspace = None;
-                    d4_cache.disp_kernel_hlr_input = None;
-                    d4_cache.disp_kernel_hlr_output = None;
-                    if d4_cache.disp_kernel.is_none() {
-                        d4_cache.disp_kernel =
-                            Some(Array2::zeros((structure.natoms, structure.natoms)));
-                    }
-                    if let Some(ref mut kernel) = d4_cache.disp_kernel {
-                        get_dispersion_kernel_with_indices(
-                            structure,
-                            model,
-                            &self.param,
-                            &lattr_disp,
-                            self.cutoff.disp2,
-                            &element_indices,
-                            kernel,
-                        );
-                    }
-                }
-            } else {
-                d4_cache.disp_kernel_hlr = None;
-                d4_cache.disp_kernel_hlr_workspace = None;
-                d4_cache.disp_kernel_hlr_input = None;
-                d4_cache.disp_kernel_hlr_output = None;
-                if d4_cache.disp_kernel.is_none() {
-                    d4_cache.disp_kernel =
-                        Some(Array2::zeros((structure.natoms, structure.natoms)));
-                }
-                if let Some(ref mut kernel) = d4_cache.disp_kernel {
-                    get_dispersion_kernel_with_indices(
-                        structure,
-                        model,
-                        &self.param,
-                        &lattr_disp,
-                        self.cutoff.disp2,
-                        &element_indices,
-                        kernel,
-                    );
-                }
+            if d4_cache.disp_kernel.is_none() {
+                d4_cache.disp_kernel = Some(Array2::zeros((structure.natoms, structure.natoms)));
+            }
+            if let Some(ref mut kernel) = d4_cache.disp_kernel {
+                get_dispersion_kernel_with_indices(
+                    structure,
+                    model,
+                    &self.param,
+                    &lattr_disp,
+                    self.cutoff.disp2,
+                    &element_indices,
+                    kernel,
+                );
             }
             d4_cache.element_indices = element_indices;
             d4_cache.species_atoms = species_atoms;
@@ -1500,22 +1413,6 @@ impl D4Dispersion {
                     model,
                     &element_indices,
                     kernel,
-                    gwvec3.index_axis(Axis(2), 0),
-                    1.0,
-                    scratch.view_mut(),
-                    vvec.view_mut(),
-                );
-            } else if let Some(ref kernel) = d4_cache.disp_kernel_hlr {
-                let mut workspace = HlrWorkspace::new();
-                let mut hlr_input = vec![0.0; mref * nat];
-                let mut hlr_output = vec![0.0; mref * nat];
-                apply_dispersion_kernel_hlr_factorized_into(
-                    model,
-                    &element_indices,
-                    kernel,
-                    &mut workspace,
-                    &mut hlr_input,
-                    &mut hlr_output,
                     gwvec3.index_axis(Axis(2), 0),
                     1.0,
                     scratch.view_mut(),
@@ -2051,10 +1948,6 @@ fn apply_dispersion_kernel_factorized_slices(
     }
 }
 
-fn structure_coords(mol: &Structure) -> Vec<[Real; 3]> {
-    mol.positions.iter().map(|p| [p.x, p.y, p.z]).collect()
-}
-
 fn apply_standard_d4_cached_kernel_into(
     model: &dyn DispersionModel,
     structure: &Structure,
@@ -2070,10 +1963,6 @@ fn apply_standard_d4_cached_kernel_into(
 
     let DispersionCache {
         disp_kernel,
-        disp_kernel_hlr,
-        disp_kernel_hlr_workspace,
-        disp_kernel_hlr_input,
-        disp_kernel_hlr_output,
         disp_contract,
         vvec,
         gwvec,
@@ -2107,162 +1996,9 @@ fn apply_standard_d4_cached_kernel_into(
         return Ok(());
     }
 
-    if let Some(kernel) = disp_kernel_hlr.as_ref() {
-        let workspace = disp_kernel_hlr_workspace
-            .as_mut()
-            .expect("D4 cache allocation must provide disp_kernel_hlr_workspace");
-        let row_input = disp_kernel_hlr_input
-            .as_mut()
-            .expect("D4 cache allocation must provide disp_kernel_hlr_input");
-        let row_output = disp_kernel_hlr_output
-            .as_mut()
-            .expect("D4 cache allocation must provide disp_kernel_hlr_output");
-        apply_dispersion_kernel_hlr_factorized_with_species_into(
-            model,
-            element_indices,
-            species_atoms,
-            kernel,
-            workspace,
-            row_input,
-            row_output,
-            gwvec,
-            1.0,
-            scratch.view_mut(),
-            vvec.index_axis_mut(Axis(2), 0),
-        );
-        return Ok(());
-    }
-
     Err(Error::InvalidInput(
         "D4 dispersion kernel cache not available after update".to_string(),
     ))
-}
-
-fn apply_dispersion_kernel_hlr_factorized_into(
-    disp: &dyn DispersionModel,
-    element_indices: &[usize],
-    kernel: &HlrMatrix,
-    workspace: &mut HlrWorkspace,
-    row_input: &mut Vec<Real>,
-    row_output: &mut Vec<Real>,
-    gwvec: ArrayView2<'_, Real>,
-    alpha: Real,
-    scratch: ArrayViewMut2<'_, Real>,
-    vvec: ArrayViewMut2<'_, Real>,
-) {
-    let species_atoms = species_atoms_for_indices(element_indices, disp.unique_vec().len());
-    apply_dispersion_kernel_hlr_factorized_with_species_into(
-        disp,
-        element_indices,
-        &species_atoms,
-        kernel,
-        workspace,
-        row_input,
-        row_output,
-        gwvec,
-        alpha,
-        scratch,
-        vvec,
-    );
-}
-
-fn apply_dispersion_kernel_hlr_factorized_with_species_into(
-    disp: &dyn DispersionModel,
-    element_indices: &[usize],
-    species_atoms: &[Vec<usize>],
-    kernel: &HlrMatrix,
-    workspace: &mut HlrWorkspace,
-    row_input: &mut Vec<Real>,
-    row_output: &mut Vec<Real>,
-    gwvec: ArrayView2<'_, Real>,
-    alpha: Real,
-    scratch: ArrayViewMut2<'_, Real>,
-    mut vvec: ArrayViewMut2<'_, Real>,
-) {
-    let nat = element_indices.len();
-    let mref = gwvec.shape()[0];
-
-    debug_assert_eq!(kernel.nrows(), nat);
-    debug_assert_eq!(kernel.ncols(), nat);
-    debug_assert_eq!(gwvec.shape(), &[mref, nat]);
-    debug_assert_eq!(scratch.shape(), &[mref, nat]);
-    debug_assert_eq!(vvec.shape(), &[mref, nat]);
-    debug_assert_eq!(species_atoms.len(), disp.unique_vec().len());
-
-    vvec.fill(0.0);
-
-    if nat == 0 || mref == 0 {
-        return;
-    }
-
-    let active_ref_rows = species_atoms
-        .iter()
-        .enumerate()
-        .filter(|(_, atoms)| !atoms.is_empty())
-        .map(|(target_zp, _)| disp.get_ref_count(target_zp).min(mref))
-        .sum::<usize>();
-    if active_ref_rows == 0 {
-        return;
-    }
-
-    let batch_len = active_ref_rows * nat;
-    if row_input.len() != batch_len {
-        row_input.resize(batch_len, 0.0);
-    }
-    if row_output.len() != batch_len {
-        row_output.resize(batch_len, 0.0);
-    }
-
-    let mut batch_row = 0;
-    for (target_zp, target_atoms) in species_atoms.iter().enumerate() {
-        if target_atoms.is_empty() {
-            continue;
-        }
-
-        let nref_target = disp.get_ref_count(target_zp).min(mref);
-        if nref_target == 0 {
-            continue;
-        }
-        for iref in 0..nref_target {
-            let input_row = &mut row_input
-                [row_major(batch_row + iref, 0, nat)..row_major(batch_row + iref + 1, 0, nat)];
-            for jat in 0..nat {
-                let source_zp = element_indices[jat];
-                let nref_source = disp.get_ref_count(source_zp).min(mref);
-                let mut acc = 0.0;
-                for jref in 0..nref_source {
-                    acc += disp.get_c6_ref(target_zp, source_zp, iref, jref) * gwvec[[jref, jat]];
-                }
-                input_row[jat] = acc;
-            }
-        }
-        batch_row += nref_target;
-    }
-
-    row_output[..batch_len].fill(0.0);
-    kernel.matmat_row_major_with_workspace(
-        active_ref_rows,
-        &row_input[..batch_len],
-        &mut row_output[..batch_len],
-        alpha,
-        workspace,
-    );
-
-    let mut batch_row = 0;
-    for (target_zp, target_atoms) in species_atoms.iter().enumerate() {
-        if target_atoms.is_empty() {
-            continue;
-        }
-        let nref_target = disp.get_ref_count(target_zp).min(mref);
-        for iref in 0..nref_target {
-            let output_row = &row_output
-                [row_major(batch_row + iref, 0, nat)..row_major(batch_row + iref + 1, 0, nat)];
-            for &iat in target_atoms {
-                vvec[[iref, iat]] = output_row[iat];
-            }
-        }
-        batch_row += nref_target;
-    }
 }
 
 /// Calculate the scalar pair dispersion kernel K_ij for standard D4.
@@ -2514,22 +2250,6 @@ fn debug_print_d4_cache_if_requested(cache: &DispersionCache) {
             array4_value(dispmat, 0, 0, 0, 1),
             array4_value(dispmat, 0, 0, 1, 0),
             array4_value(dispmat, 1, 1, 1, 1),
-        );
-        return;
-    }
-    if let Some(kernel) = cache.disp_kernel_hlr.as_ref() {
-        let stats = kernel.stats();
-        eprintln!(
-            "DBG_D4_CACHE iter=0 storage=hlr cn_norm={:.12e} cn1={:.12e} cn2={:.12e} dense_entries={} stored_entries={} lr_blocks={} dense_blocks={} max_rank={} max_resid={:.12e}",
-            slice_norm(&cache.cn),
-            slice_value(&cache.cn, 0),
-            slice_value(&cache.cn, 1),
-            kernel.dense_equivalent_entries(),
-            kernel.storage_entries(),
-            stats.low_rank_blocks,
-            stats.dense_blocks,
-            stats.max_rank,
-            stats.max_certified_residual,
         );
         return;
     }
@@ -3097,7 +2817,7 @@ impl D4Dispersion {
         // First check that the geometry-side dispersion storage exists and
         // compute weight references if needed.
         let storage_exists = if ncoup == 1 {
-            d4_cache.disp_kernel.is_some() || d4_cache.disp_kernel_hlr.is_some()
+            d4_cache.disp_kernel.is_some()
         } else {
             d4_cache.dispmat.is_some()
         };
@@ -3203,57 +2923,6 @@ mod tests {
     use super::*;
     use mctc::io::Element;
     use nalgebra::Point3;
-    use std::{
-        env,
-        ffi::OsString,
-        sync::{Mutex, MutexGuard},
-    };
-
-    static D4_HLR_ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    fn lock_d4_hlr_env() -> MutexGuard<'static, ()> {
-        D4_HLR_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    struct D4HlrEnvGuard {
-        hlr: Option<OsString>,
-        force: Option<OsString>,
-    }
-
-    impl D4HlrEnvGuard {
-        fn set(hlr: Option<&str>, force: Option<&str>) -> Self {
-            let guard = Self {
-                hlr: env::var_os("TB_D4_HLR"),
-                force: env::var_os("TB_D4_HLR_FORCE"),
-            };
-            set_env_var("TB_D4_HLR", hlr);
-            set_env_var("TB_D4_HLR_FORCE", force);
-            guard
-        }
-    }
-
-    impl Drop for D4HlrEnvGuard {
-        fn drop(&mut self) {
-            restore_env_var("TB_D4_HLR", self.hlr.take());
-            restore_env_var("TB_D4_HLR_FORCE", self.force.take());
-        }
-    }
-
-    fn set_env_var(key: &str, value: Option<&str>) {
-        match value {
-            Some(value) => env::set_var(key, value),
-            None => env::remove_var(key),
-        }
-    }
-
-    fn restore_env_var(key: &str, value: Option<OsString>) {
-        match value {
-            Some(value) => env::set_var(key, value),
-            None => env::remove_var(key),
-        }
-    }
 
     #[test]
     fn test_d4_new() {
@@ -3449,8 +3118,6 @@ mod tests {
 
     #[test]
     fn test_d4_standard_update_uses_kernel_not_dense_dispmat() {
-        let _env_lock = lock_d4_hlr_env();
-        let _env = D4HlrEnvGuard::set(None, None);
         let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
         let positions = vec![
             Point3::new(0.0, 0.0, 0.0),
@@ -3478,40 +3145,6 @@ mod tests {
         assert!(
             d4_cache.disp_contract.is_some(),
             "standard ncoup=1 D4 should keep reusable species-contraction scratch"
-        );
-    }
-
-    #[test]
-    fn test_d4_hlr_force_builds_direct_operator_without_dense_kernel() {
-        let _env_lock = lock_d4_hlr_env();
-        let _env = D4HlrEnvGuard::set(Some("1"), Some("1"));
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let mut cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut cache).unwrap();
-        let d4_cache = cache
-            .raw
-            .as_mut()
-            .and_then(|raw| raw.downcast_mut::<DispersionCache>())
-            .expect("typed D4 cache");
-
-        assert!(
-            d4_cache.disp_kernel_hlr.is_some(),
-            "forced HLR should build the scalar kernel through HlrMatrix::from_kernel"
-        );
-        assert!(
-            d4_cache.disp_kernel.is_none(),
-            "forced HLR should not leave a dense scalar kernel allocated"
-        );
-        assert!(
-            d4_cache.dispmat.is_none(),
-            "standard ncoup=1 D4 should not materialize the 4-D dispmat"
         );
     }
 
@@ -3599,61 +3232,6 @@ mod tests {
             max_diff <= 1.0e-12 * scale,
             "factorized D4 matvec differs from dense dispmat: max_diff={max_diff:e}, scale={scale:e}"
         );
-
-        let coords = structure_coords(&structure);
-        let dense_values: Vec<Real> = kernel.iter().copied().collect();
-        let hlr = HlrMatrix::from_dense(
-            &coords,
-            &dense_values,
-            HlrOptions {
-                leaf_size: 2,
-                eta: 2.0,
-                max_rank: nat,
-                rel_tol: 1.0e-14,
-                abs_tol: 1.0e-14,
-                min_compress_entries: 1,
-                min_compression_ratio: 1.0,
-            },
-        );
-        let mut workspace = HlrWorkspace::new();
-        let mut hlr_v = Array2::zeros((mref, nat));
-        let mut hlr_scratch = Array2::zeros((mref, nat));
-        let mut hlr_input = vec![0.0; mref * nat];
-        let mut hlr_output = vec![0.0; mref * nat];
-        let species_atoms = species_atoms_for_indices(&element_indices, model.unique_vec().len());
-        let active_ref_rows = species_atoms
-            .iter()
-            .enumerate()
-            .filter(|(_, atoms)| !atoms.is_empty())
-            .map(|(target_zp, _)| model.get_ref_count(target_zp).min(mref))
-            .sum::<usize>();
-        assert!(
-            active_ref_rows > mref,
-            "test fixture should exercise cross-species HLR batching"
-        );
-        apply_dispersion_kernel_hlr_factorized_into(
-            model,
-            &element_indices,
-            &hlr,
-            &mut workspace,
-            &mut hlr_input,
-            &mut hlr_output,
-            gwvec,
-            1.0,
-            hlr_scratch.view_mut(),
-            hlr_v.view_mut(),
-        );
-        assert_eq!(hlr_input.len(), active_ref_rows * nat);
-        assert_eq!(hlr_output.len(), active_ref_rows * nat);
-        let max_hlr_diff = dense_v
-            .iter()
-            .zip(hlr_v.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f64, f64::max);
-        assert!(
-            max_hlr_diff <= 1.0e-12 * scale,
-            "HLR D4 matvec differs from dense dispmat: max_diff={max_hlr_diff:e}, scale={scale:e}"
-        );
     }
 
     #[test]
@@ -3665,354 +3243,6 @@ mod tests {
         assert_eq!(dense_entries / kernel_entries, 49);
         assert_eq!(dense_entries * std::mem::size_of::<Real>(), 392_000_000);
         assert_eq!(kernel_entries * std::mem::size_of::<Real>(), 8_000_000);
-    }
-
-    fn synthetic_mixed_structure(nat: usize) -> Structure {
-        let mut elements = Vec::with_capacity(nat);
-        let mut positions = Vec::with_capacity(nat);
-        let choices = [
-            Element::Carbon,
-            Element::Nitrogen,
-            Element::Oxygen,
-            Element::Hydrogen,
-        ];
-        for i in 0..nat {
-            elements.push(choices[i % choices.len()]);
-            let t = i as Real;
-            positions.push(Point3::new(
-                1.75 * (i % 16) as Real,
-                1.60 * ((i / 16) % 16) as Real,
-                1.45 * (i / 256) as Real + 0.05 * (t * 0.37).sin(),
-            ));
-        }
-        Structure::new(elements, positions).unwrap()
-    }
-
-    #[test]
-    #[ignore]
-    fn experiment_d4_kernel_factorization_work_and_time() {
-        use std::time::Instant;
-
-        let structure = synthetic_mixed_structure(192);
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let mut cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut cache).unwrap();
-        let d4_cache = cache
-            .raw
-            .as_mut()
-            .and_then(|raw| raw.downcast_mut::<DispersionCache>())
-            .expect("typed D4 cache");
-        let model = d4.model.as_model();
-        let nat = structure.natoms;
-        let mref = model.get_max_ref();
-        let q = vec![0.0; nat];
-        let mut gwvec3 = Array3::zeros((mref, nat, model.ncoup()));
-        model.weight_references(&structure, &d4_cache.cn, &q, &mut gwvec3, None, None);
-        let gwvec = gwvec3.index_axis(Axis(2), 0);
-
-        let trans = Array2::zeros((3, 1));
-        let mut dense = Array4::zeros((mref, nat, mref, nat));
-        let mut kernel = Array2::zeros((nat, nat));
-        get_dispersion_matrix(
-            &structure,
-            model,
-            &d4.param,
-            &trans,
-            d4.cutoff.disp2,
-            &mut dense,
-        );
-        get_dispersion_kernel(
-            &structure,
-            model,
-            &d4.param,
-            &trans,
-            d4.cutoff.disp2,
-            &mut kernel,
-        );
-
-        let mut dense_v = Array2::zeros((mref, nat));
-        let mut kernel_v = Array2::zeros((mref, nat));
-        let mut scratch = Array2::zeros((mref, nat));
-        let element_indices = element_indices_for_model(&structure, model);
-        apply_dispmat_fortran(&dense, gwvec, 1.0, dense_v.view_mut());
-        apply_dispersion_kernel_factorized_into(
-            model,
-            &element_indices,
-            &kernel,
-            gwvec,
-            1.0,
-            scratch.view_mut(),
-            kernel_v.view_mut(),
-        );
-        let max_diff = dense_v
-            .iter()
-            .zip(kernel_v.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f64, f64::max);
-
-        let reps = 8;
-        let dense_start = Instant::now();
-        for _ in 0..reps {
-            apply_dispmat_fortran(&dense, gwvec, 1.0, dense_v.view_mut());
-        }
-        let dense_elapsed = dense_start.elapsed();
-
-        let kernel_start = Instant::now();
-        for _ in 0..reps {
-            apply_dispersion_kernel_factorized_into(
-                model,
-                &element_indices,
-                &kernel,
-                gwvec,
-                1.0,
-                scratch.view_mut(),
-                kernel_v.view_mut(),
-            );
-        }
-        let kernel_elapsed = kernel_start.elapsed();
-
-        let dense_entries = mref * nat * mref * nat;
-        let kernel_entries = nat * nat;
-        let dense_bytes = dense_entries * std::mem::size_of::<Real>();
-        let kernel_bytes = kernel_entries * std::mem::size_of::<Real>();
-        let dense_work = nat * nat * mref * mref;
-        let factored_work = model.unique_vec().len() * nat * mref * mref + nat * nat * mref;
-        eprintln!(
-            "D4_KERNEL_EXPERIMENT nat={nat} mref={mref} nspecies={} dense_entries={dense_entries} kernel_entries={kernel_entries} dense_bytes={dense_bytes} kernel_bytes={kernel_bytes} dense_work={dense_work} factored_work={factored_work} dense_ms={:.3} kernel_ms={:.3} speedup={:.3} max_diff={:.3e}",
-            model.unique_vec().len(),
-            dense_elapsed.as_secs_f64() * 1.0e3,
-            kernel_elapsed.as_secs_f64() * 1.0e3,
-            dense_elapsed.as_secs_f64() / kernel_elapsed.as_secs_f64(),
-            max_diff,
-        );
-        assert!(max_diff < 1.0e-10);
-        assert!(kernel_entries < dense_entries);
-        assert!(factored_work < dense_work);
-    }
-
-    fn real_fixture_structure(path: &str) -> Structure {
-        let text = std::fs::read_to_string(path)
-            .or_else(|_| std::fs::read_to_string(format!("../../{path}")))
-            .or_else(|_| std::fs::read_to_string(format!("../{path}")))
-            .expect("read xyz fixture");
-        let mut lines = text.lines();
-        let nat: usize = lines
-            .next()
-            .expect("xyz atom count")
-            .trim()
-            .parse()
-            .expect("xyz nat");
-        let _comment = lines.next();
-        let mut elements = Vec::with_capacity(nat);
-        let mut positions = Vec::with_capacity(nat);
-        for line in lines.take(nat) {
-            let mut fields = line.split_whitespace();
-            let sym = fields.next().expect("element symbol");
-            let x: Real = fields.next().expect("x").parse().expect("x parse");
-            let y: Real = fields.next().expect("y").parse().expect("y parse");
-            let z: Real = fields.next().expect("z").parse().expect("z parse");
-            let element = match sym {
-                "H" => Element::Hydrogen,
-                "C" => Element::Carbon,
-                "N" => Element::Nitrogen,
-                "O" => Element::Oxygen,
-                "F" => Element::Fluorine,
-                "P" => Element::Phosphorus,
-                "S" => Element::Sulfur,
-                "Cl" => Element::Chlorine,
-                "Br" => Element::Bromine,
-                "I" => Element::Iodine,
-                _ => panic!("unsupported fixture element symbol: {sym}"),
-            };
-            elements.push(element);
-            positions.push(Point3::new(x, y, z));
-        }
-        Structure::new(elements, positions).unwrap()
-    }
-
-    fn replicate_real_fixture(
-        base: &Structure,
-        nx: usize,
-        ny: usize,
-        nz: usize,
-        spacing: Real,
-    ) -> Structure {
-        let mut elements = Vec::with_capacity(base.natoms * nx * ny * nz);
-        let mut positions = Vec::with_capacity(base.natoms * nx * ny * nz);
-        for ix in 0..nx {
-            for iy in 0..ny {
-                for iz in 0..nz {
-                    let shift = [
-                        spacing * ix as Real,
-                        spacing * iy as Real,
-                        spacing * iz as Real,
-                    ];
-                    for (elem, pos) in base.elements.iter().zip(base.positions.iter()) {
-                        elements.push(*elem);
-                        positions.push(Point3::new(
-                            pos.x + shift[0],
-                            pos.y + shift[1],
-                            pos.z + shift[2],
-                        ));
-                    }
-                }
-            }
-        }
-        Structure::new(elements, positions).unwrap()
-    }
-
-    #[test]
-    #[ignore]
-    fn experiment_d4_hlr_real_fixtures() {
-        use std::time::Instant;
-
-        let water = real_fixture_structure("bench_data/water.xyz");
-        let ethanol = real_fixture_structure("bench_data/ethanol.xyz");
-        let caffeine = real_fixture_structure("bench_data/caffeine.xyz");
-        let cases = vec![
-            ("water", water),
-            ("ethanol", ethanol),
-            ("caffeine", caffeine.clone()),
-            (
-                "caffeine_2x2x2",
-                replicate_real_fixture(&caffeine, 2, 2, 2, 12.0),
-            ),
-            (
-                "caffeine_3x3x2",
-                replicate_real_fixture(&caffeine, 3, 3, 2, 12.0),
-            ),
-        ];
-
-        for (name, structure) in cases {
-            let d4 = D4Dispersion::from_gfn2(&structure);
-            let mut cache = ContainerCache::new();
-            let update_start = Instant::now();
-            d4.update_with_cache(&structure, &mut cache).unwrap();
-            let update_ms = update_start.elapsed().as_secs_f64() * 1.0e3;
-            let d4_cache = cache
-                .raw
-                .as_mut()
-                .and_then(|raw| raw.downcast_mut::<DispersionCache>())
-                .expect("typed D4 cache");
-            let model = d4.model.as_model();
-            let nat = structure.natoms;
-            let mref = model.get_max_ref();
-            let q: Vec<Real> = (0..nat)
-                .map(|i| 0.05 * ((i as Real) * 0.37).sin())
-                .collect();
-            let mut gwvec3 = Array3::zeros((mref, nat, model.ncoup()));
-            model.weight_references(&structure, &d4_cache.cn, &q, &mut gwvec3, None, None);
-            let gwvec = gwvec3.index_axis(Axis(2), 0);
-            let kernel = d4_cache.disp_kernel.as_ref().expect("standard D4 kernel");
-            let element_indices = element_indices_for_model(&structure, model);
-
-            let options = HlrOptions {
-                leaf_size: 64,
-                eta: 1.5,
-                max_rank: 32,
-                rel_tol: 1.0e-12,
-                abs_tol: 1.0e-14,
-                min_compress_entries: 512,
-                min_compression_ratio: 0.90,
-            };
-            let coords = structure_coords(&structure);
-            let dense_values: Vec<Real> = kernel.iter().copied().collect();
-            let build_start = Instant::now();
-            let hlr = HlrMatrix::from_dense(&coords, &dense_values, options);
-            let build_ms = build_start.elapsed().as_secs_f64() * 1.0e3;
-            let stats = hlr.stats().clone();
-
-            let mut exact_v = Array2::zeros((mref, nat));
-            let mut hlr_v = Array2::zeros((mref, nat));
-            let mut exact_scratch = Array2::zeros((mref, nat));
-            let mut hlr_scratch = Array2::zeros((mref, nat));
-            let mut workspace = HlrWorkspace::new();
-            let mut hlr_input = vec![0.0; mref * nat];
-            let mut hlr_output = vec![0.0; mref * nat];
-
-            apply_dispersion_kernel_factorized_into(
-                model,
-                &element_indices,
-                kernel,
-                gwvec,
-                1.0,
-                exact_scratch.view_mut(),
-                exact_v.view_mut(),
-            );
-            apply_dispersion_kernel_hlr_factorized_into(
-                model,
-                &element_indices,
-                &hlr,
-                &mut workspace,
-                &mut hlr_input,
-                &mut hlr_output,
-                gwvec,
-                1.0,
-                hlr_scratch.view_mut(),
-                hlr_v.view_mut(),
-            );
-            let max_diff = exact_v
-                .iter()
-                .zip(hlr_v.iter())
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0_f64, f64::max);
-
-            let reps = if nat <= 32 {
-                1000
-            } else if nat <= 256 {
-                100
-            } else {
-                20
-            };
-            let exact_start = Instant::now();
-            for _ in 0..reps {
-                apply_dispersion_kernel_factorized_into(
-                    model,
-                    &element_indices,
-                    kernel,
-                    gwvec,
-                    1.0,
-                    exact_scratch.view_mut(),
-                    exact_v.view_mut(),
-                );
-            }
-            let exact_ms = exact_start.elapsed().as_secs_f64() * 1.0e3;
-
-            let hlr_start = Instant::now();
-            for _ in 0..reps {
-                apply_dispersion_kernel_hlr_factorized_into(
-                    model,
-                    &element_indices,
-                    &hlr,
-                    &mut workspace,
-                    &mut hlr_input,
-                    &mut hlr_output,
-                    gwvec,
-                    1.0,
-                    hlr_scratch.view_mut(),
-                    hlr_v.view_mut(),
-                );
-            }
-            let hlr_ms = hlr_start.elapsed().as_secs_f64() * 1.0e3;
-            let dense_entries = nat * nat;
-
-            eprintln!(
-                "REAL_D4_HLR name={name} nat={nat} mref={mref} reps={reps} update_ms={update_ms:.3} hlr_build_ms={build_ms:.3} dense_entries={dense_entries} hlr_stored={} dense_blocks={} low_rank_blocks={} max_rank={} residual={:.3e} exact_apply_ms={:.3} hlr_apply_ms={:.3} speedup={:.3} max_diff={:.3e}",
-                hlr.storage_entries(),
-                stats.dense_blocks,
-                stats.low_rank_blocks,
-                stats.max_rank,
-                stats.max_certified_residual,
-                exact_ms,
-                hlr_ms,
-                exact_ms / hlr_ms,
-                max_diff,
-            );
-            assert!(
-                max_diff <= 1.0e-9,
-                "D4 HLR parity failed for {name}: {max_diff:e}"
-            );
-        }
     }
 
     #[test]
