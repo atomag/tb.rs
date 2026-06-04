@@ -7,8 +7,8 @@ use crate::scf::runtime::ScfGeometryCache;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
 use crate::scf::spin::{apply_spin_occupation_to_wavefunction, SpinOccupation};
 use crate::wavefunction::{
-    eeq_guess_shell_charges, load_restart_data, sad_guess_atomic_charges, shell_partition,
-    RestartData, Wavefunction,
+    eeq_guess_shell_charges, load_wavefunction, sad_guess_atomic_charges, shell_partition,
+    Wavefunction,
 };
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
@@ -219,13 +219,13 @@ pub(crate) fn initial_guess_restart(
     spin: SpinOccupation,
     target_electrons: usize,
 ) -> Result<Wavefunction> {
-    let restart_data = load_restart_data(path)?;
-    validate_restart_compatibility(&restart_data, basis, structure, spin, target_electrons)?;
-    restart_data.to_wavefunction(basis, structure)
+    let wfn = load_wavefunction(path, basis, structure)?;
+    validate_wavefunction_restart_compatibility(&wfn, basis, structure, spin, target_electrons)?;
+    Ok(wfn)
 }
 
-pub(crate) fn validate_restart_compatibility(
-    restart_data: &RestartData,
+fn validate_wavefunction_restart_compatibility(
+    wfn: &Wavefunction,
     basis: &BasisSet,
     structure: &Structure,
     spin: SpinOccupation,
@@ -234,14 +234,13 @@ pub(crate) fn validate_restart_compatibility(
     let nat = structure.natoms;
     let nsh = basis.nsh();
     let nao = basis.nao();
-    let logical_nspin = restart_data.density.len();
+    let logical_nspin = wfn.density.len();
     let raw_spin_channels = logical_nspin.max(2);
 
     if logical_nspin == 0 {
-        return Err(Error::InvalidInput(format!(
-            "Restart file is missing logical spin channels: density={}",
-            restart_data.density.len()
-        )));
+        return Err(Error::InvalidInput(
+            "Restart file is missing logical spin channels: density=0".to_string(),
+        ));
     }
 
     if logical_nspin != spin.nspin {
@@ -251,14 +250,14 @@ pub(crate) fn validate_restart_compatibility(
         )));
     }
 
-    if restart_data.nel.len() != 2 {
+    if wfn.nel.len() != 2 {
         return Err(Error::InvalidInput(format!(
             "Restart electron payload must contain raw alpha/beta counts, found {} channels",
-            restart_data.nel.len()
+            wfn.nel.len()
         )));
     }
 
-    let restart_electrons = restart_data.nel.iter().sum::<f64>();
+    let restart_electrons = wfn.nel.iter().sum::<f64>();
     if (restart_electrons - target_electrons as f64).abs() > 1.0e-8 {
         return Err(Error::InvalidInput(format!(
             "Restart electron count mismatch: restart has {:.8}, system requires {}",
@@ -266,7 +265,7 @@ pub(crate) fn validate_restart_compatibility(
         )));
     }
 
-    let restart_nuhf = restart_data.nel[0] - restart_data.nel[1];
+    let restart_nuhf = wfn.nel[0] - wfn.nel[1];
     if (restart_nuhf - spin.nuhf as f64).abs() > 1.0e-8 {
         return Err(Error::InvalidInput(format!(
             "Restart spin polarization mismatch: restart has {:.8}, requested setup has {}",
@@ -274,69 +273,67 @@ pub(crate) fn validate_restart_compatibility(
         )));
     }
 
-    if restart_data.n0at.len() != nat {
+    if wfn.n0at.len() != nat {
         return Err(Error::InvalidInput(format!(
             "Restart atom payload mismatch: n0at={} natoms={}",
-            restart_data.n0at.len(),
+            wfn.n0at.len(),
             nat
         )));
     }
 
-    if restart_data.n0sh.len() != nsh {
+    if wfn.n0sh.len() != nsh {
         return Err(Error::InvalidInput(format!(
             "Restart shell payload mismatch: n0sh={} nsh={}",
-            restart_data.n0sh.len(),
+            wfn.n0sh.len(),
             nsh
         )));
     }
 
-    if restart_data.coeff.len() != logical_nspin
-        || restart_data.emo.len() != logical_nspin
-        || restart_data.qat.len() != logical_nspin
-        || restart_data.qsh.len() != logical_nspin
-        || restart_data.dpat.len() != logical_nspin
-        || restart_data.qpat.len() != logical_nspin
+    if wfn.coeff.len() != logical_nspin
+        || wfn.emo.len() != logical_nspin
+        || wfn.qat.len() != logical_nspin
+        || wfn.qsh.len() != logical_nspin
+        || wfn.dpat.len() != logical_nspin
+        || wfn.qpat.len() != logical_nspin
     {
         return Err(Error::InvalidInput(
             "Restart logical channel payloads are inconsistent".to_string(),
         ));
     }
 
-    if restart_data.focc.len() != raw_spin_channels {
+    if wfn.focc.len() != raw_spin_channels {
         return Err(Error::InvalidInput(format!(
             "Restart raw occupation channel mismatch: focc={} expected {}",
-            restart_data.focc.len(),
+            wfn.focc.len(),
             raw_spin_channels
         )));
     }
 
-    for (spin, density) in restart_data.density.iter().enumerate() {
-        if density.len() != nao || density.iter().any(|row| row.len() != nao) {
+    for (spin, density) in wfn.density.iter().enumerate() {
+        if density.dim() != (nao, nao) {
             return Err(Error::InvalidInput(format!(
-                "Restart density channel {} has shape {}x{}, expected {}x{}",
+                "Restart density channel {} has shape {:?}, expected {}x{}",
                 spin,
-                density.len(),
-                density.first().map(|row| row.len()).unwrap_or(0),
+                density.dim(),
                 nao,
                 nao
             )));
         }
     }
 
-    for (spin, coeff) in restart_data.coeff.iter().enumerate() {
-        if coeff.len() != nao || coeff.iter().any(|row| row.len() != nao) {
+    for (spin, coeff) in wfn.coeff.iter().enumerate() {
+        if coeff.dim() != (nao, nao) {
             return Err(Error::InvalidInput(format!(
-                "Restart coefficient channel {} has shape {}x{}, expected {}x{}",
+                "Restart coefficient channel {} has shape {:?}, expected {}x{}",
                 spin,
-                coeff.len(),
-                coeff.first().map(|row| row.len()).unwrap_or(0),
+                coeff.dim(),
                 nao,
                 nao
             )));
         }
     }
 
-    for (spin, emo) in restart_data.emo.iter().enumerate() {
+    for (spin, emo) in wfn.emo.iter().enumerate() {
         if emo.len() != nao {
             return Err(Error::InvalidInput(format!(
                 "Restart MO energy channel {} has length {}, expected {}",
@@ -347,7 +344,7 @@ pub(crate) fn validate_restart_compatibility(
         }
     }
 
-    for (spin, focc) in restart_data.focc.iter().enumerate() {
+    for (spin, focc) in wfn.focc.iter().enumerate() {
         if focc.len() != nao {
             return Err(Error::InvalidInput(format!(
                 "Restart occupation channel {} has length {}, expected {}",
@@ -358,7 +355,7 @@ pub(crate) fn validate_restart_compatibility(
         }
     }
 
-    for (spin, qat) in restart_data.qat.iter().enumerate() {
+    for (spin, qat) in wfn.qat.iter().enumerate() {
         if qat.len() != nat {
             return Err(Error::InvalidInput(format!(
                 "Restart atomic charge channel {} has length {}, expected {}",
@@ -369,7 +366,7 @@ pub(crate) fn validate_restart_compatibility(
         }
     }
 
-    for (spin, qsh) in restart_data.qsh.iter().enumerate() {
+    for (spin, qsh) in wfn.qsh.iter().enumerate() {
         if qsh.len() != nsh {
             return Err(Error::InvalidInput(format!(
                 "Restart shell charge channel {} has length {}, expected {}",
@@ -380,27 +377,23 @@ pub(crate) fn validate_restart_compatibility(
         }
     }
 
-    for (spin, dpat) in restart_data.dpat.iter().enumerate() {
-        let ncols = dpat.first().map(|row| row.len()).unwrap_or(0);
-        if dpat.len() != 3 || dpat.iter().any(|row| row.len() != nat) {
+    for (spin, dpat) in wfn.dpat.iter().enumerate() {
+        if dpat.dim() != (3, nat) {
             return Err(Error::InvalidInput(format!(
-                "Restart dipole channel {} has shape {}x{}, expected 3x{}",
+                "Restart dipole channel {} has shape {:?}, expected 3x{}",
                 spin,
-                dpat.len(),
-                ncols,
+                dpat.dim(),
                 nat
             )));
         }
     }
 
-    for (spin, qpat) in restart_data.qpat.iter().enumerate() {
-        let ncols = qpat.first().map(|row| row.len()).unwrap_or(0);
-        if qpat.len() != 6 || qpat.iter().any(|row| row.len() != nat) {
+    for (spin, qpat) in wfn.qpat.iter().enumerate() {
+        if qpat.dim() != (6, nat) {
             return Err(Error::InvalidInput(format!(
-                "Restart quadrupole channel {} has shape {}x{}, expected 6x{}",
+                "Restart quadrupole channel {} has shape {:?}, expected 6x{}",
                 spin,
-                qpat.len(),
-                ncols,
+                qpat.dim(),
                 nat
             )));
         }

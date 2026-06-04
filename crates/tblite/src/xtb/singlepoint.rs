@@ -407,6 +407,7 @@ fn run_scf(
     match scf_result {
         Ok(scf_result) => {
             *wfn = scf_result.wavefunction;
+            wfn.kt = accuracy.electronic_temperature;
             Ok(ScfResult {
                 converged: scf_result.status.is_fully_converged(),
                 iterations: scf_result.iterations,
@@ -1804,6 +1805,38 @@ mod runtime_guard_tests {
 
         assert_eq!(atomwise.energies.len(), structure.natoms);
         assert!(atomwise.energies.iter().all(|value| value.is_finite()));
+    }
+
+    #[test]
+    fn test_singlepoint_records_electronic_temperature_in_wavefunction() {
+        let bohr = 1.8897259886;
+        let structure = Structure::new(
+            vec![
+                Element::from_symbol("H").unwrap(),
+                Element::from_symbol("H").unwrap(),
+            ],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.74 * bohr, 0.0, 0.0),
+            ],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let electronic_temperature = 0.0009500425735635351;
+
+        xtb_singlepoint(
+            &structure,
+            &calc,
+            &mut wfn,
+            AccuracySettings {
+                electronic_temperature,
+                ..AccuracySettings::default()
+            },
+        )
+        .unwrap();
+
+        assert!((wfn.kt - electronic_temperature).abs() < 1.0e-15);
     }
 
     #[test]
