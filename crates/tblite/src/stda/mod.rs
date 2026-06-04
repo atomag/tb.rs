@@ -5,6 +5,7 @@
 //! through the legacy `wfn.xtb` file format.
 
 mod basis;
+mod geometry;
 mod ground;
 mod parameters;
 mod tda;
@@ -38,11 +39,7 @@ fn validate_request(structure: &Structure, request: ExcitationRequest) -> Result
             "sTDA-xTB request must ask for at least one state".to_string(),
         ));
     }
-    if structure.periodic != PeriodicBoundary::None {
-        return Err(Error::UnsupportedProperty(
-            "sTDA-xTB is implemented for molecular, non-periodic structures".to_string(),
-        ));
-    }
+    validate_periodic_cell(structure)?;
     if structure.total_charge.fract().abs() > 1.0e-8 {
         return Err(Error::InvalidInput(
             "sTDA-xTB requires an integral total charge".to_string(),
@@ -55,10 +52,28 @@ fn validate_request(structure: &Structure, request: ExcitationRequest) -> Result
     Ok(())
 }
 
+fn validate_periodic_cell(structure: &Structure) -> Result<()> {
+    if structure.periodic == PeriodicBoundary::None {
+        return Ok(());
+    }
+
+    let lattice = structure
+        .lattice
+        .as_ref()
+        .ok_or_else(|| Error::InvalidInput("sTDA-xTB PBC requires a lattice".to_string()))?;
+    if !lattice.volume.is_finite() || lattice.volume <= 0.0 {
+        return Err(Error::InvalidInput(
+            "sTDA-xTB PBC requires a finite non-singular lattice".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mctc::io::{Element, Structure};
+    use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+    use nalgebra::Matrix3;
 
     #[test]
     fn rejects_inconsistent_open_shell_request() {
@@ -96,6 +111,54 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn accepts_bulk_gamma_point_periodic_request() {
+        let structure = Structure::new(
+            vec![Element::H, Element::H],
+            vec![[0.0, 0.0, 0.0].into(), [0.0, 0.0, 1.4].into()],
+        )
+        .unwrap()
+        .with_lattice(
+            Lattice::new(Matrix3::new(20.0, 0.0, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 20.0)),
+            PeriodicBoundary::Bulk,
+        );
+
+        validate_request(
+            &structure,
+            ExcitationRequest {
+                method: ExcitationMethod::StdaXtb,
+                nstates: 1,
+                include_transition_vectors: false,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn accepts_lower_dimensional_periodic_requests() {
+        for periodic in [PeriodicBoundary::Chain, PeriodicBoundary::Slab] {
+            let structure = Structure::new(
+                vec![Element::H, Element::H],
+                vec![[0.0, 0.0, 0.0].into(), [0.0, 0.0, 1.4].into()],
+            )
+            .unwrap()
+            .with_lattice(
+                Lattice::new(Matrix3::new(20.0, 0.0, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 20.0)),
+                periodic,
+            );
+
+            validate_request(
+                &structure,
+                ExcitationRequest {
+                    method: ExcitationMethod::StdaXtb,
+                    nstates: 1,
+                    include_transition_vectors: false,
+                },
+            )
+            .unwrap();
+        }
     }
 
     #[test]

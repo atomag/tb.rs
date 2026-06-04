@@ -360,10 +360,7 @@ fn response_gamma(structure: &Structure, scale: Real, exponent: Real) -> Result<
         for j in 0..=i {
             let eta_j = etas[j];
             let x = 0.5 * (eta_i + eta_j) * scale;
-            let dx = structure.positions[i].x - structure.positions[j].x;
-            let dy = structure.positions[i].y - structure.positions[j].y;
-            let dz = structure.positions[i].z - structure.positions[j].z;
-            let r = (dx * dx + dy * dy + dz * dz).sqrt();
+            let r = super::geometry::pair_distance(structure, i, j)?;
             let value = 1.0 / (r.powf(exponent) + 1.0 / x.powf(exponent)).powf(1.0 / exponent);
             matrix[[i, j]] = value;
             matrix[[j, i]] = value;
@@ -953,6 +950,8 @@ fn active_virtual_indices(orbitals: &StdaOrbitals, virt_max_ha: Real) -> Vec<usi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+    use nalgebra::Matrix3;
     use ndarray::{array, Array2};
 
     fn orbitals(energies_ev: &[Real], occ: &[Real]) -> StdaOrbitals {
@@ -966,6 +965,14 @@ mod tests {
         }
     }
 
+    fn hydrogen_pair(distance: Real) -> Structure {
+        Structure::new(
+            vec![Element::H, Element::H],
+            vec![[0.0, 0.0, 0.0].into(), [distance, 0.0, 0.0].into()],
+        )
+        .unwrap()
+    }
+
     #[test]
     fn k_shift_matches_xtb4stda_rational_damping() {
         let max_shift = k_shift_to_diagonal(0.0) * EV_PER_HARTREE;
@@ -975,6 +982,20 @@ mod tests {
         assert!((max_shift - 0.5).abs() < 1.0e-12);
         assert!((width_shift - 0.25).abs() < 1.0e-12);
         assert!((damped_shift - 0.5 / 17.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn response_gamma_uses_periodic_minimum_image_distance() {
+        let molecular = response_gamma(&hydrogen_pair(1.0), AX, BETA_J).unwrap();
+        let direct_long = response_gamma(&hydrogen_pair(9.0), AX, BETA_J).unwrap();
+        let periodic = hydrogen_pair(9.0).with_lattice(
+            Lattice::new(Matrix3::new(10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0)),
+            PeriodicBoundary::Bulk,
+        );
+        let periodic_gamma = response_gamma(&periodic, AX, BETA_J).unwrap();
+
+        assert!((periodic_gamma[[0, 1]] - molecular[[0, 1]]).abs() < 1.0e-12);
+        assert!((periodic_gamma[[0, 1]] - direct_long[[0, 1]]).abs() > 1.0e-3);
     }
 
     #[test]

@@ -1,4 +1,5 @@
-use mctc::io::{Element, Structure};
+use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+use nalgebra::Matrix3;
 use tblite::calculator::Calculator;
 use tblite::properties::{
     ExcitationMethod, ExcitationRequest, PropertyCapabilities, PropertyRequest, PropertyResult,
@@ -26,6 +27,15 @@ fn water() -> Structure {
     structure.total_charge = 0.0;
     structure.num_unpaired = 0;
     structure
+}
+
+fn periodic_water_large_cell(periodic: PeriodicBoundary) -> Structure {
+    water().with_lattice(
+        Lattice::new(Matrix3::new(
+            120.0, 0.0, 0.0, 0.0, 120.0, 0.0, 0.0, 0.0, 120.0,
+        )),
+        periodic,
+    )
 }
 
 fn ammonia() -> Structure {
@@ -199,6 +209,62 @@ fn stda_xtb_excitations_produce_sorted_closed_shell_spectrum() {
             .iter()
             .all(|transition| transition.spin.is_none()));
         previous = state.energy_ev;
+    }
+}
+
+#[test]
+fn stda_xtb_pbc_gamma_large_cell_matches_molecular_limit() {
+    let molecular = spectrum(&water(), 3);
+
+    for periodicity in [
+        PeriodicBoundary::Chain,
+        PeriodicBoundary::Slab,
+        PeriodicBoundary::Bulk,
+    ] {
+        let periodic = spectrum(&periodic_water_large_cell(periodicity), 3);
+
+        assert_eq!(periodic.method, ExcitationMethod::StdaXtb);
+        assert_eq!(periodic.states.len(), molecular.states.len());
+        for (mol, pbc) in molecular.states.iter().zip(periodic.states.iter()) {
+            let error = (mol.energy_ev - pbc.energy_ev).abs();
+            assert!(
+                error < 1.0e-5,
+                "{periodicity:?} Gamma large-cell energy {:.8} eV should match molecular {:.8} eV",
+                pbc.energy_ev,
+                mol.energy_ev
+            );
+        }
+    }
+}
+
+#[test]
+fn stda_xtb_open_shell_pbc_gamma_large_cell_matches_molecular_limit() {
+    let molecular = spectrum(&water_cation(), 3);
+
+    for periodicity in [
+        PeriodicBoundary::Chain,
+        PeriodicBoundary::Slab,
+        PeriodicBoundary::Bulk,
+    ] {
+        let periodic = water_cation().with_lattice(
+            Lattice::new(Matrix3::new(
+                120.0, 0.0, 0.0, 0.0, 120.0, 0.0, 0.0, 0.0, 120.0,
+            )),
+            periodicity,
+        );
+        let periodic = spectrum(&periodic, 3);
+
+        assert_eq!(periodic.method, ExcitationMethod::StdaXtb);
+        assert_eq!(periodic.states.len(), molecular.states.len());
+        for (mol, pbc) in molecular.states.iter().zip(periodic.states.iter()) {
+            let error = (mol.energy_ev - pbc.energy_ev).abs();
+            assert!(
+                error < 1.0e-5,
+                "{periodicity:?} open-shell Gamma large-cell energy {:.8} eV should match molecular {:.8} eV",
+                pbc.energy_ev,
+                mol.energy_ev
+            );
+        }
     }
 }
 

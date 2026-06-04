@@ -13,7 +13,7 @@
 //! using the Osamura-Yoshida recurrence relations with modified angular momentum terms.
 
 use crate::basis::r#type::Cgto;
-use crate::cutoff::lattice_translations_for_lattice;
+use crate::cutoff::lattice_translations_for_periodic_lattice;
 use crate::integral::overlap;
 use crate::integral::recurrence::{form_product, horizontal_shift, overlap_1d};
 use mctc::env::{Real, Result};
@@ -263,7 +263,7 @@ pub fn compute_kinetic(
 
     // Get periodic images if lattice is provided
     let translations = if let Some(lat) = lattice {
-        lattice_translations_for_lattice(lat, basis.cutoff())
+        lattice_translations_for_periodic_lattice(lat, structure.periodic, basis.cutoff())?
     } else {
         vec![[0.0, 0.0, 0.0]]
     };

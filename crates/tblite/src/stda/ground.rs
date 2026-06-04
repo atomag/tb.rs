@@ -1,6 +1,6 @@
 use mctc::data::covalent_radius_full;
 use mctc::env::Real;
-use mctc::io::Structure;
+use mctc::io::{Lattice, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2};
 
 use crate::error::{Error, Result};
@@ -124,7 +124,8 @@ pub(crate) fn compute_ground_state(structure: &Structure) -> Result<StdaGroundSt
         None,
         temperatures.final_xtb_kt_ev,
     )?;
-    let mut dipole = compute_dipole(&xtb.basis, structure, None)
+    let lattice = stda_lattice(structure)?;
+    let mut dipole = compute_dipole(&xtb.basis, structure, lattice)
         .map_err(|err| Error::Integral(err.to_string()))?;
     convert_to_electric_dipole(&mut dipole, &xtb.overlap, &xtb.basis, structure);
 
@@ -199,7 +200,8 @@ fn compute_open_shell_ground_state(
         Some(&vtb_final.valence_spin),
         temperatures.final_xtb_kt_ev,
     )?;
-    let mut dipole = compute_dipole(&xtb.basis, structure, None)
+    let lattice = stda_lattice(structure)?;
+    let mut dipole = compute_dipole(&xtb.basis, structure, lattice)
         .map_err(|err| Error::Integral(err.to_string()))?;
     convert_to_electric_dipole(&mut dipole, &xtb.overlap, &xtb.basis, structure);
 
@@ -219,6 +221,23 @@ struct ModelResult {
     valence_spin: Vec<Real>,
 }
 
+fn stda_lattice(structure: &Structure) -> Result<Option<&Lattice>> {
+    if structure.periodic == PeriodicBoundary::None {
+        return Ok(None);
+    }
+
+    let lattice = structure
+        .lattice
+        .as_ref()
+        .ok_or_else(|| Error::InvalidInput("sTDA-xTB PBC requires a lattice".to_string()))?;
+    if !lattice.volume.is_finite() || lattice.volume <= 0.0 {
+        return Err(Error::InvalidInput(
+            "sTDA-xTB PBC requires a finite non-singular lattice".to_string(),
+        ));
+    }
+    Ok(Some(lattice))
+}
+
 #[derive(Debug, Clone, Copy)]
 enum SpinMode {
     Closed,
@@ -236,10 +255,11 @@ fn solve_model(
     fermi_kt_ev: Real,
 ) -> Result<ModelResult> {
     let basis = StdaBasis::new(structure, params, charges, cn)?;
-    let overlap =
-        compute_overlap(&basis, structure, None).map_err(|err| Error::Integral(err.to_string()))?;
-    let kinetic =
-        compute_kinetic(&basis, structure, None).map_err(|err| Error::Integral(err.to_string()))?;
+    let lattice = stda_lattice(structure)?;
+    let overlap = compute_overlap(&basis, structure, lattice)
+        .map_err(|err| Error::Integral(err.to_string()))?;
+    let kinetic = compute_kinetic(&basis, structure, lattice)
+        .map_err(|err| Error::Integral(err.to_string()))?;
     let hamiltonian =
         build_hamiltonian(structure, params, charges, cn, &basis, &overlap, &kinetic)?;
 
@@ -423,10 +443,7 @@ fn atom_gamma_matrix(structure: &Structure, params: &StdaParams) -> Result<Array
         let gi = gammas[i];
         for j in 0..=i {
             let gj = gammas[j];
-            let dx = structure.positions[i].x - structure.positions[j].x;
-            let dy = structure.positions[i].y - structure.positions[j].y;
-            let dz = structure.positions[i].z - structure.positions[j].z;
-            let r = (dx * dx + dy * dy + dz * dz).sqrt();
+            let r = super::geometry::pair_distance(structure, i, j)?;
             let value = 0.5 * EV_PER_HARTREE / (r + 1.0 / (gi * gj).sqrt());
             matrix[[i, j]] = value;
             matrix[[j, i]] = value;
@@ -980,15 +997,17 @@ fn d3_covalent_radius(z: usize) -> Real {
 
 #[cfg(test)]
 mod tests {
-    use mctc::io::{Element, Structure};
+    use mctc::env::Real;
+    use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+    use nalgebra::Matrix3;
     use ndarray::Array1;
 
     use super::{
-        base_spin_constant_ha, compute_ground_state, open_occupations,
+        atom_gamma_matrix, base_spin_constant_ha, compute_ground_state, open_occupations,
         xtb4stda_temperature_schedule, StdaSpinState, K_B_EV_PER_K,
     };
     use crate::scf::spin::SpinOccupation;
-    use crate::stda::parameters::EV_PER_HARTREE;
+    use crate::stda::parameters::{load, ParameterKind, EV_PER_HARTREE};
 
     fn water_cation() -> Structure {
         let mut structure = Structure::new(
@@ -1019,12 +1038,35 @@ mod tests {
         structure
     }
 
+    fn hydrogen_pair(distance: Real) -> Structure {
+        Structure::new(
+            vec![Element::H, Element::H],
+            vec![[0.0, 0.0, 0.0].into(), [distance, 0.0, 0.0].into()],
+        )
+        .unwrap()
+    }
+
     #[test]
     fn xtb4stda_temperature_schedule_matches_fortran_defaults() {
         let schedule = xtb4stda_temperature_schedule();
 
         assert!((schedule.vtb_charge_kt_ev / K_B_EV_PER_K - 300.0).abs() < 1.0e-12);
         assert_eq!(schedule.final_xtb_kt_ev, 0.0);
+    }
+
+    #[test]
+    fn atom_gamma_uses_periodic_minimum_image_distance() {
+        let params = load(ParameterKind::Xtb).unwrap();
+        let molecular = atom_gamma_matrix(&hydrogen_pair(1.0), params).unwrap();
+        let direct_long = atom_gamma_matrix(&hydrogen_pair(9.0), params).unwrap();
+        let periodic = hydrogen_pair(9.0).with_lattice(
+            Lattice::new(Matrix3::new(10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0)),
+            PeriodicBoundary::Bulk,
+        );
+        let periodic_gamma = atom_gamma_matrix(&periodic, params).unwrap();
+
+        assert!((periodic_gamma[[0, 1]] - molecular[[0, 1]]).abs() < 1.0e-12);
+        assert!((periodic_gamma[[0, 1]] - direct_long[[0, 1]]).abs() > 1.0e-3);
     }
 
     #[test]
