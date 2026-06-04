@@ -43,6 +43,9 @@ pub enum Error {
     /// External library error
     External(String),
 
+    /// Requested optional property is not supported by this calculator/backend.
+    UnsupportedProperty(String),
+
     /// MCTC library error
     Mctc(mctc::Error),
 
@@ -71,6 +74,7 @@ impl fmt::Display for Error {
             Error::Parameter(msg) => write!(f, "Parameter not found: {msg}"),
             Error::Io(err) => write!(f, "I/O error: {err}"),
             Error::External(msg) => write!(f, "External library error: {msg}"),
+            Error::UnsupportedProperty(msg) => write!(f, "Unsupported property: {msg}"),
             Error::Mctc(err) => write!(f, "MCTC error: {err}"),
             Error::Message(msg) => f.write_str(msg),
         }

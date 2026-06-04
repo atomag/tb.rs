@@ -9,6 +9,7 @@
 pub mod calculator;
 pub mod context;
 pub mod error;
+pub mod properties;
 pub mod results;
 
 // xTB Hamiltonian
@@ -75,4 +76,5 @@ pub mod wignerseitz;
 pub use calculator::Calculator;
 pub use context::Context;
 pub use error::{Error, Result};
+pub use properties::{PropertyCapabilities, PropertyRequest, PropertyResult};
 pub use results::Results;

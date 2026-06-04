@@ -3,6 +3,7 @@
 //! Reference: tblite/src/tblite/xtb/calculator.f90
 
 use crate::error::Result;
+use crate::properties::{PropertyCapabilities, PropertyRequest, PropertyResult};
 use crate::results::Results;
 use crate::wavefunction::Wavefunction;
 use mctc::env::Real;
@@ -22,6 +23,20 @@ pub trait Calculator: std::any::Any {
 
     /// Compute classical energy (pre-SCF)
     fn compute_classical_energy(&self, structure: &Structure) -> Result<Real>;
+
+    /// Optional property capabilities.
+    fn capabilities(&self) -> PropertyCapabilities {
+        PropertyCapabilities::default()
+    }
+
+    /// Compute an explicitly requested optional property.
+    fn compute_property(
+        &self,
+        _structure: &Structure,
+        request: PropertyRequest,
+    ) -> Result<PropertyResult> {
+        Err(crate::Error::UnsupportedProperty(format!("{request:?}")))
+    }
 
     /// Get the method name
     fn method_name(&self) -> &str;
