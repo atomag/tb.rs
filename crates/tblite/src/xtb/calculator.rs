@@ -10,7 +10,11 @@ use crate::context::Context;
 use crate::coulomb::effective::EffectiveCoulomb;
 use crate::disp::d4::D4Dispersion;
 use crate::disp::r#type::DispersionType;
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::properties::{
+    d4_reference_atomic_polarizabilities, AtomicPolarizabilityMethod, PropertyCapabilities,
+    PropertyRequest, PropertyResult,
+};
 use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
 use crate::scf::info::PotentialInfo;
@@ -457,6 +461,38 @@ impl Calculator for XtbCalculator {
         Ok(repulsion_energy + dispersion_energy + halogen_energy + interaction_energy)
     }
 
+    fn capabilities(&self) -> PropertyCapabilities {
+        PropertyCapabilities {
+            atomic_d4_reference_polarizability: true,
+            finite_field_molecular_polarizability: false,
+            excitations: false,
+        }
+    }
+
+    fn compute_property(
+        &self,
+        structure: &Structure,
+        request: PropertyRequest,
+    ) -> Result<PropertyResult> {
+        match request {
+            PropertyRequest::AtomicPolarizabilities(AtomicPolarizabilityMethod::D4Reference) => {
+                Ok(PropertyResult::AtomicPolarizabilities(
+                    d4_reference_atomic_polarizabilities(structure, self.method_name())?,
+                ))
+            }
+            PropertyRequest::MolecularPolarizability(request) => {
+                Err(Error::UnsupportedProperty(format!(
+                    "molecular polarizability via {:?} needs SCF electric-field coupling",
+                    request.method
+                )))
+            }
+            PropertyRequest::Excitations(request) => Err(Error::UnsupportedProperty(format!(
+                "electronic excitations via {:?} need a dedicated excited-state backend",
+                request.method
+            ))),
+        }
+    }
+
     fn method_name(&self) -> &str {
         &self.method
     }
@@ -505,6 +541,10 @@ mod tests {
     use crate::calculator::CalculatorBuilder;
     use crate::container::ContainerCache;
     use crate::context::Context;
+    use crate::properties::{
+        AtomicPolarizabilityMethod, ExcitationMethod, ExcitationRequest, MolecularPolarizability,
+        PolarizabilityMethod, PolarizabilityRequest, PropertyRequest, PropertyResult,
+    };
     use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
     use nalgebra::Point3;
     use ndarray::Array2;
@@ -610,6 +650,125 @@ mod tests {
         let result = calc.single_point(&structure, None).unwrap();
 
         assert_eq!(result.iterations, 1);
+    }
+
+    #[test]
+    fn test_property_capabilities_are_explicit_and_do_not_run_scf() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.8, 0.0, 0.0),
+                Point3::new(-0.45, 1.7, 0.0),
+            ],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+
+        let capabilities = calc.capabilities();
+
+        assert!(capabilities.atomic_d4_reference_polarizability);
+        assert!(!capabilities.finite_field_molecular_polarizability);
+        assert!(!capabilities.excitations);
+    }
+
+    #[test]
+    fn test_d4_atomic_polarizabilities_are_positive_and_translation_invariant() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.8, 0.0, 0.0),
+                Point3::new(-0.45, 1.7, 0.0),
+            ],
+        )
+        .unwrap();
+        let translated = Structure::new(
+            structure.elements.clone(),
+            structure
+                .positions
+                .iter()
+                .map(|pos| Point3::new(pos.x + 4.0, pos.y - 2.0, pos.z + 1.0))
+                .collect(),
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+
+        let values = match calc
+            .compute_property(
+                &structure,
+                PropertyRequest::AtomicPolarizabilities(AtomicPolarizabilityMethod::D4Reference),
+            )
+            .unwrap()
+        {
+            PropertyResult::AtomicPolarizabilities(values) => values,
+            other => panic!("unexpected property result: {other:?}"),
+        };
+        let shifted = match calc
+            .compute_property(
+                &translated,
+                PropertyRequest::AtomicPolarizabilities(AtomicPolarizabilityMethod::D4Reference),
+            )
+            .unwrap()
+        {
+            PropertyResult::AtomicPolarizabilities(values) => values,
+            other => panic!("unexpected property result: {other:?}"),
+        };
+
+        assert_eq!(values.values_au.len(), structure.natoms);
+        assert!(values.values_au.iter().all(|value| *value > 0.0));
+        for (a, b) in values.values_au.iter().zip(shifted.values_au.iter()) {
+            assert!(
+                (a - b).abs() <= 1.0e-12,
+                "D4 reference polarizability changed under translation: {a} vs {b}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_molecular_polarizability_tensor_reports_physical_invariants() {
+        let polarizability = MolecularPolarizability::from_tensor(
+            [[2.0, 0.2, 0.0], [0.1, 3.0, 0.3], [0.0, 0.3, 4.0]],
+            1.0e-4,
+        );
+
+        assert!((polarizability.isotropic_au - 3.0).abs() <= 1.0e-15);
+        assert!((polarizability.max_asymmetry_au - 0.1).abs() <= 1.0e-15);
+        assert!(polarizability.anisotropy_au > 0.0);
+    }
+
+    #[test]
+    fn test_unimplemented_response_properties_fail_loudly() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+
+        let polarizability = calc.compute_property(
+            &structure,
+            PropertyRequest::MolecularPolarizability(PolarizabilityRequest {
+                method: PolarizabilityMethod::FiniteFieldDipole { field_au: 1.0e-4 },
+            }),
+        );
+        assert!(matches!(
+            polarizability,
+            Err(crate::Error::UnsupportedProperty(_))
+        ));
+
+        let excitations = calc.compute_property(
+            &structure,
+            PropertyRequest::Excitations(ExcitationRequest {
+                method: ExcitationMethod::StdaXtb,
+                nstates: 3,
+                include_transition_vectors: false,
+            }),
+        );
+        assert!(matches!(
+            excitations,
+            Err(crate::Error::UnsupportedProperty(_))
+        ));
     }
 
     /// Parity test: TiO2 rutile PBC from the tracked periodic parity report.
