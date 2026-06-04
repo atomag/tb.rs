@@ -32,7 +32,9 @@ pub use moment::{
 pub use occupation::{get_nbasis, get_occupation, get_reference_occupation};
 pub use r#type::Wavefunction;
 pub(crate) use r#type::OCC_TAIL_CUTOFF;
-pub use restart::{build_restart_data, load_restart_data, save_wavefunction, RestartData};
+pub use restart::{
+    build_restart_data, load_restart_data, load_wavefunction, save_wavefunction, RestartData,
+};
 pub use spin::{
     magnet_to_updown_1, magnet_to_updown_2, magnet_to_updown_3, magnet_to_updown_4,
     updown_to_magnet_1, updown_to_magnet_2, updown_to_magnet_3, updown_to_magnet_4,

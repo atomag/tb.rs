@@ -133,12 +133,13 @@ pub(crate) fn load_npy_rdp_3d_from_reader(
 
 /// Parse the npy header and return (type, shape, fortran_order).
 fn read_npy_header(r: &mut Reader) -> Result<(String, Vec<usize>, bool), NpyError> {
-    // Read 8-byte magic header
-    let magic = r.read_string(8)?;
+    // Read 8-byte magic header: 0x93, "NUMPY", major, minor.
+    let mut magic = [0u8; 8];
+    r.read_bytes(&mut magic)?;
     parse_magic(&magic)?;
 
-    let major = r.read_byte()?;
-    let minor = r.read_byte()?;
+    let major = magic[6];
+    let minor = magic[7];
 
     if major > 3 {
         return Err(NpyError::UnsupportedVersion(major, minor));
@@ -172,17 +173,14 @@ fn read_npy_header(r: &mut Reader) -> Result<(String, Vec<usize>, bool), NpyErro
     parse_descriptor(&dict)
 }
 
-fn parse_magic(magic: &str) -> Result<(), NpyError> {
-    if magic.is_empty() || magic.as_bytes()[0] != MAGIC_NUMBER {
-        return Err(NpyError::InvalidMagic(
-            MAGIC_NUMBER,
-            magic.as_bytes().first().copied().unwrap_or(0),
-        ));
+fn parse_magic(magic: &[u8; 8]) -> Result<(), NpyError> {
+    if magic[0] != MAGIC_NUMBER {
+        return Err(NpyError::InvalidMagic(MAGIC_NUMBER, magic[0]));
     }
-    if !magic.starts_with(MAGIC_STRING) {
+    if &magic[1..6] != MAGIC_STRING.as_bytes() {
         return Err(NpyError::InvalidMagicString(
             MAGIC_STRING.to_string(),
-            magic[1..6].to_string(),
+            String::from_utf8_lossy(&magic[1..6]).to_string(),
         ));
     }
     Ok(())

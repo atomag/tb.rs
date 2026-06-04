@@ -6,7 +6,6 @@ use nalgebra::Point3;
 use ndarray::{Array1, Array2};
 #[cfg(feature = "restart-json")]
 use std::fs;
-#[cfg(feature = "restart-json")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
@@ -770,9 +769,96 @@ fn test_load_restart_npz_compatible_keys() {
     assert_eq!(restart.density, vec![vec![vec![2.0]]]);
 }
 
+#[test]
+fn test_save_wavefunction_npz_restart_roundtrip() {
+    let structure = Structure::new(
+        vec![Element::from_symbol("He").unwrap()],
+        vec![[0.0, 0.0, 0.0].into()],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let nao = basis.nao();
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(structure.nelectrons(), 1);
+    wfn.kt = 0.01;
+    wfn.n0at = vec![2.0];
+    wfn.n0sh = vec![1.0; basis.nsh()];
+    wfn.density[0] = Array2::<f64>::zeros((nao, nao));
+    wfn.density[0][[0, 0]] = 2.0;
+    wfn.coeff[0] = Array2::eye(nao);
+    wfn.emo[0] = Array1::from(vec![-0.7; nao]);
+    wfn.focc[0] = Array1::from(vec![1.0; nao]);
+    wfn.focc[1] = Array1::from(vec![1.0; nao]);
+    wfn.qat[0] = Array1::from(vec![0.0]);
+    wfn.qsh[0] = Array1::from(vec![0.0; basis.nsh()]);
+    wfn.dpat[0] = Array2::zeros((3, structure.natoms));
+    wfn.qpat[0] = Array2::zeros((6, structure.natoms));
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("tblite_restart_npz_roundtrip_{}.npz", unique));
+
+    save_wavefunction(&path, &wfn, &structure).unwrap();
+    let loaded = load_restart_data(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+
+    assert!((loaded.kt - 0.01).abs() < 1.0e-12);
+    assert_eq!(loaded.nel, vec![1.0, 1.0]);
+    assert_eq!(loaded.n0at, vec![2.0]);
+    assert_eq!(loaded.n0sh, vec![1.0; basis.nsh()]);
+    assert_eq!(loaded.emo, vec![vec![-0.7; nao]]);
+    assert_eq!(loaded.focc, vec![vec![1.0; nao], vec![1.0; nao]]);
+    assert_eq!(loaded.density[0][0][0], 2.0);
+
+    let rebuilt = loaded.to_wavefunction(&basis, &structure).unwrap();
+    assert_eq!(rebuilt.nspin, 1);
+    assert_eq!(rebuilt.density[0], wfn.density[0]);
+    assert_eq!(rebuilt.coeff[0], wfn.coeff[0]);
+}
+
+#[test]
+fn test_load_wavefunction_npz_rebuilds_wavefunction_directly() {
+    let structure = Structure::new(
+        vec![Element::from_symbol("He").unwrap()],
+        vec![[0.0, 0.0, 0.0].into()],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let nao = basis.nao();
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(structure.nelectrons(), 1);
+    wfn.kt = 0.02;
+    wfn.density[0] = Array2::<f64>::zeros((nao, nao));
+    wfn.density[0][[0, 0]] = 2.0;
+    wfn.coeff[0] = Array2::eye(nao);
+    wfn.emo[0] = Array1::from(vec![-0.6; nao]);
+    wfn.focc[0] = Array1::from(vec![1.0; nao]);
+    wfn.focc[1] = Array1::from(vec![1.0; nao]);
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("tblite_restart_npz_direct_{}.npz", unique));
+
+    save_wavefunction(&path, &wfn, &structure).unwrap();
+    let loaded = load_wavefunction(&path, &basis, &structure).unwrap();
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(loaded.nspin, 1);
+    assert!((loaded.kt - 0.02).abs() < 1.0e-12);
+    assert_eq!(loaded.density[0], wfn.density[0]);
+    assert_eq!(loaded.coeff[0], wfn.coeff[0]);
+    assert_eq!(loaded.emo[0], wfn.emo[0]);
+}
+
 #[cfg(feature = "restart-json")]
 #[test]
-fn test_save_wavefunction_npz_json_keyset() {
+fn test_save_wavefunction_npz_keyset() {
+    use crate::io::numpy::{load_npz_rdp, load_npz_rdp_2d, load_npz_rdp_3d};
+
     let structure = Structure::new(
         vec![Element::from_symbol("He").unwrap()],
         vec![[0.0, 0.0, 0.0].into()],
@@ -793,22 +879,22 @@ fn test_save_wavefunction_npz_json_keyset() {
     let path = std::env::temp_dir().join(format!("tblite_restart_npz_keys_{}.npz", unique));
 
     save_wavefunction(&path, &wfn, &structure).unwrap();
-    let payload = fs::read_to_string(&path).unwrap();
+    assert_eq!(load_npz_rdp(&path, "tblite0_kt").unwrap(), vec![0.0]);
+    assert_eq!(load_npz_rdp(&path, "tblite0_nel").unwrap(), vec![1.0, 1.0]);
+    assert_eq!(load_npz_rdp(&path, "tblite0_n0at").unwrap().len(), 1);
+    assert_eq!(
+        load_npz_rdp(&path, "tblite0_n0sh").unwrap().len(),
+        basis.nsh()
+    );
+    assert!(load_npz_rdp_3d(&path, "tblite0_density").is_ok());
+    assert!(load_npz_rdp_3d(&path, "tblite0_coeff").is_ok());
+    assert!(load_npz_rdp_2d(&path, "tblite0_emo").is_ok());
+    assert!(load_npz_rdp_2d(&path, "tblite0_focc").is_ok());
+    assert!(load_npz_rdp_2d(&path, "tblite0_qat").is_ok());
+    assert!(load_npz_rdp_2d(&path, "tblite0_qsh").is_ok());
+    assert!(load_npz_rdp_3d(&path, "tblite0_dpat").is_ok());
+    assert!(load_npz_rdp_3d(&path, "tblite0_qpat").is_ok());
     let _ = fs::remove_file(&path);
-    let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
-
-    assert!(value.get("tblite0_kt").is_some());
-    assert!(value.get("tblite0_nel").is_some());
-    assert!(value.get("tblite0_n0at").is_some());
-    assert!(value.get("tblite0_n0sh").is_some());
-    assert!(value.get("tblite0_density").is_some());
-    assert!(value.get("tblite0_coeff").is_some());
-    assert!(value.get("tblite0_emo").is_some());
-    assert!(value.get("tblite0_focc").is_some());
-    assert!(value.get("tblite0_qat").is_some());
-    assert!(value.get("tblite0_qsh").is_some());
-    assert!(value.get("tblite0_dpat").is_some());
-    assert!(value.get("tblite0_qpat").is_some());
 }
 
 #[test]
