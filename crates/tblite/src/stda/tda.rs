@@ -24,6 +24,7 @@ const SOMO_SHIFT_WIDTH_EV: Real = 0.50;
 const K_SHIFT_STEEP: i32 = 4;
 const SPECTRAL_RANGE_EV: Real = 20.0;
 const MAX_TRANSITIONS: usize = 4096;
+const FULL_SOLVE_MAX_TRANSITIONS: usize = 256;
 
 #[derive(Debug, Clone, Copy)]
 struct Transition {
@@ -183,9 +184,7 @@ fn compute_closed_spectrum(
         &mut gamma_j_cache,
         &mut gamma_k_cache,
     );
-    let root_window = tda_root_window(request.nstates, matrix.nrows());
-    let (values, vectors) = symmetric_eigenpairs_upper_partial(&matrix, root_window)
-        .map_err(|err| Error::Linalg(format!("sTDA TDA diagonalization failed: {err}")))?;
+    let (values, vectors) = solve_tda_roots(&matrix, request.nstates, "sTDA TDA")?;
 
     let states = closed_states_from_eigenpairs(
         request,
@@ -264,11 +263,7 @@ fn compute_open_spectrum(
         &mut beta_j_cache,
         &mut beta_k_cache,
     );
-    let root_window = tda_root_window(request.nstates, matrix.nrows());
-    let (values, vectors) =
-        symmetric_eigenpairs_upper_partial(&matrix, root_window).map_err(|err| {
-            Error::Linalg(format!("sTDA open-shell TDA diagonalization failed: {err}"))
-        })?;
+    let (values, vectors) = solve_tda_roots(&matrix, request.nstates, "sTDA open-shell TDA")?;
     let states = open_states_from_eigenpairs(
         request,
         &candidates,
@@ -468,14 +463,35 @@ fn keep_lowest_transitions(transitions: &mut Vec<Transition>, nstates: usize) ->
     Ok(())
 }
 
-fn tda_root_window(nstates: usize, ntransitions: usize) -> usize {
+fn solve_tda_roots(
+    matrix: &Array2<Real>,
+    nstates: usize,
+    context: &str,
+) -> Result<(Array1<Real>, Array2<Real>)> {
+    let ntransitions = matrix.nrows();
     if nstates == 0 || ntransitions == 0 {
-        return 0;
+        return Ok((Array1::zeros(0), Array2::zeros((0, 0))));
     }
-    nstates
-        .saturating_mul(2)
-        .max(nstates.saturating_add(4))
-        .min(ntransitions)
+    if ntransitions <= FULL_SOLVE_MAX_TRANSITIONS {
+        return eigenvalues_eigenvectors(matrix)
+            .map_err(|err| Error::Linalg(format!("{context} diagonalization failed: {err}")));
+    }
+    let mut window = nstates.min(ntransitions);
+    loop {
+        let (values, vectors) = symmetric_eigenpairs_upper_partial(matrix, window)
+            .map_err(|err| Error::Linalg(format!("{context} diagonalization failed: {err}")))?;
+        if values.iter().filter(|value| **value > 1.0e-8).count() >= nstates
+            || window == ntransitions
+        {
+            return Ok((values, vectors));
+        }
+
+        let next = window.saturating_add(nstates.max(4)).min(ntransitions);
+        if next == window {
+            return Ok((values, vectors));
+        }
+        window = next;
+    }
 }
 
 fn append_open_transitions(
@@ -1137,10 +1153,24 @@ mod tests {
     }
 
     #[test]
-    fn root_window_limits_large_dense_solves() {
-        assert_eq!(tda_root_window(8, 128), 16);
-        assert_eq!(tda_root_window(1, 128), 5);
-        assert_eq!(tda_root_window(8, 12), 12);
-        assert_eq!(tda_root_window(0, 128), 0);
+    fn tda_root_solver_uses_full_route_for_moderate_matrices_and_expands_large_partial_solve() {
+        let positive = array![
+            [1.0 / EV_PER_HARTREE, 0.0, 0.0],
+            [0.0, 2.0 / EV_PER_HARTREE, 0.0],
+            [0.0, 0.0, 3.0 / EV_PER_HARTREE],
+        ];
+        let (values, _) = solve_tda_roots(&positive, 2, "test").unwrap();
+        assert_eq!(values.len(), 3);
+
+        let n = FULL_SOLVE_MAX_TRANSITIONS + 2;
+        let mut with_negative = Array2::zeros((n, n));
+        with_negative[[0, 0]] = -1.0 / EV_PER_HARTREE;
+        for i in 1..n {
+            with_negative[[i, i]] = i as Real / EV_PER_HARTREE;
+        }
+        let (values, _) = solve_tda_roots(&with_negative, 2, "test").unwrap();
+        assert!(values.len() > 2);
+        assert!(values.len() < n);
+        assert!(values.iter().filter(|value| **value > 1.0e-8).count() >= 2);
     }
 }

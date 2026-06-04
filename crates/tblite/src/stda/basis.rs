@@ -3,6 +3,7 @@ use mctc::io::Structure;
 
 use crate::basis::r#type::Cgto;
 use crate::basis::slater::slater_to_gaussian;
+use crate::cutoff::lattice_translations_for_periodic_lattice;
 use crate::error::{Error, Result};
 use crate::integral::{dipole, kinetic, overlap};
 
@@ -51,6 +52,7 @@ impl StdaBasis {
         let mut ao_atom = Vec::new();
         let mut ao_shell = Vec::new();
         let mut nao = 0;
+        let keep_diffuse = !periodic_images_present(structure)?;
 
         for iat in 0..structure.natoms {
             ish_at[iat] = shells.len();
@@ -73,6 +75,9 @@ impl StdaBasis {
                     &valence_p,
                 )?;
                 for shell in created {
+                    if shell.shell_type == ShellType::Diffuse && !keep_diffuse {
+                        continue;
+                    }
                     if shell.shell_type == ShellType::Valence {
                         if shell.angular == 0 {
                             valence_s = Some(shell.cgto.clone());
@@ -118,6 +123,18 @@ impl StdaBasis {
     pub(crate) fn nao(&self) -> usize {
         self.nao
     }
+}
+
+fn periodic_images_present(structure: &Structure) -> Result<bool> {
+    let Some(lattice) = structure.lattice.as_ref() else {
+        return Ok(false);
+    };
+    let translations =
+        lattice_translations_for_periodic_lattice(lattice, structure.periodic, CUTOFF)?;
+    Ok(translations.iter().any(|translation| {
+        let r2 = translation.iter().map(|value| value * value).sum::<Real>();
+        r2 > 1.0e-16 && r2.sqrt() <= CUTOFF
+    }))
 }
 
 fn build_shells_for_param(

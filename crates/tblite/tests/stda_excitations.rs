@@ -38,6 +38,20 @@ fn periodic_water_large_cell(periodic: PeriodicBoundary) -> Structure {
     )
 }
 
+fn silicon_diamond_primitive() -> Structure {
+    const BOHR_PER_ANGSTROM: f64 = 1.889_726_124_620_440_4;
+    let a = 2.715 * BOHR_PER_ANGSTROM;
+    Structure::new(
+        vec![Element::Silicon, Element::Silicon],
+        vec![[0.0, 0.0, 0.0].into(), [0.5 * a, 0.5 * a, 0.5 * a].into()],
+    )
+    .unwrap()
+    .with_lattice(
+        Lattice::new(Matrix3::new(0.0, a, a, a, 0.0, a, a, a, 0.0)),
+        PeriodicBoundary::Bulk,
+    )
+}
+
 fn ammonia() -> Structure {
     Structure::new(
         vec![Element::N, Element::H, Element::H, Element::H],
@@ -266,6 +280,15 @@ fn stda_xtb_open_shell_pbc_gamma_large_cell_matches_molecular_limit() {
             );
         }
     }
+}
+
+#[test]
+fn stda_xtb_si_gamma_point_returns_positive_state() {
+    let spectrum = spectrum(&silicon_diamond_primitive(), 1);
+
+    assert_eq!(spectrum.states.len(), 1);
+    assert!(spectrum.states[0].energy_ev.is_finite());
+    assert!(spectrum.states[0].energy_ev > 0.0);
 }
 
 #[test]
