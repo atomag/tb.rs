@@ -9,7 +9,9 @@ use ndarray::Array2;
 
 use crate::calculator::Calculator;
 use crate::error::{Error, Result};
-use crate::optimize::lbfgs::{minimize, LbfgsEvaluation, LbfgsSettings, StepController};
+use crate::optimize::lbfgs::{
+    minimize, LbfgsEvaluation, LbfgsSettings, LbfgsTraceEntry, LineSearchMode, StepController,
+};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::singlepoint::{
     xtb_singlepoint, xtb_singlepoint_with_runtime, AccuracySettings, SinglepointResult,
@@ -22,15 +24,25 @@ pub struct OptimizationSettings {
     pub max_cycles: usize,
     pub optimize_cell: bool,
     pub history_size: usize,
+    pub line_search: LineSearchMode,
+    pub lbfgs_alpha: Real,
+    pub lbfgs_adaptive_scaling: bool,
+    pub damping: Real,
     pub max_line_search_steps: usize,
     pub min_step: Real,
     pub armijo: Real,
+    pub wolfe_c1: Real,
+    pub wolfe_c2: Real,
+    pub wolfe_step_max: Real,
     pub max_atom_step: Real,
     pub max_cell_step_fraction: Real,
+    pub cell_mask: Option<[bool; 6]>,
+    pub cell_factor: Option<Real>,
     pub force_rms_tolerance: Real,
     pub force_max_tolerance: Real,
     pub cell_rms_tolerance: Real,
     pub cell_max_tolerance: Real,
+    pub fixed_atoms: Vec<bool>,
     pub accuracy: AccuracySettings,
 }
 
@@ -42,15 +54,25 @@ impl Default for OptimizationSettings {
             max_cycles: 250,
             optimize_cell: true,
             history_size: 10,
+            line_search: LineSearchMode::Armijo,
+            lbfgs_alpha: 1.0,
+            lbfgs_adaptive_scaling: true,
+            damping: 1.0,
             max_line_search_steps: 20,
             min_step: 1.0e-8,
             armijo: 1.0e-4,
+            wolfe_c1: 0.23,
+            wolfe_c2: 0.46,
+            wolfe_step_max: 50.0,
             max_atom_step: 0.2,
             max_cell_step_fraction: 0.05,
+            cell_mask: None,
+            cell_factor: None,
             force_rms_tolerance: 1.0e-4,
             force_max_tolerance: 2.0e-4,
             cell_rms_tolerance: 1.0e-4,
             cell_max_tolerance: 2.0e-4,
+            fixed_atoms: Vec::new(),
             accuracy,
         }
     }
@@ -72,6 +94,8 @@ pub struct OptimizationResult {
     pub final_singlepoint: SinglepointResult,
     pub converged: bool,
     pub cycles: usize,
+    pub evaluations: usize,
+    pub trace: Vec<LbfgsTraceEntry>,
     pub final_gradient_norm: Real,
     pub final_cell_gradient_norm: Real,
     pub metrics: OptimizationMetrics,
@@ -95,58 +119,161 @@ struct OptimizationWorkspace {
 #[derive(Debug, Clone)]
 enum CoordinateMode {
     Cartesian,
-    Reduced {
-        active_columns: Vec<usize>,
+    UnitCell {
+        active_entries: Vec<(usize, usize)>,
         base_lattice: Matrix3<Real>,
+        cell_factor: Real,
     },
 }
 
 #[derive(Debug, Clone)]
 struct CoordinateMapper {
     mode: CoordinateMode,
-    natoms: usize,
+    fixed_atoms: Vec<bool>,
+    active_atoms: Vec<usize>,
 }
 
 impl CoordinateMapper {
-    fn new(structure: &Structure, optimize_cell: bool) -> Result<Self> {
+    fn new(
+        structure: &Structure,
+        optimize_cell: bool,
+        fixed_atoms: &[bool],
+        cell_mask: Option<[bool; 6]>,
+        cell_factor: Option<Real>,
+    ) -> Result<Self> {
+        if !fixed_atoms.is_empty() && fixed_atoms.len() != structure.natoms {
+            return Err(Error::InvalidInput(format!(
+                "fixed_atoms length mismatch: got {}, expected {}",
+                fixed_atoms.len(),
+                structure.natoms
+            )));
+        }
+        let fixed_atoms = if fixed_atoms.is_empty() {
+            vec![false; structure.natoms]
+        } else {
+            fixed_atoms.to_vec()
+        };
+        let active_atoms = fixed_atoms
+            .iter()
+            .enumerate()
+            .filter_map(|(iat, fixed)| (!fixed).then_some(iat))
+            .collect::<Vec<_>>();
         let mode = match structure.periodic {
             PeriodicBoundary::None => CoordinateMode::Cartesian,
             periodic => {
-                let lattice = structure.lattice.as_ref().ok_or_else(|| {
-                    Error::InvalidInput("periodic structure has no lattice".to_string())
-                })?;
-                CoordinateMode::Reduced {
-                    active_columns: if optimize_cell {
-                        active_columns(periodic)
+                if optimize_cell {
+                    let lattice = structure.lattice.as_ref().ok_or_else(|| {
+                        Error::InvalidInput("periodic structure has no lattice".to_string())
+                    })?;
+                    let mask = cell_mask.unwrap_or_else(|| default_cell_mask(periodic));
+                    let active_entries = active_deformation_entries(mask);
+                    if active_entries.is_empty() {
+                        CoordinateMode::Cartesian
                     } else {
-                        Vec::new()
-                    },
-                    base_lattice: lattice.vectors,
+                        let cell_factor = cell_factor.unwrap_or(structure.natoms.max(1) as Real);
+                        if !cell_factor.is_finite() || cell_factor <= 0.0 {
+                            return Err(Error::InvalidInput(
+                                "cell_factor must be positive".to_string(),
+                            ));
+                        }
+                        CoordinateMode::UnitCell {
+                            active_entries,
+                            base_lattice: lattice.vectors,
+                            cell_factor,
+                        }
+                    }
+                } else {
+                    CoordinateMode::Cartesian
                 }
             }
         };
         Ok(Self {
             mode,
-            natoms: structure.natoms,
+            fixed_atoms,
+            active_atoms,
         })
+    }
+
+    fn deformation_gradient(
+        &self,
+        structure: &Structure,
+        base_lattice: Matrix3<Real>,
+    ) -> Result<Matrix3<Real>> {
+        let lattice = structure
+            .lattice
+            .as_ref()
+            .ok_or_else(|| Error::InvalidInput("periodic structure has no lattice".to_string()))?;
+        let inverse = base_lattice
+            .try_inverse()
+            .ok_or_else(|| Error::InvalidInput("periodic base lattice is singular".to_string()))?;
+        Ok(lattice.vectors * inverse)
+    }
+
+    fn deformation_from_state(
+        &self,
+        x: &[Real],
+        active_entries: &[(usize, usize)],
+        cell_factor: Real,
+    ) -> Matrix3<Real> {
+        let mut deformation = Matrix3::identity();
+        let mut offset = 3 * self.active_atoms.len();
+        for &(row, column) in active_entries {
+            deformation[(row, column)] = x[offset] / cell_factor;
+            offset += 1;
+        }
+        deformation
+    }
+
+    fn deformation_step_from_direction(
+        &self,
+        direction: &[Real],
+        active_entries: &[(usize, usize)],
+        cell_factor: Real,
+    ) -> Matrix3<Real> {
+        let mut step = Matrix3::zeros();
+        let mut offset = 3 * self.active_atoms.len();
+        for &(row, column) in active_entries {
+            step[(row, column)] = direction[offset] / cell_factor;
+            offset += 1;
+        }
+        step
+    }
+
+    fn validate_lattice(lattice: Matrix3<Real>) -> Result<Matrix3<Real>> {
+        let det = lattice.determinant();
+        if !det.is_finite() || det.abs() < 1.0e-10 {
+            return Err(Error::InvalidInput(
+                "trial periodic lattice is singular".to_string(),
+            ));
+        }
+        for column in 0..3 {
+            let norm = lattice.column(column).norm();
+            if !norm.is_finite() || norm < 1.0e-6 {
+                return Err(Error::InvalidInput(format!(
+                    "trial lattice column {} is degenerate",
+                    column
+                )));
+            }
+        }
+        Ok(lattice)
     }
 
     #[cfg(test)]
     fn has_cell_dofs(&self) -> bool {
         matches!(
             self.mode,
-            CoordinateMode::Reduced {
-                ref active_columns,
+            CoordinateMode::UnitCell {
+                ref active_entries,
                 ..
-            } if !active_columns.is_empty()
+            } if !active_entries.is_empty()
         )
     }
 
     fn dimension(&self) -> usize {
         match &self.mode {
-            CoordinateMode::Cartesian => 3 * self.natoms,
-            CoordinateMode::Reduced { active_columns, .. } => {
-                3 * self.natoms + 3 * active_columns.len()
+            CoordinateMode::Cartesian => 3 * self.active_atoms.len(),
+            CoordinateMode::UnitCell { active_entries, .. } => {
+                3 * self.active_atoms.len() + active_entries.len()
             }
         }
     }
@@ -156,26 +283,27 @@ impl CoordinateMapper {
             CoordinateMode::Cartesian => Ok(structure
                 .positions
                 .iter()
-                .flat_map(|position| [position.x, position.y, position.z])
+                .enumerate()
+                .filter(|(iat, _)| !self.fixed_atoms[*iat])
+                .flat_map(|(_, position)| [position.x, position.y, position.z])
                 .collect()),
-            CoordinateMode::Reduced { active_columns, .. } => {
-                let lattice = structure.lattice.as_ref().ok_or_else(|| {
-                    Error::InvalidInput("periodic structure has no lattice".to_string())
-                })?;
-                let inverse = lattice.vectors.try_inverse().ok_or_else(|| {
-                    Error::InvalidInput("periodic lattice is singular".to_string())
+            CoordinateMode::UnitCell {
+                active_entries,
+                base_lattice,
+                cell_factor,
+            } => {
+                let deformation = self.deformation_gradient(structure, *base_lattice)?;
+                let inverse_deformation = deformation.try_inverse().ok_or_else(|| {
+                    Error::InvalidInput("periodic deformation gradient is singular".to_string())
                 })?;
                 let mut encoded = Vec::with_capacity(self.dimension());
-                for position in &structure.positions {
-                    let reduced = inverse * position.coords;
-                    encoded.extend([reduced[0], reduced[1], reduced[2]]);
+                for &iat in &self.active_atoms {
+                    let position = &structure.positions[iat];
+                    let undeformed = inverse_deformation * position.coords;
+                    encoded.extend([undeformed[0], undeformed[1], undeformed[2]]);
                 }
-                for &column in active_columns {
-                    encoded.extend([
-                        lattice.vectors[(0, column)],
-                        lattice.vectors[(1, column)],
-                        lattice.vectors[(2, column)],
-                    ]);
+                for &(row, column) in active_entries {
+                    encoded.push(deformation[(row, column)] * *cell_factor);
                 }
                 Ok(encoded)
             }
@@ -193,24 +321,28 @@ impl CoordinateMapper {
 
         match &self.mode {
             CoordinateMode::Cartesian => {
-                for (iat, position) in structure.positions.iter_mut().enumerate() {
-                    let offset = 3 * iat;
+                for (active_index, &iat) in self.active_atoms.iter().enumerate() {
+                    let offset = 3 * active_index;
+                    let position = &mut structure.positions[iat];
                     position.x = x[offset];
                     position.y = x[offset + 1];
                     position.z = x[offset + 2];
                 }
             }
-            CoordinateMode::Reduced {
-                active_columns,
+            CoordinateMode::UnitCell {
+                active_entries,
                 base_lattice,
+                cell_factor,
             } => {
-                let lattice = self.lattice_from_state(x, active_columns, *base_lattice)?;
+                let deformation = self.deformation_from_state(x, active_entries, *cell_factor);
+                let lattice = Self::validate_lattice(deformation * *base_lattice)?;
                 structure.lattice = Some(Lattice::new(lattice));
                 let mut offset = 0usize;
-                for position in &mut structure.positions {
-                    let reduced = Vector3::new(x[offset], x[offset + 1], x[offset + 2]);
-                    let cartesian = lattice * reduced;
-                    *position = Point3::new(cartesian[0], cartesian[1], cartesian[2]);
+                for &iat in &self.active_atoms {
+                    let undeformed = Vector3::new(x[offset], x[offset + 1], x[offset + 2]);
+                    let cartesian = deformation * undeformed;
+                    structure.positions[iat] =
+                        Point3::new(cartesian[0], cartesian[1], cartesian[2]);
                     offset += 3;
                 }
             }
@@ -225,24 +357,33 @@ impl CoordinateMapper {
         stress: Option<&Array2<Real>>,
     ) -> Result<Vec<Real>> {
         match &self.mode {
-            CoordinateMode::Cartesian => Ok(gradient.iter().copied().collect()),
-            CoordinateMode::Reduced { active_columns, .. } => {
-                let lattice = structure.lattice.as_ref().ok_or_else(|| {
-                    Error::InvalidInput("periodic structure has no lattice".to_string())
-                })?;
+            CoordinateMode::Cartesian => Ok(self
+                .active_atoms
+                .iter()
+                .flat_map(|&iat| [gradient[[iat, 0]], gradient[[iat, 1]], gradient[[iat, 2]]])
+                .collect()),
+            CoordinateMode::UnitCell {
+                active_entries,
+                base_lattice,
+                cell_factor,
+            } => {
+                let deformation = self.deformation_gradient(structure, *base_lattice)?;
                 let mut packed = Vec::with_capacity(self.dimension());
-                let a_t = lattice.vectors.transpose();
-                for iat in 0..self.natoms {
+                let deformation_t = deformation.transpose();
+                for &iat in &self.active_atoms {
                     let cart =
                         Vector3::new(gradient[[iat, 0]], gradient[[iat, 1]], gradient[[iat, 2]]);
-                    let reduced = a_t * cart;
-                    packed.extend([reduced[0], reduced[1], reduced[2]]);
+                    let undeformed = deformation_t * cart;
+                    packed.extend([undeformed[0], undeformed[1], undeformed[2]]);
                 }
 
                 let stress = stress.ok_or_else(|| {
                     Error::InvalidInput(
                         "periodic cell optimization requires stress information".to_string(),
                     )
+                })?;
+                let lattice = structure.lattice.as_ref().ok_or_else(|| {
+                    Error::InvalidInput("periodic structure has no lattice".to_string())
                 })?;
                 let inverse_t = lattice
                     .vectors
@@ -251,12 +392,9 @@ impl CoordinateMapper {
                     .transpose();
                 let sigma = ndarray_to_matrix(stress)?;
                 let lattice_gradient = sigma * inverse_t;
-                for &column in active_columns {
-                    packed.extend([
-                        lattice_gradient[(0, column)],
-                        lattice_gradient[(1, column)],
-                        lattice_gradient[(2, column)],
-                    ]);
+                let deformation_gradient = lattice_gradient * base_lattice.transpose();
+                for &(row, column) in active_entries {
+                    packed.push(deformation_gradient[(row, column)] / *cell_factor);
                 }
                 Ok(packed)
             }
@@ -269,14 +407,19 @@ impl CoordinateMapper {
         gradient: &Array2<Real>,
         stress: Option<&Array2<Real>>,
     ) -> Result<(OptimizationMetrics, Real, Real)> {
-        let force_sum_sq = gradient.iter().map(|value| value * value).sum::<Real>();
-        let force_rms = if self.natoms > 0 {
-            (force_sum_sq / (3 * self.natoms) as Real).sqrt()
+        let force_sum_sq = self
+            .active_atoms
+            .iter()
+            .flat_map(|&iat| [gradient[[iat, 0]], gradient[[iat, 1]], gradient[[iat, 2]]])
+            .map(|value| value * value)
+            .sum::<Real>();
+        let force_rms = if !self.active_atoms.is_empty() {
+            (force_sum_sq / (3 * self.active_atoms.len()) as Real).sqrt()
         } else {
             0.0
         };
         let mut force_max: Real = 0.0;
-        for iat in 0..self.natoms {
+        for &iat in &self.active_atoms {
             let atom_norm = (gradient[[iat, 0]].powi(2)
                 + gradient[[iat, 1]].powi(2)
                 + gradient[[iat, 2]].powi(2))
@@ -286,8 +429,13 @@ impl CoordinateMapper {
 
         let mut cell_sum_sq = 0.0;
         let mut cell_max: Real = 0.0;
-        if let CoordinateMode::Reduced { active_columns, .. } = &self.mode {
-            if !active_columns.is_empty() {
+        if let CoordinateMode::UnitCell {
+            active_entries,
+            base_lattice,
+            cell_factor,
+        } = &self.mode
+        {
+            if !active_entries.is_empty() {
                 let lattice = structure.lattice.as_ref().ok_or_else(|| {
                     Error::InvalidInput("periodic structure has no lattice".to_string())
                 })?;
@@ -302,19 +450,18 @@ impl CoordinateMapper {
                     )
                 })?)?;
                 let lattice_gradient = sigma * inverse_t;
-                for &column in active_columns {
-                    for row in 0..3 {
-                        let value = lattice_gradient[(row, column)];
-                        cell_sum_sq += value * value;
-                        cell_max = cell_max.max(value.abs());
-                    }
+                let deformation_gradient = lattice_gradient * base_lattice.transpose();
+                for &(row, column) in active_entries {
+                    let value = deformation_gradient[(row, column)] / *cell_factor;
+                    cell_sum_sq += value * value;
+                    cell_max = cell_max.max(value.abs());
                 }
             }
         }
 
         let cell_gradient_rms = match &self.mode {
-            CoordinateMode::Reduced { active_columns, .. } if !active_columns.is_empty() => {
-                (cell_sum_sq / (3 * active_columns.len()) as Real).sqrt()
+            CoordinateMode::UnitCell { active_entries, .. } if !active_entries.is_empty() => {
+                (cell_sum_sq / active_entries.len() as Real).sqrt()
             }
             _ => 0.0,
         };
@@ -338,58 +485,7 @@ impl CoordinateMapper {
         max_atom_step: Real,
         max_cell_step_fraction: Real,
     ) -> Result<()> {
-        let mut scale: Real = 1.0;
-        match &self.mode {
-            CoordinateMode::Cartesian => {
-                for iat in 0..self.natoms {
-                    let offset = 3 * iat;
-                    let step = Vector3::new(
-                        direction[offset],
-                        direction[offset + 1],
-                        direction[offset + 2],
-                    );
-                    let norm = step.norm();
-                    if norm > max_atom_step {
-                        scale = scale.min(max_atom_step / norm);
-                    }
-                }
-            }
-            CoordinateMode::Reduced {
-                active_columns,
-                base_lattice,
-            } => {
-                let lattice = self.lattice_from_state(x, active_columns, *base_lattice)?;
-                let mut offset = 0usize;
-                for _iat in 0..self.natoms {
-                    let reduced_step = Vector3::new(
-                        direction[offset],
-                        direction[offset + 1],
-                        direction[offset + 2],
-                    );
-                    let cart_step = lattice * reduced_step;
-                    let norm = cart_step.norm();
-                    if norm > max_atom_step {
-                        scale = scale.min(max_atom_step / norm);
-                    }
-                    offset += 3;
-                }
-                for &column in active_columns {
-                    let column_step = Vector3::new(
-                        direction[offset],
-                        direction[offset + 1],
-                        direction[offset + 2],
-                    );
-                    let current = lattice.column(column).norm();
-                    let max_step = max_cell_step_fraction * current.max(1.0e-12);
-                    let norm = column_step.norm();
-                    if norm > max_step {
-                        scale = scale.min(max_step / norm);
-                    }
-                    offset += 3;
-                }
-            }
-        }
-
+        let scale = self.max_step_alpha(x, direction, max_atom_step, max_cell_step_fraction)?;
         if scale.is_finite() && scale < 1.0 {
             for value in direction.iter_mut() {
                 *value *= scale;
@@ -398,36 +494,106 @@ impl CoordinateMapper {
         Ok(())
     }
 
-    fn lattice_from_state(
+    fn max_step_alpha(
         &self,
         x: &[Real],
-        active_columns: &[usize],
-        base_lattice: Matrix3<Real>,
-    ) -> Result<Matrix3<Real>> {
-        let mut lattice = base_lattice;
-        let mut offset = 3 * self.natoms;
-        for &column in active_columns {
-            lattice[(0, column)] = x[offset];
-            lattice[(1, column)] = x[offset + 1];
-            lattice[(2, column)] = x[offset + 2];
-            offset += 3;
-        }
-        let det = lattice.determinant();
-        if !det.is_finite() || det.abs() < 1.0e-10 {
-            return Err(Error::InvalidInput(
-                "trial periodic lattice is singular".to_string(),
-            ));
-        }
-        for column in 0..3 {
-            let norm = lattice.column(column).norm();
-            if !norm.is_finite() || norm < 1.0e-6 {
-                return Err(Error::InvalidInput(format!(
-                    "trial lattice column {} is degenerate",
-                    column
-                )));
+        direction: &[Real],
+        max_atom_step: Real,
+        max_cell_step_fraction: Real,
+    ) -> Result<Real> {
+        let mut scale: Real = Real::INFINITY;
+        match &self.mode {
+            CoordinateMode::Cartesian => {
+                for active_index in 0..self.active_atoms.len() {
+                    let offset = 3 * active_index;
+                    let step = Vector3::new(
+                        direction[offset],
+                        direction[offset + 1],
+                        direction[offset + 2],
+                    );
+                    let norm = step.norm();
+                    if norm > 0.0 {
+                        scale = scale.min(max_atom_step / norm);
+                    }
+                }
+            }
+            CoordinateMode::UnitCell {
+                active_entries,
+                base_lattice,
+                cell_factor,
+            } => {
+                let deformation = self.deformation_from_state(x, active_entries, *cell_factor);
+                let lattice = Self::validate_lattice(deformation * *base_lattice)?;
+                let mut offset = 0usize;
+                for _ in &self.active_atoms {
+                    let undeformed_step = Vector3::new(
+                        direction[offset],
+                        direction[offset + 1],
+                        direction[offset + 2],
+                    );
+                    let cart_step = deformation * undeformed_step;
+                    let norm = cart_step.norm();
+                    if norm > 0.0 {
+                        scale = scale.min(max_atom_step / norm);
+                    }
+                    offset += 3;
+                }
+                let deformation_step =
+                    self.deformation_step_from_direction(direction, active_entries, *cell_factor);
+                let lattice_step = deformation_step * *base_lattice;
+                for column in 0..3 {
+                    let current = lattice.column(column).norm();
+                    let max_step = max_cell_step_fraction * current.max(1.0e-12);
+                    let norm = lattice_step.column(column).norm();
+                    if norm > 0.0 {
+                        scale = scale.min(max_step / norm);
+                    }
+                }
             }
         }
-        Ok(lattice)
+        Ok(scale)
+    }
+
+    fn max_atom_displacement(&self, x: &[Real], step: &[Real]) -> Result<Real> {
+        let mut max_norm: Real = 0.0;
+        match &self.mode {
+            CoordinateMode::Cartesian => {
+                for active_index in 0..self.active_atoms.len() {
+                    let offset = 3 * active_index;
+                    let norm =
+                        Vector3::new(step[offset], step[offset + 1], step[offset + 2]).norm();
+                    max_norm = max_norm.max(norm);
+                }
+            }
+            CoordinateMode::UnitCell {
+                active_entries,
+                base_lattice: _,
+                cell_factor,
+            } => {
+                let deformation = self.deformation_from_state(x, active_entries, *cell_factor);
+                let mut offset = 0usize;
+                for _ in &self.active_atoms {
+                    let undeformed_step =
+                        Vector3::new(step[offset], step[offset + 1], step[offset + 2]);
+                    max_norm = max_norm.max((deformation * undeformed_step).norm());
+                    offset += 3;
+                }
+            }
+        }
+        Ok(max_norm)
+    }
+
+    fn active_atom_vector_norm(&self, vector: &[Real]) -> Real {
+        let mut max_norm: Real = 0.0;
+        for active_index in 0..self.active_atoms.len() {
+            let offset = 3 * active_index;
+            if offset + 2 >= vector.len() {
+                break;
+            }
+            let norm = Vector3::new(vector[offset], vector[offset + 1], vector[offset + 2]).norm();
+            max_norm = max_norm.max(norm);
+        }
+        max_norm
     }
 }
 
@@ -439,6 +605,15 @@ struct XtbStepController {
 }
 
 impl StepController for XtbStepController {
+    fn max_step_alpha(&self, x: &[Real], direction: &[Real]) -> Result<Real> {
+        self.mapper.max_step_alpha(
+            x,
+            direction,
+            self.max_atom_step,
+            self.max_cell_step_fraction,
+        )
+    }
+
     fn scale_direction(&self, x: &[Real], direction: &mut [Real]) -> Result<()> {
         self.mapper.scale_direction(
             x,
@@ -447,15 +622,51 @@ impl StepController for XtbStepController {
             self.max_cell_step_fraction,
         )
     }
+
+    fn step_norm(&self, x: &[Real], step: &[Real]) -> Result<Real> {
+        self.mapper.max_atom_displacement(x, step)
+    }
+
+    fn gradient_norm(&self, gradient: &[Real]) -> Result<Real> {
+        Ok(self.mapper.active_atom_vector_norm(gradient))
+    }
 }
 
-fn active_columns(periodic: PeriodicBoundary) -> Vec<usize> {
+fn default_cell_mask(periodic: PeriodicBoundary) -> [bool; 6] {
     match periodic {
-        PeriodicBoundary::None => Vec::new(),
-        PeriodicBoundary::Chain => vec![0],
-        PeriodicBoundary::Slab => vec![0, 1],
-        PeriodicBoundary::Bulk => vec![0, 1, 2],
+        PeriodicBoundary::None => [false; 6],
+        PeriodicBoundary::Chain => [true, false, false, false, false, false],
+        PeriodicBoundary::Slab => [true, true, false, false, false, true],
+        PeriodicBoundary::Bulk => [true; 6],
     }
+}
+
+fn active_deformation_entries(mask: [bool; 6]) -> Vec<(usize, usize)> {
+    let full = strain_mask_matrix(mask);
+    let mut entries = Vec::new();
+    for row in 0..3 {
+        for column in 0..3 {
+            if full[(row, column)] != 0.0 {
+                entries.push((row, column));
+            }
+        }
+    }
+    entries
+}
+
+fn strain_mask_matrix(mask: [bool; 6]) -> Matrix3<Real> {
+    let value = |active: bool| if active { 1.0 } else { 0.0 };
+    Matrix3::new(
+        value(mask[0]),
+        value(mask[5]),
+        value(mask[4]),
+        value(mask[5]),
+        value(mask[1]),
+        value(mask[3]),
+        value(mask[4]),
+        value(mask[3]),
+        value(mask[2]),
+    )
 }
 
 fn ndarray_to_matrix(array: &Array2<Real>) -> Result<Matrix3<Real>> {
@@ -624,8 +835,13 @@ pub fn xtb_optimize(
     }
     if settings.min_step <= 0.0
         || settings.armijo <= 0.0
+        || settings.lbfgs_alpha <= 0.0
+        || settings.damping <= 0.0
         || settings.max_atom_step <= 0.0
         || settings.max_cell_step_fraction <= 0.0
+        || settings
+            .cell_factor
+            .is_some_and(|cell_factor| cell_factor <= 0.0 || !cell_factor.is_finite())
         || settings.force_rms_tolerance <= 0.0
         || settings.force_max_tolerance <= 0.0
         || settings.cell_rms_tolerance <= 0.0
@@ -635,12 +851,33 @@ pub fn xtb_optimize(
             "geometry optimization settings must be positive".to_string(),
         ));
     }
+    if settings.wolfe_c1 <= 0.0
+        || settings.wolfe_c2 <= settings.wolfe_c1
+        || settings.wolfe_c2 >= 1.0
+    {
+        return Err(Error::InvalidInput(
+            "Wolfe line-search constants must satisfy 0 < c1 < c2 < 1".to_string(),
+        ));
+    }
+    if !settings.fixed_atoms.is_empty() && settings.fixed_atoms.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "fixed_atoms length mismatch: got {}, expected {}",
+            settings.fixed_atoms.len(),
+            structure.natoms
+        )));
+    }
 
     let xtb_calc = calculator
         .as_any()
         .downcast_ref::<crate::xtb::calculator::XtbCalculator>()
         .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
-    let mapper = CoordinateMapper::new(structure, settings.optimize_cell)?;
+    let mapper = CoordinateMapper::new(
+        structure,
+        settings.optimize_cell,
+        &settings.fixed_atoms,
+        settings.cell_mask,
+        settings.cell_factor,
+    )?;
     let x0 = mapper.encode(structure)?;
     let initial_wfn = Wavefunction::new(&xtb_calc.basis, structure)?;
     let initial = evaluate_state(calculator, structure, &mapper, &x0, &initial_wfn, settings)?;
@@ -654,9 +891,16 @@ pub fn xtb_optimize(
     let lbfgs_settings = LbfgsSettings {
         max_iterations: settings.max_cycles,
         history_size: settings.history_size,
+        line_search: settings.line_search,
         armijo: settings.armijo,
+        wolfe_c1: settings.wolfe_c1,
+        wolfe_c2: settings.wolfe_c2,
+        wolfe_step_max: settings.wolfe_step_max,
         max_line_search_steps: settings.max_line_search_steps,
         min_step: settings.min_step,
+        initial_inverse_hessian: 1.0 / settings.lbfgs_alpha,
+        adaptive_initial_inverse_hessian: settings.lbfgs_adaptive_scaling,
+        damping: settings.damping,
         ..LbfgsSettings::default()
     };
     let controller = XtbStepController {
@@ -705,8 +949,8 @@ pub fn xtb_optimize(
         })
         .unwrap_or(0.0);
     let final_cell_gradient_norm = match &mapper.mode {
-        CoordinateMode::Reduced { active_columns, .. } if !active_columns.is_empty() => {
-            result.aux.metrics.cell_gradient_rms * ((3 * active_columns.len()) as Real).sqrt()
+        CoordinateMode::UnitCell { active_entries, .. } if !active_entries.is_empty() => {
+            result.aux.metrics.cell_gradient_rms * (active_entries.len() as Real).sqrt()
         }
         _ => 0.0,
     };
@@ -716,6 +960,8 @@ pub fn xtb_optimize(
         final_singlepoint: result.aux.singlepoint,
         converged: result.converged,
         cycles: result.iterations,
+        evaluations: result.evaluations,
+        trace: result.trace.clone(),
         final_gradient_norm,
         final_cell_gradient_norm,
         metrics: result.aux.metrics,
@@ -740,7 +986,7 @@ mod tests {
             Lattice::new(Matrix3::new(4.0, 0.1, 0.0, 0.0, 4.5, 0.0, 0.0, 0.0, 5.0)),
             PeriodicBoundary::Bulk,
         );
-        let mapper = CoordinateMapper::new(&structure, true).unwrap();
+        let mapper = CoordinateMapper::new(&structure, true, &[], None, None).unwrap();
         let encoded = mapper.encode(&structure).unwrap();
         let original = structure.clone();
         mapper.apply(&mut structure, &encoded).unwrap();
@@ -758,7 +1004,7 @@ mod tests {
         let structure = Structure::new(vec![Element::Titanium], vec![Point3::new(0.0, 0.0, 0.0)])
             .unwrap()
             .with_lattice(Lattice::new(Matrix3::identity()), PeriodicBoundary::Bulk);
-        let mapper = CoordinateMapper::new(&structure, true).unwrap();
+        let mapper = CoordinateMapper::new(&structure, true, &[], None, None).unwrap();
         let mut x = mapper.encode(&structure).unwrap();
         x[3] = 0.0;
         x[4] = 0.0;
@@ -766,14 +1012,6 @@ mod tests {
         let mut working = structure.clone();
         let err = mapper.apply(&mut working, &x).unwrap_err();
         assert!(err.to_string().contains("singular"));
-    }
-
-    #[test]
-    fn test_active_columns_follow_periodicity() {
-        assert_eq!(active_columns(PeriodicBoundary::None), Vec::<usize>::new());
-        assert_eq!(active_columns(PeriodicBoundary::Chain), vec![0]);
-        assert_eq!(active_columns(PeriodicBoundary::Slab), vec![0, 1]);
-        assert_eq!(active_columns(PeriodicBoundary::Bulk), vec![0, 1, 2]);
     }
 
     #[test]
@@ -785,16 +1023,77 @@ mod tests {
         )
         .unwrap()
         .with_lattice(Lattice::new(original_lattice), PeriodicBoundary::Slab);
-        let mapper = CoordinateMapper::new(&structure, false).unwrap();
+        let mapper = CoordinateMapper::new(&structure, false, &[], None, None).unwrap();
         assert_eq!(mapper.dimension(), 3 * structure.natoms);
         assert!(!mapper.has_cell_dofs());
 
         let mut encoded = mapper.encode(&structure).unwrap();
+        assert_eq!(encoded[0], 0.1);
+        assert_eq!(encoded[1], 0.2);
+        assert_eq!(encoded[2], 0.3);
         encoded[0] += 0.05;
         encoded[4] -= 0.03;
         mapper.apply(&mut structure, &encoded).unwrap();
 
+        assert!((structure.positions[0].x - 0.15).abs() < 1.0e-12);
+        assert!((structure.positions[0].y - 0.2).abs() < 1.0e-12);
+        assert!((structure.positions[1].y - 1.07).abs() < 1.0e-12);
         assert!((structure.lattice.as_ref().unwrap().vectors - original_lattice).amax() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_periodic_cell_mapper_uses_unit_cell_filter_coordinates_when_cell_is_optimized() {
+        let original_lattice = Matrix3::new(4.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 6.0);
+        let structure = Structure::new(vec![Element::Titanium], vec![Point3::new(2.0, 2.5, 3.0)])
+            .unwrap()
+            .with_lattice(Lattice::new(original_lattice), PeriodicBoundary::Bulk);
+        let mapper = CoordinateMapper::new(&structure, true, &[], None, None).unwrap();
+        let encoded = mapper.encode(&structure).unwrap();
+
+        assert_eq!(encoded[0], 2.0);
+        assert_eq!(encoded[1], 2.5);
+        assert_eq!(encoded[2], 3.0);
+        assert!(mapper.has_cell_dofs());
+    }
+
+    #[test]
+    fn test_cell_mask_limits_mapper_to_selected_axis_length() {
+        let original_lattice = Matrix3::new(4.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 6.0);
+        let mut structure =
+            Structure::new(vec![Element::Titanium], vec![Point3::new(2.0, 2.5, 3.0)])
+                .unwrap()
+                .with_lattice(Lattice::new(original_lattice), PeriodicBoundary::Bulk);
+        let mapper = CoordinateMapper::new(
+            &structure,
+            true,
+            &[],
+            Some([true, false, false, false, false, false]),
+            Some(1.0),
+        )
+        .unwrap();
+        assert_eq!(mapper.dimension(), 4);
+
+        let mut encoded = mapper.encode(&structure).unwrap();
+        encoded[3] = 1.25;
+        mapper.apply(&mut structure, &encoded).unwrap();
+
+        let cell = structure.lattice.as_ref().unwrap().vectors;
+        assert!((cell.column(0).norm() / original_lattice.column(0).norm() - 1.25).abs() < 1.0e-12);
+        assert!((cell.column(1).norm() / original_lattice.column(1).norm() - 1.0).abs() < 1.0e-12);
+        assert!((cell.column(2).norm() / original_lattice.column(2).norm() - 1.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_default_cell_masks_follow_periodicity() {
+        assert_eq!(
+            default_cell_mask(PeriodicBoundary::Chain),
+            [true, false, false, false, false, false]
+        );
+        assert_eq!(
+            default_cell_mask(PeriodicBoundary::Slab),
+            [true, true, false, false, false, true]
+        );
+        assert_eq!(default_cell_mask(PeriodicBoundary::Bulk), [true; 6]);
     }
 
     #[test]

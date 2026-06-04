@@ -314,20 +314,6 @@ mod tests {
     }
 
     impl MatrixFixture {
-        fn from_array2(values: &Array2<f64>) -> Self {
-            let mut data = Vec::with_capacity(values.len());
-            for row in 0..values.nrows() {
-                for col in 0..values.ncols() {
-                    data.push(values[[row, col]]);
-                }
-            }
-            Self {
-                rows: values.nrows(),
-                cols: values.ncols(),
-                data,
-            }
-        }
-
         fn to_array2(&self) -> Array2<f64> {
             Array2::from_shape_vec((self.rows, self.cols), self.data.clone())
                 .expect("fixture matrix shape must be valid")
@@ -798,20 +784,5 @@ mod tests {
             "cecl3_iter65_spin0.json",
             ScfEigensolver::Sygvd,
         );
-    }
-
-    #[test]
-    #[ignore = "helper for generating the saved CeCl3 solver fixture"]
-    fn dump_cecl3_solver_overlap_fixture_json() {
-        let mut structure_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        structure_path.push("../../tests/parity_systems/CeCl3.xyz");
-        let structure = read_structure(&structure_path, None, CoordinateUnit::Angstrom).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).unwrap();
-        let payload =
-            serde_json::to_string_pretty(&MatrixFixture::from_array2(&geometry.integrals.overlap))
-                .unwrap();
-        println!("{payload}");
     }
 }

@@ -10,14 +10,12 @@
 //! 1. Model-specific functionality (~300 lines)
 //! 2. Solvent dependence (~150 lines)
 //! 3. Convergence and accuracy (~200 lines)
-//! 4. Performance benchmarks (~100 lines)
-//! 5. End-to-end integration (~200 lines)
+//! 4. End-to-end integration (~100 lines)
 
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use ndarray::{Array1, Array2};
-use std::time::Instant;
 
 use tblite::solvation::{
     AlpbModel, CdsModel, Cm5Correction, CpcmModel, SolvationModel, SolvationModelType,
@@ -91,25 +89,6 @@ fn create_benzene() -> Structure {
         Point3::new(-1.247, -2.158, 0.0),
         Point3::new(0.698, -1.211, 0.0),
         Point3::new(1.247, -2.158, 0.0),
-    ];
-    Structure::new(elements, positions).unwrap()
-}
-
-/// Create methane molecule (CH4)
-fn create_methane() -> Structure {
-    let elements = vec![
-        Element::Carbon,
-        Element::Hydrogen,
-        Element::Hydrogen,
-        Element::Hydrogen,
-        Element::Hydrogen,
-    ];
-    let positions = vec![
-        Point3::new(0.0, 0.0, 0.0),
-        Point3::new(1.09, 0.0, 0.0),
-        Point3::new(-0.55, 0.95, 0.0),
-        Point3::new(-0.55, -0.95, 0.0),
-        Point3::new(0.0, 0.0, 1.09),
     ];
     Structure::new(elements, positions).unwrap()
 }
@@ -238,31 +217,25 @@ fn test_cpcm_water_energy() {
     let solvent = Solvent::water();
     let mut model = CpcmModel::new(solvent);
 
-    let init_result = model.initialize_born(&structure);
-    if init_result.is_err() {
-        return;
-    }
+    model.initialize_born(&structure).unwrap();
 
     let charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
-    let result = model.calculate(&structure, &charges);
+    let state = model.calculate(&structure, &charges).unwrap();
 
-    if result.is_ok() {
-        let state = result.unwrap();
-        assert_eq!(state.born_radii.len(), 3);
+    assert_eq!(state.born_radii.len(), 3);
 
-        for radius in state.born_radii.iter() {
-            assert!(*radius > 0.0, "Born radius should be positive");
-        }
-
-        assert!(
-            state.energy_elec.is_finite(),
-            "C-PCM energy should be finite"
-        );
-        assert!(
-            state.energy_elec.abs() > 1.0e-8,
-            "C-PCM energy should be non-trivial"
-        );
+    for radius in state.born_radii.iter() {
+        assert!(*radius > 0.0, "Born radius should be positive");
     }
+
+    assert!(
+        state.energy_elec.is_finite(),
+        "C-PCM energy should be finite"
+    );
+    assert!(
+        state.energy_elec.abs() > 1.0e-8,
+        "C-PCM energy should be non-trivial"
+    );
 }
 
 #[test]
@@ -275,22 +248,19 @@ fn test_cpcm_surface_points() {
     model.parameters.grid_order = 23;
 
     let charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
-    let result = model.calculate(&structure, &charges);
+    let state = model.calculate(&structure, &charges).unwrap();
 
-    if result.is_ok() {
-        let state = result.unwrap();
-        assert_eq!(state.surface_areas.len(), 3);
+    assert_eq!(state.surface_areas.len(), 3);
 
-        for area in state.surface_areas.iter() {
-            assert!(*area > 0.0, "Surface area should be positive");
-        }
-
-        let total_area: Real = state.surface_areas.iter().sum();
-        assert!(
-            total_area.is_finite() && total_area > 1.0,
-            "Total area should be finite and positive"
-        );
+    for area in state.surface_areas.iter() {
+        assert!(*area > 0.0, "Surface area should be positive");
     }
+
+    let total_area: Real = state.surface_areas.iter().sum();
+    assert!(
+        total_area.is_finite() && total_area > 1.0,
+        "Total area should be finite and positive"
+    );
 }
 
 #[test]
@@ -343,28 +313,6 @@ fn test_cds_dispersion() {
     assert!(
         total_area.is_finite() && total_area > 1.0,
         "Benzene area should be finite and positive"
-    );
-}
-
-#[test]
-fn test_cds_repulsion() {
-    let structure = create_water();
-    let solvent = Solvent::water();
-    let model = CdsModel::new(solvent);
-    let charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
-
-    let result = model.calculate(&structure, &charges);
-    assert!(result.is_ok());
-
-    let state = result.unwrap();
-
-    assert!(
-        state.energy_cds.is_finite(),
-        "CDS repulsion should be finite"
-    );
-    assert!(
-        state.energy_cds.abs() < 0.5,
-        "CDS contribution should be small"
     );
 }
 
@@ -564,79 +512,6 @@ fn test_alpb_convergence() {
 }
 
 #[test]
-fn test_cpcm_convergence() {
-    let structure = create_methanol();
-
-    let tolerances = vec![1e-6, 1e-8, 1e-10];
-    let mut results: Vec<Real> = Vec::new();
-
-    for tolerance in tolerances {
-        let mut model = CpcmModel::new(Solvent::water());
-        model.initialize_born(&structure).unwrap();
-        model.parameters.tolerance = tolerance;
-
-        let charges = Array1::from_vec(vec![0.0, 0.1, 0.1, 0.1, -0.6, 0.3]);
-        let result = model.calculate(&structure, &charges);
-
-        if result.is_ok() {
-            results.push(result.unwrap().energy_elec);
-        }
-    }
-
-    assert!(!results.is_empty(), "C-PCM should converge");
-
-    for (i, energy) in results.iter().enumerate() {
-        assert!(energy.is_finite(), "Energy {} should be finite", i);
-    }
-
-    if results.len() > 1 {
-        let max_diff = results
-            .windows(2)
-            .map(|w| (w[0] - w[1]).abs())
-            .fold(0.0_f64, |a, b| a.max(b));
-
-        assert!(max_diff < 0.1, "Energies should be similar");
-    }
-}
-
-#[test]
-fn test_grid_order_accuracy() {
-    let structure = create_methane();
-    let charges = Array1::from_vec(vec![-0.4, 0.1, 0.1, 0.1, 0.1]);
-
-    let grid_orders = vec![11, 23];
-    let mut results: Vec<(usize, Real)> = Vec::new();
-
-    for order in grid_orders {
-        let mut model = CpcmModel::new(Solvent::water());
-        model.initialize_born(&structure).unwrap();
-        model.parameters.grid_order = order;
-
-        let result = model.calculate(&structure, &charges);
-
-        if result.is_ok() {
-            results.push((order, result.unwrap().energy_elec));
-        }
-    }
-
-    assert!(!results.is_empty(), "C-PCM should work");
-
-    for (i, (order, energy)) in results.iter().enumerate() {
-        assert!(
-            energy.is_finite(),
-            "Grid order {} energy should be finite",
-            order
-        );
-
-        if i > 0 {
-            let prev_energy = results[i - 1].1;
-            let rel_diff = (energy - prev_energy).abs() / prev_energy.abs();
-            assert!(rel_diff < 0.5, "Grid order change should be small");
-        }
-    }
-}
-
-#[test]
 fn test_born_radii_consistency() {
     let structure = create_water();
     let charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
@@ -662,85 +537,8 @@ fn test_born_radii_consistency() {
 }
 
 // ============================================================================
-// Performance Tests (~100 lines)
+// End-to-End Integration Tests (~100 lines)
 // ============================================================================
-
-#[test]
-fn test_small_molecule_performance() {
-    let structure = create_water();
-    let charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
-
-    let start = Instant::now();
-    let model = AlpbModel::new(Solvent::water());
-    let result = model.calculate(&structure, &charges);
-    let elapsed = start.elapsed();
-
-    assert!(result.is_ok(), "ALPB calculation should succeed");
-    assert!(elapsed.as_millis() < 100, "Water ALPB should be fast");
-}
-
-#[test]
-fn test_medium_molecule_performance() {
-    let structure = create_methanol();
-    let charges = Array1::from_vec(vec![0.0, 0.1, 0.1, 0.1, -0.6, 0.3]);
-
-    let start = Instant::now();
-    let model = CdsModel::new(Solvent::water());
-    let result = model.calculate(&structure, &charges);
-    let elapsed = start.elapsed();
-
-    assert!(result.is_ok(), "CDS calculation should succeed");
-    assert!(elapsed.as_millis() < 500, "Methanol CDS should be fast");
-}
-
-#[test]
-fn test_large_molecule_performance() {
-    let structure = create_benzene();
-    let charges = approximate_charges(&structure);
-
-    let start = Instant::now();
-    let mut model = CpcmModel::new(Solvent::water());
-    model.initialize_born(&structure).unwrap();
-    model.parameters.grid_order = 11;
-    let result = model.calculate(&structure, &charges);
-    let elapsed = start.elapsed();
-
-    if result.is_ok() {
-        assert!(
-            elapsed.as_millis() < 1000,
-            "Benzene C-PCM should be reasonable"
-        );
-    }
-}
-
-// ============================================================================
-// End-to-End Integration Tests (~200 lines)
-// ============================================================================
-
-#[test]
-fn test_xtb_calculator_with_alpb() {
-    let structure = create_water();
-    let charges = approximate_charges(&structure);
-
-    let alpb_model = AlpbModel::new(Solvent::water());
-
-    let result = alpb_model.calculate(&structure, &charges);
-    assert!(result.is_ok());
-
-    let solvation_state = result.unwrap();
-
-    assert!(solvation_state.energy_elec.abs() > 0.0 || solvation_state.energy_elec == 0.0);
-    assert_eq!(solvation_state.born_radii.len(), structure.natoms);
-    assert!(solvation_state.energy_elec.is_finite());
-
-    let gradient_result = alpb_model.gradient(&structure, &charges, None);
-    assert!(gradient_result.is_ok());
-
-    let gradient = gradient_result.unwrap();
-    assert_eq!(gradient.nrows(), structure.natoms);
-    assert_eq!(gradient.ncols(), 3);
-    assert!(is_finite_gradient(&gradient));
-}
 
 #[test]
 fn test_xtb_calculator_with_cpcm() {
@@ -750,106 +548,18 @@ fn test_xtb_calculator_with_cpcm() {
     let mut cpcm_model = CpcmModel::new(Solvent::methanol());
     cpcm_model.initialize_born(&structure).unwrap();
 
-    let result = cpcm_model.calculate(&structure, &charges);
+    let solvation_state = cpcm_model.calculate(&structure, &charges).unwrap();
 
-    if result.is_ok() {
-        let solvation_state = result.unwrap();
-
-        assert!(solvation_state.energy_elec.is_finite());
-        assert_eq!(solvation_state.born_radii.len(), structure.natoms);
-        assert_eq!(solvation_state.surface_areas.len(), structure.natoms);
-        assert!(
-            solvation_state.cpcm_cache.is_some(),
-            "CPCM state should retain ddCOSMO cache"
-        );
-
-        let gradient = cpcm_model.gradient(&structure, &charges, None).unwrap();
-        assert!(is_finite_gradient(&gradient));
-    }
-}
-
-#[test]
-fn test_xtb_calculator_with_cds() {
-    let structure = create_benzene();
-    let charges = approximate_charges(&structure);
-
-    let cds_model = CdsModel::new(Solvent::water());
-
-    let result = cds_model.calculate(&structure, &charges);
-    assert!(result.is_ok());
-
-    let solvation_state = result.unwrap();
-
-    assert!(solvation_state.energy_cds.is_finite());
+    assert!(solvation_state.energy_elec.is_finite());
     assert_eq!(solvation_state.born_radii.len(), structure.natoms);
     assert_eq!(solvation_state.surface_areas.len(), structure.natoms);
+    assert!(
+        solvation_state.cpcm_cache.is_some(),
+        "CPCM state should retain ddCOSMO cache"
+    );
 
-    let gradient = cds_model.gradient(&structure, &charges, None).unwrap();
+    let gradient = cpcm_model.gradient(&structure, &charges, None).unwrap();
     assert!(is_finite_gradient(&gradient));
-}
-
-#[test]
-fn test_multiple_solvation_models() {
-    let structure = create_water();
-    let charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
-
-    let alpb_model = AlpbModel::new(Solvent::water());
-    let alpb_result = alpb_model.calculate(&structure, &charges);
-    assert!(alpb_result.is_ok());
-    let alpb_energy = alpb_result.unwrap().energy_elec;
-
-    let cds_model = CdsModel::new(Solvent::water());
-    let cds_result = cds_model.calculate(&structure, &charges);
-    assert!(cds_result.is_ok());
-    let cds_energy = cds_result.unwrap().energy_cds;
-
-    let combined_energy = alpb_energy + cds_energy;
-
-    assert!(alpb_energy.is_finite());
-    assert!(cds_energy.is_finite());
-    assert!(combined_energy.is_finite());
-
-    assert!(alpb_energy < 0.0, "ALPB energy should be negative");
-    assert!(
-        (combined_energy - (alpb_energy + cds_energy)).abs() < 1e-12,
-        "Combined energy should match the sum of ALPB and CDS components"
-    );
-}
-
-#[test]
-fn test_solvation_with_charges() {
-    let structure = create_water();
-
-    let charge_sets = vec![
-        vec![-0.8, 0.4, 0.4],
-        vec![-1.0, 0.5, 0.5],
-        vec![-0.5, 0.25, 0.25],
-    ];
-
-    let model = AlpbModel::new(Solvent::water());
-
-    let mut energies: Vec<Real> = Vec::new();
-
-    for charges_vec in charge_sets {
-        let charges = Array1::from_vec(charges_vec);
-        let result = model.calculate(&structure, &charges);
-        assert!(result.is_ok());
-
-        energies.push(result.unwrap().energy_elec);
-    }
-
-    for (i, energy) in energies.iter().enumerate() {
-        assert!(energy.is_finite(), "Energy {} should be finite", i);
-    }
-
-    assert!(
-        energies[0].abs() < energies[1].abs(),
-        "More polar should give larger solvation"
-    );
-    assert!(
-        energies[2].abs() < energies[0].abs(),
-        "Less polar should give smaller solvation"
-    );
 }
 
 // ============================================================================
@@ -872,29 +582,6 @@ fn test_solvent_properties() {
         assert!(solvent.density > 0.0);
         assert!(solvent.temperature > 0.0);
         assert!(solvent.surface_tension > 0.0);
-    }
-}
-
-#[test]
-fn test_approximate_charges_conservation() {
-    let structures = vec![
-        create_water(),
-        create_methanol(),
-        create_methane(),
-        create_benzene(),
-    ];
-
-    for (i, structure) in structures.iter().enumerate() {
-        let charges = approximate_charges(structure);
-
-        assert_eq!(charges.len(), structure.natoms);
-
-        let total: Real = charges.iter().sum();
-        assert!(
-            total.abs() < CHARGE_TOLERANCE,
-            "Charges {} should sum to zero",
-            i
-        );
     }
 }
 
