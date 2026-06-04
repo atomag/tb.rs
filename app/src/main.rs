@@ -20,6 +20,10 @@ use mctc::io::{read_structure, write_structure, CoordinateUnit, PeriodicBoundary
 use tblite::basis::BasisSet;
 use tblite::calculator::Calculator;
 use tblite::io::numpy::{save_npz_archive, NpzArray};
+use tblite::properties::{
+    AtomicPolarizabilityMethod, ExcitationMethod, ExcitationRequest, PolarizabilityMethod,
+    PolarizabilityRequest, PropertyRequest, PropertyResult,
+};
 use tblite::scf::{InitialGuess, MixerSettings, ScfEigensolver};
 use tblite::wavefunction::{save_wavefunction, Wavefunction};
 use tblite::xtb::calculator::XtbCalculator;
@@ -88,6 +92,18 @@ enum Commands {
         output: Option<PathBuf>,
     },
 
+    Property {
+        input: PathBuf,
+        method: Method,
+        charge: i32,
+        unpaired: usize,
+        spin_pol: bool,
+        kind: PropertyKind,
+        field: Real,
+        states: usize,
+        output: Option<PathBuf>,
+    },
+
     Dynamics {
         input: PathBuf,
         method: Method,
@@ -148,6 +164,17 @@ enum Solver {
     Sygvd,
     /// Rust SYGVR/partial eigensolver path
     Sygvr,
+}
+
+/// Optional response/analysis property selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PropertyKind {
+    /// D4 reference atomic static polarizabilities.
+    AtomicD4Polarizabilities,
+    /// Molecular static polarizability from finite-field dipoles.
+    MolecularPolarizability,
+    /// Electronic excitation spectrum.
+    Excitations,
 }
 
 /// SCC mixer algorithm
@@ -239,6 +266,17 @@ impl Cli {
                 step_size: val_arg(matches, "step_size"),
                 output: opt_path(matches, "output"),
             },
+            "property" => Commands::Property {
+                input: path_arg(matches, "input"),
+                method: Method::parse(str_arg(matches, "method")),
+                charge: val_arg(matches, "charge"),
+                unpaired: val_arg(matches, "unpaired"),
+                spin_pol: matches.get_flag("spin_pol"),
+                kind: PropertyKind::parse(str_arg(matches, "kind")),
+                field: val_arg(matches, "field"),
+                states: val_arg(matches, "states"),
+                output: opt_path(matches, "output"),
+            },
             "dynamics" => Commands::Dynamics {
                 input: path_arg(matches, "input"),
                 method: Method::parse(str_arg(matches, "method")),
@@ -327,6 +365,23 @@ impl RunMixer {
     }
 }
 
+impl PropertyKind {
+    const VALUES: &'static [&'static str] = &[
+        "atomic-d4-polarizabilities",
+        "molecular-polarizability",
+        "excitations",
+    ];
+
+    fn parse(value: &str) -> Self {
+        match value {
+            "atomic-d4-polarizabilities" => Self::AtomicD4Polarizabilities,
+            "molecular-polarizability" => Self::MolecularPolarizability,
+            "excitations" => Self::Excitations,
+            _ => unreachable!("clap validated property kind value '{value}'"),
+        }
+    }
+}
+
 fn cli_cmd() -> ClapCommand {
     ClapCommand::new("tb")
         .about("Extended tight-binding quantum chemistry calculations")
@@ -337,6 +392,7 @@ fn cli_cmd() -> ClapCommand {
         .subcommand(energy_cmd())
         .subcommand(opt_cmd())
         .subcommand(freq_cmd())
+        .subcommand(property_cmd())
         .subcommand(md_cmd())
 }
 
@@ -523,6 +579,38 @@ fn freq_cmd() -> ClapCommand {
                 .help("Numerical step size (Bohr)")
                 .default_value("0.005")
                 .value_parser(value_parser!(f64)),
+        )
+        .arg(output_arg())
+}
+
+fn property_cmd() -> ClapCommand {
+    ClapCommand::new("property")
+        .about("Compute optional response and analysis properties")
+        .arg(input_arg())
+        .arg(method_arg())
+        .arg(charge_arg())
+        .arg(unpaired_arg())
+        .arg(spin_arg())
+        .arg(
+            Arg::new("kind")
+                .long("kind")
+                .help("Property to compute")
+                .value_parser(value_names(PropertyKind::VALUES))
+                .default_value("molecular-polarizability"),
+        )
+        .arg(
+            Arg::new("field")
+                .long("field")
+                .help("Finite electric field strength in atomic units")
+                .default_value("0.0001")
+                .value_parser(value_parser!(Real)),
+        )
+        .arg(
+            Arg::new("states")
+                .long("states")
+                .help("Number of excited states to request")
+                .default_value("10")
+                .value_parser(value_parser!(usize)),
         )
         .arg(output_arg())
 }
@@ -883,6 +971,35 @@ fn run() -> Result<()> {
             }
         }
 
+        Commands::Property {
+            input,
+            method,
+            charge,
+            unpaired,
+            spin_pol,
+            kind,
+            field,
+            states,
+            output,
+        } => {
+            let mut structure = read_structure(&input, None, CoordinateUnit::Angstrom)
+                .with_context(|| format!("failed to read input geometry {}", input.display()))?;
+            apply_electronic_state(&mut structure, charge, unpaired);
+            let calculator = build_calculator(method, &structure, spin_pol)?;
+            let request = property_request(kind, field, states)?;
+            let result = calculator
+                .compute_property(&structure, request)
+                .map_err(|err| anyhow!("failed to compute property: {err}"))?;
+            let text = format_property_result_text(&structure, &result)?;
+            if let Some(path) = output {
+                std::fs::write(&path, text).with_context(|| {
+                    format!("failed to write property output {}", path.display())
+                })?;
+            } else {
+                print!("{text}");
+            }
+        }
+
         Commands::Dynamics {
             input,
             method,
@@ -917,6 +1034,102 @@ fn run() -> Result<()> {
 fn apply_electronic_state(structure: &mut Structure, charge: i32, unpaired: usize) {
     structure.total_charge = charge as Real;
     structure.num_unpaired = unpaired;
+}
+
+fn property_request(kind: PropertyKind, field: Real, states: usize) -> Result<PropertyRequest> {
+    match kind {
+        PropertyKind::AtomicD4Polarizabilities => Ok(PropertyRequest::AtomicPolarizabilities(
+            AtomicPolarizabilityMethod::D4Reference,
+        )),
+        PropertyKind::MolecularPolarizability => {
+            if !field.is_finite() || field <= 0.0 {
+                return Err(anyhow!(
+                    "molecular polarizability requires a positive finite --field"
+                ));
+            }
+            Ok(PropertyRequest::MolecularPolarizability(
+                PolarizabilityRequest {
+                    method: PolarizabilityMethod::FiniteFieldDipole { field_au: field },
+                },
+            ))
+        }
+        PropertyKind::Excitations => {
+            if states == 0 {
+                return Err(anyhow!("excitation requests require --states > 0"));
+            }
+            Ok(PropertyRequest::Excitations(ExcitationRequest {
+                method: ExcitationMethod::StdaXtb,
+                nstates: states,
+                include_transition_vectors: true,
+            }))
+        }
+    }
+}
+
+fn format_property_result_text(structure: &Structure, result: &PropertyResult) -> Result<String> {
+    let mut output = String::new();
+    match result {
+        PropertyResult::AtomicPolarizabilities(values) => {
+            if values.values_au.len() != structure.natoms {
+                return Err(anyhow!(
+                    "atomic polarizability count {} does not match natoms {}",
+                    values.values_au.len(),
+                    structure.natoms
+                ));
+            }
+            output.push_str("# property: atomic_d4_reference_polarizability\n");
+            output.push_str(&format!("# method: {}\n", values.calculator_method));
+            output.push_str("# unit: au\n");
+            output.push_str("# columns: atom symbol alpha_au\n");
+            for (idx, value) in values.values_au.iter().enumerate() {
+                output.push_str(&format!(
+                    "{:>5} {:<3} {:>18.10}\n",
+                    idx + 1,
+                    structure.elements[idx].symbol(),
+                    value
+                ));
+            }
+        }
+        PropertyResult::MolecularPolarizability(values) => {
+            output.push_str("# property: molecular_polarizability\n");
+            output.push_str("# method: finite_field_dipole\n");
+            output.push_str("# unit: au\n");
+            output.push_str(&format!("# field_au: {:.10e}\n", values.field_au));
+            output.push_str(&format!("# isotropic_au: {:.10e}\n", values.isotropic_au));
+            output.push_str(&format!("# anisotropy_au: {:.10e}\n", values.anisotropy_au));
+            output.push_str(&format!(
+                "# max_asymmetry_au: {:.10e}\n",
+                values.max_asymmetry_au
+            ));
+            output.push_str("# tensor_au rows=x,y,z cols=field_x,field_y,field_z\n");
+            for row in values.tensor_au {
+                output.push_str(&format!(
+                    "{:>18.10} {:>18.10} {:>18.10}\n",
+                    row[0], row[1], row[2]
+                ));
+            }
+        }
+        PropertyResult::Excitations(spectrum) => {
+            output.push_str("# property: excitations\n");
+            output.push_str(&format!("# method: {:?}\n", spectrum.method));
+            output
+                .push_str("# columns: state energy_ev oscillator_strength transition_dipole_au\n");
+            for (idx, state) in spectrum.states.iter().enumerate() {
+                let osc = state.oscillator_strength.unwrap_or(f64::NAN);
+                let dipole = state.transition_dipole_au.unwrap_or([f64::NAN; 3]);
+                output.push_str(&format!(
+                    "{:>5} {:>18.10} {:>18.10} {:>18.10} {:>18.10} {:>18.10}\n",
+                    idx + 1,
+                    state.energy_ev,
+                    osc,
+                    dipole[0],
+                    dipole[1],
+                    dipole[2]
+                ));
+            }
+        }
+    }
+    Ok(output)
 }
 
 fn build_calculator(
@@ -1832,6 +2045,83 @@ mod tests {
             Commands::Run { mixer, .. } => assert_eq!(mixer, RunMixer::Auto),
             _ => panic!("expected run command"),
         }
+    }
+
+    #[test]
+    fn property_command_parses_atomic_polarizability_contract() {
+        let cli = Cli::try_parse_from([
+            "tb",
+            "property",
+            "tests/parity_systems/BF3.xyz",
+            "--kind",
+            "atomic-d4-polarizabilities",
+            "--output",
+            "alpha.txt",
+        ])
+        .expect("tb property should accept atomic D4 polarizability requests");
+
+        match cli.command {
+            Commands::Property {
+                kind,
+                output,
+                method,
+                ..
+            } => {
+                assert!(matches!(kind, PropertyKind::AtomicD4Polarizabilities));
+                assert_eq!(output, Some(PathBuf::from("alpha.txt")));
+                assert!(matches!(method, Method::Gfn2));
+            }
+            _ => panic!("expected property command"),
+        }
+    }
+
+    #[test]
+    fn property_output_formats_atomic_polarizabilities_without_json() {
+        use mctc::io::Element;
+        use tblite::properties::{
+            AtomicPolarizabilities, AtomicPolarizabilityMethod, PropertyResult,
+        };
+
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![
+                nalgebra::Point3::new(0.0, 0.0, 0.0),
+                nalgebra::Point3::new(1.4, 0.0, 0.0),
+            ],
+        )
+        .unwrap();
+        let result = PropertyResult::AtomicPolarizabilities(AtomicPolarizabilities {
+            values_au: vec![4.0, 4.5],
+            method: AtomicPolarizabilityMethod::D4Reference,
+            calculator_method: "GFN2-xTB".to_string(),
+        });
+
+        let text = format_property_result_text(&structure, &result).unwrap();
+
+        assert!(text.contains("# property: atomic_d4_reference_polarizability"));
+        assert!(text.contains("# unit: au"));
+        assert!(text.contains("1 H"));
+        assert!(text.contains("2 H"));
+        assert!(text.contains("4.0000000000"));
+        assert!(text.contains("4.5000000000"));
+    }
+
+    #[test]
+    fn property_request_builds_molecular_finite_field_request() {
+        let request = property_request(PropertyKind::MolecularPolarizability, 2.0e-4, 10).unwrap();
+
+        match request {
+            PropertyRequest::MolecularPolarizability(PolarizabilityRequest {
+                method: PolarizabilityMethod::FiniteFieldDipole { field_au },
+            }) => assert_eq!(field_au, 2.0e-4),
+            other => panic!("expected molecular polarizability request, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn property_request_rejects_invalid_response_inputs() {
+        assert!(property_request(PropertyKind::MolecularPolarizability, 0.0, 10).is_err());
+        assert!(property_request(PropertyKind::Excitations, 1.0e-4, 0).is_err());
     }
 
     #[test]

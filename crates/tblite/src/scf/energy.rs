@@ -8,6 +8,7 @@ use crate::coulomb::{
 };
 use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
+use crate::external::ElectricField;
 use crate::scf::geometry::gfn2_shell_hubbard_derivs;
 use crate::scf::shell_coulomb::shell_coulomb_energy as legacy_shell_coulomb_energy;
 use crate::spin::SpinPolarization;
@@ -35,6 +36,7 @@ pub(crate) fn compute_scf_energy_fortran(
     icache: Option<&mut ContainerCache>,
     multipole_input: &mut MultipoleInputScratch,
     multipole: Option<&Multipole>,
+    external_electric_field: Option<[f64; 3]>,
 ) -> Result<f64> {
     let e_electronic = wfn
         .density
@@ -75,6 +77,11 @@ pub(crate) fn compute_scf_energy_fortran(
     let e_spin = spin_polarization
         .map(|interaction| interaction.get_energy(structure, wfn))
         .unwrap_or(0.0);
+    let e_field = if let Some(field) = external_electric_field {
+        ElectricField::from_vector(field).energy(structure, wfn)?
+    } else {
+        0.0
+    };
     if hamiltonian.is_gfn2() && multipole.is_none() {
         return Err(Error::InvalidInput(
             "missing prepared GFN2 multipole model".to_string(),
@@ -92,13 +99,14 @@ pub(crate) fn compute_scf_energy_fortran(
         + e_disp
         + e_interactions
         + e_spin
+        + e_field
         + e_aes
         + e_axc
         + e_entropy;
 
     if std::env::var("TB_DEBUG_ENERGY").is_ok() {
         eprintln!(
-            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_3rd={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
+            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_3rd={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
             iter,
             total,
             e_electronic,
@@ -107,6 +115,7 @@ pub(crate) fn compute_scf_energy_fortran(
             e_disp,
             e_interactions,
             e_spin,
+            e_field,
             e_aes,
             e_axc,
             e_entropy
@@ -286,6 +295,7 @@ mod tests {
             None,
             None,
             &mut multipole_input,
+            None,
             None,
         )
         .expect_err("GFN2 energy should require a prepared third-order interaction");

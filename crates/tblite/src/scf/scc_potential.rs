@@ -8,6 +8,7 @@ use crate::coulomb::{
 };
 use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
+use crate::external::ElectricField;
 use crate::scf::fock::prepare_shell_potential_for_fock;
 use crate::scf::geometry::prepare_gfn2_scf_runtime;
 use crate::scf::potential::{materialize_ao_overlap_potential, Potential, ScfPotentialScratch};
@@ -222,6 +223,7 @@ pub(crate) fn update_scc_potential_for_fock(
     multipole: Option<&Multipole>,
     interactions: Option<&crate::container::InteractionList>,
     dispersion: Option<&dyn DispersionType>,
+    external_electric_field: Option<[f64; 3]>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
     scratch: &mut ScfScratch,
@@ -256,6 +258,9 @@ pub(crate) fn update_scc_potential_for_fock(
     if let (Some(interactions), Some(icache)) = (interactions, icache) {
         let ctx = Context::default();
         interactions.get_potential(&ctx, structure, icache, wfn, scc_potential)?;
+    }
+    if let Some(field) = external_electric_field {
+        ElectricField::from_vector(field).apply_potential(structure, scc_potential)?;
     }
     prepare_shell_potential_for_fock(scc_potential, basis, structure);
     Ok(())
@@ -382,6 +387,7 @@ mod tests {
             Some(&prepared_runtime.third_order),
             Some(&prepared_runtime.multipole),
             Some(&interactions),
+            None,
             None,
             None,
             Some(&mut interaction_cache),
