@@ -76,4 +76,3 @@ pub use calculator::Calculator;
 pub use context::Context;
 pub use error::{Error, Result};
 pub use results::Results;
-pub mod hmatrix;
