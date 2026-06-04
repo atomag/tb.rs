@@ -399,6 +399,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let eigensolver_algorithm = settings.eigensolver;
     let build_xmat = settings.build_xmat;
     let collect_info = settings.collect_info;
+    let external_electric_field = settings.external_electric_field;
 
     let mut scf_info = ScfInfo::new(max_iter);
     let mut timing = ScfTimingSummary::from_env();
@@ -611,6 +612,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 multipole,
                 interactions,
                 dispersion,
+                external_electric_field,
                 dcache_mut,
                 icache_mut,
                 &mut scratch,
@@ -929,6 +931,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 icache_mut,
                 &mut scratch.multipole_input,
                 multipole,
+                external_electric_field,
             )?
         };
         if let (Some(stats), Some(started)) = (timing.as_mut(), energy_started) {

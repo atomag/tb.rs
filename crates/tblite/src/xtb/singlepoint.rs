@@ -313,6 +313,8 @@ pub struct AccuracySettings {
     pub mixer: Option<MixerSettings>,
     /// Atomwise energy reporting mode.
     pub atom_energy_mode: AtomEnergyMode,
+    /// Optional Cartesian electric field in atomic units.
+    pub external_electric_field: Option<[Real; 3]>,
 }
 
 impl Default for AccuracySettings {
@@ -329,6 +331,7 @@ impl Default for AccuracySettings {
             mixer_damping: None,
             mixer: None,
             atom_energy_mode: AtomEnergyMode::Off,
+            external_electric_field: None,
         }
     }
 }
@@ -379,6 +382,7 @@ fn run_scf(
     scf_settings.eigensolver = accuracy.eigensolver;
     scf_settings.build_xmat = accuracy.compute_gradient;
     scf_settings.collect_info = false;
+    scf_settings.external_electric_field = accuracy.external_electric_field;
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
     let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
 

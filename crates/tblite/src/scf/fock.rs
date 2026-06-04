@@ -1680,6 +1680,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             &mut scratch,
         )
         .unwrap();

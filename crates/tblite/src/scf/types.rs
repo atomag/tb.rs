@@ -24,6 +24,8 @@ pub struct ScfSettings {
     pub collect_info: bool,
     /// Optional in-memory restart wavefunction for SCF warm-starts.
     pub restart_wfn: Option<Wavefunction>,
+    /// Optional Cartesian electric field in atomic units.
+    pub external_electric_field: Option<[f64; 3]>,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +80,7 @@ impl Default for ScfSettings {
             build_xmat: false,
             collect_info: true,
             restart_wfn: None,
+            external_electric_field: None,
         }
     }
 }

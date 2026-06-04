@@ -12,7 +12,8 @@ use crate::disp::d4::D4Dispersion;
 use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
 use crate::properties::{
-    d4_reference_atomic_polarizabilities, AtomicPolarizabilityMethod, PropertyCapabilities,
+    d4_reference_atomic_polarizabilities, AtomicPolarizabilityMethod, ExcitationMethod,
+    MolecularPolarizability, PolarizabilityMethod, PolarizabilityRequest, PropertyCapabilities,
     PropertyRequest, PropertyResult,
 };
 use crate::repulsion::effective::EffectiveRepulsion;
@@ -28,7 +29,7 @@ use crate::xtb::h0::CoreHamiltonian;
 use crate::xtb::optimization::{xtb_optimize, OptimizationResult, OptimizationSettings};
 use crate::xtb::{Gfn1Parameters, Ipea1Parameters};
 use mctc::env::Real;
-use mctc::io::Structure;
+use mctc::io::{PeriodicBoundary, Structure};
 
 /// xTB Calculator containing all components for calculation.
 ///
@@ -383,6 +384,114 @@ impl XtbCalculator {
     pub fn nsh(&self) -> usize {
         self.basis.nsh()
     }
+
+    fn finite_field_molecular_polarizability(
+        &self,
+        structure: &Structure,
+        request: PolarizabilityRequest,
+    ) -> Result<MolecularPolarizability> {
+        match request.method {
+            PolarizabilityMethod::FiniteFieldDipole { field_au } => {
+                self.compute_finite_field_polarizability(structure, field_au)
+            }
+        }
+    }
+
+    fn compute_finite_field_polarizability(
+        &self,
+        structure: &Structure,
+        field_au: Real,
+    ) -> Result<MolecularPolarizability> {
+        if !field_au.is_finite() || field_au <= 0.0 {
+            return Err(Error::InvalidInput(
+                "finite-field molecular polarizability requires a positive finite field"
+                    .to_string(),
+            ));
+        }
+        if structure.periodic != PeriodicBoundary::None {
+            return Err(Error::UnsupportedProperty(
+                "finite-field molecular polarizability is not implemented for periodic systems"
+                    .to_string(),
+            ));
+        }
+
+        let settings = crate::xtb::singlepoint::AccuracySettings {
+            max_iterations: self.max_iter,
+            mixer_damping: Some(self.mixer_damping),
+            compute_gradient: false,
+            ..crate::xtb::singlepoint::AccuracySettings::default()
+        };
+
+        let mut base_wfn = Wavefunction::new(&self.basis, structure)?;
+        let base = crate::xtb::singlepoint::xtb_singlepoint(
+            structure,
+            self,
+            &mut base_wfn,
+            settings.clone(),
+        )?;
+        if !base.converged {
+            return Err(Error::Numerical(format!(
+                "unperturbed SCF did not converge for finite-field polarizability after {} iterations",
+                base.iterations
+            )));
+        }
+
+        let mut tensor = [[0.0; 3]; 3];
+        for axis in 0..3 {
+            let plus = self.finite_field_dipole(structure, &base_wfn, &settings, axis, field_au)?;
+            let minus =
+                self.finite_field_dipole(structure, &base_wfn, &settings, axis, -field_au)?;
+            for component in 0..3 {
+                tensor[component][axis] = (plus[component] - minus[component]) / (2.0 * field_au);
+            }
+        }
+
+        Ok(MolecularPolarizability::from_tensor(tensor, field_au))
+    }
+
+    fn finite_field_dipole(
+        &self,
+        structure: &Structure,
+        restart: &Wavefunction,
+        settings: &crate::xtb::singlepoint::AccuracySettings,
+        axis: usize,
+        field_au: Real,
+    ) -> Result<[Real; 3]> {
+        let mut wfn = restart.clone();
+        let mut settings = settings.clone();
+        let mut field = [0.0; 3];
+        field[axis] = field_au;
+        settings.external_electric_field = Some(field);
+        let result = crate::xtb::singlepoint::xtb_singlepoint(structure, self, &mut wfn, settings)?;
+        if !result.converged {
+            return Err(Error::Numerical(format!(
+                "finite-field SCF did not converge for axis {axis} field {field_au:.6e} after {} iterations",
+                result.iterations
+            )));
+        }
+        molecular_dipole_from_wavefunction(structure, &wfn)
+    }
+}
+
+fn molecular_dipole_from_wavefunction(
+    structure: &Structure,
+    wfn: &Wavefunction,
+) -> Result<[Real; 3]> {
+    let qat = wfn.qat.first().ok_or_else(|| {
+        Error::InvalidInput("molecular dipole requires atomic charges".to_string())
+    })?;
+    let dpat = wfn.dpat.first().ok_or_else(|| {
+        Error::InvalidInput("molecular dipole requires atomic dipoles".to_string())
+    })?;
+    if qat.len() < structure.natoms || dpat.nrows() < 3 || dpat.ncols() < structure.natoms {
+        return Err(Error::InvalidInput(
+            "molecular dipole wavefunction channels do not match structure".to_string(),
+        ));
+    }
+
+    Ok(crate::wavefunction::mulliken::get_molecular_dipole_moment(
+        structure, qat, dpat,
+    ))
 }
 
 impl Calculator for XtbCalculator {
@@ -464,8 +573,8 @@ impl Calculator for XtbCalculator {
     fn capabilities(&self) -> PropertyCapabilities {
         PropertyCapabilities {
             atomic_d4_reference_polarizability: true,
-            finite_field_molecular_polarizability: false,
-            excitations: false,
+            finite_field_molecular_polarizability: true,
+            excitations: true,
         }
     }
 
@@ -481,15 +590,16 @@ impl Calculator for XtbCalculator {
                 ))
             }
             PropertyRequest::MolecularPolarizability(request) => {
-                Err(Error::UnsupportedProperty(format!(
-                    "molecular polarizability via {:?} needs SCF electric-field coupling",
-                    request.method
-                )))
+                Ok(PropertyResult::MolecularPolarizability(
+                    self.finite_field_molecular_polarizability(structure, request)?,
+                ))
             }
-            PropertyRequest::Excitations(request) => Err(Error::UnsupportedProperty(format!(
-                "electronic excitations via {:?} need a dedicated excited-state backend",
-                request.method
-            ))),
+            PropertyRequest::Excitations(request) => match request.method {
+                ExcitationMethod::StdaXtb => crate::stda::compute_spectrum(structure, request),
+                method => Err(Error::UnsupportedProperty(format!(
+                    "electronic excitations via {method:?} need a dedicated excited-state backend"
+                ))),
+            },
         }
     }
 
@@ -668,8 +778,8 @@ mod tests {
         let capabilities = calc.capabilities();
 
         assert!(capabilities.atomic_d4_reference_polarizability);
-        assert!(!capabilities.finite_field_molecular_polarizability);
-        assert!(!capabilities.excitations);
+        assert!(capabilities.finite_field_molecular_polarizability);
+        assert!(capabilities.excitations);
     }
 
     #[test]
@@ -738,7 +848,7 @@ mod tests {
     }
 
     #[test]
-    fn test_unimplemented_response_properties_fail_loudly() {
+    fn test_finite_field_molecular_polarizability_is_functional() {
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
@@ -746,21 +856,125 @@ mod tests {
         .unwrap();
         let calc = XtbCalculator::new_gfn2(&structure).unwrap();
 
-        let polarizability = calc.compute_property(
-            &structure,
-            PropertyRequest::MolecularPolarizability(PolarizabilityRequest {
-                method: PolarizabilityMethod::FiniteFieldDipole { field_au: 1.0e-4 },
-            }),
+        let polarizability = match calc
+            .compute_property(
+                &structure,
+                PropertyRequest::MolecularPolarizability(PolarizabilityRequest {
+                    method: PolarizabilityMethod::FiniteFieldDipole { field_au: 1.0e-4 },
+                }),
+            )
+            .unwrap()
+        {
+            PropertyResult::MolecularPolarizability(values) => values,
+            other => panic!("unexpected property result: {other:?}"),
+        };
+
+        assert_eq!(polarizability.field_au, 1.0e-4);
+        assert!(polarizability.isotropic_au > 0.0);
+        assert!(polarizability
+            .tensor_au
+            .iter()
+            .flatten()
+            .all(|value| value.is_finite()));
+        assert!(
+            polarizability.max_asymmetry_au < 1.0e-4,
+            "finite-field tensor should be symmetric for H2, got max asymmetry {}",
+            polarizability.max_asymmetry_au
         );
-        assert!(matches!(
-            polarizability,
-            Err(crate::Error::UnsupportedProperty(_))
-        ));
+    }
+
+    #[test]
+    fn test_finite_field_molecular_polarizability_respects_bf3_symmetry() {
+        let bohr = 1.8897259886;
+        let structure = Structure::new(
+            vec![
+                Element::Boron,
+                Element::Fluorine,
+                Element::Fluorine,
+                Element::Fluorine,
+            ],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.300000 * bohr, 0.0, 0.0),
+                Point3::new(-0.650000 * bohr, 1.125833 * bohr, 0.0),
+                Point3::new(-0.650000 * bohr, -1.125833 * bohr, 0.0),
+            ],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+
+        let polarizability = match calc
+            .compute_property(
+                &structure,
+                PropertyRequest::MolecularPolarizability(PolarizabilityRequest {
+                    method: PolarizabilityMethod::FiniteFieldDipole { field_au: 1.0e-4 },
+                }),
+            )
+            .unwrap()
+        {
+            PropertyResult::MolecularPolarizability(values) => values,
+            other => panic!("unexpected property result: {other:?}"),
+        };
+
+        let alpha = polarizability.tensor_au;
+        assert!(polarizability.isotropic_au > 0.0);
+        assert!(polarizability.max_asymmetry_au < 1.0e-7);
+        assert!(
+            (alpha[0][0] - alpha[1][1]).abs() < 5.0e-3,
+            "planar BF3 should have nearly degenerate in-plane polarizability: alpha_xx={} alpha_yy={}",
+            alpha[0][0],
+            alpha[1][1]
+        );
+        assert!(
+            alpha[0][0] > alpha[2][2] && alpha[1][1] > alpha[2][2],
+            "BF3 in-plane polarizability should exceed out-of-plane response: {alpha:?}"
+        );
+        for i in 0..3 {
+            for j in 0..3 {
+                if i != j {
+                    assert!(
+                        alpha[i][j].abs() < 1.0e-6,
+                        "BF3 symmetry should suppress off-diagonal tensor element alpha[{i}][{j}]={}",
+                        alpha[i][j]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_invalid_finite_field_polarizability_request_fails_loudly() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+
+        let err = calc
+            .compute_property(
+                &structure,
+                PropertyRequest::MolecularPolarizability(PolarizabilityRequest {
+                    method: PolarizabilityMethod::FiniteFieldDipole { field_au: 0.0 },
+                }),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("field"));
+    }
+
+    #[test]
+    fn test_unimplemented_excitations_fail_loudly() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
 
         let excitations = calc.compute_property(
             &structure,
             PropertyRequest::Excitations(ExcitationRequest {
-                method: ExcitationMethod::StdaXtb,
+                method: ExcitationMethod::TdDftb,
                 nstates: 3,
                 include_transition_vectors: false,
             }),
