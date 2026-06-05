@@ -557,7 +557,21 @@ pub fn overlap_cgto(
     let nao_i = MSAO[cgto_i.angular];
     let nao_j = MSAO[cgto_j.angular];
     let mut overlap = Array2::zeros((nao_j, nao_i));
+    let s3d = overlap_cgto_cartesian(cgto_j, cgto_i, r2, vec, intcut);
 
+    // Transform Cartesian to spherical coordinates
+    transform0(cgto_j.angular, cgto_i.angular, &s3d, &mut overlap);
+
+    overlap
+}
+
+pub(crate) fn overlap_cgto_cartesian(
+    cgto_j: &Cgto,
+    cgto_i: &Cgto,
+    r2: Real,
+    vec: &[Real; 3],
+    intcut: Real,
+) -> Array2<Real> {
     // Cartesian overlap storage
     let mut s3d = Array2::zeros((MLAO[cgto_j.angular], MLAO[cgto_i.angular]));
 
@@ -613,10 +627,7 @@ pub fn overlap_cgto(
         }
     }
 
-    // Transform Cartesian to spherical coordinates
-    transform0(cgto_j.angular, cgto_i.angular, &s3d, &mut overlap);
-
-    overlap
+    s3d
 }
 
 #[inline]

@@ -23,6 +23,8 @@ pub struct PropertyCapabilities {
     pub finite_field_molecular_polarizability: bool,
     /// Electronic excited-state spectrum can be computed.
     pub excitations: bool,
+    /// Frequency-dependent transition response can be computed.
+    pub transition_response: bool,
 }
 
 /// Optional property request.
@@ -34,6 +36,8 @@ pub enum PropertyRequest {
     AtomicPolarizabilities(AtomicPolarizabilityMethod),
     /// Electronic excitation spectrum.
     Excitations(ExcitationRequest),
+    /// Frequency-dependent transition response.
+    TransitionResponse(TransitionResponseRequest),
 }
 
 /// Optional property result.
@@ -45,6 +49,8 @@ pub enum PropertyResult {
     AtomicPolarizabilities(AtomicPolarizabilities),
     /// Electronic excitation spectrum.
     Excitations(ExcitationSpectrum),
+    /// Frequency-dependent transition response.
+    TransitionResponse(TransitionResponse),
 }
 
 /// Molecular polarizability request.
@@ -132,6 +138,15 @@ pub enum ExcitationMethod {
     DeltaScf,
 }
 
+/// Frequency-dependent transition-response method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransitionResponseMethod {
+    /// Sum-over-states response from sTDA-xTB excitation energies and length-gauge dipoles.
+    StdaXtbSos,
+    /// Real undamped sTD-DFT linear response using sTDA-xTB ingredients.
+    StdaXtbLinearResponse,
+}
+
 /// Excited-state request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExcitationRequest {
@@ -150,6 +165,57 @@ pub struct ExcitationSpectrum {
     pub method: ExcitationMethod,
     /// Excited states sorted by increasing energy unless the backend says otherwise.
     pub states: Vec<ExcitedState>,
+}
+
+/// Frequency-dependent transition-response request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransitionResponseRequest {
+    /// Requested response backend.
+    pub method: TransitionResponseMethod,
+    /// Photon frequencies in eV. Include 0.0 for the static limit.
+    pub frequencies_ev: Vec<Real>,
+    /// Number of roots or selected transitions used by the response backend.
+    pub nstates: usize,
+}
+
+/// Frequency-dependent transition-response result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransitionResponse {
+    /// Method that produced the response tensors.
+    pub method: TransitionResponseMethod,
+    /// Frequencies in eV, ordered like `tensors_au`.
+    pub frequencies_ev: Vec<Real>,
+    /// Polarizability tensor for each requested frequency.
+    pub tensors_au: Vec<FrequencyPolarizability>,
+    /// Number of roots or selected transitions used by the response backend.
+    pub nstates: usize,
+}
+
+/// Frequency-dependent molecular polarizability tensor and invariants.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrequencyPolarizability {
+    /// Photon frequency in eV.
+    pub frequency_ev: Real,
+    /// Real polarizability tensor in atomic units.
+    pub tensor_au: [[Real; 3]; 3],
+    /// Isotropic average, trace(alpha) / 3.
+    pub isotropic_au: Real,
+    /// Maximum |alpha_ij - alpha_ji| across off-diagonal pairs.
+    pub max_asymmetry_au: Real,
+}
+
+impl FrequencyPolarizability {
+    /// Build a frequency-dependent polarizability tensor and derived invariants.
+    pub fn from_tensor(frequency_ev: Real, tensor_au: [[Real; 3]; 3]) -> Self {
+        let isotropic_au = (tensor_au[0][0] + tensor_au[1][1] + tensor_au[2][2]) / 3.0;
+        let max_asymmetry_au = max_tensor_asymmetry(tensor_au);
+        Self {
+            frequency_ev,
+            tensor_au,
+            isotropic_au,
+            max_asymmetry_au,
+        }
+    }
 }
 
 /// Electronic excited state.

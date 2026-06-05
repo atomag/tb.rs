@@ -6,7 +6,6 @@ use ndarray::{Array1, Array2};
 use crate::error::{Error, Result};
 use crate::integral::{compute_overlap, dipole::compute_dipole, kinetic::compute_kinetic};
 use crate::lapack::solve_generalized_eigenvalue_sygvd;
-use crate::ncoord::{Gfn2NCoord, NCoordType};
 use crate::scf::spin::{validate_spin_occupation_model, SpinOccupation};
 use crate::solvation::{Cm5Correction, Solvent};
 use crate::wavefunction::get_fermi_filling;
@@ -38,7 +37,6 @@ fn xtb4stda_temperature_schedule() -> Xtb4StdaTemperatureSchedule {
 #[derive(Debug, Clone)]
 pub(crate) struct StdaGroundState {
     pub(crate) basis: StdaBasis,
-    pub(crate) overlap: Array2<Real>,
     pub(crate) orbitals: StdaSpinState,
     pub(crate) dipole: [Array2<Real>; 3],
 }
@@ -61,7 +59,7 @@ pub(crate) struct StdaOrbitals {
 }
 
 pub(crate) fn compute_ground_state(structure: &Structure) -> Result<StdaGroundState> {
-    let cn = Gfn2NCoord::new(structure).get_cn(structure);
+    let cn = stda_coordination_numbers(structure);
     let vtb_params = load(ParameterKind::Vtb)?;
     let xtb_params = load(ParameterKind::Xtb)?;
     let temperatures = xtb4stda_temperature_schedule();
@@ -92,16 +90,17 @@ pub(crate) fn compute_ground_state(structure: &Structure) -> Result<StdaGroundSt
     )?;
     let mulliken = mulliken_charges(
         structure,
-        &vtb_first.basis,
-        &vtb_first.overlap,
+        &vtb_first.core.basis,
+        &vtb_first.core.overlap,
         &vtb_first.density,
     )?;
     let cm5 = cm5_charges(structure, &mulliken);
-    let vtb_second = solve_model(
+    let vtb_second_core = core_with_charges(structure, vtb_params, &cm5, &cn, &vtb_first.core)?;
+    let vtb_second = solve_model_orbitals(
         structure,
         vtb_params,
         &cm5,
-        &cn,
+        &vtb_second_core,
         false,
         SpinMode::Closed,
         None,
@@ -109,8 +108,8 @@ pub(crate) fn compute_ground_state(structure: &Structure) -> Result<StdaGroundSt
     )?;
     let mulliken = mulliken_charges(
         structure,
-        &vtb_second.basis,
-        &vtb_second.overlap,
+        &vtb_second_core.basis,
+        &vtb_second_core.overlap,
         &vtb_second.density,
     )?;
     let cm5 = cm5_charges(structure, &mulliken);
@@ -125,13 +124,12 @@ pub(crate) fn compute_ground_state(structure: &Structure) -> Result<StdaGroundSt
         temperatures.final_xtb_kt_ev,
     )?;
     let lattice = stda_lattice(structure)?;
-    let mut dipole = compute_dipole(&xtb.basis, structure, lattice)
+    let mut dipole = compute_dipole(&xtb.core.basis, structure, lattice)
         .map_err(|err| Error::Integral(err.to_string()))?;
-    convert_to_electric_dipole(&mut dipole, &xtb.overlap, &xtb.basis, structure);
+    convert_to_electric_dipole(&mut dipole, &xtb.core.overlap, &xtb.core.basis, structure);
 
     Ok(StdaGroundState {
-        basis: xtb.basis,
-        overlap: xtb.overlap,
+        basis: xtb.core.basis,
         orbitals: xtb.orbitals,
         dipole,
     })
@@ -145,22 +143,44 @@ fn compute_open_shell_ground_state(
     spin: SpinOccupation,
     temperatures: Xtb4StdaTemperatureSchedule,
 ) -> Result<StdaGroundState> {
+    compute_open_shell_ground_state_with_observer(
+        structure,
+        cn,
+        vtb_params,
+        xtb_params,
+        spin,
+        temperatures,
+        &mut || {},
+    )
+}
+
+fn compute_open_shell_ground_state_with_observer(
+    structure: &Structure,
+    cn: &[Real],
+    vtb_params: &StdaParams,
+    xtb_params: &StdaParams,
+    spin: SpinOccupation,
+    temperatures: Xtb4StdaTemperatureSchedule,
+    on_core_build: &mut impl FnMut(),
+) -> Result<StdaGroundState> {
     let initial_charges = electronegativity_charges(structure, vtb_params, cn)?;
-    let vtb_first = solve_model(
+    let initial_core =
+        build_model_core_counted(structure, vtb_params, &initial_charges, cn, on_core_build)?;
+    let vtb_first = solve_model_orbitals(
         structure,
         vtb_params,
         &initial_charges,
-        cn,
+        &initial_core,
         false,
         SpinMode::Open(spin),
         None,
         temperatures.vtb_charge_kt_ev,
     )?;
-    let vtb_second = solve_model(
+    let vtb_second = solve_model_orbitals(
         structure,
         vtb_params,
         &initial_charges,
-        cn,
+        &initial_core,
         false,
         SpinMode::Open(spin),
         Some(&vtb_first.valence_spin),
@@ -168,16 +188,17 @@ fn compute_open_shell_ground_state(
     )?;
     let mulliken_second = mulliken_charges(
         structure,
-        &vtb_second.basis,
-        &vtb_second.overlap,
+        &initial_core.basis,
+        &initial_core.overlap,
         &vtb_second.density,
     )?;
     let cm5 = cm5_charges(structure, &mulliken_second);
-    let vtb_final = solve_model(
+    let vtb_final_core = core_with_charges(structure, vtb_params, &cm5, cn, &initial_core)?;
+    let vtb_final = solve_model_orbitals(
         structure,
         vtb_params,
         &cm5,
-        cn,
+        &vtb_final_core,
         false,
         SpinMode::Open(spin),
         Some(&vtb_second.valence_spin),
@@ -185,12 +206,12 @@ fn compute_open_shell_ground_state(
     )?;
     let mulliken_final = mulliken_charges(
         structure,
-        &vtb_final.basis,
-        &vtb_final.overlap,
+        &vtb_final_core.basis,
+        &vtb_final_core.overlap,
         &vtb_final.density,
     )?;
     let cm5_final = cm5_charges(structure, &mulliken_final);
-    let xtb = solve_model(
+    let xtb = solve_model_counted(
         structure,
         xtb_params,
         &cm5_final,
@@ -199,23 +220,55 @@ fn compute_open_shell_ground_state(
         SpinMode::Open(spin),
         Some(&vtb_final.valence_spin),
         temperatures.final_xtb_kt_ev,
+        on_core_build,
     )?;
     let lattice = stda_lattice(structure)?;
-    let mut dipole = compute_dipole(&xtb.basis, structure, lattice)
+    let mut dipole = compute_dipole(&xtb.core.basis, structure, lattice)
         .map_err(|err| Error::Integral(err.to_string()))?;
-    convert_to_electric_dipole(&mut dipole, &xtb.overlap, &xtb.basis, structure);
+    convert_to_electric_dipole(&mut dipole, &xtb.core.overlap, &xtb.core.basis, structure);
 
     Ok(StdaGroundState {
-        basis: xtb.basis,
-        overlap: xtb.overlap,
+        basis: xtb.core.basis,
         orbitals: xtb.orbitals,
         dipole,
     })
 }
 
-struct ModelResult {
+#[cfg(test)]
+fn count_open_shell_model_core_builds(structure: &Structure) -> Result<usize> {
+    let cn = stda_coordination_numbers(structure);
+    let vtb_params = load(ParameterKind::Vtb)?;
+    let xtb_params = load(ParameterKind::Xtb)?;
+    let temperatures = xtb4stda_temperature_schedule();
+    let spin =
+        validate_spin_occupation_model(structure, total_valence_electrons(structure)?, true)?;
+    let mut builds = 0;
+    compute_open_shell_ground_state_with_observer(
+        structure,
+        &cn,
+        vtb_params,
+        xtb_params,
+        spin,
+        temperatures,
+        &mut || builds += 1,
+    )?;
+    Ok(builds)
+}
+
+struct ModelCore {
     basis: StdaBasis,
     overlap: Array2<Real>,
+    kinetic: Array2<Real>,
+    hamiltonian: Array2<Real>,
+}
+
+struct ModelResult {
+    core: ModelCore,
+    orbitals: StdaSpinState,
+    density: Array2<Real>,
+}
+
+struct ModelOrbitals {
     orbitals: StdaSpinState,
     density: Array2<Real>,
     valence_spin: Vec<Real>,
@@ -254,6 +307,65 @@ fn solve_model(
     valence_spin: Option<&[Real]>,
     fermi_kt_ev: Real,
 ) -> Result<ModelResult> {
+    solve_model_counted(
+        structure,
+        params,
+        charges,
+        cn,
+        shift_virtuals,
+        spin_mode,
+        valence_spin,
+        fermi_kt_ev,
+        &mut || {},
+    )
+}
+
+fn solve_model_counted(
+    structure: &Structure,
+    params: &StdaParams,
+    charges: &[Real],
+    cn: &[Real],
+    shift_virtuals: bool,
+    spin_mode: SpinMode,
+    valence_spin: Option<&[Real]>,
+    fermi_kt_ev: Real,
+    on_core_build: &mut impl FnMut(),
+) -> Result<ModelResult> {
+    let core = build_model_core_counted(structure, params, charges, cn, on_core_build)?;
+    let result = solve_model_orbitals(
+        structure,
+        params,
+        charges,
+        &core,
+        shift_virtuals,
+        spin_mode,
+        valence_spin,
+        fermi_kt_ev,
+    )?;
+    Ok(ModelResult {
+        core,
+        orbitals: result.orbitals,
+        density: result.density,
+    })
+}
+
+fn build_model_core_counted(
+    structure: &Structure,
+    params: &StdaParams,
+    charges: &[Real],
+    cn: &[Real],
+    on_core_build: &mut impl FnMut(),
+) -> Result<ModelCore> {
+    on_core_build();
+    build_model_core(structure, params, charges, cn)
+}
+
+fn build_model_core(
+    structure: &Structure,
+    params: &StdaParams,
+    charges: &[Real],
+    cn: &[Real],
+) -> Result<ModelCore> {
     let basis = StdaBasis::new(structure, params, charges, cn)?;
     let lattice = stda_lattice(structure)?;
     let overlap = compute_overlap(&basis, structure, lattice)
@@ -262,10 +374,52 @@ fn solve_model(
         .map_err(|err| Error::Integral(err.to_string()))?;
     let hamiltonian =
         build_hamiltonian(structure, params, charges, cn, &basis, &overlap, &kinetic)?;
+    Ok(ModelCore {
+        basis,
+        overlap,
+        kinetic,
+        hamiltonian,
+    })
+}
 
+fn core_with_charges(
+    structure: &Structure,
+    params: &StdaParams,
+    charges: &[Real],
+    cn: &[Real],
+    core: &ModelCore,
+) -> Result<ModelCore> {
+    let hamiltonian = build_hamiltonian(
+        structure,
+        params,
+        charges,
+        cn,
+        &core.basis,
+        &core.overlap,
+        &core.kinetic,
+    )?;
+    Ok(ModelCore {
+        basis: core.basis.clone(),
+        overlap: core.overlap.clone(),
+        kinetic: core.kinetic.clone(),
+        hamiltonian,
+    })
+}
+
+fn solve_model_orbitals(
+    structure: &Structure,
+    params: &StdaParams,
+    charges: &[Real],
+    core: &ModelCore,
+    shift_virtuals: bool,
+    spin_mode: SpinMode,
+    valence_spin: Option<&[Real]>,
+    fermi_kt_ev: Real,
+) -> Result<ModelOrbitals> {
     let (orbitals, density, spin_density) = match spin_mode {
         SpinMode::Closed => {
-            let (energies_ev, coeff) = solve_generalized_eigenvalue_sygvd(&hamiltonian, &overlap)?;
+            let (energies_ev, coeff) =
+                solve_generalized_eigenvalue_sygvd(&core.hamiltonian, &core.overlap)?;
             let occ = closed_occupations(structure, &energies_ev, fermi_kt_ev)?;
             let energies_ha =
                 shifted_restricted_energies(params, energies_ev, &occ, shift_virtuals);
@@ -281,18 +435,20 @@ fn solve_model(
             )
         }
         SpinMode::Open(spin) => {
-            let ao_spin = map_valence_spin_to_basis(&basis, valence_spin)?;
+            let ao_spin = map_valence_spin_to_basis(&core.basis, valence_spin)?;
             let (ham_alpha, ham_beta) = spin_hamiltonians(
                 structure,
                 params,
                 charges,
-                &basis,
-                &overlap,
-                &hamiltonian,
+                &core.basis,
+                &core.overlap,
+                &core.hamiltonian,
                 &ao_spin,
             );
-            let (alpha_ev, alpha_coeff) = solve_generalized_eigenvalue_sygvd(&ham_alpha, &overlap)?;
-            let (beta_ev, beta_coeff) = solve_generalized_eigenvalue_sygvd(&ham_beta, &overlap)?;
+            let (alpha_ev, alpha_coeff) =
+                solve_generalized_eigenvalue_sygvd(&ham_alpha, &core.overlap)?;
+            let (beta_ev, beta_coeff) =
+                solve_generalized_eigenvalue_sygvd(&ham_beta, &core.overlap)?;
             let (alpha_occ, beta_occ) = open_occupations(spin, fermi_kt_ev, &alpha_ev, &beta_ev)?;
             let alpha_ha = shifted_unrestricted_energies(
                 params,
@@ -313,7 +469,8 @@ fn solve_model(
             let alpha_density = density_matrix(&alpha_coeff, &alpha_occ);
             let beta_density = density_matrix(&beta_coeff, &beta_occ);
             let density = &alpha_density + &beta_density;
-            let spin_density = valence_spin_from_densities(&basis, &alpha_density, &beta_density);
+            let spin_density =
+                valence_spin_from_densities(&core.basis, &alpha_density, &beta_density);
             (
                 StdaSpinState::Open {
                     alpha: StdaOrbitals {
@@ -334,9 +491,7 @@ fn solve_model(
         }
     };
 
-    Ok(ModelResult {
-        basis,
-        overlap,
+    Ok(ModelOrbitals {
         orbitals,
         density,
         valence_spin: spin_density,
@@ -995,6 +1150,32 @@ fn d3_covalent_radius(z: usize) -> Real {
     (4.0 / 3.0) * covalent_radius_full(z)
 }
 
+fn stda_coordination_numbers(structure: &Structure) -> Vec<Real> {
+    const K_CN: Real = 16.0;
+    const CUTOFF2: Real = 4000.0;
+
+    let mut cn = vec![0.0; structure.natoms];
+    for i in 0..structure.natoms {
+        let ri = d3_covalent_radius(structure.elements[i].atomic_number() as usize);
+        for j in 0..structure.natoms {
+            if i == j {
+                continue;
+            }
+            let dx = structure.positions[j].x - structure.positions[i].x;
+            let dy = structure.positions[j].y - structure.positions[i].y;
+            let dz = structure.positions[j].z - structure.positions[i].z;
+            let r2 = dx * dx + dy * dy + dz * dz;
+            if r2 > CUTOFF2 {
+                continue;
+            }
+            let rj = d3_covalent_radius(structure.elements[j].atomic_number() as usize);
+            let rr = (ri + rj) / r2.sqrt();
+            cn[i] += 1.0 / (1.0 + (-K_CN * (rr - 1.0)).exp());
+        }
+    }
+    cn
+}
+
 #[cfg(test)]
 mod tests {
     use mctc::env::Real;
@@ -1003,7 +1184,8 @@ mod tests {
     use ndarray::Array1;
 
     use super::{
-        atom_gamma_matrix, base_spin_constant_ha, compute_ground_state, open_occupations,
+        atom_gamma_matrix, base_spin_constant_ha, compute_ground_state,
+        count_open_shell_model_core_builds, open_occupations, stda_coordination_numbers,
         xtb4stda_temperature_schedule, StdaSpinState, K_B_EV_PER_K,
     };
     use crate::scf::spin::SpinOccupation;
@@ -1067,6 +1249,22 @@ mod tests {
 
         assert!((periodic_gamma[[0, 1]] - molecular[[0, 1]]).abs() < 1.0e-12);
         assert!((periodic_gamma[[0, 1]] - direct_long[[0, 1]]).abs() > 1.0e-3);
+    }
+
+    #[test]
+    fn stda_coordination_matches_xtb4stda_ncoord2_for_fecl2() {
+        let cn = stda_coordination_numbers(&iron_dichloride_high_spin());
+
+        assert!((cn[0] - 1.977).abs() < 5.0e-4, "Fe CN was {}", cn[0]);
+        assert!((cn[1] - 0.991).abs() < 5.0e-4, "Cl CN was {}", cn[1]);
+        assert!((cn[2] - 0.991).abs() < 5.0e-4, "Cl CN was {}", cn[2]);
+    }
+
+    #[test]
+    fn open_shell_ground_reuses_initial_vtb_core() {
+        let builds = count_open_shell_model_core_builds(&iron_dichloride_high_spin()).unwrap();
+
+        assert_eq!(builds, 2);
     }
 
     #[test]
@@ -1136,11 +1334,21 @@ mod tests {
             .iter()
             .position(|&occ| occ < 0.01)
             .expect("beta virtual orbital");
-        let gap_ev = (beta.energies_ha[lumo] - beta.energies_ha[homo]) * EV_PER_HARTREE;
+        let homo_ev = beta.energies_ha[homo] * EV_PER_HARTREE;
+        let lumo_ev = beta.energies_ha[lumo] * EV_PER_HARTREE;
+        let gap_ev = lumo_ev - homo_ev;
 
         assert!(
-            (gap_ev - 5.493).abs() < 0.12,
+            (gap_ev - 5.493).abs() < 1.0e-3,
             "beta frontier gap should track xtb4stda: got {gap_ev:.6} eV"
+        );
+        assert!(
+            (homo_ev + 11.635).abs() < 1.0e-3,
+            "beta HOMO should track xtb4stda: got {homo_ev:.6} eV"
+        );
+        assert!(
+            (lumo_ev + 6.142).abs() < 1.0e-3,
+            "beta LUMO should track xtb4stda: got {lumo_ev:.6} eV"
         );
     }
 

@@ -13,7 +13,10 @@ mod tda;
 use mctc::io::{PeriodicBoundary, Structure};
 
 use crate::error::{Error, Result};
-use crate::properties::{ExcitationMethod, ExcitationRequest, PropertyResult};
+use crate::properties::{
+    ExcitationMethod, ExcitationRequest, PropertyResult, TransitionResponseMethod,
+    TransitionResponseRequest,
+};
 use crate::scf::spin::validate_spin_occupation_model;
 
 /// Compute a molecular sTDA-xTB excitation spectrum.
@@ -25,6 +28,17 @@ pub fn compute_spectrum(
     let ground = ground::compute_ground_state(structure)?;
     let spectrum = tda::compute_spectrum(structure, &ground, request)?;
     Ok(PropertyResult::Excitations(spectrum))
+}
+
+/// Compute a molecular sTDA-xTB transition response.
+pub fn compute_transition_response(
+    structure: &Structure,
+    request: TransitionResponseRequest,
+) -> Result<PropertyResult> {
+    validate_response_request(structure, &request)?;
+    let ground = ground::compute_ground_state(structure)?;
+    let response = tda::compute_transition_response(structure, &ground, request)?;
+    Ok(PropertyResult::TransitionResponse(response))
 }
 
 fn validate_request(structure: &Structure, request: ExcitationRequest) -> Result<()> {
@@ -43,6 +57,43 @@ fn validate_request(structure: &Structure, request: ExcitationRequest) -> Result
     if structure.total_charge.fract().abs() > 1.0e-8 {
         return Err(Error::InvalidInput(
             "sTDA-xTB requires an integral total charge".to_string(),
+        ));
+    }
+
+    let electrons = parameters::total_valence_electrons(structure)?;
+    validate_spin_occupation_model(structure, electrons, true)?;
+
+    Ok(())
+}
+
+fn validate_response_request(
+    structure: &Structure,
+    request: &TransitionResponseRequest,
+) -> Result<()> {
+    match request.method {
+        TransitionResponseMethod::StdaXtbSos | TransitionResponseMethod::StdaXtbLinearResponse => {}
+    }
+    if request.nstates == 0 {
+        return Err(Error::InvalidInput(
+            "sTDA-xTB response request must ask for at least one state".to_string(),
+        ));
+    }
+    if request.frequencies_ev.is_empty() {
+        return Err(Error::InvalidInput(
+            "sTDA-xTB response request must include at least one frequency".to_string(),
+        ));
+    }
+    for &frequency in &request.frequencies_ev {
+        if !frequency.is_finite() || frequency < 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "sTDA-xTB response frequency must be finite and non-negative, got {frequency}"
+            )));
+        }
+    }
+    validate_periodic_cell(structure)?;
+    if structure.total_charge.fract().abs() > 1.0e-8 {
+        return Err(Error::InvalidInput(
+            "sTDA-xTB response requires an integral total charge".to_string(),
         ));
     }
 

@@ -1,8 +1,9 @@
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
-use nalgebra::Matrix3;
+use nalgebra::{Matrix3, SymmetricEigen};
 use tblite::calculator::Calculator;
 use tblite::properties::{
     ExcitationMethod, ExcitationRequest, PropertyCapabilities, PropertyRequest, PropertyResult,
+    TransitionResponse, TransitionResponseMethod, TransitionResponseRequest,
 };
 use tblite::xtb::XtbCalculator;
 
@@ -69,6 +70,89 @@ fn carbon_monoxide() -> Structure {
     Structure::new(
         vec![Element::C, Element::O],
         vec![[0.0, 0.0, 0.0].into(), [0.0, 0.0, 2.132].into()],
+    )
+    .unwrap()
+}
+
+fn carbon_dioxide() -> Structure {
+    Structure::new(
+        vec![Element::O, Element::C, Element::O],
+        vec![
+            [0.0, 0.0, -2.192_082_10].into(),
+            [0.0, 0.0, 0.0].into(),
+            [0.0, 0.0, 2.192_082_10].into(),
+        ],
+    )
+    .unwrap()
+}
+
+fn caffeine() -> Structure {
+    const BOHR_PER_ANGSTROM: f64 = 1.889_726_124_620_440_4;
+    let coordinates = [
+        [0.000000, 0.000000, 0.000000],
+        [1.400000, 0.000000, 0.000000],
+        [2.100000, 1.200000, 0.000000],
+        [1.400000, 2.400000, 0.000000],
+        [0.000000, 2.400000, 0.000000],
+        [-0.700000, 1.200000, 0.000000],
+        [2.800000, 0.000000, 1.200000],
+        [3.500000, 1.200000, 1.800000],
+        [2.100000, -1.200000, 0.000000],
+        [3.500000, 2.400000, 0.600000],
+        [-0.700000, 3.600000, 0.000000],
+        [-2.100000, 1.200000, 0.000000],
+        [2.800000, 0.000000, -1.200000],
+        [-2.800000, 0.000000, 0.000000],
+        [-0.500000, -0.900000, 0.500000],
+        [-0.500000, -0.900000, -0.500000],
+        [-0.500000, 0.900000, 0.500000],
+        [4.200000, 0.000000, 1.800000],
+        [2.800000, -1.200000, 2.400000],
+        [4.200000, 3.000000, 0.600000],
+        [-0.200000, 4.200000, 0.500000],
+        [-0.200000, 4.200000, -0.500000],
+        [-2.800000, 2.100000, 0.000000],
+        [-3.500000, -0.600000, 0.000000],
+    ]
+    .into_iter()
+    .map(|[x, y, z]| {
+        [
+            x * BOHR_PER_ANGSTROM,
+            y * BOHR_PER_ANGSTROM,
+            z * BOHR_PER_ANGSTROM,
+        ]
+        .into()
+    })
+    .collect();
+
+    Structure::new(
+        vec![
+            Element::C,
+            Element::C,
+            Element::C,
+            Element::C,
+            Element::C,
+            Element::C,
+            Element::C,
+            Element::C,
+            Element::N,
+            Element::N,
+            Element::N,
+            Element::N,
+            Element::O,
+            Element::O,
+            Element::H,
+            Element::H,
+            Element::H,
+            Element::H,
+            Element::H,
+            Element::H,
+            Element::H,
+            Element::H,
+            Element::H,
+            Element::H,
+        ],
+        coordinates,
     )
     .unwrap()
 }
@@ -177,6 +261,110 @@ fn spectrum(structure: &Structure, nstates: usize) -> tblite::properties::Excita
     spectrum
 }
 
+fn response(
+    structure: &Structure,
+    method: TransitionResponseMethod,
+    nstates: usize,
+    frequencies_ev: &[f64],
+) -> TransitionResponse {
+    let calculator = XtbCalculator::new_gfn2(structure).unwrap();
+    let result = calculator
+        .compute_property(
+            structure,
+            PropertyRequest::TransitionResponse(TransitionResponseRequest {
+                method,
+                nstates,
+                frequencies_ev: frequencies_ev.to_vec(),
+            }),
+        )
+        .unwrap();
+    let PropertyResult::TransitionResponse(response) = result else {
+        panic!("expected transition response");
+    };
+    response
+}
+
+fn sos_isotropic_from_spectrum(
+    spectrum: &tblite::properties::ExcitationSpectrum,
+    frequency_ev: f64,
+) -> f64 {
+    const EV_PER_HARTREE: f64 = 27.211_395_70;
+    let omega = frequency_ev / EV_PER_HARTREE;
+    spectrum
+        .states
+        .iter()
+        .map(|state| {
+            let energy = state.energy_ev / EV_PER_HARTREE;
+            let mu2 = state
+                .transition_dipole_au
+                .unwrap()
+                .iter()
+                .map(|value| value * value)
+                .sum::<f64>();
+            (2.0 / 3.0) * energy * mu2 / (energy * energy - omega * omega)
+        })
+        .sum()
+}
+
+fn assert_tensor_symmetric(tensor: [[f64; 3]; 3], tolerance: f64) {
+    for row in 0..3 {
+        for col in 0..3 {
+            let error = (tensor[row][col] - tensor[col][row]).abs();
+            assert!(
+                error < tolerance,
+                "alpha[{row},{col}] {:.12} differs from alpha[{col},{row}] {:.12} by {:.3e}",
+                tensor[row][col],
+                tensor[col][row],
+                error
+            );
+        }
+    }
+}
+
+fn assert_static_tensor_positive(tensor: [[f64; 3]; 3], tolerance: f64) {
+    let matrix = Matrix3::new(
+        tensor[0][0],
+        tensor[0][1],
+        tensor[0][2],
+        tensor[1][0],
+        tensor[1][1],
+        tensor[1][2],
+        tensor[2][0],
+        tensor[2][1],
+        tensor[2][2],
+    );
+    let eigen = SymmetricEigen::new(matrix);
+    for value in eigen.eigenvalues.iter() {
+        assert!(
+            *value > -tolerance,
+            "static polarizability eigenvalue {value:.12} is below -{tolerance:.3e}"
+        );
+    }
+}
+
+fn assert_response_tensors_close(
+    left: &TransitionResponse,
+    right: &TransitionResponse,
+    tolerance: f64,
+) {
+    assert_eq!(left.frequencies_ev, right.frequencies_ev);
+    assert_eq!(left.tensors_au.len(), right.tensors_au.len());
+    for (left_tensor, right_tensor) in left.tensors_au.iter().zip(&right.tensors_au) {
+        for row in 0..3 {
+            for col in 0..3 {
+                let error =
+                    (left_tensor.tensor_au[row][col] - right_tensor.tensor_au[row][col]).abs();
+                assert!(
+                    error < tolerance,
+                    "alpha({:.6} eV)[{row},{col}] changed by {:.3e}",
+                    left_tensor.frequency_ev,
+                    error
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn questdb_small_fixture_is_cached_and_parseable() {
     let rows = quest_rows();
@@ -198,6 +386,7 @@ fn stda_xtb_excitations_produce_sorted_closed_shell_spectrum() {
             atomic_d4_reference_polarizability: true,
             finite_field_molecular_polarizability: true,
             excitations: true,
+            transition_response: true,
         }
     );
 
@@ -224,6 +413,284 @@ fn stda_xtb_excitations_produce_sorted_closed_shell_spectrum() {
             .all(|transition| transition.spin.is_none()));
         previous = state.energy_ev;
     }
+}
+
+#[test]
+fn stda_xtb_sos_response_static_trace_matches_std2_tda_reference() {
+    let response = response(&water(), TransitionResponseMethod::StdaXtbSos, 16, &[0.0]);
+
+    assert_eq!(response.method, TransitionResponseMethod::StdaXtbSos);
+    assert_eq!(response.frequencies_ev, vec![0.0]);
+    assert_eq!(response.tensors_au.len(), 1);
+    assert_eq!(response.nstates, 16);
+
+    let alpha = response.tensors_au[0];
+    let reference_trace_alpha = 2.580_483_633_190_631_6;
+    let error = (alpha.isotropic_au - reference_trace_alpha).abs();
+    assert!(
+        error < 1.0e-5,
+        "SOS static trace alpha {:.12} should match std2 reference {:.12}, error {:.3e}",
+        alpha.isotropic_au,
+        reference_trace_alpha,
+        error
+    );
+    assert!(alpha.max_asymmetry_au < 1.0e-12);
+}
+
+#[test]
+fn stda_xtb_sos_response_matches_excitation_sum_over_states_formula() {
+    let frequencies = [0.0, 0.650_153_160, 1.165_265_08];
+    let spectrum = spectrum(&water(), 16);
+    let response = response(
+        &water(),
+        TransitionResponseMethod::StdaXtbSos,
+        16,
+        &frequencies,
+    );
+
+    for (tensor, frequency) in response.tensors_au.iter().zip(frequencies) {
+        let expected = sos_isotropic_from_spectrum(&spectrum, frequency);
+        let error = (tensor.isotropic_au - expected).abs();
+        assert!(
+            error < 1.0e-12,
+            "SOS alpha({frequency:.9} eV) {:.12} should match spectrum formula {:.12}, error {:.3e}",
+            tensor.isotropic_au,
+            expected,
+            error
+        );
+    }
+}
+
+#[test]
+fn stda_xtb_linear_response_returns_finite_closed_shell_tensors() {
+    let frequencies = [0.0, 0.650_153_160, 1.165_265_08];
+    let response = response(
+        &water(),
+        TransitionResponseMethod::StdaXtbLinearResponse,
+        16,
+        &frequencies,
+    );
+
+    assert_eq!(
+        response.method,
+        TransitionResponseMethod::StdaXtbLinearResponse
+    );
+    assert_eq!(response.frequencies_ev, frequencies);
+    assert_eq!(response.tensors_au.len(), frequencies.len());
+    for tensor in &response.tensors_au {
+        assert!(tensor.isotropic_au.is_finite());
+        assert!(tensor.max_asymmetry_au < 1.0e-8);
+        assert!(tensor
+            .tensor_au
+            .iter()
+            .flatten()
+            .all(|value| value.is_finite()));
+    }
+}
+
+#[test]
+fn stda_xtb_linear_response_tensor_matches_std2_aresp_reference() {
+    let frequencies = [0.0, 0.650_153_160, 1.165_265_08];
+    let response = response(
+        &water(),
+        TransitionResponseMethod::StdaXtbLinearResponse,
+        16,
+        &frequencies,
+    );
+    let reference = [
+        [
+            [2.343_421, 0.0, 0.0],
+            [0.0, 7.140_347, 0.0],
+            [0.0, 0.0, 4.450_537],
+        ],
+        [
+            [2.357_229, 0.0, 0.0],
+            [0.0, 7.151_073, 0.0],
+            [0.0, 0.0, 4.460_020],
+        ],
+        [
+            [2.388_483, 0.0, 0.0],
+            [0.0, 7.174_962, 0.0],
+            [0.0, 0.0, 4.481_209],
+        ],
+    ];
+
+    for (tensor, reference) in response.tensors_au.iter().zip(reference) {
+        for row in 0..3 {
+            for col in 0..3 {
+                let error = (tensor.tensor_au[row][col] - reference[row][col]).abs();
+                assert!(
+                    error < 1.0e-5,
+                    "LR alpha({:.9} eV)[{row},{col}] {:.12} should match std2 -aresp {:.12}, error {:.3e}",
+                    tensor.frequency_ev,
+                    tensor.tensor_au[row][col],
+                    reference[row][col],
+                    error
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stda_xtb_linear_response_tensor_matches_std2_aresp_co2_reference() {
+    let frequencies = [0.0, 0.650_153_160, 1.165_265_08];
+    let response = response(
+        &carbon_dioxide(),
+        TransitionResponseMethod::StdaXtbLinearResponse,
+        70,
+        &frequencies,
+    );
+    let reference = [
+        [
+            [3.551_016, 0.0, 0.0],
+            [0.0, 3.551_016, 0.0],
+            [0.0, 0.0, 19.975_517],
+        ],
+        [
+            [3.556_918, 0.0, 0.0],
+            [0.0, 3.556_918, 0.0],
+            [0.0, 0.0, 20.015_171],
+        ],
+        [
+            [3.570_055, 0.0, 0.0],
+            [0.0, 3.570_055, 0.0],
+            [0.0, 0.0, 20.103_657],
+        ],
+    ];
+
+    for (tensor, reference) in response.tensors_au.iter().zip(reference) {
+        for row in 0..3 {
+            for col in 0..3 {
+                let error = (tensor.tensor_au[row][col] - reference[row][col]).abs();
+                assert!(
+                    error < 1.0e-5,
+                    "CO2 LR alpha({:.9} eV)[{row},{col}] {:.12} should match std2 -aresp {:.12}, error {:.3e}",
+                    tensor.frequency_ev,
+                    tensor.tensor_au[row][col],
+                    reference[row][col],
+                    error
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stda_xtb_linear_response_caffeine_tracks_std2_aresp_reference() {
+    let frequencies = [0.0, 0.650_153_160, 1.165_265_08];
+    let response = response(
+        &caffeine(),
+        TransitionResponseMethod::StdaXtbLinearResponse,
+        128,
+        &frequencies,
+    );
+    let reference = [
+        [
+            [335.446_625, -119.253_822, 42.399_479],
+            [-119.253_822, 95.359_314, 1.622_007],
+            [42.399_479, 1.622_007, 125.079_033],
+        ],
+        [
+            [211.146_606, 53.705_841, 53.953_213],
+            [53.705_841, 142.219_421, -11.701_381],
+            [53.953_213, -11.701_381, 265.079_193],
+        ],
+        [
+            [440.171_356, -112.211_594, 72.905_815],
+            [-112.211_594, 257.917_938, -25.690_094],
+            [72.905_815, -25.690_094, 142.331_863],
+        ],
+    ];
+
+    for (tensor, reference) in response.tensors_au.iter().zip(reference) {
+        for row in 0..3 {
+            for col in 0..3 {
+                let error = (tensor.tensor_au[row][col] - reference[row][col]).abs();
+                assert!(
+                    error < 9.0e-2,
+                    "caffeine LR alpha({:.9} eV)[{row},{col}] {:.12} should track std2 -e 20 -aresp {:.12}, error {:.3e}",
+                    tensor.frequency_ev,
+                    tensor.tensor_au[row][col],
+                    reference[row][col],
+                    error
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stda_xtb_response_static_tensors_are_symmetric_and_positive() {
+    for method in [
+        TransitionResponseMethod::StdaXtbSos,
+        TransitionResponseMethod::StdaXtbLinearResponse,
+    ] {
+        let response = response(&water(), method, 16, &[0.0]);
+        let tensor = response.tensors_au[0].tensor_au;
+        assert_tensor_symmetric(tensor, 1.0e-10);
+        assert_static_tensor_positive(tensor, 1.0e-10);
+    }
+}
+
+#[test]
+fn stda_xtb_response_is_translation_invariant() {
+    let mut translated = water();
+    for position in &mut translated.positions {
+        position.x += 4.2;
+        position.y -= 2.7;
+        position.z += 1.3;
+    }
+    let frequencies = [0.0, 0.650_153_160, 1.165_265_08];
+
+    for method in [
+        TransitionResponseMethod::StdaXtbSos,
+        TransitionResponseMethod::StdaXtbLinearResponse,
+    ] {
+        let reference = response(&water(), method, 16, &frequencies);
+        let shifted = response(&translated, method, 16, &frequencies);
+        assert_response_tensors_close(&reference, &shifted, 1.0e-8);
+    }
+}
+
+#[test]
+fn stda_xtb_response_increases_below_first_resonance() {
+    let frequencies = [0.0, 0.650_153_160, 1.165_265_08];
+    for method in [
+        TransitionResponseMethod::StdaXtbSos,
+        TransitionResponseMethod::StdaXtbLinearResponse,
+    ] {
+        let response = response(&water(), method, 16, &frequencies);
+        let isotropic = response
+            .tensors_au
+            .iter()
+            .map(|tensor| tensor.isotropic_au)
+            .collect::<Vec<_>>();
+        assert!(
+            isotropic[0] < isotropic[1] && isotropic[1] < isotropic[2],
+            "{method:?} isotropic alpha should increase below first resonance, got {isotropic:?}"
+        );
+    }
+}
+
+#[test]
+fn stda_xtb_linear_response_is_closed_shell_only_until_unrestricted_parity_is_mapped() {
+    let calculator = XtbCalculator::new_gfn2(&water_cation()).unwrap();
+    let err = calculator
+        .compute_property(
+            &water_cation(),
+            PropertyRequest::TransitionResponse(TransitionResponseRequest {
+                method: TransitionResponseMethod::StdaXtbLinearResponse,
+                nstates: 3,
+                frequencies_ev: vec![0.0],
+            }),
+        )
+        .unwrap_err();
+
+    assert!(
+        err.to_string().contains("closed-shell"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]
@@ -425,7 +892,7 @@ fn stda_xtb_fecl2_high_spin_roots_track_std2_reference() {
     for (state, reference) in spectrum.states.iter().zip(reference_ev) {
         let error = (state.energy_ev - reference).abs();
         assert!(
-            error < 0.16,
+            error < 5.0e-4,
             "computed {:.4} eV, std2 reference {reference:.4} eV, error {error:.4} eV",
             state.energy_ev
         );
