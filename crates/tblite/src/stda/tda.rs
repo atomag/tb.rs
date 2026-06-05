@@ -1263,8 +1263,8 @@ fn ssptrs_upper_f32(ap: &[f32], n: usize, ipiv: &[i32], rhs: &Array2<f32>) -> Re
 fn dot_f32(left: &[f32], right: &[f32]) -> f32 {
     debug_assert_eq!(left.len(), right.len());
     let mut sum = 0.0_f32;
-    for idx in 0..left.len() {
-        sum += left[idx] * right[idx];
+    for (&left, &right) in left.iter().zip(right) {
+        sum += left * right;
     }
     sum
 }
@@ -1277,18 +1277,16 @@ fn spmv_upper_prefix_to_column(ap: &mut [f32], n: usize, x: &[f32], output_start
     let (matrix_prefix, output) = ap.split_at_mut(output_start);
     let matrix = &matrix_prefix[..prefix_len];
     let y = &mut output[..n];
-    y.fill(0.0);
     let mut col_start = 0usize;
     for col in 0..n {
         let x_col = x[col];
         let column = &matrix[col_start..col_start + col + 1];
         let mut temp = 0.0_f32;
-        for row in 0..col {
-            let value = column[row];
-            y[row] -= value * x_col;
-            temp += value * x[row];
+        for ((y_row, &value), &x_row) in y[..col].iter_mut().zip(&column[..col]).zip(&x[..col]) {
+            *y_row -= value * x_col;
+            temp += value * x_row;
         }
-        y[col] -= column[col] * x_col + temp;
+        y[col] = -(column[col] * x_col + temp);
         col_start += col + 1;
     }
     dot_f32(&x[..n], y)
