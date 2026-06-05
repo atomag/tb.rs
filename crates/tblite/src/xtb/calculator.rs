@@ -575,6 +575,7 @@ impl Calculator for XtbCalculator {
             atomic_d4_reference_polarizability: true,
             finite_field_molecular_polarizability: true,
             excitations: true,
+            transition_response: true,
         }
     }
 
@@ -600,6 +601,9 @@ impl Calculator for XtbCalculator {
                     "electronic excitations via {method:?} need a dedicated excited-state backend"
                 ))),
             },
+            PropertyRequest::TransitionResponse(request) => {
+                crate::stda::compute_transition_response(structure, request)
+            }
         }
     }
 
@@ -780,6 +784,7 @@ mod tests {
         assert!(capabilities.atomic_d4_reference_polarizability);
         assert!(capabilities.finite_field_molecular_polarizability);
         assert!(capabilities.excitations);
+        assert!(capabilities.transition_response);
     }
 
     #[test]
