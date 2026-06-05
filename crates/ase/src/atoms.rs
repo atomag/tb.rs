@@ -3,9 +3,13 @@ use crate::constraints::Constraint;
 use crate::{Error, Result};
 use mctc::env::Real;
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
-use nalgebra::{Matrix3, Point3, Vector3};
+use nalgebra::{Matrix3, Point3, SymmetricEigen, Vector3};
 use ndarray::Array2;
 use std::sync::Arc;
+use tblite::properties::{
+    AtomicPolarizabilities, AtomicPolarizabilityMethod, ExcitationRequest, ExcitationSpectrum,
+    MolecularPolarizability, PolarizabilityRequest, TransitionResponse, TransitionResponseRequest,
+};
 
 /// ASE-style atoms object backed by `mctc::Structure`.
 #[derive(Debug, Clone)]
@@ -227,7 +231,7 @@ impl Atoms {
         }
     }
 
-    fn adjust_forces(&self, forces: &mut Array2<Real>) {
+    pub(crate) fn adjust_forces(&self, forces: &mut Array2<Real>) {
         for constraint in &self.constraints {
             constraint.adjust_forces(forces);
         }
@@ -324,6 +328,46 @@ impl Atoms {
             .collect()
     }
 
+    pub fn center_of_mass_bohr(&self) -> Point3<Real> {
+        let masses = self.masses();
+        let total_mass = masses.iter().sum::<Real>();
+        if total_mass == 0.0 {
+            return Point3::origin();
+        }
+        let center = self
+            .structure
+            .positions
+            .iter()
+            .zip(masses.iter())
+            .map(|(position, mass)| position.coords * *mass)
+            .sum::<Vector3<Real>>()
+            / total_mass;
+        Point3::from(center)
+    }
+
+    pub fn moments_of_inertia_amu_bohr2(&self) -> [Real; 3] {
+        let center = self.center_of_mass_bohr();
+        let masses = self.masses();
+        let mut tensor = Matrix3::<Real>::zeros();
+        for (position, mass) in self.structure.positions.iter().zip(masses.iter()) {
+            let r = position - center;
+            tensor[(0, 0)] += mass * (r.y * r.y + r.z * r.z);
+            tensor[(1, 1)] += mass * (r.x * r.x + r.z * r.z);
+            tensor[(2, 2)] += mass * (r.x * r.x + r.y * r.y);
+            tensor[(0, 1)] -= mass * r.x * r.y;
+            tensor[(0, 2)] -= mass * r.x * r.z;
+            tensor[(1, 2)] -= mass * r.y * r.z;
+        }
+        tensor[(1, 0)] = tensor[(0, 1)];
+        tensor[(2, 0)] = tensor[(0, 2)];
+        tensor[(2, 1)] = tensor[(1, 2)];
+
+        let eig = SymmetricEigen::new(tensor);
+        let mut values = [eig.eigenvalues[0], eig.eigenvalues[1], eig.eigenvalues[2]];
+        values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        values
+    }
+
     pub fn degrees_of_freedom(&self) -> usize {
         let dof = 3 * self.len();
         let removed = self
@@ -393,5 +437,37 @@ impl Atoms {
 
     pub fn get_stress<C: Calculator + ?Sized>(&self, calc: &mut C) -> Result<Array2<Real>> {
         calc.get_stress(self)
+    }
+
+    pub fn get_atomic_polarizabilities<C: Calculator + ?Sized>(
+        &self,
+        calc: &mut C,
+        method: AtomicPolarizabilityMethod,
+    ) -> Result<AtomicPolarizabilities> {
+        calc.get_atomic_polarizabilities(self, method)
+    }
+
+    pub fn get_molecular_polarizability<C: Calculator + ?Sized>(
+        &self,
+        calc: &mut C,
+        request: PolarizabilityRequest,
+    ) -> Result<MolecularPolarizability> {
+        calc.get_molecular_polarizability(self, request)
+    }
+
+    pub fn get_excitations<C: Calculator + ?Sized>(
+        &self,
+        calc: &mut C,
+        request: ExcitationRequest,
+    ) -> Result<ExcitationSpectrum> {
+        calc.get_excitations(self, request)
+    }
+
+    pub fn get_transition_response<C: Calculator + ?Sized>(
+        &self,
+        calc: &mut C,
+        request: TransitionResponseRequest,
+    ) -> Result<TransitionResponse> {
+        calc.get_transition_response(self, request)
     }
 }

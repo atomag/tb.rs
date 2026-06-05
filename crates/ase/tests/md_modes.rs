@@ -14,6 +14,8 @@ const EV_PER_ANGSTROM3_TO_HA_PER_BOHR3: Real =
 struct TestCalculator {
     spring: Real,
     stress: Option<Array2<Real>>,
+    energy_calls: usize,
+    force_calls: usize,
 }
 
 impl TestCalculator {
@@ -21,6 +23,8 @@ impl TestCalculator {
         Self {
             spring: 0.0,
             stress: None,
+            energy_calls: 0,
+            force_calls: 0,
         }
     }
 
@@ -28,12 +32,23 @@ impl TestCalculator {
         Self {
             spring: 0.0,
             stress: Some(stress),
+            energy_calls: 0,
+            force_calls: 0,
         }
     }
 }
 
 impl Calculator for TestCalculator {
     fn calculate(&mut self, atoms: &Atoms, properties: &[&str]) -> ase::Result<Calculation> {
+        if properties.iter().any(|property| *property == "energy") {
+            self.energy_calls += 1;
+        }
+        if properties
+            .iter()
+            .any(|property| *property == "forces" || *property == "gradient")
+        {
+            self.force_calls += 1;
+        }
         let mut forces = Array2::<Real>::zeros((atoms.len(), 3));
         let mut energy = 0.0;
         for (iat, position) in atoms.positions().iter().enumerate() {
@@ -59,6 +74,7 @@ impl Calculator for TestCalculator {
                 .iter()
                 .any(|property| *property == "stress")
                 .then(|| self.stress.clone().unwrap_or_else(|| Array2::zeros((3, 3)))),
+            dipole: None,
             converged: true,
             iterations: 1,
         })
@@ -170,5 +186,48 @@ fn stochastic_thermostats_are_seed_reproducible() -> ase::Result<()> {
         .with_seed(11)
         .run(&mut andersen, &mut calc)?;
     assert!(andersen.kinetic_energy() > 0.0);
+    Ok(())
+}
+
+#[test]
+fn md_can_skip_frame_storage_and_avoid_per_step_energy_calls() -> ase::Result<()> {
+    let mut atoms = h2_atoms()?;
+    atoms.set_velocities_bohr_per_au(&[[0.01, 0.0, 0.0], [0.0, 0.02, 0.0]])?;
+    let mut calc = TestCalculator::zero_force();
+
+    let result = MolecularDynamics::velocity_verlet()
+        .with_timestep_fs(0.5)
+        .with_steps(3)
+        .with_store_frames(false)
+        .run(&mut atoms, &mut calc)?;
+
+    assert_eq!(result.frames.len(), 0);
+    assert_eq!(calc.energy_calls, 1);
+    assert_eq!(calc.force_calls, 6);
+    assert!(result.final_energy.is_finite());
+    Ok(())
+}
+
+#[test]
+fn md_frame_interval_controls_stored_frames() -> ase::Result<()> {
+    let mut atoms = h2_atoms()?;
+    let mut calc = TestCalculator::zero_force();
+
+    let result = MolecularDynamics::velocity_verlet()
+        .with_timestep_fs(0.5)
+        .with_steps(5)
+        .with_frame_interval(2)
+        .run(&mut atoms, &mut calc)?;
+
+    assert_eq!(
+        result
+            .frames
+            .iter()
+            .map(|frame| frame.step)
+            .collect::<Vec<_>>(),
+        vec![2, 4]
+    );
+    assert_eq!(calc.energy_calls, 3);
+    assert!(result.final_energy.is_finite());
     Ok(())
 }

@@ -1,4 +1,4 @@
-use ase::{Atoms, Method, Optimizer, TbCalculator};
+use ase::{Atoms, Method, TbCalculator, TbOptimizer};
 use mctc::io::{read_poscar, CoordinateUnit, PeriodicBoundary};
 use std::io::Cursor;
 
@@ -60,7 +60,7 @@ fn optimizes_rutile_tio2_bulk_pbc_with_rust_backend() -> ase::Result<()> {
     assert_eq!(forces.shape(), &[6, 3]);
     assert!(forces.iter().all(|value| value.is_finite()));
 
-    let result = Optimizer::lbfgs()
+    let result = TbOptimizer::lbfgs()
         .with_max_steps(1)
         .with_fmax(1.0e-6)
         .with_optimize_cell(false)
@@ -91,7 +91,7 @@ fn optimizes_water_adsorbed_on_rutile_slab_with_rust_backend() -> ase::Result<()
     assert_eq!(forces.shape(), &[9, 3]);
     assert!(forces.iter().all(|value| value.is_finite()));
 
-    let result = Optimizer::lbfgs()
+    let result = TbOptimizer::lbfgs()
         .with_max_steps(1)
         .with_fmax(1.0e-6)
         .with_optimize_cell(false)

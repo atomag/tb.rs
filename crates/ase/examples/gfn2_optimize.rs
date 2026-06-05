@@ -1,4 +1,4 @@
-use ase::{Atoms, FixAtoms, Method, Optimizer, TbCalculator};
+use ase::{Atoms, FixAtoms, Method, TbCalculator, TbOptimizer};
 use mctc::io::{read_poscar, write_structure, CoordinateUnit, PeriodicBoundary};
 use std::env;
 use std::fs::File;
@@ -82,8 +82,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let initial_energy = atoms.get_potential_energy(&mut calc)?;
 
     let optimizer = match optimizer_name {
-        "lbfgs" => Optimizer::lbfgs(),
-        "lbfgs-line-search" => Optimizer::lbfgs_line_search(),
+        "lbfgs" => TbOptimizer::lbfgs(),
+        "lbfgs-line-search" => TbOptimizer::lbfgs_line_search(),
         other => {
             return Err(
                 format!("invalid optimizer '{other}', expected lbfgs|lbfgs-line-search").into(),

@@ -1,4 +1,8 @@
-use ase::{Atoms, FixAtoms, Method, MolecularDynamics, Optimizer, TbCalculator};
+use ase::{
+    AtomicPolarizabilityMethod, Atoms, Calculator, ExcitationMethod, ExcitationRequest, FixAtoms,
+    Method, MolecularDynamics, PolarizabilityMethod, PolarizabilityRequest, TbCalculator,
+    TbOptimizer, TransitionResponseMethod, TransitionResponseRequest,
+};
 use mctc::io::PeriodicBoundary;
 use nalgebra::Matrix3;
 
@@ -35,11 +39,95 @@ fn tb_calculator_computes_energy_and_forces() -> ase::Result<()> {
 }
 
 #[test]
+fn tb_calculator_computes_molecular_dipole() -> ase::Result<()> {
+    let atoms = h2_atoms()?;
+    let mut calc = TbCalculator::new(Method::Gfn2, &atoms)?;
+
+    let dipole = calc.get_dipole_moment(&atoms)?;
+
+    assert!(dipole.iter().all(|value| value.is_finite()));
+    Ok(())
+}
+
+#[test]
+fn tb_calculator_exposes_response_property_contract() -> ase::Result<()> {
+    let atoms = h2_atoms()?;
+    let mut calc = TbCalculator::new(Method::Gfn2, &atoms)?;
+
+    let capabilities = calc.property_capabilities();
+    assert!(capabilities.atomic_d4_reference_polarizability);
+    assert!(capabilities.finite_field_molecular_polarizability);
+    assert!(capabilities.excitations);
+    assert!(capabilities.transition_response);
+
+    let atomic =
+        atoms.get_atomic_polarizabilities(&mut calc, AtomicPolarizabilityMethod::D4Reference)?;
+    assert_eq!(atomic.values_au.len(), atoms.len());
+    assert!(atomic.values_au.iter().all(|value| *value > 0.0));
+
+    let polarizability = atoms.get_molecular_polarizability(
+        &mut calc,
+        PolarizabilityRequest {
+            method: PolarizabilityMethod::FiniteFieldDipole { field_au: 1.0e-4 },
+        },
+    )?;
+    assert!(polarizability.isotropic_au > 0.0);
+    assert!(polarizability
+        .tensor_au
+        .iter()
+        .flatten()
+        .all(|value| value.is_finite()));
+
+    let excitations = atoms.get_excitations(
+        &mut calc,
+        ExcitationRequest {
+            method: ExcitationMethod::StdaXtb,
+            nstates: 3,
+            include_transition_vectors: false,
+        },
+    )?;
+    assert_eq!(excitations.method, ExcitationMethod::StdaXtb);
+    assert!(excitations.states.len() <= 3);
+    assert!(excitations
+        .states
+        .iter()
+        .all(|state| state.energy_ev.is_finite()));
+
+    let response = atoms.get_transition_response(
+        &mut calc,
+        TransitionResponseRequest {
+            method: TransitionResponseMethod::StdaXtbSos,
+            nstates: 3,
+            frequencies_ev: vec![0.0],
+        },
+    )?;
+    assert_eq!(response.method, TransitionResponseMethod::StdaXtbSos);
+    assert_eq!(response.tensors_au.len(), 1);
+    assert!(response.tensors_au[0].isotropic_au.is_finite());
+
+    let unsupported = atoms
+        .get_excitations(
+            &mut calc,
+            ExcitationRequest {
+                method: ExcitationMethod::TdDftb,
+                nstates: 3,
+                include_transition_vectors: false,
+            },
+        )
+        .unwrap_err();
+    assert!(unsupported
+        .to_string()
+        .contains("dedicated excited-state backend"));
+
+    Ok(())
+}
+
+#[test]
 fn optimizer_and_md_interfaces_are_runnable() -> ase::Result<()> {
     let mut atoms = h2_atoms()?;
     let mut calc = TbCalculator::new(Method::Gfn2, &atoms)?;
 
-    let opt = Optimizer::lbfgs().with_max_steps(1).with_fmax(1.0e-3);
+    let opt = TbOptimizer::lbfgs().with_max_steps(1).with_fmax(1.0e-3);
     let opt_result = opt.run(&mut atoms, &mut calc)?;
     assert!(opt_result.steps <= 1);
     assert!(opt_result.final_energy.is_finite());
@@ -60,7 +148,7 @@ fn optimizer_keeps_fixed_atoms_stationary() -> ase::Result<()> {
     atoms.set_constraint(FixAtoms::indices([0]))?;
     let mut calc = TbCalculator::new(Method::Gfn2, &atoms)?;
 
-    let result = Optimizer::lbfgs_line_search()
+    let result = TbOptimizer::lbfgs_line_search()
         .with_max_steps(2)
         .with_fmax(1.0e-3)
         .run(&mut atoms, &mut calc)?;

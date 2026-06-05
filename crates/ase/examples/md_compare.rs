@@ -31,6 +31,7 @@ impl Calculator for ZeroCalculator {
                 .iter()
                 .any(|property| *property == "stress")
                 .then(|| Array2::zeros((3, 3))),
+            dipole: None,
             converged: true,
             iterations: 1,
         })

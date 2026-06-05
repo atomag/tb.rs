@@ -16,7 +16,9 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 use mctc::env::Real;
-use mctc::io::{read_structure, write_structure, CoordinateUnit, PeriodicBoundary, Structure};
+use mctc::io::{
+    read_structure, write_structure, CoordinateUnit, FileType, PeriodicBoundary, Structure,
+};
 use tblite::basis::BasisSet;
 use tblite::calculator::Calculator;
 use tblite::io::numpy::{save_npz_archive, NpzArray};
@@ -811,7 +813,7 @@ fn run() -> Result<()> {
                 json.as_deref(),
             )?;
 
-            let mut structure = read_structure(&input, None, CoordinateUnit::Angstrom)
+            let mut structure = read_input_structure(&input)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
             apply_electronic_state(&mut structure, charge, unpaired);
             let calculator = build_calculator(method, &structure, spin_pol)?;
@@ -886,7 +888,7 @@ fn run() -> Result<()> {
             output,
         } => {
             println!("Running single-point energy calculation...");
-            let mut structure = read_structure(&input, None, CoordinateUnit::Angstrom)
+            let mut structure = read_input_structure(&input)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
             apply_electronic_state(&mut structure, charge, unpaired);
             let calculator = build_calculator(method, &structure, spin_pol)?;
@@ -913,7 +915,7 @@ fn run() -> Result<()> {
             output,
         } => {
             println!("Running geometry optimization...");
-            let mut structure = read_structure(&input, None, CoordinateUnit::Angstrom)
+            let mut structure = read_input_structure(&input)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
             apply_electronic_state(&mut structure, charge, unpaired);
             let calculator = build_calculator(method, &structure, spin_pol)?;
@@ -956,7 +958,7 @@ fn run() -> Result<()> {
             output,
         } => {
             println!("Running frequency calculation (finite-difference Hessian)...");
-            let structure = read_structure(&input, None, CoordinateUnit::Angstrom)
+            let structure = read_input_structure(&input)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
             if structure.periodic != PeriodicBoundary::None {
                 return Err(anyhow!(
@@ -982,7 +984,7 @@ fn run() -> Result<()> {
             states,
             output,
         } => {
-            let mut structure = read_structure(&input, None, CoordinateUnit::Angstrom)
+            let mut structure = read_input_structure(&input)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
             apply_electronic_state(&mut structure, charge, unpaired);
             let calculator = build_calculator(method, &structure, spin_pol)?;
@@ -1009,7 +1011,7 @@ fn run() -> Result<()> {
             trajectory,
         } => {
             println!("Running molecular dynamics simulation...");
-            let mut structure = read_structure(&input, None, CoordinateUnit::Angstrom)
+            let mut structure = read_input_structure(&input)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
             if structure.periodic != PeriodicBoundary::None {
                 return Err(anyhow!(
@@ -1029,6 +1031,17 @@ fn run() -> Result<()> {
     }
 
     Ok(())
+}
+
+fn read_input_structure(path: &Path) -> mctc::env::Result<Structure> {
+    read_structure(path, None, input_coordinate_unit(path))
+}
+
+fn input_coordinate_unit(path: &Path) -> CoordinateUnit {
+    match FileType::from_path(path) {
+        Ok(FileType::Turbomole) => CoordinateUnit::Bohr,
+        _ => CoordinateUnit::Angstrom,
+    }
 }
 
 fn apply_electronic_state(structure: &mut Structure, charge: i32, unpaired: usize) {
@@ -1060,7 +1073,7 @@ fn property_request(kind: PropertyKind, field: Real, states: usize) -> Result<Pr
             Ok(PropertyRequest::Excitations(ExcitationRequest {
                 method: ExcitationMethod::StdaXtb,
                 nstates: states,
-                include_transition_vectors: true,
+                include_transition_vectors: false,
             }))
         }
     }
@@ -1126,6 +1139,24 @@ fn format_property_result_text(structure: &Structure, result: &PropertyResult) -
                     dipole[1],
                     dipole[2]
                 ));
+            }
+        }
+        PropertyResult::TransitionResponse(response) => {
+            output.push_str("# property: transition_response\n");
+            output.push_str(&format!("# method: {:?}\n", response.method));
+            output.push_str(&format!("# nstates: {}\n", response.nstates));
+            output.push_str("# unit: au\n");
+            for tensor in &response.tensors_au {
+                output.push_str(&format!(
+                    "# frequency_ev: {:.10e} isotropic_au: {:.10e} max_asymmetry_au: {:.10e}\n",
+                    tensor.frequency_ev, tensor.isotropic_au, tensor.max_asymmetry_au
+                ));
+                for row in tensor.tensor_au {
+                    output.push_str(&format!(
+                        "{:>18.10} {:>18.10} {:>18.10}\n",
+                        row[0], row[1], row[2]
+                    ));
+                }
             }
         }
     }
@@ -2048,6 +2079,18 @@ mod tests {
     }
 
     #[test]
+    fn coord_inputs_are_interpreted_as_bohr() {
+        assert!(matches!(
+            input_coordinate_unit(Path::new("molecule.coord")),
+            CoordinateUnit::Bohr
+        ));
+        assert!(matches!(
+            input_coordinate_unit(Path::new("molecule.xyz")),
+            CoordinateUnit::Angstrom
+        ));
+    }
+
+    #[test]
     fn property_command_parses_atomic_polarizability_contract() {
         let cli = Cli::try_parse_from([
             "tb",
@@ -2115,6 +2158,18 @@ mod tests {
                 method: PolarizabilityMethod::FiniteFieldDipole { field_au },
             }) => assert_eq!(field_au, 2.0e-4),
             other => panic!("expected molecular polarizability request, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn property_request_omits_unused_transition_vectors_for_text_output() {
+        let request = property_request(PropertyKind::Excitations, 2.0e-4, 4).unwrap();
+
+        match request {
+            PropertyRequest::Excitations(request) => {
+                assert!(!request.include_transition_vectors);
+            }
+            other => panic!("expected excitation request, got {other:?}"),
         }
     }
 

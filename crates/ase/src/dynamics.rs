@@ -37,6 +37,8 @@ pub struct MolecularDynamics {
     andersen_probability: Real,
     fix_com: bool,
     seed: u64,
+    frame_interval: usize,
+    store_frames: bool,
 }
 
 pub type VelocityVerlet = MolecularDynamics;
@@ -114,6 +116,8 @@ impl MolecularDynamics {
             andersen_probability: 0.01,
             fix_com: false,
             seed: 1,
+            frame_interval: 1,
+            store_frames: true,
         }
     }
 
@@ -215,6 +219,16 @@ impl MolecularDynamics {
         self
     }
 
+    pub fn with_frame_interval(mut self, frame_interval: usize) -> Self {
+        self.frame_interval = frame_interval;
+        self
+    }
+
+    pub fn with_store_frames(mut self, store_frames: bool) -> Self {
+        self.store_frames = store_frames;
+        self
+    }
+
     pub fn run<C: Calculator + ?Sized>(
         &self,
         atoms: &mut Atoms,
@@ -237,12 +251,17 @@ impl MolecularDynamics {
 
         let mut rng = MdRng::new(self.seed);
         let dt = self.timestep_fs * FS_TO_AU;
-        let mut frames = Vec::with_capacity(self.steps);
+        let mut frames = if self.store_frames {
+            Vec::with_capacity(self.steps / self.frame_interval.max(1) + 1)
+        } else {
+            Vec::new()
+        };
         let mut final_energy = 0.0;
         let mut final_kinetic = 0.0;
         let mut final_temperature = 0.0;
 
         for step in 0..self.steps {
+            let step_number = step + 1;
             match self.mode {
                 DynamicsMode::VelocityVerlet => self.velocity_verlet_step(atoms, calc, dt)?,
                 DynamicsMode::NvtBerendsen => {
@@ -258,25 +277,35 @@ impl MolecularDynamics {
                 DynamicsMode::Andersen => self.andersen_step(atoms, calc, dt, &mut rng)?,
             }
 
-            let kinetic = atoms.kinetic_energy();
-            let potential = atoms.get_potential_energy(calc)?;
-            let temperature = atoms.temperature_k();
-            let frame = MdFrame {
-                step: step + 1,
-                time_fs: (step + 1) as Real * self.timestep_fs,
-                potential_energy: potential,
-                kinetic_energy: kinetic,
-                total_energy: potential + kinetic,
-                temperature_k: temperature,
-                atoms: atoms.clone(),
-            };
-            if let Some(writer) = writer.as_mut() {
-                writer.write_frame(&frame)?;
+            let frame_due = step_number % self.frame_interval == 0;
+            let should_store = self.store_frames && frame_due;
+            let should_write = writer.is_some() && frame_due;
+            let is_final = step_number == self.steps;
+            if should_store || should_write || is_final {
+                let kinetic = atoms.kinetic_energy();
+                let potential = atoms.get_potential_energy(calc)?;
+                let temperature = atoms.temperature_k();
+                final_energy = potential;
+                final_kinetic = kinetic;
+                final_temperature = temperature;
+                if should_store || should_write {
+                    let frame = MdFrame {
+                        step: step_number,
+                        time_fs: step_number as Real * self.timestep_fs,
+                        potential_energy: potential,
+                        kinetic_energy: kinetic,
+                        total_energy: potential + kinetic,
+                        temperature_k: temperature,
+                        atoms: atoms.clone(),
+                    };
+                    if let Some(writer) = writer.as_mut() {
+                        writer.write_frame(&frame)?;
+                    }
+                    if should_store {
+                        frames.push(frame);
+                    }
+                }
             }
-            final_energy = potential;
-            final_kinetic = kinetic;
-            final_temperature = temperature;
-            frames.push(frame);
         }
 
         Ok(MolecularDynamicsResult {
@@ -297,6 +326,11 @@ impl MolecularDynamics {
         if self.steps == 0 {
             return Err(Error::InvalidInput(
                 "MD step count must be positive".to_string(),
+            ));
+        }
+        if self.frame_interval == 0 {
+            return Err(Error::InvalidInput(
+                "MD frame interval must be positive".to_string(),
             ));
         }
         if self.temperature_k <= 0.0 {
