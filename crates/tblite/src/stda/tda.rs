@@ -966,6 +966,1337 @@ fn solve_packed_upper_f32_owned(
         .map_err(|err| Error::Linalg(format!("{context} solve failed: {err}")))
 }
 
+#[cfg(test)]
+#[inline(always)]
+fn full_upper_index(n: usize, row: usize, col: usize) -> usize {
+    col * n + row
+}
+
+#[cfg(test)]
+fn full_upper_from_packed(packed: &[f32], n: usize) -> Vec<f32> {
+    debug_assert_eq!(packed.len(), packed_upper_len(n));
+    let mut full = vec![0.0_f32; n * n];
+    let mut packed_idx = 0usize;
+    for col in 0..n {
+        for row in 0..=col {
+            full[full_upper_index(n, row, col)] = packed[packed_idx];
+            packed_idx += 1;
+        }
+    }
+    full
+}
+
+#[cfg(test)]
+fn packed_from_full_upper(full: &[f32], n: usize) -> Vec<f32> {
+    debug_assert_eq!(full.len(), n * n);
+    let mut packed = vec![0.0_f32; packed_upper_len(n)];
+    let mut packed_idx = 0usize;
+    for col in 0..n {
+        for row in 0..=col {
+            packed[packed_idx] = full[full_upper_index(n, row, col)];
+            packed_idx += 1;
+        }
+    }
+    packed
+}
+
+#[cfg(test)]
+const FULL_UPPER_BLOCK_SIZE: usize = 32;
+
+#[cfg(test)]
+const FULL_UPPER_SYTRI2X_BLOCK_SIZE: usize = 64;
+
+#[cfg(test)]
+fn invert_full_upper_f32(matrix: &[f32], n: usize, context: &str) -> Result<Vec<f32>> {
+    let mut factors = full_upper_from_packed(matrix, n);
+    let pivot = sytrf_full_upper_blocked_f32(&mut factors, n, FULL_UPPER_BLOCK_SIZE)
+        .map_err(|err| Error::Linalg(format!("{context} factorization failed: {err}")))?;
+    sytri_full_upper_f32(&mut factors, n, &pivot)
+        .map_err(|err| Error::Linalg(format!("{context} inverse failed: {err}")))?;
+    Ok(factors)
+}
+
+#[cfg(test)]
+fn invert_full_upper_sytri2x_f32(matrix: &[f32], n: usize, context: &str) -> Result<Vec<f32>> {
+    invert_full_upper_sytri2x_block_f32(matrix, n, context, FULL_UPPER_SYTRI2X_BLOCK_SIZE)
+}
+
+#[cfg(test)]
+fn invert_full_upper_sytri2x_block_f32(
+    matrix: &[f32],
+    n: usize,
+    context: &str,
+    block_size: usize,
+) -> Result<Vec<f32>> {
+    let mut factors = full_upper_from_packed(matrix, n);
+    let pivot = sytrf_full_upper_blocked_f32(&mut factors, n, FULL_UPPER_BLOCK_SIZE)
+        .map_err(|err| Error::Linalg(format!("{context} factorization failed: {err}")))?;
+    sytri2x_full_upper_f32(&mut factors, n, &pivot, block_size)
+        .map_err(|err| Error::Linalg(format!("{context} inverse failed: {err}")))?;
+    Ok(factors)
+}
+
+#[cfg(test)]
+fn solve_full_upper_f32_owned(
+    mut matrix: Vec<f32>,
+    n: usize,
+    rhs: &Array2<f32>,
+    context: &str,
+) -> Result<Array2<f32>> {
+    let pivot = sytrf_full_upper_blocked_f32(&mut matrix, n, FULL_UPPER_BLOCK_SIZE)
+        .map_err(|err| Error::Linalg(format!("{context} factorization failed: {err}")))?;
+    sytrs_full_upper_f32(&matrix, n, &pivot, rhs)
+        .map_err(|err| Error::Linalg(format!("{context} solve failed: {err}")))
+}
+
+#[cfg(test)]
+fn axpy_full_upper_in_place(target: &mut [f32], source: &[f32], n: usize, alpha: f32) {
+    debug_assert_eq!(target.len(), n * n);
+    debug_assert_eq!(source.len(), n * n);
+    const COLUMN_TILE: usize = 32;
+    let mut col_block = 0usize;
+    while col_block < n {
+        let col_end = (col_block + COLUMN_TILE).min(n);
+        for col in col_block..col_end {
+            let start = full_upper_index(n, 0, col);
+            let len = col + 1;
+            saxpy_prefix(
+                alpha,
+                &source[start..start + len],
+                &mut target[start..start + len],
+            );
+        }
+        col_block = col_end;
+    }
+}
+
+#[cfg(test)]
+fn sytrf_full_upper_f32(a: &mut [f32], n: usize) -> Result<Vec<i32>> {
+    if a.len() != n * n {
+        return Err(Error::InvalidInput(
+            "sytrf: full matrix length does not match dimension".to_string(),
+        ));
+    }
+    let mut ipiv = vec![0_i32; n];
+    let alpha = (1.0_f32 + 17.0_f32.sqrt()) / 8.0_f32;
+    if n == 0 {
+        return Ok(ipiv);
+    }
+
+    let mut info = 0usize;
+    let mut k = n;
+    while k >= 1 {
+        let mut kstep = 1usize;
+        let k_idx = k - 1;
+        let k_base = k_idx * n;
+        let absakk = a[k_base + k_idx].abs();
+        let (imax, colmax) = if k > 1 {
+            let mut imax = 1usize;
+            let mut colmax = a[k_base].abs();
+            for row in 2..k {
+                let value = a[k_base + row - 1].abs();
+                if value > colmax {
+                    imax = row;
+                    colmax = value;
+                }
+            }
+            (imax, colmax)
+        } else {
+            (1, 0.0_f32)
+        };
+
+        let kp;
+        if absakk.max(colmax) == 0.0 {
+            if info == 0 {
+                info = k;
+            }
+            kp = k;
+        } else if absakk >= alpha * colmax {
+            kp = k;
+        } else {
+            let imax_idx = imax - 1;
+            let imax_base = imax_idx * n;
+            let mut rowmax = 0.0_f32;
+            for col in (imax + 1)..=k {
+                rowmax = rowmax.max(a[(col - 1) * n + imax_idx].abs());
+            }
+            if imax > 1 {
+                for row in 1..imax {
+                    rowmax = rowmax.max(a[imax_base + row - 1].abs());
+                }
+            }
+
+            if absakk >= alpha * colmax * (colmax / rowmax) {
+                kp = k;
+            } else if a[imax_base + imax_idx].abs() >= alpha * rowmax {
+                kp = imax;
+            } else {
+                kp = imax;
+                kstep = 2;
+            }
+        }
+
+        let kk = k - kstep + 1;
+        if kp != kk {
+            let kp_idx = kp - 1;
+            let kk_idx = kk - 1;
+            let kp_base = kp_idx * n;
+            let kk_base = kk_idx * n;
+            for row in 0..kp_idx {
+                a.swap(kk_base + row, kp_base + row);
+            }
+            for col in kp..kk_idx {
+                a.swap(kk_base + col, col * n + kp_idx);
+            }
+            a.swap(kk_base + kk_idx, kp_base + kp_idx);
+            if kstep == 2 {
+                a.swap((k - 1) * n + k - 2, (k - 1) * n + kp_idx);
+            }
+        }
+
+        if kstep == 1 {
+            let diag = a[k_base + k_idx];
+            if diag != 0.0 {
+                let r1 = 1.0_f32 / diag;
+                for col in 0..k_idx {
+                    let col_base = col * n;
+                    let temp = a[k_base + col];
+                    let scale = r1 * temp;
+                    for row in 0..=col {
+                        a[col_base + row] -= scale * a[k_base + row];
+                    }
+                }
+                for value in &mut a[k_base..k_base + k_idx] {
+                    *value *= r1;
+                }
+            }
+        } else if k > 2 {
+            let k_col = k - 1;
+            let km1_col = k - 2;
+            let k_base = k_col * n;
+            let km1_base = km1_col * n;
+            let mut d12 = a[k_base + km1_col];
+            let d22 = a[km1_base + km1_col] / d12;
+            let d11 = a[k_base + k_col] / d12;
+            let t = 1.0_f32 / (d11 * d22 - 1.0_f32);
+            d12 = t / d12;
+
+            for j in (0..=(k - 3)).rev() {
+                let wkm1 = d12 * (d11 * a[km1_base + j] - a[k_base + j]);
+                let wk = d12 * (d22 * a[k_base + j] - a[km1_base + j]);
+                let j_base = j * n;
+                for i in (0..=j).rev() {
+                    a[j_base + i] -= a[k_base + i] * wk + a[km1_base + i] * wkm1;
+                }
+                a[k_base + j] = wk;
+                a[km1_base + j] = wkm1;
+            }
+        }
+
+        if kstep == 1 {
+            ipiv[k - 1] = kp as i32;
+        } else {
+            ipiv[k - 1] = -(kp as i32);
+            ipiv[k - 2] = -(kp as i32);
+        }
+
+        if k <= kstep {
+            break;
+        }
+        k -= kstep;
+    }
+
+    if info != 0 {
+        return Err(Error::Numerical(format!(
+            "sytrf: zero diagonal block at {info}"
+        )));
+    }
+    Ok(ipiv)
+}
+
+#[cfg(test)]
+fn sytrf_full_upper_blocked_f32(a: &mut [f32], n: usize, block_size: usize) -> Result<Vec<i32>> {
+    if a.len() != n * n {
+        return Err(Error::InvalidInput(
+            "sytrf blocked: full matrix length does not match dimension".to_string(),
+        ));
+    }
+    if block_size <= 1 || block_size >= n {
+        return sytrf_full_upper_f32(a, n);
+    }
+
+    let mut ipiv = vec![0_i32; n];
+    let mut work = vec![0.0_f32; n * block_size];
+    let mut k = n;
+    while k > 0 {
+        if k > block_size {
+            let kb = slasyf_full_upper_f32(a, n, k, block_size, &mut ipiv, &mut work)?;
+            k -= kb;
+        } else {
+            sytf2_full_upper_prefix_f32(a, n, k, &mut ipiv[..k])?;
+            break;
+        }
+    }
+
+    Ok(ipiv)
+}
+
+#[cfg(test)]
+fn sytf2_full_upper_prefix_f32(
+    a: &mut [f32],
+    lda: usize,
+    n: usize,
+    ipiv: &mut [i32],
+) -> Result<()> {
+    debug_assert!(a.len() >= lda * lda);
+    debug_assert!(ipiv.len() >= n);
+    let alpha = (1.0_f32 + 17.0_f32.sqrt()) / 8.0_f32;
+    if n == 0 {
+        return Ok(());
+    }
+
+    let mut info = 0usize;
+    let mut k = n;
+    while k >= 1 {
+        let mut kstep = 1usize;
+        let k_idx = k - 1;
+        let k_base = k_idx * lda;
+        let absakk = a[k_base + k_idx].abs();
+        let (imax, colmax) = if k > 1 {
+            let mut imax = 1usize;
+            let mut colmax = a[k_base].abs();
+            for row in 2..k {
+                let value = a[k_base + row - 1].abs();
+                if value > colmax {
+                    imax = row;
+                    colmax = value;
+                }
+            }
+            (imax, colmax)
+        } else {
+            (1, 0.0_f32)
+        };
+
+        let kp;
+        if absakk.max(colmax) == 0.0 {
+            if info == 0 {
+                info = k;
+            }
+            kp = k;
+        } else if absakk >= alpha * colmax {
+            kp = k;
+        } else {
+            let imax_idx = imax - 1;
+            let imax_base = imax_idx * lda;
+            let mut rowmax = 0.0_f32;
+            for col in (imax + 1)..=k {
+                rowmax = rowmax.max(a[(col - 1) * lda + imax_idx].abs());
+            }
+            if imax > 1 {
+                for row in 1..imax {
+                    rowmax = rowmax.max(a[imax_base + row - 1].abs());
+                }
+            }
+
+            if absakk >= alpha * colmax * (colmax / rowmax) {
+                kp = k;
+            } else if a[imax_base + imax_idx].abs() >= alpha * rowmax {
+                kp = imax;
+            } else {
+                kp = imax;
+                kstep = 2;
+            }
+        }
+
+        let kk = k - kstep + 1;
+        if kp != kk {
+            let kp_idx = kp - 1;
+            let kk_idx = kk - 1;
+            let kp_base = kp_idx * lda;
+            let kk_base = kk_idx * lda;
+            for row in 0..kp_idx {
+                a.swap(kk_base + row, kp_base + row);
+            }
+            for col in kp..kk_idx {
+                a.swap(kk_base + col, col * lda + kp_idx);
+            }
+            a.swap(kk_base + kk_idx, kp_base + kp_idx);
+            if kstep == 2 {
+                a.swap((k - 1) * lda + k - 2, (k - 1) * lda + kp_idx);
+            }
+        }
+
+        if kstep == 1 {
+            let diag = a[k_base + k_idx];
+            if diag != 0.0 {
+                let r1 = 1.0_f32 / diag;
+                for col in 0..k_idx {
+                    let col_base = col * lda;
+                    let temp = a[k_base + col];
+                    let scale = r1 * temp;
+                    for row in 0..=col {
+                        a[col_base + row] -= scale * a[k_base + row];
+                    }
+                }
+                for value in &mut a[k_base..k_base + k_idx] {
+                    *value *= r1;
+                }
+            }
+        } else if k > 2 {
+            let k_col = k - 1;
+            let km1_col = k - 2;
+            let k_base = k_col * lda;
+            let km1_base = km1_col * lda;
+            let mut d12 = a[k_base + km1_col];
+            let d22 = a[km1_base + km1_col] / d12;
+            let d11 = a[k_base + k_col] / d12;
+            let t = 1.0_f32 / (d11 * d22 - 1.0_f32);
+            d12 = t / d12;
+
+            for j in (0..=(k - 3)).rev() {
+                let wkm1 = d12 * (d11 * a[km1_base + j] - a[k_base + j]);
+                let wk = d12 * (d22 * a[k_base + j] - a[km1_base + j]);
+                let j_base = j * lda;
+                for i in (0..=j).rev() {
+                    a[j_base + i] -= a[k_base + i] * wk + a[km1_base + i] * wkm1;
+                }
+                a[k_base + j] = wk;
+                a[km1_base + j] = wkm1;
+            }
+        }
+
+        if kstep == 1 {
+            ipiv[k - 1] = kp as i32;
+        } else {
+            ipiv[k - 1] = -(kp as i32);
+            ipiv[k - 2] = -(kp as i32);
+        }
+
+        if k <= kstep {
+            break;
+        }
+        k -= kstep;
+    }
+
+    if info != 0 {
+        return Err(Error::Numerical(format!(
+            "sytf2: zero diagonal block at {info}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn slasyf_full_upper_f32(
+    a: &mut [f32],
+    lda: usize,
+    n: usize,
+    nb: usize,
+    ipiv: &mut [i32],
+    work: &mut [f32],
+) -> Result<usize> {
+    debug_assert!(a.len() >= lda * lda);
+    debug_assert!(ipiv.len() >= n);
+    debug_assert!(work.len() >= lda * nb);
+    let alpha = (1.0_f32 + 17.0_f32.sqrt()) / 8.0_f32;
+    let mut info = 0usize;
+    let mut k = n;
+
+    while k > n.saturating_sub(nb).saturating_add(1) {
+        let kw_col = nb + k - n - 1;
+        let k_idx = k - 1;
+        let k_base = k_idx * lda;
+        let w_base = kw_col * lda;
+
+        work[w_base..w_base + k].copy_from_slice(&a[k_base..k_base + k]);
+        if k < n {
+            update_panel_column_from_trailing(a, lda, n, k, k_idx, work, kw_col, nb);
+        }
+
+        let mut kstep = 1usize;
+        let absakk = work[w_base + k_idx].abs();
+        let (imax, colmax) = if k > 1 {
+            let mut imax = 1usize;
+            let mut colmax = work[w_base].abs();
+            for row in 2..k {
+                let value = work[w_base + row - 1].abs();
+                if value > colmax {
+                    imax = row;
+                    colmax = value;
+                }
+            }
+            (imax, colmax)
+        } else {
+            (1, 0.0_f32)
+        };
+
+        let kp;
+        if absakk.max(colmax) == 0.0 {
+            if info == 0 {
+                info = k;
+            }
+            kp = k;
+        } else if absakk >= alpha * colmax {
+            kp = k;
+        } else {
+            let imax_idx = imax - 1;
+            let imax_work_col = kw_col - 1;
+            let imax_w_base = imax_work_col * lda;
+            for row in 0..=imax_idx {
+                work[imax_w_base + row] = a[imax_idx * lda + row];
+            }
+            for col in imax..k {
+                work[imax_w_base + col] = a[col * lda + imax_idx];
+            }
+            if k < n {
+                update_panel_column_from_trailing(a, lda, n, k, imax_idx, work, imax_work_col, nb);
+            }
+
+            let mut rowmax = 0.0_f32;
+            for row in imax..k {
+                rowmax = rowmax.max(work[imax_w_base + row].abs());
+            }
+            if imax > 1 {
+                for row in 0..imax_idx {
+                    rowmax = rowmax.max(work[imax_w_base + row].abs());
+                }
+            }
+
+            if absakk >= alpha * colmax * (colmax / rowmax) {
+                kp = k;
+            } else if work[imax_w_base + imax_idx].abs() >= alpha * rowmax {
+                kp = imax;
+                for row in 0..k {
+                    work[w_base + row] = work[imax_w_base + row];
+                }
+            } else {
+                kp = imax;
+                kstep = 2;
+            }
+        }
+
+        let kk = k - kstep + 1;
+        let kkw_col = nb + kk - n - 1;
+        if kp != kk {
+            let kp_idx = kp - 1;
+            let kk_idx = kk - 1;
+            a[kp_idx * lda + kp_idx] = a[kk_idx * lda + kk_idx];
+            for col in kp..kk_idx {
+                a[col * lda + kp_idx] = a[kk_idx * lda + col];
+            }
+            for row in 0..kp_idx {
+                a[kp_idx * lda + row] = a[kk_idx * lda + row];
+            }
+            if k < n {
+                for col in k..n {
+                    a.swap(col * lda + kk_idx, col * lda + kp_idx);
+                }
+            }
+            for work_col in kkw_col..nb {
+                work.swap(work_col * lda + kk_idx, work_col * lda + kp_idx);
+            }
+        }
+
+        if kstep == 1 {
+            a[k_base..k_base + k].copy_from_slice(&work[w_base..w_base + k]);
+            let diag = a[k_base + k_idx];
+            if diag != 0.0 {
+                let r1 = 1.0_f32 / diag;
+                for value in &mut a[k_base..k_base + k_idx] {
+                    *value *= r1;
+                }
+            }
+        } else {
+            let km1_idx = k - 2;
+            let km1_base = km1_idx * lda;
+            let km1_w_base = (kw_col - 1) * lda;
+            if k > 2 {
+                let mut d21 = work[w_base + km1_idx];
+                let d11 = work[w_base + k_idx] / d21;
+                let d22 = work[km1_w_base + km1_idx] / d21;
+                let t = 1.0_f32 / (d11 * d22 - 1.0_f32);
+                d21 = t / d21;
+                for row in 0..(k - 2) {
+                    a[km1_base + row] = d21 * (d11 * work[km1_w_base + row] - work[w_base + row]);
+                    a[k_base + row] = d21 * (d22 * work[w_base + row] - work[km1_w_base + row]);
+                }
+            }
+            a[km1_base + km1_idx] = work[km1_w_base + km1_idx];
+            a[k_base + km1_idx] = work[w_base + km1_idx];
+            a[k_base + k_idx] = work[w_base + k_idx];
+        }
+
+        if kstep == 1 {
+            ipiv[k - 1] = kp as i32;
+        } else {
+            ipiv[k - 1] = -(kp as i32);
+            ipiv[k - 2] = -(kp as i32);
+        }
+
+        if k <= kstep {
+            k = 0;
+            break;
+        }
+        k -= kstep;
+    }
+
+    update_full_upper_panel_trailing(a, lda, n, nb, k, work);
+    undo_full_upper_panel_swaps(a, lda, n, k, ipiv);
+
+    if info != 0 {
+        return Err(Error::Numerical(format!(
+            "slasyf: zero diagonal block at {info}"
+        )));
+    }
+    Ok(n - k)
+}
+
+#[cfg(test)]
+fn update_panel_column_from_trailing(
+    a: &[f32],
+    lda: usize,
+    n: usize,
+    k: usize,
+    pivot_row: usize,
+    work: &mut [f32],
+    target_col: usize,
+    nb: usize,
+) {
+    let target_base = target_col * lda;
+    for row in 0..k {
+        let mut sum = 0.0_f32;
+        for col in k..n {
+            let work_col = nb + col + 1 - n - 1;
+            sum += a[col * lda + row] * work[work_col * lda + pivot_row];
+        }
+        work[target_base + row] -= sum;
+    }
+}
+
+#[cfg(test)]
+fn update_full_upper_panel_trailing(
+    a: &mut [f32],
+    lda: usize,
+    n: usize,
+    nb: usize,
+    k: usize,
+    work: &[f32],
+) {
+    if k == 0 || k == n {
+        return;
+    }
+    let mut block_start = ((k - 1) / nb) * nb;
+    loop {
+        let jb = (k - block_start).min(nb);
+        let block_end = block_start + jb;
+        update_full_upper_panel_block(a, lda, n, nb, k, 0, block_start, block_end, work);
+        if block_start == 0 {
+            break;
+        }
+        block_start = block_start.saturating_sub(nb);
+    }
+}
+
+#[cfg(test)]
+fn update_full_upper_panel_block(
+    a: &mut [f32],
+    lda: usize,
+    n: usize,
+    nb: usize,
+    fact_start: usize,
+    row_start: usize,
+    col_start: usize,
+    col_end: usize,
+    work: &[f32],
+) {
+    const ROW_TILE: usize = 32;
+    const COL_TILE: usize = 16;
+    const K_TILE: usize = 32;
+
+    let mut col_tile = col_start;
+    while col_tile < col_end {
+        let col_tile_end = (col_tile + COL_TILE).min(col_end);
+        let mut row_tile = row_start;
+        while row_tile < col_tile_end {
+            let row_tile_end = (row_tile + ROW_TILE).min(col_tile_end);
+            let mut fact_tile = fact_start;
+            while fact_tile < n {
+                let fact_tile_end = (fact_tile + K_TILE).min(n);
+                for col in col_tile..col_tile_end {
+                    let upper_row_end = row_tile_end.min(col + 1);
+                    if row_tile >= upper_row_end {
+                        continue;
+                    }
+                    let c_base = col * lda;
+                    for fact_col in fact_tile..fact_tile_end {
+                        let work_col = nb + fact_col - n;
+                        let w = work[work_col * lda + col];
+                        let a_base = fact_col * lda;
+                        for row in row_tile..upper_row_end {
+                            a[c_base + row] -= a[a_base + row] * w;
+                        }
+                    }
+                }
+                fact_tile = fact_tile_end;
+            }
+            row_tile = row_tile_end;
+        }
+        col_tile = col_tile_end;
+    }
+}
+
+#[cfg(test)]
+fn undo_full_upper_panel_swaps(a: &mut [f32], lda: usize, n: usize, k: usize, ipiv: &[i32]) {
+    let mut j = k + 1;
+    while j <= n {
+        let jj = j;
+        let mut jp = ipiv[jj - 1];
+        if jp < 0 {
+            jp = -jp;
+            j += 1;
+        }
+        j += 1;
+        if jp as usize != jj && j <= n {
+            let jp_idx = jp as usize - 1;
+            let jj_idx = jj - 1;
+            for col in (j - 1)..n {
+                a.swap(col * lda + jp_idx, col * lda + jj_idx);
+            }
+        }
+        if j >= n {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+fn symv_full_upper_prefix_to_column(
+    a: &mut [f32],
+    n: usize,
+    m: usize,
+    x: &[f32],
+    col: usize,
+) -> f32 {
+    debug_assert!(x.len() >= m);
+    let output_base = col * n;
+    for matrix_col in 0..m {
+        let x_col = x[matrix_col];
+        let matrix_base = matrix_col * n;
+        let mut temp = 0.0_f32;
+        for row in 0..matrix_col {
+            let value = a[matrix_base + row];
+            a[output_base + row] -= value * x_col;
+            temp += value * x[row];
+        }
+        a[output_base + matrix_col] = -(a[matrix_base + matrix_col] * x_col + temp);
+    }
+    dot_f32(&x[..m], &a[output_base..output_base + m])
+}
+
+#[cfg(test)]
+fn sytri_full_upper_f32(a: &mut [f32], n: usize, ipiv: &[i32]) -> Result<()> {
+    if a.len() != n * n || ipiv.len() != n {
+        return Err(Error::InvalidInput(
+            "sytri: inconsistent full inverse dimensions".to_string(),
+        ));
+    }
+    if n == 0 {
+        return Ok(());
+    }
+
+    for info in (1..=n).rev() {
+        if ipiv[info - 1] > 0 && a[full_upper_index(n, info - 1, info - 1)] == 0.0 {
+            return Err(Error::Numerical(format!(
+                "sytri: zero diagonal block at {info}"
+            )));
+        }
+    }
+
+    let mut work = vec![0.0_f32; n];
+    let mut k = 1usize;
+    while k <= n {
+        let k_idx = k - 1;
+        let kstep;
+        if ipiv[k_idx] > 0 {
+            let col_base = k_idx * n;
+            let diag = col_base + k_idx;
+            a[diag] = 1.0_f32 / a[diag];
+            if k > 1 {
+                work[..k_idx].copy_from_slice(&a[col_base..col_base + k_idx]);
+                let dot = symv_full_upper_prefix_to_column(a, n, k_idx, &work[..k_idx], k_idx);
+                a[diag] -= dot;
+            }
+            kstep = 1;
+        } else {
+            let kp1_idx = k;
+            let col_base = k_idx * n;
+            let kp1_base = kp1_idx * n;
+            let t = a[kp1_base + k_idx].abs();
+            let ak = a[col_base + k_idx] / t;
+            let akp1 = a[kp1_base + kp1_idx] / t;
+            let akkp1 = a[kp1_base + k_idx] / t;
+            let d = t * (ak * akp1 - 1.0_f32);
+            a[col_base + k_idx] = akp1 / d;
+            a[kp1_base + kp1_idx] = ak / d;
+            a[kp1_base + k_idx] = -akkp1 / d;
+
+            if k > 1 {
+                work[..k_idx].copy_from_slice(&a[col_base..col_base + k_idx]);
+                let dot = symv_full_upper_prefix_to_column(a, n, k_idx, &work[..k_idx], k_idx);
+                a[col_base + k_idx] -= dot;
+
+                a[kp1_base + k_idx] -= dot_f32(
+                    &a[col_base..col_base + k_idx],
+                    &a[kp1_base..kp1_base + k_idx],
+                );
+
+                work[..k_idx].copy_from_slice(&a[kp1_base..kp1_base + k_idx]);
+                let dot = symv_full_upper_prefix_to_column(a, n, k_idx, &work[..k_idx], kp1_idx);
+                a[kp1_base + kp1_idx] -= dot;
+            }
+            kstep = 2;
+        }
+
+        let kp = ipiv[k_idx].unsigned_abs() as usize;
+        if kp != k {
+            let kp_idx = kp - 1;
+            let kp_base = kp_idx * n;
+            let k_base = k_idx * n;
+            for row in 0..kp_idx {
+                a.swap(k_base + row, kp_base + row);
+            }
+            for col in kp..k_idx {
+                a.swap(k_base + col, col * n + kp_idx);
+            }
+            a.swap(k_base + k_idx, kp_base + kp_idx);
+            if kstep == 2 {
+                a.swap((k_idx + 1) * n + k_idx, (k_idx + 1) * n + kp_idx);
+            }
+        }
+
+        k += kstep;
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+fn sytri2x_full_upper_f32(a: &mut [f32], n: usize, ipiv: &[i32], block_size: usize) -> Result<()> {
+    if a.len() != n * n || ipiv.len() != n {
+        return Err(Error::InvalidInput(
+            "sytri2x: inconsistent full inverse dimensions".to_string(),
+        ));
+    }
+    if n == 0 {
+        return Ok(());
+    }
+
+    for info in (1..=n).rev() {
+        if ipiv[info - 1] > 0 && a[full_upper_index(n, info - 1, info - 1)] == 0.0 {
+            return Err(Error::Numerical(format!(
+                "sytri2x: zero diagonal block at {info}"
+            )));
+        }
+    }
+
+    let mut d_offdiag = vec![0.0_f32; n];
+    syconv_full_upper_convert(a, n, ipiv, &mut d_offdiag);
+    strtri_unit_upper_blocked(a, n, block_size);
+
+    let mut invd0 = vec![0.0_f32; n];
+    let mut invd1 = vec![0.0_f32; n];
+    let mut k = 0usize;
+    while k < n {
+        if ipiv[k] > 0 {
+            invd0[k] = 1.0 / a[full_upper_index(n, k, k)];
+            invd1[k] = 0.0;
+            k += 1;
+        } else {
+            let t = d_offdiag[k + 1];
+            let ak = a[full_upper_index(n, k, k)] / t;
+            let akp1 = a[full_upper_index(n, k + 1, k + 1)] / t;
+            let akkp1 = d_offdiag[k + 1] / t;
+            let d = t * (ak * akp1 - 1.0);
+            invd0[k] = akp1 / d;
+            invd1[k] = -akkp1 / d;
+            invd0[k + 1] = -akkp1 / d;
+            invd1[k + 1] = ak / d;
+            k += 2;
+        }
+    }
+
+    let nb = block_size.max(1).min(n);
+    let max_panel = (nb + 1).min(n);
+    let mut u01 = vec![0.0_f32; n * max_panel];
+    let mut u11 = vec![0.0_f32; max_panel * max_panel];
+    let mut product = vec![0.0_f32; max_panel * max_panel];
+
+    let mut cut = n;
+    while cut > 0 {
+        let mut nnb = nb.min(cut);
+        if cut > nnb {
+            let negative_pivots = ipiv[cut - nnb..cut]
+                .iter()
+                .filter(|&&pivot| pivot < 0)
+                .count();
+            if negative_pivots % 2 == 1 {
+                nnb += 1;
+            }
+        }
+        cut -= nnb;
+
+        for col in 0..nnb {
+            let source_start = full_upper_index(n, 0, cut + col);
+            let target_start = col * n;
+            u01[target_start..target_start + cut]
+                .copy_from_slice(&a[source_start..source_start + cut]);
+        }
+
+        for col in 0..nnb {
+            for row in 0..nnb {
+                u11[col * max_panel + row] = if row == col {
+                    1.0
+                } else if row < col {
+                    a[full_upper_index(n, cut + row, cut + col)]
+                } else {
+                    0.0
+                };
+            }
+        }
+
+        apply_inverse_d_to_block(&mut u01, n, cut, nnb, ipiv, &invd0, &invd1, 0);
+        apply_inverse_d_to_block(&mut u11, max_panel, nnb, nnb, ipiv, &invd0, &invd1, cut);
+
+        strmm_ut_panel(a, n, cut, nnb, nnb, &mut u11, max_panel);
+        for col in 0..nnb {
+            for row in 0..=col {
+                a[full_upper_index(n, cut + row, cut + col)] = u11[col * max_panel + row];
+            }
+        }
+
+        sgemm_tn_upper(a, n, cut, nnb, &u01, n, &mut product, max_panel);
+        for col in 0..nnb {
+            for row in 0..=col {
+                a[full_upper_index(n, cut + row, cut + col)] += product[col * max_panel + row];
+            }
+        }
+
+        strmm_ut_panel(a, n, 0, cut, nnb, &mut u01, n);
+        for col in 0..nnb {
+            let target_start = full_upper_index(n, 0, cut + col);
+            let source_start = col * n;
+            a[target_start..target_start + cut]
+                .copy_from_slice(&u01[source_start..source_start + cut]);
+        }
+    }
+
+    let mut i = 1usize;
+    while i <= n {
+        if ipiv[i - 1] > 0 {
+            let ip = ipiv[i - 1] as usize;
+            if i < ip {
+                syswapr_full_upper_f32(a, n, i - 1, ip - 1);
+            } else if i > ip {
+                syswapr_full_upper_f32(a, n, ip - 1, i - 1);
+            }
+        } else {
+            let ip = (-ipiv[i - 1]) as usize;
+            i += 1;
+            if i - 1 < ip {
+                syswapr_full_upper_f32(a, n, i - 2, ip - 1);
+            } else if i - 1 > ip {
+                syswapr_full_upper_f32(a, n, ip - 1, i - 2);
+            }
+        }
+        i += 1;
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+fn syconv_full_upper_convert(a: &mut [f32], n: usize, ipiv: &[i32], e: &mut [f32]) {
+    debug_assert_eq!(a.len(), n * n);
+    debug_assert_eq!(ipiv.len(), n);
+    debug_assert_eq!(e.len(), n);
+    e.fill(0.0);
+
+    let mut i = n;
+    while i > 1 {
+        if ipiv[i - 1] < 0 {
+            e[i - 1] = a[full_upper_index(n, i - 2, i - 1)];
+            a[full_upper_index(n, i - 2, i - 1)] = 0.0;
+            i -= 1;
+        }
+        i -= 1;
+    }
+
+    i = n;
+    while i >= 1 {
+        if ipiv[i - 1] > 0 {
+            let ip = ipiv[i - 1] as usize;
+            if i < n {
+                for col in i..n {
+                    a.swap(
+                        full_upper_index(n, ip - 1, col),
+                        full_upper_index(n, i - 1, col),
+                    );
+                }
+            }
+        } else {
+            let ip = (-ipiv[i - 1]) as usize;
+            if i < n {
+                for col in i..n {
+                    a.swap(
+                        full_upper_index(n, ip - 1, col),
+                        full_upper_index(n, i - 2, col),
+                    );
+                }
+            }
+            i -= 1;
+        }
+        if i == 1 {
+            break;
+        }
+        i -= 1;
+    }
+}
+
+#[cfg(test)]
+fn trtri_unit_full_upper_f32(a: &mut [f32], n: usize) {
+    debug_assert_eq!(a.len(), n * n);
+    for col in 0..n {
+        let col_base = col * n;
+        for row in 0..col {
+            let mut value = a[col_base + row];
+            for inner in (row + 1)..col {
+                value += a[inner * n + row] * a[col_base + inner];
+            }
+            a[col_base + row] = -value;
+        }
+    }
+}
+
+#[cfg(test)]
+fn strtri_unit_upper_blocked(a: &mut [f32], n: usize, block_size: usize) {
+    debug_assert_eq!(a.len(), n * n);
+    let nb = block_size.max(1).min(n.max(1));
+    if n == 0 {
+        return;
+    }
+    if nb <= 1 || nb >= n {
+        trtri_unit_full_upper_f32(a, n);
+        return;
+    }
+
+    let mut panel = vec![0.0_f32; n * nb];
+    let mut start = 0usize;
+    while start < n {
+        let cols = (n - start).min(nb);
+        if start > 0 {
+            for col in 0..cols {
+                let source = full_upper_index(n, 0, start + col);
+                let target = col * n;
+                panel[target..target + start].copy_from_slice(&a[source..source + start]);
+            }
+            strmm_un_panel(a, n, 0, start, cols, &mut panel, n);
+            strsm_ru_panel(a, n, start, cols, &mut panel, n, start, -1.0);
+            for col in 0..cols {
+                let target = full_upper_index(n, 0, start + col);
+                let source = col * n;
+                a[target..target + start].copy_from_slice(&panel[source..source + start]);
+            }
+        }
+        strtri_unit_upper_block(a, n, start, cols);
+        start += cols;
+    }
+}
+
+#[cfg(test)]
+fn strtri_unit_upper_block(a: &mut [f32], n: usize, offset: usize, size: usize) {
+    for col in 0..size {
+        let matrix_col = offset + col;
+        let col_base = matrix_col * n + offset;
+        for row in 0..col {
+            let mut value = a[col_base + row];
+            for inner in (row + 1)..col {
+                value += a[(offset + inner) * n + offset + row] * a[col_base + inner];
+            }
+            a[col_base + row] = -value;
+        }
+    }
+}
+
+#[cfg(test)]
+fn strmm_un_panel(
+    a: &[f32],
+    n: usize,
+    offset: usize,
+    rows: usize,
+    cols: usize,
+    block: &mut [f32],
+    leading_dim: usize,
+) {
+    for col in 0..cols {
+        let block_base = col * leading_dim;
+        for row in 0..rows {
+            let mut value = block[block_base + row];
+            for inner in (row + 1)..rows {
+                value += a[full_upper_index(n, offset + row, offset + inner)]
+                    * block[block_base + inner];
+            }
+            block[block_base + row] = value;
+        }
+    }
+}
+
+#[cfg(test)]
+fn strsm_ru_panel(
+    a: &[f32],
+    n: usize,
+    offset: usize,
+    cols: usize,
+    block: &mut [f32],
+    leading_dim: usize,
+    rows: usize,
+    alpha: f32,
+) {
+    for col in 0..cols {
+        let current_base = col * leading_dim;
+        for value in &mut block[current_base..current_base + rows] {
+            *value *= alpha;
+        }
+        let u_start = full_upper_index(n, offset, offset + col);
+        let u_col = &a[u_start..u_start + col];
+        for prev in 0..col {
+            let scale = u_col[prev];
+            if scale == 0.0 {
+                continue;
+            }
+            let prev_base = prev * leading_dim;
+            for row in 0..rows {
+                block[current_base + row] -= scale * block[prev_base + row];
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn sgemm_tn_upper(
+    a: &[f32],
+    n: usize,
+    cut: usize,
+    cols: usize,
+    right: &[f32],
+    right_ld: usize,
+    product: &mut [f32],
+    product_ld: usize,
+) {
+    for col in 0..cols {
+        let right_col = &right[col * right_ld..col * right_ld + cut];
+        for row in 0..=col {
+            let left_start = full_upper_index(n, 0, cut + row);
+            let left_col = &a[left_start..left_start + cut];
+            product[col * product_ld + row] = sdot_unrolled(left_col, right_col);
+        }
+    }
+}
+
+#[cfg(test)]
+fn sdot_unrolled(left: &[f32], right: &[f32]) -> f32 {
+    debug_assert_eq!(left.len(), right.len());
+    let mut sum0 = 0.0_f32;
+    let mut sum1 = 0.0_f32;
+    let mut sum2 = 0.0_f32;
+    let mut sum3 = 0.0_f32;
+    let mut idx = 0usize;
+    let len = left.len();
+    while idx + 4 <= len {
+        sum0 += left[idx] * right[idx];
+        sum1 += left[idx + 1] * right[idx + 1];
+        sum2 += left[idx + 2] * right[idx + 2];
+        sum3 += left[idx + 3] * right[idx + 3];
+        idx += 4;
+    }
+    let mut sum = (sum0 + sum1) + (sum2 + sum3);
+    while idx < len {
+        sum += left[idx] * right[idx];
+        idx += 1;
+    }
+    sum
+}
+
+#[cfg(test)]
+fn apply_inverse_d_to_block(
+    block: &mut [f32],
+    leading_dim: usize,
+    rows: usize,
+    cols: usize,
+    ipiv: &[i32],
+    invd0: &[f32],
+    invd1: &[f32],
+    pivot_offset: usize,
+) {
+    let mut row = 0usize;
+    while row < rows {
+        let global = pivot_offset + row;
+        if ipiv[global] > 0 {
+            for col in 0..cols {
+                block[col * leading_dim + row] *= invd0[global];
+            }
+            row += 1;
+        } else {
+            for col in 0..cols {
+                let first = block[col * leading_dim + row];
+                let second = block[col * leading_dim + row + 1];
+                block[col * leading_dim + row] = invd0[global] * first + invd1[global] * second;
+                block[col * leading_dim + row + 1] =
+                    invd0[global + 1] * first + invd1[global + 1] * second;
+            }
+            row += 2;
+        }
+    }
+}
+
+#[cfg(test)]
+fn strmm_ut_panel(
+    a: &[f32],
+    n: usize,
+    offset: usize,
+    rows: usize,
+    cols: usize,
+    block: &mut [f32],
+    leading_dim: usize,
+) {
+    for col in 0..cols {
+        let block_base = col * leading_dim;
+        for row in (0..rows).rev() {
+            let u_start = full_upper_index(n, offset, offset + row);
+            let u_col = &a[u_start..u_start + row];
+            block[block_base + row] += sdot_unrolled(u_col, &block[block_base..block_base + row]);
+        }
+    }
+}
+
+#[cfg(test)]
+fn syswapr_full_upper_f32(a: &mut [f32], n: usize, first: usize, second: usize) {
+    debug_assert!(first < second);
+    for row in 0..first {
+        a.swap(
+            full_upper_index(n, row, first),
+            full_upper_index(n, row, second),
+        );
+    }
+    a.swap(
+        full_upper_index(n, first, first),
+        full_upper_index(n, second, second),
+    );
+    for col in (first + 1)..second {
+        a.swap(
+            full_upper_index(n, first, col),
+            full_upper_index(n, col, second),
+        );
+    }
+    for col in (second + 1)..n {
+        a.swap(
+            full_upper_index(n, first, col),
+            full_upper_index(n, second, col),
+        );
+    }
+}
+
+#[cfg(test)]
+fn sytrs_full_upper_f32(
+    a: &[f32],
+    n: usize,
+    ipiv: &[i32],
+    rhs: &Array2<f32>,
+) -> Result<Array2<f32>> {
+    if a.len() != n * n || ipiv.len() != n || rhs.nrows() != n {
+        return Err(Error::InvalidInput(
+            "sytrs: inconsistent full solve dimensions".to_string(),
+        ));
+    }
+    let nrhs = rhs.ncols();
+    let mut b = rhs.to_owned();
+    if n == 0 || nrhs == 0 {
+        return Ok(b);
+    }
+
+    let mut k = n;
+    while k >= 1 {
+        if ipiv[k - 1] > 0 {
+            let kp = ipiv[k - 1] as usize;
+            swap_rhs_rows(&mut b, k, kp);
+            for row in 1..k {
+                let factor = a[full_upper_index(n, row - 1, k - 1)];
+                for col in 0..nrhs {
+                    b[[row - 1, col]] -= factor * b[[k - 1, col]];
+                }
+            }
+            let scale = 1.0_f32 / a[full_upper_index(n, k - 1, k - 1)];
+            for col in 0..nrhs {
+                b[[k - 1, col]] *= scale;
+            }
+            k -= 1;
+        } else {
+            let kp = (-ipiv[k - 1]) as usize;
+            swap_rhs_rows(&mut b, k - 1, kp);
+            for row in 1..=(k - 2) {
+                let factor_k = a[full_upper_index(n, row - 1, k - 1)];
+                let factor_km1 = a[full_upper_index(n, row - 1, k - 2)];
+                for col in 0..nrhs {
+                    b[[row - 1, col]] -= factor_k * b[[k - 1, col]] + factor_km1 * b[[k - 2, col]];
+                }
+            }
+
+            let akm1k = a[full_upper_index(n, k - 2, k - 1)];
+            let akm1 = a[full_upper_index(n, k - 2, k - 2)] / akm1k;
+            let ak = a[full_upper_index(n, k - 1, k - 1)] / akm1k;
+            let denom = akm1 * ak - 1.0_f32;
+            for col in 0..nrhs {
+                let bkm1 = b[[k - 2, col]] / akm1k;
+                let bk = b[[k - 1, col]] / akm1k;
+                b[[k - 2, col]] = (ak * bkm1 - bk) / denom;
+                b[[k - 1, col]] = (akm1 * bk - bkm1) / denom;
+            }
+            k -= 2;
+        }
+    }
+
+    k = 1;
+    while k <= n {
+        if ipiv[k - 1] > 0 {
+            for col in 0..nrhs {
+                let mut value = b[[k - 1, col]];
+                for row in 1..k {
+                    value -= b[[row - 1, col]] * a[full_upper_index(n, row - 1, k - 1)];
+                }
+                b[[k - 1, col]] = value;
+            }
+            let kp = ipiv[k - 1] as usize;
+            swap_rhs_rows(&mut b, k, kp);
+            k += 1;
+        } else {
+            for col in 0..nrhs {
+                let mut value_k = b[[k - 1, col]];
+                let mut value_kp1 = b[[k, col]];
+                for row in 1..k {
+                    value_k -= b[[row - 1, col]] * a[full_upper_index(n, row - 1, k - 1)];
+                    value_kp1 -= b[[row - 1, col]] * a[full_upper_index(n, row - 1, k)];
+                }
+                b[[k - 1, col]] = value_k;
+                b[[k, col]] = value_kp1;
+            }
+            let kp = (-ipiv[k - 1]) as usize;
+            swap_rhs_rows(&mut b, k, kp);
+            k += 2;
+        }
+    }
+
+    Ok(b)
+}
+
 fn isamax_1(values: &[f32], start: usize, n: usize) -> usize {
     debug_assert!(start >= 1);
     debug_assert!(start - 1 + n <= values.len());
@@ -996,6 +2327,13 @@ fn scale_ap_segment(ap: &mut [f32], start: usize, n: usize, scale: f32) {
     }
 }
 
+fn saxpy_prefix(alpha: f32, x: &[f32], y: &mut [f32]) {
+    debug_assert!(y.len() <= x.len());
+    for (value, &x_value) in y.iter_mut().zip(x) {
+        *value += alpha * x_value;
+    }
+}
+
 fn sspr_upper_prefix(ap: &mut [f32], n: usize, alpha: f32, x_start: usize) {
     let x_base = x_start - 1;
     debug_assert!(x_base >= packed_upper_len(n));
@@ -1008,9 +2346,7 @@ fn sspr_upper_prefix(ap: &mut [f32], n: usize, alpha: f32, x_start: usize) {
         if x_col != 0.0 {
             let temp = alpha * x_col;
             let column = &mut matrix[col_start..col_start + col + 1];
-            for (value, &x_row) in column.iter_mut().zip(&x[..col + 1]) {
-                *value += x_row * temp;
-            }
+            saxpy_prefix(temp, x, column);
         }
         col_start += col + 1;
     }
@@ -2829,6 +4165,434 @@ mod tests {
                 assert!((borrowed[[row, col]] - owned[[row, col]]).abs() < 1.0e-7);
             }
         }
+    }
+
+    #[test]
+    fn saxpy_prefix_updates_contiguous_column_slice() {
+        let x = [0.5_f32, -1.0, 2.0, 0.25];
+        let mut y = [3.0_f32, 4.0, 5.0, 6.0];
+        saxpy_prefix(-0.75, &x, &mut y);
+
+        assert_eq!(y, [2.625, 4.75, 3.5, 5.8125]);
+    }
+
+    #[test]
+    fn axpy_full_upper_updates_only_upper_columns() {
+        let mut target = full_upper_from_packed(&[1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0], 3);
+        let source = full_upper_from_packed(&[0.5_f32, 1.0, 1.5, 2.0, 2.5, 3.0], 3);
+
+        axpy_full_upper_in_place(&mut target, &source, 3, -2.0);
+
+        assert_eq!(packed_from_full_upper(&target, 3), vec![0.0; 6]);
+        assert_eq!(target[full_upper_index(3, 1, 0)], 0.0);
+        assert_eq!(target[full_upper_index(3, 2, 0)], 0.0);
+        assert_eq!(target[full_upper_index(3, 2, 1)], 0.0);
+    }
+
+    #[test]
+    fn full_upper_inverse_matches_packed_inverse() {
+        let cases = [
+            vec![4.0_f32, 0.25, 3.0, -0.5, 0.75, 5.0],
+            vec![0.0_f32, 1.0, 0.0, 0.0, 0.0, 2.0],
+        ];
+
+        for packed in cases {
+            let packed_inverse = invert_packed_upper_f32(&packed, 3, "test").unwrap();
+            let full_inverse = invert_full_upper_f32(&packed, 3, "test").unwrap();
+            let full_packed = packed_from_full_upper(&full_inverse, 3);
+
+            for (packed_value, full_value) in packed_inverse.iter().zip(full_packed.iter()) {
+                assert!((packed_value - full_value).abs() < 2.0e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn full_upper_solve_matches_packed_solve() {
+        let packed = vec![0.0_f32, 1.0, 0.0, 0.25, -0.5, 3.0];
+        let rhs = array![[1.0_f32, -2.0], [0.5, 0.25], [-1.0, 1.5]];
+
+        let packed_solve = solve_packed_upper_f32(&packed, 3, &rhs, "test").unwrap();
+        let full = full_upper_from_packed(&packed, 3);
+        let full_solve = solve_full_upper_f32_owned(full, 3, &rhs, "test").unwrap();
+
+        for row in 0..3 {
+            for col in 0..2 {
+                assert!((packed_solve[[row, col]] - full_solve[[row, col]]).abs() < 2.0e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn blocked_full_upper_factorization_matches_unblocked() {
+        let packed = vec![
+            5.0_f32, 0.2, 4.5, -0.3, 0.4, 4.8, 0.1, -0.2, 0.5, 5.2, -0.6, 0.3, -0.4, 0.2, 4.7,
+            0.25, -0.35, 0.45, -0.15, 0.55, 5.4, -0.2, 0.15, -0.25, 0.35, -0.45, 0.5, 4.9,
+        ];
+        let n = 7;
+        let mut unblocked = full_upper_from_packed(&packed, n);
+        let mut blocked = unblocked.clone();
+
+        let unblocked_pivots = sytrf_full_upper_f32(&mut unblocked, n).unwrap();
+        let blocked_pivots = sytrf_full_upper_blocked_f32(&mut blocked, n, 3).unwrap();
+
+        assert_eq!(blocked_pivots, unblocked_pivots);
+        for (blocked, unblocked) in blocked.iter().zip(unblocked) {
+            assert!((blocked - unblocked).abs() < 2.0e-5);
+        }
+    }
+
+    #[test]
+    fn blocked_full_upper_handles_two_by_two_panel_pivot() {
+        let n = 7;
+        let mut full = vec![0.0_f32; n * n];
+        for idx in 0..5 {
+            full[full_upper_index(n, idx, idx)] = 4.0 + idx as f32;
+        }
+        full[full_upper_index(n, 5, 6)] = 1.0;
+        let packed = packed_from_full_upper(&full, n);
+        let rhs = array![
+            [1.0_f32, 0.5],
+            [-0.5, 1.0],
+            [0.25, -0.75],
+            [1.5, 0.0],
+            [-1.0, 0.25],
+            [0.0, 2.0],
+            [3.0, -1.0],
+        ];
+
+        let packed_inverse = invert_packed_upper_f32(&packed, n, "test").unwrap();
+        let packed_solve = solve_packed_upper_f32(&packed, n, &rhs, "test").unwrap();
+
+        let mut blocked_inverse = full.clone();
+        let blocked_pivots = sytrf_full_upper_blocked_f32(&mut blocked_inverse, n, 3).unwrap();
+        assert_eq!(blocked_pivots[5], -6);
+        assert_eq!(blocked_pivots[6], -6);
+        sytri_full_upper_f32(&mut blocked_inverse, n, &blocked_pivots).unwrap();
+        let blocked_inverse_packed = packed_from_full_upper(&blocked_inverse, n);
+
+        let mut blocked_solve_factors = full;
+        let solve_pivots = sytrf_full_upper_blocked_f32(&mut blocked_solve_factors, n, 3).unwrap();
+        let blocked_solve =
+            sytrs_full_upper_f32(&blocked_solve_factors, n, &solve_pivots, &rhs).unwrap();
+
+        for (blocked, packed) in blocked_inverse_packed.iter().zip(packed_inverse) {
+            assert!((blocked - packed).abs() < 2.0e-5);
+        }
+        for row in 0..n {
+            for col in 0..2 {
+                assert!((blocked_solve[[row, col]] - packed_solve[[row, col]]).abs() < 2.0e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn sytri2x_full_upper_inverse_matches_unblocked() {
+        let mut two_by_two = vec![0.0_f32; 7 * 7];
+        for idx in 0..5 {
+            two_by_two[full_upper_index(7, idx, idx)] = 4.0 + idx as f32;
+        }
+        two_by_two[full_upper_index(7, 5, 6)] = 1.0;
+
+        let cases = [
+            (
+                5,
+                vec![
+                    5.0_f32, 0.2, 4.5, -0.3, 0.4, 4.8, 0.1, -0.2, 0.5, 5.2, -0.6, 0.3, -0.4, 0.2,
+                    4.7,
+                ],
+            ),
+            (7, packed_from_full_upper(&two_by_two, 7)),
+        ];
+
+        for (n, packed) in cases {
+            let packed_inverse = invert_packed_upper_f32(&packed, n, "test").unwrap();
+
+            let mut unblocked = full_upper_from_packed(&packed, n);
+            let unblocked_pivots = sytrf_full_upper_f32(&mut unblocked, n).unwrap();
+            sytri_full_upper_f32(&mut unblocked, n, &unblocked_pivots).unwrap();
+
+            let mut blocked = full_upper_from_packed(&packed, n);
+            let blocked_pivots = sytrf_full_upper_blocked_f32(&mut blocked, n, 3).unwrap();
+            sytri2x_full_upper_f32(&mut blocked, n, &blocked_pivots, 3).unwrap();
+            if n == 7 {
+                assert_eq!(blocked_pivots[5], -6);
+                assert_eq!(blocked_pivots[6], -6);
+            }
+
+            assert_eq!(blocked_pivots, unblocked_pivots);
+            let blocked_packed = packed_from_full_upper(&blocked, n);
+            let unblocked_packed = packed_from_full_upper(&unblocked, n);
+            for (idx, ((blocked, unblocked), packed)) in blocked_packed
+                .iter()
+                .zip(unblocked_packed)
+                .zip(packed_inverse)
+                .enumerate()
+            {
+                assert!(
+                    (blocked - unblocked).abs() < 2.0e-5,
+                    "n={n} idx={idx} blocked={blocked} unblocked={unblocked}"
+                );
+                assert!(
+                    (blocked - packed).abs() < 2.0e-5,
+                    "n={n} idx={idx} blocked={blocked} packed={packed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn strtri_unit_upper_blocked_matches_unblocked() {
+        for &n in &[5usize, 17, 65] {
+            let mut reference = bench_full_upper_matrix(n);
+            let mut blocked = reference.clone();
+            let diagonal = (0..n)
+                .map(|idx| reference[full_upper_index(n, idx, idx)])
+                .collect::<Vec<_>>();
+
+            trtri_unit_full_upper_f32(&mut reference, n);
+            strtri_unit_upper_blocked(&mut blocked, n, 16);
+
+            for col in 0..n {
+                assert_eq!(blocked[full_upper_index(n, col, col)], diagonal[col]);
+                for row in 0..col {
+                    let actual = blocked[full_upper_index(n, row, col)];
+                    let expected = reference[full_upper_index(n, row, col)];
+                    assert!(
+                        (actual - expected).abs() < 1.0e-5,
+                        "n={n} row={row} col={col} actual={actual} expected={expected}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sgemm_tn_upper_matches_naive_panel_product() {
+        let n = 19usize;
+        let cut = 11usize;
+        let cols = 5usize;
+        let a = bench_full_upper_matrix(n);
+        let mut right = vec![0.0_f32; n * cols];
+        for col in 0..cols {
+            for row in 0..cut {
+                right[col * n + row] = ((row * 17 + col * 5 + 3) % 29) as f32 * 0.013 - 0.17;
+            }
+        }
+        let mut actual = vec![0.0_f32; cols * cols];
+        let mut expected = vec![0.0_f32; cols * cols];
+
+        sgemm_tn_upper(&a, n, cut, cols, &right, n, &mut actual, cols);
+        for col in 0..cols {
+            for row in 0..=col {
+                let mut sum = 0.0_f32;
+                for inner in 0..cut {
+                    sum += a[full_upper_index(n, inner, cut + row)] * right[col * n + inner];
+                }
+                expected[col * cols + row] = sum;
+            }
+        }
+
+        for col in 0..cols {
+            for row in 0..=col {
+                let actual = actual[col * cols + row];
+                let expected = expected[col * cols + row];
+                assert!(
+                    (actual - expected).abs() < 1.0e-5,
+                    "row={row} col={col} actual={actual} expected={expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn strmm_ut_panel_matches_naive_product() {
+        let n = 16usize;
+        let offset = 4usize;
+        let rows = 9usize;
+        let cols = 4usize;
+        let leading_dim = rows + 3;
+        let a = bench_full_upper_matrix(n);
+        let mut actual = vec![0.0_f32; leading_dim * cols];
+        for col in 0..cols {
+            for row in 0..rows {
+                actual[col * leading_dim + row] =
+                    ((row * 13 + col * 7 + 11) % 31) as f32 * 0.011 - 0.15;
+            }
+        }
+        let mut expected = actual.clone();
+
+        strmm_ut_panel(&a, n, offset, rows, cols, &mut actual, leading_dim);
+        for col in 0..cols {
+            for row in (0..rows).rev() {
+                let mut value = expected[col * leading_dim + row];
+                for inner in 0..row {
+                    value += a[full_upper_index(n, offset + inner, offset + row)]
+                        * expected[col * leading_dim + inner];
+                }
+                expected[col * leading_dim + row] = value;
+            }
+        }
+
+        for col in 0..cols {
+            for row in 0..rows {
+                let actual = actual[col * leading_dim + row];
+                let expected = expected[col * leading_dim + row];
+                assert!(
+                    (actual - expected).abs() < 1.0e-5,
+                    "row={row} col={col} actual={actual} expected={expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_full_upper_factorization_variants() {
+        for &n in &[128usize, 256, 512] {
+            let full = bench_full_upper_matrix(n);
+            let packed = packed_from_full_upper(&full, n);
+            let repeats = if n <= 128 {
+                20
+            } else if n <= 256 {
+                8
+            } else {
+                3
+            };
+
+            let packed_ms = bench_factorization(repeats, || {
+                let (factors, pivots) = ssptrf_upper_f32(&packed, n).unwrap();
+                factor_checksum(&factors, &pivots)
+            });
+            let unblocked_ms = bench_factorization(repeats, || {
+                let mut factors = full.clone();
+                let pivots = sytrf_full_upper_f32(&mut factors, n).unwrap();
+                factor_checksum(&factors, &pivots)
+            });
+
+            println!(
+                "factor n={n} packed_ssptrf_ms={:.3} full_unblocked_ms={:.3} repeats={repeats}",
+                packed_ms, unblocked_ms
+            );
+
+            for &block in &[16usize, 32, 64] {
+                let blocked_ms = bench_factorization(repeats, || {
+                    let mut factors = full.clone();
+                    let pivots = sytrf_full_upper_blocked_f32(&mut factors, n, block).unwrap();
+                    factor_checksum(&factors, &pivots)
+                });
+                println!("factor n={n} full_blocked_{block}_ms={blocked_ms:.3}");
+            }
+
+            let rhs = bench_rhs(n);
+            let response_repeats = if n <= 128 {
+                8
+            } else if n <= 256 {
+                3
+            } else {
+                3
+            };
+            let packed_inverse_ms = bench_factorization(response_repeats, || {
+                let inverse = invert_packed_upper_f32(&packed, n, "bench").unwrap();
+                vector_checksum(&inverse)
+            });
+            let full_blocked_sytri_ms = bench_factorization(response_repeats, || {
+                let inverse = invert_full_upper_f32(&packed, n, "bench").unwrap();
+                vector_checksum(&inverse)
+            });
+            let full_blocked_sytri2x_ms = bench_factorization(response_repeats, || {
+                let inverse = invert_full_upper_sytri2x_f32(&packed, n, "bench").unwrap();
+                vector_checksum(&inverse)
+            });
+            for &block in &[16usize, 32, 64] {
+                let sytri2x_block_ms = bench_factorization(response_repeats, || {
+                    let inverse =
+                        invert_full_upper_sytri2x_block_f32(&packed, n, "bench", block).unwrap();
+                    vector_checksum(&inverse)
+                });
+                println!(
+                    "response n={n} full_blocked_sytri2x_block_{block}_ms={sytri2x_block_ms:.3}"
+                );
+            }
+            let packed_solve_ms = bench_factorization(response_repeats, || {
+                let solve = solve_packed_upper_f32(&packed, n, &rhs, "bench").unwrap();
+                array_checksum(&solve)
+            });
+            let full_blocked_solve_ms = bench_factorization(response_repeats, || {
+                let full_matrix = full_upper_from_packed(&packed, n);
+                let solve = solve_full_upper_f32_owned(full_matrix, n, &rhs, "bench").unwrap();
+                array_checksum(&solve)
+            });
+            println!(
+                "response n={n} packed_inverse_ms={packed_inverse_ms:.3} full_blocked_sytri_ms={full_blocked_sytri_ms:.3} full_blocked_sytri2x_ms={full_blocked_sytri2x_ms:.3} packed_solve_ms={packed_solve_ms:.3} full_blocked_solve_ms={full_blocked_solve_ms:.3} repeats={response_repeats}"
+            );
+        }
+    }
+
+    fn bench_full_upper_matrix(n: usize) -> Vec<f32> {
+        let mut full = vec![0.0_f32; n * n];
+        for col in 0..n {
+            for row in 0..=col {
+                let value = if row == col {
+                    6.0 + (row % 17) as f32 * 0.05
+                } else {
+                    let seed = ((row * 131 + col * 17 + 19) % 23) as f32;
+                    (seed - 11.0) * 0.0025
+                };
+                full[full_upper_index(n, row, col)] = value;
+            }
+        }
+        full
+    }
+
+    fn bench_rhs(n: usize) -> Array2<f32> {
+        let mut rhs = Array2::zeros((n, 3));
+        for row in 0..n {
+            rhs[[row, 0]] = ((row % 11) as f32 - 5.0) * 0.1;
+            rhs[[row, 1]] = ((row % 17) as f32 - 8.0) * 0.07;
+            rhs[[row, 2]] = ((row % 23) as f32 - 11.0) * 0.05;
+        }
+        rhs
+    }
+
+    fn bench_factorization(repeats: usize, mut run: impl FnMut() -> f64) -> f64 {
+        let start = std::time::Instant::now();
+        let mut checksum = 0.0_f64;
+        for _ in 0..repeats {
+            checksum += std::hint::black_box(run());
+        }
+        std::hint::black_box(checksum);
+        start.elapsed().as_secs_f64() * 1000.0 / repeats as f64
+    }
+
+    fn factor_checksum(factors: &[f32], pivots: &[i32]) -> f64 {
+        let factor_sum: f64 = factors
+            .iter()
+            .step_by((factors.len() / 257).max(1))
+            .map(|&value| value as f64)
+            .sum();
+        let pivot_sum: i64 = pivots
+            .iter()
+            .step_by((pivots.len() / 31).max(1))
+            .map(|&value| value as i64)
+            .sum();
+        factor_sum + pivot_sum as f64
+    }
+
+    fn vector_checksum(values: &[f32]) -> f64 {
+        values
+            .iter()
+            .step_by((values.len() / 257).max(1))
+            .map(|&value| value as f64)
+            .sum()
+    }
+
+    fn array_checksum(values: &Array2<f32>) -> f64 {
+        values
+            .iter()
+            .step_by((values.len() / 257).max(1))
+            .map(|&value| value as f64)
+            .sum()
     }
 
     #[test]
