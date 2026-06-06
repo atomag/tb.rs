@@ -1827,9 +1827,9 @@ fn sytri2x_full_upper_f32(a: &mut [f32], n: usize, ipiv: &[i32], block_size: usi
 
     let nb = block_size.max(1).min(n);
     let max_panel = (nb + 1).min(n);
-    let mut u01 = vec![0.0_f32; n * max_panel];
     let mut u11 = vec![0.0_f32; max_panel * max_panel];
-    let mut product = vec![0.0_f32; max_panel * max_panel];
+    let mut panel_row0 = vec![0.0_f32; max_panel];
+    let mut panel_row1 = vec![0.0_f32; max_panel];
 
     let mut cut = n;
     while cut > 0 {
@@ -1846,13 +1846,6 @@ fn sytri2x_full_upper_f32(a: &mut [f32], n: usize, ipiv: &[i32], block_size: usi
         cut -= nnb;
 
         for col in 0..nnb {
-            let source_start = full_upper_index(n, 0, cut + col);
-            let target_start = col * n;
-            u01[target_start..target_start + cut]
-                .copy_from_slice(&a[source_start..source_start + cut]);
-        }
-
-        for col in 0..nnb {
             for row in 0..nnb {
                 u11[col * max_panel + row] = if row == col {
                     1.0
@@ -1864,7 +1857,6 @@ fn sytri2x_full_upper_f32(a: &mut [f32], n: usize, ipiv: &[i32], block_size: usi
             }
         }
 
-        apply_inverse_d_to_block(&mut u01, n, cut, nnb, ipiv, &invd0, &invd1, 0);
         apply_inverse_d_to_block(&mut u11, max_panel, nnb, nnb, ipiv, &invd0, &invd1, cut);
 
         strmm_ut_panel(a, n, cut, nnb, nnb, &mut u11, max_panel);
@@ -1874,20 +1866,18 @@ fn sytri2x_full_upper_f32(a: &mut [f32], n: usize, ipiv: &[i32], block_size: usi
             }
         }
 
-        sgemm_tn_upper(a, n, cut, nnb, &u01, n, &mut product, max_panel);
-        for col in 0..nnb {
-            for row in 0..=col {
-                a[full_upper_index(n, cut + row, cut + col)] += product[col * max_panel + row];
-            }
-        }
-
-        strmm_ut_panel(a, n, 0, cut, nnb, &mut u01, n);
-        for col in 0..nnb {
-            let target_start = full_upper_index(n, 0, cut + col);
-            let source_start = col * n;
-            a[target_start..target_start + cut]
-                .copy_from_slice(&u01[source_start..source_start + cut]);
-        }
+        apply_inverse_d_to_full_upper_panel_and_accumulate_product(
+            a,
+            n,
+            cut,
+            nnb,
+            ipiv,
+            &invd0,
+            &invd1,
+            &mut panel_row0,
+            &mut panel_row1,
+        );
+        strmm_ut_full_upper_panel_direct(a, n, cut, nnb);
     }
 
     let mut i = 1usize;
@@ -1989,23 +1979,11 @@ fn strtri_unit_upper_blocked(a: &mut [f32], n: usize, block_size: usize) {
         return;
     }
 
-    let mut panel = vec![0.0_f32; n * nb];
     let mut start = 0usize;
     while start < n {
         let cols = (n - start).min(nb);
         if start > 0 {
-            for col in 0..cols {
-                let source = full_upper_index(n, 0, start + col);
-                let target = col * n;
-                panel[target..target + start].copy_from_slice(&a[source..source + start]);
-            }
-            strmm_un_panel(a, n, 0, start, cols, &mut panel, n);
-            strsm_ru_panel(a, n, start, cols, &mut panel, n, start, -1.0);
-            for col in 0..cols {
-                let target = full_upper_index(n, 0, start + col);
-                let source = col * n;
-                a[target..target + start].copy_from_slice(&panel[source..source + start]);
-            }
+            strtri_unit_upper_panel_direct(a, n, start, cols);
         }
         strtri_unit_upper_block(a, n, start, cols);
         start += cols;
@@ -2023,6 +2001,65 @@ fn strtri_unit_upper_block(a: &mut [f32], n: usize, offset: usize, size: usize) 
                 value += a[(offset + inner) * n + offset + row] * a[col_base + inner];
             }
             a[col_base + row] = -value;
+        }
+    }
+}
+
+#[cfg(test)]
+#[inline(always)]
+fn strtri_unit_upper_panel_direct(a: &mut [f32], n: usize, start: usize, cols: usize) {
+    strmm_un_full_upper_panel(a, n, start, cols);
+    strsm_ru_full_upper_panel(a, n, start, cols, -1.0);
+}
+
+#[cfg(test)]
+#[inline(always)]
+fn strmm_un_full_upper_panel(a: &mut [f32], n: usize, rows: usize, cols: usize) {
+    assert!(a.len() >= n * n);
+    assert!(rows <= n);
+    assert!(rows + cols <= n);
+
+    for col in 0..cols {
+        let target_base = (rows + col) * n;
+        let (previous_columns, current_and_tail) = a.split_at_mut(target_base);
+        let current = &mut current_and_tail[..rows];
+        for inner in 1..rows {
+            let scale = current[inner];
+            if scale != 0.0 {
+                let source = inner * n;
+                saxpy_contiguous(
+                    scale,
+                    &previous_columns[source..source + inner],
+                    &mut current[..inner],
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[inline(always)]
+fn strsm_ru_full_upper_panel(a: &mut [f32], n: usize, rows: usize, cols: usize, alpha: f32) {
+    assert!(a.len() >= n * n);
+    assert!(rows <= n);
+    assert!(rows + cols <= n);
+
+    for col in 0..cols {
+        let current_base = (rows + col) * n;
+        let (previous_columns, current_and_tail) = a.split_at_mut(current_base);
+        let (current, panel_tail) = current_and_tail.split_at_mut(rows);
+        scale_contiguous(current, alpha);
+        let u_col = &panel_tail[..col];
+        for prev in 0..col {
+            let scale = u_col[prev];
+            if scale != 0.0 {
+                let previous_base = (rows + prev) * n;
+                saxpy_contiguous(
+                    -scale,
+                    &previous_columns[previous_base..previous_base + rows],
+                    current,
+                );
+            }
         }
     }
 }
@@ -2053,6 +2090,324 @@ fn strmm_un_panel(
             );
         }
     }
+}
+
+#[cfg(test)]
+#[inline(always)]
+fn strmm_un_triangular_panel(
+    a: &[f32],
+    n: usize,
+    offset: usize,
+    k0: usize,
+    k1: usize,
+    cols: usize,
+    block: &mut [f32],
+    leading_dim: usize,
+) {
+    let mut col = 0usize;
+    while col < cols {
+        let block_base = col * leading_dim;
+        let mut k = k0 + 1;
+        while k < k1 {
+            let scale = block[block_base + k];
+            if scale != 0.0 {
+                let a_base = (offset + k) * n + offset + k0;
+                let mut row = k0;
+                while row < k {
+                    block[block_base + row] += scale * a[a_base + row - k0];
+                    row += 1;
+                }
+            }
+            k += 1;
+        }
+        col += 1;
+    }
+}
+
+#[cfg(test)]
+#[inline(always)]
+fn strmm_un_panel_packed_source_mr4_nr4_kc16(
+    a: &[f32],
+    n: usize,
+    offset: usize,
+    rows: usize,
+    cols: usize,
+    block: &mut [f32],
+    leading_dim: usize,
+) {
+    assert!(offset + rows <= n);
+    assert!(a.len() >= n * n);
+    assert!(block.len() >= leading_dim * cols);
+    assert!(leading_dim >= rows);
+
+    const KC: usize = 16;
+    if rows <= 1 || cols == 0 {
+        return;
+    }
+
+    let mut bpack = vec![0.0_f32; KC * cols];
+    let mut k0 = 1usize;
+    while k0 < rows {
+        let k1 = (k0 + KC).min(rows);
+        let depth = k1 - k0;
+        strmm_un_pack_source_panel(k0, depth, cols, block, leading_dim, &mut bpack);
+
+        let mut col = 0usize;
+        while col + 4 <= cols {
+            let mut row = 0usize;
+            while row + 4 <= k0 {
+                strmm_un_packed_prefix_kernel_4x4(
+                    a,
+                    n,
+                    offset,
+                    row,
+                    k0,
+                    depth,
+                    col,
+                    cols,
+                    &bpack,
+                    block,
+                    leading_dim,
+                );
+                row += 4;
+            }
+            while row < k0 {
+                strmm_un_packed_prefix_row_4(
+                    a,
+                    n,
+                    offset,
+                    row,
+                    k0,
+                    depth,
+                    col,
+                    cols,
+                    &bpack,
+                    block,
+                    leading_dim,
+                );
+                row += 1;
+            }
+            col += 4;
+        }
+        while col < cols {
+            let mut row = 0usize;
+            while row < k0 {
+                strmm_un_packed_prefix_row_1(
+                    a,
+                    n,
+                    offset,
+                    row,
+                    k0,
+                    depth,
+                    col,
+                    cols,
+                    &bpack,
+                    block,
+                    leading_dim,
+                );
+                row += 1;
+            }
+            col += 1;
+        }
+
+        strmm_un_triangular_panel(a, n, offset, k0, k1, cols, block, leading_dim);
+        k0 = k1;
+    }
+}
+
+#[cfg(test)]
+#[inline(always)]
+fn strmm_un_pack_source_panel(
+    k0: usize,
+    depth: usize,
+    cols: usize,
+    block: &[f32],
+    leading_dim: usize,
+    bpack: &mut [f32],
+) {
+    assert!(bpack.len() >= depth * cols);
+    let mut rel = 0usize;
+    while rel < depth {
+        let source_row = k0 + rel;
+        let target = rel * cols;
+        let mut col = 0usize;
+        while col < cols {
+            bpack[target + col] = block[col * leading_dim + source_row];
+            col += 1;
+        }
+        rel += 1;
+    }
+}
+
+#[cfg(test)]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn strmm_un_packed_prefix_kernel_4x4(
+    a: &[f32],
+    n: usize,
+    offset: usize,
+    row: usize,
+    k0: usize,
+    depth: usize,
+    col: usize,
+    cols: usize,
+    bpack: &[f32],
+    block: &mut [f32],
+    leading_dim: usize,
+) {
+    let col0 = col * leading_dim;
+    let col1 = col0 + leading_dim;
+    let col2 = col1 + leading_dim;
+    let col3 = col2 + leading_dim;
+
+    let mut c00 = block[col0 + row];
+    let mut c10 = block[col0 + row + 1];
+    let mut c20 = block[col0 + row + 2];
+    let mut c30 = block[col0 + row + 3];
+
+    let mut c01 = block[col1 + row];
+    let mut c11 = block[col1 + row + 1];
+    let mut c21 = block[col1 + row + 2];
+    let mut c31 = block[col1 + row + 3];
+
+    let mut c02 = block[col2 + row];
+    let mut c12 = block[col2 + row + 1];
+    let mut c22 = block[col2 + row + 2];
+    let mut c32 = block[col2 + row + 3];
+
+    let mut c03 = block[col3 + row];
+    let mut c13 = block[col3 + row + 1];
+    let mut c23 = block[col3 + row + 2];
+    let mut c33 = block[col3 + row + 3];
+
+    let mut rel = 0usize;
+    while rel < depth {
+        let a_base = (offset + k0 + rel) * n + offset + row;
+        let a_values = &a[a_base..a_base + 4];
+        let b_base = rel * cols + col;
+        let b_values = &bpack[b_base..b_base + 4];
+
+        let a0 = a_values[0];
+        let a1 = a_values[1];
+        let a2 = a_values[2];
+        let a3 = a_values[3];
+        let b0 = b_values[0];
+        let b1 = b_values[1];
+        let b2 = b_values[2];
+        let b3 = b_values[3];
+
+        c00 += a0 * b0;
+        c10 += a1 * b0;
+        c20 += a2 * b0;
+        c30 += a3 * b0;
+
+        c01 += a0 * b1;
+        c11 += a1 * b1;
+        c21 += a2 * b1;
+        c31 += a3 * b1;
+
+        c02 += a0 * b2;
+        c12 += a1 * b2;
+        c22 += a2 * b2;
+        c32 += a3 * b2;
+
+        c03 += a0 * b3;
+        c13 += a1 * b3;
+        c23 += a2 * b3;
+        c33 += a3 * b3;
+
+        rel += 1;
+    }
+
+    block[col0 + row] = c00;
+    block[col0 + row + 1] = c10;
+    block[col0 + row + 2] = c20;
+    block[col0 + row + 3] = c30;
+
+    block[col1 + row] = c01;
+    block[col1 + row + 1] = c11;
+    block[col1 + row + 2] = c21;
+    block[col1 + row + 3] = c31;
+
+    block[col2 + row] = c02;
+    block[col2 + row + 1] = c12;
+    block[col2 + row + 2] = c22;
+    block[col2 + row + 3] = c32;
+
+    block[col3 + row] = c03;
+    block[col3 + row + 1] = c13;
+    block[col3 + row + 2] = c23;
+    block[col3 + row + 3] = c33;
+}
+
+#[cfg(test)]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn strmm_un_packed_prefix_row_4(
+    a: &[f32],
+    n: usize,
+    offset: usize,
+    row: usize,
+    k0: usize,
+    depth: usize,
+    col: usize,
+    cols: usize,
+    bpack: &[f32],
+    block: &mut [f32],
+    leading_dim: usize,
+) {
+    let col0 = col * leading_dim;
+    let col1 = col0 + leading_dim;
+    let col2 = col1 + leading_dim;
+    let col3 = col2 + leading_dim;
+
+    let mut c0 = block[col0 + row];
+    let mut c1 = block[col1 + row];
+    let mut c2 = block[col2 + row];
+    let mut c3 = block[col3 + row];
+
+    let mut rel = 0usize;
+    while rel < depth {
+        let a_value = a[(offset + k0 + rel) * n + offset + row];
+        let b_base = rel * cols + col;
+        let b_values = &bpack[b_base..b_base + 4];
+        c0 += a_value * b_values[0];
+        c1 += a_value * b_values[1];
+        c2 += a_value * b_values[2];
+        c3 += a_value * b_values[3];
+        rel += 1;
+    }
+
+    block[col0 + row] = c0;
+    block[col1 + row] = c1;
+    block[col2 + row] = c2;
+    block[col3 + row] = c3;
+}
+
+#[cfg(test)]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn strmm_un_packed_prefix_row_1(
+    a: &[f32],
+    n: usize,
+    offset: usize,
+    row: usize,
+    k0: usize,
+    depth: usize,
+    col: usize,
+    cols: usize,
+    bpack: &[f32],
+    block: &mut [f32],
+    leading_dim: usize,
+) {
+    let base = col * leading_dim;
+    let mut value = block[base + row];
+    let mut rel = 0usize;
+    while rel < depth {
+        value += a[(offset + k0 + rel) * n + offset + row] * bpack[rel * cols + col];
+        rel += 1;
+    }
+    block[base + row] = value;
 }
 
 #[cfg(test)]
@@ -2104,6 +2459,30 @@ fn sgemm_tn_upper(
             let left_start = full_upper_index(n, 0, cut + row);
             let left_col = &a[left_start..left_start + cut];
             product[col * product_ld + row] = sdot_unrolled(left_col, right_col);
+        }
+    }
+}
+
+#[cfg(test)]
+#[inline(always)]
+fn sgemm_tn_upper_add_to_self_full_upper(
+    a: &mut [f32],
+    n: usize,
+    cut: usize,
+    cols: usize,
+    right: &[f32],
+    right_ld: usize,
+) {
+    debug_assert_eq!(a.len(), n * n);
+    for col in 0..cols {
+        let right_col = &right[col * right_ld..col * right_ld + cut];
+        for row in 0..=col {
+            let left_start = full_upper_index(n, 0, cut + row);
+            let sum = {
+                let left_col = &a[left_start..left_start + cut];
+                sdot_unrolled(left_col, right_col)
+            };
+            a[full_upper_index(n, cut + row, cut + col)] += sum;
         }
     }
 }
@@ -2235,6 +2614,67 @@ fn apply_inverse_d_to_block(
 }
 
 #[cfg(test)]
+fn apply_inverse_d_to_full_upper_panel_and_accumulate_product(
+    a: &mut [f32],
+    n: usize,
+    cut: usize,
+    cols: usize,
+    ipiv: &[i32],
+    invd0: &[f32],
+    invd1: &[f32],
+    row0: &mut [f32],
+    row1: &mut [f32],
+) {
+    debug_assert_eq!(a.len(), n * n);
+    debug_assert!(cut + cols <= n);
+    debug_assert!(row0.len() >= cols);
+    debug_assert!(row1.len() >= cols);
+
+    let mut row = 0usize;
+    while row < cut {
+        if ipiv[row] > 0 {
+            for col in 0..cols {
+                row0[col] = a[full_upper_index(n, row, cut + col)];
+            }
+
+            let scale = invd0[row];
+            for col in 0..cols {
+                let transformed = scale * row0[col];
+                for product_row in 0..=col {
+                    let target = full_upper_index(n, cut + product_row, cut + col);
+                    a[target] += row0[product_row] * transformed;
+                }
+                a[full_upper_index(n, row, cut + col)] = transformed;
+            }
+            row += 1;
+        } else {
+            debug_assert!(row + 1 < cut);
+            for col in 0..cols {
+                row0[col] = a[full_upper_index(n, row, cut + col)];
+                row1[col] = a[full_upper_index(n, row + 1, cut + col)];
+            }
+
+            let first0 = invd0[row];
+            let first1 = invd1[row];
+            let second0 = invd0[row + 1];
+            let second1 = invd1[row + 1];
+            for col in 0..cols {
+                let transformed0 = first0 * row0[col] + first1 * row1[col];
+                let transformed1 = second0 * row0[col] + second1 * row1[col];
+                for product_row in 0..=col {
+                    let target = full_upper_index(n, cut + product_row, cut + col);
+                    a[target] +=
+                        row0[product_row] * transformed0 + row1[product_row] * transformed1;
+                }
+                a[full_upper_index(n, row, cut + col)] = transformed0;
+                a[full_upper_index(n, row + 1, cut + col)] = transformed1;
+            }
+            row += 2;
+        }
+    }
+}
+
+#[cfg(test)]
 #[inline(always)]
 fn strmm_ut_panel(
     a: &[f32],
@@ -2251,6 +2691,28 @@ fn strmm_ut_panel(
             let u_start = full_upper_index(n, offset, offset + row);
             let u_col = &a[u_start..u_start + row];
             block[block_base + row] += sdot_unrolled(u_col, &block[block_base..block_base + row]);
+        }
+    }
+}
+
+#[cfg(test)]
+#[inline(always)]
+fn strmm_ut_full_upper_panel_direct(a: &mut [f32], n: usize, cut: usize, cols: usize) {
+    debug_assert_eq!(a.len(), n * n);
+    debug_assert!(cut + cols <= n);
+
+    for col in 0..cols {
+        let panel_col = cut + col;
+        for row in (0..cut).rev() {
+            let sum = {
+                let u_start = full_upper_index(n, 0, row);
+                let panel_start = full_upper_index(n, 0, panel_col);
+                sdot_unrolled(
+                    &a[u_start..u_start + row],
+                    &a[panel_start..panel_start + row],
+                )
+            };
+            a[full_upper_index(n, row, panel_col)] += sum;
         }
     }
 }
@@ -4483,6 +4945,122 @@ mod tests {
     }
 
     #[test]
+    fn sgemm_tn_upper_add_to_self_full_upper_matches_staged_product() {
+        let n = 19usize;
+        let cut = 11usize;
+        let cols = 5usize;
+        let a = bench_full_upper_matrix(n);
+        let mut staged = a.clone();
+        let mut direct = a.clone();
+        let mut right = vec![0.0_f32; n * cols];
+        for col in 0..cols {
+            for row in 0..cut {
+                right[col * n + row] = ((row * 19 + col * 7 + 5) % 31) as f32 * 0.011 - 0.14;
+            }
+        }
+
+        let mut product = vec![0.0_f32; cols * cols];
+        sgemm_tn_upper(&a, n, cut, cols, &right, n, &mut product, cols);
+        for col in 0..cols {
+            for row in 0..=col {
+                staged[full_upper_index(n, cut + row, cut + col)] += product[col * cols + row];
+            }
+        }
+        sgemm_tn_upper_add_to_self_full_upper(&mut direct, n, cut, cols, &right, n);
+
+        for col in 0..cols {
+            for row in 0..=col {
+                let actual = direct[full_upper_index(n, cut + row, cut + col)];
+                let expected = staged[full_upper_index(n, cut + row, cut + col)];
+                assert!(
+                    (actual - expected).abs() < 1.0e-5,
+                    "row={row} col={col} actual={actual} expected={expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sytri2x_u01_direct_panel_matches_copied_panel_phase() {
+        let n = 17usize;
+        let cut = 9usize;
+        let cols = 5usize;
+        let mut copied = bench_full_upper_matrix(n);
+        let mut direct = copied.clone();
+        let ipiv = vec![
+            1, -2, -2, 4, 5, 6, -8, -8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+        ];
+        let mut invd0 = vec![0.0_f32; n];
+        let mut invd1 = vec![0.0_f32; n];
+        for row in 0..n {
+            invd0[row] = 0.4 + row as f32 * 0.03;
+        }
+        invd0[1] = 0.62;
+        invd1[1] = -0.17;
+        invd0[2] = -0.17;
+        invd1[2] = 0.81;
+        invd0[6] = 0.74;
+        invd1[6] = -0.11;
+        invd0[7] = -0.11;
+        invd1[7] = 0.69;
+
+        let mut panel = vec![0.0_f32; n * cols];
+        for col in 0..cols {
+            let source = full_upper_index(n, 0, cut + col);
+            let target = col * n;
+            panel[target..target + cut].copy_from_slice(&copied[source..source + cut]);
+        }
+        apply_inverse_d_to_block(&mut panel, n, cut, cols, &ipiv, &invd0, &invd1, 0);
+        let mut product = vec![0.0_f32; cols * cols];
+        sgemm_tn_upper(&copied, n, cut, cols, &panel, n, &mut product, cols);
+        for col in 0..cols {
+            for row in 0..=col {
+                copied[full_upper_index(n, cut + row, cut + col)] += product[col * cols + row];
+            }
+        }
+        strmm_ut_panel(&copied, n, 0, cut, cols, &mut panel, n);
+        for col in 0..cols {
+            let target = full_upper_index(n, 0, cut + col);
+            let source = col * n;
+            copied[target..target + cut].copy_from_slice(&panel[source..source + cut]);
+        }
+
+        let mut row0 = vec![0.0_f32; cols];
+        let mut row1 = vec![0.0_f32; cols];
+        apply_inverse_d_to_full_upper_panel_and_accumulate_product(
+            &mut direct,
+            n,
+            cut,
+            cols,
+            &ipiv,
+            &invd0,
+            &invd1,
+            &mut row0,
+            &mut row1,
+        );
+        strmm_ut_full_upper_panel_direct(&mut direct, n, cut, cols);
+
+        for col in 0..cols {
+            for row in 0..cut {
+                let actual = direct[full_upper_index(n, row, cut + col)];
+                let expected = copied[full_upper_index(n, row, cut + col)];
+                assert!(
+                    (actual - expected).abs() < 1.0e-5,
+                    "panel row={row} col={col} actual={actual} expected={expected}"
+                );
+            }
+            for row in 0..=col {
+                let actual = direct[full_upper_index(n, cut + row, cut + col)];
+                let expected = copied[full_upper_index(n, cut + row, cut + col)];
+                assert!(
+                    (actual - expected).abs() < 1.0e-5,
+                    "product row={row} col={col} actual={actual} expected={expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn strmm_ut_panel_matches_naive_product() {
         let n = 16usize;
         let offset = 4usize;
@@ -4520,6 +5098,243 @@ mod tests {
                     "row={row} col={col} actual={actual} expected={expected}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn strmm_un_panel_matches_naive_product() {
+        let n = 21usize;
+        let offset = 3usize;
+        let rows = 11usize;
+        let cols = 6usize;
+        let leading_dim = rows + 2;
+        let a = bench_full_upper_matrix(n);
+        let mut actual = vec![0.0_f32; leading_dim * cols];
+        for col in 0..cols {
+            for row in 0..rows {
+                actual[col * leading_dim + row] =
+                    ((row * 23 + col * 13 + 5) % 41) as f32 * 0.007 - 0.16;
+            }
+        }
+        let original = actual.clone();
+        let mut expected = original.clone();
+
+        strmm_un_panel(&a, n, offset, rows, cols, &mut actual, leading_dim);
+        for col in 0..cols {
+            for row in 0..rows {
+                let mut value = original[col * leading_dim + row];
+                for inner in (row + 1)..rows {
+                    value += a[full_upper_index(n, offset + row, offset + inner)]
+                        * original[col * leading_dim + inner];
+                }
+                expected[col * leading_dim + row] = value;
+            }
+        }
+
+        for col in 0..cols {
+            for row in 0..rows {
+                let actual = actual[col * leading_dim + row];
+                let expected = expected[col * leading_dim + row];
+                assert!(
+                    (actual - expected).abs() < 1.0e-5,
+                    "row={row} col={col} actual={actual} expected={expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn strmm_un_panel_packed_source_matches_naive_product() {
+        let n = 31usize;
+        let offset = 5usize;
+        let rows = 19usize;
+        let cols = 7usize;
+        let leading_dim = rows + 5;
+        let a = bench_full_upper_matrix(n);
+        let mut actual = vec![0.0_f32; leading_dim * cols];
+        for col in 0..cols {
+            for row in 0..rows {
+                actual[col * leading_dim + row] =
+                    ((row * 43 + col * 29 + 13) % 67) as f32 * 0.004 - 0.13;
+            }
+        }
+        let original = actual.clone();
+        let mut expected = original.clone();
+
+        strmm_un_panel_packed_source_mr4_nr4_kc16(
+            &a,
+            n,
+            offset,
+            rows,
+            cols,
+            &mut actual,
+            leading_dim,
+        );
+        for col in 0..cols {
+            for row in 0..rows {
+                let mut value = original[col * leading_dim + row];
+                for inner in (row + 1)..rows {
+                    value += a[full_upper_index(n, offset + row, offset + inner)]
+                        * original[col * leading_dim + inner];
+                }
+                expected[col * leading_dim + row] = value;
+            }
+        }
+
+        for col in 0..cols {
+            for row in 0..rows {
+                let actual = actual[col * leading_dim + row];
+                let expected = expected[col * leading_dim + row];
+                assert!(
+                    (actual - expected).abs() < 1.0e-5,
+                    "row={row} col={col} actual={actual} expected={expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn strtri_unit_upper_panel_direct_matches_copied_panel() {
+        let n = 37usize;
+        let start = 19usize;
+        let cols = 6usize;
+        let mut copied = bench_full_upper_matrix(n);
+        let mut direct = copied.clone();
+        let mut panel = vec![0.0_f32; n * cols];
+
+        for col in 0..cols {
+            let source = full_upper_index(n, 0, start + col);
+            let target = col * n;
+            panel[target..target + start].copy_from_slice(&copied[source..source + start]);
+        }
+        strmm_un_panel(&copied, n, 0, start, cols, &mut panel, n);
+        strsm_ru_panel(&copied, n, start, cols, &mut panel, n, start, -1.0);
+        for col in 0..cols {
+            let target = full_upper_index(n, 0, start + col);
+            let source = col * n;
+            copied[target..target + start].copy_from_slice(&panel[source..source + start]);
+        }
+
+        strtri_unit_upper_panel_direct(&mut direct, n, start, cols);
+
+        for col in 0..cols {
+            let target = full_upper_index(n, 0, start + col);
+            for row in 0..start {
+                let copied = copied[target + row];
+                let direct = direct[target + row];
+                assert!(
+                    (copied - direct).abs() < 1.0e-6,
+                    "row={row} col={col} copied={copied} direct={direct}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn strsm_ru_panel_matches_naive_solve() {
+        let n = 23usize;
+        let offset = 5usize;
+        let rows = 10usize;
+        let cols = 7usize;
+        let leading_dim = rows + 3;
+        let alpha = -0.75_f32;
+        let a = bench_full_upper_matrix(n);
+        let mut actual = vec![0.0_f32; leading_dim * cols];
+        for col in 0..cols {
+            for row in 0..rows {
+                actual[col * leading_dim + row] =
+                    ((row * 29 + col * 17 + 3) % 43) as f32 * 0.006 - 0.12;
+            }
+        }
+        let mut expected = actual.clone();
+
+        strsm_ru_panel(&a, n, offset, cols, &mut actual, leading_dim, rows, alpha);
+        for col in 0..cols {
+            for row in 0..rows {
+                expected[col * leading_dim + row] *= alpha;
+            }
+            for prev in 0..col {
+                let scale = a[full_upper_index(n, offset + prev, offset + col)];
+                for row in 0..rows {
+                    let previous = expected[prev * leading_dim + row];
+                    expected[col * leading_dim + row] -= scale * previous;
+                }
+            }
+        }
+
+        for col in 0..cols {
+            for row in 0..rows {
+                let actual = actual[col * leading_dim + row];
+                let expected = expected[col * leading_dim + row];
+                assert!(
+                    (actual - expected).abs() < 1.0e-5,
+                    "row={row} col={col} actual={actual} expected={expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_strmm_un_panel_scalar_vs_blocked() {
+        for &rows in &[128usize, 256, 512] {
+            let n = rows + 16;
+            let offset = 8usize;
+            let cols = 16usize;
+            let leading_dim = rows;
+            let a = bench_full_upper_matrix(n);
+            let mut original = vec![0.0_f32; leading_dim * cols];
+            for col in 0..cols {
+                for row in 0..rows {
+                    original[col * leading_dim + row] =
+                        ((row * 37 + col * 23 + 11) % 61) as f32 * 0.003 - 0.09;
+                }
+            }
+            let repeats = if rows <= 128 {
+                100
+            } else if rows <= 256 {
+                50
+            } else {
+                20
+            };
+            let scalar_ms = bench_factorization(repeats, || {
+                let mut panel = original.clone();
+                strmm_un_panel(&a, n, offset, rows, cols, &mut panel, leading_dim);
+                vector_checksum(&panel)
+            });
+            let packed_ms = bench_factorization(repeats, || {
+                let mut panel = original.clone();
+                strmm_un_panel_packed_source_mr4_nr4_kc16(
+                    &a,
+                    n,
+                    offset,
+                    rows,
+                    cols,
+                    &mut panel,
+                    leading_dim,
+                );
+                vector_checksum(&panel)
+            });
+            let mut scalar = original.clone();
+            let mut packed = original.clone();
+            strmm_un_panel(&a, n, offset, rows, cols, &mut scalar, leading_dim);
+            strmm_un_panel_packed_source_mr4_nr4_kc16(
+                &a,
+                n,
+                offset,
+                rows,
+                cols,
+                &mut packed,
+                leading_dim,
+            );
+            let packed_max_abs_diff = scalar
+                .iter()
+                .zip(packed.iter())
+                .map(|(&left, &right)| (left - right).abs())
+                .fold(0.0_f32, f32::max);
+            println!(
+                "strmm_un_panel rows={rows} cols={cols} scalar_ms={scalar_ms:.3} packed_mr4_nr4_kc16_ms={packed_ms:.3} packed_max_abs_diff={packed_max_abs_diff:.3e} repeats={repeats}"
+            );
         }
     }
 

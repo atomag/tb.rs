@@ -40,6 +40,12 @@ the release `stda_excitations` parity suite.
   unblocked full-storage factorization. The blocked factorization now exists,
   but the translated `SYTRI2X` inverse does not yet make full storage worth
   promoting to production.
+- Rejected: exact coupled block response solves for nonzero frequencies. The
+  algebraic Schur complement is correct, but the caffeine cached std2 reference
+  tracks the explicit inverse-Schur route; both f32 packed block solving and a
+  pure Rust f64 dense block solve produced `alpha_xx(1.165265080 eV) =
+  440.337188720703`, outside the accepted `440.171356` reference window. The
+  explicit packed inverse-Schur path passes the same test.
 
 ## Measurements
 
@@ -95,6 +101,34 @@ Response-shaped microbenchmarks:
 | 256 | 1.513 | 1.538 | 1.632 |
 | 512 | 11.485 | 11.665 | 11.906 |
 
+Follow-up kernel trials:
+
+| Trial | Result |
+| --- | --- |
+| Right-packed `SGEMM_TN` with 1x4 RHS dots | Rejected. Same-binary A/B was inconsistent: one run had `n=512` at `9.998 ms` vs direct `10.047 ms`, the repeat flipped to `10.400 ms` vs direct `10.306 ms`. |
+| Packed-both-panel 4x4 `SGEMM_TN` tile | Rejected. `n=512 full_blocked_sytri2x_ms` rose to `11.001 ms`; product accumulators and packing cost outweighed reduced panel reads. |
+| Four-column `STRMM_UN` update | Rejected. `n=512 full_blocked_sytri2x_ms` rose to `12.500 ms`; streaming four output columns at once cost more than rereading the small upper-prefix vector. |
+| Raw-pointer `STRSM_RU` scale/SAXPY | Rejected. `n=512 full_blocked_sytri2x_ms` was `10.431 ms`, slower than the slice-based helper path. |
+| Raw-pointer diagonal-block `STRTRI` | Rejected. `n=512 full_blocked_sytri2x_ms` was `10.215 ms`, above the `10.095 ms` fresh direct baseline. |
+
+BLAS-shape comparison:
+
+- `STRMM_UN` is the specialized `STRMM('L','U','N','U')` case. Reference BLAS
+  uses the same column/rank-1 recurrence: for each output column and each
+  prefix row `k`, update `B(1:k-1,j)` from `A(1:k-1,k) * B(k,j)`.
+- `STRSM_RU` is the specialized `STRSM('R','U','N','U')` case. Reference BLAS
+  uses the same forward right-side solve: scale current `B(:,j)`, then subtract
+  previous solved columns `B(:,k) * A(k,j)`.
+- For `n=512`, `block=16`, this schedule performs about `21.27M` `STRMM_UN`
+  multiply-add updates and `0.95M` `STRSM_RU` multiply-add updates. The ratio
+  is about `22.3x`, so `STRMM_UN` is the dominant triangular-panel cost by
+  algorithmic work, not just Rust overhead.
+- Temporary direct timing of the `strtri_unit_upper_blocked` schedule at
+  `n=512`, `block=16`, `50` repeats: copy-in `0.011 ms`, `STRMM_UN` `2.252 ms`,
+  `STRSM_RU` `0.103 ms`, copy-out `0.010 ms`, diagonal `STRTRI` `0.012 ms`.
+  The useful target is therefore reducing or reshaping the left-side
+  triangular multiply; panel copies and right-side solve are secondary.
+
 Conclusion: the blocked panel factorization is useful as an algorithmic
 building block, cutting full factorization time by roughly 1.6-2.3x. It is not
 yet useful as a production response replacement because packed factorization is
@@ -104,6 +138,78 @@ hot loops into compiler-friendly contiguous counted loops reduced it further to
 `11.522 ms`, now faster than full blocked `SYTRI` (`13.618 ms`) in this
 microbenchmark. It still loses to packed inverse (`8.778 ms`), so full storage
 remains experimental.
+
+Blocked `STRMM_UN` source-panel trials:
+
+- Kept only the scalar `STRMM_UN` reference and the packed-source MR4 trial in
+  test code. The no-pack MR8 and packed-source MR8 helpers, correctness tests,
+  and benchmark columns were removed after the timing below showed no useful
+  production path.
+- Correctness matched the scalar/naive product with `max_abs_diff=0`.
+- Timing from `cargo test -p tblite bench_strmm_un_panel_scalar_vs_blocked --release -- --ignored --nocapture`:
+
+| rows | cols | Scalar ms | No-pack MR8/NR4/KC16 ms | Packed-source MR4/NR4/KC16 ms | Packed-source MR8/NR4/KC16 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 16 | 0.011 | 0.024 | 0.015 | 0.017 |
+| 256 | 16 | 0.044 | 0.090 | 0.045 | 0.053 |
+| 512 | 16 | 0.169 | 0.342 | 0.145 | 0.187 |
+
+The no-pack kernel is rejected. It reuses output tiles better, but introduces
+strided reads of the source panel across columns and much higher register
+pressure. Packing only the tiny `KC * cols` source panel into row-major scratch
+fixes the source read pattern, and the MR4/NR4 kernel becomes useful for large
+isolated panels. MR8 remains slower because the larger accumulator set creates
+too much register pressure.
+
+The packed MR4 kernel is not wired into `SYTRI2X`: a thresholded `start >= 256`
+trial preserved correctness but made the full path slower. Fresh scalar
+baseline before the threshold trial had `n=512 full_blocked_sytri2x_block_16`
+at `10.295 ms`; the thresholded packed-source run reported `10.732 ms`, then
+`11.093 ms` on repeat. The scalar schedule was restored. The isolated kernel
+win does not yet survive the complete inverse schedule.
+
+Final cleanup recheck after removing the MR8 benchmark paths:
+
+| rows | cols | Scalar ms | Packed-source MR4/NR4/KC16 ms | Max abs diff |
+| ---: | ---: | ---: | ---: | ---: |
+| 128 | 16 | 0.012 | 0.014 | 0.000e0 |
+| 256 | 16 | 0.041 | 0.040 | 0.000e0 |
+| 512 | 16 | 0.161 | 0.135 | 0.000e0 |
+
+Direct in-place `STRTRI` panel update:
+
+- Replaced the temporary `a -> panel -> a` copy schedule inside
+  `strtri_unit_upper_blocked` with direct updates to the target matrix columns.
+- The first raw-pointer attempt preserved correctness but made the full
+  response inverse path slower, likely because it lost useful no-alias slice
+  information.
+- The retained implementation uses `split_at_mut` to expose disjoint source and
+  target columns while reusing the same contiguous SAXPY/scale helpers as the
+  copied-panel path.
+- Correctness matched the copied-panel schedule and the full upper inverse
+  checks.
+- Timings were noisy. Two runs after the retained split-slice implementation:
+  `n=512 full_blocked_sytri2x_block_16` reported `11.283 ms`, then `10.107 ms`.
+  The final formatted-code run reported `10.974 ms`. The comparable
+  copied-panel runs in this investigation were roughly `10.295-10.859 ms`.
+  Treat this as a small/noisy memory-traffic cleanup rather than a decisive
+  algorithmic speedup.
+
+Direct in-place `SYTRI2X` `U01` panel update:
+
+- Removed the large `u01` scratch panel and the `a -> u01 -> a` trip from the
+  experimental `SYTRI2X` inverse comparator.
+- The retained path keeps two small row scratch buffers, applies `D^-1` to the
+  `U01` panel in place, accumulates `U01(original)^T * D^-1 * U01(original)`
+  directly into the destination upper block, then applies the `U^T` panel
+  multiply in place.
+- Added a regression that compares the direct panel phase against the old
+  copied-panel phase with both 1x1 and 2x2 pivots.
+- Final same-binary recheck:
+  `n=512 full_blocked_sytri2x_ms=10.269 ms`,
+  `full_blocked_sytri2x_block_16_ms=10.354 ms`, and
+  `packed_inverse_ms=8.479 ms`. The cleanup removes avoidable panel memory
+  traffic but still does not make full storage a production win.
 
 ## Failed Inverse-Free Trials
 
@@ -134,18 +240,28 @@ Direct block-Schur solve:
 - The equivalent nonzero-frequency system is
   `[A+B  -wI; -wI  A-B] [x; y] = [b; 0]`, whose Schur complement is
   `(A+B - w^2 (A-B)^-1) x = b`.
-- This avoids explicitly building `(A-B)^-1`, but it factors a `2n x 2n`
-  indefinite matrix for each frequency. With unblocked full-storage
-  factorization already slower at `n`, the dense unblocked `2n` path is not a
-  viable production route.
+- This avoids explicitly building `(A-B)^-1`, but it is not the current std2
+  parity contract. The small synthetic Schur test matched, but caffeine
+  dynamic response did not: both the f32 packed block solve and a pure Rust f64
+  dense block solve returned `alpha_xx(1.165265080 eV) = 440.337188720703`
+  versus the cached std2 `440.171356` value. Restoring the explicit
+  inverse-Schur route made the caffeine test pass.
 - Revisit this only after a real blocked `SSYTRF`/`SSYTRF_AA` panel path exists
-  and passes parity, because then the block system can use Level-3 updates and
-  batched three-RHS solves.
+  and passes parity against std2, because then the block system can use Level-3
+  updates and batched three-RHS solves without changing the numerical contract.
 
 ## Verification
 
 - `cargo test -p tblite --test stda_excitations --release -- --nocapture`
   passed: 23 passed.
+- `cargo test -p tblite sytri2x_u01_direct_panel_matches_copied_panel_phase --release -- --nocapture`
+  passed.
+- `cargo test -p tblite upper --release -- --nocapture` passed: 13 passed,
+  1 ignored.
+- `cargo test -p tblite bench_strmm_un_panel_scalar_vs_blocked --release -- --ignored --nocapture`
+  passed and produced the final MR4-only timing table above.
+- `cargo test -p tblite bench_full_upper_factorization_variants --release -- --ignored --nocapture`
+  passed and produced the final `SYTRI2X` recheck above.
 - `cargo test -p tblite saxpy_prefix_updates_contiguous_column_slice --release`
   passed.
 - `cargo test -p tblite full_upper --release` passed: 3 passed.
