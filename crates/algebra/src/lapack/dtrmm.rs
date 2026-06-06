@@ -7,13 +7,16 @@
 //! - `B := alpha * B * op(A)`,
 //! where `op(A)` is either `A` or `A^T` and `A` is triangular.
 
+use crate::parallel::{parallel_for, thread_count_from_env};
 use crate::{Error, Real, Result};
-use ndarray::{Array2, ArrayView2, ArrayViewMut2};
+use ndarray::{Array2, ArrayView2, ArrayViewMut2, ShapeBuilder};
 
 use super::support::{lsame, xerbla};
 
 const ONE: Real = 1.0;
 const ZERO: Real = 0.0;
+
+const DTRMM_MIN_WORK_PER_THREAD: usize = 32_000_000;
 
 #[allow(clippy::many_single_char_names)]
 pub(crate) fn dtrmm(
@@ -100,6 +103,55 @@ pub(crate) fn dtrmm_view(
             }
         }
         return Ok(());
+    }
+
+    if !lside {
+        let total_work = m.saturating_mul(n).saturating_mul(n.max(1)) / 2;
+        let thread_count =
+            thread_count_from_env("TB_DTRMM_THREADS", m, total_work, DTRMM_MIN_WORK_PER_THREAD);
+
+        if thread_count > 1 {
+            let a_row_stride_signed = a.strides()[0];
+            let a_col_stride_signed = a.strides()[1];
+            let b_row_stride_signed = b.strides()[0];
+            let b_col_stride_signed = b.strides()[1];
+            if a_row_stride_signed >= 0
+                && a_col_stride_signed >= 0
+                && b_row_stride_signed >= 0
+                && b_col_stride_signed >= 0
+            {
+                let rows_per_worker = m.div_ceil(thread_count).max(1);
+                let a_ptr = a.as_ptr() as usize;
+                let b_ptr = b.as_mut_ptr() as usize;
+                let a_row_stride = a_row_stride_signed as usize;
+                let a_col_stride = a_col_stride_signed as usize;
+                let b_row_stride = b_row_stride_signed as usize;
+                let b_col_stride = b_col_stride_signed as usize;
+
+                parallel_for(thread_count, |worker| {
+                    let row_start = worker * rows_per_worker;
+                    if row_start >= m {
+                        return;
+                    }
+                    let row_end = (row_start + rows_per_worker).min(m);
+                    let rows = row_end - row_start;
+                    unsafe {
+                        let a_view = ArrayView2::from_shape_ptr(
+                            (nrowa, nrowa).strides((a_row_stride, a_col_stride)),
+                            a_ptr as *const Real,
+                        );
+                        let b_chunk_ptr = (b_ptr as *mut Real).add(row_start * b_row_stride);
+                        let b_chunk = ArrayViewMut2::from_shape_ptr(
+                            (rows, n).strides((b_row_stride, b_col_stride)),
+                            b_chunk_ptr,
+                        );
+                        dtrmm_view(side, uplo, transa, diag, rows, n, alpha, a_view, b_chunk)
+                            .expect("validated DTRMM row partition");
+                    }
+                });
+                return Ok(());
+            }
+        }
     }
 
     if lside {

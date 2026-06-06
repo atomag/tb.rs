@@ -2,6 +2,7 @@
 
 pub mod blas;
 pub mod lapack;
+pub(crate) mod parallel;
 
 use std::fmt;
 

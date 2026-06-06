@@ -552,6 +552,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     }
 
     let mut energy_prev = 0.0;
+    let mut range_i_last_limits: Vec<Option<usize>> = vec![None; wfn.nspin.max(1)];
     for iter in 0..max_iter {
         let iter_started = timing.as_ref().map(|_| Instant::now());
         if iter > 0 {
@@ -723,12 +724,19 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 eigensolver_algorithm
                     .supports_index_range()
                     .then(|| {
-                        range_i_initial_iu(
+                        let ncols = overlap.nrows();
+                        let baseline = range_i_initial_iu(
                             nocc_target,
                             temperature,
-                            overlap.nrows(),
+                            ncols,
                             eigensolver_algorithm,
-                        )
+                        );
+                        let cached = range_i_last_limits
+                            .get(ispin)
+                            .and_then(|limit| *limit)
+                            .unwrap_or(0)
+                            .min(ncols);
+                        baseline.max(cached)
                     })
                     .filter(|&iu| {
                         eigensolver_algorithm.index_range_is_profitable(iu, overlap.nrows())
@@ -826,6 +834,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                         if let Some(slot) = range_i_limits.get_mut(ispin) {
                             *slot = Some(limit);
                         }
+                        if let Some(slot) = range_i_last_limits.get_mut(ispin) {
+                            *slot = Some(limit);
+                        }
+                    } else if let Some(slot) = range_i_last_limits.get_mut(ispin) {
+                        *slot = Some(overlap.nrows());
                     }
                 } else {
                     if use_standard_fock {

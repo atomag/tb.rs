@@ -1,3 +1,4 @@
+use crate::parallel::{balanced_ranges, parallel_for, thread_count_from_env};
 use crate::{Error, Real, Result};
 use ndarray::{s, Array2};
 
@@ -6,6 +7,9 @@ use super::trsm_blocked::{
 };
 
 pub(crate) const DSYGST_BLOCK_SIZE: usize = 32;
+
+const DSYGST_UPDATE_MIN_WORK_PER_THREAD: usize = 8_000_000;
+const DSYGST_PANEL_MIN_WORK_PER_THREAD: usize = 4_000_000;
 
 pub(crate) struct DsygstScratch {
     trsm: TrsmBlockedScratch,
@@ -342,15 +346,79 @@ fn trsm_right_upper_nonunit_in_place(
     col_count: usize,
     b: &Array2<Real>,
 ) -> Result<()> {
+    if row_count == 0 || col_count == 0 {
+        return Ok(());
+    }
+
+    for col in col_start..(col_start + col_count) {
+        if b[[col, col]] == 0.0 {
+            return Err(Error::Numerical(
+                "dsygst: singular triangular matrix".to_string(),
+            ));
+        }
+    }
+
+    let total_work = row_count
+        .saturating_mul(col_count)
+        .saturating_mul(col_count.max(1))
+        / 2;
+    let thread_count = thread_count_from_env(
+        "TB_DSYGST_THREADS",
+        row_count,
+        total_work,
+        DSYGST_PANEL_MIN_WORK_PER_THREAD,
+    );
+
+    if thread_count > 1 {
+        let row_work = vec![col_count.saturating_mul(col_count.max(1)); row_count];
+        let ranges = balanced_ranges(&row_work, thread_count);
+        if ranges.len() > 1 {
+            let a_ptr = a.as_mut_ptr() as usize;
+            let b_ptr = b.as_ptr() as usize;
+            let a_row_stride = a.strides()[0];
+            let a_col_stride = a.strides()[1];
+            let b_row_stride = b.strides()[0];
+            let b_col_stride = b.strides()[1];
+
+            parallel_for(ranges.len(), |worker| {
+                let range = ranges[worker].clone();
+                let begin = range.start;
+                let end = range.end;
+                unsafe {
+                    let a_base = a_ptr as *mut Real;
+                    let b_base = b_ptr as *const Real;
+                    for row_off in begin..end {
+                        let row = row_start + row_off;
+                        for col_off in 0..col_count {
+                            let col = col_start + col_off;
+                            let diag = *b_base
+                                .offset(col as isize * b_row_stride + col as isize * b_col_stride);
+                            let mut value = *a_base
+                                .offset(row as isize * a_row_stride + col as isize * a_col_stride);
+                            for p in col_start..col {
+                                let left = *a_base.offset(
+                                    row as isize * a_row_stride + p as isize * a_col_stride,
+                                );
+                                let right = *b_base.offset(
+                                    p as isize * b_row_stride + col as isize * b_col_stride,
+                                );
+                                value -= left * right;
+                            }
+                            *a_base.offset(
+                                row as isize * a_row_stride + col as isize * a_col_stride,
+                            ) = value / diag;
+                        }
+                    }
+                }
+            });
+            return Ok(());
+        }
+    }
+
     for row in row_start..(row_start + row_count) {
         for col_off in 0..col_count {
             let col = col_start + col_off;
             let diag = b[[col, col]];
-            if diag == 0.0 {
-                return Err(Error::Numerical(
-                    "dsygst: singular triangular matrix".to_string(),
-                ));
-            }
             let mut value = a[[row, col]];
             for p in col_start..col {
                 value -= a[[row, p]] * b[[p, col]];
@@ -372,6 +440,73 @@ fn symm_left_upper_accumulate(
     alpha: Real,
     work: &mut Vec<Real>,
 ) {
+    if row_count == 0 || col_count == 0 || alpha == 0.0 {
+        return;
+    }
+
+    let total_work = row_count
+        .saturating_mul(row_count)
+        .saturating_mul(col_count);
+    let thread_count = thread_count_from_env(
+        "TB_DSYGST_THREADS",
+        row_count,
+        total_work,
+        DSYGST_PANEL_MIN_WORK_PER_THREAD,
+    );
+
+    if thread_count > 1 {
+        let row_work = vec![row_count.saturating_mul(col_count); row_count];
+        let ranges = balanced_ranges(&row_work, thread_count);
+        if ranges.len() > 1 {
+            let mut a11 = vec![0.0; row_count * row_count];
+            for row_off in 0..row_count {
+                let row = row_start + row_off;
+                for p_off in 0..row_count {
+                    let p = a11_start + p_off;
+                    a11[row_off * row_count + p_off] = sym_upper(a, row, p);
+                }
+            }
+
+            let a_ptr = a.as_mut_ptr() as usize;
+            let b_ptr = b.as_ptr() as usize;
+            let a11_ptr = a11.as_ptr() as usize;
+            let a_row_stride = a.strides()[0];
+            let a_col_stride = a.strides()[1];
+            let b_row_stride = b.strides()[0];
+            let b_col_stride = b.strides()[1];
+
+            parallel_for(ranges.len(), |worker| {
+                let range = ranges[worker].clone();
+                let begin = range.start;
+                let end = range.end;
+                unsafe {
+                    let a_base = a_ptr as *mut Real;
+                    let b_base = b_ptr as *const Real;
+                    let a11_base = a11_ptr as *const Real;
+                    for row_off in begin..end {
+                        let row = row_start + row_off;
+                        for col_off in 0..col_count {
+                            let col = col_start + col_off;
+                            let mut sum = 0.0;
+                            for p_off in 0..row_count {
+                                let p = a11_start + p_off;
+                                let ap = *a11_base.add(row_off * row_count + p_off);
+                                let bp = *b_base.offset(
+                                    p as isize * b_row_stride + col as isize * b_col_stride,
+                                );
+                                sum += ap * bp;
+                            }
+                            let cell = a_base
+                                .offset(row as isize * a_row_stride + col as isize * a_col_stride);
+                            *cell += alpha * sum;
+                        }
+                    }
+                }
+            });
+            return;
+        }
+    }
+
     work.resize(col_count, 0.0);
     for row_off in 0..row_count {
         let row = row_start + row_off;
@@ -390,6 +525,124 @@ fn symm_left_upper_accumulate(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn try_syr2k_panel_update_threaded(
+    a: &mut Array2<Real>,
+    c_start: usize,
+    c_count: usize,
+    a12_start: usize,
+    k_count: usize,
+    b: &Array2<Real>,
+    alpha: Real,
+    upper: bool,
+    transposed: bool,
+) -> bool {
+    if c_count == 0 || k_count == 0 || alpha == 0.0 {
+        return true;
+    }
+
+    let total_work = c_count.saturating_mul(c_count).saturating_mul(k_count);
+    let thread_count = thread_count_from_env(
+        "TB_DSYGST_THREADS",
+        c_count,
+        total_work,
+        DSYGST_UPDATE_MIN_WORK_PER_THREAD,
+    );
+    if thread_count <= 1 {
+        return false;
+    }
+
+    let row_work: Vec<usize> = if upper {
+        (0..c_count).map(|row| c_count - row).collect()
+    } else {
+        (0..c_count).map(|row| row + 1).collect()
+    };
+    let ranges = balanced_ranges(&row_work, thread_count);
+    if ranges.len() <= 1 {
+        return false;
+    }
+
+    let mut panel_a = vec![0.0; c_count * k_count];
+    let mut panel_b = vec![0.0; c_count * k_count];
+
+    if transposed {
+        // Input panels are k-by-c blocks: A(p, i), B(p, i).
+        for p_off in 0..k_count {
+            let p = a12_start + p_off;
+            let base = p_off * c_count;
+            for i_off in 0..c_count {
+                let i = c_start + i_off;
+                panel_a[base + i_off] = a[[p, i]];
+                panel_b[base + i_off] = b[[p, i]];
+            }
+        }
+    } else {
+        // Input panels are c-by-k blocks: A(i, p), B(i, p).
+        for i_off in 0..c_count {
+            let i = c_start + i_off;
+            let base = i_off * k_count;
+            for p_off in 0..k_count {
+                let p = a12_start + p_off;
+                panel_a[base + p_off] = a[[i, p]];
+                panel_b[base + p_off] = b[[i, p]];
+            }
+        }
+    }
+
+    let a_ptr = a.as_mut_ptr() as usize;
+    let pa_ptr = panel_a.as_ptr() as usize;
+    let pb_ptr = panel_b.as_ptr() as usize;
+    let a_row_stride = a.strides()[0];
+    let a_col_stride = a.strides()[1];
+
+    parallel_for(ranges.len(), |worker| {
+        let range = ranges[worker].clone();
+        let begin = range.start;
+        let end = range.end;
+        unsafe {
+            let a_base = a_ptr as *mut Real;
+            let pa = pa_ptr as *const Real;
+            let pb = pb_ptr as *const Real;
+
+            for i_off in begin..end {
+                let j_begin = if upper { i_off } else { 0 };
+                let j_end = if upper { c_count } else { i_off + 1 };
+
+                for j_off in j_begin..j_end {
+                    let mut sum = 0.0;
+                    if transposed {
+                        for p_off in 0..k_count {
+                            let base = p_off * c_count;
+                            let ai = *pa.add(base + i_off);
+                            let aj = *pa.add(base + j_off);
+                            let bi = *pb.add(base + i_off);
+                            let bj = *pb.add(base + j_off);
+                            sum += ai * bj + bi * aj;
+                        }
+                    } else {
+                        let ibase = i_off * k_count;
+                        let jbase = j_off * k_count;
+                        for p_off in 0..k_count {
+                            let ai = *pa.add(ibase + p_off);
+                            let aj = *pa.add(jbase + p_off);
+                            let bi = *pb.add(ibase + p_off);
+                            let bj = *pb.add(jbase + p_off);
+                            sum += ai * bj + bi * aj;
+                        }
+                    }
+
+                    let i = c_start + i_off;
+                    let j = c_start + j_off;
+                    let cell = a_base.offset(i as isize * a_row_stride + j as isize * a_col_stride);
+                    *cell += alpha * sum;
+                }
+            }
+        }
+    });
+
+    true
+}
+
 fn syr2k_upper_transpose_in_place(
     a: &mut Array2<Real>,
     c_start: usize,
@@ -400,6 +653,12 @@ fn syr2k_upper_transpose_in_place(
     alpha: Real,
     work: &mut Vec<Real>,
 ) {
+    if try_syr2k_panel_update_threaded(
+        a, c_start, c_count, a12_start, k_count, b, alpha, true, true,
+    ) {
+        return;
+    }
+
     work.resize(c_count, 0.0);
     for i_off in 0..c_count {
         let i = c_start + i_off;
@@ -574,6 +833,12 @@ fn syr2k_lower_notrans_in_place(
     b: &Array2<Real>,
     alpha: Real,
 ) {
+    if try_syr2k_panel_update_threaded(
+        a, c_start, c_count, a12_start, k_count, b, alpha, false, false,
+    ) {
+        return;
+    }
+
     for i_off in 0..c_count {
         let i = c_start + i_off;
         for j_off in 0..=i_off {
@@ -598,6 +863,12 @@ fn syr2k_upper_notrans_in_place(
     b: &Array2<Real>,
     alpha: Real,
 ) {
+    if try_syr2k_panel_update_threaded(
+        a, c_start, c_count, a12_start, k_count, b, alpha, true, false,
+    ) {
+        return;
+    }
+
     for i_off in 0..c_count {
         let i = c_start + i_off;
         for j_off in i_off..c_count {
@@ -622,6 +893,12 @@ fn syr2k_lower_trans_in_place(
     b: &Array2<Real>,
     alpha: Real,
 ) {
+    if try_syr2k_panel_update_threaded(
+        a, c_start, c_count, a12_start, k_count, b, alpha, false, true,
+    ) {
+        return;
+    }
+
     for i_off in 0..c_count {
         let i = c_start + i_off;
         for j_off in 0..=i_off {
