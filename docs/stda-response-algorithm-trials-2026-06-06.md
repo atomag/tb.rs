@@ -29,6 +29,11 @@ the release `stda_excitations` parity suite.
   unit-upper triangular solve, and transposed-panel `SGEMM` over contiguous
   slices. These reduce the `SYTRI2X` comparator cost, but still do not beat the
   packed production inverse.
+- Reworked the local panel kernels into compiler-friendly counted loops:
+  contiguous SAXPY/scale helpers, an eight-lane pointer-counted dot product,
+  and a column/SAXPY form for the unit-upper panel multiply. This gives LLVM
+  straight-line contiguous memory streams instead of iterator reductions or
+  row-major walks over column-major storage.
 - Kept production direct inverse path for nonzero frequencies. Current parity
   does not support replacing `SSPTRI` with an iterative Schur contraction path,
   and current timing does not support replacing packed factorization with an
@@ -70,34 +75,35 @@ Blocked factorization microbenchmarks:
 
 | n | Packed `SSPTRF` ms | Full unblocked ms | Full blocked best ms | Best block |
 | ---: | ---: | ---: | ---: | ---: |
-| 128 | 0.036 | 0.197 | 0.106 | 32 |
-| 256 | 0.201 | 1.449 | 0.773 | 32 |
-| 512 | 1.803 | 11.266 | 5.626 | 32 |
+| 128 | 0.201 | 0.682 | 0.293 | 64 |
+| 256 | 0.324 | 1.867 | 1.010 | 32 |
+| 512 | 1.814 | 11.719 | 7.147 | 16 |
 
 Response-shaped microbenchmarks:
 
 | n | Packed inverse ms | Full blocked + `SYTRI` ms | Full blocked + `SYTRI2X` ms | Packed 3-RHS solve ms | Full blocked 3-RHS solve ms |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 128 | 0.123 | 0.215 | 0.398 | 0.058 | 0.128 |
-| 256 | 0.914 | 1.513 | 2.651 | 0.297 | 0.881 |
-| 512 | 8.583 | 12.304 | 22.673 | 2.096 | 6.974 |
+| 128 | 0.230 | 0.395 | 0.413 | 0.096 | 0.222 |
+| 256 | 0.989 | 1.608 | 1.490 | 0.305 | 0.987 |
+| 512 | 8.778 | 13.618 | 11.522 | 2.079 | 7.249 |
 
 `SYTRI2X` block-size sensitivity after the local panel kernels:
 
 | n | Block 16 ms | Block 32 ms | Block 64 ms |
 | ---: | ---: | ---: | ---: |
-| 128 | 0.343 | 0.356 | 0.387 |
-| 256 | 2.770 | 2.725 | 2.721 |
-| 512 | 24.681 | 24.168 | 23.161 |
+| 128 | 0.384 | 0.392 | 0.458 |
+| 256 | 1.513 | 1.538 | 1.632 |
+| 512 | 11.485 | 11.665 | 11.906 |
 
 Conclusion: the blocked panel factorization is useful as an algorithmic
-building block, cutting full factorization time by roughly 1.7-2.1x. It is not
+building block, cutting full factorization time by roughly 1.6-2.3x. It is not
 yet useful as a production response replacement because packed factorization is
-still faster. The local Level-3-shaped kernels reduced the `n=512` `SYTRI2X`
-comparator from the earlier `25.456 ms` to `22.673 ms` by default. This still
-loses to full blocked `SYTRI` (`12.304 ms`) and packed inverse (`8.583 ms`), so
-full storage remains
-experimental.
+still faster. The first local Level-3-shaped kernels reduced the `n=512`
+`SYTRI2X` comparator from the earlier `25.456 ms` to `22.673 ms`; rewriting the
+hot loops into compiler-friendly contiguous counted loops reduced it further to
+`11.522 ms`, now faster than full blocked `SYTRI` (`13.618 ms`) in this
+microbenchmark. It still loses to packed inverse (`8.778 ms`), so full storage
+remains experimental.
 
 ## Failed Inverse-Free Trials
 

@@ -1004,7 +1004,7 @@ fn packed_from_full_upper(full: &[f32], n: usize) -> Vec<f32> {
 const FULL_UPPER_BLOCK_SIZE: usize = 32;
 
 #[cfg(test)]
-const FULL_UPPER_SYTRI2X_BLOCK_SIZE: usize = 64;
+const FULL_UPPER_SYTRI2X_BLOCK_SIZE: usize = 16;
 
 #[cfg(test)]
 fn invert_full_upper_f32(matrix: &[f32], n: usize, context: &str) -> Result<Vec<f32>> {
@@ -2028,6 +2028,7 @@ fn strtri_unit_upper_block(a: &mut [f32], n: usize, offset: usize, size: usize) 
 }
 
 #[cfg(test)]
+#[inline(always)]
 fn strmm_un_panel(
     a: &[f32],
     n: usize,
@@ -2039,18 +2040,23 @@ fn strmm_un_panel(
 ) {
     for col in 0..cols {
         let block_base = col * leading_dim;
-        for row in 0..rows {
-            let mut value = block[block_base + row];
-            for inner in (row + 1)..rows {
-                value += a[full_upper_index(n, offset + row, offset + inner)]
-                    * block[block_base + inner];
+        for inner in 1..rows {
+            let scale = block[block_base + inner];
+            if scale == 0.0 {
+                continue;
             }
-            block[block_base + row] = value;
+            let a_start = full_upper_index(n, offset, offset + inner);
+            saxpy_contiguous(
+                scale,
+                &a[a_start..a_start + inner],
+                &mut block[block_base..block_base + inner],
+            );
         }
     }
 }
 
 #[cfg(test)]
+#[inline(always)]
 fn strsm_ru_panel(
     a: &[f32],
     n: usize,
@@ -2063,9 +2069,7 @@ fn strsm_ru_panel(
 ) {
     for col in 0..cols {
         let current_base = col * leading_dim;
-        for value in &mut block[current_base..current_base + rows] {
-            *value *= alpha;
-        }
+        scale_contiguous(&mut block[current_base..current_base + rows], alpha);
         let u_start = full_upper_index(n, offset, offset + col);
         let u_col = &a[u_start..u_start + col];
         for prev in 0..col {
@@ -2074,14 +2078,16 @@ fn strsm_ru_panel(
                 continue;
             }
             let prev_base = prev * leading_dim;
-            for row in 0..rows {
-                block[current_base + row] -= scale * block[prev_base + row];
-            }
+            let (previous, current_and_tail) = block.split_at_mut(current_base);
+            let current = &mut current_and_tail[..rows];
+            let previous = &previous[prev_base..prev_base + rows];
+            saxpy_contiguous(-scale, previous, current);
         }
     }
 }
 
 #[cfg(test)]
+#[inline(always)]
 fn sgemm_tn_upper(
     a: &[f32],
     n: usize,
@@ -2103,27 +2109,97 @@ fn sgemm_tn_upper(
 }
 
 #[cfg(test)]
+#[inline(always)]
 fn sdot_unrolled(left: &[f32], right: &[f32]) -> f32 {
     debug_assert_eq!(left.len(), right.len());
+    let len = left.len();
     let mut sum0 = 0.0_f32;
     let mut sum1 = 0.0_f32;
     let mut sum2 = 0.0_f32;
     let mut sum3 = 0.0_f32;
+    let mut sum4 = 0.0_f32;
+    let mut sum5 = 0.0_f32;
+    let mut sum6 = 0.0_f32;
+    let mut sum7 = 0.0_f32;
     let mut idx = 0usize;
-    let len = left.len();
-    while idx + 4 <= len {
-        sum0 += left[idx] * right[idx];
-        sum1 += left[idx + 1] * right[idx + 1];
-        sum2 += left[idx + 2] * right[idx + 2];
-        sum3 += left[idx + 3] * right[idx + 3];
-        idx += 4;
+    let left_ptr = left.as_ptr();
+    let right_ptr = right.as_ptr();
+    unsafe {
+        while idx + 8 <= len {
+            sum0 += *left_ptr.add(idx) * *right_ptr.add(idx);
+            sum1 += *left_ptr.add(idx + 1) * *right_ptr.add(idx + 1);
+            sum2 += *left_ptr.add(idx + 2) * *right_ptr.add(idx + 2);
+            sum3 += *left_ptr.add(idx + 3) * *right_ptr.add(idx + 3);
+            sum4 += *left_ptr.add(idx + 4) * *right_ptr.add(idx + 4);
+            sum5 += *left_ptr.add(idx + 5) * *right_ptr.add(idx + 5);
+            sum6 += *left_ptr.add(idx + 6) * *right_ptr.add(idx + 6);
+            sum7 += *left_ptr.add(idx + 7) * *right_ptr.add(idx + 7);
+            idx += 8;
+        }
     }
-    let mut sum = (sum0 + sum1) + (sum2 + sum3);
+    let mut sum = ((sum0 + sum1) + (sum2 + sum3)) + ((sum4 + sum5) + (sum6 + sum7));
     while idx < len {
-        sum += left[idx] * right[idx];
+        unsafe {
+            sum += *left_ptr.add(idx) * *right_ptr.add(idx);
+        }
         idx += 1;
     }
     sum
+}
+
+#[cfg(test)]
+#[inline(always)]
+fn scale_contiguous(values: &mut [f32], scale: f32) {
+    if scale == 1.0 {
+        return;
+    }
+    let len = values.len();
+    let ptr = values.as_mut_ptr();
+    let mut idx = 0usize;
+    unsafe {
+        while idx + 8 <= len {
+            *ptr.add(idx) *= scale;
+            *ptr.add(idx + 1) *= scale;
+            *ptr.add(idx + 2) *= scale;
+            *ptr.add(idx + 3) *= scale;
+            *ptr.add(idx + 4) *= scale;
+            *ptr.add(idx + 5) *= scale;
+            *ptr.add(idx + 6) *= scale;
+            *ptr.add(idx + 7) *= scale;
+            idx += 8;
+        }
+        while idx < len {
+            *ptr.add(idx) *= scale;
+            idx += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+#[inline(always)]
+fn saxpy_contiguous(alpha: f32, x: &[f32], y: &mut [f32]) {
+    debug_assert_eq!(x.len(), y.len());
+    let len = x.len();
+    let x_ptr = x.as_ptr();
+    let y_ptr = y.as_mut_ptr();
+    let mut idx = 0usize;
+    unsafe {
+        while idx + 8 <= len {
+            *y_ptr.add(idx) += alpha * *x_ptr.add(idx);
+            *y_ptr.add(idx + 1) += alpha * *x_ptr.add(idx + 1);
+            *y_ptr.add(idx + 2) += alpha * *x_ptr.add(idx + 2);
+            *y_ptr.add(idx + 3) += alpha * *x_ptr.add(idx + 3);
+            *y_ptr.add(idx + 4) += alpha * *x_ptr.add(idx + 4);
+            *y_ptr.add(idx + 5) += alpha * *x_ptr.add(idx + 5);
+            *y_ptr.add(idx + 6) += alpha * *x_ptr.add(idx + 6);
+            *y_ptr.add(idx + 7) += alpha * *x_ptr.add(idx + 7);
+            idx += 8;
+        }
+        while idx < len {
+            *y_ptr.add(idx) += alpha * *x_ptr.add(idx);
+            idx += 1;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2159,6 +2235,7 @@ fn apply_inverse_d_to_block(
 }
 
 #[cfg(test)]
+#[inline(always)]
 fn strmm_ut_panel(
     a: &[f32],
     n: usize,
