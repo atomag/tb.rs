@@ -541,13 +541,13 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         "initial",
     );
 
-    let block_local_occ_enabled = scf_env_flag("TB_SCF_BLOCK_LOCAL_OCC");
-    let symmetrize_blocks_enabled = scf_env_flag("TB_SCF_SYMMETRIZE_BLOCKS");
+    let symmetrize_blocks_enabled =
+        settings.symmetrize_blocks || scf_env_flag("TB_SCF_SYMMETRIZE_BLOCKS");
     let debug_scf_experiments = scf_env_flag("TB_DEBUG_SCF_EXPERIMENTS");
     if debug_scf_experiments {
         eprintln!(
-            "DBG_SCF_EXPERIMENTS block_local_occ={} symmetrize_blocks={} kt={:.6e}",
-            block_local_occ_enabled, symmetrize_blocks_enabled, temperature,
+            "DBG_SCF_EXPERIMENTS symmetrize_blocks={} kt={:.6e}",
+            symmetrize_blocks_enabled, temperature,
         );
     }
 
@@ -862,23 +862,6 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         let occupation_started = timing.as_ref().map(|_| Instant::now());
         if temperature > 0.0 {
             apply_fermi_occupation(&mut wfn, temperature);
-        }
-        if block_local_occ_enabled {
-            if let Some(block_solver) = block_eigensolver.as_ref() {
-                let assigned = block_solver.apply_block_local_occupation(
-                    &mut wfn,
-                    temperature,
-                    basis,
-                    structure,
-                )?;
-                if debug_scf_experiments && assigned > 0 {
-                    eprintln!(
-                        "DBG_SCF_EXPERIMENTS iter={} block_local_occ_assigned_blocks={}",
-                        iter + 1,
-                        assigned,
-                    );
-                }
-            }
         }
         for (ispin, limit) in range_i_limits.iter().enumerate() {
             if let Some(limit) = *limit {

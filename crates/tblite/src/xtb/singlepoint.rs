@@ -315,6 +315,11 @@ pub struct AccuracySettings {
     pub atom_energy_mode: AtomEnergyMode,
     /// Optional Cartesian electric field in atomic units.
     pub external_electric_field: Option<[Real; 3]>,
+    /// Project equivalent disconnected AO-block state variables during SCF.
+    ///
+    /// Default is `false`; the legacy `TB_SCF_SYMMETRIZE_BLOCKS=1` env opt-in is still honored
+    /// by the SCF driver.
+    pub symmetrize_blocks: bool,
 }
 
 impl Default for AccuracySettings {
@@ -332,6 +337,7 @@ impl Default for AccuracySettings {
             mixer: None,
             atom_energy_mode: AtomEnergyMode::Off,
             external_electric_field: None,
+            symmetrize_blocks: false,
         }
     }
 }
@@ -383,6 +389,7 @@ fn run_scf(
     scf_settings.build_xmat = accuracy.compute_gradient;
     scf_settings.collect_info = false;
     scf_settings.external_electric_field = accuracy.external_electric_field;
+    scf_settings.symmetrize_blocks = accuracy.symmetrize_blocks;
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
     let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
 
@@ -2041,7 +2048,7 @@ mod runtime_guard_tests {
 mod tests {
     use super::*;
     use crate::xtb::calculator::XtbCalculator;
-    use mctc::io::{read_structure, CoordinateUnit, Element};
+    use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
     use nalgebra::Point3;
     use ndarray::Array1;
     use std::path::PathBuf;
@@ -2088,6 +2095,66 @@ mod tests {
             }
         }
         qsh
+    }
+
+    fn two_water_structure(distance_bohr: Real) -> Structure {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../bench_data/water.xyz");
+        let single = read_structure(&path, None, CoordinateUnit::Angstrom)
+            .expect("water fixture must parse");
+        let mut elements = single.elements.clone();
+        elements.extend(single.elements.iter().copied());
+        let mut positions = single.positions.clone();
+        for position in &single.positions {
+            let mut shifted = *position;
+            shifted.x += distance_bohr;
+            positions.push(shifted);
+        }
+        Structure::new(elements, positions).expect("two-water structure")
+    }
+
+    #[test]
+    fn accuracy_settings_can_enable_block_symmetrization_without_env() {
+        let env_key = "TB_SCF_SYMMETRIZE_BLOCKS";
+        let old_env = std::env::var_os(env_key);
+        std::env::remove_var(env_key);
+
+        let mut structure = two_water_structure(120.0);
+        structure.total_charge = 1.0;
+        structure.num_unpaired = 1;
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_spin_polarization(&structure);
+
+        let mut baseline_wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let baseline = xtb_singlepoint(
+            &structure,
+            &calc,
+            &mut baseline_wfn,
+            AccuracySettings::default(),
+        )
+        .unwrap();
+
+        let mut sym_wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let sym = xtb_singlepoint(
+            &structure,
+            &calc,
+            &mut sym_wfn,
+            AccuracySettings {
+                symmetrize_blocks: true,
+                ..AccuracySettings::default()
+            },
+        )
+        .unwrap();
+
+        if let Some(value) = old_env {
+            std::env::set_var(env_key, value);
+        }
+
+        assert!(baseline.converged);
+        assert!(sym.converged);
+        assert!(sym.iterations < baseline.iterations);
+        assert!((sym.energy - baseline.energy).abs() < 1.0e-5);
     }
 
     #[test]

@@ -26,6 +26,8 @@ pub struct ScfSettings {
     pub restart_wfn: Option<Wavefunction>,
     /// Optional Cartesian electric field in atomic units.
     pub external_electric_field: Option<[f64; 3]>,
+    /// Project equivalent disconnected AO-block state variables during SCF.
+    pub symmetrize_blocks: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -81,6 +83,7 @@ impl Default for ScfSettings {
             collect_info: true,
             restart_wfn: None,
             external_electric_field: None,
+            symmetrize_blocks: false,
         }
     }
 }
@@ -121,5 +124,12 @@ mod tests {
             }
             other => panic!("expected Auto mixer by default, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_default_scf_settings_leave_block_symmetrization_off() {
+        let settings = ScfSettings::default();
+
+        assert!(!settings.symmetrize_blocks);
     }
 }
