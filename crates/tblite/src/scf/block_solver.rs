@@ -1,7 +1,6 @@
 use crate::basis::BasisSet;
 use crate::error::{Error, Result};
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
-use crate::wavefunction::fermi::get_fermi_filling_into;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::h0::HamiltonianIntegrals;
 use mctc::io::Structure;
@@ -63,7 +62,6 @@ struct ScfAoBlock {
 #[derive(Debug, Clone, Copy)]
 struct BlockColumn {
     global_col: usize,
-    local_col: usize,
 }
 
 pub(crate) struct ScfBlockEigensolver {
@@ -183,10 +181,7 @@ impl ScfBlockEigensolver {
         fock_and_coeff.fill(0.0);
         for (global_col, &(eigenvalue, block_idx, local_col)) in self.order.iter().enumerate() {
             eigenvalues_out[global_col] = eigenvalue;
-            self.spin_columns[ispin][block_idx].push(BlockColumn {
-                global_col,
-                local_col,
-            });
+            self.spin_columns[ispin][block_idx].push(BlockColumn { global_col });
             let block = &self.blocks[block_idx];
             for (local_row, &global_row) in block.indices.iter().enumerate() {
                 fock_and_coeff[[global_row, global_col]] = block.fock[[local_row, local_col]];
@@ -204,93 +199,6 @@ impl ScfBlockEigensolver {
         wfn: &mut Wavefunction,
     ) -> Result<()> {
         self.update_wavefunction_projector(wfn, true)
-    }
-
-    /// Assign occupations independently inside each exact disconnected AO block.
-    ///
-    /// The global block eigensolver still sorts all block eigenpairs into a single MO list.  For
-    /// repeated noninteracting fragments that global list contains large exactly-degenerate runs,
-    /// so integer Aufbau can assign one fragment's electrons to another fragment purely by sort
-    /// tie-breaking.  This routine keeps the block-solved MO coefficients but rewrites `focc` so
-    /// that every block receives the same per-spin electron count.
-    pub(crate) fn apply_block_local_occupation(
-        &self,
-        wfn: &mut Wavefunction,
-        temperature: f64,
-        basis: &BasisSet,
-        structure: &Structure,
-    ) -> Result<usize> {
-        if self.blocks.len() <= 1 || !self.have_equal_block_sizes() {
-            return Ok(0);
-        }
-        if self
-            .equivalent_atom_shell_blocks(basis, structure)
-            .is_none()
-        {
-            return Ok(0);
-        }
-
-        let nblocks = self.blocks.len();
-        let nchannels = wfn
-            .raw_spin_channels()
-            .min(wfn.nel.len())
-            .min(wfn.focc.len());
-        if nchannels == 0 {
-            return Ok(0);
-        }
-
-        let mut assigned_blocks = 0usize;
-        for raw_spin in 0..nchannels {
-            let logical_spin = if wfn.nspin == 1 { 0 } else { raw_spin };
-            let Some(columns_by_block) = self.spin_columns.get(logical_spin) else {
-                continue;
-            };
-            if columns_by_block.len() < nblocks
-                || columns_by_block
-                    .iter()
-                    .take(nblocks)
-                    .any(|columns| columns.is_empty())
-            {
-                continue;
-            }
-            let Some(emo) = wfn.emo.get(logical_spin) else {
-                continue;
-            };
-            let target_per_block = wfn.nel[raw_spin] / nblocks as f64;
-            let Some(occ_channel) = wfn.focc.get_mut(raw_spin) else {
-                continue;
-            };
-            occ_channel.fill(0.0);
-
-            for columns in columns_by_block.iter().take(nblocks) {
-                let mut ordered = columns.clone();
-                ordered.sort_by_key(|column| column.local_col);
-                if temperature > 0.0 {
-                    let mut energies = Array1::zeros(ordered.len());
-                    for (idx, column) in ordered.iter().enumerate() {
-                        energies[idx] =
-                            emo.get(column.global_col).copied().unwrap_or(f64::INFINITY);
-                    }
-                    let mut local_occ = Array1::zeros(ordered.len());
-                    let _ = get_fermi_filling_into(
-                        target_per_block,
-                        temperature,
-                        &energies,
-                        &mut local_occ,
-                    );
-                    for (idx, column) in ordered.iter().enumerate() {
-                        if column.global_col < occ_channel.len() {
-                            occ_channel[column.global_col] = local_occ[idx];
-                        }
-                    }
-                } else {
-                    fill_local_aufbau(target_per_block, &ordered, occ_channel);
-                }
-                assigned_blocks += 1;
-            }
-        }
-
-        Ok(assigned_blocks)
     }
 
     /// Project charge, spin-charge, dipole and quadrupole mixed variables onto the equal-block
@@ -311,13 +219,6 @@ impl ScfBlockEigensolver {
         symmetrize_moment_channels(&mut wfn.dpat, &atom_blocks, 3);
         symmetrize_moment_channels(&mut wfn.qpat, &atom_blocks, 6);
         Ok(true)
-    }
-
-    fn have_equal_block_sizes(&self) -> bool {
-        let Some(first) = self.blocks.first().map(|block| block.indices.len()) else {
-            return false;
-        };
-        self.blocks.iter().all(|block| block.indices.len() == first)
     }
 
     fn equivalent_atom_shell_blocks(
@@ -546,25 +447,6 @@ fn projector_scale(
         .and_then(|values| values.get(col))
         .copied()
         .unwrap_or(0.0)
-}
-
-fn fill_local_aufbau(target: f64, ordered: &[BlockColumn], occ: &mut Array1<f64>) {
-    if target <= 0.0 || !target.is_finite() {
-        return;
-    }
-    let full = target.floor().max(0.0) as usize;
-    for column in ordered.iter().take(full.min(ordered.len())) {
-        if column.global_col < occ.len() {
-            occ[column.global_col] = 1.0;
-        }
-    }
-    let frac = target - full as f64;
-    if frac > 0.0 && full < ordered.len() {
-        let column = ordered[full];
-        if column.global_col < occ.len() {
-            occ[column.global_col] = frac;
-        }
-    }
 }
 
 fn symmetrize_array1_channels(channels: &mut [Array1<f64>], blocks: &[Vec<usize>]) {
@@ -1076,86 +958,6 @@ mod tests {
             .expect("block xmat");
         dense_wfn.update_energy_weighted_density();
         assert_matrix_close(&block_wfn.xmat[0], &dense_wfn.xmat[0], 1.0e-10);
-    }
-
-    #[test]
-    fn block_local_occupation_assigns_equal_electrons_per_equivalent_block() {
-        let structure = two_water_structure(120.0);
-        let basis = BasisSet::new_gfn2(&structure).expect("basis");
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
-        let geometry =
-            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
-        let mut block_solver = ScfBlockEigensolver::from_exact_scf_graph(
-            &basis,
-            &geometry.integrals,
-            &geometry.h0_matrix,
-            ScfEigensolver::Sygvd,
-        )
-        .expect("block solver")
-        .expect("separated water blocks");
-
-        let mut coeff = geometry.h0_matrix.clone();
-        let mut eval = Array1::zeros(basis.nao());
-        block_solver
-            .solve_into(&mut coeff, &mut eval)
-            .expect("block solve");
-
-        let mut wfn = Wavefunction::new(&basis, &structure).expect("wfn");
-        wfn.coeff[0].assign(&coeff);
-        wfn.emo[0].assign(&eval);
-        for occ in &mut wfn.focc {
-            occ.fill(0.0);
-        }
-
-        let assigned = block_solver
-            .apply_block_local_occupation(&mut wfn, 0.0, &basis, &structure)
-            .expect("local occupation");
-        assert_eq!(assigned, 4);
-
-        let columns_by_block = &block_solver.spin_columns[0];
-        for raw_spin in 0..wfn.raw_spin_channels() {
-            let target = wfn.nel[raw_spin] / block_solver.block_count() as f64;
-            for columns in columns_by_block {
-                let actual = columns
-                    .iter()
-                    .map(|column| wfn.focc[raw_spin][column.global_col])
-                    .sum::<f64>();
-                assert!(
-                    (actual - target).abs() < 1.0e-12,
-                    "raw_spin={raw_spin} actual={actual} target={target}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn block_local_occupation_leaves_existing_occupations_without_columns() {
-        let structure = two_water_structure(120.0);
-        let basis = BasisSet::new_gfn2(&structure).expect("basis");
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
-        let geometry =
-            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
-        let block_solver = ScfBlockEigensolver::from_exact_scf_graph(
-            &basis,
-            &geometry.integrals,
-            &geometry.h0_matrix,
-            ScfEigensolver::Sygvd,
-        )
-        .expect("block solver")
-        .expect("separated water blocks");
-
-        let mut wfn = Wavefunction::new(&basis, &structure).expect("wfn");
-        for occ in &mut wfn.focc {
-            occ.fill(0.25);
-        }
-
-        let assigned = block_solver
-            .apply_block_local_occupation(&mut wfn, 0.0, &basis, &structure)
-            .expect("local occupation");
-        assert_eq!(assigned, 0);
-        for occ in &wfn.focc {
-            assert!(occ.iter().all(|value| (*value - 0.25).abs() < 1.0e-12));
-        }
     }
 
     #[test]

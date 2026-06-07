@@ -54,6 +54,7 @@ enum Commands {
         mix_min: Option<Real>,
         mix_max: Option<Real>,
         solver: Solver,
+        scf_symmetrize_blocks: bool,
         grad: Option<PathBuf>,
         restart: Option<PathBuf>,
         wfn: Option<PathBuf>,
@@ -229,6 +230,7 @@ impl Cli {
                 mix_min: opt_arg(matches, "mix_min"),
                 mix_max: opt_arg(matches, "mix_max"),
                 solver: Solver::parse(str_arg(matches, "solver")),
+                scf_symmetrize_blocks: matches.get_flag("scf_symmetrize_blocks"),
                 grad: opt_path(matches, "grad"),
                 restart: opt_path(matches, "restart"),
                 wfn: opt_path(matches, "wfn"),
@@ -462,6 +464,12 @@ fn run_cmd() -> ClapCommand {
                 .long("mixer-max-damping")
                 .help("Maximum adaptive mixer damping")
                 .value_parser(value_parser!(Real)),
+        )
+        .arg(
+            Arg::new("scf_symmetrize_blocks")
+                .long("scf-symmetrize-blocks")
+                .help("Project equivalent disconnected SCF AO-block state variables; env opt-in: TB_SCF_SYMMETRIZE_BLOCKS=1")
+                .action(ArgAction::SetTrue),
         )
         .arg(solver_arg())
         .arg(
@@ -794,6 +802,7 @@ fn run() -> Result<()> {
             mix_min,
             mix_max,
             solver,
+            scf_symmetrize_blocks,
             grad,
             restart,
             wfn,
@@ -826,6 +835,7 @@ fn run() -> Result<()> {
                 settings.electronic_temperature = kt;
             }
             apply_mixer_opts(&mut settings, mixer, mix_mem, mix_min, mix_max);
+            settings.symmetrize_blocks = scf_symmetrize_blocks;
             let export_wavefunction = wfn.is_some() || density.is_some() || restart.is_some();
             let export_basis = density.is_some();
             let singlepoint = run_singlepoint_detailed(
@@ -2044,6 +2054,7 @@ mod tests {
             "adaptive-broyden",
             "--mixer-memory",
             "12",
+            "--scf-symmetrize-blocks",
         ]);
 
         let cli = parsed.unwrap_or_else(|err| {
@@ -2056,12 +2067,14 @@ mod tests {
                 etemp,
                 mixer,
                 mix_mem,
+                scf_symmetrize_blocks,
                 ..
             } => {
                 assert_eq!(mix_damp, Some(0.165));
                 assert_eq!(etemp, Some(0.005));
                 assert_eq!(mixer, RunMixer::AdaptiveBroyden);
                 assert_eq!(mix_mem, Some(12));
+                assert!(scf_symmetrize_blocks);
             }
             _ => panic!("expected run command"),
         }
