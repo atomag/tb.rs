@@ -4,14 +4,17 @@ use ndarray::{s, Array1, Array2, Array3, ArrayViewMut1};
 use std::collections::hash_map::DefaultHasher;
 use std::f64::consts::PI;
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 
 use crate::basis::BasisSet;
 use crate::coulomb::effective::EffectiveCoulomb;
 use crate::error::Error;
+use crate::parallel::{balanced_ranges, thread_count_from_env};
 use crate::wavefunction::Wavefunction;
 use crate::wignerseitz::WignerSeitzCell;
 
 const EWD_TOL: f64 = 1.490_116_119_384_765_6e-8;
+const SHELL_COULOMB_GRADIENT_MIN_WORK_PER_THREAD: usize = 150_000;
 
 /// Shared shell-resolved Coulomb cache for the SCF effective Coulomb path.
 pub struct ShellCoulombCache {
@@ -424,7 +427,142 @@ fn accumulate_shell_coulomb_derivs_0d(
     dadr: &mut Array3<f64>,
     dad_l: &mut Array3<f64>,
 ) {
+    if try_accumulate_shell_coulomb_derivs_0d_parallel(
+        structure, basis, hubbard, atom_types, gexp, qsh, dadr, dad_l,
+    ) {
+        return;
+    }
+
+    accumulate_shell_coulomb_derivs_0d_range(
+        0..structure.natoms,
+        structure,
+        basis,
+        hubbard,
+        atom_types,
+        gexp,
+        qsh,
+        dadr,
+        dad_l,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_accumulate_shell_coulomb_derivs_0d_parallel(
+    structure: &Structure,
+    basis: &BasisSet,
+    hubbard: &ndarray::Array4<f64>,
+    atom_types: Option<&[usize]>,
+    gexp: f64,
+    qsh: &Array1<f64>,
+    dadr: &mut Array3<f64>,
+    dad_l: &mut Array3<f64>,
+) -> bool {
+    let atom_work = shell_coulomb_0d_atom_work(structure, basis);
+    let total_work = atom_work.iter().sum::<usize>();
+    let thread_count = coulomb_gradient_thread_count(
+        "TB_SHELL_COULOMB_THREADS",
+        structure.natoms,
+        total_work,
+        SHELL_COULOMB_GRADIENT_MIN_WORK_PER_THREAD,
+    );
+    if thread_count <= 1 {
+        return false;
+    }
+
+    let ranges = balanced_ranges(&atom_work, thread_count);
+    if ranges.len() <= 1 {
+        return false;
+    }
+
+    let partials = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            handles.push(scope.spawn(move || {
+                let mut local_dadr = Array3::zeros((3, structure.natoms, basis.nsh));
+                let mut local_dad_l = Array3::zeros((3, 3, basis.nsh));
+                accumulate_shell_coulomb_derivs_0d_range(
+                    range,
+                    structure,
+                    basis,
+                    hubbard,
+                    atom_types,
+                    gexp,
+                    qsh,
+                    &mut local_dadr,
+                    &mut local_dad_l,
+                );
+                (local_dadr, local_dad_l)
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .expect("parallel shell Coulomb gradient worker panicked")
+            })
+            .collect::<Vec<_>>()
+    });
+
+    for (local_dadr, local_dad_l) in partials {
+        add_array3_in_place(dadr, &local_dadr);
+        add_array3_in_place(dad_l, &local_dad_l);
+    }
+    true
+}
+
+fn shell_coulomb_0d_atom_work(structure: &Structure, basis: &BasisSet) -> Vec<usize> {
+    let mut prefix_shells = 0usize;
+    let mut work = Vec::with_capacity(structure.natoms);
     for iat in 0..structure.natoms {
+        let nsh_i = basis.nsh_at[iat];
+        work.push(nsh_i.saturating_mul(prefix_shells).max(1));
+        prefix_shells = prefix_shells.saturating_add(nsh_i);
+    }
+    work
+}
+
+fn coulomb_gradient_thread_count(
+    primary_env: &str,
+    work_items: usize,
+    total_work: usize,
+    min_work_per_thread: usize,
+) -> usize {
+    let count = thread_count_from_env(primary_env, work_items, total_work, min_work_per_thread);
+    if count > 1
+        || std::env::var_os(primary_env).is_some()
+        || std::env::var_os("TB_THREADS").is_some()
+    {
+        return count;
+    }
+    thread_count_from_env(
+        "TB_COULOMB_THREADS",
+        work_items,
+        total_work,
+        min_work_per_thread,
+    )
+}
+
+fn add_array3_in_place(dst: &mut Array3<f64>, src: &Array3<f64>) {
+    debug_assert_eq!(dst.dim(), src.dim());
+    for (lhs, rhs) in dst.iter_mut().zip(src.iter()) {
+        *lhs += *rhs;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accumulate_shell_coulomb_derivs_0d_range(
+    atom_range: Range<usize>,
+    structure: &Structure,
+    basis: &BasisSet,
+    hubbard: &ndarray::Array4<f64>,
+    atom_types: Option<&[usize]>,
+    gexp: f64,
+    qsh: &Array1<f64>,
+    dadr: &mut Array3<f64>,
+    dad_l: &mut Array3<f64>,
+) {
+    for iat in atom_range {
         let ii = basis.ish_at[iat];
         let nsh_i = basis.nsh_at[iat];
         for jat in 0..iat {

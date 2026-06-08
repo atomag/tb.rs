@@ -35,6 +35,7 @@ use crate::scf::runtime::{
 use crate::scf::scc_potential::update_scc_potential_for_fock;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
 use crate::scf::spin::{validate_spin_occupation_model, SpinOccupation};
+use crate::scf::subspace_solver::{ScfSubspaceSolver, SubspaceAcceptanceInput};
 use crate::scf::types::{InitialGuess, MixerSettings, ScfResult, ScfSettings};
 use crate::spin::SpinPolarization;
 use crate::wavefunction::fermi::get_fermi_filling_into;
@@ -500,6 +501,41 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         }
     }
 
+    let parallel_spin_solve_requested =
+        scf_env_flag("TB_PARALLEL_SPIN_SOLVE") || std::env::var_os("TB_SCF_SPIN_THREADS").is_some();
+    let parallel_spin_prepare_started = timing.as_ref().map(|_| Instant::now());
+    let mut parallel_spin_eigensolvers = if parallel_spin_solve_requested
+        && block_eigensolver.is_none()
+        && !orthogonal_fock_requested
+        && wfn.nspin > 1
+    {
+        let mut solvers = Vec::with_capacity(wfn.nspin);
+        for _ in 0..wfn.nspin {
+            let mut solver =
+                GeneralizedEigenSolver::with_algorithm(overlap.nrows(), eigensolver_algorithm)?;
+            solver.prepare_overlap(overlap)?;
+            solvers.push(solver);
+        }
+        Some(solvers)
+    } else {
+        None
+    };
+    if let (Some(stats), Some(started)) = (timing.as_mut(), parallel_spin_prepare_started) {
+        if parallel_spin_eigensolvers.is_some() {
+            stats.eigensolver_prepare_time += started.elapsed();
+        }
+    }
+
+    let mut subspace_eigensolver = if block_eigensolver.is_none()
+        && parallel_spin_eigensolvers.is_none()
+        && !orthogonal_fock_requested
+        && wfn.nspin == 1
+    {
+        ScfSubspaceSolver::maybe_new(overlap.nrows(), eigensolver_algorithm)?
+    } else {
+        None
+    };
+
     let mut orthogonal_fock_cache = if orthogonal_fock_requested {
         let orthogonal_started = timing.as_ref().map(|_| Instant::now());
         let dense_eigensolver = eigensolver
@@ -552,6 +588,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     }
 
     let mut energy_prev = 0.0;
+    let mut previous_delta_p: Option<f64> = None;
     let mut range_i_last_limits: Vec<Option<usize>> = vec![None; wfn.nspin.max(1)];
     for iter in 0..max_iter {
         let iter_started = timing.as_ref().map(|_| Instant::now());
@@ -594,6 +631,10 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         } else {
             None
         };
+
+        if let Some(subspace_solver) = subspace_eigensolver.as_mut() {
+            subspace_solver.capture_from_wavefunction(&wfn, temperature, iter);
+        }
 
         let build_started = timing.as_ref().map(|_| Instant::now());
         let potential_started = timing.as_ref().map(|_| Instant::now());
@@ -714,148 +755,268 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         let mut reduced_debug_solutions: Vec<Option<ReducedDebugSolution>> =
             Vec::with_capacity(wfn.nspin.max(1));
         let mut range_i_limits: Vec<Option<usize>> = vec![None; wfn.nspin.max(1)];
-        for ispin in 0..wfn.nspin {
+        let parallel_spin_solve_active = wfn.nspin == 2
+            && !debug_projectors_requested
+            && parallel_spin_eigensolvers
+                .as_ref()
+                .map(|solvers| solvers.len() >= 2)
+                .unwrap_or(false);
+        if parallel_spin_solve_active {
             let solver_started = timing.as_ref().map(|_| Instant::now());
-            let unrestricted_solver = wfn.nspin == 2;
-            let nocc_target = range_i_nocc_target(&wfn, ispin);
-            let range_i_iu = if block_eigensolver.is_some() {
-                None
-            } else {
-                eigensolver_algorithm
-                    .supports_index_range()
-                    .then(|| {
-                        let ncols = overlap.nrows();
-                        let baseline = range_i_initial_iu(
-                            nocc_target,
-                            temperature,
-                            ncols,
-                            eigensolver_algorithm,
-                        );
-                        let cached = range_i_last_limits
-                            .get(ispin)
-                            .and_then(|limit| *limit)
-                            .unwrap_or(0)
-                            .min(ncols);
-                        baseline.max(cached)
-                    })
-                    .filter(|&iu| {
-                        eigensolver_algorithm.index_range_is_profitable(iu, overlap.nrows())
-                    })
-            };
+            let spin_started = Instant::now();
+            let solvers = parallel_spin_eigensolvers
+                .as_mut()
+                .expect("parallel spin eigensolvers should be prepared");
+            let (solver0_slice, solver1_slice) = solvers.split_at_mut(1);
+            let solver0 = &mut solver0_slice[0];
+            let solver1 = &mut solver1_slice[0];
+
             let wfn_ref: &mut Wavefunction = &mut wfn;
             let Wavefunction {
                 coeff: coeff_channels,
                 emo: emo_channels,
                 ..
             } = wfn_ref;
-            let fock = coeff_channels
-                .get_mut(ispin)
-                .ok_or_else(|| Error::InvalidInput("missing Fock matrix".to_string()))?;
-            let emo = emo_channels
-                .get_mut(ispin)
-                .ok_or_else(|| Error::InvalidInput("missing MO energy buffer".to_string()))?;
-            crate::scf::debug::debug_print_fock_array_if_requested(iter + 1, ispin, fock);
-            if let Some(block_solver) = block_eigensolver.as_mut() {
-                block_solver.solve_into_for_spin(ispin, fock, emo)?;
-                scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
-            } else {
-                let eigensolver = eigensolver
-                    .as_mut()
-                    .expect("dense SCF eigensolver must be prepared for the dense SCF path");
-                if let Some(iu) = range_i_iu {
-                    let mut iu = iu;
-                    let fock_backup_available = if temperature > 0.0 {
-                        if range_i_fock_backups.len() <= ispin {
-                            range_i_fock_backups.resize_with(ispin + 1, || Array2::zeros((0, 0)));
-                        }
-                        if range_i_fock_backups[ispin].dim() != fock.dim() {
-                            range_i_fock_backups[ispin] = Array2::zeros(fock.dim());
-                        }
-                        range_i_fock_backups[ispin].assign(fock);
-                        true
-                    } else {
-                        false
-                    };
-                    let accepted_limit = loop {
-                        if use_standard_fock {
-                            eigensolver
-                                .solve_standard_values_up_to_prepared_in_place(fock, emo, iu)?;
-                        } else {
-                            eigensolver
-                                .solve_values_up_to_prepared_in_place(fock, overlap, emo, iu)?;
-                        }
-                        scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
-                        if !range_i_boundary_active(
-                            nocc_target,
-                            temperature,
-                            emo,
-                            iu,
-                            overlap.nrows(),
-                        ) {
-                            break Some(iu.min(fock.ncols()).min(emo.len()));
-                        }
+            let (coeff0_slice, coeff1_slice) = coeff_channels.split_at_mut(1);
+            let fock0 = &mut coeff0_slice[0];
+            let fock1 = &mut coeff1_slice[0];
+            let (emo0_slice, emo1_slice) = emo_channels.split_at_mut(1);
+            let emo0 = &mut emo0_slice[0];
+            let emo1 = &mut emo1_slice[0];
 
-                        let next_iu = range_i_grow_iu(nocc_target, iu, overlap.nrows());
-                        if std::env::var_os("TB_DEBUG_RANGE_I_SCF").is_some() {
-                            let boundary_occ = range_i_boundary_focc(
+            crate::scf::debug::debug_print_fock_array_if_requested(iter + 1, 0, fock0);
+            crate::scf::debug::debug_print_fock_array_if_requested(iter + 1, 1, fock1);
+
+            std::thread::scope(|scope| -> Result<()> {
+                let h0 = scope.spawn(|| -> Result<()> {
+                    if use_standard_fock {
+                        solver0.solve_standard_values_into_prepared_in_place(fock0, emo0)?;
+                    } else {
+                        solver0.solve_values_into_prepared_in_place(fock0, overlap, emo0)?;
+                    }
+                    scale_unrestricted_solver_eigenvalues(emo0, true);
+                    Ok(())
+                });
+                let h1 = scope.spawn(|| -> Result<()> {
+                    if use_standard_fock {
+                        solver1.solve_standard_values_into_prepared_in_place(fock1, emo1)?;
+                    } else {
+                        solver1.solve_values_into_prepared_in_place(fock1, overlap, emo1)?;
+                    }
+                    scale_unrestricted_solver_eigenvalues(emo1, true);
+                    Ok(())
+                });
+                h0.join().map_err(|_| {
+                    Error::Numerical("parallel spin eigensolver worker 0 panicked".to_string())
+                })??;
+                h1.join().map_err(|_| {
+                    Error::Numerical("parallel spin eigensolver worker 1 panicked".to_string())
+                })??;
+                Ok(())
+            })?;
+
+            debug_print_coeff_array_if_requested(iter + 1, 0, fock0);
+            debug_print_coeff_array_if_requested(iter + 1, 1, fock1);
+            for slot in range_i_last_limits.iter_mut().take(2) {
+                *slot = Some(overlap.nrows());
+            }
+            if let (Some(stats), Some(started)) = (timing.as_mut(), solver_started) {
+                stats.eigensolver_time += started.elapsed();
+                stats.solver_calls += 2;
+            }
+            if std::env::var_os("TB_DEBUG_SCF_SPIN_PARALLEL").is_some() {
+                eprintln!(
+                    "DBG_SCF_SPIN_PARALLEL iter={} nspin=2 n={} ms={:.3}",
+                    iter + 1,
+                    overlap.nrows(),
+                    1.0e3 * spin_started.elapsed().as_secs_f64()
+                );
+            }
+        } else {
+            for ispin in 0..wfn.nspin {
+                let solver_started = timing.as_ref().map(|_| Instant::now());
+                let unrestricted_solver = wfn.nspin == 2;
+                let nocc_target = range_i_nocc_target(&wfn, ispin);
+                let range_i_iu = if block_eigensolver.is_some() {
+                    None
+                } else {
+                    eigensolver_algorithm
+                        .supports_index_range()
+                        .then(|| {
+                            let ncols = overlap.nrows();
+                            let baseline = range_i_initial_iu(
+                                nocc_target,
+                                temperature,
+                                ncols,
+                                eigensolver_algorithm,
+                            );
+                            let cached = range_i_last_limits
+                                .get(ispin)
+                                .and_then(|limit| *limit)
+                                .unwrap_or(0)
+                                .min(ncols);
+                            baseline.max(cached)
+                        })
+                        .filter(|&iu| {
+                            eigensolver_algorithm.index_range_is_profitable(iu, overlap.nrows())
+                        })
+                };
+                let subspace_acceptance = if subspace_eigensolver.is_some() {
+                    previous_occupation_for_logical_spin(&wfn, ispin).map(|previous_logical_occ| {
+                        let target_alpha = wfn.nel.get(ispin).copied().unwrap_or(nocc_target);
+                        let target_beta = if wfn.nspin == 1 {
+                            wfn.nel.get(1).copied()
+                        } else {
+                            None
+                        };
+                        SubspaceAcceptanceInput {
+                            target_alpha,
+                            target_beta,
+                            temperature,
+                            previous_logical_occ,
+                        }
+                    })
+                } else {
+                    None
+                };
+                let wfn_ref: &mut Wavefunction = &mut wfn;
+                let Wavefunction {
+                    coeff: coeff_channels,
+                    emo: emo_channels,
+                    ..
+                } = wfn_ref;
+                let fock = coeff_channels
+                    .get_mut(ispin)
+                    .ok_or_else(|| Error::InvalidInput("missing Fock matrix".to_string()))?;
+                let emo = emo_channels
+                    .get_mut(ispin)
+                    .ok_or_else(|| Error::InvalidInput("missing MO energy buffer".to_string()))?;
+                crate::scf::debug::debug_print_fock_array_if_requested(iter + 1, ispin, fock);
+                let mut subspace_accepted_limit = None;
+                if let Some(subspace_solver) = subspace_eigensolver.as_mut() {
+                    if !unrestricted_solver
+                        && subspace_solver.should_try(iter, ispin, previous_delta_p)
+                    {
+                        subspace_accepted_limit = subspace_solver.try_solve_for_spin(
+                            iter,
+                            ispin,
+                            fock,
+                            overlap,
+                            emo,
+                            subspace_acceptance.as_ref(),
+                        )?;
+                    }
+                }
+                if let Some(limit) = subspace_accepted_limit {
+                    if let Some(slot) = range_i_limits.get_mut(ispin) {
+                        *slot = Some(limit);
+                    }
+                    if let Some(slot) = range_i_last_limits.get_mut(ispin) {
+                        *slot = Some(limit);
+                    }
+                } else if let Some(block_solver) = block_eigensolver.as_mut() {
+                    block_solver.solve_into_for_spin(ispin, fock, emo)?;
+                    scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
+                } else {
+                    let eigensolver = eigensolver
+                        .as_mut()
+                        .expect("dense SCF eigensolver must be prepared for the dense SCF path");
+                    if let Some(iu) = range_i_iu {
+                        let mut iu = iu;
+                        let fock_backup_available = if temperature > 0.0 {
+                            if range_i_fock_backups.len() <= ispin {
+                                range_i_fock_backups
+                                    .resize_with(ispin + 1, || Array2::zeros((0, 0)));
+                            }
+                            if range_i_fock_backups[ispin].dim() != fock.dim() {
+                                range_i_fock_backups[ispin] = Array2::zeros(fock.dim());
+                            }
+                            range_i_fock_backups[ispin].assign(fock);
+                            true
+                        } else {
+                            false
+                        };
+                        let accepted_limit = loop {
+                            if use_standard_fock {
+                                eigensolver
+                                    .solve_standard_values_up_to_prepared_in_place(fock, emo, iu)?;
+                            } else {
+                                eigensolver
+                                    .solve_values_up_to_prepared_in_place(fock, overlap, emo, iu)?;
+                            }
+                            scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
+                            if !range_i_boundary_active(
                                 nocc_target,
                                 temperature,
                                 emo,
                                 iu,
                                 overlap.nrows(),
-                            )
-                            .unwrap_or(f64::NAN);
-                            eprintln!(
-                                "DBG_RANGE_I_SCF iter={} spin={} iu={} boundary_occ={:.6e} next_iu={}",
-                                iter + 1,
-                                ispin,
-                                iu,
-                                boundary_occ,
-                                next_iu
-                            );
-                        }
-                        if fock_backup_available {
-                            fock.assign(&range_i_fock_backups[ispin]);
-                        }
-                        if next_iu <= iu || next_iu >= fock.ncols() {
-                            if use_standard_fock {
-                                eigensolver
-                                    .solve_standard_values_into_prepared_in_place(fock, emo)?;
-                            } else {
-                                eigensolver
-                                    .solve_values_into_prepared_in_place(fock, overlap, emo)?;
+                            ) {
+                                break Some(iu.min(fock.ncols()).min(emo.len()));
                             }
-                            scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
-                            break None;
+
+                            let next_iu = range_i_grow_iu(nocc_target, iu, overlap.nrows());
+                            if std::env::var_os("TB_DEBUG_RANGE_I_SCF").is_some() {
+                                let boundary_occ = range_i_boundary_focc(
+                                    nocc_target,
+                                    temperature,
+                                    emo,
+                                    iu,
+                                    overlap.nrows(),
+                                )
+                                .unwrap_or(f64::NAN);
+                                eprintln!(
+                                    "DBG_RANGE_I_SCF iter={} spin={} iu={} boundary_occ={:.6e} next_iu={}",
+                                    iter + 1,
+                                    ispin,
+                                    iu,
+                                    boundary_occ,
+                                    next_iu
+                                );
+                            }
+                            if fock_backup_available {
+                                fock.assign(&range_i_fock_backups[ispin]);
+                            }
+                            if next_iu <= iu || next_iu >= fock.ncols() {
+                                if use_standard_fock {
+                                    eigensolver
+                                        .solve_standard_values_into_prepared_in_place(fock, emo)?;
+                                } else {
+                                    eigensolver
+                                        .solve_values_into_prepared_in_place(fock, overlap, emo)?;
+                                }
+                                scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
+                                break None;
+                            }
+                            iu = next_iu;
+                        };
+                        if let Some(limit) = accepted_limit {
+                            if let Some(slot) = range_i_limits.get_mut(ispin) {
+                                *slot = Some(limit);
+                            }
+                            if let Some(slot) = range_i_last_limits.get_mut(ispin) {
+                                *slot = Some(limit);
+                            }
+                        } else if let Some(slot) = range_i_last_limits.get_mut(ispin) {
+                            *slot = Some(overlap.nrows());
                         }
-                        iu = next_iu;
-                    };
-                    if let Some(limit) = accepted_limit {
-                        if let Some(slot) = range_i_limits.get_mut(ispin) {
-                            *slot = Some(limit);
-                        }
-                        if let Some(slot) = range_i_last_limits.get_mut(ispin) {
-                            *slot = Some(limit);
-                        }
-                    } else if let Some(slot) = range_i_last_limits.get_mut(ispin) {
-                        *slot = Some(overlap.nrows());
-                    }
-                } else {
-                    if use_standard_fock {
-                        eigensolver.solve_standard_values_into_prepared_in_place(fock, emo)?;
                     } else {
-                        eigensolver.solve_values_into_prepared_in_place(fock, overlap, emo)?;
+                        if use_standard_fock {
+                            eigensolver.solve_standard_values_into_prepared_in_place(fock, emo)?;
+                        } else {
+                            eigensolver.solve_values_into_prepared_in_place(fock, overlap, emo)?;
+                        }
+                        scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
                     }
-                    scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
                 }
-            }
-            debug_print_coeff_array_if_requested(iter + 1, ispin, fock);
-            if let (Some(stats), Some(started)) = (timing.as_mut(), solver_started) {
-                stats.eigensolver_time += started.elapsed();
-                stats.solver_calls += 1;
-            }
-            if debug_projectors_requested {
-                reduced_debug_solutions.push(crate::lapack::take_last_sygvr_reduced_solution());
+                debug_print_coeff_array_if_requested(iter + 1, ispin, fock);
+                if let (Some(stats), Some(started)) = (timing.as_mut(), solver_started) {
+                    stats.eigensolver_time += started.elapsed();
+                    stats.solver_calls += 1;
+                }
+                if debug_projectors_requested {
+                    reduced_debug_solutions.push(crate::lapack::take_last_sygvr_reduced_solution());
+                }
             }
         }
 
@@ -948,6 +1109,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         let mixer_diff_started = timing.as_ref().map(|_| Instant::now());
         mixer_diff_from_wfn(&mut *mixer, &wfn, basis, nat, mixer_info);
         let delta_p = mixer.get_error();
+        previous_delta_p = Some(delta_p);
         if let (Some(stats), Some(started)) = (timing.as_mut(), mixer_diff_started) {
             stats.mixer_diff_time += started.elapsed();
         }
@@ -1030,6 +1192,27 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             } else {
                 wfn_final.clear_energy_weighted_density();
             }
+            if let Some(subspace_solver) = subspace_eigensolver.as_ref() {
+                if std::env::var_os("TB_DEBUG_SCF_SUBSPACE").is_some() {
+                    let stats = subspace_solver.stats();
+                    eprintln!(
+                        "DBG_SCF_SUBSPACE_SUMMARY attempts={} accepted={} rejected={} forced_full={} davidson_attempts={} davidson_accepted={} davidson_corrections={} lobpcg_prev_used={} lobpcg_prev_kept={} lobpcg_cycles={} lobpcg_inner_accepted={} occupation_rejected={} density_rejected={}",
+                        stats.attempts,
+                        stats.accepted,
+                        stats.rejected,
+                        stats.forced_full,
+                        stats.davidson_attempts,
+                        stats.davidson_accepted,
+                        stats.davidson_corrections,
+                        stats.lobpcg_prev_used,
+                        stats.lobpcg_prev_kept,
+                        stats.lobpcg_cycles,
+                        stats.lobpcg_inner_accepted,
+                        stats.occupation_rejected,
+                        stats.density_rejected
+                    );
+                }
+            }
             if let Some(stats) = timing.as_ref() {
                 stats.emit(iter + 1, wfn_final.nspin.max(1));
             }
@@ -1073,6 +1256,27 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         }
     } else {
         wfn_final.clear_energy_weighted_density();
+    }
+    if let Some(subspace_solver) = subspace_eigensolver.as_ref() {
+        if std::env::var_os("TB_DEBUG_SCF_SUBSPACE").is_some() {
+            let stats = subspace_solver.stats();
+            eprintln!(
+                "DBG_SCF_SUBSPACE_SUMMARY attempts={} accepted={} rejected={} forced_full={} davidson_attempts={} davidson_accepted={} davidson_corrections={} lobpcg_prev_used={} lobpcg_prev_kept={} lobpcg_cycles={} lobpcg_inner_accepted={} occupation_rejected={} density_rejected={}",
+                stats.attempts,
+                stats.accepted,
+                stats.rejected,
+                stats.forced_full,
+                stats.davidson_attempts,
+                stats.davidson_accepted,
+                stats.davidson_corrections,
+                stats.lobpcg_prev_used,
+                stats.lobpcg_prev_kept,
+                stats.lobpcg_cycles,
+                stats.lobpcg_inner_accepted,
+                stats.occupation_rejected,
+                stats.density_rejected
+            );
+        }
     }
     if let Some(stats) = timing.as_ref() {
         stats.emit(max_iter, wfn_final.nspin.max(1));

@@ -20,6 +20,7 @@ pub(crate) mod scc_potential;
 pub mod shell_coulomb;
 pub mod solver;
 pub(crate) mod spin;
+pub(crate) mod subspace_solver;
 pub mod types;
 
 pub use convergence::{check_convergence, ConvergenceCriteria, ConvergenceStatus};

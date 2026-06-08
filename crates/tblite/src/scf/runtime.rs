@@ -93,15 +93,8 @@ impl PreparedSinglepointScfState {
         self.multipole.as_ref()
     }
 
-    /// Drain the prepared SCF overlap from a completed one-shot runtime.
-    ///
-    /// This moves the dense matrix out of the geometry cache, avoiding an
-    /// O(nao^2) clone for callers that need to retain the exact overlap used
-    /// with the returned wavefunction coefficients.
-    pub(crate) fn take_geometry_overlap(&mut self) -> Option<Array2<Real>> {
-        self.geometry
-            .take()
-            .map(|geometry| geometry.integrals.overlap)
+    pub(crate) fn take_geometry_cache(&mut self) -> Option<ScfGeometryCache> {
+        self.geometry.take()
     }
 
     pub(crate) fn borrow_parts<'a>(

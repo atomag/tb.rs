@@ -70,6 +70,7 @@ mod tblite_impl {
     use std::collections::hash_map::DefaultHasher;
     use std::f64::consts::PI;
     use std::hash::{Hash, Hasher};
+    use std::ops::Range;
 
     use mctc::io::{PeriodicBoundary, Structure};
     use nalgebra::Matrix3;
@@ -78,6 +79,7 @@ mod tblite_impl {
     use crate::cutoff::get_lattice_points_cutoff;
     use crate::error::Result;
     use crate::pairwise::{unordered_pair_count, upper_triangle_row_start};
+    use crate::parallel::{balanced_ranges, thread_count_from_env};
     use crate::scf::potential::{Potential, ScfPotentialScratch};
     use crate::wignerseitz::WignerSeitzCell;
     use crate::xtb::gfn2_coulomb_data::{
@@ -86,6 +88,7 @@ mod tblite_impl {
     };
 
     const EPS: f64 = 1.490_116_119_384_765_6e-8;
+    const MULTIPOLE_COULOMB_GRADIENT_MIN_WORK_PER_THREAD: usize = 2_000;
     const CONV: f64 = 100.0 * EPS;
     const SQRT_PI: f64 = 1.772_453_850_905_516_1;
     const TWO_PI: f64 = 2.0 * PI;
@@ -1662,121 +1665,91 @@ mod tblite_impl {
             gradient: &mut Array2<f64>,
             sigma: &mut Array2<f64>,
         ) {
-            for iat in 0..nat {
-                for jat in 0..iat {
-                    let rr = 0.5 * (self.mrad[iat] + self.mrad[jat]);
-                    let vec = [
-                        structure.positions[jat].x - structure.positions[iat].x,
-                        structure.positions[jat].y - structure.positions[iat].y,
-                        structure.positions[jat].z - structure.positions[iat].z,
-                    ];
-                    let r1 = norm3(vec);
-                    if r1 < EPS {
-                        continue;
-                    }
-                    let r2 = r1 * r1;
-                    let g1 = 1.0 / r1;
-                    let g3 = g1 * g1 * g1;
-                    let g5 = g3 * g1 * g1;
-                    let g7 = g5 * g1 * g1;
-
-                    let fdmp3 = 1.0 / (1.0 + 6.0 * (rr * g1).powf(GFN2_MP_DMP3));
-                    let ddmp3 = -3.0 * g5 * fdmp3 - GFN2_MP_DMP3 * fdmp3 * (fdmp3 - 1.0) * g5;
-                    let fdmp5 = 1.0 / (1.0 + 6.0 * (rr * g1).powf(GFN2_MP_DMP5));
-                    let ddmp5 = -5.0 * fdmp5 - GFN2_MP_DMP5 * (fdmp5 * fdmp5 - fdmp5);
-
-                    let qi = charges[iat];
-                    let qj = charges[jat];
-                    let mi = [dpat[[0, iat]], dpat[[1, iat]], dpat[[2, iat]]];
-                    let mj = [dpat[[0, jat]], dpat[[1, jat]], dpat[[2, jat]]];
-                    let ti = [
-                        qpat[[0, iat]],
-                        qpat[[1, iat]],
-                        qpat[[2, iat]],
-                        qpat[[3, iat]],
-                        qpat[[4, iat]],
-                        qpat[[5, iat]],
-                    ];
-                    let tj = [
-                        qpat[[0, jat]],
-                        qpat[[1, jat]],
-                        qpat[[2, jat]],
-                        qpat[[3, jat]],
-                        qpat[[4, jat]],
-                        qpat[[5, jat]],
-                    ];
-
-                    let dpiqj = dot3(vec, mi) * qj;
-                    let qidpj = dot3(vec, mj) * qi;
-                    let mut fddr = 3.0
-                        * (dpiqj - qidpj)
-                        * GFN2_MP_DMP3
-                        * fdmp3
-                        * g3
-                        * (fdmp3 / rr)
-                        * (rr * g1).powf(GFN2_MP_DMP3);
-                    let mut dg = [
-                        -ddmp3 * vec[0] * (dpiqj - qidpj) + fdmp3 * g3 * (qi * mj[0] - qj * mi[0]),
-                        -ddmp3 * vec[1] * (dpiqj - qidpj) + fdmp3 * g3 * (qi * mj[1] - qj * mi[1]),
-                        -ddmp3 * vec[2] * (dpiqj - qidpj) + fdmp3 * g3 * (qi * mj[2] - qj * mi[2]),
-                    ];
-                    let ds = sym_outer_sigma(&vec, &dg);
-                    d_edr[iat] += fddr;
-                    d_edr[jat] += fddr;
-                    accumulate_gradient_pair(iat, jat, &dg, gradient);
-                    accumulate_sigma_matrix(&ds, sigma, 1.0);
-
-                    let dpidpj = dot3(mj, mi);
-                    let dpiv = dot3(mi, vec);
-                    let dpjv = dot3(mj, vec);
-                    let edd = dpidpj * r2 - 3.0 * dpjv * dpiv;
-                    fddr = 3.0
-                        * edd
-                        * GFN2_MP_DMP5
-                        * fdmp5
-                        * g5
-                        * (fdmp5 / rr)
-                        * (rr * g1).powf(GFN2_MP_DMP5);
-                    dg = [
-                        -2.0 * fdmp5 * g5 * dpidpj * vec[0]
-                            + 3.0 * fdmp5 * g5 * (dpiv * mj[0] + dpjv * mi[0])
-                            - edd * ddmp5 * g7 * vec[0],
-                        -2.0 * fdmp5 * g5 * dpidpj * vec[1]
-                            + 3.0 * fdmp5 * g5 * (dpiv * mj[1] + dpjv * mi[1])
-                            - edd * ddmp5 * g7 * vec[1],
-                        -2.0 * fdmp5 * g5 * dpidpj * vec[2]
-                            + 3.0 * fdmp5 * g5 * (dpiv * mj[2] + dpjv * mi[2])
-                            - edd * ddmp5 * g7 * vec[2],
-                    ];
-                    let ds = sym_outer_sigma(&vec, &dg);
-                    d_edr[iat] += fddr;
-                    d_edr[jat] += fddr;
-                    accumulate_gradient_pair(iat, jat, &dg, gradient);
-                    accumulate_sigma_matrix(&ds, sigma, 1.0);
-
-                    let eq = charge_quadrupole_scalar(qi, qj, &ti, &tj, &vec);
-                    fddr = eq * 3.0 * GFN2_MP_DMP5 * fdmp5 * g5 * fdmp5 / rr
-                        * (rr * g1).powf(GFN2_MP_DMP5);
-                    let tj_vec = quadrupole_vector_contract(&tj, &vec);
-                    let ti_vec = quadrupole_vector_contract(&ti, &vec);
-                    dg = [
-                        -eq * ddmp5 * g7 * vec[0]
-                            - 2.0 * fdmp5 * g5 * qi * tj_vec[0]
-                            - 2.0 * fdmp5 * g5 * qj * ti_vec[0],
-                        -eq * ddmp5 * g7 * vec[1]
-                            - 2.0 * fdmp5 * g5 * qi * tj_vec[1]
-                            - 2.0 * fdmp5 * g5 * qj * ti_vec[1],
-                        -eq * ddmp5 * g7 * vec[2]
-                            - 2.0 * fdmp5 * g5 * qi * tj_vec[2]
-                            - 2.0 * fdmp5 * g5 * qj * ti_vec[2],
-                    ];
-                    let ds = sym_outer_sigma(&vec, &dg);
-                    d_edr[iat] += fddr;
-                    d_edr[jat] += fddr;
-                    accumulate_gradient_pair(iat, jat, &dg, gradient);
-                    accumulate_sigma_matrix(&ds, sigma, 1.0);
-                }
+            if self.try_accumulate_gradient_0d_parallel(
+                structure, nat, charges, dpat, qpat, d_edr, gradient, sigma,
+            ) {
+                return;
             }
+
+            accumulate_multipole_gradient_0d_range(
+                0..nat,
+                structure,
+                &self.mrad,
+                charges,
+                dpat,
+                qpat,
+                d_edr,
+                gradient,
+                sigma,
+            );
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn try_accumulate_gradient_0d_parallel(
+            &self,
+            structure: &Structure,
+            nat: usize,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+            d_edr: &mut [f64],
+            gradient: &mut Array2<f64>,
+            sigma: &mut Array2<f64>,
+        ) -> bool {
+            let atom_work = multipole_0d_atom_work(nat);
+            let total_work = atom_work.iter().sum::<usize>();
+            let thread_count = coulomb_gradient_thread_count(
+                "TB_MULTIPOLE_COULOMB_THREADS",
+                nat,
+                total_work,
+                MULTIPOLE_COULOMB_GRADIENT_MIN_WORK_PER_THREAD,
+            );
+            if thread_count <= 1 {
+                return false;
+            }
+            let ranges = balanced_ranges(&atom_work, thread_count);
+            if ranges.len() <= 1 {
+                return false;
+            }
+
+            let mrad = self.mrad.as_slice();
+            let partials = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(ranges.len());
+                for range in ranges {
+                    handles.push(scope.spawn(move || {
+                        let mut local_d_edr = vec![0.0; nat];
+                        let mut local_gradient = Array2::zeros((structure.natoms, 3));
+                        let mut local_sigma = Array2::zeros((3, 3));
+                        accumulate_multipole_gradient_0d_range(
+                            range,
+                            structure,
+                            mrad,
+                            charges,
+                            dpat,
+                            qpat,
+                            &mut local_d_edr,
+                            &mut local_gradient,
+                            &mut local_sigma,
+                        );
+                        (local_d_edr, local_gradient, local_sigma)
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .map(|handle| {
+                        handle
+                            .join()
+                            .expect("parallel multipole Coulomb gradient worker panicked")
+                    })
+                    .collect::<Vec<_>>()
+            });
+
+            for (local_d_edr, local_gradient, local_sigma) in partials {
+                add_slice_in_place(d_edr, &local_d_edr);
+                add_array2_in_place(gradient, &local_gradient);
+                add_array2_in_place(sigma, &local_sigma);
+            }
+            true
         }
 
         fn accumulate_gradient_3d(
@@ -2918,14 +2891,15 @@ mod tblite_impl {
             + 2.0 * q[4] * vec[1] * vec[2]
     }
 
-    fn charge_quadrupole_scalar(
-        qi: f64,
-        qj: f64,
-        ti: &[f64; 6],
-        tj: &[f64; 6],
-        vec: &[f64; 3],
-    ) -> f64 {
-        qj * quadrupole_scalar(ti, vec) + qi * quadrupole_scalar(tj, vec)
+    fn quadrupole_scalar_and_vector(q: &[f64; 6], vec: &[f64; 3]) -> (f64, [f64; 3]) {
+        let qv = quadrupole_vector_contract(q, vec);
+        let scalar = q[0] * vec[0] * vec[0]
+            + q[2] * vec[1] * vec[1]
+            + q[5] * vec[2] * vec[2]
+            + 2.0 * q[1] * vec[0] * vec[1]
+            + 2.0 * q[3] * vec[0] * vec[2]
+            + 2.0 * q[4] * vec[1] * vec[2];
+        (scalar, qv)
     }
 
     fn sym_outer_sigma(vec: &[f64; 3], dg: &[f64; 3]) -> [[f64; 3]; 3] {
@@ -2936,6 +2910,174 @@ mod tblite_impl {
             }
         }
         ds
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn accumulate_multipole_gradient_0d_range(
+        atom_range: Range<usize>,
+        structure: &Structure,
+        mrad: &[f64],
+        charges: &[f64],
+        dpat: &Array2<f64>,
+        qpat: &Array2<f64>,
+        d_edr: &mut [f64],
+        gradient: &mut Array2<f64>,
+        sigma: &mut Array2<f64>,
+    ) {
+        for iat in atom_range {
+            for jat in 0..iat {
+                let rr = 0.5 * (mrad[iat] + mrad[jat]);
+                let vec = [
+                    structure.positions[jat].x - structure.positions[iat].x,
+                    structure.positions[jat].y - structure.positions[iat].y,
+                    structure.positions[jat].z - structure.positions[iat].z,
+                ];
+                let r1 = norm3(vec);
+                if r1 < EPS {
+                    continue;
+                }
+                let r2 = r1 * r1;
+                let g1 = 1.0 / r1;
+                let g3 = g1 * g1 * g1;
+                let g5 = g3 * g1 * g1;
+                let g7 = g5 * g1 * g1;
+
+                let fdmp3 = 1.0 / (1.0 + 6.0 * (rr * g1).powf(GFN2_MP_DMP3));
+                let ddmp3 = -3.0 * g5 * fdmp3 - GFN2_MP_DMP3 * fdmp3 * (fdmp3 - 1.0) * g5;
+                let fdmp5 = 1.0 / (1.0 + 6.0 * (rr * g1).powf(GFN2_MP_DMP5));
+                let ddmp5 = -5.0 * fdmp5 - GFN2_MP_DMP5 * (fdmp5 * fdmp5 - fdmp5);
+
+                let qi = charges[iat];
+                let qj = charges[jat];
+                let mi = [dpat[[0, iat]], dpat[[1, iat]], dpat[[2, iat]]];
+                let mj = [dpat[[0, jat]], dpat[[1, jat]], dpat[[2, jat]]];
+                let ti = [
+                    qpat[[0, iat]],
+                    qpat[[1, iat]],
+                    qpat[[2, iat]],
+                    qpat[[3, iat]],
+                    qpat[[4, iat]],
+                    qpat[[5, iat]],
+                ];
+                let tj = [
+                    qpat[[0, jat]],
+                    qpat[[1, jat]],
+                    qpat[[2, jat]],
+                    qpat[[3, jat]],
+                    qpat[[4, jat]],
+                    qpat[[5, jat]],
+                ];
+
+                let dpiqj = dot3(vec, mi) * qj;
+                let qidpj = dot3(vec, mj) * qi;
+                let mut fddr = 3.0
+                    * (dpiqj - qidpj)
+                    * GFN2_MP_DMP3
+                    * fdmp3
+                    * g3
+                    * (fdmp3 / rr)
+                    * (rr * g1).powf(GFN2_MP_DMP3);
+                let mut dg = [
+                    -ddmp3 * vec[0] * (dpiqj - qidpj) + fdmp3 * g3 * (qi * mj[0] - qj * mi[0]),
+                    -ddmp3 * vec[1] * (dpiqj - qidpj) + fdmp3 * g3 * (qi * mj[1] - qj * mi[1]),
+                    -ddmp3 * vec[2] * (dpiqj - qidpj) + fdmp3 * g3 * (qi * mj[2] - qj * mi[2]),
+                ];
+                let ds = sym_outer_sigma(&vec, &dg);
+                d_edr[iat] += fddr;
+                d_edr[jat] += fddr;
+                accumulate_gradient_pair(iat, jat, &dg, gradient);
+                accumulate_sigma_matrix(&ds, sigma, 1.0);
+
+                let dpidpj = dot3(mj, mi);
+                let dpiv = dot3(mi, vec);
+                let dpjv = dot3(mj, vec);
+                let edd = dpidpj * r2 - 3.0 * dpjv * dpiv;
+                fddr = 3.0
+                    * edd
+                    * GFN2_MP_DMP5
+                    * fdmp5
+                    * g5
+                    * (fdmp5 / rr)
+                    * (rr * g1).powf(GFN2_MP_DMP5);
+                dg = [
+                    -2.0 * fdmp5 * g5 * dpidpj * vec[0]
+                        + 3.0 * fdmp5 * g5 * (dpiv * mj[0] + dpjv * mi[0])
+                        - edd * ddmp5 * g7 * vec[0],
+                    -2.0 * fdmp5 * g5 * dpidpj * vec[1]
+                        + 3.0 * fdmp5 * g5 * (dpiv * mj[1] + dpjv * mi[1])
+                        - edd * ddmp5 * g7 * vec[1],
+                    -2.0 * fdmp5 * g5 * dpidpj * vec[2]
+                        + 3.0 * fdmp5 * g5 * (dpiv * mj[2] + dpjv * mi[2])
+                        - edd * ddmp5 * g7 * vec[2],
+                ];
+                let ds = sym_outer_sigma(&vec, &dg);
+                d_edr[iat] += fddr;
+                d_edr[jat] += fddr;
+                accumulate_gradient_pair(iat, jat, &dg, gradient);
+                accumulate_sigma_matrix(&ds, sigma, 1.0);
+
+                let (ti_scalar, ti_vec) = quadrupole_scalar_and_vector(&ti, &vec);
+                let (tj_scalar, tj_vec) = quadrupole_scalar_and_vector(&tj, &vec);
+                let eq = qj * ti_scalar + qi * tj_scalar;
+                fddr = eq * 3.0 * GFN2_MP_DMP5 * fdmp5 * g5 * fdmp5 / rr
+                    * (rr * g1).powf(GFN2_MP_DMP5);
+                dg = [
+                    -eq * ddmp5 * g7 * vec[0]
+                        - 2.0 * fdmp5 * g5 * qi * tj_vec[0]
+                        - 2.0 * fdmp5 * g5 * qj * ti_vec[0],
+                    -eq * ddmp5 * g7 * vec[1]
+                        - 2.0 * fdmp5 * g5 * qi * tj_vec[1]
+                        - 2.0 * fdmp5 * g5 * qj * ti_vec[1],
+                    -eq * ddmp5 * g7 * vec[2]
+                        - 2.0 * fdmp5 * g5 * qi * tj_vec[2]
+                        - 2.0 * fdmp5 * g5 * qj * ti_vec[2],
+                ];
+                let ds = sym_outer_sigma(&vec, &dg);
+                d_edr[iat] += fddr;
+                d_edr[jat] += fddr;
+                accumulate_gradient_pair(iat, jat, &dg, gradient);
+                accumulate_sigma_matrix(&ds, sigma, 1.0);
+            }
+        }
+    }
+
+    fn multipole_0d_atom_work(nat: usize) -> Vec<usize> {
+        (0..nat).map(|iat| iat.max(1)).collect()
+    }
+
+    fn coulomb_gradient_thread_count(
+        primary_env: &str,
+        work_items: usize,
+        total_work: usize,
+        min_work_per_thread: usize,
+    ) -> usize {
+        let count = thread_count_from_env(primary_env, work_items, total_work, min_work_per_thread);
+        if count > 1
+            || std::env::var_os(primary_env).is_some()
+            || std::env::var_os("TB_THREADS").is_some()
+        {
+            return count;
+        }
+        thread_count_from_env(
+            "TB_COULOMB_THREADS",
+            work_items,
+            total_work,
+            min_work_per_thread,
+        )
+    }
+
+    fn add_slice_in_place(dst: &mut [f64], src: &[f64]) {
+        debug_assert_eq!(dst.len(), src.len());
+        for (lhs, rhs) in dst.iter_mut().zip(src.iter()) {
+            *lhs += *rhs;
+        }
+    }
+
+    fn add_array2_in_place(dst: &mut Array2<f64>, src: &Array2<f64>) {
+        debug_assert_eq!(dst.dim(), src.dim());
+        for (lhs, rhs) in dst.iter_mut().zip(src.iter()) {
+            *lhs += *rhs;
+        }
     }
 
     fn accumulate_gradient_pair(iat: usize, jat: usize, dg: &[f64; 3], gradient: &mut Array2<f64>) {
@@ -3151,9 +3293,9 @@ mod tblite_impl {
             }
             ds = sym_outer_sigma(&vec, &g_dd);
 
-            let eq = charge_quadrupole_scalar(qi, qj, &ti, &tj, &vec);
-            let tj_vec = quadrupole_vector_contract(&tj, &vec);
-            let ti_vec = quadrupole_vector_contract(&ti, &vec);
+            let (ti_scalar, ti_vec) = quadrupole_scalar_and_vector(&ti, &vec);
+            let (tj_scalar, tj_vec) = quadrupole_scalar_and_vector(&tj, &vec);
+            let eq = qj * ti_scalar + qi * tj_scalar;
             let mut g_sq = [
                 -eq * ddmp5 * g7 * vec[0]
                     - 2.0 * fdmp5 * g5 * qi * tj_vec[0]
