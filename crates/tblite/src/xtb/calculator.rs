@@ -13,8 +13,8 @@ use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
 use crate::properties::{
     d4_reference_atomic_polarizabilities, AtomicPolarizabilityMethod, ExcitationMethod,
-    MolecularPolarizability, PolarizabilityMethod, PolarizabilityRequest, PropertyCapabilities,
-    PropertyRequest, PropertyResult,
+    MolecularPolarizability, PolarizabilityMethod, PropertyCapabilities, PropertyRequest,
+    PropertyResult,
 };
 use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
@@ -385,14 +385,33 @@ impl XtbCalculator {
         self.basis.nsh()
     }
 
-    fn finite_field_molecular_polarizability(
+    pub fn compute_property_with_accuracy(
         &self,
         structure: &Structure,
-        request: PolarizabilityRequest,
-    ) -> Result<MolecularPolarizability> {
-        match request.method {
-            PolarizabilityMethod::FiniteFieldDipole { field_au } => {
-                self.compute_finite_field_polarizability(structure, field_au)
+        request: PropertyRequest,
+        accuracy: Option<&crate::xtb::singlepoint::AccuracySettings>,
+    ) -> Result<PropertyResult> {
+        match request {
+            PropertyRequest::AtomicPolarizabilities(AtomicPolarizabilityMethod::D4Reference) => {
+                Ok(PropertyResult::AtomicPolarizabilities(
+                    d4_reference_atomic_polarizabilities(structure, self.method_name())?,
+                ))
+            }
+            PropertyRequest::MolecularPolarizability(request) => Ok(
+                PropertyResult::MolecularPolarizability(match request.method {
+                    PolarizabilityMethod::FiniteFieldDipole { field_au } => {
+                        self.compute_finite_field_polarizability(structure, field_au, accuracy)?
+                    }
+                }),
+            ),
+            PropertyRequest::Excitations(request) => match request.method {
+                ExcitationMethod::StdaXtb => crate::stda::compute_spectrum(structure, request),
+                method => Err(Error::UnsupportedProperty(format!(
+                    "electronic excitations via {method:?} need a dedicated excited-state backend"
+                ))),
+            },
+            PropertyRequest::TransitionResponse(request) => {
+                crate::stda::compute_transition_response(structure, request)
             }
         }
     }
@@ -401,6 +420,7 @@ impl XtbCalculator {
         &self,
         structure: &Structure,
         field_au: Real,
+        accuracy: Option<&crate::xtb::singlepoint::AccuracySettings>,
     ) -> Result<MolecularPolarizability> {
         if !field_au.is_finite() || field_au <= 0.0 {
             return Err(Error::InvalidInput(
@@ -415,12 +435,14 @@ impl XtbCalculator {
             ));
         }
 
-        let settings = crate::xtb::singlepoint::AccuracySettings {
-            max_iterations: self.max_iter,
-            mixer_damping: Some(self.mixer_damping),
-            compute_gradient: false,
-            ..crate::xtb::singlepoint::AccuracySettings::default()
-        };
+        let mut settings = accuracy.cloned().unwrap_or_default();
+        if accuracy.is_none() {
+            settings.max_iterations = self.max_iter;
+        }
+        if settings.mixer_damping.is_none() {
+            settings.mixer_damping = Some(self.mixer_damping);
+        }
+        settings.compute_gradient = false;
 
         let mut base_wfn = Wavefunction::new(&self.basis, structure)?;
         let base = crate::xtb::singlepoint::xtb_singlepoint(
@@ -584,27 +606,7 @@ impl Calculator for XtbCalculator {
         structure: &Structure,
         request: PropertyRequest,
     ) -> Result<PropertyResult> {
-        match request {
-            PropertyRequest::AtomicPolarizabilities(AtomicPolarizabilityMethod::D4Reference) => {
-                Ok(PropertyResult::AtomicPolarizabilities(
-                    d4_reference_atomic_polarizabilities(structure, self.method_name())?,
-                ))
-            }
-            PropertyRequest::MolecularPolarizability(request) => {
-                Ok(PropertyResult::MolecularPolarizability(
-                    self.finite_field_molecular_polarizability(structure, request)?,
-                ))
-            }
-            PropertyRequest::Excitations(request) => match request.method {
-                ExcitationMethod::StdaXtb => crate::stda::compute_spectrum(structure, request),
-                method => Err(Error::UnsupportedProperty(format!(
-                    "electronic excitations via {method:?} need a dedicated excited-state backend"
-                ))),
-            },
-            PropertyRequest::TransitionResponse(request) => {
-                crate::stda::compute_transition_response(structure, request)
-            }
-        }
+        self.compute_property_with_accuracy(structure, request, None)
     }
 
     fn method_name(&self) -> &str {
