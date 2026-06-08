@@ -4,7 +4,9 @@
 //! atoms, cell filters, NEB bands, and dimer wrappers share optimizer
 //! implementations. Backend-specific shortcuts live outside this module.
 
-use crate::{Atoms, Calculator, Error, Result};
+use crate::cache::AtomsCacheKey;
+use crate::calculator::calculation_satisfies_properties;
+use crate::{Atoms, Calculation, Calculator, Error, Result};
 use mctc::env::Real;
 use nalgebra::Point3;
 
@@ -67,11 +69,23 @@ impl OptimizerCore {
 pub struct AtomsOptimizable<'a, C: Calculator + ?Sized> {
     atoms: &'a mut Atoms,
     calc: &'a mut C,
+    cached: Option<AtomsOptimizableCache>,
+}
+
+#[derive(Debug, Clone)]
+struct AtomsOptimizableCache {
+    key: AtomsCacheKey,
+    calc_generation: u64,
+    calculation: Calculation,
 }
 
 impl<'a, C: Calculator + ?Sized> AtomsOptimizable<'a, C> {
     pub fn new(atoms: &'a mut Atoms, calc: &'a mut C) -> Self {
-        Self { atoms, calc }
+        Self {
+            atoms,
+            calc,
+            cached: None,
+        }
     }
 
     pub fn atoms(&self) -> &Atoms {
@@ -80,6 +94,27 @@ impl<'a, C: Calculator + ?Sized> AtomsOptimizable<'a, C> {
 
     pub fn atoms_mut(&mut self) -> &mut Atoms {
         self.atoms
+    }
+
+    fn calculate_cached(&mut self, properties: &[&str]) -> Result<Calculation> {
+        let key = AtomsCacheKey::new(self.atoms);
+        let calc_generation = self.calc.cache_generation();
+        if let Some(cached) = self.cached.as_ref() {
+            if cached.key == key
+                && cached.calc_generation == calc_generation
+                && calculation_satisfies_properties(&cached.calculation, properties)
+            {
+                return Ok(cached.calculation.clone());
+            }
+        }
+
+        let calculation = self.calc.calculate(self.atoms, properties)?;
+        self.cached = Some(AtomsOptimizableCache {
+            key,
+            calc_generation,
+            calculation: calculation.clone(),
+        });
+        Ok(calculation)
     }
 }
 
@@ -102,16 +137,21 @@ impl<C: Calculator + ?Sized> Optimizable for AtomsOptimizable<'_, C> {
             .chunks_exact(3)
             .map(|chunk| Point3::new(chunk[0], chunk[1], chunk[2]))
             .collect::<Vec<_>>();
-        self.atoms.set_positions_points_bohr(positions)
+        self.atoms.set_positions_points_bohr(positions)?;
+        self.cached = None;
+        Ok(())
     }
 
     fn get_gradient(&mut self) -> Result<Vec<Real>> {
-        let forces = self.atoms.get_forces(self.calc)?;
+        let forces = self
+            .calculate_cached(&["energy", "forces"])?
+            .forces
+            .ok_or_else(|| Error::MissingProperty("forces".to_string()))?;
         Ok(forces.iter().map(|force| -*force).collect())
     }
 
     fn get_value(&mut self) -> Result<Real> {
-        self.atoms.get_potential_energy(self.calc)
+        Ok(self.calculate_cached(&["energy"])?.energy)
     }
 }
 

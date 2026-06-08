@@ -34,7 +34,6 @@ pub(crate) enum EigenRange {
         il: usize,
         iu: usize,
     },
-    #[cfg(test)]
     Value {
         vl: Real,
         vu: Real,
@@ -160,7 +159,6 @@ pub(crate) fn dstemr(
     let eigen_range = match range.to_ascii_uppercase() {
         'A' => EigenRange::All,
         'I' => EigenRange::Index { il, iu },
-        #[cfg(test)]
         'V' => EigenRange::Value { vl, vu },
         _ => return Err(xerbla("DSTEMR", -2)),
     };
@@ -253,6 +251,21 @@ pub(crate) fn dstemr_with_range(
     if let EigenRange::Index { il, iu } = range {
         return stemr_index_range(
             jobz, d, e, &isplit, il, iu, safmin, eps, tnorm, scale, scratch,
+        );
+    }
+    if let EigenRange::Value { vl, vu } = range {
+        return stemr_value_range(
+            jobz,
+            d,
+            e,
+            &isplit,
+            vl * scale,
+            vu * scale,
+            safmin,
+            eps,
+            tnorm,
+            scale,
+            scratch,
         );
     }
 
@@ -448,7 +461,6 @@ fn validate_range(range: EigenRange, n: usize) -> Result<()> {
             }
             Ok(())
         }
-        #[cfg(test)]
         EigenRange::Value { vl, vu } => {
             if vl >= vu {
                 return Err(Error::InvalidInput(format!(
@@ -465,7 +477,6 @@ fn filter_precomputed_result(result: DstemrResult, range: EigenRange) -> Result<
     match range {
         EigenRange::All => Ok(result),
         EigenRange::Index { il, iu } => filter_index_range(result, il, iu),
-        #[cfg(test)]
         EigenRange::Value { vl, vu } => filter_value_range(result, vl, vu),
     }
 }
@@ -510,7 +521,6 @@ fn filter_index_range(result: DstemrResult, il: usize, iu: usize) -> Result<Dste
     })
 }
 
-#[cfg(test)]
 fn filter_value_range(result: DstemrResult, vl: Real, vu: Real) -> Result<DstemrResult> {
     let selected = result
         .w
@@ -701,6 +711,281 @@ fn stemr_index_range(
         z,
         isuppz,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stemr_value_range(
+    jobz: char,
+    d: &[Real],
+    e: &[Real],
+    isplit: &[usize],
+    vl: Real,
+    vu: Real,
+    safmin: Real,
+    eps: Real,
+    tnorm: Real,
+    scale: Real,
+    scratch: &mut DstemrScratch,
+) -> Result<DstemrResult> {
+    let n = d.len();
+    let wantz = lsame(jobz, 'V');
+    let debug_timing = std::env::var_os("TB_DEBUG_DSTEMR_TIMING").is_some();
+    let range_started = if debug_timing {
+        Some(std::time::Instant::now())
+    } else {
+        None
+    };
+    let rtol = if wantz {
+        (eps.sqrt() * 5.0e-8).max(4.0 * eps)
+    } else {
+        4.0 * eps
+    };
+    dlarre_value_range(d, e, isplit, vl, vu, safmin, eps, tnorm, rtol, scratch)?;
+    let dlarre_ms = range_started
+        .as_ref()
+        .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
+        .unwrap_or(ZERO);
+    let selected_m = scratch.dlarre_entries.len();
+
+    let vector_started = if debug_timing {
+        Some(std::time::Instant::now())
+    } else {
+        None
+    };
+    let mut orthogonalized_columns = 0usize;
+    let mut vector_stats = VectorStats::default();
+    if wantz {
+        ensure_matrix(&mut scratch.global_vectors, n, selected_m);
+        scratch.global_vectors.fill(ZERO);
+        scratch.isuppz.clear();
+        scratch.isuppz.reserve(2 * selected_m);
+        let use_root_rrr = std::env::var_os("TB_DSTEMR_DISABLE_ROOT_RRR").is_none();
+        let mut active_block = None;
+        for output_col in 0..selected_m {
+            let entry = scratch.dlarre_entries[output_col];
+            let cluster_start_col =
+                cluster_start_column(&scratch.range_values, output_col, output_col, tnorm, eps);
+            orthogonalized_columns += output_col.saturating_sub(cluster_start_col);
+            if use_root_rrr && active_block != Some(entry.block_id) {
+                let block_d = &d[entry.block_start..=entry.block_end];
+                let block_e = &e[entry.block_start..entry.block_end];
+                ldlt_representation_into(
+                    block_d,
+                    block_e,
+                    entry.sigma,
+                    entry.pivmin,
+                    &mut scratch.vector_representation,
+                );
+                active_block = Some(entry.block_id);
+            }
+            write_dlarrv_style_vector(
+                d,
+                e,
+                entry,
+                output_col,
+                cluster_start_col,
+                safmin,
+                eps,
+                tnorm,
+                use_root_rrr,
+                &mut scratch.global_vectors,
+                &mut scratch.isuppz,
+                &scratch.vector_representation,
+                &mut scratch.fallback_representation,
+                &mut scratch.vector_work,
+                &mut scratch.dlar1v_work,
+                &mut vector_stats,
+            )?;
+        }
+    } else {
+        scratch.global_vectors = Array2::zeros((n, 0));
+        scratch.isuppz.clear();
+    }
+    let vector_ms = vector_started
+        .as_ref()
+        .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
+        .unwrap_or(ZERO);
+
+    let output_started = if debug_timing {
+        Some(std::time::Instant::now())
+    } else {
+        None
+    };
+    let mut w = vec![ZERO; selected_m];
+    for (col, value) in w.iter_mut().enumerate() {
+        *value = scratch.range_values[col];
+        if scale != ONE {
+            *value /= scale;
+        }
+    }
+
+    let mut z = if wantz {
+        Array2::<Real>::zeros((n, selected_m))
+    } else {
+        Array2::<Real>::zeros((n, 0))
+    };
+    let mut isuppz = if wantz {
+        Vec::with_capacity(2 * selected_m)
+    } else {
+        Vec::new()
+    };
+    if wantz {
+        for col in 0..selected_m {
+            for row in 0..n {
+                z[[row, col]] = scratch.global_vectors[[row, col]];
+            }
+            isuppz.push(scratch.isuppz[2 * col]);
+            isuppz.push(scratch.isuppz[2 * col + 1]);
+        }
+    }
+    if debug_timing {
+        let output_ms = output_started
+            .as_ref()
+            .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
+            .unwrap_or(ZERO);
+        eprintln!(
+            "DBG_DSTEMR_TIMING n={} value_m={} dlarre_ms={:.3} vector_ms={:.3} output_ms={:.3} orth_cols={} root_fp={} block_vec={} inv_calls={} inv_success={}",
+            n,
+            selected_m,
+            dlarre_ms,
+            vector_ms,
+            output_ms,
+            orthogonalized_columns,
+            vector_stats.root_fp_calls,
+            vector_stats.block_vector_calls,
+            vector_stats.inverse_completion_calls,
+            vector_stats.inverse_completion_successes
+        );
+    }
+
+    Ok(DstemrResult {
+        m: selected_m,
+        w,
+        z,
+        isuppz,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dlarre_value_range(
+    d: &[Real],
+    e: &[Real],
+    isplit: &[usize],
+    vl: Real,
+    vu: Real,
+    safmin: Real,
+    eps: Real,
+    tnorm: Real,
+    rtol: Real,
+    scratch: &mut DstemrScratch,
+) -> Result<()> {
+    let n = d.len();
+    scratch.range_values.clear();
+    scratch.dlarre_entries.clear();
+    scratch.dlarre_entries.reserve(n);
+
+    let mut block_start = 0usize;
+    for (block_id, &block_end) in isplit.iter().enumerate() {
+        let block_n = block_end - block_start + 1;
+        match block_n {
+            1 => {
+                let value = d[block_start];
+                if value > vl && value <= vu {
+                    scratch.range_values.push(value);
+                    scratch.dlarre_entries.push(DlarreEntry {
+                        block_id,
+                        block_start,
+                        block_end,
+                        local_index: 1,
+                        value,
+                        werr: ZERO,
+                        wgap: ZERO,
+                        sigma: ZERO,
+                        pivmin: safmin,
+                    });
+                }
+            }
+            2 => {
+                let (rt1, rt2) = dlae2(d[block_start], e[block_start], d[block_start + 1]);
+                let mut values = [(rt1, 1usize), (rt2, 2usize)];
+                values.sort_by(|left, right| left.0.total_cmp(&right.0));
+                for (local_pos, (value, _)) in values.iter().enumerate() {
+                    if *value > vl && *value <= vu {
+                        scratch.range_values.push(*value);
+                        scratch.dlarre_entries.push(DlarreEntry {
+                            block_id,
+                            block_start,
+                            block_end,
+                            local_index: local_pos + 1,
+                            value: *value,
+                            werr: ZERO,
+                            wgap: ZERO,
+                            sigma: ZERO,
+                            pivmin: pivmin_for(&e[block_start..block_end], safmin),
+                        });
+                    }
+                }
+            }
+            _ => {
+                let block_d = &d[block_start..=block_end];
+                let block_e = &e[block_start..block_end];
+                let block_e2 = &scratch.e2[block_start..block_end];
+                let pivmin = pivmin_for_squares(block_e2, safmin);
+                let left_count = sturm_count_less_equal_squares(block_d, block_e2, vl, pivmin);
+                let right_count = sturm_count_less_equal_squares(block_d, block_e2, vu, pivmin);
+                if right_count > left_count {
+                    bisect_index_range_with_tolerance(
+                        block_d,
+                        block_e,
+                        block_e2,
+                        safmin,
+                        left_count + 1,
+                        right_count,
+                        rtol,
+                        &mut scratch.probe_values,
+                        &mut scratch.bisection_selected,
+                        &mut scratch.bisection_stack,
+                    )?;
+                    for local_pos in 0..scratch.probe_values.len() {
+                        let value = scratch.probe_values[local_pos];
+                        scratch.range_values.push(value);
+                        scratch.dlarre_entries.push(DlarreEntry {
+                            block_id,
+                            block_start,
+                            block_end,
+                            local_index: left_count + local_pos + 1,
+                            value,
+                            werr: ZERO,
+                            wgap: ZERO,
+                            sigma: ZERO,
+                            pivmin,
+                        });
+                    }
+                }
+            }
+        }
+        block_start = block_end + 1;
+    }
+
+    scratch
+        .dlarre_entries
+        .sort_by(|left, right| left.value.total_cmp(&right.value));
+    scratch.range_values.clear();
+    scratch
+        .range_values
+        .extend(scratch.dlarre_entries.iter().map(|entry| entry.value));
+
+    assign_dlarre_block_metadata(
+        d,
+        e,
+        &scratch.e2[..n.saturating_sub(1)],
+        isplit,
+        eps,
+        safmin,
+        tnorm,
+        &mut scratch.dlarre_entries,
+    );
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

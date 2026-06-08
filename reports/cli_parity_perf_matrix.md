@@ -5,7 +5,7 @@
 - Repeats per case: 5
 - Cached artifacts: `reports/cli_parity_perf_artifacts`
 - Time tool: `/usr/bin/time -l`
-- Threads: `OMP_NUM_THREADS=1, OPENBLAS_NUM_THREADS=1, MKL_NUM_THREADS=1, VECLIB_MAXIMUM_THREADS=1, NUMEXPR_NUM_THREADS=1, RAYON_NUM_THREADS=1, TB_H0_THREADS=1`
+- Threads: `OMP_NUM_THREADS=1, OPENBLAS_NUM_THREADS=1, MKL_NUM_THREADS=1, VECLIB_MAXIMUM_THREADS=1, NUMEXPR_NUM_THREADS=1, TB_THREADS=1`
 - Scope: production CLI path only, comparing `tb run` directly against `tblite run`
 - Both sides are invoked with `--method gfn2 --guess sad --json <file> --grad <file> -s`, plus shared case-specific charge/spin overrides when required
 

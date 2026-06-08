@@ -58,6 +58,44 @@ pub fn symmetric_partial_eigenpairs_upper(
     Ok((eigenvalues, eigenvectors))
 }
 
+/// Compute upper-symmetric eigenpairs whose eigenvalues are in `(vl, vu]`.
+///
+/// This follows LAPACK's value-range convention and uses the translated DSYEVR
+/// path used by the selected-index routine.
+pub fn symmetric_eigenpairs_upper_in_value_range(
+    matrix: &Array2<Real>,
+    vl: Real,
+    vu: Real,
+) -> Result<(Array1<Real>, Array2<Real>)> {
+    if matrix.nrows() != matrix.ncols() {
+        return Err(Error::InvalidInput(
+            "symmetric_eigenpairs_upper_in_value_range: matrix must be square".to_string(),
+        ));
+    }
+    if vl >= vu {
+        return Err(Error::InvalidInput(format!(
+            "symmetric_eigenpairs_upper_in_value_range: invalid value range VL={vl} VU={vu}"
+        )));
+    }
+
+    let n = matrix.nrows();
+    if n == 0 {
+        return Ok((Array1::zeros(0), Array2::zeros((0, 0))));
+    }
+
+    let mut work = matrix.to_owned();
+    let mut scratch = DsyevrScratch::new();
+    let (_found, eigenvalues, eigenvectors) = dsyevr_with_range_and_scratch(
+        'V',
+        EigenRange::Value { vl, vu },
+        'U',
+        &mut work,
+        &mut scratch,
+    )?;
+
+    Ok((eigenvalues, eigenvectors))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +183,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_value_range_eigenpairs_selects_open_closed_interval() {
+        let a = symmetric_test_matrix();
+
+        let (values, vectors) = symmetric_eigenpairs_upper_in_value_range(&a, 1.0, 3.0).unwrap();
+
+        assert_eq!(values.len(), 2);
+        assert_eq!(vectors.dim(), (4, 2));
+        assert!((values[0] - 1.381966011250105).abs() < 1.0e-10);
+        assert!((values[1] - 2.618033988749895).abs() < 1.0e-10);
     }
 
     #[test]

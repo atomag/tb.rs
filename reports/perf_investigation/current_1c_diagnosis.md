@@ -2,7 +2,7 @@
 
 - Generated: `2026-05-21 15:11:18 JST`
 - Git: `6e8192b` on `main` plus dirty `patch.tmp` merge.
-- Thread env: `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `VECLIB_MAXIMUM_THREADS=1`, `NUMEXPR_NUM_THREADS=1`, `RAYON_NUM_THREADS=1`, `TB_H0_THREADS=1`.
+- Thread env: `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `VECLIB_MAXIMUM_THREADS=1`, `NUMEXPR_NUM_THREADS=1`, `TB_THREADS=1`.
 - Main cache: `reports/cli_parity_perf_artifacts/`; diagnostics: `reports/perf_investigation/current_1c/`.
 - Patch note: includes the weighted H0 derivative kernel in `crates/tblite/src/integral/multipole_grad.rs` and direct s/p/d H0 forward shell-pair path in `crates/tblite/src/xtb/h0.rs`.
 

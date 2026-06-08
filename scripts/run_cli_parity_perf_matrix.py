@@ -33,8 +33,7 @@ ONE_CORE_ENV = {
     "MKL_NUM_THREADS": "1",
     "VECLIB_MAXIMUM_THREADS": "1",
     "NUMEXPR_NUM_THREADS": "1",
-    "RAYON_NUM_THREADS": "1",
-    "TB_H0_THREADS": "1",
+    "TB_THREADS": "1",
 }
 
 

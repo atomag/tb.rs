@@ -4,7 +4,7 @@
 //! This mirrors the auxiliary blocked reduction used by `DSYTRD`.
 
 use crate::{Error, Real, Result};
-use ndarray::{linalg::general_mat_vec_mul, s, Array2, ArrayView1, ArrayViewMut1};
+use ndarray::{s, Array2, ArrayView1};
 
 use super::support::{lsame, xerbla};
 use super::vector_view::{ddot_view, dlarfg_view};
@@ -352,23 +352,54 @@ fn dgemv_submatrix(
                 "DLATRD: submatrix DGEMV vector length mismatch".to_string(),
             ));
         }
-        let a_view = a.slice(s![row_start..row_start + m, col_start..col_start + n]);
-        let mut y_view = ArrayViewMut1::from(&mut y[..m]);
-        general_mat_vec_mul(alpha, &a_view, &x, beta, &mut y_view);
+        scale_y(&mut y[..m], beta);
+        if alpha != ZERO {
+            let cols = a.ncols();
+            let data = a
+                .as_slice_memory_order()
+                .expect("DLATRD: matrix storage must be contiguous");
+            for row in 0..m {
+                let base = (row_start + row) * cols + col_start;
+                let mut sum = ZERO;
+                for col in 0..n {
+                    sum += data[base + col] * x[col];
+                }
+                y[row] += alpha * sum;
+            }
+        }
     } else {
         if x.len() < m || y.len() < n {
             return Err(Error::InvalidInput(
                 "DLATRD: submatrix DGEMV vector length mismatch".to_string(),
             ));
         }
-        let a_view = a
-            .slice(s![row_start..row_start + m, col_start..col_start + n])
-            .reversed_axes();
-        let mut y_view = ArrayViewMut1::from(&mut y[..n]);
-        general_mat_vec_mul(alpha, &a_view, &x, beta, &mut y_view);
+        scale_y(&mut y[..n], beta);
+        if alpha != ZERO {
+            let cols = a.ncols();
+            let data = a
+                .as_slice_memory_order()
+                .expect("DLATRD: matrix storage must be contiguous");
+            for col in 0..n {
+                let mut sum = ZERO;
+                for row in 0..m {
+                    sum += data[(row_start + row) * cols + col_start + col] * x[row];
+                }
+                y[col] += alpha * sum;
+            }
+        }
     }
 
     Ok(())
+}
+
+fn scale_y(y: &mut [Real], beta: Real) {
+    if beta == ZERO {
+        y.fill(ZERO);
+    } else if beta != ONE {
+        for value in y {
+            *value *= beta;
+        }
+    }
 }
 
 fn dsymv_upper_submatrix_view(
@@ -397,15 +428,19 @@ fn dsymv_upper_submatrix_view(
         return Ok(());
     }
 
+    let cols = a.ncols();
+    let data = a
+        .as_slice_memory_order()
+        .expect("DLATRD: matrix storage must be contiguous");
     for j in 0..n {
         let temp1 = alpha * x[j];
         let mut temp2 = ZERO;
         for i in 0..j {
-            let aij = a[[offset + i, offset + j]];
+            let aij = data[(offset + i) * cols + offset + j];
             y[i] += temp1 * aij;
             temp2 += aij * x[i];
         }
-        y[j] += temp1 * a[[offset + j, offset + j]] + alpha * temp2;
+        y[j] += temp1 * data[(offset + j) * cols + offset + j] + alpha * temp2;
     }
 
     Ok(())
@@ -437,12 +472,16 @@ fn dsymv_lower_submatrix_view(
         return Ok(());
     }
 
+    let cols = a.ncols();
+    let data = a
+        .as_slice_memory_order()
+        .expect("DLATRD: matrix storage must be contiguous");
     for j in 0..n {
         let temp1 = alpha * x[j];
         let mut temp2 = ZERO;
-        y[j] += temp1 * a[[offset + j, offset + j]];
+        y[j] += temp1 * data[(offset + j) * cols + offset + j];
         for i in (j + 1)..n {
-            let aij = a[[offset + i, offset + j]];
+            let aij = data[(offset + i) * cols + offset + j];
             y[i] += temp1 * aij;
             temp2 += aij * x[i];
         }

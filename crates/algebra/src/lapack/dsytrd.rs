@@ -15,7 +15,6 @@ const ZERO: Real = 0.0;
 pub(crate) struct DsytrdScratch {
     work: Array2<Real>,
     sub_a: Array2<Real>,
-    update: Vec<Real>,
     dlatrd: DlatrdScratch,
 }
 
@@ -24,7 +23,6 @@ impl DsytrdScratch {
         Self {
             work: Array2::zeros((0, 0)),
             sub_a: Array2::zeros((0, 0)),
-            update: Vec::new(),
             dlatrd: DlatrdScratch::new(),
         }
     }
@@ -135,19 +133,7 @@ pub(crate) fn dsytrd_with_scratch(
 
                 let update_n = i;
                 if update_n > 0 {
-                    syr2k_update_from_panel(
-                        a,
-                        &scratch.work,
-                        'U',
-                        0,
-                        0,
-                        i,
-                        0,
-                        0,
-                        update_n,
-                        nb,
-                        &mut scratch.update,
-                    )?;
+                    syr2k_update_from_panel(a, &scratch.work, 'U', 0, 0, i, 0, 0, update_n, nb)?;
                 }
 
                 for j in i..(i + nb) {
@@ -199,7 +185,6 @@ pub(crate) fn dsytrd_with_scratch(
                     0,
                     update_n,
                     nb,
-                    &mut scratch.update,
                 )?;
             }
 
@@ -261,7 +246,6 @@ fn syr2k_update_from_panel(
     w_col_offset: usize,
     n: usize,
     k: usize,
-    update: &mut Vec<Real>,
 ) -> Result<()> {
     if a.nrows() < c_offset + n
         || a.ncols() < c_offset + n
@@ -275,40 +259,75 @@ fn syr2k_update_from_panel(
         ));
     }
 
-    update.resize(n, ZERO);
+    let a_cols = a.ncols();
+    let work_cols = work.ncols();
+    let a_data = a
+        .as_slice_memory_order_mut()
+        .expect("DSYTRD: matrix storage must be contiguous");
+    let work_data = work
+        .as_slice_memory_order()
+        .expect("DSYTRD: work storage must be contiguous");
+
     if lsame(uplo, 'U') {
         for row in 0..n {
-            update[row..n].fill(ZERO);
-            for l in 0..k {
-                let a_row_l = a[[v_row_offset + row, v_col_offset + l]];
-                let w_row_l = work[[w_row_offset + row, w_col_offset + l]];
-                for col in row..n {
-                    update[col] += a_row_l * work[[w_row_offset + col, w_col_offset + l]]
-                        + w_row_l * a[[v_row_offset + col, v_col_offset + l]];
-                }
-            }
+            let v_row_base = (v_row_offset + row) * a_cols + v_col_offset;
+            let w_row_base = (w_row_offset + row) * work_cols + w_col_offset;
+            let c_row_base = (c_offset + row) * a_cols + c_offset;
             for col in row..n {
-                a[[c_offset + row, c_offset + col]] -= update[col];
+                let v_col_base = (v_row_offset + col) * a_cols + v_col_offset;
+                let w_col_base = (w_row_offset + col) * work_cols + w_col_offset;
+                let update = panel_dot_pair(
+                    &a_data[v_row_base..v_row_base + k],
+                    &work_data[w_row_base..w_row_base + k],
+                    &a_data[v_col_base..v_col_base + k],
+                    &work_data[w_col_base..w_col_base + k],
+                );
+                a_data[c_row_base + col] -= update;
             }
         }
     } else {
         for row in 0..n {
-            update[..=row].fill(ZERO);
-            for l in 0..k {
-                let a_row_l = a[[v_row_offset + row, v_col_offset + l]];
-                let w_row_l = work[[w_row_offset + row, w_col_offset + l]];
-                for col in 0..=row {
-                    update[col] += a_row_l * work[[w_row_offset + col, w_col_offset + l]]
-                        + w_row_l * a[[v_row_offset + col, v_col_offset + l]];
-                }
-            }
+            let v_row_base = (v_row_offset + row) * a_cols + v_col_offset;
+            let w_row_base = (w_row_offset + row) * work_cols + w_col_offset;
+            let c_row_base = (c_offset + row) * a_cols + c_offset;
             for col in 0..=row {
-                a[[c_offset + row, c_offset + col]] -= update[col];
+                let v_col_base = (v_row_offset + col) * a_cols + v_col_offset;
+                let w_col_base = (w_row_offset + col) * work_cols + w_col_offset;
+                let update = panel_dot_pair(
+                    &a_data[v_row_base..v_row_base + k],
+                    &work_data[w_row_base..w_row_base + k],
+                    &a_data[v_col_base..v_col_base + k],
+                    &work_data[w_col_base..w_col_base + k],
+                );
+                a_data[c_row_base + col] -= update;
             }
         }
     }
 
     Ok(())
+}
+
+#[inline(always)]
+fn panel_dot_pair(v_row: &[Real], w_row: &[Real], v_col: &[Real], w_col: &[Real]) -> Real {
+    debug_assert_eq!(v_row.len(), w_row.len());
+    debug_assert_eq!(v_row.len(), v_col.len());
+    debug_assert_eq!(v_row.len(), w_col.len());
+
+    let mut sum = ZERO;
+    let mut idx = 0usize;
+    let len = v_row.len();
+    while idx + 4 <= len {
+        sum += v_row[idx] * w_col[idx] + w_row[idx] * v_col[idx];
+        sum += v_row[idx + 1] * w_col[idx + 1] + w_row[idx + 1] * v_col[idx + 1];
+        sum += v_row[idx + 2] * w_col[idx + 2] + w_row[idx + 2] * v_col[idx + 2];
+        sum += v_row[idx + 3] * w_col[idx + 3] + w_row[idx + 3] * v_col[idx + 3];
+        idx += 4;
+    }
+    while idx < len {
+        sum += v_row[idx] * w_col[idx] + w_row[idx] * v_col[idx];
+        idx += 1;
+    }
+    sum
 }
 
 fn copy_square_submatrix_into(

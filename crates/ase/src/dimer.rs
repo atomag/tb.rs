@@ -1,3 +1,4 @@
+use crate::cache::AtomsCacheKey;
 use crate::optimize::{Optimizable, OptimizerCore};
 use crate::{Atoms, Calculator, Error, Result};
 use mctc::env::Real;
@@ -15,11 +16,30 @@ pub struct DimerControl {
     cg_translation: bool,
     use_central_forces: bool,
     dimer_separation: Real,
+    initial_eigenmode_method: String,
     extrapolate_forces: bool,
+    displacement_method: String,
+    gauss_std: Real,
+    mask: Option<Vec<bool>>,
+    displacement_center: Option<DimerDisplacementCenter>,
+    displacement_radius: Option<Real>,
+    number_of_displacement_atoms: Option<usize>,
+    random_seed: u64,
     order: usize,
     forcecalls: usize,
     rotcount: usize,
     optcount: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DimerDisplacementCenter {
+    Atom(usize),
+    Position(Vector3<Real>),
+}
+
+#[derive(Debug, Clone)]
+struct DimerRng {
+    state: u64,
 }
 
 impl Default for DimerControl {
@@ -40,7 +60,15 @@ impl DimerControl {
             cg_translation: true,
             use_central_forces: true,
             dimer_separation: 0.0001,
+            initial_eigenmode_method: "gauss".to_string(),
             extrapolate_forces: false,
+            displacement_method: "gauss".to_string(),
+            gauss_std: 0.1,
+            mask: None,
+            displacement_center: None,
+            displacement_radius: None,
+            number_of_displacement_atoms: None,
+            random_seed: 1,
             order: 1,
             forcecalls: 0,
             rotcount: 0,
@@ -93,8 +121,53 @@ impl DimerControl {
         self
     }
 
+    pub fn with_initial_eigenmode_method(mut self, value: impl Into<String>) -> Self {
+        self.initial_eigenmode_method = value.into();
+        self
+    }
+
     pub fn with_extrapolate_forces(mut self, value: bool) -> Self {
         self.extrapolate_forces = value;
+        self
+    }
+
+    pub fn with_displacement_method(mut self, value: impl Into<String>) -> Self {
+        self.displacement_method = value.into();
+        self
+    }
+
+    pub fn with_gauss_std(mut self, value: Real) -> Self {
+        self.gauss_std = value;
+        self
+    }
+
+    pub fn with_mask(mut self, value: Vec<bool>) -> Self {
+        self.mask = Some(value);
+        self
+    }
+
+    pub fn with_displacement_center_atom(mut self, value: usize) -> Self {
+        self.displacement_center = Some(DimerDisplacementCenter::Atom(value));
+        self
+    }
+
+    pub fn with_displacement_center_position(mut self, value: Vector3<Real>) -> Self {
+        self.displacement_center = Some(DimerDisplacementCenter::Position(value));
+        self
+    }
+
+    pub fn with_displacement_radius(mut self, value: Real) -> Self {
+        self.displacement_radius = Some(value);
+        self
+    }
+
+    pub fn with_number_of_displacement_atoms(mut self, value: usize) -> Self {
+        self.number_of_displacement_atoms = Some(value);
+        self
+    }
+
+    pub fn with_random_seed(mut self, value: u64) -> Self {
+        self.random_seed = value;
         self
     }
 
@@ -116,6 +189,38 @@ impl DimerControl {
     }
 }
 
+impl DimerRng {
+    fn new(seed: u64) -> Self {
+        Self {
+            state: if seed == 0 {
+                0x9e37_79b9_7f4a_7c15
+            } else {
+                seed
+            },
+        }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.state = x;
+        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn uniform(&mut self) -> Real {
+        const SCALE: Real = 1.0 / ((1u64 << 53) as Real);
+        (((self.next_u64() >> 11) as Real) * SCALE).clamp(Real::MIN_POSITIVE, 1.0 - Real::EPSILON)
+    }
+
+    fn standard_normal(&mut self) -> Real {
+        let u1 = self.uniform();
+        let u2 = self.uniform();
+        (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct MinModeAtoms {
     atoms: Atoms,
@@ -125,13 +230,24 @@ pub struct MinModeAtoms {
     curvatures: Vec<Real>,
     minmode_init: bool,
     forces0: Option<Array2<Real>>,
+    virtual_forces_cache: Option<DimerForcesCache>,
     energy0: Real,
     rotation_required: bool,
+    rng: DimerRng,
+}
+
+#[derive(Debug, Clone)]
+struct DimerForcesCache {
+    key: AtomsCacheKey,
+    calc_addr: usize,
+    calc_generation: u64,
+    forces: Array2<Real>,
 }
 
 impl MinModeAtoms {
     pub fn new(atoms: Atoms, control: DimerControl) -> Self {
         let order = control.order.max(1);
+        let random_seed = control.random_seed;
         Self {
             atoms0: atoms.clone(),
             atoms,
@@ -140,13 +256,22 @@ impl MinModeAtoms {
             curvatures: vec![100.0; order],
             minmode_init: true,
             forces0: None,
+            virtual_forces_cache: None,
             energy0: Real::NAN,
             rotation_required: true,
+            rng: DimerRng::new(random_seed),
         }
     }
 
     pub fn with_eigenmode(mut self, eigenmode: Vec<Vector3<Real>>) -> Self {
         self.eigenmodes = vec![normalize_mode(eigenmode)];
+        self.minmode_init = false;
+        self
+    }
+
+    pub fn with_eigenmodes(mut self, eigenmodes: Vec<Vec<Vector3<Real>>>) -> Self {
+        self.eigenmodes = eigenmodes;
+        self.normalize_eigenmodes();
         self.minmode_init = false;
         self
     }
@@ -187,6 +312,10 @@ impl MinModeAtoms {
         &self.eigenmodes[0]
     }
 
+    pub fn eigenmode_order(&self, order: usize) -> &[Vector3<Real>] {
+        &self.eigenmodes[order.saturating_sub(1)]
+    }
+
     pub fn set_eigenmode(&mut self, eigenmode: Vec<Vector3<Real>>, order: usize) {
         let index = order.saturating_sub(1);
         if self.eigenmodes.len() <= index {
@@ -202,6 +331,88 @@ impl MinModeAtoms {
             self.curvatures.resize(index + 1, 100.0);
         }
         self.curvatures[index] = curvature;
+    }
+
+    pub fn displace_vector(&mut self, displacement_vector: &[Vector3<Real>]) -> Result<()> {
+        self.displace(Some(displacement_vector))
+    }
+
+    pub fn displace_gaussian(&mut self) -> Result<()> {
+        self.displace(None)
+    }
+
+    fn displace(&mut self, displacement_vector: Option<&[Vector3<Real>]>) -> Result<()> {
+        let method = self.control.displacement_method.to_lowercase();
+        if displacement_vector.is_some() && method != "vector" {
+            return Err(Error::InvalidInput(
+                "displacement_vector was supplied but displacement_method is not 'vector'"
+                    .to_string(),
+            ));
+        }
+        if displacement_vector.is_none() && method == "vector" {
+            return Err(Error::InvalidInput(
+                "a displacement vector must be supplied when displacement_method is 'vector'"
+                    .to_string(),
+            ));
+        }
+        if self.control.displacement_center.is_some()
+            && self.control.displacement_radius.is_none()
+            && self.control.number_of_displacement_atoms.is_none()
+        {
+            return Err(Error::InvalidInput(
+                "displacement_center requires displacement_radius or number_of_displacement_atoms"
+                    .to_string(),
+            ));
+        }
+
+        let mask = self.displacement_mask()?;
+        let displacement = if let Some(values) = displacement_vector {
+            if values.len() != self.atoms.len() {
+                return Err(Error::InvalidInput(format!(
+                    "Dimer displacement vector row mismatch: got {}, expected {}",
+                    values.len(),
+                    self.atoms.len()
+                )));
+            }
+            values.to_vec()
+        } else if method == "gauss" {
+            let std = self.control.gauss_std;
+            if std <= 0.0 {
+                return Err(Error::InvalidInput(
+                    "Dimer Gaussian displacement std must be positive".to_string(),
+                ));
+            }
+            (0..self.atoms.len())
+                .map(|_| {
+                    Vector3::new(
+                        self.rng.standard_normal() * std,
+                        self.rng.standard_normal() * std,
+                        self.rng.standard_normal() * std,
+                    )
+                })
+                .collect::<Vec<_>>()
+        } else {
+            return Err(Error::InvalidInput(format!(
+                "invalid dimer displacement method '{}'",
+                self.control.displacement_method
+            )));
+        };
+
+        let new_positions = self
+            .get_positions()
+            .iter()
+            .zip(displacement.iter())
+            .zip(mask.iter())
+            .map(|((position, displacement), active)| {
+                if *active {
+                    position + displacement
+                } else {
+                    *position
+                }
+            })
+            .collect::<Vec<_>>();
+        self.set_positions(&new_positions)?;
+        Ok(())
     }
 
     pub fn get_positions(&self) -> Vec<Vector3<Real>> {
@@ -235,10 +446,89 @@ impl MinModeAtoms {
         self.atoms.set_positions_points_bohr(points)?;
         if invalidate {
             self.forces0 = None;
+            self.virtual_forces_cache = None;
             self.energy0 = Real::NAN;
             self.rotation_required = true;
         }
         Ok(())
+    }
+
+    fn displacement_mask(&self) -> Result<Vec<bool>> {
+        let natoms = self.atoms.len();
+        let mut mask = self
+            .control
+            .mask
+            .clone()
+            .unwrap_or_else(|| vec![true; natoms]);
+        if mask.len() != natoms {
+            return Err(Error::InvalidInput(format!(
+                "Dimer displacement mask length mismatch: got {}, expected {natoms}",
+                mask.len()
+            )));
+        }
+
+        if let Some(center) = &self.control.displacement_center {
+            let distances = self.displacement_center_distances(center)?;
+            let radius_mask = if let Some(radius) = self.control.displacement_radius {
+                distances
+                    .iter()
+                    .map(|(_, distance)| *distance < radius)
+                    .collect::<Vec<_>>()
+            } else {
+                vec![true; natoms]
+            };
+            let number_mask = if let Some(number) = self.control.number_of_displacement_atoms {
+                let mut sorted = distances.clone();
+                sorted.sort_by(|(_, left), (_, right)| {
+                    left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let selected = sorted
+                    .into_iter()
+                    .take(number)
+                    .map(|(index, _)| index)
+                    .collect::<Vec<_>>();
+                (0..natoms)
+                    .map(|index| selected.contains(&index))
+                    .collect::<Vec<_>>()
+            } else {
+                vec![true; natoms]
+            };
+            for index in 0..natoms {
+                mask[index] = mask[index] && radius_mask[index] && number_mask[index];
+            }
+        }
+        Ok(mask)
+    }
+
+    fn displacement_center_distances(
+        &self,
+        center: &DimerDisplacementCenter,
+    ) -> Result<Vec<(usize, Real)>> {
+        match center {
+            DimerDisplacementCenter::Atom(index) => {
+                if *index >= self.atoms.len() {
+                    return Err(Error::InvalidInput(format!(
+                        "Dimer displacement center atom {index} out of bounds for {} atoms",
+                        self.atoms.len()
+                    )));
+                }
+                let center_position = self.atoms.positions()[*index];
+                Ok(self
+                    .atoms
+                    .positions()
+                    .iter()
+                    .enumerate()
+                    .map(|(iat, position)| (iat, (position - center_position).norm()))
+                    .collect())
+            }
+            DimerDisplacementCenter::Position(center_position) => Ok(self
+                .atoms
+                .positions()
+                .iter()
+                .enumerate()
+                .map(|(iat, position)| (iat, (position.coords - center_position).norm()))
+                .collect()),
+        }
     }
 
     pub fn get_projected_forces<C: Calculator>(&mut self, calc: &mut C) -> Result<Array2<Real>> {
@@ -270,8 +560,27 @@ impl MinModeAtoms {
         if let Some(positions) = positions {
             let old_positions = self.get_positions();
             self.set_positions_internal(positions, false)?;
+            let key = AtomsCacheKey::new(&self.atoms);
+            let calc_addr = calc as *const C as usize;
+            let calc_generation = calc.cache_generation();
+            if let Some(cache) = &self.virtual_forces_cache {
+                if cache.key == key
+                    && cache.calc_addr == calc_addr
+                    && cache.calc_generation == calc_generation
+                {
+                    let forces = cache.forces.clone();
+                    self.set_positions_internal(&old_positions, false)?;
+                    return Ok(forces);
+                }
+            }
             let forces = self.atoms.get_forces(calc)?;
             self.control.forcecalls += 1;
+            self.virtual_forces_cache = Some(DimerForcesCache {
+                key,
+                calc_addr,
+                calc_generation,
+                forces: forces.clone(),
+            });
             self.set_positions_internal(&old_positions, false)?;
             Ok(forces)
         } else {
@@ -309,11 +618,7 @@ impl MinModeAtoms {
 
     fn initialize_eigenmodes(&mut self) -> Result<()> {
         if !self.eigenmodes.is_empty() {
-            self.eigenmodes = self
-                .eigenmodes
-                .drain(..)
-                .map(normalize_mode)
-                .collect::<Vec<_>>();
+            self.normalize_eigenmodes();
             self.minmode_init = false;
             return Ok(());
         }
@@ -324,14 +629,67 @@ impl MinModeAtoms {
             .zip(self.atoms0.positions().iter())
             .map(|(position, original)| position - original)
             .collect::<Vec<_>>();
-        if mode_norm(&displacement) > 0.0 {
+        let method = self.control.initial_eigenmode_method.to_lowercase();
+        if method == "displacement" && mode_norm(&displacement) > 0.0 {
             self.eigenmodes = vec![normalize_mode(displacement)];
             self.minmode_init = false;
             return Ok(());
         }
+        if method == "gauss" {
+            let positions = self.get_positions();
+            self.displace_gaussian()?;
+            let new_positions = self.get_positions();
+            let eigenmode = normalize_mode(sub_modes(&new_positions, &positions));
+            self.set_positions_internal(&positions, false)?;
+            self.eigenmodes = vec![eigenmode];
+            while self.eigenmodes.len() < self.control.order.max(1) {
+                self.displace_gaussian()?;
+                let new_positions = self.get_positions();
+                let eigenmode = normalize_mode(sub_modes(&new_positions, &positions));
+                self.set_positions_internal(&positions, false)?;
+                self.eigenmodes.push(eigenmode);
+            }
+            self.normalize_eigenmodes();
+            self.minmode_init = false;
+            return Ok(());
+        }
         Err(Error::InvalidInput(
-            "Dimer initial eigenmode requires a supplied eigenmode or displacement".to_string(),
+            "Dimer initial eigenmode requires a supplied eigenmode, Gaussian displacement, or displacement from the original positions".to_string(),
         ))
+    }
+
+    fn normalize_eigenmodes(&mut self) {
+        let order = self.control.order.max(1).min(self.eigenmodes.len());
+        for index in 0..order {
+            self.eigenmodes[index] = normalize_mode(self.eigenmodes[index].clone());
+        }
+        self.eigenmodes.truncate(order);
+    }
+
+    pub fn find_eigenmodes<C: Calculator>(&mut self, calc: &mut C) -> Result<()> {
+        if self.eigenmodes.is_empty() {
+            self.initialize_eigenmodes()?;
+        }
+        let order = self.control.order.max(1).min(self.eigenmodes.len());
+        for index in 0..order {
+            if index > 0 {
+                let mut mode = self.eigenmodes[index].clone();
+                for basis_index in 0..index {
+                    mode = perpendicular_mode(&mode, &self.eigenmodes[basis_index]);
+                }
+                self.eigenmodes[index] = normalize_mode(mode);
+            }
+            let basis = self.eigenmodes[..index].to_vec();
+            DimerEigenmodeSearch::new().converge_order_to_eigenmode(
+                self,
+                calc,
+                index + 1,
+                basis,
+            )?;
+        }
+        self.rotation_required = false;
+        self.control.optcount += 1;
+        Ok(())
     }
 }
 
@@ -353,10 +711,22 @@ impl DimerEigenmodeSearch {
         dimeratoms: &mut MinModeAtoms,
         calc: &mut C,
     ) -> Result<()> {
+        self.converge_order_to_eigenmode(dimeratoms, calc, 1, Vec::new())?;
+        dimeratoms.control.optcount += 1;
+        Ok(())
+    }
+
+    pub fn converge_order_to_eigenmode<C: Calculator>(
+        &mut self,
+        dimeratoms: &mut MinModeAtoms,
+        calc: &mut C,
+        order: usize,
+        basis: Vec<Vec<Vector3<Real>>>,
+    ) -> Result<()> {
         if dimeratoms.eigenmodes.is_empty() {
             dimeratoms.initialize_eigenmodes()?;
         }
-        let mut search = DimerSearchState::new(dimeratoms, calc)?;
+        let mut search = DimerSearchState::new(dimeratoms, calc, order, basis)?;
         let f_rot_min = search.dimeratoms.control.f_rot_min;
         let f_rot_max = search.dimeratoms.control.f_rot_max;
         let trial_angle = search.dimeratoms.control.trial_angle;
@@ -428,6 +798,8 @@ impl DimerEigenmodeSearch {
 struct DimerSearchState<'a, C: Calculator> {
     dimeratoms: &'a mut MinModeAtoms,
     calc: &'a mut C,
+    order: usize,
+    basis: Vec<Vec<Vector3<Real>>>,
     eigenmode: Vec<Vector3<Real>>,
     pos0: Vec<Vector3<Real>>,
     pos1: Vec<Vector3<Real>>,
@@ -440,14 +812,28 @@ struct DimerSearchState<'a, C: Calculator> {
 }
 
 impl<'a, C: Calculator> DimerSearchState<'a, C> {
-    fn new(dimeratoms: &'a mut MinModeAtoms, calc: &'a mut C) -> Result<Self> {
+    fn new(
+        dimeratoms: &'a mut MinModeAtoms,
+        calc: &'a mut C,
+        order: usize,
+        basis: Vec<Vec<Vector3<Real>>>,
+    ) -> Result<Self> {
         let pos0 = dimeratoms.get_positions();
         let forces0_array = dimeratoms.real_forces_at(calc, None)?;
         let forces0 = array_to_vectors(&forces0_array);
-        let eigenmode = dimeratoms.eigenmode().to_vec();
+        let index = order.saturating_sub(1);
+        if index >= dimeratoms.eigenmodes.len() {
+            return Err(Error::InvalidInput(format!(
+                "Dimer eigenmode order {order} out of bounds for {} modes",
+                dimeratoms.eigenmodes.len()
+            )));
+        }
+        let eigenmode = dimeratoms.eigenmodes[index].clone();
         let mut state = Self {
             dimeratoms,
             calc,
+            order,
+            basis,
             eigenmode,
             pos0,
             pos1: Vec::new(),
@@ -502,13 +888,21 @@ impl<'a, C: Calculator> DimerSearchState<'a, C> {
     }
 
     fn rotational_force(&self) -> Vec<Vector3<Real>> {
-        scale_mode(
+        let mut force = scale_mode(
             &perpendicular_mode(&sub_modes(&self.forces1, &self.forces2), &self.eigenmode),
             1.0 / (2.0 * self.dimeratoms.control.dimer_separation),
-        )
+        );
+        for base in &self.basis {
+            force = perpendicular_mode(&force, base);
+        }
+        force
     }
 
     fn update_eigenmode(&mut self, eigenmode: Vec<Vector3<Real>>) {
+        let mut eigenmode = eigenmode;
+        for base in &self.basis {
+            eigenmode = perpendicular_mode(&eigenmode, base);
+        }
         self.eigenmode = normalize_mode(eigenmode);
         self.update_virtual_positions();
         self.dimeratoms.control.rotcount += 1;
@@ -516,10 +910,9 @@ impl<'a, C: Calculator> DimerSearchState<'a, C> {
 
     fn finish(self) -> Result<()> {
         self.dimeratoms.set_positions_internal(&self.pos0, false)?;
-        self.dimeratoms.set_eigenmode(self.eigenmode, 1);
-        self.dimeratoms.set_curvature(self.curvature, 1);
+        self.dimeratoms.set_eigenmode(self.eigenmode, self.order);
+        self.dimeratoms.set_curvature(self.curvature, self.order);
         self.dimeratoms.rotation_required = false;
-        self.dimeratoms.control.optcount += 1;
         Ok(())
     }
 }
@@ -529,6 +922,17 @@ pub struct MinModeTranslate {
     cg_init: bool,
     direction_old: Option<Vec<Vector3<Real>>>,
     cg_direction: Option<Vec<Vector3<Real>>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MinModeTranslateResult {
+    pub converged: bool,
+    pub steps: usize,
+    pub final_fmax: Real,
+    pub curvature: Real,
+    pub forcecalls: usize,
+    pub rotcount: usize,
+    pub optcount: usize,
 }
 
 impl Default for MinModeTranslate {
@@ -546,13 +950,61 @@ impl MinModeTranslate {
         }
     }
 
+    pub fn run<C: Calculator>(
+        &mut self,
+        dimeratoms: &mut MinModeAtoms,
+        calc: &mut C,
+        fmax: Real,
+        steps: usize,
+    ) -> Result<MinModeTranslateResult> {
+        if fmax <= 0.0 {
+            return Err(Error::InvalidInput(
+                "MinModeTranslate fmax must be positive".to_string(),
+            ));
+        }
+
+        let mut accepted_steps = 0;
+        loop {
+            if dimeratoms.rotation_required {
+                dimeratoms.find_eigenmodes(calc)?;
+            }
+            let forces = dimeratoms.get_projected_forces(calc)?;
+            let final_fmax = max_force_norm(&forces);
+            let curvature = dimeratoms.curvature();
+            if final_fmax < fmax && curvature < 0.0 {
+                return Ok(MinModeTranslateResult {
+                    converged: true,
+                    steps: accepted_steps,
+                    final_fmax,
+                    curvature,
+                    forcecalls: dimeratoms.control.forcecalls(),
+                    rotcount: dimeratoms.control.rotcount(),
+                    optcount: dimeratoms.control.optcount(),
+                });
+            }
+            if accepted_steps >= steps {
+                return Ok(MinModeTranslateResult {
+                    converged: false,
+                    steps: accepted_steps,
+                    final_fmax,
+                    curvature,
+                    forcecalls: dimeratoms.control.forcecalls(),
+                    rotcount: dimeratoms.control.rotcount(),
+                    optcount: dimeratoms.control.optcount(),
+                });
+            }
+            self.step(dimeratoms, calc)?;
+            accepted_steps += 1;
+        }
+    }
+
     pub fn step<C: Calculator>(
         &mut self,
         dimeratoms: &mut MinModeAtoms,
         calc: &mut C,
     ) -> Result<()> {
         if dimeratoms.rotation_required {
-            DimerEigenmodeSearch::new().converge_to_eigenmode(dimeratoms, calc)?;
+            dimeratoms.find_eigenmodes(calc)?;
         }
         let f = array_to_vectors(&dimeratoms.get_projected_forces(calc)?);
         let r = dimeratoms.get_positions();
@@ -618,6 +1070,17 @@ impl MinModeTranslate {
     }
 }
 
+fn max_force_norm(forces: &Array2<Real>) -> Real {
+    (0..forces.nrows())
+        .map(|row| {
+            let fx = forces[[row, 0]];
+            let fy = forces[[row, 1]];
+            let fz = forces[[row, 2]];
+            (fx * fx + fy * fy + fz * fz).sqrt()
+        })
+        .fold(0.0, Real::max)
+}
+
 impl MinModeAtoms {
     fn get_projected_forces_at<C: Calculator>(
         &mut self,
@@ -672,7 +1135,7 @@ impl<C: Calculator> Optimizable for DimerOptimizable<'_, C> {
 
     fn get_gradient(&mut self) -> Result<Vec<Real>> {
         if self.dimeratoms.rotation_required {
-            DimerEigenmodeSearch::new().converge_to_eigenmode(self.dimeratoms, self.calc)?;
+            self.dimeratoms.find_eigenmodes(self.calc)?;
         }
         let forces = self.dimeratoms.get_projected_forces(self.calc)?;
         Ok(forces.iter().map(|force| -*force).collect())

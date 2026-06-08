@@ -103,7 +103,6 @@ pub(crate) fn dsyevr_with_range_and_scratch(
         let selected = match range {
             EigenRange::All => true,
             EigenRange::Index { il, iu } => il == 1 && iu == 1,
-            #[cfg(test)]
             EigenRange::Value { vl, vu } => a[[0, 0]] > vl && a[[0, 0]] <= vu,
         };
         if !selected {
@@ -155,10 +154,18 @@ pub(crate) fn dsyevr_with_range_and_scratch(
         &mut scratch.dsytrd,
     )?;
 
+    let stemr_range = match range {
+        EigenRange::Value { vl, vu } if iscale => EigenRange::Value {
+            vl: vl * sigma,
+            vu: vu * sigma,
+        },
+        _ => range,
+    };
+
     let tryrac = true;
     let mut stemr = dstemr_with_range(
         jobz,
-        range,
+        stemr_range,
         &mut scratch.d,
         &mut scratch.e,
         tryrac,
@@ -264,6 +271,48 @@ mod tests {
             }
         }
         assert!(max_abs(&(lhs - rhs)) < 1.0e-8);
+    }
+
+    #[test]
+    fn dsyevr_value_range_backtransforms_selected_columns_only() {
+        let original = array![
+            [4.0, 0.4, -0.2, 0.1],
+            [0.4, 3.0, 0.3, -0.15],
+            [-0.2, 0.3, 2.0, 0.25],
+            [0.1, -0.15, 0.25, 1.5],
+        ];
+        let mut full_work = original.clone();
+        let (full_m, full_w, _) = dsyevr('V', 'A', 'U', &mut full_work).unwrap();
+        assert_eq!(full_m, 4);
+
+        let mut a = original.clone();
+        let (m, w, z) = dsyevr_with_range(
+            'V',
+            EigenRange::Value {
+                vl: full_w[0] + 1.0e-6,
+                vu: full_w[2] + 1.0e-6,
+            },
+            'U',
+            &mut a,
+        )
+        .unwrap();
+
+        assert_eq!(m, 2);
+        assert_eq!(z.dim(), (4, 2));
+        assert!((w[0] - full_w[1]).abs() < 1.0e-8);
+        assert!((w[1] - full_w[2]).abs() < 1.0e-8);
+
+        let ortho = z.t().dot(&z) - Array2::<Real>::eye(2);
+        assert!(max_abs(&ortho) < 1.0e-8);
+
+        let lhs = original.dot(&z);
+        let mut rhs = z.clone();
+        for j in 0..m {
+            for i in 0..4 {
+                rhs[[i, j]] *= w[j];
+            }
+        }
+        assert!(max_abs(&(lhs - rhs)) < 1.0e-7);
     }
 
     #[test]

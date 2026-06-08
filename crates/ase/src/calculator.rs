@@ -1,3 +1,5 @@
+use crate::cache::AtomsCacheKey;
+use crate::electronic::{EigenvalueSpectrum, ElectronicStructureCalculator};
 use crate::{Atoms, Error, Result};
 use mctc::env::Real;
 use nalgebra::Vector3;
@@ -10,7 +12,7 @@ use tblite::properties::{
 };
 use tblite::wavefunction::{get_molecular_dipole_moment, Wavefunction};
 use tblite::xtb::calculator::XtbCalculator;
-use tblite::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
+use tblite::xtb::singlepoint::{xtb_singlepoint_with_overlap, AccuracySettings, SinglepointResult};
 
 /// xTB method selection for the tb.rs backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +25,10 @@ pub enum Method {
 /// ASE-style mutable calculator interface.
 pub trait Calculator {
     fn calculate(&mut self, atoms: &Atoms, properties: &[&str]) -> Result<Calculation>;
+
+    fn cache_generation(&self) -> u64 {
+        0
+    }
 
     fn property_capabilities(&self) -> PropertyCapabilities {
         PropertyCapabilities::default()
@@ -132,12 +138,62 @@ impl Calculation {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct CalculationNeeds {
+    forces: bool,
+    gradient: bool,
+    stress: bool,
+    dipole: bool,
+    overlap: bool,
+    unknown: bool,
+}
+
+impl CalculationNeeds {
+    fn from_properties(properties: &[&str]) -> Self {
+        let mut needs = Self::default();
+        for property in properties {
+            match *property {
+                "energy" => {}
+                "forces" => needs.forces = true,
+                "gradient" => needs.gradient = true,
+                "stress" => needs.stress = true,
+                "dipole" => needs.dipole = true,
+                "overlap" => needs.overlap = true,
+                _ => needs.unknown = true,
+            }
+        }
+        needs
+    }
+
+    fn compute_gradient(self) -> bool {
+        self.forces || self.gradient || self.stress
+    }
+
+    fn is_satisfied_by(self, calculation: &Calculation, overlap_available: bool) -> bool {
+        !self.unknown
+            && (!self.forces || calculation.forces.is_some())
+            && (!self.gradient || calculation.gradient.is_some())
+            && (!self.stress || calculation.stress.is_some())
+            && (!self.dipole || calculation.dipole.is_some())
+            && (!self.overlap || overlap_available)
+    }
+}
+
 pub struct TbCalculator {
     method: Method,
     inner: XtbCalculator,
     wavefunction: Option<Wavefunction>,
+    /// AO overlap paired with `wavefunction`; kept private so callers cannot
+    /// accidentally use a matrix from a different structure or basis ordering.
+    overlap: Option<Array2<Real>>,
+    electronic_spectrum: Option<EigenvalueSpectrum>,
+    electronic_spectrum_key: Option<AtomsCacheKey>,
+    electronic_spectrum_builds: usize,
     accuracy: AccuracySettings,
     last: Option<Calculation>,
+    last_key: Option<AtomsCacheKey>,
+    evaluations: usize,
+    cache_generation: u64,
 }
 
 impl TbCalculator {
@@ -152,8 +208,15 @@ impl TbCalculator {
             method,
             inner,
             wavefunction: None,
+            overlap: None,
+            electronic_spectrum: None,
+            electronic_spectrum_key: None,
+            electronic_spectrum_builds: 0,
             accuracy: AccuracySettings::default(),
             last: None,
+            last_key: None,
+            evaluations: 0,
+            cache_generation: 0,
         })
     }
 
@@ -174,26 +237,51 @@ impl TbCalculator {
     }
 
     pub fn accuracy_mut(&mut self) -> &mut AccuracySettings {
-        self.last = None;
+        self.invalidate_cache();
         &mut self.accuracy
     }
 
     pub fn with_accuracy(mut self, accuracy: AccuracySettings) -> Self {
         self.accuracy = accuracy;
-        self.last = None;
+        self.invalidate_cache();
         self
     }
 
     pub fn with_spin_polarization(mut self, atoms: &Atoms) -> Self {
         self.inner = self.inner.with_spin_polarization(atoms.structure());
-        self.wavefunction = None;
-        self.last = None;
+        self.invalidate_cache();
         self
     }
 
     pub fn reset(&mut self) {
+        self.invalidate_cache();
+    }
+
+    fn invalidate_cache(&mut self) {
         self.wavefunction = None;
+        self.overlap = None;
+        self.electronic_spectrum = None;
+        self.electronic_spectrum_key = None;
         self.last = None;
+        self.last_key = None;
+        self.cache_generation = self.cache_generation.wrapping_add(1);
+    }
+
+    pub fn evaluations(&self) -> usize {
+        self.evaluations
+    }
+
+    pub fn electronic_spectrum_builds(&self) -> usize {
+        self.electronic_spectrum_builds
+    }
+
+    pub fn clear_evaluations(&mut self) {
+        self.evaluations = 0;
+        self.electronic_spectrum_builds = 0;
+    }
+
+    pub fn wavefunction(&self) -> Option<&Wavefunction> {
+        self.wavefunction.as_ref()
     }
 
     pub fn property_capabilities(&self) -> PropertyCapabilities {
@@ -205,10 +293,10 @@ impl TbCalculator {
         atoms: &Atoms,
         request: PropertyRequest,
     ) -> Result<PropertyResult> {
-        Ok(TbliteCalculator::compute_property(
-            &self.inner,
+        Ok(self.inner.compute_property_with_accuracy(
             atoms.structure(),
             request,
+            Some(&self.accuracy),
         )?)
     }
 
@@ -255,29 +343,29 @@ impl TbCalculator {
         settings.accuracy = self.accuracy.clone();
         settings
     }
-}
 
-impl Calculator for TbCalculator {
-    fn property_capabilities(&self) -> PropertyCapabilities {
-        TbCalculator::property_capabilities(self)
-    }
+    fn calculate_ref(&mut self, atoms: &Atoms, properties: &[&str]) -> Result<&Calculation> {
+        let needs = CalculationNeeds::from_properties(properties);
+        let cache_hit = self
+            .last_key
+            .as_ref()
+            .map(|key| key.matches_atoms(atoms))
+            .unwrap_or(false)
+            && self
+                .last
+                .as_ref()
+                .map(|last| needs.is_satisfied_by(last, self.overlap.is_some()))
+                .unwrap_or(false);
+        if cache_hit {
+            return self
+                .last
+                .as_ref()
+                .ok_or_else(|| Error::MissingProperty("calculation cache".to_string()));
+        }
 
-    fn compute_property(
-        &mut self,
-        atoms: &Atoms,
-        request: PropertyRequest,
-    ) -> Result<PropertyResult> {
-        TbCalculator::compute_property(self, atoms, request)
-    }
-
-    fn calculate(&mut self, atoms: &Atoms, properties: &[&str]) -> Result<Calculation> {
-        let compute_gradient = properties
-            .iter()
-            .any(|property| matches!(*property, "forces" | "gradient" | "stress"));
-        let compute_dipole = properties.iter().any(|property| *property == "dipole");
-
+        let key = AtomsCacheKey::new(atoms);
         let mut accuracy = self.accuracy.clone();
-        accuracy.compute_gradient = compute_gradient;
+        accuracy.compute_gradient = needs.compute_gradient();
 
         let wfn = match self.wavefunction.as_mut() {
             Some(wfn) => wfn,
@@ -289,14 +377,94 @@ impl Calculator for TbCalculator {
             }
         };
 
-        let result = xtb_singlepoint(atoms.structure(), &self.inner, wfn, accuracy)?;
+        let (result, overlap) =
+            xtb_singlepoint_with_overlap(atoms.structure(), &self.inner, wfn, accuracy)?;
+        self.evaluations += 1;
+        self.electronic_spectrum = None;
+        self.electronic_spectrum_key = None;
+
         let mut calculation = Calculation::from_singlepoint(result);
-        if compute_dipole {
+        self.overlap = Some(overlap);
+        if needs.dipole {
             calculation.dipole = Some(molecular_dipole_from_wavefunction(atoms, wfn)?);
         }
-        self.last = Some(calculation.clone());
-        Ok(calculation)
+        self.last = Some(calculation);
+        self.last_key = Some(key);
+        self.last
+            .as_ref()
+            .ok_or_else(|| Error::MissingProperty("calculation cache".to_string()))
     }
+}
+
+impl ElectronicStructureCalculator for TbCalculator {
+    fn eigenvalue_spectrum<'a>(&'a mut self, atoms: &Atoms) -> Result<&'a EigenvalueSpectrum> {
+        let spectrum_cache_hit = self.electronic_spectrum.is_some()
+            && self
+                .electronic_spectrum_key
+                .as_ref()
+                .map(|key| key.matches_atoms(atoms))
+                .unwrap_or(false);
+        if spectrum_cache_hit {
+            return self
+                .electronic_spectrum
+                .as_ref()
+                .ok_or_else(|| Error::MissingProperty("electronic spectrum".to_string()));
+        }
+
+        self.calculate_ref(atoms, &["energy", "overlap"])?;
+        let wavefunction = self
+            .wavefunction
+            .as_ref()
+            .ok_or_else(|| Error::MissingProperty("wavefunction".to_string()))?;
+        self.electronic_spectrum = Some(EigenvalueSpectrum::from_wavefunction(wavefunction)?);
+        self.electronic_spectrum_key = Some(
+            self.last_key
+                .as_ref()
+                .filter(|key| key.matches_atoms(atoms))
+                .cloned()
+                .unwrap_or_else(|| AtomsCacheKey::new(atoms)),
+        );
+        self.electronic_spectrum_builds += 1;
+        self.electronic_spectrum
+            .as_ref()
+            .ok_or_else(|| Error::MissingProperty("electronic spectrum".to_string()))
+    }
+
+    fn get_overlap_matrix<'a>(&'a mut self, atoms: &Atoms) -> Result<&'a Array2<Real>> {
+        self.calculate_ref(atoms, &["overlap"])?;
+        self.overlap
+            .as_ref()
+            .ok_or_else(|| Error::MissingProperty("overlap matrix".to_string()))
+    }
+}
+
+impl Calculator for TbCalculator {
+    fn property_capabilities(&self) -> PropertyCapabilities {
+        TbCalculator::property_capabilities(self)
+    }
+
+    fn cache_generation(&self) -> u64 {
+        self.cache_generation
+    }
+
+    fn compute_property(
+        &mut self,
+        atoms: &Atoms,
+        request: PropertyRequest,
+    ) -> Result<PropertyResult> {
+        TbCalculator::compute_property(self, atoms, request)
+    }
+
+    fn calculate(&mut self, atoms: &Atoms, properties: &[&str]) -> Result<Calculation> {
+        Ok(self.calculate_ref(atoms, properties)?.clone())
+    }
+}
+
+pub(crate) fn calculation_satisfies_properties(
+    calculation: &Calculation,
+    properties: &[&str],
+) -> bool {
+    CalculationNeeds::from_properties(properties).is_satisfied_by(calculation, false)
 }
 
 fn molecular_dipole_from_wavefunction(atoms: &Atoms, wfn: &Wavefunction) -> Result<Vector3<Real>> {

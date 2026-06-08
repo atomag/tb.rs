@@ -7,7 +7,7 @@ Command shape:
 ```sh
 cargo build -p tblite --example stda_response_probe --release
 /usr/bin/time -l env \
-  TB_THREADS=1 TB_H0_THREADS=1 RAYON_NUM_THREADS=1 \
+  TB_THREADS=1 \
   OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
   VECLIB_MAXIMUM_THREADS=1 \
   target/release/examples/stda_response_probe bench_data/caffeine.xyz --states 128

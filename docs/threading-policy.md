@@ -3,9 +3,11 @@
 The default runtime is serial. Parallel work must be explicitly requested and must stay behind a
 shared policy gate so one-core builds and wasm runs do not pay thread scheduling costs by default.
 
-Use `TB_THREADS` to request threading globally. Use a kernel-specific variable to override it for a
-known hotspot; today H0 gradients use `TB_H0_THREADS`. Valid values are `auto` or a positive integer.
-Invalid values panic instead of silently falling back.
+Use `TB_THREADS` to request threading globally. Every project-owned threaded kernel must inherit
+that setting by default. Use a kernel-specific variable only to override it for a known hotspot; today
+H0 gradients use `TB_H0_THREADS`, generalized reductions use `TB_DSYGST_THREADS`, and triangular
+matrix multiplies use `TB_DTRMM_THREADS`. Valid values are `auto` or a positive integer. Invalid
+values panic instead of silently falling back.
 
 Thread counts are capped by:
 

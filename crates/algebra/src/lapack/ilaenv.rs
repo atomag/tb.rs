@@ -58,7 +58,7 @@ pub(crate) fn ilaenv(
                 }
             } else if c2 == "SY" {
                 if sname && c3 == "TRD" {
-                    nb = 4;
+                    nb = 32;
                 }
             } else if cname && c2 == "HE" && c3 == "TRD" {
                 nb = 32;
@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn ilaenv_dsytrd_values_match_reference_branches() {
-        assert_eq!(ilaenv(1, "DSYTRD", "U", 64, -1, -1, -1), 4);
+        assert_eq!(ilaenv(1, "DSYTRD", "U", 64, -1, -1, -1), 32);
         assert_eq!(ilaenv(2, "DSYTRD", "U", 64, -1, -1, -1), 2);
         assert_eq!(ilaenv(3, "DSYTRD", "U", 64, -1, -1, -1), 16);
     }

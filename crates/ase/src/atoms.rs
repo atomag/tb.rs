@@ -70,6 +70,17 @@ impl Atoms {
         self.structure
     }
 
+    pub fn extend(&mut self, other: &Atoms) {
+        self.structure
+            .elements
+            .extend(other.structure.elements.iter().copied());
+        self.structure
+            .positions
+            .extend(other.structure.positions.iter().copied());
+        self.structure.natoms = self.structure.elements.len();
+        self.velocities.extend(other.velocities.iter().copied());
+    }
+
     pub fn symbols(&self) -> Vec<&'static str> {
         self.structure
             .elements
@@ -233,7 +244,7 @@ impl Atoms {
 
     pub(crate) fn adjust_forces(&self, forces: &mut Array2<Real>) {
         for constraint in &self.constraints {
-            constraint.adjust_forces(forces);
+            constraint.adjust_forces_with_positions(&self.structure.positions, forces);
         }
     }
 

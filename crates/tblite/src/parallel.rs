@@ -138,8 +138,42 @@ pub(crate) fn balanced_ranges(item_work: &[usize], thread_count: usize) -> Vec<R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+    use std::sync::Mutex;
 
     const H0_THREADS: &str = "TB_H0_THREADS";
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvRestore {
+        previous: Vec<(&'static str, Option<OsString>)>,
+    }
+
+    impl EnvRestore {
+        fn set(updates: &[(&'static str, Option<&str>)]) -> Self {
+            let previous = updates
+                .iter()
+                .map(|(key, _)| (*key, std::env::var_os(key)))
+                .collect::<Vec<_>>();
+            for (key, value) in updates {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+            Self { previous }
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (key, value) in &self.previous {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
 
     #[test]
     fn thread_count_defaults_to_serial_without_request() {
@@ -172,6 +206,22 @@ mod tests {
             thread_count_for_request(8, 19_999, 20_000, Some(ThreadRequest::Auto), 4),
             1
         );
+    }
+
+    #[test]
+    fn h0_thread_request_falls_back_to_global_tb_threads() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _env = EnvRestore::set(&[(GLOBAL_THREAD_ENV, Some("2")), (H0_THREADS, None)]);
+
+        assert_eq!(requested_threads(H0_THREADS), Some(ThreadRequest::Count(2)));
+    }
+
+    #[test]
+    fn h0_thread_request_overrides_global_tb_threads() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _env = EnvRestore::set(&[(GLOBAL_THREAD_ENV, Some("auto")), (H0_THREADS, Some("3"))]);
+
+        assert_eq!(requested_threads(H0_THREADS), Some(ThreadRequest::Count(3)));
     }
 
     #[test]

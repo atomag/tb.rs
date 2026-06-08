@@ -918,6 +918,15 @@ pub fn symmetric_eigenpairs_upper_partial(
     partial_eigen::symmetric_partial_eigenpairs_upper(matrix, k)
 }
 
+/// Compute eigenpairs of a symmetric matrix with eigenvalues in `(vl, vu]`.
+pub fn symmetric_eigenpairs_upper_in_value_range(
+    matrix: &Array2<Real>,
+    vl: Real,
+    vu: Real,
+) -> Result<(Array1<Real>, Array2<Real>)> {
+    partial_eigen::symmetric_eigenpairs_upper_in_value_range(matrix, vl, vu)
+}
+
 pub(crate) fn copy_symmetric_from_upper_into(source: &Array2<Real>, target: &mut Array2<Real>) {
     debug_assert_eq!(source.dim(), target.dim());
     let n = source.nrows();

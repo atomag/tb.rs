@@ -39,6 +39,22 @@ fn tb_calculator_computes_energy_and_forces() -> ase::Result<()> {
 }
 
 #[test]
+fn tb_calculator_reuses_force_singlepoint_for_energy_request() -> ase::Result<()> {
+    let atoms = h2_atoms()?;
+    let mut calc = TbCalculator::new(Method::Gfn2, &atoms)?;
+
+    let forces = atoms.get_forces(&mut calc)?;
+    let evaluations_after_forces = calc.evaluations();
+    let energy = atoms.get_potential_energy(&mut calc)?;
+
+    assert!(forces.iter().all(|value| value.is_finite()));
+    assert!(energy.is_finite());
+    assert_eq!(evaluations_after_forces, 1);
+    assert_eq!(calc.evaluations(), 1);
+    Ok(())
+}
+
+#[test]
 fn tb_calculator_computes_molecular_dipole() -> ase::Result<()> {
     let atoms = h2_atoms()?;
     let mut calc = TbCalculator::new(Method::Gfn2, &atoms)?;

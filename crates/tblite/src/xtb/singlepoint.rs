@@ -57,6 +57,28 @@ pub fn xtb_singlepoint(
     xtb_singlepoint_with_runtime(mol, calc, wfn, accuracy, &mut runtime)
 }
 
+/// Perform a single-point calculation and return the exact SCF overlap matrix
+/// already built for that calculation.
+///
+/// The ordinary `xtb_singlepoint` path drops its local runtime as before. This
+/// variant is for callers that need to cache electronic-spectrum inputs: it
+/// moves the overlap out of the completed runtime instead of rebuilding or
+/// cloning the dense matrix.
+pub fn xtb_singlepoint_with_overlap(
+    mol: &Structure,
+    calc: &dyn Calculator,
+    wfn: &mut Wavefunction,
+    accuracy: AccuracySettings,
+) -> Result<(SinglepointResult, Array2<Real>)> {
+    let mut runtime = SinglepointRuntime::default();
+    let result = xtb_singlepoint_with_runtime(mol, calc, wfn, accuracy, &mut runtime)?;
+    let overlap = runtime
+        .scf
+        .take_geometry_overlap()
+        .ok_or_else(|| Error::InvalidInput("missing prepared SCF overlap matrix".to_string()))?;
+    Ok((result, overlap))
+}
+
 pub(crate) fn xtb_singlepoint_with_runtime(
     mol: &Structure,
     calc: &dyn Calculator,

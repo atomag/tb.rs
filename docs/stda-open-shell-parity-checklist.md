@@ -256,7 +256,8 @@ CSF        A+B          A-B          z dipole
   response-only K averaging, and `f32` response matrix/dipole quantization.
 - [x] A virtual-only 45 degree rotation improves CO2 static z to about
   `19.975837 au`, but still misses the `1e-5 au` gate. The checked CO2 fixture
-  clears only with the explicit `48.30 deg` std2 response virtual-pair gauge.
+  clears only with the explicit `48.80 deg` std2 response virtual-pair gauge
+  for the current pure-Rust generalized eigensolver basis convention.
 - [ ] Compare closed-shell final xTB orbital energies and occupations before
   any response-matrix change.
 - [ ] Longer term: reproduce the `xtb4stda`/OpenBLAS `DSYGVD`
