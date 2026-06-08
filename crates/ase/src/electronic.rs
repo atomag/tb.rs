@@ -82,6 +82,16 @@ pub trait ElectronicStructureCalculator {
         Ok(self.eigenvalue_spectrum(atoms)?.clone())
     }
 
+    fn get_eigenvalues_view<'a>(
+        &'a mut self,
+        atoms: &Atoms,
+        kpoint: usize,
+        spin: usize,
+    ) -> Result<ArrayView1<'a, Real>> {
+        self.eigenvalue_spectrum(atoms)?
+            .get_eigenvalues(kpoint, spin)
+    }
+
     fn get_eigenvalues(&mut self, atoms: &Atoms, kpoint: usize, spin: usize) -> Result<Vec<Real>> {
         Ok(self
             .eigenvalue_spectrum(atoms)?
@@ -101,12 +111,26 @@ pub trait ElectronicStructureCalculator {
             .to_vec())
     }
 
+    fn get_occupation_numbers_view<'a>(
+        &'a mut self,
+        atoms: &Atoms,
+        kpoint: usize,
+        spin: usize,
+    ) -> Result<ArrayView1<'a, Real>> {
+        self.eigenvalue_spectrum(atoms)?
+            .get_occupation_numbers(kpoint, spin)
+    }
+
     fn get_fermi_level(&mut self, atoms: &Atoms) -> Result<Real> {
         Ok(self.eigenvalue_spectrum(atoms)?.get_fermi_level())
     }
 
     fn get_k_point_weights(&mut self, atoms: &Atoms) -> Result<Vec<Real>> {
         Ok(self.eigenvalue_spectrum(atoms)?.k_point_weights().to_vec())
+    }
+
+    fn get_k_point_weights_view<'a>(&'a mut self, atoms: &Atoms) -> Result<&'a [Real]> {
+        Ok(self.eigenvalue_spectrum(atoms)?.k_point_weights())
     }
 
     fn get_number_of_spins(&mut self, atoms: &Atoms) -> Result<usize> {

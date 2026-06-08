@@ -560,11 +560,10 @@ impl MinModeAtoms {
         if let Some(positions) = positions {
             let old_positions = self.get_positions();
             self.set_positions_internal(positions, false)?;
-            let key = AtomsCacheKey::new(&self.atoms);
             let calc_addr = calc as *const C as usize;
             let calc_generation = calc.cache_generation();
             if let Some(cache) = &self.virtual_forces_cache {
-                if cache.key == key
+                if cache.key.matches_atoms(&self.atoms)
                     && cache.calc_addr == calc_addr
                     && cache.calc_generation == calc_generation
                 {
@@ -573,6 +572,7 @@ impl MinModeAtoms {
                     return Ok(forces);
                 }
             }
+            let key = AtomsCacheKey::new(&self.atoms);
             let forces = self.atoms.get_forces(calc)?;
             self.control.forcecalls += 1;
             self.virtual_forces_cache = Some(DimerForcesCache {
@@ -851,8 +851,13 @@ impl<'a, C: Calculator> DimerSearchState<'a, C> {
 
     fn update_virtual_positions(&mut self) {
         let dr = self.dimeratoms.control.dimer_separation;
-        self.pos1 = add_modes(&self.pos0, &scale_mode(&self.eigenmode, dr));
-        self.pos2 = add_modes(&self.pos0, &scale_mode(&self.eigenmode, -dr));
+        self.pos1.resize(self.pos0.len(), Vector3::zeros());
+        self.pos2.resize(self.pos0.len(), Vector3::zeros());
+        for index in 0..self.pos0.len() {
+            let displacement = self.eigenmode[index] * dr;
+            self.pos1[index] = self.pos0[index] + displacement;
+            self.pos2[index] = self.pos0[index] - displacement;
+        }
     }
 
     fn update_virtual_forces(&mut self, extrapolated_forces: bool) -> Result<()> {

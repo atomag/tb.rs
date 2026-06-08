@@ -375,15 +375,20 @@ impl ClimbingImageNeb {
         self.emax = energies[imax];
 
         let eqlength = self.equal_length();
-        let spline_fit = if self.method.is_spline_based() {
+        let spline_based = self.method.is_spline_based();
+        let spline_fit = if spline_based {
             Some(self.spline_fit(None)?)
         } else {
             None
         };
-        let mut forces = if self.method.is_spline_based() {
-            self.apply_preconditioners(&raw_forces)?
+        let raw_forces_for_tangent;
+        let mut forces = if spline_based {
+            let preconditioned = self.apply_preconditioners(&raw_forces)?;
+            raw_forces_for_tangent = Some(raw_forces);
+            preconditioned
         } else {
-            raw_forces.clone()
+            raw_forces_for_tangent = None;
+            raw_forces
         };
         let mut spring1 = self.spring(0)?;
         let mut residuals = Vec::with_capacity(nimages.saturating_sub(2));
@@ -398,7 +403,11 @@ impl ClimbingImageNeb {
                 eqlength,
                 spline_fit.as_ref(),
             )?;
-            let tangential_force = array_dot_vectors(&raw_forces[image_index - 1], &tangent);
+            let tangent_force_source = raw_forces_for_tangent
+                .as_ref()
+                .map(|raw_forces| &raw_forces[image_index - 1])
+                .unwrap_or(&forces[image_index - 1]);
+            let tangential_force = array_dot_vectors(tangent_force_source, &tangent);
             let imgforce = &mut forces[image_index - 1];
             if image_index == imax && self.climb {
                 if self.method == NebMethod::Aseneb {
@@ -506,7 +515,6 @@ impl ClimbingImageNeb {
         image_index: usize,
         calc: &mut C,
     ) -> Result<Real> {
-        let key = AtomsCacheKey::new(&self.images[image_index]);
         let calc_addr = calc as *const C as usize;
         let calc_generation = calc.cache_generation();
         if let Some(entry) = self
@@ -514,7 +522,7 @@ impl ClimbingImageNeb {
             .get(image_index)
             .and_then(Option::as_ref)
         {
-            if entry.key == key
+            if entry.key.matches_atoms(&self.images[image_index])
                 && entry.calc_addr == calc_addr
                 && entry.calc_generation == calc_generation
             {
@@ -522,6 +530,7 @@ impl ClimbingImageNeb {
             }
         }
 
+        let key = AtomsCacheKey::new(&self.images[image_index]);
         let energy = self.images[image_index].get_potential_energy(calc)?;
         if self.endpoint_energy_cache.len() != self.images.len() {
             self.endpoint_energy_cache = vec![None; self.images.len()];

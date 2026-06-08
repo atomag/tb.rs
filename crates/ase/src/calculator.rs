@@ -118,17 +118,31 @@ pub struct Calculation {
 }
 
 impl Calculation {
-    fn from_singlepoint(result: SinglepointResult) -> Self {
-        let forces = result
-            .gradient
-            .as_ref()
-            .map(|gradient| gradient.mapv(|value| -value));
+    fn from_singlepoint(result: SinglepointResult, needs: CalculationNeeds) -> Self {
+        let mut gradient = result.gradient;
+        let forces = if needs.forces {
+            if needs.gradient {
+                gradient
+                    .as_ref()
+                    .map(|gradient| gradient.mapv(|value| -value))
+            } else {
+                gradient.take().map(|mut gradient| {
+                    gradient.mapv_inplace(|value| -value);
+                    gradient
+                })
+            }
+        } else {
+            None
+        };
+        if !needs.gradient {
+            gradient = None;
+        }
         Self {
             energy: result.energy,
             energies: result.energies,
             classical_energy: result.classical_energy,
             scf_energy: result.scf_energy,
-            gradient: result.gradient,
+            gradient,
             forces,
             stress: result.stress,
             dipole: None,
@@ -383,7 +397,7 @@ impl TbCalculator {
         self.electronic_spectrum = None;
         self.electronic_spectrum_key = None;
 
-        let mut calculation = Calculation::from_singlepoint(result);
+        let mut calculation = Calculation::from_singlepoint(result, needs);
         self.overlap = Some(overlap);
         if needs.dipole {
             calculation.dipole = Some(molecular_dipole_from_wavefunction(atoms, wfn)?);

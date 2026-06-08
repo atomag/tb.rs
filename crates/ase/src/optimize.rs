@@ -96,25 +96,37 @@ impl<'a, C: Calculator + ?Sized> AtomsOptimizable<'a, C> {
         self.atoms
     }
 
-    fn calculate_cached(&mut self, properties: &[&str]) -> Result<Calculation> {
-        let key = AtomsCacheKey::new(self.atoms);
+    fn calculate_cached(&mut self, properties: &[&str]) -> Result<&Calculation> {
         let calc_generation = self.calc.cache_generation();
-        if let Some(cached) = self.cached.as_ref() {
-            if cached.key == key
-                && cached.calc_generation == calc_generation
-                && calculation_satisfies_properties(&cached.calculation, properties)
-            {
-                return Ok(cached.calculation.clone());
-            }
+        let cache_hit = self
+            .cached
+            .as_ref()
+            .map(|cached| {
+                cached.key.matches_atoms(self.atoms)
+                    && cached.calc_generation == calc_generation
+                    && calculation_satisfies_properties(&cached.calculation, properties)
+            })
+            .unwrap_or(false);
+        if cache_hit {
+            return Ok(&self
+                .cached
+                .as_ref()
+                .expect("AtomsOptimizable cache hit requires cached calculation")
+                .calculation);
         }
 
+        let key = AtomsCacheKey::new(self.atoms);
         let calculation = self.calc.calculate(self.atoms, properties)?;
         self.cached = Some(AtomsOptimizableCache {
             key,
             calc_generation,
-            calculation: calculation.clone(),
+            calculation,
         });
-        Ok(calculation)
+        Ok(&self
+            .cached
+            .as_ref()
+            .expect("AtomsOptimizable cache was just populated")
+            .calculation)
     }
 }
 
@@ -146,6 +158,7 @@ impl<C: Calculator + ?Sized> Optimizable for AtomsOptimizable<'_, C> {
         let forces = self
             .calculate_cached(&["energy", "forces"])?
             .forces
+            .as_ref()
             .ok_or_else(|| Error::MissingProperty("forces".to_string()))?;
         Ok(forces.iter().map(|force| -*force).collect())
     }

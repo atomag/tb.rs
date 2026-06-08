@@ -113,9 +113,11 @@ impl Atoms {
                 self.len()
             )));
         }
-        let old = self.structure.positions.clone();
         let mut positions = positions;
-        self.adjust_positions(&old, &mut positions);
+        if !self.constraints.is_empty() {
+            let old = self.structure.positions.clone();
+            self.adjust_positions(&old, &mut positions);
+        }
         self.structure.positions = positions;
         Ok(())
     }
@@ -128,12 +130,14 @@ impl Atoms {
                 self.len()
             )));
         }
-        let old = self.structure.positions.clone();
         let mut new_positions = positions
             .iter()
             .map(|xyz| Point3::new(xyz[0], xyz[1], xyz[2]))
             .collect::<Vec<_>>();
-        self.adjust_positions(&old, &mut new_positions);
+        if !self.constraints.is_empty() {
+            let old = self.structure.positions.clone();
+            self.adjust_positions(&old, &mut new_positions);
+        }
         self.structure.positions = new_positions;
         Ok(())
     }
@@ -177,6 +181,10 @@ impl Atoms {
 
     pub fn momenta(&self) -> Vec<Vector3<Real>> {
         let masses = self.masses_me();
+        self.momenta_with_masses(&masses)
+    }
+
+    pub(crate) fn momenta_with_masses(&self, masses: &[Real]) -> Vec<Vector3<Real>> {
         self.velocities
             .iter()
             .zip(masses.iter())
@@ -185,6 +193,15 @@ impl Atoms {
     }
 
     pub fn set_momenta(&mut self, momenta: &[Vector3<Real>]) -> Result<()> {
+        let masses = self.masses_me();
+        self.set_momenta_with_masses(momenta, &masses)
+    }
+
+    pub(crate) fn set_momenta_with_masses(
+        &mut self,
+        momenta: &[Vector3<Real>],
+        masses: &[Real],
+    ) -> Result<()> {
         if momenta.len() != self.len() {
             return Err(Error::InvalidInput(format!(
                 "momenta length mismatch: got {}, expected {}",
@@ -192,7 +209,13 @@ impl Atoms {
                 self.len()
             )));
         }
-        let masses = self.masses_me();
+        if masses.len() != self.len() {
+            return Err(Error::InvalidInput(format!(
+                "mass length mismatch: got {}, expected {}",
+                masses.len(),
+                self.len()
+            )));
+        }
         self.velocities = momenta
             .iter()
             .zip(masses.iter())

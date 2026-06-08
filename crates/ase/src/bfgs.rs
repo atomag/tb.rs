@@ -286,7 +286,7 @@ impl Bfgs {
             .collect::<Vec<_>>();
         let a = dot(&dpos, &dforces);
         let dpos_vector = DVector::from_column_slice(&dpos);
-        let dg = hessian.clone() * &dpos_vector;
+        let dg = &*hessian * &dpos_vector;
         let b = dot(&dpos, dg.as_slice());
 
         let dforces_vector = DVector::from_column_slice(&dforces);

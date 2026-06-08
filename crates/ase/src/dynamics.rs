@@ -61,6 +61,7 @@ pub type VelocityVerlet = MolecularDynamics;
 struct DynamicsState {
     rng: MdRng,
     kind: DynamicsStateKind,
+    masses: Vec<Real>,
 }
 
 #[derive(Debug, Clone)]
@@ -239,35 +240,41 @@ impl MdRng {
 
 impl DynamicsState {
     fn new(settings: &MolecularDynamics, atoms: &Atoms, dt: Real) -> Result<Self> {
+        let masses = atoms.masses_me();
         let kind = match settings.mode {
-            DynamicsMode::Bussi => DynamicsStateKind::Bussi(BussiState::new(settings, atoms, dt)?),
+            DynamicsMode::Bussi => {
+                DynamicsStateKind::Bussi(BussiState::new(settings, atoms, &masses, dt)?)
+            }
             DynamicsMode::NoseHooverChainNvt => {
                 DynamicsStateKind::NoseHooverChainNvt(NoseHooverChainThermostat::new(
-                    atoms,
+                    atoms.len(),
+                    &masses,
                     settings.temperature_k,
                     settings.taut_fs,
                     settings.tchain,
                     settings.tloop,
                 )?)
             }
-            DynamicsMode::IsotropicMtkNpt => {
-                DynamicsStateKind::IsotropicMtkNpt(IsotropicMtkState::new(settings, atoms)?)
-            }
+            DynamicsMode::IsotropicMtkNpt => DynamicsStateKind::IsotropicMtkNpt(
+                IsotropicMtkState::new(settings, atoms, &masses)?,
+            ),
             DynamicsMode::MtkNpt | DynamicsMode::MaskedMtkNpt => {
-                DynamicsStateKind::MtkNpt(MtkState::new(settings, atoms)?)
+                DynamicsStateKind::MtkNpt(MtkState::new(settings, atoms, &masses)?)
             }
             _ => DynamicsStateKind::None,
         };
         Ok(Self {
             rng: MdRng::new(settings.seed),
             kind,
+            masses,
         })
     }
 }
 
 impl NoseHooverChainThermostat {
     fn new(
-        atoms: &Atoms,
+        natoms: usize,
+        masses: &[Real],
         temperature_k: Real,
         tdamp_fs: Real,
         tchain: usize,
@@ -286,10 +293,10 @@ impl NoseHooverChainThermostat {
         let kt = KB_HARTREE_PER_K * temperature_k;
         let tdamp = tdamp_fs * FS_TO_AU;
         let mut q = vec![kt * tdamp * tdamp; tchain];
-        q[0] *= 3.0 * atoms.len() as Real;
+        q[0] *= 3.0 * natoms as Real;
         Ok(Self {
-            num_atoms: atoms.len(),
-            masses: atoms.masses_me(),
+            num_atoms: natoms,
+            masses: masses.to_vec(),
             kt,
             q,
             eta: vec![0.0; tchain],
@@ -376,7 +383,7 @@ impl NoseHooverChainThermostat {
 }
 
 impl IsotropicMtkState {
-    fn new(settings: &MolecularDynamics, atoms: &Atoms) -> Result<Self> {
+    fn new(settings: &MolecularDynamics, atoms: &Atoms, masses: &[Real]) -> Result<Self> {
         if !atoms.constraints().is_empty() {
             return Err(Error::InvalidInput(
                 "Current MTK NPT implementation does not support constraints".to_string(),
@@ -394,7 +401,8 @@ impl IsotropicMtkState {
         }
         Ok(Self {
             thermostat: NoseHooverChainThermostat::new(
-                atoms,
+                atoms.len(),
+                masses,
                 settings.temperature_k,
                 settings.taut_fs,
                 settings.tchain,
@@ -430,7 +438,7 @@ impl IsotropicMtkState {
         momenta: &[Vector3<Real>],
     ) -> Result<()> {
         atoms.set_positions_points_bohr(positions.to_vec())?;
-        atoms.set_momenta(momenta)?;
+        atoms.set_momenta_with_masses(momenta, &self.thermostat.masses)?;
         atoms.set_cell(self.cell(), atoms.pbc());
         Ok(())
     }
@@ -488,7 +496,8 @@ impl IsotropicMtkState {
     ) -> Result<()> {
         self.update_atoms(atoms, positions, momenta)?;
         let stress = atoms.get_stress(calc)?;
-        let pressure = pressure_from_stress(&stress)? + ideal_gas_pressure(atoms);
+        let pressure = pressure_from_stress(&stress)?
+            + ideal_gas_pressure_with_masses(atoms, &self.thermostat.masses);
         let kinetic_sum = kinetic_sum_from_momenta(momenta, &self.thermostat.masses)
             / self.barostat.num_atoms as Real;
         let g = 3.0 * self.volume() * (pressure - self.pressure) + kinetic_sum;
@@ -588,7 +597,7 @@ impl IsotropicMtkBarostat {
 }
 
 impl MtkState {
-    fn new(settings: &MolecularDynamics, atoms: &Atoms) -> Result<Self> {
+    fn new(settings: &MolecularDynamics, atoms: &Atoms, masses: &[Real]) -> Result<Self> {
         if !atoms.constraints().is_empty() {
             return Err(Error::InvalidInput(
                 "Current MTK NPT implementation does not support constraints".to_string(),
@@ -630,7 +639,8 @@ impl MtkState {
         };
         Ok(Self {
             thermostat: NoseHooverChainThermostat::new(
-                atoms,
+                atoms.len(),
+                masses,
                 settings.temperature_k,
                 settings.taut_fs,
                 settings.tchain,
@@ -657,7 +667,7 @@ impl MtkState {
         cell: Matrix3<Real>,
     ) -> Result<()> {
         atoms.set_positions_points_bohr(positions.to_vec())?;
-        atoms.set_momenta(momenta)?;
+        atoms.set_momenta_with_masses(momenta, &self.thermostat.masses)?;
         atoms.set_cell(cell, atoms.pbc());
         Ok(())
     }
@@ -745,7 +755,7 @@ impl MtkState {
         delta: Real,
     ) -> Result<()> {
         self.update_atoms(atoms, positions, momenta, cell)?;
-        let pressure_tensor = pressure_tensor(atoms, calc)?;
+        let pressure_tensor = pressure_tensor(atoms, calc, &self.thermostat.masses)?;
         let volume = cell.determinant().abs();
         let particle_dof = 3.0 * self.barostat.num_atoms as Real;
         let kinetic_term =
@@ -883,8 +893,8 @@ impl MtkBarostat {
 }
 
 impl BussiState {
-    fn new(settings: &MolecularDynamics, atoms: &Atoms, dt: Real) -> Result<Self> {
-        let kinetic = atoms.kinetic_energy();
+    fn new(settings: &MolecularDynamics, atoms: &Atoms, masses: &[Real], dt: Real) -> Result<Self> {
+        let kinetic = kinetic_energy_with_masses(atoms, masses);
         if kinetic.abs() <= 1.0e-12 {
             return Err(Error::InvalidInput(
                 "Initial kinetic energy is zero. Please set the initial velocities before running Bussi NVT.".to_string(),
@@ -1188,22 +1198,45 @@ impl MolecularDynamics {
                         atoms,
                         calc,
                         dt,
+                        &state.masses,
                         &mut velocity_verlet_forces,
                         needs_observables,
                     )?;
                 }
                 DynamicsMode::NvtBerendsen => {
-                    self.scale_berendsen_velocities(atoms, dt)?;
-                    self.velocity_verlet_step(atoms, calc, dt)?;
+                    self.scale_berendsen_velocities(atoms, dt, &state.masses)?;
+                    step_potential = self.velocity_verlet_step_cached(
+                        atoms,
+                        calc,
+                        dt,
+                        &state.masses,
+                        &mut velocity_verlet_forces,
+                        needs_observables,
+                    )?;
                 }
                 DynamicsMode::NptBerendsen => {
-                    self.scale_berendsen_velocities(atoms, dt)?;
-                    self.scale_berendsen_cell(atoms, calc)?;
-                    self.velocity_verlet_step(atoms, calc, dt)?;
+                    self.scale_berendsen_velocities(atoms, dt, &state.masses)?;
+                    self.scale_berendsen_cell(atoms, calc, &state.masses)?;
+                    velocity_verlet_forces = None;
+                    step_potential = self.velocity_verlet_step_cached(
+                        atoms,
+                        calc,
+                        dt,
+                        &state.masses,
+                        &mut velocity_verlet_forces,
+                        needs_observables,
+                    )?;
                 }
                 DynamicsMode::Bussi => {
                     self.scale_bussi_velocities(atoms, &mut state)?;
-                    self.velocity_verlet_step(atoms, calc, dt)?;
+                    step_potential = self.velocity_verlet_step_cached(
+                        atoms,
+                        calc,
+                        dt,
+                        &state.masses,
+                        &mut velocity_verlet_forces,
+                        needs_observables,
+                    )?;
                 }
                 DynamicsMode::NoseHooverChainNvt => {
                     self.nose_hoover_chain_nvt_step(atoms, calc, dt, &mut state)?
@@ -1214,8 +1247,12 @@ impl MolecularDynamics {
                 DynamicsMode::MtkNpt | DynamicsMode::MaskedMtkNpt => {
                     self.mtk_npt_step(atoms, calc, dt, &mut state)?
                 }
-                DynamicsMode::Langevin => self.langevin_step(atoms, calc, dt, &mut state.rng)?,
-                DynamicsMode::Andersen => self.andersen_step(atoms, calc, dt, &mut state.rng)?,
+                DynamicsMode::Langevin => {
+                    self.langevin_step(atoms, calc, dt, &state.masses, &mut state.rng)?
+                }
+                DynamicsMode::Andersen => {
+                    self.andersen_step(atoms, calc, dt, &state.masses, &mut state.rng)?
+                }
             }
 
             let should_store = self.store_frames && frame_due;
@@ -1223,12 +1260,12 @@ impl MolecularDynamics {
             let should_log = log.is_some();
             let is_final = step_number == self.steps;
             if should_store || should_write || should_log || is_final {
-                let kinetic = atoms.kinetic_energy();
+                let kinetic = kinetic_energy_with_masses(atoms, &state.masses);
                 let potential = step_potential
                     .take()
                     .map(Ok)
                     .unwrap_or_else(|| atoms.get_potential_energy(calc))?;
-                let temperature = atoms.temperature_k();
+                let temperature = temperature_from_kinetic(atoms, kinetic);
                 final_energy = potential;
                 final_kinetic = kinetic;
                 final_temperature = temperature;
@@ -1417,7 +1454,7 @@ impl MolecularDynamics {
                 "Bussi thermostat state is missing".to_string(),
             ));
         };
-        let kinetic_energy = atoms.kinetic_energy();
+        let kinetic_energy = kinetic_energy_with_masses(atoms, &state.masses);
         if kinetic_energy <= 0.0 {
             return Err(Error::InvalidInput(
                 "Initial kinetic energy is zero. Please set the initial velocities before running Bussi NVT.".to_string(),
@@ -1453,13 +1490,13 @@ impl MolecularDynamics {
             ));
         };
         let dt2 = dt / 2.0;
-        let mut momenta = atoms.momenta();
+        let mut momenta = atoms.momenta_with_masses(&thermostat.masses);
         thermostat.integrate_nhc(&mut momenta, dt2);
-        integrate_momenta(atoms, calc, &mut momenta, dt2)?;
-        integrate_positions_from_momenta(atoms, &mut momenta, dt)?;
-        integrate_momenta(atoms, calc, &mut momenta, dt2)?;
+        integrate_momenta(atoms, calc, &mut momenta, &thermostat.masses, dt2)?;
+        integrate_positions_from_momenta(atoms, &mut momenta, &thermostat.masses, dt)?;
+        integrate_momenta(atoms, calc, &mut momenta, &thermostat.masses, dt2)?;
         thermostat.integrate_nhc(&mut momenta, dt2);
-        atoms.set_momenta(&momenta)?;
+        atoms.set_momenta_with_masses(&momenta, &thermostat.masses)?;
         Ok(())
     }
 
@@ -1477,7 +1514,7 @@ impl MolecularDynamics {
         };
         let dt2 = dt / 2.0;
         let mut positions = atoms.positions().clone();
-        let mut momenta = atoms.momenta();
+        let mut momenta = atoms.momenta_with_masses(&mtk.thermostat.masses);
 
         mtk.p_eps = mtk.barostat.integrate_nhc_baro(mtk.p_eps, dt2);
         mtk.thermostat.integrate_nhc(&mut momenta, dt2);
@@ -1505,7 +1542,7 @@ impl MolecularDynamics {
         };
         let dt2 = dt / 2.0;
         let mut positions = atoms.positions().clone();
-        let mut momenta = atoms.momenta();
+        let mut momenta = atoms.momenta_with_masses(&mtk.thermostat.masses);
         let mut cell = atoms
             .cell()
             .copied()
@@ -1525,26 +1562,15 @@ impl MolecularDynamics {
         Ok(())
     }
 
-    fn velocity_verlet_step<C: Calculator + ?Sized>(
-        &self,
-        atoms: &mut Atoms,
-        calc: &mut C,
-        dt: Real,
-    ) -> Result<()> {
-        let mut cached_forces = None;
-        self.velocity_verlet_step_cached(atoms, calc, dt, &mut cached_forces, false)
-            .map(|_| ())
-    }
-
     fn velocity_verlet_step_cached<C: Calculator + ?Sized>(
         &self,
         atoms: &mut Atoms,
         calc: &mut C,
         dt: Real,
+        masses: &[Real],
         cached_forces: &mut Option<Array2<Real>>,
         request_energy: bool,
     ) -> Result<Option<Real>> {
-        let masses = atoms.masses_me();
         let forces = match cached_forces.take() {
             Some(forces) => forces,
             None => atoms.get_forces(calc)?,
@@ -1589,8 +1615,14 @@ impl MolecularDynamics {
         Ok(potential_energy)
     }
 
-    fn scale_berendsen_velocities(&self, atoms: &mut Atoms, dt: Real) -> Result<()> {
-        let old_temperature = atoms.temperature_k();
+    fn scale_berendsen_velocities(
+        &self,
+        atoms: &mut Atoms,
+        dt: Real,
+        masses: &[Real],
+    ) -> Result<()> {
+        let old_temperature =
+            temperature_from_kinetic(atoms, kinetic_energy_with_masses(atoms, masses));
         if old_temperature <= 0.0 {
             return Ok(());
         }
@@ -1612,9 +1644,11 @@ impl MolecularDynamics {
         &self,
         atoms: &mut Atoms,
         calc: &mut C,
+        masses: &[Real],
     ) -> Result<()> {
         let stress = atoms.get_stress(calc)?;
-        let old_pressure = pressure_from_stress(&stress)? + ideal_gas_pressure(atoms);
+        let old_pressure =
+            pressure_from_stress(&stress)? + ideal_gas_pressure_with_masses(atoms, masses);
         let compressibility = self
             .compressibility_bohr3_per_ha
             .expect("NPT settings were validated");
@@ -1641,10 +1675,10 @@ impl MolecularDynamics {
         atoms: &mut Atoms,
         calc: &mut C,
         dt: Real,
+        masses: &[Real],
         rng: &mut MdRng,
     ) -> Result<()> {
         let natoms = atoms.len();
-        let masses = atoms.masses_me();
         let forces = atoms.get_forces(calc)?;
         let friction = self.friction_per_fs / FS_TO_AU;
         let kt = KB_HARTREE_PER_K * self.temperature_k;
@@ -1673,7 +1707,7 @@ impl MolecularDynamics {
         }
 
         if self.fix_com {
-            remove_random_center_of_mass(atoms, &mut rnd_pos, &mut rnd_vel);
+            remove_random_center_of_mass(atoms, masses, &mut rnd_pos, &mut rnd_vel);
         }
 
         let old_positions = atoms.positions().clone();
@@ -1713,9 +1747,9 @@ impl MolecularDynamics {
         atoms: &mut Atoms,
         calc: &mut C,
         dt: Real,
+        masses: &[Real],
         rng: &mut MdRng,
     ) -> Result<()> {
-        let masses = atoms.masses_me();
         let kt = KB_HARTREE_PER_K * self.temperature_k;
         let forces = atoms.get_forces(calc)?;
         let mut velocities = atoms.velocities().clone();
@@ -1786,6 +1820,24 @@ fn pressure_from_stress(stress: &Array2<Real>) -> Result<Real> {
         )));
     }
     Ok(-(stress[[0, 0]] + stress[[1, 1]] + stress[[2, 2]]) / 3.0)
+}
+
+fn kinetic_energy_with_masses(atoms: &Atoms, masses: &[Real]) -> Real {
+    atoms
+        .velocities()
+        .iter()
+        .zip(masses.iter())
+        .map(|(velocity, mass)| 0.5 * mass * velocity.norm_squared())
+        .sum()
+}
+
+fn temperature_from_kinetic(atoms: &Atoms, kinetic: Real) -> Real {
+    let dof = atoms.degrees_of_freedom();
+    if dof == 0 {
+        0.0
+    } else {
+        2.0 * kinetic / (dof as Real * KB_HARTREE_PER_K)
+    }
 }
 
 impl MolecularDynamicsRestart {
@@ -1974,7 +2026,11 @@ fn parse_cell_line(line: &str) -> Result<Option<Matrix3<Real>>> {
     )))
 }
 
-fn pressure_tensor<C: Calculator + ?Sized>(atoms: &Atoms, calc: &mut C) -> Result<Matrix3<Real>> {
+fn pressure_tensor<C: Calculator + ?Sized>(
+    atoms: &Atoms,
+    calc: &mut C,
+    masses: &[Real],
+) -> Result<Matrix3<Real>> {
     let stress = atoms.get_stress(calc)?;
     if stress.shape() != [3, 3] {
         return Err(Error::InvalidInput(format!(
@@ -1982,7 +2038,7 @@ fn pressure_tensor<C: Calculator + ?Sized>(atoms: &Atoms, calc: &mut C) -> Resul
             stress.shape()
         )));
     }
-    let total_stress = matrix_from_array(&stress) + ideal_gas_stress(atoms);
+    let total_stress = matrix_from_array(&stress) + ideal_gas_stress_with_masses(atoms, masses);
     Ok(-total_stress)
 }
 
@@ -2000,7 +2056,7 @@ fn matrix_from_array(array: &Array2<Real>) -> Matrix3<Real> {
     )
 }
 
-fn ideal_gas_stress(atoms: &Atoms) -> Matrix3<Real> {
+fn ideal_gas_stress_with_masses(atoms: &Atoms, masses: &[Real]) -> Matrix3<Real> {
     let Some(cell) = atoms.cell() else {
         return Matrix3::zeros();
     };
@@ -2008,7 +2064,6 @@ fn ideal_gas_stress(atoms: &Atoms) -> Matrix3<Real> {
     if volume <= 0.0 {
         return Matrix3::zeros();
     }
-    let masses = atoms.masses_me();
     let mut tensor = Matrix3::zeros();
     for (velocity, mass) in atoms.velocities().iter().zip(masses.iter()) {
         let momentum = velocity * *mass;
@@ -2017,7 +2072,7 @@ fn ideal_gas_stress(atoms: &Atoms) -> Matrix3<Real> {
     tensor
 }
 
-fn ideal_gas_pressure(atoms: &Atoms) -> Real {
+fn ideal_gas_pressure_with_masses(atoms: &Atoms, masses: &[Real]) -> Real {
     let Some(cell) = atoms.cell() else {
         return 0.0;
     };
@@ -2025,7 +2080,7 @@ fn ideal_gas_pressure(atoms: &Atoms) -> Real {
     if volume <= 0.0 {
         return 0.0;
     }
-    2.0 * atoms.kinetic_energy() / (3.0 * volume)
+    2.0 * kinetic_energy_with_masses(atoms, masses) / (3.0 * volume)
 }
 
 fn normalized_cell_columns(cell: &Matrix3<Real>) -> Result<[Vector3<Real>; 3]> {
@@ -2073,9 +2128,10 @@ fn integrate_momenta<C: Calculator + ?Sized>(
     atoms: &mut Atoms,
     calc: &mut C,
     momenta: &mut [Vector3<Real>],
+    masses: &[Real],
     delta: Real,
 ) -> Result<()> {
-    atoms.set_momenta(momenta)?;
+    atoms.set_momenta_with_masses(momenta, masses)?;
     let forces = atoms.get_forces(calc)?;
     for iat in 0..atoms.len() {
         momenta[iat].x += delta * forces[[iat, 0]];
@@ -2088,9 +2144,9 @@ fn integrate_momenta<C: Calculator + ?Sized>(
 fn integrate_positions_from_momenta(
     atoms: &mut Atoms,
     momenta: &mut [Vector3<Real>],
+    masses: &[Real],
     delta: Real,
 ) -> Result<()> {
-    let masses = atoms.masses_me();
     let old_positions = atoms.positions().clone();
     let trial_positions = old_positions
         .iter()
@@ -2102,7 +2158,7 @@ fn integrate_positions_from_momenta(
     for iat in 0..atoms.len() {
         momenta[iat] = (atoms.positions()[iat] - old_positions[iat]) * (masses[iat] / delta);
     }
-    atoms.set_momenta(momenta)?;
+    atoms.set_momenta_with_masses(momenta, masses)?;
     Ok(())
 }
 
@@ -2124,6 +2180,7 @@ fn boltzmann_random(width: Real, x: Real, y: Real) -> Real {
 
 fn remove_random_center_of_mass(
     atoms: &Atoms,
+    masses: &[Real],
     rnd_pos: &mut [Vector3<Real>],
     rnd_vel: &mut [Vector3<Real>],
 ) {
@@ -2137,7 +2194,6 @@ fn remove_random_center_of_mass(
         *random_position = (*random_position - pos_mean) * factor;
     }
 
-    let masses = atoms.masses_me();
     let momentum_sum = rnd_vel
         .iter()
         .zip(masses.iter())
