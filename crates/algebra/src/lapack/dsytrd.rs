@@ -3,7 +3,8 @@
 //! Translated from LAPACK's `dsytrd.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::linalg::general_mat_mul;
+use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, ShapeBuilder};
 
 use super::dlatrd::{dlatrd_with_scratch, DlatrdScratch};
 use super::dsytd2::dsytd2;
@@ -11,12 +12,14 @@ use super::ilaenv::ilaenv;
 use super::support::{lsame, xerbla};
 
 const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const DSYTRD_UPDATE_TILE: usize = 64;
+const DSYTRD_GEMM_UPDATE_MIN_N: usize = 96;
 
 pub(crate) struct DsytrdScratch {
     work: Array2<Real>,
     sub_a: Array2<Real>,
-    panel_v: Vec<Real>,
-    panel_w: Vec<Real>,
+    update_tile: Array2<Real>,
     dlatrd: DlatrdScratch,
 }
 
@@ -25,8 +28,7 @@ impl DsytrdScratch {
         Self {
             work: Array2::zeros((0, 0)),
             sub_a: Array2::zeros((0, 0)),
-            panel_v: Vec::new(),
-            panel_w: Vec::new(),
+            update_tile: Array2::zeros((0, 0)),
             dlatrd: DlatrdScratch::new(),
         }
     }
@@ -137,7 +139,7 @@ pub(crate) fn dsytrd_with_scratch(
 
                 let update_n = i;
                 if update_n > 0 {
-                    syr2k_update_from_panel_packed(
+                    syr2k_update_from_panel(
                         a,
                         &scratch.work,
                         'U',
@@ -148,8 +150,7 @@ pub(crate) fn dsytrd_with_scratch(
                         0,
                         update_n,
                         nb,
-                        &mut scratch.panel_v,
-                        &mut scratch.panel_w,
+                        &mut scratch.update_tile,
                     )?;
                 }
 
@@ -191,7 +192,7 @@ pub(crate) fn dsytrd_with_scratch(
 
             let update_n = n_panel - nb;
             if update_n > 0 {
-                syr2k_update_from_panel_packed(
+                syr2k_update_from_panel(
                     a,
                     &scratch.work,
                     'L',
@@ -202,8 +203,7 @@ pub(crate) fn dsytrd_with_scratch(
                     0,
                     update_n,
                     nb,
-                    &mut scratch.panel_v,
-                    &mut scratch.panel_w,
+                    &mut scratch.update_tile,
                 )?;
             }
 
@@ -253,8 +253,14 @@ fn ensure_matrix(matrix: &mut Array2<Real>, rows: usize, cols: usize) {
     }
 }
 
+fn ensure_matrix_at_least(matrix: &mut Array2<Real>, rows: usize, cols: usize) {
+    if matrix.nrows() < rows || matrix.ncols() < cols {
+        *matrix = Array2::zeros((matrix.nrows().max(rows), matrix.ncols().max(cols)));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn syr2k_update_from_panel_packed(
+fn syr2k_update_from_panel(
     a: &mut Array2<Real>,
     work: &Array2<Real>,
     uplo: char,
@@ -265,8 +271,7 @@ fn syr2k_update_from_panel_packed(
     w_col_offset: usize,
     n: usize,
     k: usize,
-    panel_v: &mut Vec<Real>,
-    panel_w: &mut Vec<Real>,
+    update_tile: &mut Array2<Real>,
 ) -> Result<()> {
     if a.nrows() < c_offset + n
         || a.ncols() < c_offset + n
@@ -280,104 +285,596 @@ fn syr2k_update_from_panel_packed(
         ));
     }
 
-    pack_panel_rows(a, v_row_offset, v_col_offset, n, k, panel_v)?;
-    pack_panel_rows(work, w_row_offset, w_col_offset, n, k, panel_w)?;
+    if n == 0 || k == 0 {
+        return Ok(());
+    }
 
-    if lsame(uplo, 'U') {
-        syr2k_update_upper_packed(a, c_offset, n, k, panel_v, panel_w);
+    // DSYTRD only updates the trailing/leading triangle outside the current
+    // Householder panel. That column-disjointness lets us read the panel
+    // directly from `a` while mutating the triangle, avoiding a full panel pack.
+    debug_assert!(
+        c_offset + n <= v_col_offset || v_col_offset + k <= c_offset,
+        "DSYTRD: panel update requires disjoint panel and target columns",
+    );
+
+    if n >= DSYTRD_GEMM_UPDATE_MIN_N && k >= 8 {
+        syr2k_update_from_panel_tiled(
+            a,
+            work,
+            uplo,
+            c_offset,
+            v_row_offset,
+            v_col_offset,
+            w_row_offset,
+            w_col_offset,
+            n,
+            k,
+            update_tile,
+        );
+    } else if lsame(uplo, 'U') {
+        syr2k_update_upper_direct(
+            a,
+            work,
+            c_offset,
+            v_row_offset,
+            v_col_offset,
+            w_row_offset,
+            w_col_offset,
+            n,
+            k,
+        );
     } else {
-        syr2k_update_lower_packed(a, c_offset, n, k, panel_v, panel_w);
+        syr2k_update_lower_direct(
+            a,
+            work,
+            c_offset,
+            v_row_offset,
+            v_col_offset,
+            w_row_offset,
+            w_col_offset,
+            n,
+            k,
+        );
     }
 
     Ok(())
 }
 
-fn pack_panel_rows(
-    src: &Array2<Real>,
-    row_offset: usize,
-    col_offset: usize,
+#[allow(clippy::too_many_arguments)]
+fn syr2k_update_from_panel_tiled(
+    a: &mut Array2<Real>,
+    work: &Array2<Real>,
+    uplo: char,
+    c_offset: usize,
+    v_row_offset: usize,
+    v_col_offset: usize,
+    w_row_offset: usize,
+    w_col_offset: usize,
+    n: usize,
+    k: usize,
+    update_tile: &mut Array2<Real>,
+) {
+    if lsame(uplo, 'U') {
+        syr2k_update_upper_tiled(
+            a,
+            work,
+            c_offset,
+            v_row_offset,
+            v_col_offset,
+            w_row_offset,
+            w_col_offset,
+            n,
+            k,
+            update_tile,
+        );
+    } else {
+        syr2k_update_lower_tiled(
+            a,
+            work,
+            c_offset,
+            v_row_offset,
+            v_col_offset,
+            w_row_offset,
+            w_col_offset,
+            n,
+            k,
+            update_tile,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn syr2k_update_upper_tiled(
+    a: &mut Array2<Real>,
+    work: &Array2<Real>,
+    c_offset: usize,
+    v_row_offset: usize,
+    v_col_offset: usize,
+    w_row_offset: usize,
+    w_col_offset: usize,
+    n: usize,
+    k: usize,
+    update_tile: &mut Array2<Real>,
+) {
+    let a_cols = a.ncols();
+    let work_cols = work.ncols();
+    let a_ptr = a
+        .as_slice_memory_order_mut()
+        .expect("DSYTRD: matrix storage must be contiguous")
+        .as_mut_ptr();
+    let work_ptr = work
+        .as_slice_memory_order()
+        .expect("DSYTRD: work storage must be contiguous")
+        .as_ptr();
+
+    let mut row0 = 0usize;
+    while row0 < n {
+        let row1 = (row0 + DSYTRD_UPDATE_TILE).min(n);
+        let rows = row1 - row0;
+        let mut col0 = row0;
+        while col0 < n {
+            let col1 = (col0 + DSYTRD_UPDATE_TILE).min(n);
+            let cols = col1 - col0;
+
+            if row0 == col0 {
+                ensure_matrix_at_least(update_tile, rows, cols);
+                {
+                    let mut tile = update_tile.slice_mut(s![..rows, ..cols]);
+                    tile.fill(ZERO);
+                    unsafe {
+                        let v_rows = matrix_view_from_ptr(
+                            a_ptr.cast_const(),
+                            a_cols,
+                            v_row_offset + row0,
+                            v_col_offset,
+                            rows,
+                            k,
+                        );
+                        let w_rows = matrix_view_from_ptr(
+                            work_ptr,
+                            work_cols,
+                            w_row_offset + row0,
+                            w_col_offset,
+                            rows,
+                            k,
+                        );
+                        let v_cols = matrix_view_from_ptr(
+                            a_ptr.cast_const(),
+                            a_cols,
+                            v_row_offset + col0,
+                            v_col_offset,
+                            cols,
+                            k,
+                        );
+                        let w_cols_view = matrix_view_from_ptr(
+                            work_ptr,
+                            work_cols,
+                            w_row_offset + col0,
+                            w_col_offset,
+                            cols,
+                            k,
+                        );
+                        general_mat_mul(
+                            ONE,
+                            &v_rows,
+                            &w_cols_view.reversed_axes(),
+                            ZERO,
+                            &mut tile,
+                        );
+                        general_mat_mul(ONE, &w_rows, &v_cols.reversed_axes(), ONE, &mut tile);
+                    }
+                }
+                subtract_upper_tile(
+                    a_ptr,
+                    a_cols,
+                    c_offset + row0,
+                    c_offset + col0,
+                    update_tile.slice(s![..rows, ..cols]),
+                    rows,
+                    cols,
+                );
+            } else {
+                unsafe {
+                    let v_rows = matrix_view_from_ptr(
+                        a_ptr.cast_const(),
+                        a_cols,
+                        v_row_offset + row0,
+                        v_col_offset,
+                        rows,
+                        k,
+                    );
+                    let w_rows = matrix_view_from_ptr(
+                        work_ptr,
+                        work_cols,
+                        w_row_offset + row0,
+                        w_col_offset,
+                        rows,
+                        k,
+                    );
+                    let v_cols = matrix_view_from_ptr(
+                        a_ptr.cast_const(),
+                        a_cols,
+                        v_row_offset + col0,
+                        v_col_offset,
+                        cols,
+                        k,
+                    );
+                    let w_cols_view = matrix_view_from_ptr(
+                        work_ptr,
+                        work_cols,
+                        w_row_offset + col0,
+                        w_col_offset,
+                        cols,
+                        k,
+                    );
+                    let mut c_block = matrix_view_mut_from_ptr(
+                        a_ptr,
+                        a_cols,
+                        c_offset + row0,
+                        c_offset + col0,
+                        rows,
+                        cols,
+                    );
+                    general_mat_mul(
+                        -ONE,
+                        &v_rows,
+                        &w_cols_view.reversed_axes(),
+                        ONE,
+                        &mut c_block,
+                    );
+                    general_mat_mul(-ONE, &w_rows, &v_cols.reversed_axes(), ONE, &mut c_block);
+                }
+            }
+
+            col0 += DSYTRD_UPDATE_TILE;
+        }
+        row0 += DSYTRD_UPDATE_TILE;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn syr2k_update_lower_tiled(
+    a: &mut Array2<Real>,
+    work: &Array2<Real>,
+    c_offset: usize,
+    v_row_offset: usize,
+    v_col_offset: usize,
+    w_row_offset: usize,
+    w_col_offset: usize,
+    n: usize,
+    k: usize,
+    update_tile: &mut Array2<Real>,
+) {
+    let a_cols = a.ncols();
+    let work_cols = work.ncols();
+    let a_ptr = a
+        .as_slice_memory_order_mut()
+        .expect("DSYTRD: matrix storage must be contiguous")
+        .as_mut_ptr();
+    let work_ptr = work
+        .as_slice_memory_order()
+        .expect("DSYTRD: work storage must be contiguous")
+        .as_ptr();
+
+    let mut row0 = 0usize;
+    while row0 < n {
+        let row1 = (row0 + DSYTRD_UPDATE_TILE).min(n);
+        let rows = row1 - row0;
+        let mut col0 = 0usize;
+        while col0 <= row0 {
+            let col1 = (col0 + DSYTRD_UPDATE_TILE).min(n);
+            let cols = col1 - col0;
+
+            if row0 == col0 {
+                ensure_matrix_at_least(update_tile, rows, cols);
+                {
+                    let mut tile = update_tile.slice_mut(s![..rows, ..cols]);
+                    tile.fill(ZERO);
+                    unsafe {
+                        let v_rows = matrix_view_from_ptr(
+                            a_ptr.cast_const(),
+                            a_cols,
+                            v_row_offset + row0,
+                            v_col_offset,
+                            rows,
+                            k,
+                        );
+                        let w_rows = matrix_view_from_ptr(
+                            work_ptr,
+                            work_cols,
+                            w_row_offset + row0,
+                            w_col_offset,
+                            rows,
+                            k,
+                        );
+                        let v_cols = matrix_view_from_ptr(
+                            a_ptr.cast_const(),
+                            a_cols,
+                            v_row_offset + col0,
+                            v_col_offset,
+                            cols,
+                            k,
+                        );
+                        let w_cols_view = matrix_view_from_ptr(
+                            work_ptr,
+                            work_cols,
+                            w_row_offset + col0,
+                            w_col_offset,
+                            cols,
+                            k,
+                        );
+                        general_mat_mul(
+                            ONE,
+                            &v_rows,
+                            &w_cols_view.reversed_axes(),
+                            ZERO,
+                            &mut tile,
+                        );
+                        general_mat_mul(ONE, &w_rows, &v_cols.reversed_axes(), ONE, &mut tile);
+                    }
+                }
+                subtract_lower_tile(
+                    a_ptr,
+                    a_cols,
+                    c_offset + row0,
+                    c_offset + col0,
+                    update_tile.slice(s![..rows, ..cols]),
+                    rows,
+                    cols,
+                );
+            } else {
+                unsafe {
+                    let v_rows = matrix_view_from_ptr(
+                        a_ptr.cast_const(),
+                        a_cols,
+                        v_row_offset + row0,
+                        v_col_offset,
+                        rows,
+                        k,
+                    );
+                    let w_rows = matrix_view_from_ptr(
+                        work_ptr,
+                        work_cols,
+                        w_row_offset + row0,
+                        w_col_offset,
+                        rows,
+                        k,
+                    );
+                    let v_cols = matrix_view_from_ptr(
+                        a_ptr.cast_const(),
+                        a_cols,
+                        v_row_offset + col0,
+                        v_col_offset,
+                        cols,
+                        k,
+                    );
+                    let w_cols_view = matrix_view_from_ptr(
+                        work_ptr,
+                        work_cols,
+                        w_row_offset + col0,
+                        w_col_offset,
+                        cols,
+                        k,
+                    );
+                    let mut c_block = matrix_view_mut_from_ptr(
+                        a_ptr,
+                        a_cols,
+                        c_offset + row0,
+                        c_offset + col0,
+                        rows,
+                        cols,
+                    );
+                    general_mat_mul(
+                        -ONE,
+                        &v_rows,
+                        &w_cols_view.reversed_axes(),
+                        ONE,
+                        &mut c_block,
+                    );
+                    general_mat_mul(-ONE, &w_rows, &v_cols.reversed_axes(), ONE, &mut c_block);
+                }
+            }
+
+            col0 += DSYTRD_UPDATE_TILE;
+        }
+        row0 += DSYTRD_UPDATE_TILE;
+    }
+}
+
+#[inline(always)]
+unsafe fn matrix_view_from_ptr<'a>(
+    ptr: *const Real,
+    leading_dim: usize,
+    row: usize,
+    col: usize,
     rows: usize,
     cols: usize,
-    out: &mut Vec<Real>,
-) -> Result<()> {
-    out.resize(rows * cols, ZERO);
-    let src_cols = src.ncols();
-    let src_data = src
-        .as_slice_memory_order()
-        .expect("DSYTRD: matrix storage must be contiguous");
+) -> ArrayView2<'a, Real> {
+    unsafe {
+        ArrayView2::from_shape_ptr(
+            (rows, cols).strides((leading_dim, 1)),
+            ptr.add(row * leading_dim + col),
+        )
+    }
+}
+
+#[inline(always)]
+unsafe fn matrix_view_mut_from_ptr<'a>(
+    ptr: *mut Real,
+    leading_dim: usize,
+    row: usize,
+    col: usize,
+    rows: usize,
+    cols: usize,
+) -> ArrayViewMut2<'a, Real> {
+    unsafe {
+        ArrayViewMut2::from_shape_ptr(
+            (rows, cols).strides((leading_dim, 1)),
+            ptr.add(row * leading_dim + col),
+        )
+    }
+}
+
+fn subtract_upper_tile(
+    a_ptr: *mut Real,
+    a_cols: usize,
+    row_offset: usize,
+    col_offset: usize,
+    tile: ArrayView2<'_, Real>,
+    rows: usize,
+    cols: usize,
+) {
     for row in 0..rows {
-        let src_base = (row_offset + row) * src_cols + col_offset;
-        let dst_base = row * cols;
-        out[dst_base..(dst_base + cols)].copy_from_slice(&src_data[src_base..(src_base + cols)]);
-    }
-    Ok(())
-}
-
-fn syr2k_update_upper_packed(
-    a: &mut Array2<Real>,
-    c_offset: usize,
-    n: usize,
-    k: usize,
-    panel_v: &[Real],
-    panel_w: &[Real],
-) {
-    let a_cols = a.ncols();
-    let a_data = a
-        .as_slice_memory_order_mut()
-        .expect("DSYTRD: matrix storage must be contiguous");
-    for row in 0..n {
-        let c_row_base = (c_offset + row) * a_cols + c_offset;
-        update_packed_row_8(a_data, c_row_base, row, row, n, k, panel_v, panel_w);
+        let start_col = row;
+        let a_base = (row_offset + row) * a_cols + col_offset;
+        for col in start_col..cols {
+            unsafe {
+                *a_ptr.add(a_base + col) -= tile[[row, col]];
+            }
+        }
     }
 }
 
-fn syr2k_update_lower_packed(
+fn subtract_lower_tile(
+    a_ptr: *mut Real,
+    a_cols: usize,
+    row_offset: usize,
+    col_offset: usize,
+    tile: ArrayView2<'_, Real>,
+    rows: usize,
+    cols: usize,
+) {
+    for row in 0..rows {
+        let end_col = (row + 1).min(cols);
+        let a_base = (row_offset + row) * a_cols + col_offset;
+        for col in 0..end_col {
+            unsafe {
+                *a_ptr.add(a_base + col) -= tile[[row, col]];
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn syr2k_update_upper_direct(
     a: &mut Array2<Real>,
+    work: &Array2<Real>,
     c_offset: usize,
+    v_row_offset: usize,
+    v_col_offset: usize,
+    w_row_offset: usize,
+    w_col_offset: usize,
     n: usize,
     k: usize,
-    panel_v: &[Real],
-    panel_w: &[Real],
 ) {
     let a_cols = a.ncols();
+    let work_cols = work.ncols();
     let a_data = a
         .as_slice_memory_order_mut()
         .expect("DSYTRD: matrix storage must be contiguous");
+    let work_data = work
+        .as_slice_memory_order()
+        .expect("DSYTRD: work storage must be contiguous");
     for row in 0..n {
         let c_row_base = (c_offset + row) * a_cols + c_offset;
-        update_packed_row_8(a_data, c_row_base, row, 0, row + 1, k, panel_v, panel_w);
+        update_panel_row_8_direct(
+            a_data,
+            work_data,
+            a_cols,
+            work_cols,
+            c_row_base,
+            row,
+            row,
+            n,
+            k,
+            v_row_offset,
+            v_col_offset,
+            w_row_offset,
+            w_col_offset,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn syr2k_update_lower_direct(
+    a: &mut Array2<Real>,
+    work: &Array2<Real>,
+    c_offset: usize,
+    v_row_offset: usize,
+    v_col_offset: usize,
+    w_row_offset: usize,
+    w_col_offset: usize,
+    n: usize,
+    k: usize,
+) {
+    let a_cols = a.ncols();
+    let work_cols = work.ncols();
+    let a_data = a
+        .as_slice_memory_order_mut()
+        .expect("DSYTRD: matrix storage must be contiguous");
+    let work_data = work
+        .as_slice_memory_order()
+        .expect("DSYTRD: work storage must be contiguous");
+    for row in 0..n {
+        let c_row_base = (c_offset + row) * a_cols + c_offset;
+        update_panel_row_8_direct(
+            a_data,
+            work_data,
+            a_cols,
+            work_cols,
+            c_row_base,
+            row,
+            0,
+            row + 1,
+            k,
+            v_row_offset,
+            v_col_offset,
+            w_row_offset,
+            w_col_offset,
+        );
     }
 }
 
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn update_packed_row_8(
+fn update_panel_row_8_direct(
     a_data: &mut [Real],
+    work_data: &[Real],
+    a_cols: usize,
+    work_cols: usize,
     c_row_base: usize,
     row: usize,
     col_start: usize,
     col_end: usize,
     k: usize,
-    panel_v: &[Real],
-    panel_w: &[Real],
+    v_row_offset: usize,
+    v_col_offset: usize,
+    w_row_offset: usize,
+    w_col_offset: usize,
 ) {
-    debug_assert!(panel_v.len() >= col_end.saturating_mul(k));
-    debug_assert!(panel_w.len() >= col_end.saturating_mul(k));
     debug_assert!(a_data.len() >= c_row_base + col_end);
-    let row_base = row * k;
-    let v_ptr = panel_v.as_ptr();
-    let w_ptr = panel_w.as_ptr();
+    let v_row_base = (v_row_offset + row) * a_cols + v_col_offset;
+    let w_row_base = (w_row_offset + row) * work_cols + w_col_offset;
     let a_ptr = a_data.as_mut_ptr();
+    let work_ptr = work_data.as_ptr();
     let mut col = col_start;
     while col + 8 <= col_end {
-        let col0 = col * k;
-        let col1 = col0 + k;
-        let col2 = col1 + k;
-        let col3 = col2 + k;
-        let col4 = col3 + k;
-        let col5 = col4 + k;
-        let col6 = col5 + k;
-        let col7 = col6 + k;
+        let v_col0 = (v_row_offset + col) * a_cols + v_col_offset;
+        let v_col1 = v_col0 + a_cols;
+        let v_col2 = v_col1 + a_cols;
+        let v_col3 = v_col2 + a_cols;
+        let v_col4 = v_col3 + a_cols;
+        let v_col5 = v_col4 + a_cols;
+        let v_col6 = v_col5 + a_cols;
+        let v_col7 = v_col6 + a_cols;
+        let w_col0 = (w_row_offset + col) * work_cols + w_col_offset;
+        let w_col1 = w_col0 + work_cols;
+        let w_col2 = w_col1 + work_cols;
+        let w_col3 = w_col2 + work_cols;
+        let w_col4 = w_col3 + work_cols;
+        let w_col5 = w_col4 + work_cols;
+        let w_col6 = w_col5 + work_cols;
+        let w_col7 = w_col6 + work_cols;
         let mut sum0 = ZERO;
         let mut sum1 = ZERO;
         let mut sum2 = ZERO;
@@ -388,16 +885,16 @@ fn update_packed_row_8(
         let mut sum7 = ZERO;
         for p in 0..k {
             unsafe {
-                let v_row = *v_ptr.add(row_base + p);
-                let w_row = *w_ptr.add(row_base + p);
-                sum0 += v_row * *w_ptr.add(col0 + p) + w_row * *v_ptr.add(col0 + p);
-                sum1 += v_row * *w_ptr.add(col1 + p) + w_row * *v_ptr.add(col1 + p);
-                sum2 += v_row * *w_ptr.add(col2 + p) + w_row * *v_ptr.add(col2 + p);
-                sum3 += v_row * *w_ptr.add(col3 + p) + w_row * *v_ptr.add(col3 + p);
-                sum4 += v_row * *w_ptr.add(col4 + p) + w_row * *v_ptr.add(col4 + p);
-                sum5 += v_row * *w_ptr.add(col5 + p) + w_row * *v_ptr.add(col5 + p);
-                sum6 += v_row * *w_ptr.add(col6 + p) + w_row * *v_ptr.add(col6 + p);
-                sum7 += v_row * *w_ptr.add(col7 + p) + w_row * *v_ptr.add(col7 + p);
+                let v_row = *a_ptr.add(v_row_base + p);
+                let w_row = *work_ptr.add(w_row_base + p);
+                sum0 += v_row * *work_ptr.add(w_col0 + p) + w_row * *a_ptr.add(v_col0 + p);
+                sum1 += v_row * *work_ptr.add(w_col1 + p) + w_row * *a_ptr.add(v_col1 + p);
+                sum2 += v_row * *work_ptr.add(w_col2 + p) + w_row * *a_ptr.add(v_col2 + p);
+                sum3 += v_row * *work_ptr.add(w_col3 + p) + w_row * *a_ptr.add(v_col3 + p);
+                sum4 += v_row * *work_ptr.add(w_col4 + p) + w_row * *a_ptr.add(v_col4 + p);
+                sum5 += v_row * *work_ptr.add(w_col5 + p) + w_row * *a_ptr.add(v_col5 + p);
+                sum6 += v_row * *work_ptr.add(w_col6 + p) + w_row * *a_ptr.add(v_col6 + p);
+                sum7 += v_row * *work_ptr.add(w_col7 + p) + w_row * *a_ptr.add(v_col7 + p);
             }
         }
         unsafe {
@@ -413,22 +910,26 @@ fn update_packed_row_8(
         col += 8;
     }
     while col + 4 <= col_end {
-        let col0 = col * k;
-        let col1 = col0 + k;
-        let col2 = col1 + k;
-        let col3 = col2 + k;
+        let v_col0 = (v_row_offset + col) * a_cols + v_col_offset;
+        let v_col1 = v_col0 + a_cols;
+        let v_col2 = v_col1 + a_cols;
+        let v_col3 = v_col2 + a_cols;
+        let w_col0 = (w_row_offset + col) * work_cols + w_col_offset;
+        let w_col1 = w_col0 + work_cols;
+        let w_col2 = w_col1 + work_cols;
+        let w_col3 = w_col2 + work_cols;
         let mut sum0 = ZERO;
         let mut sum1 = ZERO;
         let mut sum2 = ZERO;
         let mut sum3 = ZERO;
         for p in 0..k {
             unsafe {
-                let v_row = *v_ptr.add(row_base + p);
-                let w_row = *w_ptr.add(row_base + p);
-                sum0 += v_row * *w_ptr.add(col0 + p) + w_row * *v_ptr.add(col0 + p);
-                sum1 += v_row * *w_ptr.add(col1 + p) + w_row * *v_ptr.add(col1 + p);
-                sum2 += v_row * *w_ptr.add(col2 + p) + w_row * *v_ptr.add(col2 + p);
-                sum3 += v_row * *w_ptr.add(col3 + p) + w_row * *v_ptr.add(col3 + p);
+                let v_row = *a_ptr.add(v_row_base + p);
+                let w_row = *work_ptr.add(w_row_base + p);
+                sum0 += v_row * *work_ptr.add(w_col0 + p) + w_row * *a_ptr.add(v_col0 + p);
+                sum1 += v_row * *work_ptr.add(w_col1 + p) + w_row * *a_ptr.add(v_col1 + p);
+                sum2 += v_row * *work_ptr.add(w_col2 + p) + w_row * *a_ptr.add(v_col2 + p);
+                sum3 += v_row * *work_ptr.add(w_col3 + p) + w_row * *a_ptr.add(v_col3 + p);
             }
         }
         unsafe {
@@ -440,12 +941,13 @@ fn update_packed_row_8(
         col += 4;
     }
     while col < col_end {
-        let col_base = col * k;
+        let v_col_base = (v_row_offset + col) * a_cols + v_col_offset;
+        let w_col_base = (w_row_offset + col) * work_cols + w_col_offset;
         let mut sum = ZERO;
         for p in 0..k {
             unsafe {
-                sum += *v_ptr.add(row_base + p) * *w_ptr.add(col_base + p)
-                    + *w_ptr.add(row_base + p) * *v_ptr.add(col_base + p);
+                sum += *a_ptr.add(v_row_base + p) * *work_ptr.add(w_col_base + p)
+                    + *work_ptr.add(w_row_base + p) * *a_ptr.add(v_col_base + p);
             }
         }
         unsafe {
@@ -636,55 +1138,77 @@ mod tests {
         }
     }
 
-    #[test]
-    fn dsytrd_packed_panel_update_matches_scalar_reference() {
-        let n = 9usize;
-        let k = 4usize;
-        let mut a = Array2::from_shape_fn((n + 3, n + k + 2), |(i, j)| {
+    fn assert_panel_update_matches_scalar_reference(uplo: char, n: usize, k: usize) {
+        let upper = lsame(uplo, 'U');
+        let c_offset = if upper { 1 } else { k + 3 };
+        let v_row_offset = c_offset;
+        let v_col_offset = if upper { c_offset + n + 2 } else { 1 };
+        let w_row_offset = 2usize;
+        let w_col_offset = 1usize;
+        let a_rows = (c_offset + n).max(v_row_offset + n) + 2;
+        let a_cols = (c_offset + n).max(v_col_offset + k) + 2;
+        let work_rows = w_row_offset + n + 2;
+        let work_cols = w_col_offset + k + 2;
+
+        let mut a = Array2::from_shape_fn((a_rows, a_cols), |(i, j)| {
             (((i + 3) * (j + 11)) as Real).sin() * 0.11 + 0.01 * (i + 2 * j) as Real
         });
-        let work = Array2::from_shape_fn((n + 2, k + 1), |(i, j)| {
+        let work = Array2::from_shape_fn((work_rows, work_cols), |(i, j)| {
             (((i + 5) * (j + 7)) as Real).cos() * 0.19 - 0.02 * j as Real
         });
         let mut expected = a.clone();
-        let mut v_pack = Vec::new();
-        let mut w_pack = Vec::new();
+        let mut update_tile = Array2::zeros((0, 0));
 
         for row in 0..n {
-            for col in row..n {
+            let col_start = if upper { row } else { 0 };
+            let col_end = if upper { n } else { row + 1 };
+            for col in col_start..col_end {
                 let mut update = ZERO;
                 for p in 0..k {
-                    update +=
-                        a[[row, 2 + p]] * work[[1 + col, p]] + work[[1 + row, p]] * a[[col, 2 + p]];
+                    update += a[[v_row_offset + row, v_col_offset + p]]
+                        * work[[w_row_offset + col, w_col_offset + p]]
+                        + work[[w_row_offset + row, w_col_offset + p]]
+                            * a[[v_row_offset + col, v_col_offset + p]];
                 }
-                expected[[row, col]] -= update;
+                expected[[c_offset + row, c_offset + col]] -= update;
             }
         }
 
-        syr2k_update_from_panel_packed(
+        syr2k_update_from_panel(
             &mut a,
             &work,
-            'U',
-            0,
-            0,
-            2,
-            1,
-            0,
+            uplo,
+            c_offset,
+            v_row_offset,
+            v_col_offset,
+            w_row_offset,
+            w_col_offset,
             n,
             k,
-            &mut v_pack,
-            &mut w_pack,
+            &mut update_tile,
         )
         .unwrap();
 
-        for row in 0..n {
-            for col in row..n {
+        for row in 0..a.nrows() {
+            for col in 0..a.ncols() {
                 assert!(
-                    (a[[row, col]] - expected[[row, col]]).abs() < 1.0e-12,
-                    "upper update mismatch at ({row},{col})"
+                    (a[[row, col]] - expected[[row, col]]).abs() < 1.0e-10,
+                    "panel update mismatch uplo={uplo} n={n} k={k} at ({row},{col})"
                 );
             }
         }
+    }
+
+    #[test]
+    fn dsytrd_direct_panel_updates_match_scalar_reference() {
+        assert_panel_update_matches_scalar_reference('U', 17, 5);
+        assert_panel_update_matches_scalar_reference('L', 17, 5);
+    }
+
+    #[test]
+    fn dsytrd_tiled_panel_updates_match_scalar_reference() {
+        assert_panel_update_matches_scalar_reference('U', 131, 9);
+        assert_panel_update_matches_scalar_reference('L', 131, 9);
     }
 
     #[test]
