@@ -127,11 +127,7 @@ fn dlarfb_column_forward_left(
     mut c: ArrayViewMut2<'_, Real>,
     mut work: ArrayViewMut2<'_, Real>,
 ) -> Result<()> {
-    for j in 0..k {
-        for i in 0..n {
-            work[[i, j]] = c[[j, i]];
-        }
-    }
+    copy_c_rows_to_work_columns(c.view(), 0, n, k, work.view_mut());
 
     dtrmm_view(
         'R',
@@ -188,11 +184,7 @@ fn dlarfb_column_forward_left(
         v.slice(s![0..k, 0..k]),
         work.view_mut(),
     )?;
-    for j in 0..k {
-        for i in 0..n {
-            c[[j, i]] -= work[[i, j]];
-        }
-    }
+    subtract_work_columns_from_c_rows(c.view_mut(), 0, n, k, work.view());
     Ok(())
 }
 
@@ -207,11 +199,7 @@ fn dlarfb_column_forward_right(
     mut c: ArrayViewMut2<'_, Real>,
     mut work: ArrayViewMut2<'_, Real>,
 ) -> Result<()> {
-    for j in 0..k {
-        for i in 0..m {
-            work[[i, j]] = c[[i, j]];
-        }
-    }
+    copy_c_columns_to_work(c.view(), 0, m, k, work.view_mut());
 
     dtrmm_view(
         'R',
@@ -268,11 +256,7 @@ fn dlarfb_column_forward_right(
         v.slice(s![0..k, 0..k]),
         work.view_mut(),
     )?;
-    for j in 0..k {
-        for i in 0..m {
-            c[[i, j]] -= work[[i, j]];
-        }
-    }
+    subtract_work_from_c_columns(c.view_mut(), 0, m, k, work.view());
     Ok(())
 }
 
@@ -288,11 +272,7 @@ fn dlarfb_column_backward_left(
     mut c: ArrayViewMut2<'_, Real>,
     mut work: ArrayViewMut2<'_, Real>,
 ) -> Result<()> {
-    for j in 0..k {
-        for i in 0..n {
-            work[[i, j]] = c[[m - k + j, i]];
-        }
-    }
+    copy_c_rows_to_work_columns(c.view(), m - k, n, k, work.view_mut());
 
     dtrmm_view(
         'R',
@@ -349,11 +329,7 @@ fn dlarfb_column_backward_left(
         v.slice(s![m - k..m, 0..k]),
         work.view_mut(),
     )?;
-    for j in 0..k {
-        for i in 0..n {
-            c[[m - k + j, i]] -= work[[i, j]];
-        }
-    }
+    subtract_work_columns_from_c_rows(c.view_mut(), m - k, n, k, work.view());
     Ok(())
 }
 
@@ -368,11 +344,7 @@ fn dlarfb_column_backward_right(
     mut c: ArrayViewMut2<'_, Real>,
     mut work: ArrayViewMut2<'_, Real>,
 ) -> Result<()> {
-    for j in 0..k {
-        for i in 0..m {
-            work[[i, j]] = c[[i, n - k + j]];
-        }
-    }
+    copy_c_columns_to_work(c.view(), n - k, m, k, work.view_mut());
 
     dtrmm_view(
         'R',
@@ -429,12 +401,121 @@ fn dlarfb_column_backward_right(
         v.slice(s![n - k..n, 0..k]),
         work.view_mut(),
     )?;
-    for j in 0..k {
-        for i in 0..m {
-            c[[i, n - k + j]] -= work[[i, j]];
+    subtract_work_from_c_columns(c.view_mut(), n - k, m, k, work.view());
+    Ok(())
+}
+
+fn copy_c_rows_to_work_columns(
+    c: ArrayView2<'_, Real>,
+    c_row_start: usize,
+    c_cols: usize,
+    k: usize,
+    mut work: ArrayViewMut2<'_, Real>,
+) {
+    debug_assert!(c.nrows() >= c_row_start + k);
+    debug_assert!(c.ncols() >= c_cols);
+    debug_assert!(work.nrows() >= c_cols);
+    debug_assert!(work.ncols() >= k);
+    let c_ptr = c.as_ptr();
+    let work_ptr = work.as_mut_ptr();
+    let (c_row_stride, c_col_stride) = strides2(c.strides());
+    let (work_row_stride, work_col_stride) = strides2(work.strides());
+    for col in 0..c_cols {
+        let work_row = col as isize * work_row_stride;
+        let c_col = col as isize * c_col_stride;
+        for reflector in 0..k {
+            unsafe {
+                *work_ptr.offset(work_row + reflector as isize * work_col_stride) =
+                    *c_ptr.offset((c_row_start + reflector) as isize * c_row_stride + c_col);
+            }
         }
     }
-    Ok(())
+}
+
+fn subtract_work_columns_from_c_rows(
+    mut c: ArrayViewMut2<'_, Real>,
+    c_row_start: usize,
+    c_cols: usize,
+    k: usize,
+    work: ArrayView2<'_, Real>,
+) {
+    debug_assert!(c.nrows() >= c_row_start + k);
+    debug_assert!(c.ncols() >= c_cols);
+    debug_assert!(work.nrows() >= c_cols);
+    debug_assert!(work.ncols() >= k);
+    let c_ptr = c.as_mut_ptr();
+    let work_ptr = work.as_ptr();
+    let (c_row_stride, c_col_stride) = strides2(c.strides());
+    let (work_row_stride, work_col_stride) = strides2(work.strides());
+    for col in 0..c_cols {
+        let work_row = col as isize * work_row_stride;
+        let c_col = col as isize * c_col_stride;
+        for reflector in 0..k {
+            unsafe {
+                *c_ptr.offset((c_row_start + reflector) as isize * c_row_stride + c_col) -=
+                    *work_ptr.offset(work_row + reflector as isize * work_col_stride);
+            }
+        }
+    }
+}
+
+fn copy_c_columns_to_work(
+    c: ArrayView2<'_, Real>,
+    c_col_start: usize,
+    rows: usize,
+    k: usize,
+    mut work: ArrayViewMut2<'_, Real>,
+) {
+    debug_assert!(c.nrows() >= rows);
+    debug_assert!(c.ncols() >= c_col_start + k);
+    debug_assert!(work.nrows() >= rows);
+    debug_assert!(work.ncols() >= k);
+    let c_ptr = c.as_ptr();
+    let work_ptr = work.as_mut_ptr();
+    let (c_row_stride, c_col_stride) = strides2(c.strides());
+    let (work_row_stride, work_col_stride) = strides2(work.strides());
+    for row in 0..rows {
+        let c_row = row as isize * c_row_stride + c_col_start as isize * c_col_stride;
+        let work_row = row as isize * work_row_stride;
+        for col in 0..k {
+            unsafe {
+                *work_ptr.offset(work_row + col as isize * work_col_stride) =
+                    *c_ptr.offset(c_row + col as isize * c_col_stride);
+            }
+        }
+    }
+}
+
+fn subtract_work_from_c_columns(
+    mut c: ArrayViewMut2<'_, Real>,
+    c_col_start: usize,
+    rows: usize,
+    k: usize,
+    work: ArrayView2<'_, Real>,
+) {
+    debug_assert!(c.nrows() >= rows);
+    debug_assert!(c.ncols() >= c_col_start + k);
+    debug_assert!(work.nrows() >= rows);
+    debug_assert!(work.ncols() >= k);
+    let c_ptr = c.as_mut_ptr();
+    let work_ptr = work.as_ptr();
+    let (c_row_stride, c_col_stride) = strides2(c.strides());
+    let (work_row_stride, work_col_stride) = strides2(work.strides());
+    for row in 0..rows {
+        let c_row = row as isize * c_row_stride + c_col_start as isize * c_col_stride;
+        let work_row = row as isize * work_row_stride;
+        for col in 0..k {
+            unsafe {
+                *c_ptr.offset(c_row + col as isize * c_col_stride) -=
+                    *work_ptr.offset(work_row + col as isize * work_col_stride);
+            }
+        }
+    }
+}
+
+#[inline]
+fn strides2(strides: &[isize]) -> (isize, isize) {
+    (strides[0], strides[1])
 }
 
 #[cfg(test)]

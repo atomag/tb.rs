@@ -4,7 +4,7 @@
 //! This mirrors the auxiliary blocked reduction used by `DSYTRD`.
 
 use crate::{Error, Real, Result};
-use ndarray::{s, Array2, ArrayView1};
+use ndarray::{linalg::general_mat_vec_mul, s, Array2, ArrayView1, ArrayViewMut1};
 
 use super::support::{lsame, xerbla};
 use super::vector_view::{ddot_view, dlarfg_view};
@@ -16,6 +16,7 @@ const HALF: Real = 0.5;
 pub(crate) struct DlatrdScratch {
     w_col: Vec<Real>,
     aux: Vec<Real>,
+    v_col: Vec<Real>,
 }
 
 impl DlatrdScratch {
@@ -23,6 +24,7 @@ impl DlatrdScratch {
         Self {
             w_col: Vec::new(),
             aux: Vec::new(),
+            v_col: Vec::new(),
         }
     }
 }
@@ -105,24 +107,22 @@ pub(crate) fn dlatrd_with_scratch(
         for i1 in ((n - nb + 1)..=n).rev() {
             let iw = i1 + nb - n - 1; // zero-based IW index.
 
-            // Update A(1:i,i).
             if i1 < n {
                 let m = i1;
                 let ncols_block = n - i1;
-
-                for col_off in 0..ncols_block {
-                    let scale = -w[[i1 - 1, iw + 1 + col_off]];
-                    for row in 0..m {
-                        a[[row, i1 - 1]] += scale * a[[row, i1 + col_off]];
-                    }
-                }
-
-                for col_off in 0..ncols_block {
-                    let scale = -a[[i1 - 1, i1 + col_off]];
-                    for row in 0..m {
-                        a[[row, i1 - 1]] += scale * w[[row, iw + 1 + col_off]];
-                    }
-                }
+                apply_double_gemv_column_update(
+                    a,
+                    w,
+                    0,
+                    i1 - 1,
+                    i1,
+                    0,
+                    iw + 1,
+                    i1 - 1,
+                    m,
+                    ncols_block,
+                    &mut scratch.w_col,
+                )?;
             }
 
             // Generate reflector for column I.
@@ -135,18 +135,12 @@ pub(crate) fn dlatrd_with_scratch(
                 a[[k - 1, i1 - 1]] = alpha;
                 e[k - 1] = a[[k - 1, i1 - 1]];
                 a[[k - 1, i1 - 1]] = ONE;
+                copy_column_segment(a, 0, i1 - 1, k, &mut scratch.v_col)?;
+                let v_col = &scratch.v_col[..k];
 
                 // Compute W(1:i, iw).
                 resize_and_zero(&mut scratch.w_col, k);
-                dsymv_upper_submatrix_view(
-                    k,
-                    ONE,
-                    a,
-                    0,
-                    a.slice(s![0..k, i1 - 1]),
-                    ZERO,
-                    &mut scratch.w_col,
-                )?;
+                dsymv_upper_submatrix_view(k, ONE, a, 0, v_col, ZERO, &mut scratch.w_col)?;
 
                 if i1 < n {
                     let ncols_block = n - i1;
@@ -161,7 +155,7 @@ pub(crate) fn dlatrd_with_scratch(
                         w,
                         0,
                         iw + 1,
-                        a.slice(s![0..k, i1 - 1]),
+                        ArrayView1::from(v_col),
                         ZERO,
                         &mut scratch.aux,
                     )?;
@@ -185,7 +179,7 @@ pub(crate) fn dlatrd_with_scratch(
                         a,
                         0,
                         i1,
-                        a.slice(s![0..k, i1 - 1]),
+                        ArrayView1::from(v_col),
                         ZERO,
                         &mut scratch.aux,
                     )?;
@@ -209,10 +203,10 @@ pub(crate) fn dlatrd_with_scratch(
                 }
                 let dot = ddot_view(
                     ArrayView1::from(&scratch.w_col[..k]),
-                    a.slice(s![0..k, i1 - 1]),
+                    ArrayView1::from(v_col),
                 );
                 let alpha = -HALF * taui * dot;
-                axpy_view_to_slice(alpha, a.slice(s![0..k, i1 - 1]), &mut scratch.w_col[..k]);
+                axpy_view_to_slice(alpha, ArrayView1::from(v_col), &mut scratch.w_col[..k]);
                 write_col(w, iw, 0, &scratch.w_col[..k]);
             }
         }
@@ -223,19 +217,19 @@ pub(crate) fn dlatrd_with_scratch(
             let m = n - i;
             let ncols_block = i1 - 1;
 
-            // Update A(i:n, i).
-            for col in 0..ncols_block {
-                let scale = -w[[i, col]];
-                for row_off in 0..m {
-                    a[[i + row_off, i]] += scale * a[[i + row_off, col]];
-                }
-            }
-            for col in 0..ncols_block {
-                let scale = -a[[i, col]];
-                for row_off in 0..m {
-                    a[[i + row_off, i]] += scale * w[[i + row_off, col]];
-                }
-            }
+            apply_double_gemv_column_update(
+                a,
+                w,
+                i,
+                i,
+                0,
+                i,
+                0,
+                i,
+                m,
+                ncols_block,
+                &mut scratch.w_col,
+            )?;
 
             if i1 < n {
                 let len = n - i1;
@@ -245,18 +239,12 @@ pub(crate) fn dlatrd_with_scratch(
                 a[[i + 1, i]] = alpha;
                 e[i] = a[[i + 1, i]];
                 a[[i + 1, i]] = ONE;
+                copy_column_segment(a, i + 1, i, len, &mut scratch.v_col)?;
+                let v_col = &scratch.v_col[..len];
 
                 // Compute W(i+1:n, i).
                 resize_and_zero(&mut scratch.w_col, len);
-                dsymv_lower_submatrix_view(
-                    len,
-                    ONE,
-                    a,
-                    i + 1,
-                    a.slice(s![i + 1..n, i]),
-                    ZERO,
-                    &mut scratch.w_col,
-                )?;
+                dsymv_lower_submatrix_view(len, ONE, a, i + 1, v_col, ZERO, &mut scratch.w_col)?;
 
                 resize_and_zero(&mut scratch.aux, i);
 
@@ -268,7 +256,7 @@ pub(crate) fn dlatrd_with_scratch(
                     w,
                     i + 1,
                     0,
-                    a.slice(s![i + 1..n, i]),
+                    ArrayView1::from(v_col),
                     ZERO,
                     &mut scratch.aux,
                 )?;
@@ -292,7 +280,7 @@ pub(crate) fn dlatrd_with_scratch(
                     a,
                     i + 1,
                     0,
-                    a.slice(s![i + 1..n, i]),
+                    ArrayView1::from(v_col),
                     ZERO,
                     &mut scratch.aux,
                 )?;
@@ -314,16 +302,75 @@ pub(crate) fn dlatrd_with_scratch(
                 }
                 let dot = ddot_view(
                     ArrayView1::from(&scratch.w_col[..len]),
-                    a.slice(s![i + 1..n, i]),
+                    ArrayView1::from(v_col),
                 );
                 let alpha = -HALF * taui * dot;
-                axpy_view_to_slice(alpha, a.slice(s![i + 1..n, i]), &mut scratch.w_col[..len]);
+                axpy_view_to_slice(alpha, ArrayView1::from(v_col), &mut scratch.w_col[..len]);
                 write_col(w, i, i + 1, &scratch.w_col[..len]);
                 write_col(w, i, 0, &scratch.aux[..i]);
             }
         }
     }
 
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_double_gemv_column_update(
+    a: &mut Array2<Real>,
+    w: &Array2<Real>,
+    target_row_start: usize,
+    target_col: usize,
+    a_panel_col_start: usize,
+    w_panel_row_start: usize,
+    w_panel_col_start: usize,
+    x_row: usize,
+    rows: usize,
+    cols: usize,
+    work: &mut Vec<Real>,
+) -> Result<()> {
+    if rows == 0 || cols == 0 {
+        return Ok(());
+    }
+    if a.nrows() < target_row_start + rows
+        || a.ncols() <= target_col
+        || a.nrows() <= x_row
+        || a.ncols() < a_panel_col_start + cols
+        || w.nrows() < w_panel_row_start + rows
+        || w.nrows() <= x_row
+        || w.ncols() < w_panel_col_start + cols
+    {
+        return Err(Error::InvalidInput(
+            "DLATRD: double GEMV column update dimensions exceed inputs".to_string(),
+        ));
+    }
+
+    resize_and_zero(work, rows);
+    dgemv_submatrix(
+        'N',
+        rows,
+        cols,
+        -ONE,
+        a,
+        target_row_start,
+        a_panel_col_start,
+        w.slice(s![x_row, w_panel_col_start..(w_panel_col_start + cols)]),
+        ZERO,
+        work,
+    )?;
+    dgemv_submatrix(
+        'N',
+        rows,
+        cols,
+        -ONE,
+        w,
+        w_panel_row_start,
+        w_panel_col_start,
+        a.slice(s![x_row, a_panel_col_start..(a_panel_col_start + cols)]),
+        ONE,
+        work,
+    )?;
+    add_slice_to_col(a, target_row_start, target_col, &work[..rows]);
     Ok(())
 }
 
@@ -354,18 +401,10 @@ fn dgemv_submatrix(
         }
         scale_y(&mut y[..m], beta);
         if alpha != ZERO {
-            let cols = a.ncols();
-            let data = a
-                .as_slice_memory_order()
-                .expect("DLATRD: matrix storage must be contiguous");
-            for row in 0..m {
-                let base = (row_start + row) * cols + col_start;
-                let mut sum = ZERO;
-                for col in 0..n {
-                    sum += data[base + col] * x[col];
-                }
-                y[row] += alpha * sum;
-            }
+            let a_view = a.slice(s![row_start..(row_start + m), col_start..(col_start + n)]);
+            let x_view = x.slice(s![..n]);
+            let mut y_view = ArrayViewMut1::from(&mut y[..m]);
+            general_mat_vec_mul(alpha, &a_view, &x_view, ONE, &mut y_view);
         }
     } else {
         if x.len() < m || y.len() < n {
@@ -375,20 +414,46 @@ fn dgemv_submatrix(
         }
         scale_y(&mut y[..n], beta);
         if alpha != ZERO {
-            let cols = a.ncols();
-            let data = a
-                .as_slice_memory_order()
-                .expect("DLATRD: matrix storage must be contiguous");
-            for col in 0..n {
-                let mut sum = ZERO;
-                for row in 0..m {
-                    sum += data[(row_start + row) * cols + col_start + col] * x[row];
-                }
-                y[col] += alpha * sum;
-            }
+            dgemv_transpose_submatrix_rows(alpha, a, row_start, col_start, m, n, x, y)?;
         }
     }
 
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dgemv_transpose_submatrix_rows(
+    alpha: Real,
+    a: &Array2<Real>,
+    row_start: usize,
+    col_start: usize,
+    m: usize,
+    n: usize,
+    x: ArrayView1<'_, Real>,
+    y: &mut [Real],
+) -> Result<()> {
+    let cols = a.ncols();
+    let data = a
+        .as_slice_memory_order()
+        .expect("DLATRD: matrix storage must be contiguous");
+    let y = &mut y[..n];
+    if let Some(x_slice) = x.slice(s![..m]).as_slice_memory_order() {
+        for row in 0..m {
+            let scale = alpha * x_slice[row];
+            if scale != ZERO {
+                let row_base = (row_start + row) * cols + col_start;
+                axpy_slice(scale, &data[row_base..(row_base + n)], y);
+            }
+        }
+    } else {
+        for row in 0..m {
+            let scale = alpha * x[row];
+            if scale != ZERO {
+                let row_base = (row_start + row) * cols + col_start;
+                axpy_slice(scale, &data[row_base..(row_base + n)], y);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -402,12 +467,45 @@ fn scale_y(y: &mut [Real], beta: Real) {
     }
 }
 
+fn copy_column_segment(
+    src: &Array2<Real>,
+    row_start: usize,
+    col: usize,
+    len: usize,
+    out: &mut Vec<Real>,
+) -> Result<()> {
+    if src.nrows() < row_start + len || src.ncols() <= col {
+        return Err(Error::InvalidInput(
+            "DLATRD: column copy dimensions exceed source matrix".to_string(),
+        ));
+    }
+    out.resize(len, ZERO);
+    let cols = src.ncols();
+    let data = src
+        .as_slice_memory_order()
+        .expect("DLATRD: matrix storage must be contiguous");
+    for row_off in 0..len {
+        out[row_off] = data[(row_start + row_off) * cols + col];
+    }
+    Ok(())
+}
+
+fn add_slice_to_col(dst: &mut Array2<Real>, row_start: usize, col: usize, values: &[Real]) {
+    let cols = dst.ncols();
+    let data = dst
+        .as_slice_memory_order_mut()
+        .expect("DLATRD: matrix storage must be contiguous");
+    for (row_off, value) in values.iter().enumerate() {
+        data[(row_start + row_off) * cols + col] += *value;
+    }
+}
+
 fn dsymv_upper_submatrix_view(
     n: usize,
     alpha: Real,
     a: &Array2<Real>,
     offset: usize,
-    x: ArrayView1<'_, Real>,
+    x: &[Real],
     beta: Real,
     y: &mut [Real],
 ) -> Result<()> {
@@ -432,15 +530,18 @@ fn dsymv_upper_submatrix_view(
     let data = a
         .as_slice_memory_order()
         .expect("DLATRD: matrix storage must be contiguous");
-    for j in 0..n {
-        let temp1 = alpha * x[j];
-        let mut temp2 = ZERO;
-        for i in 0..j {
-            let aij = data[(offset + i) * cols + offset + j];
-            y[i] += temp1 * aij;
-            temp2 += aij * x[i];
+    let x = &x[..n];
+    let y = &mut y[..n];
+    for row in 0..n {
+        let base = (offset + row) * cols + offset;
+        let xi = x[row];
+        let mut sum = data[base + row] * xi;
+        if row + 1 < n {
+            let a_tail = &data[(base + row + 1)..(base + n)];
+            sum += dot_slice(a_tail, &x[(row + 1)..n]);
+            axpy_slice(alpha * xi, a_tail, &mut y[(row + 1)..n]);
         }
-        y[j] += temp1 * data[(offset + j) * cols + offset + j] + alpha * temp2;
+        y[row] += alpha * sum;
     }
 
     Ok(())
@@ -451,7 +552,7 @@ fn dsymv_lower_submatrix_view(
     alpha: Real,
     a: &Array2<Real>,
     offset: usize,
-    x: ArrayView1<'_, Real>,
+    x: &[Real],
     beta: Real,
     y: &mut [Real],
 ) -> Result<()> {
@@ -476,19 +577,39 @@ fn dsymv_lower_submatrix_view(
     let data = a
         .as_slice_memory_order()
         .expect("DLATRD: matrix storage must be contiguous");
-    for j in 0..n {
-        let temp1 = alpha * x[j];
-        let mut temp2 = ZERO;
-        y[j] += temp1 * data[(offset + j) * cols + offset + j];
-        for i in (j + 1)..n {
-            let aij = data[(offset + i) * cols + offset + j];
-            y[i] += temp1 * aij;
-            temp2 += aij * x[i];
+    let x = &x[..n];
+    let y = &mut y[..n];
+    for row in 0..n {
+        let base = (offset + row) * cols + offset;
+        let xi = x[row];
+        let mut sum = data[base + row] * xi;
+        if row > 0 {
+            let a_prefix = &data[base..(base + row)];
+            sum += dot_slice(a_prefix, &x[..row]);
+            axpy_slice(alpha * xi, a_prefix, &mut y[..row]);
         }
-        y[j] += alpha * temp2;
+        y[row] += alpha * sum;
     }
 
     Ok(())
+}
+
+fn dot_slice(x: &[Real], y: &[Real]) -> Real {
+    debug_assert_eq!(x.len(), y.len());
+    x.iter()
+        .zip(y.iter())
+        .map(|(x_value, y_value)| x_value * y_value)
+        .sum()
+}
+
+fn axpy_slice(alpha: Real, x: &[Real], y: &mut [Real]) {
+    debug_assert_eq!(x.len(), y.len());
+    if alpha == ZERO {
+        return;
+    }
+    for (y_value, x_value) in y.iter_mut().zip(x.iter()) {
+        *y_value += alpha * x_value;
+    }
 }
 
 fn resize_and_zero(values: &mut Vec<Real>, len: usize) {
@@ -507,14 +628,71 @@ fn axpy_view_to_slice(alpha: Real, x: ArrayView1<'_, Real>, y: &mut [Real]) {
 }
 
 fn write_col(dst: &mut Array2<Real>, col: usize, start: usize, values: &[Real]) {
-    for (i, value) in values.iter().enumerate() {
-        dst[[start + i, col]] = *value;
+    let cols = dst.ncols();
+    let data = dst
+        .as_slice_memory_order_mut()
+        .expect("DLATRD: matrix storage must be contiguous");
+    for (row_off, value) in values.iter().enumerate() {
+        data[(start + row_off) * cols + col] = *value;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dlatrd_panel_column_update_matches_scalar_reference() {
+        let mut a = Array2::from_shape_fn((6, 6), |(i, j)| {
+            (((i + 2) * (j + 5)) as Real).sin() * 0.25 + 0.02 * (i + j) as Real
+        });
+        let w = Array2::from_shape_fn((6, 3), |(i, j)| {
+            (((i + 7) * (j + 3)) as Real).cos() * 0.17 - 0.01 * i as Real
+        });
+
+        let mut expected_upper = a.clone();
+        for col_off in 0..2 {
+            let scale = -w[[3, 1 + col_off]];
+            for row in 0..4 {
+                expected_upper[[row, 3]] += scale * a[[row, 4 + col_off]];
+            }
+        }
+        for col_off in 0..2 {
+            let scale = -a[[3, 4 + col_off]];
+            for row in 0..4 {
+                expected_upper[[row, 3]] += scale * w[[row, 1 + col_off]];
+            }
+        }
+        let mut work_col = Vec::new();
+        apply_double_gemv_column_update(&mut a, &w, 0, 3, 4, 0, 1, 3, 4, 2, &mut work_col).unwrap();
+        for row in 0..4 {
+            assert!(
+                (a[[row, 3]] - expected_upper[[row, 3]]).abs() < 1.0e-12,
+                "upper column update mismatch at row {row}"
+            );
+        }
+
+        let mut expected_lower = a.clone();
+        for col in 0..2 {
+            let scale = -w[[2, col]];
+            for row_off in 0..4 {
+                expected_lower[[2 + row_off, 2]] += scale * a[[2 + row_off, col]];
+            }
+        }
+        for col in 0..2 {
+            let scale = -a[[2, col]];
+            for row_off in 0..4 {
+                expected_lower[[2 + row_off, 2]] += scale * w[[2 + row_off, col]];
+            }
+        }
+        apply_double_gemv_column_update(&mut a, &w, 2, 2, 0, 2, 0, 2, 4, 2, &mut work_col).unwrap();
+        for row in 2..6 {
+            assert!(
+                (a[[row, 2]] - expected_lower[[row, 2]]).abs() < 1.0e-12,
+                "lower column update mismatch at row {row}"
+            );
+        }
+    }
 
     #[test]
     fn dlatrd_upper_4x4() {
