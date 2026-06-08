@@ -12,6 +12,7 @@ use crate::error::{Error, Result};
 use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
 use crate::repulsion::r#type::RepulsionType;
 use crate::scf::driver::run_prepared_coulomb_scf;
+use crate::scf::fock::build_final_fock_matrices_from_scratch_integrals_cached;
 use crate::scf::guess::reference_electron_count;
 use crate::scf::potential::{
     finalize_scf_potential_from_scratch, FinalizedScfPotential, Potential, ScfPotentialScratch,
@@ -70,13 +71,30 @@ pub fn xtb_singlepoint_with_overlap(
     wfn: &mut Wavefunction,
     accuracy: AccuracySettings,
 ) -> Result<(SinglepointResult, Array2<Real>)> {
+    let (result, matrices) =
+        xtb_singlepoint_with_electronic_matrices(mol, calc, wfn, accuracy, false)?;
+    Ok((result, matrices.overlap))
+}
+
+pub fn xtb_singlepoint_with_electronic_matrices(
+    mol: &Structure,
+    calc: &dyn Calculator,
+    wfn: &mut Wavefunction,
+    accuracy: AccuracySettings,
+    include_hamiltonian: bool,
+) -> Result<(SinglepointResult, ElectronicMatrices)> {
     let mut runtime = SinglepointRuntime::default();
-    let result = xtb_singlepoint_with_runtime(mol, calc, wfn, accuracy, &mut runtime)?;
-    let overlap = runtime
-        .scf
-        .take_geometry_overlap()
-        .ok_or_else(|| Error::InvalidInput("missing prepared SCF overlap matrix".to_string()))?;
-    Ok((result, overlap))
+    let (result, matrices) = xtb_singlepoint_with_runtime_impl(
+        mol,
+        calc,
+        wfn,
+        accuracy,
+        &mut runtime,
+        Some(include_hamiltonian),
+    )?;
+    let matrices = matrices
+        .ok_or_else(|| Error::InvalidInput("missing requested electronic matrices".to_string()))?;
+    Ok((result, matrices))
 }
 
 pub(crate) fn xtb_singlepoint_with_runtime(
@@ -86,6 +104,18 @@ pub(crate) fn xtb_singlepoint_with_runtime(
     accuracy: AccuracySettings,
     runtime: &mut SinglepointRuntime,
 ) -> Result<SinglepointResult> {
+    let (result, _) = xtb_singlepoint_with_runtime_impl(mol, calc, wfn, accuracy, runtime, None)?;
+    Ok(result)
+}
+
+fn xtb_singlepoint_with_runtime_impl(
+    mol: &Structure,
+    calc: &dyn Calculator,
+    wfn: &mut Wavefunction,
+    accuracy: AccuracySettings,
+    runtime: &mut SinglepointRuntime,
+    collect_electronic_matrices: Option<bool>,
+) -> Result<(SinglepointResult, Option<ElectronicMatrices>)> {
     let xtb_calc = calc
         .as_any()
         .downcast_ref::<XtbCalculator>()
@@ -112,12 +142,12 @@ pub(crate) fn xtb_singlepoint_with_runtime(
         accuracy.integral_cutoff,
     )?;
     if debug_exit_after_stage("runtime") {
-        return Ok(debug_stage_result());
+        return Ok((debug_stage_result(), None));
     }
     let classical_energy =
         prepare_classical_prescf(mol, xtb_calc, accuracy.compute_gradient, runtime)?;
     if debug_exit_after_stage("classical") {
-        return Ok(debug_stage_result());
+        return Ok((debug_stage_result(), None));
     }
 
     // 3. Setup and run SCF (including SC-coupled D4 potential + energy).
@@ -159,7 +189,7 @@ pub(crate) fn xtb_singlepoint_with_runtime(
         (None, None)
     };
 
-    Ok(SinglepointResult {
+    let result = SinglepointResult {
         energy: total_energy,
         energies,
         classical_energy,
@@ -174,7 +204,20 @@ pub(crate) fn xtb_singlepoint_with_runtime(
         solvation_energy_cds: solvation_summary.energy_cds,
         solvation_energy_cm5: solvation_summary.energy_cm5,
         solvation_energy_shift: solvation_summary.energy_shift,
-    })
+    };
+    let electronic_matrices = collect_electronic_matrices
+        .map(|include_hamiltonian| {
+            take_electronic_matrices(
+                runtime,
+                &xtb_calc.basis,
+                wfn,
+                &scf_result.final_potential,
+                include_hamiltonian,
+            )
+        })
+        .transpose()?;
+
+    Ok((result, electronic_matrices))
 }
 
 fn debug_exit_after_stage(stage: &str) -> bool {
@@ -202,12 +245,48 @@ fn debug_stage_result() -> SinglepointResult {
     }
 }
 
+fn take_electronic_matrices(
+    runtime: &mut SinglepointRuntime,
+    basis: &BasisSet,
+    wfn: &Wavefunction,
+    final_potential: &ScfPotentialScratch,
+    include_hamiltonian: bool,
+) -> Result<ElectronicMatrices> {
+    let geometry = runtime
+        .scf
+        .take_geometry_cache()
+        .ok_or_else(|| Error::InvalidInput("missing prepared SCF geometry cache".to_string()))?;
+    let hamiltonian = if include_hamiltonian {
+        Some(build_final_fock_matrices_from_scratch_integrals_cached(
+            wfn.nspin,
+            &geometry.h0_matrix,
+            &geometry.integrals.overlap,
+            final_potential,
+            basis,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+        )?)
+    } else {
+        None
+    };
+    Ok(ElectronicMatrices {
+        overlap: geometry.integrals.overlap,
+        hamiltonian,
+    })
+}
+
 /// SCF result structure
 pub struct ScfResult {
     pub converged: bool,
     pub iterations: usize,
     pub energy: Real,
     pub final_potential: ScfPotentialScratch,
+}
+
+#[derive(Debug, Clone)]
+pub struct ElectronicMatrices {
+    pub overlap: Array2<Real>,
+    pub hamiltonian: Option<Vec<Array2<Real>>>,
 }
 
 /// Single-point result structure
@@ -2072,7 +2151,7 @@ mod tests {
     use crate::xtb::calculator::XtbCalculator;
     use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
     use nalgebra::Point3;
-    use ndarray::Array1;
+    use ndarray::{Array1, Array2};
     use std::path::PathBuf;
 
     fn dense_fortran_style_qsh(
@@ -2204,6 +2283,60 @@ mod tests {
         assert_eq!(spin.nspin, 2);
         assert_eq!(spin.nalpha, 1);
         assert_eq!(spin.nbeta, 1);
+    }
+
+    #[test]
+    fn xtb_singlepoint_exposes_final_hamiltonian_matching_mo_energies() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+
+        let (result, matrices) = xtb_singlepoint_with_electronic_matrices(
+            &structure,
+            &calc,
+            &mut wfn,
+            AccuracySettings::default(),
+            true,
+        )
+        .unwrap();
+
+        assert!(result.converged);
+        assert_eq!(matrices.overlap.dim(), (calc.basis.nao(), calc.basis.nao()));
+        let hamiltonians = matrices.hamiltonian.as_ref().expect("hamiltonian");
+        assert_eq!(hamiltonians.len(), wfn.nspin);
+        let hamiltonian = &hamiltonians[0];
+        assert_eq!(hamiltonian.dim(), (calc.basis.nao(), calc.basis.nao()));
+        assert_symmetric(hamiltonian, 1.0e-12);
+
+        let coeff = &wfn.coeff[0];
+        for band in 0..wfn.emo[0].len() {
+            let mut projected = 0.0;
+            for mu in 0..coeff.nrows() {
+                for nu in 0..coeff.nrows() {
+                    projected += coeff[[mu, band]] * hamiltonian[[mu, nu]] * coeff[[nu, band]];
+                }
+            }
+            assert!(
+                (projected - wfn.emo[0][band]).abs() < 1.0e-9,
+                "band {band}: c^T H c = {projected:.16e}, epsilon = {:.16e}",
+                wfn.emo[0][band]
+            );
+        }
+    }
+
+    fn assert_symmetric(matrix: &Array2<Real>, tolerance: Real) {
+        for row in 0..matrix.nrows() {
+            for col in 0..matrix.ncols() {
+                assert!(
+                    (matrix[[row, col]] - matrix[[col, row]]).abs() <= tolerance,
+                    "matrix is not symmetric at ({row}, {col})"
+                );
+            }
+        }
     }
 
     #[test]

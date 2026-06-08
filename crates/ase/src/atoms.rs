@@ -260,14 +260,16 @@ impl Atoms {
     }
 
     fn adjust_positions(&self, old: &[Point3<Real>], new: &mut [Point3<Real>]) {
+        let cell = self.cell();
         for constraint in &self.constraints {
-            constraint.adjust_positions(old, new);
+            constraint.adjust_positions_with_cell(old, new, cell);
         }
     }
 
     pub(crate) fn adjust_forces(&self, forces: &mut Array2<Real>) {
+        let cell = self.cell();
         for constraint in &self.constraints {
-            constraint.adjust_forces_with_positions(&self.structure.positions, forces);
+            constraint.adjust_forces_with_cell(&self.structure.positions, forces, cell);
         }
     }
 
@@ -432,8 +434,9 @@ impl Atoms {
     }
 
     pub(crate) fn zero_fixed_velocities(&mut self) {
+        let cell = self.cell().copied();
         for constraint in &self.constraints {
-            constraint.adjust_velocities(&mut self.velocities);
+            constraint.adjust_velocities_with_cell(&mut self.velocities, cell.as_ref());
         }
     }
 
@@ -460,7 +463,11 @@ impl Atoms {
     }
 
     pub fn get_potential_energy<C: Calculator + ?Sized>(&self, calc: &mut C) -> Result<Real> {
-        calc.get_potential_energy(self)
+        let mut energy = calc.get_potential_energy(self)?;
+        for constraint in &self.constraints {
+            energy += constraint.adjust_potential_energy(&self.structure.positions);
+        }
+        Ok(energy)
     }
 
     pub fn get_forces<C: Calculator + ?Sized>(&self, calc: &mut C) -> Result<Array2<Real>> {

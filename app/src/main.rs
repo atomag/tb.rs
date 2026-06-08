@@ -21,6 +21,7 @@ use mctc::io::{
 };
 use tblite::basis::BasisSet;
 use tblite::calculator::Calculator;
+use tblite::io::cube::{write_density_cube as write_density_cube_stream, CubeGrid};
 use tblite::io::numpy::{save_npz_archive, NpzArray};
 use tblite::properties::{
     AtomicPolarizabilityMethod, ExcitationMethod, ExcitationRequest, PolarizabilityMethod,
@@ -59,6 +60,9 @@ enum Commands {
         restart: Option<PathBuf>,
         wfn: Option<PathBuf>,
         density: Option<PathBuf>,
+        cube: Option<PathBuf>,
+        cube_spacing: Real,
+        cube_padding: Real,
         json: Option<PathBuf>,
         silent: bool,
     },
@@ -235,6 +239,9 @@ impl Cli {
                 restart: opt_path(matches, "restart"),
                 wfn: opt_path(matches, "wfn"),
                 density: opt_path(matches, "density"),
+                cube: opt_path(matches, "cube"),
+                cube_spacing: val_arg(matches, "cube_spacing"),
+                cube_padding: val_arg(matches, "cube_padding"),
                 #[cfg(feature = "json-output")]
                 json: opt_path(matches, "json"),
                 #[cfg(not(feature = "json-output"))]
@@ -507,6 +514,29 @@ fn run_cmd() -> ClapCommand {
                 .value_name("FILE")
                 .default_missing_value("tblite-density.npz")
                 .value_parser(value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("cube")
+                .long("cube")
+                .help("Write final electron density as a Gaussian cube file")
+                .num_args(0..=1)
+                .value_name("FILE")
+                .default_missing_value("density.cube")
+                .value_parser(value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("cube_spacing")
+                .long("cube-spacing")
+                .help("Cube grid spacing in Bohr")
+                .default_value("0.4")
+                .value_parser(value_parser!(Real)),
+        )
+        .arg(
+            Arg::new("cube_padding")
+                .long("cube-padding")
+                .help("Cube grid padding around the molecular bounding box in Bohr")
+                .default_value("4.0")
+                .value_parser(value_parser!(Real)),
         )
         .arg(
             Arg::new("silent")
@@ -807,6 +837,9 @@ fn run() -> Result<()> {
             restart,
             wfn,
             density,
+            cube,
+            cube_spacing,
+            cube_padding,
             json,
             silent,
         } => {
@@ -818,9 +851,14 @@ fn run() -> Result<()> {
             validate_run_output_paths(
                 wavefunction_output,
                 density.as_deref(),
+                cube.as_deref(),
                 grad.as_deref(),
                 json.as_deref(),
             )?;
+            let cube_grid_settings = cube
+                .as_ref()
+                .map(|_| cube_grid_settings(cube_spacing, cube_padding))
+                .transpose()?;
 
             let mut structure = read_input_structure(&input)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
@@ -836,8 +874,9 @@ fn run() -> Result<()> {
             }
             apply_mixer_opts(&mut settings, mixer, mix_mem, mix_min, mix_max);
             settings.symmetrize_blocks = scf_symmetrize_blocks;
-            let export_wavefunction = wfn.is_some() || density.is_some() || restart.is_some();
-            let export_basis = density.is_some();
+            let export_wavefunction =
+                wfn.is_some() || density.is_some() || cube.is_some() || restart.is_some();
+            let export_basis = density.is_some() || cube.is_some();
             let singlepoint = run_singlepoint_detailed(
                 calculator.as_ref(),
                 &structure,
@@ -871,6 +910,17 @@ fn run() -> Result<()> {
                     DensityExportMode::Full
                 };
                 write_density_export(path, &structure, basis, wavefunction, mode)?;
+            }
+            if let (Some(path), Some(grid_settings)) = (cube.as_ref(), cube_grid_settings) {
+                let basis = singlepoint
+                    .basis
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("--cube export requires an xTB basis"))?;
+                let wavefunction = singlepoint
+                    .wavefunction
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("--cube export requires an xTB wavefunction"))?;
+                write_density_cube(path, &structure, basis, wavefunction, grid_settings)?;
             }
 
             if let Some(path) = grad.as_ref() {
@@ -1321,12 +1371,14 @@ fn run_initial_guess(guess: Guess, restart: Option<&PathBuf>) -> Result<InitialG
 fn validate_run_output_paths(
     wavefunction_output: Option<(&str, &Path)>,
     density: Option<&Path>,
+    cube: Option<&Path>,
     grad: Option<&Path>,
     json: Option<&Path>,
 ) -> Result<()> {
     let outputs = [
         wavefunction_output,
         density.map(|path| ("density", path)),
+        cube.map(|path| ("cube", path)),
         grad.map(|path| ("grad", path)),
         json.map(|path| ("json", path)),
     ];
@@ -1465,7 +1517,7 @@ fn run_singlepoint_detailed(
 
     if needs_xtb {
         return Err(anyhow!(
-            "--restart, --wfn, and --density currently require an xTB calculator"
+            "--restart, --wfn, --density, and --cube currently require an xTB calculator"
         ));
     }
 
@@ -1594,6 +1646,94 @@ fn flatten_array2(matrix: &Array2<Real>) -> Vec<Real> {
 enum DensityExportMode {
     Full,
     MetadataOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CubeGridSettings {
+    spacing: Real,
+    padding: Real,
+}
+
+fn cube_grid_settings(spacing: Real, padding: Real) -> Result<CubeGridSettings> {
+    if !spacing.is_finite() || spacing <= 0.0 {
+        return Err(anyhow!("--cube-spacing must be a positive finite value"));
+    }
+    if !padding.is_finite() || padding < 0.0 {
+        return Err(anyhow!(
+            "--cube-padding must be a non-negative finite value"
+        ));
+    }
+    Ok(CubeGridSettings { spacing, padding })
+}
+
+fn write_density_cube(
+    path: impl AsRef<Path>,
+    structure: &Structure,
+    basis: &BasisSet,
+    wfn: &Wavefunction,
+    settings: CubeGridSettings,
+) -> Result<()> {
+    let grid = density_cube_grid(structure, settings)?;
+    let file = std::fs::File::create(path.as_ref())
+        .with_context(|| format!("failed to create cube file {}", path.as_ref().display()))?;
+    let mut writer = BufWriter::new(file);
+    write_density_cube_stream(
+        &mut writer,
+        structure,
+        basis,
+        wfn,
+        &grid,
+        "tb.rs electron density",
+        "values in electron/bohr^3; coordinates in bohr",
+    )
+    .map_err(|err| {
+        anyhow!(
+            "failed to write cube file {}: {err}",
+            path.as_ref().display()
+        )
+    })?;
+    writer
+        .flush()
+        .with_context(|| format!("failed to flush cube file {}", path.as_ref().display()))
+}
+
+fn density_cube_grid(structure: &Structure, settings: CubeGridSettings) -> Result<CubeGrid> {
+    if structure.natoms == 0 {
+        return Err(anyhow!("cannot build a cube grid for an empty structure"));
+    }
+
+    let mut min_corner = [
+        structure.positions[0].x,
+        structure.positions[0].y,
+        structure.positions[0].z,
+    ];
+    let mut max_corner = min_corner;
+    for position in &structure.positions[1..] {
+        min_corner[0] = min_corner[0].min(position.x);
+        min_corner[1] = min_corner[1].min(position.y);
+        min_corner[2] = min_corner[2].min(position.z);
+        max_corner[0] = max_corner[0].max(position.x);
+        max_corner[1] = max_corner[1].max(position.y);
+        max_corner[2] = max_corner[2].max(position.z);
+    }
+
+    let mut origin = [0.0; 3];
+    let mut dims = [0usize; 3];
+    for axis in 0..3 {
+        origin[axis] = min_corner[axis] - settings.padding;
+        let extent = max_corner[axis] - min_corner[axis] + 2.0 * settings.padding;
+        dims[axis] = (extent / settings.spacing).ceil() as usize + 1;
+    }
+
+    Ok(CubeGrid {
+        origin,
+        axes: [
+            [settings.spacing, 0.0, 0.0],
+            [0.0, settings.spacing, 0.0],
+            [0.0, 0.0, settings.spacing],
+        ],
+        dims,
+    })
 }
 
 fn write_density_export(
@@ -2230,6 +2370,36 @@ mod tests {
     }
 
     #[test]
+    fn run_cube_export_flags() {
+        let cli = Cli::try_parse_from([
+            "tb",
+            "run",
+            "tests/parity_systems/CeCl3.xyz",
+            "--cube",
+            "density.cube",
+            "--cube-spacing",
+            "0.75",
+            "--cube-padding",
+            "3.0",
+        ])
+        .expect("tb run should accept cube export options");
+
+        match cli.command {
+            Commands::Run {
+                cube,
+                cube_spacing,
+                cube_padding,
+                ..
+            } => {
+                assert_eq!(cube, Some(PathBuf::from("density.cube")));
+                assert_eq!(cube_spacing, 0.75);
+                assert_eq!(cube_padding, 3.0);
+            }
+            _ => panic!("expected run command"),
+        }
+    }
+
+    #[test]
     fn run_restart_flag() {
         let cli = Cli::try_parse_from([
             "tb",
@@ -2276,6 +2446,7 @@ mod tests {
         let err = validate_run_output_paths(
             Some(("wfn", path.as_path())),
             Some(path.as_path()),
+            None,
             None,
             None,
         )
@@ -2434,6 +2605,49 @@ mod tests {
         assert_eq!(positions.len(), 9);
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn density_cube_writer_produces_cube_header_and_finite_values() {
+        use mctc::io::Element;
+
+        let structure = Structure::new(
+            vec![Element::Hydrogen],
+            vec![nalgebra::Point3::new(0.0, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        wfn.density[0] = Array2::eye(calc.basis.nao());
+
+        let path = temp_path("density.cube");
+        write_density_cube(
+            &path,
+            &structure,
+            &calc.basis,
+            &wfn,
+            CubeGridSettings {
+                spacing: 1.0,
+                padding: 0.0,
+            },
+        )
+        .unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines[0], "tb.rs electron density");
+        assert!(lines[2].trim_start().starts_with("1 "));
+        assert!(lines[6].trim_start().starts_with("1 "));
+
+        let values = lines[7..]
+            .iter()
+            .flat_map(|line| line.split_whitespace())
+            .map(|token| token.parse::<Real>().unwrap())
+            .collect::<Vec<_>>();
+        assert!(!values.is_empty());
+        assert!(values.iter().all(|value| value.is_finite()));
+        assert!(values.iter().any(|value| *value > 0.0));
     }
 
     #[test]

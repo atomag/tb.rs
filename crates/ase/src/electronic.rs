@@ -1,6 +1,6 @@
 use crate::{Atoms, Error, Result};
 use mctc::env::Real;
-use ndarray::{s, Array2, Array3, ArrayView1};
+use ndarray::{linalg::general_mat_mul, s, Array2, Array3, ArrayView1};
 use tblite::wavefunction::Wavefunction;
 
 pub const HARTREE_TO_EV: Real = 27.211_386_245_988;
@@ -73,10 +73,42 @@ pub struct ProjectedDos {
     width_ev: Real,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AtomPairDosLabel {
+    pub atom_a: usize,
+    pub atom_b: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverlapPopulationDosSeries {
+    pub label: AtomPairDosLabel,
+    pub dos: Vec<Real>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverlapPopulationDos {
+    energies_ev: Vec<Real>,
+    total_opdos: Vec<Real>,
+    series: Vec<OverlapPopulationDosSeries>,
+    broadening: DosBroadening,
+    width_ev: Real,
+    gamma_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HamiltonianProjections {
+    // Shape is (spin, band, atom). Values are in Hartree.
+    atom_values_hartree: Array3<Real>,
+}
+
 pub trait ElectronicStructureCalculator {
     fn eigenvalue_spectrum<'a>(&'a mut self, atoms: &Atoms) -> Result<&'a EigenvalueSpectrum>;
 
     fn get_overlap_matrix<'a>(&'a mut self, atoms: &Atoms) -> Result<&'a Array2<Real>>;
+
+    fn get_hamiltonian_matrices<'a>(&'a mut self, atoms: &Atoms) -> Result<&'a [Array2<Real>]>;
+
+    fn get_hamiltonian_projections(&mut self, atoms: &Atoms) -> Result<HamiltonianProjections>;
 
     fn get_eigenvalue_spectrum(&mut self, atoms: &Atoms) -> Result<EigenvalueSpectrum> {
         Ok(self.eigenvalue_spectrum(atoms)?.clone())
@@ -329,6 +361,128 @@ impl EigenvalueSpectrum {
     }
 }
 
+impl HamiltonianProjections {
+    pub fn from_wavefunction_atoms(
+        wfn: &Wavefunction,
+        hamiltonians: &[Array2<Real>],
+    ) -> Result<Self> {
+        let nspins = wfn.nspin;
+        if nspins == 0 {
+            return Err(Error::MissingProperty(
+                "wavefunction spin channels".to_string(),
+            ));
+        }
+        if hamiltonians.len() != nspins {
+            return Err(Error::InvalidInput(format!(
+                "Hamiltonian spin channel count {} does not match wavefunction nspin {nspins}",
+                hamiltonians.len()
+            )));
+        }
+        if wfn.coeff.len() < nspins || wfn.emo.len() < nspins {
+            return Err(Error::MissingProperty(
+                "wavefunction coefficients or energies".to_string(),
+            ));
+        }
+        let nao = wfn.ao_to_atom.len();
+        let natoms = wfn
+            .ao_to_atom
+            .iter()
+            .copied()
+            .max()
+            .map(|value| value + 1)
+            .ok_or_else(|| Error::MissingProperty("AO-to-atom map".to_string()))?;
+        let nbands = wfn
+            .emo
+            .first()
+            .map(|values| values.len())
+            .filter(|len| *len > 0)
+            .ok_or_else(|| Error::MissingProperty("wavefunction eigenvalues".to_string()))?;
+        let mut atom_values_hartree = Array3::zeros((nspins, nbands, natoms));
+        let mut band_values = vec![0.0; natoms];
+
+        for spin in 0..nspins {
+            let coeff = &wfn.coeff[spin];
+            let hamiltonian = &hamiltonians[spin];
+            if wfn.emo[spin].len() != nbands {
+                return Err(Error::InvalidInput(format!(
+                    "wavefunction spin {spin} has {} bands, expected {nbands}",
+                    wfn.emo[spin].len()
+                )));
+            }
+            if coeff.nrows() != nao || coeff.ncols() != nbands {
+                return Err(Error::InvalidInput(format!(
+                    "coefficient shape mismatch for spin {spin}: got ({}, {}), expected ({nao}, {nbands})",
+                    coeff.nrows(),
+                    coeff.ncols()
+                )));
+            }
+            if hamiltonian.dim() != (nao, nao) {
+                return Err(Error::InvalidInput(format!(
+                    "Hamiltonian shape mismatch for spin {spin}: got {:?}, expected ({nao}, {nao})",
+                    hamiltonian.dim()
+                )));
+            }
+
+            for band in 0..nbands {
+                band_values.fill(0.0);
+                for mu in 0..nao {
+                    let atom_mu = wfn.ao_to_atom[mu];
+                    let coeff_mu = coeff[[mu, band]];
+                    if coeff_mu == 0.0 {
+                        continue;
+                    }
+                    for nu in 0..nao {
+                        let contribution = coeff_mu * hamiltonian[[mu, nu]] * coeff[[nu, band]];
+                        if contribution == 0.0 {
+                            continue;
+                        }
+                        let atom_nu = wfn.ao_to_atom[nu];
+                        if atom_mu == atom_nu {
+                            band_values[atom_mu] += contribution;
+                        } else {
+                            let half = 0.5 * contribution;
+                            band_values[atom_mu] += half;
+                            band_values[atom_nu] += half;
+                        }
+                    }
+                }
+                for atom in 0..natoms {
+                    atom_values_hartree[[spin, band, atom]] = band_values[atom];
+                }
+            }
+        }
+
+        Ok(Self {
+            atom_values_hartree,
+        })
+    }
+
+    pub fn atom_values_hartree(&self) -> &Array3<Real> {
+        &self.atom_values_hartree
+    }
+
+    pub fn get_atom_projection(&self, spin: usize, band: usize) -> Result<ArrayView1<'_, Real>> {
+        if spin >= self.nspins() || band >= self.nbands() {
+            return Err(Error::InvalidInput(format!(
+                "Hamiltonian projection indices out of bounds: spin={spin}, band={band}"
+            )));
+        }
+        Ok(self.atom_values_hartree.slice(s![spin, band, ..]))
+    }
+
+    pub fn nspins(&self) -> usize {
+        self.atom_values_hartree.shape()[0]
+    }
+
+    pub fn nbands(&self) -> usize {
+        self.atom_values_hartree.shape()[1]
+    }
+
+    pub fn natoms(&self) -> usize {
+        self.atom_values_hartree.shape()[2]
+    }
+}
+
 impl ElectronicDos {
     pub fn gaussian(
         spectrum: &EigenvalueSpectrum,
@@ -414,12 +568,14 @@ impl ElectronicDos {
 impl ProjectedDos {
     pub fn from_wavefunction_atoms(
         wfn: &Wavefunction,
+        overlap: &Array2<Real>,
         width_ev: Real,
         window_ev: Option<(Real, Real)>,
         npts: usize,
     ) -> Result<Self> {
-        Self::from_wavefunction(
+        Self::from_wavefunction_projected(
             wfn,
+            overlap,
             ProjectionKind::Atom,
             DosBroadening::Gaussian,
             width_ev,
@@ -430,12 +586,14 @@ impl ProjectedDos {
 
     pub fn from_wavefunction_shells(
         wfn: &Wavefunction,
+        overlap: &Array2<Real>,
         width_ev: Real,
         window_ev: Option<(Real, Real)>,
         npts: usize,
     ) -> Result<Self> {
-        Self::from_wavefunction(
+        Self::from_wavefunction_projected(
             wfn,
+            overlap,
             ProjectionKind::Shell,
             DosBroadening::Gaussian,
             width_ev,
@@ -446,13 +604,15 @@ impl ProjectedDos {
 
     pub fn from_wavefunction_atoms_with_broadening(
         wfn: &Wavefunction,
+        overlap: &Array2<Real>,
         broadening: DosBroadening,
         width_ev: Real,
         window_ev: Option<(Real, Real)>,
         npts: usize,
     ) -> Result<Self> {
-        Self::from_wavefunction(
+        Self::from_wavefunction_projected(
             wfn,
+            overlap,
             ProjectionKind::Atom,
             broadening,
             width_ev,
@@ -463,13 +623,15 @@ impl ProjectedDos {
 
     pub fn from_wavefunction_shells_with_broadening(
         wfn: &Wavefunction,
+        overlap: &Array2<Real>,
         broadening: DosBroadening,
         width_ev: Real,
         window_ev: Option<(Real, Real)>,
         npts: usize,
     ) -> Result<Self> {
-        Self::from_wavefunction(
+        Self::from_wavefunction_projected(
             wfn,
+            overlap,
             ProjectionKind::Shell,
             broadening,
             width_ev,
@@ -478,14 +640,21 @@ impl ProjectedDos {
         )
     }
 
-    fn from_wavefunction(
+    fn from_wavefunction_projected(
         wfn: &Wavefunction,
+        overlap: &Array2<Real>,
         kind: ProjectionKind,
         broadening: DosBroadening,
         width_ev: Real,
         window_ev: Option<(Real, Real)>,
         npts: usize,
     ) -> Result<Self> {
+        if overlap.nrows() == 0 || overlap.nrows() != overlap.ncols() {
+            return Err(Error::InvalidInput(format!(
+                "PDOS overlap must be a non-empty square matrix, got {:?}",
+                overlap.dim()
+            )));
+        }
         let spectrum = EigenvalueSpectrum::from_wavefunction(wfn)?;
         if !spectrum.is_gamma_only() {
             return Err(Error::InvalidInput(
@@ -498,6 +667,13 @@ impl ProjectedDos {
         // matrix per spin, with no k-point axis. K-resolved PDOS should use a
         // future backend result that carries coefficients for every k-point.
         let mapping = projection_mapping(wfn, kind)?;
+        if overlap.dim() != (mapping.len(), mapping.len()) {
+            return Err(Error::InvalidInput(format!(
+                "PDOS overlap shape {:?} does not match AO count {}",
+                overlap.dim(),
+                mapping.len()
+            )));
+        }
         let labels = projection_labels(mapping, kind)?;
         let nseries = labels.len();
         let energies_ev = dos_grid(&spectrum, width_ev, window_ev, npts)?;
@@ -514,6 +690,7 @@ impl ProjectedDos {
             1.0
         };
         let mut projection = vec![0.0; nseries];
+        let mut active_flags = vec![false; nseries];
         let mut active_series = Vec::with_capacity(nseries.min(mapping.len()));
 
         for spin in 0..spectrum.get_number_of_spins() {
@@ -530,24 +707,27 @@ impl ProjectedDos {
                     mapping.len()
                 )));
             }
+            let mut overlap_coeff = Array2::<Real>::zeros(coeff.dim());
+            general_mat_mul(1.0, overlap, coeff, 0.0, &mut overlap_coeff);
 
             for band in 0..nbands {
                 let norm = (0..coeff.nrows())
-                    .map(|ao| coeff[[ao, band]] * coeff[[ao, band]])
+                    .map(|ao| coeff[[ao, band]] * overlap_coeff[[ao, band]])
                     .sum::<Real>();
-                if norm <= 0.0 {
+                if norm.abs() <= 1.0e-14 {
                     continue;
                 }
 
                 for (ao, &series_index) in mapping.iter().enumerate() {
-                    let weight = coeff[[ao, band]] * coeff[[ao, band]] / norm;
-                    if weight == 0.0 {
+                    let contribution = coeff[[ao, band]] * overlap_coeff[[ao, band]];
+                    if contribution == 0.0 {
                         continue;
                     }
-                    if projection[series_index] == 0.0 {
+                    if !active_flags[series_index] {
+                        active_flags[series_index] = true;
                         active_series.push(series_index);
                     }
-                    projection[series_index] += weight;
+                    projection[series_index] += contribution / norm;
                 }
                 if active_series.is_empty() {
                     continue;
@@ -569,6 +749,7 @@ impl ProjectedDos {
                 }
                 for &series_index in &active_series {
                     projection[series_index] = 0.0;
+                    active_flags[series_index] = false;
                 }
                 active_series.clear();
             }
@@ -618,6 +799,174 @@ impl ProjectedDos {
 
     pub fn width_ev(&self) -> Real {
         self.width_ev
+    }
+}
+
+impl OverlapPopulationDos {
+    pub fn from_wavefunction_atom_pairs(
+        wfn: &Wavefunction,
+        overlap: &Array2<Real>,
+        broadening: DosBroadening,
+        width_ev: Real,
+        window_ev: Option<(Real, Real)>,
+        npts: usize,
+    ) -> Result<Self> {
+        let spectrum = EigenvalueSpectrum::from_wavefunction(wfn)?;
+        if !spectrum.is_gamma_only() {
+            return Err(Error::InvalidInput(
+                "wavefunction OPDOS is Gamma-only until k-resolved coefficients are available"
+                    .to_string(),
+            ));
+        }
+        if overlap.nrows() == 0 || overlap.nrows() != overlap.ncols() {
+            return Err(Error::InvalidInput(format!(
+                "OPDOS overlap must be a non-empty square matrix, got {:?}",
+                overlap.dim()
+            )));
+        }
+        if wfn.ao_to_atom.len() != overlap.nrows() {
+            return Err(Error::InvalidInput(format!(
+                "AO-to-atom map length {} does not match overlap size {}",
+                wfn.ao_to_atom.len(),
+                overlap.nrows()
+            )));
+        }
+
+        // Gamma-only path: tb.rs currently stores one coefficient matrix per
+        // spin and no k-point-resolved MO coefficients. Pair weights are
+        // grouped as A<=B atom pairs from c^T S c overlap populations.
+        let natoms = wfn
+            .ao_to_atom
+            .iter()
+            .copied()
+            .max()
+            .map(|value| value + 1)
+            .ok_or_else(|| Error::MissingProperty("AO-to-atom map".to_string()))?;
+        let labels = atom_pair_labels(natoms);
+        let energies_ev = dos_grid(&spectrum, width_ev, window_ev, npts)?;
+        let mut series = labels
+            .into_iter()
+            .map(|label| OverlapPopulationDosSeries {
+                label,
+                dos: vec![0.0; energies_ev.len()],
+            })
+            .collect::<Vec<_>>();
+        let spin_factor = if spectrum.get_number_of_spins() == 1 {
+            2.0
+        } else {
+            1.0
+        };
+        let nao = overlap.nrows();
+        let nbands = spectrum.get_number_of_bands();
+        let mut weights = vec![0.0; series.len()];
+        let mut active = Vec::with_capacity(series.len().min(nao * nao));
+        let mut active_flags = vec![false; series.len()];
+
+        for spin in 0..spectrum.get_number_of_spins() {
+            let coeff = wfn
+                .coeff
+                .get(spin)
+                .ok_or_else(|| Error::MissingProperty("wavefunction coefficients".to_string()))?;
+            if coeff.nrows() != nao || coeff.ncols() != nbands {
+                return Err(Error::InvalidInput(format!(
+                    "coefficient shape mismatch for spin {spin}: got ({}, {}), expected ({nao}, {nbands})",
+                    coeff.nrows(),
+                    coeff.ncols()
+                )));
+            }
+
+            for band in 0..nbands {
+                let mut norm = 0.0;
+                for mu in 0..nao {
+                    for nu in 0..nao {
+                        let contribution =
+                            coeff[[mu, band]] * overlap[[mu, nu]] * coeff[[nu, band]];
+                        norm += contribution;
+                        if contribution == 0.0 {
+                            continue;
+                        }
+                        let atom_mu = wfn.ao_to_atom[mu];
+                        let atom_nu = wfn.ao_to_atom[nu];
+                        let series_index = atom_pair_label_index(atom_mu, atom_nu, natoms);
+                        if !active_flags[series_index] {
+                            active_flags[series_index] = true;
+                            active.push(series_index);
+                        }
+                        weights[series_index] += contribution;
+                    }
+                }
+                if norm.abs() <= 1.0e-14 || active.is_empty() {
+                    for &series_index in &active {
+                        weights[series_index] = 0.0;
+                        active_flags[series_index] = false;
+                    }
+                    active.clear();
+                    continue;
+                }
+
+                let relative_ev =
+                    spectrum.eigenvalues_ev[[spin, 0, band]] - spectrum.fermi_level_ev;
+                let inv_norm = 1.0 / norm;
+                let prefactor = spin_factor * spectrum.kpoint_weights[0];
+                for (grid_index, &grid_ev) in energies_ev.iter().enumerate() {
+                    let band_value =
+                        prefactor * broaden(broadening, grid_ev, relative_ev, width_ev);
+                    if band_value == 0.0 {
+                        continue;
+                    }
+                    for &series_index in &active {
+                        let weight = weights[series_index] * inv_norm;
+                        if weight != 0.0 {
+                            series[series_index].dos[grid_index] += weight * band_value;
+                        }
+                    }
+                }
+                for &series_index in &active {
+                    weights[series_index] = 0.0;
+                    active_flags[series_index] = false;
+                }
+                active.clear();
+            }
+        }
+
+        let mut total_opdos = vec![0.0; energies_ev.len()];
+        for item in &series {
+            for (total, value) in total_opdos.iter_mut().zip(item.dos.iter()) {
+                *total += value;
+            }
+        }
+        Ok(Self {
+            energies_ev,
+            total_opdos,
+            series,
+            broadening,
+            width_ev,
+            gamma_only: true,
+        })
+    }
+
+    pub fn energies_ev(&self) -> &[Real] {
+        &self.energies_ev
+    }
+
+    pub fn total_opdos(&self) -> &[Real] {
+        &self.total_opdos
+    }
+
+    pub fn series(&self) -> &[OverlapPopulationDosSeries] {
+        &self.series
+    }
+
+    pub fn broadening(&self) -> DosBroadening {
+        self.broadening
+    }
+
+    pub fn width_ev(&self) -> Real {
+        self.width_ev
+    }
+
+    pub fn is_gamma_only(&self) -> bool {
+        self.gamma_only
     }
 }
 
@@ -897,4 +1246,23 @@ fn projection_labels(mapping: &[usize], kind: ProjectionKind) -> Result<Vec<Proj
             ProjectionKind::Shell => ProjectionLabel::Shell(index),
         })
         .collect())
+}
+
+fn atom_pair_labels(natoms: usize) -> Vec<AtomPairDosLabel> {
+    let mut labels = Vec::with_capacity(natoms * (natoms + 1) / 2);
+    for atom_a in 0..natoms {
+        for atom_b in atom_a..natoms {
+            labels.push(AtomPairDosLabel { atom_a, atom_b });
+        }
+    }
+    labels
+}
+
+fn atom_pair_label_index(atom_a: usize, atom_b: usize, natoms: usize) -> usize {
+    let (atom_a, atom_b) = if atom_a <= atom_b {
+        (atom_a, atom_b)
+    } else {
+        (atom_b, atom_a)
+    };
+    atom_a * natoms - atom_a.saturating_sub(1) * atom_a / 2 + atom_b - atom_a
 }

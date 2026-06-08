@@ -1412,6 +1412,90 @@ pub(crate) fn build_spin_polarized_updown_fock_pair_from_charge_magnetization_sc
     Ok(())
 }
 
+pub(crate) fn build_final_fock_matrices_from_scratch_integrals_cached(
+    nspin: usize,
+    h0: &Array2<f64>,
+    overlap: &Array2<f64>,
+    potential: &ScfPotentialScratch,
+    basis: &BasisSet,
+    integrals: &HamiltonianIntegrals,
+    sparse_cache: &SparseIntegralKernelCache,
+) -> Result<Vec<Array2<f64>>> {
+    match nspin {
+        0 | 1 => {
+            let mut fock = Array2::zeros(h0.dim());
+            build_restricted_fock_upper_from_scratch_integrals_cached(
+                &mut fock,
+                h0,
+                overlap,
+                potential,
+                basis,
+                0,
+                1.0,
+                integrals,
+                sparse_cache,
+            );
+            mirror_upper_to_lower(&mut fock);
+            Ok(vec![fock])
+        }
+        2 => {
+            let mut charge = h0.clone();
+            let mut magnet = Array2::zeros(h0.dim());
+            apply_prepared_density_dependent_potential_dual_channel_from_scratch_integrals_cached(
+                &mut charge,
+                1.0,
+                &mut magnet,
+                1.0,
+                overlap,
+                potential,
+                basis,
+                integrals,
+                sparse_cache,
+            )?;
+            charge_magnetization_to_exposed_updown_in_place(&mut charge, &mut magnet);
+            Ok(vec![charge, magnet])
+        }
+        other => Err(Error::InvalidInput(format!(
+            "unsupported final Fock spin channel count: {other}"
+        ))),
+    }
+}
+
+fn charge_magnetization_to_exposed_updown_in_place(
+    charge: &mut Array2<f64>,
+    magnet: &mut Array2<f64>,
+) {
+    debug_assert_eq!(charge.dim(), magnet.dim());
+    if let (Some(charge_slice), Some(magnet_slice)) = (charge.as_slice_mut(), magnet.as_slice_mut())
+    {
+        for (charge_value, magnet_value) in charge_slice.iter_mut().zip(magnet_slice.iter_mut()) {
+            let charge = *charge_value;
+            let magnet = *magnet_value;
+            *charge_value = charge + magnet;
+            *magnet_value = charge - magnet;
+        }
+        return;
+    }
+
+    for row in 0..charge.nrows() {
+        for col in 0..charge.ncols() {
+            let charge_value = charge[[row, col]];
+            let magnet_value = magnet[[row, col]];
+            charge[[row, col]] = charge_value + magnet_value;
+            magnet[[row, col]] = charge_value - magnet_value;
+        }
+    }
+}
+
+fn mirror_upper_to_lower(matrix: &mut Array2<f64>) {
+    let n = matrix.nrows().min(matrix.ncols());
+    for row in 0..n {
+        for col in row + 1..n {
+            matrix[[col, row]] = matrix[[row, col]];
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn apply_coulomb_potential(
     fock: &mut Array2<f64>,
@@ -2096,6 +2180,40 @@ mod tests {
                 assert!((fock_down[[mu, nu]] - expected_down).abs() < 1.0e-12);
             }
         }
+    }
+
+    #[test]
+    fn test_final_uhf_fock_exposure_preserves_full_builder_output() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0_model = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let geometry =
+            build_scf_geometry_cache(&h0_model, &basis, &structure, None, None, None).unwrap();
+        let mut h0 = Array2::zeros(geometry.h0_matrix.dim());
+        h0[[0, 0]] = -0.4;
+        h0[[1, 1]] = -0.2;
+        h0[[0, 1]] = 0.03;
+        h0[[1, 0]] = -0.07;
+        let potential = ScfPotentialScratch::new(&structure, &basis, 2);
+
+        let final_fock = build_final_fock_matrices_from_scratch_integrals_cached(
+            2,
+            &h0,
+            &geometry.integrals.overlap,
+            &potential,
+            &basis,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+        )
+        .unwrap();
+
+        assert_eq!(final_fock.len(), 2);
+        assert_eq!(final_fock[0], h0);
+        assert_eq!(final_fock[1], h0);
     }
 
     #[test]

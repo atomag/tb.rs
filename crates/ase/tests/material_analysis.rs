@@ -272,6 +272,39 @@ fn frame(step: usize, time_fs: Real, x: Real, velocity_x: Real) -> ase::Result<M
     })
 }
 
+fn pbc_frame(
+    step: usize,
+    time_fs: Real,
+    x: Real,
+    velocity_x: Real,
+    cell_length: Real,
+) -> ase::Result<MdFrame> {
+    let mut frame = frame(step, time_fs, x, velocity_x)?;
+    frame
+        .atoms
+        .set_cell(Matrix3::identity() * cell_length, PeriodicBoundary::Bulk);
+    Ok(frame)
+}
+
+fn multi_velocity_frame(
+    step: usize,
+    time_fs: Real,
+    velocities: [[Real; 3]; 2],
+) -> ase::Result<MdFrame> {
+    let mut atoms =
+        Atoms::from_symbols_positions_bohr(&["H", "H"], &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])?;
+    atoms.set_velocities_bohr_per_au(&velocities)?;
+    Ok(MdFrame {
+        step,
+        time_fs,
+        potential_energy: 0.0,
+        kinetic_energy: atoms.kinetic_energy(),
+        total_energy: atoms.kinetic_energy(),
+        temperature_k: atoms.temperature_k(),
+        atoms,
+    })
+}
+
 #[test]
 fn md_analysis_reports_msd_diffusion_and_velocity_autocorrelation() -> ase::Result<()> {
     let frames = vec![
@@ -291,5 +324,76 @@ fn md_analysis_reports_msd_diffusion_and_velocity_autocorrelation() -> ase::Resu
     assert_eq!(vacf.times_fs, msd.times_fs);
     assert!((vacf.values[0] - 0.04).abs() < 1.0e-12);
     assert!((vacf.normalized()[3] - 1.0).abs() < 1.0e-12);
+    Ok(())
+}
+
+#[test]
+fn md_analysis_unwraps_pbc_displacements_for_msd() -> ase::Result<()> {
+    let frames = vec![
+        pbc_frame(0, 0.0, 9.0, 0.0, 10.0)?,
+        pbc_frame(1, 1.0, 1.0, 0.0, 10.0)?,
+    ];
+
+    let analysis = MdAnalysis::new(&frames)?;
+    let msd = analysis.mean_squared_displacement()?;
+
+    assert!((msd.values_bohr2[1] - 4.0).abs() < 1.0e-12);
+    Ok(())
+}
+
+#[test]
+fn md_analysis_vacf_uses_multiple_time_origins() -> ase::Result<()> {
+    let frames = vec![
+        frame(0, 0.0, 0.0, 1.0)?,
+        frame(1, 1.0, 0.0, 2.0)?,
+        frame(2, 2.0, 0.0, 3.0)?,
+    ];
+
+    let analysis = MdAnalysis::new(&frames)?;
+    let vacf = analysis.velocity_autocorrelation()?;
+
+    assert_eq!(vacf.times_fs, vec![0.0, 1.0, 2.0]);
+    assert!((vacf.values[0] - 14.0 / 3.0).abs() < 1.0e-12);
+    assert!((vacf.values[1] - 4.0).abs() < 1.0e-12);
+    assert!((vacf.values[2] - 3.0).abs() < 1.0e-12);
+    Ok(())
+}
+
+#[test]
+fn md_analysis_vacf_fft_matches_direct_multi_origin_reference() -> ase::Result<()> {
+    let frames = vec![
+        multi_velocity_frame(0, 0.0, [[1.0, 2.0, 0.0], [0.0, 1.0, 1.0]])?,
+        multi_velocity_frame(1, 1.0, [[2.0, 0.0, 1.0], [1.0, 0.0, 2.0]])?,
+        multi_velocity_frame(2, 2.0, [[3.0, 1.0, 0.0], [2.0, 2.0, 0.0]])?,
+        multi_velocity_frame(3, 3.0, [[4.0, 0.0, 1.0], [3.0, 1.0, 1.0]])?,
+    ];
+
+    let analysis = MdAnalysis::new(&frames)?;
+    let all_atoms = analysis.velocity_autocorrelation()?;
+    let atom0 = analysis.velocity_autocorrelation_for_atoms(&[0])?;
+
+    assert_eq!(all_atoms.times_fs, vec![0.0, 1.0, 2.0, 3.0]);
+    assert_eq!(atom0.times_fs, all_atoms.times_fs);
+    for (actual, expected) in all_atoms
+        .values
+        .iter()
+        .zip([63.0 / 8.0, 16.0 / 3.0, 21.0 / 4.0, 3.0])
+    {
+        assert!((actual - expected).abs() < 1.0e-12);
+    }
+    for (actual, expected) in atom0.values.iter().zip([37.0 / 4.0, 20.0 / 3.0, 7.0, 4.0]) {
+        assert!((actual - expected).abs() < 1.0e-12);
+    }
+    Ok(())
+}
+
+#[test]
+fn md_analysis_diffusion_fit_can_use_time_window() -> ase::Result<()> {
+    let msd = ase::MeanSquaredDisplacement {
+        times_fs: vec![0.0, 1.0, 2.0, 3.0],
+        values_bohr2: vec![0.0, 0.1, 12.0, 18.0],
+    };
+
+    assert!((msd.diffusion_coefficient_bohr2_per_fs_window(3, 2.0, 3.0)? - 1.0).abs() < 1.0e-12);
     Ok(())
 }

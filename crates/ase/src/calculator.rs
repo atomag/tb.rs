@@ -1,6 +1,8 @@
 use crate::cache::AtomsCacheKey;
-use crate::electronic::{EigenvalueSpectrum, ElectronicStructureCalculator};
-use crate::{Atoms, Error, Result};
+use crate::electronic::{
+    EigenvalueSpectrum, ElectronicStructureCalculator, HamiltonianProjections,
+};
+use crate::{Atoms, Error, RegularGrid, Result};
 use mctc::env::Real;
 use nalgebra::Vector3;
 use ndarray::{Array1, Array2};
@@ -12,7 +14,10 @@ use tblite::properties::{
 };
 use tblite::wavefunction::{get_molecular_dipole_moment, Wavefunction};
 use tblite::xtb::calculator::XtbCalculator;
-use tblite::xtb::singlepoint::{xtb_singlepoint_with_overlap, AccuracySettings, SinglepointResult};
+use tblite::xtb::singlepoint::{
+    xtb_singlepoint_with_electronic_matrices, AccuracySettings, ElectronicMatrices,
+    SinglepointResult,
+};
 
 /// xTB method selection for the tb.rs backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +164,7 @@ struct CalculationNeeds {
     stress: bool,
     dipole: bool,
     overlap: bool,
+    hamiltonian: bool,
     unknown: bool,
 }
 
@@ -173,6 +179,7 @@ impl CalculationNeeds {
                 "stress" => needs.stress = true,
                 "dipole" => needs.dipole = true,
                 "overlap" => needs.overlap = true,
+                "hamiltonian" => needs.hamiltonian = true,
                 _ => needs.unknown = true,
             }
         }
@@ -183,13 +190,22 @@ impl CalculationNeeds {
         self.forces || self.gradient || self.stress
     }
 
-    fn is_satisfied_by(self, calculation: &Calculation, overlap_available: bool) -> bool {
+    fn is_satisfied_by(
+        self,
+        calculation: &Calculation,
+        electronic_matrices: Option<&ElectronicMatrices>,
+    ) -> bool {
+        let overlap_available = electronic_matrices.is_some();
+        let hamiltonian_available = electronic_matrices
+            .and_then(|matrices| matrices.hamiltonian.as_ref())
+            .is_some();
         !self.unknown
             && (!self.forces || calculation.forces.is_some())
             && (!self.gradient || calculation.gradient.is_some())
             && (!self.stress || calculation.stress.is_some())
             && (!self.dipole || calculation.dipole.is_some())
             && (!self.overlap || overlap_available)
+            && (!self.hamiltonian || hamiltonian_available)
     }
 }
 
@@ -197,9 +213,9 @@ pub struct TbCalculator {
     method: Method,
     inner: XtbCalculator,
     wavefunction: Option<Wavefunction>,
-    /// AO overlap paired with `wavefunction`; kept private so callers cannot
-    /// accidentally use a matrix from a different structure or basis ordering.
-    overlap: Option<Array2<Real>>,
+    /// AO matrices paired with `wavefunction`; kept private so callers cannot
+    /// accidentally mix matrices from a different structure or basis ordering.
+    electronic_matrices: Option<ElectronicMatrices>,
     electronic_spectrum: Option<EigenvalueSpectrum>,
     electronic_spectrum_key: Option<AtomsCacheKey>,
     electronic_spectrum_builds: usize,
@@ -222,7 +238,7 @@ impl TbCalculator {
             method,
             inner,
             wavefunction: None,
-            overlap: None,
+            electronic_matrices: None,
             electronic_spectrum: None,
             electronic_spectrum_key: None,
             electronic_spectrum_builds: 0,
@@ -273,7 +289,7 @@ impl TbCalculator {
 
     fn invalidate_cache(&mut self) {
         self.wavefunction = None;
-        self.overlap = None;
+        self.electronic_matrices = None;
         self.electronic_spectrum = None;
         self.electronic_spectrum_key = None;
         self.last = None;
@@ -352,6 +368,26 @@ impl TbCalculator {
         )
     }
 
+    pub fn get_density_grid(&mut self, atoms: &Atoms, grid: &RegularGrid) -> Result<RegularGrid> {
+        self.calculate_ref(atoms, &["energy", "overlap"])?;
+        let wavefunction = self
+            .wavefunction
+            .as_ref()
+            .ok_or_else(|| Error::MissingProperty("wavefunction".to_string()))?;
+        let cube_grid = tblite::io::cube::CubeGrid {
+            origin: grid.origin(),
+            axes: grid.axes(),
+            dims: grid.shape(),
+        };
+        let values = tblite::io::cube::evaluate_density_cube(
+            atoms.structure(),
+            &self.inner.basis,
+            wavefunction,
+            &cube_grid,
+        )?;
+        RegularGrid::new(grid.origin(), grid.axes(), grid.shape(), values)
+    }
+
     pub(crate) fn optimize_settings(&self) -> tblite::xtb::optimization::OptimizationSettings {
         let mut settings = tblite::xtb::optimization::OptimizationSettings::default();
         settings.accuracy = self.accuracy.clone();
@@ -368,7 +404,7 @@ impl TbCalculator {
             && self
                 .last
                 .as_ref()
-                .map(|last| needs.is_satisfied_by(last, self.overlap.is_some()))
+                .map(|last| needs.is_satisfied_by(last, self.electronic_matrices.as_ref()))
                 .unwrap_or(false);
         if cache_hit {
             return self
@@ -391,14 +427,19 @@ impl TbCalculator {
             }
         };
 
-        let (result, overlap) =
-            xtb_singlepoint_with_overlap(atoms.structure(), &self.inner, wfn, accuracy)?;
+        let (result, electronic_matrices) = xtb_singlepoint_with_electronic_matrices(
+            atoms.structure(),
+            &self.inner,
+            wfn,
+            accuracy,
+            needs.hamiltonian,
+        )?;
         self.evaluations += 1;
         self.electronic_spectrum = None;
         self.electronic_spectrum_key = None;
 
         let mut calculation = Calculation::from_singlepoint(result, needs);
-        self.overlap = Some(overlap);
+        self.electronic_matrices = Some(electronic_matrices);
         if needs.dipole {
             calculation.dipole = Some(molecular_dipole_from_wavefunction(atoms, wfn)?);
         }
@@ -446,9 +487,32 @@ impl ElectronicStructureCalculator for TbCalculator {
 
     fn get_overlap_matrix<'a>(&'a mut self, atoms: &Atoms) -> Result<&'a Array2<Real>> {
         self.calculate_ref(atoms, &["overlap"])?;
-        self.overlap
+        self.electronic_matrices
             .as_ref()
+            .map(|matrices| &matrices.overlap)
             .ok_or_else(|| Error::MissingProperty("overlap matrix".to_string()))
+    }
+
+    fn get_hamiltonian_matrices<'a>(&'a mut self, atoms: &Atoms) -> Result<&'a [Array2<Real>]> {
+        self.calculate_ref(atoms, &["hamiltonian"])?;
+        self.electronic_matrices
+            .as_ref()
+            .and_then(|matrices| matrices.hamiltonian.as_deref())
+            .ok_or_else(|| Error::MissingProperty("Hamiltonian matrices".to_string()))
+    }
+
+    fn get_hamiltonian_projections(&mut self, atoms: &Atoms) -> Result<HamiltonianProjections> {
+        self.calculate_ref(atoms, &["hamiltonian"])?;
+        let wavefunction = self
+            .wavefunction
+            .as_ref()
+            .ok_or_else(|| Error::MissingProperty("wavefunction".to_string()))?;
+        let hamiltonian = self
+            .electronic_matrices
+            .as_ref()
+            .and_then(|matrices| matrices.hamiltonian.as_deref())
+            .ok_or_else(|| Error::MissingProperty("Hamiltonian matrices".to_string()))?;
+        HamiltonianProjections::from_wavefunction_atoms(wavefunction, hamiltonian)
     }
 }
 
@@ -478,7 +542,7 @@ pub(crate) fn calculation_satisfies_properties(
     calculation: &Calculation,
     properties: &[&str],
 ) -> bool {
-    CalculationNeeds::from_properties(properties).is_satisfied_by(calculation, false)
+    CalculationNeeds::from_properties(properties).is_satisfied_by(calculation, None)
 }
 
 fn molecular_dipole_from_wavefunction(atoms: &Atoms, wfn: &Wavefunction) -> Result<Vector3<Real>> {
@@ -562,6 +626,56 @@ mod tests {
 
         assert_eq!(values.values_au.len(), atoms.len());
         assert!(calc.last.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn hamiltonian_matrix_is_materialized_only_when_requested() -> Result<()> {
+        let atoms = h2_atoms()?;
+        let mut calc = TbCalculator::new(Method::Gfn2, &atoms)?;
+
+        calc.calculate(&atoms, &["energy"])?;
+        let matrices = calc
+            .electronic_matrices
+            .as_ref()
+            .ok_or_else(|| Error::MissingProperty("electronic matrices".to_string()))?;
+        assert!(matrices.hamiltonian.is_none());
+        let energy_only_evaluations = calc.evaluations();
+
+        {
+            let hamiltonians = calc.get_hamiltonian_matrices(&atoms)?;
+            assert_eq!(hamiltonians.len(), 1);
+            assert_eq!(hamiltonians[0].nrows(), hamiltonians[0].ncols());
+        }
+        assert_eq!(calc.evaluations(), energy_only_evaluations + 1);
+
+        let with_hamiltonian_evaluations = calc.evaluations();
+        calc.get_hamiltonian_matrices(&atoms)?;
+        assert_eq!(calc.evaluations(), with_hamiltonian_evaluations);
+        Ok(())
+    }
+
+    #[test]
+    fn hamiltonian_atom_projections_sum_to_mo_energies() -> Result<()> {
+        let atoms = h2_atoms()?;
+        let mut calc = TbCalculator::new(Method::Gfn2, &atoms)?;
+
+        let projections = calc.get_hamiltonian_projections(&atoms)?;
+        assert_eq!(projections.nspins(), 1);
+        assert_eq!(projections.natoms(), atoms.len());
+
+        let wfn = calc
+            .wavefunction()
+            .ok_or_else(|| Error::MissingProperty("wavefunction".to_string()))?;
+        for band in 0..projections.nbands() {
+            let atom_values = projections.get_atom_projection(0, band)?;
+            let total = atom_values.iter().sum::<Real>();
+            assert!(
+                (total - wfn.emo[0][band]).abs() < 1.0e-9,
+                "band {band}: atom projection sum = {total:.16e}, epsilon = {:.16e}",
+                wfn.emo[0][band]
+            );
+        }
         Ok(())
     }
 }

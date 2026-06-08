@@ -185,7 +185,7 @@ fn lorentzian_dos_matches_formula() -> ase::Result<()> {
 }
 
 #[test]
-fn projected_dos_from_coefficients_sums_to_total_for_atoms_and_shells() -> ase::Result<()> {
+fn projected_dos_from_mulliken_weights_sums_to_total_for_atoms_and_shells() -> ase::Result<()> {
     let mut wfn = Wavefunction::default();
     wfn.nspin = 1;
     wfn.emo = vec![Array1::from_vec(vec![
@@ -197,9 +197,12 @@ fn projected_dos_from_coefficients_sums_to_total_for_atoms_and_shells() -> ase::
     wfn.ao_to_atom = vec![0, 1];
     wfn.ao_to_shell = vec![0, 1];
     wfn.shell_to_atom = vec![0, 1];
+    let overlap = array![[1.0, 0.0], [0.0, 1.0]];
 
-    let atom_pdos = ProjectedDos::from_wavefunction_atoms(&wfn, 0.2, Some((-2.0, 2.0)), 401)?;
-    let shell_pdos = ProjectedDos::from_wavefunction_shells(&wfn, 0.2, Some((-2.0, 2.0)), 401)?;
+    let atom_pdos =
+        ProjectedDos::from_wavefunction_atoms(&wfn, &overlap, 0.2, Some((-2.0, 2.0)), 401)?;
+    let shell_pdos =
+        ProjectedDos::from_wavefunction_shells(&wfn, &overlap, 0.2, Some((-2.0, 2.0)), 401)?;
 
     for i in 0..atom_pdos.energies_ev().len() {
         let atom_sum = atom_pdos.series_dos(0)?[i] + atom_pdos.series_dos(1)?[i];
@@ -210,6 +213,36 @@ fn projected_dos_from_coefficients_sums_to_total_for_atoms_and_shells() -> ase::
 
     assert!(atom_pdos.series_dos(0)?[100] > atom_pdos.series_dos(1)?[100]);
     assert!(atom_pdos.series_dos(1)?[300] > atom_pdos.series_dos(0)?[300]);
+    Ok(())
+}
+
+#[test]
+fn projected_dos_mulliken_uses_overlap_not_squared_coefficients() -> ase::Result<()> {
+    let overlap = array![[1.0, 0.5], [0.5, 1.0]];
+    let norm = 0.84_f64.sqrt().recip();
+    let mut wfn = Wavefunction::default();
+    wfn.nspin = 1;
+    wfn.emo = vec![Array1::from_vec(vec![-1.0 / ase::HARTREE_TO_EV])];
+    wfn.focc = vec![Array1::from_vec(vec![2.0])];
+    wfn.coeff = vec![array![[0.8 * norm], [0.2 * norm]]];
+    wfn.ao_to_atom = vec![0, 1];
+    wfn.ao_to_shell = vec![0, 1];
+    wfn.shell_to_atom = vec![0, 1];
+
+    let pdos = ProjectedDos::from_wavefunction_atoms(&wfn, &overlap, 0.2, Some((-2.0, 2.0)), 401)?;
+
+    let center = 100;
+    assert_close(pdos.energies_ev()[center], -1.0, 1.0e-12);
+    assert_close(
+        pdos.series_dos(0)?[center] / pdos.total_dos()[center],
+        0.72 / 0.84,
+        1.0e-12,
+    );
+    assert_close(
+        pdos.series_dos(1)?[center] / pdos.total_dos()[center],
+        0.12 / 0.84,
+        1.0e-12,
+    );
     Ok(())
 }
 

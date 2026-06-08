@@ -2,6 +2,7 @@
 //!
 //! IO module for tblite: numpy .npy/.npz file format and tagged text format.
 
+pub mod cube;
 pub mod numpy;
 pub mod tag;
 
