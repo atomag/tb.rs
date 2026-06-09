@@ -1,8 +1,7 @@
 #[cfg(test)]
 use std::cell::Cell;
-use std::time::Instant;
 
-use crate::{Error, Real, Result};
+use crate::{timing::Timer, Error, Real, Result};
 use ndarray::{s, Array1, Array2};
 
 use super::{
@@ -507,7 +506,7 @@ impl SygvdSolver {
         eigenvalues_out: &mut Array1<Real>,
         eigenvectors_out: &mut Array2<Real>,
     ) -> Result<()> {
-        let handoff_started = Instant::now();
+        let handoff_started = Timer::start();
         let solved = Self::solve_hamiltonian_in_place(
             hamiltonian,
             bmat,
@@ -543,7 +542,7 @@ impl SygvdSolver {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_into n={} ms={:.3}",
                 n,
-                1.0e3 * handoff_started.elapsed().as_secs_f64()
+                handoff_started.elapsed_ms()
             );
         }
         Ok(())
@@ -561,7 +560,7 @@ impl SygvdSolver {
         eigenvalues_out: &mut Array1<Real>,
         vector_limit: Option<usize>,
     ) -> Result<()> {
-        let handoff_started = Instant::now();
+        let handoff_started = Timer::start();
         let solved = Self::solve_hamiltonian_in_place(
             hamiltonian,
             bmat,
@@ -588,7 +587,7 @@ impl SygvdSolver {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_values n={} ms={:.3}",
                 n,
-                1.0e3 * handoff_started.elapsed().as_secs_f64()
+                handoff_started.elapsed_ms()
             );
         }
         Ok(())
@@ -605,7 +604,7 @@ impl SygvdSolver {
         eigenvalues_out: &mut Array1<Real>,
         vector_limit: Option<usize>,
     ) -> Result<()> {
-        let handoff_started = Instant::now();
+        let handoff_started = Timer::start();
         let solved = Self::solve_standard_hamiltonian_in_place(
             hamiltonian,
             bmat,
@@ -631,7 +630,7 @@ impl SygvdSolver {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_standard_values n={} ms={:.3}",
                 n,
-                1.0e3 * handoff_started.elapsed().as_secs_f64()
+                handoff_started.elapsed_ms()
             );
         }
         Ok(())
@@ -648,11 +647,11 @@ impl SygvdSolver {
         vector_limit: Option<usize>,
     ) -> Result<SolveResult> {
         let debug_timing = std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok();
-        let reduce_started = Instant::now();
+        let reduce_started = Timer::start();
         reduce_generalized_to_standard_in_place_with_scratch(hamiltonian, bmat, dsygst_scratch)?;
-        let reduce_ms = 1.0e3 * reduce_started.elapsed().as_secs_f64();
+        let reduce_ms = reduce_started.elapsed_ms();
 
-        let solve_started = Instant::now();
+        let solve_started = Timer::start();
         #[cfg(test)]
         record_sygvd_standard_stage(SygvdStandardStage::Dsyevd);
         eigenvalues_work.resize(hamiltonian.nrows(), 0.0);
@@ -668,9 +667,9 @@ impl SygvdSolver {
             .unwrap_or(eigenvalues_work.len())
             .min(eigenvalues_work.len());
         let solved = SolveResult { vector_count };
-        let solve_ms = 1.0e3 * solve_started.elapsed().as_secs_f64();
+        let solve_ms = solve_started.elapsed_ms();
 
-        let backtransform_started = Instant::now();
+        let backtransform_started = Timer::start();
         solve_left_upper_nonunit_packed_in_place_with_scratch(
             bmat.view(),
             hamiltonian.slice_mut(s![.., ..solved.vector_count]),
@@ -678,7 +677,7 @@ impl SygvdSolver {
             Some(bmat_diag_inv),
             trsm_scratch,
         )?;
-        let backtransform_ms = 1.0e3 * backtransform_started.elapsed().as_secs_f64();
+        let backtransform_ms = backtransform_started.elapsed_ms();
         if debug_timing {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=core n={} reduce_ms={:.3} dsyevd_ms={:.3} backtransform_ms={:.3}",
@@ -701,7 +700,7 @@ impl SygvdSolver {
         vector_limit: Option<usize>,
     ) -> Result<SolveResult> {
         let debug_timing = std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok();
-        let solve_started = Instant::now();
+        let solve_started = Timer::start();
         #[cfg(test)]
         record_sygvd_standard_stage(SygvdStandardStage::Dsyevd);
         eigenvalues_work.resize(hamiltonian.nrows(), 0.0);
@@ -717,9 +716,9 @@ impl SygvdSolver {
             .unwrap_or(eigenvalues_work.len())
             .min(eigenvalues_work.len());
         let solved = SolveResult { vector_count };
-        let solve_ms = 1.0e3 * solve_started.elapsed().as_secs_f64();
+        let solve_ms = solve_started.elapsed_ms();
 
-        let backtransform_started = Instant::now();
+        let backtransform_started = Timer::start();
         solve_left_upper_nonunit_packed_in_place_with_scratch(
             bmat.view(),
             hamiltonian.slice_mut(s![.., ..solved.vector_count]),
@@ -727,7 +726,7 @@ impl SygvdSolver {
             Some(bmat_diag_inv),
             trsm_scratch,
         )?;
-        let backtransform_ms = 1.0e3 * backtransform_started.elapsed().as_secs_f64();
+        let backtransform_ms = backtransform_started.elapsed_ms();
         if debug_timing {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=core_standard n={} dsyevd_ms={:.3} backtransform_ms={:.3}",

@@ -1,8 +1,7 @@
 #[cfg(test)]
 use std::cell::Cell;
-use std::time::Instant;
 
-use crate::{Error, Real, Result};
+use crate::{timing::Timer, Error, Real, Result};
 use ndarray::{s, Array1, Array2};
 
 use super::{
@@ -297,7 +296,7 @@ impl SygvrSolver {
         eigenvalues_out: &mut Array1<Real>,
         eigenvectors_out: &mut Array2<Real>,
     ) -> Result<()> {
-        let handoff_started = Instant::now();
+        let handoff_started = Timer::start();
         let solved = Self::solve_hamiltonian_in_place(
             hamiltonian,
             bmat,
@@ -356,7 +355,7 @@ impl SygvrSolver {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvr phase=handoff mode=solve_into n={} ms={:.3}",
                 n,
-                1.0e3 * handoff_started.elapsed().as_secs_f64()
+                handoff_started.elapsed_ms()
             );
         }
         Ok(())
@@ -372,7 +371,7 @@ impl SygvrSolver {
         eigenvalues_out: &mut Array1<Real>,
         range: EigenRange,
     ) -> Result<()> {
-        let handoff_started = Instant::now();
+        let handoff_started = Timer::start();
         let solved = Self::solve_hamiltonian_in_place(
             hamiltonian,
             bmat,
@@ -435,7 +434,7 @@ impl SygvrSolver {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvr phase=handoff mode=solve_values n={} ms={:.3}",
                 n,
-                1.0e3 * handoff_started.elapsed().as_secs_f64()
+                handoff_started.elapsed_ms()
             );
         }
         Ok(())
@@ -450,12 +449,12 @@ impl SygvrSolver {
         range: EigenRange,
     ) -> Result<SolveResult> {
         let debug_timing = std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok();
-        let reduce_started = Instant::now();
+        let reduce_started = Timer::start();
         reduce_generalized_to_standard_in_place(hamiltonian, bmat)?;
-        let reduce_ms = 1.0e3 * reduce_started.elapsed().as_secs_f64();
+        let reduce_ms = reduce_started.elapsed_ms();
 
         let projector_debug = std::env::var("TB_DEBUG_PROJECTOR").is_ok();
-        let solve_started = Instant::now();
+        let solve_started = Timer::start();
         let reduced_matrix = if projector_debug {
             Some(hamiltonian.clone())
         } else {
@@ -475,7 +474,7 @@ impl SygvrSolver {
             eigenvalues,
             eigenvectors,
         };
-        let solve_ms = 1.0e3 * solve_started.elapsed().as_secs_f64();
+        let solve_ms = solve_started.elapsed_ms();
         if projector_debug {
             let reduced_eigenvalues = solved.eigenvalues.slice(s![..solved.m]).to_owned();
             let reduced_vectors = solved.eigenvectors.slice(s![.., ..solved.m]).to_owned();
@@ -486,7 +485,7 @@ impl SygvrSolver {
             );
         }
 
-        let backtransform_started = Instant::now();
+        let backtransform_started = Timer::start();
         solve_left_upper_nonunit_packed_in_place_with_scratch(
             bmat.view(),
             solved.eigenvectors.slice_mut(s![.., ..solved.m]),
@@ -494,7 +493,7 @@ impl SygvrSolver {
             Some(bmat_diag_inv),
             trsm_scratch,
         )?;
-        let backtransform_ms = 1.0e3 * backtransform_started.elapsed().as_secs_f64();
+        let backtransform_ms = backtransform_started.elapsed_ms();
         if debug_timing {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvr phase=core n={} reduce_ms={:.3} syevr_ms={:.3} backtransform_ms={:.3}",

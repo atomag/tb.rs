@@ -3,9 +3,9 @@
 //! Translated from LAPACK's `dsytrd.f`.
 
 use crate::{Error, Real, Result};
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, ShapeBuilder};
 
+use super::dgemm::dgemm_mat_mul;
 use super::dlatrd::{dlatrd_with_scratch, DlatrdScratch};
 use super::dsytd2::dsytd2;
 use super::ilaenv::ilaenv;
@@ -454,14 +454,16 @@ fn syr2k_update_upper_tiled(
                             cols,
                             k,
                         );
-                        general_mat_mul(
+                        dgemm_mat_mul(
                             ONE,
-                            &v_rows,
-                            &w_cols_view.reversed_axes(),
+                            v_rows,
+                            w_cols_view.reversed_axes(),
                             ZERO,
-                            &mut tile,
-                        );
-                        general_mat_mul(ONE, &w_rows, &v_cols.reversed_axes(), ONE, &mut tile);
+                            tile.view_mut(),
+                        )
+                        .expect("DSYTRD: tiled upper update views must be BLAS-compatible");
+                        dgemm_mat_mul(ONE, w_rows, v_cols.reversed_axes(), ONE, tile.view_mut())
+                            .expect("DSYTRD: tiled upper update views must be BLAS-compatible");
                     }
                 }
                 subtract_upper_tile(
@@ -515,14 +517,22 @@ fn syr2k_update_upper_tiled(
                         rows,
                         cols,
                     );
-                    general_mat_mul(
+                    dgemm_mat_mul(
                         -ONE,
-                        &v_rows,
-                        &w_cols_view.reversed_axes(),
+                        v_rows,
+                        w_cols_view.reversed_axes(),
                         ONE,
-                        &mut c_block,
-                    );
-                    general_mat_mul(-ONE, &w_rows, &v_cols.reversed_axes(), ONE, &mut c_block);
+                        c_block.view_mut(),
+                    )
+                    .expect("DSYTRD: upper update views must be BLAS-compatible");
+                    dgemm_mat_mul(
+                        -ONE,
+                        w_rows,
+                        v_cols.reversed_axes(),
+                        ONE,
+                        c_block.view_mut(),
+                    )
+                    .expect("DSYTRD: upper update views must be BLAS-compatible");
                 }
             }
 
@@ -603,14 +613,16 @@ fn syr2k_update_lower_tiled(
                             cols,
                             k,
                         );
-                        general_mat_mul(
+                        dgemm_mat_mul(
                             ONE,
-                            &v_rows,
-                            &w_cols_view.reversed_axes(),
+                            v_rows,
+                            w_cols_view.reversed_axes(),
                             ZERO,
-                            &mut tile,
-                        );
-                        general_mat_mul(ONE, &w_rows, &v_cols.reversed_axes(), ONE, &mut tile);
+                            tile.view_mut(),
+                        )
+                        .expect("DSYTRD: tiled lower update views must be BLAS-compatible");
+                        dgemm_mat_mul(ONE, w_rows, v_cols.reversed_axes(), ONE, tile.view_mut())
+                            .expect("DSYTRD: tiled lower update views must be BLAS-compatible");
                     }
                 }
                 subtract_lower_tile(
@@ -664,14 +676,22 @@ fn syr2k_update_lower_tiled(
                         rows,
                         cols,
                     );
-                    general_mat_mul(
+                    dgemm_mat_mul(
                         -ONE,
-                        &v_rows,
-                        &w_cols_view.reversed_axes(),
+                        v_rows,
+                        w_cols_view.reversed_axes(),
                         ONE,
-                        &mut c_block,
-                    );
-                    general_mat_mul(-ONE, &w_rows, &v_cols.reversed_axes(), ONE, &mut c_block);
+                        c_block.view_mut(),
+                    )
+                    .expect("DSYTRD: lower update views must be BLAS-compatible");
+                    dgemm_mat_mul(
+                        -ONE,
+                        w_rows,
+                        v_cols.reversed_axes(),
+                        ONE,
+                        c_block.view_mut(),
+                    )
+                    .expect("DSYTRD: lower update views must be BLAS-compatible");
                 }
             }
 

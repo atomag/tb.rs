@@ -41,6 +41,10 @@ const STD2_HARTREE_NM: Real = 45.56335;
 const HC_EV_NM: Real = 1239.841_984_332_002_6;
 const MAX_TRANSITIONS: usize = 4096;
 const FULL_SOLVE_MAX_TRANSITIONS: usize = 256;
+// Compact closed-shell tables remove hot-loop cache lookups, but building them
+// eagerly can lose to lazy PT selection in very large spaces. This row cap keeps
+// caffeine x1-x4 on the table path and x8-sized spaces on the lazy path.
+const CLOSED_SELECTION_TABLE_ROW_CAP: usize = 160_000;
 
 #[derive(Debug, Clone, Copy)]
 struct Transition {
@@ -90,7 +94,7 @@ struct ClosedSpace {
 
 #[derive(Debug)]
 struct ClosedTda {
-    space: ClosedSpace,
+    transitions: Vec<Transition>,
     tda_matrix: Array2<Real>,
 }
 
@@ -110,6 +114,22 @@ struct ResponseTables {
     pia: Vec<f32>,
     pij: Vec<f32>,
     qab: Vec<f32>,
+    nvirt: usize,
+    natoms: usize,
+}
+
+#[derive(Debug)]
+struct ClosedSelectionTables {
+    // Closed-shell STDA repeatedly contracts the same atom vectors during PT
+    // selection and TDA assembly. Keep only the qia/pia/qij/pab subsets used
+    // by those contractions, with the same raw-left/transformed-right order as
+    // pair_contract_cached so f32 accumulation stays bit-stable.
+    occ_to_local: Vec<usize>,
+    virt_to_local: Vec<usize>,
+    qia: Vec<f32>,
+    pia: Vec<f32>,
+    qij: Vec<f32>,
+    pab: Vec<f32>,
     nvirt: usize,
     natoms: usize,
 }
@@ -390,6 +410,164 @@ impl ResponseTables {
     }
 }
 
+impl ClosedSelectionTables {
+    fn new(
+        occupied: &[usize],
+        virtuals: &[usize],
+        atom_charges: &AtomPairCharges,
+        gamma_j: &Array2<Real>,
+        gamma_k: &Array2<Real>,
+    ) -> Self {
+        let nmo = atom_charges.mo_to_local.len();
+        let occ_to_local = orbital_index_map(nmo, occupied);
+        let virt_to_local = orbital_index_map(nmo, virtuals);
+        let nocc = occupied.len();
+        let nvirt = virtuals.len();
+        let natoms = atom_charges.natoms();
+
+        let mut qia = vec![0.0_f32; nocc * nvirt * natoms];
+        let mut pia = vec![0.0_f32; nocc * nvirt * natoms];
+        for (occ_local, &occ) in occupied.iter().enumerate() {
+            for (virt_local, &virt) in virtuals.iter().enumerate() {
+                let slot = rectangular_pair_index(occ_local, virt_local, nvirt);
+                let raw = atom_charges.pair_values(atom_charges.pair_index(occ, virt));
+                qia[transformed_pair_range(slot, natoms)].copy_from_slice(raw);
+                gamma_transform(gamma_k, raw, &mut pia[transformed_pair_range(slot, natoms)]);
+            }
+        }
+
+        let mut qij = vec![0.0_f32; packed_upper_len(nocc) * natoms];
+        for left in 0..nocc {
+            for right in 0..=left {
+                let slot = triangular_pair_index(left, right);
+                let raw = atom_charges
+                    .pair_values(atom_charges.pair_index(occupied[left], occupied[right]));
+                qij[transformed_pair_range(slot, natoms)].copy_from_slice(raw);
+            }
+        }
+
+        let mut pab = vec![0.0_f32; packed_upper_len(nvirt) * natoms];
+        for left in 0..nvirt {
+            for right in 0..=left {
+                let slot = triangular_pair_index(left, right);
+                let raw = atom_charges
+                    .pair_values(atom_charges.pair_index(virtuals[left], virtuals[right]));
+                gamma_transform(gamma_j, raw, &mut pab[transformed_pair_range(slot, natoms)]);
+            }
+        }
+
+        Self {
+            occ_to_local,
+            virt_to_local,
+            qia,
+            pia,
+            qij,
+            pab,
+            nvirt,
+            natoms,
+        }
+    }
+
+    fn diagonal_terms(&self, occ: usize, virt: usize) -> (Real, Real) {
+        let occ = self.occ_to_local[occ];
+        let virt = self.virt_to_local[virt];
+        let qia_slot = rectangular_pair_index(occ, virt, self.nvirt);
+        let occ_slot = triangular_pair_index(occ, occ);
+        let virt_slot = triangular_pair_index(virt, virt);
+        (
+            dot_f32(
+                &self.qij[transformed_pair_range(occ_slot, self.natoms)],
+                &self.pab[transformed_pair_range(virt_slot, self.natoms)],
+            ) as Real,
+            dot_f32(self.qia_values(qia_slot), self.pia_values(qia_slot)) as Real,
+        )
+    }
+
+    fn closed_coupling(&self, left: Transition, right: Transition) -> Real {
+        let left_occ = self.occ_to_local[left.occ];
+        let left_virt = self.virt_to_local[left.virt];
+        let right_occ = self.occ_to_local[right.occ];
+        let right_virt = self.virt_to_local[right.virt];
+        let left_qia = rectangular_pair_index(left_occ, left_virt, self.nvirt);
+        let right_qia = rectangular_pair_index(right_occ, right_virt, self.nvirt);
+        let occ_slot = triangular_pair_index(left_occ, right_occ);
+        let virt_slot = triangular_pair_index(left_virt, right_virt);
+        let k = dot_f32(self.qia_values(left_qia), self.pia_values(right_qia));
+        let j = dot_f32(
+            &self.qij[transformed_pair_range(occ_slot, self.natoms)],
+            &self.pab[transformed_pair_range(virt_slot, self.natoms)],
+        );
+        SINGLET_K_SCALE * k as Real - j as Real
+    }
+
+    fn qia_values(&self, slot: usize) -> &[f32] {
+        &self.qia[transformed_pair_range(slot, self.natoms)]
+    }
+
+    fn pia_values(&self, slot: usize) -> &[f32] {
+        &self.pia[transformed_pair_range(slot, self.natoms)]
+    }
+}
+
+struct CachedClosedContractions<'a> {
+    atom_charges: &'a AtomPairCharges,
+    gamma_j: PairTransformCache<'a>,
+    gamma_k: PairTransformCache<'a>,
+}
+
+trait ClosedContractionSource {
+    fn diagonal_terms(&mut self, occ: usize, virt: usize) -> (Real, Real);
+    fn closed_coupling(&mut self, left: Transition, right: Transition) -> Real;
+}
+
+impl<'a> CachedClosedContractions<'a> {
+    fn new(
+        atom_charges: &'a AtomPairCharges,
+        gamma_j: &'a Array2<Real>,
+        gamma_k: &'a Array2<Real>,
+    ) -> Self {
+        Self {
+            atom_charges,
+            gamma_j: PairTransformCache::new(atom_charges, gamma_j),
+            gamma_k: PairTransformCache::new(atom_charges, gamma_k),
+        }
+    }
+}
+
+impl ClosedContractionSource for ClosedSelectionTables {
+    #[inline(always)]
+    fn diagonal_terms(&mut self, occ: usize, virt: usize) -> (Real, Real) {
+        ClosedSelectionTables::diagonal_terms(self, occ, virt)
+    }
+
+    #[inline(always)]
+    fn closed_coupling(&mut self, left: Transition, right: Transition) -> Real {
+        ClosedSelectionTables::closed_coupling(self, left, right)
+    }
+}
+
+impl ClosedContractionSource for CachedClosedContractions<'_> {
+    #[inline(always)]
+    fn diagonal_terms(&mut self, occ: usize, virt: usize) -> (Real, Real) {
+        let j_term =
+            pair_contract_cached(self.atom_charges, occ, occ, &mut self.gamma_j, virt, virt);
+        let k_term =
+            pair_contract_cached(self.atom_charges, occ, virt, &mut self.gamma_k, occ, virt);
+        (j_term, k_term)
+    }
+
+    #[inline(always)]
+    fn closed_coupling(&mut self, left: Transition, right: Transition) -> Real {
+        cached_closed_coupling(
+            self.atom_charges,
+            left,
+            right,
+            &mut self.gamma_j,
+            &mut self.gamma_k,
+        )
+    }
+}
+
 impl PackedMoDipoles {
     fn new(coeff: &Array2<Real>, dipole_integrals: &[Array2<Real>; 3]) -> Self {
         Self {
@@ -534,7 +712,7 @@ fn compute_closed_spectrum(
 
     let states = closed_states_from_eigenpairs(
         request,
-        &problem.space.transitions,
+        &problem.transitions,
         &values,
         &vectors,
         orbitals,
@@ -553,7 +731,8 @@ fn closed_space(
     orbitals: &StdaOrbitals,
     nstates: usize,
 ) -> Result<ClosedSpace> {
-    let (space, ()) = build_closed_space(structure, ground, orbitals, nstates, |_, _, _, _| ())?;
+    let (space, ()) =
+        build_closed_space(structure, ground, orbitals, nstates, |_, _| (), |_, _| ())?;
     Ok(space)
 }
 
@@ -568,12 +747,14 @@ fn closed_tda(
         ground,
         orbitals,
         nstates,
-        |transitions, atom_charges, gamma_j_cache, gamma_k_cache| {
-            closed_tda_matrix(transitions, atom_charges, gamma_j_cache, gamma_k_cache)
-        },
+        |transitions, contractions| closed_tda_matrix(transitions, contractions),
+        |transitions, contractions| closed_tda_matrix(transitions, contractions),
     )?;
 
-    Ok(ClosedTda { space, tda_matrix })
+    Ok(ClosedTda {
+        transitions: space.transitions,
+        tda_matrix,
+    })
 }
 
 fn build_closed_space<R>(
@@ -581,12 +762,8 @@ fn build_closed_space<R>(
     ground: &StdaGroundState,
     orbitals: &StdaOrbitals,
     nstates: usize,
-    finish: impl FnOnce(
-        &[Transition],
-        &AtomPairCharges,
-        &mut PairTransformCache<'_>,
-        &mut PairTransformCache<'_>,
-    ) -> R,
+    table_finish: impl FnOnce(&[Transition], &mut ClosedSelectionTables) -> R,
+    cache_finish: impl for<'a> FnOnce(&[Transition], &mut CachedClosedContractions<'a>) -> R,
 ) -> Result<(ClosedSpace, R)> {
     let (occ_min_ha, virt_max_ha) = active_energy_window(&[orbitals])?;
     let occupied = active_occupied_indices(orbitals, occ_min_ha);
@@ -603,24 +780,28 @@ fn build_closed_space<R>(
         tda_atom_pair_charges(&charge_context, &ground.basis, orbitals, &active_indices)?;
     let gamma_j = response_gamma(structure, AX, BETA_J)?;
     let gamma_k = response_gamma(structure, 1.0, ALPHA_K)?;
-    let (candidates, extra) = {
-        let mut gamma_j_cache = PairTransformCache::new(&atom_charges, &gamma_j);
-        let mut gamma_k_cache = PairTransformCache::new(&atom_charges, &gamma_k);
+    let (candidates, extra) = if use_closed_selection_tables(occupied.len(), virtuals.len()) {
+        let mut contractions =
+            ClosedSelectionTables::new(&occupied, &virtuals, &atom_charges, &gamma_j, &gamma_k);
         let candidates = selected_closed_transitions(
             &occupied,
             &virtuals,
             orbitals,
-            &atom_charges,
-            &mut gamma_j_cache,
-            &mut gamma_k_cache,
+            &mut contractions,
             nstates,
         )?;
-        let extra = finish(
-            &candidates,
-            &atom_charges,
-            &mut gamma_j_cache,
-            &mut gamma_k_cache,
-        );
+        let extra = table_finish(&candidates, &mut contractions);
+        (candidates, extra)
+    } else {
+        let mut contractions = CachedClosedContractions::new(&atom_charges, &gamma_j, &gamma_k);
+        let candidates = selected_closed_transitions(
+            &occupied,
+            &virtuals,
+            orbitals,
+            &mut contractions,
+            nstates,
+        )?;
+        let extra = cache_finish(&candidates, &mut contractions);
         (candidates, extra)
     };
 
@@ -633,6 +814,15 @@ fn build_closed_space<R>(
         },
         extra,
     ))
+}
+
+fn use_closed_selection_tables(nocc: usize, nvirt: usize) -> bool {
+    let rows = nocc
+        .saturating_mul(nvirt)
+        .saturating_mul(2)
+        .saturating_add(packed_upper_len(nocc))
+        .saturating_add(packed_upper_len(nvirt));
+    rows <= CLOSED_SELECTION_TABLE_ROW_CAP
 }
 
 fn compute_open_spectrum(
@@ -3506,34 +3696,28 @@ fn response_gamma(structure: &Structure, scale: Real, exponent: Real) -> Result<
     Ok(matrix)
 }
 
-fn selected_closed_transitions(
+fn selected_closed_transitions<C: ClosedContractionSource>(
     occupied: &[usize],
     virtuals: &[usize],
     orbitals: &StdaOrbitals,
-    atom_charges: &AtomPairCharges,
-    gamma_j: &mut PairTransformCache<'_>,
-    gamma_k: &mut PairTransformCache<'_>,
+    contractions: &mut C,
     nstates: usize,
 ) -> Result<Vec<Transition>> {
     select_closed_transitions(
         occupied,
         virtuals,
         orbitals,
-        atom_charges,
-        gamma_j,
-        gamma_k,
+        contractions,
         nstates,
         PT_GATE_HA,
     )
 }
 
-fn select_closed_transitions(
+fn select_closed_transitions<C: ClosedContractionSource>(
     occupied: &[usize],
     virtuals: &[usize],
     orbitals: &StdaOrbitals,
-    atom_charges: &AtomPairCharges,
-    gamma_j: &mut PairTransformCache<'_>,
-    gamma_k: &mut PairTransformCache<'_>,
+    contractions: &mut C,
     nstates: usize,
     pt_gate_ha: Real,
 ) -> Result<Vec<Transition>> {
@@ -3549,9 +3733,7 @@ fn select_closed_transitions(
         occupied,
         virtuals,
         orbitals,
-        atom_charges,
-        gamma_j,
-        gamma_k,
+        contractions,
         &mut primary,
         &mut secondary,
     );
@@ -3561,25 +3743,16 @@ fn select_closed_transitions(
         ));
     }
 
-    apply_closed_pt_selection(
-        &mut primary,
-        &secondary,
-        atom_charges,
-        gamma_j,
-        gamma_k,
-        pt_gate_ha,
-    );
+    apply_closed_pt_selection(&mut primary, &secondary, contractions, pt_gate_ha);
     keep_lowest_transitions(&mut primary, nstates)?;
     Ok(primary)
 }
 
-fn append_closed_transitions(
+fn append_closed_transitions<C: ClosedContractionSource>(
     occupied: &[usize],
     virtuals: &[usize],
     orbitals: &StdaOrbitals,
-    atom_charges: &AtomPairCharges,
-    gamma_j: &mut PairTransformCache<'_>,
-    gamma_k: &mut PairTransformCache<'_>,
+    contractions: &mut C,
     primary: &mut Vec<Transition>,
     secondary: &mut Vec<Transition>,
 ) {
@@ -3590,8 +3763,7 @@ fn append_closed_transitions(
             if gap <= 0.0 {
                 continue;
             }
-            let j_term = pair_contract_cached(atom_charges, occ, occ, gamma_j, virt, virt);
-            let k_term = pair_contract_cached(atom_charges, occ, virt, gamma_k, occ, virt);
+            let (j_term, k_term) = contractions.diagonal_terms(occ, virt);
             let transition = Transition {
                 spin: None,
                 occ,
@@ -3608,12 +3780,10 @@ fn append_closed_transitions(
     primary.sort_by(|left, right| left.diagonal_ha.total_cmp(&right.diagonal_ha));
 }
 
-fn apply_closed_pt_selection(
+fn apply_closed_pt_selection<C: ClosedContractionSource>(
     primary: &mut Vec<Transition>,
     secondary: &[Transition],
-    atom_charges: &AtomPairCharges,
-    gamma_j: &mut PairTransformCache<'_>,
-    gamma_k: &mut PairTransformCache<'_>,
+    contractions: &mut C,
     pt_gate_ha: Real,
 ) {
     let mut pt2 = vec![0.0; primary.len()];
@@ -3621,16 +3791,26 @@ fn apply_closed_pt_selection(
     let mut selected = Vec::new();
 
     for &candidate in secondary {
-        terms.fill(0.0);
         let mut perturbation = 0.0;
-        for (idx, &included) in primary.iter().enumerate() {
-            let coupling = closed_coupling(atom_charges, candidate, included, gamma_j, gamma_k);
+        let mut keep_candidate = false;
+        // Primary transitions are sorted by increasing diagonal energy. Test
+        // the upper edge first because its smaller PT denominator tends to
+        // cross the monotonic selection gate with fewer contractions.
+        for idx in (0..primary.len()).rev() {
+            let included = primary[idx];
+            let coupling = contractions.closed_coupling(candidate, included);
             let lowering = pt_lowering(candidate, included, coupling);
             perturbation += lowering;
             terms[idx] = lowering;
+            // Secondary transitions sit above the primary range, so each PT
+            // lowering is non-negative; the gate decision is monotonic.
+            if perturbation > pt_gate_ha {
+                keep_candidate = true;
+                break;
+            }
         }
 
-        if perturbation > pt_gate_ha {
+        if keep_candidate {
             selected.push(candidate);
         } else {
             for (total, lowering) in pt2.iter_mut().zip(&terms) {
@@ -3645,7 +3825,8 @@ fn apply_closed_pt_selection(
     primary.extend(selected);
 }
 
-fn closed_coupling(
+#[inline(always)]
+fn cached_closed_coupling(
     atom_charges: &AtomPairCharges,
     left: Transition,
     right: Transition,
@@ -3870,9 +4051,8 @@ fn apply_open_pt_selection(
     let mut selected_beta = Vec::new();
 
     for &secondary in alpha_secondary {
-        alpha_terms.fill(0.0);
-        beta_terms.fill(0.0);
         let mut perturbation = 0.0;
+        let mut keep_candidate = false;
 
         for (idx, &primary) in alpha_primary.iter().enumerate() {
             let coupling =
@@ -3880,15 +4060,25 @@ fn apply_open_pt_selection(
             let lowering = pt_lowering(secondary, primary, coupling);
             perturbation += lowering;
             alpha_terms[idx] = lowering;
+            if perturbation > pt_gate_ha {
+                keep_candidate = true;
+                break;
+            }
         }
-        for (idx, &primary) in beta_primary.iter().enumerate() {
-            let coupling = cross_spin_open_coupling(alpha_charges, secondary, beta_k, primary);
-            let lowering = pt_lowering(secondary, primary, coupling);
-            perturbation += lowering;
-            beta_terms[idx] = lowering;
+        if !keep_candidate {
+            for (idx, &primary) in beta_primary.iter().enumerate() {
+                let coupling = cross_spin_open_coupling(alpha_charges, secondary, beta_k, primary);
+                let lowering = pt_lowering(secondary, primary, coupling);
+                perturbation += lowering;
+                beta_terms[idx] = lowering;
+                if perturbation > pt_gate_ha {
+                    keep_candidate = true;
+                    break;
+                }
+            }
         }
 
-        if perturbation > pt_gate_ha {
+        if keep_candidate {
             selected_alpha.push(secondary);
         } else {
             for (total, lowering) in alpha_pt2.iter_mut().zip(&alpha_terms) {
@@ -3901,25 +4091,34 @@ fn apply_open_pt_selection(
     }
 
     for &secondary in beta_secondary {
-        alpha_terms.fill(0.0);
-        beta_terms.fill(0.0);
         let mut perturbation = 0.0;
+        let mut keep_candidate = false;
 
         for (idx, &primary) in alpha_primary.iter().enumerate() {
             let coupling = cross_spin_open_coupling(beta_charges, secondary, alpha_k, primary);
             let lowering = pt_lowering(secondary, primary, coupling);
             perturbation += lowering;
             alpha_terms[idx] = lowering;
+            if perturbation > pt_gate_ha {
+                keep_candidate = true;
+                break;
+            }
         }
-        for (idx, &primary) in beta_primary.iter().enumerate() {
-            let coupling =
-                same_spin_open_coupling(beta_charges, secondary, primary, beta_j, beta_k);
-            let lowering = pt_lowering(secondary, primary, coupling);
-            perturbation += lowering;
-            beta_terms[idx] = lowering;
+        if !keep_candidate {
+            for (idx, &primary) in beta_primary.iter().enumerate() {
+                let coupling =
+                    same_spin_open_coupling(beta_charges, secondary, primary, beta_j, beta_k);
+                let lowering = pt_lowering(secondary, primary, coupling);
+                perturbation += lowering;
+                beta_terms[idx] = lowering;
+                if perturbation > pt_gate_ha {
+                    keep_candidate = true;
+                    break;
+                }
+            }
         }
 
-        if perturbation > pt_gate_ha {
+        if keep_candidate {
             selected_beta.push(secondary);
         } else {
             for (total, lowering) in alpha_pt2.iter_mut().zip(&alpha_terms) {
@@ -3969,6 +4168,7 @@ fn cross_spin_open_coupling(
     )
 }
 
+#[inline(always)]
 fn pt_lowering(secondary: Transition, primary: Transition, coupling: Real) -> Real {
     coupling * coupling / (secondary.diagonal_ha - primary.diagonal_ha + PT_DENOMINATOR_EPS_HA)
 }
@@ -4017,11 +4217,9 @@ fn merged_indices(groups: &[&[usize]]) -> Vec<usize> {
     indices
 }
 
-fn closed_tda_matrix(
+fn closed_tda_matrix<C: ClosedContractionSource>(
     transitions: &[Transition],
-    atom_charges: &AtomPairCharges,
-    gamma_j: &mut PairTransformCache<'_>,
-    gamma_k: &mut PairTransformCache<'_>,
+    contractions: &mut C,
 ) -> Array2<Real> {
     let n = transitions.len();
     let mut matrix = Array2::zeros((n, n));
@@ -4030,24 +4228,7 @@ fn closed_tda_matrix(
         for q in 0..p {
             let left = transitions[p];
             let right = transitions[q];
-            let k = pair_contract_cached(
-                atom_charges,
-                left.occ,
-                left.virt,
-                gamma_k,
-                right.occ,
-                right.virt,
-            );
-            let j = pair_contract_cached(
-                atom_charges,
-                left.occ,
-                right.occ,
-                gamma_j,
-                left.virt,
-                right.virt,
-            );
-            let value = SINGLET_K_SCALE * k - j;
-            matrix[[q, p]] = value;
+            matrix[[q, p]] = contractions.closed_coupling(left, right);
         }
     }
     matrix
@@ -4136,6 +4317,7 @@ fn open_tda_matrix(
     matrix
 }
 
+#[inline(always)]
 fn pair_contract_cached(
     left_charges: &AtomPairCharges,
     p: usize,
@@ -5545,6 +5727,119 @@ mod tests {
     }
 
     #[test]
+    fn closed_selection_tables_match_cached_pair_contractions() {
+        let charges = atom_pair_charges_from_triangles(
+            vec![0, 1, 2, 3],
+            vec![
+                vec![0.11, 0.21, 0.31, 0.41, 0.51, 0.61, 0.71, 0.81, 0.91, 1.01],
+                vec![
+                    1.12, 0.92, 0.72, 0.52, 0.32, 0.12, -0.08, -0.28, -0.48, -0.68,
+                ],
+            ],
+            4,
+        );
+        let gamma_j = array![[0.9, 0.2], [0.3, 0.7]];
+        let gamma_k = array![[0.6, -0.1], [0.4, 0.8]];
+        let tables = ClosedSelectionTables::new(&[0, 1], &[2, 3], &charges, &gamma_j, &gamma_k);
+        let mut gamma_j_cache = PairTransformCache::new(&charges, &gamma_j);
+        let mut gamma_k_cache = PairTransformCache::new(&charges, &gamma_k);
+
+        let (j_term, k_term) = tables.diagonal_terms(0, 2);
+        let cached_j = pair_contract_cached(&charges, 0, 0, &mut gamma_j_cache, 2, 2);
+        let cached_k = pair_contract_cached(&charges, 0, 2, &mut gamma_k_cache, 0, 2);
+        assert!((j_term - cached_j).abs() < 1.0e-12);
+        assert!((k_term - cached_k).abs() < 1.0e-12);
+
+        let left = Transition {
+            spin: None,
+            occ: 0,
+            virt: 2,
+            diagonal_ha: 0.1,
+        };
+        let right = Transition {
+            spin: None,
+            occ: 1,
+            virt: 3,
+            diagonal_ha: 0.2,
+        };
+        let cached_k = pair_contract_cached(
+            &charges,
+            left.occ,
+            left.virt,
+            &mut gamma_k_cache,
+            right.occ,
+            right.virt,
+        );
+        let cached_j = pair_contract_cached(
+            &charges,
+            left.occ,
+            right.occ,
+            &mut gamma_j_cache,
+            left.virt,
+            right.virt,
+        );
+        let cached_coupling = SINGLET_K_SCALE * cached_k - cached_j;
+        assert!((tables.closed_coupling(left, right) - cached_coupling).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn closed_table_backend_keeps_large_spaces_lazy() {
+        assert!(use_closed_selection_tables(145, 249));
+        assert!(!use_closed_selection_tables(277, 490));
+    }
+
+    #[test]
+    fn closed_pt_selection_stops_after_gate_crossing() {
+        let charges =
+            atom_pair_charges_from_triangles(vec![0, 1, 2, 3, 4, 5], vec![vec![1.0; 21]], 6);
+        let gamma_j = array![[0.0]];
+        let gamma_k = array![[1.0]];
+        let mut tables =
+            ClosedSelectionTables::new(&[0, 1, 2], &[3, 4, 5], &charges, &gamma_j, &gamma_k);
+        let mut primary = vec![
+            Transition {
+                spin: None,
+                occ: 0,
+                virt: 3,
+                diagonal_ha: 0.10,
+            },
+            Transition {
+                spin: None,
+                occ: 1,
+                virt: 4,
+                diagonal_ha: 0.20,
+            },
+            Transition {
+                spin: None,
+                occ: 2,
+                virt: 5,
+                diagonal_ha: 0.30,
+            },
+        ];
+        let secondary = [Transition {
+            spin: None,
+            occ: 0,
+            virt: 5,
+            diagonal_ha: 1.00,
+        }];
+        let original_diagonal = primary
+            .iter()
+            .map(|transition| transition.diagonal_ha)
+            .collect::<Vec<_>>();
+
+        apply_closed_pt_selection(&mut primary, &secondary, &mut tables, 0.01);
+
+        assert_eq!(primary.len(), 4);
+        assert_eq!(
+            primary[0..3]
+                .iter()
+                .map(|transition| transition.diagonal_ha)
+                .collect::<Vec<_>>(),
+            original_diagonal
+        );
+    }
+
+    #[test]
     fn std2_response_gauge_rotates_only_virtual_degenerate_pairs() {
         let orbitals = orbitals(&[-1.0, -1.0, 1.0, 1.0], &[1.0, 1.0, 0.0, 0.0]);
         let rotated = std2_response_orbitals(&orbitals);
@@ -5601,6 +5896,66 @@ mod tests {
                 && transition.occ == 0
                 && transition.virt == 2
         }));
+    }
+
+    #[test]
+    fn open_pt_selection_stops_after_gate_crossing() {
+        let charges =
+            atom_pair_charges_from_triangles(vec![0, 1, 2, 3, 4, 5], vec![vec![1.0; 21]], 6);
+        let gamma_j = array![[0.0]];
+        let gamma_k = array![[1.0]];
+        let mut alpha_j = PairTransformCache::new(&charges, &gamma_j);
+        let mut alpha_k = PairTransformCache::new(&charges, &gamma_k);
+        let mut beta_j = PairTransformCache::new(&charges, &gamma_j);
+        let mut beta_k = PairTransformCache::new(&charges, &gamma_k);
+        let mut alpha_primary = vec![
+            Transition {
+                spin: Some(SpinChannel::Alpha),
+                occ: 0,
+                virt: 3,
+                diagonal_ha: 0.10,
+            },
+            Transition {
+                spin: Some(SpinChannel::Alpha),
+                occ: 1,
+                virt: 4,
+                diagonal_ha: 0.20,
+            },
+            Transition {
+                spin: Some(SpinChannel::Alpha),
+                occ: 2,
+                virt: 5,
+                diagonal_ha: 0.30,
+            },
+        ];
+        let mut beta_primary = Vec::new();
+        let alpha_secondary = [Transition {
+            spin: Some(SpinChannel::Alpha),
+            occ: 0,
+            virt: 5,
+            diagonal_ha: 1.00,
+        }];
+
+        apply_open_pt_selection(
+            &mut alpha_primary,
+            &mut beta_primary,
+            &alpha_secondary,
+            &[],
+            &charges,
+            &charges,
+            &mut alpha_j,
+            &mut alpha_k,
+            &mut beta_j,
+            &mut beta_k,
+            0.01,
+        );
+
+        assert_eq!(alpha_primary.len(), 4);
+        assert_eq!(beta_primary.len(), 0);
+        assert_eq!(alpha_j.computed_count(), 1);
+        assert_eq!(alpha_k.computed_count(), 1);
+        assert_eq!(beta_j.computed_count(), 0);
+        assert_eq!(beta_k.computed_count(), 0);
     }
 
     #[test]

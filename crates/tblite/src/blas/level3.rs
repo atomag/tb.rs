@@ -21,43 +21,7 @@ pub fn gemm2(
     transa: &str,
     transb: &str,
 ) {
-    let transa = transa.to_ascii_lowercase();
-    let transb = transb.to_ascii_lowercase();
-
-    let (m, ka, _kb, n) = if transa == "n" || transa == "c" {
-        if transb == "n" || transb == "c" {
-            (a.nrows(), a.ncols(), b.nrows(), b.ncols())
-        } else {
-            (a.nrows(), a.ncols(), b.ncols(), b.nrows())
-        }
-    } else {
-        if transb == "n" || transb == "c" {
-            (a.ncols(), a.nrows(), b.nrows(), b.ncols())
-        } else {
-            (a.ncols(), a.nrows(), b.ncols(), b.nrows())
-        }
-    };
-
-    // A is m x ka, B is kb x n, C is m x n
-    for i in 0..m {
-        for j in 0..n {
-            let mut sum = 0.0;
-            for k in 0..ka {
-                let aik = if transa == "n" || transa == "c" {
-                    a[[i, k]]
-                } else {
-                    a[[k, i]]
-                };
-                let bkj = if transb == "n" || transb == "c" {
-                    b[[k, j]]
-                } else {
-                    b[[j, k]]
-                };
-                sum += aik * bkj;
-            }
-            c[[i, j]] = alpha * sum + beta * c[[i, j]];
-        }
-    }
+    algebra::blas::gemm2(a, b, c, alpha, beta, transa, transb).expect("gemm2 failed")
 }
 
 /// Hermitian matrix-matrix multiply: C = alpha * A * B + beta * C (when side = 'L')
@@ -71,67 +35,7 @@ pub fn hemm(
     alpha: Real,
     beta: Real,
 ) {
-    let side = side.to_ascii_lowercase();
-    let uplo = uplo.to_ascii_lowercase();
-    let is_left = side == "l";
-
-    if is_left {
-        // C = alpha * A * B + beta * C
-        // A is m x m, B is m x n, C is m x n
-        let m = a.nrows();
-        let n = b.ncols();
-
-        for i in 0..m {
-            for j in 0..n {
-                let mut sum = 0.0;
-                for k in 0..m {
-                    let aik = if uplo == "u" || uplo == "upper" {
-                        if k <= i {
-                            a[[k, i]]
-                        } else {
-                            a[[i, k]]
-                        }
-                    } else {
-                        if k >= i {
-                            a[[i, k]]
-                        } else {
-                            a[[k, i]]
-                        }
-                    };
-                    sum += aik * b[[k, j]];
-                }
-                c[[i, j]] = alpha * sum + beta * c[[i, j]];
-            }
-        }
-    } else {
-        // C = alpha * B * A + beta * C
-        // A is n x n, B is m x n, C is m x n
-        let m = b.nrows();
-        let n = a.nrows();
-
-        for i in 0..m {
-            for j in 0..n {
-                let mut sum = 0.0;
-                for k in 0..n {
-                    let akj = if uplo == "u" || uplo == "upper" {
-                        if k <= j {
-                            a[[k, j]]
-                        } else {
-                            a[[j, k]]
-                        }
-                    } else {
-                        if k >= j {
-                            a[[j, k]]
-                        } else {
-                            a[[k, j]]
-                        }
-                    };
-                    sum += b[[i, k]] * akj;
-                }
-                c[[i, j]] = alpha * sum + beta * c[[i, j]];
-            }
-        }
-    }
+    symm(a, b, c, side, uplo, alpha, beta);
 }
 
 /// Hermitian rank-k update: C = alpha * A * A^T + beta * C (when trans = 'N')
@@ -144,86 +48,7 @@ pub fn herk(
     alpha: Real,
     beta: Real,
 ) {
-    let uplo = uplo.to_ascii_lowercase();
-    let trans = trans.to_ascii_lowercase();
-    let upper = uplo == "u" || uplo == "upper";
-    let is_trans = trans == "t";
-
-    if is_trans {
-        // C = alpha * A^T * A + beta * C
-        // A is n x k, C is n x n
-        let n = c.nrows();
-        let k = a.nrows();
-
-        for i in 0..n {
-            for j in 0..=i {
-                let mut sum = 0.0;
-                for l in 0..k {
-                    sum += a[[l, i]] * a[[l, j]];
-                }
-                if upper {
-                    if i == j {
-                        sum *= alpha;
-                        c[[i, i]] = sum + beta * c[[i, i]];
-                    } else {
-                        c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                    }
-                } else {
-                    if i == j {
-                        c[[i, i]] = alpha * sum + beta * c[[i, i]];
-                    } else {
-                        c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                    }
-                }
-            }
-            if upper {
-                for j in (i + 1)..n {
-                    let mut sum = 0.0;
-                    for l in 0..k {
-                        sum += a[[l, i]] * a[[l, j]];
-                    }
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                }
-            }
-        }
-    } else {
-        // C = alpha * A * A^T + beta * C
-        // A is m x k, C is m x m
-        let m = c.nrows();
-        let k = a.ncols();
-
-        for i in 0..m {
-            for j in 0..=i {
-                let mut sum = 0.0;
-                for l in 0..k {
-                    sum += a[[i, l]] * a[[j, l]];
-                }
-                if upper {
-                    if i == j {
-                        sum *= alpha;
-                        c[[i, i]] = sum + beta * c[[i, i]];
-                    } else {
-                        c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                    }
-                } else {
-                    if i == j {
-                        c[[i, i]] = alpha * sum + beta * c[[i, i]];
-                    } else {
-                        c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                    }
-                }
-            }
-            if upper {
-                for j in (i + 1)..m {
-                    let mut sum = 0.0;
-                    for l in 0..k {
-                        sum += a[[i, l]] * a[[j, l]];
-                    }
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                }
-            }
-        }
-    }
+    algebra::blas::syrk(a, c, uplo, trans, alpha, beta).expect("herk failed")
 }
 
 /// Hermitian rank-2k update: C = alpha * A * B^T + alpha * B * A^T + beta * C
@@ -236,84 +61,7 @@ pub fn her2k(
     alpha: Real,
     beta: Real,
 ) {
-    let uplo = uplo.to_ascii_lowercase();
-    let trans = trans.to_ascii_lowercase();
-    let upper = uplo == "u" || uplo == "upper";
-    let is_trans = trans == "t";
-
-    if is_trans {
-        // C = alpha * A^T * B + alpha * B^T * A + beta * C
-        let n = c.nrows();
-        let k = a.nrows();
-
-        for i in 0..n {
-            for j in 0..=i {
-                let mut sum = 0.0;
-                for l in 0..k {
-                    sum += a[[l, i]] * b[[l, j]] + b[[l, i]] * a[[l, j]];
-                }
-                if upper {
-                    if i == j {
-                        sum *= alpha;
-                        c[[i, i]] = sum + beta * c[[i, i]];
-                    } else {
-                        c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                    }
-                } else {
-                    if i == j {
-                        c[[i, i]] = alpha * sum + beta * c[[i, i]];
-                    } else {
-                        c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                    }
-                }
-            }
-            if upper {
-                for j in (i + 1)..n {
-                    let mut sum = 0.0;
-                    for l in 0..k {
-                        sum += a[[l, i]] * b[[l, j]] + b[[l, i]] * a[[l, j]];
-                    }
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                }
-            }
-        }
-    } else {
-        // C = alpha * A * B^T + alpha * B * A^T + beta * C
-        let m = c.nrows();
-        let k = a.ncols();
-
-        for i in 0..m {
-            for j in 0..=i {
-                let mut sum = 0.0;
-                for l in 0..k {
-                    sum += a[[i, l]] * b[[j, l]] + b[[i, l]] * a[[j, l]];
-                }
-                if upper {
-                    if i == j {
-                        sum *= alpha;
-                        c[[i, i]] = sum + beta * c[[i, i]];
-                    } else {
-                        c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                    }
-                } else {
-                    if i == j {
-                        c[[i, i]] = alpha * sum + beta * c[[i, i]];
-                    } else {
-                        c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                    }
-                }
-            }
-            if upper {
-                for j in (i + 1)..m {
-                    let mut sum = 0.0;
-                    for l in 0..k {
-                        sum += a[[i, l]] * b[[j, l]] + b[[i, l]] * a[[j, l]];
-                    }
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                }
-            }
-        }
-    }
+    algebra::blas::syr2k(a, b, c, uplo, trans, alpha, beta).expect("her2k failed")
 }
 
 /// Symmetric matrix-matrix multiply: C = alpha * A * B + beta * C (when side = 'L')
@@ -330,6 +78,7 @@ pub fn symm(
     let side = side.to_ascii_lowercase();
     let uplo = uplo.to_ascii_lowercase();
     let is_left = side == "l";
+    let upper = uplo == "u" || uplo == "upper";
 
     if is_left {
         // C = alpha * A * B + beta * C
@@ -340,20 +89,7 @@ pub fn symm(
             for j in 0..n {
                 let mut sum = 0.0;
                 for k in 0..m {
-                    let aik = if uplo == "u" || uplo == "upper" {
-                        if k <= i {
-                            a[[k, i]]
-                        } else {
-                            a[[i, k]]
-                        }
-                    } else {
-                        if k >= i {
-                            a[[i, k]]
-                        } else {
-                            a[[k, i]]
-                        }
-                    };
-                    sum += aik * b[[k, j]];
+                    sum += symmetric_entry(a, i, k, upper) * b[[k, j]];
                 }
                 c[[i, j]] = alpha * sum + beta * c[[i, j]];
             }
@@ -367,24 +103,19 @@ pub fn symm(
             for j in 0..n {
                 let mut sum = 0.0;
                 for k in 0..n {
-                    let akj = if uplo == "u" || uplo == "upper" {
-                        if k <= j {
-                            a[[k, j]]
-                        } else {
-                            a[[j, k]]
-                        }
-                    } else {
-                        if k >= j {
-                            a[[j, k]]
-                        } else {
-                            a[[k, j]]
-                        }
-                    };
-                    sum += b[[i, k]] * akj;
+                    sum += b[[i, k]] * symmetric_entry(a, k, j, upper);
                 }
                 c[[i, j]] = alpha * sum + beta * c[[i, j]];
             }
         }
+    }
+}
+
+fn symmetric_entry(matrix: &Array2<Real>, row: usize, col: usize, upper: bool) -> Real {
+    if (upper && row <= col) || (!upper && row >= col) {
+        matrix[[row, col]]
+    } else {
+        matrix[[col, row]]
     }
 }
 
@@ -398,66 +129,7 @@ pub fn syrk(
     alpha: Real,
     beta: Real,
 ) {
-    let uplo = uplo.to_ascii_lowercase();
-    let trans = trans.to_ascii_lowercase();
-    let upper = uplo == "u" || uplo == "upper";
-    let is_trans = trans == "t";
-
-    if is_trans {
-        // C = alpha * A^T * A + beta * C
-        let n = c.nrows();
-        let k = a.nrows();
-
-        for i in 0..n {
-            for j in 0..=i {
-                let mut sum = 0.0;
-                for l in 0..k {
-                    sum += a[[j, l]] * a[[i, l]];
-                }
-                if upper {
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                } else {
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                }
-            }
-            if upper {
-                for j in (i + 1)..n {
-                    let mut sum = 0.0;
-                    for l in 0..k {
-                        sum += a[[j, l]] * a[[i, l]];
-                    }
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                }
-            }
-        }
-    } else {
-        // C = alpha * A * A^T + beta * C
-        let m = c.nrows();
-        let k = a.ncols();
-
-        for i in 0..m {
-            for j in 0..=i {
-                let mut sum = 0.0;
-                for l in 0..k {
-                    sum += a[[i, l]] * a[[j, l]];
-                }
-                if upper {
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                } else {
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                }
-            }
-            if upper {
-                for j in (i + 1)..m {
-                    let mut sum = 0.0;
-                    for l in 0..k {
-                        sum += a[[i, l]] * a[[j, l]];
-                    }
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                }
-            }
-        }
-    }
+    algebra::blas::syrk(a, c, uplo, trans, alpha, beta).expect("syrk failed")
 }
 
 /// Symmetric rank-2k update: C = alpha * A * B^T + alpha * B * A^T + beta * C
@@ -470,66 +142,7 @@ pub fn syr2k(
     alpha: Real,
     beta: Real,
 ) {
-    let uplo = uplo.to_ascii_lowercase();
-    let trans = trans.to_ascii_lowercase();
-    let upper = uplo == "u" || uplo == "upper";
-    let is_trans = trans == "t";
-
-    if is_trans {
-        // C = alpha * A^T * B + alpha * B^T * A + beta * C
-        let n = c.nrows();
-        let k = a.nrows();
-
-        for i in 0..n {
-            for j in 0..=i {
-                let mut sum = 0.0;
-                for l in 0..k {
-                    sum += a[[l, i]] * b[[l, j]] + b[[l, i]] * a[[l, j]];
-                }
-                if upper {
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                } else {
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                }
-            }
-            if upper {
-                for j in (i + 1)..n {
-                    let mut sum = 0.0;
-                    for l in 0..k {
-                        sum += a[[l, i]] * b[[l, j]] + b[[l, i]] * a[[l, j]];
-                    }
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                }
-            }
-        }
-    } else {
-        // C = alpha * A * B^T + alpha * B * A^T + beta * C
-        let m = c.nrows();
-        let k = a.ncols();
-
-        for i in 0..m {
-            for j in 0..=i {
-                let mut sum = 0.0;
-                for l in 0..k {
-                    sum += a[[i, l]] * b[[j, l]] + b[[i, l]] * a[[j, l]];
-                }
-                if upper {
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                } else {
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                }
-            }
-            if upper {
-                for j in (i + 1)..m {
-                    let mut sum = 0.0;
-                    for l in 0..k {
-                        sum += a[[i, l]] * b[[j, l]] + b[[i, l]] * a[[j, l]];
-                    }
-                    c[[i, j]] = alpha * sum + beta * c[[i, j]];
-                }
-            }
-        }
-    }
+    algebra::blas::syr2k(a, b, c, uplo, trans, alpha, beta).expect("syr2k failed")
 }
 
 /// Triangular matrix-matrix multiply: B = alpha * op(A) * B (when side = 'L')
@@ -543,96 +156,7 @@ pub fn trmm(
     diag: &str,
     alpha: Real,
 ) -> Array2<Real> {
-    let side = side.to_ascii_lowercase();
-    let uplo = uplo.to_ascii_lowercase();
-    let transa = transa.to_ascii_lowercase();
-    let diag = diag.to_ascii_lowercase();
-    let upper = uplo == "u" || uplo == "upper";
-    let unit = diag == "u";
-    let is_left = side == "l";
-    let is_trans = transa == "t";
-
-    let mut result = b.to_owned();
-
-    if is_left {
-        // B = alpha * op(A) * B
-        let m = a.nrows();
-        let n = b.ncols();
-
-        for i in 0..m {
-            for j in 0..n {
-                let mut sum = 0.0;
-                if is_trans {
-                    // op(A) = A^T
-                    if upper {
-                        for k in i..m {
-                            let akj = if unit && k == i { 1.0 } else { a[[k, i]] };
-                            sum += akj * b[[k, j]];
-                        }
-                    } else {
-                        for k in 0..=i {
-                            let akj = if unit && k == i { 1.0 } else { a[[i, k]] };
-                            sum += akj * b[[k, j]];
-                        }
-                    }
-                } else {
-                    // op(A) = A
-                    if upper {
-                        for k in 0..m {
-                            let aik = if unit && k == i { 1.0 } else { a[[i, k]] };
-                            sum += aik * b[[k, j]];
-                        }
-                    } else {
-                        for k in i..m {
-                            let aik = if unit && k == i { 1.0 } else { a[[i, k]] };
-                            sum += aik * b[[k, j]];
-                        }
-                    }
-                }
-                result[[i, j]] = alpha * sum;
-            }
-        }
-    } else {
-        // B = alpha * B * op(A)
-        let m = b.nrows();
-        let n = a.nrows();
-
-        for i in 0..m {
-            for j in 0..n {
-                let mut sum = 0.0;
-                if is_trans {
-                    // op(A) = A^T
-                    if upper {
-                        for k in 0..=j {
-                            let ajk = if unit && k == j { 1.0 } else { a[[k, j]] };
-                            sum += b[[i, k]] * ajk;
-                        }
-                    } else {
-                        for k in j..n {
-                            let ajk = if unit && k == j { 1.0 } else { a[[j, k]] };
-                            sum += b[[i, k]] * ajk;
-                        }
-                    }
-                } else {
-                    // op(A) = A
-                    if upper {
-                        for k in j..n {
-                            let akj = if unit && k == j { 1.0 } else { a[[j, k]] };
-                            sum += b[[i, k]] * akj;
-                        }
-                    } else {
-                        for k in 0..=j {
-                            let akj = if unit && k == j { 1.0 } else { a[[k, j]] };
-                            sum += b[[i, k]] * akj;
-                        }
-                    }
-                }
-                result[[i, j]] = alpha * sum;
-            }
-        }
-    }
-
-    result
+    algebra::blas::trmm(a, b, side, uplo, transa, diag, alpha).expect("trmm failed")
 }
 
 /// Solve triangular systems with multiple right-hand sides: op(A) * X = alpha * B
@@ -665,6 +189,19 @@ mod tests {
         assert_eq!(c[[0, 1]], 10.0);
         assert_eq!(c[[1, 0]], 14.0);
         assert_eq!(c[[1, 1]], 20.0);
+    }
+
+    #[test]
+    fn test_hemm_matches_symm() {
+        let a = array![[1.0, 2.0], [2.0, 4.0]];
+        let b = array![[1.0, 2.0], [3.0, 4.0]];
+        let mut c_hemm = array![[0.5, -1.0], [2.0, 0.25]];
+        let mut c_symm = c_hemm.clone();
+
+        hemm(&a, &b, &mut c_hemm, "r", "l", 0.75, -0.5);
+        symm(&a, &b, &mut c_symm, "r", "l", 0.75, -0.5);
+
+        assert_eq!(c_hemm, c_symm);
     }
 
     #[test]

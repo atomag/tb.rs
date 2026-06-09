@@ -1,17 +1,17 @@
 [package]
 name = "dftd4"
-version.workspace = true
-edition.workspace = true
-authors.workspace = true
-license.workspace = true
+version = "0.1.0"
+edition = "2021"
+authors = ["tb.rs contributors"]
+license = "Apache-2.0"
 description = "DFT-D4 dispersion correction library"
 
 [dependencies]
-algebra.workspace = true
-mctc = { workspace = true, default-features = false }
-ndarray.workspace = true
-nalgebra.workspace = true
-libm.workspace = true
+algebra = { path = "../algebra", default-features = false }
+mctc = { path = "../mctc", default-features = false }
+ndarray = { version = "0.16" }
+nalgebra = { version = "0.33", default-features = false, features = ["std"] }
+libm = "0.2"
 
 [features]
 default = []

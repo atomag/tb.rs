@@ -31,4 +31,6 @@ pub use mixer::{AdaptiveBroydenMixer, BroydenMixer, LinearMixer, Mixer, PulayMix
 pub use potential::Potential;
 pub use scc_potential::build_scc_potential;
 pub use solver::{check_orthonormality, solve_generalized_eigenvalue, ScfEigensolver};
-pub use types::{InitialGuess, MixerSettings, ScfResult, ScfSettings};
+pub use types::{
+    InitialGuess, MixerSettings, ScfProgress, ScfProgressCallback, ScfResult, ScfSettings,
+};

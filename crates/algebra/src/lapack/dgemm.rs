@@ -8,7 +8,7 @@
 use crate::{Error, Real, Result};
 #[cfg(test)]
 use ndarray::Array2;
-use ndarray::{linalg::general_mat_mul, ArrayView2, ArrayViewMut2};
+use ndarray::{ArrayView2, ArrayViewMut2};
 
 use super::support::{lsame, xerbla};
 
@@ -79,21 +79,13 @@ pub(crate) fn dgemm_view(
         info = 10;
     } else if ldc < m.max(1) {
         info = 13;
-    } else if nota && (k > 0) && (ncols_a < k) {
+    } else if (nota && (k > 0) && (ncols_a < k)) || (!nota && (m > 0) && (ncols_a < m)) {
         // Not present in the original BLAS signature, but required to avoid
         // panics with fixed-size Rust containers.
         return Err(Error::InvalidInput(
             "DGEMM: A has insufficient columns for the requested transpose mode".to_string(),
         ));
-    } else if !nota && (m > 0) && (ncols_a < m) {
-        return Err(Error::InvalidInput(
-            "DGEMM: A has insufficient columns for the requested transpose mode".to_string(),
-        ));
-    } else if notb && (n > 0) && (ncols_b < n) {
-        return Err(Error::InvalidInput(
-            "DGEMM: B has insufficient columns for the requested transpose mode".to_string(),
-        ));
-    } else if !notb && (k > 0) && (ncols_b < k) {
+    } else if (notb && (n > 0) && (ncols_b < n)) || (!notb && (k > 0) && (ncols_b < k)) {
         return Err(Error::InvalidInput(
             "DGEMM: B has insufficient columns for the requested transpose mode".to_string(),
         ));
@@ -133,9 +125,23 @@ pub(crate) fn dgemm_view(
 
     let a_op = if nota { a } else { a.reversed_axes() };
     let b_op = if notb { b } else { b.reversed_axes() };
-    general_mat_mul(alpha, &a_op, &b_op, beta, &mut c);
+    dgemm_mat_mul(alpha, a_op, b_op, beta, c)
+}
 
-    Ok(())
+#[allow(clippy::many_single_char_names)]
+#[inline(always)]
+pub(crate) fn dgemm_mat_mul(
+    alpha: Real,
+    a: ArrayView2<'_, Real>,
+    b: ArrayView2<'_, Real>,
+    beta: Real,
+    c: ArrayViewMut2<'_, Real>,
+) -> Result<()> {
+    debug_assert_eq!(a.ncols(), b.nrows());
+    debug_assert_eq!(a.nrows(), c.nrows());
+    debug_assert_eq!(b.ncols(), c.ncols());
+
+    crate::blas_backend::dgemm(alpha, a, b, beta, c)
 }
 
 #[cfg(test)]

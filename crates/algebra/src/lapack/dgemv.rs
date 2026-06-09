@@ -7,7 +7,7 @@
 //! - `y := alpha*A^T*x + beta*y`.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::{s, Array2};
 
 use super::support::{lsame, xerbla};
 
@@ -105,6 +105,14 @@ pub(crate) fn dgemv(
             y.len(),
             ny
         )));
+    }
+
+    if incx == 1 && incy == 1 {
+        let a_view = a.slice(s![0..m, 0..n]);
+        if lsame(trans, 'N') {
+            return crate::blas_backend::gemv(alpha, a_view, x, beta, y);
+        }
+        return crate::blas_backend::gemv_trans(alpha, a_view, x, beta, y);
     }
 
     if beta != ONE {

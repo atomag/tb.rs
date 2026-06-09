@@ -36,7 +36,7 @@ use crate::scf::scc_potential::update_scc_potential_for_fock;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
 use crate::scf::spin::{validate_spin_occupation_model, SpinOccupation};
 use crate::scf::subspace_solver::{ScfSubspaceSolver, SubspaceAcceptanceInput};
-use crate::scf::types::{InitialGuess, MixerSettings, ScfResult, ScfSettings};
+use crate::scf::types::{InitialGuess, MixerSettings, ScfProgress, ScfResult, ScfSettings};
 use crate::spin::SpinPolarization;
 use crate::wavefunction::fermi::get_fermi_filling_into;
 use crate::wavefunction::{apply_fermi_occupation, Wavefunction, OCC_TAIL_CUTOFF};
@@ -1141,6 +1141,17 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         };
 
         let orbital_gradient = delta_p;
+        if let Some(callback) = settings.progress_callback.as_ref() {
+            callback.emit(ScfProgress {
+                iteration: iter + 1,
+                max_iterations: max_iter,
+                energy,
+                delta_e,
+                density_rmsd: delta_p,
+                orbital_gradient,
+                status,
+            });
+        }
         if collect_info {
             let dipole_started = timing.as_ref().map(|_| Instant::now());
             let dipole = compute_wavefunction_dipole(&wfn, integral_bundle);

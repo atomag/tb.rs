@@ -191,7 +191,7 @@ fn build_shells_for_param(
             let p_raw = sto_cgto(param.exponent, param.n.max(2), 1, p_nprim)?;
             let p_cgto = match p_ref {
                 Ok(reference) => orthogonalized_diffuse(&p_raw, reference)?,
-                Err(err) if elem.z <= 2 => p_raw,
+                Err(_) if elem.z <= 2 => p_raw,
                 Err(err) => return Err(err),
             };
             let shell_split = if elem.z == 1 {

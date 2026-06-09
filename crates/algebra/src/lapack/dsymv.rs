@@ -7,7 +7,7 @@
 //! where `A` is symmetric and only one triangle is referenced.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::{s, Array2};
 
 use super::support::{lsame, xerbla};
 
@@ -89,6 +89,17 @@ pub(crate) fn dsymv(
             y.len(),
             ny
         )));
+    }
+
+    if incx == 1 && incy == 1 {
+        return crate::blas_backend::symv(
+            lsame(uplo, 'U'),
+            alpha,
+            a.slice(s![0..n, 0..n]),
+            x,
+            beta,
+            y,
+        );
     }
 
     let kx = if incx > 0 {

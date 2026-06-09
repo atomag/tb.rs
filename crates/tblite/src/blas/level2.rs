@@ -20,28 +20,7 @@ pub fn gemv2(
     beta: Real,
     trans: &str,
 ) {
-    let trans = trans.to_ascii_lowercase();
-    let is_trans = trans == "t" || trans == "c";
-
-    if is_trans {
-        // y = alpha * A^T * x + beta * y
-        for i in 0..matrix.ncols() {
-            let mut sum = 0.0;
-            for j in 0..matrix.nrows() {
-                sum += matrix[[j, i]] * x[j];
-            }
-            y[i] = alpha * sum + beta * y[i];
-        }
-    } else {
-        // y = alpha * A * x + beta * y
-        for i in 0..matrix.nrows() {
-            let mut sum = 0.0;
-            for j in 0..matrix.ncols() {
-                sum += matrix[[i, j]] * x[j];
-            }
-            y[i] = alpha * sum + beta * y[i];
-        }
-    }
+    algebra::blas::gemv2(matrix, x, y, alpha, beta, trans).expect("gemv2 failed")
 }
 
 /// General banded matrix-vector multiply: y = alpha * A * x + beta * y

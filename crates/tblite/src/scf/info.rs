@@ -105,7 +105,7 @@ pub struct ConvergenceRecord {
 pub struct ScfInfo {
     // Timing information
     /// Start time of SCF calculation
-    pub start_time: Instant,
+    pub start_time: Option<Instant>,
     /// Total wall time
     pub total_wall_time: Duration,
     /// Per-iteration wall times
@@ -156,7 +156,7 @@ impl ScfInfo {
     /// Create a new ScfInfo with the given maximum iterations
     pub fn new(max_iterations: usize) -> Self {
         Self {
-            start_time: Instant::now(),
+            start_time: scf_start_time(),
             total_wall_time: Duration::default(),
             iteration_times: Vec::new(),
             iteration: 0,
@@ -197,12 +197,16 @@ impl ScfInfo {
         wavefunction: &Wavefunction,
         dipole: Option<Vector3<f64>>,
     ) {
-        let now = Instant::now();
-        let iter_time = now - self.start_time - self.total_wall_time;
+        let (iter_time, total_wall_time) = if let Some(start_time) = self.start_time {
+            let now = Instant::now();
+            (now - start_time - self.total_wall_time, now - start_time)
+        } else {
+            (Duration::default(), self.total_wall_time)
+        };
 
         self.iteration = iteration;
         self.iteration_times.push(iter_time);
-        self.total_wall_time = now - self.start_time;
+        self.total_wall_time = total_wall_time;
 
         // Record energy
         self.energy_history.push(energy);
@@ -396,6 +400,16 @@ impl ScfInfo {
 
         output
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn scf_start_time() -> Option<Instant> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn scf_start_time() -> Option<Instant> {
+    Some(Instant::now())
 }
 
 #[cfg(test)]

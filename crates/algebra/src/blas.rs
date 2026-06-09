@@ -21,26 +21,6 @@ impl SymmetricStorage {
             Self::Full
         }
     }
-
-    fn get(self, matrix: &Array2<Real>, i: usize, j: usize) -> Real {
-        match self {
-            Self::Upper => {
-                if j >= i {
-                    matrix[[i, j]]
-                } else {
-                    matrix[[j, i]]
-                }
-            }
-            Self::Lower => {
-                if i >= j {
-                    matrix[[i, j]]
-                } else {
-                    matrix[[j, i]]
-                }
-            }
-            Self::Full => matrix[[i, j]],
-        }
-    }
 }
 
 /// Matrix-vector multiply (`y = A x`).
@@ -51,14 +31,33 @@ pub fn gemv(matrix: &Array2<Real>, vector: &Array1<Real>) -> Result<Array1<Real>
         ));
     }
     let mut y = Array1::zeros(matrix.nrows());
-    for (i, row) in matrix.outer_iter().enumerate() {
-        let mut sum = 0.0;
-        for (a, b) in row.iter().zip(vector.iter()) {
-            sum += a * b;
-        }
-        y[i] = sum;
-    }
+    gemv2(matrix, vector, &mut y, 1.0, 0.0, "N")?;
     Ok(y)
+}
+
+/// Matrix-vector multiply with BLAS transpose and alpha/beta controls:
+/// `y = alpha * op(A) * x + beta * y`.
+pub fn gemv2(
+    matrix: &Array2<Real>,
+    x: &Array1<Real>,
+    y: &mut Array1<Real>,
+    alpha: Real,
+    beta: Real,
+    trans: &str,
+) -> Result<()> {
+    let transposed = parse_trans(trans, "gemv2")?;
+    let x = x
+        .as_slice()
+        .ok_or_else(|| Error::InvalidInput("gemv2: x vector must be contiguous".to_string()))?;
+    let y_slice = y
+        .as_slice_mut()
+        .ok_or_else(|| Error::InvalidInput("gemv2: y vector must be contiguous".to_string()))?;
+
+    if transposed {
+        crate::blas_backend::gemv_trans(alpha, matrix.view(), x, beta, y_slice)
+    } else {
+        crate::blas_backend::gemv(alpha, matrix.view(), x, beta, y_slice)
+    }
 }
 
 /// Symmetric matrix-vector multiply with BLAS-like signature:
@@ -84,19 +83,19 @@ pub fn symv(
 
     let alpha = alpha.unwrap_or(1.0);
     let beta = beta.unwrap_or(0.0);
-    let storage = SymmetricStorage::parse(uplo);
-    let mut result = Array1::zeros(matrix.nrows());
-    for (i, item) in result.iter_mut().enumerate() {
-        *item = beta * y[i];
-    }
-
-    for i in 0..matrix.nrows() {
-        let mut sum = 0.0;
-        for j in 0..matrix.ncols() {
-            sum += storage.get(matrix, i, j) * x[j];
-        }
-        result[i] += alpha * sum;
-    }
+    let upper = parse_uplo(uplo, "symv")?;
+    let mut result = y.clone();
+    crate::blas_backend::symv(
+        upper,
+        alpha,
+        matrix.view(),
+        x.as_slice()
+            .ok_or_else(|| Error::InvalidInput("symv: x vector must be contiguous".to_string()))?,
+        beta,
+        result
+            .as_slice_mut()
+            .ok_or_else(|| Error::InvalidInput("symv: y vector must be contiguous".to_string()))?,
+    )?;
     Ok(result)
 }
 
@@ -123,78 +122,82 @@ pub fn trsm(
     }
 
     let n = matrix.nrows();
-    let side_norm = side.trim().to_ascii_lowercase();
-    let transa_norm = transa.trim().to_ascii_lowercase();
-    let diag_norm = diag.trim().to_ascii_lowercase();
+    let side_left = parse_side(side, "trsm")?;
+    let transposed = parse_trans(transa, "trsm")?;
+    let unit_diag = parse_diag(diag, "trsm")?;
 
-    match side_norm.as_str() {
-        "l" | "r" => {}
-        _ => {
-            return Err(Error::InvalidInput(
-                "trsm: side must be 'L' or 'R'".to_string(),
-            ))
-        }
-    }
-
-    match transa_norm.as_str() {
-        "n" | "t" => {}
-        _ => {
-            return Err(Error::InvalidInput(
-                "trsm: transa must be 'N' or 'T'".to_string(),
-            ))
-        }
-    }
-
-    match diag_norm.as_str() {
-        "n" | "u" => {}
-        _ => {
-            return Err(Error::InvalidInput(
-                "trsm: diag must be 'N' or 'U'".to_string(),
-            ))
-        }
-    }
-
-    if side_norm == "l" && rhs.nrows() != n {
+    if side_left && rhs.nrows() != n {
         return Err(Error::InvalidInput(
             "trsm: rhs row count must match triangular matrix size when side='L'".to_string(),
         ));
     }
-    if side_norm == "r" && rhs.ncols() != n {
+    if !side_left && rhs.ncols() != n {
         return Err(Error::InvalidInput(
             "trsm: rhs col count must match triangular matrix size when side='R'".to_string(),
         ));
     }
 
-    if side_norm == "l" {
-        solve_left_triangular(
-            matrix,
-            rhs,
-            uplo,
-            transa_norm == "t",
-            diag_norm == "u",
-            alpha,
-        )
+    if side_left {
+        solve_left_triangular(matrix, rhs, uplo, transposed, unit_diag, alpha)
     } else {
         let rhs_t = rhs.t().to_owned();
-        let solved_t = solve_left_triangular(
-            matrix,
-            &rhs_t,
-            uplo,
-            transa_norm != "t",
-            diag_norm == "u",
-            alpha,
-        )?;
+        let solved_t = solve_left_triangular(matrix, &rhs_t, uplo, !transposed, unit_diag, alpha)?;
         Ok(solved_t.t().to_owned())
     }
 }
 
-fn parse_uplo(uplo: &str) -> Result<bool> {
+fn parse_uplo(uplo: &str, op: &str) -> Result<bool> {
     match SymmetricStorage::parse(uplo) {
         SymmetricStorage::Upper => Ok(true),
         SymmetricStorage::Lower => Ok(false),
-        SymmetricStorage::Full => Err(Error::InvalidInput(
-            "trsm: uplo must be 'U' or 'L'".to_string(),
-        )),
+        SymmetricStorage::Full => Err(Error::InvalidInput(format!(
+            "{op}: uplo must be 'U' or 'L'"
+        ))),
+    }
+}
+
+fn parse_side(side: &str, op: &str) -> Result<bool> {
+    match side
+        .trim()
+        .as_bytes()
+        .first()
+        .map(|byte| byte.to_ascii_uppercase())
+    {
+        Some(b'L') => Ok(true),
+        Some(b'R') => Ok(false),
+        _ => Err(Error::InvalidInput(format!(
+            "{op}: side must be 'L' or 'R'"
+        ))),
+    }
+}
+
+fn parse_trans(trans: &str, op: &str) -> Result<bool> {
+    match trans
+        .trim()
+        .as_bytes()
+        .first()
+        .map(|byte| byte.to_ascii_uppercase())
+    {
+        Some(b'N') => Ok(false),
+        Some(b'T') | Some(b'C') => Ok(true),
+        _ => Err(Error::InvalidInput(format!(
+            "{op}: trans must be 'N', 'T', or 'C'"
+        ))),
+    }
+}
+
+fn parse_diag(diag: &str, op: &str) -> Result<bool> {
+    match diag
+        .trim()
+        .as_bytes()
+        .first()
+        .map(|byte| byte.to_ascii_uppercase())
+    {
+        Some(b'N') => Ok(false),
+        Some(b'U') => Ok(true),
+        _ => Err(Error::InvalidInput(format!(
+            "{op}: diag must be 'N' or 'U'"
+        ))),
     }
 }
 
@@ -232,7 +235,7 @@ fn solve_left_triangular(
     unit_diag: bool,
     alpha: Real,
 ) -> Result<Array2<Real>> {
-    let upper = parse_uplo(uplo)?;
+    let upper = parse_uplo(uplo, "trsm")?;
     let n = matrix.nrows();
     let nrhs = rhs.ncols();
     let mut out = rhs.mapv(|value| value * alpha);
@@ -286,15 +289,90 @@ pub fn gemm(a: &Array2<Real>, b: &Array2<Real>) -> Result<Array2<Real>> {
         ));
     }
     let mut c = Array2::<Real>::zeros((a.nrows(), b.ncols()));
-    for i in 0..a.nrows() {
-        for k in 0..a.ncols() {
-            let aik = a[[i, k]];
-            for j in 0..b.ncols() {
-                c[[i, j]] += aik * b[[k, j]];
-            }
-        }
-    }
+    crate::blas_backend::dgemm(1.0, a.view(), b.view(), 0.0, c.view_mut())?;
     Ok(c)
+}
+
+/// Matrix-matrix multiply with BLAS transpose and alpha/beta controls:
+/// `C = alpha * op(A) * op(B) + beta * C`.
+pub fn gemm2(
+    a: &Array2<Real>,
+    b: &Array2<Real>,
+    c: &mut Array2<Real>,
+    alpha: Real,
+    beta: Real,
+    transa: &str,
+    transb: &str,
+) -> Result<()> {
+    let transa = parse_trans(transa, "gemm2")?;
+    let transb = parse_trans(transb, "gemm2")?;
+    let a_view = if transa { a.t() } else { a.view() };
+    let b_view = if transb { b.t() } else { b.view() };
+    crate::blas_backend::dgemm(alpha, a_view, b_view, beta, c.view_mut())
+}
+
+/// Symmetric rank-k update:
+/// `C = alpha * op(A) * op(A)^T + beta * C`.
+pub fn syrk(
+    a: &Array2<Real>,
+    c: &mut Array2<Real>,
+    uplo: &str,
+    trans: &str,
+    alpha: Real,
+    beta: Real,
+) -> Result<()> {
+    crate::blas_backend::syrk(
+        parse_uplo(uplo, "syrk")?,
+        parse_trans(trans, "syrk")?,
+        alpha,
+        a.view(),
+        beta,
+        c.view_mut(),
+    )
+}
+
+/// Symmetric rank-2k update:
+/// `C = alpha * op(A) * op(B)^T + alpha * op(B) * op(A)^T + beta * C`.
+pub fn syr2k(
+    a: &Array2<Real>,
+    b: &Array2<Real>,
+    c: &mut Array2<Real>,
+    uplo: &str,
+    trans: &str,
+    alpha: Real,
+    beta: Real,
+) -> Result<()> {
+    crate::blas_backend::syr2k(
+        parse_uplo(uplo, "syr2k")?,
+        parse_trans(trans, "syr2k")?,
+        alpha,
+        a.view(),
+        b.view(),
+        beta,
+        c.view_mut(),
+    )
+}
+
+/// Triangular matrix-matrix multiply:
+/// `B = alpha * op(A) * B` or `B = alpha * B * op(A)`.
+pub fn trmm(
+    a: &Array2<Real>,
+    b: &Array2<Real>,
+    side: &str,
+    uplo: &str,
+    transa: &str,
+    diag: &str,
+    alpha: Real,
+) -> Result<Array2<Real>> {
+    crate::blas_backend::trmm(
+        parse_side(side, "trmm")?,
+        parse_uplo(uplo, "trmm")?,
+        parse_trans(transa, "trmm")?,
+        parse_diag(diag, "trmm")?,
+        alpha,
+        a.view(),
+        b.view(),
+    )
 }
 
 /// Dot product of two vectors.
@@ -314,7 +392,86 @@ pub fn dot(a: &Array1<Real>, b: &Array1<Real>) -> Result<Real> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::array;
+    use ndarray::{array, s};
+
+    fn assert_matrix_close(actual: &Array2<Real>, expected: &Array2<Real>) {
+        assert_eq!(actual.dim(), expected.dim());
+        for ((row, col), actual_value) in actual.indexed_iter() {
+            let expected_value = expected[[row, col]];
+            assert!(
+                (actual_value - expected_value).abs() < 1.0e-10,
+                "mismatch at ({row}, {col}): got {actual_value}, expected {expected_value}",
+            );
+        }
+    }
+
+    #[test]
+    fn backend_dgemm_matches_ndarray_for_transposed_views_and_beta() {
+        let a = Array2::from_shape_fn((5, 3), |(row, col)| (row * 3 + col) as Real - 4.0);
+        let b = Array2::from_shape_fn((4, 5), |(row, col)| (row as Real + 1.0) * 0.5 - col as Real);
+        let mut c = Array2::from_shape_fn((3, 4), |(row, col)| 0.25 * (row + col) as Real);
+        let mut expected = c.clone();
+
+        ndarray::linalg::general_mat_mul(1.25, &a.t(), &b.t(), -0.5, &mut expected);
+        crate::blas_backend::dgemm(1.25, a.t(), b.t(), -0.5, c.view_mut()).unwrap();
+
+        assert_matrix_close(&c, &expected);
+    }
+
+    #[test]
+    fn backend_dgemm_writes_strided_output_view() {
+        let a = Array2::from_shape_fn((3, 5), |(row, col)| (row + 2 * col) as Real - 3.0);
+        let b = Array2::from_shape_fn((5, 4), |(row, col)| (row as Real - col as Real) * 0.75);
+        let mut c = Array2::<Real>::from_elem((5, 7), -9.0);
+        let mut expected = c.clone();
+
+        {
+            let mut expected_view = expected.slice_mut(s![1..4, 2..6]);
+            ndarray::linalg::general_mat_mul(0.75, &a.view(), &b.view(), 0.25, &mut expected_view);
+        }
+        crate::blas_backend::dgemm(0.75, a.view(), b.view(), 0.25, c.slice_mut(s![1..4, 2..6]))
+            .unwrap();
+
+        assert_matrix_close(&c, &expected);
+    }
+
+    #[test]
+    fn syrk_updates_requested_triangle_only() {
+        let a = array![[1.0, 2.0], [3.0, -1.0], [0.5, 4.0]];
+        let mut c = array![[1.0, 20.0, 30.0], [40.0, 2.0, 50.0], [60.0, 70.0, 3.0]];
+
+        syrk(&a, &mut c, "U", "N", 0.5, 2.0).unwrap();
+
+        assert_matrix_close(
+            &c,
+            &array![[4.5, 40.5, 64.25], [40.0, 9.0, 98.75], [60.0, 70.0, 14.125],],
+        );
+    }
+
+    #[test]
+    fn syr2k_updates_lower_triangle() {
+        let a = array![[1.0, 2.0], [3.0, -1.0], [0.5, 4.0]];
+        let b = array![[2.0, -1.0], [0.0, 1.5], [3.0, 0.25]];
+        let mut c = Array2::<Real>::from_elem((3, 3), 1.0);
+
+        syr2k(&a, &b, &mut c, "L", "N", 0.25, -1.0).unwrap();
+
+        assert_matrix_close(
+            &c,
+            &array![[-1.0, 1.0, 1.0], [1.5, -1.75, 1.0], [-0.875, 2.6875, 0.25],],
+        );
+    }
+
+    #[test]
+    fn trmm_matches_dense_right_upper_transpose() {
+        let a = array![[2.0, -1.0, 0.5], [0.0, 3.0, 2.0], [0.0, 0.0, -4.0]];
+        let b = array![[1.0, 2.0, 3.0], [-1.0, 0.5, 2.0]];
+        let actual = trmm(&a, &b, "R", "U", "T", "N", -0.5).unwrap();
+        let op_a = a.t().to_owned();
+        let expected = -0.5 * b.dot(&op_a);
+
+        assert_matrix_close(&actual, &expected);
+    }
 
     #[test]
     fn test_symv_upper() {

@@ -1,8 +1,12 @@
+#![feature(portable_simd)]
+
 //! Shared algebra adapters for linear algebra backends.
 
 pub mod blas;
+pub(crate) mod blas_backend;
 pub mod lapack;
 pub(crate) mod parallel;
+pub(crate) mod timing;
 
 use std::fmt;
 

@@ -1,22 +1,22 @@
 [package]
 name = "tblite"
-version.workspace = true
-edition.workspace = true
-authors.workspace = true
-license.workspace = true
+version = "0.1.0"
+edition = "2021"
+authors = ["tb.rs contributors"]
+license = "Apache-2.0"
 description = "Light-weight tight-binding framework for extended tight-binding Hamiltonians"
 autobenches = false
 
 [dependencies]
-mctc = { workspace = true, default-features = false }
-algebra = { workspace = true, default-features = false }
-dftd4 = { workspace = true, default-features = false }
-ndarray.workspace = true
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
-toml = { workspace = true, optional = true }
-nalgebra.workspace = true
-libm.workspace = true
+mctc = { path = "../mctc", default-features = false }
+algebra = { path = "../algebra", default-features = false }
+dftd4 = { path = "../dftd4", default-features = false }
+ndarray = { version = "0.16" }
+serde = { version = "1.0", features = ["derive"], optional = true }
+serde_json = { version = "1.0", optional = true }
+toml = { version = "0.8", optional = true }
+nalgebra = { version = "0.33", default-features = false, features = ["std"] }
+libm = "0.2"
 
 [features]
 default = []
@@ -30,5 +30,5 @@ serde = ["dep:serde"]
 accelerate-eigensolver = ["algebra/accelerate-eigensolver"]
 
 [dev-dependencies]
-serde.workspace = true
-serde_json.workspace = true
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
