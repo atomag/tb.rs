@@ -3,6 +3,46 @@ use crate::scf::info::ScfInfo;
 use crate::scf::potential::ScfPotentialScratch;
 use crate::scf::solver::ScfEigensolver;
 use crate::wavefunction::Wavefunction;
+use std::fmt;
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy)]
+pub struct ScfProgress {
+    pub iteration: usize,
+    pub max_iterations: usize,
+    pub energy: f64,
+    pub delta_e: f64,
+    pub density_rmsd: f64,
+    pub orbital_gradient: f64,
+    pub status: ConvergenceStatus,
+}
+
+#[derive(Clone)]
+pub struct ScfProgressCallback {
+    callback: Arc<dyn Fn(ScfProgress) + Send + Sync + 'static>,
+}
+
+impl ScfProgressCallback {
+    pub fn new<F>(callback: F) -> Self
+    where
+        F: Fn(ScfProgress) + Send + Sync + 'static,
+    {
+        Self {
+            callback: Arc::new(callback),
+        }
+    }
+
+    pub fn emit(&self, progress: ScfProgress) {
+        (self.callback)(progress);
+    }
+}
+
+impl fmt::Debug for ScfProgressCallback {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScfProgressCallback")
+            .finish_non_exhaustive()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ScfSettings {
@@ -28,6 +68,8 @@ pub struct ScfSettings {
     pub external_electric_field: Option<[f64; 3]>,
     /// Project equivalent disconnected AO-block state variables during SCF.
     pub symmetrize_blocks: bool,
+    /// Optional callback for per-iteration SCF convergence progress.
+    pub progress_callback: Option<ScfProgressCallback>,
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +126,7 @@ impl Default for ScfSettings {
             restart_wfn: None,
             external_electric_field: None,
             symmetrize_blocks: false,
+            progress_callback: None,
         }
     }
 }

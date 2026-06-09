@@ -18,7 +18,7 @@ use crate::scf::potential::{
     finalize_scf_potential_from_scratch, FinalizedScfPotential, Potential, ScfPotentialScratch,
 };
 use crate::scf::runtime::PreparedSinglepointScfState;
-use crate::scf::types::{InitialGuess, MixerSettings};
+use crate::scf::types::{InitialGuess, MixerSettings, ScfProgressCallback};
 use crate::scf::ScfEigensolver;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
@@ -421,6 +421,8 @@ pub struct AccuracySettings {
     /// Default is `false`; the legacy `TB_SCF_SYMMETRIZE_BLOCKS=1` env opt-in is still honored
     /// by the SCF driver.
     pub symmetrize_blocks: bool,
+    /// Optional per-iteration SCF progress callback.
+    pub scf_progress: Option<ScfProgressCallback>,
 }
 
 impl Default for AccuracySettings {
@@ -439,6 +441,7 @@ impl Default for AccuracySettings {
             atom_energy_mode: AtomEnergyMode::Off,
             external_electric_field: None,
             symmetrize_blocks: false,
+            scf_progress: None,
         }
     }
 }
@@ -491,6 +494,7 @@ fn run_scf(
     scf_settings.collect_info = false;
     scf_settings.external_electric_field = accuracy.external_electric_field;
     scf_settings.symmetrize_blocks = accuracy.symmetrize_blocks;
+    scf_settings.progress_callback = accuracy.scf_progress.clone();
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
     let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
 
