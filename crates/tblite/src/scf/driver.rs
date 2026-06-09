@@ -38,7 +38,9 @@ use crate::scf::spin::{validate_spin_occupation_model, SpinOccupation};
 use crate::scf::subspace_solver::{ScfSubspaceSolver, SubspaceAcceptanceInput};
 use crate::scf::types::{InitialGuess, MixerSettings, ScfProgress, ScfResult, ScfSettings};
 use crate::spin::SpinPolarization;
-use crate::wavefunction::fermi::get_fermi_filling_into;
+use crate::wavefunction::fermi::{
+    fermi_occupation_at_slice, fermi_tail_selected_count, get_fermi_occupation_at,
+};
 use crate::wavefunction::{apply_fermi_occupation, Wavefunction, OCC_TAIL_CUTOFF};
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
@@ -137,9 +139,7 @@ fn range_i_boundary_focc(
     if temperature <= 0.0 || iu == 0 || iu >= ncols || eigenvalues.len() < ncols {
         return None;
     }
-    let mut occ = Array1::zeros(eigenvalues.len());
-    let _ = get_fermi_filling_into(target, temperature, eigenvalues, &mut occ);
-    occ.get(iu - 1).copied()
+    get_fermi_occupation_at(target, temperature, eigenvalues, iu - 1)
 }
 
 fn range_i_boundary_active(
@@ -922,73 +922,129 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                         .as_mut()
                         .expect("dense SCF eigensolver must be prepared for the dense SCF path");
                     if let Some(iu) = range_i_iu {
-                        let mut iu = iu;
-                        let fock_backup_available = if temperature > 0.0 {
-                            if range_i_fock_backups.len() <= ispin {
-                                range_i_fock_backups
-                                    .resize_with(ispin + 1, || Array2::zeros((0, 0)));
-                            }
-                            if range_i_fock_backups[ispin].dim() != fock.dim() {
-                                range_i_fock_backups[ispin] = Array2::zeros(fock.dim());
-                            }
-                            range_i_fock_backups[ispin].assign(fock);
-                            true
-                        } else {
-                            false
-                        };
-                        let accepted_limit = loop {
-                            if use_standard_fock {
-                                eigensolver
-                                    .solve_standard_values_up_to_prepared_in_place(fock, emo, iu)?;
+                        let accepted_limit = if eigensolver_algorithm == ScfEigensolver::Sygvd
+                            && temperature > 0.0
+                            && !unrestricted_solver
+                        {
+                            let debug_range_i = std::env::var_os("TB_DEBUG_RANGE_I_SCF").is_some();
+                            let mut select_limit = |eigenvalues: &[f64], initial_limit: usize| {
+                                let selected = fermi_tail_selected_count(
+                                    nocc_target,
+                                    temperature,
+                                    eigenvalues,
+                                    initial_limit,
+                                    OCC_TAIL_CUTOFF,
+                                );
+                                if debug_range_i && selected != initial_limit {
+                                    let boundary_occ = fermi_occupation_at_slice(
+                                        nocc_target,
+                                        temperature,
+                                        eigenvalues,
+                                        initial_limit.saturating_sub(1),
+                                    )
+                                    .unwrap_or(f64::NAN);
+                                    eprintln!(
+                                        "DBG_RANGE_I_SCF iter={} spin={} iu={} boundary_occ={:.6e} selected_iu={}",
+                                        iter + 1,
+                                        ispin,
+                                        initial_limit,
+                                        boundary_occ,
+                                        selected
+                                    );
+                                }
+                                selected
+                            };
+                            let limit = if use_standard_fock {
+                                eigensolver.solve_standard_values_up_to_selected_prepared_in_place(
+                                    fock,
+                                    emo,
+                                    iu,
+                                    &mut select_limit,
+                                )?
                             } else {
-                                eigensolver
-                                    .solve_values_up_to_prepared_in_place(fock, overlap, emo, iu)?;
-                            }
+                                eigensolver.solve_values_up_to_selected_prepared_in_place(
+                                    fock,
+                                    overlap,
+                                    emo,
+                                    iu,
+                                    &mut select_limit,
+                                )?
+                            };
                             scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
-                            if !range_i_boundary_active(
-                                nocc_target,
-                                temperature,
-                                emo,
-                                iu,
-                                overlap.nrows(),
-                            ) {
-                                break Some(iu.min(fock.ncols()).min(emo.len()));
-                            }
-
-                            let next_iu = range_i_grow_iu(nocc_target, iu, overlap.nrows());
-                            if std::env::var_os("TB_DEBUG_RANGE_I_SCF").is_some() {
-                                let boundary_occ = range_i_boundary_focc(
+                            Some(limit.min(fock.ncols()).min(emo.len()))
+                        } else {
+                            let mut iu = iu;
+                            let fock_backup_available = if temperature > 0.0 {
+                                if range_i_fock_backups.len() <= ispin {
+                                    range_i_fock_backups
+                                        .resize_with(ispin + 1, || Array2::zeros((0, 0)));
+                                }
+                                if range_i_fock_backups[ispin].dim() != fock.dim() {
+                                    range_i_fock_backups[ispin] = Array2::zeros(fock.dim());
+                                }
+                                range_i_fock_backups[ispin].assign(fock);
+                                true
+                            } else {
+                                false
+                            };
+                            loop {
+                                if use_standard_fock {
+                                    eigensolver.solve_standard_values_up_to_prepared_in_place(
+                                        fock, emo, iu,
+                                    )?;
+                                } else {
+                                    eigensolver.solve_values_up_to_prepared_in_place(
+                                        fock, overlap, emo, iu,
+                                    )?;
+                                }
+                                scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
+                                if !range_i_boundary_active(
                                     nocc_target,
                                     temperature,
                                     emo,
                                     iu,
                                     overlap.nrows(),
-                                )
-                                .unwrap_or(f64::NAN);
-                                eprintln!(
-                                    "DBG_RANGE_I_SCF iter={} spin={} iu={} boundary_occ={:.6e} next_iu={}",
-                                    iter + 1,
-                                    ispin,
-                                    iu,
-                                    boundary_occ,
-                                    next_iu
-                                );
-                            }
-                            if fock_backup_available {
-                                fock.assign(&range_i_fock_backups[ispin]);
-                            }
-                            if next_iu <= iu || next_iu >= fock.ncols() {
-                                if use_standard_fock {
-                                    eigensolver
-                                        .solve_standard_values_into_prepared_in_place(fock, emo)?;
-                                } else {
-                                    eigensolver
-                                        .solve_values_into_prepared_in_place(fock, overlap, emo)?;
+                                ) {
+                                    break Some(iu.min(fock.ncols()).min(emo.len()));
                                 }
-                                scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
-                                break None;
+
+                                let next_iu = range_i_grow_iu(nocc_target, iu, overlap.nrows());
+                                if std::env::var_os("TB_DEBUG_RANGE_I_SCF").is_some() {
+                                    let boundary_occ = range_i_boundary_focc(
+                                        nocc_target,
+                                        temperature,
+                                        emo,
+                                        iu,
+                                        overlap.nrows(),
+                                    )
+                                    .unwrap_or(f64::NAN);
+                                    eprintln!(
+                                        "DBG_RANGE_I_SCF iter={} spin={} iu={} boundary_occ={:.6e} next_iu={}",
+                                        iter + 1,
+                                        ispin,
+                                        iu,
+                                        boundary_occ,
+                                        next_iu
+                                    );
+                                }
+                                if fock_backup_available {
+                                    fock.assign(&range_i_fock_backups[ispin]);
+                                }
+                                if next_iu <= iu || next_iu >= fock.ncols() {
+                                    if use_standard_fock {
+                                        eigensolver.solve_standard_values_into_prepared_in_place(
+                                            fock, emo,
+                                        )?;
+                                    } else {
+                                        eigensolver.solve_values_into_prepared_in_place(
+                                            fock, overlap, emo,
+                                        )?;
+                                    }
+                                    scale_unrestricted_solver_eigenvalues(emo, unrestricted_solver);
+                                    break None;
+                                }
+                                iu = next_iu;
                             }
-                            iu = next_iu;
                         };
                         if let Some(limit) = accepted_limit {
                             if let Some(slot) = range_i_limits.get_mut(ispin) {

@@ -112,6 +112,19 @@ pub(crate) fn dsyevd_with_scratch_vector_limit(
     scratch: &mut DsyevdScratch,
     vector_limit: Option<usize>,
 ) -> Result<()> {
+    dsyevd_with_scratch_vector_limit_dynamic(jobz, uplo, a, w, scratch, vector_limit, None)
+        .map(|_| ())
+}
+
+pub(crate) fn dsyevd_with_scratch_vector_limit_dynamic(
+    jobz: char,
+    uplo: char,
+    a: &mut Array2<Real>,
+    w: &mut [Real],
+    scratch: &mut DsyevdScratch,
+    vector_limit: Option<usize>,
+    mut vector_selector: Option<&mut dyn FnMut(&[Real], usize) -> usize>,
+) -> Result<usize> {
     let n = a.nrows();
     if a.ncols() != n {
         return Err(Error::InvalidInput(
@@ -165,18 +178,24 @@ pub(crate) fn dsyevd_with_scratch_vector_limit(
     scratch.iwork[0] = liwmin;
 
     if n == 0 {
-        return Ok(());
+        return Ok(0);
     }
     if n == 1 {
         w[0] = a[[0, 0]];
+        let mut vector_count = if wantz {
+            vector_limit.unwrap_or(1).min(1)
+        } else {
+            0
+        };
         if wantz {
-            a[[0, 0]] = if vector_limit.unwrap_or(1) > 0 {
-                ONE
-            } else {
-                ZERO
-            };
+            if let Some(selector) = vector_selector.as_deref_mut() {
+                vector_count = selector(&w[..1], vector_count).min(1).max(vector_count);
+            }
         }
-        return Ok(());
+        if wantz {
+            a[[0, 0]] = if vector_count > 0 { ONE } else { ZERO };
+        }
+        return Ok(vector_count);
     }
 
     let safmin = dlamch_sfmin();
@@ -222,21 +241,14 @@ pub(crate) fn dsyevd_with_scratch_vector_limit(
         .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
         .unwrap_or(0.0);
 
+    let mut final_vector_count = 0usize;
     if !wantz {
         dsterf(&mut w[..n], &mut scratch.e)?;
         if debug_timing {
             eprintln!("DBG_DSYEVD_TIMING n={} dsytrd_ms={:.3}", n, dsytrd_ms);
         }
     } else {
-        let transform_cols = vector_limit.unwrap_or(n).min(n);
-        let z_cols = if transform_cols < n {
-            transform_cols
-        } else {
-            n
-        };
-        if scratch.z.dim() != (n, z_cols) {
-            scratch.z = Array2::<Real>::zeros((n, z_cols));
-        }
+        let mut transform_cols = vector_limit.unwrap_or(n).min(n);
         let tridiag_started = debug_timing.then(Instant::now);
         if transform_cols < n {
             scratch.tridiag_d.resize(n, ZERO);
@@ -245,17 +257,43 @@ pub(crate) fn dsyevd_with_scratch_vector_limit(
             scratch.tridiag_e[..n.saturating_sub(1)]
                 .copy_from_slice(&scratch.e[..n.saturating_sub(1)]);
             dsterf(&mut w[..n], &mut scratch.e)?;
-            selected_eigenvectors_from_eigenvalues_into(
-                &scratch.tridiag_d,
-                &scratch.tridiag_e,
-                &w[..n],
-                transform_cols,
-                &mut scratch.z,
-                &mut scratch.dstemr,
-            )?;
-            #[cfg(test)]
-            record_dsyevd_vector_stage(DsyevdVectorStage::SelectedVectors);
+            if let Some(selector) = vector_selector.as_deref_mut() {
+                transform_cols = selector(&w[..n], transform_cols).min(n).max(transform_cols);
+            }
+
+            if transform_cols < n {
+                if scratch.z.dim() != (n, transform_cols) {
+                    scratch.z = Array2::<Real>::zeros((n, transform_cols));
+                }
+                selected_eigenvectors_from_eigenvalues_into(
+                    &scratch.tridiag_d,
+                    &scratch.tridiag_e,
+                    &w[..n],
+                    transform_cols,
+                    &mut scratch.z,
+                    &mut scratch.dstemr,
+                )?;
+                #[cfg(test)]
+                record_dsyevd_vector_stage(DsyevdVectorStage::SelectedVectors);
+            } else {
+                if scratch.z.dim() != (n, n) {
+                    scratch.z = Array2::<Real>::zeros((n, n));
+                }
+                #[cfg(test)]
+                record_dsyevd_vector_stage(DsyevdVectorStage::FullDstedc);
+                dstedc_with_scratch(
+                    'I',
+                    &mut scratch.tridiag_d[..n],
+                    &mut scratch.tridiag_e,
+                    &mut scratch.z,
+                    &mut scratch.dstedc,
+                )?;
+                w[..n].copy_from_slice(&scratch.tridiag_d[..n]);
+            }
         } else {
+            if scratch.z.dim() != (n, n) {
+                scratch.z = Array2::<Real>::zeros((n, n));
+            }
             #[cfg(test)]
             record_dsyevd_vector_stage(DsyevdVectorStage::FullDstedc);
             dstedc_with_scratch(
@@ -300,6 +338,7 @@ pub(crate) fn dsyevd_with_scratch_vector_limit(
         } else {
             std::mem::swap(a, &mut scratch.z);
         }
+        final_vector_count = transform_cols;
         let handoff_ms = handoff_started
             .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
             .unwrap_or(0.0);
@@ -318,7 +357,7 @@ pub(crate) fn dsyevd_with_scratch_vector_limit(
     scratch.work[0] = lopt as Real;
     scratch.iwork[0] = liwmin;
 
-    Ok(())
+    Ok(final_vector_count)
 }
 
 #[cfg(test)]
@@ -493,6 +532,64 @@ mod tests {
             for col in 2..n {
                 assert!(limited[[row, col]].abs() < 1.0e-14);
             }
+        }
+    }
+
+    #[test]
+    fn dsyevd_dynamic_vector_limit_grows_after_values_are_known() {
+        let original = array![
+            [4.0, 0.3, -0.2, 0.1, 0.0],
+            [0.3, 3.2, 0.5, -0.4, 0.2],
+            [-0.2, 0.5, 2.1, 0.6, -0.3],
+            [0.1, -0.4, 0.6, 1.4, 0.25],
+            [0.0, 0.2, -0.3, 0.25, 0.8],
+        ];
+        let mut full = original.clone();
+        let mut full_w = vec![0.0; 5];
+        dsyevd('V', 'U', &mut full, &mut full_w).unwrap();
+        let full_projector = full.slice(s![.., ..4]).dot(&full.slice(s![.., ..4]).t());
+
+        let mut limited = original;
+        let mut limited_w = vec![0.0; 5];
+        let mut scratch = DsyevdScratch::new();
+        let mut selector_calls = 0usize;
+        let mut selector = |values: &[Real], initial_limit: usize| {
+            selector_calls += 1;
+            assert_eq!(initial_limit, 2);
+            assert_eq!(values.len(), 5);
+            for pair in values.windows(2) {
+                assert!(pair[0] <= pair[1]);
+            }
+            4
+        };
+
+        reset_last_dsyevd_vector_stage_for_tests();
+        let accepted = dsyevd_with_scratch_vector_limit_dynamic(
+            'V',
+            'U',
+            &mut limited,
+            &mut limited_w,
+            &mut scratch,
+            Some(2),
+            Some(&mut selector),
+        )
+        .unwrap();
+
+        assert_eq!(selector_calls, 1);
+        assert_eq!(accepted, 4);
+        assert_eq!(
+            last_dsyevd_vector_stage_for_tests(),
+            Some(DsyevdVectorStage::SelectedVectors)
+        );
+        for i in 0..5 {
+            assert!((limited_w[i] - full_w[i]).abs() < 1.0e-11);
+        }
+        let limited_projector = limited
+            .slice(s![.., ..4])
+            .dot(&limited.slice(s![.., ..4]).t());
+        assert!(max_abs(&(limited_projector - full_projector)) < 1.0e-8);
+        for row in 0..5 {
+            assert!(limited[[row, 4]].abs() < 1.0e-14);
         }
     }
 

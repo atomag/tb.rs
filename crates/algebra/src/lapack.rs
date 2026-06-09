@@ -1489,6 +1489,30 @@ impl GeneralizedEigenSolver {
         }
     }
 
+    /// Solve using prepared overlap and choose the final selected-vector count
+    /// after all eigenvalues are available but before eigenvectors are reconstructed.
+    pub fn solve_values_up_to_selected_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+        iu: usize,
+        vector_selector: &mut dyn FnMut(&[Real], usize) -> usize,
+    ) -> Result<usize> {
+        match (&self.algorithm, &mut self.backend) {
+            (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => solver
+                .solve_values_up_to_selected_prepared_in_place(
+                    hamiltonian,
+                    eigenvalues,
+                    iu,
+                    vector_selector,
+                ),
+            _ => Err(Error::InvalidInput(
+                "generalized_eigenvalue: selected post-eigenvalue vector growth requires SYGVD"
+                    .to_string(),
+            )),
+        }
+    }
+
     /// Apply the prepared-overlap generalized-to-standard transformation to
     /// a symmetric matrix in-place.
     pub fn reduce_prepared_symmetric_in_place(&mut self, matrix: &mut Array2<Real>) -> Result<()> {
@@ -1514,6 +1538,30 @@ impl GeneralizedEigenSolver {
             (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
                 solver.solve_standard_values_into_prepared_in_place(hamiltonian, eigenvalues)
             }
+            _ => Err(Error::InvalidInput(
+                "generalized_eigenvalue: prepared standard-space solve requires SYGVD".to_string(),
+            )),
+        }
+    }
+
+    /// Solve an already reduced standard symmetric eigenproblem and choose the
+    /// final selected-vector count after eigenvalues are known but before
+    /// eigenvectors are reconstructed.
+    pub fn solve_standard_values_up_to_selected_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+        iu: usize,
+        vector_selector: &mut dyn FnMut(&[Real], usize) -> usize,
+    ) -> Result<usize> {
+        match (&self.algorithm, &mut self.backend) {
+            (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => solver
+                .solve_standard_values_up_to_selected_prepared_in_place(
+                    hamiltonian,
+                    eigenvalues,
+                    iu,
+                    vector_selector,
+                ),
             _ => Err(Error::InvalidInput(
                 "generalized_eigenvalue: prepared standard-space solve requires SYGVD".to_string(),
             )),

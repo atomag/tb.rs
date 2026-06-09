@@ -159,6 +159,23 @@ impl GeneralizedEigenSolver {
             .map_err(map_error)
     }
 
+    pub fn solve_values_up_to_selected_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+        iu: usize,
+        vector_selector: &mut dyn FnMut(&[Real], usize) -> usize,
+    ) -> Result<usize> {
+        self.inner
+            .solve_values_up_to_selected_prepared_in_place(
+                hamiltonian,
+                eigenvalues,
+                iu,
+                vector_selector,
+            )
+            .map_err(map_error)
+    }
+
     pub fn reduce_prepared_symmetric_in_place(&mut self, matrix: &mut Array2<Real>) -> Result<()> {
         self.inner
             .reduce_prepared_symmetric_in_place(matrix)
@@ -183,6 +200,23 @@ impl GeneralizedEigenSolver {
     ) -> Result<()> {
         self.inner
             .solve_standard_values_up_to_prepared_in_place(hamiltonian, eigenvalues, iu)
+            .map_err(map_error)
+    }
+
+    pub fn solve_standard_values_up_to_selected_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+        iu: usize,
+        vector_selector: &mut dyn FnMut(&[Real], usize) -> usize,
+    ) -> Result<usize> {
+        self.inner
+            .solve_standard_values_up_to_selected_prepared_in_place(
+                hamiltonian,
+                eigenvalues,
+                iu,
+                vector_selector,
+            )
             .map_err(map_error)
     }
 }

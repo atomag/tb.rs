@@ -115,6 +115,127 @@ pub fn apply_fermi_occupation(wfn: &mut Wavefunction, temperature: f64) {
     }
 }
 
+pub(crate) fn get_fermi_occupation_at(
+    nel: f64,
+    kt: f64,
+    emo: &Array1<f64>,
+    index: usize,
+) -> Option<f64> {
+    let Some(slice) = emo.as_slice() else {
+        if kt <= 0.0 || emo.is_empty() || index >= emo.len() {
+            return None;
+        }
+        let homo = fermi_homo_index(nel)?;
+        let fermi = find_fermi_level(emo, homo, kt, None);
+        return Some(fermi_dirac(emo[index], fermi, kt));
+    };
+    fermi_occupation_at_slice(nel, kt, slice, index)
+}
+
+pub(crate) fn fermi_occupation_at_slice(
+    nel: f64,
+    kt: f64,
+    energies: &[f64],
+    index: usize,
+) -> Option<f64> {
+    if kt <= 0.0 || energies.is_empty() || index >= energies.len() {
+        return None;
+    }
+    let homo = fermi_homo_index(nel)?;
+    let fermi = find_fermi_level_slice(energies, homo, kt);
+    Some(fermi_dirac(energies[index], fermi, kt))
+}
+
+/// Return the minimal selected-vector count whose highest selected orbital has
+/// negligible finite-temperature occupation.
+///
+/// The eigenvalues are already available inside the selected DSYEVD path, so
+/// this avoids retrying the destructive selected solve just to grow `iu`.
+pub(crate) fn fermi_tail_selected_count(
+    nel: f64,
+    kt: f64,
+    energies: &[f64],
+    initial_count: usize,
+    cutoff: f64,
+) -> usize {
+    let n = energies.len();
+    let mut count = initial_count.min(n);
+    if n == 0 || count == n || kt <= 0.0 {
+        return count;
+    }
+    count = count.max(1);
+
+    let Some(homo) = fermi_homo_index(nel) else {
+        return count;
+    };
+    let fermi = find_fermi_level_slice(energies, homo, kt);
+    while count < n {
+        let occ = fermi_dirac(energies[count - 1], fermi, kt);
+        if occ.is_finite() && occ.abs() <= cutoff {
+            break;
+        }
+        count += 1;
+    }
+    count
+}
+
+fn fermi_homo_index(nel: f64) -> Option<usize> {
+    if !nel.is_finite() || nel <= 0.0 {
+        return None;
+    }
+    let full = nel.floor().max(0.0) as usize;
+    let frac = nel - full as f64;
+    let mut homo = full;
+    if frac > 0.5 {
+        homo += 1;
+    }
+    (homo > 0).then_some(homo)
+}
+
+fn find_fermi_level_slice(energies: &[f64], homo: usize, kt: f64) -> f64 {
+    if energies.is_empty() || homo == 0 || kt <= 0.0 {
+        return 0.0;
+    }
+
+    let lower = homo.saturating_sub(1).min(energies.len() - 1);
+    let upper = homo.min(energies.len() - 1);
+    let mut fermi = 0.5 * (energies[lower] + energies[upper]);
+    let target = homo as f64;
+
+    for _ in 0..MAX_FERMI_CYCLES {
+        let (total, derivative) = fill_fermi_occupations_slice(energies, fermi, kt);
+        if (target - total).abs() <= FERMI_THR {
+            break;
+        }
+        let change = if derivative > SQRT_TINY {
+            (target - total) / derivative
+        } else {
+            0.0
+        };
+        fermi += change;
+    }
+
+    fermi
+}
+
+fn fill_fermi_occupations_slice(energies: &[f64], fermi_level: f64, kt: f64) -> (f64, f64) {
+    let mut total = 0.0;
+    let mut derivative = 0.0;
+    for &energy in energies {
+        let x = (energy - fermi_level) / kt;
+        let (value, deriv) = if x < 50.0 {
+            let exp_x = x.exp();
+            let denom = exp_x + 1.0;
+            (1.0 / denom, exp_x / (kt * denom * denom))
+        } else {
+            (0.0, 0.0)
+        };
+        total += value;
+        derivative += deriv;
+    }
+    (total, derivative)
+}
+
 // Exposed for crate tests that previously lived in scf::iterator.
 pub(crate) fn find_fermi_level(
     energies: &Array1<f64>,
@@ -345,5 +466,40 @@ mod tests {
         let fermi = find_fermi_level(&energies, 2, 0.01, Some(&mut occ));
         assert!(fermi.is_finite());
         assert_eq!(occ[0], 0.0);
+    }
+
+    #[test]
+    fn test_fermi_occupation_at_slice_matches_array_helper() {
+        let energies = Array1::from(vec![-1.0, -0.5, -0.1, 0.2, 0.7]);
+
+        for index in 0..energies.len() {
+            let expected = get_fermi_occupation_at(2.5, 0.02, &energies, index).unwrap();
+            let actual =
+                fermi_occupation_at_slice(2.5, 0.02, energies.as_slice().unwrap(), index).unwrap();
+            assert!((actual - expected).abs() < 1.0e-14);
+        }
+    }
+
+    #[test]
+    fn test_fermi_tail_selected_count_matches_full_boundary_scan() {
+        let energies = Array1::from(vec![-1.0, -0.5, -0.1, 0.2, 0.7, 1.4]);
+        let mut occ = Array1::zeros(energies.len());
+        let _ = get_fermi_filling_into(2.0, 0.08, &energies, &mut occ);
+        let cutoff = 1.0e-4;
+        let initial_count = 2usize;
+        let expected = (initial_count..=energies.len())
+            .find(|&count| count == energies.len() || occ[count - 1].abs() <= cutoff)
+            .unwrap();
+
+        let actual = fermi_tail_selected_count(
+            2.0,
+            0.08,
+            energies.as_slice().unwrap(),
+            initial_count,
+            cutoff,
+        );
+
+        assert_eq!(actual, expected);
+        assert!(actual > initial_count);
     }
 }
