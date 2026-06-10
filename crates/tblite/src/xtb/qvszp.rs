@@ -9,6 +9,7 @@
 
 use crate::basis::r#type::{BasisSet, Cgto};
 use crate::error::{Error, Result};
+use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::Array1;
@@ -154,23 +155,68 @@ impl QvszpBasisTable {
         effective_charge: Real,
     ) -> Result<Vec<QvszpAdaptedShell>> {
         let mut shells = self.gxtb_element_shells(atomic_number, effective_charge)?;
-        for shell in shells.iter_mut() {
-            let exponents = shell
-                .primitives
-                .iter()
-                .map(|primitive| primitive.exponent)
-                .collect::<Vec<_>>();
-            let coefficients = shell
-                .primitives
-                .iter()
-                .map(|primitive| primitive.coefficient)
-                .collect::<Vec<_>>();
-            let normalization =
-                qvszp_shell_normalization_factor(shell.angular, &exponents, &coefficients)?;
-            for primitive in shell.primitives.iter_mut() {
-                primitive.coefficient *= normalization;
-            }
+        normalize_adapted_shells(&mut shells)?;
+        Ok(shells)
+    }
+
+    pub fn gxtb_h0_element_shells(
+        &self,
+        atomic_number: usize,
+        effective_charge: Real,
+    ) -> Result<Vec<QvszpAdaptedShell>> {
+        if !effective_charge.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB H0 q-vSZP basis update for atomic number {atomic_number} received a non-finite effective charge"
+            )));
         }
+        let z0 = gxtb_qvszp_element_index(atomic_number)?;
+        let element = self.element(atomic_number).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "q-vSZP basis table does not contain atomic number {atomic_number}"
+            ))
+        })?;
+        let expected_shells = gxtb_xtb_param_data::NSHELL[z0];
+        if element.shells.len() < expected_shells {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB H0 q-vSZP basis for atomic number {atomic_number} needs {expected_shells} shells, got {}",
+                element.shells.len()
+            )));
+        }
+
+        // SI Sec. 1.2 adapts q-vSZP for H0 by removing light-element
+        // polarization functions and by scaling exponents.  The extracted
+        // `NSHELL`/`ps_h0_qvszp_exp_scal` tables define the production shell
+        // prefix and per-shell exponent scale used by the closed binary.
+        Ok(element
+            .shells
+            .iter()
+            .take(expected_shells)
+            .enumerate()
+            .map(|(shell_idx, shell)| {
+                let exponent_scale = gxtb_xtb_param_data::H0_QVSZP_EXP_SCALE[z0][shell_idx];
+                QvszpAdaptedShell {
+                    angular: shell.angular,
+                    primitives: shell
+                        .primitives
+                        .iter()
+                        .map(|primitive| QvszpAdaptedPrimitive {
+                            exponent: primitive.exponent * exponent_scale,
+                            coefficient: primitive.coefficient
+                                + effective_charge * primitive.charge_coefficient,
+                        })
+                        .collect(),
+                }
+            })
+            .collect())
+    }
+
+    pub fn gxtb_h0_normalized_element_shells(
+        &self,
+        atomic_number: usize,
+        effective_charge: Real,
+    ) -> Result<Vec<QvszpAdaptedShell>> {
+        let mut shells = self.gxtb_h0_element_shells(atomic_number, effective_charge)?;
+        normalize_adapted_shells(&mut shells)?;
         Ok(shells)
     }
 
@@ -192,26 +238,31 @@ impl QvszpBasisTable {
             let atomic_number = structure.elements[iat].atomic_number() as usize;
             let shells =
                 self.gxtb_normalized_element_shells(atomic_number, effective_charges[iat])?;
-            atom_cgtos.push(
-                shells
-                    .into_iter()
-                    .map(|shell| Cgto {
-                        angular: shell.angular,
-                        nprim: shell.primitives.len(),
-                        exponents: shell
-                            .primitives
-                            .iter()
-                            .map(|primitive| primitive.exponent)
-                            .collect(),
-                        coefficients: shell
-                            .primitives
-                            .iter()
-                            .map(|primitive| primitive.coefficient)
-                            .collect(),
-                        gamma: 0.0,
-                    })
-                    .collect::<Vec<_>>(),
-            );
+            atom_cgtos.push(adapted_shells_to_cgtos(shells));
+        }
+
+        Ok(BasisSet::from_atom_cgtos(structure, atom_cgtos)?)
+    }
+
+    pub fn gxtb_h0_basis_set(
+        &self,
+        structure: &Structure,
+        h0_effective_charges: &[Real],
+    ) -> Result<BasisSet> {
+        if structure.natoms != h0_effective_charges.len() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB H0 q-vSZP basis needs {} effective charges, got {}",
+                structure.natoms,
+                h0_effective_charges.len()
+            )));
+        }
+
+        let mut atom_cgtos = Vec::with_capacity(structure.natoms);
+        for iat in 0..structure.natoms {
+            let atomic_number = structure.elements[iat].atomic_number() as usize;
+            let shells =
+                self.gxtb_h0_normalized_element_shells(atomic_number, h0_effective_charges[iat])?;
+            atom_cgtos.push(adapted_shells_to_cgtos(shells));
         }
 
         Ok(BasisSet::from_atom_cgtos(structure, atom_cgtos)?)
@@ -246,6 +297,58 @@ impl QvszpBasisTable {
     }
 }
 
+fn adapted_shells_to_cgtos(shells: Vec<QvszpAdaptedShell>) -> Vec<Cgto> {
+    shells
+        .into_iter()
+        .map(|shell| Cgto {
+            angular: shell.angular,
+            nprim: shell.primitives.len(),
+            exponents: shell
+                .primitives
+                .iter()
+                .map(|primitive| primitive.exponent)
+                .collect(),
+            coefficients: shell
+                .primitives
+                .iter()
+                .map(|primitive| primitive.coefficient)
+                .collect(),
+            gamma: 0.0,
+        })
+        .collect()
+}
+
+fn normalize_adapted_shells(shells: &mut [QvszpAdaptedShell]) -> Result<()> {
+    for shell in shells.iter_mut() {
+        let exponents = shell
+            .primitives
+            .iter()
+            .map(|primitive| primitive.exponent)
+            .collect::<Vec<_>>();
+        let coefficients = shell
+            .primitives
+            .iter()
+            .map(|primitive| primitive.coefficient)
+            .collect::<Vec<_>>();
+        let normalization =
+            qvszp_shell_normalization_factor(shell.angular, &exponents, &coefficients)?;
+        for primitive in shell.primitives.iter_mut() {
+            primitive.coefficient *= normalization;
+        }
+    }
+    Ok(())
+}
+
+fn gxtb_qvszp_element_index(atomic_number: usize) -> Result<usize> {
+    if atomic_number == 0 || atomic_number > gxtb_xtb_param_data::MAX_ELEM {
+        Err(Error::InvalidInput(format!(
+            "g-xTB q-vSZP parameters do not cover atomic number {atomic_number}"
+        )))
+    } else {
+        Ok(atomic_number - 1)
+    }
+}
+
 /// q-vSZP effective-charge descriptor from g-xTB SI Eq. 28.
 pub fn qvszp_effective_charge(
     charge: Real,
@@ -256,6 +359,64 @@ pub fn qvszp_effective_charge(
     parameters.k0 * (charge + parameters.k1 * charge * charge)
         + parameters.k2 * coordination_number.sqrt()
         + parameters.k3 * eeqbc_charge
+}
+
+/// H0-adapted q-vSZP effective-charge parameters from g-xTB SI Sec. 1.2.
+///
+/// The paper states that H0 scales `k_q-vSZP,0`, `k_q-vSZP,2`, and
+/// `k_q-vSZP,3`; `k_q-vSZP,1` is intentionally unchanged.  The scale factors
+/// are the extracted binary `pa_h0_qvszp_*_scal` tables.
+pub fn gxtb_h0_qvszp_effective_charge_parameters(
+    atomic_number: usize,
+    parameters: QvszpEffectiveChargeParameters,
+) -> Result<QvszpEffectiveChargeParameters> {
+    if !parameters.k0.is_finite()
+        || !parameters.k1.is_finite()
+        || !parameters.k2.is_finite()
+        || !parameters.k3.is_finite()
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB H0 q-vSZP parameters for atomic number {atomic_number} contain a non-finite value"
+        )));
+    }
+    let z0 = gxtb_qvszp_element_index(atomic_number)?;
+    Ok(QvszpEffectiveChargeParameters {
+        k0: parameters.k0 * gxtb_xtb_param_data::H0_QVSZP_K0_SCALE[z0],
+        k1: parameters.k1,
+        k2: parameters.k2 * gxtb_xtb_param_data::H0_QVSZP_K2_SCALE[z0],
+        k3: parameters.k3 * gxtb_xtb_param_data::H0_QVSZP_K3_SCALE[z0],
+    })
+}
+
+pub fn gxtb_h0_qvszp_effective_charges(
+    atomic_numbers: &[usize],
+    charges: &[Real],
+    coordination_numbers: &[Real],
+    eeqbc_charges: &[Real],
+    parameters_by_atomic_number: &[QvszpEffectiveChargeParameters],
+) -> Result<Array1<Real>> {
+    validate_qvszp_inputs(
+        atomic_numbers,
+        charges,
+        coordination_numbers,
+        eeqbc_charges,
+        parameters_by_atomic_number,
+    )?;
+
+    let mut qeff = Array1::zeros(atomic_numbers.len());
+    for iat in 0..atomic_numbers.len() {
+        let parameters = gxtb_h0_qvszp_effective_charge_parameters(
+            atomic_numbers[iat],
+            parameters_by_atomic_number[atomic_numbers[iat] - 1],
+        )?;
+        qeff[iat] = qvszp_effective_charge(
+            charges[iat],
+            coordination_numbers[iat],
+            eeqbc_charges[iat],
+            parameters,
+        );
+    }
+    Ok(qeff)
 }
 
 /// Standalone q-vSZP scaling factor from `ref/qvSZP/src/write_output.f90`.

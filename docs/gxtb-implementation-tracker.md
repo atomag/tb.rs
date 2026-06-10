@@ -65,13 +65,14 @@ binary when the closed implementation extends or differs from the printed SI.
   linear `shpoly2`, and non-zero quadratic-distance `shpoly4`. Rust now follows
   the binary object contract and documents this as a closed implementation
   extension to the printed equation.
-- **H0-adapted q-vSZP is not yet a production path and is now the priority
-  alignment gap.** q-vSZP lowering implements
-  SI Sec. 1.2 Eqs. 26-28 and the decompiled `get_coeffs` formula, but the paper
-  also requires H0-specific q-vSZP exponent/effective-charge scaling and
-  first/second-row polarization removal. Current H0 molecule tests use the
-  binary Molden basis to avoid guessing this path. The writeback probe shows why
-  that cannot remain the production strategy: for H-H, the binary H0 source is
+- **H0-adapted q-vSZP lowering now exists, but source-block parity is still
+  open.** q-vSZP lowering implements SI Sec. 1.2 Eqs. 26-28 and the decompiled
+  `get_coeffs` formula. The H0 path now applies the extracted
+  `pa_h0_qvszp_k0/k2/k3_scal` and `ps_h0_qvszp_exp_scal` tables, keeps `k1`
+  unchanged as specified by the SI, removes polarization shells through the
+  binary `NSHELL` prefix, and lowers a separate H0 q-vSZP `BasisSet`. The
+  writeback probe still shows why this path needs binary source-block parity:
+  for H-H, the binary H0 source is
   `0.22394101782707865 * ksig(H,H) = 0.6938730506311249`, while the exported
   ordinary overlap is only `0.1946340697246`.
 - **CN routing is structurally aligned but still caller-fed outside EEQBC.**
@@ -96,11 +97,10 @@ binary when the closed implementation extends or differs from the printed SI.
   exchange, D4S-rev, and gradients are not wired into one calculator.
 - **SI Sec. 1.2 q-vSZP:** normal q-vSZP effective charges, coefficient update,
   normalization, and `BasisSet` lowering are implemented. The paper-specific
-  g-xTB/H0 q-vSZP variant remains incomplete: exponent scaling, H0 effective
-  charge scaling, and first/second-row polarization removal must become a
-  production basis/integral path instead of relying on Molden-exported fixture
-  bases. The binary writeback evidence now directly links this gap to H0 matrix
-  parity.
+  H0 q-vSZP variant now has a production lowering path: exponent scaling, H0
+  effective-charge scaling, and light-element polarization-shell removal are
+  table-driven. The remaining audit is numeric source-block parity against the
+  binary `diat_trafo`/writeback fixtures.
 - **SI Sec. 1.4 CN channels:** the Rust state separates the different CN roles,
   which is the correct shape. The actual CN producers are still missing for
   q-vSZP, H0/TB/repulsion/MFX, and D4S-rev; tests currently inject those values
@@ -134,7 +134,8 @@ binary when the closed implementation extends or differs from the printed SI.
 - EEQBC2025 finite and 3D periodic charge solves from `ref/multicharge`, with
   parity tests against open-source multicharge fixtures.
 - q-vSZP parsing, g-xTB effective-charge descriptors, coefficient adaptation,
-  normalization, and `BasisSet` lowering.
+  normalization, normal `BasisSet` lowering, H0-adapted q-vSZP parameter/exponent
+  scaling, polarization-shell removal, and separate H0 `BasisSet` lowering.
 - Non-gradient g-xTB repulsion cache, energy, and EEQBC-charge potential from
   decompiled binary semantics.
 - g-xTB H0 defaults for shell self-energies, CN shifts, reference occupations,
@@ -147,8 +148,7 @@ binary when the closed implementation extends or differs from the printed SI.
   The first `multipole_cgto` runtime probe now captures the ordinary integral
   buffers feeding that path, and the writeback probe captures the exact
   post-transform source values, scale factors, and symmetric AO targets. These
-  probes show that production H0 still needs the H0-adapted q-vSZP source-block
-  path before full matrix parity changes should be made.
+  probes now define the parity target for the H0-adapted q-vSZP source block.
 - ACP table parsing/defaults and local one-electron operator.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
@@ -157,8 +157,8 @@ binary when the closed implementation extends or differs from the printed SI.
 
 - H0-adapted q-vSZP source-block parity, shell-pair scalar parity, and full
   matrix parity.
-- H0-adapted q-vSZP lowering and production CN providers for all SI Sec. 1.4
-  channels.
+- Production CN providers for q-vSZP, H0/TB/repulsion/MFX, and D4S-rev SI
+  Sec. 1.4 channels.
 - Calculator-level `HEHT + HACP` one-electron assembly.
 - Component binary fixtures for isolated repulsion energy/potential, ACP, shell
   populations, and later SCC/Fock terms.
@@ -180,11 +180,9 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 
 ### Recommended Sequence
 
-1. Implement the H0-adapted q-vSZP lowering/integral source path required by SI
-   Secs. 1.2 and 1.7: apply extracted H0 exponent scales and H0 q-vSZP
-   effective-charge parameter scales, keep normal q-vSZP and H0 q-vSZP as
-   separate basis states, and validate H-H/O-H source blocks against the
-   writeback/`diat_trafo` fixtures.
+1. Validate the new H0-adapted q-vSZP lowering against the binary H-H/O-H source
+   blocks captured by `diat_trafo` and `h0-writeback`, then adjust only with
+   decompiled evidence if the source block still differs.
 2. Finish any remaining H0 scalar parity after the source block is correct:
    post-adaptation shell energies, polynomial factors, same-center/offsite
    branch rules, and generic writeback. Do not spend more time on
@@ -361,6 +359,15 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 - [x] Add q-vSZP `gxtb_basis_set_from_state`, composing SI Eq. 28 qeff with
   normalized q-vSZP lowering so solved EEQBC charges can drive the adaptive
   basis path.
+- [x] Add H0-adapted q-vSZP lowering from SI Sec. 1.2: scale
+  `k_q-vSZP,0`, `k_q-vSZP,2`, and `k_q-vSZP,3` with the extracted
+  `pa_h0_qvszp_*_scal` tables, leave `k_q-vSZP,1` unchanged, scale shell
+  exponents with `ps_h0_qvszp_exp_scal`, drop light-element polarization shells
+  via the extracted binary `NSHELL` prefix, and lower a separate H0 q-vSZP
+  `BasisSet`.
+- [x] Extend `GxtbPreScfState` with a separate H0 q-vSZP effective-charge array
+  and add `GxtbModel::h0_qvszp_basis_set_from_pre_scf_state`, so normal q-vSZP
+  and H0 q-vSZP basis states are no longer conflated at the model boundary.
 - [x] Add periodic EEQBC2025 charge solving:
   mctc-style lattice-point enumeration, Wigner-Seitz image handling, periodic
   `cmat`/`amat`/`xvec`, constrained solve, and a cached 3D periodic water
@@ -684,12 +691,12 @@ fixture gates against the checked binary export.
 
 ### Sequence From Here
 
-1. **Implement H0-adapted q-vSZP lowering first.** The focused ignored
-   shell-pair ratio gate stays as the acceptance target, but the writeback probe
-   shows that O(p)-H(s) and H-H are currently limited by the H0 source block,
-   not by final AO write orientation. Use the extracted H0 q-vSZP
-   exponent/effective-charge tables and validate against binary
-   `diat_trafo`/`h0-writeback` source values.
+1. **Validate H0-adapted q-vSZP source-block parity.** The H0 lowering path now
+   exists, and the focused ignored shell-pair ratio gate stays as the acceptance
+   target. The next check is whether the new H0 basis reproduces the binary
+   O(p)-H(s) and H-H source values captured by `diat_trafo`/`h0-writeback`.
+   Any remaining adjustment should come from decompiled source-block assembly,
+   not from another table guess.
 2. **Finish residual H0 scalar parity.** After the source block matches, reduce
    the closed generic H0 worker around post-adaptation shell energies,
    polynomial factors, same-center/offsite branch factors, and any remaining
@@ -791,13 +798,13 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   model boundary no longer has to reuse one CN vector. The remaining mismatch is
   upstream: those channels are still caller supplied in tests, and the g-xTB
   SI Sec. 1.4 CN parametrizations need to become production providers.
-- **H0-adapted q-vSZP needs a dedicated basis/integral path.** SI Sec. 1.2
-  states that g-xTB modifies q-vSZP for H0 by dropping first/second-row
-  polarization functions and by scaling exponents plus selected q-vSZP
-  effective-charge parameters. We have extracted `ps_h0_qvszp_exp_scal` and
-  related H0 tables, but the current molecule-level H0 test uses the binary
-  Molden export as the basis source. The production path still needs explicit
-  H0-adapted q-vSZP lowering before matrix parity can generalize.
+- **H0-adapted q-vSZP needs binary source-block validation.** SI Sec. 1.2 states
+  that g-xTB modifies q-vSZP for H0 by dropping first/second-row polarization
+  functions and by scaling exponents plus selected q-vSZP effective-charge
+  parameters. The Rust lowering path now implements those table-driven
+  transformations and keeps it separate from normal q-vSZP. The molecule-level
+  H0 gate still needs source-block parity against `diat_trafo`/writeback
+  fixtures before full matrix parity can generalize.
 - **EEQBC2025 is in good shape for charges, not gradients.** The Rust EEQBC
   finite and PBC charge paths follow the paper's Maxwell capacitance `C`, `A`
   construction, `b = C * (chi + psi)`, and constrained solve, and are tested
@@ -854,7 +861,7 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    binary before tuning any scalar. `get_rad`, `get_shpoly4`, the base zero
    `get_shpoly` slot, the three-slot polynomial object layout, `diat_trafo`,
    and final writeback are now pinned. The next production work is the
-   H0-adapted q-vSZP basis/integral path, followed by any remaining
+   H0-adapted q-vSZP source-block parity check, followed by any remaining
    post-adaptation shell energy, polynomial, same-center/offsite, or branch
    scalar rules. The focused `gxtb_water_h0_shell_pair_ratios_match_binary_fixture`
    gate freezes the mismatch, and the acceptance test is enabling
@@ -869,12 +876,11 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    directly in `tmp/gxtb_h0_dump/lldb/water_h0_state.json`. The next extension
    is not another manual matrix dump; it is deeper scalar/intermediate capture
    for `S^sc`, shell-pair factors, and branch rules.
-4. **Separate production q-vSZP basis paths.** Keep the current source-backed
-   normal q-vSZP lowering, then add the H0-adapted q-vSZP lowering required by
-   SI Sec. 1.2 using the extracted exponent and q-vSZP effective-charge scaling
-   tables. Validate normal q-vSZP against `ref/qvSZP`; validate the H0-adapted
-   path against binary `diat_trafo`/writeback source blocks rather than the
-   ordinary Molden/SCF overlap export.
+4. **Keep production q-vSZP basis paths separate.** Normal q-vSZP lowering and
+   H0-adapted q-vSZP lowering are now separate APIs and pre-SCF state vectors.
+   Continue validating normal q-vSZP against `ref/qvSZP`; validate the
+   H0-adapted path against binary `diat_trafo`/writeback source blocks rather
+   than the ordinary Molden/SCF overlap export.
 5. **Wire `HEHT + HACP` as the first one-electron matrix.** Add ACP to the H0
    assembly in the model/cache layer after H0 parity is fixed, and test the
    combined matrix against a binary fixture before adding SCC terms.
@@ -903,8 +909,9 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   gradient plumbing.
 - [ ] q-vSZP basis table extraction and full basis-update parity against
   `ref/qvSZP`; table parsing, standalone/g-xTB coefficient updates, shell
-  normalization, and production `BasisSet` lowering are implemented, but
-  molecule-level parity against g-xTB binary basis export is still open.
+  normalization, normal production `BasisSet` lowering, and H0-adapted q-vSZP
+  lowering are implemented, but molecule-level parity against g-xTB binary
+  source blocks/basis exports is still open.
 - [ ] g-xTB Hamiltonian parity. Real scalar H0 tables, `get_shpoly2`,
   `get_shpoly4`, `get_rad`, `get_diat_scale`, `new_gxtb_h0spec` angular
   scaling, q-vSZP shell mapping, `CoreHamiltonian::new_gxtb` defaults, initial

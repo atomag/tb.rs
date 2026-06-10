@@ -7,11 +7,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tblite::basis::r#type::Cgto;
 use tblite::multicharge::eeqbc2025::{Eeqbc2025Model, Eeqbc2025Parameters, Eeqbc2025SolveInput};
+use tblite::xtb::gxtb_xtb_param_data;
 use tblite::xtb::qvszp::{
-    parse_qvszp_basis_table, qvszp_effective_charge, qvszp_effective_charges,
-    qvszp_gxtb_contraction_coefficient, qvszp_gxtb_contraction_coefficients,
-    qvszp_shell_normalization_factor, qvszp_standalone_scaling_factor,
-    QvszpEffectiveChargeParameters, QvszpStandaloneScalingParameters,
+    gxtb_h0_qvszp_effective_charge_parameters, parse_qvszp_basis_table, qvszp_effective_charge,
+    qvszp_effective_charges, qvszp_gxtb_contraction_coefficient,
+    qvszp_gxtb_contraction_coefficients, qvszp_shell_normalization_factor,
+    qvszp_standalone_scaling_factor, QvszpEffectiveChargeParameters,
+    QvszpStandaloneScalingParameters,
 };
 
 #[test]
@@ -66,12 +68,107 @@ fn qvszp_effective_charges_index_parameters_by_atomic_number() {
 }
 
 #[test]
+fn h0_qvszp_parameters_scale_only_paper_selected_terms() {
+    let base = QvszpEffectiveChargeParameters {
+        k0: 1.2,
+        k1: -0.3,
+        k2: 0.4,
+        k3: -0.5,
+    };
+
+    let actual = gxtb_h0_qvszp_effective_charge_parameters(8, base)
+        .expect("scale O q-vSZP parameters for H0");
+
+    assert_close(
+        actual.k0,
+        base.k0 * gxtb_xtb_param_data::H0_QVSZP_K0_SCALE[7],
+        1.0e-14,
+        "H0 q-vSZP k0 scale",
+    );
+    assert_close(actual.k1, base.k1, 1.0e-14, "H0 q-vSZP k1 unchanged");
+    assert_close(
+        actual.k2,
+        base.k2 * gxtb_xtb_param_data::H0_QVSZP_K2_SCALE[7],
+        1.0e-14,
+        "H0 q-vSZP k2 scale",
+    );
+    assert_close(
+        actual.k3,
+        base.k3 * gxtb_xtb_param_data::H0_QVSZP_K3_SCALE[7],
+        1.0e-14,
+        "H0 q-vSZP k3 scale",
+    );
+    assert!(gxtb_h0_qvszp_effective_charge_parameters(0, base).is_err());
+}
+
+#[test]
 fn qvszp_effective_charges_reject_invalid_inputs() {
     let parameters = vec![QvszpEffectiveChargeParameters::default(); 1];
 
     assert!(qvszp_effective_charges(&[1], &[0.0], &[-1.0], &[0.0], &parameters).is_err());
     assert!(qvszp_effective_charges(&[2], &[0.0], &[0.0], &[0.0], &parameters).is_err());
     assert!(qvszp_effective_charges(&[1], &[0.0, 0.1], &[0.0], &[0.0], &parameters).is_err());
+}
+
+#[test]
+fn h0_qvszp_shells_scale_exponents_and_remove_polarization_functions() {
+    let table = parse_qvszp_basis_table(
+        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq"))
+            .expect("basisq should be readable"),
+    )
+    .expect("parse full q-vSZP table");
+    let qeff = -0.23;
+
+    let hydrogen = table
+        .gxtb_h0_element_shells(1, qeff)
+        .expect("H H0-adapted q-vSZP shells");
+    let full_hydrogen = table.element(1).expect("full H q-vSZP basis");
+    assert_eq!(
+        full_hydrogen
+            .shells
+            .iter()
+            .map(|shell| shell.angular)
+            .collect::<Vec<_>>(),
+        vec![0, 1]
+    );
+    assert_eq!(hydrogen.len(), 1, "H p polarization shell must be removed");
+    assert_eq!(hydrogen[0].angular, 0);
+    assert_close(
+        hydrogen[0].primitives[0].exponent,
+        full_hydrogen.shells[0].primitives[0].exponent
+            * gxtb_xtb_param_data::H0_QVSZP_EXP_SCALE[0][0],
+        1.0e-12,
+        "H0 H s exponent scale",
+    );
+    assert_close(
+        hydrogen[0].primitives[0].coefficient,
+        full_hydrogen.shells[0].primitives[0].coefficient
+            + qeff * full_hydrogen.shells[0].primitives[0].charge_coefficient,
+        1.0e-14,
+        "H0 H s unnormalized coefficient",
+    );
+
+    let oxygen = table
+        .gxtb_h0_element_shells(8, qeff)
+        .expect("O H0-adapted q-vSZP shells");
+    let full_oxygen = table.element(8).expect("full O q-vSZP basis");
+    assert_eq!(
+        full_oxygen
+            .shells
+            .iter()
+            .map(|shell| shell.angular)
+            .collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    assert_eq!(oxygen.len(), 2, "O d polarization shell must be removed");
+    assert_eq!(oxygen[1].angular, 1);
+    assert_close(
+        oxygen[1].primitives[0].exponent,
+        full_oxygen.shells[1].primitives[0].exponent
+            * gxtb_xtb_param_data::H0_QVSZP_EXP_SCALE[7][1],
+        1.0e-12,
+        "H0 O p exponent scale",
+    );
 }
 
 #[test]
@@ -95,6 +192,13 @@ fn standalone_scaling_factor_matches_ref_qvszp_fortran_expression() {
             "case {idx} q-vSZP standalone scaling mismatch: actual={actual}, fortran={expected}"
         );
     }
+}
+
+fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "{label}: actual={actual}, expected={expected}, tolerance={tolerance}"
+    );
 }
 
 #[test]

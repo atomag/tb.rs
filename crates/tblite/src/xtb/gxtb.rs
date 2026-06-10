@@ -16,7 +16,10 @@ use crate::repulsion::gxtb::{
     update_repulsion_cache, GxtbRepulsionCache, GxtbRepulsionDamping, GxtbRepulsionInverseKernel,
     GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
-use crate::xtb::qvszp::{qvszp_effective_charges, QvszpBasisTable, QvszpEffectiveChargeParameters};
+use crate::xtb::qvszp::{
+    gxtb_h0_qvszp_effective_charges, qvszp_effective_charges, QvszpBasisTable,
+    QvszpEffectiveChargeParameters,
+};
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, ArrayView2};
@@ -469,6 +472,7 @@ pub struct GxtbPreScfState {
     qvszp_charges: Array1<Real>,
     eeqbc_charges: Array1<Real>,
     qvszp_effective_charges: Array1<Real>,
+    h0_qvszp_effective_charges: Array1<Real>,
 }
 
 impl GxtbPreScfState {
@@ -504,6 +508,12 @@ impl GxtbPreScfState {
         self.qvszp_effective_charges
             .as_slice()
             .expect("owned q-vSZP effective-charge array is contiguous")
+    }
+
+    pub fn h0_qvszp_effective_charges(&self) -> &[Real] {
+        self.h0_qvszp_effective_charges
+            .as_slice()
+            .expect("owned H0 q-vSZP effective-charge array is contiguous")
     }
 
     pub fn repulsion_input(&self) -> GxtbRepulsionInput<'_> {
@@ -702,6 +712,13 @@ impl GxtbModel {
             input.eeqbc_charges,
             input.qvszp_effective_charge_parameters,
         )?;
+        let h0_qvszp_effective_charges = gxtb_h0_qvszp_effective_charges(
+            self.atom_map.atomic_numbers(),
+            input.qvszp_charges,
+            coordination_numbers.qvszp(),
+            input.eeqbc_charges,
+            input.qvszp_effective_charge_parameters,
+        )?;
 
         Ok(GxtbPreScfState {
             atomic_numbers: self.atom_map.atomic_numbers().to_vec(),
@@ -711,6 +728,7 @@ impl GxtbModel {
             qvszp_charges: Array1::from_vec(input.qvszp_charges.to_vec()),
             eeqbc_charges: Array1::from_vec(input.eeqbc_charges.to_vec()),
             qvszp_effective_charges,
+            h0_qvszp_effective_charges,
         })
     }
 
@@ -829,6 +847,17 @@ impl GxtbModel {
         table.gxtb_basis_set(structure, state.qvszp_effective_charges())
     }
 
+    pub fn h0_qvszp_basis_set_from_pre_scf_state(
+        &self,
+        structure: &Structure,
+        table: &QvszpBasisTable,
+        state: &GxtbPreScfState,
+    ) -> Result<BasisSet> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+        table.gxtb_h0_basis_set(structure, state.h0_qvszp_effective_charges())
+    }
+
     pub fn repulsion_charge_potential(
         &self,
         input: GxtbRepulsionInput<'_>,
@@ -922,9 +951,11 @@ mod tests {
         GxtbRepulsionCache, GxtbRepulsionDamping, GxtbRepulsionInverseKernel,
         GxtbRepulsionPairParameters, GxtbRepulsionParameters,
     };
+    use crate::xtb::gxtb_xtb_param_data;
     use crate::xtb::qvszp::{
-        qvszp_effective_charge, QvszpBasisTable, QvszpEffectiveChargeParameters, QvszpElementBasis,
-        QvszpPrimitive, QvszpShell, QvszpStandaloneScalingParameters,
+        gxtb_h0_qvszp_effective_charge_parameters, qvszp_effective_charge, QvszpBasisTable,
+        QvszpEffectiveChargeParameters, QvszpElementBasis, QvszpPrimitive, QvszpShell,
+        QvszpStandaloneScalingParameters,
     };
     use mctc::env::Real;
     use mctc::io::{Element, Structure};
@@ -1023,21 +1054,38 @@ mod tests {
                 QvszpElementBasis {
                     atomic_number: 8,
                     scaling: QvszpStandaloneScalingParameters::default(),
-                    shells: vec![QvszpShell {
-                        angular: 0,
-                        primitives: vec![
-                            QvszpPrimitive {
-                                exponent: 3.0,
-                                coefficient: 0.4,
-                                charge_coefficient: 0.05,
-                            },
-                            QvszpPrimitive {
-                                exponent: 5.0,
-                                coefficient: 0.2,
-                                charge_coefficient: 0.03,
-                            },
-                        ],
-                    }],
+                    shells: vec![
+                        QvszpShell {
+                            angular: 0,
+                            primitives: vec![
+                                QvszpPrimitive {
+                                    exponent: 3.0,
+                                    coefficient: 0.4,
+                                    charge_coefficient: 0.05,
+                                },
+                                QvszpPrimitive {
+                                    exponent: 5.0,
+                                    coefficient: 0.2,
+                                    charge_coefficient: 0.03,
+                                },
+                            ],
+                        },
+                        QvszpShell {
+                            angular: 1,
+                            primitives: vec![
+                                QvszpPrimitive {
+                                    exponent: 1.5,
+                                    coefficient: 0.6,
+                                    charge_coefficient: -0.02,
+                                },
+                                QvszpPrimitive {
+                                    exponent: 2.5,
+                                    coefficient: 0.1,
+                                    charge_coefficient: 0.04,
+                                },
+                            ],
+                        },
+                    ],
                 },
             ],
         }
@@ -1093,6 +1141,30 @@ mod tests {
         );
         assert!((state.qvszp_effective_charges()[0] - expected_h).abs() < 1.0e-14);
         assert!((state.qvszp_effective_charges()[1] - expected_o).abs() < 1.0e-14);
+
+        let h0_h_parameters = gxtb_h0_qvszp_effective_charge_parameters(1, qvszp_parameters[0])
+            .expect("H H0 q-vSZP parameters");
+        let h0_o_parameters = gxtb_h0_qvszp_effective_charge_parameters(8, qvszp_parameters[7])
+            .expect("O H0 q-vSZP parameters");
+        let expected_h_h0 = qvszp_effective_charge(
+            qvszp_charges[0],
+            qvszp_cn[0],
+            eeqbc_charges[0],
+            h0_h_parameters,
+        );
+        let expected_o_h0 = qvszp_effective_charge(
+            qvszp_charges[1],
+            qvszp_cn[1],
+            eeqbc_charges[1],
+            h0_o_parameters,
+        );
+        assert!((state.h0_qvszp_effective_charges()[0] - expected_h_h0).abs() < 1.0e-14);
+        assert!((state.h0_qvszp_effective_charges()[1] - expected_o_h0).abs() < 1.0e-14);
+        assert_ne!(
+            state.qvszp_effective_charges()[0],
+            state.h0_qvszp_effective_charges()[0],
+            "H0 q-vSZP effective charges must be stored separately from normal q-vSZP"
+        );
 
         let mut state_cache = model.new_cache();
         let state_energy = model
@@ -1154,6 +1226,70 @@ mod tests {
         assert_eq!(
             basis.cgtos[1][0].coefficients,
             direct.cgtos[1][0].coefficients
+        );
+    }
+
+    #[test]
+    fn pre_scf_state_lowers_h0_qvszp_basis_from_h0_effective_charges() {
+        let structure = test_structure();
+        let model = GxtbModel::from_repulsion_model(&structure, repulsion_model()).unwrap();
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let qvszp_parameters = qvszp_effective_charge_parameters();
+        let state = model
+            .pre_scf_state_from_input(GxtbPreScfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                coordination_numbers: GxtbCoordinationNumberInput {
+                    eeqbc: &[0.11, 0.22],
+                    qvszp: &[4.0, 9.0],
+                    internal: &[0.25, 0.81],
+                    d4s_rev: &[1.5, 1.6],
+                },
+                qvszp_charges: &[0.2, -0.3],
+                eeqbc_charges: &[0.05, -0.1],
+                qvszp_effective_charge_parameters: &qvszp_parameters,
+            })
+            .expect("build typed g-xTB pre-SCF state");
+        let table = small_qvszp_table();
+
+        let h0_basis = model
+            .h0_qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
+            .expect("lower H0-adapted q-vSZP basis from typed pre-SCF state");
+        let direct = table
+            .gxtb_h0_basis_set(&structure, state.h0_qvszp_effective_charges())
+            .expect("direct H0 q-vSZP lowering from state qeff");
+        let normal = model
+            .qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
+            .expect("lower normal q-vSZP basis from typed pre-SCF state");
+
+        assert_eq!(h0_basis.atomic_numbers, direct.atomic_numbers);
+        assert_eq!(h0_basis.nsh_at, vec![1, 2]);
+        assert_eq!(h0_basis.nsh, 3);
+        assert_eq!(h0_basis.nao, 5);
+        let h0_h_shells = h0_basis.get_atom_shells(0);
+        let h0_o_shells = h0_basis.get_atom_shells(1);
+        let direct_h_shells = direct.get_atom_shells(0);
+        let direct_o_shells = direct.get_atom_shells(1);
+        let normal_h_shells = normal.get_atom_shells(0);
+        assert_eq!(
+            h0_h_shells[0].cgto.exponents,
+            direct_h_shells[0].cgto.exponents
+        );
+        assert_eq!(
+            h0_o_shells[1].cgto.exponents,
+            direct_o_shells[1].cgto.exponents
+        );
+        assert!(
+            (h0_h_shells[0].cgto.exponents[0]
+                - normal_h_shells[0].cgto.exponents[0]
+                    * gxtb_xtb_param_data::H0_QVSZP_EXP_SCALE[0][0])
+                .abs()
+                < 1.0e-14
+        );
+        assert_ne!(
+            h0_h_shells[0].cgto.coefficients, normal_h_shells[0].cgto.coefficients,
+            "H0 q-vSZP basis must use H0-scaled effective charges, not normal q-vSZP qeff"
         );
     }
 

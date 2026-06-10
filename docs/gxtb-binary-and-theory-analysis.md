@@ -709,9 +709,10 @@ pre-transform value `0.22394101782707865` multiplied by `ksig(H,H) =
 writeback loop. It points back to the paper-required H0-adapted q-vSZP
 basis/integral path: SI Sec. 1.2 says g-xTB modifies q-vSZP for H0 through
 exponent scaling, selected effective-charge parameter scaling, and removal of
-first/second-row polarization functions. Production Rust currently has normal
-q-vSZP lowering and a Molden-export-fixture H0 test, but not a dedicated
-H0-adapted q-vSZP source-block path.
+first/second-row polarization functions. Production Rust now has a dedicated
+H0-adapted q-vSZP lowering path with extracted exponent and `k0/k2/k3`
+effective-charge scales; the remaining audit is whether that path reproduces
+the binary H0 source blocks before any residual scalar/branch reconstruction.
 
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:
@@ -988,12 +989,10 @@ compatible.
 
 ## Immediate Next Steps
 
-1. Implement the H0-adapted q-vSZP lowering/source-block path required by SI
-   Secs. 1.2 and 1.7. Use the extracted `ps_h0_qvszp_exp_scal`,
-   `pa_h0_qvszp_k0_scal`, `pa_h0_qvszp_k2_scal`, and
-   `pa_h0_qvszp_k3_scal` tables; keep normal q-vSZP and H0 q-vSZP as separate
-   basis states. Validate against the binary `diat_trafo` and `h0-writeback`
-   source values, not only against ordinary Molden/SCF overlap.
+1. Validate the implemented H0-adapted q-vSZP lowering/source-block path against
+   the binary `diat_trafo` and `h0-writeback` source values, not only against
+   ordinary Molden/SCF overlap. If the H-H/O-H source block still differs, use
+   the generic H0 source-block decompile before changing production formulas.
 2. Extend the H0 fixture extraction only where it still informs the source block
    and branch rules: shell energies after CN/basis adaptation, polynomial
    factors, branch selectors/scalars, deeper `multipole_cgto` block
