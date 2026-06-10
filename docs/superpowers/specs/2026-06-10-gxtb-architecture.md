@@ -138,11 +138,12 @@ Every missing component follows this path:
    blocker is the binary shell-pair scalar and any branch-specific writeback
    semantics: shell levels after CN/basis adaptation, exact `hscale` and
    diatomic-scale use, polynomial factors, and same-center/offsite rules.
-2. Automate molecule-level H0 fixture extraction from the g-xTB binary. Water is
-   enough to expose the current mismatch, but more fixtures are needed to
-   separate formula mistakes from orientation, shell-order, or same-center edge
-   cases. The dump should include overlap, H0, shell descriptors, shell energies,
-   and the intermediate `S^sc`/scalar data if rizin/LLDB can expose it.
+2. Extend molecule-level H0 fixture extraction from the g-xTB binary. The
+   current LLDB helper reproduces the water overlap/H0 wrapper matrices and
+   identifies the ARM64 descriptors as `stack0 -> overlap` and
+   `stack3 -> hamiltonian`. More fixtures and deeper breakpoints are still
+   needed for shell descriptors, shell energies, and intermediate
+   `S^sc`/scalar data.
 3. Turn the typed pre-SCF boundary into a real producer boundary for all g-xTB
    CN channels and add the H0-adapted q-vSZP basis path. EEQBC finite/PBC
    charges are implemented, but q-vSZP, H0/internal TB/repulsion/MFX, and

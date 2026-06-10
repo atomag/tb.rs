@@ -567,6 +567,19 @@ This changes the next H0 task from "find an overlap orientation bug" to
 adaptation, exact `hscale`/diatomic-scale access, polynomial factors, and any
 generic H0 writeback branch not yet represented in Rust.
 
+June 11, 2026 automated LLDB dump update:
+`scripts/gxtb_h0_lldb_dump.py` now replaces the manual H0 entry/step-out matrix
+dump for the ARM64 parity binary. The script finds
+`___tblite_xtb_h0_MOD_get_hamiltonian` with `nm`, runs the binary under LLDB,
+tags raw descriptor `memory read` sections, and classifies square matrix
+payloads host-side. On the water fixture the ABI-visible descriptor mapping is
+`stack0 -> overlap` and `stack3 -> hamiltonian`; the classified dump in
+`tmp/gxtb_h0_dump/lldb/water_h0_state.json` matches
+`tests/fixtures/gxtb/water/h0_matrix.json` with max differences `0.0` for
+overlap and `2.1684043449710089e-19 Eh` for H0. This automates the baseline
+matrix evidence, but it does not yet expose the missing shell-pair scalar or
+intermediate `S^sc` block.
+
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:
 
@@ -846,8 +859,9 @@ compatible.
 3. Add failing Rust tests that reproduce the O(p)-H(s) and H-H scalar
    mismatches, then port the exact scalar/writeback fix before enabling the full
    water H0 matrix gate at the existing `3.0e-12` tolerance.
-4. Automate H0 fixture extraction for more molecules so shell-pair rules are not
-   inferred from one water matrix.
+4. Extend `scripts/gxtb_h0_lldb_dump.py` to more molecules and deeper
+   breakpoints so shell-pair rules are not inferred from one public wrapper
+   matrix.
 5. Add the H0-adapted q-vSZP basis path required by the g-xTB paper and validate
    it against binary Molden exports.
 6. Wire `HEHT + HACP` as the first g-xTB one-electron matrix after H0 parity,

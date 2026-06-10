@@ -258,13 +258,22 @@ Principles:
   `0.5 * (eps_i + eps_j) * hscale * pi_i * pi_j * ksig` for the non-zero water
   channels, so the remaining water H0 mismatch is not an AO orientation or
   diatomic-transform sign issue.
+- [x] Add host-side LLDB automation for the ARM64 H0 entry/return dump:
+  `scripts/gxtb_h0_lldb_dump.py` stops at
+  `___tblite_xtb_h0_MOD_get_hamiltonian`, preserves the real register/stack
+  descriptor pointers, steps out, parses tagged `memory read` output, and
+  writes raw descriptor headers plus classified matrices under
+  `tmp/gxtb_h0_dump/lldb/`. For water, the automated mapping is
+  `stack0 -> overlap` and `stack3 -> hamiltonian`; the generated dump matches
+  the checked fixture with max absolute differences `0.0` for overlap and
+  `2.1684043449710089e-19 Eh` for H0.
 - [ ] Complete g-xTB H0 matrix parity by reducing the closed generic H0 slices
   into exact shell-pair scalar state, writeback semantics, and same-center
   rules, then port them before enabling
   `gxtb_water_full_h0_matrix_matches_binary_export_fixture`.
-- [ ] Automate the LLDB/rizin H0 fixture extraction so future molecules can dump
-  `overlap`, `overlap_diat`/H0, shell self-energies, and descriptors without
-  manual register/stack decoding.
+- [ ] Extend the LLDB/rizin H0 fixture extraction from baseline matrix dumps to
+  the missing scalar internals: `S^sc`, shell-pair scalar factors, same-center
+  branch data, and shell energies after any CN/H0-adapted q-vSZP state.
 
 ## Later Slices
 
@@ -416,10 +425,12 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    `gxtb_water_full_h0_matrix_matches_binary_export_fixture` at the existing
    `3.0e-12` tolerance.
 3. **Automate H0 fixture extraction.** Replace the manual LLDB stop/step/dump
-   workflow with a script that captures overlap, any binary diatomic-overlap
-   buffer, shell self-energies, shell descriptors, and H0 for more than water.
-   This is required to distinguish formula bugs from fixture-specific
-   orientation or ordering mistakes.
+   workflow with a script that captures the public H0 descriptors and matrices.
+   The first automated water dump now reproduces the existing manual
+   overlap/H0 fixture exactly to roundoff and identifies `stack0` as overlap
+   and `stack3` as H0. The next extension is not another manual matrix dump; it
+   is deeper scalar/intermediate capture for `S^sc`, shell-pair factors, and
+   branch rules.
 4. **Separate production q-vSZP basis paths.** Keep the current source-backed
    q-vSZP lowering, then add the H0-adapted q-vSZP lowering required by SI
    Sec. 1.2. Validate against binary Molden exports and `ref/qvSZP` where the
