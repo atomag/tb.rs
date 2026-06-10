@@ -283,6 +283,116 @@ Principles:
 
 ## Later Slices
 
+## Current Audit Addendum: 2026-06-11
+
+This addendum is the current "step back" view after refreshing the water H0
+fixture gates against the checked binary export.
+
+### Fresh Evidence
+
+- The ignored full matrix gate still fails:
+  `cargo test -p tblite --test gxtb_reference_fixtures gxtb_water_full_h0_matrix_matches_binary_export_fixture -- --ignored --nocapture`
+  reports max difference `3.6484826441417206e-2 Eh` at AO `(3, 4)`,
+  Rust `-3.0014321712063974e-1`, binary `-2.6365839067922253e-1`,
+  tolerance `3.0e-12`.
+- The ignored scalar diagnostic confirms this is a shell-pair scalar mismatch,
+  not an AO orientation problem. Current `H/S` ratios are:
+  O(s)-H(s) Rust `-0.7275367266375`, binary `-0.7256066131532`;
+  O(p)-H(s) Rust `-0.7553363213927`, binary about `-0.664`;
+  H-H Rust `-0.5665522248871`, binary `-0.6535630071939`.
+- The Rust diagnostic ratios equal the local Rust scalar formula, so the
+  remaining H0 error is upstream of AO write orientation: exact binary
+  shell-pair scalar state, H0-adapted q-vSZP state, same-center/offsite branch
+  semantics, or an unported generic H0 writeback detail.
+
+### Mismatch Ledger
+
+- **H0 paper versus current Rust:** SI Sec. 1.7 Eq. 64 requires the
+  extended-Hueckel form with diatomic-frame scaled overlap from SI Sec. 1.3
+  Eq. 32. Rust now uses that scaled overlap and the recovered Wolfsberg,
+  `get_rad`, `get_shpoly2`, and `get_shpoly4` slots, but full water H0 parity
+  is still not reached.
+- **H0 paper versus binary:** SI Sec. 1.7 Eq. 67 prints a first-order shell
+  polynomial. The closed generic H0 object exposes a wider contract:
+  zero base square-root slot, non-zero linear `shpoly2`, and non-zero
+  quadratic-distance `shpoly4`. Production Rust follows the binary contract and
+  comments this as a closed-implementation extension to the printed equation.
+- **q-vSZP:** SI Sec. 1.2 Eqs. 26-28 are implemented for linear
+  effective-charge coefficient adaptation and tested against `ref/qvSZP` where
+  the open source expression applies. The paper also says H0 uses an adapted
+  q-vSZP path with first/second-row polarization removal plus H0-specific
+  exponent and effective-charge parameter scaling. That path is still missing
+  in production Rust; the water H0 gate currently uses the binary Molden basis
+  to avoid guessing it.
+- **CN providers:** `GxtbPreScfState` has distinct EEQBC, q-vSZP, internal,
+  and D4S-rev CN channels as required by SI Sec. 1.4, but only the EEQBC CN is
+  produced internally through the multicharge-backed path. q-vSZP/internal/D4S
+  CN values are still explicit inputs in the component tests.
+- **EEQBC2025:** finite and periodic charge solves are implemented from
+  `ref/multicharge` and tested against open source fixtures. Missing pieces are
+  analytical derivatives, charge-gradient plumbing, and treating external
+  potential as a normal g-xTB state contribution rather than an optional side
+  argument.
+- **Repulsion:** the non-gradient charge-dependent repulsion is decompile
+  backed and uses real binary tables. One paper/binary tension remains visible:
+  SI Eq. 53 includes a quadratic `kq,2 * q_EEQBC^2` term, while the recovered
+  `get_scaled_zeff` slice and available `pa_rep_*` tables expose only
+  `Zeff * (1 - rep_q * q_EEQBC)`. Keep the Rust binary-linear path for parity,
+  but explicitly verify whether a hidden `kq,2` table/path exists before
+  claiming full paper-level repulsion coverage.
+- **ACP:** the local atomic correction potential operator matches SI Sec. 1.8
+  Eqs. 75c, 78c, 79, and 80 shape with extracted tables. It is not yet wired
+  into the g-xTB one-electron matrix, and no molecule-level `HEHT + HACP`
+  fixture gate exists.
+- **Eq. 15 coverage:** atomic increment wiring, first/second/third/fourth-order
+  shell TB, anisotropic electrostatics, spin polarization, range-separated
+  Mulliken Fock exchange, onsite Fock exchange correction, self-consistent
+  D4S-rev, gradients, and `CalculatorBuilder::gxtb` are still waiting.
+
+### Better Alignment Targets
+
+1. Keep `GxtbModel` as a component/pre-SCF boundary until H0 and the first SCC
+   terms are parity-gated. A public calculator now would encode incomplete
+   behavior.
+2. Promote the typed pre-SCF state from "holder" to "producer": it should own
+   solved EEQBC charges, all four CN channels, q-vSZP effective charges, the
+   H0-adapted q-vSZP basis, and then the one-electron matrix cache.
+3. Split normal g-xTB q-vSZP lowering from H0-adapted q-vSZP lowering. The
+   paper requires different H0 exponents/effective-charge parameters, and the
+   binary H0 mismatch is too close to that surface to merge the paths.
+4. Treat paper/binary tensions as explicit compatibility notes, not silent
+   "fixes". H0 `shpoly4`, ACP CN scaling, and repulsion `kq,2` all need this
+   treatment.
+5. Add molecule-level component fixtures before broadening terms: H0 shell-pair
+   scalars, `HEHT + HACP`, repulsion energy/potential, and later shell
+   population/TB terms.
+
+### Sequence From Here
+
+1. **Finish H0 scalar parity.** Add a focused ignored shell-pair ratio gate,
+   then reduce the closed generic H0 worker around scalar assembly/writeback.
+   The immediate target is explaining O(p)-H(s) and H-H in the water fixture.
+2. **Implement H0-adapted q-vSZP lowering and CN producers.** Use the extracted
+   H0 q-vSZP exponent/effective-charge tables and the SI Sec. 1.4 CN formulas;
+   validate against Molden exports and decompiled slices.
+3. **Wire `HEHT + HACP` into the component model.** Only after H0 parity,
+   assemble ACP with the same basis/CN state and gate the combined one-electron
+   matrix against a binary fixture.
+4. **Close repulsion parity gaps.** Add isolated binary fixtures for repulsion
+   energy and charge potential, and specifically audit the printed SI Eq. 53
+   quadratic charge term against x64 symbols/decompile output.
+5. **Implement first- and second-order shell TB.** These provide the first real
+   self-consistent charge/shell potentials and the population infrastructure
+   needed by later terms.
+6. **Add anisotropic electrostatics, spin, higher-order TB, and dense exchange.**
+   The range-separated Mulliken Fock and onsite exchange terms require a dense
+   density-matrix-dependent Fock hook, not only atom/shell scalar potentials.
+7. **Add D4S-rev and gradients after the SCF state is stable.** D4S-rev is
+   self-consistent in the paper, but it should not precede correct one-electron
+   and first SCC plumbing.
+8. **Expose `CalculatorBuilder::gxtb` last.** The public API comes after H0,
+   ACP, first/second-order TB, and reference fixtures are no longer ignored.
+
 ## Paper Alignment Review: 2026-06-11
 
 This review compares the staged Rust implementation against the g-xTB SI energy

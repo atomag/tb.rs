@@ -384,6 +384,14 @@ entries. It is called by g-xTB repulsion energy, potential, and gradient paths.
 This confirms that EEQBC charges directly rescale the effective nuclear charges
 before the pairwise repulsion matrix/vector contraction.
 
+Paper/binary audit note, 2026-06-11: SI Sec. 1.6 Eq. 53 prints a quadratic
+charge term, `+ kq,2 * q_EEQBC^2`, in the effective nuclear charge expression.
+The recovered `get_scaled_zeff` slice and the extracted `pa_rep_*` table set
+currently expose only the linear binary path above. Production Rust therefore
+keeps the linear decompiled formula for executable parity, while the remaining
+repulsion audit item is to search the x64 symbols/slices for a hidden `kq,2`
+table or alternate call path before declaring full paper-level coverage.
+
 `___tblite_repulsion_gxtb_MOD_get_repulsion_matrix._omp_fn.0` was also
 decompiled. It builds a symmetric atom-atom repulsion matrix over atom pairs and
 lattice/image translations. The scalar pair contribution has this structure:
