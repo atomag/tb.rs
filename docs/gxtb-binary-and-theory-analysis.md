@@ -514,11 +514,29 @@ The first reduced generic H0 evidence is:
   against the generic H0 object before changing production Rust, because the
   paper-level SI Eq. 67 still describes the g-xTB shell polynomial as
   first-order in the covalent-radius-scaled distance.
-- The x64 generic H0 writeback uses H0 object offsets that look like `hscale`
-  plus three shell-polynomial slots. The current working hypothesis is a
-  compact polynomial over `sqrt(R/rad_sum)`, `R/rad_sum`, and `R*R/rad_sum`,
-  but this must be proven from disassembly/FMA operand order before production
-  code is extended beyond the accessor ports.
+- The x64 generic H0 constructor stores `hscale` at object offset `0x1e0`, the
+  first shell-polynomial slot at `0x270`, `shpoly2` at `0x2d0`, `shpoly4` at
+  `0x330`, and `rad` at `0x390`. The g-xTB spec vtable supplies those slots as
+  `get_hscale`, base `tblite_xtb_spec_mp_get_shpoly_`, `get_shpoly2`,
+  `get_shpoly4`, and `get_rad`, respectively.
+- The x64 FMA writeback sequence proves the compact per-atom shell polynomial:
+
+  ```text
+  pi(atom, shell) =
+      1
+    + shpoly(atom, shell)  * sqrt(R / rad_sum)
+    + shpoly2(atom, shell) * (R / rad_sum)
+    + shpoly4(atom, shell) * (R * R / rad_sum)
+  ```
+
+  The current Rust g-xTB path only has the legacy one-slot `shpoly` field and
+  stores `get_shpoly2` there. That is paper-aligned for SI Eq. 67's first-order
+  term, but it is not binary-aligned because the closed object has a separate
+  non-zero `get_shpoly4` slot. The exact value of the base
+  `tblite_xtb_spec_mp_get_shpoly_` slot is still unresolved and should be sliced
+  before assuming it is zero. The current extracted pre-SCF object set does not
+  include the defining `xtb/spec` object; `src_tblite_xtb_gxtb.f90.o` references
+  the symbol as unresolved.
 
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:
@@ -682,10 +700,11 @@ compatible.
 
    `CoreHamiltonian::new_gxtb` now installs the recovered H0 defaults. The
    remaining H0 work is matrix parity against exported g-xTB binary fixtures and
-   extending the H0 object representation only where the closed generic H0
-   layout requires it. q-vSZP exponent scaling, `get_rad`, and `get_shpoly4` are
-   now explicit accessors; the missing piece is the exact multi-slot
-   shell-polynomial and same-center matrix assembly.
+   extending the H0 object representation to match the closed generic H0 layout.
+   q-vSZP exponent scaling, `get_rad`, `get_shpoly2`, and `get_shpoly4` are now
+   explicit accessors; the missing piece is proving the base `get_shpoly` slot,
+   adding separate square-root/linear/quadratic polynomial fields, and validating
+   same-center matrix assembly.
 
 6. **Core increment and repulsion**
 
