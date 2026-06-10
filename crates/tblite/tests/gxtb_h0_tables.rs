@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use tblite::xtb::gxtb_xtb_param_data;
 use tblite::xtb::h0::{
     gxtb_h0_angular_hscale, gxtb_h0_cn_shift, gxtb_h0_diatomic_scale, gxtb_h0_qvszp_exp_scale,
-    gxtb_h0_reference_occ, gxtb_h0_selfenergy, gxtb_h0_shell_count, gxtb_h0_shpoly2,
-    CoreHamiltonian,
+    gxtb_h0_radius, gxtb_h0_reference_occ, gxtb_h0_selfenergy, gxtb_h0_shell_count,
+    gxtb_h0_shpoly2, gxtb_h0_shpoly4, CoreHamiltonian,
 };
 use tblite::xtb::qvszp::parse_qvszp_basis_table;
 use tblite::xtb::spec::BondType;
@@ -90,6 +90,70 @@ fn gxtb_h0_shpoly2_matches_decompiled_accessor_formula() {
         "iron f shpoly2",
     );
     assert_eq!(gxtb_h0_shpoly2(1, gxtb_xtb_param_data::MAX_SHELL), None);
+}
+
+#[test]
+fn gxtb_h0_shpoly4_matches_decompiled_accessor_formula() {
+    const SHPOLY4_SCALE: Real = 0.0804696812;
+
+    let expected_o_p = SHPOLY4_SCALE
+        * gxtb_xtb_param_data::H0_SHPOLY2_ATOM[7]
+        * gxtb_xtb_param_data::H0_SHPOLY2_GLOBAL[1];
+    let expected_fe_d = SHPOLY4_SCALE
+        * gxtb_xtb_param_data::H0_SHPOLY2_ATOM[25]
+        * gxtb_xtb_param_data::H0_SHPOLY2_GLOBAL[2];
+
+    assert_close(
+        gxtb_h0_shpoly4(8, 1).unwrap(),
+        expected_o_p,
+        1.0e-14,
+        "oxygen p shpoly4",
+    );
+    assert_close(
+        gxtb_h0_shpoly4(26, 2).unwrap(),
+        expected_fe_d,
+        1.0e-14,
+        "iron d shpoly4",
+    );
+    assert_eq!(gxtb_h0_shpoly4(8, gxtb_xtb_param_data::MAX_SHELL), None);
+}
+
+#[test]
+fn gxtb_h0_radius_matches_decompiled_get_rad_accessor() {
+    const H_RAD_OVERRIDE: Real = 0.7615595574470001;
+    const F_RAD_OVERRIDE: Real = 0.9448629745;
+    const NE_RAD_OVERRIDE: Real = 1.15273282889;
+    const AATOAU_BINARY: Real = 1.889725949;
+    const AATOAU_MCTC: Real = 1.88972612462044;
+
+    let covalent_radius = mctc::data::covalent_radius(8);
+    let expected_oxygen = covalent_radius * 0.75 / AATOAU_MCTC * AATOAU_BINARY;
+
+    assert_close(
+        gxtb_h0_radius(1).unwrap(),
+        H_RAD_OVERRIDE,
+        1.0e-14,
+        "hydrogen get_rad override",
+    );
+    assert_close(
+        gxtb_h0_radius(9).unwrap(),
+        F_RAD_OVERRIDE,
+        1.0e-14,
+        "fluorine get_rad override",
+    );
+    assert_close(
+        gxtb_h0_radius(10).unwrap(),
+        NE_RAD_OVERRIDE,
+        1.0e-14,
+        "neon get_rad override",
+    );
+    assert_close(
+        gxtb_h0_radius(8).unwrap(),
+        expected_oxygen,
+        1.0e-14,
+        "oxygen get_rad covalent-radius path",
+    );
+    assert_eq!(gxtb_h0_radius(0), None);
 }
 
 #[test]
@@ -266,6 +330,18 @@ fn gxtb_h0_default_constructor_maps_real_qvszp_shells() {
         gxtb_h0_diatomic_scale(26, 8, BondType::Delta).unwrap(),
         1.0e-14,
         "Fe/O delta scale",
+    );
+    assert_close(
+        h0.rad[0],
+        gxtb_h0_radius(26).unwrap(),
+        1.0e-14,
+        "Fe H0 radius uses decompiled get_rad path",
+    );
+    assert_close(
+        h0.rad[1],
+        gxtb_h0_radius(8).unwrap(),
+        1.0e-14,
+        "O H0 radius uses decompiled get_rad path",
     );
     assert_eq!(h0.kq1[[0, 0]], 0.0);
     assert_eq!(h0.kq2[[0, 0]], 0.0);

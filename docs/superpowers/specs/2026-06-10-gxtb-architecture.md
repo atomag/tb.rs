@@ -88,12 +88,33 @@ Every missing component follows this path:
 8. Update `docs/gxtb-implementation-tracker.md` and
    `docs/gxtb-binary-and-theory-analysis.md`.
 
-## Next Order
+## Current Next Order
 
-1. Extract real g-xTB parameter tables or prove `export_gxtb_param` is not callable.
-2. Decompile/port EEQBC2025 charge model.
-3. Decompile/port the g-xTB CN variants needed by repulsion and q-vSZP.
-4. Replace synthetic repulsion unit-test tables with extracted binary tables.
-5. Add the first Rust-vs-binary repulsion fixture that uses recovered EEQBC/CN.
-6. Port q-vSZP basis and g-xTB H0 enough to build a single-point skeleton.
-7. Add dense Fock SCF plumbing before implementing exchange.
+1. Finish H0 matrix parity before broadening the calculator surface. The current
+   implementation has real q-vSZP shell metadata, recovered scalar H0 tables,
+   exact `get_rad`/`get_shpoly2`/`get_shpoly4` accessors, recovered
+   `new_gxtb_h0spec`/`get_hscale`, and CEH-style diatomic-frame scaled overlap.
+   The remaining blocker is the closed generic H0 object slot layout and
+   multi-factor shell-polynomial/same-center writeback.
+2. Automate molecule-level H0 fixture extraction from the g-xTB binary. Water is
+   enough to expose the current mismatch, but more fixtures are needed to
+   separate formula mistakes from orientation, shell-order, or same-center edge
+   cases.
+3. Turn the typed pre-SCF boundary into a real producer boundary for all g-xTB CN
+   channels. EEQBC finite/PBC charges are implemented, but q-vSZP, H0/internal
+   TB/repulsion/MFX, and D4S-rev CN channels should be generated internally
+   rather than supplied by tests.
+4. Wire `HEHT + HACP` as the first one-electron g-xTB matrix once H0 parity is
+   fixed. ACP tables and the local operator exist; the calculator/cache layer
+   still needs to add them to the one-electron matrix and validate the combined
+   contribution against binary fixtures.
+5. Add first- and second-order shell TB next. They define the shell population
+   and shell-potential machinery that later third/fourth-order, spin, and
+   dispersion terms depend on.
+6. Add anisotropic electrostatics and then dense exchange plumbing. Existing
+   `InteractionType` atom/shell potentials are not enough for range-separated
+   Mulliken Fock exchange; the SCF loop needs a density-matrix-dependent dense
+   Fock contribution hook.
+7. Add D4S-rev after charge/Fock plumbing is stable, then expose
+   `CalculatorBuilder::gxtb` only after the one-electron and first SCC terms are
+   parity-gated.

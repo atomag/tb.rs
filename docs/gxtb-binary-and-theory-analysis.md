@@ -470,14 +470,21 @@ reduces the same gate to `3.1503904833617813e-2 Eh` at AO `(3, 4)`, but parity
 is still not reached.
 
 The remaining H0 error means `S^sc` is necessary but not sufficient. Rizin
-extraction now has x64 slices for `get_rad` and `get_shpoly4`; `get_rad`
-appears to source covalent radii and apply the compiled 0.75 scaling with
-angstrom/bohr conversion constants, while current Rust still uses the generic
-`shell_cutoff_radius` path for the shell-polynomial radius. The x64
-`src_tblite_xtb_h0.f90.o` object also references
-`tblite_xtb_spec_mp_get_shpoly4_`, so the next exact step is to decompile the
-closed generic H0 constructor and `get_hamiltonian` body before changing the
-production polynomial/radius formula.
+extraction now has x64 slices for `get_rad` and `get_shpoly4`, and both are
+ported to safe Rust:
+
+- `get_rad` sources `mctc_data_covrad::get_covalent_rad_num`, applies the
+  compiled `0.75 / 1.88972612462044 * 1.889725949` scale, and overrides H, F,
+  and Ne with compiled constants.
+- `get_shpoly4` does not read an independent table. It derives the H0 object
+  slot as `0.0804696812 * pa_h0_shpoly2[Z] * pg_h0_shpoly2[l]`.
+
+After using the exact `get_rad` path in `CoreHamiltonian::new_gxtb`, the ignored
+water full-H0 gate fails at `3.4286591871861838e-2 Eh` at AO `(3, 4)`, with Rust
+`-2.9794498255108437e-1` versus binary `-2.6365839067922253e-1`. This is a
+more faithful implementation but not a parity improvement, which points to the
+H0 object polynomial combination and same-center rules rather than to the scalar
+accessors themselves.
 
 The generic H0 object is now part of the host pre-SCF manifest as
 `h0-generic`. The linked x64 image exposes
@@ -507,6 +514,11 @@ The first reduced generic H0 evidence is:
   against the generic H0 object before changing production Rust, because the
   paper-level SI Eq. 67 still describes the g-xTB shell polynomial as
   first-order in the covalent-radius-scaled distance.
+- The x64 generic H0 writeback uses H0 object offsets that look like `hscale`
+  plus three shell-polynomial slots. The current working hypothesis is a
+  compact polynomial over `sqrt(R/rad_sum)`, `R/rad_sum`, and `R*R/rad_sum`,
+  but this must be proven from disassembly/FMA operand order before production
+  code is extended beyond the accessor ports.
 
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:
@@ -571,7 +583,7 @@ Those should be mined before adding new math for diatomic-frame transformations.
 
 ## Current Implementation Status
 
-The first exact g-xTB helper has been added:
+The first exact g-xTB helpers have been added:
 
 - `crates/tblite/src/repulsion/gxtb.rs`
 - `crates/tblite/src/multicharge/eeqbc2025.rs`
@@ -611,10 +623,11 @@ The xtb-level wiring now adds:
 
 This is the correct insertion point for the continuing EEQBC/CN/q-vSZP/H0/ACP
 work. It is not a complete `gxtb` calculator yet: EEQBC finite/PBC charges,
-q-vSZP lowering, repulsion, ACP defaults, scalar H0 table accessors, the
-`new_gxtb_h0spec`/`get_hscale` angular matrix, and an initial diatomic-frame
-H0 path exist. Full H0 matrix parity, calculator wiring, D4S-rev, Coulomb/TB
-terms, dense Fock exchange, and gradients are still open.
+q-vSZP lowering, repulsion, ACP defaults, scalar H0 table accessors including
+`get_rad`/`get_shpoly2`/`get_shpoly4`, the `new_gxtb_h0spec`/`get_hscale`
+angular matrix, and an initial diatomic-frame H0 path exist. Full H0 matrix
+parity, calculator wiring, D4S-rev, Coulomb/TB terms, dense Fock exchange, and
+gradients are still open.
 
 Validation run:
 
@@ -669,9 +682,10 @@ compatible.
 
    `CoreHamiltonian::new_gxtb` now installs the recovered H0 defaults. The
    remaining H0 work is matrix parity against exported g-xTB binary fixtures and
-   deciding whether to add a g-xTB-specific spec trait for accessors outside the
-   current H0 arrays: q-vSZP exponent scaling, `shpoly4`, anisotropy, radii, and
-   Fock/offdiag parameter access.
+   extending the H0 object representation only where the closed generic H0
+   layout requires it. q-vSZP exponent scaling, `get_rad`, and `get_shpoly4` are
+   now explicit accessors; the missing piece is the exact multi-slot
+   shell-polynomial and same-center matrix assembly.
 
 6. **Core increment and repulsion**
 
@@ -752,11 +766,13 @@ compatible.
   concrete failure target for the Rust H0 implementation. The original ordinary
   overlap gate failed with max difference `2.2493015447467063e-1 Eh` at AO
   `(0, 4)`. After adding the CEH-style diatomic-frame scaled overlap with
-  extracted `ksig`/`kpi`/`kdel`, the same ignored gate still fails with max
-  difference `3.1503904833617813e-2 Eh` at AO `(3, 4)`. The remaining target is
-  no longer ordinary overlap. The closed generic H0 decompile points to radius
-  selection and multi-factor shell-polynomial assembly as the next root-cause
-  area.
+  extracted `ksig`/`kpi`/`kdel`, the same ignored gate failed with max
+  difference `3.1503904833617813e-2 Eh` at AO `(3, 4)`. After porting the exact
+  `get_rad` accessor into `CoreHamiltonian::new_gxtb`, the current failure is
+  `3.4286591871861838e-2 Eh` at AO `(3, 4)`. The remaining target is no longer
+  ordinary overlap or scalar radius lookup. The closed generic H0 decompile
+  points to H0 object slot layout, multi-factor shell-polynomial assembly, and
+  same-center handling as the next root-cause area.
 
 - Can `export_gxtb_param` be called safely from a harness to dump parameters?
 - Does the reference binary expose enough component values through verbosity or
@@ -774,9 +790,10 @@ compatible.
 1. Normalize the generic H0 `get_hamiltonian` Rizin workers into compact
    Rust-like slice reports. Extract exact names for the radius array,
    `shpoly2`/`shpoly4` slots, hscale slots, and same-center handling.
-2. Add failing Rust tests for the recovered `get_rad`, `get_shpoly4`, and
-   shell-polynomial combination before touching production H0 code.
-3. Port the exact H0 radius and polynomial assembly, then enable the water full
+2. Add failing Rust tests for the H0 object slot layout and shell-polynomial
+   combination. `get_rad` and `get_shpoly4` accessor tests already exist and
+   pass.
+3. Port the exact H0 polynomial/same-center assembly, then enable the water full
    H0 matrix gate when it reaches the existing `3.0e-12` tolerance.
 4. Automate H0 fixture extraction for more molecules so ordering/orientation
    bugs are not inferred from one water matrix.

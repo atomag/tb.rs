@@ -221,9 +221,15 @@ Principles:
   distance/radius factors through H0 assembly: `sqrt(R/(rad_i + rad_j))`,
   `R/(rad_i + rad_j)`, and `R * R/(rad_i + rad_j)`. This makes the current
   single-argument Rust shell-polynomial helper an incomplete binary model.
+- [x] Recover and port the closed x64 H0 `get_rad` and `get_shpoly4` accessors.
+  `get_rad` uses Pyykko/mctc covalent radii scaled by the compiled
+  angstrom-to-bohr constants with explicit H/F/Ne overrides, and `get_shpoly4`
+  derives a non-zero H0 object slot from the same atom/global tables as
+  `get_shpoly2` with the compiled `0.0804696812` scale. Focused Rust tests now
+  pin both accessors.
 - [ ] Complete g-xTB H0 matrix parity by reducing the closed generic H0 slices
-  into exact radius / shell-polynomial / same-center rules, then port them
-  before enabling
+  into exact object slot layout, multi-factor shell-polynomial assembly, and
+  same-center rules, then port them before enabling
   `gxtb_water_full_h0_matrix_matches_binary_export_fixture`.
 - [ ] Automate the LLDB/rizin H0 fixture extraction so future molecules can dump
   `overlap`, `overlap_diat`/H0, shell self-energies, and descriptors without
@@ -246,9 +252,14 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   initially failed with max difference `2.2493015447467063e-1 Eh` at AO
   `(0, 4)`: ordinary-overlap Rust `-1.4125145498629788e-1`, binary
   `-3.6618160946096850e-1`. After wiring CEH-style diatomic-frame scaled
-  overlap into the local H0 path, the same gate still fails, but the max diff is
-  reduced to `3.1503904833617813e-2 Eh` at AO `(3, 4)`: Rust
-  `-2.9516229551284034e-1`, binary `-2.6365839067922253e-1`.
+  overlap into the local H0 path, the gate failed at
+  `3.1503904833617813e-2 Eh`. After replacing the generic
+  `shell_cutoff_radius` with the exact decompiled g-xTB `get_rad` accessor, the
+  current gate still fails at `3.4286591871861838e-2 Eh` at AO `(3, 4)`: Rust
+  `-2.9794498255108437e-1`, binary `-2.6365839067922253e-1`. That regression
+  in the single scalar metric is acceptable evidence-wise: radius selection is
+  now binary-aligned, and the remaining mismatch has moved squarely to the H0
+  object's multi-slot shell-polynomial/same-center assembly.
 - **The first H0 cause is fixed, but exact spec semantics are not.** g-xTB SI
   Sec. 1.7 Eq. 64 defines the extended-Hueckel matrix with the diatomic-frame
   scaled overlap `S^sc` from SI Sec. 1.3 Eq. 32, and SI Eq. 67 makes the shell
@@ -260,16 +271,16 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   at the H0-object shell-polynomial offsets after `diat_trafo`. That does not
   mean all generic terms are active for g-xTB, but it proves the production Rust
   formula is not yet binary complete.
-- **H0 radius and fourth-polynomial access are likely misaligned.** Current
-  `CoreHamiltonian::new_gxtb` still sets `rad` through the generic
-  `shell_cutoff_radius(z)` path, while the g-xTB accessor `get_rad` is a
-  separate binary-derived covalent-radius path. Rizin also shows
+- **H0 radius and `shpoly4` are now accessor-aligned, but not yet object-aligned.**
+  `CoreHamiltonian::new_gxtb` now fills `rad` through `gxtb_h0_radius`, matching
+  the decompiled covalent-radius path and H/F/Ne overrides. Rizin also shows
   `get_shpoly4` does not introduce an independent table; it derives a non-zero
   array from the same `pa_h0_shpoly2` / `pg_h0_shpoly2` data with a compiled
-  `0.0804696812` scale. The paper names Eq. 67 as first-order, so the right
-  Rust alignment is not to guess a fourth-order correction, but to map exactly
-  how the generic H0 object combines `shpoly2`, `shpoly4`, and radius for the
-  g-xTB spec.
+  `0.0804696812` scale, and `gxtb_h0_shpoly4` now pins that. The remaining
+  alignment issue is not whether those accessors exist; it is how
+  `new_hamiltonian` lays the H0 object slots out and how `get_hamiltonian`
+  combines the `shpoly2`/`shpoly4` slots with
+  `sqrt(R/rad_sum)`, `R/rad_sum`, and `R*R/rad_sum`.
 - **CN routing is now aligned at the boundary, but not yet produced
   internally.** SI Sec. 1.2 Eqs. 26-28 are implemented for the q-vSZP effective
   charge and contraction update, and `ref/qvSZP` parity exists for the
@@ -317,8 +328,9 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   and PBC charge solve; q-vSZP parsing, effective charge, normalization, and
   `BasisSet` lowering; non-gradient g-xTB repulsion energy/potential; H0 scalar
   table accessors and q-vSZP shell metadata; initial g-xTB H0 diatomic-frame
-  scaled-overlap assembly; ACP operator; binary water fixture cache; active
-  molecule-level H0 overlap / diagonal test.
+  scaled-overlap assembly; exact `get_rad` and `get_shpoly4` accessors; ACP
+  operator; binary water fixture cache; active molecule-level H0 overlap /
+  diagonal test.
 - **Partially implemented:** `GxtbModel` is a pre-SCF component shell with
   EEQBC and repulsion caches plus a typed `GxtbPreScfState` boundary for the
   distinct paper-defined CN channels. It is not yet a
@@ -337,9 +349,10 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    H0/ACP matrix caches to this boundary after H0 parity is fixed.
 2. **Finish H0 matrix parity before broadening.** Keep the CEH-style
    diatomic-frame scaled-overlap port, then reduce the closed x64 generic H0
-   slices into readable semantic operations. The next tests should pin
-   `get_rad`, `get_shpoly4`, and the multi-factor shell-polynomial combination
-   before production changes. The acceptance test is enabling
+   slices into readable semantic operations. `get_rad` and `get_shpoly4` are now
+   pinned; the next tests should pin the H0 object slot layout and the
+   multi-factor shell-polynomial combination before production matrix changes.
+   The acceptance test is enabling
    `gxtb_water_full_h0_matrix_matches_binary_export_fixture` at the existing
    `3.0e-12` tolerance.
 3. **Automate H0 fixture extraction.** Replace the manual LLDB stop/step/dump
@@ -382,11 +395,12 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   normalization, and production `BasisSet` lowering are implemented, but
   molecule-level parity against g-xTB binary basis export is still open.
 - [ ] g-xTB Hamiltonian parity. Real scalar H0 tables, `get_shpoly2`,
-  `get_diat_scale`, `new_gxtb_h0spec` angular scaling, q-vSZP shell mapping,
-  `CoreHamiltonian::new_gxtb` defaults, initial diatomic-frame scaled overlap,
-  and a water binary H0 fixture are implemented; remaining work is exact closed
-  H0 radius/shell-polynomial/same-center semantics and enabling the full matrix
-  parity gate.
+  `get_shpoly4`, `get_rad`, `get_diat_scale`, `new_gxtb_h0spec` angular
+  scaling, q-vSZP shell mapping, `CoreHamiltonian::new_gxtb` defaults, initial
+  diatomic-frame scaled overlap, and a water binary H0 fixture are implemented;
+  remaining work is exact closed H0 object slot layout, multi-factor
+  shell-polynomial/same-center semantics, and enabling the full matrix parity
+  gate.
 - [ ] Atomic correction potential (ACP) calculator wiring, potential
   derivative, and gradient contribution.
 - [ ] g-xTB Coulomb, first-, third-, and fourth-order TB terms.
