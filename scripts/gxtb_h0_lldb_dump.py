@@ -43,6 +43,7 @@ DEFAULT_MOLDEN = (
 DEFAULT_OUT = ROOT / "tmp" / "gxtb_h0_dump" / "lldb" / "water_h0_state.json"
 H0_SYMBOL = "___tblite_xtb_h0_MOD_get_hamiltonian"
 DIAT_TRAFO_SYMBOL = "___tblite_integral_diat_trafo_MOD_diat_trafo"
+OVERLAP_CGTO_SYMBOL = "___tblite_integral_overlap_MOD_overlap_cgto"
 MULTIPOLE_CGTO_SYMBOL = "___tblite_integral_multipole_MOD_multipole_cgto"
 DIAT_SCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_diat_scale"
 HSCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_hscale"
@@ -83,6 +84,7 @@ def probe_symbol_name(probe: str) -> str:
         "h0-object",
         "h0-object-scan",
         "h0-diat-trafo",
+        "h0-overlap-cgto",
         "h0-multipole-cgto",
         "h0-writeback",
     }:
@@ -203,6 +205,19 @@ def parse_lldb_multipole_cgto_dump(transcript: str) -> list[dict[str, Any]]:
     """Parse JSON records emitted by the H0 multipole-CGTO probe."""
     records: list[dict[str, Any]] = []
     prefix = "GXTB_H0_MULTIPOLE_CGTO "
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        if not line.startswith(prefix):
+            continue
+        payload = line[len(prefix) :]
+        records.append(json.loads(payload))
+    return records
+
+
+def parse_lldb_overlap_cgto_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse JSON records emitted by the H0 overlap-CGTO probe."""
+    records: list[dict[str, Any]] = []
+    prefix = "GXTB_H0_OVERLAP_CGTO "
     for raw_line in transcript.splitlines():
         line = raw_line.strip()
         if not line.startswith(prefix):
@@ -992,6 +1007,140 @@ def gxtb_multipole_return():
     return commands
 
 
+def build_lldb_h0_overlap_cgto_commands(
+    *,
+    symbol_address: int,
+    overlap_cgto_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    descriptor_words: int,
+    double_count: int,
+    cgto_words: int,
+    capture_limit: int,
+) -> list[str]:
+    """Build LLDB commands that capture H0 overlap-CGTO input/output blocks."""
+    script = f"""
+import json
+import lldb
+import struct
+
+overlap_cgto_symbol = {OVERLAP_CGTO_SYMBOL!r}
+overlap_cgto_address = {hex(overlap_cgto_address)}
+descriptor_words = {descriptor_words}
+double_count = {double_count}
+cgto_words = {cgto_words}
+capture_limit = {capture_limit}
+gxtb_overlap_counter = 0
+gxtb_overlap_context = None
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+
+def gxtb_read_memory(address, size):
+    if address == 0:
+        return None
+    err = lldb.SBError()
+    data = process.ReadMemory(address, size, err)
+    if not err.Success() or len(data) < size:
+        return None
+    return data
+
+def gxtb_read_double(address):
+    data = gxtb_read_memory(address, 8)
+    if data is None:
+        return None
+    return struct.unpack_from("<d", data, 0)[0]
+
+def gxtb_read_doubles(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<d", data, idx * 8)[0] for idx in range(count)]
+
+def gxtb_read_words(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<Q", data, idx * 8)[0] for idx in range(count)]
+
+def gxtb_overlap_entry():
+    global gxtb_overlap_counter
+    global gxtb_overlap_context
+    if gxtb_overlap_counter >= capture_limit:
+        gxtb_overlap_context = None
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    gxtb_overlap_counter += 1
+    cgtoj_address = frame.FindRegister("x0").GetValueAsUnsigned()
+    cgtoi_address = frame.FindRegister("x1").GetValueAsUnsigned()
+    r2_address = frame.FindRegister("x4").GetValueAsUnsigned()
+    vector_address = frame.FindRegister("x5").GetValueAsUnsigned()
+    intcut_address = frame.FindRegister("x6").GetValueAsUnsigned()
+    overlap_buffer_address = frame.FindRegister("x7").GetValueAsUnsigned()
+    lr = frame.FindRegister("lr").GetValueAsUnsigned()
+    gxtb_overlap_context = {{
+        "call_index": gxtb_overlap_counter,
+        "cgtoj_address": cgtoj_address,
+        "cgtoj_address_hex": hex(cgtoj_address),
+        "cgtoi_address": cgtoi_address,
+        "cgtoi_address_hex": hex(cgtoi_address),
+        "cgtoj_words": gxtb_read_words(cgtoj_address, cgto_words),
+        "cgtoj_words_hex": [hex(word) for word in gxtb_read_words(cgtoj_address, cgto_words)],
+        "cgtoi_words": gxtb_read_words(cgtoi_address, cgto_words),
+        "cgtoi_words_hex": [hex(word) for word in gxtb_read_words(cgtoi_address, cgto_words)],
+        "r2_address": r2_address,
+        "r2_address_hex": hex(r2_address),
+        "r2": gxtb_read_double(r2_address),
+        "vector_address": vector_address,
+        "vector_address_hex": hex(vector_address),
+        "vector": [gxtb_read_double(vector_address + axis * 8) for axis in range(3)],
+        "intcut_address": intcut_address,
+        "intcut_address_hex": hex(intcut_address),
+        "intcut": gxtb_read_double(intcut_address),
+        "overlap_buffer_address": overlap_buffer_address,
+        "overlap_buffer_address_hex": hex(overlap_buffer_address),
+        "overlap_pre_first_doubles": gxtb_read_doubles(overlap_buffer_address, double_count),
+        "return_address": lr,
+        "return_address_hex": hex(lr),
+    }}
+    ret_bp = target.BreakpointCreateByAddress(lr)
+    ret_bp.SetOneShot(True)
+    commands = lldb.SBStringList()
+    commands.AppendString("script gxtb_overlap_return()")
+    commands.AppendString("continue")
+    ret_bp.SetCommandLineCommands(commands)
+
+def gxtb_overlap_return():
+    global gxtb_overlap_context
+    context = gxtb_overlap_context
+    gxtb_overlap_context = None
+    if context is None:
+        return
+    record = dict(context)
+    record["overlap_post_first_doubles"] = gxtb_read_doubles(
+        context["overlap_buffer_address"], double_count
+    )
+    print("GXTB_H0_OVERLAP_CGTO " + json.dumps(record, sort_keys=True))
+"""
+    commands = [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
+        f"run --gxtb --sp --molden 0.0 {_quote(xyz)}",
+        f"breakpoint set --address {hex(symbol_address)}",
+        "continue",
+        "script exec(" + repr(script) + ")",
+        f"breakpoint set --address {hex(overlap_cgto_address)}",
+        "breakpoint command add 3",
+        "script gxtb_overlap_entry()",
+        "continue",
+        "DONE",
+        "continue",
+        "quit",
+    ]
+    return commands
+
+
 def build_lldb_h0_writeback_commands(
     *,
     symbol_address: int,
@@ -1217,11 +1366,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "h0-object",
             "h0-object-scan",
             "h0-diat-trafo",
+            "h0-overlap-cgto",
             "h0-multipole-cgto",
             "h0-writeback",
         ),
         default="h0-wrapper",
-        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions.",
+        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-overlap-cgto captures H0 overlap blocks before diatomic transformation; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions.",
     )
     parser.add_argument("--xtb", type=Path, default=DEFAULT_XTB)
     parser.add_argument("--xtb-share", type=Path, default=DEFAULT_XTB_SHARE)
@@ -1251,6 +1401,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--object-scan-bytes", type=lambda value: int(value, 0), default=0x680)
     parser.add_argument("--diat-trafo-limit", type=int, default=32)
+    parser.add_argument("--overlap-cgto-limit", type=int, default=32)
     parser.add_argument("--multipole-cgto-limit", type=int, default=32)
     parser.add_argument("--cgto-words", type=int, default=16)
     parser.add_argument("--writeback-limit", type=int, default=64)
@@ -1380,6 +1531,18 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 double_count=args.double_count,
                 capture_limit=args.diat_trafo_limit,
             )
+        elif args.probe == "h0-overlap-cgto":
+            overlap_cgto_address = _find_text_symbol(args.nm, xtb, OVERLAP_CGTO_SYMBOL)
+            commands = build_lldb_h0_overlap_cgto_commands(
+                symbol_address=symbol_address,
+                overlap_cgto_address=overlap_cgto_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                descriptor_words=args.descriptor_words,
+                double_count=args.double_count,
+                cgto_words=args.cgto_words,
+                capture_limit=args.overlap_cgto_limit,
+            )
         elif args.probe == "h0-multipole-cgto":
             multipole_cgto_address = _find_text_symbol(args.nm, xtb, MULTIPOLE_CGTO_SYMBOL)
             commands = build_lldb_h0_multipole_cgto_commands(
@@ -1426,6 +1589,8 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
         descriptors = parse_lldb_object_scan_dump(proc.stdout)
     elif args.probe == "h0-diat-trafo":
         descriptors = parse_lldb_diat_trafo_dump(proc.stdout)
+    elif args.probe == "h0-overlap-cgto":
+        descriptors = parse_lldb_overlap_cgto_dump(proc.stdout)
     elif args.probe == "h0-multipole-cgto":
         descriptors = parse_lldb_multipole_cgto_dump(proc.stdout)
     elif args.probe == "h0-writeback":
@@ -1448,10 +1613,15 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             "object_layout": args.object_layout if args.probe == "h0-object" else None,
             "object_scan_bytes": args.object_scan_bytes if args.probe == "h0-object-scan" else None,
             "diat_trafo_limit": args.diat_trafo_limit if args.probe == "h0-diat-trafo" else None,
+            "overlap_cgto_limit": args.overlap_cgto_limit
+            if args.probe == "h0-overlap-cgto"
+            else None,
             "multipole_cgto_limit": args.multipole_cgto_limit
             if args.probe == "h0-multipole-cgto"
             else None,
-            "cgto_words": args.cgto_words if args.probe == "h0-multipole-cgto" else None,
+            "cgto_words": args.cgto_words
+            if args.probe in {"h0-overlap-cgto", "h0-multipole-cgto"}
+            else None,
             "writeback_limit": args.writeback_limit if args.probe == "h0-writeback" else None,
             "writeback_address": hex(args.writeback_address)
             if args.probe == "h0-writeback"

@@ -40,18 +40,20 @@ binary when the closed implementation extends or differs from the printed SI.
   kernel: `multipole_cgto`/scaled-overlap block construction, shell/AO index
   mapping, same-center/offsite branch choice, or source-block state before
   final writeback.
-- **The H0 integral/writeback probes narrow the mismatch to the H0-specific
-  source block.** The ARM64 `--probe h0-multipole-cgto` dump captures 11
-  integral calls in the first public H0 pass. The first O-H raw integral calls
-  expose s/s overlap `0.504655832545` and p/s components
-  `[0.264149242789, 0.397363675783]`, while the subsequent `diat_trafo` input
-  first column is `[0.509584906987, 0, 0.235888760679, 0.354851007823]`.
-  The new `--probe h0-writeback` dump then shows the post-transform source
-  values that are actually written: O-H source values
+- **The H0 overlap/writeback probes narrow the mismatch to H0 source-block
+  construction.** The corrected ARM64 `--probe h0-overlap-cgto` dump captures
+  the immediate `overlap_cgto` buffers returned to the generic H0 worker at
+  `0x1001a4238`. For the first O-H direction, two successive calls leave the
+  in-place pre-transform column as `[0.509584906987, 0,
+  0.235888760679, 0.354851007823]`, exactly matching the first
+  `diat_trafo` input. For H-H, the H0 pre-transform s/s value is
+  `0.22394101782707865`, not the ordinary exported Molden/SCF overlap
+  `0.1946340697246`. The `--probe h0-writeback` dump then shows the
+  post-transform source values actually written: O-H source values
   `1.3096083758802068`, `0.6062226186961875`, and
-  `0.9119497961231474`, plus H-H source `0.6938730506311249`. The binary does
-  not feed H0 writeback from the ordinary Molden/SCF overlap path currently used
-  by Rust.
+  `0.9119497961231474`, plus H-H source `0.6938730506311249`. The earlier
+  `--probe h0-multipole-cgto` dump is still useful for ABI/integral evidence,
+  but it is not the immediate source path for these first H0 matrix writes.
 - **H0 object evidence is now table-aligned, but not scalar-aligned.** The x64
   Ghidra object layout gives the closed semantic slots, while the ARM64 parity
   binary uses different compiler descriptor views. Runtime LLDB confirms the
@@ -151,10 +153,11 @@ binary when the closed implementation extends or differs from the printed SI.
   the self-energy, CN-shift, `shpoly2`, `shpoly4`, `hscale`, radius, and
   sigma/pi/delta object views for the water fixture, and a direct
   `diat_trafo` probe confirms the transform kernel on the first O-H H0 block.
-  The first `multipole_cgto` runtime probe now captures the ordinary integral
-  buffers feeding that path, and the writeback probe captures the exact
-  post-transform source values, scale factors, and symmetric AO targets. These
-  probes now define the parity target for the H0-adapted q-vSZP source block.
+  Runtime probes now capture the `overlap_cgto` buffers feeding the first H0
+  `diat_trafo` calls, the earlier `multipole_cgto` buffers for the adjacent
+  integral path, and the exact post-transform source values, scale factors, and
+  symmetric AO targets at writeback. These probes define the parity target for
+  the H0-adapted q-vSZP source block.
 - ACP table parsing/defaults and local one-electron operator.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
@@ -187,8 +190,8 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 ### Recommended Sequence
 
 1. Validate the new H0-adapted q-vSZP lowering against the binary H-H/O-H source
-   blocks captured by `diat_trafo` and `h0-writeback`, then adjust only with
-   decompiled evidence if the source block still differs.
+   blocks captured by `h0-overlap-cgto`, `diat_trafo`, and `h0-writeback`, then
+   adjust only with decompiled evidence if the source block still differs.
 2. Finish any remaining H0 scalar parity after the source block is correct:
    post-adaptation shell energies, polynomial factors, same-center/offsite
    branch rules, and generic writeback. Do not spend more time on
@@ -534,6 +537,19 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   column. This proves the remaining H0 task is not the integral kernel alone:
   the closed H0 code assembles/reindexes/reuses shell-pair buffers before
   `diat_trafo`, before the final writeback loop captured below.
+- [x] Add an ARM64 `overlap_cgto` runtime probe,
+  `scripts/gxtb_h0_lldb_dump.py --probe h0-overlap-cgto`, to capture the
+  immediate source-block path feeding the first H0 `diat_trafo` calls. The
+  corrected ARM64 ABI is the same raw-buffer convention as the multipole probe:
+  `r2`, `vec`, and `intcut` are pointer arguments in `x4`, `x5`, and `x6`, and
+  the overlap result is a raw output buffer pointer in `x7`. The first O-H
+  source path returns to `0x1001a4238`; call 1 writes s/s
+  `0.509584906987` and p/s `[0.264149242789, 0.397363675783]`, while call 2
+  leaves the final p/s values `[0.235888760679, 0.354851007823]` in the reused
+  buffer. That final in-place column exactly matches the first `diat_trafo`
+  input `[0.509584906987, 0, 0.235888760679, 0.354851007823]`. The H-H call
+  writes s/s `0.22394101782707865`, which becomes the writeback source
+  `0.6938730506311249` after `ksig(H,H) = 3.098463414`.
 - [x] Add an ARM64 H0 writeback probe,
   `scripts/gxtb_h0_lldb_dump.py --probe h0-writeback`, to capture the final
   scaled matrix additions at the local CAS loops `0x1001a4050` and
@@ -621,6 +637,16 @@ fixture gates against the checked binary export.
   first column is `[0.509584906987, 0, 0.235888760679, 0.354851007823]`.
   That is enough to rule out a direct "Rust ordinary-overlap block equals binary
   pre-transform block" assumption.
+- The corrected ARM64 `overlap_cgto` probe captures the immediate source path
+  for the first H0 writeback blocks. The output pointer is a raw buffer in
+  `x7`, not a Fortran descriptor. Calls returning to `0x1001a4238` show the
+  H0 worker building the O-H pre-transform column through reused overlap
+  buffers: the final O-H input to `diat_trafo` is exactly
+  `[0.509584906987, 0, 0.235888760679, 0.354851007823]`. The H-H source starts
+  from `0.22394101782707865`, explaining the post-transform writeback source
+  `0.6938730506311249` after sigma scaling. This supersedes the earlier
+  assumption that the first writeback source block had to be reconstructed from
+  the `multipole_cgto` dump.
 - The new ARM64 `h0-writeback` probe captures the final scaled additions into
   the H0 matrix. It resolves the local CAS writeback sites at `0x1001a4050` and
   `0x1001a4088` and records the source-block value, scale factor, target AO
@@ -643,7 +669,7 @@ fixture gates against the checked binary export.
   `[1.3096, 0, 0.6062, +/-0.9119]`; H-H is `1.8287` in Rust versus
   `0.6939` in the binary. This makes the active H0 mismatch larger than
   effective-charge parameter selection and moves the next task to the
-  decompiled block construction/reindexing between `multipole_cgto` and
+  decompiled block construction/reindexing/reuse around `overlap_cgto` and
   `diat_trafo`.
 - The focused ignored parity gate
   `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` now freezes those
@@ -676,7 +702,7 @@ fixture gates against the checked binary export.
   reproduce the binary H0 source blocks even after a broad O/H effective-charge
   scan. The ordinary Molden/SCF basis export is not the right source for H0
   integrals, and the current H0-adapted lowering still misses a closed
-  source-block assembly/reindexing detail.
+  source-block assembly/reindexing/reuse detail.
 - **H0 gradients:** the existing generic derivative implementation remains
   useful for GFN-style H0, but it is not paper- or binary-aligned for g-xTB
   because it differentiates only the legacy single `shpoly` slot and has no
@@ -730,7 +756,7 @@ fixture gates against the checked binary export.
 1. **Reduce and port the H0 source-block assembly.** The H0-adapted q-vSZP path
    exists, but the ignored source-block reducer proves it does not reproduce the
    captured binary O-H/H-H source values by effective-charge tuning alone. The
-   next check is the decompiled worker span between `multipole_cgto` output,
+   next check is the decompiled worker span between `overlap_cgto` output,
    any block copy/reindex/reuse, `diat_trafo` input, and the post-transform
    writeback source block.
 2. **Finish residual H0 scalar parity.** After the source block matches, reduce
@@ -899,8 +925,8 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    and final writeback are now pinned. The ignored H0-adapted q-vSZP
    source-block reducer shows the current production lowering cannot match the
    binary source block by O/H effective-charge tuning; the next production work
-   is the decompiled source-block assembly/reindexing between `multipole_cgto`
-   and `diat_trafo`, followed by any remaining post-adaptation shell energy,
+   is the decompiled source-block assembly/reindexing/reuse between
+   `overlap_cgto` and `diat_trafo`, followed by any remaining post-adaptation shell energy,
    polynomial, same-center/offsite, or branch scalar rules. The focused
    `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` gate freezes the
    mismatch, and the acceptance test is enabling

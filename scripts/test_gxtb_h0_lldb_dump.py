@@ -309,6 +309,33 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn("cgto_words = 10", text)
         self.assertIn("capture_limit = 4", text)
 
+    def test_build_lldb_h0_overlap_cgto_commands_hooks_runtime_overlap(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_h0_overlap_cgto_commands(
+            symbol_address=0x1001A5A20,
+            overlap_cgto_address=0x1000D2CA0,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            descriptor_words=12,
+            double_count=16,
+            cgto_words=10,
+            capture_limit=4,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("breakpoint set --address 0x1001a5a20", text)
+        self.assertIn("OMP_NUM_THREADS=1", text)
+        self.assertIn("___tblite_integral_overlap_MOD_overlap_cgto", text)
+        self.assertIn("overlap_cgto_address = 0x1000d2ca0", text)
+        self.assertIn("breakpoint set --address 0x1000d2ca0", text)
+        self.assertIn("script gxtb_overlap_entry()", text)
+        self.assertIn('commands.AppendString("script gxtb_overlap_return()")', text)
+        self.assertIn('"overlap_buffer_address"', text)
+        self.assertIn("GXTB_H0_OVERLAP_CGTO", text)
+        self.assertIn("cgto_words = 10", text)
+        self.assertIn("capture_limit = 4", text)
+
     def test_build_lldb_h0_writeback_commands_hooks_scaled_h0_cas_loop(self) -> None:
         module = load_module()
 
@@ -364,6 +391,22 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         records = module.parse_lldb_multipole_cgto_dump(transcript)
 
         self.assertEqual(records[0]["call_index"], 3)
+        self.assertEqual(records[0]["r2"], 2.0)
+        self.assertEqual(records[0]["vector"], [1.0, 0.0, 0.0])
+        self.assertEqual(records[0]["overlap_post_first_doubles"], [0.4])
+
+    def test_parse_lldb_overlap_cgto_dump_reads_json_lines(self) -> None:
+        module = load_module()
+        transcript = "\n".join(
+            [
+                "noise",
+                'GXTB_H0_OVERLAP_CGTO {"call_index": 5, "r2": 2.0, "vector": [1.0, 0.0, 0.0], "overlap_post_first_doubles": [0.4]}',
+            ]
+        )
+
+        records = module.parse_lldb_overlap_cgto_dump(transcript)
+
+        self.assertEqual(records[0]["call_index"], 5)
         self.assertEqual(records[0]["r2"], 2.0)
         self.assertEqual(records[0]["vector"], [1.0, 0.0, 0.0])
         self.assertEqual(records[0]["overlap_post_first_doubles"], [0.4])

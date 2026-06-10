@@ -642,8 +642,8 @@ values `[1.309608375880, 0, 0.606222618696, 0.911949796123]`.
 
 A Rust unit test now feeds that captured block to `ceh::diat_trafo` and matches
 the binary post values. That rules out the transformation kernel itself. The
-remaining H0 mismatch is therefore upstream or downstream of the transform:
-the exact `multipole_cgto`/block-construction input to `diat_trafo`, the
+remaining H0 mismatch is therefore upstream or downstream of the transform: the
+exact `overlap_cgto` buffer construction/reuse before `diat_trafo`, the
 H0-adapted source-block state, or branch scalars before final writeback.
 
 June 11, 2026 H0 `multipole_cgto` probe update:
@@ -682,6 +682,39 @@ before `diat_trafo`, the post-transform AO writeback, or a scalar branch coupled
 to that mapping. Do not change the Rust H0 table accessors based on this evidence;
 the next reducer should slice the generic H0 worker around the integral buffer
 copy/assembly and H0 writeback.
+
+June 11, 2026 H0 `overlap_cgto` probe update:
+`scripts/gxtb_h0_lldb_dump.py --probe h0-overlap-cgto` now breaks on
+`___tblite_integral_overlap_MOD_overlap_cgto` during the first public H0 pass.
+The initial implementation treated `x7` as a Fortran descriptor; the runtime
+values proved that assumption wrong because the apparent descriptor base word was
+the first overlap double. The corrected ABI is the same raw-buffer convention as
+the multipole probe: `r2`, `vec`, and `intcut` are pointer arguments in `x4`,
+`x5`, and `x6`, and the overlap output is a raw buffer pointer in `x7`.
+
+The corrected water run captures 16 calls. Calls 1-5 return to `0x1001a4238`,
+which is the H0 worker site immediately before the first `diat_trafo` calls.
+For the first O-H direction:
+
+```text
+call 1 post overlap: [0.509584906987, 0.264149242789, 0.397363675783, ...]
+call 2 post overlap: [stale s/s, 0.235888760679, 0.354851007823, ...]
+first diat_trafo input: [0.509584906987, 0, 0.235888760679, 0.354851007823]
+```
+
+For the sign-counterpart O-H direction, the z-like p/s component changes sign in
+the same way as the first two `diat_trafo` records. For H-H, call 5 writes the
+H0 s/s pre-transform source `0.22394101782707865`, which the third
+`diat_trafo` call turns into the writeback source `0.6938730506311249` through
+`ksig(H,H) = 3.098463414`.
+
+This is the current best localization of the H0 mismatch. The first matrix
+writeback source blocks are fed by `overlap_cgto -> in-place buffer reuse/copy
+-> diat_trafo -> scaled writeback`, not directly by the earlier
+`multipole_cgto` records and not by the ordinary Molden/SCF overlap export. The
+next source-code recovery target is therefore the generic H0 worker span around
+the overlap-buffer copy/reindex/reuse at return site `0x1001a4238` and the
+subsequent `diat_trafo` call at `0x1001a4458`.
 
 June 11, 2026 H0 writeback probe update:
 `scripts/gxtb_h0_lldb_dump.py --probe h0-writeback` now breaks on the local
@@ -728,8 +761,8 @@ H-H `0.6938730506311249`.
 
 That negative result is useful: the current H0 gap is not an ordinary qeff
 parameter tweak. The next decompile/port target is the closed generic H0 block
-construction and reindexing between `multipole_cgto` output and `diat_trafo`
-input, then the remaining shell-pair scalar/branch state.
+construction and reindexing/reuse around `overlap_cgto` output and
+`diat_trafo` input, then the remaining shell-pair scalar/branch state.
 
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:
@@ -994,10 +1027,10 @@ compatible.
   diagnostic shows O(s)-H(s) is nearly matched, O(p)-H(s) is too strong, and
   H-H is too weak. The remaining target is no longer ordinary overlap, scalar
   radius lookup, polynomial slot storage, the `diat_trafo` kernel, or the final
-  symmetric writeback loop. The `multipole_cgto` and writeback probes show that
-  raw integral output is assembled into an H0-specific source block before the
-  final multiply/add. The exact remaining target is the H0-adapted q-vSZP
-  source block, then any residual binary shell-pair scalar state and
+  symmetric writeback loop. The `h0-overlap-cgto`, `diat_trafo`, and writeback
+  probes show that overlap output is assembled into an H0-specific source block
+  before the final multiply/add. The exact remaining target is the H0-adapted
+  q-vSZP source block, then any residual binary shell-pair scalar state and
   same-center/offsite branch semantics.
 
 - Can `export_gxtb_param` be called safely from a harness to dump parameters?
@@ -1014,9 +1047,10 @@ compatible.
 ## Immediate Next Steps
 
 1. Validate the implemented H0-adapted q-vSZP lowering/source-block path against
-   the binary `diat_trafo` and `h0-writeback` source values, not only against
-   ordinary Molden/SCF overlap. If the H-H/O-H source block still differs, use
-   the generic H0 source-block decompile before changing production formulas.
+   the binary `h0-overlap-cgto`, `diat_trafo`, and `h0-writeback` source values,
+   not only against ordinary Molden/SCF overlap. If the H-H/O-H source block
+   still differs, use the generic H0 source-block decompile before changing
+   production formulas.
 2. Extend the H0 fixture extraction only where it still informs the source block
    and branch rules: shell energies after CN/basis adaptation, polynomial
    factors, branch selectors/scalars, deeper `multipole_cgto` block
