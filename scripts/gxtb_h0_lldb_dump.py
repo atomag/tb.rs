@@ -17,6 +17,7 @@ import argparse
 import json
 import math
 import shlex
+import struct
 import subprocess
 import tempfile
 import textwrap
@@ -50,6 +51,7 @@ HSCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_hscale"
 H0_ARM64_WRITEBACK_ADDRESS = 0x1001A4050
 H0_ARM64_REVERSE_WRITEBACK_ADDRESS = 0x1001A4088
 SHELL_AO_COUNT = {"s": 1, "p": 3, "d": 5, "f": 7, "g": 9, "h": 11}
+MAX_CGTO_PRIMITIVES = 12
 H0_ARM64_OBJECT_SLOTS = {
     "selfenergy": 0x000,
     "hscale": 0x1B8,
@@ -238,6 +240,52 @@ def parse_lldb_h0_writeback_dump(transcript: str) -> list[dict[str, Any]]:
         payload = line[len(prefix) :]
         records.append(json.loads(payload))
     return records
+
+
+def _signed_i32(value: int) -> int:
+    value &= 0xFFFFFFFF
+    return value - (1 << 32) if value & (1 << 31) else value
+
+
+def _word_to_f64(word: int) -> float:
+    return struct.unpack("<d", struct.pack("<Q", word & 0xFFFFFFFFFFFFFFFF))[0]
+
+
+def decode_fortran_cgto_type_words(words: list[int]) -> dict[str, Any] | None:
+    """Decode a raw gfortran ``cgto_type`` payload.
+
+    `ref/tblite/src/tblite/basis/type.f90` defines the scalar layout as two
+    default integers followed by `alpha(maxg)` and `coeff(maxg)` with
+    `maxg = 12`.  On the current ARM64 reference binary, the two integers are
+    packed into the first 64-bit word before the double arrays.
+    """
+    needed = 1 + 2 * MAX_CGTO_PRIMITIVES
+    if len(words) < needed:
+        return None
+    header = int(words[0])
+    ang = _signed_i32(header)
+    nprim = _signed_i32(header >> 32)
+    if ang < 0 or ang > 8 or nprim < 0 or nprim > MAX_CGTO_PRIMITIVES:
+        return None
+
+    alpha_all = [_word_to_f64(int(word)) for word in words[1 : 1 + MAX_CGTO_PRIMITIVES]]
+    coeff_all = [
+        _word_to_f64(int(word))
+        for word in words[1 + MAX_CGTO_PRIMITIVES : 1 + 2 * MAX_CGTO_PRIMITIVES]
+    ]
+    if not all(math.isfinite(value) for value in alpha_all[:nprim] + coeff_all[:nprim]):
+        return None
+    if any(value <= 0.0 for value in alpha_all[:nprim]):
+        return None
+
+    return {
+        "ang": ang,
+        "nprim": nprim,
+        "alpha": alpha_all[:nprim],
+        "coeff": coeff_all[:nprim],
+        "alpha_all": alpha_all,
+        "coeff_all": coeff_all,
+    }
 
 
 def _finite_small_matrix(matrix: list[list[float]]) -> bool:
@@ -660,6 +708,7 @@ def build_lldb_h0_diat_trafo_commands(
     script = f"""
 import json
 import lldb
+import math
 import struct
 
 diat_trafo_symbol = {DIAT_TRAFO_SYMBOL!r}
@@ -1022,6 +1071,7 @@ def build_lldb_h0_overlap_cgto_commands(
     script = f"""
 import json
 import lldb
+import math
 import struct
 
 overlap_cgto_symbol = {OVERLAP_CGTO_SYMBOL!r}
@@ -1063,6 +1113,63 @@ def gxtb_read_words(address, count):
         return []
     return [struct.unpack_from("<Q", data, idx * 8)[0] for idx in range(count)]
 
+def gxtb_signed_i32(value):
+    value = value & 0xffffffff
+    return value - (1 << 32) if value & (1 << 31) else value
+
+def gxtb_decode_cgto_words(words):
+    needed = 25
+    if len(words) < needed:
+        return None
+    header = words[0]
+    ang = gxtb_signed_i32(header)
+    nprim = gxtb_signed_i32(header >> 32)
+    if ang < 0 or ang > 8 or nprim < 0 or nprim > 12:
+        return None
+    alpha_all = [struct.unpack("<d", struct.pack("<Q", word & 0xffffffffffffffff))[0] for word in words[1:13]]
+    coeff_all = [struct.unpack("<d", struct.pack("<Q", word & 0xffffffffffffffff))[0] for word in words[13:25]]
+    for value in alpha_all[:nprim] + coeff_all[:nprim]:
+        if not math.isfinite(value):
+            return None
+    for value in alpha_all[:nprim]:
+        if value <= 0.0:
+            return None
+    return {{
+        "ang": ang,
+        "nprim": nprim,
+        "alpha": alpha_all[:nprim],
+        "coeff": coeff_all[:nprim],
+        "alpha_all": alpha_all,
+        "coeff_all": coeff_all,
+    }}
+
+def gxtb_read_cgto_argument(argument_address):
+    words = gxtb_read_words(argument_address, cgto_words)
+    pointer_candidates = []
+    seen = set()
+    target_word_count = max(cgto_words, 25)
+    for word_index, address in enumerate(words[:min(len(words), 8)]):
+        if address == 0 or address in seen:
+            continue
+        seen.add(address)
+        target_words = gxtb_read_words(address, target_word_count)
+        if not target_words:
+            continue
+        pointer_candidates.append({{
+            "word_index": word_index,
+            "address": address,
+            "address_hex": hex(address),
+            "words": target_words,
+            "words_hex": [hex(word) for word in target_words],
+            "decoded_cgto": gxtb_decode_cgto_words(target_words),
+        }})
+    return {{
+        "words": words,
+        "words_hex": [hex(word) for word in words],
+        "decoded_cgto": gxtb_decode_cgto_words(words),
+        "pointer_candidates": pointer_candidates,
+    }}
+
 def gxtb_overlap_entry():
     global gxtb_overlap_counter
     global gxtb_overlap_context
@@ -1079,16 +1186,22 @@ def gxtb_overlap_entry():
     intcut_address = frame.FindRegister("x6").GetValueAsUnsigned()
     overlap_buffer_address = frame.FindRegister("x7").GetValueAsUnsigned()
     lr = frame.FindRegister("lr").GetValueAsUnsigned()
+    cgtoj = gxtb_read_cgto_argument(cgtoj_address)
+    cgtoi = gxtb_read_cgto_argument(cgtoi_address)
     gxtb_overlap_context = {{
         "call_index": gxtb_overlap_counter,
         "cgtoj_address": cgtoj_address,
         "cgtoj_address_hex": hex(cgtoj_address),
         "cgtoi_address": cgtoi_address,
         "cgtoi_address_hex": hex(cgtoi_address),
-        "cgtoj_words": gxtb_read_words(cgtoj_address, cgto_words),
-        "cgtoj_words_hex": [hex(word) for word in gxtb_read_words(cgtoj_address, cgto_words)],
-        "cgtoi_words": gxtb_read_words(cgtoi_address, cgto_words),
-        "cgtoi_words_hex": [hex(word) for word in gxtb_read_words(cgtoi_address, cgto_words)],
+        "cgtoj_words": cgtoj["words"],
+        "cgtoj_words_hex": cgtoj["words_hex"],
+        "cgtoj_decoded_cgto": cgtoj["decoded_cgto"],
+        "cgtoj_pointer_candidates": cgtoj["pointer_candidates"],
+        "cgtoi_words": cgtoi["words"],
+        "cgtoi_words_hex": cgtoi["words_hex"],
+        "cgtoi_decoded_cgto": cgtoi["decoded_cgto"],
+        "cgtoi_pointer_candidates": cgtoi["pointer_candidates"],
         "r2_address": r2_address,
         "r2_address_hex": hex(r2_address),
         "r2": gxtb_read_double(r2_address),

@@ -39,10 +39,27 @@ The binary probes now rule out several suspects:
 The remaining mismatch is before writeback: the H0-adapted q-vSZP source block
 and shell-pair scalar state. The ignored diagnostic still cannot fit the water
 binary O-H/H-H source blocks by varying only O/H H0 q-vSZP effective charges.
-That means this is not a minor qeff tuning error. The next evidence needed is
-the exact binary CGTO payload passed to `overlap_cgto`, decoded as Fortran
-`cgto_type`/descriptor state and compared against our lowered H0 q-vSZP
-`BasisSet`.
+That means this is not a minor qeff tuning error.
+
+The newest `h0-overlap-cgto` dump decodes the actual Fortran `cgto_type`
+payloads passed to the immediate H0 `overlap_cgto` path returning to
+`0x1001a4238`. The direct argument words are stack descriptors; dereferenced
+pointer candidates decode to the real H s, O s, and O p CGTOs. Their exponents
+match `ref/qvSZP/q-vSZP_basis/basisq_gxtb` multiplied by the extracted
+`H0_QVSZP_EXP_SCALE` tables exactly for the water H0 path:
+
+- H s: ratio `1.0620846674` for all eight primitives.
+- O s: ratio `1.0279753385` for all six primitives.
+- O p: ratio `1.2723840699` for all six primitives.
+
+The contraction coefficients do not match the current Rust
+`base + qeff*qcoeff` plus shell-normalization model. A broad qeff scan gives
+best maximum coefficient errors of about `2.05e-1` for H s, `3.41e-1` for O s,
+and `3.77` for O p. Therefore the proven H0 source-block mismatch is now
+specifically a prepared-CGTO coefficient mismatch, not an exponent-scaling,
+shell-removal, `hscale`, radius, polynomial, `diat_trafo`, or writeback issue.
+The next evidence needed is the binary/open-source q-vSZP/basis construction
+step that prepares H0 CGTO coefficients before `overlap_cgto`.
 
 Implementation implication: do not expose a runnable `gxtb` calculator until H0
 source-block parity is resolved. The first one-electron matrix would otherwise
@@ -129,7 +146,7 @@ MFX/OFX.
 | Energy decomposition | SI Eq. 15 | Component foundation exists | No assembled g-xTB energy or public calculator |
 | EEQBC2025 | EEQBC paper/SI, `ref/multicharge` | Finite and 3D periodic solves implemented and parity-tested | Gradients and broader molecular fixture coverage still missing |
 | q-vSZP | SI Sec. 1.2 Eqs. 26-28, `ref/qvSZP` | Parsing, qeff, coefficient update, normalization, `BasisSet` lowering | Production q-vSZP CN/charge producer still incomplete |
-| H0-adapted q-vSZP | SI Sec. 1.2 adaptation paragraph, Sec. 1.7 | Separate H0 basis lowering, exponent/qeff scaling, shell removal | Binary H0 source-block parity fails |
+| H0-adapted q-vSZP | SI Sec. 1.2 adaptation paragraph, Sec. 1.7 | Separate H0 basis lowering, exponent/qeff scaling, shell removal | Binary exponents match; prepared CGTO coefficients do not |
 | CN channels | SI Sec. 1.4 | Named channels exist | Only EEQBC channel is internally produced |
 | Repulsion | SI Sec. 1.6 Eqs. 52-53 | Non-gradient binary linear path implemented | Eq. 53 quadratic term unresolved; isolated binary parity fixtures needed |
 | H0/EHT | SI Sec. 1.7 Eqs. 62-67 | Tables, object slots, diat transform, writeback shape implemented | Source block and full matrix parity open; gradient path stale |
@@ -154,7 +171,9 @@ Implemented with real backing:
 - Real EEQBC, q-vSZP/H0-adjacent, ACP, H0, and non-gradient repulsion tables.
 - q-vSZP parsing, qeff calculation, coefficient adaptation, normalization, and
   `BasisSet` lowering.
-- H0-adapted q-vSZP lowering as a separate basis path.
+- H0-adapted q-vSZP lowering as a separate basis path. The exponent/shell
+  prefix part is now binary-validated for water H0, while coefficient
+  preparation is the open mismatch.
 - Non-gradient g-xTB repulsion cache, energy, and EEQBC-charge potential.
 - g-xTB H0 table accessors, object shape, diatomic-frame transform, and
   writeback probes.
@@ -164,7 +183,7 @@ Implemented with real backing:
 Partially implemented:
 
 - H0/EHT: table/object/transform/writeback evidence is strong, but matrix parity
-  is blocked by source-block state.
+  is blocked by prepared-CGTO coefficient/source-block state.
 - Pre-SCF: the owned state has the right channels, but not all channels are
   produced internally.
 - Repulsion: non-gradient binary semantics are implemented, but Eq. 53 quadratic
@@ -204,9 +223,11 @@ Waiting:
 
 ## Recommended Sequence
 
-1. Decode binary `overlap_cgto` CGTO inputs for the water H0 fixture and compare
-   them directly against our H0 q-vSZP `BasisSet`. Fix only the proven
-   source-block discrepancy, then make the ignored H0 source-block diagnostic
+1. Recover the H0 q-vSZP CGTO coefficient-preparation step. The binary
+   `overlap_cgto` payload proves the exponent scaling and shell prefix are
+   correct, so the next target is q-vSZP/basis builder coefficient preparation
+   from `ref/qvSZP`, `ref/ptb`, x64 rizin output, or targeted decompile. Fix only
+   that proven discrepancy, then make the ignored H0 source-block diagnostic
    pass.
 2. Promote the H0 source-block diagnostic into a focused parity gate, then close
    the full water H0 matrix gate.

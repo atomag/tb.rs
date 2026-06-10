@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import struct
 import sys
 import tempfile
 import unittest
@@ -332,9 +333,33 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn("script gxtb_overlap_entry()", text)
         self.assertIn('commands.AppendString("script gxtb_overlap_return()")', text)
         self.assertIn('"overlap_buffer_address"', text)
+        self.assertIn("gxtb_read_cgto_argument", text)
+        self.assertIn("gxtb_decode_cgto_words", text)
+        self.assertIn('"cgtoj_pointer_candidates"', text)
         self.assertIn("GXTB_H0_OVERLAP_CGTO", text)
         self.assertIn("cgto_words = 10", text)
         self.assertIn("capture_limit = 4", text)
+
+    def test_decode_fortran_cgto_type_words_parses_packed_header_and_arrays(self) -> None:
+        module = load_module()
+
+        def f64_word(value: float) -> int:
+            return struct.unpack("<Q", struct.pack("<d", value))[0]
+
+        alpha = [0.7, 0.2, 0.05] + [0.0] * 9
+        coeff = [1.1, -0.4, 0.03] + [0.0] * 9
+        words = [(3 << 32) | 1]
+        words.extend(f64_word(value) for value in alpha)
+        words.extend(f64_word(value) for value in coeff)
+
+        decoded = module.decode_fortran_cgto_type_words(words)
+
+        self.assertEqual(decoded["ang"], 1)
+        self.assertEqual(decoded["nprim"], 3)
+        self.assertEqual(decoded["alpha"], alpha[:3])
+        self.assertEqual(decoded["coeff"], coeff[:3])
+        self.assertEqual(decoded["alpha_all"], alpha)
+        self.assertEqual(decoded["coeff_all"], coeff)
 
     def test_build_lldb_h0_writeback_commands_hooks_scaled_h0_cas_loop(self) -> None:
         module = load_module()

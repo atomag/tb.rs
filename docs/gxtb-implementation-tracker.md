@@ -35,6 +35,18 @@ The dedicated mismatch/progress/sequence audit is
   Therefore target orientation and the final multiply/add are no longer the
   leading suspects; the unresolved part is the H0-specific source block and the
   state used to form it.
+- **The H0 `overlap_cgto` payload now shows a prepared-CGTO coefficient
+  mismatch.** The LLDB decoder follows the Fortran descriptors to the actual
+  `cgto_type` payloads used by the immediate H0 path returning to
+  `0x1001a4238`. For water, the decoded H s, O s, and O p exponents match
+  `basisq_gxtb` times the extracted `H0_QVSZP_EXP_SCALE` values exactly:
+  H s `1.0620846674`, O s `1.0279753385`, and O p `1.2723840699`.
+  The coefficients do not match the current Rust
+  `base + qeff*qcoeff` plus shell-normalization path. Broad qeff scans give
+  best maximum coefficient errors of about `2.05e-1` for H s, `3.41e-1` for
+  O s, and `3.77` for O p. This makes coefficient preparation the next H0
+  recovery target; exponent scaling, shell prefix removal, `hscale`, radius,
+  polynomial slots, `diat_trafo`, and writeback are lower-probability suspects.
 - **The H0 diatomic transform itself is no longer suspect.** The ARM64
   `--probe h0-diat-trafo` dump captures the binary `diat_trafo` input/output
   block for water, and `ceh::diat_trafo` now matches the first O-H block
@@ -69,14 +81,16 @@ The dedicated mismatch/progress/sequence audit is
   linear `shpoly2`, and non-zero quadratic-distance `shpoly4`. Rust now follows
   the binary object contract and documents this as a closed implementation
   extension to the printed equation.
-- **H0-adapted q-vSZP lowering now exists, but source-block parity is still
-  open.** q-vSZP lowering implements SI Sec. 1.2 Eqs. 26-28 and the decompiled
+- **H0-adapted q-vSZP lowering now exists, but prepared-CGTO coefficient parity
+  is still open.** q-vSZP lowering implements SI Sec. 1.2 Eqs. 26-28 and the decompiled
   `get_coeffs` formula. The H0 path now applies the extracted
   `pa_h0_qvszp_k0/k2/k3_scal` and `ps_h0_qvszp_exp_scal` tables, keeps `k1`
   unchanged as specified by the SI, removes polarization shells through the
-  binary `NSHELL` prefix, and lowers a separate H0 q-vSZP `BasisSet`. The
-  writeback probe still shows why this path needs binary source-block parity:
-  for H-H, the binary H0 source is
+  binary `NSHELL` prefix, and lowers a separate H0 q-vSZP `BasisSet`. Runtime
+  CGTO decoding now validates the exponent part of this path for water H0 but
+  shows that binary coefficient preparation is different from our current
+  normalization/update model. The writeback probe still shows why this path
+  needs binary source-block parity: for H-H, the binary H0 source is
   `0.22394101782707865 * ksig(H,H) = 0.6938730506311249`, while the exported
   ordinary overlap is only `0.1946340697246`.
 - **The generic H0 gradient path is not g-xTB-aligned yet.** The non-gradient
@@ -109,8 +123,9 @@ The dedicated mismatch/progress/sequence audit is
   normalization, and `BasisSet` lowering are implemented. The paper-specific
   H0 q-vSZP variant now has a production lowering path: exponent scaling, H0
   effective-charge scaling, and light-element polarization-shell removal are
-  table-driven. The remaining audit is numeric source-block parity against the
-  binary `diat_trafo`/writeback fixtures.
+  table-driven. The exponent/shell-prefix part is binary-validated for the
+  water H0 path; the remaining audit is coefficient preparation and numeric
+  source-block parity against the binary `diat_trafo`/writeback fixtures.
 - **SI Sec. 1.4 CN channels:** the Rust state separates the different CN roles,
   which is the correct shape. The actual CN producers are still missing for
   q-vSZP, H0/TB/repulsion/MFX, and D4S-rev; tests currently inject those values
@@ -145,7 +160,9 @@ The dedicated mismatch/progress/sequence audit is
   parity tests against open-source multicharge fixtures.
 - q-vSZP parsing, g-xTB effective-charge descriptors, coefficient adaptation,
   normalization, normal `BasisSet` lowering, H0-adapted q-vSZP parameter/exponent
-  scaling, polarization-shell removal, and separate H0 `BasisSet` lowering.
+  scaling, polarization-shell removal, and separate H0 `BasisSet` lowering. The
+  H0 exponent/shell-prefix path is checked against decoded binary CGTO payloads;
+  H0 coefficient preparation remains open.
 - Non-gradient g-xTB repulsion cache, energy, and EEQBC-charge potential from
   decompiled binary semantics.
 - g-xTB H0 defaults for shell self-energies, CN shifts, reference occupations,
@@ -157,17 +174,18 @@ The dedicated mismatch/progress/sequence audit is
   `diat_trafo` probe confirms the transform kernel on the first O-H H0 block.
   Runtime probes now capture the `overlap_cgto` buffers feeding the first H0
   `diat_trafo` calls, the earlier `multipole_cgto` buffers for the adjacent
-  integral path, and the exact post-transform source values, scale factors, and
-  symmetric AO targets at writeback. These probes define the parity target for
-  the H0-adapted q-vSZP source block.
+  integral path, the decoded H0-path CGTO payloads, and the exact
+  post-transform source values, scale factors, and symmetric AO targets at
+  writeback. These probes define the parity target for the H0-adapted q-vSZP
+  source block and show that the immediate blocker is coefficient preparation.
 - ACP table parsing/defaults and local one-electron operator.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
 
 ### Waiting Components
 
-- H0-adapted q-vSZP source-block parity, shell-pair scalar parity, and full
-  matrix parity.
+- H0-adapted q-vSZP coefficient/source-block parity, shell-pair scalar parity,
+  and full matrix parity.
 - Production CN providers for q-vSZP, H0/TB/repulsion/MFX, and D4S-rev SI
   Sec. 1.4 channels.
 - Calculator-level `HEHT + HACP` one-electron assembly.
@@ -191,9 +209,11 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 
 ### Recommended Sequence
 
-1. Validate the new H0-adapted q-vSZP lowering against the binary H-H/O-H source
-   blocks captured by `h0-overlap-cgto`, `diat_trafo`, and `h0-writeback`, then
-   adjust only with decompiled evidence if the source block still differs.
+1. Recover H0 q-vSZP coefficient preparation from `ref/qvSZP`/`ref/ptb` and
+   targeted x64 rizin/decompile output. The binary H0 `overlap_cgto` payload
+   already validates exponent scaling and shell-prefix selection, so the next
+   fix should target the coefficient path only, then recheck the H-H/O-H source
+   blocks captured by `h0-overlap-cgto`, `diat_trafo`, and `h0-writeback`.
 2. Finish any remaining H0 scalar parity after the source block is correct:
    post-adaptation shell energies, polynomial factors, same-center/offsite
    branch rules, and generic writeback. Do not spend more time on

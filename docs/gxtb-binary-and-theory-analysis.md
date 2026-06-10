@@ -105,6 +105,31 @@ and reduced pair-alpha formulas, matching the current
 `get_scaled_zeff_.V` report recognizes only the effective-charge scaling formula,
 matching `scaled_effective_charges`.
 
+The H0 LLDB helper now decodes Fortran `cgto_type` payloads from the ARM64
+runtime. The direct `overlap_cgto` arguments in the g-xTB binary are descriptor
+records, not always the raw CGTO object, so the helper follows pointer
+candidates and decodes the packed integer header plus `alpha(maxg=12)` and
+`coeff(maxg=12)` arrays. The fixture command is:
+
+```sh
+python3 scripts/gxtb_h0_lldb_dump.py \
+  --probe h0-overlap-cgto \
+  --cgto-words 32 \
+  --overlap-cgto-limit 8 \
+  --double-count 64 \
+  --out tmp/gxtb_h0_dump/lldb/water_h0_overlap_cgto_cgto_payload.json \
+  --timeout 240
+```
+
+For the immediate water H0 path returning to `0x1001a4238`, the decoded CGTOs
+show that H0 q-vSZP exponent scaling is correct in Rust: H s, O s, and O p
+exponents are exactly `basisq_gxtb` times the extracted
+`H0_QVSZP_EXP_SCALE` ratios `1.0620846674`, `1.0279753385`, and
+`1.2723840699`. The prepared contraction coefficients do not match the current
+Rust `base + qeff*qcoeff` plus shell-normalization model, even after broad qeff
+scans. That makes H0 q-vSZP coefficient preparation the next binary-recovery
+target.
+
 Useful commands:
 
 ```sh
