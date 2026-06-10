@@ -187,27 +187,34 @@ impl QvszpBasisTable {
         // polarization functions and by scaling exponents.  The extracted
         // `NSHELL`/`ps_h0_qvszp_exp_scal` tables define the production shell
         // prefix and per-shell exponent scale used by the closed binary.
-        Ok(element
+        //
+        // The decoded H0 `overlap_cgto` payload stores primitive-normalized
+        // base coefficients after exponent scaling.  It does not apply the
+        // shell self-overlap normalization used by the generic q-vSZP path, and
+        // the observed water source CGTOs do not contain `qeff * qcoeff`.
+        element
             .shells
             .iter()
             .take(expected_shells)
             .enumerate()
             .map(|(shell_idx, shell)| {
                 let exponent_scale = gxtb_xtb_param_data::H0_QVSZP_EXP_SCALE[z0][shell_idx];
-                QvszpAdaptedShell {
-                    angular: shell.angular,
-                    primitives: shell
-                        .primitives
-                        .iter()
-                        .map(|primitive| QvszpAdaptedPrimitive {
-                            exponent: primitive.exponent * exponent_scale,
-                            coefficient: primitive.coefficient
-                                + effective_charge * primitive.charge_coefficient,
-                        })
-                        .collect(),
+                let mut primitives = Vec::with_capacity(shell.primitives.len());
+                for primitive in &shell.primitives {
+                    let exponent = primitive.exponent * exponent_scale;
+                    let normalization =
+                        qvszp_primitive_gaussian_normalization(shell.angular, exponent)?;
+                    primitives.push(QvszpAdaptedPrimitive {
+                        exponent,
+                        coefficient: primitive.coefficient * normalization,
+                    });
                 }
+                Ok(QvszpAdaptedShell {
+                    angular: shell.angular,
+                    primitives,
+                })
             })
-            .collect())
+            .collect()
     }
 
     pub fn gxtb_h0_normalized_element_shells(
@@ -215,9 +222,7 @@ impl QvszpBasisTable {
         atomic_number: usize,
         effective_charge: Real,
     ) -> Result<Vec<QvszpAdaptedShell>> {
-        let mut shells = self.gxtb_h0_element_shells(atomic_number, effective_charge)?;
-        normalize_adapted_shells(&mut shells)?;
-        Ok(shells)
+        self.gxtb_h0_element_shells(atomic_number, effective_charge)
     }
 
     pub fn gxtb_basis_set(
@@ -489,6 +494,30 @@ pub fn qvszp_gxtb_contraction_coefficients(
             qvszp_gxtb_contraction_coefficient(base, qcoeff, effective_charge, normalization);
     }
     Ok(coefficients)
+}
+
+/// Primitive Cartesian Gaussian normalization used for q-vSZP CGTO payloads.
+///
+/// This is the `ref/tblite/src/tblite/basis/slater.f90` primitive factor,
+/// applied here to the H0-adapted q-vSZP primitives after the g-xTB exponent
+/// scaling table.  The closed g-xTB H0 `overlap_cgto` CGTO dumps match
+/// `base_coefficient * qvszp_primitive_gaussian_normalization(l, alpha_scaled)`.
+pub fn qvszp_primitive_gaussian_normalization(angular: usize, exponent: Real) -> Result<Real> {
+    const DFACT: [Real; 8] = [1.0, 1.0, 3.0, 15.0, 105.0, 945.0, 10395.0, 135135.0];
+    if angular >= DFACT.len() {
+        return Err(Error::InvalidInput(format!(
+            "q-vSZP primitive normalization does not cover angular momentum {angular}"
+        )));
+    }
+    if exponent <= 0.0 || !exponent.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "q-vSZP primitive normalization received invalid exponent {exponent}"
+        )));
+    }
+
+    Ok((2.0 * exponent / std::f64::consts::PI).powf(0.75)
+        * (4.0 * exponent).sqrt().powi(angular as i32)
+        / DFACT[angular].sqrt())
 }
 
 pub fn qvszp_shell_normalization_factor(
