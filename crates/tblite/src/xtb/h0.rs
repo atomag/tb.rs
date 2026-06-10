@@ -22,7 +22,7 @@ use crate::scf::potential::FinalizedScfPotential;
 use crate::xtb::gfn1::Gfn1Parameters;
 use crate::xtb::ipea1::Ipea1Parameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
-use crate::xtb::{gfn2_basis_data, gfn2_h0_data};
+use crate::xtb::{gfn2_basis_data, gfn2_h0_data, gxtb_xtb_param_data};
 use mctc::data::{atomic_radius, pauling_en};
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Element, Structure};
@@ -303,7 +303,7 @@ impl H0PreparedMetadata {
             return Ok(());
         }
 
-        prepare_atom_type_indices(structure, h0, &mut self.atom_type_indices)?;
+        prepare_atom_type_indices(structure, basis, h0, &mut self.atom_type_indices)?;
         prepare_shell_cgto_indices(basis, &mut self.shell_cgto_indices)?;
         prepare_shell_metadata(basis, h0, &self.atom_type_indices, &mut self.shell_meta)?;
         prepare_shell_pair_screening_cutoffs(
@@ -1791,6 +1791,7 @@ enum CoreMethod {
     Gfn2,
     Gfn1,
     Ipea1,
+    Gxtb,
 }
 
 struct H0ParameterTables<'a> {
@@ -1806,6 +1807,153 @@ struct H0ParameterTables<'a> {
     kpi: &'a [Vec<Real>],
     kdel: &'a [Vec<Real>],
     angular_shell_values: bool,
+}
+
+/// Caller-supplied H0 parameter tables for the g-xTB Hamiltonian shape.
+///
+/// This is intentionally table-only: real g-xTB defaults must come from the
+/// extracted parameter source, not from synthetic placeholders.
+#[derive(Debug, Clone, Copy)]
+pub struct GxtbH0ParameterTables<'a> {
+    pub selfenergy: &'a [Vec<Real>],
+    pub kcn: &'a [Vec<Real>],
+    pub kq1: &'a [Vec<Real>],
+    pub kq2: &'a [Vec<Real>],
+    pub hscale: &'a [Vec<Vec<Vec<Real>>>],
+    pub shpoly: &'a [Vec<Real>],
+    pub refocc: &'a [Vec<Real>],
+    pub ksig: &'a [Vec<Real>],
+    pub kpi: &'a [Vec<Real>],
+    pub kdel: &'a [Vec<Real>],
+    pub angular_shell_values: bool,
+}
+
+#[inline]
+fn gxtb_element_index(atomic_number: usize) -> Option<usize> {
+    if (1..=gxtb_xtb_param_data::MAX_ELEM).contains(&atomic_number) {
+        Some(atomic_number - 1)
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn gxtb_shell_index(atomic_number: usize, shell: usize) -> Option<(usize, usize)> {
+    let z0 = gxtb_element_index(atomic_number)?;
+    if shell < gxtb_xtb_param_data::NSHELL[z0] && shell < gxtb_xtb_param_data::MAX_SHELL {
+        Some((z0, shell))
+    } else {
+        None
+    }
+}
+
+/// Number of H0 shells in the compiled g-xTB parameter table for an element.
+pub fn gxtb_h0_shell_count(atomic_number: usize) -> Option<usize> {
+    gxtb_element_index(atomic_number).map(|z0| gxtb_xtb_param_data::NSHELL[z0])
+}
+
+/// g-xTB H0 shell self-energy table (`ps_h0_selfenergy`).
+///
+/// This is the shell level used by the extended-Hueckel-like H0 contribution in
+/// g-xTB SI Sec. 1.7 before its CN/charge shifts are applied.
+pub fn gxtb_h0_selfenergy(atomic_number: usize, shell: usize) -> Option<Real> {
+    let (z0, shell) = gxtb_shell_index(atomic_number, shell)?;
+    Some(gxtb_xtb_param_data::H0_SELFENERGY[z0][shell])
+}
+
+/// g-xTB H0 CN shift table (`ps_h0_selfenergy_cn`).
+pub fn gxtb_h0_cn_shift(atomic_number: usize, shell: usize) -> Option<Real> {
+    let (z0, shell) = gxtb_shell_index(atomic_number, shell)?;
+    Some(gxtb_xtb_param_data::H0_CN_SHIFT[z0][shell])
+}
+
+/// g-xTB shell-wise reference occupation (`ps_reference_occ`).
+pub fn gxtb_h0_reference_occ(atomic_number: usize, shell: usize) -> Option<Real> {
+    let (z0, shell) = gxtb_shell_index(atomic_number, shell)?;
+    Some(gxtb_xtb_param_data::H0_REFERENCE_OCC[z0][shell])
+}
+
+/// g-xTB q-vSZP shell exponent scaling (`ps_h0_qvszp_exp_scal`).
+pub fn gxtb_h0_qvszp_exp_scale(atomic_number: usize, shell: usize) -> Option<Real> {
+    let (z0, shell) = gxtb_shell_index(atomic_number, shell)?;
+    Some(gxtb_xtb_param_data::H0_QVSZP_EXP_SCALE[z0][shell])
+}
+
+/// g-xTB angular Wolfsberg scaling from `new_gxtb_h0spec`.
+///
+/// In the g-xTB SI Sec. 1.7.1, Eq. 64, the off-atom extended-Hueckel H0 entry
+/// contains an angular-momentum dependent global Wolfsberg parameter `k_W`.
+/// The x64 `new_gxtb_h0spec` constructor builds the 4x4 `s,p,d,f` matrix from
+/// `pg_h0_kshell`: all pairs are arithmetic means of the diagonal entries,
+/// except the d/f cross terms, which are multiplied by 1.5 after averaging.
+pub fn gxtb_h0_angular_hscale(angular_i: usize, angular_j: usize) -> Option<Real> {
+    if angular_i >= gxtb_xtb_param_data::MAX_SHELL || angular_j >= gxtb_xtb_param_data::MAX_SHELL {
+        return None;
+    }
+
+    let base = 0.5
+        * (gxtb_xtb_param_data::H0_KSHELL_GLOBAL[angular_i]
+            + gxtb_xtb_param_data::H0_KSHELL_GLOBAL[angular_j]);
+    if (angular_i == 2 && angular_j == 3) || (angular_i == 3 && angular_j == 2) {
+        Some(1.5 * base)
+    } else {
+        Some(base)
+    }
+}
+
+/// g-xTB H0 shell-polynomial coefficient from `get_shpoly2`.
+///
+/// The x64 accessor computes `2 * pa_h0_shpoly2[Z] * pg_h0_shpoly2[l]`, where
+/// `l` is the angular momentum of the q-vSZP shell. The returned value is the
+/// coefficient used by the existing H0 assembly in factors of the form
+/// `(1 + shpoly_l * r^2)`.
+pub fn gxtb_h0_shpoly2(atomic_number: usize, angular: usize) -> Option<Real> {
+    let z0 = gxtb_element_index(atomic_number)?;
+    if angular < gxtb_xtb_param_data::MAX_SHELL {
+        Some(
+            2.0 * gxtb_xtb_param_data::H0_SHPOLY2_ATOM[z0]
+                * gxtb_xtb_param_data::H0_SHPOLY2_GLOBAL[angular],
+        )
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn gxtb_diatomic_channel(bond_type: BondType) -> usize {
+    match bond_type {
+        BondType::Sigma => 0,
+        BondType::Pi => 1,
+        BondType::Delta => 2,
+    }
+}
+
+#[inline]
+fn harmonic_mean(lhs: Real, rhs: Real) -> Real {
+    if lhs == 0.0 || rhs == 0.0 {
+        0.0
+    } else {
+        2.0 / (1.0 / lhs + 1.0 / rhs)
+    }
+}
+
+/// g-xTB H0 diatomic shell-pair scale from `get_diat_scale`.
+///
+/// The decompiled x64 accessor uses harmonic means of the element-wise
+/// sigma/pi/delta entries in `ps_h0_diat_scale`, matching the SI H0 shell-pair
+/// averaging behavior rather than arithmetic or geometric averaging.
+pub fn gxtb_h0_diatomic_scale(
+    atomic_number_i: usize,
+    atomic_number_j: usize,
+    bond_type: BondType,
+) -> Option<Real> {
+    let zi = gxtb_element_index(atomic_number_i)?;
+    let zj = gxtb_element_index(atomic_number_j)?;
+    let channel = gxtb_diatomic_channel(bond_type);
+    Some(harmonic_mean(
+        gxtb_xtb_param_data::H0_DIAT_SCALE[zi][channel],
+        gxtb_xtb_param_data::H0_DIAT_SCALE[zj][channel],
+    ))
 }
 
 fn shell_cutoff_radius(atomic_number: usize) -> Real {
@@ -1850,6 +1998,53 @@ fn h0_shell_value_index(
     } else {
         Some(shell)
     }
+}
+
+fn gxtb_h0_basis_type_elements(structure: &Structure, basis: &BasisSet) -> Result<Vec<Element>> {
+    let ntyp = basis.nsh_id.len();
+    if ntyp == 0 {
+        return Err(Error::InvalidInput(
+            "g-xTB H0 needs a q-vSZP basis with at least one basis type".to_string(),
+        ));
+    }
+    if basis.atom_types.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB H0 basis atom-type map length {} does not match atom count {}",
+            basis.atom_types.len(),
+            structure.natoms
+        )));
+    }
+
+    let mut elements_by_type = vec![None; ntyp];
+    for (iat, &element) in structure.elements.iter().enumerate() {
+        let type_idx = basis.atom_types[iat];
+        if type_idx >= ntyp {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB H0 basis atom {iat} references invalid basis type {type_idx}"
+            )));
+        }
+        match elements_by_type[type_idx] {
+            Some(existing) if existing != element => {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB H0 basis type {type_idx} is assigned to both {existing:?} and {element:?}"
+                )));
+            }
+            Some(_) => {}
+            None => elements_by_type[type_idx] = Some(element),
+        }
+    }
+
+    elements_by_type
+        .into_iter()
+        .enumerate()
+        .map(|(type_idx, element)| {
+            element.ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB H0 basis type {type_idx} is not assigned to any atom"
+                ))
+            })
+        })
+        .collect()
 }
 
 #[inline]
@@ -2110,9 +2305,215 @@ impl CoreHamiltonian {
         )
     }
 
+    /// Create a new g-xTB H0 object from the real extracted g-xTB tables.
+    ///
+    /// This mirrors the closed `new_gxtb_h0spec`/H0 accessor split:
+    ///
+    /// - SI Sec. 1.7.1, Eq. 65 shell levels are copied by q-vSZP shell index
+    ///   from `ps_h0_selfenergy` and `ps_h0_selfenergy_cn`.
+    /// - SI Eq. 67 shell polynomials use shell angular momentum through
+    ///   decompiled `get_shpoly2`.
+    /// - SI Eq. 64 global Wolfsberg scaling uses the angular matrix recovered
+    ///   from decompiled `new_gxtb_h0spec`/`get_hscale`.
+    /// - Diatomic-frame sigma/pi/delta scales use decompiled `get_diat_scale`.
+    ///
+    /// g-xTB has no GFN-style H0 charge-shift accessor in the recovered x64
+    /// spec object; charge dependence enters the q-vSZP basis update instead.
+    pub fn new_gxtb(structure: &Structure, basis: &BasisSet) -> Result<Self> {
+        let element_map = gxtb_h0_basis_type_elements(structure, basis)?;
+        let ntyp = element_map.len();
+        let mshell = basis.max_shell_per_element();
+
+        let mut selfenergy = Array2::zeros((mshell, ntyp));
+        let mut kcn = Array2::zeros((mshell, ntyp));
+        let kcn_en = Array2::zeros((mshell, ntyp));
+        let kq1 = Array2::zeros((mshell, ntyp));
+        let kq2 = Array2::zeros((mshell, ntyp));
+        let mut hscale = Array4::zeros((mshell, mshell, ntyp, ntyp));
+        let mut shpoly = Array2::zeros((mshell, ntyp));
+        let mut rad = Array1::zeros(ntyp);
+        let mut refocc = Array2::zeros((mshell, ntyp));
+        let mut ksig = Array2::ones((ntyp, ntyp));
+        let mut kpi = Array2::ones((ntyp, ntyp));
+        let mut kdel = Array2::ones((ntyp, ntyp));
+
+        for (type_idx, &element) in element_map.iter().enumerate() {
+            let z = element.atomic_number() as usize;
+            let z0 = gxtb_element_index(z).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB H0 has no parameter table for atomic number {z}"
+                ))
+            })?;
+            let basis_shells = *basis.nsh_id.get(type_idx).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB H0 basis is missing shell count for element type {type_idx}"
+                ))
+            })?;
+            let expected_shells = gxtb_xtb_param_data::NSHELL[z0];
+            if basis_shells != expected_shells {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB H0 needs q-vSZP shell layout for atomic number {z}: expected {expected_shells} shells, got {basis_shells}"
+                )));
+            }
+
+            rad[[type_idx]] = shell_cutoff_radius(z);
+            for shell in 0..basis_shells {
+                let angular =
+                    h0_basis_shell_angular(basis, ntyp, type_idx, shell).ok_or_else(|| {
+                        Error::InvalidInput(format!(
+                            "g-xTB H0 could not read angular momentum for type {type_idx} shell {shell}"
+                        ))
+                    })?;
+                selfenergy[[shell, type_idx]] = gxtb_h0_selfenergy(z, shell).ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB H0 missing selfenergy for atomic number {z} shell {shell}"
+                    ))
+                })?;
+                kcn[[shell, type_idx]] = gxtb_h0_cn_shift(z, shell).ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB H0 missing CN shift for atomic number {z} shell {shell}"
+                    ))
+                })?;
+                shpoly[[shell, type_idx]] =
+                    gxtb_h0_shpoly2(z, angular).ok_or_else(|| {
+                        Error::InvalidInput(format!(
+                            "g-xTB H0 missing shell polynomial for atomic number {z} angular momentum {angular}"
+                        ))
+                    })?;
+                refocc[[shell, type_idx]] = gxtb_h0_reference_occ(z, shell).ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB H0 missing reference occupation for atomic number {z} shell {shell}"
+                    ))
+                })?;
+            }
+
+            for (other_type_idx, &other_element) in element_map.iter().enumerate() {
+                let other_z = other_element.atomic_number() as usize;
+                let other_z0 = gxtb_element_index(other_z).ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB H0 has no parameter table for atomic number {other_z}"
+                    ))
+                })?;
+                let other_basis_shells = *basis.nsh_id.get(other_type_idx).ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB H0 basis is missing shell count for element type {other_type_idx}"
+                    ))
+                })?;
+                let other_expected_shells = gxtb_xtb_param_data::NSHELL[other_z0];
+                if other_basis_shells != other_expected_shells {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB H0 needs q-vSZP shell layout for atomic number {other_z}: expected {other_expected_shells} shells, got {other_basis_shells}"
+                    )));
+                }
+
+                for shell_i in 0..basis_shells {
+                    let angular_i =
+                        h0_basis_shell_angular(basis, ntyp, type_idx, shell_i).ok_or_else(
+                            || {
+                                Error::InvalidInput(format!(
+                                    "g-xTB H0 could not read angular momentum for type {type_idx} shell {shell_i}"
+                                ))
+                            },
+                        )?;
+                    for shell_j in 0..other_basis_shells {
+                        let angular_j = h0_basis_shell_angular(
+                            basis,
+                            ntyp,
+                            other_type_idx,
+                            shell_j,
+                        )
+                        .ok_or_else(|| {
+                            Error::InvalidInput(format!(
+                                "g-xTB H0 could not read angular momentum for type {other_type_idx} shell {shell_j}"
+                            ))
+                        })?;
+                        hscale[[shell_i, shell_j, type_idx, other_type_idx]] =
+                            gxtb_h0_angular_hscale(angular_i, angular_j).ok_or_else(|| {
+                                Error::InvalidInput(format!(
+                                    "g-xTB H0 missing hscale for angular momenta {angular_i}/{angular_j}"
+                                ))
+                            })?;
+                    }
+                }
+
+                ksig[[type_idx, other_type_idx]] =
+                    gxtb_h0_diatomic_scale(z, other_z, BondType::Sigma).ok_or_else(|| {
+                        Error::InvalidInput(format!(
+                            "g-xTB H0 missing sigma scale for atomic numbers {z}/{other_z}"
+                        ))
+                    })?;
+                kpi[[type_idx, other_type_idx]] = gxtb_h0_diatomic_scale(z, other_z, BondType::Pi)
+                    .ok_or_else(|| {
+                        Error::InvalidInput(format!(
+                            "g-xTB H0 missing pi scale for atomic numbers {z}/{other_z}"
+                        ))
+                    })?;
+                kdel[[type_idx, other_type_idx]] =
+                    gxtb_h0_diatomic_scale(z, other_z, BondType::Delta).ok_or_else(|| {
+                        Error::InvalidInput(format!(
+                            "g-xTB H0 missing delta scale for atomic numbers {z}/{other_z}"
+                        ))
+                    })?;
+            }
+        }
+
+        Ok(Self {
+            method: CoreMethod::Gxtb,
+            ntyp,
+            mshell,
+            element_map,
+            selfenergy,
+            kcn,
+            kcn_en,
+            kq1,
+            kq2,
+            hscale,
+            shpoly,
+            rad,
+            refocc,
+            ksig,
+            kpi,
+            kdel,
+        })
+    }
+
+    /// Create a g-xTB-shaped Hamiltonian from caller-supplied parameter tables.
+    ///
+    /// This wires g-xTB into the existing H0 infrastructure without installing
+    /// provisional parameter values. Use it with real extracted g-xTB tables.
+    pub fn new_gxtb_from_tables(
+        structure: &Structure,
+        basis: &BasisSet,
+        tables: GxtbH0ParameterTables<'_>,
+    ) -> Result<Self> {
+        Self::from_parameter_tables(
+            structure,
+            basis,
+            H0ParameterTables {
+                method: CoreMethod::Gxtb,
+                selfenergy: tables.selfenergy,
+                kcn: tables.kcn,
+                kq1: tables.kq1,
+                kq2: tables.kq2,
+                hscale: tables.hscale,
+                shpoly: tables.shpoly,
+                refocc: tables.refocc,
+                ksig: tables.ksig,
+                kpi: tables.kpi,
+                kdel: tables.kdel,
+                angular_shell_values: tables.angular_shell_values,
+            },
+        )
+    }
+
     /// Returns true when this Hamiltonian was constructed from GFN2 parameters.
     pub fn is_gfn2(&self) -> bool {
         matches!(self.method, CoreMethod::Gfn2)
+    }
+
+    /// Returns true when this Hamiltonian was constructed with g-xTB H0 tables.
+    pub fn is_gxtb(&self) -> bool {
+        matches!(self.method, CoreMethod::Gxtb)
     }
 
     /// Build Hamiltonian matrix from overlap and parameters
@@ -2389,6 +2790,9 @@ impl CoreHamiltonian {
             Array2::zeros((nao, nao))
         };
 
+        let mut atom_type_indices = Vec::new();
+        prepare_atom_type_indices(structure, basis, self, &mut atom_type_indices)?;
+
         let cutoff = basis.realspace_cutoff(None);
         let cutoff2 = cutoff * cutoff;
         let translations = lattice_translations_for_cutoff(structure, cutoff)?;
@@ -2399,23 +2803,13 @@ impl CoreHamiltonian {
         // hij = 0.5 * (self_i + self_j)                      for onsite terms
         // H(mu,nu) += S(mu,nu) * hij
         for iat in 0..structure.natoms {
-            let element_i = structure.elements[iat];
-            let type_i = self
-                .element_map
-                .iter()
-                .position(|&e| e == element_i)
-                .unwrap_or(0);
+            let type_i = atom_type_indices[iat];
             let is = basis.ish_at[iat];
             let nsh_i = basis.nsh_at[iat];
             let pos_i = structure.positions[iat];
 
             for jat in 0..structure.natoms {
-                let element_j = structure.elements[jat];
-                let type_j = self
-                    .element_map
-                    .iter()
-                    .position(|&e| e == element_j)
-                    .unwrap_or(0);
+                let type_j = atom_type_indices[jat];
                 let js = basis.ish_at[jat];
                 let nsh_j = basis.nsh_at[jat];
                 let pos_j = structure.positions[jat];
@@ -3939,11 +4333,32 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
 
 fn prepare_atom_type_indices(
     structure: &Structure,
+    basis: &BasisSet,
     h0: &CoreHamiltonian,
     out: &mut Vec<usize>,
 ) -> Result<()> {
     out.clear();
     out.reserve(structure.natoms);
+    if matches!(h0.method, CoreMethod::Gxtb) {
+        if basis.atom_types.len() != structure.natoms {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB H0 basis atom-type map length {} does not match atom count {}",
+                basis.atom_types.len(),
+                structure.natoms
+            )));
+        }
+        for (iat, &type_idx) in basis.atom_types.iter().enumerate() {
+            if type_idx >= h0.ntyp {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB H0 basis atom {iat} references type {type_idx}, but Hamiltonian has {} types",
+                    h0.ntyp
+                )));
+            }
+            out.push(type_idx);
+        }
+        return Ok(());
+    }
+
     for iat in 0..structure.natoms {
         let elem = structure.elements[iat];
         let Some(type_idx) = h0.element_map.iter().position(|&e| e == elem) else {
@@ -4669,6 +5084,92 @@ mod tests {
             .iter()
             .zip(legacy.hscale.iter())
             .all(|(lhs, rhs)| (lhs - rhs).abs() < 1.0e-15));
+    }
+
+    #[test]
+    fn test_gxtb_h0_constructor_uses_explicit_tables_and_angular_shell_values() {
+        let structure =
+            Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+        let basis = BasisSet::from_atom_cgtos(
+            &structure,
+            vec![vec![
+                Cgto {
+                    angular: 1,
+                    nprim: 1,
+                    exponents: vec![1.2],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![2.4],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+            ]],
+        )
+        .unwrap();
+
+        let zmax = Element::Oxygen.atomic_number() as usize + 1;
+        let mut selfenergy = vec![vec![]; zmax];
+        let mut kcn = vec![vec![]; zmax];
+        let mut kq1 = vec![vec![]; zmax];
+        let mut kq2 = vec![vec![]; zmax];
+        let mut hscale = vec![vec![vec![vec![0.0; 2]; 2]; zmax]; zmax];
+        let mut shpoly = vec![vec![]; zmax];
+        let mut refocc = vec![vec![]; zmax];
+        let mut ksig = vec![vec![1.0; zmax]; zmax];
+        let mut kpi = vec![vec![1.0; zmax]; zmax];
+        let mut kdel = vec![vec![1.0; zmax]; zmax];
+        let oxygen = Element::Oxygen.atomic_number() as usize;
+
+        selfenergy[oxygen] = vec![-0.7, -0.3];
+        kcn[oxygen] = vec![10.0, 20.0];
+        kq1[oxygen] = vec![0.1, 0.2];
+        kq2[oxygen] = vec![0.01, 0.02];
+        shpoly[oxygen] = vec![30.0, 40.0];
+        refocc[oxygen] = vec![2.0, 4.0];
+        hscale[oxygen][oxygen] = vec![vec![1.0, 1.1], vec![1.2, 1.3]];
+        ksig[oxygen][oxygen] = 1.4;
+        kpi[oxygen][oxygen] = 1.5;
+        kdel[oxygen][oxygen] = 1.6;
+
+        let h0 = CoreHamiltonian::new_gxtb_from_tables(
+            &structure,
+            &basis,
+            GxtbH0ParameterTables {
+                selfenergy: &selfenergy,
+                kcn: &kcn,
+                kq1: &kq1,
+                kq2: &kq2,
+                hscale: &hscale,
+                shpoly: &shpoly,
+                refocc: &refocc,
+                ksig: &ksig,
+                kpi: &kpi,
+                kdel: &kdel,
+                angular_shell_values: true,
+            },
+        )
+        .unwrap();
+
+        assert!(h0.is_gxtb());
+        assert_eq!(h0.element_map, vec![Element::Oxygen]);
+        assert_eq!(h0.selfenergy[[0, 0]], -0.7);
+        assert_eq!(h0.selfenergy[[1, 0]], -0.3);
+        assert_eq!(h0.kcn[[0, 0]], 20.0);
+        assert_eq!(h0.kcn[[1, 0]], 10.0);
+        assert_eq!(h0.shpoly[[0, 0]], 40.0);
+        assert_eq!(h0.shpoly[[1, 0]], 30.0);
+        assert_eq!(h0.refocc[[0, 0]], 4.0);
+        assert_eq!(h0.refocc[[1, 0]], 2.0);
+        assert_eq!(h0.kq1[[0, 0]], 0.1);
+        assert_eq!(h0.kq2[[1, 0]], 0.02);
+        assert_eq!(h0.hscale[[0, 1, 0, 0]], 1.1);
+        assert_eq!(h0.ksig[[0, 0]], 1.4);
+        assert_eq!(h0.kpi[[0, 0]], 1.5);
+        assert_eq!(h0.kdel[[0, 0]], 1.6);
     }
 
     #[test]

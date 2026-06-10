@@ -1,0 +1,6 @@
+vendor/** -whitespace conflict-marker-size=10000
+*.pdf binary
+*.zip binary
+crates/tblite/tests/fixtures/gxtb/**/molden.input -whitespace
+crates/tblite/tests/fixtures/gxtb/**/stdout.txt -whitespace
+crates/tblite/tests/fixtures/gxtb/**/wbo -whitespace

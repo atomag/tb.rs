@@ -4,6 +4,7 @@
 
 pub mod cutoff;
 pub mod effective;
+pub mod gxtb;
 pub mod r#type;
 
 pub use cutoff::{schwartz_bound, screen_integral};
