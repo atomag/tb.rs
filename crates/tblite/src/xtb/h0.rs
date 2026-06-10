@@ -1767,8 +1767,21 @@ pub struct CoreHamiltonian {
     // Hamiltonian scaling
     /// Off-diagonal scaling [mshell, mshell, ntyp, ntyp]
     pub hscale: Array4<Real>,
-    /// Distance scaling polynomial [mshell, ntyp]
+    /// Square-root distance scaling polynomial slot [mshell, ntyp].
+    ///
+    /// This is the legacy GFN `get_shpoly` slot. The closed g-xTB spec maps this
+    /// slot to `tblite_xtb_spec_mp_get_shpoly_`, which zero-fills the array.
     pub shpoly: Array2<Real>,
+    /// Linear distance scaling polynomial slot [mshell, ntyp].
+    ///
+    /// The closed generic H0 object stores this after `shpoly`; g-xTB fills it
+    /// through `get_shpoly2`.
+    pub shpoly2: Array2<Real>,
+    /// Quadratic-distance scaling polynomial slot [mshell, ntyp].
+    ///
+    /// The closed generic H0 object stores this after `shpoly2`; g-xTB fills it
+    /// through `get_shpoly4`.
+    pub shpoly4: Array2<Real>,
 
     // Atomic radii
     /// Atomic radii for each element type [ntyp]
@@ -1822,6 +1835,8 @@ pub struct GxtbH0ParameterTables<'a> {
     pub kq2: &'a [Vec<Real>],
     pub hscale: &'a [Vec<Vec<Vec<Real>>>],
     pub shpoly: &'a [Vec<Real>],
+    pub shpoly2: &'a [Vec<Real>],
+    pub shpoly4: &'a [Vec<Real>],
     pub refocc: &'a [Vec<Real>],
     pub ksig: &'a [Vec<Real>],
     pub kpi: &'a [Vec<Real>],
@@ -2045,6 +2060,32 @@ fn h0_shell_value_index(
     }
 }
 
+fn fill_h0_shell_table_from_parameter_values(
+    basis: &BasisSet,
+    element_map: &[Element],
+    values: &[Vec<Real>],
+    angular_shell_values: bool,
+    target: &mut Array2<Real>,
+) {
+    let ntyp = element_map.len().max(1);
+    let mshell = target.nrows();
+    for (type_idx, &element) in element_map.iter().enumerate() {
+        let z = element.atomic_number() as usize;
+        if z >= values.len() {
+            continue;
+        }
+        for shell in 0..mshell {
+            if let Some(param_idx) =
+                h0_shell_value_index(basis, ntyp, type_idx, shell, angular_shell_values)
+            {
+                if param_idx < values[z].len() {
+                    target[[shell, type_idx]] = values[z][param_idx];
+                }
+            }
+        }
+    }
+}
+
 fn gxtb_h0_basis_type_elements(structure: &Structure, basis: &BasisSet) -> Result<Vec<Element>> {
     let ntyp = basis.nsh_id.len();
     if ntyp == 0 {
@@ -2154,6 +2195,8 @@ impl CoreHamiltonian {
         let mut kq2 = Array2::zeros((mshell, ntyp));
         let mut hscale = Array4::zeros((mshell, mshell, ntyp, ntyp));
         let mut shpoly = Array2::zeros((mshell, ntyp));
+        let shpoly2 = Array2::zeros((mshell, ntyp));
+        let shpoly4 = Array2::zeros((mshell, ntyp));
         let mut rad = Array1::zeros(ntyp);
         let mut refocc = Array2::zeros((mshell, ntyp));
         let mut ksig = Array2::ones((ntyp, ntyp));
@@ -2222,6 +2265,8 @@ impl CoreHamiltonian {
             kq2,
             hscale,
             shpoly,
+            shpoly2,
+            shpoly4,
             rad,
             refocc,
             ksig,
@@ -2247,6 +2292,8 @@ impl CoreHamiltonian {
         let kq2 = Array2::zeros((mshell, ntyp));
         let mut hscale = Array4::zeros((mshell, mshell, ntyp, ntyp));
         let mut shpoly = Array2::zeros((mshell, ntyp));
+        let shpoly2 = Array2::zeros((mshell, ntyp));
+        let shpoly4 = Array2::zeros((mshell, ntyp));
         let mut rad = Array1::zeros(ntyp);
         let mut refocc = Array2::zeros((mshell, ntyp));
         let ksig = Array2::ones((ntyp, ntyp));
@@ -2296,6 +2343,8 @@ impl CoreHamiltonian {
             kq2,
             hscale,
             shpoly,
+            shpoly2,
+            shpoly4,
             rad,
             refocc,
             ksig,
@@ -2375,7 +2424,9 @@ impl CoreHamiltonian {
         let kq1 = Array2::zeros((mshell, ntyp));
         let kq2 = Array2::zeros((mshell, ntyp));
         let mut hscale = Array4::zeros((mshell, mshell, ntyp, ntyp));
-        let mut shpoly = Array2::zeros((mshell, ntyp));
+        let shpoly = Array2::zeros((mshell, ntyp));
+        let mut shpoly2 = Array2::zeros((mshell, ntyp));
+        let mut shpoly4 = Array2::zeros((mshell, ntyp));
         let mut rad = Array1::zeros(ntyp);
         let mut refocc = Array2::zeros((mshell, ntyp));
         let mut ksig = Array2::ones((ntyp, ntyp));
@@ -2421,12 +2472,16 @@ impl CoreHamiltonian {
                         "g-xTB H0 missing CN shift for atomic number {z} shell {shell}"
                     ))
                 })?;
-                shpoly[[shell, type_idx]] =
-                    gxtb_h0_shpoly2(z, angular).ok_or_else(|| {
-                        Error::InvalidInput(format!(
-                            "g-xTB H0 missing shell polynomial for atomic number {z} angular momentum {angular}"
-                        ))
-                    })?;
+                shpoly2[[shell, type_idx]] = gxtb_h0_shpoly2(z, angular).ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB H0 missing shpoly2 for atomic number {z} angular momentum {angular}"
+                    ))
+                })?;
+                shpoly4[[shell, type_idx]] = gxtb_h0_shpoly4(z, angular).ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB H0 missing shpoly4 for atomic number {z} angular momentum {angular}"
+                    ))
+                })?;
                 refocc[[shell, type_idx]] = gxtb_h0_reference_occ(z, shell).ok_or_else(|| {
                     Error::InvalidInput(format!(
                         "g-xTB H0 missing reference occupation for atomic number {z} shell {shell}"
@@ -2516,6 +2571,8 @@ impl CoreHamiltonian {
             kq2,
             hscale,
             shpoly,
+            shpoly2,
+            shpoly4,
             rad,
             refocc,
             ksig,
@@ -2533,7 +2590,7 @@ impl CoreHamiltonian {
         basis: &BasisSet,
         tables: GxtbH0ParameterTables<'_>,
     ) -> Result<Self> {
-        Self::from_parameter_tables(
+        let mut h0 = Self::from_parameter_tables(
             structure,
             basis,
             H0ParameterTables {
@@ -2550,7 +2607,22 @@ impl CoreHamiltonian {
                 kdel: tables.kdel,
                 angular_shell_values: tables.angular_shell_values,
             },
-        )
+        )?;
+        fill_h0_shell_table_from_parameter_values(
+            basis,
+            &h0.element_map,
+            tables.shpoly2,
+            tables.angular_shell_values,
+            &mut h0.shpoly2,
+        );
+        fill_h0_shell_table_from_parameter_values(
+            basis,
+            &h0.element_map,
+            tables.shpoly4,
+            tables.angular_shell_values,
+            &mut h0.shpoly4,
+        );
+        Ok(h0)
     }
 
     /// Returns true when this Hamiltonian was constructed from GFN2 parameters.
@@ -2563,17 +2635,29 @@ impl CoreHamiltonian {
         matches!(self.method, CoreMethod::Gxtb)
     }
 
-    fn shell_polynomial_argument(&self, distance: Real, rad_sum: Real) -> Real {
-        let scaled_distance = distance / rad_sum.max(1.0e-12);
-        if self.is_gxtb() {
-            // g-xTB SI Sec. 1.7, Eq. 67 uses R_AB / R_AB^cov. The extracted
-            // `get_shpoly2` coefficient already contains the factor of two for
-            // the arithmetic average of the covalent radii.
-            scaled_distance.max(0.0)
-        } else {
-            // Existing GFN Hamiltonian shape: sqrt(R_AB / (rad_A + rad_B)).
-            scaled_distance.max(0.0).sqrt()
-        }
+    fn shell_polynomial_factors(distance: Real, rad_sum: Real) -> (Real, Real, Real) {
+        // SI Sec. 1.7.1 Eqs. 66-67 describe the first-order g-xTB term.
+        // The closed generic H0 worker also consumes the legacy square-root
+        // slot and the decompiled `get_shpoly4` slot with these three factors.
+        let scaled_distance = (distance / rad_sum.max(1.0e-12)).max(0.0);
+        (
+            scaled_distance.sqrt(),
+            scaled_distance,
+            distance * scaled_distance,
+        )
+    }
+
+    fn shell_polynomial_value(
+        &self,
+        element_type: usize,
+        shell: usize,
+        sqrt_arg: Real,
+        linear_arg: Real,
+        quadratic_arg: Real,
+    ) -> Real {
+        1.0 + self.get_shpoly(element_type, shell) * sqrt_arg
+            + self.get_shpoly2(element_type, shell) * linear_arg
+            + self.get_shpoly4(element_type, shell) * quadratic_arg
     }
 
     /// Build Hamiltonian matrix from overlap and parameters
@@ -2944,13 +3028,26 @@ impl CoreHamiltonian {
                                 // Fortran orientation for H(row=j,col=i):
                                 // hscale(jsh, ish, jzp, izp)
                                 let hscale = self.get_hscale(type_j, type_i, local_jsh, local_ish);
-                                let shpoly_i = self.get_shpoly(type_i, local_ish);
-                                let shpoly_j = self.get_shpoly(type_j, local_jsh);
                                 let rad_i = self.rad[type_i];
                                 let rad_j = self.rad[type_j];
                                 let rad_sum = (rad_i + rad_j).max(1.0e-12);
-                                let rr = self.shell_polynomial_argument(distance, rad_sum);
-                                let shpoly = (1.0 + shpoly_i * rr) * (1.0 + shpoly_j * rr);
+                                let (sqrt_arg, linear_arg, quadratic_arg) =
+                                    Self::shell_polynomial_factors(distance, rad_sum);
+                                let shpoly_i = self.shell_polynomial_value(
+                                    type_i,
+                                    local_ish,
+                                    sqrt_arg,
+                                    linear_arg,
+                                    quadratic_arg,
+                                );
+                                let shpoly_j = self.shell_polynomial_value(
+                                    type_j,
+                                    local_jsh,
+                                    sqrt_arg,
+                                    linear_arg,
+                                    quadratic_arg,
+                                );
+                                let shpoly = shpoly_i * shpoly_j;
                                 hij *= hscale * shpoly;
                             }
 
@@ -3083,8 +3180,8 @@ impl CoreHamiltonian {
                     continue;
                 }
                 let distance = r2.sqrt();
-                let rr =
-                    self.shell_polynomial_argument(distance, self.rad[type_j] + self.rad[type_i]);
+                let (sqrt_arg, linear_arg, quadratic_arg) =
+                    Self::shell_polynomial_factors(distance, self.rad[type_j] + self.rad[type_i]);
 
                 for local_ish in 0..nsh_i {
                     let ish = is + local_ish;
@@ -3102,7 +3199,13 @@ impl CoreHamiltonian {
                                 "missing CGTO for shell i: atom={iat} shell={local_ish} idx={idx_i}"
                             ))
                         })?;
-                    let shpoly_i = 1.0 + self.get_shpoly(type_i, local_ish) * rr;
+                    let shpoly_i = self.shell_polynomial_value(
+                        type_i,
+                        local_ish,
+                        sqrt_arg,
+                        linear_arg,
+                        quadratic_arg,
+                    );
                     let nao_i = basis.nao_sh[ish];
 
                     for local_jsh in 0..nsh_j {
@@ -3111,7 +3214,13 @@ impl CoreHamiltonian {
                             .map(|se| se[jsh])
                             .unwrap_or_else(|| self.get_selfenergy(type_j, local_jsh));
                         let hscale = self.get_hscale(type_j, type_i, local_jsh, local_ish);
-                        let shpoly_j = 1.0 + self.get_shpoly(type_j, local_jsh) * rr;
+                        let shpoly_j = self.shell_polynomial_value(
+                            type_j,
+                            local_jsh,
+                            sqrt_arg,
+                            linear_arg,
+                            quadratic_arg,
+                        );
                         let hij = 0.5 * (se_i + se_j) * hscale * shpoly_i * shpoly_j;
                         if hij == 0.0 {
                             continue;
@@ -3540,6 +3649,24 @@ impl CoreHamiltonian {
     pub fn get_shpoly(&self, element_type: usize, shell: usize) -> Real {
         if element_type < self.ntyp && shell < self.mshell {
             self.shpoly[[shell, element_type]]
+        } else {
+            0.0
+        }
+    }
+
+    /// Get second shell polynomial slot (linear distance scaling)
+    pub fn get_shpoly2(&self, element_type: usize, shell: usize) -> Real {
+        if element_type < self.ntyp && shell < self.mshell {
+            self.shpoly2[[shell, element_type]]
+        } else {
+            0.0
+        }
+    }
+
+    /// Get fourth shell polynomial slot (closed g-xTB quadratic-distance scaling)
+    pub fn get_shpoly4(&self, element_type: usize, shell: usize) -> Real {
+        if element_type < self.ntyp && shell < self.mshell {
+            self.shpoly4[[shell, element_type]]
         } else {
             0.0
         }
@@ -5241,6 +5368,8 @@ mod tests {
         assert_eq!(direct.kq1, legacy.kq1);
         assert_eq!(direct.kq2, legacy.kq2);
         assert_eq!(direct.shpoly, legacy.shpoly);
+        assert_eq!(direct.shpoly2, legacy.shpoly2);
+        assert_eq!(direct.shpoly4, legacy.shpoly4);
         assert_eq!(direct.refocc, legacy.refocc);
         assert_eq!(direct.ksig, legacy.ksig);
         assert_eq!(direct.kpi, legacy.kpi);
@@ -5284,6 +5413,8 @@ mod tests {
         let mut kq2 = vec![vec![]; zmax];
         let mut hscale = vec![vec![vec![vec![0.0; 2]; 2]; zmax]; zmax];
         let mut shpoly = vec![vec![]; zmax];
+        let mut shpoly2 = vec![vec![]; zmax];
+        let mut shpoly4 = vec![vec![]; zmax];
         let mut refocc = vec![vec![]; zmax];
         let mut ksig = vec![vec![1.0; zmax]; zmax];
         let mut kpi = vec![vec![1.0; zmax]; zmax];
@@ -5295,6 +5426,8 @@ mod tests {
         kq1[oxygen] = vec![0.1, 0.2];
         kq2[oxygen] = vec![0.01, 0.02];
         shpoly[oxygen] = vec![30.0, 40.0];
+        shpoly2[oxygen] = vec![50.0, 60.0];
+        shpoly4[oxygen] = vec![70.0, 80.0];
         refocc[oxygen] = vec![2.0, 4.0];
         hscale[oxygen][oxygen] = vec![vec![1.0, 1.1], vec![1.2, 1.3]];
         ksig[oxygen][oxygen] = 1.4;
@@ -5311,6 +5444,8 @@ mod tests {
                 kq2: &kq2,
                 hscale: &hscale,
                 shpoly: &shpoly,
+                shpoly2: &shpoly2,
+                shpoly4: &shpoly4,
                 refocc: &refocc,
                 ksig: &ksig,
                 kpi: &kpi,
@@ -5328,6 +5463,10 @@ mod tests {
         assert_eq!(h0.kcn[[1, 0]], 10.0);
         assert_eq!(h0.shpoly[[0, 0]], 40.0);
         assert_eq!(h0.shpoly[[1, 0]], 30.0);
+        assert_eq!(h0.shpoly2[[0, 0]], 60.0);
+        assert_eq!(h0.shpoly2[[1, 0]], 50.0);
+        assert_eq!(h0.shpoly4[[0, 0]], 80.0);
+        assert_eq!(h0.shpoly4[[1, 0]], 70.0);
         assert_eq!(h0.refocc[[0, 0]], 4.0);
         assert_eq!(h0.refocc[[1, 0]], 2.0);
         assert_eq!(h0.kq1[[0, 0]], 0.1);
@@ -5682,7 +5821,9 @@ mod tests {
         h0.method = CoreMethod::Gxtb;
         h0.selfenergy[[0, 0]] = -0.3;
         h0.hscale[[0, 0, 0, 0]] = 1.1;
-        h0.shpoly[[0, 0]] = 0.5;
+        h0.shpoly[[0, 0]] = 0.0;
+        h0.shpoly2[[0, 0]] = 0.5;
+        h0.shpoly4[[0, 0]] = 0.0;
         h0.ksig[[0, 0]] = 1.0;
         h0.rad = Array1::from_elem(h0.ntyp, 2.0);
 
@@ -5710,6 +5851,57 @@ mod tests {
             basis.intcut,
         )[[0, 0]];
         let shell_polynomial = 1.0 + 0.5 * distance / (2.0 + 2.0);
+        let expected_hij = -0.3 * 1.1 * shell_polynomial * shell_polynomial;
+        let expected = expected_hij * ordinary_overlap;
+
+        assert!((assembly.hamiltonian[[ao0, ao1]] - expected).abs() < 1.0e-12);
+        assert!((assembly.hamiltonian[[ao1, ao0]] - expected).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_gxtb_hamiltonian_uses_quadratic_shell_polynomial_slot() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.0, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let mut h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        h0.method = CoreMethod::Gxtb;
+        h0.selfenergy[[0, 0]] = -0.3;
+        h0.hscale[[0, 0, 0, 0]] = 1.1;
+        h0.shpoly[[0, 0]] = 0.0;
+        h0.shpoly2[[0, 0]] = 0.0;
+        h0.shpoly4[[0, 0]] = 0.25;
+        h0.ksig[[0, 0]] = 1.0;
+        h0.rad = Array1::from_elem(h0.ntyp, 2.0);
+
+        let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
+        let assembly = h0
+            .assemble_hamiltonian(None, integrals, &structure, &basis)
+            .unwrap();
+
+        let ao0 = basis
+            .ao2at
+            .iter()
+            .position(|&at| at == 0)
+            .expect("atom 0 AO not found");
+        let ao1 = basis
+            .ao2at
+            .iter()
+            .position(|&at| at == 1)
+            .expect("atom 1 AO not found");
+        let distance = (structure.positions[0] - structure.positions[1]).norm();
+        let ordinary_overlap = overlap_cgto(
+            basis.cgtos[0].first().unwrap(),
+            basis.cgtos[0].first().unwrap(),
+            distance * distance,
+            &[distance, 0.0, 0.0],
+            basis.intcut,
+        )[[0, 0]];
+        let rad_sum = 2.0 + 2.0;
+        let shell_polynomial = 1.0 + 0.25 * distance * distance / rad_sum;
         let expected_hij = -0.3 * 1.1 * shell_polynomial * shell_polynomial;
         let expected = expected_hij * ordinary_overlap;
 
