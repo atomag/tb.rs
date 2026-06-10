@@ -54,17 +54,20 @@ not a runnable g-xTB calculator. Compared with the g-xTB SI Eq. 15 decomposition
 
 - **Implemented with source/decompile backing:** EEQBC2025 finite/PBC charge
   solves, q-vSZP table parsing/effective charges/normalization/`BasisSet`
-  lowering, non-gradient charge-dependent repulsion energy and charge potential,
-  extracted H0/ACP/repulsion parameter tables, the ACP local operator, and the
-  x64 semantic g-xTB H0 object shape. ARM64 runtime probes currently confirm
-  the H0 object register plus self-energy, `hscale`, and radius descriptor
-  views; the remaining polynomial/CN/q-shift runtime views still need labels.
+  lowering, the separate H0-adapted q-vSZP lowering, non-gradient
+  charge-dependent repulsion energy and charge potential, extracted
+  H0/ACP/repulsion parameter tables, the ACP local operator, and the x64
+  semantic g-xTB H0 object shape. ARM64 runtime probes currently confirm the
+  H0 object register plus self-energy, CN-shift, `shpoly2`, `shpoly4`,
+  `hscale`, radius, sigma/pi/delta, `diat_trafo`, and final writeback views.
 - **Partially aligned:** H0 uses the SI Sec. 1.3 diatomic-frame scaled overlap,
   the SI Sec. 1.7 Wolfsberg form, and recovered binary H0 slots
   `shpoly = 0`, `shpoly2`, `shpoly4`, and `rad`. The ignored water full-H0 gate
   still fails at the shell-pair scalar level: O(s)-H(s) is nearly matched,
   O(p)-H(s) is too strong, and H-H is too weak. This is no longer an AO
-  orientation or ordinary-overlap issue.
+  orientation, ordinary-overlap, diatomic-transform, H0 table, or final
+  writeback issue; the active gap is the H0-specific source block and state
+  fed into the transform/writeback path.
 - **Known paper/binary tension:** SI Eq. 67 presents a first-order shell
   polynomial, but the closed generic H0 object carries separate square-root,
   linear, and quadratic-distance slots. The binary vtable sets the base
@@ -93,16 +96,20 @@ The missing pieces fall into five dependency layers:
 
 2. Descriptor and basis state
 
-   EEQBC2025 charges and q-vSZP basis construction exist, and the pre-SCF state
-   can hold distinct CN channels. The missing work is production CN providers
-   for all channels and the H0-adapted q-vSZP basis variant described in
-   SI Sec. 1.2.
+   EEQBC2025 charges, normal q-vSZP basis construction, and H0-adapted q-vSZP
+   basis construction exist, and the pre-SCF state can hold distinct CN
+   channels. The missing work is production CN providers for q-vSZP,
+   H0/internal TB/repulsion/MFX, and D4S-rev, plus binary source-block parity
+   for the H0-adapted basis path.
 
 3. One-electron assembly
 
    Core increment, g-xTB H0, and ACPs must feed the existing matrix/basis
-   assembly path where possible. H0 and ACP local pieces exist, but H0 full-matrix
-   parity and calculator-level `HEHT + HACP` assembly are not finished.
+   assembly path where possible. H0 and ACP local pieces exist, but H0
+   full-matrix parity and calculator-level `HEHT + HACP` assembly are not
+   finished. The generic H0 gradient path is not a valid g-xTB gradient path yet
+   because it still uses the legacy one-slot shell polynomial metadata rather
+   than the recovered `shpoly`/`shpoly2`/`shpoly4` H0 object shape.
 
 4. SCF charge-potential terms
 
@@ -135,13 +142,15 @@ Every missing component follows this path:
 1. Finish H0 matrix parity before broadening the calculator surface. The current
    implementation has real q-vSZP shell metadata, recovered scalar H0 tables,
    exact `get_rad`/`get_shpoly2`/`get_shpoly4` accessors, recovered
-   `new_gxtb_h0spec`/`get_hscale`, and CEH-style diatomic-frame scaled overlap.
-   The x64 generic H0 semantic slot layout is recovered and mirrored, and ARM64
-   runtime probes rule out self-energy, `hscale`, radius, and diatomic-scale
-   accessors as the current water mismatch. The remaining blocker is the binary
-   shell-pair scalar and any branch-specific writeback semantics: shell levels
-   after CN/basis adaptation, ARM64 polynomial/CN/q-shift object views,
-   polynomial factors, and same-center/offsite rules.
+   `new_gxtb_h0spec`/`get_hscale`, CEH-style diatomic-frame scaled overlap, and
+   a separate H0-adapted q-vSZP basis path. The x64 generic H0 semantic slot
+   layout is recovered and mirrored, and ARM64 runtime probes rule out
+   self-energy, CN-shift, `shpoly2`, `shpoly4`, `hscale`, radius,
+   sigma/pi/delta scales, `diat_trafo`, and final symmetric writeback as the
+   current water mismatch. The remaining blocker is the binary source-block and
+   shell-pair scalar state before writeback: post-adaptation shell levels,
+   H0-adapted q-vSZP integral/source construction, polynomial factors if any
+   are still missing, and same-center/offsite branch rules.
 2. Extend molecule-level H0 fixture extraction from the g-xTB binary. The
    current LLDB helper reproduces the water overlap/H0 wrapper matrices and
    identifies the ARM64 descriptors as `stack0 -> overlap` and
@@ -149,9 +158,10 @@ Every missing component follows this path:
    needed for shell descriptors, shell energies, and intermediate
    `S^sc`/scalar data.
 3. Turn the typed pre-SCF boundary into a real producer boundary for all g-xTB
-   CN channels and add the H0-adapted q-vSZP basis path. EEQBC finite/PBC
-   charges are implemented, but q-vSZP, H0/internal TB/repulsion/MFX, and
-   D4S-rev CN channels are still supplied by tests or explicit callers.
+   CN channels and make its normal/H0-adapted q-vSZP basis paths the only
+   production basis sources for g-xTB components. EEQBC finite/PBC charges are
+   implemented, but q-vSZP, H0/internal TB/repulsion/MFX, and D4S-rev CN
+   channels are still supplied by tests or explicit callers.
 4. Wire `HEHT + HACP` as the first one-electron g-xTB matrix once H0 parity is
    fixed. ACP tables and the local operator exist; the calculator/cache layer
    still needs to add them to the one-electron matrix and validate the combined

@@ -766,6 +766,13 @@ dipole, and quadrupole integral kernels. That is structurally sufficient for
 GFN-like charge-potential terms, but it has no hook for a dense density-matrix
 exchange build like g-xTB `Elr,MFX` or `EOFX`.
 
+The current generic H0 derivative implementation also needs a g-xTB guardrail:
+the non-gradient H0 assembly now carries the recovered `shpoly`/`shpoly2`/
+`shpoly4` object shape, but the derivative metadata still stores only the
+legacy `get_shpoly` slot and differentiates the old one-slot expression. Until
+the H0 source-block/scalar path and its derivative are recovered, that code
+should not be considered g-xTB gradient coverage.
+
 The CEH module already contains useful pieces for q-vSZP-like work:
 
 - `crates/tblite/src/ceh/basis.rs`

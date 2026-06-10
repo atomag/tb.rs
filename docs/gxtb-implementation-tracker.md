@@ -75,6 +75,12 @@ binary when the closed implementation extends or differs from the printed SI.
   for H-H, the binary H0 source is
   `0.22394101782707865 * ksig(H,H) = 0.6938730506311249`, while the exported
   ordinary overlap is only `0.1946340697246`.
+- **The generic H0 gradient path is not g-xTB-aligned yet.** The non-gradient
+  H0 matrix path now carries the recovered `shpoly`/`shpoly2`/`shpoly4`
+  contract. The generic derivative path still stores only `get_shpoly` in
+  `H0ShellMeta` and differentiates the legacy one-slot expression, so it must
+  not be treated as g-xTB gradient coverage until the H0 source-block/scalar
+  parity and derivative formulas are recovered.
 - **CN routing is structurally aligned but still caller-fed outside EEQBC.**
   `GxtbPreScfState` separates EEQBC, q-vSZP, internal H0/TB/repulsion/MFX, and
   D4S-rev CN channels as required by SI Sec. 1.4. Only EEQBC CN is currently
@@ -642,10 +648,16 @@ fixture gates against the checked binary export.
   effective-charge coefficient adaptation and tested against `ref/qvSZP` where
   the open source expression applies. The paper also says H0 uses an adapted
   q-vSZP path with first/second-row polarization removal plus H0-specific
-  exponent and effective-charge parameter scaling. That path is still missing
-  in production Rust; the water H0 gate currently uses the binary Molden basis
-  to avoid guessing it. The binary H0 source-block values now show that the
-  ordinary Molden/SCF basis export is not the right source for H0 integrals.
+  exponent and effective-charge parameter scaling. That path now exists in
+  production Rust and is separate from normal q-vSZP lowering, but it has not
+  yet been proven to reproduce the binary H0 source blocks. The binary
+  H0 source-block values show that the ordinary Molden/SCF basis export is not
+  the right source for H0 integrals.
+- **H0 gradients:** the existing generic derivative implementation remains
+  useful for GFN-style H0, but it is not paper- or binary-aligned for g-xTB
+  because it differentiates only the legacy single `shpoly` slot and has no
+  representation of the H0-adapted source block, `shpoly2`, or `shpoly4`
+  derivative terms.
 - **CN providers:** `GxtbPreScfState` has distinct EEQBC, q-vSZP, internal,
   and D4S-rev CN channels as required by SI Sec. 1.4, but only the EEQBC CN is
   produced internally through the multicharge-backed path. q-vSZP/internal/D4S
