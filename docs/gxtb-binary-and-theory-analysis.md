@@ -150,12 +150,30 @@ The probe captures the temporary coefficient arrays actually multiplied by the
 primitive loop. For the first water O(s)-H(s) call, the materialized arrays begin
 with O(s) `[-1.342634393091, 1.140219598446, 0.301416280111]` and H(s)
 `[0.036515103352, 0.063899161322, 0.114115149056]`. For the first O(p)-H(s)
-call, O(p) begins `[2.003039566869, 2.435552738066, 1.772937516429]`. These are
-not direct `coeff + qeff*qcoeff` arrays and are not reproduced by the current
-Rust overlap-based shell-normalization helper. The next binary-recovery target
-is therefore the descriptor callback/materialized coefficient state feeding raw
-`overlap_cgto`, followed by the exact source-block assembly around
-`0x1001a4238`.
+call, O(p) begins `[2.003039566869, 2.435552738066, 1.772937516429]`.
+
+The x64 `qvszp_get_coeffs` decompile closes the callback formula:
+
+```text
+out[i] = normalization * (base_coeff[i] + qeff * qcoeff[i])
+```
+
+Fitting the ARM64 materialized arrays against the decoded raw base/qcoeff
+columns reproduces them to roundoff. The first water calls give
+normalization/qeff pairs O(s) `1.182448778192427` / `-0.0370214699409933`,
+H(s) `0.5975241203560476` / `0.3062218254099106`, and O(p)
+`0.632543435121114` / `-0.03702146994098896`. Later calls include ordinary
+`basis_type` one-primitive shells with normalization `1.0` and a q-vSZP O(s)
+state with normalization `1.180634869547674` / qeff
+`-0.07690875892375672`.
+
+The mismatch is therefore no longer an unknown q-vSZP callback formula. It is
+the H0-specific qeff/normalization state supplied to the callback, plus the
+source-block assembly around `0x1001a4238`. The current Rust H0 lowering
+collapses q-vSZP into a single `Cgto` coefficient column too early, using
+caller-fed effective charges and primitive normalization. The binary keeps a
+two-column q-vSZP descriptor and computes the callback normalization from
+`overlap_cgto(self,self)` before materializing coefficients.
 
 Useful commands:
 
@@ -813,9 +831,10 @@ H-H `0.6938730506311249`.
 
 That negative result is useful: the current H0 gap is already visible in raw
 `overlap_cgto` output at the best qeff pair, before `diat_trafo`. The next
-target is the exact descriptor callback/materialized coefficient state used by
-the closed worker, including any shell-specific qeff preparation, descriptor
-selection, or striding convention.
+target is the binary state that feeds the now-recovered
+`normalization * (base + qeff*qcoeff)` callback: shell-specific qeff source,
+overlap-derived normalization, descriptor selection, and then the source-block
+assembly/reindexing convention.
 
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:

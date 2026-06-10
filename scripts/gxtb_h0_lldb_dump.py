@@ -1372,6 +1372,54 @@ def gxtb_decode_cgto_at(address):
         "decoded_cgto": gxtb_decode_cgto_words(words),
     }}
 
+def gxtb_resolve_symbol(address):
+    if address == 0:
+        return None
+    sbaddr = target.ResolveLoadAddress(address)
+    symbol = sbaddr.GetSymbol()
+    section = sbaddr.GetSection()
+    module = sbaddr.GetModule()
+    resolved = {{
+        "address": address,
+        "address_hex": hex(address),
+    }}
+    if symbol and symbol.IsValid():
+        start = symbol.GetStartAddress().GetLoadAddress(target)
+        resolved["symbol"] = symbol.GetName()
+        resolved["symbol_start"] = start
+        resolved["symbol_start_hex"] = hex(start)
+        resolved["symbol_offset"] = address - start
+    if section and section.IsValid():
+        resolved["section"] = section.GetName()
+    if module and module.IsValid():
+        file_spec = module.GetFileSpec()
+        resolved["module"] = str(file_spec) if file_spec else None
+    return resolved
+
+def gxtb_descriptor_record(address):
+    words = gxtb_read_words(address, 16)
+    type_descriptor = words[1] if len(words) > 1 else 0
+    callback = gxtb_read_u64(type_descriptor + 0x38) if type_descriptor else None
+    return {{
+        "address": address,
+        "address_hex": hex(address),
+        "words": words,
+        "words_hex": [hex(word) for word in words],
+        "raw_cgto_pointer": words[0] if words else None,
+        "raw_cgto_pointer_hex": hex(words[0]) if words else None,
+        "type_descriptor": type_descriptor,
+        "type_descriptor_hex": hex(type_descriptor),
+        "type_descriptor_words": gxtb_read_words(type_descriptor, 12)
+        if type_descriptor
+        else [],
+        "type_descriptor_words_hex": [hex(word) for word in gxtb_read_words(type_descriptor, 12)]
+        if type_descriptor
+        else [],
+        "callback_0x38": callback,
+        "callback_0x38_hex": hex(callback) if callback else None,
+        "callback_0x38_symbol": gxtb_resolve_symbol(callback) if callback else None,
+    }}
+
 def gxtb_overlap_materialized_hit():
     global gxtb_materialized_counter
     if gxtb_materialized_counter >= capture_limit:
@@ -1391,6 +1439,8 @@ def gxtb_overlap_materialized_hit():
     second = gxtb_decode_cgto_at(second_raw)
     first_nprim = (first.get("decoded_cgto") or {{}}).get("nprim", 0)
     second_nprim = (second.get("decoded_cgto") or {{}}).get("nprim", 0)
+    first_argument_descriptor = frame.FindRegister("x23").GetValueAsUnsigned()
+    second_argument_descriptor = frame.FindRegister("x26").GetValueAsUnsigned()
 
     record = {{
         "call_index": gxtb_materialized_counter,
@@ -1400,10 +1450,14 @@ def gxtb_overlap_materialized_hit():
         "frame_pointer_hex": hex(fp),
         "link_register": lr,
         "link_register_hex": hex(lr),
-        "first_argument_descriptor": frame.FindRegister("x23").GetValueAsUnsigned(),
-        "first_argument_descriptor_hex": hex(frame.FindRegister("x23").GetValueAsUnsigned()),
-        "second_argument_descriptor": frame.FindRegister("x26").GetValueAsUnsigned(),
-        "second_argument_descriptor_hex": hex(frame.FindRegister("x26").GetValueAsUnsigned()),
+        "first_argument_descriptor": first_argument_descriptor,
+        "first_argument_descriptor_hex": hex(first_argument_descriptor),
+        "second_argument_descriptor": second_argument_descriptor,
+        "second_argument_descriptor_hex": hex(second_argument_descriptor),
+        "first_descriptor_record": gxtb_descriptor_record(first_argument_descriptor),
+        "second_descriptor_record": gxtb_descriptor_record(second_argument_descriptor),
+        "stack_words_after_fp": gxtb_read_words(fp, 64),
+        "stack_words_after_fp_hex": [hex(word) for word in gxtb_read_words(fp, 64)],
         "first_raw_cgto": first,
         "second_raw_cgto": second,
         "first_temp_coeff_address": first_temp,

@@ -189,12 +189,13 @@ impl QvszpBasisTable {
         // prefix and per-shell exponent scale used by the closed binary.
         //
         // The decoded H0 `overlap_cgto` raw payload stores exponent-scaled,
-        // primitive-normalized coefficient columns.  A lower-level runtime
-        // probe shows the binary overlap kernel later materializes temporary
-        // coefficient arrays through compiler descriptor callbacks; those
-        // arrays are the remaining H0 source-block parity target.  Keep this
-        // lowering as the explicit raw-payload model until that callback
-        // materialization is recovered.
+        // primitive-normalized base and q-vSZP charge-coefficient columns.  The
+        // x64 `qvszp_get_coeffs` callback then materializes
+        // normalization * (base + qeff * qcoeff).  The remaining H0 parity gap
+        // is not that callback formula; it is the exact qeff/normalization
+        // state and source-block convention used before `diat_trafo`.  This
+        // lowering keeps the current single-column CGTO model explicit until
+        // the H0 source path can carry the binary two-column q-vSZP state.
         element
             .shells
             .iter()
