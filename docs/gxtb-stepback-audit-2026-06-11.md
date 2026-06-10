@@ -87,11 +87,27 @@ match `ref/qvSZP/q-vSZP_basis/basisq_gxtb` multiplied by the extracted
 
 The contraction coefficients also revealed a paper/binary distinction. The
 decoded H0 source CGTO payload stores a primitive-normalized base coefficient
-block and an adjacent primitive-normalized q-vSZP charge-coefficient block.
-Rust now implements the H0-specific preparation as
+block and an adjacent primitive-normalized q-vSZP charge-coefficient-looking
+block. Rust currently implements the H0-specific raw-payload preparation as
 `(base + qeff*qcoeff) * primitive_gaussian_normalization(l, alpha_scaled)`,
 without the generic q-vSZP shell self-normalization, and tests the neutral
 decoded H s, O s, and O p coefficient sentinels plus nonzero-qeff adaptation.
+
+A newer probe narrows this further. The ARM64 `overlap_cgto` function does not
+multiply the decoded raw `cgto_type` coefficient array directly. It first calls
+compiler descriptor callbacks and stores per-argument temporary coefficient
+arrays; the primitive loop multiplies those materialized arrays. The corrected
+`h0-overlap-materialized` probe stops just after those callbacks at
+`0x1000dc1d8` and captures the first eight water H0 overlap calls. For the first
+O(s)-H(s) source call, the binary overlap loop sees O(s) coefficients
+`[-1.342634393091, 1.140219598446, 0.301416280111, ...]` and H(s)
+coefficients `[0.036515103352, 0.063899161322, 0.114115149056, ...]`; for the
+first O(p)-H(s) call it sees O(p) coefficients
+`[2.003039566869, 2.435552738066, 1.772937516429, ...]`. These arrays are not
+`coeff + qeff*qcoeff`, and they are not reproduced by applying the current Rust
+overlap-based shell-normalization helper to the decoded raw coefficients.
+Therefore the immediate mismatch is the descriptor materialization/prepared-CGTO
+state used by `overlap_cgto`, not only scalar H0 qeff tuning.
 
 That does not close H0 source-block parity. The ignored source-block reducer
 still cannot reproduce the binary O-H/H-H source values exactly after the
@@ -102,9 +118,9 @@ versus binary `0.5095849069868829`, O(p)-H(s) magnitudes
 `0.258636439376071`/`0.389070682757268` versus binary
 `0.23588876067932163`/`0.35485100782268475`, and H-H `0.250816890516356`
 versus binary `0.22394101782707865`. Therefore the proven remaining H0
-mismatch is before `diat_trafo`: exact effective-charge/source-CGTO state,
-shell-specific qeff preparation, descriptor selection, or raw overlap
-convention.
+mismatch is before `diat_trafo`: exact descriptor callback/materialized
+coefficient state, shell-specific qeff preparation, descriptor selection, or raw
+overlap convention.
 
 Implementation implication: do not expose a runnable `gxtb` calculator until H0
 source-block parity is resolved. The first one-electron matrix would otherwise
@@ -282,19 +298,20 @@ Waiting:
    paper/binary disagreement.
 6. Add a dense Fock contribution interface before MFX/OFX. Trying to force MFX
    through atom/shell potentials would contradict SI Sec. 1.1.4.
-7. Do not spend more effort on H0 object slots or prepared CGTO payloads that
-   runtime probes have already confirmed unless new evidence appears. The next
-   H0 work is source-block assembly/integral-convention decoding, not another
-   `hscale`/`diat_trafo`/coefficient pass.
+7. Do not spend more effort on H0 object slots, `hscale`, or `diat_trafo` unless
+   new evidence appears. The next H0 work is the descriptor callback/materialized
+   coefficient layer feeding `overlap_cgto`, then source-block
+   assembly/integral-convention decoding.
 
 ## Recommended Sequence
 
-1. Recover the H0 source-block construction around the immediate
-   `overlap_cgto` output and `diat_trafo` input. The decoded CGTO payload now
-   matches Rust, so the next target is the closed block assembly, integral
-   convention, reindexing/reuse, and scalar branch state from targeted x64/ARM64
-   probes and decompile. Fix only the proven discrepancy, then make the ignored
-   H0 source-block diagnostic pass.
+1. Recover the H0 coefficient materialization and source-block construction
+   around the immediate `overlap_cgto` output and `diat_trafo` input. The raw
+   decoded CGTO payload is close but not the final coefficient state multiplied
+   by the binary overlap loop, so the next target is the descriptor callback
+   formula/striding/state, then the closed block assembly, reindexing/reuse, and
+   scalar branch state from targeted x64/ARM64 probes and decompile. Fix only
+   the proven discrepancy, then make the ignored H0 source-block diagnostic pass.
 2. Promote the H0 source-block diagnostic into a focused parity gate, then close
    the full water H0 matrix gate.
 3. Implement geometry-derived CN producers for q-vSZP, internal

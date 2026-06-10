@@ -130,8 +130,32 @@ exponents are exactly `basisq_gxtb` times the extracted
 adjacent block matches the primitive-normalized q-vSZP charge coefficients.
 Rust now prepares H0 coefficients as
 `(base + qeff*qcoeff) * primitive_gaussian_normalization(...)`, without generic
-q-vSZP shell self-normalization. The next binary-recovery target is the exact
-effective-charge/source-CGTO state feeding raw `overlap_cgto`.
+q-vSZP shell self-normalization.
+
+That raw-payload match is not yet the final overlap-loop coefficient state. The
+new materialized-coefficient probe uses the ARM64 internal breakpoint
+`0x1000dc1d8`, immediately after `overlap_cgto` has called the descriptor
+callbacks for both CGTO arguments:
+
+```sh
+python3 scripts/gxtb_h0_lldb_dump.py \
+  --probe h0-overlap-materialized \
+  --cgto-words 40 \
+  --overlap-materialized-limit 8 \
+  --out tmp/gxtb_h0_dump/lldb/water_h0_overlap_materialized_coeffs.json \
+  --timeout 240
+```
+
+The probe captures the temporary coefficient arrays actually multiplied by the
+primitive loop. For the first water O(s)-H(s) call, the materialized arrays begin
+with O(s) `[-1.342634393091, 1.140219598446, 0.301416280111]` and H(s)
+`[0.036515103352, 0.063899161322, 0.114115149056]`. For the first O(p)-H(s)
+call, O(p) begins `[2.003039566869, 2.435552738066, 1.772937516429]`. These are
+not direct `coeff + qeff*qcoeff` arrays and are not reproduced by the current
+Rust overlap-based shell-normalization helper. The next binary-recovery target
+is therefore the descriptor callback/materialized coefficient state feeding raw
+`overlap_cgto`, followed by the exact source-block assembly around
+`0x1001a4238`.
 
 Useful commands:
 
@@ -789,8 +813,9 @@ H-H `0.6938730506311249`.
 
 That negative result is useful: the current H0 gap is already visible in raw
 `overlap_cgto` output at the best qeff pair, before `diat_trafo`. The next
-target is the exact effective-charge/source-CGTO state used by the closed
-worker, including any shell-specific qeff preparation or descriptor selection.
+target is the exact descriptor callback/materialized coefficient state used by
+the closed worker, including any shell-specific qeff preparation, descriptor
+selection, or striding convention.
 
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:

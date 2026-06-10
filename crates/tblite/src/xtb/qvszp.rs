@@ -188,11 +188,13 @@ impl QvszpBasisTable {
         // `NSHELL`/`ps_h0_qvszp_exp_scal` tables define the production shell
         // prefix and per-shell exponent scale used by the closed binary.
         //
-        // The decoded H0 `overlap_cgto` payload stores primitive-normalized
-        // coefficients after exponent scaling.  Unlike the generic q-vSZP path
-        // this does not apply shell self-overlap normalization, but the
-        // q-vSZP linear effective-charge dependency remains part of the
-        // coefficient preparation.
+        // The decoded H0 `overlap_cgto` raw payload stores exponent-scaled,
+        // primitive-normalized coefficient columns.  A lower-level runtime
+        // probe shows the binary overlap kernel later materializes temporary
+        // coefficient arrays through compiler descriptor callbacks; those
+        // arrays are the remaining H0 source-block parity target.  Keep this
+        // lowering as the explicit raw-payload model until that callback
+        // materialization is recovered.
         element
             .shells
             .iter()

@@ -50,8 +50,22 @@ The dedicated mismatch/progress/sequence audit is
   generic q-vSZP shell self-normalization, and gates this with
   `h0_qvszp_coefficients_match_decoded_binary_primitive_normalization`.
   The ignored source-block reducer still fails, but the error is now much
-  smaller; the remaining target is the exact effective-charge/source-CGTO state
-  feeding raw `overlap_cgto`.
+  smaller; the remaining target is the exact descriptor-materialized
+  coefficient state feeding raw `overlap_cgto`.
+- **The actual H0 overlap loop uses materialized coefficient temporaries, not
+  the decoded raw coefficient array directly.** The corrected ARM64
+  `--probe h0-overlap-materialized` breakpoint at `0x1000dc1d8` stops after the
+  `overlap_cgto` descriptor callbacks and captures the coefficient arrays that
+  the primitive loop multiplies. For the first water O(s)-H(s) call, those
+  temporaries begin with O(s)
+  `[-1.342634393091, 1.140219598446, 0.301416280111]` and H(s)
+  `[0.036515103352, 0.063899161322, 0.114115149056]`; the first O(p)-H(s)
+  call begins with O(p)
+  `[2.003039566869, 2.435552738066, 1.772937516429]`. These are not explained
+  by `coeff + qeff*qcoeff` or by applying the current Rust shell-normalization
+  helper to the decoded raw coefficients. The H0 parity target is therefore the
+  descriptor callback/materialized coefficient state before `overlap_cgto`, then
+  source-block assembly.
 - **The H0 diatomic transform itself is no longer suspect.** The ARM64
   `--probe h0-diat-trafo` dump captures the binary `diat_trafo` input/output
   block for water, and `ceh::diat_trafo` now matches the first O-H block
@@ -132,9 +146,10 @@ The dedicated mismatch/progress/sequence audit is
   H0 q-vSZP variant now has a production lowering path: exponent scaling, H0
   effective-charge scaling, and light-element polarization-shell removal are
   table-driven. The exponent/shell-prefix part is binary-validated for the
-  water H0 path, and the prepared coefficients now match the decoded
-  primitive-normalized H0 CGTO payload. The remaining audit is numeric
-  source-block parity against the binary `diat_trafo`/writeback fixtures.
+  water H0 path, and the raw prepared coefficients match the decoded
+  primitive-normalized H0 CGTO payload. The remaining audit is the descriptor
+  callback materialization plus numeric source-block parity against the binary
+  `diat_trafo`/writeback fixtures.
 - **SI Sec. 1.4 CN channels:** the Rust state separates the different CN roles,
   which is the correct shape. The actual CN producers are still missing for
   q-vSZP, H0/TB/repulsion/MFX, and D4S-rev; tests currently inject those values
@@ -170,9 +185,9 @@ The dedicated mismatch/progress/sequence audit is
 - q-vSZP parsing, g-xTB effective-charge descriptors, coefficient adaptation,
   normalization, normal `BasisSet` lowering, H0-adapted q-vSZP parameter/exponent
   scaling, polarization-shell removal, and separate H0 `BasisSet` lowering. The
-  H0 exponent/shell-prefix path and primitive-normalized prepared coefficients
-  are checked against decoded binary CGTO payloads; H0 source-block assembly
-  remains open.
+  H0 exponent/shell-prefix path and primitive-normalized raw prepared
+  coefficients are checked against decoded binary CGTO payloads; descriptor
+  materialization and H0 source-block assembly remain open.
 - Non-gradient g-xTB repulsion cache, energy, and EEQBC-charge potential from
   decompiled binary semantics.
 - g-xTB H0 defaults for shell self-energies, CN shifts, reference occupations,
@@ -220,11 +235,13 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 
 ### Recommended Sequence
 
-1. Recover H0 source-block construction from targeted x64 rizin/decompile output
-   and ARM64 probes. The binary H0 `overlap_cgto` payload now validates exponent
-   scaling, shell-prefix selection, and prepared CGTO coefficients, so the next
-   fix should target the source block/integral convention around
-   `overlap_cgto`, `diat_trafo`, and `h0-writeback`.
+1. Recover H0 coefficient materialization and source-block construction from
+   targeted x64 rizin/decompile output and ARM64 probes. The binary H0 raw
+   `cgto_type` payload validates exponent scaling and shell-prefix selection,
+   but the actual overlap primitive loop uses descriptor-materialized
+   coefficient arrays. The next fix should target that materialization, then the
+   source block/integral convention around `overlap_cgto`, `diat_trafo`, and
+   `h0-writeback`.
 2. Finish any remaining H0 scalar parity after the source block is correct:
    post-adaptation shell energies, polynomial factors, same-center/offsite
    branch rules, and generic writeback. Do not spend more time on
@@ -705,8 +722,8 @@ fixture gates against the checked binary export.
   `[1.2211, 0, 0.6647, +/-0.9999]`, whereas the binary target is
   `[1.3096, 0, 0.6062, +/-0.9119]`; H-H is `0.7771` in Rust versus
   `0.6939` in the binary. The active H0 mismatch has moved to the exact
-  source-CGTO effective-charge state/raw `overlap_cgto` convention before
-  `diat_trafo`.
+  descriptor-materialized coefficient state/raw `overlap_cgto` convention
+  before `diat_trafo`.
 - The focused ignored parity gate
   `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` now freezes those
   shell-pair targets. Its current expected failure is:
