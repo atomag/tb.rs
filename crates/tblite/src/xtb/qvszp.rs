@@ -189,9 +189,10 @@ impl QvszpBasisTable {
         // prefix and per-shell exponent scale used by the closed binary.
         //
         // The decoded H0 `overlap_cgto` payload stores primitive-normalized
-        // base coefficients after exponent scaling.  It does not apply the
-        // shell self-overlap normalization used by the generic q-vSZP path, and
-        // the observed water source CGTOs do not contain `qeff * qcoeff`.
+        // coefficients after exponent scaling.  Unlike the generic q-vSZP path
+        // this does not apply shell self-overlap normalization, but the
+        // q-vSZP linear effective-charge dependency remains part of the
+        // coefficient preparation.
         element
             .shells
             .iter()
@@ -206,7 +207,9 @@ impl QvszpBasisTable {
                         qvszp_primitive_gaussian_normalization(shell.angular, exponent)?;
                     primitives.push(QvszpAdaptedPrimitive {
                         exponent,
-                        coefficient: primitive.coefficient * normalization,
+                        coefficient: (primitive.coefficient
+                            + effective_charge * primitive.charge_coefficient)
+                            * normalization,
                     });
                 }
                 Ok(QvszpAdaptedShell {
@@ -500,8 +503,9 @@ pub fn qvszp_gxtb_contraction_coefficients(
 ///
 /// This is the `ref/tblite/src/tblite/basis/slater.f90` primitive factor,
 /// applied here to the H0-adapted q-vSZP primitives after the g-xTB exponent
-/// scaling table.  The closed g-xTB H0 `overlap_cgto` CGTO dumps match
-/// `base_coefficient * qvszp_primitive_gaussian_normalization(l, alpha_scaled)`.
+/// scaling table.  The closed g-xTB H0 CGTO dumps store this primitive
+/// normalization next to the q-vSZP base and charge-coefficient columns; H0
+/// coefficient preparation applies it to `base + qeff*qcoeff`.
 pub fn qvszp_primitive_gaussian_normalization(angular: usize, exponent: Real) -> Result<Real> {
     const DFACT: [Real; 8] = [1.0, 1.0, 3.0, 15.0, 105.0, 945.0, 10395.0, 135135.0];
     if angular >= DFACT.len() {
