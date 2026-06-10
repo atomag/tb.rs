@@ -53,21 +53,25 @@ match `ref/qvSZP/q-vSZP_basis/basisq_gxtb` multiplied by the extracted
 - O p: ratio `1.2723840699` for all six primitives.
 
 The contraction coefficients also revealed a paper/binary distinction. The
-standalone q-vSZP rule and the decompiled generic `get_coeffs` path use a
-charge-adapted contraction coefficient, but the decoded H0 source CGTO payload
-matches `base_coefficient * primitive_gaussian_normalization(l, alpha_scaled)`.
-It does not include the generic q-vSZP shell self-normalization, and the
-observed water H0 source CGTOs do not include a `qeff*qcoeff` term. Rust now
-implements this H0-specific prepared-CGTO convention and tests it against the
-decoded H s, O s, and O p coefficients.
+decoded H0 source CGTO payload stores a primitive-normalized base coefficient
+block and an adjacent primitive-normalized q-vSZP charge-coefficient block.
+Rust now implements the H0-specific preparation as
+`(base + qeff*qcoeff) * primitive_gaussian_normalization(l, alpha_scaled)`,
+without the generic q-vSZP shell self-normalization, and tests the neutral
+decoded H s, O s, and O p coefficient sentinels plus nonzero-qeff adaptation.
 
 That does not close H0 source-block parity. The ignored source-block reducer
-still cannot reproduce the binary O-H/H-H source values after the coefficient
-fix; the current best scan is qeff-insensitive with max source-block error
-`2.4526514588993256`. Therefore the proven remaining H0 mismatch is now
-downstream of prepared-CGTO storage: the H0 source-block construction,
-integral convention, reindexing/reuse around `overlap_cgto`, or scalar state
-before `diat_trafo`/writeback.
+still cannot reproduce the binary O-H/H-H source values exactly after the
+coefficient fix, but the current best scan improves to `qeff_O = 3.01`,
+`qeff_H = 0.7175`, max source-block error `8.849581974933e-2`. A raw
+`overlap_cgto` diagnostic at that qeff pair gives O(s)-H(s) `0.475150082877439`
+versus binary `0.5095849069868829`, O(p)-H(s) magnitudes
+`0.258636439376071`/`0.389070682757268` versus binary
+`0.23588876067932163`/`0.35485100782268475`, and H-H `0.250816890516356`
+versus binary `0.22394101782707865`. Therefore the proven remaining H0
+mismatch is before `diat_trafo`: exact effective-charge/source-CGTO state,
+shell-specific qeff preparation, descriptor selection, or raw overlap
+convention.
 
 Implementation implication: do not expose a runnable `gxtb` calculator until H0
 source-block parity is resolved. The first one-electron matrix would otherwise

@@ -125,13 +125,13 @@ For the immediate water H0 path returning to `0x1001a4238`, the decoded CGTOs
 show that H0 q-vSZP exponent scaling is correct in Rust: H s, O s, and O p
 exponents are exactly `basisq_gxtb` times the extracted
 `H0_QVSZP_EXP_SCALE` ratios `1.0620846674`, `1.0279753385`, and
-`1.2723840699`. The prepared contraction coefficients match
-`base_coefficient * primitive_gaussian_normalization(l, alpha_scaled)`, without
-the generic q-vSZP shell self-normalization and without an observed
-`qeff*qcoeff` term in this source-CGTO path. Rust now implements and tests that
-H0 payload convention; the next binary-recovery target is the source-block
-assembly/integral convention around `overlap_cgto` output and `diat_trafo`
-input.
+`1.2723840699`. The first prepared coefficient block matches
+`base_coefficient * primitive_gaussian_normalization(l, alpha_scaled)`, and the
+adjacent block matches the primitive-normalized q-vSZP charge coefficients.
+Rust now prepares H0 coefficients as
+`(base + qeff*qcoeff) * primitive_gaussian_normalization(...)`, without generic
+q-vSZP shell self-normalization. The next binary-recovery target is the exact
+effective-charge/source-CGTO state feeding raw `overlap_cgto`.
 
 Useful commands:
 
@@ -779,20 +779,18 @@ June 11, 2026 H0-adapted q-vSZP source-block reducer update:
 `cargo test -p tblite xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary -- --ignored --nocapture`
 now scans water O/H effective charges through the production H0-adapted q-vSZP
 lowering and compares the resulting post-`diat_trafo` source blocks with the
-LLDB writeback targets. After aligning the prepared H0 CGTO coefficients to the
-decoded primitive-normalized payload, the best fit is still far from the
-binary and is qeff-insensitive: `qeff_O = -3.0`, `qeff_H = -3.0`, max
-source-block error `2.4526514588993256`, O-H first values
-`[2.0995168835899927, 0.0, 1.610010011355283, 2.421962256653276]`, and H-H
-`3.1465245095304506`. The binary targets are O-H
+LLDB writeback targets. After restoring the prepared H0 CGTO qeff dependency,
+the best fit is still not exact but improves substantially: `qeff_O = 3.01`,
+`qeff_H = 0.7175`, max source-block error `8.849581974933e-2`, O-H first
+values `[1.2211125561308787, 0.0, 0.664683044318372, 0.9998926929785706]`,
+and H-H `0.7771469588781711`. The binary targets are O-H
 `[1.3096083758802068, 0.0, 0.6062226186961875, +/-0.9119497961231474]` and
 H-H `0.6938730506311249`.
 
-That negative result is useful: the current H0 gap is not an ordinary qeff
-parameter tweak and no longer points at prepared CGTO storage. The next
-decompile/port target is the closed generic H0 block construction and
-reindexing/reuse around `overlap_cgto` output and `diat_trafo` input, then the
-remaining shell-pair scalar/branch state.
+That negative result is useful: the current H0 gap is already visible in raw
+`overlap_cgto` output at the best qeff pair, before `diat_trafo`. The next
+target is the exact effective-charge/source-CGTO state used by the closed
+worker, including any shell-specific qeff preparation or descriptor selection.
 
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:

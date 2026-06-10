@@ -5944,6 +5944,85 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    #[ignore = "diagnostic parity reducer for g-xTB H0 overlap_cgto output before diat_trafo"]
+    fn diagnose_gxtb_h0_overlap_cgto_raw_outputs_against_binary() {
+        let table = parse_qvszp_basis_table(
+            &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
+                .expect("basisq_gxtb should be readable"),
+        )
+        .expect("parse real q-vSZP gxtb basis table");
+        let structure = gxtb_h0_water_structure_bohr();
+        let basis = table
+            .gxtb_h0_basis_set(&structure, &[3.01, 0.7175, 0.7175])
+            .expect("build H0-adapted q-vSZP basis");
+        let oxygen_shells = basis.get_atom_shells(0);
+        let hydrogen_shells = basis.get_atom_shells(1);
+        let rvec_oh = [
+            structure.positions[1].x - structure.positions[0].x,
+            structure.positions[1].y - structure.positions[0].y,
+            structure.positions[1].z - structure.positions[0].z,
+        ];
+        let r2_oh = rvec_oh.iter().map(|value| value * value).sum::<Real>();
+        let os_hs = overlap_cgto(
+            &oxygen_shells[0].cgto,
+            &hydrogen_shells[0].cgto,
+            r2_oh,
+            &rvec_oh,
+            basis.intcut,
+        );
+        let op_hs = overlap_cgto(
+            &oxygen_shells[1].cgto,
+            &hydrogen_shells[0].cgto,
+            r2_oh,
+            &rvec_oh,
+            basis.intcut,
+        );
+        let rvec_hh = [
+            structure.positions[1].x - structure.positions[2].x,
+            structure.positions[1].y - structure.positions[2].y,
+            structure.positions[1].z - structure.positions[2].z,
+        ];
+        let r2_hh = rvec_hh.iter().map(|value| value * value).sum::<Real>();
+        let hs_hs = overlap_cgto(
+            &hydrogen_shells[0].cgto,
+            &basis.get_atom_shells(2)[0].cgto,
+            r2_hh,
+            &rvec_hh,
+            basis.intcut,
+        );
+
+        println!("Rust O(s)-H(s) overlap = {:.15}", os_hs[[0, 0]]);
+        println!(
+            "Rust O(p)-H(s) overlap = [{:.15}, {:.15}, {:.15}]",
+            op_hs[[0, 0]],
+            op_hs[[1, 0]],
+            op_hs[[2, 0]]
+        );
+        println!("Rust H(s)-H(s) overlap = {:.15}", hs_hs[[0, 0]]);
+
+        assert!(
+            (os_hs[[0, 0]] - 0.5095849069868829).abs() < 3.0e-12,
+            "O(s)-H(s) H0 overlap_cgto output mismatch"
+        );
+        assert!(
+            op_hs[[0, 0]].abs() < 3.0e-12,
+            "O(p_x)-H(s) H0 overlap_cgto output mismatch"
+        );
+        assert!(
+            (op_hs[[1, 0]] - 0.23588876067932163).abs() < 3.0e-12,
+            "O(p_y)-H(s) H0 overlap_cgto output mismatch"
+        );
+        assert!(
+            (op_hs[[2, 0]] - 0.35485100782268475).abs() < 3.0e-12,
+            "O(p_z)-H(s) H0 overlap_cgto output mismatch"
+        );
+        assert!(
+            (hs_hs[[0, 0]] - 0.22394101782707865).abs() < 3.0e-12,
+            "H(s)-H(s) H0 overlap_cgto output mismatch"
+        );
+    }
+
     fn first_four_source_values(block: &Array2<Real>) -> [Real; 4] {
         let mut values = [0.0; 4];
         for (idx, value) in block.iter().take(4).enumerate() {
@@ -6038,9 +6117,9 @@ mod tests {
         .expect("parse real q-vSZP gxtb basis table");
         let mut best: Option<GxtbH0SourceBlockFit> = None;
 
-        for io in -60..=60 {
+        for io in -160..=160 {
             let qeff_o = io as Real * 0.05;
-            for ih in -60..=60 {
+            for ih in -160..=160 {
                 let qeff_h = ih as Real * 0.05;
                 if let Some(candidate) = gxtb_h0_source_block_fit_error(&table, qeff_o, qeff_h) {
                     update_gxtb_h0_source_block_best(&mut best, candidate);

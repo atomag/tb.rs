@@ -142,7 +142,8 @@ fn h0_qvszp_shells_scale_exponents_and_remove_polarization_functions() {
     );
     assert_close(
         hydrogen[0].primitives[0].coefficient,
-        full_hydrogen.shells[0].primitives[0].coefficient
+        (full_hydrogen.shells[0].primitives[0].coefficient
+            + qeff * full_hydrogen.shells[0].primitives[0].charge_coefficient)
             * qvszp_primitive_gaussian_normalization(
                 full_hydrogen.shells[0].angular,
                 full_hydrogen.shells[0].primitives[0].exponent
@@ -191,7 +192,7 @@ fn h0_qvszp_coefficients_match_decoded_binary_primitive_normalization() {
         .gxtb_h0_element_shells(1, 0.73)
         .expect("H H0-adapted q-vSZP shells with nonzero qeff");
     let h0_o = table
-        .gxtb_h0_element_shells(8, -0.41)
+        .gxtb_h0_element_shells(8, 0.0)
         .expect("O H0-adapted q-vSZP shells");
 
     let h = table.element(1).expect("H q-vSZP basis");
@@ -240,12 +241,15 @@ fn h0_qvszp_coefficients_match_decoded_binary_primitive_normalization() {
         );
     }
 
-    for iprim in 0..h0_h_neutral[0].primitives.len() {
+    for (iprim, primitive) in h.shells[0].primitives.iter().enumerate() {
+        let exponent = primitive.exponent * gxtb_xtb_param_data::H0_QVSZP_EXP_SCALE[0][0];
+        let expected = (primitive.coefficient + 0.73 * primitive.charge_coefficient)
+            * qvszp_primitive_gaussian_normalization(h.shells[0].angular, exponent).unwrap();
         assert_close(
             h0_h_shifted[0].primitives[iprim].coefficient,
-            h0_h_neutral[0].primitives[iprim].coefficient,
+            expected,
             1.0e-14,
-            "decoded H0 H coefficients are qeff independent in the observed source CGTO payload",
+            "H0 H coefficients retain the q-vSZP linear qeff dependency before overlap_cgto",
         );
     }
 }
