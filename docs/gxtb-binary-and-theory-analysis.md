@@ -630,6 +630,23 @@ views differ by compiler/build. The remaining H0 work is therefore not another
 object-table label pass; it is to capture or reduce post-adaptation shell
 energies, branch scalars, `S^sc`, and generic writeback semantics.
 
+June 11, 2026 H0 `diat_trafo` probe update:
+`scripts/gxtb_h0_lldb_dump.py --probe h0-diat-trafo` now sets an address
+breakpoint on `___tblite_integral_diat_trafo_MOD_diat_trafo` after entering the
+public H0 routine and captures the in-place Fortran descriptor before and after
+return. The water run, forced to `OMP_NUM_THREADS=1`, captures 9 transform calls.
+The first H0 O-H block has `maxl=(1,1)`, sigma `2.5699512641058604`, vector
+`[1.433550017589, 0, 0.952958649028]`, pre first-column values
+`[0.509584906987, 0, 0.235888760679, 0.354851007823]`, and post first-column
+values `[1.309608375880, 0, 0.606222618696, 0.911949796123]`.
+
+A Rust unit test now feeds that captured block to `ceh::diat_trafo` and matches
+the binary post values. That rules out the transformation kernel itself. The
+remaining H0 mismatch is therefore upstream or downstream of the transform:
+the exact `multipole_cgto`/block-construction input to `diat_trafo`, the
+mapping of post-transform `S^sc` blocks back to AO writeback, or the direct
+generic H0 writeback branch.
+
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:
 
@@ -903,9 +920,10 @@ compatible.
 
 1. Extend the H0 fixture extraction to dump the binary shell-pair scalar state:
    shell energies after CN/basis adaptation, polynomial factors, branch
-   selectors/scalars, and any intermediate `S^sc` block. Runtime probes already
-   match Rust for `get_hscale`, `get_diat_scale`, CN shift, `shpoly2`,
-   `shpoly4`, and radii on the water fixture.
+   selectors/scalars, `multipole_cgto` block construction, and post-`diat_trafo`
+   `S^sc` AO writeback mapping. Runtime probes already match Rust for
+   `get_hscale`, `get_diat_scale`, CN shift, `shpoly2`, `shpoly4`, radii, and
+   the `diat_trafo` kernel itself on the water fixture.
 2. Normalize the remaining generic H0 `get_hamiltonian` Rizin workers into
    compact Rust-like slice reports focused on scalar writeback and branch rules.
 3. Use the focused ignored H0 shell-pair ratio gate as the reducer acceptance

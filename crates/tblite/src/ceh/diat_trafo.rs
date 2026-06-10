@@ -1239,4 +1239,31 @@ mod tests {
         // pz-s should be scaled by ksig
         assert!((overlap[[2, 0]] - 1.0).abs() < 1e-10);
     }
+
+    #[test]
+    fn test_diat_trafo_matches_gxtb_binary_water_oh_block() {
+        // Captured from the ARM64 g-xTB H0 path with
+        // `scripts/gxtb_h0_lldb_dump.py --probe h0-diat-trafo`.
+        // LLDB reads the Fortran matrix in column-major order; fill ndarray
+        // entries explicitly as row/column pairs.
+        let mut overlap = Array2::<Real>::zeros((4, 4));
+        overlap[[0, 0]] = 0.509584906987;
+        overlap[[2, 0]] = 0.235888760679;
+        overlap[[3, 0]] = 0.354851007823;
+
+        let vec = [1.433550017589, 0.0, 0.952958649028];
+        diat_trafo(
+            &mut overlap,
+            &vec,
+            2.5699512641058604,
+            0.0,
+            3.5,
+            2,
+            2,
+        );
+
+        assert!((overlap[[0, 0]] - 1.309608375880).abs() < 1.0e-10);
+        assert!((overlap[[2, 0]] - 0.606222618696).abs() < 1.0e-10);
+        assert!((overlap[[3, 0]] - 0.911949796123).abs() < 1.0e-10);
+    }
 }

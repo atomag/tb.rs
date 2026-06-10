@@ -26,6 +26,12 @@ binary when the closed implementation extends or differs from the printed SI.
   shell-ratio diagnostic proves the remaining problem is a shell-pair scalar:
   O(s)-H(s) is nearly matched, O(p)-H(s) is too strong in Rust, and H-H is too
   weak in Rust.
+- **The H0 diatomic transform itself is no longer suspect.** The ARM64
+  `--probe h0-diat-trafo` dump captures the binary `diat_trafo` input/output
+  block for water, and `ceh::diat_trafo` now matches the first O-H block
+  exactly in a Rust unit test. The mismatch must be before or after that
+  kernel: `multipole_cgto`/scaled-overlap block construction, shell/AO index
+  mapping, same-center/offsite branch choice, or generic H0 writeback.
 - **H0 object evidence is now table-aligned, but not scalar-aligned.** The x64
   Ghidra object layout gives the closed semantic slots, while the ARM64 parity
   binary uses different compiler descriptor views. Runtime LLDB confirms the
@@ -58,6 +64,40 @@ binary when the closed implementation extends or differs from the printed SI.
   `H_ACP` is not yet added to the g-xTB one-electron matrix and there is no
   molecule-level `HEHT + HACP` fixture gate.
 
+### Paper Alignment Audit
+
+- **SI Eq. 15 energy decomposition:** the Rust code has component pieces for
+  EEQBC, q-vSZP, repulsion, H0 table shape, and ACP. It does not yet assemble
+  the g-xTB energy expression because `HEHT + HACP`, shell TB terms, dense
+  exchange, D4S-rev, and gradients are not wired into one calculator.
+- **SI Sec. 1.2 q-vSZP:** normal q-vSZP effective charges, coefficient update,
+  normalization, and `BasisSet` lowering are implemented. The paper-specific
+  g-xTB/H0 q-vSZP variant remains incomplete: exponent scaling, H0 effective
+  charge scaling, and first/second-row polarization removal must become a
+  production basis path instead of relying on Molden-exported fixture bases.
+- **SI Sec. 1.4 CN channels:** the Rust state separates the different CN roles,
+  which is the correct shape. The actual CN producers are still missing for
+  q-vSZP, H0/TB/repulsion/MFX, and D4S-rev; tests currently inject those values
+  or use EEQBC-local state.
+- **SI Sec. 1.6 repulsion:** the implemented non-gradient path follows the
+  decompiled binary tables and formulas. The paper/binary mismatch is the
+  printed quadratic charge-dependent `Zeff` term versus the recovered linear
+  `Zeff * (1 - rep_q * q_EEQBC)` path. Keep the binary path, but mark the
+  quadratic term as a required x64 decompile audit before gradients or final
+  component claims.
+- **SI Sec. 1.7 H0:** table accessors, angular `hscale`, polynomial slots,
+  radii, and diatomic scaling are now binary-aligned. The remaining mismatch is
+  not the printed Wolfsberg form itself; it is the closed implementation's
+  shell-pair block construction/writeback around `S^sc`.
+- **SI Sec. 1.8 ACP:** the local auxiliary-overlap operator is implemented with
+  real tables and comments carrying the relevant equations. The alignment gap
+  is integration: add `H_ACP` to the one-electron matrix, then validate
+  `HEHT + HACP` against binary fixtures before moving into SCC terms.
+- **SI Sec. 1.9+ SCF terms:** the existing `InteractionType` atom/shell
+  potential interface can host Coulomb/TB-like potentials, but it cannot express
+  range-separated Mulliken Fock exchange. A dense density-matrix-dependent Fock
+  hook is required before implementing exchange faithfully.
+
 ### Implemented Foundation
 
 - Local paper/SI cache under `papers/`, plus Rizin/rev.ng/c2rust extraction
@@ -75,7 +115,8 @@ binary when the closed implementation extends or differs from the printed SI.
   `get_diat_scale`, `new_gxtb_h0spec`/`get_hscale`, and CEH-style
   diatomic-frame scaled overlap. ARM64 runtime probes independently confirm
   the self-energy, CN-shift, `shpoly2`, `shpoly4`, `hscale`, radius, and
-  sigma/pi/delta object views for the water fixture.
+  sigma/pi/delta object views for the water fixture, and a direct
+  `diat_trafo` probe confirms the transform kernel on the first O-H H0 block.
 - ACP table parsing/defaults and local one-electron operator.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
@@ -420,14 +461,25 @@ Fock contribution hook in the SCF loop.
   `shpoly4`, sigma, pi, and delta directly. All labeled water values match the
   extracted Rust H0 table paths, so the remaining full-matrix mismatch is not a
   stale object-table problem.
+- [x] Add an ARM64 `diat_trafo` runtime probe,
+  `scripts/gxtb_h0_lldb_dump.py --probe h0-diat-trafo`, and run it with
+  `OMP_NUM_THREADS=1` on water. The probe captures 9 transform calls from the
+  H0/gradient run; the first H0 O-H block has `maxl=(1,1)`, sigma
+  `2.5699512641058604`, pre values `[0.509584906987, 0, 0.235888760679,
+  0.354851007823]`, and post values `[1.309608375880, 0, 0.606222618696,
+  0.911949796123]` in the first Fortran column. A Rust unit test now applies
+  `ceh::diat_trafo` to that captured block and matches the binary post values,
+  ruling out the transformation kernel itself. The active H0 mismatch is now
+  upstream in the block values/indexing fed to `diat_trafo`, or downstream in
+  the generic H0 writeback/direct assembly path.
 - [ ] Complete g-xTB H0 matrix parity by reducing the closed generic H0 slices
   into exact shell-pair scalar state, writeback semantics, and same-center
   rules, then port them before enabling
   `gxtb_water_full_h0_matrix_matches_binary_export_fixture`.
 - [ ] Extend the LLDB/rizin H0 fixture extraction from baseline matrix dumps to
-  the missing scalar internals: post-adaptation shell energies, polynomial
-  factors, `S^sc`, shell-pair scalar factors, same-center branch data, and the
-  generic H0 writeback branch.
+  the missing scalar internals: `multipole_cgto`/block-construction input to
+  `diat_trafo`, post-transform `S^sc` mapping to AO writeback, shell-pair
+  scalar factors, same-center branch data, and the generic H0 writeback branch.
 
 ## Later Slices
 
@@ -466,6 +518,13 @@ fixture gates against the checked binary export.
   (`x5+0x298`), `shpoly4` (`x5+0x2f0`), sigma (`x5+0x498`), pi (`x5+0x4f0`),
   and delta (`x5+0x548`). These match the Rust tables, so the active mismatch
   is not in H0 CN-shift/polynomial/diatomic-scale table extraction.
+- The new ARM64 `diat_trafo` probe captures the actual binary `S^sc` transform
+  blocks. A direct Rust unit test matches the first O-H binary transform block,
+  so the `ceh::diat_trafo` math is not the active mismatch. The binary
+  post-transform O-H p/s values imply `S^sc/S` around `2.295`, while the
+  current Rust H0 matrix still behaves like plain sigma scaling for that bucket;
+  the next target is the block construction/index mapping into and out of
+  `diat_trafo`.
 - The focused ignored parity gate
   `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` now freezes those
   shell-pair targets. Its current expected failure is:
@@ -540,8 +599,8 @@ fixture gates against the checked binary export.
 1. **Finish H0 scalar parity.** Use the focused ignored shell-pair ratio gate,
    then reduce the closed generic H0 worker around scalar assembly/writeback.
    The immediate target is explaining O(p)-H(s) and H-H in the water fixture
-   from post-adaptation shell energies, branch factors, `S^sc`, and writeback,
-   not from another raw H0 table extraction.
+   from `multipole_cgto` block construction, `diat_trafo` `S^sc` mapping,
+   branch factors, and writeback, not from another raw H0 table extraction.
 2. **Implement H0-adapted q-vSZP lowering and CN producers.** Use the extracted
    H0 q-vSZP exponent/effective-charge tables and the SI Sec. 1.4 CN formulas;
    validate against Molden exports and decompiled slices.

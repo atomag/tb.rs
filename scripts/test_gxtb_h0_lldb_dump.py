@@ -257,6 +257,46 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertEqual(descriptors[0]["base_address"], 8192)
         self.assertEqual(descriptors[0]["first_doubles"], [1.0, 2.0])
 
+    def test_build_lldb_h0_diat_trafo_commands_hooks_runtime_transform(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_h0_diat_trafo_commands(
+            symbol_address=0x1001A5A20,
+            diat_trafo_address=0x1000E8970,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            descriptor_words=12,
+            double_count=16,
+            capture_limit=4,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("breakpoint set --address 0x1001a5a20", text)
+        self.assertIn("OMP_NUM_THREADS=1", text)
+        self.assertIn("___tblite_integral_diat_trafo_MOD_diat_trafo", text)
+        self.assertIn("diat_trafo_address = 0x1000e8970", text)
+        self.assertIn("breakpoint set --address 0x1000e8970", text)
+        self.assertIn("script gxtb_diat_entry()", text)
+        self.assertIn('commands.AppendString("script gxtb_diat_return()")', text)
+        self.assertIn("GXTB_H0_DIAT_TRAFO", text)
+        self.assertIn("capture_limit = 4", text)
+
+    def test_parse_lldb_diat_trafo_dump_reads_json_lines(self) -> None:
+        module = load_module()
+        transcript = "\n".join(
+            [
+                "noise",
+                'GXTB_H0_DIAT_TRAFO {"call_index": 2, "ksig": 2.5, "pre_first_doubles": [0.2], "post_first_doubles": [0.5]}',
+            ]
+        )
+
+        records = module.parse_lldb_diat_trafo_dump(transcript)
+
+        self.assertEqual(records[0]["call_index"], 2)
+        self.assertEqual(records[0]["ksig"], 2.5)
+        self.assertEqual(records[0]["pre_first_doubles"], [0.2])
+        self.assertEqual(records[0]["post_first_doubles"], [0.5])
+
     def test_parse_tagged_lldb_dump_sections(self) -> None:
         module = load_module()
         transcript = "\n".join(
