@@ -32,6 +32,15 @@ binary when the closed implementation extends or differs from the printed SI.
   exactly in a Rust unit test. The mismatch must be before or after that
   kernel: `multipole_cgto`/scaled-overlap block construction, shell/AO index
   mapping, same-center/offsite branch choice, or generic H0 writeback.
+- **The first H0 `multipole_cgto` capture narrows the mismatch to block
+  assembly/mapping.** The ARM64 `--probe h0-multipole-cgto` dump captures 11
+  integral calls in the first public H0 pass. The first O-H raw integral calls
+  expose s/s overlap `0.504655832545` and p/s components
+  `[0.264149242789, 0.397363675783]`, while the subsequent `diat_trafo` input
+  first column is `[0.509584906987, 0, 0.235888760679, 0.354851007823]`.
+  Therefore the binary does not feed `diat_trafo` by the same direct atom-pair
+  ordinary-overlap mapping currently used by the Rust H0 helper; the next target
+  is the closed block builder and writeback, not another H0 table accessor.
 - **H0 object evidence is now table-aligned, but not scalar-aligned.** The x64
   Ghidra object layout gives the closed semantic slots, while the ARM64 parity
   binary uses different compiler descriptor views. Runtime LLDB confirms the
@@ -117,6 +126,9 @@ binary when the closed implementation extends or differs from the printed SI.
   the self-energy, CN-shift, `shpoly2`, `shpoly4`, `hscale`, radius, and
   sigma/pi/delta object views for the water fixture, and a direct
   `diat_trafo` probe confirms the transform kernel on the first O-H H0 block.
+  The first `multipole_cgto` runtime probe now captures the ordinary integral
+  buffers feeding that path, but shows that the binary's block assembly/index
+  mapping still has to be recovered before production H0 parity changes.
 - ACP table parsing/defaults and local one-electron operator.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
@@ -472,6 +484,19 @@ Fock contribution hook in the SCF loop.
   ruling out the transformation kernel itself. The active H0 mismatch is now
   upstream in the block values/indexing fed to `diat_trafo`, or downstream in
   the generic H0 writeback/direct assembly path.
+- [x] Add an ARM64 `multipole_cgto` runtime probe,
+  `scripts/gxtb_h0_lldb_dump.py --probe h0-multipole-cgto`, to capture H0
+  ordinary integral buffers before they are assembled into the diatomic
+  transform block. The corrected ARM64 ABI for this symbol passes `r2`, `vec`,
+  and `intcut` by pointer in `x4`, `x5`, and `x6`, and the overlap output as a
+  raw buffer pointer in `x7`; stack candidate dumps preserve likely `dpint` and
+  `qpint` buffers. The water fixture captures 11 calls. For the first O-H
+  direction, raw overlap calls expose s/s `0.504655832545` and p/s
+  `[0.264149242789, 0.397363675783]`, while the later `diat_trafo` input block
+  carries `[0.509584906987, 0, 0.235888760679, 0.354851007823]` in its first
+  column. This proves the remaining H0 task is not the integral kernel alone:
+  the closed H0 code assembles/reindexes/reuses shell-pair buffers before
+  `diat_trafo` and/or maps the transformed block differently during writeback.
 - [ ] Complete g-xTB H0 matrix parity by reducing the closed generic H0 slices
   into exact shell-pair scalar state, writeback semantics, and same-center
   rules, then port them before enabling
@@ -525,6 +550,16 @@ fixture gates against the checked binary export.
   current Rust H0 matrix still behaves like plain sigma scaling for that bucket;
   the next target is the block construction/index mapping into and out of
   `diat_trafo`.
+- The new ARM64 `multipole_cgto` probe captures the ordinary integral calls
+  feeding H0. The probe first exposed a wrong decompiler/ABI assumption: on the
+  ARM64 build, `r2`, `vec`, and `intcut` are pointer arguments in `x4`, `x5`,
+  and `x6`, and the overlap result is a raw buffer pointer in `x7`. The corrected
+  water capture has 11 calls; the first offsite O-H calls give raw s/s overlap
+  `0.504655832545` and p/s components
+  `[0.264149242789, 0.397363675783]`, but the subsequent `diat_trafo` input
+  first column is `[0.509584906987, 0, 0.235888760679, 0.354851007823]`.
+  That is enough to rule out a direct "Rust ordinary-overlap block equals binary
+  pre-transform block" assumption.
 - The focused ignored parity gate
   `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` now freezes those
   shell-pair targets. Its current expected failure is:
@@ -600,7 +635,10 @@ fixture gates against the checked binary export.
    then reduce the closed generic H0 worker around scalar assembly/writeback.
    The immediate target is explaining O(p)-H(s) and H-H in the water fixture
    from `multipole_cgto` block construction, `diat_trafo` `S^sc` mapping,
-   branch factors, and writeback, not from another raw H0 table extraction.
+   branch factors, and writeback, not from another raw H0 table extraction. The
+   first `multipole_cgto` capture shows that raw integral buffers and
+   pre-`diat_trafo` blocks differ, so this should be reduced as a block
+   assembly/writeback problem before any Rust H0 formula change.
 2. **Implement H0-adapted q-vSZP lowering and CN producers.** Use the extracted
    H0 q-vSZP exponent/effective-charge tables and the SI Sec. 1.4 CN formulas;
    validate against Molden exports and decompiled slices.

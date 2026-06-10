@@ -647,6 +647,43 @@ the exact `multipole_cgto`/block-construction input to `diat_trafo`, the
 mapping of post-transform `S^sc` blocks back to AO writeback, or the direct
 generic H0 writeback branch.
 
+June 11, 2026 H0 `multipole_cgto` probe update:
+`scripts/gxtb_h0_lldb_dump.py --probe h0-multipole-cgto` now breaks on
+`___tblite_integral_multipole_MOD_multipole_cgto` during the first public H0
+pass. The first attempt used the decompiler-inferred argument layout and produced
+nonsense values, which exposed an important ARM64 ABI detail: for this build,
+`r2`, `vec`, and `intcut` are pointer arguments in `x4`, `x5`, and `x6`, and the
+overlap result is a raw output buffer pointer in `x7`, not a Fortran descriptor.
+The probe now records entry/return stack words and stack-pointer candidate
+buffers as evidence for the stack-passed dipole/quadrupole outputs.
+
+The corrected water run captures 11 calls in the first H0 pass. Calls 1-5 are
+offsite shell-pair integral calls and calls 6-11 are same-center calls. For the
+first O-H direction, calls 1-2 have vector
+`[1.433550017589315, 0, 0.952958649028094]`, `r2 = 2.963195839687777`, and
+`intcut = 25`. The raw overlap output exposes:
+
+```text
+call 1 overlap: [0.504655832545, 0, 0, ...]
+call 2 overlap: [0, 0.264149242789, 0.397363675783, 0, ...]
+```
+
+The sign-counterpart direction uses vector
+`[-1.433550017589315, 0, 0.952958649028094]`; its raw overlap output includes
+`[0.504655832545, 0.235888760679, 0.354851007823, ...]`. Buffer reuse means only
+the shell-pair portion just written by a call should be treated as fresh.
+
+Comparing this with the `diat_trafo` capture is the key result: the first
+`diat_trafo` input block's first column is
+`[0.509584906987, 0, 0.235888760679, 0.354851007823]`, which is not the direct
+ordinary overlap block produced by a single `multipole_cgto` call and is not the
+same direct atom-pair mapping used by the current Rust H0 helper. The H0 mismatch
+is therefore now narrowed to the closed block assembly/reindexing/reuse step
+before `diat_trafo`, the post-transform AO writeback, or a scalar branch coupled
+to that mapping. Do not change the Rust H0 table accessors based on this evidence;
+the next reducer should slice the generic H0 worker around the integral buffer
+copy/assembly and H0 writeback.
+
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:
 
@@ -902,8 +939,11 @@ compatible.
   failure is `3.6484826441417206e-2 Eh` at AO `(3, 4)`. The shell-scalar
   diagnostic shows O(s)-H(s) is nearly matched, O(p)-H(s) is too strong, and
   H-H is too weak. The remaining target is no longer ordinary overlap, scalar
-  radius lookup, or polynomial slot storage; it is the exact binary shell-pair
-  scalar state and generic H0 writeback semantics.
+  radius lookup, polynomial slot storage, or the `diat_trafo` kernel. The first
+  `multipole_cgto` probe also shows that raw integral output is assembled into
+  the pre-transform block with additional mapping/reuse. The exact remaining
+  target is binary shell-pair scalar state, block assembly, and generic H0
+  writeback semantics.
 
 - Can `export_gxtb_param` be called safely from a harness to dump parameters?
 - Does the reference binary expose enough component values through verbosity or
@@ -920,10 +960,13 @@ compatible.
 
 1. Extend the H0 fixture extraction to dump the binary shell-pair scalar state:
    shell energies after CN/basis adaptation, polynomial factors, branch
-   selectors/scalars, `multipole_cgto` block construction, and post-`diat_trafo`
-   `S^sc` AO writeback mapping. Runtime probes already match Rust for
+   selectors/scalars, deeper `multipole_cgto` block construction/reindexing, and
+   post-`diat_trafo` `S^sc` AO writeback mapping. Runtime probes already match
+   Rust for
    `get_hscale`, `get_diat_scale`, CN shift, `shpoly2`, `shpoly4`, radii, and
-   the `diat_trafo` kernel itself on the water fixture.
+   the `diat_trafo` kernel itself on the water fixture; the first
+   `multipole_cgto` probe confirms raw integral capture works but does not yet
+   explain the pre-transform block.
 2. Normalize the remaining generic H0 `get_hamiltonian` Rizin workers into
    compact Rust-like slice reports focused on scalar writeback and branch rules.
 3. Use the focused ignored H0 shell-pair ratio gate as the reducer acceptance

@@ -43,6 +43,7 @@ DEFAULT_MOLDEN = (
 DEFAULT_OUT = ROOT / "tmp" / "gxtb_h0_dump" / "lldb" / "water_h0_state.json"
 H0_SYMBOL = "___tblite_xtb_h0_MOD_get_hamiltonian"
 DIAT_TRAFO_SYMBOL = "___tblite_integral_diat_trafo_MOD_diat_trafo"
+MULTIPOLE_CGTO_SYMBOL = "___tblite_integral_multipole_MOD_multipole_cgto"
 DIAT_SCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_diat_scale"
 HSCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_hscale"
 SHELL_AO_COUNT = {"s": 1, "p": 3, "d": 5, "f": 7, "g": 9, "h": 11}
@@ -76,7 +77,7 @@ def probe_symbol_name(probe: str) -> str:
         return DIAT_SCALE_SYMBOL
     if probe == "hscale":
         return HSCALE_SYMBOL
-    if probe in {"h0-object", "h0-object-scan", "h0-diat-trafo"}:
+    if probe in {"h0-object", "h0-object-scan", "h0-diat-trafo", "h0-multipole-cgto"}:
         return H0_SYMBOL
     raise ValueError(f"unsupported g-xTB H0 LLDB probe: {probe}")
 
@@ -181,6 +182,19 @@ def parse_lldb_diat_trafo_dump(transcript: str) -> list[dict[str, Any]]:
     """Parse JSON records emitted by the H0 diatomic-transform probe."""
     records: list[dict[str, Any]] = []
     prefix = "GXTB_H0_DIAT_TRAFO "
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        if not line.startswith(prefix):
+            continue
+        payload = line[len(prefix) :]
+        records.append(json.loads(payload))
+    return records
+
+
+def parse_lldb_multipole_cgto_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse JSON records emitted by the H0 multipole-CGTO probe."""
+    records: list[dict[str, Any]] = []
+    prefix = "GXTB_H0_MULTIPOLE_CGTO "
     for raw_line in transcript.splitlines():
         line = raw_line.strip()
         if not line.startswith(prefix):
@@ -754,6 +768,209 @@ def gxtb_diat_return():
     return commands
 
 
+def build_lldb_h0_multipole_cgto_commands(
+    *,
+    symbol_address: int,
+    multipole_cgto_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    descriptor_words: int,
+    double_count: int,
+    cgto_words: int,
+    capture_limit: int,
+) -> list[str]:
+    """Build LLDB commands that capture H0 multipole-CGTO input/output blocks."""
+    script = f"""
+import json
+import lldb
+import struct
+
+multipole_cgto_symbol = {MULTIPOLE_CGTO_SYMBOL!r}
+multipole_cgto_address = {hex(multipole_cgto_address)}
+descriptor_words = {descriptor_words}
+double_count = {double_count}
+cgto_words = {cgto_words}
+capture_limit = {capture_limit}
+gxtb_multipole_counter = 0
+gxtb_multipole_context = None
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+
+def gxtb_read_memory(address, size):
+    if address == 0:
+        return None
+    err = lldb.SBError()
+    data = process.ReadMemory(address, size, err)
+    if not err.Success() or len(data) < size:
+        return None
+    return data
+
+def gxtb_read_double(address):
+    data = gxtb_read_memory(address, 8)
+    if data is None:
+        return None
+    return struct.unpack_from("<d", data, 0)[0]
+
+def gxtb_read_doubles(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<d", data, idx * 8)[0] for idx in range(count)]
+
+def gxtb_read_words(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<Q", data, idx * 8)[0] for idx in range(count)]
+
+def gxtb_read_stack_candidates(stack_pointer, count):
+    words = gxtb_read_words(stack_pointer, count)
+    candidates = []
+    for idx, word in enumerate(words):
+        values = gxtb_read_doubles(word, double_count)
+        if not values:
+            continue
+        candidates.append({{
+            "slot": idx,
+            "address": word,
+            "address_hex": hex(word),
+            "first_doubles": values,
+        }})
+    return {{
+        "stack_pointer": stack_pointer,
+        "stack_pointer_hex": hex(stack_pointer),
+        "stack_words": words,
+        "stack_words_hex": [hex(word) for word in words],
+        "stack_candidates": candidates,
+    }}
+
+def gxtb_read_descriptor(descriptor_address):
+    data = gxtb_read_memory(descriptor_address, descriptor_words * 8)
+    if data is None:
+        return {{
+            "descriptor_address": descriptor_address,
+            "descriptor_address_hex": hex(descriptor_address),
+            "header_words": [],
+            "header_words_hex": [],
+            "base_address": 0,
+            "base_address_hex": "0x0",
+            "first_doubles": [],
+        }}
+    words = [struct.unpack_from("<Q", data, idx * 8)[0] for idx in range(descriptor_words)]
+    base = words[0] if words else 0
+    values = gxtb_read_doubles(base, double_count) if base != 0 else []
+    return {{
+        "descriptor_address": descriptor_address,
+        "descriptor_address_hex": hex(descriptor_address),
+        "header_words": words,
+        "header_words_hex": [hex(word) for word in words],
+        "base_address": base,
+        "base_address_hex": hex(base),
+        "first_doubles": values,
+    }}
+
+def gxtb_descriptor_prefixed(prefix, descriptor):
+    return {{
+        prefix + "_descriptor_address": descriptor["descriptor_address"],
+        prefix + "_descriptor_address_hex": descriptor["descriptor_address_hex"],
+        prefix + "_base_address": descriptor["base_address"],
+        prefix + "_base_address_hex": descriptor["base_address_hex"],
+        prefix + "_header_words": descriptor["header_words"],
+        prefix + "_header_words_hex": descriptor["header_words_hex"],
+        prefix + "_first_doubles": descriptor["first_doubles"],
+    }}
+
+def gxtb_multipole_entry():
+    global gxtb_multipole_counter
+    global gxtb_multipole_context
+    if gxtb_multipole_counter >= capture_limit:
+        gxtb_multipole_context = None
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    gxtb_multipole_counter += 1
+    cgtoj_address = frame.FindRegister("x0").GetValueAsUnsigned()
+    cgtoi_address = frame.FindRegister("x1").GetValueAsUnsigned()
+    r2_address = frame.FindRegister("x4").GetValueAsUnsigned()
+    vector_address = frame.FindRegister("x5").GetValueAsUnsigned()
+    intcut_address = frame.FindRegister("x6").GetValueAsUnsigned()
+    overlap_buffer_address = frame.FindRegister("x7").GetValueAsUnsigned()
+    stack_pointer = frame.FindRegister("sp").GetValueAsUnsigned()
+    lr = frame.FindRegister("lr").GetValueAsUnsigned()
+    stack = gxtb_read_stack_candidates(stack_pointer, 12)
+    gxtb_multipole_context = {{
+        "call_index": gxtb_multipole_counter,
+        "cgtoj_address": cgtoj_address,
+        "cgtoj_address_hex": hex(cgtoj_address),
+        "cgtoi_address": cgtoi_address,
+        "cgtoi_address_hex": hex(cgtoi_address),
+        "cgtoj_words": gxtb_read_words(cgtoj_address, cgto_words),
+        "cgtoj_words_hex": [hex(word) for word in gxtb_read_words(cgtoj_address, cgto_words)],
+        "cgtoi_words": gxtb_read_words(cgtoi_address, cgto_words),
+        "cgtoi_words_hex": [hex(word) for word in gxtb_read_words(cgtoi_address, cgto_words)],
+        "r2_address": r2_address,
+        "r2_address_hex": hex(r2_address),
+        "r2": gxtb_read_double(r2_address),
+        "vector_address": vector_address,
+        "vector_address_hex": hex(vector_address),
+        "vector": [gxtb_read_double(vector_address + axis * 8) for axis in range(3)],
+        "intcut_address": intcut_address,
+        "intcut_address_hex": hex(intcut_address),
+        "intcut": gxtb_read_double(intcut_address),
+        "overlap_buffer_address": overlap_buffer_address,
+        "overlap_buffer_address_hex": hex(overlap_buffer_address),
+        "overlap_pre_first_doubles": gxtb_read_doubles(overlap_buffer_address, double_count),
+        "entry_stack_pointer": stack["stack_pointer"],
+        "entry_stack_pointer_hex": stack["stack_pointer_hex"],
+        "entry_stack_words": stack["stack_words"],
+        "entry_stack_words_hex": stack["stack_words_hex"],
+        "entry_stack_candidates": stack["stack_candidates"],
+        "return_address": lr,
+        "return_address_hex": hex(lr),
+    }}
+    ret_bp = target.BreakpointCreateByAddress(lr)
+    ret_bp.SetOneShot(True)
+    commands = lldb.SBStringList()
+    commands.AppendString("script gxtb_multipole_return()")
+    commands.AppendString("continue")
+    ret_bp.SetCommandLineCommands(commands)
+
+def gxtb_multipole_return():
+    global gxtb_multipole_context
+    context = gxtb_multipole_context
+    gxtb_multipole_context = None
+    if context is None:
+        return
+    stack_pointer = context["entry_stack_pointer"]
+    stack = gxtb_read_stack_candidates(stack_pointer, 12)
+    record = dict(context)
+    record["overlap_post_first_doubles"] = gxtb_read_doubles(
+        context["overlap_buffer_address"], double_count
+    )
+    record["return_stack_words"] = stack["stack_words"]
+    record["return_stack_words_hex"] = stack["stack_words_hex"]
+    record["return_stack_candidates"] = stack["stack_candidates"]
+    print("GXTB_H0_MULTIPOLE_CGTO " + json.dumps(record, sort_keys=True))
+"""
+    commands = [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
+        f"run --gxtb --sp --molden 0.0 {_quote(xyz)}",
+        f"breakpoint set --address {hex(symbol_address)}",
+        "continue",
+        "script exec(" + repr(script) + ")",
+        f"breakpoint set --address {hex(multipole_cgto_address)}",
+        "breakpoint command add 3",
+        "script gxtb_multipole_entry()",
+        "continue",
+        "DONE",
+        "continue",
+        "quit",
+    ]
+    return commands
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Dump raw g-xTB H0 descriptors from the ARM64 parity binary."
@@ -767,9 +984,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "h0-object",
             "h0-object-scan",
             "h0-diat-trafo",
+            "h0-multipole-cgto",
         ),
         default="h0-wrapper",
-        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks.",
+        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-multipole-cgto captures H0 multipole integral blocks before writeback.",
     )
     parser.add_argument("--xtb", type=Path, default=DEFAULT_XTB)
     parser.add_argument("--xtb-share", type=Path, default=DEFAULT_XTB_SHARE)
@@ -799,6 +1017,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--object-scan-bytes", type=lambda value: int(value, 0), default=0x680)
     parser.add_argument("--diat-trafo-limit", type=int, default=32)
+    parser.add_argument("--multipole-cgto-limit", type=int, default=32)
+    parser.add_argument("--cgto-words", type=int, default=16)
     parser.add_argument("--symbol-address", type=lambda value: int(value, 0))
     parser.add_argument("--lldb", default="lldb")
     parser.add_argument("--nm", default="nm")
@@ -903,7 +1123,7 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 descriptor_words=args.descriptor_words,
                 double_count=args.double_count,
             )
-        else:
+        elif args.probe == "h0-diat-trafo":
             diat_trafo_address = _find_text_symbol(args.nm, xtb, DIAT_TRAFO_SYMBOL)
             commands = build_lldb_h0_diat_trafo_commands(
                 symbol_address=symbol_address,
@@ -913,6 +1133,18 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 descriptor_words=args.descriptor_words,
                 double_count=args.double_count,
                 capture_limit=args.diat_trafo_limit,
+            )
+        else:
+            multipole_cgto_address = _find_text_symbol(args.nm, xtb, MULTIPOLE_CGTO_SYMBOL)
+            commands = build_lldb_h0_multipole_cgto_commands(
+                symbol_address=symbol_address,
+                multipole_cgto_address=multipole_cgto_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                descriptor_words=args.descriptor_words,
+                double_count=args.double_count,
+                cgto_words=args.cgto_words,
+                capture_limit=args.multipole_cgto_limit,
             )
         commands_path.write_text("\n".join(commands) + "\n", encoding="utf-8")
 
@@ -937,6 +1169,8 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
         descriptors = parse_lldb_object_scan_dump(proc.stdout)
     elif args.probe == "h0-diat-trafo":
         descriptors = parse_lldb_diat_trafo_dump(proc.stdout)
+    elif args.probe == "h0-multipole-cgto":
+        descriptors = parse_lldb_multipole_cgto_dump(proc.stdout)
     else:
         descriptors = parse_lldb_descriptor_dump(proc.stdout)
     payload = {
@@ -955,6 +1189,10 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             "object_layout": args.object_layout if args.probe == "h0-object" else None,
             "object_scan_bytes": args.object_scan_bytes if args.probe == "h0-object-scan" else None,
             "diat_trafo_limit": args.diat_trafo_limit if args.probe == "h0-diat-trafo" else None,
+            "multipole_cgto_limit": args.multipole_cgto_limit
+            if args.probe == "h0-multipole-cgto"
+            else None,
+            "cgto_words": args.cgto_words if args.probe == "h0-multipole-cgto" else None,
             "capture": "LLDB stop at symbol entry, preserve descriptor args, thread step-out, parse tagged memory reads",
         },
         "nao": args.nao,
