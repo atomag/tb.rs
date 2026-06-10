@@ -16,6 +16,39 @@ The source-of-truth order remains:
    closed implementation details, or paper/binary disagreement.
 4. Safe Rust using the existing `tblite` structure, `ndarray`, and `nalgebra`.
 
+## Bottom Line
+
+Yes, we have real mismatches. They are narrower than they were a day ago, but
+they are still large enough that a public `gxtb` calculator would be premature.
+
+The strongest mismatch is H0 source-block parity. The paper-level H0 shape,
+table layout, diatomic transform, final writeback, H0 q-vSZP exponent scaling,
+and decoded primitive coefficient columns are now mostly aligned. The binary
+still produces different raw `overlap_cgto` source values for water O-H and H-H
+than Rust can reproduce from the current H0-adapted q-vSZP basis. This is before
+`diat_trafo`, so the next work is not another broad H0 table pass; it is decoding
+the exact source-CGTO/effective-charge/integral convention feeding the first
+H0 block.
+
+The second mismatch is state ownership. The paper says the normal q-vSZP charge
+input `q_A` is predicted by EEQBC, and SI Sec. 1.4 says q-vSZP, EEQBC,
+D4S-rev, and internal H0/repulsion/TB/MFX CNs are distinct. Rust stores the
+right channels, but `GxtbPreScfState` can still be built from caller-injected
+q-vSZP charges/CNs, and `repulsion_energy_from_eeqbc_state` still routes cached
+EEQBC CN into repulsion. Those are acceptable transitional hooks, but they are
+not paper-complete production state.
+
+The third mismatch is the repulsion effective charge formula. SI Eq. 53 includes
+a quadratic EEQBC-charge term. The decompiled slice currently validates only the
+linear binary path. Rust follows the binary path for parity, but the quadratic
+term remains an explicit audit item.
+
+Progress is still meaningful: EEQBC finite/PBC charge solves, normal q-vSZP
+lowering, H0 q-vSZP lowering, non-gradient repulsion, H0 table/object shape, and
+local ACP are implemented with real references. What is waiting is the first
+trustworthy one-electron matrix (`H_EHT + H_ACP`), then shell populations and the
+first SCC terms.
+
 ## Current Mismatches
 
 ### H0 Source-Block Parity
@@ -119,6 +152,19 @@ Rust has the right storage shape in `GxtbCoordinationNumbers` and
 EEQBC2025 path. The q-vSZP, internal, and D4S-rev channels are still caller-fed
 in tests. This is structurally aligned but not production aligned.
 
+There is one concrete alignment hazard in the current API: the transitional
+`repulsion_energy_from_eeqbc_state` helper uses the EEQBC2025 cached CN for the
+repulsion update. Production g-xTB repulsion must use the internal CN channel
+from SI Sec. 1.4, not the EEQBC charge-model CN. Keep this helper as a
+diagnostic/early integration bridge only, or remove it once the internal CN
+producer exists.
+
+There is a second charge-state hazard: SI Sec. 1.2 states that q-vSZP uses
+EEQBC-predicted partial charges for `q_A`. The Rust pre-SCF input currently
+allows a separate `qvszp_charges` slice. That is useful while probing the binary,
+but the production builder should derive normal q-vSZP charges from the solved
+EEQBC state unless binary evidence proves a separate charge source.
+
 Implementation implication: the next pre-SCF work should turn those named slots
 into geometry-derived producers, not broaden the public calculator surface.
 
@@ -157,10 +203,10 @@ MFX/OFX.
 | --- | --- | --- | --- |
 | Energy decomposition | SI Eq. 15 | Component foundation exists | No assembled g-xTB energy or public calculator |
 | EEQBC2025 | EEQBC paper/SI, `ref/multicharge` | Finite and 3D periodic solves implemented and parity-tested | Gradients and broader molecular fixture coverage still missing |
-| q-vSZP | SI Sec. 1.2 Eqs. 26-28, `ref/qvSZP` | Parsing, qeff, coefficient update, normalization, `BasisSet` lowering | Production q-vSZP CN/charge producer still incomplete |
-| H0-adapted q-vSZP | SI Sec. 1.2 adaptation paragraph, Sec. 1.7 | Separate H0 basis lowering, exponent scaling, shell removal, primitive-normalized decoded CGTO coefficients | Source-block assembly/integral convention still does not match binary |
+| q-vSZP | SI Sec. 1.2 Eqs. 26-28, `ref/qvSZP` | Parsing, qeff, coefficient update, normalization, `BasisSet` lowering | Production builder should use solved EEQBC charges for `q_A`; q-vSZP CN producer still incomplete |
+| H0-adapted q-vSZP | SI Sec. 1.2 adaptation paragraph, Sec. 1.7 | Separate H0 basis lowering, exponent scaling, shell removal, primitive-normalized decoded CGTO coefficients | Source-block assembly/integral convention still does not match binary; exact H0 qeff/CN channel still needs binary proof |
 | CN channels | SI Sec. 1.4 | Named channels exist | Only EEQBC channel is internally produced |
-| Repulsion | SI Sec. 1.6 Eqs. 52-53 | Non-gradient binary linear path implemented | Eq. 53 quadratic term unresolved; isolated binary parity fixtures needed |
+| Repulsion | SI Sec. 1.6 Eqs. 52-53 | Non-gradient binary linear path implemented | Eq. 53 quadratic term unresolved; production path needs internal CN, not cached EEQBC CN |
 | H0/EHT | SI Sec. 1.7 Eqs. 62-67 | Tables, object slots, diat transform, writeback shape implemented | Source block and full matrix parity open; gradient path stale |
 | ACP | SI Sec. 1.8 Eqs. 75c, 78c-80 | Local operator implemented with extracted tables | Not wired into one-electron matrix |
 | First-order TB | SI Sec. 1.9 Eqs. 81-92 | Not implemented | Needs shell populations and second-order kernel plumbing |
@@ -198,6 +244,9 @@ Partially implemented:
   is blocked by prepared-CGTO coefficient/source-block state.
 - Pre-SCF: the owned state has the right channels, but not all channels are
   produced internally.
+- q-vSZP state: the formula and basis lowering are implemented, but the
+  production route still needs to harden the paper rule that EEQBC charges feed
+  `q_A` and that each CN channel is produced by its own parametrization.
 - Repulsion: non-gradient binary semantics are implemented, but Eq. 53 quadratic
   handling and isolated binary component fixtures are not closed.
 - ACP: local operator exists, but one-electron assembly is missing.
@@ -222,14 +271,18 @@ Waiting:
 2. Make `GxtbPreScfState` a producer boundary. It should solve EEQBC, compute all
    named CN channels, compute normal and H0 q-vSZP effective charges, and lower
    both basis views without callers injecting half the state.
-3. Treat H0-adapted q-vSZP as a distinct source of CGTOs for H0, not a view of
+3. In the production pre-SCF builder, source normal q-vSZP `q_A` from solved
+   EEQBC charges, and route repulsion/H0/TB/MFX through the internal CN channel.
+   Keep caller-fed charge/CN paths only as explicit diagnostics and fixture
+   reducers.
+4. Treat H0-adapted q-vSZP as a distinct source of CGTOs for H0, not a view of
    the normal q-vSZP basis.
-4. Prefer paper/source implementation for open submodels such as EEQBC and
+5. Prefer paper/source implementation for open submodels such as EEQBC and
    q-vSZP. Use decompile for closed tables, binary-specific variants, and any
    paper/binary disagreement.
-5. Add a dense Fock contribution interface before MFX/OFX. Trying to force MFX
+6. Add a dense Fock contribution interface before MFX/OFX. Trying to force MFX
    through atom/shell potentials would contradict SI Sec. 1.1.4.
-6. Do not spend more effort on H0 object slots or prepared CGTO payloads that
+7. Do not spend more effort on H0 object slots or prepared CGTO payloads that
    runtime probes have already confirmed unless new evidence appears. The next
    H0 work is source-block assembly/integral-convention decoding, not another
    `hscale`/`diat_trafo`/coefficient pass.
@@ -245,7 +298,9 @@ Waiting:
 2. Promote the H0 source-block diagnostic into a focused parity gate, then close
    the full water H0 matrix gate.
 3. Implement geometry-derived CN producers for q-vSZP, internal
-   H0/TB/repulsion/MFX, and D4S-rev. EEQBC already has its producer.
+   H0/TB/repulsion/MFX, and D4S-rev. EEQBC already has its producer. At the same
+   time, make the production pre-SCF builder derive q-vSZP `q_A` from solved
+   EEQBC charges and stop using EEQBC CN for production repulsion.
 4. Wire `H_EHT + H_ACP` as the first g-xTB one-electron matrix and validate it
    against a binary fixture.
 5. Close the repulsion audit: generate isolated binary fixtures for repulsion

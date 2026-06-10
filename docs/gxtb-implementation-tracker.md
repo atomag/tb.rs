@@ -107,7 +107,10 @@ The dedicated mismatch/progress/sequence audit is
 - **CN routing is structurally aligned but still caller-fed outside EEQBC.**
   `GxtbPreScfState` separates EEQBC, q-vSZP, internal H0/TB/repulsion/MFX, and
   D4S-rev CN channels as required by SI Sec. 1.4. Only EEQBC CN is currently
-  produced internally from the multicharge-backed path.
+  produced internally from the multicharge-backed path. Two transitional hooks
+  must not become production behavior: q-vSZP `q_A` should be derived from the
+  solved EEQBC charges described in SI Sec. 1.2, and repulsion/H0/TB/MFX should
+  consume the internal CN channel, not cached EEQBC CN.
 - **Repulsion has a paper/binary audit item.** SI Sec. 1.6 Eq. 53 includes a
   quadratic EEQBC-charge term in `Zeff`; the recovered `get_scaled_zeff` slice
   and extracted `pa_rep_*` tables expose the linear binary path
@@ -228,7 +231,9 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    `get_diat_scale`, `get_hscale`, `get_rad`, CN-shift, `shpoly2`, or
    `shpoly4` unless new evidence contradicts the current runtime probes.
 3. Add production CN providers for q-vSZP, H0/TB/repulsion/MFX, and D4S-rev so
-   `GxtbPreScfState` stops depending on caller-fed CN channels.
+   `GxtbPreScfState` stops depending on caller-fed CN channels. In the same
+   pre-SCF pass, make the production q-vSZP charge source the solved EEQBC
+   charges and route production repulsion through the internal CN channel.
 4. Wire `HEHT + HACP` as the first g-xTB one-electron matrix and gate the
    combined matrix against a binary fixture.
 5. Close repulsion audit/parity gaps, especially the SI Eq. 53 quadratic charge
