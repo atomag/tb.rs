@@ -201,14 +201,21 @@ Principles:
 - [x] Add an active Rust fixture test that verifies the binary-exported Molden
   basis reproduces overlap and diagonal H0 self-energies exactly.
 - [x] Add an ignored full H0 matrix parity gate against the binary fixture. The
-  failure is now diagnosed: g-xTB H0 uses diatomic-frame scaled overlaps, while
-  the current Rust path only has ordinary overlap plus angular `hscale`.
+  initial committed failure diagnosed that g-xTB H0 uses diatomic-frame scaled
+  overlaps, while the Rust path only had ordinary overlap plus angular `hscale`.
 - [x] Introduce typed `GxtbPreScfState` / `GxtbCoordinationNumbers` routing so
   EEQBC, q-vSZP, internal H0/repulsion/TB/MFX, and D4S-rev CN channels are
   distinct at the model boundary. The state owns q-vSZP effective charges and
   feeds q-vSZP `BasisSet` lowering plus repulsion through named channels.
-- [ ] Port the CEH-style diatomic-frame overlap transformation into the g-xTB H0
-  assembly using extracted `ksig/kpi/kdel`, then enable
+- [x] Add the first safe CEH-style diatomic-frame scaled-overlap path to g-xTB
+  H0 assembly using extracted `ksig/kpi/kdel`, plus focused tests for SI
+  Sec. 1.3 `S^sc` usage and the g-xTB linear shell-polynomial argument from SI
+  Eq. 67. This reduces the ignored water H0 fixture from the ordinary-overlap
+  max diff `2.2493015447467063e-1 Eh` to `3.1503904833617813e-2 Eh`.
+- [ ] Complete g-xTB H0 matrix parity by decompiling the closed x64 generic H0
+  object (`src_tblite_xtb_h0.f90.o`) around `new_hamiltonian` and
+  `get_hamiltonian`, then port the exact radius / shell-polynomial /
+  same-center rules before enabling
   `gxtb_water_full_h0_matrix_matches_binary_export_fixture`.
 - [ ] Automate the LLDB/rizin H0 fixture extraction so future molecules can dump
   `overlap`, `overlap_diat`/H0, shell self-energies, and descriptors without
@@ -226,20 +233,26 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
 
 ### Mismatches and Alignment Gaps
 
-- **H0 full matrix mismatch is real.** The ignored water gate
+- **H0 full matrix mismatch remains the active blocker.** The ignored water gate
   `cargo test -p tblite --test gxtb_reference_fixtures gxtb_water_full_h0_matrix_matches_binary_export_fixture -- --ignored --nocapture`
-  fails with max difference `2.2493015447467063e-1 Eh` at AO `(0, 4)`:
-  current Rust `-1.4125145498629788e-1`, binary
-  `-3.6618160946096850e-1`. The active test proves the Molden q-vSZP basis
-  reproduces the ordinary overlap and diagonal shell self-energies, but the
-  off-diagonal H0 operator is still wrong.
-- **The cause is theory-level, not a tolerance problem.** g-xTB SI Sec. 1.7,
-  Eq. 64 defines the extended-Hueckel matrix with the diatomic-frame scaled
-  overlap `S^sc` from SI Sec. 1.3, Eq. 32. The current
-  `CoreHamiltonian::assemble_hamiltonian_with_shell_selfenergy` path still
-  multiplies a scalar `hscale * shpoly` by ordinary AO overlap. The recovered
-  `ksig`/`kpi`/`kdel` tables are stored on `CoreHamiltonian`, but are not yet
-  applied to the overlap block.
+  initially failed with max difference `2.2493015447467063e-1 Eh` at AO
+  `(0, 4)`: ordinary-overlap Rust `-1.4125145498629788e-1`, binary
+  `-3.6618160946096850e-1`. After wiring CEH-style diatomic-frame scaled
+  overlap into the local H0 path, the same gate still fails, but the max diff is
+  reduced to `3.1503904833617813e-2 Eh` at AO `(3, 4)`: Rust
+  `-2.9516229551284034e-1`, binary `-2.6365839067922253e-1`.
+- **The first H0 cause is fixed, but exact spec semantics are not.** g-xTB SI
+  Sec. 1.7 Eq. 64 defines the extended-Hueckel matrix with the diatomic-frame
+  scaled overlap `S^sc` from SI Sec. 1.3 Eq. 32, and SI Eq. 67 makes the shell
+  polynomial first-order in `R_AB / R_AB^cov`. The current local Rust patch now
+  uses `S^sc` and a linear g-xTB polynomial argument, so the remaining H0
+  mismatch is no longer explainable as ordinary overlap. Rizin extraction has
+  exposed `get_rad` and `get_shpoly4`, and the closed x64
+  `src_tblite_xtb_h0.f90.o` object references `tblite_xtb_spec_mp_get_shpoly4_`.
+  Therefore the next correction must come from decompiling `new_hamiltonian` /
+  `get_hamiltonian` instead of guessing whether the missing term is radius
+  scaling, a fourth-order shell polynomial, same-center mixed-angular handling,
+  or an H0-adapted q-vSZP detail.
 - **CN routing is now aligned at the boundary, but not yet produced
   internally.** SI Sec. 1.2 Eqs. 26-28 are implemented for the q-vSZP effective
   charge and contraction update, and `ref/qvSZP` parity exists for the
@@ -286,8 +299,9 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   and repulsion; EEQBC2025 finite and PBC charge solve; q-vSZP parsing,
   effective charge, normalization, and `BasisSet` lowering; non-gradient
   g-xTB repulsion energy/potential; H0 scalar table accessors and q-vSZP shell
-  metadata; ACP operator; binary water fixture cache; active molecule-level H0
-  overlap/diagonal test.
+  metadata; initial g-xTB H0 diatomic-frame scaled-overlap assembly; ACP
+  operator; binary water fixture cache; active molecule-level H0 overlap /
+  diagonal test.
 - **Partially implemented:** `GxtbModel` is a pre-SCF component shell with
   EEQBC and repulsion caches plus a typed `GxtbPreScfState` boundary for the
   distinct paper-defined CN channels. It is not yet a
@@ -304,34 +318,41 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    effective charges, atom numbers, and distinct CN arrays for EEQBC, q-vSZP,
    H0/internal TB/repulsion/MFX, and D4S-rev. The next expansion is to attach
    H0/ACP matrix caches to this boundary after H0 parity is fixed.
-2. **Port diatomic-frame scaled overlap into H0.** Implement SI Sec. 1.3
-   Eqs. 29-38 for `s/p/d/f` AO blocks, apply `ksig`/`kpi`/`kdel`, and use the
-   result in SI Eq. 64 alongside the existing shell selfenergy, Wolfsberg scale,
-   and shell polynomial code. The immediate acceptance test is enabling
-   `gxtb_water_full_h0_matrix_matches_binary_export_fixture`.
-3. **Separate production q-vSZP basis paths.** Keep the current source-backed
+2. **Finish H0 matrix parity before broadening.** Keep the CEH-style
+   diatomic-frame scaled-overlap port, then decompile the closed x64 generic H0
+   object (`new_hamiltonian`, `get_hamiltonian`, and spec calls for
+   `get_rad`/`get_shpoly4`) to recover the exact radius, shell-polynomial,
+   same-center, and block-assembly rules. The acceptance test is enabling
+   `gxtb_water_full_h0_matrix_matches_binary_export_fixture` at the existing
+   `3.0e-12` tolerance.
+3. **Automate H0 fixture extraction.** Replace the manual LLDB stop/step/dump
+   workflow with a script that captures overlap, any binary diatomic-overlap
+   buffer, shell self-energies, shell descriptors, and H0 for more than water.
+   This is required to distinguish formula bugs from fixture-specific
+   orientation or ordering mistakes.
+4. **Separate production q-vSZP basis paths.** Keep the current source-backed
    q-vSZP lowering, then add the H0-adapted q-vSZP lowering required by SI
    Sec. 1.2. Validate against binary Molden exports and `ref/qvSZP` where the
    open-source formula applies.
-4. **Wire `HEHT + HACP` as the first one-electron matrix.** Add ACP to the H0
+5. **Wire `HEHT + HACP` as the first one-electron matrix.** Add ACP to the H0
    assembly in the model/cache layer and test the combined matrix against a
    binary fixture before adding SCC terms.
-5. **Implement first- and second-order shell TB next.** These supply the first
+6. **Implement first- and second-order shell TB next.** These supply the first
    self-consistent Fock/potential terms from SI Secs. 1.9-1.10 and define the
    shell charge/population infrastructure needed by later terms.
-6. **Add anisotropic electrostatics using existing multipole infrastructure.**
+7. **Add anisotropic electrostatics using existing multipole infrastructure.**
    Use SI Sec. 1.11 with all energy terms through quadrupole-quadrupole, but
    only add Fock contributions for the lower multipole order documented by the
    paper until the binary proves otherwise.
-7. **Add exchange and higher-order TB.** Implement spin polarization,
+8. **Add exchange and higher-order TB.** Implement spin polarization,
    third/fourth-order TB, range-separated Mulliken Fock exchange, and onsite
    exchange correction. This is also when the SCF loop must gain the dense Fock
    contribution hook; `InteractionType`-style atom/shell potentials are not
    enough for exchange.
-8. **Add D4S-rev after charge/Fock plumbing is stable.** The paper makes
+9. **Add D4S-rev after charge/Fock plumbing is stable.** The paper makes
    DFT-revD4 self-consistent, but it can wait until the SCF density/charge state
    is already correct.
-9. **Only then expose `CalculatorBuilder::gxtb`.** A public calculator before
+10. **Only then expose `CalculatorBuilder::gxtb`.** A public calculator before
    H0 + ACP + first/second-order TB parity would invite accidental simplified
    behavior. Keep the component tests and ignored binary gates as the contract.
 
@@ -345,9 +366,10 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   molecule-level parity against g-xTB binary basis export is still open.
 - [ ] g-xTB Hamiltonian parity. Real scalar H0 tables, `get_shpoly2`,
   `get_diat_scale`, `new_gxtb_h0spec` angular scaling, q-vSZP shell mapping,
-  `CoreHamiltonian::new_gxtb` defaults, and a water binary H0 fixture are
-  implemented; remaining work is the diatomic-frame overlap/H0 operator and
-  enabling the full matrix parity gate.
+  `CoreHamiltonian::new_gxtb` defaults, initial diatomic-frame scaled overlap,
+  and a water binary H0 fixture are implemented; remaining work is exact closed
+  H0 radius/shell-polynomial/same-center semantics and enabling the full matrix
+  parity gate.
 - [ ] Atomic correction potential (ACP) calculator wiring, potential
   derivative, and gradient contribution.
 - [ ] g-xTB Coulomb, first-, third-, and fourth-order TB terms.

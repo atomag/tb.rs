@@ -463,11 +463,21 @@ June 11, 2026 H0 fixture update: the arm64 g-xTB binary was trapped at
 `___tblite_xtb_h0_MOD_get_hamiltonian` for water. The cached Molden export and
 LLDB matrix dump show that ordinary overlap and diagonal shell self-energies are
 reproducible from Rust, but the full H0 matrix is not a scalar `S * hscale`
-operator. The binary H0 contains diatomic-frame scaled overlap terms, including
-same-center/mixed angular couplings that are absent from the current Rust H0
-assembler. The next H0 implementation step is to reuse/port the CEH
-`diat_trafo` overlap path with g-xTB `ksig/kpi/kdel` tables, then enable the
-full matrix parity gate in `gxtb_reference_fixtures`.
+operator. The initial Rust H0 gate failed with max difference
+`2.2493015447467063e-1 Eh` at AO `(0, 4)`. Reusing the CEH `diat_trafo` path
+with g-xTB `ksig/kpi/kdel` tables and the SI Eq. 67 linear distance argument
+reduces the same gate to `3.1503904833617813e-2 Eh` at AO `(3, 4)`, but parity
+is still not reached.
+
+The remaining H0 error means `S^sc` is necessary but not sufficient. Rizin
+extraction now has x64 slices for `get_rad` and `get_shpoly4`; `get_rad`
+appears to source covalent radii and apply the compiled 0.75 scaling with
+angstrom/bohr conversion constants, while current Rust still uses the generic
+`shell_cutoff_radius` path for the shell-polynomial radius. The x64
+`src_tblite_xtb_h0.f90.o` object also references
+`tblite_xtb_spec_mp_get_shpoly4_`, so the next exact step is to decompile the
+closed generic H0 constructor and `get_hamiltonian` body before changing the
+production polynomial/radius formula.
 
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:

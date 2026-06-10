@@ -332,7 +332,7 @@ fn gxtb_water_h0_fixture_reproduces_overlap_and_diagonal_selfenergy() {
 }
 
 #[test]
-#[ignore = "requires porting g-xTB diatomic-frame overlap/H0 matrix path from the binary/CEH implementation"]
+#[ignore = "requires completing exact g-xTB H0 radius, shell-polynomial, and same-center semantics from the closed binary"]
 fn gxtb_water_full_h0_matrix_matches_binary_export_fixture() {
     let root = fixture_root();
     let fixture: GxtbH0MatrixFixture = load_json(&root.join("h0_matrix.json"));
