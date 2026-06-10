@@ -304,6 +304,12 @@ fixture gates against the checked binary export.
   remaining H0 error is upstream of AO write orientation: exact binary
   shell-pair scalar state, H0-adapted q-vSZP state, same-center/offsite branch
   semantics, or an unported generic H0 writeback detail.
+- The focused ignored parity gate
+  `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` now freezes those
+  shell-pair targets. Its current expected failure is:
+  O(s)-H(s) diff `-1.9301134843037e-3`,
+  O(p)-H(s) diff `-9.1237375125689e-2`, and H-H diff
+  `+8.7010782306760e-2`.
 
 ### Mismatch Ledger
 
@@ -369,7 +375,7 @@ fixture gates against the checked binary export.
 
 ### Sequence From Here
 
-1. **Finish H0 scalar parity.** Add a focused ignored shell-pair ratio gate,
+1. **Finish H0 scalar parity.** Use the focused ignored shell-pair ratio gate,
    then reduce the closed generic H0 worker around scalar assembly/writeback.
    The immediate target is explaining O(p)-H(s) and H-H in the water fixture.
 2. **Implement H0-adapted q-vSZP lowering and CN producers.** Use the extracted
@@ -534,7 +540,9 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    zero `get_shpoly` slot, and the three-slot polynomial object layout are now
    pinned in Rust. The first AO `(3,4)` diagnostic is done and shows the Rust
    side is internally scalar-consistent but not binary-scalar-consistent. The
-   next tests should reconstruct the binary shell-pair scalar itself: shell
+   focused `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` gate now
+   freezes that mismatch while the next tests reconstruct the binary shell-pair
+   scalar itself: shell
    energies after CN/basis adaptation, exact `hscale`, polynomial factors,
    `S^sc`, and same-center/offsite branch choice.
    The acceptance test is enabling

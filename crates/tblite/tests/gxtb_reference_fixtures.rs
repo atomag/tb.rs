@@ -122,6 +122,47 @@ fn assert_matrix_close(
     );
 }
 
+fn average_h_over_s(
+    matrix: &Array2<Real>,
+    overlap: &Array2<Real>,
+    pairs: &[(usize, usize)],
+) -> Real {
+    assert!(
+        !pairs.is_empty(),
+        "ratio bucket must contain at least one AO pair"
+    );
+    let mut sum = 0.0;
+    for &(row, col) in pairs {
+        assert!(
+            overlap[[row, col]].abs() > 1.0e-12,
+            "ratio bucket pair ({row}, {col}) has near-zero overlap"
+        );
+        sum += matrix[[row, col]] / overlap[[row, col]];
+    }
+    sum / pairs.len() as Real
+}
+
+fn shell_pair_ratio_diffs(
+    rust_h0: &Array2<Real>,
+    binary_h0: &Array2<Real>,
+    overlap: &Array2<Real>,
+) -> Vec<(&'static str, Real, Real)> {
+    [
+        ("O:s-H:s", &[(0usize, 4usize), (0, 5)][..]),
+        ("O:p-H:s", &[(2usize, 4usize), (2, 5), (3, 4), (3, 5)][..]),
+        ("H:s-H:s", &[(4usize, 5usize)][..]),
+    ]
+    .into_iter()
+    .map(|(label, pairs)| {
+        (
+            label,
+            average_h_over_s(rust_h0, overlap, pairs),
+            average_h_over_s(binary_h0, overlap, pairs),
+        )
+    })
+    .collect()
+}
+
 fn matrix_from_rows(rows: &[Vec<Real>], n: usize, label: &str) -> Array2<Real> {
     assert_eq!(rows.len(), n, "{label} row count");
     let mut values = Vec::with_capacity(n * n);
@@ -329,6 +370,47 @@ fn gxtb_water_h0_fixture_reproduces_overlap_and_diagonal_selfenergy() {
             &format!("g-xTB H0 diagonal {idx}"),
         );
     }
+}
+
+#[test]
+#[ignore = "g-xTB H0 shell-pair scalar parity gate; current Rust O(p)-H(s) and H-H buckets mismatch the binary"]
+fn gxtb_water_h0_shell_pair_ratios_match_binary_fixture() {
+    let root = fixture_root();
+    let fixture: GxtbH0MatrixFixture = load_json(&root.join("h0_matrix.json"));
+    let molden = fs::read_to_string(root.join("molden_threshold_export/molden.input")).unwrap();
+    let (structure, basis) = parse_molden_atoms_and_gto(&molden);
+    let integrals = build_integral_bundle_for_structure(&basis, &structure)
+        .expect("build H0 integrals from g-xTB Molden basis");
+    let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0 defaults");
+    let assembly = h0
+        .assemble_hamiltonian_with_shell_selfenergy(
+            None,
+            integrals,
+            &structure,
+            &basis,
+            Some(&fixture.shell_selfenergy),
+        )
+        .expect("assemble g-xTB H0 from binary-exported pre-SCF state");
+    let expected_h0 = matrix_from_rows(&fixture.hamiltonian, fixture.nao, "g-xTB H0");
+    let overlap = matrix_from_rows(&fixture.overlap, fixture.nao, "g-xTB overlap");
+
+    let diffs = shell_pair_ratio_diffs(&assembly.hamiltonian, &expected_h0, &overlap);
+    let failures = diffs
+        .iter()
+        .filter_map(|(label, rust_ratio, binary_ratio)| {
+            let diff = rust_ratio - binary_ratio;
+            (diff.abs() > 3.0e-12).then(|| {
+                format!(
+                    "{label}: rust={rust_ratio:+.13e}, binary={binary_ratio:+.13e}, diff={diff:+.13e}"
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        failures.is_empty(),
+        "g-xTB water H0 shell-pair H/S ratios mismatch binary fixture:\n{}",
+        failures.join("\n")
+    );
 }
 
 #[test]

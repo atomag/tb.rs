@@ -575,6 +575,12 @@ This changes the next H0 task from "find an overlap orientation bug" to
 adaptation, exact `hscale`/diatomic-scale access, polynomial factors, and any
 generic H0 writeback branch not yet represented in Rust.
 
+The same evidence is now captured as a focused ignored parity gate:
+`cargo test -p tblite --test gxtb_reference_fixtures gxtb_water_h0_shell_pair_ratios_match_binary_fixture -- --ignored --nocapture`.
+It intentionally fails until H0 scalar parity is closed, with frozen bucket
+errors O(s)-H(s) `-1.9301134843037e-3`, O(p)-H(s)
+`-9.1237375125689e-2`, and H-H `+8.7010782306760e-2`.
+
 June 11, 2026 automated LLDB dump update:
 `scripts/gxtb_h0_lldb_dump.py` now replaces the manual H0 entry/step-out matrix
 dump for the ARM64 parity binary. The script finds
@@ -867,10 +873,9 @@ compatible.
    polynomial factors, and any intermediate `S^sc` block.
 2. Normalize the remaining generic H0 `get_hamiltonian` Rizin workers into
    compact Rust-like slice reports focused on scalar writeback and branch rules.
-3. Add failing Rust tests that reproduce the O(p)-H(s) and H-H scalar
-   mismatches using the scripted binary ratio buckets, then port the exact
-   scalar/writeback fix before enabling the full water H0 matrix gate at the
-   existing `3.0e-12` tolerance.
+3. Use the focused ignored H0 shell-pair ratio gate as the reducer acceptance
+   check for O(p)-H(s) and H-H, then port the exact scalar/writeback fix before
+   enabling the full water H0 matrix gate at the existing `3.0e-12` tolerance.
 4. Extend `scripts/gxtb_h0_lldb_dump.py` to more molecules and deeper
    breakpoints so shell-pair rules are not inferred from one public wrapper
    matrix.
