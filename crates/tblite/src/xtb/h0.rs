@@ -24,7 +24,7 @@ use crate::xtb::gfn1::Gfn1Parameters;
 use crate::xtb::ipea1::Ipea1Parameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
 use crate::xtb::{gfn2_basis_data, gfn2_h0_data, gxtb_xtb_param_data};
-use mctc::data::{atomic_radius, pauling_en};
+use mctc::data::{atomic_radius, covalent_radius, pauling_en};
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Element, Structure};
 use ndarray::{Array1, Array2, Array4};
@@ -1902,19 +1902,61 @@ pub fn gxtb_h0_angular_hscale(angular_i: usize, angular_j: usize) -> Option<Real
     }
 }
 
+const GXTB_H0_SHPOLY4_SCALE: Real = 0.0804696812;
+const GXTB_H0_RADIUS_AATOAU_BINARY: Real = 1.889725949;
+const GXTB_H0_RADIUS_AATOAU_MCTC: Real = 1.88972612462044;
+const GXTB_H0_RADIUS_SCALE: Real = 0.75 * GXTB_H0_RADIUS_AATOAU_BINARY / GXTB_H0_RADIUS_AATOAU_MCTC;
+const GXTB_H0_RADIUS_H: Real = 0.7615595574470001;
+const GXTB_H0_RADIUS_F: Real = 0.9448629745;
+const GXTB_H0_RADIUS_NE: Real = 1.15273282889;
+
+/// g-xTB H0 radius from the decompiled `get_rad` accessor.
+///
+/// The x64 accessor fills radii from `mctc_data_covrad::get_covalent_rad_num`,
+/// scales them by `0.75 / aatoau_mctc * aatoau_binary`, and then applies
+/// explicit H/F/Ne overrides. These radii define the covalent-distance scale in
+/// g-xTB SI Sec. 1.7 Eq. 67 for the H0 shell polynomial.
+pub fn gxtb_h0_radius(atomic_number: usize) -> Option<Real> {
+    gxtb_element_index(atomic_number)?;
+    match atomic_number {
+        1 => Some(GXTB_H0_RADIUS_H),
+        9 => Some(GXTB_H0_RADIUS_F),
+        10 => Some(GXTB_H0_RADIUS_NE),
+        _ => Some(covalent_radius(atomic_number) * GXTB_H0_RADIUS_SCALE),
+    }
+}
+
 /// g-xTB H0 shell-polynomial coefficient from `get_shpoly2`.
 ///
 /// The x64 accessor computes `2 * pa_h0_shpoly2[Z] * pg_h0_shpoly2[l]`, where
 /// `l` is the angular momentum of the q-vSZP shell. Despite the compiled
 /// accessor name, g-xTB SI Sec. 1.7 Eq. 67 uses this coefficient in a
-/// first-order shell polynomial in `R_AB / R_AB^cov`. The separate closed-binary
-/// `get_shpoly4` accessor still needs to be recovered before the full H0 matrix
-/// parity gate can be enabled.
+/// first-order shell polynomial in `R_AB / R_AB^cov`.
 pub fn gxtb_h0_shpoly2(atomic_number: usize, angular: usize) -> Option<Real> {
     let z0 = gxtb_element_index(atomic_number)?;
     if angular < gxtb_xtb_param_data::MAX_SHELL {
         Some(
             2.0 * gxtb_xtb_param_data::H0_SHPOLY2_ATOM[z0]
+                * gxtb_xtb_param_data::H0_SHPOLY2_GLOBAL[angular],
+        )
+    } else {
+        None
+    }
+}
+
+/// g-xTB H0 shell-polynomial coefficient from the decompiled `get_shpoly4`.
+///
+/// The accessor does not read an independent table. It derives this slot from
+/// the same element and angular tables as `get_shpoly2`, with the compiled scale
+/// `0.0804696812`. The generic H0 object consumes both `shpoly2` and this slot;
+/// keeping the accessor explicit prevents hiding that binary detail behind the
+/// paper-level first-order notation in SI Eq. 67.
+pub fn gxtb_h0_shpoly4(atomic_number: usize, angular: usize) -> Option<Real> {
+    let z0 = gxtb_element_index(atomic_number)?;
+    if angular < gxtb_xtb_param_data::MAX_SHELL {
+        Some(
+            GXTB_H0_SHPOLY4_SCALE
+                * gxtb_xtb_param_data::H0_SHPOLY2_ATOM[z0]
                 * gxtb_xtb_param_data::H0_SHPOLY2_GLOBAL[angular],
         )
     } else {
@@ -2359,7 +2401,9 @@ impl CoreHamiltonian {
                 )));
             }
 
-            rad[[type_idx]] = shell_cutoff_radius(z);
+            rad[[type_idx]] = gxtb_h0_radius(z).ok_or_else(|| {
+                Error::InvalidInput(format!("g-xTB H0 missing radius for atomic number {z}"))
+            })?;
             for shell in 0..basis_shells {
                 let angular =
                     h0_basis_shell_angular(basis, ntyp, type_idx, shell).ok_or_else(|| {
