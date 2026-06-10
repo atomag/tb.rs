@@ -267,6 +267,12 @@ Principles:
   `stack0 -> overlap` and `stack3 -> hamiltonian`; the generated dump matches
   the checked fixture with max absolute differences `0.0` for overlap and
   `2.1684043449710089e-19 Eh` for H0.
+- [x] Extend the LLDB dump helper with host-side Molden shell-map parsing and
+  AO-level binary `H/S` ratio grouping. The water dump now records shell-pair
+  buckets directly from the binary fixture: O(s)-H(s)
+  `-0.7256066131532`, O(p)-H(s) mean `-0.6640989462670`, and H-H
+  `-0.6535630071939`. This makes the binary side of the scalar mismatch
+  reproducible without manually reading test output.
 - [ ] Complete g-xTB H0 matrix parity by reducing the closed generic H0 slices
   into exact shell-pair scalar state, writeback semantics, and same-center
   rules, then port them before enabling
@@ -428,9 +434,11 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    workflow with a script that captures the public H0 descriptors and matrices.
    The first automated water dump now reproduces the existing manual
    overlap/H0 fixture exactly to roundoff and identifies `stack0` as overlap
-   and `stack3` as H0. The next extension is not another manual matrix dump; it
-   is deeper scalar/intermediate capture for `S^sc`, shell-pair factors, and
-   branch rules.
+   and `stack3` as H0. It also groups binary AO-level `H/S` ratios by Molden
+   shell pair, exposing the current O(s)-H(s), O(p)-H(s), and H-H scalar targets
+   directly in `tmp/gxtb_h0_dump/lldb/water_h0_state.json`. The next extension
+   is not another manual matrix dump; it is deeper scalar/intermediate capture
+   for `S^sc`, shell-pair factors, and branch rules.
 4. **Separate production q-vSZP basis paths.** Keep the current source-backed
    q-vSZP lowering, then add the H0-adapted q-vSZP lowering required by SI
    Sec. 1.2. Validate against binary Molden exports and `ref/qvSZP` where the

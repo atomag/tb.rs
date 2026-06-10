@@ -151,6 +151,69 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertEqual(descriptors[0]["header_words"][1], 0xFFFFFFFFFFFFFFF9)
         self.assertEqual(descriptors[0]["first_doubles"], [1.0, 0.0, 0.0, 0.0, 1.0, 0.0])
 
+    def test_parse_molden_shell_map_expands_s_and_p_shells(self) -> None:
+        module = load_module()
+        molden = "\n".join(
+            [
+                "[Molden Format]",
+                "[Atoms] AU",
+                "O 1 8 0.0 0.0 0.0",
+                "H 2 1 1.0 0.0 0.0",
+                "[GTO]",
+                "1 0",
+                "s 1 1.00",
+                " 1.0 1.0",
+                "p 1 1.00",
+                " 1.0 1.0",
+                "",
+                "2 0",
+                "s 1 1.00",
+                " 1.0 1.0",
+                "[MO]",
+            ]
+        )
+
+        shell_map = module.parse_molden_shell_map(molden)
+
+        self.assertEqual(shell_map["atom_symbols"], ["O", "H"])
+        self.assertEqual(shell_map["ao_to_atom"], [0, 0, 0, 0, 1])
+        self.assertEqual(shell_map["ao_to_shell"], [0, 1, 1, 1, 2])
+        self.assertEqual(shell_map["shell_angular"], ["s", "p", "s"])
+
+    def test_ao_ratio_report_groups_binary_h_over_s_by_shell_pair(self) -> None:
+        module = load_module()
+        shell_map = {
+            "atom_symbols": ["O", "H", "H"],
+            "ao_to_atom": [0, 0, 0, 0, 1, 2],
+            "ao_to_shell": [0, 1, 1, 1, 2, 3],
+            "shell_angular": ["s", "p", "s", "s"],
+        }
+        overlap = [
+            [1.0, 0.0, 0.0, 0.0, 0.50, 0.50],
+            [0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0, 0.25, 0.25],
+            [0.0, 0.0, 0.0, 1.0, 0.40, -0.40],
+            [0.50, 0.0, 0.25, 0.40, 1.0, 0.20],
+            [0.50, 0.0, 0.25, -0.40, 0.20, 1.0],
+        ]
+        hamiltonian = [
+            [-0.5, 0.0, 0.0, 0.0, -0.36, -0.36],
+            [0.0, -0.4, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, -0.4, 0.0, -0.16, -0.16],
+            [0.0, 0.0, 0.0, -0.4, -0.264, 0.264],
+            [-0.36, 0.0, -0.16, -0.264, -0.2, -0.13],
+            [-0.36, 0.0, -0.16, 0.264, -0.13, -0.2],
+        ]
+
+        report = module.ao_ratio_report(overlap, hamiltonian, shell_map)
+
+        self.assertEqual(report["shell_pairs"]["O:s-H:s"]["count"], 2)
+        self.assertAlmostEqual(report["shell_pairs"]["O:s-H:s"]["mean_ratio"], -0.72)
+        self.assertEqual(report["shell_pairs"]["O:p-H:s"]["count"], 4)
+        self.assertAlmostEqual(report["shell_pairs"]["O:p-H:s"]["mean_ratio"], -0.65)
+        self.assertEqual(report["shell_pairs"]["H:s-H:s"]["count"], 1)
+        self.assertAlmostEqual(report["shell_pairs"]["H:s-H:s"]["mean_ratio"], -0.65)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,8 +29,20 @@ DEFAULT_ARM64 = ROOT / "ref" / "xtb-gxtb" / "gxtb_arm64_parity_test"
 DEFAULT_XTB = DEFAULT_ARM64 / "bin" / "xtb"
 DEFAULT_XTB_SHARE = DEFAULT_ARM64 / "share" / "xtb"
 DEFAULT_XYZ = ROOT / "crates" / "tblite" / "tests" / "fixtures" / "gxtb" / "water" / "water.xyz"
+DEFAULT_MOLDEN = (
+    ROOT
+    / "crates"
+    / "tblite"
+    / "tests"
+    / "fixtures"
+    / "gxtb"
+    / "water"
+    / "molden_threshold_export"
+    / "molden.input"
+)
 DEFAULT_OUT = ROOT / "tmp" / "gxtb_h0_dump" / "lldb" / "water_h0_state.json"
 H0_SYMBOL = "___tblite_xtb_h0_MOD_get_hamiltonian"
+SHELL_AO_COUNT = {"s": 1, "p": 3, "d": 5, "f": 7, "g": 9, "h": 11}
 
 
 def parse_h0_symbol_address(nm_output: str) -> int:
@@ -162,6 +174,133 @@ def classify_square_descriptors(descriptors: list[dict[str, Any]], nao: int) -> 
     }
 
 
+def parse_molden_shell_map(source: str) -> dict[str, Any]:
+    """Return AO-to-shell metadata from a Molden ``[Atoms]``/``[GTO]`` block."""
+    lines = source.splitlines()
+    atom_symbols: list[str] = []
+    ao_to_atom: list[int] = []
+    ao_to_shell: list[int] = []
+    shell_to_atom: list[int] = []
+    shell_angular: list[str] = []
+
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx].strip()
+        if line.lower().startswith("[atoms]"):
+            idx += 1
+            while idx < len(lines) and not lines[idx].strip().startswith("["):
+                parts = lines[idx].split()
+                if parts:
+                    atom_symbols.append(parts[0])
+                idx += 1
+            continue
+        if line.lower() == "[gto]":
+            idx += 1
+            while idx < len(lines):
+                stripped = lines[idx].strip()
+                if not stripped:
+                    idx += 1
+                    continue
+                if stripped.startswith("["):
+                    break
+                parts = stripped.split()
+                if len(parts) >= 2 and parts[0].isdigit():
+                    atom_index = int(parts[0]) - 1
+                    idx += 1
+                    while idx < len(lines):
+                        shell_line = lines[idx].strip()
+                        if not shell_line:
+                            idx += 1
+                            break
+                        if shell_line.startswith("["):
+                            break
+                        shell_parts = shell_line.split()
+                        angular = shell_parts[0].lower()
+                        if angular not in SHELL_AO_COUNT or len(shell_parts) < 2:
+                            raise ValueError(f"unsupported Molden GTO shell line: {shell_line}")
+                        nprim = int(shell_parts[1])
+                        shell_index = len(shell_angular)
+                        shell_to_atom.append(atom_index)
+                        shell_angular.append(angular)
+                        for _ in range(SHELL_AO_COUNT[angular]):
+                            ao_to_atom.append(atom_index)
+                            ao_to_shell.append(shell_index)
+                        idx += 1 + nprim
+                    continue
+                raise ValueError(f"unsupported Molden GTO line: {stripped}")
+        idx += 1
+
+    return {
+        "atom_symbols": atom_symbols,
+        "ao_to_atom": ao_to_atom,
+        "ao_to_shell": ao_to_shell,
+        "shell_to_atom": shell_to_atom,
+        "shell_angular": shell_angular,
+    }
+
+
+def _shell_pair_label(shell_map: dict[str, Any], row: int, col: int) -> str:
+    ao_to_atom = shell_map["ao_to_atom"]
+    ao_to_shell = shell_map["ao_to_shell"]
+    atom_symbols = shell_map["atom_symbols"]
+    shell_angular = shell_map["shell_angular"]
+    row_atom = ao_to_atom[row]
+    col_atom = ao_to_atom[col]
+    row_shell = ao_to_shell[row]
+    col_shell = ao_to_shell[col]
+    return (
+        f"{atom_symbols[row_atom]}:{shell_angular[row_shell]}-"
+        f"{atom_symbols[col_atom]}:{shell_angular[col_shell]}"
+    )
+
+
+def ao_ratio_report(
+    overlap: list[list[float]],
+    hamiltonian: list[list[float]],
+    shell_map: dict[str, Any],
+    threshold: float = 1.0e-12,
+) -> dict[str, Any]:
+    """Compute binary AO-level ``H/S`` ratios grouped by shell-pair label."""
+    nao = len(overlap)
+    if len(hamiltonian) != nao or any(len(row) != nao for row in overlap + hamiltonian):
+        raise ValueError("overlap and Hamiltonian must be square matrices of the same size")
+    if len(shell_map["ao_to_atom"]) != nao or len(shell_map["ao_to_shell"]) != nao:
+        raise ValueError("Molden AO map length does not match matrix dimension")
+
+    entries: list[dict[str, Any]] = []
+    groups: dict[str, list[float]] = {}
+    for row in range(nao):
+        for col in range(row + 1, nao):
+            sij = overlap[row][col]
+            if abs(sij) <= threshold:
+                continue
+            hij = hamiltonian[row][col]
+            ratio = hij / sij
+            label = _shell_pair_label(shell_map, row, col)
+            entries.append(
+                {
+                    "row": row,
+                    "col": col,
+                    "shell_pair": label,
+                    "overlap": sij,
+                    "hamiltonian": hij,
+                    "ratio": ratio,
+                }
+            )
+            groups.setdefault(label, []).append(ratio)
+
+    shell_pairs = {}
+    for label, values in sorted(groups.items()):
+        shell_pairs[label] = {
+            "count": len(values),
+            "mean_ratio": sum(values) / len(values),
+            "min_ratio": min(values),
+            "max_ratio": max(values),
+        }
+
+    return {"ao_pairs": entries, "shell_pairs": shell_pairs}
+
+
 def _quote(value: Path | str) -> str:
     return shlex.quote(str(value))
 
@@ -214,6 +353,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--xtb", type=Path, default=DEFAULT_XTB)
     parser.add_argument("--xtb-share", type=Path, default=DEFAULT_XTB_SHARE)
     parser.add_argument("--xyz", type=Path, default=DEFAULT_XYZ)
+    parser.add_argument("--molden", type=Path, default=DEFAULT_MOLDEN)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--nao", type=int, default=6)
     parser.add_argument("--descriptor-words", type=int, default=12)
@@ -253,10 +393,13 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
     xtb = args.xtb.resolve()
     xtb_share = args.xtb_share.resolve()
     xyz = args.xyz.resolve()
+    molden = args.molden.resolve() if args.molden is not None else None
     out = args.out.resolve()
     _require_path(xtb, "xtb-gxtb binary")
     _require_path(xtb_share, "xtb-gxtb share directory")
     _require_path(xyz, "input geometry")
+    if molden is not None:
+        _require_path(molden, "Molden basis export")
 
     symbol_address = (
         args.symbol_address
@@ -306,6 +449,7 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
         "source": {
             "binary": str(xtb),
             "xyz": str(xyz),
+            "molden": str(molden) if molden is not None else None,
             "xtb_share": str(xtb_share),
             "symbol": H0_SYMBOL,
             "symbol_address": hex(symbol_address),
@@ -317,6 +461,14 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
     payload["classified"] = classify_square_descriptors(
         payload["descriptors"], payload["nao"]
     )
+    if molden is not None:
+        shell_map = parse_molden_shell_map(molden.read_text(encoding="utf-8", errors="replace"))
+        payload["molden_shell_map"] = shell_map
+        payload["ao_ratio_report"] = ao_ratio_report(
+            payload["classified"]["overlap"],
+            payload["classified"]["hamiltonian"],
+            shell_map,
+        )
     _write_json(out, payload)
     return payload
 

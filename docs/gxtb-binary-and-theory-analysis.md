@@ -576,9 +576,12 @@ payloads host-side. On the water fixture the ABI-visible descriptor mapping is
 `stack0 -> overlap` and `stack3 -> hamiltonian`; the classified dump in
 `tmp/gxtb_h0_dump/lldb/water_h0_state.json` matches
 `tests/fixtures/gxtb/water/h0_matrix.json` with max differences `0.0` for
-overlap and `2.1684043449710089e-19 Eh` for H0. This automates the baseline
-matrix evidence, but it does not yet expose the missing shell-pair scalar or
-intermediate `S^sc` block.
+overlap and `2.1684043449710089e-19 Eh` for H0. The same helper now parses the
+Molden shell map and records binary `H/S` ratio buckets directly:
+O(s)-H(s) `-0.7256066131532`, O(p)-H(s) mean `-0.6640989462670`, and H-H
+`-0.6535630071939`. This automates the baseline matrix and binary ratio
+evidence, but it does not yet expose the missing internal shell-pair scalar
+formula or intermediate `S^sc` block.
 
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:
@@ -857,8 +860,9 @@ compatible.
 2. Normalize the remaining generic H0 `get_hamiltonian` Rizin workers into
    compact Rust-like slice reports focused on scalar writeback and branch rules.
 3. Add failing Rust tests that reproduce the O(p)-H(s) and H-H scalar
-   mismatches, then port the exact scalar/writeback fix before enabling the full
-   water H0 matrix gate at the existing `3.0e-12` tolerance.
+   mismatches using the scripted binary ratio buckets, then port the exact
+   scalar/writeback fix before enabling the full water H0 matrix gate at the
+   existing `3.0e-12` tolerance.
 4. Extend `scripts/gxtb_h0_lldb_dump.py` to more molecules and deeper
    breakpoints so shell-pair rules are not inferred from one public wrapper
    matrix.
