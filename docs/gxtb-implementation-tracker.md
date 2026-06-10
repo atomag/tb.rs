@@ -251,9 +251,16 @@ Principles:
   `get_shpoly2` / `get_shpoly4`, while GFN constructors leave the new slots at
   zero. Focused tests cover default g-xTB q-vSZP shell mapping and both
   `shpoly2` and `shpoly4` H0 assembly.
+- [x] Add an ignored molecule-level H0 scalar diagnostic,
+  `diagnose_gxtb_water_h0_matrix_ratios`, for the cached binary water fixture.
+  It prints shell-pair scalar factors and AO-level `H/S` ratios. The current
+  Rust path exactly reproduces its own scalar formula
+  `0.5 * (eps_i + eps_j) * hscale * pi_i * pi_j * ksig` for the non-zero water
+  channels, so the remaining water H0 mismatch is not an AO orientation or
+  diatomic-transform sign issue.
 - [ ] Complete g-xTB H0 matrix parity by reducing the closed generic H0 slices
-  into exact object slot layout, multi-factor shell-polynomial assembly, and
-  same-center rules, then port them before enabling
+  into exact shell-pair scalar state, writeback semantics, and same-center
+  rules, then port them before enabling
   `gxtb_water_full_h0_matrix_matches_binary_export_fixture`.
 - [ ] Automate the LLDB/rizin H0 fixture extraction so future molecules can dump
   `overlap`, `overlap_diat`/H0, shell self-energies, and descriptors without
@@ -288,38 +295,42 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   slots, the same ignored gate fails at `3.6484826441417206e-2 Eh` at AO
   `(3, 4)`: Rust `-3.0014321712063974e-1`, binary
   `-2.6365839067922253e-1`. The slot layout is now binary-shaped, but matrix
-  parity is not improved; the next root cause is likely later in the generic H0
-  writeback, same-center rules, shell ordering, or the exact `S^sc` block used
-  for this AO pair.
+  parity is not improved. A scalar-ratio diagnostic narrows the mismatch
+  further: O(s)-H(s) is nearly matched (`H/S = -0.7275367266375` in Rust vs
+  `-0.7256066131532` in the binary), but O(p)-H(s) is too strong
+  (`-0.7553363213927` vs about `-0.664`) and H-H is too weak
+  (`-0.5665522248871` vs `-0.6535630071939`). The Rust ratios equal the local
+  shell-scalar product, so the next root cause is shell-pair scalar semantics:
+  exact H0 `hscale`/diatomic-scale use, H0-adapted q-vSZP state, or a later
+  generic writeback detail, not AO ordering.
 - **The first H0 cause is fixed, but exact spec semantics are not.** g-xTB SI
   Sec. 1.7 Eq. 64 defines the extended-Hueckel matrix with the diatomic-frame
   scaled overlap `S^sc` from SI Sec. 1.3 Eq. 32, and SI Eq. 67 makes the shell
-  polynomial first-order in `R_AB / R_AB^cov`. The current local Rust patch now
-  uses `S^sc`, but it still models g-xTB H0 with one shell-polynomial argument.
-  The closed x64 generic H0 worker computes and reuses
+  polynomial first-order in `R_AB / R_AB^cov`. The current Rust path uses
+  `S^sc` and now carries the recovered square-root/linear/quadratic H0 object
+  slots. The closed x64 generic H0 worker computes and reuses
   `sqrt(R/(rad_i + rad_j))`, `R/(rad_i + rad_j)`, and
-  `R * R/(rad_i + rad_j)` before H0 writeback. It also multiplies table blocks
-  at the H0-object shell-polynomial offsets after `diat_trafo`. That does not
-  mean all generic terms are active for g-xTB, but it proves the production Rust
-  formula is not yet binary complete.
-- **H0 radius and `shpoly4` are now accessor-aligned, but not yet object-aligned.**
+  `R * R/(rad_i + rad_j)` before H0 writeback, so that object shape is now
+  represented in production Rust. What remains unproven is the exact scalar
+  state the binary supplies per shell pair and any branch-specific writeback
+  rule around that scalar.
+- **H0 radius, `shpoly4`, and object slots are aligned, but shell-pair scalars are not.**
   `CoreHamiltonian::new_gxtb` now fills `rad` through `gxtb_h0_radius`, matching
   the decompiled covalent-radius path and H/F/Ne overrides. Rizin also shows
   `get_shpoly4` does not introduce an independent table; it derives a non-zero
   array from the same `pa_h0_shpoly2` / `pg_h0_shpoly2` data with a compiled
-  `0.0804696812` scale, and `gxtb_h0_shpoly4` now pins that. The remaining
-  alignment issue is not whether those accessors exist; it is how
-  `new_hamiltonian` lays the H0 object slots out and how `get_hamiltonian`
-  combines the `shpoly2`/`shpoly4` slots with
-  `sqrt(R/rad_sum)`, `R/rad_sum`, and `R*R/rad_sum`.
+  `0.0804696812` scale, and `gxtb_h0_shpoly4` now pins that. The generic
+  `new_hamiltonian` slot layout is also mirrored in Rust. The remaining
+  alignment issue is the binary scalar actually used for each shell pair:
+  O(p)-H(s) and H-H disagree in opposite directions in the water fixture.
 - **The paper and binary are not identical at the H0-polynomial detail level.**
   SI Sec. 1.7.1 Eqs. 66-67 describe a first-order atomic shell polynomial in
-  `R_AB/R_AB^cov`, and the current Rust code follows that printed form for the
-  `get_shpoly2` coefficient. The closed x64 generic H0 implementation carries a
-  wider object contract: one square-root slot, one linear slot, and one
+  `R_AB/R_AB^cov`. The closed x64 generic H0 implementation carries a wider
+  object contract: one square-root slot, one linear slot, and one
   `R*R/rad_sum` slot. Since the g-xTB vtable supplies a non-zero `get_shpoly4`,
-  parity must follow the binary contract while code comments should mark it as
-  a closed-implementation extension to the printed first-order SI equation.
+  the Rust implementation now follows the binary contract while code comments
+  mark it as a closed-implementation extension to the printed first-order SI
+  equation.
 - **The exact base `get_shpoly` slot is now proven zero.** The g-xTB vtable
   points the first polynomial slot at `tblite_xtb_spec_mp_get_shpoly_`, not at
   `get_shpoly2`. The newly extracted closed `xtb/spec` object shows that
@@ -396,9 +407,11 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    diatomic-frame scaled-overlap port, then reduce the closed x64 generic H0
    slices into readable semantic operations. `get_rad`, `get_shpoly4`, the base
    zero `get_shpoly` slot, and the three-slot polynomial object layout are now
-   pinned in Rust. The next tests should isolate the AO `(3,4)` water mismatch by
-   dumping or reconstructing the binary's shell-pair scalar: shell energies,
-   hscale, polynomial factors, `S^sc`, and same-center/offsite branch choice.
+   pinned in Rust. The first AO `(3,4)` diagnostic is done and shows the Rust
+   side is internally scalar-consistent but not binary-scalar-consistent. The
+   next tests should reconstruct the binary shell-pair scalar itself: shell
+   energies after CN/basis adaptation, exact `hscale`, polynomial factors,
+   `S^sc`, and same-center/offsite branch choice.
    The acceptance test is enabling
    `gxtb_water_full_h0_matrix_matches_binary_export_fixture` at the existing
    `3.0e-12` tolerance.

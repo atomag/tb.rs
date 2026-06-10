@@ -548,6 +548,25 @@ now fails at `3.6484826441417206e-2 Eh` at AO `(3,4)` with Rust
 constructor slot layout is no longer the blocker; the next binary slice should
 isolate the shell-pair scalar and `S^sc` block for this AO pair.
 
+June 11, 2026 scalar diagnostic update:
+`cargo test -p tblite --test gxtb_reference_fixtures diagnose_gxtb_water_h0_matrix_ratios -- --ignored --nocapture`
+prints the shell-pair decomposition and AO-level `H/S` ratios for the same water
+fixture. The current Rust values are exactly explained by
+`0.5 * (eps_i + eps_j) * hscale * pi_i * pi_j * ksig` for the non-zero water
+channels, so the CEH-style diatomic transform and AO orientation are not the
+remaining root cause. The mismatch is shell-pair scalar dependent:
+
+| Shell pair | Rust `H/S` | Binary `H/S` | Interpretation |
+| --- | ---: | ---: | --- |
+| O(s)-H(s) | `-0.7275367266375` | `-0.7256066131532` | essentially matched |
+| O(p)-H(s) | `-0.7553363213927` | `-0.664..` | Rust p-s scalar is too strong |
+| H(s)-H(s) | `-0.5665522248871` | `-0.6535630071939` | Rust H-H scalar is too weak |
+
+This changes the next H0 task from "find an overlap orientation bug" to
+"reconstruct the binary shell-pair scalar": exported shell levels after CN/basis
+adaptation, exact `hscale`/diatomic-scale access, polynomial factors, and any
+generic H0 writeback branch not yet represented in Rust.
+
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:
 
@@ -710,12 +729,12 @@ compatible.
 
    `CoreHamiltonian::new_gxtb` now installs the recovered H0 defaults. The
    remaining H0 work is matrix parity against exported g-xTB binary fixtures and
-   extending the H0 object representation to match the closed generic H0 layout.
+   validating the shell-pair scalar used by the closed generic H0 writeback.
    q-vSZP exponent scaling, `get_rad`, `get_shpoly2`, `get_shpoly4`, the base
    zero `get_shpoly` accessor, and separate square-root/linear/quadratic
-   polynomial fields are now explicit. The missing piece is validating exact
-   shell-pair writeback, same-center branch behavior, and the `S^sc` block used
-   by the binary.
+   polynomial fields are now explicit. The ignored water diagnostic shows that
+   AO orientation and `S^sc` sign are not the remaining issue; O(p)-H(s) and
+   H-H need binary-scalar reconstruction.
 
 6. **Core increment and repulsion**
 
@@ -798,11 +817,13 @@ compatible.
   `(0, 4)`. After adding the CEH-style diatomic-frame scaled overlap with
   extracted `ksig`/`kpi`/`kdel`, the same ignored gate failed with max
   difference `3.1503904833617813e-2 Eh` at AO `(3, 4)`. After porting the exact
-  `get_rad` accessor into `CoreHamiltonian::new_gxtb`, the current failure is
-  `3.4286591871861838e-2 Eh` at AO `(3, 4)`. The remaining target is no longer
-  ordinary overlap or scalar radius lookup. The closed generic H0 decompile
-  points to H0 object slot layout, multi-factor shell-polynomial assembly, and
-  same-center handling as the next root-cause area.
+  `get_rad` accessor into `CoreHamiltonian::new_gxtb`, then adding the proven
+  zero base `get_shpoly` slot plus separate `shpoly2`/`shpoly4`, the current
+  failure is `3.6484826441417206e-2 Eh` at AO `(3, 4)`. The shell-scalar
+  diagnostic shows O(s)-H(s) is nearly matched, O(p)-H(s) is too strong, and
+  H-H is too weak. The remaining target is no longer ordinary overlap, scalar
+  radius lookup, or polynomial slot storage; it is the exact binary shell-pair
+  scalar state and generic H0 writeback semantics.
 
 - Can `export_gxtb_param` be called safely from a harness to dump parameters?
 - Does the reference binary expose enough component values through verbosity or
@@ -817,18 +838,20 @@ compatible.
 
 ## Immediate Next Steps
 
-1. Normalize the generic H0 `get_hamiltonian` Rizin workers into compact
-   Rust-like slice reports. Extract exact names for the radius array,
-   `shpoly2`/`shpoly4` slots, hscale slots, and same-center handling.
-2. Add failing Rust tests for the H0 object slot layout and shell-polynomial
-   combination. `get_rad` and `get_shpoly4` accessor tests already exist and
-   pass.
-3. Port the exact H0 polynomial/same-center assembly, then enable the water full
-   H0 matrix gate when it reaches the existing `3.0e-12` tolerance.
-4. Automate H0 fixture extraction for more molecules so ordering/orientation
-   bugs are not inferred from one water matrix.
-5. Wire `HEHT + HACP` as the first g-xTB one-electron matrix after H0 parity,
+1. Extend the H0 fixture extraction to dump the binary shell-pair scalar state:
+   shell energies after CN/basis adaptation, exact hscale/diatomic-scale values,
+   polynomial factors, and any intermediate `S^sc` block.
+2. Normalize the remaining generic H0 `get_hamiltonian` Rizin workers into
+   compact Rust-like slice reports focused on scalar writeback and branch rules.
+3. Add failing Rust tests that reproduce the O(p)-H(s) and H-H scalar
+   mismatches, then port the exact scalar/writeback fix before enabling the full
+   water H0 matrix gate at the existing `3.0e-12` tolerance.
+4. Automate H0 fixture extraction for more molecules so shell-pair rules are not
+   inferred from one water matrix.
+5. Add the H0-adapted q-vSZP basis path required by the g-xTB paper and validate
+   it against binary Molden exports.
+6. Wire `HEHT + HACP` as the first g-xTB one-electron matrix after H0 parity,
    then move to first- and second-order shell TB.
-6. Add dense Fock contribution plumbing before implementing range-separated
+7. Add dense Fock contribution plumbing before implementing range-separated
    Mulliken Fock exchange, so the exchange module has a correct SCF insertion
    point.
