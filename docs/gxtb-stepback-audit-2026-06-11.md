@@ -1,0 +1,230 @@
+# g-xTB Step-Back Audit
+
+Date: 2026-06-11
+
+This note answers the current strategic question: what mismatches have we
+actually found, how does the Rust implementation compare with the g-xTB paper and
+SI, what is already implemented, what is still waiting, and what order should the
+remaining work follow.
+
+The source-of-truth order remains:
+
+1. Paper/SI for decomposition, equations, naming, and expected data flow.
+2. Open reference implementations for published submodels: `ref/multicharge`,
+   `ref/qvSZP`, and `ref/ptb`.
+3. `ref/xtb-gxtb` binary/decompile evidence where g-xTB has closed tables,
+   closed implementation details, or paper/binary disagreement.
+4. Safe Rust using the existing `tblite` structure, `ndarray`, and `nalgebra`.
+
+## Current Mismatches
+
+### H0 Source-Block Parity
+
+This is the active numerical blocker.
+
+The paper anchor is SI Sec. 1.7, especially Eqs. 62-67: the EHT Hamiltonian is
+`Tr(H_EHT o P)`, offsite entries use shell-energy averages, angular Wolfsberg
+scaling, shell polynomials, and a diatomic-frame scaled overlap.
+
+The binary probes now rule out several suspects:
+
+- H0 object slots for self-energy, CN shift, reference occupation, radius,
+  `hscale`, sigma/pi/delta scales, `shpoly2`, and `shpoly4` match the recovered
+  tables.
+- `diat_trafo` matches the binary for the first O-H block.
+- Final symmetric writeback matches the binary loop: `old + scale * source`.
+- The immediate binary path is `overlap_cgto -> slice copy/reuse -> diat_trafo
+  -> writeback`, not the earlier adjacent `multipole_cgto` probe.
+
+The remaining mismatch is before writeback: the H0-adapted q-vSZP source block
+and shell-pair scalar state. The ignored diagnostic still cannot fit the water
+binary O-H/H-H source blocks by varying only O/H H0 q-vSZP effective charges.
+That means this is not a minor qeff tuning error. The next evidence needed is
+the exact binary CGTO payload passed to `overlap_cgto`, decoded as Fortran
+`cgto_type`/descriptor state and compared against our lowered H0 q-vSZP
+`BasisSet`.
+
+Implementation implication: do not expose a runnable `gxtb` calculator until H0
+source-block parity is resolved. The first one-electron matrix would otherwise
+bake in a wrong basis/source-state contract.
+
+### Paper H0 Polynomial vs Binary H0 Object
+
+The paper anchor is SI Eq. 67, which describes a first-order shell polynomial.
+The recovered binary H0 object carries three polynomial slots: the legacy
+square-root slot, `shpoly2`, and `shpoly4`. Runtime evidence shows the g-xTB
+base square-root slot is zero while `shpoly2` and `shpoly4` are non-zero.
+
+Rust currently follows the binary object contract. This is the right parity
+choice, but it must remain documented as a closed implementation extension to
+the printed Eq. 67 rather than treated as a paper-derived formula.
+
+### Repulsion Effective Charge
+
+The paper anchor is SI Sec. 1.6 Eq. 53:
+
+```text
+Zeff(q_EEQBC) = Zeff,0 * (1 - kq*q_EEQBC + kq,2*q_EEQBC^2)
+```
+
+The decompiled `get_scaled_zeff` slice validated against Rust contains only the
+linear path:
+
+```text
+Zeff(q_EEQBC) = Zeff,0 * (1 - rep_q*q_EEQBC)
+```
+
+Rust currently follows the binary evidence. This is a real paper/binary tension,
+not a simplification. The missing work is an x64 audit for where, if anywhere,
+the quadratic term is folded into another table or omitted in the shipping
+binary.
+
+### CN Production Boundary
+
+The paper anchor is SI Sec. 1.4: one g-xTB calculation uses separate CN
+parametrizations for q-vSZP, EEQBC, DFT-revD4, and the internal
+repulsion/H0/first-second-order TB/Mulliken-Fock terms.
+
+Rust has the right storage shape in `GxtbCoordinationNumbers` and
+`GxtbPreScfState`, but only the EEQBC CN is currently produced internally by the
+EEQBC2025 path. The q-vSZP, internal, and D4S-rev channels are still caller-fed
+in tests. This is structurally aligned but not production aligned.
+
+Implementation implication: the next pre-SCF work should turn those named slots
+into geometry-derived producers, not broaden the public calculator surface.
+
+### ACP Integration
+
+The paper anchor is SI Sec. 1.8, especially Eqs. 75c, 78c, 79, and 80.
+
+Rust has real extracted ACP tables, CN-scaled projectors, `S_ACP`, and
+`H_ACP = S_ACP S_ACP^T`. This is local-equation aligned. The mismatch is
+integration: `H_ACP` is not yet added to the g-xTB one-electron matrix, and
+there is no molecule-level `H_EHT + H_ACP` binary fixture gate.
+
+### Gradient Shape
+
+The non-gradient H0 path carries the recovered `shpoly`/`shpoly2`/`shpoly4`
+contract. The generic derivative path still stores only the legacy one-slot
+`get_shpoly` metadata and differentiates the legacy expression. Therefore H0
+gradient support is not g-xTB-aligned even if the non-gradient matrix path is
+made parity-correct.
+
+### SCF/Fock-Matrix Boundary
+
+The paper anchor is SI Sec. 1.1.4, which explicitly says g-xTB cannot use only
+an SCC loop over atomic/shell charges because non-local Fock exchange is density
+matrix based. It requires DIIS over the full Fock matrix.
+
+Rust's existing `InteractionType` atom/shell potential interface can host many
+Coulomb/TB-style terms, but it cannot express range-separated Mulliken Fock
+exchange or onsite exchange correction faithfully. A dense
+density-matrix-dependent Fock contribution hook is required before implementing
+MFX/OFX.
+
+## Paper Alignment Matrix
+
+| Component | Paper/SI anchor | Current Rust state | Alignment gap |
+| --- | --- | --- | --- |
+| Energy decomposition | SI Eq. 15 | Component foundation exists | No assembled g-xTB energy or public calculator |
+| EEQBC2025 | EEQBC paper/SI, `ref/multicharge` | Finite and 3D periodic solves implemented and parity-tested | Gradients and broader molecular fixture coverage still missing |
+| q-vSZP | SI Sec. 1.2 Eqs. 26-28, `ref/qvSZP` | Parsing, qeff, coefficient update, normalization, `BasisSet` lowering | Production q-vSZP CN/charge producer still incomplete |
+| H0-adapted q-vSZP | SI Sec. 1.2 adaptation paragraph, Sec. 1.7 | Separate H0 basis lowering, exponent/qeff scaling, shell removal | Binary H0 source-block parity fails |
+| CN channels | SI Sec. 1.4 | Named channels exist | Only EEQBC channel is internally produced |
+| Repulsion | SI Sec. 1.6 Eqs. 52-53 | Non-gradient binary linear path implemented | Eq. 53 quadratic term unresolved; isolated binary parity fixtures needed |
+| H0/EHT | SI Sec. 1.7 Eqs. 62-67 | Tables, object slots, diat transform, writeback shape implemented | Source block and full matrix parity open; gradient path stale |
+| ACP | SI Sec. 1.8 Eqs. 75c, 78c-80 | Local operator implemented with extracted tables | Not wired into one-electron matrix |
+| First-order TB | SI Sec. 1.9 Eqs. 81-92 | Not implemented | Needs shell populations and second-order kernel plumbing |
+| Second-order TB | SI Sec. 1.10 Eqs. 93-103 | Not implemented | Needs shell Mulliken populations, gamma kernel, Fock contribution |
+| Anisotropic electrostatics | SI Sec. 1.11 | Not implemented | Needs multipole moment/population plumbing |
+| Spin polarization | SI Sec. 1.12 | Not implemented | Depends on shell populations and spin state handling |
+| Third/fourth-order TB | SI Secs. 1.13-1.14 | Not implemented | Depends on shell/atom charge plumbing |
+| MFX/OFX | SI Secs. 1.15-1.16 | Not implemented | Needs dense density-matrix Fock hook |
+| DFT-revD4/D4S-rev | SI Sec. 1.17 | Existing D4/D4S infrastructure only | g-xTB parameters/CN/channel/self-consistent wiring missing |
+
+## Progress Toward g-xTB
+
+Implemented with real backing:
+
+- Local papers/SI and parsed text files under `papers/`.
+- ARM64 binary fixture path and x64 decompile path under `ref/xtb-gxtb`.
+- Rizin/rev.ng/c2rust-oriented extraction pipeline and compact slice reports
+  under `tmp/decomp`.
+- EEQBC2025 finite and 3D periodic charge solve from `ref/multicharge`.
+- Real EEQBC, q-vSZP/H0-adjacent, ACP, H0, and non-gradient repulsion tables.
+- q-vSZP parsing, qeff calculation, coefficient adaptation, normalization, and
+  `BasisSet` lowering.
+- H0-adapted q-vSZP lowering as a separate basis path.
+- Non-gradient g-xTB repulsion cache, energy, and EEQBC-charge potential.
+- g-xTB H0 table accessors, object shape, diatomic-frame transform, and
+  writeback probes.
+- ACP local one-electron operator.
+- `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as a component boundary.
+
+Partially implemented:
+
+- H0/EHT: table/object/transform/writeback evidence is strong, but matrix parity
+  is blocked by source-block state.
+- Pre-SCF: the owned state has the right channels, but not all channels are
+  produced internally.
+- Repulsion: non-gradient binary semantics are implemented, but Eq. 53 quadratic
+  handling and isolated binary component fixtures are not closed.
+- ACP: local operator exists, but one-electron assembly is missing.
+
+Waiting:
+
+- H0 source-block parity and full matrix parity.
+- Geometry-derived q-vSZP, internal, and D4S-rev CN producers.
+- Calculator-level `H_EHT + H_ACP`.
+- Shell Mulliken populations and first/second-order TB.
+- Anisotropic electrostatics, spin, third/fourth-order TB.
+- Dense Fock hook plus range-separated Mulliken Fock exchange and onsite exchange.
+- g-xTB DFT-revD4/D4S-rev wiring.
+- Gradients.
+- Public `CalculatorBuilder::gxtb`.
+
+## Better Alignment Decisions
+
+1. Keep `GxtbModel` as an internal component model for now. It should become a
+   runnable calculator only after the first one-electron matrix and first SCC
+   terms have parity gates.
+2. Make `GxtbPreScfState` a producer boundary. It should solve EEQBC, compute all
+   named CN channels, compute normal and H0 q-vSZP effective charges, and lower
+   both basis views without callers injecting half the state.
+3. Treat H0-adapted q-vSZP as a distinct source of CGTOs for H0, not a view of
+   the normal q-vSZP basis.
+4. Prefer paper/source implementation for open submodels such as EEQBC and
+   q-vSZP. Use decompile for closed tables, binary-specific variants, and any
+   paper/binary disagreement.
+5. Add a dense Fock contribution interface before MFX/OFX. Trying to force MFX
+   through atom/shell potentials would contradict SI Sec. 1.1.4.
+6. Do not spend more effort on H0 object slots that runtime probes have already
+   confirmed unless new evidence appears. The next H0 work is CGTO/source-block
+   decoding, not another `hscale`/`diat_trafo` pass.
+
+## Recommended Sequence
+
+1. Decode binary `overlap_cgto` CGTO inputs for the water H0 fixture and compare
+   them directly against our H0 q-vSZP `BasisSet`. Fix only the proven
+   source-block discrepancy, then make the ignored H0 source-block diagnostic
+   pass.
+2. Promote the H0 source-block diagnostic into a focused parity gate, then close
+   the full water H0 matrix gate.
+3. Implement geometry-derived CN producers for q-vSZP, internal
+   H0/TB/repulsion/MFX, and D4S-rev. EEQBC already has its producer.
+4. Wire `H_EHT + H_ACP` as the first g-xTB one-electron matrix and validate it
+   against a binary fixture.
+5. Close the repulsion audit: generate isolated binary fixtures for repulsion
+   energy/potential and decompile enough x64 code to decide the Eq. 53 quadratic
+   term.
+6. Implement shell population plumbing, second-order gamma, and first/second-
+   order TB Fock contributions. These establish the SCC backbone for later
+   terms.
+7. Add anisotropic electrostatics, spin polarization, third-order TB, and
+   fourth-order onsite TB after shell/atom charge plumbing is stable.
+8. Add the dense Fock hook, then implement range-separated Mulliken Fock exchange
+   and onsite exchange correction.
+9. Wire self-consistent DFT-revD4/D4S-rev using its own CN channel.
+10. Add gradients after the non-gradient energy/Fock path is parity-gated.
+11. Expose `CalculatorBuilder::gxtb` only after H0, ACP, repulsion, and
+    first/second-order TB have molecule-level parity gates.

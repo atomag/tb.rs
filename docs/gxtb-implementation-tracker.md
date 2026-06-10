@@ -17,6 +17,8 @@ pre-SCF/component foundation, but it is not yet a runnable `CalculatorBuilder::g
 implementation. The strongest implementation rule is unchanged: use paper/source
 for structure and equations, but executable parity follows the `ref/xtb-gxtb`
 binary when the closed implementation extends or differs from the printed SI.
+The dedicated mismatch/progress/sequence audit is
+`docs/gxtb-stepback-audit-2026-06-11.md`.
 
 ### Mismatches Found
 
