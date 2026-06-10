@@ -56,7 +56,9 @@ not a runnable g-xTB calculator. Compared with the g-xTB SI Eq. 15 decomposition
   solves, q-vSZP table parsing/effective charges/normalization/`BasisSet`
   lowering, non-gradient charge-dependent repulsion energy and charge potential,
   extracted H0/ACP/repulsion parameter tables, the ACP local operator, and the
-  g-xTB H0 object shape.
+  x64 semantic g-xTB H0 object shape. ARM64 runtime probes currently confirm
+  the H0 object register plus self-energy, `hscale`, and radius descriptor
+  views; the remaining polynomial/CN/q-shift runtime views still need labels.
 - **Partially aligned:** H0 uses the SI Sec. 1.3 diatomic-frame scaled overlap,
   the SI Sec. 1.7 Wolfsberg form, and recovered binary H0 slots
   `shpoly = 0`, `shpoly2`, `shpoly4`, and `rad`. The ignored water full-H0 gate
@@ -134,10 +136,12 @@ Every missing component follows this path:
    implementation has real q-vSZP shell metadata, recovered scalar H0 tables,
    exact `get_rad`/`get_shpoly2`/`get_shpoly4` accessors, recovered
    `new_gxtb_h0spec`/`get_hscale`, and CEH-style diatomic-frame scaled overlap.
-   The generic H0 slot layout is now recovered and mirrored. The remaining
-   blocker is the binary shell-pair scalar and any branch-specific writeback
-   semantics: shell levels after CN/basis adaptation, exact `hscale` and
-   diatomic-scale use, polynomial factors, and same-center/offsite rules.
+   The x64 generic H0 semantic slot layout is recovered and mirrored, and ARM64
+   runtime probes rule out self-energy, `hscale`, radius, and diatomic-scale
+   accessors as the current water mismatch. The remaining blocker is the binary
+   shell-pair scalar and any branch-specific writeback semantics: shell levels
+   after CN/basis adaptation, ARM64 polynomial/CN/q-shift object views,
+   polynomial factors, and same-center/offsite rules.
 2. Extend molecule-level H0 fixture extraction from the g-xTB binary. The
    current LLDB helper reproduces the water overlap/H0 wrapper matrices and
    identifies the ARM64 descriptors as `stack0 -> overlap` and

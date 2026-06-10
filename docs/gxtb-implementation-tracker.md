@@ -26,6 +26,12 @@ binary when the closed implementation extends or differs from the printed SI.
   shell-ratio diagnostic proves the remaining problem is a shell-pair scalar:
   O(s)-H(s) is nearly matched, O(p)-H(s) is too strong in Rust, and H-H is too
   weak in Rust.
+- **H0 object evidence is split by build.** The x64 Ghidra object layout gives
+  the closed semantic slots, but the ARM64 parity binary uses different
+  compiler descriptor views. Runtime LLDB now confirms the live H0 object is in
+  `x5` and identifies ARM64 self-energy, `hscale`, and radius views; the
+  polynomial/CN/q-shift views still need semantic labeling before they can be
+  used as fixtures.
 - **H0 paper and binary differ in the polynomial detail.** SI Sec. 1.7
   Eqs. 66-67 describe a first-order atomic shell polynomial. The recovered
   generic H0 object has three slots: a zero base square-root slot, non-zero
@@ -66,7 +72,8 @@ binary when the closed implementation extends or differs from the printed SI.
 - g-xTB H0 defaults for shell self-energies, CN shifts, reference occupations,
   q-vSZP exponent scales, `get_rad`, `get_shpoly2`, `get_shpoly4`,
   `get_diat_scale`, `new_gxtb_h0spec`/`get_hscale`, and CEH-style
-  diatomic-frame scaled overlap.
+  diatomic-frame scaled overlap. ARM64 runtime probes independently confirm
+  self-energy, `hscale`, and radius object views for the water fixture.
 - ACP table parsing/defaults and local one-electron operator.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
@@ -98,8 +105,10 @@ Fock contribution hook in the SCF loop.
 ### Recommended Sequence
 
 1. Finish H0 scalar parity by dumping/decompiling the binary shell-pair scalar
-   state: post-adaptation shell energies, exact hscale/diatomic-scale use,
+   state: post-adaptation shell energies, polynomial/CN/q-shift object views,
    polynomial factors, `S^sc`, same-center/offsite rules, and generic writeback.
+   Do not spend more time on `get_diat_scale`, `get_hscale`, or `get_rad` until
+   new evidence contradicts the current runtime probes.
 2. Implement H0-adapted q-vSZP lowering and production CN providers, then
    validate basis shell maps and H0 inputs against binary Molden/LLDB fixtures.
 3. Wire `HEHT + HACP` as the first g-xTB one-electron matrix and gate the
@@ -392,13 +401,20 @@ Fock contribution hook in the SCF loop.
   `s/s = 0.7129720394`, `s/p = p/s = 0.75555523815`, and
   `p/p = 0.7981384369`. This rules out the extracted diatomic-scale and
   angular-hscale tables as the current water H0 scalar root cause.
+- [x] Add the first runtime H0 object-slot probe. On ARM64,
+  `___tblite_xtb_h0_MOD_get_hamiltonian` receives the live H0 object in `x5`;
+  `--probe h0-object` now defaults to the confirmed ARM64 descriptor views and
+  dumps self-energy at `x5+0x000`, hscale at `x5+0x1b8`, and radii at
+  `x5+0x348`. The captured water values match the existing Rust/self-energy,
+  `get_hscale`, and `get_rad` paths.
 - [ ] Complete g-xTB H0 matrix parity by reducing the closed generic H0 slices
   into exact shell-pair scalar state, writeback semantics, and same-center
   rules, then port them before enabling
   `gxtb_water_full_h0_matrix_matches_binary_export_fixture`.
 - [ ] Extend the LLDB/rizin H0 fixture extraction from baseline matrix dumps to
-  the missing scalar internals: `S^sc`, shell-pair scalar factors, same-center
-  branch data, and shell energies after any CN/H0-adapted q-vSZP state.
+  the missing scalar internals: ARM64 polynomial/CN/q-shift object views,
+  `S^sc`, shell-pair scalar factors, same-center branch data, and shell energies
+  after any CN/H0-adapted q-vSZP state.
 
 ## Later Slices
 
@@ -427,6 +443,10 @@ fixture gates against the checked binary export.
   extracted Rust values used in the diagnostic, so the current water mismatch is
   not explained by the diatomic sigma/pi/delta table or the angular Wolfsberg
   hscale table.
+- The new ARM64 H0 object probe confirms `x5` as the live object and identifies
+  self-energy, hscale, and radius descriptor views. This rules out those three
+  object views as the root cause, while also showing the x64 Ghidra slot-offset
+  table is not directly reusable as an ARM64 runtime dump layout.
 - The focused ignored parity gate
   `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` now freezes those
   shell-pair targets. Its current expected failure is:

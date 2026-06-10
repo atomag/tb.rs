@@ -67,6 +67,26 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
             module.probe_symbol_name("hscale"),
             "___tblite_xtb_gxtb_MOD_get_hscale",
         )
+        self.assertEqual(
+            module.probe_symbol_name("h0-object"),
+            "___tblite_xtb_h0_MOD_get_hamiltonian",
+        )
+
+    def test_select_h0_object_slots_defaults_to_confirmed_arm64_runtime_views(self) -> None:
+        module = load_module()
+
+        slots = module.select_h0_object_slots("arm64-runtime")
+
+        self.assertEqual(slots["selfenergy"], 0x000)
+        self.assertEqual(slots["hscale"], 0x1B8)
+        self.assertEqual(slots["rad"], 0x348)
+        self.assertNotIn("shpoly2", slots)
+
+    def test_select_h0_object_slots_rejects_unknown_slot(self) -> None:
+        module = load_module()
+
+        with self.assertRaisesRegex(ValueError, "shpoly2"):
+            module.select_h0_object_slots("arm64-runtime", ["selfenergy", "shpoly2"])
 
     def test_parse_nm_symbol_rejects_missing_symbol(self) -> None:
         module = load_module()
@@ -181,6 +201,26 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn("thread step-out", text)
         self.assertIn("GXTB_H0_DUMP_DESC x3 HEADER", text)
         self.assertIn("GXTB_H0_DUMP_DESC x5 DOUBLES", text)
+
+    def test_build_lldb_h0_object_commands_dumps_named_slots(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_h0_object_commands(
+            symbol_address=0x1001A5A20,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            object_register="x5",
+            slots={"hscale": 0x1E0, "rad": 0x390},
+            descriptor_words=16,
+            double_count=8,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("breakpoint set --address 0x1001a5a20", text)
+        self.assertIn("expression unsigned long $obj = (unsigned long)$x5", text)
+        self.assertIn("expression unsigned long $d_object_hscale = $obj + 0x1e0", text)
+        self.assertIn("GXTB_H0_DUMP_DESC object_hscale HEADER", text)
+        self.assertIn("GXTB_H0_DUMP_DESC object_rad DOUBLES", text)
 
     def test_parse_tagged_lldb_dump_sections(self) -> None:
         module = load_module()

@@ -597,6 +597,28 @@ O(s)-H(s) `-0.7256066131532`, O(p)-H(s) mean `-0.6640989462670`, and H-H
 evidence, but it does not yet expose the missing internal shell-pair scalar
 formula or intermediate `S^sc` block.
 
+June 11, 2026 H0 object probe update:
+the public H0 entry receives the live generic H0 object in ARM64 register `x5`
+(Fortran argument 6). A runtime object dump now succeeds with
+`scripts/gxtb_h0_lldb_dump.py --probe h0-object`, using the ARM64 descriptor
+views observed in LLDB:
+
+- `x5 + 0x000`: shell self-energy view; first water values are O(s)
+  `-0.5112963121`, O(p) `-0.4568649354`, and H(s) `-0.2089753705`.
+- `x5 + 0x1b8`: angular `hscale` view; first water values are
+  `0.7129720394`, `0.75555523815`, `0.75555523815`, and `0.7981384369`.
+- `x5 + 0x348`: H0 radius view; first water values are O
+  `1.19052734787` and H `0.7615595574470001`.
+
+This confirms the runtime object register and independently rules out the
+self-energy, angular-hscale, and H0-radius views as the current water H0 root
+cause. It also corrects an important tooling assumption: the x64 Ghidra object
+offset table is semantic evidence for the closed generic H0 constructor, but it
+cannot be applied blindly to the ARM64 runtime object because the Fortran
+descriptor layout and array views differ by compiler/build. The remaining ARM64
+object work is to label the CN/q-shift and `shpoly`/`shpoly2`/`shpoly4` views
+semantically before using them as parity fixtures.
+
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:
 

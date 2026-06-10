@@ -45,6 +45,27 @@ H0_SYMBOL = "___tblite_xtb_h0_MOD_get_hamiltonian"
 DIAT_SCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_diat_scale"
 HSCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_hscale"
 SHELL_AO_COUNT = {"s": 1, "p": 3, "d": 5, "f": 7, "g": 9, "h": 11}
+H0_ARM64_OBJECT_SLOTS = {
+    "selfenergy": 0x000,
+    "hscale": 0x1B8,
+    "rad": 0x348,
+}
+H0_X64_GHIDRA_OBJECT_SLOTS = {
+    "selfenergy": 0x000,
+    "cnshift": 0x060,
+    "q1shift": 0x0C0,
+    "q2shift": 0x120,
+    "shpoly_legacy": 0x180,
+    "hscale": 0x1E0,
+    "shpoly": 0x270,
+    "shpoly2": 0x2D0,
+    "shpoly4": 0x330,
+    "rad": 0x390,
+}
+H0_OBJECT_SLOTS_BY_LAYOUT = {
+    "arm64-runtime": H0_ARM64_OBJECT_SLOTS,
+    "x64-ghidra": H0_X64_GHIDRA_OBJECT_SLOTS,
+}
 
 
 def probe_symbol_name(probe: str) -> str:
@@ -54,7 +75,31 @@ def probe_symbol_name(probe: str) -> str:
         return DIAT_SCALE_SYMBOL
     if probe == "hscale":
         return HSCALE_SYMBOL
+    if probe == "h0-object":
+        return H0_SYMBOL
     raise ValueError(f"unsupported g-xTB H0 LLDB probe: {probe}")
+
+
+def select_h0_object_slots(
+    layout: str, requested_slots: list[str] | None = None
+) -> dict[str, int]:
+    """Return the object descriptor offsets for a known H0 object layout."""
+    try:
+        slots = H0_OBJECT_SLOTS_BY_LAYOUT[layout]
+    except KeyError as exc:
+        known = ", ".join(sorted(H0_OBJECT_SLOTS_BY_LAYOUT))
+        raise ValueError(f"unsupported H0 object layout {layout!r}; known layouts: {known}") from exc
+    if requested_slots is None:
+        return dict(slots)
+
+    missing = [name for name in requested_slots if name not in slots]
+    if missing:
+        known = ", ".join(sorted(slots))
+        raise ValueError(
+            f"unsupported H0 object slot(s) for {layout}: {', '.join(missing)}; "
+            f"known slots: {known}"
+        )
+    return {name: slots[name] for name in requested_slots}
 
 
 def parse_text_symbol_address(nm_output: str, symbol: str) -> int:
@@ -398,15 +443,50 @@ def build_lldb_subroutine_output_commands(
     return commands
 
 
+def build_lldb_h0_object_commands(
+    *,
+    symbol_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    object_register: str,
+    slots: dict[str, int],
+    descriptor_words: int,
+    double_count: int,
+) -> list[str]:
+    """Build LLDB commands that dump inline allocatable descriptors from H0 object."""
+    commands = [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)}",
+        f"run --gxtb --sp --molden 0.0 {_quote(xyz)}",
+        f"breakpoint set --address {hex(symbol_address)}",
+        "continue",
+        f"expression unsigned long $obj = (unsigned long)${object_register}",
+    ]
+    for name, offset in slots.items():
+        safe_name = f"object_{name}"
+        commands.extend(
+            [
+                f"expression unsigned long $d_{safe_name} = $obj + {hex(offset)}",
+                f"expression unsigned long $b_{safe_name} = *(unsigned long*)$d_{safe_name}",
+                f"script print(\"GXTB_H0_DUMP_DESC {safe_name} HEADER\")",
+                f"memory read --format x --size 8 --count {descriptor_words} $d_{safe_name}",
+                f"script print(\"GXTB_H0_DUMP_DESC {safe_name} DOUBLES\")",
+                f"memory read --format f --size 8 --count {double_count} $b_{safe_name}",
+            ]
+        )
+    commands.append("quit")
+    return commands
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Dump raw g-xTB H0 descriptors from the ARM64 parity binary."
     )
     parser.add_argument(
         "--probe",
-        choices=("h0-wrapper", "diat-scale", "hscale"),
+        choices=("h0-wrapper", "diat-scale", "hscale", "h0-object"),
         default="h0-wrapper",
-        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs.",
+        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps generic H0 object slots.",
     )
     parser.add_argument("--xtb", type=Path, default=DEFAULT_XTB)
     parser.add_argument("--xtb-share", type=Path, default=DEFAULT_XTB_SHARE)
@@ -418,6 +498,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--stack-slots", type=int, default=4)
     parser.add_argument("--double-count", type=int, default=64)
     parser.add_argument("--output-registers", nargs="+")
+    parser.add_argument(
+        "--object-register",
+        default="x5",
+        help="Register holding the H0 object at the public H0 entry; ARM64 arg6 is x5.",
+    )
+    parser.add_argument(
+        "--object-layout",
+        choices=tuple(H0_OBJECT_SLOTS_BY_LAYOUT),
+        default="arm64-runtime",
+        help="Descriptor offset layout for --probe h0-object.",
+    )
+    parser.add_argument(
+        "--object-slots",
+        nargs="+",
+        help="Optional subset of named slots from the selected --object-layout.",
+    )
     parser.add_argument("--symbol-address", type=lambda value: int(value, 0))
     parser.add_argument("--lldb", default="lldb")
     parser.add_argument("--nm", default="nm")
@@ -490,7 +586,7 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 descriptor_words=args.descriptor_words,
                 stack_slots=args.stack_slots,
             )
-        else:
+        elif args.probe in {"diat-scale", "hscale"}:
             output_registers = args.output_registers or (
                 ["x3", "x4", "x5"] if args.probe == "diat-scale" else ["x3"]
             )
@@ -501,6 +597,16 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 output_registers=output_registers,
                 double_count=args.double_count,
                 descriptor_words=args.descriptor_words,
+            )
+        else:
+            commands = build_lldb_h0_object_commands(
+                symbol_address=symbol_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                object_register=args.object_register,
+                slots=select_h0_object_slots(args.object_layout, args.object_slots),
+                descriptor_words=args.descriptor_words,
+                double_count=args.double_count,
             )
         commands_path.write_text("\n".join(commands) + "\n", encoding="utf-8")
 
@@ -532,6 +638,8 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             "probe": args.probe,
             "symbol": probe_symbol,
             "symbol_address": hex(symbol_address),
+            "object_register": args.object_register if args.probe == "h0-object" else None,
+            "object_layout": args.object_layout if args.probe == "h0-object" else None,
             "capture": "LLDB stop at symbol entry, preserve descriptor args, thread step-out, parse tagged memory reads",
         },
         "nao": args.nao,
