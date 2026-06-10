@@ -714,6 +714,23 @@ H0-adapted q-vSZP lowering path with extracted exponent and `k0/k2/k3`
 effective-charge scales; the remaining audit is whether that path reproduces
 the binary H0 source blocks before any residual scalar/branch reconstruction.
 
+June 11, 2026 H0-adapted q-vSZP source-block reducer update:
+`cargo test -p tblite xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary -- --ignored --nocapture`
+now scans water O/H effective charges through the production H0-adapted q-vSZP
+lowering and compares the resulting post-`diat_trafo` source blocks with the
+LLDB writeback targets. The best fit is still far from the binary:
+`qeff_O = 0.95`, `qeff_H = 0.87`, max source-block error
+`1.1684174925386817`, O-H first values
+`[2.3179756030282626, 0.0, 1.3829332611771938, 2.080367288661829]`, and H-H
+`1.8286596987969181`. The binary targets are O-H
+`[1.3096083758802068, 0.0, 0.6062226186961875, +/-0.9119497961231474]` and
+H-H `0.6938730506311249`.
+
+That negative result is useful: the current H0 gap is not an ordinary qeff
+parameter tweak. The next decompile/port target is the closed generic H0 block
+construction and reindexing between `multipole_cgto` output and `diat_trafo`
+input, then the remaining shell-pair scalar/branch state.
+
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:
 

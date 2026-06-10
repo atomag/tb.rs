@@ -547,6 +547,16 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   final `-0.1272056279115945`. This proves the remaining water H0 mismatch is
   not target orientation or the final multiply/add loop; it is the H0-specific
   source block and any shell-pair branch state used before that loop.
+- [x] Add an ignored H0-adapted q-vSZP source-block reducer,
+  `xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary`.
+  The reducer scans atomwise H0 effective charges for the water fixture against
+  the captured binary post-transform source values. The best two-parameter fit
+  is still far from parity: `qeff_O = 0.95`, `qeff_H = 0.87`, max source-block
+  error `1.1684174925386817`, O-H first values
+  `[2.3179756030282626, 0.0, 1.3829332611771938, 2.080367288661829]`, and
+  H-H `1.8286596987969181` versus the binary H-H source
+  `0.6938730506311249`. This rules out a small effective-charge tuning problem
+  and points to the closed H0 source-block assembly/reindexing path itself.
 - [ ] Complete g-xTB H0 matrix parity by reducing the closed generic H0 slices
   into exact shell-pair source-block/scalar state and same-center
   rules, then port them before enabling
@@ -623,6 +633,18 @@ fixture gates against the checked binary export.
   ordinary exported Molden/SCF H-H overlap `0.1946340697246` times that scale.
   This shifts the leading H0 task from target writeback orientation to the
   H0-adapted q-vSZP/source-block path.
+- The new ignored source-block reducer tests whether the production
+  H0-adapted q-vSZP lowering can reproduce those captured source blocks by
+  scanning water O/H effective charges. It cannot: the best fit in
+  `cargo test -p tblite xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary -- --ignored --nocapture`
+  has `qeff_O = 0.95`, `qeff_H = 0.87`, and max source-block error
+  `1.1684174925386817`. The best Rust O-H source block is roughly
+  `[2.318, 0, 1.383, +/-2.080]`, whereas the binary target is
+  `[1.3096, 0, 0.6062, +/-0.9119]`; H-H is `1.8287` in Rust versus
+  `0.6939` in the binary. This makes the active H0 mismatch larger than
+  effective-charge parameter selection and moves the next task to the
+  decompiled block construction/reindexing between `multipole_cgto` and
+  `diat_trafo`.
 - The focused ignored parity gate
   `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` now freezes those
   shell-pair targets. Its current expected failure is:
@@ -649,10 +671,12 @@ fixture gates against the checked binary export.
   the open source expression applies. The paper also says H0 uses an adapted
   q-vSZP path with first/second-row polarization removal plus H0-specific
   exponent and effective-charge parameter scaling. That path now exists in
-  production Rust and is separate from normal q-vSZP lowering, but it has not
-  yet been proven to reproduce the binary H0 source blocks. The binary
-  H0 source-block values show that the ordinary Molden/SCF basis export is not
-  the right source for H0 integrals.
+  production Rust and is separate from normal q-vSZP lowering. The new
+  source-block reducer shows this path, as currently parameterized, does not
+  reproduce the binary H0 source blocks even after a broad O/H effective-charge
+  scan. The ordinary Molden/SCF basis export is not the right source for H0
+  integrals, and the current H0-adapted lowering still misses a closed
+  source-block assembly/reindexing detail.
 - **H0 gradients:** the existing generic derivative implementation remains
   useful for GFN-style H0, but it is not paper- or binary-aligned for g-xTB
   because it differentiates only the legacy single `shpoly` slot and has no
@@ -703,12 +727,12 @@ fixture gates against the checked binary export.
 
 ### Sequence From Here
 
-1. **Validate H0-adapted q-vSZP source-block parity.** The H0 lowering path now
-   exists, and the focused ignored shell-pair ratio gate stays as the acceptance
-   target. The next check is whether the new H0 basis reproduces the binary
-   O(p)-H(s) and H-H source values captured by `diat_trafo`/`h0-writeback`.
-   Any remaining adjustment should come from decompiled source-block assembly,
-   not from another table guess.
+1. **Reduce and port the H0 source-block assembly.** The H0-adapted q-vSZP path
+   exists, but the ignored source-block reducer proves it does not reproduce the
+   captured binary O-H/H-H source values by effective-charge tuning alone. The
+   next check is the decompiled worker span between `multipole_cgto` output,
+   any block copy/reindex/reuse, `diat_trafo` input, and the post-transform
+   writeback source block.
 2. **Finish residual H0 scalar parity.** After the source block matches, reduce
    the closed generic H0 worker around post-adaptation shell energies,
    polynomial factors, same-center/offsite branch factors, and any remaining
@@ -872,11 +896,14 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    diatomic-frame scaled-overlap port, then make the source block match the
    binary before tuning any scalar. `get_rad`, `get_shpoly4`, the base zero
    `get_shpoly` slot, the three-slot polynomial object layout, `diat_trafo`,
-   and final writeback are now pinned. The next production work is the
-   H0-adapted q-vSZP source-block parity check, followed by any remaining
-   post-adaptation shell energy, polynomial, same-center/offsite, or branch
-   scalar rules. The focused `gxtb_water_h0_shell_pair_ratios_match_binary_fixture`
-   gate freezes the mismatch, and the acceptance test is enabling
+   and final writeback are now pinned. The ignored H0-adapted q-vSZP
+   source-block reducer shows the current production lowering cannot match the
+   binary source block by O/H effective-charge tuning; the next production work
+   is the decompiled source-block assembly/reindexing between `multipole_cgto`
+   and `diat_trafo`, followed by any remaining post-adaptation shell energy,
+   polynomial, same-center/offsite, or branch scalar rules. The focused
+   `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` gate freezes the
+   mismatch, and the acceptance test is enabling
    `gxtb_water_full_h0_matrix_matches_binary_export_fixture` at the existing
    `3.0e-12` tolerance.
 3. **Automate H0 fixture extraction.** Replace the manual LLDB stop/step/dump
@@ -891,8 +918,9 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
 4. **Keep production q-vSZP basis paths separate.** Normal q-vSZP lowering and
    H0-adapted q-vSZP lowering are now separate APIs and pre-SCF state vectors.
    Continue validating normal q-vSZP against `ref/qvSZP`; validate the
-   H0-adapted path against binary `diat_trafo`/writeback source blocks rather
-   than the ordinary Molden/SCF overlap export.
+   H0-adapted path against the decompiled source-block assembly and binary
+   `diat_trafo`/writeback source blocks rather than the ordinary Molden/SCF
+   overlap export.
 5. **Wire `HEHT + HACP` as the first one-electron matrix.** Add ACP to the H0
    assembly in the model/cache layer after H0 parity is fixed, and test the
    combined matrix against a binary fixture before adding SCC terms.

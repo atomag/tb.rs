@@ -5204,10 +5204,13 @@ mod tests {
     use crate::scf::geometry::build_integral_bundle_for_structure;
     use crate::scf::potential::Potential;
     use crate::xtb::gfn2::Gfn2Parameters;
+    use crate::xtb::qvszp::{parse_qvszp_basis_table, QvszpBasisTable};
     use mctc::data::atomic_radius;
     use mctc::io::{read_structure, CoordinateUnit, Element, Lattice, PeriodicBoundary};
     use nalgebra::{Matrix3, Point3};
     use ndarray::Array2;
+    use std::fs;
+    use std::path::{Path, PathBuf};
 
     fn zeroed_test_multipole_block(span: AoShellBlockSpan) -> (SparseMultipoleBlock, Vec<Real>) {
         let mut values = Vec::new();
@@ -5909,6 +5912,168 @@ mod tests {
 
         assert!((assembly.hamiltonian[[ao0, ao1]] - expected).abs() < 1.0e-12);
         assert!((assembly.hamiltonian[[ao1, ao0]] - expected).abs() < 1.0e-12);
+    }
+
+    #[derive(Debug, Clone)]
+    struct GxtbH0SourceBlockFit {
+        qeff_o: Real,
+        qeff_h: Real,
+        max_abs_error: Real,
+        oh1: [Real; 4],
+        oh2: [Real; 4],
+        hh: Real,
+    }
+
+    fn workspace_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("crates/tblite should be two levels below workspace root")
+            .to_path_buf()
+    }
+
+    fn gxtb_h0_water_structure_bohr() -> Structure {
+        Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn first_four_source_values(block: &Array2<Real>) -> [Real; 4] {
+        let mut values = [0.0; 4];
+        for (idx, value) in block.iter().take(4).enumerate() {
+            values[idx] = *value;
+        }
+        values
+    }
+
+    fn gxtb_h0_source_block_fit_error(
+        table: &QvszpBasisTable,
+        qeff_o: Real,
+        qeff_h: Real,
+    ) -> Option<GxtbH0SourceBlockFit> {
+        const TARGET_OH1: [Real; 4] = [
+            1.3096083758802068,
+            0.0,
+            0.6062226186961875,
+            0.9119497961231474,
+        ];
+        const TARGET_OH2: [Real; 4] = [
+            1.3096083758802068,
+            0.0,
+            0.6062226186961875,
+            -0.9119497961231474,
+        ];
+        const TARGET_HH: Real = 0.6938730506311249;
+
+        let structure = gxtb_h0_water_structure_bohr();
+        let basis = table
+            .gxtb_h0_basis_set(&structure, &[qeff_o, qeff_h, qeff_h])
+            .ok()?;
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).ok()?;
+
+        let source_block = |iat: usize, jat: usize| -> Option<Array2<Real>> {
+            let pi = structure.positions[iat];
+            let pj = structure.positions[jat];
+            let rvec = [pi.x - pj.x, pi.y - pj.y, pi.z - pj.z];
+            let r2 = rvec[0] * rvec[0] + rvec[1] * rvec[1] + rvec[2] * rvec[2];
+            gxtb_diatomic_scaled_overlap_block(
+                &basis,
+                iat,
+                jat,
+                basis.atom_types[iat],
+                basis.atom_types[jat],
+                r2,
+                &rvec,
+                &h0,
+            )
+            .ok()
+        };
+
+        let oh1 = first_four_source_values(&source_block(0, 1)?);
+        let oh2 = first_four_source_values(&source_block(0, 2)?);
+        let hh = source_block(1, 2)?[[0, 0]];
+
+        let mut max_abs_error: Real = (hh - TARGET_HH).abs();
+        for idx in 0..4 {
+            max_abs_error = max_abs_error.max((oh1[idx] - TARGET_OH1[idx]).abs());
+            max_abs_error = max_abs_error.max((oh2[idx] - TARGET_OH2[idx]).abs());
+        }
+
+        Some(GxtbH0SourceBlockFit {
+            qeff_o,
+            qeff_h,
+            max_abs_error,
+            oh1,
+            oh2,
+            hh,
+        })
+    }
+
+    fn update_gxtb_h0_source_block_best(
+        best: &mut Option<GxtbH0SourceBlockFit>,
+        candidate: GxtbH0SourceBlockFit,
+    ) {
+        if best
+            .as_ref()
+            .map(|current| candidate.max_abs_error < current.max_abs_error)
+            .unwrap_or(true)
+        {
+            *best = Some(candidate);
+        }
+    }
+
+    #[test]
+    #[ignore = "diagnostic parity reducer for g-xTB H0-adapted q-vSZP source blocks"]
+    fn diagnose_gxtb_h0_qvszp_source_blocks_against_binary() {
+        let table = parse_qvszp_basis_table(
+            &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
+                .expect("basisq_gxtb should be readable"),
+        )
+        .expect("parse real q-vSZP gxtb basis table");
+        let mut best: Option<GxtbH0SourceBlockFit> = None;
+
+        for io in -60..=60 {
+            let qeff_o = io as Real * 0.05;
+            for ih in -60..=60 {
+                let qeff_h = ih as Real * 0.05;
+                if let Some(candidate) = gxtb_h0_source_block_fit_error(&table, qeff_o, qeff_h) {
+                    update_gxtb_h0_source_block_best(&mut best, candidate);
+                }
+            }
+        }
+
+        let coarse = best
+            .clone()
+            .expect("coarse qeff scan should find at least one valid H0 source block");
+        for io in -20..=20 {
+            let qeff_o = coarse.qeff_o + io as Real * 0.0025;
+            for ih in -20..=20 {
+                let qeff_h = coarse.qeff_h + ih as Real * 0.0025;
+                if let Some(candidate) = gxtb_h0_source_block_fit_error(&table, qeff_o, qeff_h) {
+                    update_gxtb_h0_source_block_best(&mut best, candidate);
+                }
+            }
+        }
+
+        let best = best.expect("qeff scan should find a valid H0 source block");
+        println!(
+            "best H0 q-vSZP source-block fit: qeff_O={:.8}, qeff_H={:.8}, max_abs_error={:.12e}",
+            best.qeff_o, best.qeff_h, best.max_abs_error
+        );
+        println!("  O-H1 source={:?}", best.oh1);
+        println!("  O-H2 source={:?}", best.oh2);
+        println!("  H-H  source={:.12e}", best.hh);
+
+        assert!(
+            best.max_abs_error < 3.0e-12,
+            "current H0-adapted q-vSZP source-block lowering does not reproduce binary water source blocks; best={best:?}"
+        );
     }
 
     #[test]
