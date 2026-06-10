@@ -222,6 +222,41 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn("GXTB_H0_DUMP_DESC object_hscale HEADER", text)
         self.assertIn("GXTB_H0_DUMP_DESC object_rad DOUBLES", text)
 
+    def test_build_lldb_h0_object_scan_commands_scans_descriptor_views(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_h0_object_scan_commands(
+            symbol_address=0x1001A5A20,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            object_register="x5",
+            scan_bytes=0x680,
+            descriptor_words=16,
+            double_count=8,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("breakpoint set --address 0x1001a5a20", text)
+        self.assertIn("object_register = \\'x5\\'", text)
+        self.assertIn("scan_bytes = 1664", text)
+        self.assertIn("GXTB_H0_OBJECT_SCAN", text)
+
+    def test_parse_lldb_object_scan_dump_reads_json_lines(self) -> None:
+        module = load_module()
+        transcript = "\n".join(
+            [
+                "noise",
+                'GXTB_H0_OBJECT_SCAN {"base_address": 8192, "first_doubles": [1.0, 2.0], "offset": 432, "offset_hex": "0x1b0"}',
+            ]
+        )
+
+        descriptors = module.parse_lldb_object_scan_dump(transcript)
+
+        self.assertEqual(descriptors[0]["offset"], 432)
+        self.assertEqual(descriptors[0]["offset_hex"], "0x1b0")
+        self.assertEqual(descriptors[0]["base_address"], 8192)
+        self.assertEqual(descriptors[0]["first_doubles"], [1.0, 2.0])
+
     def test_parse_tagged_lldb_dump_sections(self) -> None:
         module = load_module()
         transcript = "\n".join(

@@ -600,8 +600,9 @@ formula or intermediate `S^sc` block.
 June 11, 2026 H0 object probe update:
 the public H0 entry receives the live generic H0 object in ARM64 register `x5`
 (Fortran argument 6). A runtime object dump now succeeds with
-`scripts/gxtb_h0_lldb_dump.py --probe h0-object`, using the ARM64 descriptor
-views observed in LLDB:
+`scripts/gxtb_h0_lldb_dump.py --probe h0-object`, and the companion
+`--probe h0-object-scan` mode scans the object for descriptor-shaped views using
+the ARM64 ABI layout observed in LLDB:
 
 - `x5 + 0x000`: shell self-energy view; first water values are O(s)
   `-0.5112963121`, O(p) `-0.4568649354`, and H(s) `-0.2089753705`.
@@ -609,15 +610,25 @@ views observed in LLDB:
   `0.7129720394`, `0.75555523815`, `0.75555523815`, and `0.7981384369`.
 - `x5 + 0x348`: H0 radius view; first water values are O
   `1.19052734787` and H `0.7615595574470001`.
+- `x5 + 0x058`: compact H0 table stream. For the water shell order its first
+  blocks are CN shift `[-0.0148361105, 0.0466200127, 0.0466775356, 0]`,
+  `shpoly2` `[0.0451592072, 0.0677388108, 0.0405703032, 0]`,
+  `shpoly4` `[0.00181697350331, 0.00272546025497, 0.00163233968235, 0]`,
+  followed by sigma and pi pair scales.
+- Shifted descriptor views expose the same semantic blocks directly:
+  `x5 + 0x298` for `shpoly2`, `x5 + 0x2f0` for `shpoly4`,
+  `x5 + 0x498` for sigma, `x5 + 0x4f0` for pi, and `x5 + 0x548`
+  for the delta scale block.
 
 This confirms the runtime object register and independently rules out the
-self-energy, angular-hscale, and H0-radius views as the current water H0 root
-cause. It also corrects an important tooling assumption: the x64 Ghidra object
-offset table is semantic evidence for the closed generic H0 constructor, but it
-cannot be applied blindly to the ARM64 runtime object because the Fortran
-descriptor layout and array views differ by compiler/build. The remaining ARM64
-object work is to label the CN/q-shift and `shpoly`/`shpoly2`/`shpoly4` views
-semantically before using them as parity fixtures.
+self-energy, CN-shift, `shpoly2`, `shpoly4`, angular-hscale, sigma/pi/delta,
+and H0-radius views as the current water H0 root cause. It also corrects an
+important tooling assumption: the x64 Ghidra object offset table is semantic
+evidence for the closed generic H0 constructor, but it cannot be applied blindly
+to the ARM64 runtime object because the Fortran descriptor layout and array
+views differ by compiler/build. The remaining H0 work is therefore not another
+object-table label pass; it is to capture or reduce post-adaptation shell
+energies, branch scalars, `S^sc`, and generic writeback semantics.
 
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:
@@ -891,8 +902,10 @@ compatible.
 ## Immediate Next Steps
 
 1. Extend the H0 fixture extraction to dump the binary shell-pair scalar state:
-   shell energies after CN/basis adaptation, exact hscale/diatomic-scale values,
-   polynomial factors, and any intermediate `S^sc` block.
+   shell energies after CN/basis adaptation, polynomial factors, branch
+   selectors/scalars, and any intermediate `S^sc` block. Runtime probes already
+   match Rust for `get_hscale`, `get_diat_scale`, CN shift, `shpoly2`,
+   `shpoly4`, and radii on the water fixture.
 2. Normalize the remaining generic H0 `get_hamiltonian` Rizin workers into
    compact Rust-like slice reports focused on scalar writeback and branch rules.
 3. Use the focused ignored H0 shell-pair ratio gate as the reducer acceptance

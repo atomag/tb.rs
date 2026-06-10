@@ -26,12 +26,13 @@ binary when the closed implementation extends or differs from the printed SI.
   shell-ratio diagnostic proves the remaining problem is a shell-pair scalar:
   O(s)-H(s) is nearly matched, O(p)-H(s) is too strong in Rust, and H-H is too
   weak in Rust.
-- **H0 object evidence is split by build.** The x64 Ghidra object layout gives
-  the closed semantic slots, but the ARM64 parity binary uses different
-  compiler descriptor views. Runtime LLDB now confirms the live H0 object is in
-  `x5` and identifies ARM64 self-energy, `hscale`, and radius views; the
-  polynomial/CN/q-shift views still need semantic labeling before they can be
-  used as fixtures.
+- **H0 object evidence is now table-aligned, but not scalar-aligned.** The x64
+  Ghidra object layout gives the closed semantic slots, while the ARM64 parity
+  binary uses different compiler descriptor views. Runtime LLDB confirms the
+  live H0 object is in `x5` and now identifies the self-energy, CN-shift,
+  `shpoly2`, `shpoly4`, `hscale`, radius, and sigma/pi/delta views for water.
+  Those values match Rust tables; the remaining H0 gap is the runtime
+  shell-energy/scalar/writeback state.
 - **H0 paper and binary differ in the polynomial detail.** SI Sec. 1.7
   Eqs. 66-67 describe a first-order atomic shell polynomial. The recovered
   generic H0 object has three slots: a zero base square-root slot, non-zero
@@ -73,7 +74,8 @@ binary when the closed implementation extends or differs from the printed SI.
   q-vSZP exponent scales, `get_rad`, `get_shpoly2`, `get_shpoly4`,
   `get_diat_scale`, `new_gxtb_h0spec`/`get_hscale`, and CEH-style
   diatomic-frame scaled overlap. ARM64 runtime probes independently confirm
-  self-energy, `hscale`, and radius object views for the water fixture.
+  the self-energy, CN-shift, `shpoly2`, `shpoly4`, `hscale`, radius, and
+  sigma/pi/delta object views for the water fixture.
 - ACP table parsing/defaults and local one-electron operator.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
@@ -105,10 +107,12 @@ Fock contribution hook in the SCF loop.
 ### Recommended Sequence
 
 1. Finish H0 scalar parity by dumping/decompiling the binary shell-pair scalar
-   state: post-adaptation shell energies, polynomial/CN/q-shift object views,
-   polynomial factors, `S^sc`, same-center/offsite rules, and generic writeback.
+   state: post-adaptation shell energies, polynomial factors, `S^sc`,
+   same-center/offsite rules, branch scalars, and generic writeback.
    Do not spend more time on `get_diat_scale`, `get_hscale`, or `get_rad` until
-   new evidence contradicts the current runtime probes.
+   new evidence contradicts the current runtime probes; the ARM64 object scan
+   also rules out stale CN-shift/`shpoly2`/`shpoly4`/diatomic-scale tables for
+   the water mismatch.
 2. Implement H0-adapted q-vSZP lowering and production CN providers, then
    validate basis shell maps and H0 inputs against binary Molden/LLDB fixtures.
 3. Wire `HEHT + HACP` as the first g-xTB one-electron matrix and gate the
@@ -407,14 +411,23 @@ Fock contribution hook in the SCF loop.
   dumps self-energy at `x5+0x000`, hscale at `x5+0x1b8`, and radii at
   `x5+0x348`. The captured water values match the existing Rust/self-energy,
   `get_hscale`, and `get_rad` paths.
+- [x] Add an ARM64 runtime H0 object descriptor scanner,
+  `scripts/gxtb_h0_lldb_dump.py --probe h0-object-scan`, and run it on the
+  water fixture. The scan finds 16 descriptor views. The compact stream at
+  `x5+0x058` starts with CN shifts, `shpoly2`, `shpoly4`, sigma scale, pi
+  scale, and later delta/auxiliary blocks; shifted views at `x5+0x298`,
+  `x5+0x2f0`, `x5+0x498`, `x5+0x4f0`, and `x5+0x548` expose `shpoly2`,
+  `shpoly4`, sigma, pi, and delta directly. All labeled water values match the
+  extracted Rust H0 table paths, so the remaining full-matrix mismatch is not a
+  stale object-table problem.
 - [ ] Complete g-xTB H0 matrix parity by reducing the closed generic H0 slices
   into exact shell-pair scalar state, writeback semantics, and same-center
   rules, then port them before enabling
   `gxtb_water_full_h0_matrix_matches_binary_export_fixture`.
 - [ ] Extend the LLDB/rizin H0 fixture extraction from baseline matrix dumps to
-  the missing scalar internals: ARM64 polynomial/CN/q-shift object views,
-  `S^sc`, shell-pair scalar factors, same-center branch data, and shell energies
-  after any CN/H0-adapted q-vSZP state.
+  the missing scalar internals: post-adaptation shell energies, polynomial
+  factors, `S^sc`, shell-pair scalar factors, same-center branch data, and the
+  generic H0 writeback branch.
 
 ## Later Slices
 
@@ -447,6 +460,12 @@ fixture gates against the checked binary export.
   self-energy, hscale, and radius descriptor views. This rules out those three
   object views as the root cause, while also showing the x64 Ghidra slot-offset
   table is not directly reusable as an ARM64 runtime dump layout.
+- The new ARM64 object descriptor scanner labels the remaining water H0 table
+  views: `x5+0x058` contains the compact CN-shift / `shpoly2` / `shpoly4` /
+  sigma / pi stream, while shifted descriptor views expose `shpoly2`
+  (`x5+0x298`), `shpoly4` (`x5+0x2f0`), sigma (`x5+0x498`), pi (`x5+0x4f0`),
+  and delta (`x5+0x548`). These match the Rust tables, so the active mismatch
+  is not in H0 CN-shift/polynomial/diatomic-scale table extraction.
 - The focused ignored parity gate
   `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` now freezes those
   shell-pair targets. Its current expected failure is:
@@ -520,7 +539,9 @@ fixture gates against the checked binary export.
 
 1. **Finish H0 scalar parity.** Use the focused ignored shell-pair ratio gate,
    then reduce the closed generic H0 worker around scalar assembly/writeback.
-   The immediate target is explaining O(p)-H(s) and H-H in the water fixture.
+   The immediate target is explaining O(p)-H(s) and H-H in the water fixture
+   from post-adaptation shell energies, branch factors, `S^sc`, and writeback,
+   not from another raw H0 table extraction.
 2. **Implement H0-adapted q-vSZP lowering and CN producers.** Use the extracted
    H0 q-vSZP exponent/effective-charge tables and the SI Sec. 1.4 CN formulas;
    validate against Molden exports and decompiled slices.

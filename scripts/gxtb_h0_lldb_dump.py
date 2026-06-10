@@ -75,7 +75,7 @@ def probe_symbol_name(probe: str) -> str:
         return DIAT_SCALE_SYMBOL
     if probe == "hscale":
         return HSCALE_SYMBOL
-    if probe == "h0-object":
+    if probe in {"h0-object", "h0-object-scan"}:
         return H0_SYMBOL
     raise ValueError(f"unsupported g-xTB H0 LLDB probe: {probe}")
 
@@ -161,6 +161,19 @@ def parse_lldb_descriptor_dump(transcript: str) -> list[dict[str, Any]]:
                     pass
 
     return list(records.values())
+
+
+def parse_lldb_object_scan_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse JSON records emitted by the H0 object descriptor scanner."""
+    records: list[dict[str, Any]] = []
+    prefix = "GXTB_H0_OBJECT_SCAN "
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        if not line.startswith(prefix):
+            continue
+        payload = line[len(prefix) :]
+        records.append(json.loads(payload))
+    return records
 
 
 def _finite_small_matrix(matrix: list[list[float]]) -> bool:
@@ -478,15 +491,106 @@ def build_lldb_h0_object_commands(
     return commands
 
 
+def build_lldb_h0_object_scan_commands(
+    *,
+    symbol_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    object_register: str,
+    scan_bytes: int,
+    descriptor_words: int,
+    double_count: int,
+) -> list[str]:
+    """Build LLDB commands that scan object memory for Fortran descriptors."""
+    script = f"""
+import json
+import lldb
+import math
+import struct
+
+object_register = {object_register!r}
+scan_bytes = {scan_bytes}
+descriptor_words = {descriptor_words}
+double_count = {double_count}
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+frame = process.GetSelectedThread().GetSelectedFrame()
+obj = frame.FindRegister(object_register).GetValueAsUnsigned()
+err = lldb.SBError()
+raw = process.ReadMemory(obj, scan_bytes, err)
+if not err.Success():
+    print("GXTB_H0_OBJECT_SCAN_ERROR " + err.GetCString())
+else:
+    def u64_at(data, offset):
+        return struct.unpack_from("<Q", data, offset)[0]
+
+    def i64(value):
+        return value - (1 << 64) if value & (1 << 63) else value
+
+    def read_doubles(address):
+        read_err = lldb.SBError()
+        data = process.ReadMemory(address, double_count * 8, read_err)
+        if not read_err.Success() or len(data) < double_count * 8:
+            return None
+        values = []
+        for idx in range(double_count):
+            value = struct.unpack_from("<d", data, idx * 8)[0]
+            values.append(value)
+        return values
+
+    seen = set()
+    for offset in range(0, max(0, len(raw) - descriptor_words * 8 + 1), 8):
+        words = [u64_at(raw, offset + word_idx * 8) for word_idx in range(descriptor_words)]
+        base = words[0]
+        lower = i64(words[1])
+        elem_size = words[2]
+        type_word = words[3]
+        if base == 0 or elem_size != 8:
+            continue
+        if not (-128 <= lower < 0):
+            continue
+        if (type_word >> 40) != 3:
+            continue
+        key = (offset, base)
+        if key in seen:
+            continue
+        first_doubles = read_doubles(base)
+        if first_doubles is None:
+            continue
+        seen.add(key)
+        record = {{
+            "offset": offset,
+            "offset_hex": hex(offset),
+            "base_address": base,
+            "base_address_hex": hex(base),
+            "header_words": words,
+            "header_words_hex": [hex(word) for word in words],
+            "first_doubles": first_doubles,
+        }}
+        print("GXTB_H0_OBJECT_SCAN " + json.dumps(record, sort_keys=True))
+"""
+    commands = [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)}",
+        f"run --gxtb --sp --molden 0.0 {_quote(xyz)}",
+        f"breakpoint set --address {hex(symbol_address)}",
+        "continue",
+        "script exec(" + repr(script) + ")",
+        "quit",
+    ]
+    return commands
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Dump raw g-xTB H0 descriptors from the ARM64 parity binary."
     )
     parser.add_argument(
         "--probe",
-        choices=("h0-wrapper", "diat-scale", "hscale", "h0-object"),
+        choices=("h0-wrapper", "diat-scale", "hscale", "h0-object", "h0-object-scan"),
         default="h0-wrapper",
-        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps generic H0 object slots.",
+        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views.",
     )
     parser.add_argument("--xtb", type=Path, default=DEFAULT_XTB)
     parser.add_argument("--xtb-share", type=Path, default=DEFAULT_XTB_SHARE)
@@ -514,6 +618,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         nargs="+",
         help="Optional subset of named slots from the selected --object-layout.",
     )
+    parser.add_argument("--object-scan-bytes", type=lambda value: int(value, 0), default=0x680)
     parser.add_argument("--symbol-address", type=lambda value: int(value, 0))
     parser.add_argument("--lldb", default="lldb")
     parser.add_argument("--nm", default="nm")
@@ -598,13 +703,23 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 double_count=args.double_count,
                 descriptor_words=args.descriptor_words,
             )
-        else:
+        elif args.probe == "h0-object":
             commands = build_lldb_h0_object_commands(
                 symbol_address=symbol_address,
                 xtb_share=xtb_share,
                 xyz=xyz,
                 object_register=args.object_register,
                 slots=select_h0_object_slots(args.object_layout, args.object_slots),
+                descriptor_words=args.descriptor_words,
+                double_count=args.double_count,
+            )
+        else:
+            commands = build_lldb_h0_object_scan_commands(
+                symbol_address=symbol_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                object_register=args.object_register,
+                scan_bytes=args.object_scan_bytes,
                 descriptor_words=args.descriptor_words,
                 double_count=args.double_count,
             )
@@ -627,7 +742,10 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 f"lldb exited with {proc.returncode}; see {stdout_path} and {stderr_path}"
             )
 
-    descriptors = parse_lldb_descriptor_dump(proc.stdout)
+    if args.probe == "h0-object-scan":
+        descriptors = parse_lldb_object_scan_dump(proc.stdout)
+    else:
+        descriptors = parse_lldb_descriptor_dump(proc.stdout)
     payload = {
         "schema_version": 1,
         "source": {
@@ -638,8 +756,11 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             "probe": args.probe,
             "symbol": probe_symbol,
             "symbol_address": hex(symbol_address),
-            "object_register": args.object_register if args.probe == "h0-object" else None,
+            "object_register": (
+                args.object_register if args.probe in {"h0-object", "h0-object-scan"} else None
+            ),
             "object_layout": args.object_layout if args.probe == "h0-object" else None,
+            "object_scan_bytes": args.object_scan_bytes if args.probe == "h0-object-scan" else None,
             "capture": "LLDB stop at symbol entry, preserve descriptor args, thread step-out, parse tagged memory reads",
         },
         "nao": args.nao,
@@ -676,8 +797,10 @@ def main(argv: list[str] | None = None) -> None:
             ).strip()
         )
     else:
-        names = ", ".join(descriptor["name"] for descriptor in payload["descriptors"])
-        print(f"wrote {args.out}\ndescriptors: {names}")
+        labels = []
+        for idx, descriptor in enumerate(payload["descriptors"]):
+            labels.append(descriptor.get("name") or descriptor.get("offset_hex") or str(idx))
+        print(f"wrote {args.out}\ndescriptors: {', '.join(labels)}")
 
 
 if __name__ == "__main__":
