@@ -5,6 +5,7 @@
 //! This module implements the GFN1-xTB, GFN2-xTB, and IPEA1-xTB
 //! parameterized tight-binding Hamiltonians.
 
+pub mod acp;
 pub mod atomic_ref;
 pub mod calculator;
 #[cfg(feature = "fixtures")]
@@ -14,10 +15,14 @@ pub mod gfn2;
 pub mod gfn2_basis_data;
 pub mod gfn2_coulomb_data;
 pub mod gfn2_h0_data;
+pub mod gxtb;
+pub mod gxtb_param_data;
+pub mod gxtb_xtb_param_data;
 pub mod h0;
 pub mod ipea1;
 pub mod optimization;
 pub mod param;
+pub mod qvszp;
 pub mod singlepoint;
 pub mod spec;
 pub mod stress;
@@ -33,6 +38,10 @@ pub use fixture::{
 pub use fixture::{read_singlepoint_fixture_json, write_singlepoint_fixture_json};
 pub use gfn1::Gfn1Parameters;
 pub use gfn2::Gfn2Parameters;
+pub use gxtb::{
+    GxtbAtomMap, GxtbElementRepulsionParameters, GxtbModel, GxtbModelCache, GxtbRepulsionInput,
+    GxtbRepulsionModel,
+};
 pub use h0::CoreHamiltonian;
 pub use ipea1::Ipea1Parameters;
 pub use optimization::{xtb_optimize, OptimizationResult, OptimizationSettings};

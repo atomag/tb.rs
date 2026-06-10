@@ -1,0 +1,888 @@
+
+--- Page 1 ---
+RESEARCH ARTICLE | OCTOBER 25 2023
+An atom-in-molecule adaptive polarized valence single-ζ
+atomic orbital basis for electronic structure calculations 
+Marcel Müller ; Andreas Hansen ; Stefan Grimme 
+
+
+J. Chem. Phys. 159, 164108 (2023)
+https://doi.org/10.1063/5.0172373
+
+                                         
+                                   View   Export
+                                 Online   Citation
+
+
+Articles You May Be Interested In
+
+B97-3c: A revised low-cost variant of the B97-D density functional method
+J. Chem. Phys. (February 2018)
+ωB97X-3c: A composite range-separated hybrid DFT method with a molecule-optimized polarized valence
+double-ζ basis set
+J. Chem. Phys. (January 2023)
+r2SCAN-3c: A “Swiss army knife” composite electronic-structure method
+J. Chem. Phys. (February 2021)
+
+
+
+
+
+
+
+
+
+
+10 June 2026 08:48:34
+
+
+--- Page 2 ---
+    The Journal
+    of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+An atom-in-molecule adaptive polarized valence
+single-ζ atomic orbital basis for electronic
+structure calculations
+
+
+    Cite as: J. Chem. Phys. 159, 164108 (2023); doi: 10.1063/5.0172373
+    Submitted: 15 August 2023 • Accepted: 1 October 2023 •
+    Published Online: 25 October 2023
+
+    Marcel Müller,  Andreas Hansen,  and Stefan Grimmea)
+
+    AFFILIATIONS
+    Mulliken Center for Theoretical Chemistry, Clausius-Institute for Physical and Theoretical Chemistry, Rheinische
+    Friedrich-Wilhelms Universität Bonn, Beringstraße 4, 53115 Bonn, Germany
+
+    a)Author to whom correspondence should be addressed: grimme@thch.uni-bonn.de
+
+    ABSTRACT
+    Many low-cost or semiempirical quantum mechanical-based electronic structure methods suffer from the use of unpolarized minimal atomic
+    orbital (AO) basis sets. In this work, we overcome this limitation by a fully DFT variationally optimized, adaptive minimal basis set con-
+    sistently available for the elements up to radon (Z = 86). The new key feature is to make the linear coefficients of the primitive Gaussians
+    in a contracted AO dependent on the effective atomic charge of the atom in the molecule, i.e., each symmetry-unique atom obtains its
+    “own” specifically adapted basis functions. In this way, the physically important “breathing” of the AOs in a molecule with (a) atomic charge
+    (expansion/contraction for anionic/cationic states) and (b) the number of close-lying bonded neighbor atoms is accounted for. The required
+    atomic charges are obtained from a specially developed extended Hückel type Hamiltonian and the coordination numbers from the molecule
+    geometry. Proper analytical derivatives of the resulting adaptive basis functions can easily be derived. Moreover, the basis functions are elec-
+    tric field-dependent, thus improving the description of, e.g., dipole moments and polarizabilities. The new basis set termed q-vSZP (charge
+    dependent valence single-ζ, polarized) is thoroughly benchmarked for atomic/molecular and thermochemical properties compared to stan-
+    dard minimal and double-ζ basis sets at the DFT level with the accurate ωB97X-D4 functional. It is shown that q-vSZP is clearly superior to
+    existing minimal basis sets, often reaching double-ζ quality or even better results. We expect it to be the optimal choice in future semiempirical
+    quantum mechanical methods.
+    Published under an exclusive license by AIP Publishing. https://doi.org/10.1063/5.0172373
+
+
+
+
+    I. INTRODUCTION                                                                  accessible computational resources. While this is intensively dis-
+                                                                                     cussed in WFT/DFT,3,4       basis set issues are less noticed or even
+                       Quantum chemistry has revolutionized our understanding of     ignored in semiempirical quantum mechanical (SQM) methods.
+    molecular properties and chemical reactivity by providing a power-               Standard approaches like PM6,5 DFTB,6,7 or xTB8–10 mostly employ
+    ful framework for predicting and interpreting chemical phenomena                 minimal basis (MB) sets without polarization functions, where the
+    at the electronic level. At the heart of electronic structure theory are         exponent of the (usually applied) Slater functions is considered as
+    standardized atomic orbital (AO) basis sets. These sets, comprised               an empirical rather than a variational parameter.
+    of atom-centered Gaussian or Slater functions, serve as fundamen-                          Recently, we presented the PTB semiempirical model,11 which
+    tal tools to approximate the electronic wavefunction of molecules                for the first time employs a consistent polarized valence double-ζ
+    accurately. Comprehensive surveys of state-of-the-art basis set fami-            (vDZP) AO basis set12 for all chemical elements up to Z = 86. A vital
+    lies used in density functional theory (DFT) or wave function theory             feature of the variational optimization procedure for the primitive
+    (WFT) based calculations are given in Refs. 1 and 2.                             Gaussian basis function exponents and contraction coefficients in
+                  The choice of an appropriate AO basis set plays a pivotal role     vDZP was to simultaneously minimize the sum of the total energy
+    in the accuracy and reliability of quantum chemical calculations                 of various atomic states, molecules, and charged species [reference
+    and is usually based on a compromise between target accuracy and                 molecules (RMs)]. This, together with a relatively deep contraction
+
+
+
+    J. Chem. Phys. 159, 164108 (2023); doi: 10.1063/5.0172373                        159, 164108-1
+    Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                     10 June 2026 08:48:34
+
+
+--- Page 3 ---
+The Journal
+of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+
+(a large number of Gaussian primitives), leads to chemically flexible       approach is considered non-empirical, while the theoretical model
+AOs reaching the accuracy of standard (atom optimized) triple- or           to obtain the atomic charges q is empirically adjusted to reproduce
+sometimes even quadruple-ζ quality sets.                                    DFT data.
+In this work, we apply this basis set construction concept to the                              The primary purpose of the q-vSZP basis is to be used in
+(polarized) valence single-ζ (vSZP) level and extend it (vide infra).       next-generation SQM methods developed and published separately
+The main reason for this truncation is that the vDZP basis set is i)        (working title: GP3-xTB). It may also be employed in other low-
+too large for typical SQM methods and ii) that non-vanishing SQM            cost or machine-learning theoretical models as a physically relatively
+Hamiltonian matrix elements between functions of the same angular′    ′     complete yet efficient and compact representation of electronic
+momentum on the same atom (e.g., s and s , p and p ) potentially            wavefunctions. To highlight the importance of the basis set and
+lead to unstable results in conventional SCF approaches (see Ref. 11        exclude other influences, we evaluate q-vSZP compared to standard
+for a detailed discussion).                                                 basis sets in this work consistently with the same state-of-the-
+A severe limitation of any MB set (each orbital shell occupied              art range-separated hybrid (RSH)-DFT functional (ωB97X-D421),
+in the free atom is described by only one radial AO basis function) is      which has been used in our lab also in previous works on this topic.12
+that the spatial expansion or contraction of the atomic orbital in the      However, we note that the observations described in the following
+molecular environment with the effective nuclear charge (screening)         are relatively independent of the choice of the DFT functional.
+cannot be described. In the following, this effect will also be referred                   After an outline of the theory and some technical details of
+to as “breathing” of the orbitals, a concept well known in valence          the optimization procedure, exemplary results for electron densi-
+bond theory13 and also mentioned in a recent publication by Wang            ties, dipole moments, and static polarizabilities are given to illustrate
+and Neese14 (see below). In fact, the whole idea of molecular basis         the built-in flexibility of the new basis set. The main results section
+optimization more or less breaks down in the MB case because the            describes thorough benchmarking on thermochemical properties
+resulting single functions as an average over the RMs would resem-          and molecular structures, for which we employ standard databases
+ble the AOs of fixed average molecular states, but would never be           such as GMTKN55.22
+able to describe distinctly different situations properly. The only way
+to overcome this fundamental problem is to make the basis set adap-         II. THEORY
+tive, i.e., individual for every symmetry-unique atom in the system,        A. Environment dependency of the basis functions
+depending on the local geometric and electronic structure.
+Here, to our knowledge, we describe for the first time a gen-                          Within the q-vSZP basis set, the basis functions ϕ are no longer
+erally applicable, analytically differentiable procedure for an atom-       identical per atom type or element, as in standard Gaussian-type AO
+in-molecule adaptive AO basis set. Based on this, we present a              basis sets. Instead, each of the basis functions ϕκ,Ai depends on the
+corresponding fully optimized basis set [for existing effective core        effective charge q eff    of the atom in the molecule. In the following, Ai
+potentials (ECPs)] for all elements up to Z = 86, except the lan-                              Ai
+                                                                            denotes a distinct atom of element A. The effective charge is deter-
+thanides. In order to indicate the dependence of the AOs on the             mined from the atomic charge qCEH
+                                                                                                          Ai                [obtained from a new Charge
+effective atomic charge q as a critical ingredient (see below), the new     Extended Hückel model (CEH) model, see Sec. II C] and the coor-
+basis set is dubbed q-vSZP (q-dependent vSZP). A principal use is in        dination number CNAi of the respective atom Ai (see below). The
+typical SQM methods, where the contraction depth does almost not            detailed relations are explained in the following.
+affect the computation time. A version with fewer primitive func-                          The usual linear combination of primitive Gaussian functions
+tions to speed up “low-cost” DFT calculations is currently developed        to one contracted Gaussian-type AO (i.e., a basis function) is given in
+along the same lines in our lab, and will be described separately.          Eq. (1). Therein, ϕκ,Ai denotes a basis function of atom Ai consisting
+Some special, non-automatic approaches to modify orbital                    of Npr primitive functions. cλ,Ai and χλ,A are the effective contraction
+exponents in SQM15–17 methods and Hartree–Fock theory18                     coefficient and the primitive Gauss function λ, respectively.
+depending on the atomic charge state were already proposed decades
+ago. Very recently, Wang and Neese, independently from our work,                                   Npr
+proposed a related idea to make the contraction coefficients in a           ϕκ,Ai(ζκ, q        eff    ) = ∑ cλ,Ai (q eff)χλ,A(ζλ,A) with (Ai ∈ A).  (1)
+minimal ANO-type basis set dependent on the bond length for                                    Ai  λ∈κ               Ai
+diatomic molecules.14 While this accounts for the important expan-
+sion/compression of AOs with increasing/decreasing bond distance,           To avoid non-linear parameterization (i.e., the Gaussian exponents),
+in the mentioned work, the similarly important change of AOs with           we decided to make only the contraction coefficients atom-in-
+atomic charge was not considered explicitly.                                molecule specific. In deeply contracted basis functions (AOs), the
+The ideas presented here account in a general way for both                  effect of changed exponents can be emulated by linear variation of
+effects, change of q and the coordination number (CN)19,20 of an            the primitive functions. Consequently, the primitive Gauss func-
+atom in any polyatomic molecule. The critical point is to pre-              tions χ and the associated exponents ζ do not differ between atoms
+compute these descriptors by simple and robust theoretical models           of the same type, as noted in Eq. (1), and are therefore optimized
+and only make the contraction coefficients (not the Gaussian expo-          element-wise.
+nents) linearly dependent on them. This enables convenient basis set                    The dependency of the contraction coefficients cλ,Ai of atom Ai
+optimization on the one hand and easy differentiation of integrals          on its effective atomic charge q     eff is defined in Eq. (2)
+to obtain, e.g., nuclear forces on the other hand. The newly intro-                                               Ai
+duced contraction coefficient dependency is variationally optimized                                       eff                          eff
+as before in DFT calculations for RMs. Therefore, this part of the                                 cλ,Ai (qAi    ) = c0,λ,A + c1,λ,A ⋅ qAi,         (2)
+
+
+
+J. Chem. Phys. 159, 164108 (2023); doi: 10.1063/5.0172373                                                            159, 164108-2
+Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                            10                 June 2026 08:48:34
+
+
+--- Page 4 ---
+The Journal
+of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+where c0,λ,A is the base (free atom) contraction coefficient of the               now treated as valence only, also due to the beforementioned reason.
+primitive function λ for element A. The coefficients c1,λ,A to be deter-          Moreover, for group 12 elements, only two electrons are explic-
+mined linearly change the primitive contribution in dependence of                 itly treated, since the d-electrons are considered by matching ECPs.
+the chemical environment, i.e., reshaping the molecule’s AOs. The                 This is realized by using the ECP-<ncore>-SDF ECPs instead of the
+effective charge descriptor consists of the most important atomic                 CRENBL ECPs for groups 1 and 2 and the CRENBS ECPs instead of the
+charge (linearly and quadratically) and CN-dependent parts as well                ECP-<ncore>-MWB ECPs for groups 3-11. For group 12, the ECP-
+as an additional cross-term according to                                          <ncore>-SDF ECPs with two valence electrons are used. See Table I
+                                                 2                                for details on the employed ECP for each element. Most importantly,
+       qeff(qAi, CNAi) = qCEH+ k1,A ⋅ (q      CEH)     + k2,A √CNAi               all first- and second-row elements contain (contracted) polarization
+       Ai        Ai                         Ai        ⋅                           functions, which are generally absent in (standard) SQM methods.
+       + k3,A ⋅ CNAi ⋅ q                       CEH.                       (3)
+                                            Ai                                    We think that in this way, “the right result for the right reason”
+The square root of the CN is taken in the third term so that large val-           can be obtained for electronically more complex cases or important
+ues, which typically appear in dense metal-containing systems, are                standard thermochemistry problems (e.g., conformational energies).
+effectively damped. kx,A denote element-specific prefactors that are              However, this substantially increases the computational cost because
+variationally optimized together with the coefficients c0,λ,A and c1,λ,A.         the basis set size, e.g., for carbon, is roughly doubled due to the addi-
+The atomic charges qCEH                                                           tional d-shell. In passing, we note that for the crucial elements H, C,
+       Ai                               are obtained from the newly developed
+CEH model described in Sec. II C and CN is the error function-
+modified coordination number from Ref. 11. For a neutral atom
+(q CEH = 0, CNAi = 0), cλ,Ai = c0,λ,A holds.
+   Ai Because the analytical derivatives of the q             CEH and CN with     TABLE I. Primitive contraction scheme and ECPs of the q-vSZP basis set for all ele-
+respect to nuclear displacement are readily available, the corre-                 ments up to radon (except for the lanthanides). The contraction scheme corresponds
+sponding AO derivatives can be derived, thus enabling efficient                   always to (xsypzd) → [1s1p1d] (for H and He: [1s1p]). Columns three and four indi-
+computation of analytical forces. In passing, we note that the q          CEH     cate the type of effective core potential used and the corresponding number of core
+                                                                       Ai         electrons.
+may depend on an applied external electric field, making the basis
+functions also field-dependent, which will be explored in Sec. IV C               Element     Prim. functs.    ECP type    # Core el.
+for dipole moments and static dipole polarizabilities.                            H–He           (8s3p)          ⋅ ⋅ ⋅        ⋅ ⋅ ⋅
+                                                                                  Li            (5s4p2d)      ECP-2-SDF23       2
+B. Basis set construction                                                         Be            (6s4p2d)      ECP-2-SDF23       2
+              To approach the target accuracy as close as possible (realisti-     B             (6s5p2d)     ECP-2-MWB24 a      2
+cally about vDZP level) while preserving the MB character (i.e., only             C–O           (6s6p3d)      ECP-2-MWB24       2
+one basis function per occupied AO shell), we decided to use a rel-               F–Ne          (6s6p2d)     ECP-2-MWB24 a      2
+atively deep contraction (a large number of primitive functions) for              Na            (4s4p2d)     ECP-10-SDF23      10
+each AO to reduce incompleteness errors. This was inspired by the                 Mg            (4s3p2d)     ECP-10-SDF23      10
+recently developed vDZP12 basis set, for which a similar treatment                Al            (5s4p2d)     ECP-10-MWB24      10
+(but with two valence shells) was successfully applied.                           Si            (6s4p2d)     ECP-10-MWB24      10
+                     The second feature taken over from the vDZP basis set is     P–Ar          (6s6p2d)     ECP-10-MWB24      10
+the optimization of the exponents and coefficients in atomic and                  K,Ca          (4s3p2d)     ECP-18-SDF23      18
+molecular calculations. Thereby, polarization functions, which are                Sc–Cu         (5s3p6d)       CRENBS25        18
+not occupied in the ground state of the free atom, are optimized                  Zn            (5s3p2d)     ECP-28-SDF26      28
+to describe typical bonding situations best. Moreover, as a con-                  Ga,Br,Kr      (6s5p2d)    ECP-28-MWB24,27    28
+sequence, deeply contracted basis functions better resemble the                   Ge–Se         (6s6p2d)    ECP-28-MWB24,27    28
+actual molecular orbital with larger basis sets, partially circumvent-            Rb            (4s3p2d)    ECP-36-SDF23,28    36
+ing an extensive linear-combination-of-atomic orbitals (LCAO). In                 Sr            (4s4p2d)    ECP-36-SDF23,28    36
+the previous optimization of the vDZP basis, the free atom and its                Y–Mo,Ru–Ag    (5s3p6d)       CRENBS29        36
+positive and negative ions and hydrides of different compositions                 Tc            (5s2p6d)       CRENBS29        36
+were utilized. Here, for q-vSZP, which features a larger number of                Cd            (5s3p2d)     ECP-46-SDF26      46
+variational parameters, additional ions and small molecules contain-              In            (5s4p2d)    ECP-46-MWB24,27    46
+ing different first-row elements were included. See Sec. III C for                Sn–Xe         (6s5p2d)    ECP-46-MWB24,27    46
+details on the optimization process of the basis set and Ref. 12 for              Cs–Ba         (4s3p2d)     ECP-54-SDF28      54
+a more in-depth discussion of molecular basis set optimization.                   La            (4s2p5d)       CRENBS30        54
+          The third similarity to the vDZP basis set is the use of large-core     Hf            (4s3p5d)       CRENBS30        68
+ECPs in the q-vSZP basis set to make it usable for semiempiri-                    Ta–Au         (5s3p5d)       CRENBS30        68
+cal methods, which generally only consider the valence electrons                  Hg            (5s3p2d)     ECP-78-SDF31      78
+explicitly. As mentioned above, this choice avoids problems in SQM                Tl,Bi–Rn      (6s5p2d)     ECP-78-MWB32      78
+theory with atomic functions of the same angular momentum. How-                   Pb            (5s5p2d)     ECP-78-MWB32      78
+ever, in contrast to the ECPs used in the vDZP basis set, alkaline, and
+alkaline earth metals, as well as transition metals (groups 1–12), are            aModified d-f projector for B and F, see Ref. 12 for details.
+
+
+
+J. Chem. Phys. 159, 164108 (2023); doi: 10.1063/5.0172373                                                      159, 164108-3
+Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                  10 June 2026 08:48:34
+
+
+--- Page 5 ---
+The Journal
+of Chemical Physics                                                                                                                                     ARTICLE                    pubs.aip.org/aip/jcp
+
+N, and O, the polarization functions are also relatively deeply con-            S scκλ = ∑ OκmS˜mnO                                                                     Tnλ                                                    (6)
+tracted with three primitives to enable proper “breathing” of these                                                                                mn
+orbitals as well. Here, we only consider the full basis with polariza-                                                                                     ⎛    (∑             mκSκλOλn) ⋅                     ⎞
+tion functions. Still, for specific SQM methods, it might be beneficial              = ∑ Oκm                                                               ⎜             O     T                  2            ⎟O      Tnλ,    (7)
+(for efficiency reasons or to reduce the number of required empirical                                                                              mn      ⎝     κλ                (          k1L    + k1L    )⎠
+parameters) to discard them on, e.g., first- and second-row elements.                                                                                                                         A    B
+                 In summary, chemical elements in q-vSZP are described con-     with O as the unitary transformation matrix for transforming an
+sistently by a [1s1p1d] basis ([1s1p] for H and He). Because we are             overlap submatrix between A and B into the diatomic frame. The
+not aware of any consistent, valence-only ECP for the lanthanide ele-           exact diatomic overlap integrals S˜                                                                             kl are scaled depending on whether
+ments, they are not supported yet in the q-vSZP basis set (details are          the interaction between κ and λ is of σ (L = 0), π (L = 1), or δ
+given in Table I). In contrast, the new CEH model described in the              (L = 2). The kA are additional element-specific parameters for the L
+following Sec. II C is also available for the lanthanides.                      three different interaction types. For further details on the overlap
+C. Charge extended Hückel model for atomic charges                              transformation into the diatomic frame, see Refs. 38–40.                                             l
+                                                                                                                                                      The atomic shell energy levels H                  are based on the free atom
+             Initially, we tested the well-established, semiclassical elec-     level energies HA modified by CN-dependent terms                    l
+tronegativity equilibration model (EEQ) model, which has been
+successfully applied for some years in our D433,34 and GFN-FF35
+methods, to obtain robust atomic charges efficiently. However, in                                                                                   H    l = HA + kl     lCN,ACNA + kCNχ      ,ACNχ    A  ,                    (8)
+certain situations (mainly noncovalent complexes composed of ele-
+ments with considerable electronegativity differences), the EEQ                 with l being an AO shell of atom A. Here, CNA is the standard CN
+model produces artificial charge transfer (CT), sometimes on the                obtained with empirically fitted atomic radii RCN,A, parameterized
+order of about 0.1–0.2 electrons. This, in turn, leads to an incorrect          shell-wise by k                                                    l                          CN,A. In order to include some electrostatic screen-
+AO expansion/contraction and, as a result, unacceptable interaction             ing effects, CNχ
+energy errors of several kcal mol−1.                                                                                                                A                               is a second, distinct coordination number with
+               In recent years, we have had a good experience with extended     electronegativity weighting, i.e.,
+Hückel theory (EHT)-type SQM Hamiltonians for the determina-                                                                                                   − ENB)(1            + erf(k                     RAB − R cov)),
+tion of atomic charges by a standard Mulliken population analysis.36                    1                                                          Natoms
+                                                                                CNχA =                                                              ∑ (ENA                                    CN                       AB
+Here, we introduce a stand-alone method termed Charge Extended                          2                                                                                                     erf              cov             (9)
+Hückel model (CEH) to obtain atomic charges for given cartesian                                                                                     B≠A    R                                                   AB
+coordinates and element ordinal numbers.                                        where RAB is the interactomic distance, RAB = RCN,A + RCN,B is the
+                                                                                                                                                                                   cov
+                For the CEH method, we solve the general eigenvalue problem     covalent distance, ENA is the empirical electronegativity, and kerf is a
+                       H    CEHC = SCϵ                                  (4)     global parameter. The last term in Eq. (8) shifts the levels depending
+                                                                                on the number of spatially close electropositive or -negative neigh-
+once, where H               CEH denotes the effective Hamiltonian matrix in     bors. Atomic charges are determined from the core charges ZA and a
+the special CEH minimal AO basis, S is the corresponding AO                     standard Mulliken population analysis based on the unscaled, exact
+overlap matrix, and C are the MO coefficients with eigenvalues                  overlap matrix S and the final density matrix P:
+ϵ.               A restricted (Fermi-smearing) procedure as in the GFNn-xTB
+methods9,10 is applied. The valence MOs are expanded as usual                                                                                                                      AO
+in atom centered Slater type orbitals, which are approximated by    qA = ZA − ∑ (PS)κκ.                                                                                                                                       (10)
+Stewart’s Gaussian expansions37 with usually four or six primitives                                                                                                                κ∈A
+per AO similar to GFNn-xTB.8 The corresponding Slater exponents
+ζl are treated in this part as empirical parameters.                            For optimization of the eight (sp-block element) or 14 (spd-block
+              In the following description, A refers to an atom, l to an AO     element), respectively, empirical parameters employed in the CEH
+shell (1s, 2s, 2p, . . .),   la to the angular momentum (s, p, d, . . .), L     model, refer to Sec. III B.
+stands for the interaction type (see below), and greek indices denote                                                                                                     The accuracy of the atomic charges obtained with the CEH
+AOs. The matrix elements of H    CEH are given by                               model and electric dipole moments as an additional check quantity
+    CEH            1      la(l)  la(l   )                                       is evaluated and discussed in detail in Sec. I B of the supplementary
+    H    κλ      =     (k      + k    ′     )     Sκλ(Hsc    l+ Hl′)            material. In general, the CEH model provides accurate atomic
+                   2                         κλ        κλ                       charges and dipole moments that are only slightly worse than
+with                                                                            those by more sophisticated methods like GFN2-xTB10 or PTB.11
+                                             ′                                  Furthermore, the deviations are reasonably consistent over the ele-
+                       (κ ∈ l(A), λ ∈ l (B)),                           (5)     ment groups in the periodic table. Severe outliers, even for chemi-
+                                                                                cally unusual, electronically complicated structures, have not been
+where k          la are three (s, p, d) global (angular momentum-dependent)     observed yet. We think that this efficient atomic charge model can
+Wolfsberg parameters, H    l    are atomic shell energy levels [see Eq. (8)     be of general use in quantum chemistry beyond the q-vSZP basis set,
+below]. S      sc is an overlap matrix that is scaled in the diatomic frame     e.g., for atomic charges in semi-empirical dispersion corrections33,34
+and then transformed back to the Cartesian coordinate system:38–40              or for self-consistent charge (SCC) guesses in SQM methods.6,10
+
+
+
+J. Chem. Phys. 159, 164108 (2023); doi: 10.1063/5.0172373                                                                                                                                                              159, 164108-4
+Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                                                                                   10 June 2026         08:48:34
+
+
+--- Page 6 ---
+The Journal
+of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+
+III. TECHNICAL DETAILS                                                       C. Basis set optimization
+A. General                                                                   The optimization procedure for the q-vSZP basis set is very
+                  All DFT calculations for this work were conducted with     similar to the one applied recently for the vDZP valence basis set
+the ORCA quantum chemistry package in version 5.0.4.41,42 The                used in the ωB97X-3c composite DFT12 and the PTB tight-binding11
+DFT functional is fixed to ωB97X-D412,21,43 to evaluate the per-             methods. With the help of the Powell optimization algorithm,48
+formance of various basis sets. The resolution of the identity (RI)          which does not require any objective function value derivative, the
+approximation for the electronic Coulomb energy with the large               sum of atomic and molecular ωB97X-D349 energies has been mini-
+universal auxiliary basis sets by Weigend44 as well as seminumerical         mized. As for the vDZP basis functions, the free atom and its positive
+treatment of Fock exchange45 were used throughout. To exclude                and negative ions and hydrides of XHn and X2Hm type were used.
+possible numerical noise (especially for numerical derivatives),             In addition, small molecules/ions containing Li, Be, C, N, O, F, and
+high convergence thresholds (keyword: VeryTightSCF) and grid                 Cl were included to account for more variational parameters in the
+settings (keyword: DefGrid3) were applied. Because analytical                present approach. The atoms in the RMs different from the target
+gradients of the adaptive basis set have not been implemented                element were described with the vDZP basis set to avoid basis set
+yet,                 geometry optimizations are conducted with numerical     inter-dependencies in the optimization procedure. Because of the
+energy derivatives, exploiting the adapted basis set for distorted           additional c1,λ,A coefficients and three kx,A parameters (per element),
+geometries. An analogous procedure is used for numerical                     the overall number of degrees of freedom is somewhat higher than in
+derivatives with respect to an external electric field to obtain             a conventional basis set optimization but still manageable. The opti-
+either dipole moments (μ = −    dE
+                                  dF ) or static dipole polarizabilities     mization procedure showed proper (but slow) convergence for all
+(α =                                                                         elements. In about 2%–3% of all cases, two primitives received very
+        dF ).                                                                similar Gaussian exponents during optimization, so one of them had
+               All numerical derivatives with respect to nuclear coordi-     to be eliminated to avoid linear dependencies. The c1,λ,A were ini-
+nates or external electric fields were conducted with the help               tialized with small positive values for all primitives except the most
+of an in-house Python code, which is publicly available on our               diffuse one to which a larger negative initial value was assigned.
+GitHub channel46 (https://github.com/grimme-lab). Geometry opti-             This corresponds to the physically expected situation where in an
+mizations were done in the external driver mode with xtb.           8,10     anion with q < 0 compared to neutral systems, the smallest exponent
+ORCA input files taking the atom-in-molecule adaptive basis set              primitive is increased in weight while the contribution of the steeper
+into account were automatically generated via a program incor-               functions decreases.
+porating the CEH charge and CN calculation. This program is                  The new basis set together with the used ECPs is provided in
+also publicly accessible on GitHub47 and can easily be modi-                 the supplementary material (as additional text files and in Secs. II B
+fied to generate input files for other quantum chemistry pack-               and II C) and within the program described in Sec. III A, enabling
+ages as well. A complete sample q-vSZP input for ORCA 5.0.4,                 single-point energy calculations with standard quantum chemistry
+including the atom-in-molecule adaptive basis set, is given in               programs. Implementation of the new basis function derivations for
+Sec. II D of the supplementary material for the H2O molecule.                analytical DFT gradient calculations is currently underway in our
+The CEH charge model is implemented in the tblite pro-                       laboratory and will be described separately.
+gram package, accessible via the corresponding GitHub repository
+(https://github.com/tblite/tblite).
+                                                                             D. D4 parameter optimization
+                                                                             The D4 parameters for ωB97X-D4/q-vSZP were optimized for
+B. Optimization of the CEH model parameters                                  the S66x850,51 benchmark set to reduce the remaining BSSE. The
+             The element-specific parameters appearing in the CEH Hamil-     same procedure was applied to all competing basis sets (including
+tonian, i.e., k  la, HA,l    k lCN,A, kA, kCNχ,A, RCN,A, ENA, the Slater     the versions with added polarization functions, see first paragraph
+orbital exponents ζ     l    (in total eight for an sp-block element, 14     of Sec. IV), which should ensure a comparison on the same foot-
+for an spd-block element), and k    CN                                       ing. To avoid problems with finding physically reasonable parameter
+                                    erf          have been determined by     minima in typical optimization algorithms for MBs, scans were con-
+a least-squares fit of computed Mulliken atomic charges (based               ducted for a considerable space of D4 parameter combinations. For
+on the unscaled exact overlap integrals) to DFT-based Hirshfeld              vDZP and def2-QZVP, the optimized D4 parameters presented in
+charges (ωB97X-D4/TZVP level). In order to ensure robust and                 Ref. 12 were taken. The applied D4 parameters are listed in Sec. II E
+physically reasonable behavior, DFT-computed dipole moments                  of the supplementary material.
+and bond orders have been included with an overall weight of
+about 35% in the minimized loss function. On average, about
+50 small- to medium-sized molecules (up to about 50 atoms)                   IV. RESULTS AND DISCUSSION
+per element were included in the training set, leading to roughly
+1000–2000 training data points per element. The model is con-                The goal of the presented atom-in-molecule adaptive q-vSZP
+sistently available for all elements up to radon, including the              basis set is to overcome the inherent accuracy limitations of typi-
+lanthanides. All required empirical parameters mentioned above               cal MB sets without adding additional orbital shells (i.e., avoiding
+are provided in an additional text file parameter_CEH.dat. See               a higher cardinal number). Therefore, common MBs, such as STO-
+Sec. II A of the supplementary material for details and further              6G52 or MINIS53 are the natural choice as comparators on the lower
+explanations.                                                                end. Since q-vSZP includes polarization functions for all elements,
+
+
+
+J. Chem. Phys. 159, 164108 (2023); doi: 10.1063/5.0172373                    159, 164108-5
+Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                             10 June 2026 08:48:34
+
+
+--- Page 7 ---
+The Journal
+of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+while the aforementioned MBs are not polarized per default, stan-             B. Basis set superposition error
+dard polarization functions taken from the def2-SVP basis set54 were          Inspired by the approach for generating the vDZP basis set, the
+added to the MBs, which should ensure a fair comparison. The                  q-vSZP basis set presented here has been optimized for atoms and
+resulting basis sets are termed “<MB>+P” in the following.                    molecules. This leads to generally better fitting AOs in molecules
+          The (static) double-ζ (DZ) basis set,12 which is optimized sim-     and complexes and, consequently, to a diminished amount of basis
+ilarly and contains roughly the same number of total primitive                set superposition error (BSSE) since the unphysical use of basis func-
+functions split into two AOs (i.e., vDZP), is taken as an upper limit         tions of other atoms is reduced, as discussed in Ref. 12. The residual
+for the achievable accuracy with the q-vSZP basis. Additionally, we           amount of BSSE is estimated by calculating Boys-Bernardi counter-
+compare against def2-SVP54 as a very commonly used DZ basis set.              poise (CP) corrections for the noncovalent complexes in the S2257,58
+                                                                              benchmark set and given in Table II.
+A. Electron density of neutral and anionic atoms                              As expected, the additional polarization functions added to
+                                                                              STO-6G and MINIS increase the BSSE slightly by about 5%–7% in
+             The simplest example showing the necessity for radial expan-     comparison to the pure MBs. However, even without the additional
+sion or contraction of an AO is atomic hydrogen. In larger-than-              polarization functions, the BSSE is at a level of about 30%, which is
+minimal basis sets, the SCF determines the contribution of each basis         similar to usual DZ basis sets such as def2-SVP. The molecular opti-
+function in the AOs individually for each calculation by exploiting           mized q-vSZP and vDZP bases show distinctly smaller relative BSSEs
+the LCAO approach. In the example of H−        , more diffuse s functions     of about 15%, which is close to that of def-TZVP.59 Importantly, the
+have a greater contribution compared to the neutral atom – the AO             surprisingly small absolute BSSE of q-vSZP (<1 kcal/mol) enables
+expands. In contrast, when using standard MBs, the AOs are fixed to           its absorbance in the anyway required D319,20 or D433,34 dispersion
+an average atom-in-molecule state.
+     This effect is illustrated in Fig. 1 for different basis sets, using
+ωB97X-D4 throughout. As a reference, an uncontracted 14 s basis               TABLE II. Boys-Bernardi counter-poise corrections evaluated at the ωB97X-D4 level
+set is used. The shapes of the radial distribution functions (RDFs) of
+the electron density do not change between H and H− when employ-              for different basis sets. Relative values for the BB-CP correction in % are determined
+                                                                              from the absolute values in kcal mol−1 with respect to the reference dimerization
+ing the polarized MBs STO-6G+P and MINIS+P. In fact, they even                energies. The complexes are taken from the S22 benchmark set.57,58
+over-localize the electron density in both cases, which is probably
+owed to the fact that hydrogen carries a positive partial charge in               S22 complexes
+most common bonding situations, for which these sets have been                                        Abs. CP corr.
+developed.                                                                        Rel. CP corr. (%)    (kcal mol−1                              )
+           In contrast, q-vSZP behaves similarly to the DZ bases def2-SVP
+and vDZP. For the anionic case, the electron density by q-vSZP is             STO-6G+P    40.4            4.05
+even closer to the converged result than def2-SVP. Since no coor-             STO-6G      33.5            3.29
+dinating atoms are present, this is purely attributed to the charge           MINIS+P     32.1            2.22
+dependency in Eqs. (2) and (3), increasing the contraction coeffi-            MINIS       27.0            2.00
+cients of the diffuse compared to the compact primitive functions.            q-vSZP      15.2            0.86
+The vDZP basis set is remarkably close to the CBS limit for both H            def2-SVP    34.4            2.20
+and H−.                                                                       vDZP        13.6            0.64
+              In Sec. III A of the supplementary material, similarly good     def-TZVP     8.1            0.49
+results are shown for the neutral and anionic carbon atom.
+
+
+
+
+
+
+
+
+
+
+FIG. 1. RDF of the electron density of the hydrogen atom (left) and hydride (right) by employing ωB97X-D412,21 in combination with different basis sets. The annotation “CBS”
+is used for an uncontracted 14s basis set from the TURBOMOLE55,56 basis set library.
+
+
+
+
+J. Chem. Phys. 159, 164108 (2023); doi: 10.1063/5.0172373                                                         159, 164108-6
+Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                              10 June 2026 08:48:34
+
+
+--- Page 8 ---
+    The Journal
+    of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+
+    damping parameters, thereby avoiding further empirical corrections                         the other side, the adaptive q-vSZP basis yields significantly larger
+    like, e.g., gCP60 or DFT-C.61                                                              polarizabilities than the conventional MBs. This is particularly true
+                                                                                               for unsaturated and conjugated molecules such as aromatic systems
+    C. Molecular properties                                                                    (f.l.t.r.: 1–4) and a series of conjugated alkenes (7–9). For saturated
+    In typical quantum mechanical (QM) molecular property cal-                                 alkanes (5–6), polarizabilities with the adaptive q-vSZP basis are still
+           culations, the dipole moment and the static dipole polarizability are               larger than with the static approach, but the increase is minor. This
+          evaluated as expectation values from dipole integrals or as analytical               effect can probably be attributed to the CEH model, which allows
+          derivatives of the electronic energy with respect to an external elec-               for the physically correct field-induced CT. As these CT effects are
+            tric field via the coupled-perturbed self-consistent field (CP-SCF)                more dominant in conjugated systems than in saturated alkanes,
+           equations, respectively, while leaving the basis functions fixed. In                the charges and, consequently, the basis set changes more strongly
+          contrast, in the presented q-vSZP approach, the basis set is no longer               for the former systems. The adaptive q-vSZP basis set yields polar-
+               fixed and depends on the CEH atomic charges, which themselves                   izabilities that are very close to the ma-def2-QZVPP values. This
+           depend on the electric field. Considering the external electric field               could provide new opportunities for the calculation of higher-order
+             within the CEH model, the basis set can adapt to it. This behav-                  molecular properties using MBs (e.g., in future SQM methods).
+             ior is numerically investigated for the dipole moment and dipole                  The analog comparison for dipole moments (expectation value
+    polarizability by finite-field perturbation calculations.                                  with a fixed basis set vs field-dependent numerical derivative) is
+    In Fig. 2, this is explored for static dipole polarizabilities, of                         shown in Fig. 3 in Sec. III B of the supplementary material. The
+           which the isotropic value is discussed (termed polarizability in the                mean absolute deviations (MADs) (with respect to ma-def2-QZVPP
+           following, for the sake of simplicity). For all competing basis sets                dipole moments) amount to 0.39 a.u. for the adaptive approach and
+           and “q-vSZP (static),” the polarizability is calculated analytically                0.08 a.u. for the static approach.
+            via the CP-SCF method. In contrast, for “q-vSZP (adaptive),” it is
+            determined via numerical differentiation of the dipole moment with                 D. Main-group thermochemistry
+          respect to an external electric field. As expected, the polarizability
+           increases significantly with basis set size, i.e., MINIS+P ≈ STO-6G+P               A primary target of the presented q-vSZP basis set is the
+                < q-vSZP (static) < def2-SVP < vDZP < ma-def2-QZVPP.62 This                    replacement of standard MBs (e.g., STO-6G) in SQM and poten-
+           trend is relatively insensitive to the type of (organic) compound. On               tially also in simplified DFT methods for thermochemical appli-
+                                                                                               cations. We thoroughly evaluated the q-vSZP performance at the
+                                                                                               DFT level together with competing basis sets on the well-known
+                                                                                               GMTKN5522 benchmark set. GMTKN55 is a comprehensive bench-
+                                                                                               mark database for main group (thermo-)chemistry. All data points
+                                                                                               correspond to relative (chemical) energies, avoiding the meaning-
+                                                                                               less comparison of absolute energies between different basis sets
+                                                                                               with different ECPs. The database is grouped into five categories,
+                                                                                               ranging from basic properties and reactions of small and large
+                                                                                               molecules over barrier heights to inter- and intramolecular non-
+                                                                                               covalent interactions (NCIs). Over 1500 individual reactions with
+                                                                                               high-level CCSD(T)/CBS reference data are included. However, a
+                                                                                               small number of the molecules in the database contain atoms heavier
+                                                                                               than calcium, for which the MINIS basis set is unavailable. There-
+                                                                                               fore, we set up a reduced variant of GMTKN55 containing only 1414
+                                                                                               data points. In this modification, the subsets HAL59, HEAVYSB11,
+                                                                                               and RG18 contain fewer data points, and the subset HEAVY28
+                                                                                               is omitted. To level considerable differences in reaction energies
+                                                                                               throughout the whole benchmark set, the GMTKN55 introduces a
+                                                                                               weighted error measure for MADs of the distinct subsets, termed
+                                                                                               WTMAD-2, which is used in the following throughout to discuss
+                                                                                               the performance of the different basis sets. The mean reaction ener-
+                                                                                               gies, average reaction energies, and number of data points per subset
+                                                                                               that enter the WTMAD-2 are modified accordingly in this reduced
+                                                                                               variant of the GMTKN55.
+                                                                                               WTMAD-2 values for each subcategory are shown in Fig. 3
+                                                                                               (top) for ωB97X-D4 employing the q-vSZP and the competing
+   FIG. 2. Static isotropic dipole polarizabilities for nine different organic molecules       basis sets vDZP, def2-SVP, STO-6+P, and MINIS+P. The overall
+     calculated with ωB97X-D4 using different basis sets. For “q-vSZP (adaptive),” the         WTMAD-2 values are visualized in the bottom part of Fig. 3. Results
+  electric field dependency of the basis set is exploited by calculating the polarizabil-      for the original MBs STO-6G and MINIS, as well as for the q-vSZP
+    ity numerically from dipole moment gradients and turned-on electric field. “q-vSZP         basis after truncation of all polarization functions (“q-vSZ”), are
+(static)” indicates the analytical polarizability calculation with a zero-field basis. The     given in Sec. I C of the supplementary material. STO-6G+P shows
+    minimally augmented def2-QZVPP basis set62 is considered as the reference.                 enormous errors for all subclasses of GMTKN55, indicating the
+
+
+
+    J. Chem. Phys. 159, 164108 (2023); doi: 10.1063/5.0172373                                  159, 164108-7
+    Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                               10 June 2026 08:48:34
+
+
+--- Page 9 ---
+The Journal
+of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+
+q-vSZP for basic properties, reactions, and barrier heights. This indi-
+cates that atom-in-molecule-specific contraction coefficients cannot
+fully compensate for the missing second AO per orbital shell. How-
+ever, even for reactions of small molecules, the improvement by
+q-vSZP is still of about 8–13 kcal mol−1         in WTMAD-2 compared to
+MINIS+P and STO-6G+P. These results underline the importance
+of both (i) the molecular optimization of the basis set and (ii) the
+atom-in-molecule-adaptive contraction coefficients. In any case, we
+emphasize that even a MB can keep up with the performance of stan-
+dard DZ basis sets such as def2-SVP concerning thermochemical
+properties.
+
+E. Molecular structures
+            Very efficient SQM and simplified composite DFT methods are
+heavily used for optimizing molecular structures or reaction path
+searches.63–65 Therefore, the presented q-vSZP basis set, designed
+to provide the basis for future methods of the types above, should
+yield accurate equilibrium geometries. This is checked on the
+LMGB35 (experimental bond lengths for small, light-main group
+molecules)66,67 and CCse21 (high-level semi-experimental bond
+lengths and angles)68 benchmark sets.
+
+
+
+
+
+
+
+
+
+FIG. 3. Top: WTMAD-2 values for the subclasses of the GMTKN55 benchmark set
+in kcal mol−1. Bottom: Overall WTMAD-2 values for the whole GMTKN55 bench-
+mark set in kcal mol−1. The exact numbers for each basis set are shown on top
+of each bar. The asterisk at “def2-QZVP” indicates that for the sets WATER27,
+G21EA, AHB21, and IL16, additional diffuse functions were added (see Ref. 22 for
+details). Raw data required for the reproduction of the figures can be found in the
+archive gmtkn55_data.zip in the supplementary material.
+
+
+
+(expected) severe amount of basis set incompleteness error (BSIE).
+Interestingly, this is significantly less pronounced for MINIS+P, but
+the errors are still larger than that for def2-SVP by at least a factor
+of two. The unpolarized pure STO-6G and MINIS basis sets exhibit
+even slightly larger errors. The commonly employed DZ basis set
+def2-SVP suffers mainly from errors in the NCIs, which is related
+to a large BSSE, as shown in Sec. IV B. The resulting WTMAD-2 of
+13.0 kcal mol−1       is still far away from the performance of the func-
+tional in a close-to-converged def2-QZVP basis set (3.7 kcal mol−1      ,
+only shown in the bottom part of Fig. 3). The vDZP basis set (cor-
+responding to ωB97X-3c from Ref. 12) is close to the def2-QZVP
+result, with a WTMAD-2 of 5.5 kcal mol−1.
+                The here presented q-vSZP basis set lies between def2-SVP     FIG. 4. (a) Bond length deviations from reference values in the combined
+and vDZP with a WTMAD-2 of 12.6 kcal mol−1,                 outperforming     LMGB3566 and CCse2168 geometry benchmark sets. (b) Deviations from refer-
+                                                                              ence angles in the CCse2168 benchmark set. The sketched boxplot under Figure
+STO-6G+P and MINIS+P and their unpolarized counterparts sig-                  (b) displays the utilized statistical boxplot definition. “IQR” corresponds to the
+nificantly. Especially for intra- and even more so for intermolecular         interquartile range, the distance between the upper and lower quartiles. All results
+NCIs, q-vSZP is more accurate than def2-SVP, which is in agree-               refer to ωB97X-D4 in combination with the respective basis set. Raw data required
+ment with the above-mentioned BSSEs for the different methods,                for the reproduction of the figures can be found in the supplementary material files
+shown in Fig. 2. def2-SVP introduces slightly smaller errors than             ccse21.ods and lmgb35.ods.
+
+
+
+J. Chem. Phys. 159, 164108 (2023); doi: 10.1063/5.0172373                     159, 164108-8
+Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                              10 June 2026 08:48:34
+
+
+--- Page 10 ---
+The Journal
+of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+
+For the q-vSZP basis, the correct derivative of the electronic                  atom-in-molecule adaptive AOs with molecular optimization of the
+energy with respect to the nuclear coordinates involves a derivative            basis set. The q-vSZP basis was applied with the state-of-the-art
+with respect to the basis set itself (cf. Secs. III A and IV C). Since this     ωB97X-D4 functional. For comparison, we set up polarized versions
+has not yet been implemented analytically, the gradient is obtained             of the standard MBs STO-6G and MINIS (“+P”). Additionally, we
+numerically via a finite-step size approach. For all other basis sets,          compared to the DZ basis sets vDZP and def2-SVP. In all benchmark
+the analytical gradient is used.                                                sets, the single-ζ (minimal) q-vSZP basis can compete with def2-SVP
+The boxplots in Fig. 4 display the statistical results, with (a)                as a standard DZ basis set. Thus, it is to some extent possible to emu-
+showing deviations from reference bond lengths for the combined                 late the flexibility of two AOs per shell with a single AO that adapts
+CCse21 and LMGB35 benchmark sets. Refer to Sec. I D in the                      to its environment. For the established GMTKN55 benchmark
+supplementary material for the individual benchmark sets. Further-              set, the q-vSZP basis performs immensely better than STO-6G+P
+more, (b) visualizes deviations from reference bond angles in the               and MINIS+P. For molecular structures, q-vSZP provided equally
+CCse21 benchmark set. The comparison of bond lengths in (a)                     good and, in most cases, more accurate geometries than standard
+reveals that the vDZP basis set performs best, followed by def2-SVP.            MBs.
+All MBs exhibit more significant errors, but q-vSZP yields the low-                 We are currently working on implementing a modified (less
+est MAD compared to STO-6+P and MINIS+P in both benchmark                       polarized) q-vSZP basis in upcoming SQM tight-binding methods.
+sets. For CCse21, q-vSZP even outperforms def2-SVP concerning                   Additionally, we are exploring its usage in simplified DFT tech-
+the signed mean deviation (MD), the MAD, and the error range                    niques, including analytical basis set gradients. We plan to incorpo-
+(ErrR). It is noteworthy that in contrast to the observations made              rate these highly efficient methods for large-scale QM investigations
+for thermochemical accuracy in Sec. IV D, STO-6+P produces lower                into freely available QM packages in the near future.
+(systematic) errors than MINIS+P, also indicated by lower MDs.
+The error distributions for bond angles in b) follow the same trends
+as for the bond lengths with STO-6G+P and MINIS+P exhibiting
+more significant deviations compared to def2-SVP and, more par-                 SUPPLEMENTARY MATERIAL
+ticularly, to vDZP. However, similar to the CCse21 bond lengths,                    In the supplementary material, we provide further statistics on
+q-vSZP reaches the accuracy of def2-SVP, revealing almost equal                 the GMTKN55 benchmark results and on training data for the CEH
+error statistics. The observations made for bond lengths and angles             model, additional boxplot analyses for the distinct molecular struc-
+demonstrate the excellent applicability of the q-vSZP basis set for             ture benchmark sets, the q-vSZP basis set and matching ECPs in
+molecular structure determination.                                              tabulated form, a reference input and total energy output (ORCA
+                                                                                .0.4) for a molecular example, the optimized D4 parameters
+                                                                                5
+V. SUMMARY AND CONCLUSIONS                                                      for all discussed small basis sets, an analysis of the computational
+                                                                                effort associated with the q-vSZP basis set, tests for the robust-
+This work introduces an unprecedented general way of set-                       ness of numerical derivatives with the q-vSZP basis, and further
+ting up an atom-in-molecule adaptive AO minimal basis set. By                   investigations on the q-vSZP electron density and dipole moments.
+adjusting the coefficients of the deeply contracted AOs based on the            The q-vSZP basis set (including the corresponding ECPs) is pro-
+CN and pre-calculated atomic charges, the AOs can “breathe,” i.e.,              vided additionally in text file format within the q-vSZP_basis.zip
+expand or contract depending on the chemical environment. The                   archive. All empirical parameters for the CEH method are pro-
+atomic charges required for this ansatz are efficiently calculated via          vided within the text file parameter_CEH.dat. The appropriate
+a robust, novel EHT method termed “CEH.” Both the CEH method                    legend for the parameter file is also given in the supplementary
+and the q-vSZP basis set are available for the whole periodic table             material. Raw data for the GMTKN55 and molecular structure
+up to radon (currently excluding the lanthanides for the basis set              benchmark sets (LMGB35 and CCse21) are provided as additional
+because of the lack of appropriate ECPs). A key point of the CEH                files.
+method is the account of challenging CT effects exclusive to a QM
+treatment and not accessible with, e.g., classical charge equilibration
+methods.                                                                        ACKNOWLEDGMENTS
+Besides the atom-in-molecule adaptive contraction coefficients,                     The German Science Foundation (DFG) is gratefully acknowl-
+the q-vSZP basis set profits immensely from molecular optimization
+of the entire basis set, the influence of which was proven earlier in           edged for financial support through the SPP 2363 “Utilization and
+Ref. 12 at the vDZP level. In particular, the low amounts of BSSE of            Development of Machine Learning for Molecular Applications –
+the q-vSZP basis set can be attributed to the molecular optimization            Molecular Machine Learning.” M.M. thanks the Fonds der Chemis-
+of the basis. The importance of the above-mentioned “breathing”                 chen Industrie (FCI) for funding via a Kekulé scholarship. We would
+effects depending on the atomic partial charge was revealed by RDFs             also like to express our appreciation to T. Froitzheim for helpful
+of the electron density for neutral and anionic single atoms. This              discussions on the technical implementation.
+advantage was further investigated for numerical derivatives of static
+dipole polarizabilities, for which q-vSZP by its field dependence
+circumvents the systematic underestimation of polarizabilities with             AUTHOR DECLARATIONS
+usual MBs.                                                                      Conflict of Interest
+Thermochemical and molecular structure benchmark sets
+convincingly demonstrate the practical advantage of combining                       The authors have no conflicts to disclose.
+
+
+
+J. Chem. Phys. 159, 164108 (2023); doi: 10.1063/5.0172373                       159, 164108-9
+Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                10 June 2026 08:48:34
+
+
+--- Page 11 ---
+The Journal
+of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+Author Contributions                                                                  26G. Igel-Mann, Ph.D. thesis, Stuttgart University, Stuttgart, 1987.
+Marcel Müller: Conceptualization (equal); Data curation (lead);                       27T. Leininger, A. Berning, A. Nicklass, H. Stoll, H. J. Werner, and H. J. Flad,
+                                                                                      Chem. Phys. 217, 19 (1997).
+Formal analysis (lead); Investigation (lead); Methodology (equal);                    28L. von Szentpály, P. Fuentealba, H. Preuss, and H. Stoll, Chem. Phys. Lett. 93,
+Project administration (supporting); Software (lead); Validation                      24 (1982).
+(lead); Visualization (lead); Writing – original draft (lead); Writing –              29L. A. LaJohn, P. A. Christiansen, R. B. Ross, T. Atashroo, and W. C. Ermler,
+review & editing (equal). Andreas Hansen: Funding acquisition                         J. Chem. Phys. 87, 2812 (1987).
+(supporting); Project administration (supporting); Resources (sup-                    30R. B. Ross, J. M. Powers, T. Atashroo, W. C. Ermler, L. A. LaJohn, and P. A.
+porting); Supervision (supporting); Writing – review & editing                        Christiansen, J. Chem. Phys. 93, 6654 (1990).
+(equal). Stefan Grimme: Conceptualization (lead); Data cura-                          31P. Schwerdtfeger, Ph.D. thesis, Stuttgart University, Stuttgart, 1986.
+tion (equal); Formal analysis (equal); Funding acquisition (lead);                    32W. Küchle, M. Dolg, H. Stoll, and H. Preuss, Mol. Phys. 74, 1245 (1991).
+Investigation (supporting); Methodology (lead); Project administra-                   33E. Caldeweyher, C. Bannwarth, and S. Grimme, J. Chem. Phys. 147, 034112
+tion (lead); Resources (lead); Software (equal); Supervision (lead);                  (2017).
+                                                                                      34E. Caldeweyher, S. Ehlert, A. Hansen, H. Neugebauer, S. Spicher, C. Bannwarth,
+Writing – original draft (equal); Writing – review & editing (equal).                 and S. Grimme, J. Chem. Phys. 150, 154122 (2019).
+                                                                                      35S. Spicher and S. Grimme, Angew. Chem. 132, 15795 (2020).
+DATA AVAILABILITY                                                                     36S. Grimme and C. Bannwarth, J. Chem. Phys. 145, 054103 (2016).
+                                                                                      37R. F. Stewart, J. Chem. Phys. 52, 431 (1970).
+ The data supporting the findings of this study are available                         38R. L. Ellis,                               G. Kuehnlenz, and H. H. Jaffé, Theor. Chim. Acta 26, 131
+within the article and its supplementary material. Any further                        (1972).
+information is available upon request from the authors.                               39M. Scholz and H.-J. Koehler, Band 3: Quantenchemische Näherungsverfahren
+                                                                                      und ihre Anwendung in der organischen Chemie (Hüthig, 1981).
+                                                                                      40B. Ahlswede and K. Jug, J. Comput. Chem. 20, 563 (1999).
+REFERENCES                                                                            41F. Neese, F. Wennmohs, U. Becker, and C. Riplinger, J. Chem. Phys. 152, 224108
+                                                                                      (2020).
+1F. Jensen, Wiley Interdiscip. Rev.: Comput. Mol. Sci. 3, 273 (2013).                 42F. Neese, Wiley Interdiscip. Rev.: Comput. Mol. Sci. 12, e1606 (2022).
+2Basis Sets in Computational Chemistry, edited by E. Perlt, Lecture Notes in          43A. Najibi and L. Goerigk, J. Comput. Chem. 41, 2562 (2020).
+Chemistry (Springer International Publishing, Cham, 2021), Vol. 107.                  44F. Weigend, Phys. Chem. Chem. Phys. 8, 1057 (2006).
+3M. Bursch, J.-M. Mewes, A. Hansen, and S. Grimme, Angew. Chem., Int. Ed. 61,         45F. Neese, F. Wennmohs, A. Hansen, and U. Becker, Chem. Phys. 356, 98
+e202205735 (2022).                                                                    (2009).
+4B. Chan, J. Chem. Theory Comput. 19, 3958 (2023).                                    46M. Müller, “NumgradPy,” github.com/grimme-lab/NumgradPy (2023).
+5J. J. P. Stewart, J. Mol. Model. 13, 1173 (2007).                                    47M.   Müller,  “q-vSZP                          input      generator,”   github.com/grimme-lab/qvSZP
+6M. Elstner, D. Porezag, G. Jungnickel, J. Elsner, M. Haugk, T. Frauenheim, S.        (2023).
+Suhai, and G. Seifert, Phys. Rev. B 58, 7260 (1998).                                  48M. J. D. Powell, Large-Scale Nonlinear Optimization, Nonconvex Optimization
+7M. Gaus, Q. Cui, and M. Elstner, J. Chem. Theory Comput. 7, 931 (2011).              and its Applications, edited by G. Di Pillo and M. Roma (Springer US, Boston, MA,
+8C. Bannwarth, E. Caldeweyher, S. Ehlert, A. Hansen, P. Pracht, J. Seibert, S.        2006), pp. 255–297.
+Spicher, and S. Grimme, Wiley Interdiscip. Rev.: Comput. Mol. Sci. 11, 1 (2021).      49Y. S. Lin, G. D. Li, S. P. Mao, and J. D. Chai, J. Chem. Theory Comput. 9, 263
+9S. Grimme, C. Bannwarth, and P. Shushkov, J. Chem. Theory Comput. 13, 1989           (2013).
+(2017).                                                                               50J. Rezá ˇc, K. E. Riley, and P. Hobza,ˇ        J. Chem. Theory Comput. 7, 2427 (2011).
+10C. Bannwarth, S. Ehlert, and S. Grimme, J. Chem. Theory Comput. 15, 1652            51B. Brauer, M. K. Kesharwani, S. Kozuch, and J. M. Martin, Phys. Chem. Chem.
+(2019).                                                                               Phys. 18, 20905 (2016).
+11S. Grimme, M. Müller, and A. Hansen, J. Chem. Phys. 158, 124111 (2023).             52W. J. Hehre, R. F. Stewart, and J. A. Pople, J. Chem. Phys. 51, 2657 (1969).
+12M. Müller, A. Hansen, and S. Grimme, J. Chem. Phys. 158, 014103 (2023).             53H. Tatewaki and S. Huzinaga, J. Comput. Chem. 1, 205 (1980).
+13P. C. Hiberty, Modern Electronic Structure Theory and Applications in Organic       54F. Weigend and R. Ahlrichs, Phys. Chem. Chem. Phys. 7, 3297 (2005).
+Chemistry (World Scientific, 1997), pp. 289–367.                                      55TURBOMOLE V7.7.1, a development of University of Karlsruhe and
+14Z. Wang and F. Neese, J. Chem. Phys. 158, 184102 (2023).                            Forschungszentrum Karlsruhe GmbH, 1989-2023, TURBOMOLE GmbH, since
+15R. Iffert and K. Jug, Theor. Chim. Acta 72, 373 (1987).                             2007; available from http://www.turbomole.com (2023).
+16J. D. Baker and M. C. Zerner, J. Phys. Chem. 94, 2866 (1990).                       56S. G. Balasubramani, G. P. Chen, S. Coriani, M. Diedenhofen, M. S. Frank, Y. J.
+17A. D. Bacon and M. C. Zerner, Theor. Chim. Acta 53, 21 (1979).                      Franzke, F. Furche, R. Grotjahn, M. E. Harding, C. Hättig, A. Hellweg, B. Helmich-
+18R. L. Longo, Int. J. Quantum Chem. 75, 585 (1999).                                  Paris, C. Holzer, U. Huniar, M. Kaupp, A. Marefat Khah, S. Karbalaei Khani, T.
+19S. Grimme, J. Antony, S. Ehrlich, and H. Krieg, J. Chem. Phys. 132, 154104          Müller, F. Mack, B. D. Nguyen, S. M. Parker, E. Perlt, D. Rappoport, K. Reiter, S.
+                                                                                      Roy, M. Rückert, G. Schmitz, M. Sierka, E. Tapavicza, D. P. Tew, C. Van Wüllen,
+(2010).                                                                               V. K. Voora, F. Weigend, A. Wodynski, and J. M. Yu, ´ J. Chem. Phys. 152, 184107
+20S. Grimme, S. Ehrlich, and L. Goerigk, J. Comput. Chem. 32, 1456 (2011).            (2020).
+21N. Mardirossian and M. Head-Gordon, Phys. Chem. Chem. Phys. 16, 9904                57P. Jurecka, J. Šponer, J.ˇ                 Cerný, and P. Hobza,ˇ    Phys. Chem. Chem. Phys. 8, 1985
+(2014).                                                                               (2006).
+22L. Goerigk, A. Hansen, C. Bauer, S. Ehrlich, A. Najibi, and S. Grimme, Phys.        58M. S. Marshall, L. A. Burns, and C. D. Sherrill, J. Chem. Phys. 135, 194102
+Chem. Chem. Phys. 19, 32184 (2017).                                                   (2011).
+23P. Fuentealba, H. Preuss, H. Stoll, and L. Von Szentpály, Chem. Phys. Lett. 89,     59A. Schäfer, C. Huber, and R. Ahlrichs, J. Chem. Phys. 100, 5829 (1994).
+418 (1982).                                                                           60H. Kruse and S. Grimme, J. Chem. Phys. 136, 154101 (2012).
+24A. Bergner, M. Dolg, W. Küchle, H. Stoll, and H. Preuß, Mol. Phys. 80, 1431         61J. Witte, J. B. Neaton, and M. Head-Gordon, J. Chem. Phys. 146, 234105 (2017).
+(1993).                                                                               62J. Zheng, X. Xu, and D. G. Truhlar, Theor. Chem. Acc. 128, 295 (2011).
+25M. M. Hurley, L. F. Pacios, P. A. Christiansen, R. B. Ross, and W. C. Ermler,       63J. P. Unsleber, S. A. Grimmel, and M. Reiher, J. Chem. Theory Comput. 18, 5393
+J. Chem. Phys. 84, 6840 (1986).                                                       (2022).
+
+
+
+J. Chem. Phys. 159, 164108 (2023); doi: 10.1063/5.0172373                                                                          159, 164108-10
+Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                      10 June                                      2026 08:48:34
+
+
+--- Page 12 ---
+The Journal
+of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+
+64S. Spicher, M. Bursch, and S. Grimme, J. Phys. Chem. C 124, 27529 (2020).     67S. Grimme, J. G. Brandenburg, C. Bannwarth, and A. Hansen, J. Chem. Phys.
+65R. Sure and S. Grimme, Chem. Commun. 52, 9893 (2016).                         143, 054107 (2015).
+66K. P. Huber and G. Herzberg, Molecular Spectra and Molecular Structure        68M. Piccardo, E. Penocchio, C. Puzzarini, M. Biczysko, and V. Barone, J. Phys.
+(Springer US, 1979).                                                            Chem. A 119, 2058 (2015).
+
+
+
+
+
+
+
+
+
+
+J. Chem. Phys. 159, 164108 (2023); doi: 10.1063/5.0172373                       159, 164108-11
+Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                10 June 2026 08:48:34

@@ -1,0 +1,370 @@
+# g-xTB Implementation Tracker
+
+Date started: 2026-06-10
+
+Principles:
+
+- No fallback implementation: every production function must trace to paper, binary decompilation, generated code, or an existing translated tblite component.
+- Prefer decompiled/generated references for formula recovery; use the paper/SI to name and structure the Rust code.
+- Every production step gets a failing test first.
+- Public/repo-facing names use Rust/domain style. Use `gxtb` for builders and
+  method selection; keep `new_gxtb_*` only when documenting binary symbols.
+
+## Current Slice: g-xTB Pre-SCF, Repulsion, EEQBC PBC, H0 Shape, and ACP
+
+- [x] Download paper and SI to `papers/`.
+- [x] Copy q-vSZP and EEQBC paper/SI assets from `~/Downloads` into `papers/`:
+  `qvszp-paper.pdf`, `qvszp-supporting-information.{pdf,zip}`,
+  `eeqbc-paper.pdf`, and `eeqbc-supporting-information.pdf`.
+- [x] Parse q-vSZP and EEQBC paper/SI PDFs with `lit --no-ocr` into adjacent
+  `papers/*.txt` files for local theory/source comparison.
+- [x] Parse g-xTB paper/SI PDFs with `lit` into
+  `papers/gxtb-paper.txt` and `papers/gxtb-supporting-information.txt`.
+- [x] Install and verify `rz-ghidra`.
+- [x] Install and verify `revng` through persistent Docker/Colima.
+- [x] Increase the Docker decompile workspace to all 16 host logical CPUs /
+  128 GB and verify the container cgroup memory cap.
+- [x] Install and verify `c2rust` in the shared Docker workspace.
+- [x] Separate ARM64 binary artifacts into `gxtb_arm64_parity_test` for fixture
+  generation and parity checks.
+- [x] Keep x64 binary/object artifacts as the primary rev.ng/Ghidra
+  implementation-recovery source.
+- [x] Test full-module rev.ng `emit-c-as-single-file` on x64
+  `libtblite_repulsion_gxtb.so` with the earlier 8 CPU / 128 GB cap; it
+  OOM-killed at `124.6GiB / 125.5GiB` before producing C.
+- [x] Add a Python/regex per-function x64 rev.ng extraction runner and manifest
+  under `tmp/decomp/revng/repulsion/per_function/`.
+- [x] Establish that one-target `emit-c` is the viable rev.ng granularity under
+  the 128 GB cap; 18-target and 4-target batches OOM-kill.
+- [x] Generate plain C for `get_scaled_alpha_.V`
+  (`0x40a2a0:Code_x86_64`) and `get_scaled_zeff_.V`
+  (`0x40dfc0:Code_x86_64`).
+- [x] Generate rev.ng model/primitive headers for c2rust inputs.
+- [x] Build a clang-parseable c2rust input for the generated
+  `get_scaled_alpha_.V` C body.
+- [x] Add host-side `scripts/preprocess_revng_gxtb_slice.py` for rev.ng/rizin C
+  helper-call normalization into compact JSON/Markdown slice reports.
+- [x] Emit x64 slice reports under
+  `tmp/decomp/revng/repulsion/per_function/slices/` for `get_scaled_alpha_.V`
+  and `get_scaled_zeff_.V`.
+- [x] Validate the reports against the existing Rust formulas:
+  `coordination_dependent_alpha`, `reduced_pair_alpha`, and
+  `scaled_effective_charges`.
+- [ ] Reduce/slice the generated `get_scaled_alpha_.V` c2rust input so c2rust
+  emits Rust without holding ~70 GB indefinitely.
+- [x] Generate checked water fixtures from the `xtb-gxtb` binary.
+- [x] Cache stdout, charges, WBO, restart, topology, and Molden export artifacts.
+- [x] Add a Rust fixture/schema test for g-xTB binary parity data.
+- [x] Probe export modes: `--json`, `--pop`, and `--wbo` terminate normally;
+  `--molden 0.0` terminates normally and writes `molden.input`; bare
+  `--molden` segfaults.
+- [x] Decompile and port `get_scaled_zeff`.
+- [x] Test `scaled_effective_charges`.
+- [x] Decompile `get_repulsion_matrix._omp_fn.0`.
+- [x] Generate readable C/Rust reference for scalar repulsion pair kernel.
+- [x] Port exact scalar g-xTB repulsion pair kernel.
+- [x] Test scalar kernel against decompiled matrix formula.
+- [x] Generate readable C/Rust reference for the non-gradient repulsion matrix.
+- [x] Port CN-dependent atomic repulsion alpha and reduced pair alpha from
+  decompiled `update`/`get_repulsion_matrix`.
+- [x] Port non-gradient g-xTB repulsion matrix/cache update.
+- [x] Test matrix build against scalar kernel and symmetry requirements.
+- [x] Decompile and port non-gradient `get_energy` semantics:
+  `0.5 * matrix * scaled_zeff`, then atomwise accumulation.
+- [x] Decompile and port non-gradient `get_potential` charge derivative:
+  subtract `rep_zeff(Z) * rep_q(Z) * (matrix * scaled_zeff)`.
+- [x] Wire a safe `xtb::gxtb` model layer that accepts explicit geometry,
+  translations, g-xTB CN, and EEQBC charges, then routes through the decompiled
+  repulsion port without using GFN2 or Mulliken-charge substitutions.
+- [x] Add `multicharge::eeqbc2025` as the next production boundary, with
+  decompile-named `xvec`, `amat`, and `cmat` work buffers plus geometry/CN input
+  validation.
+- [x] Wire `Eeqbc2025Model` and `Eeqbc2025Cache` into `GxtbModel` and
+  `GxtbModelCache`, so later repulsion/H0/D4/TB slices share the same runtime
+  charge-state location.
+- [x] Extract `pa_rvdw_scale` and the mctc vdW pair table from the ARM64 parity
+  binary, then use them to build real default g-xTB repulsion pair tables.
+- [x] Add `GxtbModel::from_gxtb_tables` for structure-level real repulsion model
+  construction.
+- [ ] Wire the checked g-xTB water fixture into the first runnable Rust g-xTB
+  singlepoint parity test.
+- [ ] Integrate the g-xTB repulsion cache with the actual g-xTB CN provider once
+  EEQBC/q-vSZP calculator plumbing exists.
+- [ ] Decompile and port gradient path.
+- [x] Replace the first synthetic g-xTB repulsion pair-table path with extracted
+  binary parameter tables for H-Lr.
+- [x] Add host-side pre-SCF decompile pipeline for x64 g-xTB archive members:
+  extract relocatable objects, link rev.ng-compatible shared images, build a
+  base-adjusted target manifest, run per-function rev.ng C extraction, preprocess
+  slices, and emit generated Rust review artifacts under `tmp/decomp/rust`.
+- [x] Add Rizin as the fast pre-SCF extraction path in
+  `scripts/gxtb_prescf_pipeline.py rizin-decompile`; rev.ng remains available
+  for targets where its C backend succeeds, but Rizin is now the first tool for
+  per-function C recovery.
+- [x] Fix generated Rizin artifact labels so compiler variants `.a`, `.A`, and
+  `.V` do not overwrite each other (`_a`, `_cap_a`, `_cap_v`).
+- [x] Document the rev.ng `get_xvec` C backend failure mode by keeping the
+  Rizin route as the usable extraction path for EEQBC pre-SCF functions.
+- [x] Decompile x64 pre-SCF q-vSZP `get_qeff`
+  (`qvszp_get_qeff`, `0x412f10:Code_x86_64`) from
+  `src_tblite_basis_q-vszp.f90.so`.
+- [x] Generate q-vSZP `get_qeff` slice reports:
+  `tmp/decomp/revng/prescf/slices/qvszp_get_qeff.slice.{md,json}`.
+- [x] Add generated Rust review artifact:
+  `tmp/decomp/rust/gxtb_prescf/qvszp_get_qeff.rs`.
+- [x] Implement q-vSZP paper-backed g-xTB effective-charge descriptor from SI
+  Eq. 28 as safe Rust in `xtb::qvszp`.
+- [x] Implement standalone q-vSZP coefficient scaling from
+  `ref/qvSZP/src/write_output.f90` separately from the g-xTB descriptor:
+  `q - k2*q^2 + k1*sqrt(CN) + k3*CN*q`.
+- [x] Add parity test that parses real `ref/qvSZP/q-vSZP_basis/basisq_gxtb`
+  scaling parameters and compares Rust standalone q-vSZP scaling against a
+  compiled Fortran harness evaluating the reference expression.
+- [x] Parse the real `basisq_gxtb` q-vSZP table into safe Rust structs:
+  element scaling parameters, shells, exponents, base coefficients, and
+  charge-coefficient increments.
+- [x] Add source-backed q-vSZP shell adaptation from `ref/qvSZP`:
+  standalone coefficients use `base + scale*qcoeff`, where
+  `scale = q - k2*q^2 + k1*sqrt(CN) + k3*CN*q`.
+- [x] Decompile q-vSZP `get_coeffs`, `get_normalization`,
+  `get_qvszp_parameters`, and `basis_update` with Rizin for public, `.a`,
+  `.A`, and `.V` variants.
+- [x] Recover and port the binary `get_coeffs` semantic formula:
+  `coeff[i] = normalization * (base_coeff[i] + qeff * qcoeff[i])`.
+- [x] Add q-vSZP shell normalization using the same contracted-Gaussian
+  overlap expression as the existing `Cgto::normalize`, and test normalized
+  q-vSZP shells against that infrastructure.
+- [x] Lower normalized g-xTB q-vSZP shells into the existing `BasisSet` via
+  atom-specific CGTO basis types, preserving per-atom qeff-dependent
+  coefficients and existing shell/AO indexing.
+- [x] Teach the decompile preprocessor/generator to emit a Rust review artifact
+  for `qvszp_normalized_contraction_coefficients`.
+- [x] Decompile EEQBC `get_xvec`, `get_amat_0d`, and `get_cmat_0d` with Rizin
+  for public, `.a`, `.A`, and `.V` variants. Current recovered `get_xvec`
+  semantics: zero output, fill work vectors through OpenMP helpers, insert the
+  charge constraint/RHS value, apply `mchrg_dgemv`, then apply direction
+  translation corrections when periodic/image flags are present.
+- [x] Add a safe EEQBC2025 matrix/vector assembly layer for the paper-backed
+  finite-system path: Maxwell capacitance `C`, screened `A`, and constrained
+  RHS `xvec = [C * (chi + psi), qtot]`.
+- [x] Generate the real EEQBC2025 H-Lr parameter table from
+  `ref/multicharge/src/multicharge/param/eeqbc2025.f90` into safe Rust and add
+  a generated mctc pair-vdW table from `ref/mctc-lib/src/mctc/data/vdwrad.f90`
+  for exact bond-capacitor `rvdw(i,j)` access.
+- [x] Replace the synthetic EEQBC boundary with the finite multicharge path:
+  mctc erf CN, EN-weighted `qloc`, effective radius
+  `rad * (1 - kcnrad * CN / avg_cn^norm_exp)`, full `(N + 1)` `cmat`/`amat`,
+  `xvec = cmat * xtmp`, and constrained charge solve through the existing
+  pure-Rust linear-solver wrapper.
+- [x] Add open-source reference parity for EEQBC charges using the explicit
+  actinide fixture from
+  `ref/multicharge/test/unit/test_model.f90::test_eeqbc_q_actinides`.
+- [x] Teach `GxtbModel` to own default EEQBC2025 parameters, solve the pre-SCF
+  EEQBC state into `GxtbModelCache`, and feed the cached charges/CNs into the
+  existing g-xTB repulsion wrapper.
+- [x] Add q-vSZP `gxtb_basis_set_from_state`, composing SI Eq. 28 qeff with
+  normalized q-vSZP lowering so solved EEQBC charges can drive the adaptive
+  basis path.
+- [x] Add periodic EEQBC2025 charge solving:
+  mctc-style lattice-point enumeration, Wigner-Seitz image handling, periodic
+  `cmat`/`amat`/`xvec`, constrained solve, and a cached 3D periodic water
+  parity fixture generated by `ref/multicharge --model eeqbc2025 --json`.
+- [x] Add g-xTB H0 structural shape to the existing Hamiltonian infrastructure:
+  `CoreMethod::Gxtb`, explicit caller-supplied H0 parameter tables, and an
+  angular-shell-value test. No synthetic default H0 parameters are installed.
+- [x] Add table-driven atomic correction potential (ACP) operator support from
+  g-xTB paper Sec. 2.4 / SI Sec. 1.8:
+  Eq. 80 coefficient CN scaling, Eq. 79 auxiliary projector construction,
+  Eq. 78c `H_ACP = S_ACP S_ACP^T`, and Eq. 75c energy contraction.
+- [x] Add host-side extraction of real x86_64 `tblite_xtb_gxtb` ACP/H0-adjacent
+  tables into `xtb::gxtb_xtb_param_data`, with exact H/O/Fe ACP sentinels and
+  H0 table sentinels under `tests/gxtb_acp.rs`.
+- [x] Wire `AcpParameters::from_gxtb_tables` to the extracted production ACP
+  tables. The x64 `add_acp -> new_acp -> get_acp` slice copies `ps_acp_level`
+  directly and exposes no CN-average/global-scale argument on that path, so the
+  binary-parity constructor preserves stored levels exactly.
+- [x] Add safe Rust g-xTB H0 scalar accessors for extracted shell self-energy,
+  CN shift, reference occupation, q-vSZP exponent scale, decompiled
+  `get_shpoly2 = 2 * pa_h0_shpoly2[Z] * pg_h0_shpoly2[l]`, and harmonic
+  `get_diat_scale`.
+- [x] Recover `new_gxtb_h0spec`/`get_hscale` from the x64 scalar object after
+  confirming `ref/qvSZP`, `ref/tblite`, and `ref/ptb` do not contain the
+  g-xTB H0 spec source. The ported H0 angular scale uses arithmetic means of
+  `pg_h0_kshell` with the decompiled 1.5 multiplier on d/f cross terms.
+- [x] Add `CoreHamiltonian::new_gxtb` with real g-xTB defaults, using
+  atom-specific q-vSZP basis types rather than unique element types so repeated
+  elements with different q-vSZP contractions keep consistent shell metadata.
+- [x] Add an arm64 g-xTB molecule-level H0 fixture for water by breaking on
+  `___tblite_xtb_h0_MOD_get_hamiltonian`, stepping out, and caching the exported
+  Molden q-vSZP basis plus binary overlap/H0 matrices in
+  `tests/fixtures/gxtb/water/h0_matrix.json`.
+- [x] Add an active Rust fixture test that verifies the binary-exported Molden
+  basis reproduces overlap and diagonal H0 self-energies exactly.
+- [x] Add an ignored full H0 matrix parity gate against the binary fixture. The
+  failure is now diagnosed: g-xTB H0 uses diatomic-frame scaled overlaps, while
+  the current Rust path only has ordinary overlap plus angular `hscale`.
+- [x] Introduce typed `GxtbPreScfState` / `GxtbCoordinationNumbers` routing so
+  EEQBC, q-vSZP, internal H0/repulsion/TB/MFX, and D4S-rev CN channels are
+  distinct at the model boundary. The state owns q-vSZP effective charges and
+  feeds q-vSZP `BasisSet` lowering plus repulsion through named channels.
+- [ ] Port the CEH-style diatomic-frame overlap transformation into the g-xTB H0
+  assembly using extracted `ksig/kpi/kdel`, then enable
+  `gxtb_water_full_h0_matrix_matches_binary_export_fixture`.
+- [ ] Automate the LLDB/rizin H0 fixture extraction so future molecules can dump
+  `overlap`, `overlap_diat`/H0, shell self-energies, and descriptors without
+  manual register/stack decoding.
+
+## Later Slices
+
+## Paper Alignment Review: 2026-06-11
+
+This review compares the staged Rust implementation against the g-xTB SI energy
+decomposition in Eq. 15 and the supporting q-vSZP / EEQBC papers. The short
+version is that the pre-SCF foundations are real, but the current code is not
+yet a runnable g-xTB calculator. The next milestone must be H0 matrix parity
+and the pre-SCF producers that feed it, not another isolated parameter table.
+
+### Mismatches and Alignment Gaps
+
+- **H0 full matrix mismatch is real.** The ignored water gate
+  `cargo test -p tblite --test gxtb_reference_fixtures gxtb_water_full_h0_matrix_matches_binary_export_fixture -- --ignored --nocapture`
+  fails with max difference `2.2493015447467063e-1 Eh` at AO `(0, 4)`:
+  current Rust `-1.4125145498629788e-1`, binary
+  `-3.6618160946096850e-1`. The active test proves the Molden q-vSZP basis
+  reproduces the ordinary overlap and diagonal shell self-energies, but the
+  off-diagonal H0 operator is still wrong.
+- **The cause is theory-level, not a tolerance problem.** g-xTB SI Sec. 1.7,
+  Eq. 64 defines the extended-Hueckel matrix with the diatomic-frame scaled
+  overlap `S^sc` from SI Sec. 1.3, Eq. 32. The current
+  `CoreHamiltonian::assemble_hamiltonian_with_shell_selfenergy` path still
+  multiplies a scalar `hscale * shpoly` by ordinary AO overlap. The recovered
+  `ksig`/`kpi`/`kdel` tables are stored on `CoreHamiltonian`, but are not yet
+  applied to the overlap block.
+- **CN routing is now aligned at the boundary, but not yet produced
+  internally.** SI Sec. 1.2 Eqs. 26-28 are implemented for the q-vSZP effective
+  charge and contraction update, and `ref/qvSZP` parity exists for the
+  standalone formula. `GxtbPreScfState` now owns distinct CN arrays for EEQBC,
+  q-vSZP, D4S-rev, and the internal H0/repulsion/TB/Mulliken-Fock terms, so the
+  model boundary no longer has to reuse one CN vector. The remaining mismatch is
+  upstream: those channels are still caller supplied in tests, and the g-xTB
+  SI Sec. 1.4 CN parametrizations need to become production providers.
+- **H0-adapted q-vSZP needs a dedicated basis/integral path.** SI Sec. 1.2
+  states that g-xTB modifies q-vSZP for H0 by dropping first/second-row
+  polarization functions and by scaling exponents plus selected q-vSZP
+  effective-charge parameters. We have extracted `ps_h0_qvszp_exp_scal` and
+  related H0 tables, but the current molecule-level H0 test uses the binary
+  Molden export as the basis source. The production path still needs explicit
+  H0-adapted q-vSZP lowering before matrix parity can generalize.
+- **EEQBC2025 is in good shape for charges, not gradients.** The Rust EEQBC
+  finite and PBC charge paths follow the paper's Maxwell capacitance `C`, `A`
+  construction, `b = C * (chi + psi)`, and constrained solve, and are tested
+  against `ref/multicharge`. Remaining paper alignment is analytical charge /
+  energy derivatives and making the external-potential path part of the g-xTB
+  state rather than an optional loose argument.
+- **Repulsion is source/decompile backed but not yet component-parity backed.**
+  The implemented energy and charge-potential formulas cover SI Sec. 1.6
+  Eqs. 52-56 with real binary tables. What is still missing is a binary fixture
+  that isolates `Erep` and its atomwise potential from a molecule-level run, plus
+  the gradient path through EEQBC charges and CN.
+- **ACP matches its local equations but is not wired into SCF.** `xtb::acp`
+  implements SI Sec. 1.8 Eqs. 75c, 78c, 79, and 80 with extracted x64 tables.
+  The missing part is adding `H_ACP` to the one-electron matrix in the g-xTB
+  calculator, then validating the combined `HEHT + HACP` contribution against a
+  binary fixture.
+- **Most of Eq. 15 is not implemented yet.** The first-order shell TB
+  (Sec. 1.9), second-order shell TB / Coulomb kernel (Sec. 1.10), anisotropic
+  electrostatics (Sec. 1.11), spin polarization (Sec. 1.12), third/fourth-order
+  TB (Secs. 1.13-1.14), range-separated Mulliken Fock exchange and onsite
+  exchange correction (Secs. 1.15-1.16), and DFT-revD4 (Sec. 1.17) are still
+  waiting. Existing GFN2 machinery can inform the implementation, but the paper
+  and binary both show g-xTB-specific parameters and formulas.
+
+### Progress Toward g-xTB
+
+- **Implemented and tested:** local paper/SI cache; rizin/rev.ng/c2rust
+  extraction pipeline; real H-Lr parameter tables for EEQBC, q-vSZP/H0, ACP,
+  and repulsion; EEQBC2025 finite and PBC charge solve; q-vSZP parsing,
+  effective charge, normalization, and `BasisSet` lowering; non-gradient
+  g-xTB repulsion energy/potential; H0 scalar table accessors and q-vSZP shell
+  metadata; ACP operator; binary water fixture cache; active molecule-level H0
+  overlap/diagonal test.
+- **Partially implemented:** `GxtbModel` is a pre-SCF component shell with
+  EEQBC and repulsion caches plus a typed `GxtbPreScfState` boundary for the
+  distinct paper-defined CN channels. It is not yet a
+  `CalculatorBuilder::gxtb` path and does not yet own H0/ACP matrices or SCF
+  Fock builders.
+- **Waiting for parity before broadening:** full H0 matrix parity, automated H0
+  fixture extraction, and component-level binary fixtures for repulsion / ACP /
+  shell populations.
+
+### Recommended Sequence
+
+1. **Typed pre-SCF state.** Done for the current pre-H0 boundary:
+   `GxtbPreScfState` owns positions, translations, EEQBC charges, q-vSZP
+   effective charges, atom numbers, and distinct CN arrays for EEQBC, q-vSZP,
+   H0/internal TB/repulsion/MFX, and D4S-rev. The next expansion is to attach
+   H0/ACP matrix caches to this boundary after H0 parity is fixed.
+2. **Port diatomic-frame scaled overlap into H0.** Implement SI Sec. 1.3
+   Eqs. 29-38 for `s/p/d/f` AO blocks, apply `ksig`/`kpi`/`kdel`, and use the
+   result in SI Eq. 64 alongside the existing shell selfenergy, Wolfsberg scale,
+   and shell polynomial code. The immediate acceptance test is enabling
+   `gxtb_water_full_h0_matrix_matches_binary_export_fixture`.
+3. **Separate production q-vSZP basis paths.** Keep the current source-backed
+   q-vSZP lowering, then add the H0-adapted q-vSZP lowering required by SI
+   Sec. 1.2. Validate against binary Molden exports and `ref/qvSZP` where the
+   open-source formula applies.
+4. **Wire `HEHT + HACP` as the first one-electron matrix.** Add ACP to the H0
+   assembly in the model/cache layer and test the combined matrix against a
+   binary fixture before adding SCC terms.
+5. **Implement first- and second-order shell TB next.** These supply the first
+   self-consistent Fock/potential terms from SI Secs. 1.9-1.10 and define the
+   shell charge/population infrastructure needed by later terms.
+6. **Add anisotropic electrostatics using existing multipole infrastructure.**
+   Use SI Sec. 1.11 with all energy terms through quadrupole-quadrupole, but
+   only add Fock contributions for the lower multipole order documented by the
+   paper until the binary proves otherwise.
+7. **Add exchange and higher-order TB.** Implement spin polarization,
+   third/fourth-order TB, range-separated Mulliken Fock exchange, and onsite
+   exchange correction. This is also when the SCF loop must gain the dense Fock
+   contribution hook; `InteractionType`-style atom/shell potentials are not
+   enough for exchange.
+8. **Add D4S-rev after charge/Fock plumbing is stable.** The paper makes
+   DFT-revD4 self-consistent, but it can wait until the SCF density/charge state
+   is already correct.
+9. **Only then expose `CalculatorBuilder::gxtb`.** A public calculator before
+   H0 + ACP + first/second-order TB parity would invite accidental simplified
+   behavior. Keep the component tests and ignored binary gates as the contract.
+
+- [ ] EEQBC2025 gradients:
+  finite and 3D-periodic table/CN/qloc/solve paths are implemented and
+  parity-tested against `ref/multicharge`; remaining work is derivatives and
+  gradient plumbing.
+- [ ] q-vSZP basis table extraction and full basis-update parity against
+  `ref/qvSZP`; table parsing, standalone/g-xTB coefficient updates, shell
+  normalization, and production `BasisSet` lowering are implemented, but
+  molecule-level parity against g-xTB binary basis export is still open.
+- [ ] g-xTB Hamiltonian parity. Real scalar H0 tables, `get_shpoly2`,
+  `get_diat_scale`, `new_gxtb_h0spec` angular scaling, q-vSZP shell mapping,
+  `CoreHamiltonian::new_gxtb` defaults, and a water binary H0 fixture are
+  implemented; remaining work is the diatomic-frame overlap/H0 operator and
+  enabling the full matrix parity gate.
+- [ ] Atomic correction potential (ACP) calculator wiring, potential
+  derivative, and gradient contribution.
+- [ ] g-xTB Coulomb, first-, third-, and fourth-order TB terms.
+- [ ] Mulliken Fock exchange and onsite exchange correction.
+- [ ] D4S-rev dispersion path.
+- [ ] SCF dense Fock contribution plumbing.
+- [ ] `CalculatorBuilder::gxtb` runnable integration.
+
+## Architecture Notes
+
+- The current GFN `EffectiveRepulsion` path is not a valid g-xTB integration point
+  because it receives only `Structure`. g-xTB repulsion needs EEQBC charges and
+  g-xTB CN every time the cache is updated.
+- `crates/tblite/src/xtb/gxtb.rs` is the first model-level wiring point. It owns a
+  fixed atom map, validates explicit g-xTB runtime inputs, and calls the safe
+  `repulsion::gxtb` implementation.
+- `InteractionType` remains useful for atom/shell potential components, but Fock
+  exchange will need a dense Fock contribution hook in the SCF loop.
+- The detailed component/dependency map is in
+  `docs/superpowers/specs/2026-06-10-gxtb-architecture.md`.

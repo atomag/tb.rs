@@ -1,0 +1,833 @@
+
+--- Page 1 ---
+RESEARCH ARTICLE | JUNE 03 2025
+The bond capacity electronegativity equilibration charge
+model (EEQBC) for the elements Z = 1–103 
+Thomas Froitzheim ; Marcel Müller ; Andreas Hansen ; Stefan Grimme 
+
+
+J. Chem. Phys. 162, 214109 (2025)
+https://doi.org/10.1063/5.0268978
+
+                                         
+                                   View   Export
+                                 Online   Citation
+
+
+Articles You May Be Interested In
+
+An atom-in-molecule adaptive polarized valence single-ζ atomic orbital basis for electronic structure
+calculations
+J. Chem. Phys. (October 2023)
+Extended Lagrangian Born–Oppenheimer molecular dynamics for orbital-free density-functional theory and
+polarizable charge equilibration models
+J. Chem. Phys. (February 2021)
+A generalization of the charge equilibration method for nonmetallic materials
+J. Chem. Phys. (September 2006)
+
+
+
+
+
+
+
+
+
+
+10 June 2026 08:47:23
+
+
+--- Page 2 ---
+    The Journal
+    of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+    The bond capacity electronegativity equilibration
+    charge model (EEQBC) for the elements Z = 1–103
+
+
+Cite as: J. Chem. Phys. 162, 214109 (2025); doi: 10.1063/5.0268978
+Submitted: 5 March 2025 • Accepted: 14 May 2025 •
+Published Online: 3 June 2025
+
+Thomas Froitzheim, Marcel Müller, Andreas Hansen, and Stefan Grimmea)
+
+AFFILIATIONS
+Mulliken Center for Theoretical Chemistry, Clausius-Institute for Physical and Theoretical Chemistry, Rheinische
+Friedrich-Wilhelms Universität Bonn, Beringstraße 4, 53115 Bonn, Germany
+
+a)Author to whom correspondence should be addressed: grimme@thch.uni-bonn.de.
+  URL: https://www.chemie.uni-bonn.de/grimme/de/group
+
+ABSTRACT
+The accurate and efficient assignment of atomic partial charges is crucial for many applications in theoretical and computational chemistry,
+including polarizable force fields, dispersion corrections, and charge-dependent basis sets. Classical charge models struggle to distinguish
+between neutral and zwitterionic fragments because, unlike quantum mechanical methods, there are no discrete electronic states. This lim-
+itation can lead to either reduced or additional artificial charge transfer (CT) at different interfragment distances. To address this issue, we
+propose a new version of a bond capacity electronegativity equilibration (EEQBC) model, which limits artificial CT between distant fragments
+in the simple EEQ framework. EEQBC offers excellent agreement with DFT-based reference charges for elements up to lawrencium (Z = 103)−
+with mean absolute errors as low as 0.02 and 0.07 e for random PubChem molecules and “mindless” molecules (MLMs), respectively.
+Thanks to its computational efficiency for both atomic charges and their analytical nuclear gradients, EEQBC is highly suitable as an initial
+charge guess for next-generation tight-binding methods. For seamless accessibility, EEQBC is implemented in the upcoming 0.5.0 release of
+the freely available multicharge program at github.com/grimme-lab/multicharge.
+Published under an exclusive license by AIP Publishing. https://doi.org/10.1063/5.0268978
+
+
+
+    I. INTRODUCTION                                                                 hybrid (RSH) density functional approximation ωB97X-D419–21
+                                                                                    achieves a remarkable WTMAD-2 of 13.0 kcal mol−1              on the
+                   The assignment of atomic partial charges is a prominent tool     large GMTKN5522 database, far outperforming other minimal
+    for analysis in theoretical chemistry, providing a chemically intuitive         (i.e., single-ζ) basis sets. Designed as a deeply contracted minimal
+    interpretation of quantum chemical calculations. As such, atomic                basis (MB), q-vSZP is ideal for semiempirical quantum mechanical
+    partial charges are also widely used as input features in predic-               (SQM) methods and lays the foundation for our current devel-
+    tive models for various chemical properties, including Hammett                  opment of a next-generation extended tight-binding (TB) method
+    parameters,1,2 protein–ligand binding affinities,3–5        and vibrational     (working title: g-xTB) to succeed the widely used GFN2-xTB.23,24
+    spectra.6 Even the exploration of the potential energy surface (PES)                            While atomic charges can be assigned through various
+    with polarizable7–9 or machine learning (ML) force fields (FFs),10–12           population analysis schemes for Kohn–Sham density functional
+    as well as the recent 4th generation high dimensional neural net-               theory (DFT)25 or (post-) Hartree–Fock (HF) wave function the-
+    work (HDNN) potentials,13–16 relies heavily on the electrostatic                ory (WFT),26–33 the computational cost of the underlying elec-
+    energy of atomic charges. We recently expanded the application of               tronic structure calculations prevents their use in applications
+    atomic charges with the atom-in-molecule adaptation of contracted               such as polarizable FFs or SQM methods. Thus, many dedicated
+    Gaussian atomic orbital (AO) basis functions: With a variation-                 empirical models, spanning classical,34–41 SQM,42–44 and ML45–51
+    ally optimized charge and coordination number dependence of the                 approaches, were developed to compute reliable atomic partial
+    contraction coefficients, the charge-dependent (polarized) valence              charges efficiently. Together with q-vSZP, we proposed the Charge
+    single-ζ (q-vSZP) basis set includes the essential “breathing” of the           Extended Hückel (CEH) model17,18 based on the Mulliken partial
+    contracted AOs.17,18 Consequently, q-vSZP with the range-separated              charges27 from a specially parameterized extended Hückel-type52
+
+
+
+
+    J. Chem. Phys. 162, 214109 (2025); doi: 10.1063/5.0268978                       162, 214109-1
+    Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                    10 June 2026 08:47:23
+
+
+--- Page 3 ---
+The Journal
+of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+
+Hamiltonian. Due to its wavefunction-based construction, CEH cor-           distance-dependent decay of the bond capacitance. The BC partial
+rectly captures quantum mechanical (QM) phenomena, such as                  charges are not obtained by variational minimization of the elec-
+the neutrality of stable closed-shell molecules with high ioniza-           trostatic energy expression but can be reformulated variationally by
+tion potential (IP) and low electron affinity (EA). Consequently,           including the energy of the capacitors.80 As Jensen recently pointed
+it recovers both the charge-separated state of zwitterionic species         out, all of these models can be viewed as special cases of the more
+and the neutral fragments in non-covalent complexes (vide infra).           general charge-flow model for the neutral molecule with an initial
+CEH provides excellent atomic partial charges with mean absolute−           distribution of the total charge.72
+errors (MAEs) of ∼0.02 e−      for randomly selected (mostly organic)                  Here, we propose a different approach to address the short-
+molecules and ∼0.09 e     for “mindless” molecules (MLMs). Its pri-         comings of the EEQ model, drawing inspiration from the BC model
+mary drawback is the computationally demanding nuclear gradient             while retaining the simple form of the EEQ energy expression. The
+of the atomic charges, which requires the solution of 3 × N coupled-        new bond capacity electronegativity equilibration (EEQBC) model
+perturbed equations, where N is the number of atoms. Even though            yields only negligible long-range CT, can be applied to systems of
+the effort reduces to a single set of linear equations in the dimension     arbitrary total charge, and offers simple and efficient gradients of
+of the molecular orbitals for the variational but non-self-consistent       the electrostatic energy and atomic partial charges due to its vari-
+CEH, orbital transformations are still required for each perturba-          ational construction. This paper is structured as follows: In Sec. II,
+tion. While the linear scaling of matrix–matrix multiplications with        we revisit the essential features of the EEQ and BC charge mod-
+the system size is manageable for the atom-in-molecule basis set            els, which form the basis for the new EEQBC model. After detailing
+adaptation in DFT, it is too costly for our new TB SQM method.              the construction of EEQBC, we discuss technical aspects concerning
+Particularly appealing alternatives are classical charge or elec-           reference data and parameter optimization in Sec. III. Using illus-
+tronegativity equilibration [QEq/EEQ, also known as fluctuating-            trative examples, we demonstrate the treatment of intermolecular
+charge (FQ)] models pioneered by Gasteiger and Marsili53 and                CT in EEQBC compared to other charge models in Sec. IV. Finally,
+Mortier et al.,54,55 as well as by Rappe and Goddard34 for use              we assess the accuracy of the calculated atomic partial charges on a
+in polarizable FFs.56–61 They employ interpretable parameters               chemically diverse set of molecules, including a broad set of MLMs.
+—primarily element-wise electronegativity (χ) and chemical hard-
+ness (η)—rationalized from conceptual DFT/WFT,39,62–65 exhibit              II. THEORY
+the correct r−1-decay of the long-range Coulomb interaction, and
+offer a low computational cost even for charge gradients. Some              A. The electronegativity equilibration (EEQ) model
+of us parameterized an EEQ model for elements up to lawren-                              The EEQ model is based on a second-order expansion of the
+cium (Z = 1–103) for use in semi-classical London dispersion                electrostatic energy in terms of the atomic partial charges qi,
+corrections66,67 and empirical FFs,68,69 while further special pur-                            × (             1        − ⃗b)
+pose parameterizations are available, e.g., for transition metals.70,71                   EEQ      T
+However, its simple construction has some undesired consequences:               E         ES     = q⃗          2    A × q⃗  .                  (1)
+EEQ inherently couples all partial charges, even in well-separated          Here, A contains the pairwise Coulomb kernel between Gaus-
+fragments, to ensure the correct overall molecular charge. This             sian charges and the effective chemical hardness η⃗,             while
+leads to artificial long-range charge transfer (CT) between frag-           ⃗b is the geometry-dependent effective electronegativity χ⃗ (see the
+ments with different average electronegativities, fractional charges
+in the dissociation limit of covalent bonds, and a non-linear scal-         supplementary material for exact definitions).13,66 To ensure the
+ing of the polarizability with the system size.41,72 To alleviate           conservation of the total molecular charge qtot, the constraint
+some or all of these problems, a plethora of modifications to               Lagrangian of the electrostatic energy is minimized variationally,
+QEq/EEQ have been proposed in the past: split-charge equilibra-                      + λ(∑    qi − qtot)with ∂L    EEQ        EEQ
+tion (SQE)37,73–75 and its bond-order-corrected variant (EQeq+C)40          EEQ  EEQ
+                                                                            L    = EES                             = 0 ∧     ∂L     = 0.
+limit CT to connected atoms by introducing the redundant pair-                         i=1                         ∂qi        ∂λ
+wise antisymmetric split-charge [initially used in the atom–atom                                                                               (2)
+charge transfer (AACT)36 model], which vanishes depending on the            The Lagrange multiplier λ can be interpreted as a shift of the elec-
+bond topology. By transforming the QEq/EEQ energy expression                tronegativity (χ)-scale to reproduce the total number of electrons in
+to the split-charge formulation, the charge transfer with polariza-         the system.41 Hence, an infinitely separated fragment with a differ-
+tion current equilibration (QTPIE) model38 by Chen and Martinez             ent average χ modifies the overall χ-scale, which in turn influences
+attenuates the pairwise electronegativity difference, removing CT in        the total molecular and atomic charges. Enforcing stationarity of the
+diatomic molecules.73 The charge-response kernel (CRK)35,76 and             Lagrangian with respect to variations in q⃗ and λ results in the fol-
+atom-condensed Kohn–Sham (ACKS2)39,77,78 models decouple the                lowing set of (N + 1) linear equations, which determine the atomic
+fragments by inherently conserving the overall charge, eliminating          partial charges and the Lagrange multiplier,
+the need for further constraints. By separating the intramolecu-                         ( A 1⃗                    ⃗b
+                                                                                               ) × (               ) = (    )
+lar charge-response and the intermolecular Coulomb interaction,                                T               q⃗                              (3)
+either based on the topology in CRK or the distance in ACKS2,                              1⃗       0          λ      qtot.
+artificial CT can be prevented, leading to linear scaling of the polar-
+izability with the system size.72 Poier and Jensen recently proposed        The Lagrangian formulation also enables the straightforward con-
+the bond-capacity (BC) model41,79 in analogy to a classical net-            struction of energy and charge gradients, which we detail in the
+work of capacitors, where long-range CT can be avoided by a                 supplementary material.66
+
+
+
+J. Chem. Phys. 162, 214109 (2025); doi: 10.1063/5.0268978                                                      162, 214109-2
+Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                            10 June        2026 08:47:23
+
+
+--- Page 4 ---
+    The Journal
+    of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+    B. The bond capacity (BC) model                                                      longer variationally minimize the simple, purely electrostatic energy
+                        The BC model represents a molecule as a network of classical     expression of EEQ in Eq. (1).80 Instead, Poier and Jensen define the
+    capacitors, where each bond between atoms i and j is assigned a                      electrostatic energy non-variationally from the Coulomb energy of
+    capacitance ξij. A potential difference across such a capacitor leads to             the BC charges,41
+    a pairwise CT/polarization along the bond (also termed split-charge                                                                                                   1
+    in the SQE models),                                                                                                                                       E    BC  q⃗     T     × J × q⃗.           (9)
+                                                                                                                                                              ES =        2
+ pij = ξij(Vi − Vj).                                                             (4)
+    Long-range CT is eliminated by choosing a bond-capacitance func-                     C. The bond capacity electronegativity equilibration
+    tion ξij that decays with the interatomic distance. Since the pairwise               (EEQBC) model
+    transferred charge along each bond is antisymmetric (pij = −pij),                                                                           Having recapitulated the most important features of EEQ and
+    charge conservation is ensured for each capacitor and, consequently,                 BC, we present our new EEQBC model. The drawbacks of the
+    for the entire molecule. The BC model can be reformulated in terms                   BC model detailed above are mainly technical in nature, namely, the
+    of atomic partial charges qi by introducing the Maxwell capacitance                  non-symmetric A matrix and the need for a separate distribution of
+    matrix C,38                                                                          the total charge qtot. Together, these features enable the BC model to
+                                                                                         conserve the overall charge without introducing a Lagrangian con-
+                            ⎧⎪⎪∑   Nk≠iξik,     i = j,                                   straint. EEQBC retains the Lagrangian-based formulation of Eq. (2)
+                        Cij = ⎨                                                  (5)     and a symmetric A matrix while drawing inspiration from the
+                           ⎪⎪⎩−ξij,             i ≠ j.                                   BC model to limit artificial long-range CT.
+    The atomic charge vector q⃗can then be expressed as a matrix–vector                                                                        The reformulated A matrix of EEQBC still maintains the long-
+    product involving C and the potential vector V⃗,                                     range decay of the bond capacitance in the BC model but is no
+                                                                                         longer inherently charge-conserving. Instead of modeling a network
+  q⃗= −C × V⃗ + q⃗                              0.                               (6)     of connected capacitors, each bond capacitor independently attenu-
+                                                                                         ates the Coulomb interaction for one atom pair. By decoupling the
+    Charge conservation in the capacitor network is maintained by                        capacitors, the cumulative Coulomb potential of all atomic sites in
+    defining the self-capacitance Cii of atom i as the sum of bond capac-                a molecule no longer needs to be zero. A non-zero overall poten-
+    itances ξik with all other atoms k. Because the pairwise pij sums to                 tial leads to a change in the total charge unless a further constraint
+    zero, any total molecular charge has to be distributed to all atoms                  is applied. For this, we replace the non-symmetric matrix–matrix
+    using a separate q⃗ 0 vector. Similar to EEQ, the potential V⃗          consists     product of C and J with the symmetric Hadamard product,
+    of an effective electronegativity vector χ⃗ and the Coulomb poten-                                                                                          ⎧⎪⎪⎪⎪⎪    1 + Cii ⋅ (ηi +   2 ⋅ γii),
+    tial defined by the Coulomb matrix J, as well as an optional external                                                                                                                       √  i = j,
+    potential ψ⃗ (e.g., an electric field or implicit solvation model81,82),                                                                   A = I + C ⋅ J ⇒ Aij = ⎨                          π      (10)
+                                                                                                                                                                ⎪⎪⎪⎪⎪⎩    Cij ⋅ erf(γijrij) ,      i ≠ j.
+V⃗ = χ⃗+ J × q⃗+ ψ⃗.                                                             (7)                                                                                          rij
+    Substituting the potential expression into Eq. (6), followed by some                 Similar to our previous parameterization of the EEQ model,66
+    rearrangement, yields the set of N linear equations for the BC atomic                the effective width of a pair of interacting Gaussian charges in
+    partial charges,                                                                     the Coulomb matrix J depends inversely on atomic radii a in
+                                                                                             −                                                           1
+                                                                                         γij = (a2 + aj )                                                2 . The atomic radii are empirical parameters that
+      [I + C × J]           × q⃗= −C × (χ⃗+ ψ⃗) + q⃗    0     .                  (8)     additionally depend on the coordination number (CN) (see thei
+´¹¹¹¹¹¹¹¹¹¹¸ ¹¹¹¹¹¹¹¹¹¶A    ´¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¸ ¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¶⃗b         supplementary material for the definition) to model the “Pauli”-type
+                                                                                         contraction/expansion of the charges with more/less neighbors,
+                      Although the final linear equations appear formally similar to                                                                          ⋅ (1            CNi               knorm ).
+    the EEQ model, they differ in a few subtle but important details:                                                                                     0i    ai = a    − ka ⋅                       (11)
+    First, the construction of the BC model circumvents the explicit                                                                                                          (CNavg i      )
+    introduction of a Lagrange multiplier and, thus, reduces the num-
+    ber of linear equations from N + 1 to N. The additional fixed charge                 CNavg                                              is the element-wise CN average over all systems in the fit set,
+    distribution q⃗0              for ionic systems replaces the shift of the effec-     while ka and knorm are the global parameters. The atomic chemi-i
+    tive χ-scale introduced by the Lagrange multiplier in EEQ. The                       cal hardness ηi increases/decreases with the negative/positive purely
+    BC model employs topology-based formal Lewis charges for q⃗    0             ,41     geometry-dependent local charges q                                               loc first introduced in the elec-
+    which are reasonable for many organic molecules but not appli-                       trostatics contribution to the CEH model [see Eq. (4) in Ref. 18 or
+    cable for complicated systems such as transition metal complexes    0                the supplementary material for the definition],
+    or MLMs. Constructing a general and robust q⃗                  poses a challenge                                                                                      0        loc
+    similar to assigning atomic partial charges and would require a sep-                                                                                      ηi = η      i + kη,i ⋅ qi     .          (12)
+    arate charge model. Second, the A matrix is non-symmetric due to                      0
+    the matrix–matrix multiplication C × J of two non-commuting sym-                     ηi                                                   and kη,i are the element-wise empirical parameters, where the
+    metric matrices. As an implicit consequence, the partial charges no                  latter is positive for all elements except the noble gases.
+
+
+
+    J. Chem. Phys. 162, 214109 (2025); doi: 10.1063/5.0268978                                                                                                                               162, 214109-3
+    Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                         10                                                              June 2026 08:47:23
+
+
+--- Page 5 ---
+    The Journal
+    of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+                         For the ⃗b vector, we preserve the formulation of the BC model,     of  the  multicharge-0.5.0 program,     freely    available                at
+    eliminating only the redundant q⃗    0     distribution of the total charge,             github.com/grimme-lab/multicharge.    GFNn-xTB                   calculations
+                                                                                             were conducted with a development version of xtb-6.7               .123,24,84
+                   ⃗b = C × (χ⃗+ ψ⃗) ⇒ bi = ∑        Cij ⋅ (χj + ψj).               (13)     (github.com/grimme-lab/xtb). The CEH and EEQ models were
+                                        j                                                    accessed via the tblite-0.4.0 library (github.com/tblite/tblite).
+                                                                                             Versions 6.0.0 and 6.0                  .1 of ORCA85,86 were used for the DFT
+    Here, the C matrix adjusts each atomic χ within its local environ-                       reference calculations with the ωB97M-V87,88 density functional
+    ment, ensuring that ⃗b always sums to zero for atoms in infinitely                       and the def2-TZVPPD89–91 basis set (def-TZVP92,93 for actinoids).
+    separated fragments as well as for the overall system. Consequently,                     All DFT calculations employ the resolution of the identity (RI)
+    the first-order term in the EEQBC energy expression [see Eq. (1)] is                     approximation94,95 using the large universal auxiliary basis sets
+    charge-conserving by construction. χ⃗ itself further depends on the                      by Weigend96 (keyword: def2/J) for the electronic Coulomb
+    chemical environment of each atom through the CN and q⃗                   loc,           energy and the seminumerical chain-of-spheres approximation for
+                                                                                             the Fock exchange.97,98 Tight convergence thresholds (keyword:
+                          χi = −χi0 + kχCN,i ⋅ CNi + kχq,i ⋅ q      loci .          (14)     TightSCF) and grid settings (keyword: DefGrid3) were used to
+                                                                                             minimize numerical noise. Graphics containing molecular struc-
+    The base electronegativities χ      i0,             as well as kχCN,i and kχq,i, are     tures were created using ChimeraX-1.8.0.99 Explicitly solvated
+    the element-wise empirical parameters that provide the necessary                         NH4F structures were generated with the quantum cluster growth
+    flexibility of the geometry-dependent effective χ⃗.             13,66                    algorithm.100
+                           Finally, we modify the distance dependence of the bond capac-
+    itance in the Maxwell capacitance matrix. Poier and Jensen use the                       A. Parameterization of EEQBC
+    exponentially decaying overlap of the Gaussian charges in BC,41 sim-
+    ilar to the QTPIE model by Chen and Martinez.38 However, such    The EEQBC model has eight element-wise parameters [η0i                                        , kη,i,
+    a rapid decay of the bond capacitance often suppresses genuine                           a0, χ i0, kχCN,i, kχq,i, ξi, and Rcovi  (covalent radii for coordination num-
+    CT in zwitterionic species. To allow genuine CT to the extent                            ber)], which were determined by a least-squares fit to Hirshfeld
+    possible, we employ an error function-based decay of the bond                            charges28 at the reference ωB97M-V/def2-TZVPPD (def-TZVP for
+    capacitance beyond a cutoff radius. The latter is determined by                          actinides) level of theory. The remaining four global parameters
+                                                                                                                 erf , and kBC) were chosen during the fit to optimize the
+    the pairwise van der Waals radii R                      vdW introduced in the DFT-D3     (ka, knorm, k CN
+    dispersion correction,67,83                                                              final partial charges and to balance the trade-off between enabling
+                                                                                             genuine and preventing artificial CT. In particular, the decay para-
+    ⎧⎪⎪⎪⎪⎪⎪⎪                  ⋅ (1  + erf(−kBC                  vdW     )),
+                 N    √                          rik − R         ik                          meter of the bond capacitance kBC must be fixed to avoid the
+                ∑k≠i  ξi ⋅ ξk               ⋅             R     vdW           i = j,         complete deactivation of the BC constraints in favor of a larger gen-
+     Cij = ⎨    ik                                                                  (15)
+    ⎪⎪⎪⎪⎪⎪⎪⎩             ⎛          ⎛    rij − R          vdW ⎞⎞                             uine CT in zwitterionic systems. The parameters are available in the
+                −√ξi ⋅ ξj ⋅  1 + erf −kBC ⋅               ij        ,         i ≠ j.         open-source implementation of EEQBC.
+                         ⎝          ⎝       R    vdWij          ⎠⎠                                              The dataset used for the parameter fit of EEQBC contains a
+                                                                                             wide variety of systems, mostly considered in the closed-shell singlet
+    The geometrically averaged capacitances ξi are element-wise empiri-                      states, with a focus on electronically challenging situations. These
+    cal parameters, while the steepness of the error function is controlled                  include MLMs covering all elements, including actinides; systems
+    by the global parameter kBC.                                                             with high total charges of up to +4/4; and some open-shell struc-
+By construction,                                       EEQBC breaks the inherent charge-     tures with unusual oxidation states. Details of the dataset, including
+    conservation of the BC model only for the second-order Coulomb                           geometries and reference data, will be discussed in the upcoming
+    interaction, which is efficiently screened by the bond capacitance.                      publication of g-xTB. Some examples of MLMs and their generation
+    As we demonstrate in Sec. IV, the constraint of the total charge                         are given in the supplementary material.
+    introduces only a small long-range CT, which is negligible com-
+    pared to the EEQ model. Depending on the decay of the C matrix,
+    genuine CT can be maintained in the short- to medium-range.                              IV. RESULTS
+    As such, the only drawback of EEQ that remains in EEQBC is the                                            The target of EEQBC is the robust and consistent calculation
+    non-linear scaling of the polarizability with the system size, which                     of partial charges for arbitrary molecules containing elements from
+    inherently originates from the small remaining coupling via the                          across the periodic table (Z ≤ 103). We now assess the quality of
+    Lagrange multiplier.72 While this may limit the use of EEQBC for                         these partial charges for different systems with a particular focus on
+    some applications, the quality of predicted partial charges appears                      zwitterionic and “mindless” molecules, which are traditionally chal-
+    largely unaffected. Through the Lagrangian formulation in Eq. (2),                       lenging for classical charge models. In the supplementary material,
+    nuclear gradients of both the electrostatic energy and the atomic                        we provide a detailed analysis of the practical application of EEQBC
+    partial charges can be obtained analogously to the EEQ model.                            charges in the atom-in-molecule adaptation of the q-vSZP basis set.
+    Detailed derivations are discussed in the supplementary material.
+                                                                                             A. Genuine vs artificial intermolecular charge transfer
+    III. TECHNICAL DETAILS                                                                                      We begin by illustrating the treatment of long-range CT in
+    The EEQBC model, including analytical                           energy           and     EEQBC using non-covalently bound complexes as an example. The
+    charge derivatives, was implemented in the upcoming release                              choice of neatly separated fragments avoids ambiguities caused by
+
+
+
+    J. Chem. Phys. 162, 214109 (2025); doi: 10.1063/5.0268978                                              162, 214109-4
+    Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                                           10 June 2026 08:47:23
+
+
+--- Page 6 ---
+    The Journal
+    of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+
+       local polarization in covalently linked zwitterionic molecules and                 CT originates from two effects that EEQ fails to capture: (i) the emer-
+       yields well-defined integer charge states for each fragment in the                 gent high IP of the closed-shell methane molecule and (ii) the ener-
+         dissociation limit. Depending on the fragments involved and the                  getic penalty on fractional charge states arising from the (pairwise)
+      (dielectric) environment, either the neutral or zwitterionic state is               occupation of discrete quantum mechanical energy levels. Instead,
+        energetically favorable. Thus, the computed inter-fragment CT can                 EEQ stabilizes the zwitterionic state because of the greater cumu-
+      be classified into two categories: (i) genuine CT, which is energet-                lative electronegativity of molecular oxygen. EEQBC (purple) essen-−
+      ically favorable and leads to the formation of a stable zwitterionic                tially eliminates this artificial CT in the dissociation limit (<0.01 e           )
+       system, and (ii) artificial CT, which is obtained with simple mod-                 while also reducing the magnitude of the charges at shorter dis-
+       els despite being energetically unfavorable due to a high IP of the                tances. By coupling the cumulative effective electronegativity of
+       donor and/or low EA of the acceptor. The distinction between these                 each fragment with the decaying bond capacitance, both quanti-
+       two types of CT is inherently challenging for classical charge mod-                ties approach zero at a large distance. Thus, EEQBC eliminates the
+     els, which lack the necessary discrete energy levels characteristic of               direct stabilization of the zwitterionic state by the first-order energy
+    QM methods.                                                                           contribution in Eq. (1). Only the indirect stabilization through the
+                         One representative example is the dissociation of the weakly     chemical hardness and intramolecular second-order Coulomb inter-
+           bound non-covalent complex of molecular oxygen and methane.                    actions within the slightly polarized CH4 remains. However, the
+       Similar results are obtained for corresponding nitrogen or fluorine                resulting CT is negligible if the atomic charges within each frag-−
+        complexes. Figure 1 displays the cumulative charge on the oxygen                  ment are small (+0.01 e                   on the carbon in methane), as is the case
+       molecule [q(O2)] as the interfragment distance increases. The dis-                 in most weakly bound complexes. Artificial CT due to the second-
+       sociation yields neutral fragments, as chemical intuition suggests                 order term arises only if one fragment is strongly polarized (i.e.,−
+       and reference DFT calculations confirm (gray line). This is mainly                 CF4 ⋅ ⋅ ⋅ O2 with an atomic charge of +0.35 e−                  on carbon transfers
+          driven by the high IP of methane (experimentally measured as                    0.26 e                         to oxygen). Compared to the QM methods, EEQBC recov-
+        12.6 eV102), which outweighs the positive but small EA of molec-                  ers neutral fragments at a slightly greater distance, around 5 Å. This
+       ular oxygen (0.45 eV103). Below the equilibrium distance, electrons                behavior is determined by the slope and pairwise van der Waals radii
+        initially accumulate on methane rather than the more electroneg-                  RvdW              , which control the decay of the bond capacitance in Eq. (15). In
+      ative O2. Oxygen only receives a slight negative charge as partially                particular, the slope involves a trade-off between eliminating artifi-
+        covalent bonds form between the fragments in strongly compressed                  cial CT in non-covalent complexes and enabling a certain amount of
+          geometries (Wiberg bond orders > 0.2 below 2.0 Å). Different                    genuine CT in zwitterionic systems. We prioritize the former during
+            QM methods, such as GFN1-xTB (green), GFN2-xTB (red), or                      parameterization, as the basis set superposition error (BSSE) caused
+       CEH (blue), show deviations at short distances but correctly repro-                by faulty charges in the q-vSZP basis set is more severe for the weaker
+      duce the neutral dissociation, with q(O2) quickly vanishing. In con-                interactions of neutral non-covalent complexes.
+      trast, EEQ (yellow) predicts a persistent fractional negative charge                                      An example involving a zwitterionic state is the dissociation
+       on the oxygen molecule at all interfragment distances. Owing to the                of ammonium fluoride (NH4F). Although NH4F decomposes in
+    slow r−1                   decay of the Coulomb interaction between the resulting     the gas phase into ammonia and hydrogen fluoride, its dissociation
+    ions, q(O2) approaches its final value of −0.28 e−              gradually, reach-     into NH4    +/⋅     ⋅ ⋅ ⋅ F    −/⋅ serves as a useful model for partially zwitteri-
+        −
+    ing convergence within 0.01 e                   only above 100 Å. This artificial     onic systems, such as contact ion pairs, amino acids, or peptides.
+                                                                                          Figure 2 (left) displays the atomic charge of fluorine during the
+                                                                                          gas phase dissociation. For reference, we present DFT results for
+                                                                                          both the heterolytic and homolytic dissociation: The closed-shell
+                                                                                          restricted Kohn–Sham (RKS) singlet state yields ionic fragments,
+                                                                                          with the fluorine charge quickly converging to −1. Meanwhile, the
+                                                                                          unrestricted KS (UKS) open-shell singlet state104–107 obtained by the
+                                                                                          state-specific maximum overlap method (MOM)108,109 dissociates
+                                                                                          into neutral fragments (see the supplementary material for details).
+                                                                                          As demonstrated in Sec. II A 1 of the supplementary material, the
+                                                                                          zwitterionic state remains energetically favored up to a considerable
+                                                                                          distance of 14 Å. However, neutral fragments prevail in the dissoci-
+                                                                                          ation limit, as the formation of stabilized ions provides insufficient
+                                                                                          compensation for the unscreened Coulomb interaction in the gas
+                                                                                          phase (see the supplementary material for more detailed remarks).
+                                                                                          CEH and the SQM methods are only available for the closed-shell
+                                                                                          singlet state, which correctly captures the formation of ionic frag-
+                                                                                          ments at short to medium distances. While CEH quickly approaches
+  FIG. 1. Cumulated atomic charge on molecular oxygen (O2) in the proximity of            a fluorine charge of −1, GFN1-xTB and GFN2-xTB result in a
+methane (CH4) at different intermolecular distances in the gas phase. The plotted         fractional charge state due to electron-delocalization caused by
+distance is between the carbon atom and the mass center of O2. The vertical gray          the routinely applied Fermi-smearing.23,84 Classical models such as
+ dashed line displays the r2SCAN-3c101 equilibrium distance of 3.48 Å. EEQBC is           EEQ and EEQBC do not account for spin states and, therefore, can-
+   compared to the EEQ model from Ref. 66, GFN1/2-xTB, and CEH. ωB97M-V/def2-             not differentiate between homolytic and heterolytic dissociation in
+    TZVPPD Hirshfeld charges are considered as the reference.                             the present case. EEQ predicts an intermediate fluorine charge of
+
+
+
+    J. Chem. Phys. 162, 214109 (2025); doi: 10.1063/5.0268978                             162, 214109-5
+    Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                          10 June 2026 08:47:23
+
+
+--- Page 7 ---
+    The Journal
+    of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+
+
+
+
+
+
+
+
+FIG. 2. Atomic charge of fluorine in NH4F during dissociation in the gas phase (left) and in explicit water solvation (right), as visualized below at a F–HNH4 distance of 5 Å.
+The compared methods are the same as those shown in Fig. 1. For ωB97M-V in the gas-phase dissociation, the open-shell singlet state is plotted alongside the closed-shell
+state, modeling homolytic dissociation. The solid gray line indicates the state with the lowest energy (see also Sec. II A 1 of the supplementary material), while dashed lines
+represent the excited state over a specific distance range. The shaded area highlights the crossing region, where the ionic wavefunction transitions to a neutral one. In the
+right-hand plot, the dotted lines show the cumulative charges after assigning the water molecules to the closest ion, respectively (see the main text and Sec. II A 2 of the
+supplementary material for details).
+
+
+    −0.23 e   −         in the dissociation limit and fails to capture the inte-     In contrast, EEQ localizes the charge on fluorine without spreading
+    ger −1 charge at intermediate distances. As discussed above, the                 it to the neighboring molecules. As in the gas phase, this appears
+    fractional charge arises from variations in the cumulative effective             to be a genuine fractional CT, which adds to the local polariza-
+    electronegativity of each fragment. In contrast, the fluorine charge             tion of the solvent and overestimates the effective charge relative to
+    with EEQBC quickly drops to zero at around 5 Å due to the van-                   DFT. Instead, EEQBC assigns charges primarily based on the local
+    ishing bond capacitance. As a result, EEQBC correctly describes the              polarization of the water molecules, yielding the smallest devia-
+    asymptotically preferred homolytic dissociation, although it cannot              tion from DFT among the tested empirical models. However, the
+    capture the correct distance for the transition from the initial ionic           cumulative charge decreases unphysically when the surrounding
+    state.                                                                           water molecules are included, revealing that no genuine long-range
+                    In most realistic systems, heterolytic dissociation plays no     CT occurs. Still, this analysis underscores that EEQBC’s general
+    significant role in the gas phase (see the supplementary material                inability to transfer charge does not necessarily limit its usefulness in
+    for more detailed remarks). Instead, charged species are primar-                 practical solution-phase applications. Although EEQBC charges may
+    ily relevant in the condensed phase, where the solvent effectively               be insufficient to capture the electrostatics of solvated ions, they can
+    screens the Coulomb interaction between the formed ions. In Fig. 2,              still be reasonable for indirect purposes, e.g., the charge-dependent
+    we illustrate the fluorine charge (solid lines) during the dissocia-             adaptation of basis functions for tight-binding calculations. In this
+    tion of NH4F solvated by 100 explicitly modeled water molecules                  context, suppressing artificial CT is more critical, as it is both more
+    (see the supplementary material for details on the structure gener-              common and more harmful.
+    ation). Since some charge may be transferred to adjacent solvent
+    molecules, we also show the cumulative charge, including water                   B. Random molecules from the PubChem database
+    molecules closer to F than NH4 (dotted lines). Starting with the DFT
+    reference in solution, we observe that (i) heterolytic closed-shell dis-         Having discussed some illustrative examples of CT in classi-
+    sociation is generally energetically favorable and (ii) atomic charges           cal charge models, we now turn to the statistical evaluation of the
+    adopt fractional rather than integer values at all distances. Beyond−            atomic charges predicted by EEQBC. To provide a representative
+    2 Å, the fluorine charge stabilizes at approximately −0.2 e          , while     assessment, we analyze a set of common organic molecules from the
+    the cumulative charge increases further with increasing distance                 PubChem database,111 obtained via random sampling with the Pub-
+    (up to −0.5 e−           ). This indicates a genuine CT with a somewhat dif-     Grep Python code.112,113 The dataset contains 916 unique molecules
+    fuse charge distribution, which may be partly due to the Hirshfeld               with 43 240 DFT atomic charges and was originally assembled in
+    partitioning scheme.110 CEH and the SQM methods exhibit a simi-                  Ref. 18, where additional technical details about its generation are
+    lar trend as DFT, although the predicted charges are generally larger.           documented. Figure 3 compares the correlation of different charge
+
+
+
+    J. Chem. Phys. 162, 214109 (2025); doi: 10.1063/5.0268978                        162, 214109-6
+    Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                     10 June 2026 08:47:23
+
+
+--- Page 8 ---
+    The Journal
+    of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+
+
+
+
+
+
+
+
+FIG. 3. Correlation of atomic partial charges calculated with EEQ (yellow), GFN2-xTB (red), CEH (blue), and EEQBC (purple) against DFT Hirshfeld charges at the ωB97M-
+V/def2-TZVPPD level of theory. The dataset, consisting of 916 molecules with 43 240 atomic charges, and the plotting convention were taken from Ref. 18. To enhance
+readability, charges were excluded for hydrogen, and if the compared methods predict values within a range of 0.1 e−. The dashed lines represent the linear regressions
+for each method. Statistical measures are tabulated in Table I.
+
+
+    models with the DFT reference, while the associated statistical mea-                       molecular sizes), differences in the training data and strategies of
+    sures are presented in Table I. Remarkably, EEQBC produces atomic                          the two methods may play a role. For instance, EEQ was trained
+    charges of comparable or even higher accuracy than the computa-                            on PBE0114,115/def2-TZVP89 Hirshfeld charges, which might again
+    tionally more demanding QM-based CEH and GFN2-xTB methods                                  explain the steep linear regression for EEQ (slope of 1.71). Still,
+    (see also Sec. IV D). Statistical metrics such as the Pearson correla-                     EEQBC reduces the scattering of the predicted charges relative to
+    tion coefficient (PCC), MAE, and root mean square error (RMSE)                             EEQ, even after correcting the slope of the regression (cf. Fig. 3).
+    show that the EEQBC charges have the closest agreement with
+    the DFT reference among all tested methods. For GFN2-xTB, the
+    employed Mulliken charges might explain part of its higher MAE
+    and RMSE since they were not optimized to reproduce the Hirsh-                             C. “Mindless” molecules
+    feld reference. This becomes apparent from the slope of 1.56 for                           So-called “mindless” molecules (MLMs)18,116 have recently
+    the GFN2-xTB regression line in Fig. 3, which is much higher than                          gained attention as an unbiased tool for validating electronic struc-
+    the ideal value of unity (EEQBC yields 0.93). Interestingly, GFN2-                         ture methods.117,118 The random element composition and chem-
+    xTB has the highest Spearman’s rank correlation coefficient (SRCC),                        ically very diverse geometries allow the testing beyond chemically
+    which measures only the relative ranking of values compared to their                       motivated structures. We recently developed a Python package
+    reference. The self-consistency of GFN2-xTB appears to improve the                         called MindlessGen,119 which facilitates the generation of MLMs,
+    relative errors of the predicted charges compared to non-iterative                         including the necessary optimization and validation using ORCA85,86
+    approaches. EEQ exhibits substantially larger deviations, with an                          and xtb.24 Detailed insights into MLMs and their generation using
+    approximately fivefold increase in MAE and significantly reduced                           the MindlessGen package (github.com/grimme-lab/MindlessGen)
+    correlation coefficients. This is particularly striking, given that the                    will be published in a separate study. Here, we investigate the perfor-
+    dataset was not specifically preselected to contain non-covalent                           mance of EEQBC for a set of 100 small MLMs containing elements
+    complexes for which EEQBC is designed to eliminate artificial CT.                          up to Z = 86, which were originally compiled in Ref. 18. Table II
+    Since CT effects are less pronounced in small- to medium-sized                             presents the statistical measures for different methods on the dataset,
+    molecules (see the supplementary material for the distribution of                          while correlation plots and details on the molecule dataset can be
+                                                                                               found in Sec. II C of the supplementary material. As expected,
+                                                                                               the errors for the MLMs are generally larger, and the correlations
+    TABLE I. Statistical metrics for the atomic charges of 916 randomly selected               are lower than those observed for the random molecules from the
+    molecules from the PubChem database (visualized in Fig. 3) with respect to DFT             PubChem database discussed in Sec. IV B. The MAE is two to
+    reference charges (see Sec. III for technical details). The least accurate results are     five times higher for all methods, while the relative trends remain
+    shown in italics, while the most accurate results are highlighted in bold.                 similar. The only notable exception is GFN2-xTB, which shows a
+    Method       PCC       SRCC      MAE                                          RMSE         significant drop in both SRCC and PCC, even though the linear
+                                                                                               regression slope of 0.97 is now closer to 1 compared to the Pub-
+    EEQBC        0.971     0.909     0.017                                        0.022        Chem molecules. We suspect this is an implicit result of the selected
+    EEQ          0.879     0.873     0.089                                        0.109        training data for GFN2-xTB, which prioritized chemically realistic
+    GFN2-xTB     0.971     0.945     0.037                                        0.063        properties and systems over the electronic structure of complicated
+    CEH          0.963     0.895     0.019                                        0.027        systems such as MLMs. According to all four statistical measures,
+                                                                                               EEQBC demonstrates the highest accuracy among all tested methods
+
+
+
+    J. Chem. Phys. 162, 214109 (2025); doi: 10.1063/5.0268978                                  162, 214109-7
+    Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                               10 June 2026 08:47:23
+
+
+--- Page 9 ---
+The Journal
+of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+TABLE II. Statistical metrics for atomic partial charges of 100 MLMs with respect to         ⃗b vector in EEQBC incurs only negligible overhead relative to EEQ.
+DFT reference Hirshfeld charges (see Sec. III for technical details). The least accurate     Thus, EEQBC retains the high computational efficiency of classical
+results are shown in italics, while the most accurate results are highlighted in bold.       charge models and, at the same time, can compete with the accuracy
+Method       PCC        SRCC      MAE         RMSE                                           of the more costly QM-based methods.
+EEQBC        0.949      0.944     0.072       0.099                                          V. CONCLUSION
+EEQ          0.876      0.857     0.150       0.192
+GFN2-xTB     0.874      0.881     0.124       0.167                                                    In this work, we introduced the bond capacity electronegativ-
+CEH          0.946      0.942     0.077       0.108                                          ity equilibration (EEQBC) model to compute atomic partial charges
+                                                                                             of arbitrary molecules containing all elements up to lawrencium
+                                                                                             (Z = 103). EEQBC is specifically designed to suppress artificial long-
+relative to the DFT reference charges. The lack of outliers illus-                           range charge transfer (CT) and fractional charge states, which plague
+trates that EEQBC performs consistently and robustly, even for these                         previous charge equilibration (QEq) models. By incorporating the
+challenging systems.                                                                         concept of the bond capacitance from the bond-capacity (BC)
+                                                                                             model, EEQBC eliminates the differential electronegativity of sepa-
+D. Computational effort required for EEQBC                                                   rated fragments, thereby removing the first-order potential causing
+    Finally, we investigate the computational cost of EEQBC rela-                            CT. The remaining screened second-order Coulomb interaction
+tive to the other charge models. Computational efficiency is often                           results in only limited artificial CT while enabling the natural treat-
+as important as accuracy for large-scale applications such as screen-                        ment of charged systems and the straightforward evaluation of
+ing or integration with highly efficient SQM and FF methods. In                              analytical nuclear gradients.
+Fig. 4, we show the computation time for EEQBC and other effi-                                              Based on two representative examples, we demonstrate the
+cient charge models using a large boron-nitride nanotube as an                               inherent compromise in classical charge models between elim-
+example.120,121 Among the tested methods, GFN2-xTB requires the                              inating artificial and enabling genuine CT. While the classical
+longest wall time, followed by CEH and the two charge equilibration                          electronegativity equilibration (EEQ) model yields intermediate
+models. The performance improvement amounts to approximately                                 fractional charges, EEQBC eliminates most long-range CT to recover
+one order of magnitude between GFN2-xTB and CEH, as well as                                  the essential neutral dissociation of weakly bound non-covalent
+between CEH and EEQ/EEQBC, and remains consistent even for                                   complexes. Moreover, we found that local charge polarization
+larger systems (see the supplementary material for details). The rate-                       reduces practical errors for the less frequent formation of genuinely
+determining step in GFN2-xTB is the diagonalization of the Fock                              zwitterionic states.
+matrix with dimensions corresponding to the AOs, which must be                                               Validation against DFT-based Hirshfeld charges revealed
+performed once per self-consistent charge (SCC) iteration. In con-                           that EEQBC achieves exceptional accuracy across diverse systems,
+trast, CEH requires only one Fock matrix diagonalization with a                              including challenging and unbiased “mindless” molecules (MLMs).
+similar AO dimension (both methods use STOn-G basis sets122),                                Compared to the EEQ model, as well as the CEH and GFNn-
+reducing the cost by approximately the number of SCC cycles.                                 xTB methods, EEQBC consistently yields smaller errors and exhibits
+Compared to orbital-based methods, the classical EEQ and EEQBC                               stronger correlations with DFT reference charges, even for electron-
+models only require a single set of linear equations of dimension                            ically complex systems.
+N + 1 to be solved, where N is the number of atoms [see Eq. (3)].                                        Despite these advancements, EEQBC retains a simple and com-
+Both the reduced dimension and the much simpler computational                                putationally efficient construction. EEQBC is implemented in the
+task of inversion rather than diagonalization yield substantial speed                        open-source multicharge program and will be used for the charge-
+improvements. Notably, the modified setup of the A matrix and                                dependent adaptation of the q-vSZP basis set in our next-generation
+                                                                                             tight-binding method (working title: g-xTB).
+
+
+                                                                                             SUPPLEMENTARY MATERIAL
+                                                                                                        In the supplementary material, we provide the following: (i)
+                                                                                             theoretical details of the EEQBC model and the charge and energy
+                                                                                             derivatives with respect to the nuclear coordinates, (ii) technical
+                                                                                             details on the NH4F dissociation investigation, (iii) an analysis of
+                                                                                             EEQBC charges in di-actinoid complexes, (iv) an analysis of the com-
+                                                                                             putation time for large systems, and (v) a partial revision of the
+                                                                                             q-vSZP basis set and associated error measures on the GMTKN5522
+                                                                                             database when employing CEH vs EEQBC for the atomic charges.
+
+FIG. 4. Wall time required for a single-point calculation of a boron-nitride nan-            ACKNOWLEDGMENTS
+otube consisting of 381 atoms on a single Intel(R) Core(TM) i7-10700K CPU core
+@ 3.80 GHz. All Fortran binaries were compiled using the same compiler under                             The authors thank C. Plett for the help with the generation
+equivalent optimization settings and hardware setups.                                        of the solvated structures. T.F. thanks M. Friede for the fruitful
+
+
+
+J. Chem. Phys. 162, 214109 (2025); doi: 10.1063/5.0268978                                    162, 214109-8
+Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                             10 June 2026 08:47:23
+
+
+--- Page 10 ---
+The Journal
+of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+discussions. The German Science Foundation (DFG) is grate-                                12D. Anstine, R. Zubatyuk, and O. Isayev, “AIMNet2: A neural network potential
+fully acknowledged for the financial support under Grant No.                              to meet your neutral, charged, organic, and elemental-organic needs,” Chem. Sci.
+SPP 2363 “Utilization and Development of Machine Learning for                             (published online 2025).
+Molecular Applications–Molecular Machine Learning” (Project No.                           13S. A. Ghasemi, A. Hofstetter, S. Saha, and S. Goedecker, Phys. Rev. B 92, 045131
+497190956). T.F. and M.M. thank the Fonds der Chemischen                                  (2015).
+Industrie (FCI) for the funding via the Kekulé scholarship.                               14J. Behler, J. Chem. Phys. 145, 170901 (2016).
+                                                                                          15T. W. Ko, J. A. Finkler, S. Goedecker, and J. Behler, Nat. Commun. 12, 398
+                                                                                          (2021).
+                                                                                          16M. Gubler, J. A. Finkler, M. R. Schäfer, J. Behler, and S. Goedecker, J. Chem.
+AUTHOR DECLARATIONS                                                                       Theory Comput. 20, 7264 (2024).
+Conflict of Interest                                                                      17M. Müller, A. Hansen, and S. Grimme, J. Chem. Phys. 159, 164108 (2023).
+                                                                                          18M. Müller, T. Froitzheim, A. Hansen, and S. Grimme, J. Phys. Chem. A 128,
+ The authors have no conflicts to disclose.                                               10723 (2024).
+                                                                                          19N. Mardirossian and M. Head-Gordon, Phys. Chem. Chem. Phys. 16, 9904
+Author Contributions                                                                      (2014).
+                                                                                          20A. Najibi and L. Goerigk, J. Comput. Chem. 41, 2562 (2020).
+Thomas Froitzheim: Conceptualization (equal); Data curation                               21M. Müller, A. Hansen, and S. Grimme, J. Chem. Phys. 158, 014103 (2023).
+(supporting); Formal analysis (supporting); Investigation (equal);                        22L. Goerigk, A. Hansen, C. Bauer, S. Ehrlich, A. Najibi, and S. Grimme, Phys.
+Methodology (equal); Software (lead); Writing – original draft                            Chem. Chem. Phys. 19, 32184 (2017).
+(lead); Writing – review & editing (equal). Marcel Müller: Con-                           23C. Bannwarth, S. Ehlert, and S. Grimme, J. Chem. Theory Comput. 15, 1652
+ceptualization (supporting); Data curation (lead); Formal analysis                        (2019).
+(lead); Investigation (equal); Visualization (lead); Writing – orig-                      24C. Bannwarth, E. Caldeweyher, S. Ehlert, A. Hansen, P. Pracht, J. Seibert, S.
+inal draft (equal); Writing – review & editing (equal). Andreas                           Spicher, and S. Grimme, WIREs Comput. Mol. Sci. 11, e1493 (2021).
+Hansen: Conceptualization (supporting); Funding acquisition (sup-                         25W. Kohn and L. J. Sham, Phys. Rev. 140, A1133 (1965).
+porting); Project administration (supporting); Supervision (sup-                          26P.-O. Löwdin, J. Chem. Phys. 18, 365 (1950).
+                                                                                          27R. S. Mulliken, J. Chem. Phys. 23, 1833 (1955).
+porting); Writing – review & editing (equal). Stefan Grimme:                              28F. L. Hirshfeld, Theor. Chim. Acta 44, 129 (1977).
+Conceptualization (equal); Funding acquisition (lead); Investiga-                         29J. Cioslowski, J. Am. Chem. Soc. 111, 8333 (1989).
+tion (equal); Methodology (equal); Project administration (equal);                        30C. Fonseca Guerra, J.-W. Handgraaf, E. J. Baerends, and F. M. Bickelhaupt,
+Resources (lead); Software (equal); Supervision (lead); Writing –                         J. Comput. Chem. 25, 189 (2004).
+review & editing (equal).                                                                 31A. V. Marenich, S. V. Jerome, C. J. Cramer, and D. G. Truhlar, J. Chem. Theory
+                                                                                          Comput. 8, 527 (2012).
+                                                                                          32G. Knizia, J. Chem. Theory Comput. 9, 4834 (2013).
+DATA AVAILABILITY                                                                         33T. Verstraelen, S. Vandenbrande, F. Heidar-Zadeh, L. Vanduyfhuys, V. Van
+                                                                                          Speybroeck, M. Waroquier, and P. W. Ayers, J. Chem. Theory Comput. 12, 3894
+ The data that support the findings of this study are openly                              (2016).
+available in the GitHub repository at github.com/grimme-lab/SI-                           34A. K. Rappe and W. A. Goddard III, J. Phys. Chem. 95, 3358 (1991).
+EEQ_BC.                                                                                   35A. Morita and S. Kato, J. Chem. Phys. 108, 6809 (1998).
+                                                                                          36R. Chelli, P. Procacci, R. Righini, and S. Califano, J. Chem. Phys. 111, 8569
+                                                                                          (1999).
+REFERENCES                                                                                37R. A. Nistor, J. G. Polihronov, M. H. Müser, and N. J. Mosey, J. Chem. Phys.
+                                                                                          125, 094108 (2006).
+1G. Luchini and R. S. Paton, ACS Phys. Chem. Au 4, 259 (2024).                            38J. Chen and T. J. Martínez, Chem. Phys. Lett. 438, 315 (2007).
+2G. D. Stroscio and N. Goldman, J. Phys. Chem. A 129, 356 (2025).                         39T. Verstraelen, P. W. Ayers, V. Van Speybroeck, and M. Waroquier, J. Chem.
+3A. D. Wade and D. J. Huggins, J. Chem. Theory Comput. 15, 6504 (2019).                   Phys. 138, 074108 (2013).
+4S. Adam, I. Kass, D. Krepel-Zussman, G. Masarati, D. Shemesh, and A. Sharir-             40G. C. Martin-Noble, D. Reilley, L. M. Rivas, M. D. Smith, and J. Schrier, J. Chem.
+Ivry, J. Chem. Theory Comput. 20, 8270 (2024).                                            Theory Comput. 11, 3364 (2015).
+5F. Molani and A. E. Cho, Commun. Chem. 7, 247 (2024).                                    41P. P. Poier and F. Jensen, J. Chem. Theory Comput. 15, 3093 (2019).
+6P. Pracht, Y. Pillai, V. Kapil, G. Csányi, N. Gönnheimer, M. Vondrák, J.                 42A. Jakalian, D. B. Jack, and C. I. Bayly, J. Comput. Chem. 23, 1623 (2002).
+T. Margraf, and D. J. Wales, J. Chem. Theory Comput. 20(24), 10986–11004                  43W. Thiel, WIREs Comput. Mol. Sci. 4, 145 (2014).
+(2024).                                                                                   44S. Grimme, M. Müller, and A. Hansen, J. Chem. Phys. 158, 124111 (2023).
+7A. Warshel, M. Kato, and A. V. Pisliakov, J. Chem. Theory Comput. 3, 2034                45M. Veit, D. M. Wilkins, Y. Yang, R. A. DiStasio, Jr., and M. Ceriotti, J. Chem.
+(2007).                                                                                   Phys. 153, 024113 (2020).
+8J. W. Ponder, C. Wu, P. Ren, V. S. Pande, J. D. Chodera, M. J. Schnieders, I.            46R. Zubatyuk, J. S. Smith, B. T. Nebgen, S. Tretiak, and O. Isayev, Nat. Commun.
+Haque, D. L. Mobley, D. S. Lambrecht, R. A. DiStasio, Jr., M. Head-Gordon, G.             12, 4870 (2021).
+N. I. Clark, M. E. Johnson, and T. Head-Gordon, J. Phys. Chem. B 114, 2549                47T. Koker, K. Quigley, E. Taw, K. Tibbetts, and L. Li, npj Comput. Mater. 10, 161
+(2010).                                                                                   (2024).
+9Z. Jing, C. Liu, S. Y. Cheng, R. Qi, B. D. Walker, J.-P. Piquemal, and P. Ren, Annu.     48Y. Wang, I. Pulido, K. Takaba, B. Kaminow, J. Scheen, L. Wang, and J. D.
+Rev. Biophys. 48, 371 (2019).                                                             Chodera, J. Phys. Chem. A 128, 4160 (2024).
+10H. Gokcan and O. Isayev, WIREs Comput. Mol. Sci. 12, e1564 (2022).                      49Q. Xie and A. P. Horsfield, J. Chem. Inf. Model. 64, 4419 (2024).
+11T. Jaffrelot Inizan, T. Plé, O. Adjoua, P. Ren, H. Gökcan, O. Isayev, L. Lagardère,     50Z. Song, J. Han, G. Henkelman, and L. Li, J. Chem. Theory Comput. 20, 2088
+and J.-P. Piquemal, Chem. Sci. 14, 5438 (2023).                                           (2024).
+
+
+
+J. Chem. Phys. 162, 214109 (2025); doi: 10.1063/5.0268978                                 162, 214109-9
+Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                          10 June 2026 08:47:23
+
+
+--- Page 11 ---
+The Journal
+of Chemical Physics    ARTICLE  pubs.aip.org/aip/jcp
+
+
+
+51E. Kocer, A. Singraber, J. A. Finkler, P. Misof, T. W. Ko, C. Dellago, and J. Behler,     88O. A. Vydrov and T. Van Voorhis, J. Chem. Phys. 133, 244103 (2010).
+J. Chem. Phys. 162, 124106 (2025).                                                          89F. Weigend and R. Ahlrichs, Phys. Chem. Chem. Phys. 7, 3297 (2005).
+52R. Hoffmann, J. Chem. Phys. 39, 1397 (1963).                                              90D. Rappoport and F. Furche, J. Chem. Phys. 133, 134105 (2010).
+53J. Gasteiger and M. Marsili, Tetrahedron 36, 3219 (1980).                                 91D. Rappoport, J. Chem. Phys. 155, 124102 (2021).
+54R. T. Sanderson, Science 114, 670 (1951).                                                 92A. Schäfer, C. Huber, and R. Ahlrichs, J. Chem. Phys. 100, 5829 (1994).
+55W. J. Mortier, S. K. Ghosh, and S. Shankar, J. Am. Chem. Soc. 108, 4315                   93X. Cao, M. Dolg, and H. Stoll, J. Chem. Phys. 118, 487 (2003).
+(1986).                                                                                     94E. J. Baerends, D. E. Ellis, and P. Ros, Chem. Phys. 2, 41 (1973).
+56S. W. Rick, S. J. Stuart, and B. J. Berne, J. Chem. Phys. 101, 6141 (1994).               95B. I. Dunlap, J. W. D. Connolly, and J. R. Sabin, J. Chem. Phys. 71, 3396 (1979).
+57J. L. Banks, G. A. Kaminski, R. Zhou, D. T. Mainz, B. J. Berne, and R. A. Friesner,       96F. Weigend, Phys. Chem. Chem. Phys. 8, 1057 (2006).
+J. Chem. Phys. 110, 741 (1999).                                                             97F. Neese, F. Wennmohs, A. Hansen, and U. Becker, Chem. Phys. 356, 98
+58N. Yoshii, R. Miyauchi, S. Miura, and S. Okazaki, Chem. Phys. Lett. 317, 414              (2009).
+(2000).                                                                                     98B. Helmich-Paris, B. de Souza, F. Neese, and R. Izsák, J. Chem. Phys. 155, 104109
+59K. Ando, J. Chem. Phys. 115, 5228 (2001).                                                 (2021).
+60S. Patel and C. L. Brooks III, Mol. Simul. 32, 231 (2006).                                99E. F. Pettersen, T. D. Goddard, C. C. Huang, E. C. Meng, G. S. Couch, T. I. Croll,
+61B. A. Bauer and S. Patel, Theor. Chem. Acc. 131, 1153 (2012).                             J. H. Morris, and T. E. Ferrin, Protein Sci. 30, 70 (2021).
+62R. P. Iczkowski and J. L. Margrave, J. Am. Chem. Soc. 83, 3547 (1961).                    100S. Spicher, C. Plett, P. Pracht, A. Hansen, and S. Grimme, J. Chem. Theory
+63J. Morales and T. J. Martínez, J. Phys. Chem. A 105, 2842 (2001).                         Comput. 18, 3174 (2022).
+64P. Geerlings, F. De Proft, and W. Langenaeker, Chem. Rev. 103, 1793 (2003).               101S. Grimme, A. Hansen, S. Ehlert, and J. M. Mewes, J. Chem. Phys. 154, 64103
+65J. Morales and T. J. Martínez, J. Phys. Chem. A 108, 3076 (2004).                         (2021).
+66E. Caldeweyher, S. Ehlert, A. Hansen, H. Neugebauer, S. Spicher, C. Bannwarth,            102J. Berkowitz, J. P. Greene, H. Cho, and B. Ruscic, ´ J. Chem. Phys. 86, 674 (1987).
+and S. Grimme, J. Chem. Phys. 150, 154122 (2019).                                           103K. M. Ervin, I. Anusiewicz, P. Skurski, J. Simons, and W. C. Lineberger, J. Phys.
+67L. Wittmann, I. Gordiy, M. Friede, B. Helmich-Paris, S. Grimme, A. Hansen,                Chem. A 107, 8521 (2003).
+and M. Bursch, Phys. Chem. Chem. Phys. 26, 21379 (2024).                                    104G. M. J. Barca, A. T. B. Gilbert, and P. M. W. Gill, J. Chem. Theory Comput.
+68S. Spicher and S. Grimme, Angew. Chem., Int. Ed. 59, 15665 (2020).                        14, 1501 (2018).
+69T. Rose, M. Bursch, J.-M. Mewes, and S. Grimme, Inorg. Chem. 63, 19364                    105D. Hait and M. Head-Gordon, J. Phys. Chem. Lett. 12, 4517 (2021).
+(2024).                                                                                     106L. Kunze, A. Hansen, S. Grimme, and J. M. Mewes, J. Phys. Chem. Lett. 12,
+70B. A. Wells, C. De Bruin-Dickason, and A. L. Chaffee, J. Phys. Chem. C 119, 456           8470 (2021).
+(2015).                                                                                     107T. Froitzheim, L. Kunze, S. Grimme, J. M. Herbert, and J.-M. Mewes, J. Phys.
+71L. Landry and P. Li, J. Phys. Chem. B 128, 10329 (2024).                                  Chem. A 128, 6324 (2024).
+72F. Jensen, J. Chem. Theory Comput. 19, 4047 (2023).                                       108A. T. B. Gilbert, N. A. Besley, and P. M. W. Gill, J. Phys. Chem. A 112, 13164
+73D. Mathieu, J. Chem. Phys. 127, 224103 (2007).                                            (2008).
+74T. Verstraelen, P. Bultinck, V. Van Speybroeck, P. W. Ayers, D. Van Neck, and             109H. H. Corzo, A. Abou Taka, A. Pribram-Jones, and H. P. Hratchian, J. Comput.
+M. Waroquier, J. Chem. Theory Comput. 7, 1750 (2011).                                       Chem. 43, 382 (2022).
+75K. S. Smirnov, Modell. Simul. Mater. Sci. Eng. 23, 074006 (2015).                         110E. R. Davidson and S. Chakravorty, Theor. Chim. Acta 83, 319 (1992).
+76H. Nakano, T. Yamamoto, and S. Kato, J. Chem. Phys. 132, 044106 (2010).                   111S. Kim, J. Chen, T. Cheng, A. Gindulyte, J. He, S. He, Q. Li, B. A. Shoemaker,
+77T. Verstraelen, S. Vandenbrande, and P. W. Ayers, J. Chem. Phys. 141, 194114              P. A. Thiessen, B. Yu, L. Zaslavsky, J. Zhang, and E. E. Bolton, Nucleic Acids Res.
+(2014).                                                                                     53, D1516 (2025).
+78I. Leven, H. Hao, S. Tan, X. Guan, K. A. Penrod, D. Akbarian, B. Evangelisti,             112T. Salthammer, U. Hohm, M. Stahn, and S. Grimme, RSC Adv. 13, 17856
+M. J. Hossain, M. M. Islam, J. P. Koski, S. Moore, H. M. Aktulga, A. C. T. van              (2023).
+Duin, and T. Head-Gordon, J. Chem. Theory Comput. 17, 3237 (2021).                          113M. Müller and M. Stahn (2024). “PubGrep,” GitHub. https://github.com/
+79P. P. Poier, L. Lagardère, J.-P. Piquemal, and F. Jensen, J. Chem. Theory                 grimme-lab/PubGrep
+Comput. 15, 6213 (2019).                                                                    114M. Ernzerhof and G. E. Scuseria, J. Chem. Phys. 110, 5029 (1999).
+80P. P. Poier, J. Chem. Phys. 156, 104101 (2022).                                           115C. Adamo and V. Barone, J. Chem. Phys. 110, 6158 (1999).
+81P. P. Poier and F. Jensen, J. Chem. Phys. 151, 114118 (2019).                             116M. Korth and S. Grimme, J. Chem. Theory Comput. 5, 993 (2009).
+82P. P. Poier and F. Jensen, J. Chem. Phys. 153, 024111 (2020).                             117T. Gould, B. Chan, S. G. Dale, and S. Vuckovic, Chem. Sci. 15, 11122 (2024).
+83S. Grimme, J. Antony, S. Ehrlich, and H. Krieg, J. Chem. Phys. 132, 154104                118Y. Rui, Y. Chen, E. Ivanova, V. B. Kumar, S. Smiga, I. Grabowski, and P. O. ´
+(2010).                                                                                     Dral, Adv. Sci. 11, 2408239 (2024).
+84S. Grimme, C. Bannwarth, and P. Shushkov, J. Chem. Theory Comput. 13, 1989                119M. Müller, J. Schoeps, and S. Grimme (2024). “MindlessGen,” GitHub.
+(2017).                                                                                     https://github.com/grimme-lab/MindlessGen
+85F. Neese, F. Wennmohs, U. Becker, and C. Riplinger, J. Chem. Phys. 152, 224108            120Z. Wang, Y. F. Liu, H. Yan, H. Tong, and Z. Mei, J. Phys. Chem. A 121, 1833
+(2020).                                                                                     (2017).
+86F. Neese, WIREs Comput. Mol. Sci. 12, e1606 (2022).                                       121J. Gorges, B. Bädorf, S. Grimme, and A. Hansen, Synlett 34, 1135 (2023).
+87N. Mardirossian and M. Head-Gordon, J. Chem. Phys. 144, 214110 (2016).                    122R. F. Stewart, J. Chem. Phys. 52, 431 (1970).
+
+
+
+
+
+
+
+
+
+
+J. Chem. Phys. 162, 214109 (2025); doi: 10.1063/5.0268978                                   162, 214109-10
+Published under an exclusive license by AIP Publishing
+
+
+
+
+
+
+
+
+
+
+                                                                                            10 June 2026 08:47:23

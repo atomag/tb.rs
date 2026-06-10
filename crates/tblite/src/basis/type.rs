@@ -217,6 +217,144 @@ impl BasisSet {
         self.nao
     }
 
+    /// Create a basis set from atom-specific contracted Gaussian shells.
+    ///
+    /// This is used for atom-in-molecule adaptive bases such as q-vSZP, where
+    /// two atoms of the same element can have different contraction
+    /// coefficients. Each atom is therefore represented as its own basis type.
+    pub fn from_atom_cgtos(structure: &Structure, atom_cgtos: Vec<Vec<Cgto>>) -> Result<Self> {
+        if structure.natoms != structure.elements.len() {
+            return Err(Error::InvalidInput(
+                "BasisSet structure atom count does not match element count".to_string(),
+            ));
+        }
+        if atom_cgtos.len() != structure.natoms {
+            return Err(Error::InvalidInput(format!(
+                "BasisSet atom-specific CGTO input needs {} atoms, got {}",
+                structure.natoms,
+                atom_cgtos.len()
+            )));
+        }
+
+        let ntyp = structure.natoms;
+        if ntyp == 0 {
+            return Err(Error::InvalidInput(
+                "BasisSet atom-specific CGTO input must contain at least one atom".to_string(),
+            ));
+        }
+
+        let mut nsh_id = vec![0; ntyp];
+        let mut nsh_at = vec![0; ntyp];
+        let mut atomic_numbers = Vec::with_capacity(ntyp);
+        let atom_types = (0..ntyp).collect::<Vec<_>>();
+        let mut maxl = 0;
+        let mut min_alpha = Real::INFINITY;
+        let mut mshell = 0;
+
+        for (iat, shells) in atom_cgtos.iter().enumerate() {
+            if shells.is_empty() {
+                return Err(Error::InvalidInput(format!(
+                    "BasisSet atom {iat} has no CGTO shells"
+                )));
+            }
+            let atomic_number = structure.elements[iat].atomic_number() as usize;
+            if atomic_number == 0 {
+                return Err(Error::InvalidInput(format!(
+                    "BasisSet atom {iat} has invalid atomic number 0"
+                )));
+            }
+            atomic_numbers.push(atomic_number);
+            nsh_id[iat] = shells.len();
+            nsh_at[iat] = shells.len();
+            mshell = mshell.max(shells.len());
+
+            for (ish, cgto) in shells.iter().enumerate() {
+                if cgto.nprim == 0
+                    || cgto.exponents.len() != cgto.nprim
+                    || cgto.coefficients.len() != cgto.nprim
+                {
+                    return Err(Error::InvalidInput(format!(
+                        "BasisSet atom {iat} shell {ish} has inconsistent primitive data"
+                    )));
+                }
+                maxl = maxl.max(cgto.angular);
+                for (iprim, &alpha) in cgto.exponents.iter().enumerate() {
+                    if alpha <= 0.0 || !alpha.is_finite() {
+                        return Err(Error::InvalidInput(format!(
+                            "BasisSet atom {iat} shell {ish} primitive {iprim} has invalid exponent {alpha}"
+                        )));
+                    }
+                    min_alpha = min_alpha.min(alpha);
+                }
+                if !cgto
+                    .coefficients
+                    .iter()
+                    .all(|coefficient| coefficient.is_finite())
+                {
+                    return Err(Error::InvalidInput(format!(
+                        "BasisSet atom {iat} shell {ish} has non-finite coefficients"
+                    )));
+                }
+            }
+        }
+
+        let mut cgtos = vec![vec![]; mshell * ntyp];
+        for (iat, shells) in atom_cgtos.into_iter().enumerate() {
+            for (ish, cgto) in shells.into_iter().enumerate() {
+                cgtos[ish * ntyp + iat].push(cgto);
+            }
+        }
+
+        let nsh = nsh_at.iter().sum();
+        let mut basis = Self {
+            maxl,
+            nsh,
+            nao: 0,
+            intcut: integral_cutoff(1.0),
+            min_alpha,
+            nsh_id,
+            nsh_at,
+            nao_sh: vec![0; nsh],
+            iao_sh: vec![0; nsh],
+            ish_at: vec![0; ntyp],
+            atomic_numbers,
+            atom_types,
+            sh2type: vec![0; nsh],
+            ao2at: vec![],
+            ao2sh: vec![],
+            sh2at: vec![0; nsh],
+            cgtos,
+        };
+
+        let mut shell_offset = 0;
+        for iat in 0..ntyp {
+            basis.ish_at[iat] = shell_offset;
+            for ish in 0..basis.nsh_at[iat] {
+                let global_shell = shell_offset + ish;
+                basis.sh2at[global_shell] = iat;
+                basis.sh2type[global_shell] = basis.atom_types[iat];
+                let cgto = basis.cgto_by_type(ish, basis.atom_types[iat]);
+                basis.nao_sh[global_shell] = 2 * cgto.angular + 1;
+            }
+            shell_offset += basis.nsh_at[iat];
+        }
+
+        basis.nao = basis.nao_sh.iter().sum();
+        basis.ao2sh.resize(basis.nao, 0);
+        basis.ao2at.resize(basis.nao, 0);
+        let mut ao_offset = 0;
+        for ish in 0..basis.nsh {
+            basis.iao_sh[ish] = ao_offset;
+            for iao in 0..basis.nao_sh[ish] {
+                basis.ao2sh[ao_offset + iao] = ish;
+                basis.ao2at[ao_offset + iao] = basis.sh2at[ish];
+            }
+            ao_offset += basis.nao_sh[ish];
+        }
+
+        Ok(basis)
+    }
+
     /// Create GFN2-xTB basis set
     ///
     /// Reference: tblite/src/tblite/xtb/gfn2.f90

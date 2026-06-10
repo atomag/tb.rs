@@ -10,6 +10,8 @@ target/
 *.test
 *.log
 *.zip
+!papers/ptb-si.zip
+!papers/qvszp-supporting-information.zip
 flamegraph*.svg
 tblite*.txt
 
@@ -37,6 +39,15 @@ check_lx
 # Test XYZ files
 h2o*.xyz
 
+# Local decompiler and xtb scratch outputs
+/tmp/
+/core
+/charges
+/wbo
+/molden.input
+/xtbrestart
+/xtbtopo.mol
+
 # Reports and docs (generated)
 reports/*
 !reports/cli_parity_perf_matrix.md
@@ -47,5 +58,3 @@ reports/*
 
 # Reference implementations (kept locally but not tracked)
 ref/
-
-#tmp

@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""Extract g-xTB xTB-module parameter tables from the Linux x86_64 archive.
+
+The g-xTB paper and SI define the theory, but the production element/shell
+tables are compiled into ``src_tblite_xtb_gxtb.f90.o``.  This script reads the
+ELF archive member directly and emits Rust constants.  Raw decompiler output and
+archive objects stay under ``tmp/``; production Rust consumes only the generated
+table module.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import struct
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_ARCHIVE = REPO_ROOT / "ref/xtb-gxtb/gxtb_x64/lib/libxtb.a"
+DEFAULT_MEMBER = "src_tblite_xtb_gxtb.f90.o"
+DEFAULT_OUTPUT = REPO_ROOT / "crates/tblite/src/xtb/gxtb_xtb_param_data.rs"
+
+MAX_ELEM = 103
+MAX_SHELL = 4
+
+
+@dataclass(frozen=True)
+class Section:
+    name: str
+    offset: int
+    address: int
+    size: int
+    entry_size: int
+    link: int
+
+
+@dataclass(frozen=True)
+class Symbol:
+    name: str
+    value: int
+    size: int
+    section_index: int
+
+
+def find_ar_tool() -> str:
+    candidates = [
+        os.environ.get("LLVM_AR"),
+        "/opt/homebrew/opt/llvm/bin/llvm-ar",
+        "/usr/local/opt/llvm/bin/llvm-ar",
+        "llvm-ar",
+        "ar",
+    ]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        path = Path(candidate)
+        if path.is_absolute() and path.exists():
+            return str(path)
+        if not path.is_absolute():
+            try:
+                subprocess.run(
+                    [candidate, "--version"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+                return candidate
+            except OSError:
+                continue
+    raise FileNotFoundError("could not find ar or llvm-ar")
+
+
+def read_archive_member(archive: Path, member: str) -> bytes:
+    tool = find_ar_tool()
+    result = subprocess.run(
+        [tool, "p", archive, member],
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    return result.stdout
+
+
+def c_string(data: bytes, offset: int) -> str:
+    end = data.find(b"\0", offset)
+    if end < 0:
+        end = len(data)
+    return data[offset:end].decode("utf-8")
+
+
+def parse_elf_sections(obj: bytes) -> list[Section]:
+    if obj[:4] != b"\x7fELF":
+        raise ValueError("archive member is not an ELF object")
+    if obj[4] != 2 or obj[5] != 1:
+        raise ValueError("expected 64-bit little-endian ELF")
+
+    (
+        _e_type,
+        _e_machine,
+        _e_version,
+        _e_entry,
+        _e_phoff,
+        e_shoff,
+        _e_flags,
+        _e_ehsize,
+        _e_phentsize,
+        _e_phnum,
+        e_shentsize,
+        e_shnum,
+        e_shstrndx,
+    ) = struct.unpack_from("<HHIQQQIHHHHHH", obj, 16)
+
+    raw_headers = [
+        struct.unpack_from("<IIQQQQIIQQ", obj, e_shoff + idx * e_shentsize)
+        for idx in range(e_shnum)
+    ]
+    shstr = raw_headers[e_shstrndx]
+    shstr_data = obj[shstr[4] : shstr[4] + shstr[5]]
+
+    sections = []
+    for header in raw_headers:
+        name_offset, _stype, _flags, address, offset, size, link, _info, _align, entry_size = header
+        sections.append(
+            Section(
+                name=c_string(shstr_data, name_offset),
+                offset=offset,
+                address=address,
+                size=size,
+                entry_size=entry_size,
+                link=link,
+            )
+        )
+    return sections
+
+
+def parse_elf_symbols(obj: bytes, sections: list[Section]) -> dict[str, Symbol]:
+    symbols: dict[str, Symbol] = {}
+    for section_index, section in enumerate(sections):
+        if section.name != ".symtab":
+            continue
+        if section.entry_size == 0:
+            raise ValueError(".symtab entry size is zero")
+        strtab = sections[section.link]
+        strtab_data = obj[strtab.offset : strtab.offset + strtab.size]
+        count = section.size // section.entry_size
+        for idx in range(count):
+            base = section.offset + idx * section.entry_size
+            name_offset, _info, _other, shndx, value, size = struct.unpack_from(
+                "<IBBHQQ", obj, base
+            )
+            if name_offset == 0:
+                continue
+            name = c_string(strtab_data, name_offset)
+            symbols[name] = Symbol(name=name, value=value, size=size, section_index=shndx)
+    return symbols
+
+
+def symbol_bytes(obj: bytes, sections: list[Section], symbols: dict[str, Symbol], name: str) -> bytes:
+    try:
+        symbol = symbols[name]
+    except KeyError as exc:
+        raise KeyError(f"missing symbol {name}") from exc
+    section = sections[symbol.section_index]
+    rel = symbol.value - section.address
+    start = section.offset + rel
+    end = start + symbol.size
+    if start < section.offset or end > section.offset + section.size:
+        raise ValueError(f"symbol {name} is outside section {section.name}")
+    return obj[start:end]
+
+
+def read_i32_array(
+    obj: bytes,
+    sections: list[Section],
+    symbols: dict[str, Symbol],
+    name: str,
+    count: int,
+) -> list[int]:
+    data = symbol_bytes(obj, sections, symbols, name)
+    if len(data) < count * 4:
+        raise ValueError(f"symbol {name} is shorter than {count} i32 values")
+    return list(struct.unpack_from(f"<{count}i", data))
+
+
+def read_f64_array(
+    obj: bytes,
+    sections: list[Section],
+    symbols: dict[str, Symbol],
+    name: str,
+    count: int,
+) -> list[float]:
+    data = symbol_bytes(obj, sections, symbols, name)
+    if len(data) < count * 8:
+        raise ValueError(f"symbol {name} is shorter than {count} f64 values")
+    return list(struct.unpack_from(f"<{count}d", data))
+
+
+def rows(values: list[float] | list[int], width: int) -> list[list[float] | list[int]]:
+    return [values[idx : idx + width] for idx in range(0, len(values), width)]
+
+
+def rust_float(value: float) -> str:
+    if value == 0.0:
+        return "0.0"
+    formatted = format(value, ".17g")
+    if "." not in formatted and "e" not in formatted and "E" not in formatted:
+        formatted += ".0"
+    return formatted
+
+
+def rust_scalar_array(name: str, values: list[float] | list[int], ty: str) -> str:
+    body = "\n".join(
+        "    "
+        + ", ".join(rust_float(v) if isinstance(v, float) else str(v) for v in values[idx : idx + 8])
+        + ","
+        for idx in range(0, len(values), 8)
+    )
+    return f"pub const {name}: [{ty}; MAX_ELEM] = [\n{body}\n];\n"
+
+
+def rust_shell_array(name: str, values: list[float] | list[int], ty: str) -> str:
+    formatted_rows = []
+    for row in rows(values, MAX_SHELL):
+        formatted = ", ".join(rust_float(v) if isinstance(v, float) else str(v) for v in row)
+        formatted_rows.append(f"    [{formatted}],")
+    body = "\n".join(formatted_rows)
+    return f"pub const {name}: [[{ty}; MAX_SHELL]; MAX_ELEM] = [\n{body}\n];\n"
+
+
+def rust_three_array(name: str, values: list[float], ty: str = "Real") -> str:
+    formatted_rows = []
+    for row in rows(values, 3):
+        formatted = ", ".join(rust_float(v) for v in row)
+        formatted_rows.append(f"    [{formatted}],")
+    body = "\n".join(formatted_rows)
+    return f"pub const {name}: [[{ty}; 3]; MAX_ELEM] = [\n{body}\n];\n"
+
+
+def rust_global_array(name: str, values: list[float], ty: str = "Real") -> str:
+    formatted = ", ".join(rust_float(v) for v in values)
+    return f"pub const {name}: [{ty}; MAX_SHELL] = [{formatted}];\n"
+
+
+def generate(archive: Path, member: str) -> str:
+    obj = read_archive_member(archive, member)
+    sections = parse_elf_sections(obj)
+    symbols = parse_elf_symbols(obj, sections)
+
+    i32_tables = {
+        "ACP_NCHANNELS": ("tblite_xtb_gxtb_mp_pa_nacp_", MAX_ELEM, "usize"),
+        "ACP_ANGULAR": ("tblite_xtb_gxtb_mp_pa_l_acp_", MAX_ELEM * MAX_SHELL, "usize"),
+        "NSHELL": ("tblite_xtb_gxtb_mp_pa_nshell_", MAX_ELEM, "usize"),
+    }
+    f64_scalar_tables = {
+        "CN_AVERAGE": ("tblite_xtb_gxtb_mp_pa_cn_average_", MAX_ELEM),
+        "CN_RCOV": ("tblite_xtb_gxtb_mp_pa_cn_rcov_", MAX_ELEM),
+        "SHELL_INCREMENT": ("tblite_xtb_gxtb_mp_pa_increment_", MAX_ELEM),
+        "H0_QVSZP_K0_SCALE": ("tblite_xtb_gxtb_mp_pa_h0_qvszp_k0_scal_", MAX_ELEM),
+        "H0_QVSZP_K2_SCALE": ("tblite_xtb_gxtb_mp_pa_h0_qvszp_k2_scal_", MAX_ELEM),
+        "H0_QVSZP_K3_SCALE": ("tblite_xtb_gxtb_mp_pa_h0_qvszp_k3_scal_", MAX_ELEM),
+        "H0_SHPOLY2_ATOM": ("tblite_xtb_gxtb_mp_pa_h0_shpoly2_", MAX_ELEM),
+        "H0_DIPOLE_SCALE": ("tblite_xtb_gxtb_mp_pa_h0_dip_scale_", MAX_ELEM),
+    }
+    f64_shell_tables = {
+        "ACP_EXPONENT": ("tblite_xtb_gxtb_mp_ps_acp_exp_", MAX_ELEM * MAX_SHELL),
+        "ACP_LEVEL": ("tblite_xtb_gxtb_mp_ps_acp_level_", MAX_ELEM * MAX_SHELL),
+        "H0_SELFENERGY": ("tblite_xtb_gxtb_mp_ps_h0_selfenergy_", MAX_ELEM * MAX_SHELL),
+        "H0_CN_SHIFT": ("tblite_xtb_gxtb_mp_ps_h0_selfenergy_cn_", MAX_ELEM * MAX_SHELL),
+        "H0_REFERENCE_OCC": ("tblite_xtb_gxtb_mp_ps_reference_occ_", MAX_ELEM * MAX_SHELL),
+        "H0_QVSZP_EXP_SCALE": ("tblite_xtb_gxtb_mp_ps_h0_qvszp_exp_scal_", MAX_ELEM * MAX_SHELL),
+    }
+
+    out: list[str] = [
+        "// This file is part of tb.rs.",
+        "// SPDX-License-Identifier: LGPL-3.0-or-later",
+        "",
+        "//! g-xTB xTB-module parameter data extracted from the Linux x86_64 archive.",
+        "//!",
+        f"//! Generated by `scripts/extract_gxtb_xtb_tables.py` from `{archive.relative_to(REPO_ROOT)}`",
+        f"//! member `{member}`. Keep raw decompiler output separate from this module.",
+        "",
+        "use mctc::env::Real;",
+        "",
+        "pub const MAX_ELEM: usize = 103;",
+        "pub const MAX_SHELL: usize = 4;",
+        "",
+        "/// Binary-observed ACP CN coefficient scale.",
+        "///",
+        "/// The g-xTB SI Eq. 80 defines an optional global CN scale `k_ACP,CN`,",
+        "/// but the x86_64 `add_acp -> new_acp -> get_acp` slice passes only the",
+        "/// element/channel level matrix into the ACP object. No CN-average argument",
+        "/// or non-zero global scale appears on that path, so production parity uses",
+        "/// the stored levels directly.",
+        "pub const ACP_COEFFICIENT_CN_SCALE: Real = 0.0;",
+        "",
+    ]
+
+    for const_name, (symbol, count, ty) in i32_tables.items():
+        values = read_i32_array(obj, sections, symbols, symbol, count)
+        if ty == "usize":
+            usize_values = [int(value) for value in values]
+            if count == MAX_ELEM:
+                out.append(rust_scalar_array(const_name, usize_values, "usize"))
+            else:
+                out.append(rust_shell_array(const_name, usize_values, "usize"))
+        else:
+            raise AssertionError(ty)
+        out.append("")
+
+    for const_name, (symbol, count) in f64_scalar_tables.items():
+        out.append(rust_scalar_array(const_name, read_f64_array(obj, sections, symbols, symbol, count), "Real"))
+        out.append("")
+
+    for const_name, (symbol, count) in f64_shell_tables.items():
+        out.append(rust_shell_array(const_name, read_f64_array(obj, sections, symbols, symbol, count), "Real"))
+        out.append("")
+
+    out.append(
+        rust_three_array(
+            "H0_DIAT_SCALE",
+            read_f64_array(
+                obj,
+                sections,
+                symbols,
+                "tblite_xtb_gxtb_mp_ps_h0_diat_scale_",
+                MAX_ELEM * 3,
+            ),
+        )
+    )
+    out.append("")
+    out.append(
+        rust_global_array(
+            "H0_SHPOLY2_GLOBAL",
+            read_f64_array(
+                obj,
+                sections,
+                symbols,
+                "tblite_xtb_gxtb_mp_pg_h0_shpoly2_",
+                MAX_SHELL,
+            ),
+        )
+    )
+    out.append(
+        rust_global_array(
+            "H0_KSHELL_GLOBAL",
+            read_f64_array(
+                obj,
+                sections,
+                symbols,
+                "tblite_xtb_gxtb_mp_pg_h0_kshell_",
+                MAX_SHELL,
+            ),
+        )
+    )
+
+    return "\n".join(out)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--archive", type=Path, default=DEFAULT_ARCHIVE)
+    parser.add_argument("--member", default=DEFAULT_MEMBER)
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    args = parser.parse_args()
+
+    content = generate(args.archive.resolve(), args.member)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(content, encoding="utf-8")
+    print(f"wrote {args.output}")
+
+
+if __name__ == "__main__":
+    main()

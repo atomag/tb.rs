@@ -1,0 +1,477 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use mctc::env::Real;
+use mctc::io::{Element, Structure};
+use nalgebra::Point3;
+use ndarray::Array2;
+use tblite::basis::r#type::{BasisSet, Cgto};
+use tblite::scf::build_integral_bundle_for_structure;
+use tblite::xtb::h0::CoreHamiltonian;
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbReferenceFixture {
+    schema_version: u32,
+    name: String,
+    method: String,
+    input: GxtbInputFixture,
+    runs: Vec<GxtbReferenceRun>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbInputFixture {
+    charge: i32,
+    unpaired: usize,
+    xyz_file: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbReferenceRun {
+    name: String,
+    return_code: i32,
+    expected_failure: bool,
+    signal: Option<String>,
+    parsed: GxtbParsedOutput,
+    artifacts: Vec<GxtbArtifact>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbParsedOutput {
+    total_energy_hartree: Option<Real>,
+    electronic_energy_hartree: Option<Real>,
+    core_increment_energy_hartree: Option<Real>,
+    dispersion_energy_hartree: Option<Real>,
+    gradient_norm_hartree_per_bohr: Option<Real>,
+    homo_lumo_gap_ev: Option<Real>,
+    scf_cycles: Option<usize>,
+    mulliken_charges: Vec<Real>,
+    wbo: Vec<GxtbWbo>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbWbo {
+    atom_i: usize,
+    atom_j: usize,
+    value: Real,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbArtifact {
+    path: String,
+    sha256: String,
+    bytes: u64,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbH0MatrixFixture {
+    schema_version: u32,
+    name: String,
+    method: String,
+    nao: usize,
+    shell_selfenergy: Vec<Real>,
+    overlap: Vec<Vec<Real>>,
+    hamiltonian: Vec<Vec<Real>>,
+}
+
+fn fixture_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb/water")
+}
+
+fn load_fixture(path: &Path) -> GxtbReferenceFixture {
+    let payload = fs::read_to_string(path).unwrap();
+    serde_json::from_str(&payload).unwrap()
+}
+
+fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> T {
+    let payload = fs::read_to_string(path).unwrap();
+    serde_json::from_str(&payload).unwrap()
+}
+
+fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "{label}: actual={actual}, expected={expected}, tolerance={tolerance}"
+    );
+}
+
+fn assert_matrix_close(
+    actual: &Array2<Real>,
+    expected: &Array2<Real>,
+    tolerance: Real,
+    label: &str,
+) {
+    assert_eq!(actual.dim(), expected.dim(), "{label} dimensions");
+    let mut max_diff = 0.0;
+    let mut max_pos = (0, 0);
+    for row in 0..actual.nrows() {
+        for col in 0..actual.ncols() {
+            let diff = (actual[[row, col]] - expected[[row, col]]).abs();
+            if diff > max_diff {
+                max_diff = diff;
+                max_pos = (row, col);
+            }
+        }
+    }
+    assert!(
+        max_diff <= tolerance,
+        "{label}: max diff {max_diff:.16e} at ({}, {}), actual={:.16e}, expected={:.16e}, tolerance={tolerance:.1e}",
+        max_pos.0,
+        max_pos.1,
+        actual[[max_pos.0, max_pos.1]],
+        expected[[max_pos.0, max_pos.1]]
+    );
+}
+
+fn matrix_from_rows(rows: &[Vec<Real>], n: usize, label: &str) -> Array2<Real> {
+    assert_eq!(rows.len(), n, "{label} row count");
+    let mut values = Vec::with_capacity(n * n);
+    for (row_idx, row) in rows.iter().enumerate() {
+        assert_eq!(row.len(), n, "{label} column count at row {row_idx}");
+        values.extend_from_slice(row);
+    }
+    Array2::from_shape_vec((n, n), values).unwrap()
+}
+
+#[test]
+fn gxtb_water_reference_fixture_is_cached_and_parseable() {
+    let root = fixture_root();
+    let fixture = load_fixture(&root.join("fixture.json"));
+
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.name, "water");
+    assert_eq!(fixture.method, "gxtb");
+    assert_eq!(fixture.input.charge, 0);
+    assert_eq!(fixture.input.unpaired, 0);
+    assert!(root.join(&fixture.input.xyz_file).is_file());
+
+    let reference = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "reference")
+        .expect("missing g-xTB water reference run");
+    assert_eq!(reference.return_code, 0);
+    assert!(!reference.expected_failure);
+    assert!(reference.signal.is_none());
+
+    assert_close(
+        reference.parsed.total_energy_hartree.unwrap(),
+        -76.432502146434,
+        1.0e-12,
+        "g-xTB water total energy",
+    );
+    assert_close(
+        reference.parsed.electronic_energy_hartree.unwrap(),
+        -7.0050850223875,
+        1.0e-13,
+        "g-xTB water electronic energy",
+    );
+    assert_close(
+        reference.parsed.core_increment_energy_hartree.unwrap(),
+        -69.427417220700,
+        1.0e-12,
+        "g-xTB water core increment energy",
+    );
+    assert_close(
+        reference.parsed.dispersion_energy_hartree.unwrap(),
+        9.6653576483532e-08,
+        1.0e-18,
+        "g-xTB water dispersion energy",
+    );
+    assert_close(
+        reference.parsed.gradient_norm_hartree_per_bohr.unwrap(),
+        0.097592284534,
+        1.0e-12,
+        "g-xTB water gradient norm",
+    );
+    assert_close(
+        reference.parsed.homo_lumo_gap_ev.unwrap(),
+        21.514379760728,
+        1.0e-12,
+        "g-xTB water HOMO-LUMO gap",
+    );
+    assert_eq!(reference.parsed.scf_cycles, Some(9));
+
+    let charges = &reference.parsed.mulliken_charges;
+    assert_eq!(charges.len(), 3);
+    assert_close(charges[0], -0.65530845, 1.0e-8, "oxygen Mulliken charge");
+    assert_close(
+        charges[1],
+        0.32765423,
+        1.0e-8,
+        "first hydrogen Mulliken charge",
+    );
+    assert_close(
+        charges[2],
+        0.32765423,
+        1.0e-8,
+        "second hydrogen Mulliken charge",
+    );
+    assert_close(charges.iter().sum(), 0.0, 2.0e-8, "Mulliken charge sum");
+
+    assert_eq!(reference.parsed.wbo.len(), 2);
+    assert_eq!(reference.parsed.wbo[0].atom_i, 1);
+    assert_eq!(reference.parsed.wbo[0].atom_j, 2);
+    assert_close(
+        reference.parsed.wbo[0].value,
+        0.88469865075748189,
+        1.0e-14,
+        "first O-H WBO",
+    );
+    assert_eq!(reference.parsed.wbo[1].atom_i, 1);
+    assert_eq!(reference.parsed.wbo[1].atom_j, 3);
+    assert_close(
+        reference.parsed.wbo[1].value,
+        0.88469865075748322,
+        1.0e-14,
+        "second O-H WBO",
+    );
+
+    let artifact_names: Vec<_> = reference
+        .artifacts
+        .iter()
+        .map(|artifact| artifact.path.as_str())
+        .collect();
+    for expected in [
+        "reference/stdout.txt",
+        "reference/stderr.txt",
+        "reference/charges",
+        "reference/wbo",
+        "reference/xtbrestart",
+        "reference/xtbtopo.mol",
+    ] {
+        assert!(
+            artifact_names.contains(&expected),
+            "missing cached g-xTB artifact {expected}"
+        );
+    }
+    for artifact in &reference.artifacts {
+        assert!(
+            root.join(&artifact.path).is_file(),
+            "missing {}",
+            artifact.path
+        );
+        assert_eq!(
+            fs::metadata(root.join(&artifact.path)).unwrap().len(),
+            artifact.bytes,
+            "byte count mismatch for {}",
+            artifact.path
+        );
+        assert_eq!(
+            artifact.sha256.len(),
+            64,
+            "sha256 digest should be recorded for {}",
+            artifact.path
+        );
+    }
+
+    let molden = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "molden_threshold_export")
+        .expect("missing g-xTB molden threshold export probe");
+    assert_eq!(molden.return_code, 0);
+    assert!(!molden.expected_failure);
+    assert!(molden.signal.is_none());
+    assert!(molden
+        .artifacts
+        .iter()
+        .any(|artifact| artifact.path == "molden_threshold_export/molden.input"));
+
+    let molden_default = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "molden_default_export")
+        .expect("missing g-xTB molden default export probe");
+    assert_eq!(molden_default.return_code, -11);
+    assert!(molden_default.expected_failure);
+    assert_eq!(molden_default.signal.as_deref(), Some("SIGSEGV"));
+}
+
+#[test]
+fn gxtb_water_h0_fixture_reproduces_overlap_and_diagonal_selfenergy() {
+    let root = fixture_root();
+    let fixture: GxtbH0MatrixFixture = load_json(&root.join("h0_matrix.json"));
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.name, "water");
+    assert_eq!(fixture.method, "gxtb");
+
+    let molden = fs::read_to_string(root.join("molden_threshold_export/molden.input")).unwrap();
+    let (structure, basis) = parse_molden_atoms_and_gto(&molden);
+    assert_eq!(basis.nao(), fixture.nao);
+    assert_eq!(basis.nsh(), fixture.shell_selfenergy.len());
+
+    let integrals = build_integral_bundle_for_structure(&basis, &structure)
+        .expect("build H0 integrals from g-xTB Molden basis");
+    let expected_overlap = matrix_from_rows(&fixture.overlap, fixture.nao, "g-xTB overlap");
+    assert_matrix_close(
+        &integrals.overlap,
+        &expected_overlap,
+        3.0e-12,
+        "g-xTB binary overlap",
+    );
+
+    let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0 defaults");
+    let assembly = h0
+        .assemble_hamiltonian_with_shell_selfenergy(
+            None,
+            integrals,
+            &structure,
+            &basis,
+            Some(&fixture.shell_selfenergy),
+        )
+        .expect("assemble g-xTB H0 from binary-exported pre-SCF state");
+    let expected_h0 = matrix_from_rows(&fixture.hamiltonian, fixture.nao, "g-xTB H0");
+    for idx in 0..fixture.nao {
+        assert_close(
+            assembly.hamiltonian[[idx, idx]],
+            expected_h0[[idx, idx]],
+            3.0e-12,
+            &format!("g-xTB H0 diagonal {idx}"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires porting g-xTB diatomic-frame overlap/H0 matrix path from the binary/CEH implementation"]
+fn gxtb_water_full_h0_matrix_matches_binary_export_fixture() {
+    let root = fixture_root();
+    let fixture: GxtbH0MatrixFixture = load_json(&root.join("h0_matrix.json"));
+    let molden = fs::read_to_string(root.join("molden_threshold_export/molden.input")).unwrap();
+    let (structure, basis) = parse_molden_atoms_and_gto(&molden);
+    let integrals = build_integral_bundle_for_structure(&basis, &structure)
+        .expect("build H0 integrals from g-xTB Molden basis");
+    let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0 defaults");
+    let assembly = h0
+        .assemble_hamiltonian_with_shell_selfenergy(
+            None,
+            integrals,
+            &structure,
+            &basis,
+            Some(&fixture.shell_selfenergy),
+        )
+        .expect("assemble g-xTB H0 from binary-exported pre-SCF state");
+    let expected_h0 = matrix_from_rows(&fixture.hamiltonian, fixture.nao, "g-xTB H0");
+    assert_matrix_close(
+        &assembly.hamiltonian,
+        &expected_h0,
+        3.0e-12,
+        "g-xTB binary H0",
+    );
+}
+
+fn parse_molden_atoms_and_gto(source: &str) -> (Structure, BasisSet) {
+    let lines = source.lines().collect::<Vec<_>>();
+    let mut elements = Vec::new();
+    let mut positions = Vec::new();
+    let mut atom_cgtos: Vec<Vec<Cgto>> = Vec::new();
+    let mut idx = 0;
+
+    while idx < lines.len() {
+        let line = lines[idx].trim();
+        if line.eq_ignore_ascii_case("[Atoms] AU") {
+            idx += 1;
+            while idx < lines.len() {
+                let line = lines[idx].trim();
+                if line.starts_with('[') {
+                    break;
+                }
+                if !line.is_empty() {
+                    let parts = line.split_whitespace().collect::<Vec<_>>();
+                    assert!(
+                        parts.len() >= 6,
+                        "invalid Molden atom line {}: {line}",
+                        idx + 1
+                    );
+                    elements.push(Element::from_symbol(parts[0]).unwrap());
+                    positions.push(Point3::new(
+                        parse_molden_real(parts[3]),
+                        parse_molden_real(parts[4]),
+                        parse_molden_real(parts[5]),
+                    ));
+                    atom_cgtos.push(Vec::new());
+                }
+                idx += 1;
+            }
+            continue;
+        }
+
+        if line.eq_ignore_ascii_case("[GTO]") {
+            idx += 1;
+            let mut current_atom = None;
+            while idx < lines.len() {
+                let line = lines[idx].trim();
+                if line.starts_with('[') {
+                    break;
+                }
+                if line.is_empty() {
+                    idx += 1;
+                    continue;
+                }
+
+                let parts = line.split_whitespace().collect::<Vec<_>>();
+                if parts.len() == 2 && parts[0].parse::<usize>().is_ok() {
+                    let atom_idx = parts[0].parse::<usize>().unwrap();
+                    assert!(atom_idx > 0, "Molden atom index must be one-based");
+                    current_atom = Some(atom_idx - 1);
+                    idx += 1;
+                    continue;
+                }
+
+                if parts.len() >= 3 && is_molden_shell_label(parts[0]) {
+                    let atom_idx = current_atom.expect("Molden shell before atom header");
+                    let nprim = parts[1].parse::<usize>().unwrap();
+                    let angular = molden_angular(parts[0]);
+                    let mut exponents = Vec::with_capacity(nprim);
+                    let mut coefficients = Vec::with_capacity(nprim);
+                    for _ in 0..nprim {
+                        idx += 1;
+                        let primitive = lines[idx].split_whitespace().collect::<Vec<_>>();
+                        assert!(
+                            primitive.len() >= 2,
+                            "invalid Molden primitive line {}",
+                            idx + 1
+                        );
+                        exponents.push(parse_molden_real(primitive[0]));
+                        coefficients.push(parse_molden_real(primitive[1]));
+                    }
+                    atom_cgtos[atom_idx].push(Cgto {
+                        angular,
+                        nprim,
+                        exponents,
+                        coefficients,
+                        gamma: 0.0,
+                    });
+                    idx += 1;
+                    continue;
+                }
+
+                panic!("unrecognized Molden GTO line {}: {line}", idx + 1);
+            }
+            continue;
+        }
+
+        idx += 1;
+    }
+
+    let structure = Structure::new(elements, positions).unwrap();
+    let basis = BasisSet::from_atom_cgtos(&structure, atom_cgtos).unwrap();
+    (structure, basis)
+}
+
+fn parse_molden_real(value: &str) -> Real {
+    value.replace('D', "E").replace('d', "E").parse().unwrap()
+}
+
+fn is_molden_shell_label(value: &str) -> bool {
+    matches!(value.to_ascii_lowercase().as_str(), "s" | "p" | "d" | "f")
+}
+
+fn molden_angular(value: &str) -> usize {
+    match value.to_ascii_lowercase().as_str() {
+        "s" => 0,
+        "p" => 1,
+        "d" => 2,
+        "f" => 3,
+        other => panic!("unsupported Molden shell label {other}"),
+    }
+}

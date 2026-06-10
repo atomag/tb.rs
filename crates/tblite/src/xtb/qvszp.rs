@@ -1,0 +1,663 @@
+// This file is part of tb.rs.
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
+//! q-vSZP pre-SCF helpers for g-xTB.
+//!
+//! The effective-charge descriptor follows the g-xTB SI Eq. 28. Binary
+//! decompile artifacts are used to verify table wiring and call sites, while
+//! this formula is implemented directly from the paper.
+
+use crate::basis::r#type::{BasisSet, Cgto};
+use crate::error::{Error, Result};
+use mctc::env::Real;
+use mctc::io::Structure;
+use ndarray::Array1;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct QvszpEffectiveChargeParameters {
+    pub k0: Real,
+    pub k1: Real,
+    pub k2: Real,
+    pub k3: Real,
+}
+
+/// Standalone q-vSZP coefficient-scaling parameters from `ref/qvSZP`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct QvszpStandaloneScalingParameters {
+    pub sqrt_cn: Real,
+    pub charge_squared: Real,
+    pub cn_charge: Real,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QvszpPrimitive {
+    pub exponent: Real,
+    pub coefficient: Real,
+    pub charge_coefficient: Real,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QvszpShell {
+    pub angular: usize,
+    pub primitives: Vec<QvszpPrimitive>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QvszpElementBasis {
+    pub atomic_number: usize,
+    pub scaling: QvszpStandaloneScalingParameters,
+    pub shells: Vec<QvszpShell>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QvszpBasisTable {
+    pub elements: Vec<QvszpElementBasis>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QvszpAdaptedPrimitive {
+    pub exponent: Real,
+    pub coefficient: Real,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QvszpAdaptedShell {
+    pub angular: usize,
+    pub primitives: Vec<QvszpAdaptedPrimitive>,
+}
+
+impl QvszpBasisTable {
+    pub fn element(&self, atomic_number: usize) -> Option<&QvszpElementBasis> {
+        self.elements
+            .iter()
+            .find(|element| element.atomic_number == atomic_number)
+    }
+
+    pub fn adapted_element_shells(
+        &self,
+        atomic_number: usize,
+        charge: Real,
+        coordination_number: Real,
+    ) -> Result<Vec<QvszpAdaptedShell>> {
+        if !charge.is_finite() || !coordination_number.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "q-vSZP basis update for atomic number {atomic_number} received non-finite charge or CN"
+            )));
+        }
+        if coordination_number < 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "q-vSZP basis update for atomic number {atomic_number} received negative CN {coordination_number}"
+            )));
+        }
+
+        let element = self.element(atomic_number).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "q-vSZP basis table does not contain atomic number {atomic_number}"
+            ))
+        })?;
+        let scaling = qvszp_standalone_scaling_factor(charge, coordination_number, element.scaling);
+
+        Ok(element
+            .shells
+            .iter()
+            .map(|shell| QvszpAdaptedShell {
+                angular: shell.angular,
+                primitives: shell
+                    .primitives
+                    .iter()
+                    .map(|primitive| QvszpAdaptedPrimitive {
+                        exponent: primitive.exponent,
+                        coefficient: primitive.coefficient + scaling * primitive.charge_coefficient,
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+
+    pub fn gxtb_element_shells(
+        &self,
+        atomic_number: usize,
+        effective_charge: Real,
+    ) -> Result<Vec<QvszpAdaptedShell>> {
+        if !effective_charge.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB q-vSZP basis update for atomic number {atomic_number} received a non-finite effective charge"
+            )));
+        }
+        let element = self.element(atomic_number).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "q-vSZP basis table does not contain atomic number {atomic_number}"
+            ))
+        })?;
+
+        Ok(element
+            .shells
+            .iter()
+            .map(|shell| QvszpAdaptedShell {
+                angular: shell.angular,
+                primitives: shell
+                    .primitives
+                    .iter()
+                    .map(|primitive| QvszpAdaptedPrimitive {
+                        exponent: primitive.exponent,
+                        coefficient: primitive.coefficient
+                            + effective_charge * primitive.charge_coefficient,
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+
+    pub fn gxtb_normalized_element_shells(
+        &self,
+        atomic_number: usize,
+        effective_charge: Real,
+    ) -> Result<Vec<QvszpAdaptedShell>> {
+        let mut shells = self.gxtb_element_shells(atomic_number, effective_charge)?;
+        for shell in shells.iter_mut() {
+            let exponents = shell
+                .primitives
+                .iter()
+                .map(|primitive| primitive.exponent)
+                .collect::<Vec<_>>();
+            let coefficients = shell
+                .primitives
+                .iter()
+                .map(|primitive| primitive.coefficient)
+                .collect::<Vec<_>>();
+            let normalization =
+                qvszp_shell_normalization_factor(shell.angular, &exponents, &coefficients)?;
+            for primitive in shell.primitives.iter_mut() {
+                primitive.coefficient *= normalization;
+            }
+        }
+        Ok(shells)
+    }
+
+    pub fn gxtb_basis_set(
+        &self,
+        structure: &Structure,
+        effective_charges: &[Real],
+    ) -> Result<BasisSet> {
+        if structure.natoms != effective_charges.len() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB q-vSZP basis needs {} effective charges, got {}",
+                structure.natoms,
+                effective_charges.len()
+            )));
+        }
+
+        let mut atom_cgtos = Vec::with_capacity(structure.natoms);
+        for iat in 0..structure.natoms {
+            let atomic_number = structure.elements[iat].atomic_number() as usize;
+            let shells =
+                self.gxtb_normalized_element_shells(atomic_number, effective_charges[iat])?;
+            atom_cgtos.push(
+                shells
+                    .into_iter()
+                    .map(|shell| Cgto {
+                        angular: shell.angular,
+                        nprim: shell.primitives.len(),
+                        exponents: shell
+                            .primitives
+                            .iter()
+                            .map(|primitive| primitive.exponent)
+                            .collect(),
+                        coefficients: shell
+                            .primitives
+                            .iter()
+                            .map(|primitive| primitive.coefficient)
+                            .collect(),
+                        gamma: 0.0,
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+
+        Ok(BasisSet::from_atom_cgtos(structure, atom_cgtos)?)
+    }
+
+    pub fn gxtb_basis_set_from_state(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        coordination_numbers: &[Real],
+        eeqbc_charges: &[Real],
+        effective_charge_parameters: &[QvszpEffectiveChargeParameters],
+    ) -> Result<BasisSet> {
+        let atomic_numbers = structure
+            .elements
+            .iter()
+            .map(|element| element.atomic_number() as usize)
+            .collect::<Vec<_>>();
+        let effective_charges = qvszp_effective_charges(
+            &atomic_numbers,
+            charges,
+            coordination_numbers,
+            eeqbc_charges,
+            effective_charge_parameters,
+        )?;
+        self.gxtb_basis_set(
+            structure,
+            effective_charges.as_slice().ok_or_else(|| {
+                Error::InvalidInput("g-xTB q-vSZP effective charges are not contiguous".to_string())
+            })?,
+        )
+    }
+}
+
+/// q-vSZP effective-charge descriptor from g-xTB SI Eq. 28.
+pub fn qvszp_effective_charge(
+    charge: Real,
+    coordination_number: Real,
+    eeqbc_charge: Real,
+    parameters: QvszpEffectiveChargeParameters,
+) -> Real {
+    parameters.k0 * (charge + parameters.k1 * charge * charge)
+        + parameters.k2 * coordination_number.sqrt()
+        + parameters.k3 * eeqbc_charge
+}
+
+/// Standalone q-vSZP scaling factor from `ref/qvSZP/src/write_output.f90`.
+pub fn qvszp_standalone_scaling_factor(
+    charge: Real,
+    coordination_number: Real,
+    parameters: QvszpStandaloneScalingParameters,
+) -> Real {
+    charge - parameters.charge_squared * charge * charge
+        + parameters.sqrt_cn * coordination_number.sqrt()
+        + parameters.cn_charge * coordination_number * charge
+}
+
+/// Apply standalone q-vSZP coefficient scaling to one primitive coefficient.
+pub fn qvszp_standalone_contraction_coefficient(
+    base_coefficient: Real,
+    charge_coefficient: Real,
+    charge: Real,
+    coordination_number: Real,
+    parameters: QvszpStandaloneScalingParameters,
+) -> Real {
+    base_coefficient
+        + qvszp_standalone_scaling_factor(charge, coordination_number, parameters)
+            * charge_coefficient
+}
+
+/// g-xTB q-vSZP normalized contraction coefficient recovered from `get_coeffs`.
+pub fn qvszp_gxtb_contraction_coefficient(
+    base_coefficient: Real,
+    charge_coefficient: Real,
+    effective_charge: Real,
+    normalization: Real,
+) -> Real {
+    normalization * (base_coefficient + effective_charge * charge_coefficient)
+}
+
+/// Compute a full g-xTB q-vSZP contraction-coefficient vector.
+pub fn qvszp_gxtb_contraction_coefficients(
+    base_coefficients: &[Real],
+    charge_coefficients: &[Real],
+    effective_charge: Real,
+    normalization: Real,
+) -> Result<Array1<Real>> {
+    if base_coefficients.len() != charge_coefficients.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB q-vSZP coefficient update needs matching coefficient arrays: base={}, qcoeff={}",
+            base_coefficients.len(),
+            charge_coefficients.len()
+        )));
+    }
+    if !effective_charge.is_finite() || !normalization.is_finite() {
+        return Err(Error::InvalidInput(
+            "g-xTB q-vSZP coefficient update received a non-finite effective charge or normalization"
+                .to_string(),
+        ));
+    }
+
+    let mut coefficients = Array1::zeros(base_coefficients.len());
+    for (idx, (&base, &qcoeff)) in base_coefficients
+        .iter()
+        .zip(charge_coefficients.iter())
+        .enumerate()
+    {
+        if !base.is_finite() || !qcoeff.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB q-vSZP coefficient update input {idx} contains a non-finite value"
+            )));
+        }
+        coefficients[idx] =
+            qvszp_gxtb_contraction_coefficient(base, qcoeff, effective_charge, normalization);
+    }
+    Ok(coefficients)
+}
+
+pub fn qvszp_shell_normalization_factor(
+    angular: usize,
+    exponents: &[Real],
+    coefficients: &[Real],
+) -> Result<Real> {
+    if exponents.len() != coefficients.len() || exponents.is_empty() {
+        return Err(Error::InvalidInput(format!(
+            "q-vSZP shell normalization needs matching non-empty exponent/coefficient arrays: alpha={}, coeff={}",
+            exponents.len(),
+            coefficients.len()
+        )));
+    }
+
+    let l = angular as Real;
+    let mut norm = 0.0;
+    for i in 0..exponents.len() {
+        let ai = exponents[i];
+        let ci = coefficients[i];
+        if ai <= 0.0 || !ai.is_finite() || !ci.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "q-vSZP shell normalization input {i} contains invalid exponent/coefficient"
+            )));
+        }
+        for j in 0..exponents.len() {
+            let aj = exponents[j];
+            let cj = coefficients[j];
+            if aj <= 0.0 || !aj.is_finite() || !cj.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "q-vSZP shell normalization input {j} contains invalid exponent/coefficient"
+                )));
+            }
+            let overlap = (2.0 * (ai * aj).sqrt() / (ai + aj)).powf(l + 1.5);
+            norm += ci * cj * overlap;
+        }
+    }
+
+    if norm <= 0.0 || !norm.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "q-vSZP shell normalization produced invalid self-overlap {norm}"
+        )));
+    }
+    Ok(1.0 / norm.sqrt())
+}
+
+pub fn parse_qvszp_basis_table(source: &str) -> Result<QvszpBasisTable> {
+    let lines = source
+        .lines()
+        .enumerate()
+        .map(|(idx, line)| (idx + 1, line.trim()))
+        .collect::<Vec<_>>();
+    let mut elements = Vec::new();
+    let mut index = 0;
+
+    while index < lines.len() {
+        let (line_no, line) = lines[index];
+        index += 1;
+        if line.is_empty() || line.contains('*') {
+            continue;
+        }
+
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        if fields.len() < 4 {
+            return Err(Error::InvalidInput(format!(
+                "q-vSZP basis line {line_no}: expected atomic number and three scaling parameters"
+            )));
+        }
+        let atomic_number = parse_usize_token(fields[0], line_no, "atomic number")?;
+        if atomic_number == 0 {
+            return Err(Error::InvalidInput(format!(
+                "q-vSZP basis line {line_no}: atomic number must be positive"
+            )));
+        }
+        let scaling = QvszpStandaloneScalingParameters {
+            sqrt_cn: parse_real_token(fields[1], line_no, "sqrt(CN) scaling parameter")?,
+            charge_squared: parse_real_token(fields[2], line_no, "q^2 scaling parameter")?,
+            cn_charge: parse_real_token(fields[3], line_no, "CN*q scaling parameter")?,
+        };
+        validate_standalone_scaling_parameters(atomic_number, scaling)?;
+
+        let mut shells = Vec::new();
+        while index < lines.len() {
+            let (shell_line_no, shell_line) = lines[index];
+            index += 1;
+            if shell_line.is_empty() {
+                continue;
+            }
+            if shell_line.contains('*') {
+                break;
+            }
+
+            let shell_fields = shell_line.split_whitespace().collect::<Vec<_>>();
+            if shell_fields.len() != 2 {
+                return Err(Error::InvalidInput(format!(
+                    "q-vSZP basis line {shell_line_no}: expected primitive count and angular label"
+                )));
+            }
+            let nprim = parse_usize_token(shell_fields[0], shell_line_no, "primitive count")?;
+            let angular = parse_angular_label(shell_fields[1], shell_line_no)?;
+            if nprim == 0 {
+                return Err(Error::InvalidInput(format!(
+                    "q-vSZP basis line {shell_line_no}: primitive count must be positive"
+                )));
+            }
+
+            let mut primitives = Vec::with_capacity(nprim);
+            for iprim in 0..nprim {
+                if index >= lines.len() {
+                    return Err(Error::InvalidInput(format!(
+                        "q-vSZP basis line {shell_line_no}: shell ended early while reading primitive {iprim}"
+                    )));
+                }
+                let (primitive_line_no, primitive_line) = lines[index];
+                index += 1;
+                if primitive_line.contains('*') {
+                    return Err(Error::InvalidInput(format!(
+                        "q-vSZP basis line {primitive_line_no}: shell ended before all primitives were read"
+                    )));
+                }
+                let primitive_fields = primitive_line.split_whitespace().collect::<Vec<_>>();
+                if primitive_fields.len() != 2 && primitive_fields.len() != 3 {
+                    return Err(Error::InvalidInput(format!(
+                        "q-vSZP basis line {primitive_line_no}: expected exponent, coefficient, and optional charge coefficient"
+                    )));
+                }
+                primitives.push(QvszpPrimitive {
+                    exponent: parse_real_token(primitive_fields[0], primitive_line_no, "exponent")?,
+                    coefficient: parse_real_token(
+                        primitive_fields[1],
+                        primitive_line_no,
+                        "coefficient",
+                    )?,
+                    charge_coefficient: primitive_fields
+                        .get(2)
+                        .map(|value| {
+                            parse_real_token(value, primitive_line_no, "charge coefficient")
+                        })
+                        .transpose()?
+                        .unwrap_or(0.0),
+                });
+            }
+            validate_qvszp_shell(atomic_number, shell_line_no, angular, &primitives)?;
+            shells.push(QvszpShell {
+                angular,
+                primitives,
+            });
+        }
+
+        if shells.is_empty() {
+            return Err(Error::InvalidInput(format!(
+                "q-vSZP basis for atomic number {atomic_number} has no shells"
+            )));
+        }
+        elements.push(QvszpElementBasis {
+            atomic_number,
+            scaling,
+            shells,
+        });
+    }
+
+    if elements.is_empty() {
+        return Err(Error::InvalidInput(
+            "q-vSZP basis table did not contain any elements".to_string(),
+        ));
+    }
+    Ok(QvszpBasisTable { elements })
+}
+
+/// Compute atom-wise q-vSZP effective charges with parameters indexed by `Z - 1`.
+pub fn qvszp_effective_charges(
+    atomic_numbers: &[usize],
+    charges: &[Real],
+    coordination_numbers: &[Real],
+    eeqbc_charges: &[Real],
+    parameters_by_atomic_number: &[QvszpEffectiveChargeParameters],
+) -> Result<Array1<Real>> {
+    validate_qvszp_inputs(
+        atomic_numbers,
+        charges,
+        coordination_numbers,
+        eeqbc_charges,
+        parameters_by_atomic_number,
+    )?;
+
+    let mut qeff = Array1::zeros(atomic_numbers.len());
+    for iat in 0..atomic_numbers.len() {
+        qeff[iat] = qvszp_effective_charge(
+            charges[iat],
+            coordination_numbers[iat],
+            eeqbc_charges[iat],
+            parameters_by_atomic_number[atomic_numbers[iat] - 1],
+        );
+    }
+    Ok(qeff)
+}
+
+fn validate_qvszp_inputs(
+    atomic_numbers: &[usize],
+    charges: &[Real],
+    coordination_numbers: &[Real],
+    eeqbc_charges: &[Real],
+    parameters_by_atomic_number: &[QvszpEffectiveChargeParameters],
+) -> Result<()> {
+    let natoms = atomic_numbers.len();
+    if charges.len() != natoms
+        || coordination_numbers.len() != natoms
+        || eeqbc_charges.len() != natoms
+    {
+        return Err(Error::InvalidInput(format!(
+            "q-vSZP effective charge needs matching atom-sized arrays: Z={}, q={}, CN={}, EEQBC={}",
+            atomic_numbers.len(),
+            charges.len(),
+            coordination_numbers.len(),
+            eeqbc_charges.len()
+        )));
+    }
+
+    for (iat, &atomic_number) in atomic_numbers.iter().enumerate() {
+        if atomic_number == 0 || atomic_number > parameters_by_atomic_number.len() {
+            return Err(Error::InvalidInput(format!(
+                "q-vSZP parameters do not cover atom {iat} with atomic number {atomic_number}"
+            )));
+        }
+    }
+
+    for (iat, ((&charge, &coordination_number), &eeqbc_charge)) in charges
+        .iter()
+        .zip(coordination_numbers.iter())
+        .zip(eeqbc_charges.iter())
+        .enumerate()
+    {
+        if !charge.is_finite() || !coordination_number.is_finite() || !eeqbc_charge.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "q-vSZP effective charge input for atom {iat} contains a non-finite value"
+            )));
+        }
+        if coordination_number < 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "q-vSZP coordination number for atom {iat} is negative: {coordination_number}"
+            )));
+        }
+    }
+
+    for (idx, parameters) in parameters_by_atomic_number.iter().enumerate() {
+        if !parameters.k0.is_finite()
+            || !parameters.k1.is_finite()
+            || !parameters.k2.is_finite()
+            || !parameters.k3.is_finite()
+        {
+            let atomic_number = idx + 1;
+            return Err(Error::InvalidInput(format!(
+                "q-vSZP parameters for atomic number {atomic_number} contain a non-finite value"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+fn parse_usize_token(token: &str, line_no: usize, label: &str) -> Result<usize> {
+    token.parse::<usize>().map_err(|_| {
+        Error::InvalidInput(format!(
+            "q-vSZP basis line {line_no}: invalid {label} {token:?}"
+        ))
+    })
+}
+
+fn parse_real_token(token: &str, line_no: usize, label: &str) -> Result<Real> {
+    let value = token.parse::<Real>().map_err(|_| {
+        Error::InvalidInput(format!(
+            "q-vSZP basis line {line_no}: invalid {label} {token:?}"
+        ))
+    })?;
+    if !value.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "q-vSZP basis line {line_no}: non-finite {label}"
+        )));
+    }
+    Ok(value)
+}
+
+fn parse_angular_label(token: &str, line_no: usize) -> Result<usize> {
+    match token {
+        "s" | "S" => Ok(0),
+        "p" | "P" => Ok(1),
+        "d" | "D" => Ok(2),
+        "f" | "F" => Ok(3),
+        "g" | "G" => Ok(4),
+        "h" | "H" => Ok(5),
+        "i" | "I" => Ok(6),
+        _ => Err(Error::InvalidInput(format!(
+            "q-vSZP basis line {line_no}: unsupported angular label {token:?}"
+        ))),
+    }
+}
+
+fn validate_standalone_scaling_parameters(
+    atomic_number: usize,
+    parameters: QvszpStandaloneScalingParameters,
+) -> Result<()> {
+    if !parameters.sqrt_cn.is_finite()
+        || !parameters.charge_squared.is_finite()
+        || !parameters.cn_charge.is_finite()
+    {
+        return Err(Error::InvalidInput(format!(
+            "q-vSZP basis scaling parameters for atomic number {atomic_number} contain a non-finite value"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_qvszp_shell(
+    atomic_number: usize,
+    line_no: usize,
+    angular: usize,
+    primitives: &[QvszpPrimitive],
+) -> Result<()> {
+    for (iprim, primitive) in primitives.iter().enumerate() {
+        if primitive.exponent <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "q-vSZP basis line {line_no}: atomic number {atomic_number}, l={angular}, primitive {iprim} has non-positive exponent {}",
+                primitive.exponent
+            )));
+        }
+        if !primitive.coefficient.is_finite() || !primitive.charge_coefficient.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "q-vSZP basis line {line_no}: atomic number {atomic_number}, l={angular}, primitive {iprim} has non-finite coefficients"
+            )));
+        }
+    }
+    Ok(())
+}

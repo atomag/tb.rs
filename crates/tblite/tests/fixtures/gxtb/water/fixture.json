@@ -1,0 +1,205 @@
+{
+  "binary": {
+    "path": "ref/xtb-gxtb/gxtb_arm64_parity_test/bin/xtb",
+    "version": "6.7.1 (30c6303)"
+  },
+  "input": {
+    "charge": 0,
+    "coordinate_unit": "angstrom",
+    "sha256": "7b36e801f2dec793f586d3a0453bcd002820ecdde7b98906ed9ecb570e082690",
+    "unpaired": 0,
+    "xyz_file": "water.xyz"
+  },
+  "method": "gxtb",
+  "name": "water",
+  "notes": [
+    "`--json` is accepted by this g-xTB binary but did not emit xtbout.json for the water singlepoint.",
+    "Bare `--molden` crashes with SIGSEGV; `--molden 0.0` emits molden.input and terminates normally."
+  ],
+  "runs": [
+    {
+      "arguments": [
+        "--gxtb",
+        "--sp",
+        "--json",
+        "--pop",
+        "--wbo",
+        "../water.xyz"
+      ],
+      "artifacts": [
+        {
+          "bytes": 45,
+          "path": "reference/charges",
+          "sha256": "0cfd4fe0fd51ab5d6cecba416ea05ce88960fc91fd43e3ab4bebd4187570310b"
+        },
+        {
+          "bytes": 108,
+          "path": "reference/stderr.txt",
+          "sha256": "bf5c9cdf23d8dc7f60f20a1cdf60b45c7cc958ef85a6fe89265db432612f6da9"
+        },
+        {
+          "bytes": 11225,
+          "path": "reference/stdout.txt",
+          "sha256": "4c922af07305712ca9f1c906213a82fd993291b825d37ed53472f60be58f62a4"
+        },
+        {
+          "bytes": 102,
+          "path": "reference/wbo",
+          "sha256": "f2bc5e3fa543db57c066b39544448043db1f76446b51cc09086d1fac3932d213"
+        },
+        {
+          "bytes": 624,
+          "path": "reference/xtbrestart",
+          "sha256": "a8130e9c6348638b0d79f72b5dd1f0c0221258570ac8fe2b8b7331a6f9610eb5"
+        },
+        {
+          "bytes": 347,
+          "path": "reference/xtbtopo.mol",
+          "sha256": "a5043059a872490f23ce6725a82005cfb23b732bc95af0bf4c880c51925761ec"
+        }
+      ],
+      "expected_failure": false,
+      "name": "reference",
+      "parsed": {
+        "core_increment_energy_hartree": -69.4274172207,
+        "dispersion_energy_hartree": 9.6653576483532e-08,
+        "electronic_energy_hartree": -7.0050850223875,
+        "gradient_norm_hartree_per_bohr": 0.097592284534,
+        "homo_lumo_gap_ev": 21.514379760728,
+        "mulliken_charges": [
+          -0.65530845,
+          0.32765423,
+          0.32765423
+        ],
+        "scf_cycles": 9,
+        "total_energy_hartree": -76.432502146434,
+        "wbo": [
+          {
+            "atom_i": 1,
+            "atom_j": 2,
+            "value": 0.8846986507574819
+          },
+          {
+            "atom_i": 1,
+            "atom_j": 3,
+            "value": 0.8846986507574832
+          }
+        ]
+      },
+      "return_code": 0,
+      "signal": null
+    },
+    {
+      "arguments": [
+        "--gxtb",
+        "--sp",
+        "--molden",
+        "0.0",
+        "../water.xyz"
+      ],
+      "artifacts": [
+        {
+          "bytes": 45,
+          "path": "molden_threshold_export/charges",
+          "sha256": "0cfd4fe0fd51ab5d6cecba416ea05ce88960fc91fd43e3ab4bebd4187570310b"
+        },
+        {
+          "bytes": 2738,
+          "path": "molden_threshold_export/molden.input",
+          "sha256": "3c76f7ab60e862776a7f673aa3efc820fca6316a3253d822532ac7c1a5e15db1"
+        },
+        {
+          "bytes": 108,
+          "path": "molden_threshold_export/stderr.txt",
+          "sha256": "bf5c9cdf23d8dc7f60f20a1cdf60b45c7cc958ef85a6fe89265db432612f6da9"
+        },
+        {
+          "bytes": 11363,
+          "path": "molden_threshold_export/stdout.txt",
+          "sha256": "aaf9959c4e3d31201c51686e074e63f48c8bb977fbd0be2555ca8df385517b7a"
+        },
+        {
+          "bytes": 102,
+          "path": "molden_threshold_export/wbo",
+          "sha256": "f2bc5e3fa543db57c066b39544448043db1f76446b51cc09086d1fac3932d213"
+        },
+        {
+          "bytes": 624,
+          "path": "molden_threshold_export/xtbrestart",
+          "sha256": "a8130e9c6348638b0d79f72b5dd1f0c0221258570ac8fe2b8b7331a6f9610eb5"
+        },
+        {
+          "bytes": 347,
+          "path": "molden_threshold_export/xtbtopo.mol",
+          "sha256": "a5043059a872490f23ce6725a82005cfb23b732bc95af0bf4c880c51925761ec"
+        }
+      ],
+      "expected_failure": false,
+      "name": "molden_threshold_export",
+      "parsed": {
+        "core_increment_energy_hartree": -69.4274172207,
+        "dispersion_energy_hartree": 9.6653576483532e-08,
+        "electronic_energy_hartree": -7.0050850223875,
+        "gradient_norm_hartree_per_bohr": 0.097592284534,
+        "homo_lumo_gap_ev": 21.514379760728,
+        "mulliken_charges": [
+          -0.65530845,
+          0.32765423,
+          0.32765423
+        ],
+        "scf_cycles": 9,
+        "total_energy_hartree": -76.432502146434,
+        "wbo": [
+          {
+            "atom_i": 1,
+            "atom_j": 2,
+            "value": 0.8846986507574819
+          },
+          {
+            "atom_i": 1,
+            "atom_j": 3,
+            "value": 0.8846986507574832
+          }
+        ]
+      },
+      "return_code": 0,
+      "signal": null
+    },
+    {
+      "arguments": [
+        "--gxtb",
+        "--sp",
+        "--molden",
+        "../water.xyz"
+      ],
+      "artifacts": [
+        {
+          "bytes": 188,
+          "path": "molden_default_export/stderr.txt",
+          "sha256": "335e96f2fee89a3ccb462b197b481d3f40fcb105d484b587992052d7e577a9df"
+        },
+        {
+          "bytes": 0,
+          "path": "molden_default_export/stdout.txt",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "expected_failure": true,
+      "name": "molden_default_export",
+      "parsed": {
+        "core_increment_energy_hartree": null,
+        "dispersion_energy_hartree": null,
+        "electronic_energy_hartree": null,
+        "gradient_norm_hartree_per_bohr": null,
+        "homo_lumo_gap_ev": null,
+        "mulliken_charges": [],
+        "scf_cycles": null,
+        "total_energy_hartree": null,
+        "wbo": []
+      },
+      "return_code": -11,
+      "signal": "SIGSEGV"
+    }
+  ],
+  "schema_version": 1
+}

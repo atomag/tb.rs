@@ -63,6 +63,7 @@ pub mod fit;
 pub mod io;
 pub mod lapack;
 pub mod mesh;
+pub mod multicharge;
 pub mod optimize;
 pub mod output;
 pub mod pairwise;

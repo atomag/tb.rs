@@ -1,0 +1,2248 @@
+
+--- Page 1 ---
+Supporting Information for “An atom-in-molecule adaptive polarized valence single-ζ
+atomic orbital basis for efficient electronic structure calculations”
+
+Marcel M¨uller, Andreas Hansen, and Stefan Grimme*a)
+Mulliken Center for Theoretical Chemistry, Clausius Institute of Physical
+and Theoretical Chemistry, Rheinische Friedrich-Wilhelms Universit¨
+    at Bonn,
+Beringstraße 4, 53115 Bonn, Germany
+
+(Dated: 17 October 2023)
+
+
+
+
+
+
+
+
+
+
+a)Electronic mail: grimme@thch.uni-bonn.de
+
+    1
+
+
+--- Page 2 ---
+CONTENTS
+
+I. Statistical measures and evaluations                               3
+A. Extended statistical measures                                      3
+B. Atomic charges and dipole moments with the Charge Extended H¨uckel
+model (CEH) model                                                     4
+C. Extended data on GMTKN55 benchmark performances                    5
+D. Molecular structure benchmark sets                                 6
+
+II. Implementation Details                                            8
+A. Empirical parameters for the CEH method                            8
+B. q-vSZP basis set                                                   8
+C. Effective core potential belonging to the qvSZP basis set         16
+D. Details for reference calculations                                24
+E. Special D4 parameterizations for small basis sets                 26
+F. Computational effort                                              26
+G. Accuracy of numerical q-vSZP derivatives                          27
+
+III. Further investigations                                          29
+A. Electron density of the carbon atom and anion                     29
+B. Dipole moment calculations with the q-vSZP basis set              30
+
+References                                                           33
+
+
+
+
+
+
+
+
+
+
+2
+
+
+--- Page 3 ---
+ I. STATISTICAL MEASURES AND EVALUATIONS
+
+ A. Extended statistical measures
+
+    • Average:  x =  n1 Pxi
+                      i
+    • Mean deviation (MD): MD = 1n P(xi − ri)
+                         i
+    • Mean absolute deviation (MAD): MAD = 1       n P |xi − ri|
+     i
+• Rootmean square deviation (RMSD) : RMSD = r 1 Pnx2i
+     n i=1
+    • Bessel             1                           Pn
+                corrected variance (Var): Var = n−1  i=1(xi − x)2
+    • Bessel    corrected standard deviation (StdDev): StdDev = r 1
+                                                                    n−1 Pi (xi − ri − MD)2
+    • Maximum   deviation (Max): Max = max{xi − ri}
+
+    • Minimum   deviation (Min): Min = min{xi − ri}
+
+    • Maximum   absolute deviation (Amax): Amax = max{|xi − ri|}
+
+    • Second    version of weighted total mean absolute deviation (WTMAD-2):
+
+                              Xn                        Pn    |∆E|
+                                      1                      i n
+                       WTMAD-2 =     Pn        ·     Ni ·           · MADi
+                         i Ni  i                         |∆E|    i
+    with n being the number of subsets taken into account, Ni the number of reaction
+    energies in the subset i and |∆E|i       the mean reaction energy in the subset i. The
+    content of the bracket above the fraction bar thus corresponds to the average reaction
+    energy of the entire benchmark set.
+
+
+
+
+
+
+
+
+
+
+                     3
+
+
+--- Page 4 ---
+    B. Atomic charges and dipole moments with the CEH model
+
+
+   The accuracy of the atomic charges and electric dipole moments obtained with the pre-
+sented CEH model is evaluated on the entire training set comprising of about 92,000 and
+12,000 data points, respectively. The DFT reference calculations were conducted at the
+ωB97X-D4/def-TZVP level of theory. Atomic charges were obtained from a Hirshfeld pop-
+ulation analysis.
+
+
+
+    TABLE I. Mean absolute deviations (MADs) in atomic units for atomic charges q and electric
+    dipole moments µ with respect to ωB97X-D4/def2-TZVP DFT reference data, split between groups
+    1, 2, 13-18 of the periodic table, and all transition metals and lanthanides combined. As the
+    complete data for the respective (molecular) training sets are shown, the elements H, B, C, N, O,
+    and F are included in the data points for all groups.
+    prop.   gr. 1   gr. 2  gr. 3-12 + lanth.  gr. 13     gr. 14   gr. 15   gr. 16   gr. 17   gr. 18
+    q       0.039   0.036        0.045         0.031     0.029    0.033    0.043    0.040    0.048
+    µ       0.244   0.245        0.396         0.169     0.205    0.230    0.244    0.216    0.259
+
+
+
+
+   Mean absolute deviations (MADs) of CEH atomic charges and dipole moments with
+respect to the reference values are given in Tab. I. The atomic charges generally exhibit
+deviations of 0.03 to 0.05 a.u, which is only slightly worse than more sophisticated approaches
+like GFN2-xTB1 or PTB2 as shown in Ref. 2. For dipole moments, deviations are intrinsically
+slightly higher. Nevertheless, the errors are consistently between about 0.15 and 0.40 a.u.,
+with only a minor variance between the different groups of the periodic table. As expected,
+the most significant errors pop up for transition metals and lanthanides, while the CEH
+method best describes the dipole moment for groups 13 and 14. This observation also holds
+for atomic charges, for which the most accurate results were provided for groups 13 and 14
+as well.
+
+   Additionally, the complete training set data for atomic charges and dipole moments
+are illustrated in Fig. 1 as correlation plots. Both plots clearly show a good to excellent
+correlation between the CEH and the reference data. Also, the linear regression of the data
+points shows almost no systematic over- or underestimation. However, due to the sheer
+amount of data points, interpretation of single, more significant deviations is not possible.
+
+        4
+
+
+--- Page 5 ---
+FIG. 1. Correlation plot for all atomic charges (left) and dipole moments (right) of the total
+CEH training set. The CEH model calculated vs. the DFT reference values are shown in a.u. All
+92,773 data points (charges) entered the atomic charge visualization. For the dipole moments, 95
+out of the original 12,751 data points were removed as these dipole moments were too large for
+visualization on a reasonable scale. The dashed lines indicate a linear fit of the data points.
+
+C. Extended data on GMTKN55 benchmark performances
+
+   Error measures for the GMTKN55 benchmark set for all basis sets, including the un-
+polarized (original) versions of the minimal basiss (MBs), are shown in Tab. II. A detailed
+derivation of the WTMAD-2 error measure is given in the previous Sec. I A.
+
+
+TABLE II. WTMAD-2 values for the subclasses of the GMTKN55 benchmark set and the overall
+WTMAD-2 in kcal mol−1 are given for all discussed basis sets, including the ones without polar-
+ization functions. “q-vSZ” indicates a basis set that is equal to the full q-vSZP basis set but after
+deleting all polarization functions. The asterisk at “def2-QZVP” should indicate that for the sets
+WATER27, G21EA, AHB21, and IL16, additional diffuse functions were added, according to the
+procedure in the original GMTKN55 publication (see Ref. 3 for details).
+        basic prop. reactions barriers inter. NCIs intra. NCIs WTMAD-2
+    STO-6G+P   46.5  40.0  42.1  30.9  65.2  46.2
+    STO-6G     48.6  44.0  47.9  31.3  56.4  46.6
+    MINIS+P    27.1  24.8  29.5  23.1  44.3  29.9
+    MINIS      41.0  35.1  48.4  25.0  51.4  40.6
+    q-vSZP     10.8  17.0  12.2   7.6  16.0  12.6
+    q-vSZ      31.9  32.1  36.8  29.7  46.8  35.3
+    def2-SVP    8.3  12.8   8.7  17.2  20.4  13.0
+    vDZP        4.9   7.4   5.3   4.5   5.9   5.5
+    def2-QZVP∗  3.3   6.2   3.8   1.8   3.7   3.7
+
+
+    Raw data for all reaction energies can be found in the additional text files in the ZIP
+
+                           5
+
+
+--- Page 6 ---
+    FIG. 2. Bond length deviations from reference values in the LMGB354 geometry benchmark set.
+    The utilized statistical boxplot definition is equivalent to Fig. 4 in the main text. All results refer
+    to ωB97X-D4 in combination with the respective basis set. Raw data required for the reproduction
+    of the figure can be found in the SI file lmgb35.ods.
+
+    archive “gmtkn55 data.zip”.
+
+
+D. Molecular structure benchmark sets
+
+   Distinct boxplots for the LMGB35 and CCse21 benchmark sets are shown in Fig. 2 and
+3. The data points in the figures are equivalent to the data points in Fig. 4 in the main text
+but are separated into two different figures, one for each benchmark set.
+
+
+
+
+
+
+
+
+
+
+    6
+
+
+--- Page 7 ---
+FIG. 3. Bond length deviations from reference values in the CCse215 geometry benchmark set.
+The utilized statistical boxplot definition is equivalent to Fig. 4 in the main text. All results refer
+to ωB97X-D4 in combination with the respective basis set. Raw data required for the reproduction
+of the figures can be found in the SI file ccse21.ods.
+
+
+
+
+
+
+
+
+
+
+    7
+
+
+--- Page 8 ---
+    II. IMPLEMENTATION DETAILS
+
+    A. Empirical parameters for the CEH method
+
+                The empirical parameters utilized in the CEH method are tabulated explicitly in an
+    external text file (parameter CEH.txt) provided in the additional data of the SI. The
+    legend for the tabulated data in parameter CEH.txt is given in Tab. III. The parameters
+    for the lanthanides praseodymium (Z: 59) to ytterbium (70) (not given in the parameter
+    file) are determined on the fly via linear interpolation from the data for cerium (58) and
+    lutetium (71). The global parameter kCN for the steepness of the error function amounts to
+                                     erf
+    −3.09.
+
+    TABLE III. Legend for the parameter CEH.dat file, in which the numerical values for all param-
+    eters for all elements with Z=1-86 are provided.
+ param.    1                         2                   3    4         5
+    1        ZA
+    2        Hl       A     HlA                     HlA     RCN,A    kCNχ,A
+    4      k CN,Al        k CN,Al        k          CN,Al
+    3        k        L     k        L              k    L
+                      A              A                   A
+    4    ζ            l    ζ         l    ζ              l
+    5        ZB
+    6        Hl       B     HlB                     HlB     RCN,B    kCNχ,B
+    7        ...            ...                     ...      ...       ...
+
+
+
+
+B. q-vSZP basis set
+
+   The full q-vSZP basis set is listed in the following. The TURBOMOLE notation is used as
+a template. However, it has to be noted that the basis set cannot be applied directly in
+QM packages, since the effective contraction coefficients have to be determined individually
+from the linear factors for the contraction coefficient c1,λ,A (third column) and the element-
+specific empirical prefactors k2,A, k1,A, and k3,A (given after the atom number). The first
+two columns in the basis set contain, as usual, the exponent ζλ,A and the (base) contraction
+coefficient c0,λ,A of the primitive Gaussian functions λ of atom A.
+
+
+    *                                296.062976609000                              0.001094938603     0.000380828859
+        1  0.461792088200  0.160608733000  -0.355421800400    47 .978093558000     0.007232673808     0.002083362523
+        8 s                                                   11 .938852410600     0.033900496668     0.011621337478
+
+                                         8
+
+
+--- Page 9 ---
+      3.458916403100            0.139134792278             0.036384715016               0.095436788400     0.570152080949         -0.312080074527
+      1.126993134100            0.383006536036             0.163049957417                     3 d
+      0.467753590700            0.546768440772             0.000219640049               2.719406803000     0.092714297910          0.001612742000
+      0.209889335600            0.570047999661             0.000142133104               0.718581538000     0.434577927946          0.013824232101
+      0.074195636100            0.456983915533        -1    .103809511107               0.171745376400     0.895849364294         -0.357518527937
+            3 p                                                                   *
+      1.921229682200            0.225534169439             0.027289501103         *
+      0.614558468300            0.529137040880             0.011286873704         7      0.199861930000      0.255144725700         -0.020660536100
+      0.227306166800            0.818014871737        -0    .935972732906                     6 s
+*                                                                                       2.698695445800     -0   .630237097246      0.000363202800
+*                                                                                       2.250403115300     0.595083342343          0.000387506100
+2          0.805755137600       -0   .036383708300             0.062161716200           0.617117799100     0.387689276928          0.000374723200
+            8 s                                                                         0.311679358000     0.268937754320          0.000195296000
+     325.319388983700           0.002854629407             0.000163033852               0.163803151600     0.141983331610          0.000361471000
+     53.852944329000            0.019444871584             0.000364899095               0.067531417400     0.076728477906         -0.104432500908
+     13.050830973500            0.090646655244             0.000336747332                     6 p
+      3.871360218800            0.290683649126             0.002873020407              27.228763724000     0.016870235701          0.001412593900
+      1.210839170400            0.614426575252             0.041106203635               7.060676073900     0.116234236409          0.002089078900
+      0.453342411400            0.613780870198             0.001053206283               2.348363813500     0.344018434628          0.028182927502
+      0.247529831900            0.048534830589        -0    .485902069071               0.848578033300     0.656228517952          0.013842380101
+      0.200284313400            0.387682015711             0.001000495355               0.298679964900     0.612833542649          0.000845209600
+            2 p                                                                         0.090929653600     0.248305246220         -0.339940658627
+      0.661399361800            0.081445557271             0.003075231109                     3 d
+      0.142916697800            0.996677792068        -0    .765710891829               1.944851650900     0.220675070107          0.026608364201
+*                                                                                       0.650462622800     0.655940629721          0.004945894000
+*                                                                                       0.184031394500     0.721834055524         -0.406555805113
+3          0.834539136600       -0   .758735325500             0.035687009700     *
+            5 s                                                                   *
+      3.704307690700            0.009014631583        -0.000038595645             8      0.387369282100      -0.032067429800        -0.021089829500
+      0.563748612300         -0 .174365082841         -0    .136244565944                     6 s
+      0.145535085700            0.011531255465             0.148940310525               3.496289378600     -0   .598646143005     -0.001099575260
+      0.068660844900            0.477879489522             0.002420677702               2.828897466900     0.592890306291          0.003853571187
+      0.029501019900            0.860821571491        -0    .505018853576               0.724912092600     0.472083084600          0.008692251186
+            4 p                                                                         0.336116361200     0.210070160881          0.001195473569
+      1.743786754000            0.039191798092             0.000994129868               0.238742676200     0.127427196509          0.001113457021
+      0.473088072800            0.081329955105             0.074843992637               0.098562533900     0.082911268850         -0.067763979867
+      0.157043664200            0.401097346159        -0    .001834036774                     6 p
+      0.059977355400            0.911575756736        -0.421770648855                  37.305012350500     0.017945364648          0.001208797165
+            2 d                                                                         9.614296908300     0.118990846318          0.006024277794
+      0.383006765900         -0 .022316556162              0.149964020849               3.082751075000     0.358341532926          0.022981392057
+      0.095503585800            0.999750954649        -0    .409217681250               1.093105544700     0.624238309996          0.035919861837
+*                                                                                       0.384058023500     0.622792822938          0.001325498671
+*                                                                                       0.121250702500     0.282074671304         -0.284738980982
+4          0.935250200500           0.263971154500             0.426523574400                 3 d
+            6 s                                                                         3.450570634300     0.144809570395          0.018369181735
+      7.407769419900            0.010709343314             0.000282232687               0.908818852500     0.785119884532          0.005579260365
+      1.235543804000         -0 .245600830093         -0    .000678259497               0.276666331400     0.602176847142         -0.035128438105
+      0.443304867000            0.067262101177             0.000639163702         *
+      0.178837597400            0.637713588792             0.000432418484         *
+      0.062682628200            0.726732405285        -0    .361438805085         9      0.218242114800      -0.012766040200        0.033325750300
+      0.019423969500            0.014924535089             0.000516715036                     6 s
+            4 p                                                                         6.822960676000     -0   .480192827319     -0.003756521566
+      2.765507512100            0.053812959774             0.010361514290               5.190441242900     0.299808567014          0.006759786620
+      0.656515983000            0.227558513557             0.072109360350               1.369234679100     0.526105118424          0.006752789776
+      0.214291231600            0.527995660647             0.011235181632               0.701609114800     0.363522036144          0.003012292129
+      0.060518154000            0.816420155683        -0    .373672936712               0.425957412500     0.496347581452          0.003229513332
+            2 d                                                                         0.160575139500     0.155672360192         -0.107387351890
+      0.460161450400            0.275646854871             0.104333492727                     6 p
+      0.090867588400            0.961258972077        -0    .408989088676              53.696723784900     0.017469948330          0.000064219363
+*                                                                                      14.889396712400     0.101103389549          0.000565391390
+*                                                                                       4.749584307800     0.307072470998          0.002104652281
+5          0.737452652000           0.147240186200      -0      .099714076700           1.689824464700     0.582900766060          0.002794354559
+            6 s                                                                         0.568811179300     0.675611766051          0.001967036746
+      1.543913135600         -0 .558205969785              0.001159194339               0.178079071400     0.314570884829         -0.244035270987
+      1.208982424900            0.431174832550             0.003317557544                     2 d
+      0.305844214700            0.553133516690             0.005364629838               2.036386372600     0.304079055586          0.171003519606
+      0.116024970300            0.415859407822             0.012493736228               0.602663109800     0.952646801261         -0.035493547600
+      0.068223593600            0.098425354931        -0    .308342048995         *
+      0.050226893500            0.117945217026             0.014532855603         *
+            5 p                                                                  10      0.054618455400      0.022013214000         -0.023593940500
+      8.976901062800            0.021752739949        -0    .001155801961                     6 s
+      2.365798048300            0.123294941608             0.013299095478               8.836211599500     -0   .435798474664     -0.000725670583
+      0.694366643200            0.483543940070             0.001814370416               7.489627979800     0.281699220935          0.001130280443
+      0.232848456100            0.608603853341             0.002457577247               1.752358108100     0.515384476846          0.001079757807
+      0.076186266700            0.616532061939        -0    .468396254924               0.693161411400     0.656802487579          0.001377858858
+            2 d                                                                         0.310835666600     0.173873194713          0.001387572034
+      0.691389992300            0.362707867328             0.016869615043               0.174849323900     0.059014268631         -0.087165014284
+      0.162923545500            0.931902893535        -0    .519421905157                     6 p
+*                                                                                      71.475244035200     0.014648498955          0.000456022556
+*                                                                                      18.515749126300     0.103455634903          0.001200538586
+6          0.920146899400           0.046708270300      -0      .038842166400           6.035115860000     0.310192758741          0.001000908930
+            6 s                                                                         2.160710977400     0.583003927036          0.001271001831
+      2.196943561700         -0 .644476888454              0.000508581300               0.733997386800     0.667919726218          0.001192326667
+      1.924970150000            0.554128761846             0.000348898800               0.235563632200     0.326882954434         -0.200174633201
+      0.501852765400            0.366293040630             0.000432006400                     2 d
+      0.196630894300            0.353152879529             0.000199389700               1.832390159200     0.211705215052          0.046381178143
+      0.137769088300            0.035881198403        -0    .189304685116               0.435390470700     0.977333567376         -0.030029970916
+      0.076256610200            0.131969114611             0.000136298300         *
+            6 p                                                                   *
+     22.529456641400            0.009073459801             0.000968539800        11      0.672911163700      -0.331073622500        -0.189637436500
+      6.153309964400            0.069443879406             0.000556108200                     4 s
+      2.167863133900            0.221813287119             0.001789592000               2.204956680100     0.016954649552          0.000058088719
+      0.772385089700            0.560176223748             0.000854513300               0.537805889000     -0   .249854027575      0.000033509688
+      0.280651266700            0.554096822347             0.000609743600               0.071584441100     0.389377118584          0.001227503394
+
+
+
+
+                                                      9
+
+
+--- Page 10 ---
+0.027562896700                 0.886380823510        -0.698200761623                   0.373570045200         0.963925721547        -0.029704621908
+      4 p                                                                       *
+0.424813610100              -0 .103149102342         -0    .001324987724        *
+0.258131695400                 0.086215196875             0.001930059813        17         0.341976332700          .025362719600       .027671517600    -0    -0
+0.080076222800                 0.346498286648             0.004811494167                     5 s
+0.023663303000                 0.928367459503        -0    .709799858727              16.437969080300         0.019144675860         0.000593133459
+      2 d                                                                              2.131056149700        -0.394186839441        -0.000122198445
+0.405819002800                 0.098463300080             0.055221140168               0.701850451600         0.483675027785         0.023071631527
+0.097666096900                 0.995140682787        -0    .586788026416               0.295051084600         0.748615701264         0.001484502977
+    *                                                                                  0.111318131200         0.223345508834        -0.088161186530
+    *                                                                                        5 p
+    12    2.828950324800       -0   .449092182400             0.071540007500           2.685226209400        -0.142734616895        -0.000904256507
+      4 s                                                                              1.633465824300         0.173387426471         0.002833984143
+2.633483688300                 0.026568004925             0.000847914464               0.647154015400         0.604507675207         0.000782764666
+0.790889087400              -0 .278777638501         -0    .001108374632               0.263279872600         0.685213191656         0.000830607741
+0.130398930100                 0.518689926657             0.005050685198               0.104096201100         0.338551299034        -0.230663294669
+0.051771832900                 0.807798198420        -0    .155073197045                     2 d
+      3 p                                                                              2.096502197800         0.257977410388         0.068258270128
+0.851599586700              -0 .043305182803         -0    .002370794246               0.485126735500         0.966150948729        -0.023005228537
+0.172428010200                 0.257231299858             0.036117334718        *
+0.057667921800                 0.965379054836        -0    .183327316599        *
+      2 d                                                                       18         0.355186238800         0.009863094900       .063892863000    -0
+0.418609607700                 0.036446661058             0.093721482055                     5 s
+0.100916037800                 0.999335599735        -0    .134842957963              17.207782073300         0.008965761323         0.000404733410
+    *                                                                                  2.281101885900        -0.599160935327        -0.000550284898
+    *                                                                                  1.747947880500         0.445562987253         0.009934650575
+    13    1.871564103100           0.261537114800             0.020503980800           0.465467414700         0.626490824491         0.001094411430
+      5 s                                                                              0.168272878100         0.223402461762        -0.043820348875
+3.292219273900                 0.039235653940             0.000688415666                     5 p
+1.040880081800              -0 .353666366357         -0    .001311362844               3.232366472400        -0.082289098983        -0.000825020058
+0.371230840400                 0.093698715904             0.000611064005               1.126163176400         0.493201990881         0.001200506663
+0.167601225600                 0.685148372891             0.001389514238               0.439879009700         0.764963417525         0.001056267187
+0.064901427400                 0.628627809224        -0    .186639005676               0.233485431100         0.248953682360         0.001267507532
+      4 p                                                                              0.126667051500         0.320676369986        -0.172398523554
+0.883585948300              -0 .136556632717              0.000560889669                     2 d
+0.407380507700                 0.281526172259             0.011789987487               1.735046394100         0.314088492116         0.011589153373
+0.142416835800                 0.590417796561             0.004093257183               0.363412067900         0.949393711334        -0.012987788855
+0.054112069700                 0.743977234798        -0    .284135733674        *
+      2 d                                                                       *
+0.505899567700                 0.269905311717             0.021811185520        19         0.905467192500          .295660494200      0.055036348900    -0
+0.133075768800                 0.962886869111        -0    .238746866417                     4 s
+    *                                                                                  0.910515236600         0.059466080540        -0.001072369168
+    *                                                                                  0.303732208900        -0.377860031173        -0.002740035156
+    14    1.382555791400           0.031503644200             0.010103640000           0.044310882600         0.523186275154        -0.004258773757
+      6 s                                                                              0.018324331800         0.761552167351        -0.463230028332
+4.248465912400                 0.039689998645             0.002862921022                     3 p
+1.325450262800              -0 .386661148485         -0    .000150305079               0.206976730900        -0.065163355065        -0.068585806708
+0.307178029600                 0.546055068668             0.002100922341               0.074199063600         0.236409099762         0.023368620703
+0.129284844700                 0.694683049050             0.001551100695               0.024500032100         0.969466077130        -0.508313648400
+0.096571945300                 0.162728091060        -0    .257886599375                     2 d
+0.052415127900                 0.204148847618             0.001832079778               0.594800023100         0.274111074449         0.165749305177
+      4 p                                                                              0.122583957000         0.961698039337        -0.054348419922
+1.206574811800              -0 .102311864671         -0    .010743835378        *
+0.499656329800                 0.312923121317             0.041797212963        *
+0.188911649300                 0.672985235022             0.000566616244        20         4.191243209800          .027534045700      0.023791493800    -0
+0.070108538100                 0.662346039419        -0    .243893657673                     4 s
+      2 d                                                                              0.895118547700         0.097939362207        -0.000020948200
+1.058905768900                 0.153316945134             0.084684031459               0.461222060400        -0.321026534823        -0.000588388700
+0.287160827000                 0.988177066287        -0    .076969380037               0.051465849800         0.941791557767         0.000955814800
+    *                                                                                  0.039263435400        -0.019455256101        -0.076085907905
+    *                                                                                        3 p
+    15    0.278461934300           0.291803883400             0.048729318300           0.347048065000        -0.035562720504        -0.035130046804
+      5 s                                                                              0.083209458500         0.500315453154         0.023608632503
+7.961124478200                 0.029007169523             0.000455832126               0.026426148400         0.865112559293        -0.156873984917
+1.458971223300              -0 .384247469455         -0    .000467745812                     2 d
+0.434587147900                 0.501054464707             0.013978965504               1.090479381600         0.323650729407         0.035980223801
+0.186532266900                 0.739421734146             0.001856201084               0.211397929300         0.946176624819         0.000988838400
+0.066346664300                 0.231759333800        -0    .100241864579        *
+      5 p                                                                       *
+1.171333739600              -0 .180995702039         -0    .001942156580        21         6.313800555600          .805185194900      0.263772177800    -0
+0.771128609500                 0.360176044932             0.010279229429                     5 s
+0.337609316500                 0.626407529703             0.001580523954               0.830670745100         0.080222190605         0.000151381300
+0.160209704400                 0.574600802595             0.001292565976               0.465463418600        -0.379045915525        -0.004352581700
+0.067195768600                 0.339059429732        -0    .363618667924               0.157184270100         0.007600285601         0.000289864200
+      2 d                                                                              0.109532467500         0.358493674424         0.000686674500
+1.658061830500                 0.221443316176             0.030163088157               0.040375205800         0.849301545457        -0.081051685205
+0.364905987400                 0.975173244978        -0    .041987670415                     3 p
+    *                                                                                  0.452055379300        -0.128315317007        -0.000629888600
+    *                                                                                  0.157649980500         0.009168916001         0.000576923800
+    16    0.167704799600           0.199124188100      -0      .070103772200           0.115901561000         0.991691035757        -0.067834115104
+      5 s                                                                                    6 d
+7.465198298800                 0.041341580158             0.000634687434              35.399393937900         0.011193188302         0.000134688800
+1.932955335000              -0 .403643182774         -0    .000626134949               9.223713012200         0.087287592413         0.000112463000
+0.520510097700                 0.521614759214             0.025711175905               2.980209700200         0.289725692743         0.000337622700
+0.230275427600                 0.727481296029             0.002011032740               1.060321312600         0.520489729478         0.000612346400
+0.086021046300                 0.184532007110        -0    .087511258548               0.362047970100         0.552128118883         0.019827901503
+      5 p                                                                              0.125040920200         0.576679801586        -0.022392838003
+1.637550269700              -0 .251110559771         -0    .003005545094        *
+1.136252169900                 0.384479159707             0.004195535601        *
+0.422396138900                 0.644415568954             0.002993885752        22      2.343516103000         -0    .361569352700        0.035011851000
+0.186096838000                 0.564547331449             0.003484049254                     5 s
+0.079461376300                 0.234806617383        -0    .276373743481               1.078730563100         0.049309902525         0.001076850815
+      2 d                                                                              0.522731865800        -0.352096593722        -0.000893788412
+1.618198226800                 0.266171379643             0.023803856777               0.265915693000         0.012329559162         0.000347807136
+
+
+
+
+                                                     10
+
+
+--- Page 11 ---
+      0.104945931100        0.430990097562      0.000627855020       *
+      0.042287260400        0.829271993966     -0.173361986158       27      0.822456001800         0.376348849900         -0.195773799900
+            3 p                                                                   5 s
+      0.579605635500     -0 .089531758948      -0.000872793396              1.365536209600        0.077685262960          0.000474942260
+      0.116517293400        0.299415073659      0.013100819973              0.833368788200        -0.351941674394        -0.000728287189
+      0.080487087300        0.949912984334     -0.195524079136              0.310110331700        0.010204160763          0.000391090737
+            6 d                                                             0.130410019700        0.691171025614          0.001055699869
+     40.551039454900        0.012850308402      0.000278925843              0.036994701300        0.626323036618         -0.442798022262
+     10.930193675100        0.093227882630      0.000390891263                    3 p
+      3.609427607800        0.310132044001      0.000594540195              0.976987433800        -0.120839450996        -0.002337059026
+      1.309864093900        0.551487984803      0.000541483195              0.176856024300        0.450479352761          0.009382888052
+      0.449349462100        0.590705786201      0.024639426186              0.089466161300        0.884571184144         -0.568007475160
+      0.145876765400        0.491822349557     -0.021269577001                    6 d
+*                                                                          49.295500467400        0.031958370351          0.000178044127
+*                                                                          14.217282975800        0.167580764013          0.004003386461
+23     1.840652908300       0.205791990500       -0.053551698100            4.957141748900        0.457967052088          0.000696205907
+            5 s                                                             1.775576742100        0.643399510141          0.000195121440
+      0.972292342600        0.065334281310      0.000591220943              0.576306213500        0.560576634628          0.000411778310
+      0.554047715500     -0 .394813715517      -0.001008517996              0.152137375000        0.181528059424         -0.013936435512
+      0.261441862100        0.021994544666      0.000418326995       *
+      0.116104152100        0.575699237145      0.000804360949       *
+      0.038601578700        0.712699228343     -0.224997430779       28      0.036383551000         0.061388448600         1.406964481300
+            3 p                                                                   5 s
+      0.750226039700     -0 .122257354844      -0.001352468423              1.447030071300        0.103697774140          0.000972659650
+      0.133270413600        0.422597951623      0.016405553270              0.941203243600        -0.361010811565        -0.000217816176
+      0.112105288300        0.898033468458     -0.266787363303              0.288739560300        0.011803423356          0.000265560533
+            6 d                                                             0.114767416100        0.845092355335          0.001445568641
+     39.045155026000        0.019911522166      0.000178821989              0.028288349000        0.380259852893         -0.328434706268
+     11.036733318900        0.118758081967      0.000787659768                    3 p
+      3.746602131500        0.371183399575      0.000672204542              1.128618708800        -0.134130940278        -0.003656916553
+      1.365203199900        0.607251399126      0.000369444999              0.170978870100        0.735856775469          0.017131901709
+      0.465929844900        0.592499968348      0.023743211213              0.052741661700        0.663719592039         -0.475728406286
+      0.152137375000        0.357648513068     -0.027457714551                    6 d
+*                                                                          56.662646048100        0.029666171446          0.000179819087
+*                                                                          15.896342232000        0.171397416815          0.002352162990
+24     0.900358784900       0.628678614800       -0.251240393700            5.451693714400        0.460474488350          0.010003649604
+            5 s                                                             1.923706168100        0.639389007908          0.000251494876
+      0.861398118600        0.114279307661      0.000332889885              0.610785843200        0.548639115224          0.000178004305
+      0.608373740500     -0 .416928994918      -0.001029660857              0.152137375000        0.218821633237         -0.016799570489
+      0.243034250800        0.015387150763      0.000706621894       *
+      0.102546068900        0.708801192141      0.001573807752       *
+      0.027779309400        0.557202439557     -0.434846206848       29      2.011370920100         0.019325340300         -0.541471701400
+            3 p                                                                   5 s
+      0.809790472200     -0 .080502135439      -0.022153371674              1.511342334400        0.074505929154          0.000483104346
+      0.117444764700        0.573197748516      0.027791252392              0.955884655000        -0.323665434084        -0.000832610226
+      0.029478576500        0.815453093247     -0.574095428258              0.244510270800        0.008732433765          0.000339943583
+            6 d                                                             0.157973662300        0.487428253876          0.000404503333
+     43.562471597900        0.021636168074      0.000178777392              0.055511270400        0.807481885384         -0.323138546516
+     12.003860098700        0.132652933634      0.001127901083                    3 p
+      4.051866294300        0.397889519519      0.000554576119              1.112219420200        -0.102889052378        -0.002331432309
+      1.465901759100        0.621330844329      0.000237927149              0.189020022700        0.553100438285          0.010793948878
+      0.496579880400        0.612336624454      0.001786617315              0.097053428000        0.826736807013         -0.336308506170
+      0.152137375000        0.250221593640     -0.019210237586                    6 d
+*                                                                          56.391284917100        0.035560784980          0.000141500131
+*                                                                          16.081969785700        0.191309879391          0.000582926776
+25     2.696249116800       0.525288402000       -0.367514520900            5.568478500900        0.488505213244          0.000298021023
+            5 s                                                             1.952427309600        0.644537431439          0.000217112809
+      1.167469696300        0.099026163604      0.001830513227              0.610138165100        0.518674409792          0.000478298426
+      0.752282033000     -0 .377410431525      -0.000311634630              0.152137375000        0.197603070203         -0.015170560478
+      0.192311701800        0.010609336848      0.000706444509       *
+      0.148022148400        0.349971773347      0.005315985996       *
+      0.058820530200        0.851564668672     -0.217870455328       30         1.334828569100         0.375899304800       .165030335600    -0
+            3 p                                                                   5 s
+      0.829302640700     -0 .080802228311      -0.025053956994              1.808322451400        0.162538244432          0.001355507669
+      0.152655079400        0.615567439510      0.013861405880              1.134153919500        -0.419041133246        -0.001522688662
+      0.132092327100        0.783930945502     -0.212436702902              0.369113731500        0.016181871495          0.003039299137
+            6 d                                                             0.149596801600        0.714736121101          0.003152195091
+     43.277468638700        0.027806830513      0.000122326070              0.051912223100        0.535608319552         -0.248024997154
+     12.209151724000        0.156348308893      0.000771493915                    3 p
+      4.212754509600        0.440833428387      0.000753242267              1.217874206300        -0.055073166739        -0.004237396993
+      1.523439016900        0.650924792256      0.000261833487              0.183273896800        0.520612538534          0.002859005110
+      0.506888738400        0.544719722965      0.017180416848              0.047983813100        0.852014982865         -0.471935344757
+      0.152137375000        0.245000434978     -0.018809393286                    2 d
+*                                                                           0.195944228500        0.120195633534          0.854796353805
+*                                                                           0.070406678900        0.992750225223         -0.134002233153
+26     0.652168051900       0.430411676200       -0.212676202400     *
+            5 s                                                      *
+      1.434500814900        0.082743166190      0.000506577036       31         3.483597668900         0.114040362400      0.152355542500
+      0.838422287600     -0 .352444366366      -0.000300763802                    5 s
+      0.253649063100        0.009342097098      0.000413423252              3.278146374100        0.174623604109          0.002433668325
+      0.110062962900        0.800560174103      0.001615730334              1.735367734800        -0.483972139925        -0.003543691094
+      0.026261769300        0.477443891916     -0.456161317774              0.221778504500        0.221469446812          0.002991425765
+            3 p                                                             0.179502213300        0.594717114962          0.002021606025
+      0.912721796200     -0 .124519126372      -0.003334658778              0.067122211500        0.576663161616         -0.097631660030
+      0.153493929200        0.624722004150      0.010100411141                    4 p
+      0.042965256400        0.770854982924     -0.734492675675              1.059901556100        -0.308297057755        -0.004247114901
+            6 d                                                             0.777684364400        0.302195154967          0.002891460900
+     47.516387131900        0.028133610244      0.000186430386              0.190933992300        0.444348108090          0.003743034997
+     13.482942435700        0.154988263078      0.002735958728              0.065492243500        0.784975013189         -0.147308079514
+      4.678991829500        0.432953009773      0.001035935713                    2 d
+      1.685747694000        0.632311192841      0.000208504918              0.344511379000        0.014141733322          0.068577350799
+      0.551838294300        0.578512730909      0.000629429536              0.105964339600        0.999900000689         -0.136160966182
+      0.152137375000        0.230747492282     -0.025709783387       *
+*                                                                    *
+
+
+
+
+                                                 11
+
+
+--- Page 12 ---
+    32    1.846117206000           0.078402791300           0.045439372900     *
+      6 s                                                                      37         1.519005996700          .558432088500      0.137801498400    -0
+3.178402010400                 0.247115335684           0.003499241383                      4 s
+1.917240683600              -0 .569635352617         -0 .003421975602                 0.574954674200         0.212772292779         0.002371428334
+0.287906364800                 0.237379050260           0.005187857472                0.342012704800        -0.470894557051        -0.004979128414
+0.191645661100                 0.695166487638           0.005139699538                0.025949407400         0.806657019426         0.003128914753
+0.071638286600                 0.136395722724        -0 .103471311972                 0.018525224200         0.286863592281        -0.287544367118
+0.059486649200                 0.237150845883           0.002833550223                      3 p
+      5 p                                                                             0.156817807800        -0.163752603902         0.000781068366
+1.211088691000              -0 .346776913491         -0 .002622470941                 0.084953665100         0.152205412994         0.001433268663
+0.814318366100                 0.314243557462           0.003091958992                0.022113439500         0.974688974479        -0.305279049378
+0.241195856400                 0.637203313716           0.005179307110                      2 d
+0.084267599200                 0.504697282448           0.005064381302                0.332607384900         0.383585628525         0.027728352347
+0.079326208700                 0.346769878943        -0 .234736696975                 0.089324717100         0.923505314326        -0.078766711021
+      2 d                                                                      *
+0.374243013900                 0.304101087653           0.039162051305         *
+0.119928823400                 0.952639768479        -0 .243337038186          38         4.589399992260         2.110008064872       .036507391124    -0
+    *                                                                                       4 s
+    *                                                                                 0.625515619072         0.201779482124         0.003860144977
+    33    0.232545626300           0.520692733500           0.142044811500            0.403505236653        -0.456233694223         0.000075108741
+      6 s                                                                             0.043559654890         0.843171605561         0.000353083980
+3.395983452100                 0.181533523063           0.002507570126                0.032128070355         0.161347224675        -0.091764535341
+1.877471817800              -0 .546655236283         -0 .002266106242                       4 p
+0.377307323200                 0.335271820123           0.017577557601                0.283992916364        -0.015581244672        -0.000631622669
+0.221645494000                 0.689545837261           0.002779003682                0.183151759639        -0.200652422582        -0.053484317337
+0.137410048700                 0.096568593622           0.002250177009                0.097405001421         0.588766910175         0.001057303365
+0.072853413000                 0.266472295599        -0 .083884092993                 0.032089520206         0.789051809663        -0.142294159473
+      5 p                                                                                   2 d
+1.341205618300              -0 .432493516841         -0 .003367645516                 0.462705407432         0.147868624089         0.102795802251
+0.936816242100                 0.400923955405           0.006244786810                0.112534396884         0.975302780104         0.005193137075
+0.327804417600                 0.484442220625           0.003547675840         *
+0.168557387200                 0.558700906586           0.002452855491         *
+0.064428014900                 0.324620350147        -0 .297475871670          39      10  .528342535200          .690321517200      0.724102556900    -0
+      2 d                                                                                   5 s
+0.287165023000                 0.898581521705           0.182369339741                0.676476595800         0.139085319102         0.000318977822
+0.083807069100                 0.438806618967        -0 .386475515940                 0.380066584500        -0.482726570949        -0.006094971817
+    *                                                                                 0.103504471100         0.380837106151         0.000405168726
+    *                                                                                 0.051674976000         0.033954332544         0.000085385550
+    34    0.276678506400           0.254591725600       -0   .030144675200            0.032211994700         0.775525972222        -0.048176231595
+      6 s                                                                                   3 p
+3.693336011700                 0.231568453638           0.005832116944                0.289011046000        -0.300875457113        -0.002036993677
+2.191486828100              -0 .587355114425         -0 .001842430547                 0.100873519900         0.711281179975         0.011804569119
+0.357515814400                 0.678083292439           0.009446916278                0.090443361700         0.635258248526        -0.071036858969
+0.191281678200                 0.331624435449           0.001998888737                      6 d
+0.128789545500                 0.148602009841           0.002709103785                8.238454624400        -0.011914497022        -0.000008352347
+0.067708308900                 0.097651143562        -0 .071350883086                 2.283278923000         0.037537824687         0.000101142334
+      5 p                                                                             0.901040387000         0.314657099617         0.000233000467
+1.458388177400              -0 .364101179695         -0 .001778281254                 0.365059963000         0.540104569452         0.003345476689
+1.012445766100                 0.372275565750           0.003069269005                0.157970995100         0.450722864054         0.000896489362
+0.367820413100                 0.570676018435           0.002274580426                0.071302666900         0.636062748489        -0.034515312223
+0.185987069600                 0.559549752629           0.002296295177         *
+0.077192899000                 0.300123625205        -0 .281086909123          *
+      2 d                                                                      40      1.281835360400         -0    .037792674800        0.013767725100
+0.323503617700                 0.950275435692           0.032359283334                      5 s
+0.111942000800                 0.311410655439        -0 .069402819874                 0.539276139500         0.108243196582         0.000998403255
+    *                                                                                 0.344459848600        -0.504712905685        -0.000679030374
+    *                                                                                 0.282723475900         0.044527483894         0.040105287077
+    35    0.378813706400           0.019597302200           0.049793180400            0.137149409600         0.262333047533         0.001129631364
+      6 s                                                                             0.047828907700         0.814092727261        -0.278803668308
+4.529136907300                 0.147260171935           0.004592660534                      3 p
+2.296486129600              -0 .532906816147         -0 .000943318212                 0.348979199200        -0.151103720840        -0.001859887081
+0.425854282800                 0.693125804900           0.002676420230                0.114248446500         0.327345288617         0.007602919447
+0.245054383700                 0.385477076974           0.004204486119                0.053778087700         0.932744727977        -0.330470942046
+0.135905729000                 0.245443355566           0.002551935042                      6 d
+0.076436858000                 0.071178423580        -0 .064673946073                10.081046000900        -0.011758169233        -0.000417799970
+      5 p                                                                             2.248770755200         0.070641937098         0.000431082352
+1.772166546300              -0 .389452271702         -0 .003633897372                 0.918852743300         0.450268073285         0.001771347044
+1.308621663000                 0.344640546332           0.006636493882                0.364082383400         0.688388274572         0.000571809731
+0.464272443700                 0.560872557608           0.004133425335                0.147781222800         0.445940005828         0.001025579588
+0.204682084700                 0.573777268944           0.003533922832                0.064391964600         0.345527450419        -0.122018100032
+0.087629703900                 0.292833470860        -0 .193777507759          *
+      2 d                                                                      *
+0.459746523200                 0.727313095902           0.043143835304         41      2.682275524800         0.119300153800         0.022099734300
+0.183830425400                 0.686305806859        -0 .142426304608                       5 s
+    *                                                                                 0.778556292000         0.088570774705         0.000563826300
+    *                                                                                 0.437417780700        -0.446847451727        -0.000904816200
+    36    0.410218657800           0.004745265600           0.140302214300            0.177370133500         0.058300642704         0.019044136501
+      6 s                                                                             0.105286600400         0.355650521621         0.000739989700
+4.155103474700                 0.292001113273           0.003502044494                0.049039575800         0.814000193049        -0.167750286010
+2.821425338600              -0 .612666670137         -0 .000858109686                       3 p
+0.461726201000                 0.665773686501           0.004276745171                0.394855101800        -0.205725434717        -0.001279357300
+0.223253752100                 0.287554189382           0.001932524972                0.104330305500         0.812299723667         0.008110668501
+0.162105840600                 0.112216168014           0.001904526546                0.089518888400         0.545752878545        -0.187588031816
+0.069853464100                 0.028989986536           0.003662091670                      6 d
+      5 p                                                                            10.190822538300        -0.015329537902        -0.000238812500
+2.089143241000              -0 .340039468092         -0 .003278761362                 1.868190850400         0.175081059120         0.000335927200
+1.455599015800                 0.290025067741           0.004950473277                0.885431495700         0.517408644259         0.000593785400
+0.555944783600                 0.564265431443           0.003710240625                0.381285783700         0.712959283381         0.000268662300
+0.251466682700                 0.630725671301           0.003217696704                0.152888148000         0.390376984744         0.002124978700
+0.104166719700                 0.289910797765        -0 .128460158748                 0.075531396600         0.201729504223        -0.041329506005
+      2 d                                                                      *
+0.489723085800                 0.598635837533           0.016507967934         *
+0.173706999200                 0.801021306846        -0 .016851867386          42      0.912426605100         0.639078451100         0.015023708000
+    *                                                                                       5 s
+
+
+
+
+                                                        12
+
+
+--- Page 13 ---
+      0.712946504000        0.155665288057      0.000145645006                 0.135846028600           0.207817674145        -0.125978097670
+      0.461913852800     -0 .569137836091      -0.000111622507          *
+      0.122341948200        0.666523537303      0.000218991983          *
+      0.053498719200        0.222024261090      0.000142401637          47      3.099200733100          0.114703057600          0.018509744700
+      0.032994561700        0.397871893116     -0.299657352167                       5 s
+            3 p                                                                1.688339244500           0.042366710224         0.000068807053
+      0.437483165900     -0 .409747600198      -0.007847836939                 0.655669492600        -0 .372861923595         -0.000434647765
+      0.191953205900        0.232179114970      0.002012210303                 0.136602798200           0.576090657394         0.000018840105
+      0.113817173100        0.882156314212     -0.093694910582                 0.066610289800           0.055382586400         0.000146936507
+            6 d                                                                0.044054023900           0.724038238897        -0.184944521924
+     11.079469031900     -0 .019514096719      -0.000374233877                       3 p
+      3.599057614000        0.048910037750      0.000182395752                 0.587049228400        -0 .228417948775         -0.001662102941
+      1.354286056400        0.471604372145      0.000765971468                 0.154438374600           0.662892263031         0.012292485076
+      0.577025307000        0.681412513349      0.000778571488                 0.073680276800           0.713021099471        -0.182982967683
+      0.249389809600        0.493024798023      0.023874002517                       6 d
+      0.109695273900        0.259653345053     -0.067716700902                17.653994183200        -0 .019353538357         -0.000051559850
+*                                                                              4.527478483900           0.047526409914         0.000221516730
+*                                                                              2.332240770200           0.446964576947         0.000684532336
+43     11.733404352400      0.836766998600       -0   .443994262000            1.088964817400           0.676523302512         0.000545309049
+            5 s                                                                0.448555338900           0.545216651445         0.001204795571
+      0.963275794700        0.058779375787      0.000113387969                 0.168643007000           0.206505137982        -0.000768074601
+      0.474729257600     -0 .441856496298      -0.000346559863          *
+      0.155446339200        0.389115390571     -0.000012763201          *
+      0.113024574700        0.039444052999      0.000047909602          48         2.312948262600           0.545179233600      0.057517129100
+      0.054015993600        0.805196374287     -0.043964698351                       5 s
+            2 p                                                                1.350300867100           0.223699148541         0.001490725342
+      0.455917000600     -0 .157086417161      -0.001155935724                 0.861457488400        -0 .530574318384         -0.002617962037
+      0.138185608900        0.987584860933     -0.039896863411                 0.404312259000           0.029991150443         0.005150322892
+            6 d                                                                0.128000549900           0.675555692784         0.003685963713
+     14.500734890200     -0 .015525610748      -0.000070782269                 0.047398127800           0.459537398321        -0.140617870426
+      4.337655800800        0.030655473962      0.000186002417                       3 p
+      1.760969921700        0.356559977757      0.000350771089                 0.766001276100        -0 .114436550921         -0.008689846815
+      0.878780285400        0.625736556037      0.000216215772                 0.154734224900           0.551015655028         0.003300591034
+      0.387809352600        0.607066587622      0.005766857414                 0.038715971700           0.826611168402        -0.303780870360
+      0.150620138700        0.334077985237     -0.000531095908                       2 d
+*                                                                              0.105802050000           0.124989976336         0.652541338574
+*                                                                              0.035186065500           0.992158004461        -0.184124982354
+44     1.455241870100       0.276147990300       -0   .016872841700     *
+            5 s                                                         *
+      1.073228361500        0.101294535707      0.000055617565          49         1.799451986900           0.072839015200      0.021777828800
+      0.584642537400     -0 .441781015378      -0.000135944601                       5 s
+      0.123471311200        0.570845816522     -0.000018940180                 1.322866313500           0.366146672556         0.004302869046
+      0.078189927800        0.050882719221      0.000059261638                 0.944242741000        -0 .697419733103         -0.003985763166
+      0.038267020000        0.682726119415     -0.255241643381                 0.327106388800           0.170655792817         0.006240530754
+            3 p                                                                0.139414613300           0.470497922653         0.003973530917
+      0.525328755700     -0 .219453399098      -0.007627794527                 0.056601265000           0.359236183050        -0.116492881763
+      0.143358015300        0.544244353671      0.017504021535                       4 p
+      0.048604783200        0.809714943126     -0.301054673030                 1.430533832800           0.254540006637         0.006649725111
+            6 d                                                                1.215015520500        -0 .362242228925         -0.008240788907
+     14.190859440900     -0 .018504597486      -0.000079744270                 0.186697782800           0.389913838543         0.003484658949
+      4.052381274500        0.043691580419      0.000241859182                 0.058570011100           0.807438636131        -0.267932811065
+      1.782065517800        0.426474466778      0.000972642175                       2 d
+      0.842024880300        0.629824559126      0.000466922092                 0.118629173100           0.122324768364         0.124935580926
+      0.365789762200        0.576077604405      0.010070860766                 0.075773295300           0.992490126422        -0.331780023612
+      0.138879442800        0.295505961502     -0.029055143227          *
+*                                                                       *
+*                                                                       50         1.429369789200           0.121286554000      0.094783565800
+45     4.578606084400       0.237811422400       0.032505585000                      6 s
+            5 s                                                                2.250972003500           0.212454095914         0.002966785840
+      1.253432295600        0.095804707089      0.000073275565                 1.183051311700        -0 .638201472661         -0.003194130155
+      0.635369568800     -0 .467179246606      -0.000119137675                 0.460361143100           0.132343595254         0.003805542609
+      0.152022352300        0.522876541122      0.000022956356                 0.183328901600           0.560800809418         0.003013655526
+      0.068678682800        0.125723196228      0.000146801975                 0.127791336800           0.340014144192         0.002744423282
+      0.050732174300        0.695240109829     -0.102803462261                 0.050700208100           0.316133111400        -0.108573279054
+            3 p                                                                      5 p
+      0.498003865500     -0 .280932818558      -0.001870123471                 2.294420868800           0.122169864900         0.001987006291
+      0.156388008600        0.612633174495      0.017473326129                 1.598323742300        -0 .266394892007         -0.003421301622
+      0.070095283900        0.738753913672     -0.091230089531                 0.221773977800           0.681638922720         0.005245226764
+            6 d                                                                0.077332158200           0.582571788478         0.002746956698
+     16.806748166500     -0 .019302050094      -0.000058414693                 0.065538188600           0.331793272876        -0.277526834828
+      5.727778879400        0.043737343778      0.000215001858                       2 d
+      1.883033158000        0.509177049049      0.001226663372                 0.196347768200           0.461394545577         0.070806334832
+      0.849835628800        0.670995619283      0.000245690856                 0.089876156600           0.887195059337        -0.341005345306
+      0.366273456400        0.493517225915      0.010433694808          *
+      0.145430902100        0.211326370740     -0.005641223948          *
+*                                                                       51         0.416369277600           0.580321658800       .029581672900    -0
+*                                                                                    6 s
+46     -0.502560791200      -0.191177530500      0.347790306200                1.954644393900           0.414928672206         0.002076513106
+            5 s                                                                1.397268252700        -0 .735661683210         -0.003723332482
+      1.371979379000        0.067107966767      0.000049115420                 0.339692485500           0.159784161164         0.002685435003
+      0.644199641100     -0 .415698739095      -0.000087608228                 0.222748925100           0.259664572569         0.002669229041
+      0.107342614000        0.824666969548      0.000009832508                 0.145621282000           0.418384565250         0.002747264040
+      0.049009000400        0.361511647954      0.000104271741                 0.052607060700           0.136505574951         0.001605286616
+      0.018576196700        0.109200718135     -0.180312880716                       5 p
+            3 p                                                                2.092640311900           0.163246356630         0.003266502978
+      0.588061218500     -0 .279001862280      -0.002194856900                 1.392791248500        -0 .384769633267         -0.003850348852
+      0.146345907300        0.744305906563      0.004937050492                 0.271443129100           0.636877277139         0.004282501904
+      0.067053979100        0.606767400491     -0.661795664000                 0.127583404200           0.573084512514         0.003688314922
+            6 d                                                                0.053383607100           0.302100035987        -0.326283686077
+     18.256062944200     -0 .015699956196      -0.000133965603                       2 d
+      3.781904163200        0.086175979604      0.000332387927                 0.187916690100           0.946904508745         0.045872361037
+      1.908218886000        0.503069477228      0.026416146666                 0.155191307700           0.321514931720        -0.048556274084
+      0.883452311100        0.647101566082      0.001164964093          *
+      0.374322129500        0.526611517614      0.000510222289          *
+
+
+
+
+                                                 13
+
+
+--- Page 14 ---
+    52     0.525987144700           0.288267617400      -0  .071206244700    0.166855442200          -0    .466697280166         0.001566097614
+      6 s                                                                    0.109165765400               0.884417123695        -0.024661542111
+2.267470562600                  0.332499458283         0.000989642273              5 d
+1.593437811400               -0 .634770937296         -0.000832501767        3.119360037800          -0    .020777248332        -0.000039660165
+0.335668493500                  0.098856165641         0.011649342491        0.577722952400               0.216408105824         0.000259930139
+0.221054492700                  0.652369459200         0.000943970824        0.329137518200               0.357017300708         0.014411356820
+0.179420755600                  0.034314066725         0.001272631524        0.139787040600               0.677889035407         0.000157079654
+0.080280200700                  0.223548785387        -0.037384113949        0.052795262400               0.604765194398        -0.020121034285
+      5 p                                                                    *
+2.319078363500                  0.194494945801         0.003944724316        *
+1.550008511900               -0 .436015258994         -0.003379474932        72    1.302398954900      -0      .377570687000      0.072152373100
+0.358144393800                  0.474516961407         0.004683760881              4 s
+0.165135181700                  0.664537315434         0.003614016542        0.683719122500               0.179963590335         0.000034268847
+0.065433771300                  0.324478380966        -0.241055963160        0.467690822400          -0    .518886927296        -0.000335628203
+      2 d                                                                    0.103275431900               0.619464503722         0.000008831109
+0.188241233000                  0.917785961360         0.089706069901        0.034338739000               0.560921733813        -0.168650741999
+0.041288014700                  0.397075470320        -0.327426375320              3 p
+    *                                                                        0.378478442500          -0    .199730370893        -0.000586776416
+    *                                                                        0.124446838500               0.445973782744         0.002910881565
+    53     0.622545318100           0.038270926100         0.018361948100    0.050513282100               0.872476454724        -0.253400864296
+      6 s                                                                          5 d
+2.592798716700                  0.323907102090         0.002692785359        6.614968332800          -0    .014191213616        -0.000124159178
+1.620037652200               -0 .731325181387         -0.001392870588        0.981230092500               0.369786328728         0.000111752227
+0.341923472000                  0.366186557591         0.008704391840        0.390875056400               0.636034735489         0.001068692244
+0.274707351400                  0.259590431875         0.002182180705        0.158221984400               0.486854179020         0.000848259023
+0.205924867500                  0.278543260560         0.002308928108        0.062285772400               0.470626714248        -0.147527425967
+0.101265447300                  0.284923731901        -0.031768687405        *
+      5 p                                                                    *
+0.946868326500               -0 .528835729284         -0.001641005230        73    2.299911707800             0.027759507200       .035062761100    -0
+0.656465437200                  0.593977570855         0.008015127484              5 s
+0.218984201600                  0.493837867077         0.005325679429        0.696078766500               0.186429788982         0.000051972824
+0.185360380300                  0.112344826827         0.003935764904        0.449655188900          -0    .684987490076        -0.000250590288
+0.083509619800                  0.333205968854        -0.145386862934        0.218633460200               0.451532419532         0.000014608527
+      2 d                                                                    0.082910012200               0.314544920828         0.000175081389
+0.245896382400                  0.886303517865         0.088463687775        0.039026549800               0.439563464260        -0.118679243721
+0.122970515700                  0.463104819905        -0.228255135353              3 p
+    *                                                                        0.385421004700          -0    .231160665210        -0.001847341996
+    *                                                                        0.147878181600               0.396613227283         0.000160396850
+    54     0.334051851600           0.094871882300         0.160827562000    0.079503340000               0.888404578333        -0.191999177793
+      6 s                                                                          5 d
+2.674288582200                  0.355059414978         0.004668872909        6.039633595500          -0    .021927033387        -0.000186568496
+1.756764557600               -0 .722243252007         -0.000828730417        1.079086716800               0.386990197425         0.007360782529
+0.388329988800                  0.448063295789         0.002216629436        0.446354045900               0.647655183044         0.013951402336
+0.331536130300                  0.082346236304         0.003445503230        0.183685624800               0.498114945228         0.000851313606
+0.178723170200                  0.373380529339         0.002128971035        0.072921444300               0.426827901526        -0.094716787641
+0.071874942200                  0.073094852139        -0.035683938182        *
+      5 p                                                                    *
+1.039917547500               -0 .576526877003         -0.002761911737        74    1.987551065600      -0      .037403489700       .056067273200    -0
+0.765992883800                  0.639660864283         0.005030409347              5 s
+0.272248751500                  0.323342810205         0.004669978893        1.123015755700               0.131194676946         0.000218177171
+0.186266107700                  0.342882188420         0.003416187076        0.589628054000          -0    .527568365502        -0.000091911378
+0.076165613400                  0.190609471828        -0.103799519864        0.136260077300               0.610100255095         0.000025965445
+      2 d                                                                    0.061637105500               0.236210548863         0.000190150697
+0.204434748300                  0.666761914729         0.054757528100        0.037740058100               0.525777359537        -0.156466813173
+0.067178627400                  0.745270789087        -0.413977025524              3 p
+    *                                                                        0.440984597200          -0    .212382815893        -0.005050362676
+    *                                                                        0.155086970500               0.377450403073         0.012145657015
+    55     1.705837717400       -0   .775024028700         0.276552972100    0.067186510500               0.901346067131        -0.209557224418
+      4 s                                                                          5 d
+0.345891827600                  0.545862936625         0.004372755906        7.448901166200          -0    .017377103047        -0.000088620830
+0.290627997900               -0 .707110546857         -0.004417836960        1.105060746800               0.483399369378         0.000713297210
+0.022917173200                  0.379778801580         0.005366879013        0.452604253000               0.701456348759         0.000947721628
+0.017246394300                  0.240408799366        -0.159106383514        0.188315344400               0.429749914087         0.004061782493
+      3 p                                                                    0.085878138100               0.298826183763        -0.071553133407
+0.107935151300               -0 .228509023869         -0.006452889576        *
+0.088908604900                  0.206188834982         0.002027175698        *
+0.018860959100                  0.951456667610        -0.306105721089        75    4.855512966000      -0      .068843992800       .068677645300    -0
+      2 d                                                                          5 s
+0.223597084300                  0.392742102342         0.053002814545        1.125661865800               0.121027276760         0.000117628623
+0.072718974100                  0.919648650870        -0.066092517206        0.609051753000          -0    .498445224299        -0.000302842556
+    *                                                                        0.141482371100               0.607704403042         0.000039628229
+    *                                                                        0.054449978300               0.071747040959         0.000182032715
+    56     6.600499505300           0.917159139300      -0  .426953596600    0.047810397300               0.602040262184        -0.073153690190
+      4 s                                                                          3 p
+0.491472597800                  0.225754529740         0.002248083127        0.434510505800          -0    .233039121082        -0.000827601090
+0.306551541500               -0 .499622939956          0.000068048540        0.204220871200               0.190727203065         0.001961905295
+0.036599622600                  0.827356028875         0.000368287989        0.119393547800               0.953580569253        -0.098668453458
+0.030432079300                  0.122040205081        -0.072927900791              5 d
+      3 p                                                                    7.059222535600          -0    .023458186555        -0.000064075294
+0.134043257000               -0 .209544523238         -0.062290039623        1.551407572600               0.043856626327         0.000465660048
+0.095026215300                  0.552490323083         0.001220188916        1.113755109700               0.521078647938         0.000788593099
+0.026569527200                  0.806749983378        -0.093842563168        0.445844601800               0.726204552332         0.004419857038
+      2 d                                                                    0.159895887200               0.445679594155        -0.007768508215
+0.303725044200                  0.090831497537         0.115295288900        *
+0.094470755500                  0.995866275689         0.003994751543        *
+    *                                                                        76    0.728935428500      -0      .068385648100      0.014364177300
+    *                                                                              5 s
+    57    16.961946064400       -0   .017493900300         2.432413685400    1.033161240200               0.178848231321         0.000408925800
+      4 s                                                                    0.658886221600          -0    .543888672763        -0.000240137900
+0.365206711800                  0.126127922914         0.001266911580        0.136189501000               0.723731459284         0.000100582200
+0.213553247500               -0 .635653891060         -0.005344155462        0.055692997900               0.212031303625         0.000510547100
+0.119998718300                  0.443536280277         0.000032957429        0.030756966100               0.321642539037        -0.229275905527
+0.035438665800                  0.619121511433        -0.023814649789              3 p
+      2 p                                                                    0.504424466700          -0.336065100242            -0.001702372500
+
+
+
+
+                                                        14
+
+
+--- Page 15 ---
+0.160175249300                 0.744227687392         0.003885982400        0.051819772600             0.644784120308        -0.181939492856
+0.064338280500                 0.577222138971        -0.313900135739              2 d
+      5 d                                                                   0.609794971900             0.000749092400         0.078248131859
+6.837158000800              -0 .030605820403         -0.000101419300        0.085873023600             0.999999719430        -0.044967290697
+1.303884173000                 0.523592466852         0.000969515100        *
+0.575329906800                 0.655837304965         0.000590232900        *
+0.265888290900                 0.453235720545         0.002837859500        82    1.261486227700           0.107262078200      0.099253571300
+0.112377229800                 0.298946522730        -0.114858618611              5 s
+    *                                                                       1.407215073600             0.319333836159         0.003551746566
+    *                                                                       1.034312431000          -0 .652407094189         -0.003033686019
+    77    1.402540770600       -0   .013027002200      -0  .135945035100    0.511427427200             0.070340144834         0.002609381328
+      5 s                                                                   0.187689547500             0.633905774097         0.006496567029
+1.079460909200                 0.170061381444         0.000106112320        0.063901448700             0.256137888893        -0.071904494748
+0.649242345900              -0 .610613856250         -0.000384791481              5 p
+0.219942617700                 0.485060833443         0.000064703302        1.270742190500             0.358390175173         0.002698117640
+0.083492292700                 0.470804098531         0.000174242861        1.019223853300          -0 .565143396578         -0.003925033554
+0.038851989400                 0.375884734676        -0.193053993912        0.221524629200             0.509283362493         0.004623116733
+      3 p                                                                   0.074068850300             0.510101822388         0.004653398948
+0.448705043300              -0 .462757515885         -0.001286479573        0.064399927000             0.180543654357        -0.220819750578
+0.241858705700                 0.526452680705         0.004058208947              2 d
+0.108175762700                 0.713234222728        -0.111862231733        0.203471584700             0.046189980861         0.330420534103
+      5 d                                                                   0.084083059700             0.998932673241        -0.062381493061
+8.402425523300              -0 .022056277331         -0.000385678464        *
+1.329828957500                 0.590801668333         0.000600151921        *
+0.577761343100                 0.649058090351         0.000748325867        83    1.067777678900           0.180308647600      0.012835654800
+0.273438765200                 0.403532127490         0.001530769783              6 s
+0.121061362600                 0.257589453896        -0.065396217955        1.610319451400             0.076182688476         0.001010348406
+    *                                                                       1.012668128400          -0 .470970142786         -0.002370294255
+    *                                                                       0.385271148200             0.138551136174         0.002573085278
+    78    1.091581166000           0.839680916000         0.842082805200    0.192876907200             0.829521031100         0.001623196413
+      5 s                                                                   0.162034570300             0.101022258792         0.002234586663
+1.369802383800                 0.116496423511         0.000119273639        0.060941601600             0.234256840748         0.000301732378
+0.725745391000              -0 .485117003069         -0.000311330499              5 p
+0.131961578700                 0.715370861445         0.000050033379        1.382465095900             0.465293767392         0.002373796944
+0.077782189500                 0.099729234883         0.000305997094        1.193161990800          -0 .641544815455         -0.001627377412
+0.039261116000                 0.478945390360        -0.190098350049        0.273851308600             0.351414465461         0.002194604097
+      3 p                                                                   0.139237255600             0.288166215351         0.002412275097
+0.547932556800              -0 .271255417523         -0.002809177939        0.064254704400             0.406681774343        -0.184409668874
+0.148124765500                 0.656464922878         0.012115336041              2 d
+0.055046113600                 0.703899356084        -0.300793289291        0.072460003700             0.984489152796         2.968851802102
+      5 d                                                                   0.034695634100             0.175445455990        -5.408253466649
+8.476017664700              -0 .026129113597         -0.000083429115        *
+1.425761091600                 0.588021546234         0.006127639740        *
+0.620329977400                 0.655821221418         0.000787708736        84    0.573143455500           0.359695132100      0.060382642800
+0.269675351300                 0.431554839071         0.000651293570              6 s
+0.106042633600                 0.192890842183        -0.043923869542        1.797678483000             0.397390897661         0.003707201412
+    *                                                                       1.350924822400          -0 .727889379781         -0.001059391151
+    *                                                                       0.695689178100             0.072998241457         0.002157336959
+    79    0.575867022500       -0   .147766048500      -0  .011037442900    0.254374787900             0.520384969839         0.002062373939
+      5 s                                                                   0.146623949300             0.151721919593         0.001718976061
+1.310123518500                 0.118835795001         0.000115037264        0.072260965600             0.114493337288        -0.037253820802
+0.742420501700              -0 .486682687263         -0.000507966923              5 p
+0.149240097800                 0.731445703049         0.000035147251        1.659601390700             0.229919950254         0.005938695084
+0.056981966400                 0.062461009844         0.000199609554        1.245517554200          -0 .445296382527         -0.001195292929
+0.046227560900                 0.458370834025        -0.221641904291        0.251887068300             0.697691846836         0.003057080129
+      3 p                                                                   0.146655893200             0.237187738173         0.002572672335
+0.555119054400              -0 .325479913579         -0.001821363516        0.077299534200             0.453669496332        -0.250095025826
+0.182154764200                 0.693935834511         0.019337608666              2 d
+0.067945967100                 0.642273994054        -0.375707458419        0.156413929200             0.745132599494         0.137011114688
+      5 d                                                                   0.042487880400             0.666916343457        -0.488379586788
+8.872402737800              -0 .027268424918         -0.000077503101        *
+1.496889284300                 0.632705667129         0.000696182292        *
+0.662873156300                 0.635044137955         0.000889758651        85    0.647466680700           0.056946062700       .079780427900    -0
+0.304430836400                 0.401604671197         0.001065736380              6 s
+0.132425131800                 0.185398497046        -0.059426216218        1.963883870900             0.330949863797         0.002455112600
+    *                                                                       1.306066688100          -0 .751962434604         -0.001023411126
+    *                                                                       0.546200682200             0.062912828738         0.001297075841
+    80    2.616947202400           0.046670156000         0.024422761000    0.379279287800             0.303361717172         0.001747814522
+      5 s                                                                   0.233827950200             0.428220206005         0.001589864906
+1.441411186700                 0.241608790372         0.001700363291        0.105225763500             0.213695541137        -0.015586435683
+0.885905465500              -0 .577193143419         -0.001446713164              5 p
+0.307283362700                 0.036222240619         0.009434130434        1.920280825700             0.110689849124         0.002934163113
+0.137332149700                 0.654202104394         0.004476360816        1.232175992700          -0 .331039221715         -0.001831270591
+0.058781080000                 0.423297559047        -0.103350480753        0.326240395900             0.623602348835         0.009484953294
+      3 p                                                                   0.141549793300             0.637533237059         0.002836066854
+0.601613834500              -0 .149468360494         -0.010100502196        0.064422218500             0.287805964427        -0.187468330430
+0.145553015900                 0.651741556956         0.004224611008              2 d
+0.027750975800                 0.743567180656        -0.242104093246        0.190850370300             0.370332302836         0.056905140161
+      2 d                                                                   0.164320129400             0.928899340874        -0.052317786714
+0.077746138900                 0.567480920441        -0.165569956071        *
+0.038545708800                 0.823386546487         0.969591590264        *
+    *                                                                       86    2.101511868500           0.001953251800       .704303994500    -0
+    *                                                                             6 s
+    81    2.207177242800           0.045623977000         0.020032215700    1.962831680000             0.390065981534         0.004010920322
+      5 s                                                                   1.464210452700          -0 .729566047310         -0.001421152919
+1.427432497200                 0.335327629448         0.002734425710        0.365189923900             0.507560928331         0.001388769772
+0.967143688000              -0 .659393637085         -0.002605160282        0.215665779200             0.047026041015         0.001334529485
+0.259840155300                 0.037630322386         0.002216081573        0.155879262600             0.227627381914         0.002048598006
+0.167969481600                 0.594199545472         0.005911548738        0.095198892100             0.062754626636        -0.018525388882
+0.060673236800                 0.313474514591        -0.071749166056              5 p
+      4 p                                                                   1.755581068900             0.305024830016         0.002524675609
+1.170584293600                 0.423914965265         0.002816551155        1.456266191400          -0 .483644505755         -0.003264254116
+1.068715026500              -0 .513122333673         -0.007321032223        0.376033265300             0.503350949334         0.000429667954
+0.168872981200                 0.375839076081         0.009058805242        0.160906587800             0.629624084884         0.026928617928
+
+
+
+
+                                                       15
+
+
+--- Page 16 ---
+0.057968212400     0.152509601880     -0.014586433259     *
+      2 d                                                 *
+0.160481402000     0.002033648499     0.330314808573
+0.024349518000     0.999997932135     -0.408771069451
+
+
+
+
+
+
+C. Effective core potential belonging to the qvSZP basis set
+
+     The effective core potentials (ECPs) used in the q-vSZP basis set are listed in the fol-
+lowing. The TURBOMOLE notation is used throughout. The origin of the ECPs utilized and
+the corresponding references are given in the manuscript. The ECPs for groups 13-18 are
+equivalent to those of the vDZP basis set from Ref. 6.
+
+
+
+
+
+
+    *                                                     d-f
+               3                             -3              .31212400         2         8.16479800
+    ncore =              2 lmax =       2                 *
+    d                                                     *
+           0.00000000           2      1.00000000                9
+    s-d                                                   ncore =           2 lmax =      3
+           5.78600000           2      1.27600000         f
+    p-d                                       0              .00000000         2         1.00000000
+   -1       .06500000           2      1.60700000         s-f
+    *                                                         102.59795200     2        22.35040000
+    *                                        19              .04966300         2        11.17520000
+               4                                          p-f
+    ncore =              2 lmax =       2                     -15.14396000     2        26.47680000
+    d                                         2              .80292100         2        13.23840000
+           0.00000000           2      1.00000000         *
+    s-d                                                   *
+   13       .32500000           2      2.65300000            10
+    p-d                                                   ncore =           2 lmax =      3
+   -1       .57400000           2      3.12000000         f
+    *                                         0              .00000000         2         1.00000000
+    *                                                     s-f
+               5                                              112.52543566     2        31.86016200
+    ncore =              2 lmax =       3    28              .30083454         2        12.36221900
+    f                                                     p-f
+           0.00000000           2      1.00000000             -11.12658543     2        21.50803400
+    s-f                                       3              .38754919         2        12.91044700
+   23       .99296000           2      4.50610000         d-f
+    p-f                                      -0              .18408921         2         0.85038500
+   -1       .30000000           2      5.60000000         *
+    d-f                                                   *
+   -0       .00300000           2      0.08000000            11
+    *                                                     ncore =          10 lmax =      3
+    *                                                     f
+               6                              0              .00000000         2         1.00000000
+    ncore =              2 lmax =       3                 s-f
+    f                                        10              .83900000         2         1.37800000
+           0.00000000           2      1.00000000         p-f
+    s-f                                       2              .30300000         2         0.66390000
+   33       .12163800           2      6.40105200         d-f
+    p-f                                      -1              .77700000         2         0.92490000
+   -1       .98625700           2      7.30774700         *
+    d-f                                                   *
+   -9       .45431800           2      5.96179600            12
+    *                                                     ncore =          10 lmax =      3
+    *                                                     f
+               7                              0              .00000000         2         1.00000000
+    ncore =              2 lmax =       3                 s-f
+    f                                        14              .67600000         2         1.73200000
+           0.00000000           2      1.00000000         p-f
+    s-f                                       5              .17570000         2         1.11500000
+   38       .53383100           2      7.97723200         d-f
+    p-f                                      -1              .81600000         2         1.20300000
+   -2       .55081000           2     10.18385400         *
+    d-f                                                   *
+   -2       .99554500           2     11.55994700            13
+    *                                                     ncore =          10 lmax =      3
+    *                                                     f
+               8                              0              .00000000         2         1.00000000
+    ncore =              2 lmax =       3                 s-f
+    f                                        20              .40981300         2         2.19822500
+           0.00000000           2      1.00000000         p-f
+    s-f                                       8              .98049500         2         1.60139500
+   50       .77106900           2     10.44567000         d-f
+    p-f                                      -1              .97041100         2         1.49902600
+   -4       .90355100           2     18.04517400         *
+
+
+
+
+                                        16
+
+
+--- Page 17 ---
+ *                                            d
+        14                                     -0 .27631900     2      0.29840001
+ ncore =          10 lmax =      3             -2 .71528506     2      0.97359997
+ f                                             -10.29641724     2      3.00230002
+       0.00000000     2        1.00000000      -36.81774139     2     12.39669991
+ s-f                                           -13.80766487     1     47.46879959
+26      .62331865     2        2.71362197     s-d
+ p-f                                            0 .03074700     2      0.18490000
+10      .92995391     2        1.96687987      98 .84182739     2      1.01020002
+ d-f                                          -176.84428406     2      1.17219996
+-4      .66941200     2        2.71001600      99 .04251862     2      1.40620005
+ *                                              8 .55434704     1      4.10559988
+ *                                              3 .60357404     0      5.19129992
+        15                                    p-d
+ ncore =          10 lmax =      3             52 .92183685     2      0.74400002
+ f                                            -114.06956482     2      0.93519998
+       0.00000000     2        1.00000000      111.66765594     2      1.25870001
+ s-f                                           -52.40676498     2      1.63880003
+26      .53226131     2        2.94055986       5 .54833794     1      2.00399995
+ p-f                                            5 .54230881     0      1.07050002
+11      .49721021     2        2.22771255     *
+ d-f                                          *
+     -16.77278000     2        5.66170600        22
+ *                                           ncore =  18 lmax =         2
+ *                                            d
+        16                                     -0 .30006000     2      0.33790001
+ ncore =          10 lmax =      3             -2 .86175990     2      1.11440003
+ f                                             -10.93051720     2      3.42820001
+       0.00000000     2        1.00000000      -36.18664169     2     13.60970020
+ s-f                                           -12.74508858     1     45.69940186
+37      .97481900     2        3.74389164     s-d
+ p-f                                            0 .03480600     2      0.21480000
+18      .79052931     2        3.08608744      21 .71248817     2      0.99339998
+ d-f                                           -39.98028564     2      1.17780006
+-7      .83796400     2        4.86241400       1 .93583095     2      1.81480002
+ *                                             24 .44411659     1      0.93210000
+ *                                              3 .18623209     0     10.55080032
+        17                                    p-d
+ ncore =          10 lmax =      3             21 .59829712     2      0.76319998
+ f                                             -72.59468079     2      1.06750000
+       0.00000000     2        1.00000000      79 .00105286     2      1.40939999
+ s-f                                           -38.15525436     2      1.81729996
+33      .13663196     2        6.39430000       7 .75176477     1      0.79560000
+16      .27072783     2        3.19710000       5 .45599794     0      0.58350003
+ p-f                                          *
+24      .41699269     2        5.62070000     *
+       7.68304978     2        2.81030000        23
+ d-f                                         ncore =  18 lmax =         2
+-8      .58764865     2        5.33810000     d
+ *                                             -0 .31635800     2      0.37729999
+ *                                             -2 .86627412     2      1.23520005
+        18                                     -10.88373375     2      3.70639992
+ ncore =          10 lmax =      4             -30.68353462     2     13.44499969
+ g                                             -11.54613400     1     37.79880142
+       0.00000000     2        1.00000000     s-d
+ s-g                                            0 .04627600     2      0.24120000
+68      .66778801     2        10.26172100     116.58562469     2      1.31369996
+24      .04276629     2        3.95272500     -206.26571655     2      1.55100000
+ p-g                                           116.92503357     2      1.89559996
+27      .73076331     2        5.39271400      17 .72877121     1      7.14799976
+       4.04545904     2        2.69996700       2 .97051811     0     20.98839951
+ d-g                                          p-d
+-8      .13747696     2        8.08623500       0 .02383400     2      0.20580000
+-1      .66452808     2        4.01663200      85 .66498566     2      0.94440001
+ f-g                                          -168.82945251     2      1.10290003
+-3      .40009845     2        5.20845900      101.25710297     2      1.31379998
+ *                                              6 .58652687     1      3.75839996
+ *                                              5 .59004593     0      3.91380000
+        19                                    *
+ ncore =          18 lmax =      3            *
+ f                                               24
+       0.00000000     2        1.00000000    ncore =  18 lmax =         2
+ s-f                                          d
+13      .56400000     2        0.85300000      -0 .18984801     2      0.33739999
+ p-f                                           -2 .21707392     2      1.10440004
+       2.64800000     2        0.36960000      -10.17161274     2      3.44440007
+ d-f                                           -31.33251953     2     13.09500027
+-4      .51700000     2        0.66390000      -12.17855644     1     41.70100021
+ *                                            s-d
+ *                                             20 .50030136     2      0.60399997
+        20                                     -65.95387268     2      0.70929998
+ ncore =          18 lmax =      3             115.60340881     2      0.90420002
+ f                                             -68.62667847     2      1.09179997
+       0.00000000     2        1.00000000      13 .32377911     1      1.73950005
+ s-f                                            3 .15280890     0      8.37220001
+12      .46600000     2        0.89800000     p-d
+ p-f                                            0 .01963400     2      0.17560001
+       5.14600000     2        0.54800000      96 .54696655     2      1.02059996
+ d-f                                          -186.33720398     2      1.19340003
+-7      .70900000     2        1.11900000      109.43738556     2      1.44360006
+ *                                              7 .51034021     1      4.16370010
+ *                                              5 .51086378     0      4.56899977
+        21                                    *
+ ncore =          18 lmax =      2            *
+
+
+
+
+                               17
+
+
+--- Page 18 ---
+          25                                    *
+ncore =       18 lmax =           2             *
+   d                                                29
+  -0        .32237199     2      0.45190001     ncore =       18 lmax =      2
+  -2        .42131090     2      1.38629997     d
+  -9        .07335377     2      3.74930000    -0   .17287099     2         0.47510001
+         -23.51095963     2     11.57509995    -1   .67033803     2         1.42369997
+         -11.55800056     1     33.64369965    -8   .22487736     2         4.03959990
+   s-d                                           -23.39514351     2        12.44390011
+  50        .56281281     2      0.74610001      -11.42614460     1        38.74039841
+        -139.92572021     2      0.83649999     s-d
+         187.17520142     2      1.00870001     6   .22903204     2         0.81150001
+         -96.70987701     2      1.19529998      -48.31729889     2         1.10739994
+  18        .29615593     1      1.95889997      113.06871033     2         1.38030005
+           3.13673401     0      8.92039967      -65.06185150     2         1.65380001
+   p-d                                         19   .98191833     1         2.90939999
+  35        .46660995     2      1.09370005     3   .21701002     0        10.47480011
+        -103.00804138     2      1.48570001     p-d
+         106.40811157     2      1.97080004    35   .69552994     2         0.73470002
+         -43.28920364     2      2.59910011     -103.46006775     2         0.83590001
+  10        .65728283     1      1.04449999      151.97230530     2         1.03230000
+           5.33598995     0      3.00909996      -87.70287323     2         1.25300002
+   *                                           20   .80924225     1         2.32179999
+   *                                            4   .79295111     0         9.20419979
+  26                                            *
+ncore =       18 lmax =           2             *
+   d                                                30
+  -0        .33538201     2      0.49520001     ncore =       28 lmax =      3
+  -2        .39878988     2      1.50390005     f
+  -8        .88721943     2      3.96690011     0   .00000000     2         1.00000000
+         -23.24546051     2     11.90670013     s-f
+         -11.52505875     1     34.95520020    14   .93680000     2         1.50000000
+   s-d                                         -2   .62660000     2         0.75000000
+  53        .32651138     2      0.81730002     p-f
+        -144.99348450     2      0.91530001    11   .43290000     2         1.50000000
+         193.69319153     2      1.10710001    -1   .49390000     2         0.75000000
+        -101.95478058     2      1.31669998     d-f
+  20        .21462250     1      2.08579993     1   .16900000     2         0.75000000
+           3.22412705     0      8.91240025     0   .37070000     2         0.37500000
+   p-d                                          *
+           0.02352700     2      0.22290000     *
+  92        .19576263     2      1.29540002         31
+        -187.78385925     2      1.55760002     ncore =       28 lmax =      4
+         121.00855255     2      1.89040005     g
+  12        .36842060     1      4.91750002     0   .00000000     2         1.00000000
+           5.20341396     0      7.78889990     s-g
+   *                                             203.85397200     2         5.21596000
+   *                                            p-g
+  27                                             156.10339000     2         4.30890400
+ncore =       18 lmax =           2             d-g
+   d                                               1.03164700     2         0.49635700
+  -0        .32827699     2      0.53230000     f-g
+  -2        .07979298     2      1.53649998      -10.67373500     2         1.71517000
+  -7        .91124582     2      3.87420011     *
+         -20.62563133     2     10.96930027     *
+         -11.21210480     1     32.24440002         32
+   s-d                                          ncore =       28 lmax =      4
+  41        .98735046     2      0.86699998     g
+        -118.17536163     2      0.98699999     0   .00000000     2         1.00000000
+         165.50724792     2      1.22259998     s-g
+         -86.30142975     2      1.48570001      149.24657900     2         4.81540900
+           6.80684519     1      2.06960011     p-g
+           3.70646691     0      1.47860003      132.84433500     2         4.16951500
+   p-d                                          d-g
+           0.02688800     2      0.24690001     1   .34615400     2         0.59195800
+  97        .55522156     2      1.40540004     f-g
+        -178.49310303     2      1.66750002    -7   .04422300     2         1.79177000
+         108.75386047     2      2.07929993     *
+  12        .92386913     1      5.26149988     *
+           5.22732306     0      8.09350014         33
+   *                                            ncore =       28 lmax =      4
+   *                                            g
+  28                                            0   .00000000     2         1.00000000
+ncore =       18 lmax =           2             s-g
+   d                                           53   .96562000     2         3.61262500
+  -0        .39820799     2      0.60470003     p-g
+  -3        .11549497     2      1.93700004    88   .94908800     2         3.90792600
+         -11.88599491     2      5.49459982     d-g
+         -32.50999451     2     18.08950043    22   .42028800     2         1.92646700
+         -11.93502808     1     53.18939972     f-g
+   s-d                                         -4   .70481500     2         1.77343400
+  43        .79937744     2      0.93790001     *
+        -122.48828125     2      1.06649995     *
+         170.38290405     2      1.32009995         34
+         -88.12361908     2      1.60450006     ncore =       28 lmax =      4
+           8.00157547     1      2.26979995     g
+           3.67468309     0      1.70940006     0   .00000000     2         1.00000000
+   p-d                                          s-g
+           0.02744700     2      0.26530001    79   .66334500     2         4.23705700
+  94        .02155304     2      1.50919998     p-g
+        -187.11549377     2      1.81280005    31   .56099300     2         2.91033400
+         122.75196838     2      2.21199989     d-g
+  12        .05337429     1      5.48559999    30   .80461000     2         2.33570100
+           5.36371279     0      7.51889992     f-g
+
+
+
+
+                                  18
+
+
+--- Page 19 ---
+     -6  .54687500     2     2.25463900          -108.04507446     2      2.56730008
+*                                                11  .55035400     1      4.38630009
+*                                                 7  .16109085     0      1.97099996
+       35                                       *
+ncore =      28 lmax =         4                *
+g      40
+        0.00000000     2         1.00000000    ncore =  36 lmax =          3
+s-g                                             f
+     61  .51372100     2         5.02180000      -0  .65333903     2      0.50849998
+        9.02149300     2         2.51090000      -5  .42695379     2      1.25989997
+p-g                                               -15.36555386     2      3.85929990
+     53  .87586400     2         4.28140000       -64.25210571     2     12.27550030
+        4.62940200     2         2.14070000       -23.12731552     1     38.51760101
+d-g                                             s-f
+     20  .84967700     2         2.88000000       -60.99807739     2      0.67790002
+        2.96544400     2         1.44000000       189.74023438     2      0.79229999
+f-g                                              -245.02844238     2      1.04059994
+     -8  .16149300     2         2.72070000       219.89311218     2      1.44630003
+*                                                -110.71615601     2      1.96200001
+*                                                24  .82860374     1      2.62660003
+       36                                         3  .39029098     0     10.83559990
+ncore =      28 lmax =         5                p-f
+h                                                 139.57833862     2      0.78560001
+        0.00000000     2         1.00000000      -287.81640625     2      0.93400002
+s-h                                               279.62557983     2      1.24940002
+     73  .91569390     2         5.87771800      -194.22854614     2      1.77209997
+     16  .16825080     2         3.08462200       104.41959381     2      2.47129989
+p-h                                              16  .83250046     1      7.06279993
+     58  .51769101     2         5.16411000       5  .69084311     0      8.15489960
+        8.25910073     2         2.35830200     d-f
+d-h                                               0  .00048200     2      0.09670000
+     33  .45822776     2         3.21536200      -0  .17614000     2      0.24150001
+        0.67725331     2         1.28500800       -43.04225159     2      2.06349993
+f-h                                               130.94032288     2      2.50259995
+      -15.15869859     2         4.08286900      -109.38676453     2      3.20359993
+     -0  .17408825     2         1.19396000      13  .35779476     1      5.27120018
+g-h                                               6  .97829580     0      3.53810000
+     -6  .83315877     2         3.18077500     *
+*                                               *
+*      41
+       37                                      ncore =  36 lmax =          3
+ncore =      36 lmax =         3                f
+f                                                -1  .18631494     2      0.65390003
+        0.00000000     2         1.00000000      -7  .80844688     2      1.74010003
+s-f                                               -31.78058052     2      6.60360003
+     45  .27200000     2         1.01200000      -104.86203003     2     22.66510010
+p-f                                               -27.51132584     1     86.96939850
+        2.83000000     2         0.30360000     s-f
+d-f                                               -62.14817429     2      0.73820001
+     -1  .97500000     2         0.38380000       190.85089111     2      0.85650003
+*                                                -243.21609497     2      1.11399996
+*                                                 221.00381470     2      1.53129995
+       38                                        -114.93121338     2      2.06570005
+ncore =      36 lmax =         3                 28  .06257629     1      2.50189996
+f                                                 3  .42669392     0     10.75329971
+        0.00000000     2         1.00000000     p-f
+s-f                                               151.04595947     2      0.88760000
+     15  .38700000     2         0.79620000      -307.14862061     2      1.06459999
+p-f                                               293.11035156     2      1.44579995
+        5.07700000     2         0.42120000      -199.33251953     2      2.08999991
+d-f                                               112.10955811     2      2.99850011
+     -2  .24800000     2         0.49270000      16  .48614311     1      8.67920017
+*                                                 5  .68367910     0      8.90999985
+*                                               d-f
+       39                                         0  .23683000     2      0.64829999
+ncore =      36 lmax =         3                 -0  .23673899     2      0.28490001
+f                                                21  .64477730     2      1.36430001
+     -0  .38814399     2         0.40310001       -54.17031479     2      1.46120000
+     -3  .85477591     2         0.95459998      41  .12133026     2      1.66880000
+     -9  .36550999     2         2.47849989      11  .94430923     1      7.64370012
+      -39.12420654     2         7.70930004       7  .14471006     0      6.68480015
+      -93.54985046     2     23   .46579933     *
+      -25.21870422     1     73   .73259735     *
+s-f    42
+      -27.56872368     2         0.52429998    ncore =  36 lmax =          3
+     80  .27277374     2         0.61140001     f
+     -101.27806091     2         0.80330002      -0  .97851598     2      0.67839998
+     67  .88915253     2         0.99680001      -7  .12729788     2      1.73590004
+     37  .90885544     2         3.88000011       -24.65216255     2      5.99490023
+     34  .85948563     1         8.83150005       -89.41860199     2     19.34300041
+        3.96560407     0     22   .29000092       -25.30689621     1     66.90019989
+p-f                                             s-f
+      127.96752930     2         0.68919998       -67.00737000     2      0.83120000
+     -265.12304688     2         0.81430000       212.17037964     2      0.97170001
+      258.52642822     2         1.08150005      -271.79238892     2      1.28129995
+     -181.08963013     2         1.51940000       243.67256165     2      1.79719996
+     94  .94129181     2         2.09270000      -122.49226379     2      2.47049999
+     16  .67901993     1         6.04059982      27  .53581619     1      3.40219998
+        5.70845318     0         7.35090017       3  .30936599     0     14.03419971
+d-f                                             p-f
+     -0  .18540600     2         0.23090000       -47.97874451     2      0.66720003
+     22  .32200432     2         1.29820001       172.93215942     2      0.76480001
+      -70.94950867     2         1.51409996      -230.60501099     2      0.94209999
+      131.66903687     2         1.99890006       133.04591370     2      1.16559994
+
+
+
+
+                               19
+
+
+--- Page 20 ---
+         -23.99546814     2      2.48569989      -114.76507568     2      2.96230006
+        25  .51008034     1      2.93589997      36  .79577255     1      3.09660006
+           5.34964418     0      9.79469967       3  .33553004     0     15.23849964
+   d-f                                          p-f
+        -0  .00025400     2      0.08900000       -59.61508942     2      0.89630002
+        -0  .25356400     2      0.31630000       208.17607117     2      1.03649998
+         -49.08042908     2      2.15129995      -285.84307861     2      1.34590006
+         143.46177673     2      2.93219996       259.17666626     2      1.86530006
+        -139.96762085     2      3.74819994      -118.67604828     2      2.50020003
+        13  .82697392     1      5.98320007      28  .71784782     1      3.80550003
+           6.99066401     0      1.19649994       5  .17818499     0     13.41059971
+   *                                            d-f
+   *                                             -0  .35453799     2      0.48629999
+  43                                             -0  .03887800     2      0.26460001
+ncore =   36 lmax =               3               -83.94521332     2      2.98650002
+   f                                              205.58543396     2      3.98250008
+        -0  .79472297     2      0.70050001      -192.86888123     2      5.47550011
+        -6  .37796688     2      1.72379994      18  .63974380     1      8.45230007
+         -18.39558029     2      5.29659987       6  .65249395     0      1.47650003
+         -75.56327820     2     16.52239990     *
+         -23.71250725     1     52.40219879     *
+   s-f                                         46
+         -65.76921082     2      0.89370000    ncore =  36 lmax =          3
+         210.01269531     2      1.04149997     f
+        -267.63656616     2      1.36290002      -1  .46114802     2      0.98809999
+         243.09695435     2      1.89919996      -9  .50723076     2      2.62940001
+        -123.48133850     2      2.60130000       -41.77036667     2     10.25819969
+        29  .38408089     1      3.41840005       -21.68132210     1     29.55920029
+           3.36798000     0     13.77740002     s-f
+   p-f                                            170.32637024     2      1.56780005
+         -62.08471680     2      0.76109999      -308.21520996     2      1.89289999
+         202.83374023     2      0.87000000       278.71969604     2      2.56369996
+        -269.54275513     2      1.11259997      -136.46862793     2      3.51640010
+         247.41317749     2      1.52359998      32  .85005951     1      4.76160002
+        -117.69210052     2      1.97570002       3  .32001805     0     18.32069969
+        25  .42036819     1      2.91269994     p-f
+           5.31698513     0     10.04749966       104.99304199     2      1.10739994
+   d-f                                           -201.67398071     2      1.34440005
+        -0  .14150600     2      0.28979999       191.11369324     2      1.82319999
+        -7  .07095194     2      0.90539998       -89.62584686     2      2.47819996
+        38  .74472809     2      1.20210004      28  .29756546     1      3.49810004
+         -74.01949310     2      1.52540004       5  .31397009     0     12.45730019
+        56  .81457138     2      1.98080003     d-f
+        16  .01659393     1     11.47700024      -0  .06195100     2      0.25200000
+           6.78246212     0     10.15670013      -1  .10503602     2      0.69040000
+   *                                              -16.16929626     2      1.75610006
+   *                                             17  .75333786     2      2.83060002
+  44                                              6  .82440615     1      1.04600000
+ncore =   36 lmax =               3               7  .95571184     0     10.49960041
+   f                                            *
+        -0  .84380198     2      0.76889998     *
+        -6  .69124413     2      1.88810003    47
+         -19.53392792     2      5.83479977    ncore =  36 lmax =          3
+         -79.45478821     2     18.12579918     f
+         -23.90557671     1     57.63710022      -1  .54570901     2      1.07079995
+   s-f                                           -9  .91327572     2      2.85200000
+         -71.56522369     2      0.99110001       -44.19367218     2     11.17080021
+         228.00354004     2      1.14160001       -21.82627869     1     32.34180069
+        -284.92181396     2      1.46480000     s-f
+         254.73445129     2      1.99300003       171.23280334     2      1.65400004
+        -129.97424316     2      2.64910007      -307.32479858     2      1.99160004
+        27  .73659134     1      3.19720006       280.42736816     2      2.69039989
+           3.39043093     0     12.94449997      -153.77388000     2      3.73289990
+   p-f                                           40  .92211151     1      4.36100006
+         -29.94395828     2      0.79670000       3  .48360991     0     18.48649979
+         113.42784882     2      0.92159998     p-f
+        -152.27215576     2      1.20869994       123.84740448     2      1.21969998
+         142.09107971     2      1.71340001      -238.36637878     2      1.48839998
+         -67.73392487     2      2.42820001       222.44552612     2      2.04329991
+        27  .24661064     1      3.44860005      -103.42056274     2      2.82279992
+           5.29189920     0     11.52260017      30  .84042740     1      4.09789991
+   d-f                                            5  .18727016     0     15.14739990
+        -0  .01948400     2      0.23970000     d-f
+        -0  .35189101     2      0.42269999      -0  .09446900     2      0.29390001
+        20  .84566689     2      1.51569998      -3  .48698401     2      0.92500001
+         -59.39392853     2      1.81130004       -38.78794098     2      2.09789991
+        53  .66986465     2      2.25309992      34  .73471451     2      2.52940011
+        14  .55651188     1     11.23980045       9  .89155388     1      1.06369996
+           6.93632078     0      9.81809998       7  .72656393     0     10.93939972
+   *                                            *
+   *                                            *
+  45                                               48
+ncore =   36 lmax =               3            ncore =  46 lmax =          3
+   f                                            f
+        -0  .92449600     2      0.84579998       0  .00000000     2      1.00000000
+        -7  .14187098     2      2.08389997     s-f
+         -21.23577690     2      6.52729988      18  .12930000     2      1.20000000
+         -85.08799744     2     20.22669983      -3  .45310000     2      0.60000000
+         -24.24301338     1     64.99040222     p-f
+   s-f                                           18  .64360000     2      1.20000000
+         -77.58691406     2      1.06579995      -2  .43270000     2      0.60000000
+         240.80317688     2      1.21669996     d-f
+        -278.74105835     2      1.53530002       2  .71590000     2      0.60000000
+         215.33572388     2      2.08360004       0  .44210000     2      0.30000000
+
+
+
+
+                                  20
+
+
+--- Page 21 ---
+*                                             23     .65207854     2      2.12260500
+*                                              3     .25844113     2      0.79866900
+       49                                    f-h
+ncore =          46 lmax =    4                   -47.70319876     2      6.16436000
+g                                             -6     .54113991     2      1.54237400
+      0.00000000     2        1.00000000     g-h
+s-g                                           -7     .10585060     2      1.84789200
+     29.16521900     2        1.43509100     *
+     -4.19080600     2        0.69580500     *
+p-g                                         55
+     36.99054200     2        1.44083200    ncore =  54 lmax =             3
+     -3.36582000     2        0.70139200     f
+d-g                                            0     .00000000     2      1.00000000
+     20.00053100     2        0.96123600     s-f
+f-g                                           303.50000000         2      1.16000000
+     -6.01909200     2        0.88436900     p-f
+*                                              2     .93000000     2      0.24470000
+*                                            d-f
+       50                                     -1     .13800000     2      0.24270000
+ncore =          46 lmax =    4              *
+g                                            *
+      0.00000000     2        1.00000000        56
+s-g                                         ncore =  54 lmax =             3
+     67.92534700     2        1.96972500     f
+     -7.47854600     2        0.97237500       0     .00000000     2      1.00000000
+p-g                                          s-f
+     56.60288000     2        1.99921000      16     .71000000     2      0.63560000
+     -2.16177600     2        0.99904200     p-f
+d-g                                            4     .87400000     2      0.32140000
+      2.57633600     2        0.50036100     d-f
+f-g                                           -0     .84270000     2      0.24030000
+    -10.10925300     2        1.23088000     *
+*                                            *
+*                                               57
+       51                                   ncore =  54 lmax =             3
+ncore =          46 lmax =    4              f
+g                                             -0     .22267400     2      0.20420000
+      0.00000000     2        1.00000000      -2     .14405394     2      0.53509998
+s-g                                           -8     .95630169     2      1.43079996
+     68.42793800     2        2.49109100          -31.27042389     2      4.21190023
+     -4.39863100     2        1.34157500      -80.72589874         2     13.20160007
+p-g                                           -34.54819107         1     39.32419968
+     63.96546900     2        2.14386400     s-f
+     -0.57872600     2        0.58550300      -57.20286942         2      0.49239999
+d-g                                               190.33511353     2      0.56680000
+      7.80366100     2        0.79540100         -265.08895874     2      0.73250002
+f-g                                               250.97280884     2      1.01779997
+    -14.51768700     2        1.60925100         -178.21974182     2      1.46050000
+*                                                 103.27313995     2      2.04999995
+*                                             34     .95799255     1      6.22079992
+       52                                      6     .50971413     0     17.26569939
+ncore =          46 lmax =    4              p-f
+g                                             -28.08255768         2      0.37990001
+      0.00000000     2        1.00000000          111.27140045     2      0.42660001
+s-g                                              -172.92143250     2      0.53280002
+     50.08380500     2        2.92379400          176.78236389     2      0.71590000
+      1.96814000     2        1.15275400         -131.83255005     2      0.99599999
+p-g                                           73     .78304291     2      1.34940004
+    119.82070200     2        2.60308600      29     .54417992     1      4.17630005
+     -2.03904800     2        0.98544800       6     .00691700     0     11.68099976
+d-g                                          d-f
+     37.75721400     2        1.43501900      -0     .03236600     2      0.11310000
+f-g                                               -24.12875366     2      0.59270000
+    -17.86464100     2        1.93927000      72     .46633911     2      0.68229997
+*                                                -125.80812836     2      0.86989999
+*                                                 177.71560669     2      1.17309999
+       53                                        -112.06113434     2      1.51779997
+ncore =          46 lmax =    4               34     .28693390     1      2.46650004
+g                                              7     .13268280     0     12.28919983
+      0.00000000     2        1.00000000     *
+s-g                                          *
+     83.11386300     2        3.51120000    72
+      5.20187600     2        1.75560000    ncore =  68 lmax =             4
+p-g                                          g
+     82.81110900     2        2.96880000      -0     .63135999     2      0.56110001
+      3.37968200     2        1.48440000      -7     .10547495     2      1.35570002
+d-g                                               -24.14714623     2      3.52559996
+     10.30427700     2        1.90660000          -85.58006287     2      9.66549969
+      7.58803200     2        0.95330000         -185.18806458     2     31.15810013
+f-g                                               -47.48435974     1     91.57109833
+    -21.47793600     2        2.30750000     s-g
+*                                             12     .23064327     2      0.62709999
+*                                                 -59.60324478     2      0.70029998
+       54                                         156.65519714     2      0.87849998
+ncore =          46 lmax =    5                  -204.99865723     2      1.20389998
+h                                                 187.90031433     2      1.72860003
+      0.00000000     2        1.00000000          -82.80174255     2      2.40269995
+s-h                                           40     .81014252     1      4.02040005
+    122.76382934     2        3.94026300       6     .65634918     0     12.75230026
+      8.30885115     2        2.27726400     p-g
+p-h                                           37     .69438171     2      0.42649999
+     68.82300437     2        3.02837300         -116.20706177     2      0.47530001
+      3.64674223     2        1.39431900          196.35423279     2      0.57969999
+d-h                                              -211.90403748     2      0.74269998
+
+
+
+
+                              21
+
+
+--- Page 22 ---
+         113.47141266     2      0.91619998      119.61345673     2      1.09570003
+        47  .26153183     2      3.80509996     54  .77985001     2      4.52099991
+        45  .12688446     1      8.30080032     47  .16429138     1      9.70989990
+           5.77881813     0     23.66410065     5   .72915888     0     27.31539917
+   d-g                                         d-g
+        -0  .24424000     2      0.25749999      -10.73067856     2      0.81410003
+        11  .36239910     2      0.56739998     -0  .09588000     2      0.22220001
+         -36.05837250     2      0.67530000     13  .17100811     2      0.88480002
+        65  .08800507     2      0.88800001      -74.29113007     2      2.14289999
+         -97.13800049     2      1.21080005      194.93284607     2      2.70149994
+        75  .79869080     2      1.56429994     -128.38191223     2      3.51130009
+        19  .08870888     1      6.02829981     22  .44917870     1      5.69469976
+           8.35774994     0      5.42290020     8   .12122154     0      4.35500002
+   f-g                                         f-g
+        -6  .32602882     2      0.60949999     42  .52615738     2      0.44949999
+        12  .38346767     2      0.68379998     -130.23117065     2      0.50650001
+         -67.87256622     2      1.14269996      176.63513184     2      0.62580001
+        70  .92347717     2      1.23740005     -173.75531006     2      0.85600001
+        36  .17158890     2      4.84910011      103.75617981     2      1.06809998
+        96  .39685059     2     12.74800015     59  .37061310     2      4.84870005
+        28  .85315132     1     33.74710083     47  .21155930     1     11.44680023
+           1.03963399     0     33.60300064     4   .74469805     0     37.23880005
+   *                                           *
+   *                                           *
+  73    75
+ncore =   68 lmax =               4    ncore =    68 lmax =               4
+   g                                           g
+        -0  .71255600     2      0.62690002     -0  .80902398     2      0.74460000
+        -7  .58646679     2      1.50860000     -8  .50144196     2      1.80200005
+         -25.98602867     2      3.94729996      -29.58082199     2      4.82390022
+         -91.30485535     2     10.69579983     -101.49237061     2     12.78439999
+        -202.25379944     2     35.08679962     -235.57843018     2     42.99539948
+         -48.06631088     1    103.43869781      -49.22165298     1    128.28930664
+   s-g                                         s-g
+        12  .13485432     2      0.68239999     12  .20130444     2      0.76179999
+         -59.38967896     2      0.76580000      -58.66179276     2      0.85130000
+         160.96141052     2      0.97399998      154.63580322     2      1.06920004
+        -207.03143311     2      1.35800004     -191.60073853     2      1.46480000
+         187.82365417     2      2.00209999      181.25675964     2      2.10380006
+         -85.49249268     2      2.90079999      -75.58824921     2      2.93120003
+        45  .54972458     1      4.68419981     44  .00109863     1      4.98059988
+           6.45374203     0     16.76090050     6   .71948910     0     14.67980003
+   p-g                                         p-g
+        38  .24298859     2      0.46160001     38  .36573791     2      0.53570002
+        -117.84931946     2      0.51789999     -120.06738281     2      0.60270000
+         203.91978455     2      0.64080000      213.54537964     2      0.74870002
+        -223.77775574     2      0.83700001     -236.23445129     2      0.98460001
+         121.21456146     2      1.05239999      130.94828796     2      1.24810004
+        57  .04997253     2      4.61880016     66  .50952911     2      5.42570019
+        46  .13226318     1      9.97859955     48  .34811783     1     11.56700039
+           5.67695284     0     28.19230080     5   .64982986     0     31.93650055
+   d-g                                         d-g
+        -0  .11714300     2      0.21950001     -0  .13630500     2      0.26010001
+         -28.52329445     2      1.03610003     76  .10538483     2      1.42289996
+        74  .39411926     2      1.21870005      -25.86570549     2      1.18320000
+        -114.17246246     2      1.62769997     -131.80529785     2      1.91129994
+         155.09744263     2      2.29290009      203.93190002     2      2.73810005
+         -83.56156921     2      3.11770010     -130.43125916     2      3.77220011
+        47  .67310333     1      5.81510019     53  .73962021     1      6.40880013
+           7.06498909     0     23.04089928     6   .90621901     0     28.94709969
+   f-g                                         f-g
+        22  .67155838     2      0.47920001     42  .60373306     2      0.45539999
+         -63.55398560     2      0.53090000     -132.34577942     2      0.51609999
+        73  .78347778     2      0.63300002      197.70394897     2      0.64760000
+         -36.86455154     2      0.78230000     -187.96063232     2      0.85759997
+        16  .23764420     2      1.46529996     99  .53369141     2      1.09650004
+        38  .82068634     2      4.93750000     50  .98129654     2      4.66149998
+        28  .87883759     1     10.75310040     43  .48990631     1     10.15660000
+           1.53800905     0     28.31669998     4   .84967518     0     28.48620033
+   *                                           *
+   *                                           *
+  74    76
+ncore =   68 lmax =               4    ncore =    68 lmax =               4
+   g                                           g
+        -0  .75037998     2      0.68370003     -0  .87657899     2      0.80779999
+        -8  .05651283     2      1.65279996     -8  .94104481     2      1.95379996
+         -27.77778625     2      4.38019991      -31.52030945     2      5.28529978
+         -96.63814545     2     11.73820019     -106.30191803     2     13.87800026
+        -219.25021362     2     39.06900024     -252.03785706     2     47.06290054
+         -48.63983536     1    115.77369690      -49.82308578     1    141.49729919
+   s-g                                         s-g
+        -0  .00559700     2      0.10920000     26  .27425575     2      0.80199999
+         -57.14800644     2      0.87210000      -96.17611694     2      0.90719998
+         168.47732544     2      1.01670003      211.95298767     2      1.15779996
+        -202.82611084     2      1.35259998     -253.41165161     2      1.61629999
+         127.62249756     2      1.81850004      228.25082397     2      2.36520004
+        -116.13665771     2      2.72230005     -102.19163513     2      3.38779998
+        68  .52722931     1      1.86889994     48  .77917480     1      5.56780005
+           4.92766380     0     19.64010048     6   .43857288     0     19.54560089
+   p-g                                         p-g
+        38  .40269089     2      0.49710000     37  .43206406     2      0.56970000
+        -116.08489227     2      0.55409998     -116.31768799     2      0.63859999
+         199.11714172     2      0.68030000      207.20248413     2      0.78920001
+        -217.43078613     2      0.87900001     -229.60458374     2      1.02970004
+
+
+
+
+                                  22
+
+
+--- Page 23 ---
+         129.95959473     2      1.29589999       -89.58618164     2      2.70499992
+        63  .95362473     2      5.37249994      85  .01801300     2      4.24480009
+        49  .04730225     1     11.33450031      50  .10876846     1     10.74390030
+           5.68902302     0     31.14130020       5  .64266300     0     31.21459961
+   d-g                                          d-g
+        -0  .25271201     2      0.31650001      -0  .11851300     2      0.28200001
+        13  .53297424     2      0.78649998       -17.32895088     2      1.26719999
+         -43.62031174     2      0.92989999      49  .30339050     2      1.56920004
+        79  .10832977     2      1.21500003      -115.68026733     2      2.30189991
+        -120.06851196     2      1.65980005       226.66456604     2      3.29360008
+         100.24253845     2      2.16799998      -154.83076477     2      4.60909987
+        51  .20841217     1      8.58160019      59  .63909912     1      7.73649979
+           7.07804298     0     30.71570015       6  .81120205     0     36.09999847
+   f-g                                          f-g
+        42  .01272964     2      0.42480001       -28.15009499     2      0.32130000
+        -130.60057068     2      0.48190001      31  .23972702     2      0.33379999
+         195.07528687     2      0.60549998      47  .82197189     2      1.39119995
+        -184.75950623     2      0.80210000       -29.59718513     2      1.49779999
+        97  .17532349     2      1.02779996      68  .58837128     2      3.37039995
+        47  .79431534     2      4.36679983       -27.41664124     2      3.54679990
+        44  .16305923     1      9.82260036      44  .57673645     1      8.28349972
+           4.86101103     0     27.93250084       4  .99491882     0     23.96439934
+   *                                            *
+   *                                            *
+  77    79
+ncore =   68 lmax =               4            ncore =  68 lmax =          4
+   g                                            g
+        -0  .91868699     2      0.86720002      -0  .98690200     2      0.96569997
+        -9  .34183121     2      2.10159993      -9  .68630600     2      2.29040003
+         -33.08732224     2      5.73199987       -32.57246399     2      6.43839979
+        -110.59931183     2     14.90610027      -118.53087616     2     16.36459923
+        -266.87414551     2     50.87039948      -286.25463867     2     55.98929977
+         -50.38343811     1    154.07629395       -51.27423096     1    171.10139465
+   s-g                                          s-g
+        27  .13777351     2      0.84130001       -84.96929932     2      1.22479999
+         -97.93394470     2      0.95020002       280.17764282     2      1.43359995
+         212.03878784     2      1.20710003      -354.64355469     2      1.89289999
+        -248.60784912     2      1.67019999       334.33190918     2      2.69630003
+         227.19543457     2      2.41790009      -219.39260864     2      3.98990011
+         -97.36859131     2      3.39159989       170.85874939     2      6.00549984
+        47  .97808456     1      5.76249981      56  .33872986     1     14.58259964
+           6.55392122     0     18.47249985       6  .40929985     0     39.31069946
+   p-g                                          p-g
+        57  .66228867     2      0.65630001      -6  .91190100     2      0.90640002
+        -154.39692688     2      0.72520000      72  .12546539     2      1.03110003
+         247.69586182     2      0.90340000      -114.97533417     2      1.32869995
+        -276.29647827     2      1.23109996       123.61668396     2      1.90369999
+         270.38247681     2      1.78830004       -71.13571167     2      2.83640003
+        -159.55268860     2      2.38120008      79  .01660156     2      4.58839989
+        41  .99956512     1      3.08200002      51  .28700638     1     11.19810009
+           5.93545818     0     11.04860020       5  .65198278     0     32.29570007
+   d-g                                          d-g
+        -0  .12088400     2      0.28540000      -0  .11365700     2      0.29310000
+        -1  .39111197     2      0.83289999      -2  .40402508     2      1.03009999
+        43  .52083206     2      1.77460003      62  .58111572     2      2.01859999
+        -142.59112549     2      2.23830009       255.44717407     2      3.43919992
+         247.56771851     2      3.04940009      -161.80647278     2      5.15789986
+        -151.51245117     2      4.09219980      -175.77076721     2      2.51489997
+        24  .36254120     1      6.55800009      63  .62079239     1      8.06239986
+           8.04463005     0      5.53870010       6  .75031996     0     41.02849960
+   f-g                                          f-g
+         -19.30400848     2      0.30829999       -47.60779953     2      0.43349999
+        60  .73864746     2      0.34630001       176.31802368     2      0.50970000
+        -107.93820953     2      0.42930001      -168.67689514     2      0.57959998
+         136.65959167     2      0.57349998      54  .49244690     2      0.77109998
+        -107.83163452     2      0.79500002      37  .71539307     2      2.59349990
+        58  .89172745     2      1.15090001       -24.13967514     2      8.39070034
+        29  .42035294     1      4.22580004      49  .16802216     1      6.92939997
+        5   .93143177     0      9.36260033       4  .75958586     0     22.25889969
+   *                                            *
+   *                                            *
+  78    80
+ncore =   68 lmax =               4            ncore =  78 lmax =          3
+   g                                            f
+        -0  .97492802     2      0.91210002       0  .00000000     2      1.00000000
+        -9  .49699306     2      2.16540003     s-f
+         -31.97232437     2      6.06580019      -1  .10615000     2      0.33150000
+        -115.02309418     2     15.52079964      35  .43940000     2      1.80000000
+        -275.53890991     2     52.94639969     p-f
+         -50.80278015     1    160.88090515      -0  .78306900     2      0.30000000
+   s-g                                           10  .49100000     2      0.92000000
+         -80.75402069     2      1.14330006     d-f
+         255.40243530     2      1.32480001       0  .00616500     2      0.06000000
+        -314.58084106     2      1.72399998       2  .75168000     2      0.40000000
+         297.73495483     2      2.41059995     *
+        -197.63934326     2      3.49970007     *
+         146.50839233     2      5.13000011        81
+        48  .66068268     1     12.90919971    ncore =  78 lmax =          5
+           4.06491184     0     34.22660065     h
+   p-g                                            0  .00000000     2      1.00000000
+         -17.78671646     2      0.85159999     s-h
+        96  .91400146     2      0.97509998      -1  .01649800     2      0.32623800
+        -146.01452637     2      1.26619995      51  .70795900     2      1.97754100
+         147.23194885     2      1.80509996      73  .18668300     2     10.00000000
+
+
+
+
+                                  23
+
+
+--- Page 24 ---
+    p-h                                           s-h
+         -2    .96267300     2     0.54306300        -4 .15930400         2        0.92238600
+         19    .73043100     2     1.03214000        33 .83035400         2        1.78191500
+    d-h                                                  146.33910100     2     10 .00000000
+              2.77269000     2     0.35481700     p-h
+         -3    .97943900     2     0.70963300        -4 .12531100         2        0.72429100
+    f-h                                              35 .00707800         2        1.36386000
+         -4    .42678600     2     0.68915600     d-h
+    g-h                                               1 .20651800         2        0.47697900
+        -12.27054000         2     0.82061700        13 .35612500         2        0.95395700
+    *                                             f-h
+    *                                                -6 .77517400         2        1.07545400
+           82                                     g-h
+    ncore =      78 lmax =           5               -5 .51544100         2        1.12209600
+    h                                             *
+              0.00000000     2     1.00000000     *
+    s-h                                                 85
+         -1    .87334200     2     0.52916100      ncore =  78 lmax =              5
+         20    .86079700     2     1.45672700     h
+         97    .58795500     2     9.99991100         0 .00000000         2        1.00000000
+    p-h                                           s-h
+         -7    .76820900     2     0.67811900        -5 .52846100         2        0.92238600
+         51    .71925400     2     1.24901300        39 .56886900         2        1.78191500
+    d-h                                                  170.71138600     2     10 .00000000
+              1.30076000     2     0.30744600     p-h
+              2.64082200     2     0.74493000        -2 .29538700         2        0.72429100
+    f-h                                              25 .49292000         2        1.36386000
+         -5    .70605600     2     0.84869900     d-h
+    g-h                                               4 .86510700         2        0.63597200
+         -7    .48418400     2     0.99994100        14 .57941300         2        1.27194300
+    *                                             f-h
+    *                                                -6 .85786700         2        1.15410800
+           83                                     g-h
+    ncore =      78 lmax =           5               -7 .61303900         2        1.34511500
+    h                                             *
+              0.00000000     2     1.00000000     *
+    s-h                                                 86
+         -0    .16198800     2     0.16115200      ncore =  78 lmax =              5
+         14    .03169000     2     1.50983500     h
+            122.04740100     2     10.00000000        0 .00000000         2        1.00000000
+    p-h
+         -6    .18852600     2     0.76049000     s-h
+         51    .04586800     2     1.42641500        -5 .01900500         2        0.92238600
+                                                     37 .03679000         2        1.78191500
+    d-h                                                  195.10330800     2     10 .80460100
+         20    .53580400     2     0.78022600     p-h
+         -0    .13619600     2     0.26007500        -1 .96648100         2        0.72429100
+    f-h                                              23 .46405900         2        1.36386000
+         -6    .41422600     2     0.97360800     d-h
+    g-h                                               7 .48345700         2        0.76940000
+    *    -6    .65606400     2     1.08819500     f-h 9 .36190000         2        1.53880000
+    *                                                -6 .76315000         2        1.21389700
+           84                                     g-h
+    ncore =      78 lmax =           5               -9 .91566200         2        1.57646900
+    h         0.00000000     2     1.00000000     *
+
+
+
+    D. Details for reference calculations
+
+A complete sample input (employing the molecule-specific contraction coefficients and the
+corresponding D4 contributions) for H2O from S227,8 for ORCA 5 .4 is given in the follow-
+        .0
+
+    ing.
+
+    ! WB97X-D4 def2/J PrintBasis
+    ! VeryTightSCF DEFGRID3
+
+    %pal
+    nprocs  4
+    end
+
+    %MaxCore   5000
+
+    %method
+  D4S6    1.00
+  D4S8    1.00
+  D4A1    0.35
+
+
+                                   24
+
+
+--- Page 25 ---
+ D4A2  5.60
+ D4S9  0.00
+   end
+
+   %scf
+      guess hueckel
+   end
+
+   %basis
+      NewECP O
+N_core   2
+      lmax f
+        s    1
+   1    10           .44567000   50.77106900   2
+        p    1
+   1    18           .04517400   -4.90355100   2
+        d    1
+   1               8.16479800    -3.31212400   2
+        f    1
+   1               1.00000000     0.00000000   2
+        end
+   end
+
+      * xyz     0    1
+   O         0.00000000000000         0.00000000000000 -0.38904988213560
+NewGTO
+      S      6
+   1                3.49628937860000  -0.59862291385779
+   2                2.82889746690000   0.59280889742736
+   3                0.72491209260000   0.47189945589375
+   4                0.33611636120000   0.21004490582795
+   5                0.23874267620000   0.12740367410176
+   6                0.09856253390000   0.08434282112420
+      P      6
+   1               37.30501235050000   0.01791982812647
+   2                9.61429690830000   0.11886358005363
+   3                3.08275107500000   0.35785603806386
+   4                1.09310554470000   0.62347948266616
+   5                0.38405802350000   0.62276482103137
+   6                0.12125070250000   0.28808994278863
+        D    3
+   1                3.45057063430000   0.14442151107588
+   2                0.90881885250000   0.78500201951168
+   3                0.27666633140000   0.60291895519937
+        end
+   H         0.75861214478398         0.00000000000000 0.19452494106780
+NewGTO
+        S    8
+   1              296.06297660899997   0.00124776963062
+   2    47           .97809355800000   0.00806875129469
+   3    11           .93885241060000   0.03856427386633
+   4                3.45891640310000   0.15373639941492
+   5                1.12699313410000   0.44844037056921
+   6                0.46775359070000   0.54685658486508
+   7                0.20988933560000   0.57010503932023
+   8                0.07419563610000   0.01401238674422
+        P    3
+   1                1.92122968220000   0.23648576199355
+   2                0.61455846830000   0.53366659389580
+   3                0.22730616680000   0.44239818404949
+        end
+   H         -0 .75861214478398       0.00000000000000 0.19452494106780
+NewGTO
+        S    8
+   1              296.06297660899997   0.00124776963062
+   2    47           .97809355800000   0.00806875129469
+   3    11           .93885241060000   0.03856427386633
+   4                3.45891640310000   0.15373639941492
+   5                1.12699313410000   0.44844037056921
+   6                0.46775359070000   0.54685658486508
+
+
+                                               25
+
+
+--- Page 26 ---
+  7   0.20988933560000   0.57010503932023
+  8   0.07419563610000   0.01401238674422
+P    3
+  1   1.92122968220000   0.23648576199355
+  2   0.61455846830000   0.53366659389580
+  3   0.22730616680000   0.44239818404949
+  end
+*
+
+The following energy results from this sample calculation:
+  Etot = −17.252710231367 Eh.
+
+
+E. Special D4 parameterizations for small basis sets
+
+       The D4 parameters resulting from the optimization discussed in Sec. III-C of the main
+text are shown in Tab. IV for different MBs. The main purpose of these specific D4 param-
+eters is the best possible comparability so that differences in the performance on thermo-
+chemistry and geometry benchmarks cannot be attributed to arbitrary error compensation
+with the D4 dispersion correction. In general, the optimization on the S66x8 benchmark set
+leads to the best possible D4 parameters for BSSE reduction, for each individual basis set.
+
+TABLE IV. Optimized parameters of the D4 dispersion correction for each basis set. The opti-
+mization procedure is discussed in Sec. III-C of the main text. For def2-QZVP∗ and vDZP, the
+optimized parameters from Ref. 6 were taken.
+D4 parameter    a1        a2        s6        s8        s9
+STO-6G+P       0.20      6.80      1.00      3.10      0.00
+STO-6G         0.15      6.80      1.00      2.75      0.00
+MINIS+P        0.25      6.90      1.00      3.00      0.20
+MINIS          0.35      6.90      1.00      3.40      0.00
+q-vSZP         0.35      5.60      1.00      1.00      0.00
+q-vSZ          0.10      6.40      1.00      0.60      0.00
+def2-SVP       0.10      6.90      1.00      0.30      0.00
+vDZP          0.2464    4.7370    1.0000    0.0000    1.0000
+def2-QZVP∗    0.3306    4.2790    1.0000    0.4485    1.0000
+
+
+
+
+F. Computational effort
+
+          Even though the q-vSZP basis set is not presented within a composite DFT method for
+direct practical use, the computational effort for a single-point DFT calculation is compared
+to other basis sets in the following.         The tests were conducted on an organic 408-atom
+
+                             26
+
+
+--- Page 27 ---
+    system from the LNCI16 benchmark set9, which also contains bromine and sulfur atoms.
+    The calculations were conducted with ORCA 5.0.4 on 14 Intel(R) Xeon(R) CPU E5-2660
+    v4 @ 2.00GHz cores. Standard settings were used throughout except for the activated
+    Extended-Hueckel theory guess option.
+
+    TABLE V. Wall times for a single-point DFT calculation with ωB97X-D4 of system 12 “Dith-
+    BrCap” of the LNCI16 benchmark set9       consisting of 408 atoms, including bromine and sulfur,
+    with different basis sets. The wall times are given in minutes for the parallelly conducted ORCA
+    calculations. The calculation for STO-6G+P did not proceed due to linear dependency errors. The
+    MINIS basis (and its additionally polarized variant) is unavailable for bromine.
+
+    basis set  wall time / min
+    STO-6G+P         N/A
+    STO-6G          123.7
+    MINIS+P          N/A
+    MINIS            N/A
+    q-vSZP          344.7
+    def2-SVP        165.2
+    vDZP            369.0
+
+
+   Due to the higher number of primitive Gaussian functions compared to the double-ζ basis
+set def2-SVP, the computational cost of the q-vSZP calculation is significantly higher. The
+environment dependency of the q-vSZP basis does not affect its computational effort since
+the charge generation via the CEH method and the setup of the basis set is roughly 1,000
+to 10,000 times faster than the DFT calculation itself. On average, vDZP contains a similar
+number of primitive functions as q-vSZP, so the observed wall times are relatively close. In
+STO-6G, no polarization functions are included, reducing the absolute number of (spherical)
+primitive functions. Therefore, the STO-6G calculation is the fastest.
+
+
+G. Accuracy of numerical q-vSZP derivatives
+
+   In order to assess that the numerical derivatives of the q-vSZP basis set (here: numeri-
+cal derivative of ωB97X-D4/q-vSZP with respect to nuclear coordinates) behave properly,
+a short molecular dynamics simulation of the NH3 molecule was conducted. The MD was
+performed for 1 ps in an NVE ensemble with a step size of 0.5 fs. A deflected high-energy
+structure was used as the starting point. The hydrogen mass was set to 4 a.u., and SHAKE
+was turned off. Numerical derivatives of the electronic DFT energy with respect to the
+
+        27
+
+
+--- Page 28 ---
+FIG. 4. Molecular dynamics simulation of an NH3 molecule in the gas phase using ωB97X-D4
+together with the presented q-vSZP basis set.
+
+atomic coordinates were utilized for the gradient evaluation. The xtb program package in
+the --driver mode was utilized for conducting the molecular dynamics simulation. No
+unexpected energy discontinuities or oscillations that are out of the expected range were ob-
+served. Furthermore, the visual inspection of the trajectory exhibited continuous oscillations
+of the covalent bonds.
+   Another evidence for the proper behavior of the numerical gradients utilized in Sec. IV E
+(and C) of the main text is a smooth and continuous convergence in geometry optimizations.
+For all molecular structures included in the LMGB35 and CCse21 benchmark sets, tight
+convergence criteria (Econv = 1 · 10−6Eh, Gconv = 8 · 10−4 Eh ) were employed. No convergence
+        a0
+problems or discontinuities were observed for these test cases.
+
+
+
+
+
+
+
+
+
+
+    28
+
+
+--- Page 29 ---
+III. FURTHER INVESTIGATIONS
+
+A. Electron density of the carbon atom and anion
+
+   The main text includes radial distribution functions (RDFs) of the electron density of H
+and H− with different basis sets. To illustrate such basis set effects also for heavier atoms,
+a similar comparison is conducted in Fig. 5 for C and C−. Since q-vSZP and vDZP employ
+a large-core ECP, leading to only four explicitly treated electrons for C, comparisons to
+all-electron basis sets are not intuitive, as the 1s shell would be present in those as well. For
+this reason, an uncontracted vDZP basis set with additional diffuse s and p functions was
+taken as the reference. The added diffuse functions were chosen such that for both s and
+p, two exponents with 12 and 14 of the smallest existing exponents of the respective angular
+momentum were added to the basis set. This procedure led to a [8s8p2d] basis set.
+
+
+
+
+
+
+
+
+
+
+FIG. 5. The RDF of the electron density of the carbon atom with neutral (left) and negative
+(right) charge by employing ωB97X-D46,10 in combination with different basis sets. The annotation
+“CBS” is used for the uncontracted vDZP basis with additional diffuse s and p functions, leading
+to a [8s8p2d] basis set.
+
+
+   Fig. 5 shows the resulting RDFs. Due to the above-mentioned argument, only basis sets
+with the same large-core ECP are compared here, i.e., vDZP and the static (not-charge-
+dependent) version of q-vSZP. Similar to the electron densities of hydrogen, the vDZP basis
+
+        29
+
+
+--- Page 30 ---
+set is already very close to the large basis set limit (approximated here by an uncontracted
+and extended vDZP basis and termed “complete basis set (CBS)” in the figure). For a single
+carbon atom, the adaptive q-vSZP basis and its static variant are consequently equal (the
+latter not being shown for this reason). For C−, this is not the case anymore: It is clearly
+visible that the charge-dependent, adaptive q-vSZP basis allows a more diffuse electron
+density, which is in agreement with both vDZP and the approximated CBS. In contrast,
+the static q-vSZP yields a too-localized electron density. Due to the smaller relative change
+of the proton-electron ratio, the effects are generally smaller than for hydrogen.
+
+
+    B. Dipole moment calculations with the q-vSZP basis set
+
+                The molecular dipole moment can be understood as the response of the wave function
+    (i.e., the energy) to the presence of an external electric field, in the limit where the field
+    strength is vanishingly small11.    Thus, it cannot only be calculated as an expectation value
+    of the converged wave function via easily available dipole integrals, but also by numeri-
+    cal differentiation of the energy with respect to a (very small) external electric field. In
+    the presented q-vSZP concept, dipole moments can thus be calculated, including the field
+    dependency of the basis set.
+
+    TABLE VI. Statistical measures for dipole moments with ωB97X-D4 and the respective basis set
+    in comparison to ma-def2-QZVPP on the small set of molecules from Fig. 6. Data points for the
+    polarized basis set variants are shown explicitly in Fig. 6.
+    Method             MAD (a.u.)                               standard deviation (StdDev) (a.u.)
+    STO-6G               0.4572    0.2152
+    STO-6G+P             0.4928    0.2761
+    MINIS                0.2981    0.2722
+    MINIS+P              0.2103    0.1182
+    q-vSZP (adaptive)    0.3852    0.1597
+    q-vSZP (simple)      0.0793    0.0564
+    def2-SVP             0.0582    0.0382
+    vDZP                 0.0729    0.0665
+
+
+   In Fig. 6, the Euclidian norm of the dipole moment for nine different compounds, cal-
+culated by employing different basis sets, is shown. The mean absolute deviation (MAD)
+and standard deviation (StdDev) of the dipole moments with each basis set are addition-
+ally given in Tab. VI. Analog to Sec. III A, “q-vSZP (static)” displays the result without
+
+        30
+
+
+--- Page 31 ---
+FIG. 6. Electric dipole moments for nine different (metal-) organic molecules calculated with
+ωB97X-D410 using different basis sets. For “q-vSZP (adaptive)”, the electric field dependency
+of the basis set is exploited by calculating the electric dipole moment numerically from electronic
+energy gradients with respect to an external electric field. “q-vSZP (static)” indicates the analytical
+calculation of the electric dipole moment with a zero-field basis. The minimally augmented (ma-)
+def2-QZVPP basis set12 is considered as the reference.
+
+explicit electric field dependency, whereas “q-vSZP (adaptive)” stands for the electric field-
+adaptive basis set. While the adaptive q-vSZP basis yields qualitatively correct results with
+acceptable deviations from the ma-def2-QZVPP reference, they are less accurate than the
+dipole moments calculated with the static q-vSZP basis and also less accurate than the
+results with def2-SVP and vDZP. However, one must note that the static q-vSZP results
+are very accurate and outperform the other MBs STO-6G+P and MINIS+P and the well-
+performing vDZP basis set. The reason for the lower StdDev of q-vSZP (static) compared
+to vDZP is mainly the compound metam sodium, for which vDZP overestimates the true
+dipole moment, while q-vSZP (static) corresponds exactly to the ma-def2-QZVPP result.
+With the adaptive q-vSZP basis, the dipole moment of metam sodium is too low. Another
+remarkable aspect is the systematic underestimation of the dipole moment when employing
+the STO-6G+P basis set, which is not the case with the MINIS+P basis set. This is also
+clearly visible from the statistical data. All basis sets (except for STO-6G+P) generally
+provide quantitatively good results for the dipole moment. The relatively low sensitivity of
+
+        31
+
+
+--- Page 32 ---
+the dipole moment with respect to the basis set size (as long as polarization functions are
+included) is in agreement with the literature11.
+
+
+
+
+
+
+
+
+
+
+32
+
+
+--- Page 33 ---
+REFERENCES
+
+1C. Bannwarth, S. Ehlert, and S. Grimme, Journal of Chemical Theory and Computation
+15, 1652 (2019).
+2S. Grimme, M. M¨uller, and A. Hansen, The Journal of Chemical Physics 158, 124111
+(2023).
+3L. Goerigk, A. Hansen, C. Bauer, S. Ehrlich, A. Najibi, and S. Grimme, Physical Chemistry
+Chemical Physics 19, 32184 (2017).
+4K. P. Huber and G. Herzberg, Molecular Spectra and Molecular Structure 10.1007/978-1-
+4757-0961-2 (1979), publisher: Springer US.
+5M. Piccardo, E. Penocchio, C. Puzzarini, M. Biczysko, and V. Barone, Journal of Physical
+Chemistry A 119, 2058 (2015), publisher: UTC.
+6M. M¨uller, A. Hansen, and S. Grimme, Journal of Chemical Physics 158, 014103 (2023),
+publisher: AIP Publishing LLCAIP Publishing.
+7P. Jureˇcka, J ˇ  ˇ
+    . Sponer, J. Cern´y, and P. Hobza, Physical Chemistry Chemical Physics 8,
+1985 (2006), publisher: The Royal Society of Chemistry.
+8M. S. Marshall, L. A. Burns, and C. D. Sherrill, The Journal of Chemical Physics 135,
+194102 (2011).
+9J. Gorges, B. B¨adorf, S. Grimme, and A. Hansen, Synlett 34, 1135 (2023), publisher:
+Georg Thieme Verlag KG.
+        10N. Mardirossian and M. Head-Gordon, Physical Chemistry Chemical Physics 16, 9904
+(2014), publisher: The Royal Society of Chemistry.
+11F. Jensen, Introduction to Computational Chemistry, Vol. 3 (John Wiley & Sons, 2017).
+12J. Zheng, X. Xu, and D. G. Truhlar, Theoretical Chemistry Accounts 128, 295 (2011).
+
+
+
+
+
+
+
+
+
+
+33

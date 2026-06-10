@@ -1,0 +1,1459 @@
+// This file is part of tb.rs.
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
+//! g-xTB model wiring.
+//!
+//! The public API uses `gxtb`; binary symbol names with `new_gxtb_*` stay only in
+//! analysis documents and decompiler artifacts.
+
+use crate::basis::BasisSet;
+use crate::error::{Error, Result};
+use crate::multicharge::eeqbc2025::{
+    Eeqbc2025Cache, Eeqbc2025Input, Eeqbc2025Model, Eeqbc2025Parameters, Eeqbc2025SolveInput,
+};
+use crate::repulsion::gxtb::{
+    repulsion_charge_potential, repulsion_energy, repulsion_energy_atomwise,
+    update_repulsion_cache, GxtbRepulsionCache, GxtbRepulsionDamping, GxtbRepulsionInverseKernel,
+    GxtbRepulsionPairParameters, GxtbRepulsionParameters,
+};
+use crate::xtb::qvszp::{qvszp_effective_charges, QvszpBasisTable, QvszpEffectiveChargeParameters};
+use mctc::env::Real;
+use mctc::io::Structure;
+use ndarray::{Array1, Array2, ArrayView2};
+
+const DEFAULT_REPULSION_CUTOFF: Real = 25.0;
+const REPULSION_PRIMARY_EXPONENT: Real = 1.5;
+const REPULSION_SECONDARY_EXPONENT: Real = 2.068;
+const REPULSION_SECONDARY_ALPHA_SCALE: Real = 0.73;
+const REPULSION_SECONDARY_WEIGHT: Real = 2.0;
+const REPULSION_SECOND_ORDER_LIGHT: Real = 0.012098131381864387;
+const REPULSION_SECOND_ORDER_HEAVY: Real = 0.008544252691968662;
+const REPULSION_THIRD_ORDER: Real = 0.011095539524126988;
+const REPULSION_FOURTH_ORDER: Real = 0.011607795128002491;
+
+/// Atom indexing used by the g-xTB model for a fixed element sequence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GxtbAtomMap {
+    atomic_numbers: Vec<usize>,
+    unique_atomic_numbers: Vec<usize>,
+    element_ids: Vec<usize>,
+}
+
+impl GxtbAtomMap {
+    pub fn from_structure(structure: &Structure) -> Result<Self> {
+        if structure.natoms != structure.elements.len() {
+            return Err(Error::InvalidInput(
+                "g-xTB structure atom count does not match element count".to_string(),
+            ));
+        }
+
+        let atomic_numbers = structure
+            .elements
+            .iter()
+            .map(|element| element.atomic_number() as usize)
+            .collect::<Vec<_>>();
+        let mut unique_atomic_numbers = Vec::new();
+        for &atomic_number in &atomic_numbers {
+            if atomic_number == 0 {
+                return Err(Error::InvalidInput(
+                    "g-xTB atom map requires one-based atomic numbers".to_string(),
+                ));
+            }
+            if !unique_atomic_numbers.contains(&atomic_number) {
+                unique_atomic_numbers.push(atomic_number);
+            }
+        }
+        let mut element_ids = Vec::with_capacity(atomic_numbers.len());
+        for &atomic_number in &atomic_numbers {
+            let element_id = unique_atomic_numbers
+                .iter()
+                .position(|value| *value == atomic_number)
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB atom map lost atomic number {atomic_number}"
+                    ))
+                })?;
+            element_ids.push(element_id);
+        }
+
+        Ok(Self {
+            atomic_numbers,
+            unique_atomic_numbers,
+            element_ids,
+        })
+    }
+
+    pub fn natoms(&self) -> usize {
+        self.atomic_numbers.len()
+    }
+
+    pub fn ntypes(&self) -> usize {
+        self.unique_atomic_numbers.len()
+    }
+
+    pub fn atomic_numbers(&self) -> &[usize] {
+        &self.atomic_numbers
+    }
+
+    pub fn unique_atomic_numbers(&self) -> &[usize] {
+        &self.unique_atomic_numbers
+    }
+
+    pub fn element_ids(&self) -> &[usize] {
+        &self.element_ids
+    }
+
+    fn validate_structure(&self, structure: &Structure) -> Result<()> {
+        if structure.natoms != self.natoms() || structure.positions.len() != self.natoms() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB structure has {} atoms/{} positions but the model was built for {} atoms",
+                structure.natoms,
+                structure.positions.len(),
+                self.natoms()
+            )));
+        }
+        for (iat, (&expected, element)) in self
+            .atomic_numbers
+            .iter()
+            .zip(structure.elements.iter())
+            .enumerate()
+        {
+            let actual = element.atomic_number() as usize;
+            if actual != expected {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB structure element changed at atom {iat}: expected Z={expected}, got Z={actual}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Atom-wise g-xTB repulsion parameters indexed by `Z - 1`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbElementRepulsionParameters {
+    pub rep_alpha: Vec<Real>,
+    pub rep_cn: Vec<Real>,
+    pub rep_zeff: Vec<Real>,
+    pub rep_q: Vec<Real>,
+    pub rep_roffset: Vec<Real>,
+    pub rep_k1: Vec<Real>,
+    pub rep_rvdw_scale: Vec<Real>,
+}
+
+impl GxtbElementRepulsionParameters {
+    pub fn from_gxtb_tables() -> Self {
+        Self {
+            rep_alpha: crate::xtb::gxtb_param_data::REP_ALPHA.to_vec(),
+            rep_cn: crate::xtb::gxtb_param_data::REP_CN.to_vec(),
+            rep_zeff: crate::xtb::gxtb_param_data::REP_ZEFF.to_vec(),
+            rep_q: crate::xtb::gxtb_param_data::REP_Q.to_vec(),
+            rep_roffset: crate::xtb::gxtb_param_data::REP_ROFFSET.to_vec(),
+            rep_k1: crate::xtb::gxtb_param_data::REP_K1.to_vec(),
+            rep_rvdw_scale: crate::xtb::gxtb_param_data::REP_RVDW_SCALE.to_vec(),
+        }
+    }
+
+    pub fn new(
+        rep_alpha: Vec<Real>,
+        rep_cn: Vec<Real>,
+        rep_zeff: Vec<Real>,
+        rep_q: Vec<Real>,
+    ) -> Result<Self> {
+        let len = rep_alpha.len();
+        if len == 0 || rep_cn.len() != len || rep_zeff.len() != len || rep_q.len() != len {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB repulsion element parameter lengths differ: alpha={}, cn={}, zeff={}, q={}",
+                rep_alpha.len(),
+                rep_cn.len(),
+                rep_zeff.len(),
+                rep_q.len()
+            )));
+        }
+
+        Ok(Self {
+            rep_alpha,
+            rep_cn,
+            rep_zeff,
+            rep_q,
+            rep_roffset: Vec::new(),
+            rep_k1: Vec::new(),
+            rep_rvdw_scale: Vec::new(),
+        })
+    }
+
+    fn validate_atomic_numbers(&self, atomic_numbers: &[usize]) -> Result<()> {
+        for &atomic_number in atomic_numbers {
+            if atomic_number == 0 || atomic_number > self.rep_alpha.len() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB repulsion parameters do not cover atomic number {atomic_number}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_pair_atomic_numbers(&self, atomic_numbers: &[usize]) -> Result<()> {
+        for &atomic_number in atomic_numbers {
+            if atomic_number == 0
+                || atomic_number > self.rep_roffset.len()
+                || atomic_number > self.rep_k1.len()
+                || atomic_number > self.rep_rvdw_scale.len()
+                || atomic_number > crate::xtb::gxtb_param_data::MAX_ELEM
+            {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB repulsion pair parameters do not cover atomic number {atomic_number}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn pair_parameters_for_elements(
+        &self,
+        unique_atomic_numbers: &[usize],
+        cutoff: Real,
+    ) -> Result<GxtbRepulsionParameters> {
+        if unique_atomic_numbers.is_empty() {
+            return Err(Error::InvalidInput(
+                "g-xTB repulsion needs at least one element type".to_string(),
+            ));
+        }
+        if !cutoff.is_finite() || cutoff <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB repulsion cutoff must be positive and finite, got {cutoff}"
+            )));
+        }
+        self.validate_pair_atomic_numbers(unique_atomic_numbers)?;
+
+        let ntypes = unique_atomic_numbers.len();
+        let mut pairs = Array2::from_elem(
+            (ntypes, ntypes),
+            GxtbRepulsionPairParameters {
+                r_offset: 0.0,
+                inverse: GxtbRepulsionInverseKernel {
+                    first_order: 0.0,
+                    scale: 0.0,
+                    second_order: 0.0,
+                    third_order: REPULSION_THIRD_ORDER,
+                    fourth_order: REPULSION_FOURTH_ORDER,
+                },
+                damping: GxtbRepulsionDamping {
+                    primary_exponent: REPULSION_PRIMARY_EXPONENT,
+                    secondary_exponent: REPULSION_SECONDARY_EXPONENT,
+                    secondary_alpha_scale: REPULSION_SECONDARY_ALPHA_SCALE,
+                    secondary_weight: REPULSION_SECONDARY_WEIGHT,
+                },
+            },
+        );
+
+        for (itype, &zi) in unique_atomic_numbers.iter().enumerate() {
+            let ei = zi - 1;
+            for (jtype, &zj) in unique_atomic_numbers.iter().enumerate() {
+                let ej = zj - 1;
+                let second_i = if zi > 2 {
+                    REPULSION_SECOND_ORDER_HEAVY
+                } else {
+                    REPULSION_SECOND_ORDER_LIGHT
+                };
+                let second_j = if zj > 2 {
+                    REPULSION_SECOND_ORDER_HEAVY
+                } else {
+                    REPULSION_SECOND_ORDER_LIGHT
+                };
+                let vdw_radius = vdw_pair_radius(zi, zj)?;
+                pairs[[itype, jtype]] = GxtbRepulsionPairParameters {
+                    r_offset: (self.rep_roffset[ei] * self.rep_roffset[ej]).sqrt(),
+                    inverse: GxtbRepulsionInverseKernel {
+                        first_order: 0.5 * (self.rep_k1[ei] + self.rep_k1[ej]),
+                        scale: vdw_radius
+                            * 0.5
+                            * (self.rep_rvdw_scale[ei] + self.rep_rvdw_scale[ej]),
+                        second_order: 0.5 * (second_i + second_j),
+                        third_order: REPULSION_THIRD_ORDER,
+                        fourth_order: REPULSION_FOURTH_ORDER,
+                    },
+                    damping: GxtbRepulsionDamping {
+                        primary_exponent: REPULSION_PRIMARY_EXPONENT,
+                        secondary_exponent: REPULSION_SECONDARY_EXPONENT,
+                        secondary_alpha_scale: REPULSION_SECONDARY_ALPHA_SCALE,
+                        secondary_weight: REPULSION_SECONDARY_WEIGHT,
+                    },
+                };
+            }
+        }
+
+        Ok(GxtbRepulsionParameters { pairs, cutoff })
+    }
+}
+
+fn vdw_pair_table_index(zi: usize, zj: usize) -> Option<usize> {
+    if zi == 0
+        || zj == 0
+        || zi > crate::xtb::gxtb_param_data::MAX_ELEM
+        || zj > crate::xtb::gxtb_param_data::MAX_ELEM
+    {
+        return None;
+    }
+    let (large, small) = if zi > zj { (zi, zj) } else { (zj, zi) };
+    Some(small + large * (large - 1) / 2 - 1)
+}
+
+fn vdw_pair_radius(zi: usize, zj: usize) -> Result<Real> {
+    let index = vdw_pair_table_index(zi, zj).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB vdW pair radius is not tabulated for atomic numbers {zi} and {zj}"
+        ))
+    })?;
+    crate::xtb::gxtb_param_data::VDW_RAD_PAIR
+        .get(index)
+        .copied()
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB vdW pair radius table index {index} is out of bounds"
+            ))
+        })
+}
+
+/// g-xTB repulsion component assembled from decompiled/generated formulas.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbRepulsionModel {
+    pub element: GxtbElementRepulsionParameters,
+    pub parameters: GxtbRepulsionParameters,
+}
+
+impl GxtbRepulsionModel {
+    pub fn new(
+        element: GxtbElementRepulsionParameters,
+        parameters: GxtbRepulsionParameters,
+    ) -> Self {
+        Self {
+            element,
+            parameters,
+        }
+    }
+
+    pub fn from_gxtb_tables_for_elements(unique_atomic_numbers: &[usize]) -> Result<Self> {
+        let element = GxtbElementRepulsionParameters::from_gxtb_tables();
+        let parameters = element
+            .pair_parameters_for_elements(unique_atomic_numbers, DEFAULT_REPULSION_CUTOFF)?;
+        Ok(Self::new(element, parameters))
+    }
+
+    fn validate_atom_map(&self, atom_map: &GxtbAtomMap) -> Result<()> {
+        self.element
+            .validate_atomic_numbers(atom_map.atomic_numbers())?;
+        let (nrows, ncols) = self.parameters.pairs.dim();
+        if nrows < atom_map.ntypes() || ncols < atom_map.ntypes() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB repulsion pair table is {nrows}x{ncols}, but the structure needs {} element types",
+                atom_map.ntypes()
+            )));
+        }
+        if !self.parameters.cutoff.is_finite() || self.parameters.cutoff <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB repulsion cutoff must be positive and finite, got {}",
+                self.parameters.cutoff
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Runtime state required by the currently implemented non-gradient repulsion path.
+#[derive(Debug, Clone, Copy)]
+pub struct GxtbRepulsionInput<'a> {
+    pub positions: ArrayView2<'a, Real>,
+    pub translations: ArrayView2<'a, Real>,
+    pub coordination_numbers: &'a [Real],
+    pub eeqbc_charges: &'a [Real],
+}
+
+/// Pre-SCF geometry input for solving the g-xTB EEQBC state.
+#[derive(Debug, Clone, Copy)]
+pub struct GxtbPrescfInput<'a> {
+    pub positions: ArrayView2<'a, Real>,
+    pub translations: ArrayView2<'a, Real>,
+    pub external_potential: Option<&'a [Real]>,
+    pub total_charge: Real,
+}
+
+/// Borrowed g-xTB CN channels used to build an owned pre-SCF state.
+///
+/// The g-xTB SI Sec. 1.4 explicitly uses different error-function CN
+/// parametrizations for EEQBC, q-vSZP, D4S-rev, and the internal
+/// H0/repulsion/TB/Mulliken-Fock terms. Keeping these channels named prevents
+/// the pre-SCF layer from silently feeding an EEQBC CN into a q-vSZP or H0 path.
+#[derive(Debug, Clone, Copy)]
+pub struct GxtbCoordinationNumberInput<'a> {
+    pub eeqbc: &'a [Real],
+    pub qvszp: &'a [Real],
+    pub internal: &'a [Real],
+    pub d4s_rev: &'a [Real],
+}
+
+/// Owned g-xTB CN state with one array per paper-defined CN parametrization.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbCoordinationNumbers {
+    eeqbc: Array1<Real>,
+    qvszp: Array1<Real>,
+    internal: Array1<Real>,
+    d4s_rev: Array1<Real>,
+}
+
+impl GxtbCoordinationNumbers {
+    fn from_input(input: GxtbCoordinationNumberInput<'_>, natoms: usize) -> Result<Self> {
+        validate_cn_channel("EEQBC coordination numbers", input.eeqbc, natoms)?;
+        validate_cn_channel("q-vSZP coordination numbers", input.qvszp, natoms)?;
+        validate_cn_channel(
+            "internal g-xTB coordination numbers",
+            input.internal,
+            natoms,
+        )?;
+        validate_cn_channel("D4S-rev coordination numbers", input.d4s_rev, natoms)?;
+        Ok(Self {
+            eeqbc: Array1::from_vec(input.eeqbc.to_vec()),
+            qvszp: Array1::from_vec(input.qvszp.to_vec()),
+            internal: Array1::from_vec(input.internal.to_vec()),
+            d4s_rev: Array1::from_vec(input.d4s_rev.to_vec()),
+        })
+    }
+
+    pub fn eeqbc(&self) -> &[Real] {
+        self.eeqbc
+            .as_slice()
+            .expect("owned EEQBC CN array is contiguous")
+    }
+
+    pub fn qvszp(&self) -> &[Real] {
+        self.qvszp
+            .as_slice()
+            .expect("owned q-vSZP CN array is contiguous")
+    }
+
+    pub fn internal(&self) -> &[Real] {
+        self.internal
+            .as_slice()
+            .expect("owned internal g-xTB CN array is contiguous")
+    }
+
+    pub fn d4s_rev(&self) -> &[Real] {
+        self.d4s_rev
+            .as_slice()
+            .expect("owned D4S-rev CN array is contiguous")
+    }
+}
+
+/// Borrowed input for constructing the typed g-xTB pre-SCF state.
+#[derive(Debug, Clone, Copy)]
+pub struct GxtbPreScfInput<'a> {
+    pub positions: ArrayView2<'a, Real>,
+    pub translations: ArrayView2<'a, Real>,
+    pub coordination_numbers: GxtbCoordinationNumberInput<'a>,
+    pub qvszp_charges: &'a [Real],
+    pub eeqbc_charges: &'a [Real],
+    pub qvszp_effective_charge_parameters: &'a [QvszpEffectiveChargeParameters],
+}
+
+/// Owned pre-SCF state shared by g-xTB pre-H0 components.
+///
+/// This is intentionally a component boundary rather than a calculator: it
+/// stores the paper-defined charge/CN descriptors that feed q-vSZP, H0, ACP,
+/// repulsion, D4S-rev, and the later SCF terms.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbPreScfState {
+    atomic_numbers: Vec<usize>,
+    positions: Array2<Real>,
+    translations: Array2<Real>,
+    coordination_numbers: GxtbCoordinationNumbers,
+    qvszp_charges: Array1<Real>,
+    eeqbc_charges: Array1<Real>,
+    qvszp_effective_charges: Array1<Real>,
+}
+
+impl GxtbPreScfState {
+    pub fn atomic_numbers(&self) -> &[usize] {
+        &self.atomic_numbers
+    }
+
+    pub fn positions(&self) -> ArrayView2<'_, Real> {
+        self.positions.view()
+    }
+
+    pub fn translations(&self) -> ArrayView2<'_, Real> {
+        self.translations.view()
+    }
+
+    pub fn coordination_numbers(&self) -> &GxtbCoordinationNumbers {
+        &self.coordination_numbers
+    }
+
+    pub fn qvszp_charges(&self) -> &[Real] {
+        self.qvszp_charges
+            .as_slice()
+            .expect("owned q-vSZP charge array is contiguous")
+    }
+
+    pub fn eeqbc_charges(&self) -> &[Real] {
+        self.eeqbc_charges
+            .as_slice()
+            .expect("owned EEQBC charge array is contiguous")
+    }
+
+    pub fn qvszp_effective_charges(&self) -> &[Real] {
+        self.qvszp_effective_charges
+            .as_slice()
+            .expect("owned q-vSZP effective-charge array is contiguous")
+    }
+
+    pub fn repulsion_input(&self) -> GxtbRepulsionInput<'_> {
+        GxtbRepulsionInput {
+            positions: self.positions(),
+            translations: self.translations(),
+            coordination_numbers: self.coordination_numbers.internal(),
+            eeqbc_charges: self.eeqbc_charges(),
+        }
+    }
+}
+
+fn validate_cn_channel(label: &str, values: &[Real], natoms: usize) -> Result<()> {
+    if values.len() != natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {label} must have length {natoms}, got {}",
+            values.len()
+        )));
+    }
+    for (iat, &value) in values.iter().enumerate() {
+        if !value.is_finite() || value < 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB {label} for atom {iat} must be finite and non-negative, got {value}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_atom_vector(label: &str, values: &[Real], natoms: usize) -> Result<()> {
+    if values.len() != natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {label} must have length {natoms}, got {}",
+            values.len()
+        )));
+    }
+    if !values.iter().all(|value| value.is_finite()) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {label} contains non-finite values"
+        )));
+    }
+    Ok(())
+}
+
+/// Geometry-sized working storage for g-xTB model components.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbModelCache {
+    pub eeqbc2025: Eeqbc2025Cache,
+    pub repulsion: GxtbRepulsionCache,
+}
+
+impl GxtbModelCache {
+    pub fn new(natoms: usize) -> Self {
+        Self {
+            eeqbc2025: Eeqbc2025Cache::new(natoms),
+            repulsion: GxtbRepulsionCache::new(natoms),
+        }
+    }
+}
+
+/// g-xTB model shell for a fixed element sequence.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbModel {
+    atom_map: GxtbAtomMap,
+    eeqbc2025: Eeqbc2025Model,
+    eeqbc2025_parameters: Eeqbc2025Parameters,
+    repulsion: GxtbRepulsionModel,
+}
+
+impl GxtbModel {
+    pub fn from_gxtb_tables(structure: &Structure) -> Result<Self> {
+        let atom_map = GxtbAtomMap::from_structure(structure)?;
+        let eeqbc2025 = Eeqbc2025Model::from_structure(structure)?;
+        let repulsion =
+            GxtbRepulsionModel::from_gxtb_tables_for_elements(atom_map.unique_atomic_numbers())?;
+        repulsion.validate_atom_map(&atom_map)?;
+        Ok(Self {
+            atom_map,
+            eeqbc2025,
+            eeqbc2025_parameters: Eeqbc2025Parameters::multicharge_2025(),
+            repulsion,
+        })
+    }
+
+    pub fn from_repulsion_model(
+        structure: &Structure,
+        repulsion: GxtbRepulsionModel,
+    ) -> Result<Self> {
+        let atom_map = GxtbAtomMap::from_structure(structure)?;
+        let eeqbc2025 = Eeqbc2025Model::from_structure(structure)?;
+        repulsion.validate_atom_map(&atom_map)?;
+        Ok(Self {
+            atom_map,
+            eeqbc2025,
+            eeqbc2025_parameters: Eeqbc2025Parameters::multicharge_2025(),
+            repulsion,
+        })
+    }
+
+    pub fn new_cache(&self) -> GxtbModelCache {
+        GxtbModelCache::new(self.atom_map.natoms())
+    }
+
+    pub fn atomic_numbers(&self) -> &[usize] {
+        self.atom_map.atomic_numbers()
+    }
+
+    pub fn unique_atomic_numbers(&self) -> &[usize] {
+        self.atom_map.unique_atomic_numbers()
+    }
+
+    pub fn element_ids(&self) -> &[usize] {
+        self.atom_map.element_ids()
+    }
+
+    pub fn repulsion(&self) -> &GxtbRepulsionModel {
+        &self.repulsion
+    }
+
+    pub fn eeqbc2025(&self) -> &Eeqbc2025Model {
+        &self.eeqbc2025
+    }
+
+    pub fn eeqbc2025_parameters(&self) -> &Eeqbc2025Parameters {
+        &self.eeqbc2025_parameters
+    }
+
+    pub fn positions_from_structure(&self, structure: &Structure) -> Result<Array2<Real>> {
+        self.atom_map.validate_structure(structure)?;
+        let mut positions = Array2::zeros((self.atom_map.natoms(), 3));
+        for (iat, position) in structure.positions.iter().enumerate() {
+            positions[[iat, 0]] = position.x;
+            positions[[iat, 1]] = position.y;
+            positions[[iat, 2]] = position.z;
+        }
+        Ok(positions)
+    }
+
+    pub fn update_eeqbc2025(
+        &self,
+        input: Eeqbc2025Input<'_>,
+        cache: &mut GxtbModelCache,
+    ) -> Result<()> {
+        self.eeqbc2025.preprocess(input, &mut cache.eeqbc2025)
+    }
+
+    pub fn solve_eeqbc2025(
+        &self,
+        input: GxtbPrescfInput<'_>,
+        cache: &mut GxtbModelCache,
+    ) -> Result<()> {
+        self.eeqbc2025.solve_charges(
+            Eeqbc2025SolveInput {
+                positions: input.positions,
+                translations: input.translations,
+                external_potential: input.external_potential,
+                total_charge: input.total_charge,
+            },
+            &self.eeqbc2025_parameters,
+            &mut cache.eeqbc2025,
+        )
+    }
+
+    pub fn pre_scf_state_from_input(&self, input: GxtbPreScfInput<'_>) -> Result<GxtbPreScfState> {
+        let natoms = self.atom_map.natoms();
+        if input.positions.nrows() != natoms || input.positions.ncols() != 3 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB pre-SCF positions must be {natoms}x3, got {}x{}",
+                input.positions.nrows(),
+                input.positions.ncols()
+            )));
+        }
+        if input.translations.ncols() != 3 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB pre-SCF translations must have 3 columns, got {}",
+                input.translations.ncols()
+            )));
+        }
+        if !input.positions.iter().all(|value| value.is_finite())
+            || !input.translations.iter().all(|value| value.is_finite())
+        {
+            return Err(Error::InvalidInput(
+                "g-xTB pre-SCF geometry contains non-finite values".to_string(),
+            ));
+        }
+
+        let coordination_numbers =
+            GxtbCoordinationNumbers::from_input(input.coordination_numbers, natoms)?;
+        validate_atom_vector("q-vSZP charges", input.qvszp_charges, natoms)?;
+        validate_atom_vector("EEQBC charges", input.eeqbc_charges, natoms)?;
+
+        let qvszp_effective_charges = qvszp_effective_charges(
+            self.atom_map.atomic_numbers(),
+            input.qvszp_charges,
+            coordination_numbers.qvszp(),
+            input.eeqbc_charges,
+            input.qvszp_effective_charge_parameters,
+        )?;
+
+        Ok(GxtbPreScfState {
+            atomic_numbers: self.atom_map.atomic_numbers().to_vec(),
+            positions: input.positions.to_owned(),
+            translations: input.translations.to_owned(),
+            coordination_numbers,
+            qvszp_charges: Array1::from_vec(input.qvszp_charges.to_vec()),
+            eeqbc_charges: Array1::from_vec(input.eeqbc_charges.to_vec()),
+            qvszp_effective_charges,
+        })
+    }
+
+    pub fn update_repulsion(
+        &self,
+        input: GxtbRepulsionInput<'_>,
+        cache: &mut GxtbModelCache,
+    ) -> Result<()> {
+        self.validate_repulsion_input(&input)?;
+        update_repulsion_cache(
+            input.positions,
+            self.atom_map.element_ids(),
+            self.atom_map.atomic_numbers(),
+            input.coordination_numbers,
+            self.repulsion.element.rep_alpha.as_slice(),
+            self.repulsion.element.rep_cn.as_slice(),
+            input.translations,
+            &self.repulsion.parameters,
+            &mut cache.repulsion,
+        );
+        Ok(())
+    }
+
+    pub fn repulsion_energy_atomwise(
+        &self,
+        input: GxtbRepulsionInput<'_>,
+        cache: &mut GxtbModelCache,
+        energies: &mut [Real],
+    ) -> Result<()> {
+        self.update_repulsion(input, cache)?;
+        repulsion_energy_atomwise(
+            self.atom_map.atomic_numbers(),
+            self.repulsion.element.rep_zeff.as_slice(),
+            self.repulsion.element.rep_q.as_slice(),
+            input.eeqbc_charges,
+            &mut cache.repulsion,
+            energies,
+        );
+        Ok(())
+    }
+
+    pub fn repulsion_energy(
+        &self,
+        input: GxtbRepulsionInput<'_>,
+        cache: &mut GxtbModelCache,
+    ) -> Result<Real> {
+        self.update_repulsion(input, cache)?;
+        Ok(repulsion_energy(
+            self.atom_map.atomic_numbers(),
+            self.repulsion.element.rep_zeff.as_slice(),
+            self.repulsion.element.rep_q.as_slice(),
+            input.eeqbc_charges,
+            &mut cache.repulsion,
+        ))
+    }
+
+    pub fn repulsion_energy_from_eeqbc_state(
+        &self,
+        positions: ArrayView2<'_, Real>,
+        translations: ArrayView2<'_, Real>,
+        cache: &mut GxtbModelCache,
+    ) -> Result<Real> {
+        let GxtbModelCache {
+            eeqbc2025,
+            repulsion,
+        } = cache;
+        let coordination_numbers = eeqbc2025.coordination_numbers.as_slice().ok_or_else(|| {
+            Error::InvalidInput("g-xTB cached EEQBC coordination numbers are not contiguous".into())
+        })?;
+        let eeqbc_charges = eeqbc2025.charges.as_slice().ok_or_else(|| {
+            Error::InvalidInput("g-xTB cached EEQBC charges are not contiguous".into())
+        })?;
+        self.validate_repulsion_parts(
+            positions,
+            translations,
+            coordination_numbers,
+            eeqbc_charges,
+        )?;
+        update_repulsion_cache(
+            positions,
+            self.atom_map.element_ids(),
+            self.atom_map.atomic_numbers(),
+            coordination_numbers,
+            self.repulsion.element.rep_alpha.as_slice(),
+            self.repulsion.element.rep_cn.as_slice(),
+            translations,
+            &self.repulsion.parameters,
+            repulsion,
+        );
+        Ok(repulsion_energy(
+            self.atom_map.atomic_numbers(),
+            self.repulsion.element.rep_zeff.as_slice(),
+            self.repulsion.element.rep_q.as_slice(),
+            eeqbc_charges,
+            repulsion,
+        ))
+    }
+
+    pub fn repulsion_energy_from_pre_scf_state(
+        &self,
+        state: &GxtbPreScfState,
+        cache: &mut GxtbModelCache,
+    ) -> Result<Real> {
+        self.validate_pre_scf_state(state)?;
+        self.repulsion_energy(state.repulsion_input(), cache)
+    }
+
+    pub fn qvszp_basis_set_from_pre_scf_state(
+        &self,
+        structure: &Structure,
+        table: &QvszpBasisTable,
+        state: &GxtbPreScfState,
+    ) -> Result<BasisSet> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+        table.gxtb_basis_set(structure, state.qvszp_effective_charges())
+    }
+
+    pub fn repulsion_charge_potential(
+        &self,
+        input: GxtbRepulsionInput<'_>,
+        cache: &mut GxtbModelCache,
+        potential: &mut [Real],
+    ) -> Result<()> {
+        self.update_repulsion(input, cache)?;
+        repulsion_charge_potential(
+            self.atom_map.atomic_numbers(),
+            self.repulsion.element.rep_zeff.as_slice(),
+            self.repulsion.element.rep_q.as_slice(),
+            input.eeqbc_charges,
+            &mut cache.repulsion,
+            potential,
+        );
+        Ok(())
+    }
+
+    fn validate_repulsion_input(&self, input: &GxtbRepulsionInput<'_>) -> Result<()> {
+        self.validate_repulsion_parts(
+            input.positions,
+            input.translations,
+            input.coordination_numbers,
+            input.eeqbc_charges,
+        )
+    }
+
+    fn validate_repulsion_parts(
+        &self,
+        positions: ArrayView2<'_, Real>,
+        translations: ArrayView2<'_, Real>,
+        coordination_numbers: &[Real],
+        eeqbc_charges: &[Real],
+    ) -> Result<()> {
+        let natoms = self.atom_map.natoms();
+        if positions.nrows() != natoms || positions.ncols() != 3 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB repulsion positions must be {natoms}x3, got {}x{}",
+                positions.nrows(),
+                positions.ncols()
+            )));
+        }
+        if translations.ncols() != 3 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB repulsion translations must have 3 columns, got {}",
+                translations.ncols()
+            )));
+        }
+        if coordination_numbers.len() != natoms {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB repulsion needs {natoms} coordination numbers, got {}",
+                coordination_numbers.len()
+            )));
+        }
+        if eeqbc_charges.len() != natoms {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB repulsion needs {natoms} EEQBC charges, got {}",
+                eeqbc_charges.len()
+            )));
+        }
+        if !positions.iter().all(|value| value.is_finite())
+            || !translations.iter().all(|value| value.is_finite())
+            || !coordination_numbers.iter().all(|value| value.is_finite())
+            || !eeqbc_charges.iter().all(|value| value.is_finite())
+        {
+            return Err(Error::InvalidInput(
+                "g-xTB repulsion input contains non-finite values".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_pre_scf_state(&self, state: &GxtbPreScfState) -> Result<()> {
+        if state.atomic_numbers() != self.atom_map.atomic_numbers() {
+            return Err(Error::InvalidInput(
+                "g-xTB pre-SCF state atomic numbers do not match model atom map".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        GxtbCoordinationNumberInput, GxtbElementRepulsionParameters, GxtbModel, GxtbPreScfInput,
+        GxtbPrescfInput, GxtbRepulsionInput, GxtbRepulsionModel,
+    };
+    use crate::repulsion::gxtb::{
+        repulsion_charge_potential, repulsion_energy_atomwise, update_repulsion_cache,
+        GxtbRepulsionCache, GxtbRepulsionDamping, GxtbRepulsionInverseKernel,
+        GxtbRepulsionPairParameters, GxtbRepulsionParameters,
+    };
+    use crate::xtb::qvszp::{
+        qvszp_effective_charge, QvszpBasisTable, QvszpEffectiveChargeParameters, QvszpElementBasis,
+        QvszpPrimitive, QvszpShell, QvszpStandaloneScalingParameters,
+    };
+    use mctc::env::Real;
+    use mctc::io::{Element, Structure};
+    use nalgebra::Point3;
+    use ndarray::{array, Array2};
+
+    fn test_structure() -> Structure {
+        Structure::new(
+            vec![Element::Hydrogen, Element::Oxygen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.7, 0.0, 0.0)],
+        )
+        .unwrap()
+    }
+
+    fn pair_parameters() -> GxtbRepulsionPairParameters {
+        GxtbRepulsionPairParameters {
+            r_offset: 0.1,
+            inverse: GxtbRepulsionInverseKernel {
+                first_order: 0.3,
+                scale: 1.2,
+                second_order: 0.07,
+                third_order: 0.011,
+                fourth_order: 0.001,
+            },
+            damping: GxtbRepulsionDamping {
+                primary_exponent: 1.5,
+                secondary_exponent: 2.068,
+                secondary_alpha_scale: 0.73,
+                secondary_weight: 2.0,
+            },
+        }
+    }
+
+    fn repulsion_model() -> GxtbRepulsionModel {
+        let mut rep_alpha = vec![0.0; 8];
+        let mut rep_cn = vec![0.0; 8];
+        let mut rep_zeff = vec![0.0; 8];
+        let mut rep_q = vec![0.0; 8];
+        rep_alpha[0] = 0.6;
+        rep_cn[0] = 0.2;
+        rep_zeff[0] = 1.5;
+        rep_q[0] = 0.2;
+        rep_alpha[7] = 0.9;
+        rep_cn[7] = 0.3;
+        rep_zeff[7] = 8.0;
+        rep_q[7] = 0.4;
+
+        GxtbRepulsionModel::new(
+            GxtbElementRepulsionParameters::new(rep_alpha, rep_cn, rep_zeff, rep_q).unwrap(),
+            GxtbRepulsionParameters {
+                pairs: Array2::from_elem((2, 2), pair_parameters()),
+                cutoff: 5.0,
+            },
+        )
+    }
+
+    fn qvszp_effective_charge_parameters() -> Vec<QvszpEffectiveChargeParameters> {
+        let mut parameters = vec![QvszpEffectiveChargeParameters::default(); 8];
+        parameters[0] = QvszpEffectiveChargeParameters {
+            k0: 1.0,
+            k1: 0.5,
+            k2: 0.25,
+            k3: 2.0,
+        };
+        parameters[7] = QvszpEffectiveChargeParameters {
+            k0: 0.75,
+            k1: -0.2,
+            k2: 0.1,
+            k3: -0.4,
+        };
+        parameters
+    }
+
+    fn small_qvszp_table() -> QvszpBasisTable {
+        QvszpBasisTable {
+            elements: vec![
+                QvszpElementBasis {
+                    atomic_number: 1,
+                    scaling: QvszpStandaloneScalingParameters::default(),
+                    shells: vec![QvszpShell {
+                        angular: 0,
+                        primitives: vec![
+                            QvszpPrimitive {
+                                exponent: 1.0,
+                                coefficient: 0.7,
+                                charge_coefficient: 0.2,
+                            },
+                            QvszpPrimitive {
+                                exponent: 2.0,
+                                coefficient: 0.3,
+                                charge_coefficient: -0.1,
+                            },
+                        ],
+                    }],
+                },
+                QvszpElementBasis {
+                    atomic_number: 8,
+                    scaling: QvszpStandaloneScalingParameters::default(),
+                    shells: vec![QvszpShell {
+                        angular: 0,
+                        primitives: vec![
+                            QvszpPrimitive {
+                                exponent: 3.0,
+                                coefficient: 0.4,
+                                charge_coefficient: 0.05,
+                            },
+                            QvszpPrimitive {
+                                exponent: 5.0,
+                                coefficient: 0.2,
+                                charge_coefficient: 0.03,
+                            },
+                        ],
+                    }],
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn pre_scf_state_keeps_qvszp_and_internal_cn_channels_separate() {
+        let structure = test_structure();
+        let model = GxtbModel::from_repulsion_model(&structure, repulsion_model()).unwrap();
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let eeqbc_cn = [0.11, 0.22];
+        let qvszp_cn = [4.0, 9.0];
+        let internal_cn = [0.25, 0.81];
+        let d4s_rev_cn = [1.5, 1.6];
+        let qvszp_charges = [0.2, -0.3];
+        let eeqbc_charges = [0.05, -0.1];
+        let qvszp_parameters = qvszp_effective_charge_parameters();
+
+        let state = model
+            .pre_scf_state_from_input(GxtbPreScfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                coordination_numbers: GxtbCoordinationNumberInput {
+                    eeqbc: &eeqbc_cn,
+                    qvszp: &qvszp_cn,
+                    internal: &internal_cn,
+                    d4s_rev: &d4s_rev_cn,
+                },
+                qvszp_charges: &qvszp_charges,
+                eeqbc_charges: &eeqbc_charges,
+                qvszp_effective_charge_parameters: &qvszp_parameters,
+            })
+            .expect("build typed g-xTB pre-SCF state");
+
+        assert_eq!(state.coordination_numbers().eeqbc(), &eeqbc_cn);
+        assert_eq!(state.coordination_numbers().qvszp(), &qvszp_cn);
+        assert_eq!(state.coordination_numbers().internal(), &internal_cn);
+        assert_eq!(state.coordination_numbers().d4s_rev(), &d4s_rev_cn);
+        assert_eq!(state.eeqbc_charges(), &eeqbc_charges);
+
+        let expected_h = qvszp_effective_charge(
+            qvszp_charges[0],
+            qvszp_cn[0],
+            eeqbc_charges[0],
+            qvszp_parameters[0],
+        );
+        let expected_o = qvszp_effective_charge(
+            qvszp_charges[1],
+            qvszp_cn[1],
+            eeqbc_charges[1],
+            qvszp_parameters[7],
+        );
+        assert!((state.qvszp_effective_charges()[0] - expected_h).abs() < 1.0e-14);
+        assert!((state.qvszp_effective_charges()[1] - expected_o).abs() < 1.0e-14);
+
+        let mut state_cache = model.new_cache();
+        let state_energy = model
+            .repulsion_energy_from_pre_scf_state(&state, &mut state_cache)
+            .unwrap();
+
+        let mut direct_cache = model.new_cache();
+        let direct_energy = model
+            .repulsion_energy(
+                GxtbRepulsionInput {
+                    positions: positions.view(),
+                    translations: translations.view(),
+                    coordination_numbers: &internal_cn,
+                    eeqbc_charges: &eeqbc_charges,
+                },
+                &mut direct_cache,
+            )
+            .unwrap();
+        assert!((state_energy - direct_energy).abs() < 1.0e-14);
+    }
+
+    #[test]
+    fn pre_scf_state_lowers_qvszp_basis_from_effective_charges() {
+        let structure = test_structure();
+        let model = GxtbModel::from_repulsion_model(&structure, repulsion_model()).unwrap();
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let qvszp_parameters = qvszp_effective_charge_parameters();
+        let state = model
+            .pre_scf_state_from_input(GxtbPreScfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                coordination_numbers: GxtbCoordinationNumberInput {
+                    eeqbc: &[0.11, 0.22],
+                    qvszp: &[4.0, 9.0],
+                    internal: &[0.25, 0.81],
+                    d4s_rev: &[1.5, 1.6],
+                },
+                qvszp_charges: &[0.2, -0.3],
+                eeqbc_charges: &[0.05, -0.1],
+                qvszp_effective_charge_parameters: &qvszp_parameters,
+            })
+            .expect("build typed g-xTB pre-SCF state");
+        let table = small_qvszp_table();
+
+        let basis = model
+            .qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
+            .expect("lower q-vSZP basis from typed pre-SCF state");
+        let direct = table
+            .gxtb_basis_set(&structure, state.qvszp_effective_charges())
+            .expect("direct q-vSZP lowering from state qeff");
+
+        assert_eq!(basis.atomic_numbers, direct.atomic_numbers);
+        assert_eq!(basis.nsh_at, direct.nsh_at);
+        assert_eq!(
+            basis.cgtos[0][0].coefficients,
+            direct.cgtos[0][0].coefficients
+        );
+        assert_eq!(
+            basis.cgtos[1][0].coefficients,
+            direct.cgtos[1][0].coefficients
+        );
+    }
+
+    #[test]
+    fn pre_scf_state_rejects_wrong_cn_channel_shape() {
+        let structure = test_structure();
+        let model = GxtbModel::from_repulsion_model(&structure, repulsion_model()).unwrap();
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let qvszp_parameters = qvszp_effective_charge_parameters();
+
+        let err = model
+            .pre_scf_state_from_input(GxtbPreScfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                coordination_numbers: GxtbCoordinationNumberInput {
+                    eeqbc: &[0.11, 0.22],
+                    qvszp: &[4.0],
+                    internal: &[0.25, 0.81],
+                    d4s_rev: &[1.5, 1.6],
+                },
+                qvszp_charges: &[0.2, -0.3],
+                eeqbc_charges: &[0.05, -0.1],
+                qvszp_effective_charge_parameters: &qvszp_parameters,
+            })
+            .expect_err("wrong q-vSZP CN length must not be accepted");
+
+        assert!(err.to_string().contains("q-vSZP coordination numbers"));
+    }
+
+    #[test]
+    fn model_repulsion_uses_explicit_eeqbc_state() {
+        let structure = test_structure();
+        let model = GxtbModel::from_repulsion_model(&structure, repulsion_model()).unwrap();
+        let mut cache = model.new_cache();
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let coordination_numbers = [0.25, 0.81];
+        let eeqbc_charges = [0.5, -0.25];
+        let input = GxtbRepulsionInput {
+            positions: positions.view(),
+            translations: translations.view(),
+            coordination_numbers: &coordination_numbers,
+            eeqbc_charges: &eeqbc_charges,
+        };
+
+        let mut atomwise_energy: [Real; 2] = [1.0, -2.0];
+        model
+            .repulsion_energy_atomwise(input, &mut cache, &mut atomwise_energy)
+            .unwrap();
+
+        let mut direct_cache = GxtbRepulsionCache::new(2);
+        update_repulsion_cache(
+            positions.view(),
+            model.element_ids(),
+            model.atomic_numbers(),
+            &coordination_numbers,
+            model.repulsion().element.rep_alpha.as_slice(),
+            model.repulsion().element.rep_cn.as_slice(),
+            translations.view(),
+            &model.repulsion().parameters,
+            &mut direct_cache,
+        );
+        let mut direct_energy: [Real; 2] = [1.0, -2.0];
+        repulsion_energy_atomwise(
+            model.atomic_numbers(),
+            model.repulsion().element.rep_zeff.as_slice(),
+            model.repulsion().element.rep_q.as_slice(),
+            &eeqbc_charges,
+            &mut direct_cache,
+            &mut direct_energy,
+        );
+
+        for (actual, expected) in atomwise_energy.iter().zip(direct_energy.iter()) {
+            assert!(
+                (actual - expected).abs() < 1.0e-14,
+                "model energy mismatch: actual={actual}, expected={expected}"
+            );
+        }
+
+        let mut potential = [10.0, 20.0];
+        model
+            .repulsion_charge_potential(input, &mut cache, &mut potential)
+            .unwrap();
+        let mut direct_potential = [10.0, 20.0];
+        repulsion_charge_potential(
+            model.atomic_numbers(),
+            model.repulsion().element.rep_zeff.as_slice(),
+            model.repulsion().element.rep_q.as_slice(),
+            &eeqbc_charges,
+            &mut direct_cache,
+            &mut direct_potential,
+        );
+
+        for (actual, expected) in potential.iter().zip(direct_potential.iter()) {
+            assert!(
+                (actual - expected).abs() < 1.0e-14,
+                "model potential mismatch: actual={actual}, expected={expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn model_cache_owns_eeqbc2025_runtime_state() {
+        let structure = test_structure();
+        let model = GxtbModel::from_repulsion_model(&structure, repulsion_model()).unwrap();
+        let cache = model.new_cache();
+
+        assert_eq!(model.eeqbc2025().atomic_numbers(), model.atomic_numbers());
+        assert_eq!(cache.eeqbc2025.charges.len(), model.atomic_numbers().len());
+        assert_eq!(cache.eeqbc2025.amat.dim(), (3, 3));
+        assert_eq!(cache.eeqbc2025.cmat.dim(), (3, 3));
+        assert_eq!(model.eeqbc2025_parameters().elements.len(), 103);
+    }
+
+    #[test]
+    fn model_updates_eeqbc2025_preprocessing_state() {
+        let structure = test_structure();
+        let model = GxtbModel::from_repulsion_model(&structure, repulsion_model()).unwrap();
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let coordination_numbers = [0.25, 0.81];
+        let mut cache = model.new_cache();
+
+        model
+            .update_eeqbc2025(
+                crate::multicharge::eeqbc2025::Eeqbc2025Input {
+                    positions: positions.view(),
+                    translations: translations.view(),
+                    coordination_numbers: &coordination_numbers,
+                    total_charge: 1.0,
+                },
+                &mut cache,
+            )
+            .unwrap();
+
+        assert_eq!(
+            cache.eeqbc2025.coordination_numbers.as_slice().unwrap(),
+            &coordination_numbers
+        );
+        assert_eq!(cache.eeqbc2025.total_charge, 1.0);
+    }
+
+    #[test]
+    fn model_solves_eeqbc2025_and_feeds_repulsion_from_cache() {
+        let structure = test_structure();
+        let model = GxtbModel::from_repulsion_model(&structure, repulsion_model()).unwrap();
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let mut cache = model.new_cache();
+
+        model
+            .solve_eeqbc2025(
+                GxtbPrescfInput {
+                    positions: positions.view(),
+                    translations: translations.view(),
+                    external_potential: None,
+                    total_charge: 0.0,
+                },
+                &mut cache,
+            )
+            .unwrap();
+
+        assert!((cache.eeqbc2025.charges.sum()).abs() < 1.0e-12);
+        assert!(cache
+            .eeqbc2025
+            .coordination_numbers
+            .iter()
+            .all(|value| value.is_finite() && *value >= 0.0));
+        assert!(cache
+            .eeqbc2025
+            .charges
+            .iter()
+            .all(|value| value.is_finite()));
+
+        let energy = model
+            .repulsion_energy_from_eeqbc_state(positions.view(), translations.view(), &mut cache)
+            .unwrap();
+
+        let mut direct_cache = model.new_cache();
+        let direct_input = GxtbRepulsionInput {
+            positions: positions.view(),
+            translations: translations.view(),
+            coordination_numbers: cache.eeqbc2025.coordination_numbers.as_slice().unwrap(),
+            eeqbc_charges: cache.eeqbc2025.charges.as_slice().unwrap(),
+        };
+        let direct_energy = model
+            .repulsion_energy(direct_input, &mut direct_cache)
+            .unwrap();
+
+        assert!((energy - direct_energy).abs() < 1.0e-14);
+    }
+
+    #[test]
+    fn model_repulsion_rejects_missing_eeqbc_charge_state() {
+        let structure = test_structure();
+        let model = GxtbModel::from_repulsion_model(&structure, repulsion_model()).unwrap();
+        let mut cache = model.new_cache();
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let coordination_numbers = [0.25, 0.81];
+        let eeqbc_charges = [0.5];
+        let input = GxtbRepulsionInput {
+            positions: positions.view(),
+            translations: translations.view(),
+            coordination_numbers: &coordination_numbers,
+            eeqbc_charges: &eeqbc_charges,
+        };
+
+        let err = model
+            .repulsion_energy(input, &mut cache)
+            .expect_err("missing EEQBC charges must not use an alternate charge source");
+        assert!(err.to_string().contains("EEQBC"));
+    }
+
+    #[test]
+    fn binary_repulsion_tables_cover_h_to_lr_and_match_spot_values() {
+        use crate::xtb::gxtb_param_data::{
+            MAX_ELEM, REP_ALPHA, REP_CN, REP_K1, REP_Q, REP_ROFFSET, REP_RVDW_SCALE, REP_ZEFF,
+        };
+
+        assert_eq!(MAX_ELEM, 103);
+        assert_eq!(REP_ZEFF.len(), MAX_ELEM);
+        assert_eq!(REP_ROFFSET.len(), MAX_ELEM);
+        assert_eq!(REP_Q.len(), MAX_ELEM);
+        assert_eq!(REP_K1.len(), MAX_ELEM);
+        assert_eq!(REP_CN.len(), MAX_ELEM);
+        assert_eq!(REP_ALPHA.len(), MAX_ELEM);
+        assert_eq!(REP_RVDW_SCALE.len(), MAX_ELEM);
+
+        let h = 0;
+        let o = 7;
+        let lr = 102;
+        assert!((REP_ZEFF[h] - 1.1651363509999999).abs() < 1.0e-15);
+        assert!((REP_ROFFSET[h] - 0.26050950699999997).abs() < 1.0e-15);
+        assert!((REP_Q[h] - -0.0081209590000000005).abs() < 1.0e-15);
+        assert!((REP_K1[h] - -0.3590022732).abs() < 1.0e-15);
+        assert!((REP_CN[h] - -0.053167981199999999).abs() < 1.0e-15);
+        assert!((REP_ALPHA[h] - 2.3064151254).abs() < 1.0e-15);
+        assert!((REP_RVDW_SCALE[h] - 0.5291772109044924).abs() < 1.0e-15);
+
+        assert!((REP_ZEFF[o] - 2.7937777511999999).abs() < 1.0e-15);
+        assert!((REP_ROFFSET[o] - 0.46724014990000001).abs() < 1.0e-15);
+        assert!((REP_Q[o] - -0.0193806701).abs() < 1.0e-15);
+        assert!((REP_K1[o] - 0.055733706899999999).abs() < 1.0e-15);
+        assert!((REP_CN[o] - -0.040498226999999998).abs() < 1.0e-15);
+        assert!((REP_ALPHA[o] - 1.6076347345999999).abs() < 1.0e-15);
+        assert!((REP_RVDW_SCALE[o] - 0.5715113877768518).abs() < 1.0e-15);
+
+        assert!((REP_ZEFF[lr] - 5.2393061513000001).abs() < 1.0e-15);
+        assert!((REP_ROFFSET[lr] - 0.4006046553).abs() < 1.0e-15);
+        assert!((REP_Q[lr] - 0.031643432300000003).abs() < 1.0e-15);
+        assert!((REP_K1[lr] - 1.2036730171000001).abs() < 1.0e-15);
+        assert!((REP_CN[lr] - -0.070746801499999998).abs() < 1.0e-15);
+        assert!((REP_ALPHA[lr] - 0.94867339939999995).abs() < 1.0e-15);
+        assert!((REP_RVDW_SCALE[lr] - 0.5291772109044924).abs() < 1.0e-15);
+
+        let parameters = GxtbElementRepulsionParameters::from_gxtb_tables();
+        assert_eq!(parameters.rep_alpha.as_slice(), REP_ALPHA);
+        assert_eq!(parameters.rep_cn.as_slice(), REP_CN);
+        assert_eq!(parameters.rep_zeff.as_slice(), REP_ZEFF);
+        assert_eq!(parameters.rep_q.as_slice(), REP_Q);
+    }
+
+    #[test]
+    fn default_repulsion_model_uses_binary_pair_tables_for_water_elements() {
+        let model = GxtbRepulsionModel::from_gxtb_tables_for_elements(&[1, 8]).unwrap();
+        let hh = model.parameters.pairs[[0, 0]];
+        let oh = model.parameters.pairs[[0, 1]];
+        let oo = model.parameters.pairs[[1, 1]];
+
+        assert!((model.parameters.cutoff - 25.0).abs() < 1.0e-15);
+        assert!((hh.r_offset - 0.26050950699999997).abs() < 1.0e-15);
+        assert!((oh.r_offset - 0.34888465300304494).abs() < 1.0e-15);
+        assert!((oo.r_offset - 0.46724014990000001).abs() < 1.0e-15);
+
+        assert!((oh.inverse.first_order - -0.15163428315).abs() < 1.0e-15);
+        assert!((oh.inverse.second_order - 0.010321192036916525).abs() < 1.0e-15);
+        assert!((oh.inverse.scale - 2.263872).abs() < 1.0e-15);
+        assert!((oh.inverse.third_order - 0.011095539524126988).abs() < 1.0e-15);
+        assert!((oh.inverse.fourth_order - 0.011607795128002491).abs() < 1.0e-15);
+
+        assert!((oh.damping.primary_exponent - 1.5).abs() < 1.0e-15);
+        assert!((oh.damping.secondary_alpha_scale - 0.73).abs() < 1.0e-15);
+        assert!((oh.damping.secondary_weight - 2.0).abs() < 1.0e-15);
+        assert!((oh.damping.secondary_exponent - 2.068).abs() < 1.0e-15);
+
+        assert_eq!(model.parameters.pairs[[1, 0]], oh);
+    }
+
+    #[test]
+    fn model_from_gxtb_tables_uses_structure_element_order() {
+        let structure = test_structure();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+
+        assert_eq!(model.atomic_numbers(), &[1, 8]);
+        assert_eq!(model.unique_atomic_numbers(), &[1, 8]);
+        assert_eq!(model.element_ids(), &[0, 1]);
+        assert!(
+            (model.repulsion().parameters.pairs[[0, 1]].inverse.scale - 2.263872).abs() < 1.0e-15
+        );
+    }
+}

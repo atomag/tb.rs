@@ -1,0 +1,883 @@
+
+--- Page 1 ---
+Supporting Information: Bond Capacity Electronegativity Equilibration Charge Model (EEQBC)
+
+Supporting Information: The Bond Capacity Electronegativity Equilibration
+Charge Model (EEQBC) for the Elements Z=1–103
+        Thomas Froitzheim, Marcel Müller, Andreas Hansen, and Stefan Grimme*
+        Mulliken Center for Theoretical Chemistry, Clausius-Institute for Physical and Theoretical Chemistry,
+        Rheinische Friedrich-Wilhelms Universität Bonn, Beringstraße 4, 53115 Bonn, Germanya)
+        (*Electronic mail: grimme@thch.uni-bonn.de)
+        (Dated: 25 April 2025)
+
+
+
+
+
+
+    I.    THEORETICAL DETAILS
+
+    A.    Components of the electronegativity equilibration (EEQ) model
+
+    For the parametrization of the electronegativity equilibration (EEQ) model in Ref. 1, the A matrix takes the form of a Coulomb
+    matrix J for a set of Gaussian charges located at the atomic positions:
+                                ηi +                                     2
+                                                                          ·γii      ,   i = j
+                                                                         √
+             A = J ⇒ Ai j =                                       erf γi jri jπ                                               (1)
+                                  ri j                                             ,   i 6= j
+    Here, ηi is the atomic hardness of atom i and the effective Gaussian charge width is defined by averaged atomic radii γi j =
+            −1
+       a 2i +a2 2 . The~b vector contains the atomic electronegativities ~
+          j                                                            χ and an element-wise linear correction by the coordination
+    number (CN):
+                      χi = −χi0 +kχCN,i ·CNi                                                                                   (2)
+
+
+    B.    Local atomic charges (qloc) and the coordination number (CN)
+
+       Purely geometry-dependent local atomic charges q             loc were defined initially in Ref. 2 for use in the pseudo-first-order Hamil-
+    tonian contribution of the Charge Extended Hückel (CEH) model:
+                                                   loc            ·CNχ                  qtot
+                                                       q    i  = kq,i  i    +ktot · natom                                                     (3)
+    Here, kq,i and ktot are element-wise and global parameters, respectively. CNχ is the electronegativity-scaled coordination number
+    introduced in Ref. 3:
+                                                                                                 knorm !!
+                                            1     Natoms                                     Ri j −Rcov
+             CNχ    i     =                    ∑ (χ        iP  − χjP   ) 1+erf      kCNχ         i j                                          (4)
+                                            2  j6=i                                 erf      (Rcovi j )
+    Here, χiP are the Pauling electronegativities normalized to fluorine and R      covi j  are arithmetically averaged empirical covalent radii.
+    The assigned partial charges q             loc in CEH contain no artificial charge transfer (CT) and provide only locally reasonable relative
+    charges without having to sum to the correct total charge qtot. For use in the bond capacity electronegativity equilibration
+    (EEQBC), we now restrict the local atomic charges, to sum up to the correct total charge (i.e. set kq,i = ktot = 1) and introduce
+    knorm in the normalization of the pairwise radii.
+       The standard CN is defined as follows
+                                                                                             knorm !!
+                                                        Natoms                  Ri j −R
+                                                CNi =  1   ∑      1+erf     kCN               covi j                                          (5)
+                                                       2 j6=i        erf        (Rcov    i j )
+    and use the same covalent radii and exponent (k  CNχ       = kerf ) as q
+                                                   erf            CN      loc.
+
+
+    a)https://www.chemie.uni-bonn.de/grimme/de/group
+
+
+--- Page 2 ---
+ Supporting Information: Bond Capacity Electronegativity Equilibration Charge Model (EEQBC)                                          2
+
+ C. Lagrangian formalism in the bond capacity electronegativity equilibration (EEQBC) model
+
+    The electrostatic energy in the EEQBC model is defined in the same way as for EEQ:
+
+                                      E    EEQBC        =     1  ·~q  T ×(A×~q)−~b×~q                                              (6)
+                                          ES                  2
+
+          To reintroduce the constraint that the total charge of the molecule is reproduced, we add again a Lagrange multiplier to the
+ energy in Eq. 6 to define the Lagrangian just as in EEQ:
+
+     L EEQBC                            = EEEQBC      +λ         ∑        qi −qtot!                                                (7)
+                                         ES
+                                                                 i=1
+                                    = 1    ·~q T ×(A×~q)−~b×~q+λ                              ∑      qi −qtot!                     (8)
+                                      2                                                       i=1
+                                      2 ∑                                 !                                 qi −qtot!
+                                    = 1      qi       ∑       Ai jqj           −∑ biqi +λ              ∑                           (9)
+                                          i             j                      i                       i=1
+
+ Requiring the stationarity of the Lagrangian w.r.t. variations in the charges qi and the Lagrange multiplier λ leads to the following
+ equations
+
+                                        ∂L EEQBC              = ∑Ai jqj −bi +λ = 0                                                (10)
+                                           ∂qi                       j
+                                        ∂L EEQBC              = ∑ qi −qtot = 0                                                    (11)
+                                           ∂ λ                       i
+
+ which can be written in the known form of a set of N +1 linear equations:
+
+                                                  A ~1
+                                                                                  qtot
+                                                                 ×         ~q    =     ~b                                         (12)
+                                                   ~1T 0                   λ
+
+          Here, we note in passing an error that occurred in the implementation of the EEQ electrostatic energy, which is used i.e. in
+        the GFN0-xTB method.4 The electrostatic energy was calculated based on the full matrix used in the solution of the set of N +1
+ linear equations, as follows:
+
+                                                                        A ~1                            ~b
+     E                        error    = ~q 0      ×         1  ·                ×      ~q       −   qtot                  (13)
+                              ES                              2       ~1T 0                 λ
+1                                                                                                     ~b
+                                       = ~q 0      ×            2    ∑j Ai jqj +λ                  −    qtot                  (14)
+                                                                               ∑qj
+                                                                     1                       1      
+                                                             ∑j      2                       2                                  (15)
+                                       = ~q 0         ×                    Ai jqj −bi +          λ
+                                                                           ∑qj −qtot
+                                        = ∑   1    qiAi jqj −∑ qibi +∑                 1λqi                                       (16)
+                                         ji   2                       i            i   2
+                                        = ∑   1    qiAi jqj −∑             qibi +  1        λqtot                                 (17)
+                                         ji   2                       i            2
+
+     Thus, the electrostatic energy contained part of the Lagrange multiplier in charged systems, which is incorrect and led to devia-
+ tions from the numerical gradient. The implementation in the multicharge program has been corrected for this error.
+
+
+--- Page 3 ---
+ Supporting Information: Bond Capacity Electronegativity Equilibration Charge Model (EEQBC)  3
+
+ 1. Energy gradient
+
+ For the gradient of the electrostatic energy E  EEQBC  , we derive the Lagrangian L EEQBC in Eq. 7 w.r.t. the position. We can
+ ES
+ separate the explicit derivative w.r.t the positions from the implicit derivative w.r.t the charges and the Lagrange multiplier:
+
+dEEEQBC  dL EEQBC  âL EEQBC  âL EEQBC  âqi  âL EEQBC  â Î»
+  ES  =  =  +  Â·  +  Â·  (18)
+  dRa  dRa  âRa  qi,Î»=const.  âRa  â Î»  âRa  âqi  Î»=const.  qi=const.
+ â  1  !  qi âqtot!!
+ =  2 â  qi  â  Ai jqj  â  (19)  ââ biqi +Î»
+ âRa  i  j  i  i=1  qi,Î»=const.
+ â  1  !  qi âqtot!!  âqi
+ +  2 â  qi  â  Ai jqj  ââ biqi +Î»  â  Â·  (20)
+ âqi  i  j  i  i=1  Î»=const.  âRa
+ â  1  !  qi âqtot!!  â Î»
+ +  2 â  qi  â  Ai jqj  ââ biqi +Î»  â  Â·  (21)
+ â Î»  i  j  i  i=1  qi=const.  âRa
+ 1  âAi j  !  âbi  !
+ =  2 â  qi  â  qj  ââ  qi  (22)
+ i  j  âRa  i  âRa  qi,Î»=const.
+ !  âqi  qi âqtot!  â Î»
+ +  âAi jqj âbi +Î»  Â·  +  â  Â·  (23)
+ j  Î»=const.  âRa  i=1  âRa
+ |  }  qi=const.
+ {z  |  {z  }
+ =0  =0
+ =  1  Â·~q  T Ã    âA  Ã~q    â  â~b  Ã~q  (24)
+ 2  âRa  âRa
+
+ In the last transformation, we used the fact that the charges qi fulfill the stationarity condition 10. Thus, following the 2n+1 rule
+ for derivatives of variational wavefunctions/densities, the EEQBC electrostatic energy can be derived w.r.t. the atomic positions
+ without knowledge of the density response.5,6 Only the derivatives of the A matrix and ~b vector w.r.t. to the positions are
+ required. Beginning with the A matrix defined in the main paper, the derivative takes the following form:
+
+ ï£±      ,
+ â  1+Cii Â·  Î·i +   2  â
+ âAi j  ï£²  Â·Î³ii  i = j
+ =  âRa    erf Î³i jri j    Ï  (25)
+ âRa  â
+ ï£³âRa  Cij Â·  ri j  ,  i 6= j
+ ï£±    Â·Î³ii    +Cii Â·    â Î·i  â Î³ii     ,  i = j
+ âCii  Â·  Î·i +  2  + â2  Â·
+ ï£²  â
+ =  âRa  Ï  âRa  Ï  âRa  (26)
+ âCij  Â·  erf Î³i jri j   +Cij Â·  â erf Î³i jri j  ,  i 6= j
+ ï£³âRa  ri j  âRa  ri j
+ ï£±    Â·Î³ii    +Cii Â·    â Î·i  â Î³ii     ,  i = j
+ âCii  Â·  Î·i +  2  + â2  Â·
+ ï£´ï£´ï£²  â
+ âRa  Ï  âRa  Ï  âRa
+ =  2Â·exp  i j  2Â·Î³i jÂ·exp  i j  !
+ âCij  erf Î³i jri j  âÎ³i jr2  â Î³i j  âÎ³i jr2  â ri j  erf Î³i jri j  â ri j  (27)
+ Â·  +Cij Â·  â  Â·  +  â  Â·  â  Â·  ,  i 6= j
+ ï£´ï£´ï£³âRa  ri j  Ï  âRa  ÏÂ·ri j  âRa  ri j2  âRa
+
+ And the derivative of the~b vector takes the following form:
+
+ âbi  = â  !  (28) âCi j Â· Ïj
+ âRa  âRa  j
+ = â    âCi j  Â· Ïj +Ci j Â·  â Ïj    (29)
+ j  âRa  âRa
+
+ Thus, only positional derivatives of the Maxwell capacitance matrix C, the chemical hardness ~
+ Î·, the effective Gaussian charge
+ width Î³, and the electronegativities ~
+ Ï are required for the calculation of the energy gradient. Starting with the derivative of the
+
+
+--- Page 4 ---
+Supporting Information: Bond Capacity Electronegativity Equilibration Charge Model (EEQBC)  4
+
+Maxwell capacitance matrix, the derivative takes the following form:
+
+ï£±  â    N  1  p    1+erf  rikâRvdW  , i = j
+âCi j  ï£´ï£´ï£²   âRa  â  k6=i  2  Â·  Î¾i Â· Î¾k Â·  âkBC Â·  R  vdW   ik
+âRa  =      1+erf  ik  ,  (30)
+ri jâRvdW
+â  â1 Â· pÎ¾i Â· Î¾ j Â·  âkBC Â·  i j  i 6= j
+ï£´ï£´ï£³   âRa  2  R  vdWi j
+ï£±  k  N  pÎ¾iÂ·Î¾k    2 !
+ï£´ï£´ï£´ï£´ï£²  2
+â  rikâRvdW  â rik
+=  âBC Ï  Â·â  k6=i  R  vdWik  Â· exp  âkBC Â·  vdWik  R  ik  Â·   âRa  , i = j  (31)
+ï£´ï£´ï£´ï£´ï£³kBCÂ·  q  Î¾iÂ·Î¾ j    vdW  !  2
+2  ri jâR  i j  â ri j
+â  i jÏÂ·RvdW  Â· exp  âkBC Â·  vdWi j  R  Â·  âRa  ,  i 6= j
+
+The chemical hardness derivatives have the following form:
+
+â Î·i  â    0  loc  Â· q  
+âRa  = âRa  Î·i  +kÎ·,i  i  (32)
+âqloc
+= kÎ·,i Â·  i  (33)
+âRa
+
+The effective Gaussian charge width derivative takes the following form:
+
+â Î³i j  =  â  q  1  (34)
+âRa  âRa  2
+i +a  2j
+a
+ai Â·  âai  +aj Â·  âaj
+= â  âRa  âRa  (35)
+ 2  3
+i +a2j  2
+a
+ai Â·  âai  +aj Â·  âaj
+= â  âRa  âRa  (36)
+  2  3
+i +a2j  2
+a
+â Î³ii  =  â  â  1
+âRa  âRa  2 Â· ai  (37)
+= â  â 1  2  Â·  âai  (38)
+2 Â· a  i  âRa
+
+with
+
+âai  = â   a0  Â·    1âka Â·  CNi  knorm   (39)
+âRa  âRa  i  (CNavg  i  )
+a 0 Â· ka  âCNi
+= â  i  Â·  (40)
+i(CNavg )knorm  âRa
+
+And lastly, the electronegativity derivative takes the following form:
+
+â Ïi  â    
+âÏ  0  Â·CNi  loc  Â· q
+âRa  = âRa  i  +kÏCN,i  +kÏq,i  i  (41)
+âCNi  âqloc
+= kÏCN,i Â·  +kÏq,i Â·  i  (42)
+âRa  âRa
+
+Derivatives of the coordination number and the local charge have been described before.1,2
+
+
+--- Page 5 ---
+Supporting Information: Bond Capacity Electronegativity Equilibration Charge Model (EEQBC)                                5
+
+2. Charge gradient
+
+For the gradient of the charges ~q, we follow the same derivation as in the original EEQ.1 Here, we derive the stationarity
+condition in Eq. 10 w.r.t. the positions:
+
+                                                         0 =  d     · ∂L                                               (43)
+                                                              dRa     ∂qi
+                                                 ⇔ 0 =        ∂2L                               ∂2L      ∂qj
+                                                              ∂Ra∂qi                 +∑             ·                  (44)
+                                                                       qi=const.      j  ∂qj∂qi          ∂Ra
+    ⇔ ∑               ∂2L               ·        ∂qj    = −     ∂2L                                                    (45)
+                  j     ∂qj∂qi                   ∂Ra               ∂Ra∂qi   qi=const.
+
+By inserting now the Lagrangian from Eq. 7, we obtain the following equation:
+
+   ∂                                                 !        ∂qj     ∂                                  !
+∑                 ∑Ai jqj −bi +λ                           ·          = −        ∑Ai jqj −bi +λ                        (46)
+j ∂qj             j                                           ∂Ra    ∂Ra         j                          qi=const.
+                                                              ∂qj             ∂Ai j         ∂bi          ∂ λ    !
+                                                 ∑Ai j ·      ∂Ra     = −  ∑  ∂Ra     qj −  ∂Ra +        ∂Ra           (47)
+                                                 j                         j
+                                                 ∂qj          ∂ λ             ∂Ai j         ∂bi !
+                                  ∑Ai j ·        ∂Ra       +  ∂Ra     = −  ∑  ∂Ra     qj −  ∂Ra                        (48)
+                      j                                                    j
+
+This can now be rewritten to the matrix equation:
+
+                  ∂~q     !                          −1                      !                ∂~b       !!
+                          A ~1                                       ∂A  ~0          ~q
+                  ∂Ra     = ×                                   −     ∂Ra        ×          +  ∂Ra                     (49)
+                  ∂ λ        ~1T 0                                    ~0T  0      λ             0
+                  ∂Ra
+
+Again, we require only the derivatives of the A matrix (see Eq. 27) and~b vector (see Eq. 29) w.r.t. to the positions.
+
+
+--- Page 6 ---
+    Supporting Information: Bond Capacity Electronegativity Equilibration Charge Model (EEQBC)    6
+
+    II. ADDITIONAL RESULTS
+
+
+    A. Ammonium fluoride dissociation
+
+
+    1. Ammonium fluoride dissociation in the gas phase
+
+
+  Following chemical intuition, most compounds dissociate homolytically in the gas phase. This holds even for combinations
+involving seemingly stabilized cations, such as methylpyridinium or the cyclopropenium cations, and relatively stable halide an-
+ions. Here, we analyze the dissociation behavior of NH4F into NH4 and F fragments in detail. According to canonical coupled
+cluster (CC) calculations including single-, double- and perturbative triple-excitations [CCSD(T)],7,8 NH4F dissociates homolyt-
+ically into NH4· and F· at infinite separation. The vertical ionization potential (IP) of NH4 is 103.8 kcal mol−1, which exceeds
+the F electron affinity (EA) of 78.6 kcal mol−1, by approximately 25 kcal mol−1. The calculated EA of F aligns excellently
+with the available highly accurate experimental value.9 Relaxation of the NH4 geometry (i.e., the adiabatic ionization) has no
+significant effect on the results. All calculations use the aug-cc-pV6Z10 basis set for F, and the aug-cc-pVQZ11 basis set for
+NH4.
+
+
+
+
+
+
+
+
+
+
+FIG. 1. Heterolytic and homolytic dissociation curves of NH4F. Both curves were modeled by DFT calculations at the ωB97M-V/def2-
+TZVPPD level of theory. The UKS curve corresponds to the open-shell singlet state with spins separated to both fragments to enforce
+homolytic dissociation.
+
+
+  While the neutral fragments are substantially lower in energy in the dissociation limit, we are interested in their relative
+stability at different distances. Thus, we plot in Fig. 1 both the heterolytic and homolytic dissociation curves of NH4F in
+the range between 1.0 to 20.4 Å. Both are calculated at the ωB97M-V12,13/def2-TZVPPD14–16 level of theory. We enforce
+heterolytic dissociation via the closed-shell aufbau orbital occupation in the restricted Kohn-Sham (RKS) formalism. Meanwhile,
+homolytic dissociation requires us to target the open-shell (OS) singlet state. State-specific ∆SCF calculations in the unrestricted
+Kohn-Sham (UKS)17 formalism can target the OS singlet by promoting one electron from the closed-shell aufbau occupation
+to an unoccupied orbital. The maximum overlap method (MOM)18,19 can prevent the collapse to the variational ground state,
+by introducing a penalty for deviations from the initial wavefunction. State-specific ∆SCF calculations offer a computationally
+efficient and often very accurate description of excited states, which require substantial orbital relaxation upon excitations, such
+as the present reverse CT states.20–22 The only major drawback of the ∆SCF/UKS for singly excited states is the breaking of
+spin-symmetry, yielding a 1:1 mixture of the OS singlet and triplet states. However, as both states become degenerate in the
+dissociation limit of NH4F, this poses no problem in the present case.
+  Inspection of the dissociation curves reveals that the ionic RKS state is attractive at equilibrium distance, leading to the
+formation of a stable contact ion pair. In contrast, the OS singlet state is purely repulsive and substantially higher in energy. Only
+above approximately 14 Å does the OS singlet state become the energetically favorable state, consistent with the calculations
+for fully separated fragments discussed above. Thus, a correct charge model for this dissociation has to recover the ionic nature
+at short- and medium-distances, while converging to the neutral fragments upon full dissociation.
+
+
+--- Page 7 ---
+Supporting Information: Bond Capacity Electronegativity Equilibration Charge Model (EEQBC) 7
+
+2. Ammonium fluoride dissociation in water
+
+  The dashed lines in Fig. 2 (right) in the main text represent the cumulative charge over all atoms assigned to F. The assignment
+of atoms follows the principle outlined below: NH4F is dissociated along the x axis. The simulation box is effectively divided
+into two halves, with atoms assigned to either NH4 or F based on their x-coordinate distance to the HNH4 and F atoms. To
+ensure that water molecules are not split between fragments, any molecule partially assigned to F is instead fully assigned to the
+NH4 fragment. This assignment procedure is carried out individually for each structure corresponding to different separation
+distances. As a result, the number of water molecules assigned to the fluoride anion varies between 47 and 48 (i.e., 52 to 53
+assigned to NH4). However, this does not affect the conclusions drawn from Fig. 2 in the main text. The molecule assignment
+to each of the fragments is illustrated in Fig. 2 for an NH4F separation of 8.4 Å.
+
+
+
+
+
+
+
+
+
+
+FIG. 2. Ammonium fluoride (NH4F, fragments separated by a) 1.0 Å, b) 5.0 Å, and c) 8.4 Å) is explicitly solvated with 100 water molecules.
+The transparent molecules were assigned to the NH +4 fragment, while the molecules in solid colors were assigned to the F– unit.
+
+  All structures, including the NH4F geometries, were optimized with GFN1-xTB. The dissociation itself was modeled by
+manually increasing the NH4–F distance and relaxing the surrounding explicit water molecules while constraining the NH4F
+geometry. The explicit water molecules were added by the QCG algorithm.23 The explicitly solvated NH4F structures, in-
+cluding the substructures after assigning the water molecules to one of the fragments, are available in the GitHub repository
+
+
+--- Page 8 ---
+    Supporting Information: Bond Capacity Electronegativity Equilibration Charge Model (EEQBC)    8
+
+    (github.com/grimme-lab/SI-EEQ_BC).
+
+
+
+
+    B. Random organic molecules from PubChem
+
+       In Fig. 3, we plot the size distribution of the randomly selected molecules from PubChem24 used in the main paper for
+    statistical evaluation of EEQBC.
+
+
+
+
+
+
+
+
+
+
+    FIG. 3. Distribution of molecule sizes that are included in the data set utilized in Fig. 3 and Tab. 1 of the main paper. The solid line displays a
+    Kernel Density Estimate for the distribution.
+
+
+
+
+
+
+C. Mindless molecules for random elements
+
+  In Ref. 2, we introduced a dataset of 100 "mindless" molecules (MLMs), comprising molecules with 7 to 20 atoms and cov-
+ering all elements with atomic numbers Z = 1–86, except for cadmium (excluded for technical reasons related to a development
+version of CEH) and the lanthanides. Detailed information on the data set, along with the MindlessGen configuration used for
+their generation (github.com/grimme-lab/MindlessGen), is provided in the Supporting Information (SI) of Ref. 2. The complete
+dataset is available for download at: github.com/grimme-lab/qvSZP/blob/main/assets/SI-qvSZP-v2/mindless/mindless_struc-
+tures_n100.zip. Fig. 4 illustrates three randomly picked examples from the set of 100 MLMs.
+  Fig. 5 shows the correlation between different empirical charge models for this dataset, as discussed in Sec. IV C of the main
+paper.
+
+
+
+
+
+
+
+
+
+
+    FIG. 4. Exemplary "mindless" molecules from the set of 100 MLMs discussed in Sec. IV C of the main paper.
+
+
+--- Page 9 ---
+    Supporting Information: Bond Capacity Electronegativity Equilibration Charge Model (EEQBC)    9
+
+
+
+
+
+
+
+
+
+
+FIG. 5. Correlation of atomic partial charges calculated with EEQ (yellow), GFN2-xTB (red), CEH (blue), and EEQBC(purple) against DFT
+Hirshfeld charges at the ωB97M-V/def2-TZVPPD level of theory. The raw data set comprises 100 MLMs with 944 atomic charge data points.
+For a single molecule, the GFN2-xTB SCF did not converge and the corresponding GFN2-xTB charge entries were excluded. Except for these
+charges, no data points were omitted. Dashed lines represent linear regressions for each method. For further insights into the origin of the data
+set, see Ref. 2. The statistical measures are presented in Tab. 2 of the main paper.
+
+
+D. EEQBC charges in di-actinoid complexes
+
+  Mindless di-actinide complexes serve as an additional cross-check for EEQBC atomic charges. The analysis focuses on
+significant outliers that could lead to either incorrect atomic orbital (AO) expansions in the q-vSZP basis set or erroneous
+Hamiltonian contributions in semiempirical quantum mechanical (SQM) methods employing pre-determined guess charges.
+  The set of di-actinide complexes used for this investigation was constructed as follows: Based on the 15 different elements of
+the actinide series (including actinium), all 105 possible pairwise combinations were generated. For each pair, MLMs containing
+approximately 10 atoms and no additional d- or f-block metals were created. The complete data set and the script used to
+generate these structures (utilizing the MindlessGen program2,25) are available in the GitHub repository (github.com/grimme-
+lab/SI-EEQ_BC), which contains the SI for this manuscript. Due to convergence issues in the reference DFT calculations,
+five combinations (molecules) were excluded. Specifically, the affected pairs were Np-Lr, U-Pu, Cm-Cf, Ac-Np, and Ac-No.
+Illustrations of the resulting atomic charges and corresponding statistical measures are shown in Fig. 6 and Tab. I.
+
+
+
+
+
+
+
+
+
+
+FIG. 6. Comparison of the correlation of atomic partial charges calculated with EEQ (yellow) and CEH (blue) versus EEQBC (purple)
+with DFT Hirshfeld26 charges at the ωB97M-V/def2-TZVPPD (ma-def-TZVP27 for the actinide atoms) level of theory. The dashed lines
+correspond to linear regressions of the data points. The data set comprises 100 MLMs with 200 atomic charge data points, since only actinide
+charges were considered.
+
+  CEH exhibits significant scattering of data points, with deviations reaching up to 4.5 e−. In this specific case
+(mlm_H7Be1Mg2S2Am1Bk1_d654be), americium is assigned a charge of approximately -4 e− (reference value: 0.5), while
+
+
+--- Page 10 ---
+    Supporting Information: Bond Capacity Electronegativity Equilibration Charge Model (EEQBC)    10
+
+
+    TABLE I. Statistical measures for EEQBC atomic charges of MLMs containing two actinide atoms with respect to DFT reference charges
+    (visualized in Fig. 6). Data for the original EEQ model as published in Ref 1 and the CEH model2,3 are shown for comparison. Table entries
+    that correspond to the least accurate result are given in italic letters, bold letters denote the most accurate results.
+
+    Method     PCC       SCC      MAE                                                                                       RMSE
+    EEQ        0.495    0.524     0.188                                                                                     0.231
+    CEH        0.171    0.158     0.976                                                                                     1.215
+    EEQBC      0.160    0.232     0.238                                                                                     0.316
+
+
+    berkelium is assigned a charge of around +3 e− (reference               value: 0.2). This clearly reveals a limitation of CEH when dealing
+    with systems with a complex electronic structure and a large number of open shells. Here, the total number of unpaired electrons
+    was set to 12, as both actinide elements are assumed to be in a high-spin (+III) oxidation state. In contrast, both EEQ and EEQBC
+    display significantly lower errors, with mean absolute errors (MAEs) around 0.2 e− (compared to 1.0 e− for                  CEH). However,
+    the correlation with the DFT reference charges is notably weaker for EEQBC than for the EEQ model. This discrepancy, which
+    contrasts with the findings for random PubChem molecules and MLMs, may arise from the systematic zwitterionic character of
+    the di-actinide complexes. As demonstrated in the manuscript, EEQ has inherent advantages for such systems since it allows for
+    greater CT. Still, EEQBC leads to no substantial outliers, which could compromise the quality of the basis set adaptation.
+
+    E. Using EEQBC in q-vSZP
+
+                      The robustness of atomic partial charges generated by EEQBC can also be validated by application in the charge-dependent
+    q-vSZP basis set. This is particularly relevant for the proposed charge model, as its primary purpose is to provide charges for
+    the q-vSZP basis set within our next-generation tight-binding (TB) model (working title: g-xTB). Significant deviations from
+    chemically reasonable charges can cause artificial expansion or contraction of the affected AOs, leading to noticeable errors in
+    absolute energies. Thermochemistry benchmark sets, such as the established GMTKN55 benchmark set28                , are valuable tools for
+    identifying such errors.
+                      Furthermore, we introduce slight modifications to the q-vSZP basis set published in Ref. 2 (v2.3.0 refers to the version
+    published in Ref. 2; v3.0.0 includes the modifications presented here). During the development of g-xTB, we noticed con-
+    spicuously large k2,A parameters for certain elements that control the CN dependence of the effective charge in q-vSZP (see
+    the original publication for the corresponding equations). Affected elements include, e.g., scandium, manganese, and yttrium.
+    Excessively high k2,A values lead to the CN dominating the effective charge, while the atomic charge is effectively neglected.
+    The basis set optimization was repeated using a similar procedure as described in Ref. 2, with initial k2,A values set to 1.0, which
+    yielded very similar final variational energies in the optimized basis set. The corrected basis set is listed in Sec. II E 1 for all
+    elements, for which q-vSZP has been revised in version v3.0.0. It is also available in the accompanying GitHub repository
+    (github.com/grimme-lab/qvSZP).
+
+    TABLE II. WTMAD-2 values for the GMTKN55 benchmark set and its subclasses in kcal mol−1 using the q-vSZP basis set as published in
+    Ref. 2 (qvSZP-2.3.0) and with the revisions for selected elements presented in this work (qvSZP-3.0.0), utilizing the EEQBC as well as
+    the CEH charge model. The versions in typewriter format refer to the git tags in the GitHub repository29 (github.com/grimme-lab/qvSZP).
+    The ωB97X-D4 functional30,31 is used throughout in combination with the D4 parameters as presented in Ref. 3. For additional technical
+    information, cf. to the Technical Details section in the manuscript.
+
+    Charge model           basic    reactions    barriers    inter-mol.    intra-mol.    total
+    for q-vSZP          properties                              NCIs          NCIs                                                     WTMAD-2
+    EEQBC @ qvSZP-2.3.0    11.18      15.33        13.27        9.16          16.90      13.04
+    CEH @ qvSZP-2.3.0      10.62      13.39        14.25        7.46          19.74      12.98
+    EEQBC @ qvSZP-3.0.0    11.17      15.25        13.29        10.10         16.87      13.17
+    CEH @ qvSZP-3.0.0      10.63      13.39        14.25        7.14          19.74      12.93
+
+
+  Tab. II presents weighted total mean absolute deviations in version 2 (WTMAD-2s) for the GMTKN55 benchmark set and
+its subclasses. Comparison with the CEH charge model reveals that the WTMAD-2s for the subclasses differ only slightly, and
+the total WTMAD-2 is nearly identical for both charge models when used in the q-vSZP basis set. The updated q-vSZP basis
+set parameters only have a negligible influence, with the WTMAD-2 changing only by about 0.1 kcal mol−1, irrespective of the
+charge model. For both EEQBC and CEH, the largest changes of the revised basis set occur for the intermolecular non-covalent
+interactions (NCIs).
+  With the results for the CEH charge model plugged into the q-vSZP basis set (qvSZP-2.3.0), we also provide a correction for
+
+
+--- Page 11 ---
+Supporting Information: Bond Capacity Electronegativity Equilibration Charge Model (EEQBC) 11
+
+incorrectly reported WTMAD-2s in the original publication in Ref. 2 due to technical issues. We apologize for any inconvenience
+this may have caused.
+
+
+    1. Updated q-vSZP basis set
+
+
+
+
+
+    *                                                                                       3 p
+    *                                                                                 1.139380023600        -0 .135278033377         -0.003337504664
+    12         1.573141284200       -0   .086591154700      0.146956280800            0.167025335200           0.750517415102         0.028488634917
+                 4 s                                                                  0.062672194500           0.646856601817        -0.269468029257
+           2.190729527100           0.048824544333         0.000053982104                   6 d
+           0.844995324200        -0 .313057267700         -0.001837572175            65.297976577100           0.023709595137         0.000113520026
+           0.123872360500           0.614889732929         0.002954612134            18.494581464700           0.144559188889         0.002682653073
+           0.050426438000           0.722164750835        -0.203565233553             6.451899210900           0.416285846281         0.008035041224
+                 3 p                                                                  2.368269486900           0.627771381393         0.000428488865
+           0.861898261600        -0 .019383323773         -0.039513431085             0.809171779800           0.585136863910         0.000228601788
+           0.173319425300           0.131707785591         0.279136400095             0.237107213000           0.262229924665        -0.142474544892
+           0.056270131300           0.991099059617        -0.253015747212      *
+                 2 d                                                           *
+           0.477198411400           0.025507542634         0.178304053360      29         0.269246869100       -0   .108987901600       0.256324608100
+           0.117209561300           0.999674629701        -0.143441979555                   5 s
+    *                                                                                 1.457582844300           0.096039505635         0.001176701440
+    *                                                                                 0.933299156000        -0 .421618269603         -0.000226347731
+    20         1.985577891100       -0   .116584038600      0.249674792100            0.329473290500           0.024560716328         0.000358555176
+                 4 s                                                                  0.148086734300           0.706561713053         0.000773335876
+           0.720763980500           0.260258042909         0.000045262443             0.053322680500           0.559626451265        -0.244750294076
+           0.521836664400        -0 .471724939465         -0.001812021577                   3 p
+           0.051009637400           0.841429855529         0.001034473855             0.982717103000        -0 .137042117343         -0.004976437862
+           0.036512913900           0.041678901290        -0.126114865622             0.190703740500           0.727783751622         0.018901985363
+                 3 p                                                                  0.069895164900           0.671974902023        -0.407186949649
+           0.345448339200        -0 .077798271988         -0.069874501227                   6 d
+           0.084498672300           0.511886003964         0.102205345994            68.387960854400           0.025404482662         0.000193159974
+           0.024809751900           0.855523318105        -0.260214834166            20.462313168800           0.137746721349         0.000437501028
+                 3 d                                                                  7.439983193800           0.390825102806         0.000231829690
+           1.578888262100           0.250237114052         0.021958430917             2.828999842600           0.602404739821         0.000137161717
+           0.475736190900           0.590063024108         0.001187838923             1.011010106400           0.576673293024        -0.000045467201
+           0.126649143200           0.767598211522        -0.002919762530             0.312177964700           0.363583050469        -0.015551932944
+    *                                                                          *
+    *                                                                          *
+    21         0.317611661300           0.084444705400      0.947455829400     31         1.849729896900       -0   .119912682100       0.148875290600
+                 5 s                                                                        5 s
+           0.754930875700           0.149199684155         0.000064973438             3.211459229400           0.188473561540         0.002169746921
+           0.503478090300        -0 .459291828920          0.000278342720             1.743792492900        -0 .501452243012         -0.002200780804
+           0.094576596000           0.459803401466         0.000745221147             0.179470998600           0.230152939407         0.004937162720
+           0.042532538800           0.745192859191        -0.296300780161             0.200292498700           0.580542931590         0.001550665747
+           0.013912851800           0.007674942826         0.000309920414             0.067889464500           0.568351030299        -0.132549132214
+                 2 p                                                                        4 p
+           0.511608799500        -0 .100888250188         -0.000155375689             1.087089631400        -0 .304860439413         -0.004421756088
+           0.088074805500           0.994897764081        -0.279362642982             0.802019222900           0.287850227638         0.002526048720
+                 6 d                                                                  0.202212100100           0.437819689924         0.004681368719
+          25.664707751600           0.018194728343         0.000028161176             0.069099298400           0.795308919883        -0.233562984354
+           8.169787703900           0.079125735785         0.000051405811                   2 d
+           3.064905456000           0.240946213882         0.000916108110             0.374730133900           0.021088538204         0.110349469069
+           1.132135171200           0.470298045680         0.001477476673             0.104605883500           0.999777612050        -0.216276750618
+           0.381436653300           0.612933777006         0.033689049819      *
+           0.121230088800           0.581794572892        -0.101750145042      *
+    *                                                                          32         1.696405852200           0.026835987600       0.037120866900
+    *                                                                                       6 s
+    22         1.528851430700       -0   .051688152000      0.759052395500            3.226750247700           0.236287078722         0.003250732476
+                 5 s                                                                  1.906321881700        -0 .561816015537         -0.003324163030
+           0.971446846100           0.077762813049         0.000416829285             0.285352731800           0.232966667310         0.005221818937
+           0.535959255900        -0 .387859255859         -0.000722745904             0.194364347900           0.702054915711         0.004962331245
+           0.224365293800           0.009198940883         0.000202076803             0.072104998400           0.137248702882        -0.091325572037
+           0.110022247900           0.422055335104         0.001071763281             0.060340095100           0.250078791426         0.002641755883
+           0.044859793400           0.815660968877        -0.176319145076                   5 p
+                 3 p                                                                  1.209299975600        -0 .345237949802         -0.002556732185
+           0.573935271600        -0 .121381563975         -0.004888783001             0.804056783500           0.323394401591         0.003107656696
+           0.120985366100           0.440797998044         0.017551802128             0.229021787100           0.671851074146         0.005020670664
+           0.070440935700           0.889361366851        -0.203657679187             0.079712747100           0.450077060150         0.004755736478
+                 6 d                                                                  0.073709474600           0.349676412032        -0.226022481133
+          40.969682046000           0.013210719292         0.000132359474                   2 d
+          10.954448962000           0.093559959145         0.000129715218             0.383763386400           0.288246050371         0.031788011464
+           3.604891992500           0.311240162139         0.000005639648             0.137692516000           0.957556376641        -0.239598203128
+           1.298995028500           0.555185914271         0.000199118099      *
+           0.440960842400           0.598941913019         0.025496770222      *
+           0.143434610800           0.476695665847        -0.027815253086      34         0.231538483800           0.277335254500      -0.021639064000
+    *                                                                                       6 s
+    *                                                                                 3.700535957600           0.230703790285         0.005033951276
+    25         2.330753326600       -0   .033622157300      0.054045096800            2.188182554600        -0 .587229032906         -0.001872138750
+                 5 s                                                                  0.356890492300           0.675423952951         0.014638837454
+           1.393962550800           0.033777146207         0.001098722892             0.189601010000           0.338871974102         0.002036387025
+           0.689209457700        -0 .320873869749         -0.000131604644             0.129250917000           0.148085208586         0.002693179992
+           0.258234372000           0.004188732564         0.000175269091             0.068755285300           0.094746313950        -0.074052878368
+           0.131058559100           0.484019161882         0.001194172346                   5 p
+           0.055104973900           0.813392260571        -0.208596094042             1.462049743000        -0 .367688899719         -0.001784254506
+                 3 p                                                                  1.030079252400           0.369648542183         0.003218083188
+           0.803380436400        -0 .083558806758         -0.034563227258             0.368282059500           0.573385506091         0.002345264017
+           0.164795494700           0.555752233691         0.009556832618             0.185101678600           0.558893096807         0.001870209368
+           0.046987952000           0.827138066202        -0.211181065473             0.080243306200           0.295012535383        -0.288270649232
+                 6 d                                                                        2 d
+          53.437438442000           0.018873729995         0.000144532991             0.315397913600           0.955588903183         0.031427879351
+          15.622012271900           0.109338755419         0.000566469754             0.111279989400           0.294702982872        -0.068532240860
+           5.562182310000           0.344990499399         0.000626932046      *
+           2.090837978100           0.607996174674         0.000058577949      *
+           0.740502011900           0.605981859977         0.008343123300      38         1.679157202400           1.418334059500       0.596190958100
+           0.248735843100           0.363038580821        -0.001115702165                   4 s
+    *                                                                                 0.634772894700           0.221657388910         0.000818540074
+    *                                                                                 0.382206654600        -0 .540983733217          0.000070198023
+    28      -0  .411822159600           0.030330980900      -0.115652095000           0.054095434300           0.713933565500         0.000664511091
+                 5 s                                                                  0.028546861900           0.385361474966        -0.204783426836
+           1.430951009200           0.159026144656         0.003589449236                   3 p
+           1.021697587100        -0 .389854437029         -0.000248439829             0.195259766600        -0 .255513747045         -0.065504092534
+           0.290372450400           0.020136072203         0.000312047745             0.104269840300           0.471914130992         0.000564648477
+           0.101000889100           0.893639650295         0.001531126742             0.034208798800           0.843806718414        -0.301154139986
+           0.022664864100           0.154035441572        -0.207020041125                   3 d
+
+
+--- Page 12 ---
+Supporting Information: Bond Capacity Electronegativity Equilibration Charge Model (EEQBC)    12
+
+
+
+
+       0.807695857000           0.174595411161         0.009417562317                0.573632130800        -0 .240336139960         -0.002140286780
+       0.275083806000           0.463284514392         0.043062001158                0.161073864700           0.670875600592         0.015945650708
+       0.087010918600           0.868840549886        -0.151771089875                0.074232809900           0.701544345255        -0.231783112356
+*                                                                                          6 d
+*                                                                                   17.558567778200        -0 .019667280138         -0.000055464176
+39         1.505516814200           0.137299098800         1.011865225400            4.490286541000           0.050986461486         0.000234418771
+             5 s                                                                     2.297320959200           0.460188668413         0.000625481629
+       0.961280696500           0.035554310258         0.000650335323                1.067735809600           0.675313673337         0.000484944331
+       0.321899277900        -0 .424900720301         -0.002952831525                0.442001859400           0.536515637313         0.000904287309
+       0.101666716200           0.415080849105         0.000620663845                0.168254250900           0.203328261253        -0.003177341480
+       0.028318124200           0.038625794162         0.000039829919         *
+       0.035907201400           0.802752269160        -0.189664102196         *
+             2 p                                                              48         1.755672854000           0.255285800600      0.164700671900
+       0.337908304200        -0 .168386363238         -0.000423066657                      5 s
+       0.074725409200           0.985721072452        -0.173318747089                1.611007320800           0.120073649788         0.001023205591
+             6 d                                                                     0.797875422200        -0 .441160591282         -0.000273274977
+       8.543137385300        -0 .011027263489         -0.000010677418                0.218255092100           0.040275211941         0.002227506976
+       2.047980938700           0.042287998501         0.000037166205                0.128106222300           0.715299418594         0.002721250099
+       0.928037214600           0.287114081711         0.000238857286                0.045919540200           0.526957588795        -0.203764491654
+       0.383333914000           0.574064344967         0.004271360387                      3 p
+       0.157503132600           0.482002008789         0.000445104833                0.755365321700        -0 .105636193871         -0.005199107278
+       0.070005461400           0.594793930775        -0.119611868625                0.161398077700           0.443571353930         0.003934644367
+*                                                                                    0.044304223400           0.889991824972        -0.375468584738
+*                                                                                          2 d
+41         2.072204398300       -0   .023471506600         0.119426947000            0.095611129700           0.066600632334         0.204012334370
+             5 s                                                                     0.047045832800           0.997779713049        -0.549095357128
+       0.765210606800           0.091095314767         0.000580887099         *
+       0.426215158600        -0 .474771911396         -0.001226127090         *
+       0.220157860000           0.062997454016         0.015720624571         56         1.789951546000       -0   .106195914700      0.171014554100
+       0.110766331800           0.405288409670         0.000657856069                      4 s
+       0.047607952800           0.773347206339        -0.180177183430                0.418141083800           0.453978125597         0.002022696630
+             3 p                                                                     0.333914165400        -0 .657629229381          0.000681724910
+       0.375957662500        -0 .177590689183         -0.000844039575                0.035984120300           0.596155121843         0.001647810421
+       0.132169663900           0.319411200135         0.003562636126                0.027642923800           0.077632009137        -0.137987209982
+       0.060470055100           0.930826531822        -0.190365809759                      3 p
+             6 d                                                                     0.131336479000        -0 .481642744020         -0.085885204833
+      10.186593390700        -0 .015729888002         -0.000160500639                0.107203919900           0.629750239856         0.000291672232
+       1.872447824000           0.174009823390         0.000137658481                0.026903121900           0.609454594317        -0.190299710522
+       0.897911757700           0.506034871412         0.000480577449                      3 d
+       0.393834929600           0.699673387175         0.000215790641                0.345370633300        -0 .025622842635          0.212711993724
+       0.162525789600           0.414628674429         0.002263617666                0.123532486100           0.839205166806         0.003087109606
+       0.073684957500           0.227908039619        -0.046932562425                0.038603817500           0.543210970012        -0.143906644124
+*                                                                             *
+*                                                                             *
+43         1.511021788100       -0   .087374885600         0.186188666900     57         2.084485096300       -0   .017604433800      1.108987035100
+             5 s                                                                           4 s
+       0.979915399600           0.053279588075         0.000106669355                0.448491482800           0.062078413498         0.001261596621
+       0.457477363900        -0 .488122428824         -0.000823957014                0.217218186400        -0 .486559570563         -0.006020345749
+       0.113618533400           0.632667949675        -0.000017708247                0.084731306200           0.388796748174         0.000066532295
+       0.327841629100           0.079813713002         0.000136507599                0.034719833800           0.779899444467        -0.159162689731
+       0.048047598000           0.593513956571        -0.184765580566                      2 p
+             2 p                                                                     0.196600128300        -0 .273761591552          0.000479468884
+       0.510095207500        -0 .138936259489         -0.003760882722                0.061251329500           0.961797583170        -0.156927723349
+       0.102145071200           0.990301325759        -0.245345954152                      5 d
+             6 d                                                                     2.990810108100        -0 .016716583670         -0.000073758621
+      13.293332315700        -0 .018316401163         -0.000115833080                0.466442648100           0.432314616745         0.000291750397
+       4.520348024800           0.038300807564         0.000433861597                0.315306701400        -0 .013768557383          0.025286297438
+       1.642185040700           0.424092717690         0.000351007229                0.173472974000           0.621317978940         0.000372856355
+       0.767069771600           0.646849471179         0.000261039291                0.064995503000           0.653145484446        -0.096481245532
+       0.346544600300           0.564512448853         0.006620213276         *
+       0.140940278200           0.285051541157        -0.003149998658         *
+*                                                                             75         2.206427277500       -0   .095282044900      0.024135826600
+*                                                                                          5 s
+45         1.694837382200           0.391605653400         0.083452161500            1.025828447500           0.186832951168         0.000203489712
+             5 s                                                                     0.637033806400        -0 .565991844538         -0.000486564926
+       1.063843917100           0.198674243463         0.000062108823                0.138875627600           0.626818784663         0.000041984764
+       0.701430990500        -0 .530143288944         -0.000121662349                0.054280699500           0.180969556082         0.000411744732
+       0.135659855500           0.532445650587         0.000017849146                0.048186405400           0.468075753740        -0.128427877995
+       0.070751314500           0.114915171525         0.000146385353                      3 p
+       0.046311474500           0.618686326579        -0.211161571312                0.409945985200        -0 .274500662354         -0.000772619734
+             3 p                                                                     0.226052753900           0.291417526696         0.000472718848
+       0.519034750300        -0 .190405317891         -0.000793855212                0.089844122600           0.916365217313        -0.192074865194
+       0.142221826800           0.558244114473         0.010495940660                      5 d
+       0.048224321200           0.807532862226        -0.262537860982                6.982773093200        -0 .024041917688         -0.000042479628
+             6 d                                                                     1.579565959600           0.037993928611         0.000134090279
+      17.292477541200        -0 .017690775822         -0.000034814168                1.124513805300           0.525787344550         0.000307062594
+       5.221006877900           0.050349473416         0.000125723458                0.451021867200           0.714083604028         0.012653442262
+       1.806515847400           0.541709021679         0.000411490989                0.161250581900           0.460011654582        -0.019697676570
+       0.791347888700           0.669879791903         0.000145117037         *
+       0.338223377500           0.475969659094         0.015343168962         *
+       0.131697219200           0.168574170118        -0.001928695769         77         1.300972379300       -0   .049736158700      0.121643735100
+*                                                                                          5 s
+*                                                                                    1.001981712100           0.199381826438         0.000111191891
+46      -0  .517663460900           0.117571749000         0.776091774900            0.626197723400        -0 .688911941254         -0.000361368304
+             5 s                                                                     0.286507514300           0.433965774846         0.000081870043
+       1.030714348900           0.160265536176         0.000044303375                0.088833088900           0.430104110845         0.000210961591
+       0.655850160600        -0 .534582012776         -0.000148802866                0.057250545700           0.335158745344        -0.145466922558
+       0.147546378700           0.478972680233         0.000013105917                      3 p
+       0.067923801600           0.658673936921         0.000117896476                0.346932988500        -0 .598283851282         -0.001711069029
+       0.023796325400           0.158968065794        -0.252644164166                0.288547252200           0.653782938459         0.004164231903
+             3 p                                                                     0.079395649800           0.463275622795        -0.147219879802
+       0.621904281300        -0 .198065757320         -0.002823737554                      5 d
+       0.134670433700           0.791940533284         0.008312636715                8.415126189100        -0 .022255716936         -0.000211628037
+       0.052133137500           0.577581290832        -0.412935964077                1.325552329400           0.597041941079         0.000570390311
+             6 d                                                                     0.566121364000           0.665299930415         0.000812581726
+      18.212268735500        -0 .016034958179         -0.000111231997                0.265286037500           0.392282337032         0.000666745295
+       3.481547303700           0.124874563693         0.000307086973                0.115969195800           0.215722447369        -0.026199833682
+       1.754765383100           0.551630189664         0.023288788533         *
+       0.814597602900           0.627387438534         0.001161195923         *
+       0.362580928600           0.495468181048         0.000546473204         80         1.450822166400       -0   .101640168700      0.362944930800
+       0.136838589800           0.201865402805        -0.102582664970                      5 s
+*                                                                                    1.377834183500           0.285045602301         0.001906317798
+*                                                                                    0.905132802900        -0 .607716407450         -0.001285361234
+47         1.507714334000       -0   .095692978500         0.111106573700            0.321016826300           0.043019983867         0.013537103630
+             5 s                                                                     0.134951937000           0.635983844237         0.005214057329
+       1.414826840300           0.057019840492         0.000084724729                0.055584416500           0.378290369402        -0.140039743944
+       0.658913696100        -0 .393893238724         -0.000374268835                      3 p
+       0.130521789400           0.622954735192         0.000024390710                0.590464143800        -0 .162318206436         -0.010708348161
+       0.073714542900           0.076887175990         0.000196250247                0.150270956400           0.642899543005         0.006277512384
+       0.041698050400           0.669038574634        -0.299045882340                0.034904715700           0.748553924218        -0.339167656570
+             3 p                                                                           2 d
+
+
+--- Page 13 ---
+    Supporting Information: Bond Capacity Electronegativity Equilibration Charge Model (EEQBC)    13
+
+
+
+
+0.066807074800           0.435909027738         0.013365988380     *
+0.036807891400           0.899990733028      -0 .025919782175      86  0.734336390500    0.220003494000       0.175010780200
+    *                                                                   6 s
+    *                                                             2.037365724500       0.378974282456         0.004154720452
+    81   0.546403875900    -0.051211153900      0.158494035500    1.497849926100       -0.715910850442     -0 .001304440966
+      5 s                                                         0.350267623400       0.527626737850         0.001306220109
+1.392280122100           0.366509160890         0.002801063241    0.206788735900       0.057136054011         0.001073501473
+0.977540780600           -0.678024861705     -0 .002490511504     0.154676027900       0.243662182780         0.002214943922
+0.281357320800           0.038959908545         0.002853246931    0.046924112600       0.053144943098      -0 .060056747372
+0.165678819500           0.586981034713         0.005614762335          5 p
+0.057668210900           0.244721703793      -0 .082782489767     1.649822316200       0.309266476460         0.002206821009
+      4 p                                                         1.385530792900       -0.491149964240     -0 .003253711506
+1.173608644700           0.501072759235         0.003975570902    0.387957483100       0.478073505251         0.000412447275
+1.076233803200           -0.605911348170     -0 .008870574086     0.160367875100       0.634199409944         0.019734494431
+0.175516842600           0.390390155782         0.011650587512    0.052365512400       0.179896612444      -0 .096757591455
+0.059226773900           0.478949949766      -0 .280505664055           2 d
+      2 d                                                         0.182469465600       0.430273099879         0.522399691817
+0.717387993400           0.004755457106         0.071975073178    0.045556526200       0.902698764550      -0 .465437581677
+0.102200509000           0.999988692750      -0 .048901008171      *
+    *                                                              *
+
+
+
+
+
+
+
+
+F. Timings for Nylon complex
+
+    Beyond the large boron-nitride nanotube with 381 atoms, we also investigate the computation time for an even larger nylon
+complex with 1988 atoms.32–34 Table III collects the wall time of EEQBC, EEQ, CEH, and GFN2-xTB for a single charge
+calculation averaged over ten evaluations. The relative improvement in computation time from the iterative GFN2-xTB to
+the non-iterative CEH and the classical EEQ/EEQBC remains at approximately one order of magnitude each. While for the
+larger system size, the additional computational effort of EEQBC relative to EEQ becomes more apparent, it is still negligible if
+compared to similarly accurate quantum mechanical (QM) methods.
+
+
+    TABLE III. Wall time required for a single-point calculation of a nylon complex consisting of 1988 atoms on a single Intel(R) Core(TM)
+    i7-10700K CPU core @ 3.80GHz. All Fortran binaries were compiled using the same compiler under equivalent optimization settings and
+    hardware setups.
+
+                  EEQBC      EEQ      CEH        GFN2-xTB
+    Wall time    0.61 s    0.35 s     45.1 s     8 min 38 s
+
+
+--- Page 14 ---
+Supporting Information: Bond Capacity Electronegativity Equilibration Charge Model (EEQBC)                                                      14
+
+1E. CALDEWEYHER, S. EHLERT, A. HANSEN, H. NEUGEBAUER, S. SPICHER, C. BANNWARTH, and S. GRIMME, The Journal of Chemical Physics 150,
+154122 (2019).
+2M. MÜLLER, T. FROITZHEIM, A. HANSEN, and S. GRIMME, The Journal of Physical Chemistry A 128, 10723 (2024).
+3M. MÜLLER, A. HANSEN, and S. GRIMME, The Journal of Chemical Physics 159, 164108 (2023).
+4P. PRACHT, E. CALDEWEYHER, S .               EHLERT, and S. GRIMME, A Robust Non-Self-Consistent Tight-Binding Quantum Chemistry Method for large
+Molecules, 2019.
+5E. A. HYLLERAAS, Zeitschrift für Physik 65, 209 (1930).
+6E. WIGNER, Magyar Tudományos Akadémia Matematikai és Természettudományi Ertesitöje 53, 477 (1935).
+7K. RAGHAVACHARI, G. W. TRUCKS, J. A. POPLE, and M. HEAD-GORDON, Chemical Physics Letters 157, 479 (1989).
+8R. J. BARTLETT, J. D. WATTS, S. A. KUCHARSKI, and J. NOGA, Chemical Physics Letters 165, 513 (1990).
+9C. BLONDEL, C. DELSART, and F. GOLDFARB, Journal of Physics B: Atomic, Molecular and Optical Physics 34, L281 (2001).
+10T. VAN MOURIK, A. K. WILSON, and T. H. DUNNING JR, Molecular Physics 96, 529 (1999).
+11R. A. KENDALL, T. H. DUNNING, JR., and R. J. HARRISON, The Journal of Chemical Physics 96, 6796 (1992).
+12N. MARDIROSSIAN and M. HEAD-GORDON, Journal of Chemical Physics 144 (2016), Physics Inc.
+13O. A. VYDROV and T. VAN VOORHIS, The Journal of Chemical Physics 133, 244103 (2010).
+14F. WEIGEND and R. AHLRICHS, Physical Chemistry Chemical Physics 7, 3297 (2005).
+15D. RAPPOPORT and F. FURCHE, The Journal of Chemical Physics 133, 134105 (2010).
+16D. RAPPOPORT, The Journal of Chemical Physics 155, 124102 (2021).
+17J. A. POPLE and R. K. NESBET, The Journal of Chemical Physics 22, 571 (1954).
+18A. T. B. GILBERT, N. A. BESLEY, and P. M. W. GILL, The Journal of Physical Chemistry A 112, 13164 (2008).
+19H. H. CORZO, A. ABOU TAKA, A. PRIBRAM-JONES, and H. P. HRATCHIAN, Journal of Computational Chemistry 43, 382 (2022).
+20D. HAIT and M. HEAD-GORDON, The Journal of Physical Chemistry Letters 12, 4517 (2021).
+21L. KUNZE, A. HANSEN, S. GRIMME, and J. M. MEWES, Journal of Physical Chemistry Letters 12, 8470 (2021).
+22T. FROITZHEIM, L. KUNZE, S. GRIMME, J. M. HERBERT, and J.-M. MEWES, The Journal of Physical Chemistry A 128, 6324 (2024).
+23S. SPICHER, C. PLETT, P. PRACHT, A. HANSEN, and S. GRIMME, Journal of Chemical Theory and Computation 18, 3174 (2022).
+24S. KIM, J. CHEN, T. CHENG, A. GINDULYTE, J. HE, S. HE, Q. LI, B. SHOEMAKER, P. THIESSEN, B. YU, L. ZASLAVSKY, J. ZHANG, and E. BOLTON,
+Nucleic Acids Research 53, D1516 (2025).
+25M. MÜLLER, J. SCHOEPS, and S. GRIMME, MindlessGen, 2024, URL: https://github.com/grimme-lab/MindlessGen.
+26F. L. HIRSHFELD, Theoretica chimica acta 44, 129 (1977).
+27J. ZHENG, X. XU, and D. G. TRUHLAR, Theoretical Chemistry Accounts 128, 295 (2011).
+28L. GOERIGK, A. HANSEN, C. BAUER, S. EHRLICH, A. NAJIBI, and S. GRIMME, Physical Chemistry Chemical Physics 19, 32184 (2017).
+29M. MÜLLER, q-vSZP input generator, 2024, URL: https://github.com/grimme-lab/qvSZP.
+30N. MARDIROSSIAN and M. HEAD-GORDON, Physical Chemistry Chemical Physics 16, 9904 (2014).
+31M. MÜLLER, A. HANSEN, and S. GRIMME, The Journal of Chemical Physics 158, 014103 (2023).
+32J. GORGES, B. BÄDORF, S. GRIMME, and A. HANSEN, Synlett 34, 1135 (2023).
+33O. HOLLÓCZKI and S. GEHRKE, Scientific Reports 9, 16013 (2019), Publisher: Nature Publishing Group.
+34O. HOLLÓCZKI, International Journal of Quantum Chemistry 121, e26372 (2021), _eprint: https://onlinelibrary.wiley.com/doi/pdf/10.1002/qua.26372.

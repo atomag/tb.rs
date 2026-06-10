@@ -1,0 +1,445 @@
+use mctc::env::Real;
+use mctc::io::{Element, Structure};
+use nalgebra::Point3;
+use ndarray::array;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use tblite::basis::r#type::Cgto;
+use tblite::multicharge::eeqbc2025::{Eeqbc2025Model, Eeqbc2025Parameters, Eeqbc2025SolveInput};
+use tblite::xtb::qvszp::{
+    parse_qvszp_basis_table, qvszp_effective_charge, qvszp_effective_charges,
+    qvszp_gxtb_contraction_coefficient, qvszp_gxtb_contraction_coefficients,
+    qvszp_shell_normalization_factor, qvszp_standalone_scaling_factor,
+    QvszpEffectiveChargeParameters, QvszpStandaloneScalingParameters,
+};
+
+#[test]
+fn qvszp_effective_charge_matches_si_eq_28() {
+    let parameters = QvszpEffectiveChargeParameters {
+        k0: 1.2,
+        k1: -0.3,
+        k2: 0.4,
+        k3: -0.5,
+    };
+
+    let actual = qvszp_effective_charge(0.25, 2.25, -0.1, parameters);
+    let expected: Real = 1.2 * (0.25 - 0.3 * 0.25 * 0.25) + 0.4 * 2.25_f64.sqrt() + 0.05;
+
+    assert!(
+        (actual - expected).abs() < 1.0e-14,
+        "q-vSZP qeff mismatch: actual={actual}, expected={expected}"
+    );
+}
+
+#[test]
+fn qvszp_effective_charges_index_parameters_by_atomic_number() {
+    let mut parameters = vec![QvszpEffectiveChargeParameters::default(); 8];
+    parameters[0] = QvszpEffectiveChargeParameters {
+        k0: 1.0,
+        k1: 0.5,
+        k2: 0.25,
+        k3: 2.0,
+    };
+    parameters[7] = QvszpEffectiveChargeParameters {
+        k0: 0.75,
+        k1: -0.2,
+        k2: 0.1,
+        k3: -0.4,
+    };
+
+    let qeff = qvszp_effective_charges(
+        &[1, 8],
+        &[0.2, -0.3],
+        &[4.0, 9.0],
+        &[0.05, -0.1],
+        &parameters,
+    )
+    .unwrap();
+
+    let expected_h = 1.0 * (0.2 + 0.5 * 0.2 * 0.2) + 0.25 * 2.0 + 2.0 * 0.05;
+    let expected_o = 0.75 * (-0.3 - 0.2 * 0.09) + 0.1 * 3.0 + (-0.4 * -0.1);
+
+    assert_eq!(qeff.len(), 2);
+    assert!((qeff[0] - expected_h).abs() < 1.0e-14);
+    assert!((qeff[1] - expected_o).abs() < 1.0e-14);
+}
+
+#[test]
+fn qvszp_effective_charges_reject_invalid_inputs() {
+    let parameters = vec![QvszpEffectiveChargeParameters::default(); 1];
+
+    assert!(qvszp_effective_charges(&[1], &[0.0], &[-1.0], &[0.0], &parameters).is_err());
+    assert!(qvszp_effective_charges(&[2], &[0.0], &[0.0], &[0.0], &parameters).is_err());
+    assert!(qvszp_effective_charges(&[1], &[0.0, 0.1], &[0.0], &[0.0], &parameters).is_err());
+}
+
+#[test]
+fn standalone_scaling_factor_matches_ref_qvszp_fortran_expression() {
+    let basis_file = workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb");
+    let h = read_scaling_parameters(&basis_file, 1);
+    let o = read_scaling_parameters(&basis_file, 8);
+    let cases = [
+        (0.2, 0.81, h),
+        (-0.35, 2.25, o),
+        (0.0, 0.0, h),
+        (0.7, 4.0, o),
+    ];
+    let fortran = evaluate_fortran_standalone_scaling(&cases);
+
+    for (idx, ((charge, cn, parameters), expected)) in cases.iter().zip(fortran.iter()).enumerate()
+    {
+        let actual = qvszp_standalone_scaling_factor(*charge, *cn, *parameters);
+        assert!(
+            (actual - expected).abs() < 2.0e-13,
+            "case {idx} q-vSZP standalone scaling mismatch: actual={actual}, fortran={expected}"
+        );
+    }
+}
+
+#[test]
+fn parses_real_qvszp_gxtb_basis_table() {
+    let basis_file = workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb");
+    let table = parse_qvszp_basis_table(
+        &fs::read_to_string(&basis_file).expect("basisq_gxtb should be readable"),
+    )
+    .expect("parse real q-vSZP gxtb basis table");
+
+    let h = table.element(1).expect("H q-vSZP basis");
+    assert_eq!(h.atomic_number, 1);
+    assert_eq!(h.shells.len(), 1);
+    assert_eq!(h.shells[0].angular, 0);
+    assert_eq!(h.shells[0].primitives.len(), 8);
+    assert!((h.scaling.sqrt_cn - 0.423798991900).abs() < 1.0e-12);
+    assert!((h.scaling.charge_squared - 0.227246065500).abs() < 1.0e-12);
+    assert!((h.scaling.cn_charge + 0.148223538300).abs() < 1.0e-12);
+    assert!((h.shells[0].primitives[0].exponent - 337.005012218500).abs() < 1.0e-12);
+    assert!((h.shells[0].primitives[0].coefficient - 0.000879795140).abs() < 1.0e-14);
+    assert!((h.shells[0].primitives[0].charge_coefficient - 0.000529639723).abs() < 1.0e-14);
+
+    let o = table.element(8).expect("O q-vSZP basis");
+    assert_eq!(o.shells.len(), 2);
+    assert_eq!(o.shells[0].angular, 0);
+    assert_eq!(o.shells[1].angular, 1);
+    assert_eq!(o.shells[1].primitives.len(), 6);
+}
+
+#[test]
+fn adapted_qvszp_coefficients_use_ref_qvszp_formula_and_real_table() {
+    let basis_file = workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb");
+    let table = parse_qvszp_basis_table(
+        &fs::read_to_string(&basis_file).expect("basisq_gxtb should be readable"),
+    )
+    .expect("parse real q-vSZP gxtb basis table");
+
+    let charge = -0.35;
+    let coordination_number = 2.25;
+    let adapted = table
+        .adapted_element_shells(8, charge, coordination_number)
+        .expect("adapt O q-vSZP shells");
+    let oxygen = table.element(8).expect("O q-vSZP basis");
+    let scale = qvszp_standalone_scaling_factor(charge, coordination_number, oxygen.scaling);
+    let primitive = &oxygen.shells[1].primitives[5];
+    let expected = primitive.coefficient + scale * primitive.charge_coefficient;
+
+    assert_eq!(adapted.len(), oxygen.shells.len());
+    assert_eq!(adapted[1].angular, 1);
+    assert!((adapted[1].primitives[5].exponent - primitive.exponent).abs() < 1.0e-14);
+    assert!(
+        (adapted[1].primitives[5].coefficient - expected).abs() < 1.0e-14,
+        "adapted q-vSZP coefficient mismatch: actual={}, expected={expected}",
+        adapted[1].primitives[5].coefficient
+    );
+}
+
+#[test]
+fn gxtb_qvszp_coefficients_match_rizin_get_coeffs_formula() {
+    let qeff = 0.37;
+    let normalization = 1.25;
+    let base = [0.1, -0.2, 0.4];
+    let qcoeff = [0.5, 0.25, -0.75];
+    let actual = qvszp_gxtb_contraction_coefficients(&base, &qcoeff, qeff, normalization)
+        .expect("compute g-xTB q-vSZP coefficients");
+
+    for i in 0..base.len() {
+        let expected = normalization * (base[i] + qeff * qcoeff[i]);
+        assert!(
+            (actual[i] - expected).abs() < 1.0e-14,
+            "g-xTB q-vSZP coefficient {i} mismatch: actual={}, expected={expected}",
+            actual[i]
+        );
+    }
+
+    let scalar = qvszp_gxtb_contraction_coefficient(base[1], qcoeff[1], qeff, normalization);
+    assert!((scalar - actual[1]).abs() < 1.0e-14);
+    assert!(qvszp_gxtb_contraction_coefficients(&base, &qcoeff[..2], qeff, normalization).is_err());
+}
+
+#[test]
+fn gxtb_qvszp_normalized_shells_match_existing_cgto_normalization() {
+    let basis_file = workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb");
+    let table = parse_qvszp_basis_table(
+        &fs::read_to_string(&basis_file).expect("basisq_gxtb should be readable"),
+    )
+    .expect("parse real q-vSZP gxtb basis table");
+    let qeff = -0.23;
+    let normalized = table
+        .gxtb_normalized_element_shells(8, qeff)
+        .expect("normalized O g-xTB q-vSZP shells");
+    let oxygen = table.element(8).expect("O q-vSZP basis");
+    let shell = &oxygen.shells[1];
+    let unnormalized = shell
+        .primitives
+        .iter()
+        .map(|primitive| primitive.coefficient + qeff * primitive.charge_coefficient)
+        .collect::<Vec<_>>();
+    let exponents = shell
+        .primitives
+        .iter()
+        .map(|primitive| primitive.exponent)
+        .collect::<Vec<_>>();
+    let factor =
+        qvszp_shell_normalization_factor(shell.angular, &exponents, &unnormalized).unwrap();
+    let mut cgto = Cgto {
+        angular: shell.angular,
+        nprim: shell.primitives.len(),
+        exponents,
+        coefficients: unnormalized.clone(),
+        gamma: 0.0,
+    };
+    cgto.normalize();
+
+    for i in 0..shell.primitives.len() {
+        let expected = unnormalized[i] * factor;
+        assert!((normalized[1].primitives[i].coefficient - expected).abs() < 1.0e-14);
+        assert!((normalized[1].primitives[i].coefficient - cgto.coefficients[i]).abs() < 1.0e-14);
+    }
+}
+
+#[test]
+fn lowers_gxtb_qvszp_shells_into_existing_basis_set() {
+    let basis_file = workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb");
+    let table = parse_qvszp_basis_table(
+        &fs::read_to_string(&basis_file).expect("basisq_gxtb should be readable"),
+    )
+    .expect("parse real q-vSZP gxtb basis table");
+    let structure = Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 1.4, 1.1),
+            Point3::new(0.0, -1.4, 1.1),
+        ],
+    )
+    .unwrap();
+    let qeff = [-0.21, 0.13, 0.41];
+
+    let basis = table
+        .gxtb_basis_set(&structure, &qeff)
+        .expect("lower q-vSZP shells into BasisSet");
+
+    assert_eq!(basis.atomic_numbers, vec![8, 1, 1]);
+    assert_eq!(basis.atom_types, vec![0, 1, 2]);
+    assert_eq!(basis.nsh_at, vec![2, 1, 1]);
+    assert_eq!(basis.nsh, 4);
+    assert_eq!(basis.nao, 6);
+    assert_eq!(basis.nao_sh, vec![1, 3, 1, 1]);
+    assert_eq!(basis.ish_at, vec![0, 2, 3]);
+    assert_eq!(basis.ao2at, vec![0, 0, 0, 0, 1, 2]);
+
+    let oxygen_shells = basis.get_atom_shells(0);
+    assert_eq!(oxygen_shells.len(), 2);
+    assert_eq!(oxygen_shells[1].cgto.angular, 1);
+    assert_eq!(oxygen_shells[1].nfunc, 3);
+
+    let h1 = basis.get_atom_shells(1);
+    let h2 = basis.get_atom_shells(2);
+    assert_eq!(h1.len(), 1);
+    assert_eq!(h2.len(), 1);
+    assert_ne!(
+        h1[0].cgto.coefficients[0], h2[0].cgto.coefficients[0],
+        "atom-specific qeff values must produce atom-specific q-vSZP CGTOs"
+    );
+
+    let expected_o = table.gxtb_normalized_element_shells(8, qeff[0]).unwrap();
+    assert!(
+        (oxygen_shells[1].cgto.coefficients[5] - expected_o[1].primitives[5].coefficient).abs()
+            < 1.0e-14
+    );
+
+    assert!(table.gxtb_basis_set(&structure, &qeff[..2]).is_err());
+}
+
+#[test]
+fn solved_eeqbc_state_feeds_gxtb_qvszp_basis_lowering() {
+    let basis_file = workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb");
+    let table = parse_qvszp_basis_table(
+        &fs::read_to_string(&basis_file).expect("basisq_gxtb should be readable"),
+    )
+    .expect("parse real q-vSZP gxtb basis table");
+    let structure = Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 1.4, 1.1),
+            Point3::new(0.0, -1.4, 1.1),
+        ],
+    )
+    .unwrap();
+    let positions = array![[0.0, 0.0, 0.0], [0.0, 1.4, 1.1], [0.0, -1.4, 1.1]];
+    let translations = array![[0.0, 0.0, 0.0]];
+    let eeqbc_model = Eeqbc2025Model::from_structure(&structure).unwrap();
+    let mut eeqbc_cache = eeqbc_model.new_cache();
+    eeqbc_model
+        .solve_charges(
+            Eeqbc2025SolveInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                external_potential: None,
+                total_charge: 0.0,
+            },
+            &Eeqbc2025Parameters::multicharge_2025(),
+            &mut eeqbc_cache,
+        )
+        .unwrap();
+
+    let mut qparams = vec![QvszpEffectiveChargeParameters::default(); 8];
+    qparams[0] = QvszpEffectiveChargeParameters {
+        k0: 1.0,
+        k1: 0.05,
+        k2: 0.1,
+        k3: -0.2,
+    };
+    qparams[7] = QvszpEffectiveChargeParameters {
+        k0: 0.8,
+        k1: -0.03,
+        k2: 0.2,
+        k3: 0.15,
+    };
+
+    let basis = table
+        .gxtb_basis_set_from_state(
+            &structure,
+            eeqbc_cache.charges.as_slice().unwrap(),
+            eeqbc_cache.coordination_numbers.as_slice().unwrap(),
+            eeqbc_cache.charges.as_slice().unwrap(),
+            &qparams,
+        )
+        .expect("lower q-vSZP basis from solved EEQBC state");
+    let qeff = qvszp_effective_charges(
+        &[8, 1, 1],
+        eeqbc_cache.charges.as_slice().unwrap(),
+        eeqbc_cache.coordination_numbers.as_slice().unwrap(),
+        eeqbc_cache.charges.as_slice().unwrap(),
+        &qparams,
+    )
+    .unwrap();
+    let direct = table
+        .gxtb_basis_set(&structure, qeff.as_slice().unwrap())
+        .expect("direct q-vSZP lowering from qeff");
+
+    assert_eq!(basis.nsh, direct.nsh);
+    assert_eq!(basis.nao, direct.nao);
+    assert_eq!(basis.atom_types, direct.atom_types);
+    for iat in 0..structure.natoms {
+        let actual_shells = basis.get_atom_shells(iat);
+        let expected_shells = direct.get_atom_shells(iat);
+        assert_eq!(actual_shells.len(), expected_shells.len());
+        for (actual, expected) in actual_shells.iter().zip(expected_shells.iter()) {
+            assert_eq!(actual.cgto.angular, expected.cgto.angular);
+            assert_eq!(actual.cgto.exponents, expected.cgto.exponents);
+            for (a, e) in actual
+                .cgto
+                .coefficients
+                .iter()
+                .zip(expected.cgto.coefficients.iter())
+            {
+                assert!((a - e).abs() < 1.0e-14);
+            }
+        }
+    }
+}
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("crates/tblite should be two levels below workspace root")
+        .to_path_buf()
+}
+
+fn read_scaling_parameters(path: &Path, atomic_number: usize) -> QvszpStandaloneScalingParameters {
+    for line in fs::read_to_string(path)
+        .expect("basisq_gxtb should be readable")
+        .lines()
+    {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        if fields.len() == 4 && fields[0].parse::<usize>().ok() == Some(atomic_number) {
+            return QvszpStandaloneScalingParameters {
+                sqrt_cn: fields[1].parse().expect("sqrt(CN) scaling parameter"),
+                charge_squared: fields[2].parse().expect("q^2 scaling parameter"),
+                cn_charge: fields[3].parse().expect("CN*q scaling parameter"),
+            };
+        }
+    }
+    panic!("missing q-vSZP scaling parameters for atomic number {atomic_number}");
+}
+
+fn evaluate_fortran_standalone_scaling(
+    cases: &[(Real, Real, QvszpStandaloneScalingParameters)],
+) -> Vec<Real> {
+    let gfortran = std::env::var("GFORTRAN").unwrap_or_else(|_| "gfortran".to_string());
+    let tmp = std::env::temp_dir().join(format!("ctb-qvszp-fortran-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).expect("create q-vSZP Fortran parity temp dir");
+    let source = tmp.join("qvszp_scaling.f90");
+    let exe = tmp.join("qvszp_scaling");
+    fs::write(&source, fortran_scaling_program(cases)).expect("write q-vSZP Fortran harness");
+
+    let compile = Command::new(&gfortran)
+        .arg(&source)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("run gfortran for q-vSZP parity");
+    assert!(
+        compile.status.success(),
+        "gfortran failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&compile.stdout),
+        String::from_utf8_lossy(&compile.stderr)
+    );
+
+    let output = Command::new(&exe)
+        .output()
+        .expect("run q-vSZP Fortran parity harness");
+    assert!(
+        output.status.success(),
+        "q-vSZP Fortran harness failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .map(|value| value.parse().expect("Fortran q-vSZP scaling value"))
+        .collect()
+}
+
+fn fortran_scaling_program(cases: &[(Real, Real, QvszpStandaloneScalingParameters)]) -> String {
+    let mut lines = vec![
+        "program qvszp_scaling".to_string(),
+        "  implicit none".to_string(),
+        "  integer, parameter :: wp = selected_real_kind(15, 307)".to_string(),
+        "  real(wp) :: q, cn, p1, p2, p3, scalfac".to_string(),
+    ];
+    for (charge, cn, parameters) in cases {
+        lines.push(format!(
+            "  q = {:.17e}_wp; cn = {:.17e}_wp; p1 = {:.17e}_wp; p2 = {:.17e}_wp; p3 = {:.17e}_wp",
+            charge, cn, parameters.sqrt_cn, parameters.charge_squared, parameters.cn_charge
+        ));
+        lines.push("  scalfac = q - (p2 * q**2) + (p1 * sqrt(cn)) + (p3 * cn * q)".to_string());
+        lines.push("  write(*,'(es26.17)') scalfac".to_string());
+    }
+    lines.push("end program qvszp_scaling".to_string());
+    lines.join("\n")
+}
