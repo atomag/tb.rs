@@ -39,6 +39,35 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
             0x1001A5A20,
         )
 
+    def test_parse_nm_text_symbol_selects_requested_global_symbol(self) -> None:
+        module = load_module()
+        nm_output = "\n".join(
+            [
+                "0000000100192424 T ___tblite_xtb_gxtb_MOD_get_diat_scale",
+                "0000000100192dc0 T ___tblite_xtb_gxtb_MOD_get_hscale",
+                "0000000100192dc0 t ___tblite_xtb_gxtb_MOD_get_hscale.local",
+            ]
+        )
+
+        self.assertEqual(
+            module.parse_text_symbol_address(
+                nm_output, "___tblite_xtb_gxtb_MOD_get_hscale"
+            ),
+            0x100192DC0,
+        )
+
+    def test_probe_symbol_name_maps_hscale_and_diat_scale(self) -> None:
+        module = load_module()
+
+        self.assertEqual(
+            module.probe_symbol_name("diat-scale"),
+            "___tblite_xtb_gxtb_MOD_get_diat_scale",
+        )
+        self.assertEqual(
+            module.probe_symbol_name("hscale"),
+            "___tblite_xtb_gxtb_MOD_get_hscale",
+        )
+
     def test_parse_nm_symbol_rejects_missing_symbol(self) -> None:
         module = load_module()
 
@@ -130,6 +159,28 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn("breakpoint set --address 0x1001a5a20", text)
         self.assertIn("GXTB_H0_DUMP_DESC stack0 HEADER", text)
         self.assertIn("GXTB_H0_DUMP_DESC stack3 DOUBLES", text)
+
+    def test_build_lldb_subroutine_output_commands_preserves_requested_registers(
+        self,
+    ) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_subroutine_output_commands(
+            symbol_address=0x100192424,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            output_registers=["x3", "x4", "x5"],
+            double_count=16,
+            descriptor_words=12,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("run --gxtb --sp --molden 0.0 /fixtures/water.xyz", text)
+        self.assertIn("breakpoint set --address 0x100192424", text)
+        self.assertIn("expression unsigned long $d_x3 = (unsigned long)$x3", text)
+        self.assertIn("thread step-out", text)
+        self.assertIn("GXTB_H0_DUMP_DESC x3 HEADER", text)
+        self.assertIn("GXTB_H0_DUMP_DESC x5 DOUBLES", text)
 
     def test_parse_tagged_lldb_dump_sections(self) -> None:
         module = load_module()

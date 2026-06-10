@@ -379,6 +379,19 @@ Fock contribution hook in the SCF loop.
   `-0.7256066131532`, O(p)-H(s) mean `-0.6640989462670`, and H-H
   `-0.6535630071939`. This makes the binary side of the scalar mismatch
   reproducible without manually reading test output.
+- [x] Extend `scripts/gxtb_h0_lldb_dump.py` with subroutine-output probes for
+  ARM64 runtime scalar accessors. The new `--probe diat-scale` mode stops at
+  `___tblite_xtb_gxtb_MOD_get_diat_scale`, preserves output descriptors
+  `x3/x4/x5`, and dumps sigma/pi/delta matrices; the water dump gives sigma
+  `[O-O, O-H, H-O, H-H] = [2.1954655683, 2.5699512641058604,
+  2.5699512641058604, 3.098463414]`, pi `[O-O, O-H, H-O, H-H] =
+  [2.4402338063, 0, 0, 0]`, and delta all `3.5`, matching the Rust
+  `gxtb_h0_diatomic_scale` path.
+- [x] Add the companion `--probe hscale` runtime dump. The water hscale output
+  contains the same angular values used by the Rust diagnostic:
+  `s/s = 0.7129720394`, `s/p = p/s = 0.75555523815`, and
+  `p/p = 0.7981384369`. This rules out the extracted diatomic-scale and
+  angular-hscale tables as the current water H0 scalar root cause.
 - [ ] Complete g-xTB H0 matrix parity by reducing the closed generic H0 slices
   into exact shell-pair scalar state, writeback semantics, and same-center
   rules, then port them before enabling
@@ -410,6 +423,10 @@ fixture gates against the checked binary export.
   remaining H0 error is upstream of AO write orientation: exact binary
   shell-pair scalar state, H0-adapted q-vSZP state, same-center/offsite branch
   semantics, or an unported generic H0 writeback detail.
+- ARM64 runtime probes of `get_diat_scale` and `get_hscale` now match the
+  extracted Rust values used in the diagnostic, so the current water mismatch is
+  not explained by the diatomic sigma/pi/delta table or the angular Wolfsberg
+  hscale table.
 - The focused ignored parity gate
   `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` now freezes those
   shell-pair targets. Its current expected failure is:

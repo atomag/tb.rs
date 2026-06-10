@@ -42,16 +42,34 @@ DEFAULT_MOLDEN = (
 )
 DEFAULT_OUT = ROOT / "tmp" / "gxtb_h0_dump" / "lldb" / "water_h0_state.json"
 H0_SYMBOL = "___tblite_xtb_h0_MOD_get_hamiltonian"
+DIAT_SCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_diat_scale"
+HSCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_hscale"
 SHELL_AO_COUNT = {"s": 1, "p": 3, "d": 5, "f": 7, "g": 9, "h": 11}
+
+
+def probe_symbol_name(probe: str) -> str:
+    if probe == "h0-wrapper":
+        return H0_SYMBOL
+    if probe == "diat-scale":
+        return DIAT_SCALE_SYMBOL
+    if probe == "hscale":
+        return HSCALE_SYMBOL
+    raise ValueError(f"unsupported g-xTB H0 LLDB probe: {probe}")
+
+
+def parse_text_symbol_address(nm_output: str, symbol: str) -> int:
+    """Return the exact global text address for a requested symbol."""
+    for line in nm_output.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[1] == "T" and parts[2] == symbol:
+            return int(parts[0], 16)
+    raise ValueError(f"could not find global text symbol {symbol}")
 
 
 def parse_h0_symbol_address(nm_output: str) -> int:
     """Return the exact global text address for the public H0 symbol."""
-    for line in nm_output.splitlines():
-        parts = line.split()
-        if len(parts) == 3 and parts[1] == "T" and parts[2] == H0_SYMBOL:
-            return int(parts[0], 16)
-    raise ValueError(f"could not find global text symbol {H0_SYMBOL}")
+    return parse_text_symbol_address(nm_output, H0_SYMBOL)
+
 
 
 def square_matrix_rows(values: list[float], nao: int) -> list[list[float]]:
@@ -346,9 +364,49 @@ def build_lldb_commands(
     return commands
 
 
+def build_lldb_subroutine_output_commands(
+    *,
+    symbol_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    output_registers: list[str],
+    double_count: int,
+    descriptor_words: int,
+) -> list[str]:
+    """Build LLDB commands that dump array descriptors after a subroutine returns."""
+    commands = [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)}",
+        f"run --gxtb --sp --molden 0.0 {_quote(xyz)}",
+        f"breakpoint set --address {hex(symbol_address)}",
+        "continue",
+    ]
+    for register in output_registers:
+        commands.append(f"expression unsigned long $d_{register} = (unsigned long)${register}")
+    commands.append("thread step-out")
+    for register in output_registers:
+        commands.extend(
+            [
+                f"expression unsigned long $b_{register} = *(unsigned long*)$d_{register}",
+                f"script print(\"GXTB_H0_DUMP_DESC {register} HEADER\")",
+                f"memory read --format x --size 8 --count {descriptor_words} $d_{register}",
+                f"script print(\"GXTB_H0_DUMP_DESC {register} DOUBLES\")",
+                f"memory read --format f --size 8 --count {double_count} $b_{register}",
+            ]
+        )
+    commands.append("quit")
+    return commands
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Dump raw g-xTB H0 descriptors from the ARM64 parity binary."
+    )
+    parser.add_argument(
+        "--probe",
+        choices=("h0-wrapper", "diat-scale", "hscale"),
+        default="h0-wrapper",
+        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs.",
     )
     parser.add_argument("--xtb", type=Path, default=DEFAULT_XTB)
     parser.add_argument("--xtb-share", type=Path, default=DEFAULT_XTB_SHARE)
@@ -358,6 +416,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--nao", type=int, default=6)
     parser.add_argument("--descriptor-words", type=int, default=12)
     parser.add_argument("--stack-slots", type=int, default=4)
+    parser.add_argument("--double-count", type=int, default=64)
+    parser.add_argument("--output-registers", nargs="+")
     parser.add_argument("--symbol-address", type=lambda value: int(value, 0))
     parser.add_argument("--lldb", default="lldb")
     parser.add_argument("--nm", default="nm")
@@ -370,7 +430,7 @@ def _require_path(path: Path, label: str) -> None:
         raise FileNotFoundError(f"missing {label}: {path}")
 
 
-def _find_h0_symbol(nm: str, xtb: Path) -> int:
+def _find_text_symbol(nm: str, xtb: Path, symbol: str) -> int:
     proc = subprocess.run(
         [nm, "-gU", str(xtb)],
         check=True,
@@ -378,7 +438,11 @@ def _find_h0_symbol(nm: str, xtb: Path) -> int:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    return parse_h0_symbol_address(proc.stdout)
+    return parse_text_symbol_address(proc.stdout, symbol)
+
+
+def _find_h0_symbol(nm: str, xtb: Path) -> int:
+    return _find_text_symbol(nm, xtb, H0_SYMBOL)
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -398,13 +462,14 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
     _require_path(xtb, "xtb-gxtb binary")
     _require_path(xtb_share, "xtb-gxtb share directory")
     _require_path(xyz, "input geometry")
-    if molden is not None:
+    if args.probe == "h0-wrapper" and molden is not None:
         _require_path(molden, "Molden basis export")
 
+    probe_symbol = probe_symbol_name(args.probe)
     symbol_address = (
         args.symbol_address
         if args.symbol_address is not None
-        else _find_h0_symbol(args.nm, xtb)
+        else _find_text_symbol(args.nm, xtb, probe_symbol)
     )
 
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -414,16 +479,29 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
         commands_path = tmp_path / "commands.lldb"
         run_dir = tmp_path / "run"
         run_dir.mkdir()
-        commands = build_lldb_commands(
-            plugin_path=plugin_path,
-            output_path=out,
-            symbol_address=symbol_address,
-            xtb_share=xtb_share,
-            xyz=xyz,
-            nao=args.nao,
-            descriptor_words=args.descriptor_words,
-            stack_slots=args.stack_slots,
-        )
+        if args.probe == "h0-wrapper":
+            commands = build_lldb_commands(
+                plugin_path=plugin_path,
+                output_path=out,
+                symbol_address=symbol_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                nao=args.nao,
+                descriptor_words=args.descriptor_words,
+                stack_slots=args.stack_slots,
+            )
+        else:
+            output_registers = args.output_registers or (
+                ["x3", "x4", "x5"] if args.probe == "diat-scale" else ["x3"]
+            )
+            commands = build_lldb_subroutine_output_commands(
+                symbol_address=symbol_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                output_registers=output_registers,
+                double_count=args.double_count,
+                descriptor_words=args.descriptor_words,
+            )
         commands_path.write_text("\n".join(commands) + "\n", encoding="utf-8")
 
         proc = subprocess.run(
@@ -451,17 +529,19 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             "xyz": str(xyz),
             "molden": str(molden) if molden is not None else None,
             "xtb_share": str(xtb_share),
-            "symbol": H0_SYMBOL,
+            "probe": args.probe,
+            "symbol": probe_symbol,
             "symbol_address": hex(symbol_address),
-            "capture": "LLDB stop at H0 entry, preserve args, thread step-out, parse tagged memory reads",
+            "capture": "LLDB stop at symbol entry, preserve descriptor args, thread step-out, parse tagged memory reads",
         },
         "nao": args.nao,
         "descriptors": descriptors,
     }
-    payload["classified"] = classify_square_descriptors(
-        payload["descriptors"], payload["nao"]
-    )
-    if molden is not None:
+    if args.probe == "h0-wrapper":
+        payload["classified"] = classify_square_descriptors(
+            payload["descriptors"], payload["nao"]
+        )
+    if args.probe == "h0-wrapper" and molden is not None:
         shell_map = parse_molden_shell_map(molden.read_text(encoding="utf-8", errors="replace"))
         payload["molden_shell_map"] = shell_map
         payload["ao_ratio_report"] = ao_ratio_report(
@@ -476,16 +556,20 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     payload = run_dump(args)
-    classified = payload["classified"]
-    print(
-        textwrap.dedent(
-            f"""\
-            wrote {args.out}
-            overlap descriptor: {classified['overlap_descriptor']}
-            hamiltonian descriptor: {classified['hamiltonian_descriptor']}
-            """
-        ).strip()
-    )
+    if args.probe == "h0-wrapper":
+        classified = payload["classified"]
+        print(
+            textwrap.dedent(
+                f"""\
+                wrote {args.out}
+                overlap descriptor: {classified['overlap_descriptor']}
+                hamiltonian descriptor: {classified['hamiltonian_descriptor']}
+                """
+            ).strip()
+        )
+    else:
+        names = ", ".join(descriptor["name"] for descriptor in payload["descriptors"])
+        print(f"wrote {args.out}\ndescriptors: {names}")
 
 
 if __name__ == "__main__":
