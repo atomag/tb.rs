@@ -34,7 +34,12 @@ The first code boundary is `crates/tblite/src/xtb/gxtb.rs`:
 - `Eeqbc2025Model`: fixed atom/element boundary for the decompiled EEQBC2025
   `xvec`/`amat`/`cmat` charge-equilibration path.
 - `GxtbRepulsionModel`: owns decompiled repulsion parameter tables.
-- `GxtbRepulsionInput`: explicit geometry, translations, CN, and EEQBC charges.
+- `GxtbCoordinationNumbers`: one owned array per g-xTB SI Sec. 1.4 CN channel.
+- `GxtbPreScfState`: explicit geometry, translations, EEQBC/q-vSZP charges,
+  q-vSZP effective charges, and the named CN channels that feed q-vSZP, H0,
+  repulsion, D4S-rev, TB, and Mulliken-Fock terms.
+- `GxtbRepulsionInput`: explicit geometry, translations, internal CN, and
+  EEQBC charges.
 - `GxtbModelCache`: geometry-sized EEQBC2025 and component caches.
 - `GxtbModel`: validates state and routes to the safe repulsion port.
 
@@ -42,25 +47,60 @@ This is not yet `CalculatorBuilder::gxtb`. It is the safe insertion point for th
 decompiled EEQBC, CN, q-vSZP, and parameter-extraction work that must happen before
 a complete calculator can run.
 
+## Current Paper Alignment
+
+The staged Rust implementation is now a real pre-SCF/component foundation, but
+not a runnable g-xTB calculator. Compared with the g-xTB SI Eq. 15 decomposition:
+
+- **Implemented with source/decompile backing:** EEQBC2025 finite/PBC charge
+  solves, q-vSZP table parsing/effective charges/normalization/`BasisSet`
+  lowering, non-gradient charge-dependent repulsion energy and charge potential,
+  extracted H0/ACP/repulsion parameter tables, the ACP local operator, and the
+  g-xTB H0 object shape.
+- **Partially aligned:** H0 uses the SI Sec. 1.3 diatomic-frame scaled overlap,
+  the SI Sec. 1.7 Wolfsberg form, and recovered binary H0 slots
+  `shpoly = 0`, `shpoly2`, `shpoly4`, and `rad`. The ignored water full-H0 gate
+  still fails at the shell-pair scalar level: O(s)-H(s) is nearly matched,
+  O(p)-H(s) is too strong, and H-H is too weak. This is no longer an AO
+  orientation or ordinary-overlap issue.
+- **Known paper/binary tension:** SI Eq. 67 presents a first-order shell
+  polynomial, but the closed generic H0 object carries separate square-root,
+  linear, and quadratic-distance slots. The binary vtable sets the base
+  square-root slot to zero and supplies non-zero `shpoly2`/`shpoly4`; production
+  Rust must follow that binary contract while documenting it as a closed
+  implementation extension to the printed equation.
+- **Still missing from Eq. 15:** atomic increment wiring, full one-electron
+  `HEHT + HACP` calculator assembly, first/second/third/fourth-order shell TB,
+  anisotropic electrostatics, spin polarization, range-separated
+  Mulliken-Fock exchange, onsite Fock exchange correction, self-consistent
+  D4S-rev, gradients, and the public `CalculatorBuilder::gxtb`.
+- **Main architecture gap:** the existing SCF potential machinery is not enough
+  for g-xTB exchange. The paper explicitly requires full Fock-matrix DIIS
+  because the non-local exchange terms are density-matrix based.
+
 ## Missing Components
 
 The missing pieces fall into five dependency layers:
 
 1. Parameter source
 
-   `export_gxtb_param` or rodata extraction must recover real g-xTB tables. No
-   production g-xTB component should use guessed constants.
+   Many real g-xTB tables have been recovered from rodata/object extraction:
+   EEQBC, q-vSZP/H0-adjacent values, ACP, and repulsion. Remaining components
+   still need the same treatment. No production g-xTB component should use
+   guessed constants.
 
 2. Descriptor and basis state
 
-   EEQBC2025 charges, multiple g-xTB CN models, q-vSZP basis construction, and
-   charge/CN-dependent basis descriptors are prerequisites for most other terms.
+   EEQBC2025 charges and q-vSZP basis construction exist, and the pre-SCF state
+   can hold distinct CN channels. The missing work is production CN providers
+   for all channels and the H0-adapted q-vSZP basis variant described in
+   SI Sec. 1.2.
 
 3. One-electron assembly
 
-   Core increment, g-xTB H0, and ACPs must feed the existing matrix/basis assembly
-   path where possible. CEH diatomic-frame utilities are candidates for reuse, but
-   parity decides reuse.
+   Core increment, g-xTB H0, and ACPs must feed the existing matrix/basis
+   assembly path where possible. H0 and ACP local pieces exist, but H0 full-matrix
+   parity and calculator-level `HEHT + HACP` assembly are not finished.
 
 4. SCF charge-potential terms
 
@@ -94,16 +134,19 @@ Every missing component follows this path:
    implementation has real q-vSZP shell metadata, recovered scalar H0 tables,
    exact `get_rad`/`get_shpoly2`/`get_shpoly4` accessors, recovered
    `new_gxtb_h0spec`/`get_hscale`, and CEH-style diatomic-frame scaled overlap.
-   The remaining blocker is the closed generic H0 object slot layout and
-   multi-factor shell-polynomial/same-center writeback.
+   The generic H0 slot layout is now recovered and mirrored. The remaining
+   blocker is the binary shell-pair scalar and any branch-specific writeback
+   semantics: shell levels after CN/basis adaptation, exact `hscale` and
+   diatomic-scale use, polynomial factors, and same-center/offsite rules.
 2. Automate molecule-level H0 fixture extraction from the g-xTB binary. Water is
    enough to expose the current mismatch, but more fixtures are needed to
    separate formula mistakes from orientation, shell-order, or same-center edge
-   cases.
-3. Turn the typed pre-SCF boundary into a real producer boundary for all g-xTB CN
-   channels. EEQBC finite/PBC charges are implemented, but q-vSZP, H0/internal
-   TB/repulsion/MFX, and D4S-rev CN channels should be generated internally
-   rather than supplied by tests.
+   cases. The dump should include overlap, H0, shell descriptors, shell energies,
+   and the intermediate `S^sc`/scalar data if rizin/LLDB can expose it.
+3. Turn the typed pre-SCF boundary into a real producer boundary for all g-xTB
+   CN channels and add the H0-adapted q-vSZP basis path. EEQBC finite/PBC
+   charges are implemented, but q-vSZP, H0/internal TB/repulsion/MFX, and
+   D4S-rev CN channels are still supplied by tests or explicit callers.
 4. Wire `HEHT + HACP` as the first one-electron g-xTB matrix once H0 parity is
    fixed. ACP tables and the local operator exist; the calculator/cache layer
    still needs to add them to the one-electron matrix and validate the combined

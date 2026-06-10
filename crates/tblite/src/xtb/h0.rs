@@ -2405,8 +2405,10 @@ impl CoreHamiltonian {
     ///
     /// - SI Sec. 1.7.1, Eq. 65 shell levels are copied by q-vSZP shell index
     ///   from `ps_h0_selfenergy` and `ps_h0_selfenergy_cn`.
-    /// - SI Eq. 67 shell polynomials use shell angular momentum through
-    ///   decompiled `get_shpoly2`.
+    /// - SI Eq. 67 prints a first-order shell polynomial in `R_AB/R_AB^cov`.
+    ///   The closed generic H0 object has a wider contract: a zero base
+    ///   square-root slot plus decompiled `get_shpoly2` and `get_shpoly4`
+    ///   slots for the linear and quadratic-distance terms.
     /// - SI Eq. 64 global Wolfsberg scaling uses the angular matrix recovered
     ///   from decompiled `new_gxtb_h0spec`/`get_hscale`.
     /// - Diatomic-frame sigma/pi/delta scales use decompiled `get_diat_scale`.
