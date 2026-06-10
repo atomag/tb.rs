@@ -20,27 +20,38 @@ binary when the closed implementation extends or differs from the printed SI.
 
 ### Mismatches Found
 
-- **H0 full-matrix parity is the active blocker.** The ignored water binary gate
+- **H0 source-block/full-matrix parity is the active blocker.** The ignored water binary gate
   currently fails at max difference `3.6484826441417206e-2 Eh` at AO `(3, 4)`.
   Rust reproduces ordinary overlap and diagonal shell self-energies, and the
   shell-ratio diagnostic proves the remaining problem is a shell-pair scalar:
   O(s)-H(s) is nearly matched, O(p)-H(s) is too strong in Rust, and H-H is too
-  weak in Rust.
+  weak in Rust. The new ARM64 writeback probe resolves the final CAS-add loop:
+  the binary writes `old + d29 * source_block_value` into both symmetric AO
+  targets. For AO `(3, 4)`, the binary source is `0.9119497961231474`, the scale
+  is `-0.2888557523752931`, and the preexisting target value is
+  `-0.00023644619157564225`, giving the cached binary matrix entry exactly.
+  Therefore target orientation and the final multiply/add are no longer the
+  leading suspects; the unresolved part is the H0-specific source block and the
+  state used to form it.
 - **The H0 diatomic transform itself is no longer suspect.** The ARM64
   `--probe h0-diat-trafo` dump captures the binary `diat_trafo` input/output
   block for water, and `ceh::diat_trafo` now matches the first O-H block
   exactly in a Rust unit test. The mismatch must be before or after that
   kernel: `multipole_cgto`/scaled-overlap block construction, shell/AO index
-  mapping, same-center/offsite branch choice, or generic H0 writeback.
-- **The first H0 `multipole_cgto` capture narrows the mismatch to block
-  assembly/mapping.** The ARM64 `--probe h0-multipole-cgto` dump captures 11
+  mapping, same-center/offsite branch choice, or source-block state before
+  final writeback.
+- **The H0 integral/writeback probes narrow the mismatch to the H0-specific
+  source block.** The ARM64 `--probe h0-multipole-cgto` dump captures 11
   integral calls in the first public H0 pass. The first O-H raw integral calls
   expose s/s overlap `0.504655832545` and p/s components
   `[0.264149242789, 0.397363675783]`, while the subsequent `diat_trafo` input
   first column is `[0.509584906987, 0, 0.235888760679, 0.354851007823]`.
-  Therefore the binary does not feed `diat_trafo` by the same direct atom-pair
-  ordinary-overlap mapping currently used by the Rust H0 helper; the next target
-  is the closed block builder and writeback, not another H0 table accessor.
+  The new `--probe h0-writeback` dump then shows the post-transform source
+  values that are actually written: O-H source values
+  `1.3096083758802068`, `0.6062226186961875`, and
+  `0.9119497961231474`, plus H-H source `0.6938730506311249`. The binary does
+  not feed H0 writeback from the ordinary Molden/SCF overlap path currently used
+  by Rust.
 - **H0 object evidence is now table-aligned, but not scalar-aligned.** The x64
   Ghidra object layout gives the closed semantic slots, while the ARM64 parity
   binary uses different compiler descriptor views. Runtime LLDB confirms the
@@ -54,11 +65,15 @@ binary when the closed implementation extends or differs from the printed SI.
   linear `shpoly2`, and non-zero quadratic-distance `shpoly4`. Rust now follows
   the binary object contract and documents this as a closed implementation
   extension to the printed equation.
-- **H0-adapted q-vSZP is not yet a production path.** q-vSZP lowering implements
+- **H0-adapted q-vSZP is not yet a production path and is now the priority
+  alignment gap.** q-vSZP lowering implements
   SI Sec. 1.2 Eqs. 26-28 and the decompiled `get_coeffs` formula, but the paper
   also requires H0-specific q-vSZP exponent/effective-charge scaling and
   first/second-row polarization removal. Current H0 molecule tests use the
-  binary Molden basis to avoid guessing this path.
+  binary Molden basis to avoid guessing this path. The writeback probe shows why
+  that cannot remain the production strategy: for H-H, the binary H0 source is
+  `0.22394101782707865 * ksig(H,H) = 0.6938730506311249`, while the exported
+  ordinary overlap is only `0.1946340697246`.
 - **CN routing is structurally aligned but still caller-fed outside EEQBC.**
   `GxtbPreScfState` separates EEQBC, q-vSZP, internal H0/TB/repulsion/MFX, and
   D4S-rev CN channels as required by SI Sec. 1.4. Only EEQBC CN is currently
@@ -83,7 +98,9 @@ binary when the closed implementation extends or differs from the printed SI.
   normalization, and `BasisSet` lowering are implemented. The paper-specific
   g-xTB/H0 q-vSZP variant remains incomplete: exponent scaling, H0 effective
   charge scaling, and first/second-row polarization removal must become a
-  production basis path instead of relying on Molden-exported fixture bases.
+  production basis/integral path instead of relying on Molden-exported fixture
+  bases. The binary writeback evidence now directly links this gap to H0 matrix
+  parity.
 - **SI Sec. 1.4 CN channels:** the Rust state separates the different CN roles,
   which is the correct shape. The actual CN producers are still missing for
   q-vSZP, H0/TB/repulsion/MFX, and D4S-rev; tests currently inject those values
@@ -95,9 +112,10 @@ binary when the closed implementation extends or differs from the printed SI.
   quadratic term as a required x64 decompile audit before gradients or final
   component claims.
 - **SI Sec. 1.7 H0:** table accessors, angular `hscale`, polynomial slots,
-  radii, and diatomic scaling are now binary-aligned. The remaining mismatch is
-  not the printed Wolfsberg form itself; it is the closed implementation's
-  shell-pair block construction/writeback around `S^sc`.
+  radii, diatomic scaling, `diat_trafo`, and the final symmetric writeback loop
+  are now binary-aligned. The remaining mismatch is not the printed Wolfsberg
+  form itself; it is the closed implementation's H0-adapted q-vSZP source block
+  and any shell-pair branch state used before writeback.
 - **SI Sec. 1.8 ACP:** the local auxiliary-overlap operator is implemented with
   real tables and comments carrying the relevant equations. The alignment gap
   is integration: add `H_ACP` to the one-electron matrix, then validate
@@ -127,15 +145,18 @@ binary when the closed implementation extends or differs from the printed SI.
   sigma/pi/delta object views for the water fixture, and a direct
   `diat_trafo` probe confirms the transform kernel on the first O-H H0 block.
   The first `multipole_cgto` runtime probe now captures the ordinary integral
-  buffers feeding that path, but shows that the binary's block assembly/index
-  mapping still has to be recovered before production H0 parity changes.
+  buffers feeding that path, and the writeback probe captures the exact
+  post-transform source values, scale factors, and symmetric AO targets. These
+  probes show that production H0 still needs the H0-adapted q-vSZP source-block
+  path before full matrix parity changes should be made.
 - ACP table parsing/defaults and local one-electron operator.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
 
 ### Waiting Components
 
-- H0 shell-pair scalar parity and full matrix parity.
+- H0-adapted q-vSZP source-block parity, shell-pair scalar parity, and full
+  matrix parity.
 - H0-adapted q-vSZP lowering and production CN providers for all SI Sec. 1.4
   channels.
 - Calculator-level `HEHT + HACP` one-electron assembly.
@@ -151,35 +172,38 @@ binary when the closed implementation extends or differs from the printed SI.
 The implementation should become more paper-aligned by making the existing
 component boundary produce the state that the SI describes, rather than by
 exposing a partial calculator. Concretely: `GxtbPreScfState` should own solved
-EEQBC charges, all CN channels, normal q-vSZP effective charges, H0-adapted
-q-vSZP basis data, and one-electron matrix caches. `InteractionType`-style
-atom/shell potentials remain useful for SCC-like terms, but the paper's
-range-separated Mulliken exchange requires a dense density-matrix-dependent
-Fock contribution hook in the SCF loop.
+EEQBC charges, all CN channels, normal q-vSZP effective charges, a separate
+H0-adapted q-vSZP basis/integral path, and one-electron matrix caches.
+`InteractionType`-style atom/shell potentials remain useful for SCC-like terms,
+but the paper's range-separated Mulliken exchange requires a dense
+density-matrix-dependent Fock contribution hook in the SCF loop.
 
 ### Recommended Sequence
 
-1. Finish H0 scalar parity by dumping/decompiling the binary shell-pair scalar
-   state: post-adaptation shell energies, polynomial factors, `S^sc`,
-   same-center/offsite rules, branch scalars, and generic writeback.
-   Do not spend more time on `get_diat_scale`, `get_hscale`, or `get_rad` until
-   new evidence contradicts the current runtime probes; the ARM64 object scan
-   also rules out stale CN-shift/`shpoly2`/`shpoly4`/diatomic-scale tables for
-   the water mismatch.
-2. Implement H0-adapted q-vSZP lowering and production CN providers, then
-   validate basis shell maps and H0 inputs against binary Molden/LLDB fixtures.
-3. Wire `HEHT + HACP` as the first g-xTB one-electron matrix and gate the
+1. Implement the H0-adapted q-vSZP lowering/integral source path required by SI
+   Secs. 1.2 and 1.7: apply extracted H0 exponent scales and H0 q-vSZP
+   effective-charge parameter scales, keep normal q-vSZP and H0 q-vSZP as
+   separate basis states, and validate H-H/O-H source blocks against the
+   writeback/`diat_trafo` fixtures.
+2. Finish any remaining H0 scalar parity after the source block is correct:
+   post-adaptation shell energies, polynomial factors, same-center/offsite
+   branch rules, and generic writeback. Do not spend more time on
+   `get_diat_scale`, `get_hscale`, `get_rad`, CN-shift, `shpoly2`, or
+   `shpoly4` unless new evidence contradicts the current runtime probes.
+3. Add production CN providers for q-vSZP, H0/TB/repulsion/MFX, and D4S-rev so
+   `GxtbPreScfState` stops depending on caller-fed CN channels.
+4. Wire `HEHT + HACP` as the first g-xTB one-electron matrix and gate the
    combined matrix against a binary fixture.
-4. Close repulsion audit/parity gaps, especially the SI Eq. 53 quadratic charge
+5. Close repulsion audit/parity gaps, especially the SI Eq. 53 quadratic charge
    term and isolated energy/potential fixtures.
-5. Implement first- and second-order shell TB before higher-order terms because
+6. Implement first- and second-order shell TB before higher-order terms because
    they establish shell populations and shell-potential plumbing.
-6. Add anisotropic electrostatics, spin, third/fourth-order TB, and dense
+7. Add anisotropic electrostatics, spin, third/fourth-order TB, and dense
    exchange after the first SCC terms exist. Add the SCF dense Fock hook before
    implementing range-separated Mulliken exchange.
-7. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
+8. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
    stable.
-8. Expose `CalculatorBuilder::gxtb` only after H0, ACP, and first/second-order
+9. Expose `CalculatorBuilder::gxtb` only after H0, ACP, and first/second-order
    TB have non-ignored molecule-level parity gates.
 
 ## Current Slice: g-xTB Pre-SCF, Repulsion, EEQBC PBC, H0 Shape, and ACP
@@ -482,8 +506,8 @@ Fock contribution hook in the SCF loop.
   0.911949796123]` in the first Fortran column. A Rust unit test now applies
   `ceh::diat_trafo` to that captured block and matches the binary post values,
   ruling out the transformation kernel itself. The active H0 mismatch is now
-  upstream in the block values/indexing fed to `diat_trafo`, or downstream in
-  the generic H0 writeback/direct assembly path.
+  upstream in the block values/indexing fed to `diat_trafo`, or in scalar
+  branch state before final writeback.
 - [x] Add an ARM64 `multipole_cgto` runtime probe,
   `scripts/gxtb_h0_lldb_dump.py --probe h0-multipole-cgto`, to capture H0
   ordinary integral buffers before they are assembled into the diatomic
@@ -496,15 +520,29 @@ Fock contribution hook in the SCF loop.
   carries `[0.509584906987, 0, 0.235888760679, 0.354851007823]` in its first
   column. This proves the remaining H0 task is not the integral kernel alone:
   the closed H0 code assembles/reindexes/reuses shell-pair buffers before
-  `diat_trafo` and/or maps the transformed block differently during writeback.
+  `diat_trafo`, before the final writeback loop captured below.
+- [x] Add an ARM64 H0 writeback probe,
+  `scripts/gxtb_h0_lldb_dump.py --probe h0-writeback`, to capture the final
+  scaled matrix additions at the local CAS loops `0x1001a4050` and
+  `0x1001a4088`. The water fixture records the real post-transform source block
+  values, scale factor `d29`, old target value, and symmetric AO target. For
+  AO `(3,4)`, the binary writes old `-0.00023644619157564225` plus addition
+  `-0.2888557523752931 * 0.9119497961231474 = -0.2634219444876469`, giving
+  final `-0.26365839067922253`; for H-H AO `(5,4)`, it writes old
+  `-0.00033134601818022864` plus addition
+  `-0.1828494157223911 * 0.6938730506311249 = -0.1268742818934143`, giving
+  final `-0.1272056279115945`. This proves the remaining water H0 mismatch is
+  not target orientation or the final multiply/add loop; it is the H0-specific
+  source block and any shell-pair branch state used before that loop.
 - [ ] Complete g-xTB H0 matrix parity by reducing the closed generic H0 slices
-  into exact shell-pair scalar state, writeback semantics, and same-center
+  into exact shell-pair source-block/scalar state and same-center
   rules, then port them before enabling
   `gxtb_water_full_h0_matrix_matches_binary_export_fixture`.
 - [ ] Extend the LLDB/rizin H0 fixture extraction from baseline matrix dumps to
   the missing scalar internals: `multipole_cgto`/block-construction input to
-  `diat_trafo`, post-transform `S^sc` mapping to AO writeback, shell-pair
-  scalar factors, same-center branch data, and the generic H0 writeback branch.
+  `diat_trafo`, H0-adapted q-vSZP source-block construction, shell-pair scalar
+  factors, and same-center branch data. The final symmetric writeback CAS loop
+  is already captured for the water fixture.
 
 ## Later Slices
 
@@ -528,7 +566,7 @@ fixture gates against the checked binary export.
 - The Rust diagnostic ratios equal the local Rust scalar formula, so the
   remaining H0 error is upstream of AO write orientation: exact binary
   shell-pair scalar state, H0-adapted q-vSZP state, same-center/offsite branch
-  semantics, or an unported generic H0 writeback detail.
+  semantics, or an unported source-block assembly detail.
 - ARM64 runtime probes of `get_diat_scale` and `get_hscale` now match the
   extracted Rust values used in the diagnostic, so the current water mismatch is
   not explained by the diatomic sigma/pi/delta table or the angular Wolfsberg
@@ -560,6 +598,18 @@ fixture gates against the checked binary export.
   first column is `[0.509584906987, 0, 0.235888760679, 0.354851007823]`.
   That is enough to rule out a direct "Rust ordinary-overlap block equals binary
   pre-transform block" assumption.
+- The new ARM64 `h0-writeback` probe captures the final scaled additions into
+  the H0 matrix. It resolves the local CAS writeback sites at `0x1001a4050` and
+  `0x1001a4088` and records the source-block value, scale factor, target AO
+  address, and old target value. The captured source values explain the cached
+  binary H0 entries exactly, for example AO `(3,4)` uses source
+  `0.9119497961231474`, scale `-0.2888557523752931`, and old target
+  `-0.00023644619157564225`. The H-H writeback uses source
+  `0.6938730506311249`, which corresponds to the binary H0 pre-transform
+  overlap `0.22394101782707865` times `ksig(H,H) = 3.098463414`, not to the
+  ordinary exported Molden/SCF H-H overlap `0.1946340697246` times that scale.
+  This shifts the leading H0 task from target writeback orientation to the
+  H0-adapted q-vSZP/source-block path.
 - The focused ignored parity gate
   `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` now freezes those
   shell-pair targets. Its current expected failure is:
@@ -573,7 +623,9 @@ fixture gates against the checked binary export.
   extended-Hueckel form with diatomic-frame scaled overlap from SI Sec. 1.3
   Eq. 32. Rust now uses that scaled overlap and the recovered Wolfsberg,
   `get_rad`, `get_shpoly2`, and `get_shpoly4` slots, but full water H0 parity
-  is still not reached.
+  is still not reached. The writeback probe proves the remaining error is not
+  the final symmetric matrix writeback; it is the source block and state used
+  before that writeback.
 - **H0 paper versus binary:** SI Sec. 1.7 Eq. 67 prints a first-order shell
   polynomial. The closed generic H0 object exposes a wider contract:
   zero base square-root slot, non-zero linear `shpoly2`, and non-zero
@@ -585,7 +637,8 @@ fixture gates against the checked binary export.
   q-vSZP path with first/second-row polarization removal plus H0-specific
   exponent and effective-charge parameter scaling. That path is still missing
   in production Rust; the water H0 gate currently uses the binary Molden basis
-  to avoid guessing it.
+  to avoid guessing it. The binary H0 source-block values now show that the
+  ordinary Molden/SCF basis export is not the right source for H0 integrals.
 - **CN providers:** `GxtbPreScfState` has distinct EEQBC, q-vSZP, internal,
   and D4S-rev CN channels as required by SI Sec. 1.4, but only the EEQBC CN is
   produced internally through the multicharge-backed path. q-vSZP/internal/D4S
@@ -631,33 +684,34 @@ fixture gates against the checked binary export.
 
 ### Sequence From Here
 
-1. **Finish H0 scalar parity.** Use the focused ignored shell-pair ratio gate,
-   then reduce the closed generic H0 worker around scalar assembly/writeback.
-   The immediate target is explaining O(p)-H(s) and H-H in the water fixture
-   from `multipole_cgto` block construction, `diat_trafo` `S^sc` mapping,
-   branch factors, and writeback, not from another raw H0 table extraction. The
-   first `multipole_cgto` capture shows that raw integral buffers and
-   pre-`diat_trafo` blocks differ, so this should be reduced as a block
-   assembly/writeback problem before any Rust H0 formula change.
-2. **Implement H0-adapted q-vSZP lowering and CN producers.** Use the extracted
-   H0 q-vSZP exponent/effective-charge tables and the SI Sec. 1.4 CN formulas;
-   validate against Molden exports and decompiled slices.
-3. **Wire `HEHT + HACP` into the component model.** Only after H0 parity,
+1. **Implement H0-adapted q-vSZP lowering first.** The focused ignored
+   shell-pair ratio gate stays as the acceptance target, but the writeback probe
+   shows that O(p)-H(s) and H-H are currently limited by the H0 source block,
+   not by final AO write orientation. Use the extracted H0 q-vSZP
+   exponent/effective-charge tables and validate against binary
+   `diat_trafo`/`h0-writeback` source values.
+2. **Finish residual H0 scalar parity.** After the source block matches, reduce
+   the closed generic H0 worker around post-adaptation shell energies,
+   polynomial factors, same-center/offsite branch factors, and any remaining
+   scalar differences before enabling the full matrix gate.
+3. **Add CN producers.** Use the SI Sec. 1.4 CN formulas so q-vSZP, H0/internal
+   TB/repulsion/MFX, and D4S-rev channels are no longer caller-fed.
+4. **Wire `HEHT + HACP` into the component model.** Only after H0 parity,
    assemble ACP with the same basis/CN state and gate the combined one-electron
    matrix against a binary fixture.
-4. **Close repulsion parity gaps.** Add isolated binary fixtures for repulsion
+5. **Close repulsion parity gaps.** Add isolated binary fixtures for repulsion
    energy and charge potential, and specifically audit the printed SI Eq. 53
    quadratic charge term against x64 symbols/decompile output.
-5. **Implement first- and second-order shell TB.** These provide the first real
+6. **Implement first- and second-order shell TB.** These provide the first real
    self-consistent charge/shell potentials and the population infrastructure
    needed by later terms.
-6. **Add anisotropic electrostatics, spin, higher-order TB, and dense exchange.**
+7. **Add anisotropic electrostatics, spin, higher-order TB, and dense exchange.**
    The range-separated Mulliken Fock and onsite exchange terms require a dense
    density-matrix-dependent Fock hook, not only atom/shell scalar potentials.
-7. **Add D4S-rev and gradients after the SCF state is stable.** D4S-rev is
+8. **Add D4S-rev and gradients after the SCF state is stable.** D4S-rev is
    self-consistent in the paper, but it should not precede correct one-electron
    and first SCC plumbing.
-8. **Expose `CalculatorBuilder::gxtb` last.** The public API comes after H0,
+9. **Expose `CalculatorBuilder::gxtb` last.** The public API comes after H0,
    ACP, first/second-order TB, and reference fixtures are no longer ignored.
 
 ## Paper Alignment Review: 2026-06-11
@@ -693,8 +747,8 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   (`-0.7553363213927` vs about `-0.664`) and H-H is too weak
   (`-0.5665522248871` vs `-0.6535630071939`). The Rust ratios equal the local
   shell-scalar product, so the next root cause is shell-pair scalar semantics:
-  exact H0 `hscale`/diatomic-scale use, H0-adapted q-vSZP state, or a later
-  generic writeback detail, not AO ordering.
+  exact H0-adapted q-vSZP source state, post-adaptation shell energies, or
+  branch details before final writeback, not AO ordering.
 - **The first H0 cause is fixed, but exact spec semantics are not.** g-xTB SI
   Sec. 1.7 Eq. 64 defines the extended-Hueckel matrix with the diatomic-frame
   scaled overlap `S^sc` from SI Sec. 1.3 Eq. 32, and SI Eq. 67 makes the shell
@@ -796,17 +850,14 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    H0/internal TB/repulsion/MFX, and D4S-rev. The next expansion is to attach
    H0/ACP matrix caches to this boundary after H0 parity is fixed.
 2. **Finish H0 matrix parity before broadening.** Keep the CEH-style
-   diatomic-frame scaled-overlap port, then reduce the closed x64 generic H0
-   slices into readable semantic operations. `get_rad`, `get_shpoly4`, the base
-   zero `get_shpoly` slot, and the three-slot polynomial object layout are now
-   pinned in Rust. The first AO `(3,4)` diagnostic is done and shows the Rust
-   side is internally scalar-consistent but not binary-scalar-consistent. The
-   focused `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` gate now
-   freezes that mismatch while the next tests reconstruct the binary shell-pair
-   scalar itself: shell
-   energies after CN/basis adaptation, exact `hscale`, polynomial factors,
-   `S^sc`, and same-center/offsite branch choice.
-   The acceptance test is enabling
+   diatomic-frame scaled-overlap port, then make the source block match the
+   binary before tuning any scalar. `get_rad`, `get_shpoly4`, the base zero
+   `get_shpoly` slot, the three-slot polynomial object layout, `diat_trafo`,
+   and final writeback are now pinned. The next production work is the
+   H0-adapted q-vSZP basis/integral path, followed by any remaining
+   post-adaptation shell energy, polynomial, same-center/offsite, or branch
+   scalar rules. The focused `gxtb_water_h0_shell_pair_ratios_match_binary_fixture`
+   gate freezes the mismatch, and the acceptance test is enabling
    `gxtb_water_full_h0_matrix_matches_binary_export_fixture` at the existing
    `3.0e-12` tolerance.
 3. **Automate H0 fixture extraction.** Replace the manual LLDB stop/step/dump
@@ -819,9 +870,11 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    is not another manual matrix dump; it is deeper scalar/intermediate capture
    for `S^sc`, shell-pair factors, and branch rules.
 4. **Separate production q-vSZP basis paths.** Keep the current source-backed
-   q-vSZP lowering, then add the H0-adapted q-vSZP lowering required by SI
-   Sec. 1.2. Validate against binary Molden exports and `ref/qvSZP` where the
-   open-source formula applies.
+   normal q-vSZP lowering, then add the H0-adapted q-vSZP lowering required by
+   SI Sec. 1.2 using the extracted exponent and q-vSZP effective-charge scaling
+   tables. Validate normal q-vSZP against `ref/qvSZP`; validate the H0-adapted
+   path against binary `diat_trafo`/writeback source blocks rather than the
+   ordinary Molden/SCF overlap export.
 5. **Wire `HEHT + HACP` as the first one-electron matrix.** Add ACP to the H0
    assembly in the model/cache layer after H0 parity is fixed, and test the
    combined matrix against a binary fixture before adding SCC terms.
@@ -857,9 +910,10 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   scaling, q-vSZP shell mapping, `CoreHamiltonian::new_gxtb` defaults, initial
   diatomic-frame scaled overlap, and a water binary H0 fixture are implemented;
   the base `get_shpoly` accessor is now proven zero and separate
-  square-root/linear/quadratic polynomial slots are implemented. Remaining work
-  is validating same-center/generic writeback and scaled-overlap semantics, then
-  enabling the full matrix parity gate.
+  square-root/linear/quadratic polynomial slots are implemented, and the final
+  symmetric writeback loop is captured. Remaining work is H0-adapted q-vSZP
+  source-block parity, then same-center/branch scalar semantics before enabling
+  the full matrix parity gate.
 - [ ] Atomic correction potential (ACP) calculator wiring, potential
   derivative, and gradient contribution.
 - [ ] g-xTB Coulomb, first-, third-, and fourth-order TB terms.

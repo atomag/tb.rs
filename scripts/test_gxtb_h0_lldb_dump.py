@@ -309,6 +309,33 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn("cgto_words = 10", text)
         self.assertIn("capture_limit = 4", text)
 
+    def test_build_lldb_h0_writeback_commands_hooks_scaled_h0_cas_loop(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_h0_writeback_commands(
+            symbol_address=0x1001A5A20,
+            writeback_address=0x1001A4050,
+            reverse_writeback_address=0x1001A4088,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            capture_limit=6,
+            hamiltonian_stack_slot=3,
+            nao=6,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("breakpoint set --address 0x1001a5a20", text)
+        self.assertIn("OMP_NUM_THREADS=1", text)
+        self.assertIn("writeback_address = 0x1001a4050", text)
+        self.assertIn("reverse_writeback_address = 0x1001a4088", text)
+        self.assertIn("hamiltonian_stack_slot = 3", text)
+        self.assertIn("script gxtb_h0_capture_hamiltonian_descriptor()", text)
+        self.assertIn("gxtb_h0_writeback_hit", text)
+        self.assertIn("forward", text)
+        self.assertIn("reverse", text)
+        self.assertIn("GXTB_H0_WRITEBACK", text)
+        self.assertIn('"target_linear_index"', text)
+
     def test_parse_lldb_diat_trafo_dump_reads_json_lines(self) -> None:
         module = load_module()
         transcript = "\n".join(
@@ -340,6 +367,24 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertEqual(records[0]["r2"], 2.0)
         self.assertEqual(records[0]["vector"], [1.0, 0.0, 0.0])
         self.assertEqual(records[0]["overlap_post_first_doubles"], [0.4])
+
+    def test_parse_lldb_h0_writeback_dump_reads_json_lines(self) -> None:
+        module = load_module()
+        transcript = "\n".join(
+            [
+                "noise",
+                'GXTB_H0_WRITEBACK {"call_index": 4, "side": "forward", "target_linear_index": 28, "target_row": 4, "target_col": 4, "source_value": 0.6, "scale_factor_text": "0x3ff0000000000000"}',
+            ]
+        )
+
+        records = module.parse_lldb_h0_writeback_dump(transcript)
+
+        self.assertEqual(records[0]["call_index"], 4)
+        self.assertEqual(records[0]["side"], "forward")
+        self.assertEqual(records[0]["target_linear_index"], 28)
+        self.assertEqual(records[0]["target_row"], 4)
+        self.assertEqual(records[0]["target_col"], 4)
+        self.assertEqual(records[0]["source_value"], 0.6)
 
     def test_parse_tagged_lldb_dump_sections(self) -> None:
         module = load_module()

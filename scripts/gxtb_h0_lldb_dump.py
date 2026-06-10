@@ -46,6 +46,8 @@ DIAT_TRAFO_SYMBOL = "___tblite_integral_diat_trafo_MOD_diat_trafo"
 MULTIPOLE_CGTO_SYMBOL = "___tblite_integral_multipole_MOD_multipole_cgto"
 DIAT_SCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_diat_scale"
 HSCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_hscale"
+H0_ARM64_WRITEBACK_ADDRESS = 0x1001A4050
+H0_ARM64_REVERSE_WRITEBACK_ADDRESS = 0x1001A4088
 SHELL_AO_COUNT = {"s": 1, "p": 3, "d": 5, "f": 7, "g": 9, "h": 11}
 H0_ARM64_OBJECT_SLOTS = {
     "selfenergy": 0x000,
@@ -77,7 +79,13 @@ def probe_symbol_name(probe: str) -> str:
         return DIAT_SCALE_SYMBOL
     if probe == "hscale":
         return HSCALE_SYMBOL
-    if probe in {"h0-object", "h0-object-scan", "h0-diat-trafo", "h0-multipole-cgto"}:
+    if probe in {
+        "h0-object",
+        "h0-object-scan",
+        "h0-diat-trafo",
+        "h0-multipole-cgto",
+        "h0-writeback",
+    }:
         return H0_SYMBOL
     raise ValueError(f"unsupported g-xTB H0 LLDB probe: {probe}")
 
@@ -195,6 +203,19 @@ def parse_lldb_multipole_cgto_dump(transcript: str) -> list[dict[str, Any]]:
     """Parse JSON records emitted by the H0 multipole-CGTO probe."""
     records: list[dict[str, Any]] = []
     prefix = "GXTB_H0_MULTIPOLE_CGTO "
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        if not line.startswith(prefix):
+            continue
+        payload = line[len(prefix) :]
+        records.append(json.loads(payload))
+    return records
+
+
+def parse_lldb_h0_writeback_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse JSON records emitted by the H0 matrix writeback probe."""
+    records: list[dict[str, Any]] = []
+    prefix = "GXTB_H0_WRITEBACK "
     for raw_line in transcript.splitlines():
         line = raw_line.strip()
         if not line.startswith(prefix):
@@ -971,6 +992,218 @@ def gxtb_multipole_return():
     return commands
 
 
+def build_lldb_h0_writeback_commands(
+    *,
+    symbol_address: int,
+    writeback_address: int,
+    reverse_writeback_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    capture_limit: int,
+    hamiltonian_stack_slot: int,
+    nao: int,
+) -> list[str]:
+    """Build LLDB commands that capture the scaled H0 matrix writeback loop."""
+    script = f"""
+import json
+import lldb
+import math
+import struct
+
+writeback_address = {hex(writeback_address)}
+reverse_writeback_address = {hex(reverse_writeback_address)}
+capture_limit = {capture_limit}
+hamiltonian_stack_slot = {hamiltonian_stack_slot}
+nao = {nao}
+gxtb_h0_writeback_counter = 0
+gxtb_h0_hamiltonian_descriptor = 0
+gxtb_h0_hamiltonian_base = 0
+gxtb_h0_hamiltonian_header = []
+gxtb_h0_writeback_breakpoints = []
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+
+def gxtb_read_memory(address, size):
+    if address == 0:
+        return None
+    err = lldb.SBError()
+    data = process.ReadMemory(address, size, err)
+    if not err.Success() or len(data) < size:
+        return None
+    return data
+
+def gxtb_read_u64(address):
+    data = gxtb_read_memory(address, 8)
+    if data is None:
+        return None
+    return struct.unpack_from("<Q", data, 0)[0]
+
+def gxtb_read_words(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<Q", data, idx * 8)[0] for idx in range(count)]
+
+def gxtb_read_double(address):
+    data = gxtb_read_memory(address, 8)
+    if data is None:
+        return None
+    return struct.unpack_from("<d", data, 0)[0]
+
+def gxtb_register_u64(frame, name):
+    register = frame.FindRegister(name)
+    if not register.IsValid():
+        return 0
+    return register.GetValueAsUnsigned()
+
+def gxtb_register_text(frame, name):
+    register = frame.FindRegister(name)
+    if not register.IsValid():
+        return None
+    return register.GetValue()
+
+def gxtb_register_f64(frame, name):
+    register = frame.FindRegister(name)
+    if not register.IsValid():
+        return (None, None)
+    err = lldb.SBError()
+    data = register.GetData()
+    raw = data.GetUnsignedInt64(err, 0)
+    if err.Success():
+        return (struct.unpack("<d", struct.pack("<Q", raw))[0], hex(raw))
+    return (None, register.GetValue())
+
+def gxtb_disable_writeback_breakpoints():
+    for breakpoint in gxtb_h0_writeback_breakpoints:
+        breakpoint.SetEnabled(False)
+
+def gxtb_h0_capture_hamiltonian_descriptor():
+    global gxtb_h0_hamiltonian_descriptor
+    global gxtb_h0_hamiltonian_base
+    global gxtb_h0_hamiltonian_header
+    global gxtb_h0_writeback_breakpoints
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    stack_pointer = frame.FindRegister("sp").GetValueAsUnsigned()
+    stack_words = gxtb_read_words(stack_pointer, max(hamiltonian_stack_slot + 1, 8))
+    if len(stack_words) <= hamiltonian_stack_slot:
+        print("GXTB_H0_WRITEBACK_ERROR missing hamiltonian stack slot")
+        return
+    gxtb_h0_hamiltonian_descriptor = stack_words[hamiltonian_stack_slot]
+    gxtb_h0_hamiltonian_header = gxtb_read_words(gxtb_h0_hamiltonian_descriptor, 16)
+    if gxtb_h0_hamiltonian_header:
+        gxtb_h0_hamiltonian_base = gxtb_h0_hamiltonian_header[0]
+    else:
+        gxtb_h0_hamiltonian_base = 0
+
+    for breakpoint in gxtb_h0_writeback_breakpoints:
+        breakpoint.SetEnabled(False)
+    gxtb_h0_writeback_breakpoints = []
+
+    forward_bp = target.BreakpointCreateByAddress(writeback_address)
+    forward_commands = lldb.SBStringList()
+    forward_commands.AppendString("script gxtb_h0_writeback_hit('forward')")
+    forward_commands.AppendString("continue")
+    forward_bp.SetCommandLineCommands(forward_commands)
+    gxtb_h0_writeback_breakpoints.append(forward_bp)
+
+    reverse_bp = target.BreakpointCreateByAddress(reverse_writeback_address)
+    reverse_commands = lldb.SBStringList()
+    reverse_commands.AppendString("script gxtb_h0_writeback_hit('reverse')")
+    reverse_commands.AppendString("continue")
+    reverse_bp.SetCommandLineCommands(reverse_commands)
+    gxtb_h0_writeback_breakpoints.append(reverse_bp)
+
+def gxtb_h0_writeback_hit(side):
+    global gxtb_h0_writeback_counter
+    if gxtb_h0_writeback_counter >= capture_limit:
+        gxtb_disable_writeback_breakpoints()
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    gxtb_h0_writeback_counter += 1
+
+    source_base = gxtb_register_u64(frame, "x25")
+    source_index = gxtb_register_u64(frame, "x2")
+    source_address = source_base + source_index * 8
+    source_value = gxtb_read_double(source_address)
+
+    worker_context = gxtb_register_u64(frame, "x26")
+    target_base_from_worker = gxtb_read_u64(worker_context + 0x108)
+    target_offset_register = "x14" if side == "forward" else "x24"
+    target_offset = gxtb_register_u64(frame, target_offset_register)
+    target_address = (target_base_from_worker or 0) + target_offset
+    target_old_value = gxtb_read_double(target_address)
+    target_linear_index = None
+    target_row = None
+    target_col = None
+    if gxtb_h0_hamiltonian_base != 0 and target_address >= gxtb_h0_hamiltonian_base:
+        byte_offset = target_address - gxtb_h0_hamiltonian_base
+        if byte_offset % 8 == 0:
+            target_linear_index = byte_offset // 8
+            if nao > 0:
+                target_row = target_linear_index // nao
+                target_col = target_linear_index % nao
+
+    scale_factor, scale_factor_bits = gxtb_register_f64(frame, "d29")
+    addition = None
+    if scale_factor is not None and source_value is not None and math.isfinite(scale_factor):
+        addition = scale_factor * source_value
+
+    record = {{
+        "call_index": gxtb_h0_writeback_counter,
+        "side": side,
+        "pc": gxtb_register_u64(frame, "pc"),
+        "pc_hex": hex(gxtb_register_u64(frame, "pc")),
+        "source_base_address": source_base,
+        "source_base_address_hex": hex(source_base),
+        "source_index": source_index,
+        "source_address": source_address,
+        "source_address_hex": hex(source_address),
+        "source_value": source_value,
+        "scale_factor": scale_factor,
+        "scale_factor_bits_hex": scale_factor_bits,
+        "scale_factor_text": gxtb_register_text(frame, "d29"),
+        "addition": addition,
+        "worker_context_address": worker_context,
+        "worker_context_address_hex": hex(worker_context),
+        "target_base_from_worker": target_base_from_worker,
+        "target_base_from_worker_hex": hex(target_base_from_worker or 0),
+        "target_offset_register": target_offset_register,
+        "target_offset": target_offset,
+        "target_offset_hex": hex(target_offset),
+        "target_address": target_address,
+        "target_address_hex": hex(target_address),
+        "target_old_value": target_old_value,
+        "target_linear_index": target_linear_index,
+        "target_row": target_row,
+        "target_col": target_col,
+        "hamiltonian_descriptor_address": gxtb_h0_hamiltonian_descriptor,
+        "hamiltonian_descriptor_address_hex": hex(gxtb_h0_hamiltonian_descriptor),
+        "hamiltonian_base_address": gxtb_h0_hamiltonian_base,
+        "hamiltonian_base_address_hex": hex(gxtb_h0_hamiltonian_base),
+        "hamiltonian_header_words": gxtb_h0_hamiltonian_header,
+        "hamiltonian_header_words_hex": [hex(word) for word in gxtb_h0_hamiltonian_header],
+    }}
+    print("GXTB_H0_WRITEBACK " + json.dumps(record, sort_keys=True))
+    if gxtb_h0_writeback_counter >= capture_limit:
+        gxtb_disable_writeback_breakpoints()
+"""
+    commands = [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
+        f"run --gxtb --sp --molden 0.0 {_quote(xyz)}",
+        f"breakpoint set --address {hex(symbol_address)}",
+        "continue",
+        "script exec(" + repr(script) + ")",
+        "script gxtb_h0_capture_hamiltonian_descriptor()",
+        "continue",
+        "quit",
+    ]
+    return commands
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Dump raw g-xTB H0 descriptors from the ARM64 parity binary."
@@ -985,9 +1218,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "h0-object-scan",
             "h0-diat-trafo",
             "h0-multipole-cgto",
+            "h0-writeback",
         ),
         default="h0-wrapper",
-        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-multipole-cgto captures H0 multipole integral blocks before writeback.",
+        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions.",
     )
     parser.add_argument("--xtb", type=Path, default=DEFAULT_XTB)
     parser.add_argument("--xtb-share", type=Path, default=DEFAULT_XTB_SHARE)
@@ -1019,6 +1253,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--diat-trafo-limit", type=int, default=32)
     parser.add_argument("--multipole-cgto-limit", type=int, default=32)
     parser.add_argument("--cgto-words", type=int, default=16)
+    parser.add_argument("--writeback-limit", type=int, default=64)
+    parser.add_argument(
+        "--writeback-address",
+        type=lambda value: int(value, 0),
+        default=H0_ARM64_WRITEBACK_ADDRESS,
+    )
+    parser.add_argument(
+        "--reverse-writeback-address",
+        type=lambda value: int(value, 0),
+        default=H0_ARM64_REVERSE_WRITEBACK_ADDRESS,
+    )
+    parser.add_argument("--hamiltonian-stack-slot", type=int, default=3)
     parser.add_argument("--symbol-address", type=lambda value: int(value, 0))
     parser.add_argument("--lldb", default="lldb")
     parser.add_argument("--nm", default="nm")
@@ -1134,7 +1380,7 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 double_count=args.double_count,
                 capture_limit=args.diat_trafo_limit,
             )
-        else:
+        elif args.probe == "h0-multipole-cgto":
             multipole_cgto_address = _find_text_symbol(args.nm, xtb, MULTIPOLE_CGTO_SYMBOL)
             commands = build_lldb_h0_multipole_cgto_commands(
                 symbol_address=symbol_address,
@@ -1145,6 +1391,17 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 double_count=args.double_count,
                 cgto_words=args.cgto_words,
                 capture_limit=args.multipole_cgto_limit,
+            )
+        else:
+            commands = build_lldb_h0_writeback_commands(
+                symbol_address=symbol_address,
+                writeback_address=args.writeback_address,
+                reverse_writeback_address=args.reverse_writeback_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                capture_limit=args.writeback_limit,
+                hamiltonian_stack_slot=args.hamiltonian_stack_slot,
+                nao=args.nao,
             )
         commands_path.write_text("\n".join(commands) + "\n", encoding="utf-8")
 
@@ -1171,6 +1428,8 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
         descriptors = parse_lldb_diat_trafo_dump(proc.stdout)
     elif args.probe == "h0-multipole-cgto":
         descriptors = parse_lldb_multipole_cgto_dump(proc.stdout)
+    elif args.probe == "h0-writeback":
+        descriptors = parse_lldb_h0_writeback_dump(proc.stdout)
     else:
         descriptors = parse_lldb_descriptor_dump(proc.stdout)
     payload = {
@@ -1193,6 +1452,16 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             if args.probe == "h0-multipole-cgto"
             else None,
             "cgto_words": args.cgto_words if args.probe == "h0-multipole-cgto" else None,
+            "writeback_limit": args.writeback_limit if args.probe == "h0-writeback" else None,
+            "writeback_address": hex(args.writeback_address)
+            if args.probe == "h0-writeback"
+            else None,
+            "reverse_writeback_address": hex(args.reverse_writeback_address)
+            if args.probe == "h0-writeback"
+            else None,
+            "hamiltonian_stack_slot": args.hamiltonian_stack_slot
+            if args.probe == "h0-writeback"
+            else None,
             "capture": "LLDB stop at symbol entry, preserve descriptor args, thread step-out, parse tagged memory reads",
         },
         "nao": args.nao,

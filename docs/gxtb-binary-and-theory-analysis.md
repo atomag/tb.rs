@@ -572,8 +572,8 @@ remaining root cause. The mismatch is shell-pair scalar dependent:
 
 This changes the next H0 task from "find an overlap orientation bug" to
 "reconstruct the binary shell-pair scalar": exported shell levels after CN/basis
-adaptation, exact `hscale`/diatomic-scale access, polynomial factors, and any
-generic H0 writeback branch not yet represented in Rust.
+adaptation, H0-adapted q-vSZP source state, polynomial factors, and any
+same-center/offsite branch state not yet represented in Rust.
 
 The same evidence is now captured as a focused ignored parity gate:
 `cargo test -p tblite --test gxtb_reference_fixtures gxtb_water_h0_shell_pair_ratios_match_binary_fixture -- --ignored --nocapture`.
@@ -594,8 +594,8 @@ overlap and `2.1684043449710089e-19 Eh` for H0. The same helper now parses the
 Molden shell map and records binary `H/S` ratio buckets directly:
 O(s)-H(s) `-0.7256066131532`, O(p)-H(s) mean `-0.6640989462670`, and H-H
 `-0.6535630071939`. This automates the baseline matrix and binary ratio
-evidence, but it does not yet expose the missing internal shell-pair scalar
-formula or intermediate `S^sc` block.
+evidence, but it does not yet expose the missing H0 source-block construction or
+internal shell-pair scalar formula.
 
 June 11, 2026 H0 object probe update:
 the public H0 entry receives the live generic H0 object in ARM64 register `x5`
@@ -628,7 +628,7 @@ evidence for the closed generic H0 constructor, but it cannot be applied blindly
 to the ARM64 runtime object because the Fortran descriptor layout and array
 views differ by compiler/build. The remaining H0 work is therefore not another
 object-table label pass; it is to capture or reduce post-adaptation shell
-energies, branch scalars, `S^sc`, and generic writeback semantics.
+energies, branch scalars, and the H0-specific `S^sc` source-block construction.
 
 June 11, 2026 H0 `diat_trafo` probe update:
 `scripts/gxtb_h0_lldb_dump.py --probe h0-diat-trafo` now sets an address
@@ -644,8 +644,7 @@ A Rust unit test now feeds that captured block to `ceh::diat_trafo` and matches
 the binary post values. That rules out the transformation kernel itself. The
 remaining H0 mismatch is therefore upstream or downstream of the transform:
 the exact `multipole_cgto`/block-construction input to `diat_trafo`, the
-mapping of post-transform `S^sc` blocks back to AO writeback, or the direct
-generic H0 writeback branch.
+H0-adapted source-block state, or branch scalars before final writeback.
 
 June 11, 2026 H0 `multipole_cgto` probe update:
 `scripts/gxtb_h0_lldb_dump.py --probe h0-multipole-cgto` now breaks on
@@ -683,6 +682,36 @@ before `diat_trafo`, the post-transform AO writeback, or a scalar branch coupled
 to that mapping. Do not change the Rust H0 table accessors based on this evidence;
 the next reducer should slice the generic H0 worker around the integral buffer
 copy/assembly and H0 writeback.
+
+June 11, 2026 H0 writeback probe update:
+`scripts/gxtb_h0_lldb_dump.py --probe h0-writeback` now breaks on the local
+ARM64 CAS-add sites inside the H0 worker: forward writeback at `0x1001a4050`
+and reverse writeback at `0x1001a4088`. The probe captures the post-transform
+source block value, the scale factor in `d29`, the target AO address/index, and
+the old matrix value before the atomic add.
+
+The water run captures 18 additions in the first pass. The final matrix values
+are explained exactly by `old + d29 * source`:
+
+| AO target | Source | Scale `d29` | Old target | Final target |
+| --- | ---: | ---: | ---: | ---: |
+| `(4,0)` and `(0,4)` | `1.3096083758802068` | `-0.2791783548144846` | `-0.0005672976314631277` | `-0.3661816094609684` |
+| `(4,2)` and `(2,4)` | `0.6062226186961875` | `-0.2888557523752931` | `-0.00046350768533329054` | `-0.17557439831574096` |
+| `(4,3)` and `(3,4)` | `0.9119497961231474` | `-0.2888557523752931` | `-0.00023644619157564225` | `-0.26365839067922253` |
+| `(5,4)` and `(4,5)` | `0.6938730506311249` | `-0.1828494157223911` | `-0.00033134601818022864` | `-0.1272056279115945` |
+
+This resolves one major ambiguity: the binary final H0 writeback is a direct
+symmetric scaled-add loop, not an AO orientation mistake. The source block is
+the unresolved piece. For H-H, the source value equals the binary H0
+pre-transform value `0.22394101782707865` multiplied by `ksig(H,H) =
+3.098463414`, while the ordinary exported Molden/SCF overlap is
+`0.1946340697246`. That mismatch is too large to hide in the final scalar or
+writeback loop. It points back to the paper-required H0-adapted q-vSZP
+basis/integral path: SI Sec. 1.2 says g-xTB modifies q-vSZP for H0 through
+exponent scaling, selected effective-charge parameter scaling, and removal of
+first/second-row polarization functions. Production Rust currently has normal
+q-vSZP lowering and a Molden-export-fixture H0 test, but not a dedicated
+H0-adapted q-vSZP source-block path.
 
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:
@@ -846,7 +875,7 @@ compatible.
 
    `CoreHamiltonian::new_gxtb` now installs the recovered H0 defaults. The
    remaining H0 work is matrix parity against exported g-xTB binary fixtures and
-   validating the shell-pair scalar used by the closed generic H0 writeback.
+   validating the H0-adapted q-vSZP source block and shell-pair scalar state.
    q-vSZP exponent scaling, `get_rad`, `get_shpoly2`, `get_shpoly4`, the base
    zero `get_shpoly` accessor, and separate square-root/linear/quadratic
    polynomial fields are now explicit. The ignored water diagnostic shows that
@@ -939,11 +968,12 @@ compatible.
   failure is `3.6484826441417206e-2 Eh` at AO `(3, 4)`. The shell-scalar
   diagnostic shows O(s)-H(s) is nearly matched, O(p)-H(s) is too strong, and
   H-H is too weak. The remaining target is no longer ordinary overlap, scalar
-  radius lookup, polynomial slot storage, or the `diat_trafo` kernel. The first
-  `multipole_cgto` probe also shows that raw integral output is assembled into
-  the pre-transform block with additional mapping/reuse. The exact remaining
-  target is binary shell-pair scalar state, block assembly, and generic H0
-  writeback semantics.
+  radius lookup, polynomial slot storage, the `diat_trafo` kernel, or the final
+  symmetric writeback loop. The `multipole_cgto` and writeback probes show that
+  raw integral output is assembled into an H0-specific source block before the
+  final multiply/add. The exact remaining target is the H0-adapted q-vSZP
+  source block, then any residual binary shell-pair scalar state and
+  same-center/offsite branch semantics.
 
 - Can `export_gxtb_param` be called safely from a harness to dump parameters?
 - Does the reference binary expose enough component values through verbosity or
@@ -958,25 +988,27 @@ compatible.
 
 ## Immediate Next Steps
 
-1. Extend the H0 fixture extraction to dump the binary shell-pair scalar state:
-   shell energies after CN/basis adaptation, polynomial factors, branch
-   selectors/scalars, deeper `multipole_cgto` block construction/reindexing, and
-   post-`diat_trafo` `S^sc` AO writeback mapping. Runtime probes already match
-   Rust for
-   `get_hscale`, `get_diat_scale`, CN shift, `shpoly2`, `shpoly4`, radii, and
-   the `diat_trafo` kernel itself on the water fixture; the first
-   `multipole_cgto` probe confirms raw integral capture works but does not yet
-   explain the pre-transform block.
-2. Normalize the remaining generic H0 `get_hamiltonian` Rizin workers into
-   compact Rust-like slice reports focused on scalar writeback and branch rules.
-3. Use the focused ignored H0 shell-pair ratio gate as the reducer acceptance
-   check for O(p)-H(s) and H-H, then port the exact scalar/writeback fix before
+1. Implement the H0-adapted q-vSZP lowering/source-block path required by SI
+   Secs. 1.2 and 1.7. Use the extracted `ps_h0_qvszp_exp_scal`,
+   `pa_h0_qvszp_k0_scal`, `pa_h0_qvszp_k2_scal`, and
+   `pa_h0_qvszp_k3_scal` tables; keep normal q-vSZP and H0 q-vSZP as separate
+   basis states. Validate against the binary `diat_trafo` and `h0-writeback`
+   source values, not only against ordinary Molden/SCF overlap.
+2. Extend the H0 fixture extraction only where it still informs the source block
+   and branch rules: shell energies after CN/basis adaptation, polynomial
+   factors, branch selectors/scalars, deeper `multipole_cgto` block
+   construction/reindexing, and same-center paths. Runtime probes already match
+   Rust for `get_hscale`, `get_diat_scale`, CN shift, `shpoly2`, `shpoly4`,
+   radii, `diat_trafo`, and final symmetric writeback.
+3. Normalize the remaining generic H0 `get_hamiltonian` Rizin workers into
+   compact Rust-like slice reports focused on source-block assembly and branch
+   rules.
+4. Use the focused ignored H0 shell-pair ratio gate as the reducer acceptance
+   check for O(p)-H(s) and H-H, then port the exact source/scalar fix before
    enabling the full water H0 matrix gate at the existing `3.0e-12` tolerance.
-4. Extend `scripts/gxtb_h0_lldb_dump.py` to more molecules and deeper
+5. Extend `scripts/gxtb_h0_lldb_dump.py` to more molecules and deeper
    breakpoints so shell-pair rules are not inferred from one public wrapper
    matrix.
-5. Add the H0-adapted q-vSZP basis path required by the g-xTB paper and validate
-   it against binary Molden exports.
 6. Wire `HEHT + HACP` as the first g-xTB one-electron matrix after H0 parity,
    then move to first- and second-order shell TB.
 7. Add dense Fock contribution plumbing before implementing range-separated
