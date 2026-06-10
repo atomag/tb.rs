@@ -81,6 +81,11 @@ class GxtbPrescfPipelineTests(unittest.TestCase):
             "src_multicharge_model_type.F90.so",
         )
 
+    def test_required_members_include_generic_h0_object(self) -> None:
+        module = load_module()
+
+        self.assertIn("src_tblite_xtb_h0.f90.o", module.required_members())
+
     def test_select_targets_filters_group_and_name(self) -> None:
         module = load_module()
         targets = [
@@ -117,6 +122,13 @@ class GxtbPrescfPipelineTests(unittest.TestCase):
 
         self.assertEqual(lower, "eeqbc_get_xvec_a")
         self.assertEqual(upper, "eeqbc_get_xvec_cap_a")
+
+    def test_safe_label_strips_generic_h0_prefix(self) -> None:
+        module = load_module()
+
+        label = module.safe_label("h0-generic", "tblite_xtb_h0_mp_get_hamiltonian_.V")
+
+        self.assertEqual(label, "h0_generic_get_hamiltonian_cap_v")
 
     def test_slice_report_name_uses_target_directory_label(self) -> None:
         module = load_module()

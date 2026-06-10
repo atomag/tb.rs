@@ -77,6 +77,12 @@ PRE_SCF_SYMBOLS: dict[str, dict[str, list[str]]] = {
             "tblite_xtb_gxtb_mp_get_diat_scale_",
         ],
     },
+    "src_tblite_xtb_h0.f90.o": {
+        "h0-generic": [
+            "tblite_xtb_h0_mp_new_hamiltonian_",
+            "tblite_xtb_h0_mp_get_hamiltonian_",
+        ],
+    },
 }
 
 
@@ -406,6 +412,7 @@ def safe_label(group: str, name: str) -> str:
         "multicharge_model_type_mp_",
         "tblite_basis_qvszp_mp_",
         "tblite_xtb_gxtb_mp_",
+        "tblite_xtb_h0_mp_",
         "mctc_ncoord_mp_",
     ):
         if label.startswith(prefix):

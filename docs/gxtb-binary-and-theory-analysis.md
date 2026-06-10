@@ -479,6 +479,35 @@ angstrom/bohr conversion constants, while current Rust still uses the generic
 closed generic H0 constructor and `get_hamiltonian` body before changing the
 production polynomial/radius formula.
 
+The generic H0 object is now part of the host pre-SCF manifest as
+`h0-generic`. The linked x64 image exposes
+`tblite_xtb_h0_mp_new_hamiltonian_` at `0x4021d0:Code_x86_64` and
+`tblite_xtb_h0_mp_get_hamiltonian_` at `0x415050:Code_x86_64`. Rizin emits
+public and compiler-variant C for both symbols, and the useful
+`get_hamiltonian_.a` worker bodies are saved as
+`h0_generic_get_hamiltonian_a_omp0.rz-ghidra.c` and
+`h0_generic_get_hamiltonian_a_omp1.rz-ghidra.c`.
+
+The first reduced generic H0 evidence is:
+
+- `omp0` calls `tblite_integral_overlap_mp_overlap_cgto`, then
+  `tblite_integral_diat_trafo_mp_diat_trafo` with the H0 `ksig`, `kpi`, and
+  `kdel` arrays. This confirms the Rust move to a CEH-style `S^sc` block is in
+  the correct family.
+- Before the overlap/H0 writeback, the worker computes `r2`, `R`, the sum of
+  two H0 radii, then carries `sqrt(R/(rad_i + rad_j))`,
+  `R/(rad_i + rad_j)`, and `R * R/(rad_i + rad_j)`.
+- The H0 writeback combines those distance factors with multiple table blocks
+  at H0-object shell-polynomial offsets. Therefore the current Rust
+  `shell_polynomial_argument` helper, which provides only one value, is not a
+  faithful model of the closed generic implementation.
+- Rizin `get_shpoly4` slices show no separate `shpoly4` table in the g-xTB
+  object: the accessor derives non-zero values from `pa_h0_shpoly2` and
+  `pg_h0_shpoly2` with a compiled `0.0804696812` scale. This must be mapped
+  against the generic H0 object before changing production Rust, because the
+  paper-level SI Eq. 67 still describes the g-xTB shell polynomial as
+  first-order in the covalent-radius-scaled distance.
+
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:
 
@@ -582,8 +611,9 @@ The xtb-level wiring now adds:
 
 This is the correct insertion point for the continuing EEQBC/CN/q-vSZP/H0/ACP
 work. It is not a complete `gxtb` calculator yet: EEQBC finite/PBC charges,
-q-vSZP lowering, repulsion, ACP defaults, and scalar H0 table accessors exist,
-but the full H0 `hscale` constructor, calculator wiring, D4S-rev, Coulomb/TB
+q-vSZP lowering, repulsion, ACP defaults, scalar H0 table accessors, the
+`new_gxtb_h0spec`/`get_hscale` angular matrix, and an initial diatomic-frame
+H0 path exist. Full H0 matrix parity, calculator wiring, D4S-rev, Coulomb/TB
 terms, dense Fock exchange, and gradients are still open.
 
 Validation run:
@@ -719,19 +749,14 @@ compatible.
 ## Open Questions
 
 - **Current H0 mismatch, 2026-06-11.** The water H0 binary fixture now gives a
-  concrete failure target for the Rust H0 implementation. Running
-  `cargo test -p tblite --test gxtb_reference_fixtures gxtb_water_full_h0_matrix_matches_binary_export_fixture -- --ignored --nocapture`
-  fails with max difference `2.2493015447467063e-1 Eh` at AO `(0, 4)`:
-  current Rust `-1.4125145498629788e-1`, binary
-  `-3.6618160946096850e-1`. The companion active test verifies that the Molden
-  q-vSZP export rebuilds the ordinary AO overlap and diagonal shell
-  self-energies, so the failing piece is the off-diagonal H0 operator. This
-  agrees with the paper: SI Sec. 1.7 Eq. 64 uses the diatomic-frame scaled
-  overlap from SI Sec. 1.3 Eq. 32, while the current Rust assembly still uses
-  ordinary AO overlap. The next decompile/implementation target is therefore
-  not another scalar H0 accessor; it is the CEH/g-xTB diatomic-frame overlap
-  transformation with the extracted `ksig`/`kpi`/`kdel` tables, plus automated
-  binary fixture extraction for more molecules.
+  concrete failure target for the Rust H0 implementation. The original ordinary
+  overlap gate failed with max difference `2.2493015447467063e-1 Eh` at AO
+  `(0, 4)`. After adding the CEH-style diatomic-frame scaled overlap with
+  extracted `ksig`/`kpi`/`kdel`, the same ignored gate still fails with max
+  difference `3.1503904833617813e-2 Eh` at AO `(3, 4)`. The remaining target is
+  no longer ordinary overlap. The closed generic H0 decompile points to radius
+  selection and multi-factor shell-polynomial assembly as the next root-cause
+  area.
 
 - Can `export_gxtb_param` be called safely from a harness to dump parameters?
 - Does the reference binary expose enough component values through verbosity or
@@ -746,16 +771,17 @@ compatible.
 
 ## Immediate Next Steps
 
-1. Continue repulsion first: use the decompiled constructor/update output to map
-   `GxtbRepulsionParameters` and a matrix/cache object around the implemented
-   scalar kernel, then decompile `get_repulsion_derivs` for gradient terms.
-2. Build a callable harness around `export_gxtb_param` or prove its ABI is not
-   reachable.
-3. Generate a small fixture set with the binary: H, H+, He, water, methane,
-   fluoride, sodium chloride, one transition-metal complex, and one actinide
-   molecule.
-4. Add a parameter inventory document/table mirroring the binary accessor names.
-5. Start implementation with q-vSZP basis and EEQBC2025, because almost every
-   other term depends on those descriptors.
-6. Add dense Fock contribution plumbing before implementing exchange, so the
-   exchange module has a correct SCF insertion point.
+1. Normalize the generic H0 `get_hamiltonian` Rizin workers into compact
+   Rust-like slice reports. Extract exact names for the radius array,
+   `shpoly2`/`shpoly4` slots, hscale slots, and same-center handling.
+2. Add failing Rust tests for the recovered `get_rad`, `get_shpoly4`, and
+   shell-polynomial combination before touching production H0 code.
+3. Port the exact H0 radius and polynomial assembly, then enable the water full
+   H0 matrix gate when it reaches the existing `3.0e-12` tolerance.
+4. Automate H0 fixture extraction for more molecules so ordering/orientation
+   bugs are not inferred from one water matrix.
+5. Wire `HEHT + HACP` as the first g-xTB one-electron matrix after H0 parity,
+   then move to first- and second-order shell TB.
+6. Add dense Fock contribution plumbing before implementing range-separated
+   Mulliken Fock exchange, so the exchange module has a correct SCF insertion
+   point.

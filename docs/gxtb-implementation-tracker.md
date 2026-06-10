@@ -212,10 +212,18 @@ Principles:
   Sec. 1.3 `S^sc` usage and the g-xTB linear shell-polynomial argument from SI
   Eq. 67. This reduces the ignored water H0 fixture from the ordinary-overlap
   max diff `2.2493015447467063e-1 Eh` to `3.1503904833617813e-2 Eh`.
-- [ ] Complete g-xTB H0 matrix parity by decompiling the closed x64 generic H0
-  object (`src_tblite_xtb_h0.f90.o`) around `new_hamiltonian` and
-  `get_hamiltonian`, then port the exact radius / shell-polynomial /
-  same-center rules before enabling
+- [x] Add the closed x64 generic H0 object (`src_tblite_xtb_h0.f90.o`) to the
+  host-side pre-SCF decompile manifest and tests. The Rizin route now emits
+  `h0-generic` slices for `new_hamiltonian`, `get_hamiltonian`, and compiler
+  variants without colliding labels.
+- [x] Start reducing the generic H0 `get_hamiltonian` body. The useful outlined
+  worker calls `overlap_cgto`, applies `diat_trafo`, and carries three
+  distance/radius factors through H0 assembly: `sqrt(R/(rad_i + rad_j))`,
+  `R/(rad_i + rad_j)`, and `R * R/(rad_i + rad_j)`. This makes the current
+  single-argument Rust shell-polynomial helper an incomplete binary model.
+- [ ] Complete g-xTB H0 matrix parity by reducing the closed generic H0 slices
+  into exact radius / shell-polynomial / same-center rules, then port them
+  before enabling
   `gxtb_water_full_h0_matrix_matches_binary_export_fixture`.
 - [ ] Automate the LLDB/rizin H0 fixture extraction so future molecules can dump
   `overlap`, `overlap_diat`/H0, shell self-energies, and descriptors without
@@ -245,14 +253,23 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   Sec. 1.7 Eq. 64 defines the extended-Hueckel matrix with the diatomic-frame
   scaled overlap `S^sc` from SI Sec. 1.3 Eq. 32, and SI Eq. 67 makes the shell
   polynomial first-order in `R_AB / R_AB^cov`. The current local Rust patch now
-  uses `S^sc` and a linear g-xTB polynomial argument, so the remaining H0
-  mismatch is no longer explainable as ordinary overlap. Rizin extraction has
-  exposed `get_rad` and `get_shpoly4`, and the closed x64
-  `src_tblite_xtb_h0.f90.o` object references `tblite_xtb_spec_mp_get_shpoly4_`.
-  Therefore the next correction must come from decompiling `new_hamiltonian` /
-  `get_hamiltonian` instead of guessing whether the missing term is radius
-  scaling, a fourth-order shell polynomial, same-center mixed-angular handling,
-  or an H0-adapted q-vSZP detail.
+  uses `S^sc`, but it still models g-xTB H0 with one shell-polynomial argument.
+  The closed x64 generic H0 worker computes and reuses
+  `sqrt(R/(rad_i + rad_j))`, `R/(rad_i + rad_j)`, and
+  `R * R/(rad_i + rad_j)` before H0 writeback. It also multiplies table blocks
+  at the H0-object shell-polynomial offsets after `diat_trafo`. That does not
+  mean all generic terms are active for g-xTB, but it proves the production Rust
+  formula is not yet binary complete.
+- **H0 radius and fourth-polynomial access are likely misaligned.** Current
+  `CoreHamiltonian::new_gxtb` still sets `rad` through the generic
+  `shell_cutoff_radius(z)` path, while the g-xTB accessor `get_rad` is a
+  separate binary-derived covalent-radius path. Rizin also shows
+  `get_shpoly4` does not introduce an independent table; it derives a non-zero
+  array from the same `pa_h0_shpoly2` / `pg_h0_shpoly2` data with a compiled
+  `0.0804696812` scale. The paper names Eq. 67 as first-order, so the right
+  Rust alignment is not to guess a fourth-order correction, but to map exactly
+  how the generic H0 object combines `shpoly2`, `shpoly4`, and radius for the
+  g-xTB spec.
 - **CN routing is now aligned at the boundary, but not yet produced
   internally.** SI Sec. 1.2 Eqs. 26-28 are implemented for the q-vSZP effective
   charge and contraction update, and `ref/qvSZP` parity exists for the
@@ -295,13 +312,13 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
 ### Progress Toward g-xTB
 
 - **Implemented and tested:** local paper/SI cache; rizin/rev.ng/c2rust
-  extraction pipeline; real H-Lr parameter tables for EEQBC, q-vSZP/H0, ACP,
-  and repulsion; EEQBC2025 finite and PBC charge solve; q-vSZP parsing,
-  effective charge, normalization, and `BasisSet` lowering; non-gradient
-  g-xTB repulsion energy/potential; H0 scalar table accessors and q-vSZP shell
-  metadata; initial g-xTB H0 diatomic-frame scaled-overlap assembly; ACP
-  operator; binary water fixture cache; active molecule-level H0 overlap /
-  diagonal test.
+  extraction pipeline; generic H0 object discovery in that pipeline; real H-Lr
+  parameter tables for EEQBC, q-vSZP/H0, ACP, and repulsion; EEQBC2025 finite
+  and PBC charge solve; q-vSZP parsing, effective charge, normalization, and
+  `BasisSet` lowering; non-gradient g-xTB repulsion energy/potential; H0 scalar
+  table accessors and q-vSZP shell metadata; initial g-xTB H0 diatomic-frame
+  scaled-overlap assembly; ACP operator; binary water fixture cache; active
+  molecule-level H0 overlap / diagonal test.
 - **Partially implemented:** `GxtbModel` is a pre-SCF component shell with
   EEQBC and repulsion caches plus a typed `GxtbPreScfState` boundary for the
   distinct paper-defined CN channels. It is not yet a
@@ -319,10 +336,10 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    H0/internal TB/repulsion/MFX, and D4S-rev. The next expansion is to attach
    H0/ACP matrix caches to this boundary after H0 parity is fixed.
 2. **Finish H0 matrix parity before broadening.** Keep the CEH-style
-   diatomic-frame scaled-overlap port, then decompile the closed x64 generic H0
-   object (`new_hamiltonian`, `get_hamiltonian`, and spec calls for
-   `get_rad`/`get_shpoly4`) to recover the exact radius, shell-polynomial,
-   same-center, and block-assembly rules. The acceptance test is enabling
+   diatomic-frame scaled-overlap port, then reduce the closed x64 generic H0
+   slices into readable semantic operations. The next tests should pin
+   `get_rad`, `get_shpoly4`, and the multi-factor shell-polynomial combination
+   before production changes. The acceptance test is enabling
    `gxtb_water_full_h0_matrix_matches_binary_export_fixture` at the existing
    `3.0e-12` tolerance.
 3. **Automate H0 fixture extraction.** Replace the manual LLDB stop/step/dump
@@ -335,8 +352,8 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    Sec. 1.2. Validate against binary Molden exports and `ref/qvSZP` where the
    open-source formula applies.
 5. **Wire `HEHT + HACP` as the first one-electron matrix.** Add ACP to the H0
-   assembly in the model/cache layer and test the combined matrix against a
-   binary fixture before adding SCC terms.
+   assembly in the model/cache layer after H0 parity is fixed, and test the
+   combined matrix against a binary fixture before adding SCC terms.
 6. **Implement first- and second-order shell TB next.** These supply the first
    self-consistent Fock/potential terms from SI Secs. 1.9-1.10 and define the
    shell charge/population infrastructure needed by later terms.
