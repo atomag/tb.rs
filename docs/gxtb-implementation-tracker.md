@@ -35,18 +35,22 @@ The dedicated mismatch/progress/sequence audit is
   Therefore target orientation and the final multiply/add are no longer the
   leading suspects; the unresolved part is the H0-specific source block and the
   state used to form it.
-- **The H0 `overlap_cgto` payload now shows a prepared-CGTO coefficient
-  mismatch.** The LLDB decoder follows the Fortran descriptors to the actual
+- **The H0 `overlap_cgto` prepared-CGTO payload is now coefficient-aligned.**
+  The LLDB decoder follows the Fortran descriptors to the actual
   `cgto_type` payloads used by the immediate H0 path returning to
   `0x1001a4238`. For water, the decoded H s, O s, and O p exponents match
   `basisq_gxtb` times the extracted `H0_QVSZP_EXP_SCALE` values exactly:
   H s `1.0620846674`, O s `1.0279753385`, and O p `1.2723840699`.
-  The coefficients do not match the current Rust
-  `base + qeff*qcoeff` plus shell-normalization path. Broad qeff scans give
-  best maximum coefficient errors of about `2.05e-1` for H s, `3.41e-1` for
-  O s, and `3.77` for O p. This makes coefficient preparation the next H0
-  recovery target; exponent scaling, shell prefix removal, `hscale`, radius,
-  polynomial slots, `diat_trafo`, and writeback are lower-probability suspects.
+  The decoded coefficients match
+  `base_coefficient * primitive_gaussian_normalization(l, alpha_scaled)` with
+  no generic q-vSZP shell self-normalization and no observed `qeff*qcoeff` term.
+  Rust now implements that H0-specific payload convention and gates it with
+  `h0_qvszp_coefficients_match_decoded_binary_primitive_normalization`.
+  However, the ignored source-block reducer still fails, now with qeff pinned at
+  the scan boundary because the H0 payload is qeff-independent in this path.
+  That moves the next recovery target downstream to the closed H0 source-block
+  construction/integral convention around `overlap_cgto` output and
+  `diat_trafo` input.
 - **The H0 diatomic transform itself is no longer suspect.** The ARM64
   `--probe h0-diat-trafo` dump captures the binary `diat_trafo` input/output
   block for water, and `ceh::diat_trafo` now matches the first O-H block
@@ -81,16 +85,16 @@ The dedicated mismatch/progress/sequence audit is
   linear `shpoly2`, and non-zero quadratic-distance `shpoly4`. Rust now follows
   the binary object contract and documents this as a closed implementation
   extension to the printed equation.
-- **H0-adapted q-vSZP lowering now exists, but prepared-CGTO coefficient parity
-  is still open.** q-vSZP lowering implements SI Sec. 1.2 Eqs. 26-28 and the decompiled
+- **H0-adapted q-vSZP lowering now has decoded CGTO payload parity, but
+  source-block parity is still open.** q-vSZP lowering implements SI Sec. 1.2 Eqs. 26-28 and the decompiled
   `get_coeffs` formula. The H0 path now applies the extracted
   `pa_h0_qvszp_k0/k2/k3_scal` and `ps_h0_qvszp_exp_scal` tables, keeps `k1`
   unchanged as specified by the SI, removes polarization shells through the
   binary `NSHELL` prefix, and lowers a separate H0 q-vSZP `BasisSet`. Runtime
-  CGTO decoding now validates the exponent part of this path for water H0 but
-  shows that binary coefficient preparation is different from our current
-  normalization/update model. The writeback probe still shows why this path
-  needs binary source-block parity: for H-H, the binary H0 source is
+  CGTO decoding validates both exponent scaling and primitive-normalized base
+  coefficients for the water H0 H s, O s, and O p source CGTOs. The writeback
+  probe still shows why this path needs binary source-block parity: for H-H,
+  the binary H0 source is
   `0.22394101782707865 * ksig(H,H) = 0.6938730506311249`, while the exported
   ordinary overlap is only `0.1946340697246`.
 - **The generic H0 gradient path is not g-xTB-aligned yet.** The non-gradient
@@ -124,7 +128,8 @@ The dedicated mismatch/progress/sequence audit is
   H0 q-vSZP variant now has a production lowering path: exponent scaling, H0
   effective-charge scaling, and light-element polarization-shell removal are
   table-driven. The exponent/shell-prefix part is binary-validated for the
-  water H0 path; the remaining audit is coefficient preparation and numeric
+  water H0 path, and the prepared coefficients now match the decoded
+  primitive-normalized H0 CGTO payload. The remaining audit is numeric
   source-block parity against the binary `diat_trafo`/writeback fixtures.
 - **SI Sec. 1.4 CN channels:** the Rust state separates the different CN roles,
   which is the correct shape. The actual CN producers are still missing for
@@ -161,8 +166,9 @@ The dedicated mismatch/progress/sequence audit is
 - q-vSZP parsing, g-xTB effective-charge descriptors, coefficient adaptation,
   normalization, normal `BasisSet` lowering, H0-adapted q-vSZP parameter/exponent
   scaling, polarization-shell removal, and separate H0 `BasisSet` lowering. The
-  H0 exponent/shell-prefix path is checked against decoded binary CGTO payloads;
-  H0 coefficient preparation remains open.
+  H0 exponent/shell-prefix path and primitive-normalized prepared coefficients
+  are checked against decoded binary CGTO payloads; H0 source-block assembly
+  remains open.
 - Non-gradient g-xTB repulsion cache, energy, and EEQBC-charge potential from
   decompiled binary semantics.
 - g-xTB H0 defaults for shell self-energies, CN shifts, reference occupations,
@@ -177,7 +183,8 @@ The dedicated mismatch/progress/sequence audit is
   integral path, the decoded H0-path CGTO payloads, and the exact
   post-transform source values, scale factors, and symmetric AO targets at
   writeback. These probes define the parity target for the H0-adapted q-vSZP
-  source block and show that the immediate blocker is coefficient preparation.
+  source block and show that the immediate blocker is source-block assembly or
+  integral convention after prepared-CGTO payload parity.
 - ACP table parsing/defaults and local one-electron operator.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
@@ -209,11 +216,11 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 
 ### Recommended Sequence
 
-1. Recover H0 q-vSZP coefficient preparation from `ref/qvSZP`/`ref/ptb` and
-   targeted x64 rizin/decompile output. The binary H0 `overlap_cgto` payload
-   already validates exponent scaling and shell-prefix selection, so the next
-   fix should target the coefficient path only, then recheck the H-H/O-H source
-   blocks captured by `h0-overlap-cgto`, `diat_trafo`, and `h0-writeback`.
+1. Recover H0 source-block construction from targeted x64 rizin/decompile output
+   and ARM64 probes. The binary H0 `overlap_cgto` payload now validates exponent
+   scaling, shell-prefix selection, and prepared CGTO coefficients, so the next
+   fix should target the source block/integral convention around
+   `overlap_cgto`, `diat_trafo`, and `h0-writeback`.
 2. Finish any remaining H0 scalar parity after the source block is correct:
    post-adaptation shell energies, polynomial factors, same-center/offsite
    branch rules, and generic writeback. Do not spend more time on
@@ -588,13 +595,16 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 - [x] Add an ignored H0-adapted q-vSZP source-block reducer,
   `xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary`.
   The reducer scans atomwise H0 effective charges for the water fixture against
-  the captured binary post-transform source values. The best two-parameter fit
-  is still far from parity: `qeff_O = 0.95`, `qeff_H = 0.87`, max source-block
-  error `1.1684174925386817`, O-H first values
-  `[2.3179756030282626, 0.0, 1.3829332611771938, 2.080367288661829]`, and
-  H-H `1.8286596987969181` versus the binary H-H source
+  the captured binary post-transform source values. After the H0 CGTO
+  coefficients were aligned to the decoded primitive-normalized payload, the
+  best two-parameter fit is still far from parity and is qeff-insensitive:
+  `qeff_O = -3.0`, `qeff_H = -3.0`, max source-block error
+  `2.4526514588993256`, O-H first values
+  `[2.0995168835899927, 0.0, 1.610010011355283, 2.421962256653276]`, and
+  H-H `3.1465245095304506` versus the binary H-H source
   `0.6938730506311249`. This rules out a small effective-charge tuning problem
-  and points to the closed H0 source-block assembly/reindexing path itself.
+  and points to the closed H0 source-block assembly/reindexing or integral
+  convention itself.
 - [ ] Complete g-xTB H0 matrix parity by reducing the closed generic H0 slices
   into exact shell-pair source-block/scalar state and same-center
   rules, then port them before enabling
@@ -683,16 +693,18 @@ fixture gates against the checked binary export.
   H0-adapted q-vSZP/source-block path.
 - The new ignored source-block reducer tests whether the production
   H0-adapted q-vSZP lowering can reproduce those captured source blocks by
-  scanning water O/H effective charges. It cannot: the best fit in
+  scanning water O/H effective charges. After aligning the prepared CGTO
+  coefficients to the decoded primitive-normalized payload, it still cannot:
+  the best fit in
   `cargo test -p tblite xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary -- --ignored --nocapture`
-  has `qeff_O = 0.95`, `qeff_H = 0.87`, and max source-block error
-  `1.1684174925386817`. The best Rust O-H source block is roughly
-  `[2.318, 0, 1.383, +/-2.080]`, whereas the binary target is
-  `[1.3096, 0, 0.6062, +/-0.9119]`; H-H is `1.8287` in Rust versus
+  has `qeff_O = -3.0`, `qeff_H = -3.0`, and max source-block error
+  `2.4526514588993256`. The best Rust O-H source block is roughly
+  `[2.100, 0, 1.610, +/-2.422]`, whereas the binary target is
+  `[1.3096, 0, 0.6062, +/-0.9119]`; H-H is `3.1465` in Rust versus
   `0.6939` in the binary. This makes the active H0 mismatch larger than
-  effective-charge parameter selection and moves the next task to the
-  decompiled block construction/reindexing/reuse around `overlap_cgto` and
-  `diat_trafo`.
+  effective-charge parameter selection or CGTO storage and moves the next task
+  to the decompiled block construction/reindexing/reuse around `overlap_cgto`
+  and `diat_trafo`.
 - The focused ignored parity gate
   `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` now freezes those
   shell-pair targets. Its current expected failure is:

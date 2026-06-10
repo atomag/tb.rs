@@ -11,9 +11,9 @@ use tblite::xtb::gxtb_xtb_param_data;
 use tblite::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charge_parameters, parse_qvszp_basis_table, qvszp_effective_charge,
     qvszp_effective_charges, qvszp_gxtb_contraction_coefficient,
-    qvszp_gxtb_contraction_coefficients, qvszp_shell_normalization_factor,
-    qvszp_standalone_scaling_factor, QvszpEffectiveChargeParameters,
-    QvszpStandaloneScalingParameters,
+    qvszp_gxtb_contraction_coefficients, qvszp_primitive_gaussian_normalization,
+    qvszp_shell_normalization_factor, qvszp_standalone_scaling_factor,
+    QvszpEffectiveChargeParameters, QvszpStandaloneScalingParameters,
 };
 
 #[test]
@@ -143,9 +143,14 @@ fn h0_qvszp_shells_scale_exponents_and_remove_polarization_functions() {
     assert_close(
         hydrogen[0].primitives[0].coefficient,
         full_hydrogen.shells[0].primitives[0].coefficient
-            + qeff * full_hydrogen.shells[0].primitives[0].charge_coefficient,
+            * qvszp_primitive_gaussian_normalization(
+                full_hydrogen.shells[0].angular,
+                full_hydrogen.shells[0].primitives[0].exponent
+                    * gxtb_xtb_param_data::H0_QVSZP_EXP_SCALE[0][0],
+            )
+            .unwrap(),
         1.0e-14,
-        "H0 H s unnormalized coefficient",
+        "H0 H s primitive-normalized coefficient",
     );
 
     let oxygen = table
@@ -169,6 +174,80 @@ fn h0_qvszp_shells_scale_exponents_and_remove_polarization_functions() {
         1.0e-12,
         "H0 O p exponent scale",
     );
+}
+
+#[test]
+fn h0_qvszp_coefficients_match_decoded_binary_primitive_normalization() {
+    let table = parse_qvszp_basis_table(
+        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
+            .expect("basisq_gxtb should be readable"),
+    )
+    .expect("parse g-xTB q-vSZP table");
+
+    let h0_h_neutral = table
+        .gxtb_h0_element_shells(1, 0.0)
+        .expect("H H0-adapted q-vSZP shells");
+    let h0_h_shifted = table
+        .gxtb_h0_element_shells(1, 0.73)
+        .expect("H H0-adapted q-vSZP shells with nonzero qeff");
+    let h0_o = table
+        .gxtb_h0_element_shells(8, -0.41)
+        .expect("O H0-adapted q-vSZP shells");
+
+    let h = table.element(1).expect("H q-vSZP basis");
+    let o = table.element(8).expect("O q-vSZP basis");
+    let cases = [
+        (
+            h,
+            &h0_h_neutral,
+            0,
+            0,
+            0.051598642424087099,
+            "decoded H s first",
+        ),
+        (
+            h,
+            &h0_h_neutral,
+            0,
+            7,
+            0.038731931331252370,
+            "decoded H s last",
+        ),
+        (o, &h0_o, 0, 0, -1.1355455453403607, "decoded O s first"),
+        (o, &h0_o, 1, 0, 3.1744607239317491, "decoded O p first"),
+        (o, &h0_o, 1, 5, 0.038027124502690336, "decoded O p last"),
+    ];
+
+    for (element, adapted, shell_idx, primitive_idx, decoded, label) in cases {
+        let shell = &element.shells[shell_idx];
+        let primitive = &shell.primitives[primitive_idx];
+        let exponent = primitive.exponent
+            * gxtb_xtb_param_data::H0_QVSZP_EXP_SCALE[element.atomic_number - 1][shell_idx];
+        let expected = primitive.coefficient
+            * qvszp_primitive_gaussian_normalization(shell.angular, exponent).unwrap();
+        assert_close(
+            adapted[shell_idx].primitives[primitive_idx].exponent,
+            exponent,
+            1.0e-12,
+            label,
+        );
+        assert_close(expected, decoded, 1.0e-12, label);
+        assert_close(
+            adapted[shell_idx].primitives[primitive_idx].coefficient,
+            decoded,
+            1.0e-12,
+            label,
+        );
+    }
+
+    for iprim in 0..h0_h_neutral[0].primitives.len() {
+        assert_close(
+            h0_h_shifted[0].primitives[iprim].coefficient,
+            h0_h_neutral[0].primitives[iprim].coefficient,
+            1.0e-14,
+            "decoded H0 H coefficients are qeff independent in the observed source CGTO payload",
+        );
+    }
 }
 
 #[test]

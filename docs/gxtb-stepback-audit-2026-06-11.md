@@ -52,14 +52,22 @@ match `ref/qvSZP/q-vSZP_basis/basisq_gxtb` multiplied by the extracted
 - O s: ratio `1.0279753385` for all six primitives.
 - O p: ratio `1.2723840699` for all six primitives.
 
-The contraction coefficients do not match the current Rust
-`base + qeff*qcoeff` plus shell-normalization model. A broad qeff scan gives
-best maximum coefficient errors of about `2.05e-1` for H s, `3.41e-1` for O s,
-and `3.77` for O p. Therefore the proven H0 source-block mismatch is now
-specifically a prepared-CGTO coefficient mismatch, not an exponent-scaling,
-shell-removal, `hscale`, radius, polynomial, `diat_trafo`, or writeback issue.
-The next evidence needed is the binary/open-source q-vSZP/basis construction
-step that prepares H0 CGTO coefficients before `overlap_cgto`.
+The contraction coefficients also revealed a paper/binary distinction. The
+standalone q-vSZP rule and the decompiled generic `get_coeffs` path use a
+charge-adapted contraction coefficient, but the decoded H0 source CGTO payload
+matches `base_coefficient * primitive_gaussian_normalization(l, alpha_scaled)`.
+It does not include the generic q-vSZP shell self-normalization, and the
+observed water H0 source CGTOs do not include a `qeff*qcoeff` term. Rust now
+implements this H0-specific prepared-CGTO convention and tests it against the
+decoded H s, O s, and O p coefficients.
+
+That does not close H0 source-block parity. The ignored source-block reducer
+still cannot reproduce the binary O-H/H-H source values after the coefficient
+fix; the current best scan is qeff-insensitive with max source-block error
+`2.4526514588993256`. Therefore the proven remaining H0 mismatch is now
+downstream of prepared-CGTO storage: the H0 source-block construction,
+integral convention, reindexing/reuse around `overlap_cgto`, or scalar state
+before `diat_trafo`/writeback.
 
 Implementation implication: do not expose a runnable `gxtb` calculator until H0
 source-block parity is resolved. The first one-electron matrix would otherwise
@@ -146,7 +154,7 @@ MFX/OFX.
 | Energy decomposition | SI Eq. 15 | Component foundation exists | No assembled g-xTB energy or public calculator |
 | EEQBC2025 | EEQBC paper/SI, `ref/multicharge` | Finite and 3D periodic solves implemented and parity-tested | Gradients and broader molecular fixture coverage still missing |
 | q-vSZP | SI Sec. 1.2 Eqs. 26-28, `ref/qvSZP` | Parsing, qeff, coefficient update, normalization, `BasisSet` lowering | Production q-vSZP CN/charge producer still incomplete |
-| H0-adapted q-vSZP | SI Sec. 1.2 adaptation paragraph, Sec. 1.7 | Separate H0 basis lowering, exponent/qeff scaling, shell removal | Binary exponents match; prepared CGTO coefficients do not |
+| H0-adapted q-vSZP | SI Sec. 1.2 adaptation paragraph, Sec. 1.7 | Separate H0 basis lowering, exponent scaling, shell removal, primitive-normalized decoded CGTO coefficients | Source-block assembly/integral convention still does not match binary |
 | CN channels | SI Sec. 1.4 | Named channels exist | Only EEQBC channel is internally produced |
 | Repulsion | SI Sec. 1.6 Eqs. 52-53 | Non-gradient binary linear path implemented | Eq. 53 quadratic term unresolved; isolated binary parity fixtures needed |
 | H0/EHT | SI Sec. 1.7 Eqs. 62-67 | Tables, object slots, diat transform, writeback shape implemented | Source block and full matrix parity open; gradient path stale |
@@ -217,18 +225,19 @@ Waiting:
    paper/binary disagreement.
 5. Add a dense Fock contribution interface before MFX/OFX. Trying to force MFX
    through atom/shell potentials would contradict SI Sec. 1.1.4.
-6. Do not spend more effort on H0 object slots that runtime probes have already
-   confirmed unless new evidence appears. The next H0 work is CGTO/source-block
-   decoding, not another `hscale`/`diat_trafo` pass.
+6. Do not spend more effort on H0 object slots or prepared CGTO payloads that
+   runtime probes have already confirmed unless new evidence appears. The next
+   H0 work is source-block assembly/integral-convention decoding, not another
+   `hscale`/`diat_trafo`/coefficient pass.
 
 ## Recommended Sequence
 
-1. Recover the H0 q-vSZP CGTO coefficient-preparation step. The binary
-   `overlap_cgto` payload proves the exponent scaling and shell prefix are
-   correct, so the next target is q-vSZP/basis builder coefficient preparation
-   from `ref/qvSZP`, `ref/ptb`, x64 rizin output, or targeted decompile. Fix only
-   that proven discrepancy, then make the ignored H0 source-block diagnostic
-   pass.
+1. Recover the H0 source-block construction around the immediate
+   `overlap_cgto` output and `diat_trafo` input. The decoded CGTO payload now
+   matches Rust, so the next target is the closed block assembly, integral
+   convention, reindexing/reuse, and scalar branch state from targeted x64/ARM64
+   probes and decompile. Fix only the proven discrepancy, then make the ignored
+   H0 source-block diagnostic pass.
 2. Promote the H0 source-block diagnostic into a focused parity gate, then close
    the full water H0 matrix gate.
 3. Implement geometry-derived CN producers for q-vSZP, internal
