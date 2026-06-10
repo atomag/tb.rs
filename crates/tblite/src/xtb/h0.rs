@@ -8,6 +8,7 @@
 use crate::adjlist::AdjacencyList;
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
+use crate::ceh::diat_trafo::diat_trafo;
 use crate::cutoff::{lattice_points_for_structure_cutoff, lattice_translations_for_cutoff};
 use crate::integral::multipole::{multipole_cgto_into, MultipoleCgtoWorkspace};
 use crate::integral::multipole_grad::{
@@ -15,7 +16,7 @@ use crate::integral::multipole_grad::{
 };
 use crate::integral::overlap::{
     form_product, horizontal_shift, overlap_1d, overlap_cgto, LMAP, LX, MAXL, MAXL2, MLAO, MSAO,
-    SQRT_PI3,
+    SMAP, SQRT_PI3,
 };
 use crate::parallel::{balanced_ranges, thread_count_from_env};
 use crate::scf::potential::FinalizedScfPotential;
@@ -1904,9 +1905,11 @@ pub fn gxtb_h0_angular_hscale(angular_i: usize, angular_j: usize) -> Option<Real
 /// g-xTB H0 shell-polynomial coefficient from `get_shpoly2`.
 ///
 /// The x64 accessor computes `2 * pa_h0_shpoly2[Z] * pg_h0_shpoly2[l]`, where
-/// `l` is the angular momentum of the q-vSZP shell. The returned value is the
-/// coefficient used by the existing H0 assembly in factors of the form
-/// `(1 + shpoly_l * r^2)`.
+/// `l` is the angular momentum of the q-vSZP shell. Despite the compiled
+/// accessor name, g-xTB SI Sec. 1.7 Eq. 67 uses this coefficient in a
+/// first-order shell polynomial in `R_AB / R_AB^cov`. The separate closed-binary
+/// `get_shpoly4` accessor still needs to be recovered before the full H0 matrix
+/// parity gate can be enabled.
 pub fn gxtb_h0_shpoly2(atomic_number: usize, angular: usize) -> Option<Real> {
     let z0 = gxtb_element_index(atomic_number)?;
     if angular < gxtb_xtb_param_data::MAX_SHELL {
@@ -2516,6 +2519,19 @@ impl CoreHamiltonian {
         matches!(self.method, CoreMethod::Gxtb)
     }
 
+    fn shell_polynomial_argument(&self, distance: Real, rad_sum: Real) -> Real {
+        let scaled_distance = distance / rad_sum.max(1.0e-12);
+        if self.is_gxtb() {
+            // g-xTB SI Sec. 1.7, Eq. 67 uses R_AB / R_AB^cov. The extracted
+            // `get_shpoly2` coefficient already contains the factor of two for
+            // the arithmetic average of the covalent radii.
+            scaled_distance.max(0.0)
+        } else {
+            // Existing GFN Hamiltonian shape: sqrt(R_AB / (rad_A + rad_B)).
+            scaled_distance.max(0.0).sqrt()
+        }
+    }
+
     /// Build Hamiltonian matrix from overlap and parameters
     pub fn build_hamiltonian(
         &self,
@@ -2831,6 +2847,13 @@ impl CoreHamiltonian {
                         && tr[0].abs() < 1.0e-12
                         && tr[1].abs() < 1.0e-12
                         && tr[2].abs() < 1.0e-12;
+                    let gxtb_scaled_overlap = if self.is_gxtb() && !is_onsite {
+                        Some(gxtb_diatomic_scaled_overlap_block(
+                            basis, iat, jat, type_i, type_j, r2, &rvec, self,
+                        )?)
+                    } else {
+                        None
+                    };
 
                     for local_ish in 0..nsh_i {
                         let ish = is + local_ish;
@@ -2882,8 +2905,7 @@ impl CoreHamiltonian {
                                 let rad_i = self.rad[type_i];
                                 let rad_j = self.rad[type_j];
                                 let rad_sum = (rad_i + rad_j).max(1.0e-12);
-                                // Fortran: rr = sqrt(sqrt(r2) / (rad_i + rad_j)) = sqrt(r / (rad_i + rad_j))
-                                let rr = (distance / rad_sum).max(0.0).sqrt();
+                                let rr = self.shell_polynomial_argument(distance, rad_sum);
                                 let shpoly = (1.0 + shpoly_i * rr) * (1.0 + shpoly_j * rr);
                                 hij *= hscale * shpoly;
                             }
@@ -2892,12 +2914,25 @@ impl CoreHamiltonian {
                                 continue;
                             }
 
-                            let s = overlap_cgto(cgto_j, cgto_i, r2, &rvec, basis.intcut);
-                            for mu in 0..nao_i {
-                                for nu in 0..nao_j {
-                                    let row = iao_j + nu;
-                                    let col = iao_i + mu;
-                                    hamiltonian[[row, col]] += hij * s[[nu, mu]];
+                            if let Some(scaled_overlap) = gxtb_scaled_overlap.as_ref() {
+                                let row_offset = SMAP[local_jsh];
+                                let col_offset = SMAP[local_ish];
+                                for mu in 0..nao_i {
+                                    for nu in 0..nao_j {
+                                        let row = iao_j + nu;
+                                        let col = iao_i + mu;
+                                        hamiltonian[[row, col]] += hij
+                                            * scaled_overlap[[row_offset + nu, col_offset + mu]];
+                                    }
+                                }
+                            } else {
+                                let s = overlap_cgto(cgto_j, cgto_i, r2, &rvec, basis.intcut);
+                                for mu in 0..nao_i {
+                                    for nu in 0..nao_j {
+                                        let row = iao_j + nu;
+                                        let col = iao_i + mu;
+                                        hamiltonian[[row, col]] += hij * s[[nu, mu]];
+                                    }
                                 }
                             }
                         }
@@ -3004,9 +3039,8 @@ impl CoreHamiltonian {
                     continue;
                 }
                 let distance = r2.sqrt();
-                let rr = (distance / (self.rad[type_j] + self.rad[type_i]).max(1.0e-12))
-                    .max(0.0)
-                    .sqrt();
+                let rr =
+                    self.shell_polynomial_argument(distance, self.rad[type_j] + self.rad[type_i]);
 
                 for local_ish in 0..nsh_i {
                     let ish = is + local_ish;
@@ -4371,6 +4405,94 @@ fn prepare_atom_type_indices(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn gxtb_diatomic_scaled_overlap_block(
+    basis: &BasisSet,
+    iat: usize,
+    jat: usize,
+    type_i: usize,
+    type_j: usize,
+    r2: Real,
+    rvec: &[Real; 3],
+    h0: &CoreHamiltonian,
+) -> Result<Array2<Real>> {
+    let ntyp_basis = basis.nsh_id.len().max(1);
+    let is = basis.ish_at[iat];
+    let js = basis.ish_at[jat];
+    let nsh_i = basis.nsh_at[iat];
+    let nsh_j = basis.nsh_at[jat];
+    if nsh_i >= SMAP.len() || nsh_j >= SMAP.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB diatomic H0 transform supports up to {} contiguous angular shells, got atoms {iat}/{jat} with {nsh_i}/{nsh_j}",
+            SMAP.len() - 1
+        )));
+    }
+
+    let mut block_overlap = Array2::zeros((SMAP[nsh_j], SMAP[nsh_i]));
+    for local_ish in 0..nsh_i {
+        let ish = is + local_ish;
+        let ish_type = basis.sh2type[ish];
+        let idx_i = local_ish * ntyp_basis + ish_type;
+        let cgto_i = basis
+            .cgtos
+            .get(idx_i)
+            .and_then(|shells| shells.first())
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "missing CGTO for g-xTB H0 column shell: atom={iat} shell={local_ish} type={ish_type}"
+                ))
+            })?;
+        if cgto_i.angular != local_ish {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB diatomic H0 transform needs shell index to match angular momentum on atom {iat}: shell {local_ish} has l={}",
+                cgto_i.angular
+            )));
+        }
+        let iaosh = SMAP[local_ish];
+        let nao_i = basis.nao_sh[ish];
+
+        for local_jsh in 0..nsh_j {
+            let jsh = js + local_jsh;
+            let jsh_type = basis.sh2type[jsh];
+            let idx_j = local_jsh * ntyp_basis + jsh_type;
+            let cgto_j = basis
+                .cgtos
+                .get(idx_j)
+                .and_then(|shells| shells.first())
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "missing CGTO for g-xTB H0 row shell: atom={jat} shell={local_jsh} type={jsh_type}"
+                    ))
+                })?;
+            if cgto_j.angular != local_jsh {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB diatomic H0 transform needs shell index to match angular momentum on atom {jat}: shell {local_jsh} has l={}",
+                    cgto_j.angular
+                )));
+            }
+            let jaosh = SMAP[local_jsh];
+            let nao_j = basis.nao_sh[jsh];
+            let s = overlap_cgto(cgto_j, cgto_i, r2, rvec, basis.intcut);
+            for mu in 0..nao_i {
+                for nu in 0..nao_j {
+                    block_overlap[[jaosh + nu, iaosh + mu]] = s[[nu, mu]];
+                }
+            }
+        }
+    }
+
+    diat_trafo(
+        &mut block_overlap,
+        rvec,
+        h0.get_diatomic_scale(type_j, type_i, BondType::Sigma),
+        h0.get_diatomic_scale(type_j, type_i, BondType::Pi),
+        h0.get_diatomic_scale(type_j, type_i, BondType::Delta),
+        nsh_j,
+        nsh_i,
+    );
+    Ok(block_overlap)
+}
+
 fn prepare_shell_metadata(
     basis: &BasisSet,
     h0: &CoreHamiltonian,
@@ -5450,6 +5572,105 @@ mod tests {
         let expected_offdiag = expected_hij * offdiag_overlap;
         assert!((assembly.hamiltonian[[ao0, ao1]] - expected_offdiag).abs() < 1e-12);
         assert!((assembly.hamiltonian[[ao1, ao0]] - expected_offdiag).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_gxtb_hamiltonian_uses_diatomic_sigma_scaled_overlap() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.7, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let nao = basis.nao();
+
+        let mut h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        h0.method = CoreMethod::Gxtb;
+        h0.selfenergy[[0, 0]] = -0.4;
+        h0.hscale[[0, 0, 0, 0]] = 1.25;
+        h0.shpoly[[0, 0]] = 0.0;
+        h0.ksig[[0, 0]] = 2.0;
+        h0.kpi[[0, 0]] = 1.0;
+        h0.kdel[[0, 0]] = 1.0;
+        h0.rad = Array1::from_elem(h0.ntyp, 1.0);
+
+        let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
+        let assembly = h0
+            .assemble_hamiltonian(None, integrals, &structure, &basis)
+            .unwrap();
+
+        let ao0 = basis
+            .ao2at
+            .iter()
+            .position(|&at| at == 0)
+            .expect("atom 0 AO not found");
+        let ao1 = basis
+            .ao2at
+            .iter()
+            .position(|&at| at == 1)
+            .expect("atom 1 AO not found");
+        let distance = (structure.positions[0] - structure.positions[1]).norm();
+        let ordinary_overlap = overlap_cgto(
+            basis.cgtos[0].first().unwrap(),
+            basis.cgtos[0].first().unwrap(),
+            distance * distance,
+            &[distance, 0.0, 0.0],
+            basis.intcut,
+        )[[0, 0]];
+        let expected_hij = 0.5 * (-0.4 + -0.4) * 1.25;
+        let expected = expected_hij * 2.0 * ordinary_overlap;
+
+        assert_eq!(nao, 2);
+        assert!((assembly.hamiltonian[[ao0, ao1]] - expected).abs() < 1.0e-12);
+        assert!((assembly.hamiltonian[[ao1, ao0]] - expected).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_gxtb_hamiltonian_uses_linear_shell_polynomial_distance() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let mut h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        h0.method = CoreMethod::Gxtb;
+        h0.selfenergy[[0, 0]] = -0.3;
+        h0.hscale[[0, 0, 0, 0]] = 1.1;
+        h0.shpoly[[0, 0]] = 0.5;
+        h0.ksig[[0, 0]] = 1.0;
+        h0.rad = Array1::from_elem(h0.ntyp, 2.0);
+
+        let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
+        let assembly = h0
+            .assemble_hamiltonian(None, integrals, &structure, &basis)
+            .unwrap();
+
+        let ao0 = basis
+            .ao2at
+            .iter()
+            .position(|&at| at == 0)
+            .expect("atom 0 AO not found");
+        let ao1 = basis
+            .ao2at
+            .iter()
+            .position(|&at| at == 1)
+            .expect("atom 1 AO not found");
+        let distance = (structure.positions[0] - structure.positions[1]).norm();
+        let ordinary_overlap = overlap_cgto(
+            basis.cgtos[0].first().unwrap(),
+            basis.cgtos[0].first().unwrap(),
+            distance * distance,
+            &[distance, 0.0, 0.0],
+            basis.intcut,
+        )[[0, 0]];
+        let shell_polynomial = 1.0 + 0.5 * distance / (2.0 + 2.0);
+        let expected_hij = -0.3 * 1.1 * shell_polynomial * shell_polynomial;
+        let expected = expected_hij * ordinary_overlap;
+
+        assert!((assembly.hamiltonian[[ao0, ao1]] - expected).abs() < 1.0e-12);
+        assert!((assembly.hamiltonian[[ao1, ao0]] - expected).abs() < 1.0e-12);
     }
 
     #[test]
