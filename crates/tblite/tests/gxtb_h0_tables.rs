@@ -291,9 +291,21 @@ fn gxtb_h0_default_constructor_maps_real_qvszp_shells() {
         );
         assert_close(
             h0.shpoly[[shell, 0]],
+            0.0,
+            1.0e-14,
+            "Fe base shell polynomial slot from tblite_xtb_spec_mp_get_shpoly_",
+        );
+        assert_close(
+            h0.shpoly2[[shell, 0]],
             gxtb_h0_shpoly2(26, angular).unwrap(),
             1.0e-14,
-            "Fe angular shell polynomial",
+            "Fe angular shpoly2 slot",
+        );
+        assert_close(
+            h0.shpoly4[[shell, 0]],
+            gxtb_h0_shpoly4(26, angular).unwrap(),
+            1.0e-14,
+            "Fe angular shpoly4 slot",
         );
     }
 
@@ -375,9 +387,21 @@ fn gxtb_h0_default_constructor_uses_atom_specific_qvszp_basis_types() {
     );
     assert_close(
         h0.shpoly[[1, 0]],
+        0.0,
+        1.0e-14,
+        "oxygen p-shell base shpoly slot must use zero tblite_xtb_spec default",
+    );
+    assert_close(
+        h0.shpoly2[[1, 0]],
         gxtb_h0_shpoly2(8, 1).unwrap(),
         1.0e-14,
-        "oxygen p-shell shpoly must use oxygen basis type, not a hydrogen duplicate",
+        "oxygen p-shell shpoly2 must use oxygen basis type, not a hydrogen duplicate",
+    );
+    assert_close(
+        h0.shpoly4[[1, 0]],
+        gxtb_h0_shpoly4(8, 1).unwrap(),
+        1.0e-14,
+        "oxygen p-shell shpoly4 must use oxygen basis type, not a hydrogen duplicate",
     );
     assert_close(
         h0.hscale[[1, 0, 0, 2]],

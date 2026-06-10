@@ -236,9 +236,21 @@ Principles:
   `get_rad`, respectively. The generic H0 worker combines the three polynomial
   slots as
   `1 + shpoly*sqrt(R/rad_sum) + shpoly2*(R/rad_sum) + shpoly4*(R*R/rad_sum)`.
-  The current Rust object is therefore still misaligned: it stores
-  `get_shpoly2` in the legacy one-slot `shpoly` field and has no production
-  field for the compiled non-zero `get_shpoly4` slot.
+  This explained the previous Rust mismatch: `get_shpoly2` had been stored in
+  the legacy one-slot `shpoly` field and there was no production field for the
+  compiled non-zero `get_shpoly4` slot.
+- [x] Extract the closed `src_tblite_xtb_spec.f90.o` object into the pre-SCF
+  decompile pipeline and slice `tblite_xtb_spec_mp_get_shpoly_`. The x64
+  public wrapper dispatches to CPU variants, and the scalar variant only
+  zero-fills the output array. This proves the g-xTB base polynomial slot is
+  zero; the active slots are `get_shpoly2` and `get_shpoly4`.
+- [x] Refactor the Rust H0 object to match the recovered three-slot layout:
+  `shpoly` is the legacy square-root slot, `shpoly2` is the linear
+  `R/rad_sum` slot, and `shpoly4` is the closed quadratic-distance
+  `R*R/rad_sum` slot. `CoreHamiltonian::new_gxtb` now fills zero /
+  `get_shpoly2` / `get_shpoly4`, while GFN constructors leave the new slots at
+  zero. Focused tests cover default g-xTB q-vSZP shell mapping and both
+  `shpoly2` and `shpoly4` H0 assembly.
 - [ ] Complete g-xTB H0 matrix parity by reducing the closed generic H0 slices
   into exact object slot layout, multi-factor shell-polynomial assembly, and
   same-center rules, then port them before enabling
@@ -270,8 +282,15 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   current gate still fails at `3.4286591871861838e-2 Eh` at AO `(3, 4)`: Rust
   `-2.9794498255108437e-1`, binary `-2.6365839067922253e-1`. That regression
   in the single scalar metric is acceptable evidence-wise: radius selection is
-  now binary-aligned, and the remaining mismatch has moved squarely to the H0
-  object's multi-slot shell-polynomial/same-center assembly.
+  now binary-aligned, and the remaining mismatch moved squarely to the H0
+  object's multi-slot shell-polynomial/same-center assembly. After proving the
+  base `get_shpoly` slot is zero and adding separate Rust `shpoly2`/`shpoly4`
+  slots, the same ignored gate fails at `3.6484826441417206e-2 Eh` at AO
+  `(3, 4)`: Rust `-3.0014321712063974e-1`, binary
+  `-2.6365839067922253e-1`. The slot layout is now binary-shaped, but matrix
+  parity is not improved; the next root cause is likely later in the generic H0
+  writeback, same-center rules, shell ordering, or the exact `S^sc` block used
+  for this AO pair.
 - **The first H0 cause is fixed, but exact spec semantics are not.** g-xTB SI
   Sec. 1.7 Eq. 64 defines the extended-Hueckel matrix with the diatomic-frame
   scaled overlap `S^sc` from SI Sec. 1.3 Eq. 32, and SI Eq. 67 makes the shell
@@ -301,15 +320,12 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   `R*R/rad_sum` slot. Since the g-xTB vtable supplies a non-zero `get_shpoly4`,
   parity must follow the binary contract while code comments should mark it as
   a closed-implementation extension to the printed first-order SI equation.
-- **The exact base `get_shpoly` slot is still a decompile task.** The g-xTB
-  vtable points the first polynomial slot at
-  `tblite_xtb_spec_mp_get_shpoly_`, not at `get_shpoly2`. The likely behavior is
-  a zero/default base slot for g-xTB, because the g-xTB-specific accessors are
-  `get_shpoly2` and `get_shpoly4`, but this has not yet been proven from the
-  closed `spec` object. The currently extracted pre-SCF object set leaves this
-  symbol unresolved in `src_tblite_xtb_gxtb.f90.o`, so the next decompile action
-  is extracting the `xtb/spec` object and slicing that accessor. Do not hard-code
-  this as theory until that accessor is sliced.
+- **The exact base `get_shpoly` slot is now proven zero.** The g-xTB vtable
+  points the first polynomial slot at `tblite_xtb_spec_mp_get_shpoly_`, not at
+  `get_shpoly2`. The newly extracted closed `xtb/spec` object shows that
+  accessor zero-fills the output, so the production g-xTB H0 constructor must
+  leave the base `shpoly` slot at zero and place `get_shpoly2`/`get_shpoly4` in
+  their own object fields.
 - **CN routing is now aligned at the boundary, but not yet produced
   internally.** SI Sec. 1.2 Eqs. 26-28 are implemented for the q-vSZP effective
   charge and contraction update, and `ref/qvSZP` parity exists for the
@@ -378,13 +394,11 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    H0/ACP matrix caches to this boundary after H0 parity is fixed.
 2. **Finish H0 matrix parity before broadening.** Keep the CEH-style
    diatomic-frame scaled-overlap port, then reduce the closed x64 generic H0
-   slices into readable semantic operations. `get_rad` and `get_shpoly4` are now
-   pinned; the next tests should pin the H0 object slot layout, prove the base
-   `get_shpoly` slot, and validate the multi-factor shell-polynomial
-   combination before production matrix changes. The production shape should be
-   three explicit slots rather than overloading the legacy GFN `shpoly` field:
-   a square-root slot for old GFN-style behavior, a linear g-xTB `shpoly2` slot,
-   and the closed `shpoly4` slot.
+   slices into readable semantic operations. `get_rad`, `get_shpoly4`, the base
+   zero `get_shpoly` slot, and the three-slot polynomial object layout are now
+   pinned in Rust. The next tests should isolate the AO `(3,4)` water mismatch by
+   dumping or reconstructing the binary's shell-pair scalar: shell energies,
+   hscale, polynomial factors, `S^sc`, and same-center/offsite branch choice.
    The acceptance test is enabling
    `gxtb_water_full_h0_matrix_matches_binary_export_fixture` at the existing
    `3.0e-12` tolerance.
@@ -431,9 +445,10 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   `get_shpoly4`, `get_rad`, `get_diat_scale`, `new_gxtb_h0spec` angular
   scaling, q-vSZP shell mapping, `CoreHamiltonian::new_gxtb` defaults, initial
   diatomic-frame scaled overlap, and a water binary H0 fixture are implemented;
-  remaining work is proving the base `get_shpoly` accessor, adding separate
-  square-root/linear/quadratic polynomial slots to the Rust H0 object,
-  validating same-center semantics, and enabling the full matrix parity gate.
+  the base `get_shpoly` accessor is now proven zero and separate
+  square-root/linear/quadratic polynomial slots are implemented. Remaining work
+  is validating same-center/generic writeback and scaled-overlap semantics, then
+  enabling the full matrix parity gate.
 - [ ] Atomic correction potential (ACP) calculator wiring, potential
   derivative, and gradient contribution.
 - [ ] g-xTB Coulomb, first-, third-, and fourth-order TB terms.

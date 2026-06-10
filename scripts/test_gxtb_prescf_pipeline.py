@@ -86,6 +86,15 @@ class GxtbPrescfPipelineTests(unittest.TestCase):
 
         self.assertIn("src_tblite_xtb_h0.f90.o", module.required_members())
 
+    def test_required_members_include_xtb_spec_shpoly_accessor(self) -> None:
+        module = load_module()
+
+        self.assertIn("src_tblite_xtb_spec.f90.o", module.required_members())
+        self.assertIn(
+            "tblite_xtb_spec_mp_get_shpoly_",
+            module.PRE_SCF_SYMBOLS["src_tblite_xtb_spec.f90.o"]["h0-spec"],
+        )
+
     def test_select_targets_filters_group_and_name(self) -> None:
         module = load_module()
         targets = [

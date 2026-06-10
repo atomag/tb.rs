@@ -529,14 +529,24 @@ The first reduced generic H0 evidence is:
     + shpoly4(atom, shell) * (R * R / rad_sum)
   ```
 
-  The current Rust g-xTB path only has the legacy one-slot `shpoly` field and
-  stores `get_shpoly2` there. That is paper-aligned for SI Eq. 67's first-order
-  term, but it is not binary-aligned because the closed object has a separate
-  non-zero `get_shpoly4` slot. The exact value of the base
-  `tblite_xtb_spec_mp_get_shpoly_` slot is still unresolved and should be sliced
-  before assuming it is zero. The current extracted pre-SCF object set does not
-  include the defining `xtb/spec` object; `src_tblite_xtb_gxtb.f90.o` references
-  the symbol as unresolved.
+  The earlier Rust g-xTB path only had the legacy one-slot `shpoly` field and
+  stored `get_shpoly2` there. That was paper-aligned for SI Eq. 67's first-order
+  term, but not binary-aligned because the closed object has a separate non-zero
+  `get_shpoly4` slot. The exact value of the base
+  `tblite_xtb_spec_mp_get_shpoly_` slot is now resolved: after adding
+  `src_tblite_xtb_spec.f90.o` to the pre-SCF pipeline, Rizin shows the scalar
+  variant zero-fills the output array. Production g-xTB therefore has base
+  `shpoly = 0`, plus active `shpoly2` and `shpoly4` slots.
+
+The Rust H0 object now mirrors that shape. The legacy `shpoly` field remains the
+GFN square-root slot; `shpoly2` stores the g-xTB linear `R/rad_sum` coefficient;
+`shpoly4` stores the closed g-xTB `R*R/rad_sum` coefficient. This is covered by
+the default q-vSZP constructor tests and focused H0 assembly tests. The active
+overlap/diagonal binary water fixture still passes, but the ignored full-H0 gate
+now fails at `3.6484826441417206e-2 Eh` at AO `(3,4)` with Rust
+`-3.0014321712063974e-1` versus binary `-2.6365839067922253e-1`. That means the
+constructor slot layout is no longer the blocker; the next binary slice should
+isolate the shell-pair scalar and `S^sc` block for this AO pair.
 
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:
@@ -701,10 +711,11 @@ compatible.
    `CoreHamiltonian::new_gxtb` now installs the recovered H0 defaults. The
    remaining H0 work is matrix parity against exported g-xTB binary fixtures and
    extending the H0 object representation to match the closed generic H0 layout.
-   q-vSZP exponent scaling, `get_rad`, `get_shpoly2`, and `get_shpoly4` are now
-   explicit accessors; the missing piece is proving the base `get_shpoly` slot,
-   adding separate square-root/linear/quadratic polynomial fields, and validating
-   same-center matrix assembly.
+   q-vSZP exponent scaling, `get_rad`, `get_shpoly2`, `get_shpoly4`, the base
+   zero `get_shpoly` accessor, and separate square-root/linear/quadratic
+   polynomial fields are now explicit. The missing piece is validating exact
+   shell-pair writeback, same-center branch behavior, and the `S^sc` block used
+   by the binary.
 
 6. **Core increment and repulsion**
 

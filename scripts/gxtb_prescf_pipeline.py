@@ -83,6 +83,11 @@ PRE_SCF_SYMBOLS: dict[str, dict[str, list[str]]] = {
             "tblite_xtb_h0_mp_get_hamiltonian_",
         ],
     },
+    "src_tblite_xtb_spec.f90.o": {
+        "h0-spec": [
+            "tblite_xtb_spec_mp_get_shpoly_",
+        ],
+    },
 }
 
 
