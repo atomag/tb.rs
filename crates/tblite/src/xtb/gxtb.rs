@@ -34,6 +34,9 @@ const REPULSION_SECOND_ORDER_LIGHT: Real = 0.012098131381864387;
 const REPULSION_SECOND_ORDER_HEAVY: Real = 0.008544252691968662;
 const REPULSION_THIRD_ORDER: Real = 0.011095539524126988;
 const REPULSION_FOURTH_ORDER: Real = 0.011607795128002491;
+const INTERNAL_CN_KCN: Real = 3.15;
+const INTERNAL_CN_CUTOFF: Real = 25.0;
+const INTERNAL_CN_EPSILON: Real = 1.0e-12;
 
 /// Atom indexing used by the g-xTB model for a fixed element sequence.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -559,6 +562,112 @@ fn validate_atom_vector(label: &str, values: &[Real], natoms: usize) -> Result<(
     Ok(())
 }
 
+/// Internal g-xTB coordination numbers for H0/repulsion/TB/Mulliken-Fock terms.
+///
+/// g-xTB SI Sec. 1.4, Eq. 47 defines an error-function CN channel distinct
+/// from EEQBC, q-vSZP, and D4S-rev. The decompiled constructor calls
+/// `mctc_ncoord::new_ncoord` with the `erf` type; `ref/mctc-lib` gives
+/// `kcn = 3.15`, `cutoff = 25 bohr`, and no maximum-CN cut by default. The
+/// radii are the extracted g-xTB `CN_RCOV` table indexed by `Z - 1`.
+pub fn gxtb_internal_coordination_numbers(
+    structure: &Structure,
+    translations: ArrayView2<'_, Real>,
+) -> Result<Array1<Real>> {
+    if structure.natoms != structure.elements.len() || structure.natoms != structure.positions.len()
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB internal CN needs matching atom/element/position counts: natoms={}, elements={}, positions={}",
+            structure.natoms,
+            structure.elements.len(),
+            structure.positions.len()
+        )));
+    }
+    if translations.ncols() != 3 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB internal CN translations must have 3 columns, got {}",
+            translations.ncols()
+        )));
+    }
+    if !translations.iter().all(|value| value.is_finite()) {
+        return Err(Error::InvalidInput(
+            "g-xTB internal CN translations contain non-finite values".to_string(),
+        ));
+    }
+
+    let mut radii = Vec::with_capacity(structure.natoms);
+    for (iat, element) in structure.elements.iter().enumerate() {
+        let atomic_number = element.atomic_number() as usize;
+        let radius = crate::xtb::gxtb_xtb_param_data::CN_RCOV
+            .get(atomic_number.checked_sub(1).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB internal CN requires one-based atomic numbers, got {atomic_number} at atom {iat}"
+                ))
+            })?)
+            .copied()
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB internal CN does not cover atom {iat} with atomic number {atomic_number}"
+                ))
+            })?;
+        if !radius.is_finite() || radius <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB internal CN covalent radius for atom {iat} with Z={atomic_number} is invalid: {radius}"
+            )));
+        }
+        radii.push(radius);
+    }
+    for (iat, position) in structure.positions.iter().enumerate() {
+        if !position.x.is_finite() || !position.y.is_finite() || !position.z.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB internal CN position for atom {iat} contains a non-finite value"
+            )));
+        }
+    }
+
+    let cutoff2 = INTERNAL_CN_CUTOFF * INTERNAL_CN_CUTOFF;
+    let mut coordination_numbers = Array1::zeros(structure.natoms);
+    let ntranslations = translations.nrows().max(1);
+
+    for iat in 0..structure.natoms {
+        let position_i = structure.positions[iat];
+        for jat in 0..=iat {
+            let position_j = structure.positions[jat];
+            let covalent_radius = radii[iat] + radii[jat];
+            for itr in 0..ntranslations {
+                let translation = if translations.nrows() == 0 {
+                    [0.0, 0.0, 0.0]
+                } else {
+                    [
+                        translations[[itr, 0]],
+                        translations[[itr, 1]],
+                        translations[[itr, 2]],
+                    ]
+                };
+                let dx = position_i.x - position_j.x - translation[0];
+                let dy = position_i.y - position_j.y - translation[1];
+                let dz = position_i.z - position_j.z - translation[2];
+                let r2 = dx * dx + dy * dy + dz * dz;
+                if r2 > cutoff2 || r2 < INTERNAL_CN_EPSILON {
+                    continue;
+                }
+
+                let count = gxtb_internal_erf_count(r2.sqrt(), covalent_radius);
+                coordination_numbers[iat] += count;
+                if iat != jat {
+                    coordination_numbers[jat] += count;
+                }
+            }
+        }
+    }
+
+    Ok(coordination_numbers)
+}
+
+#[inline]
+fn gxtb_internal_erf_count(distance: Real, covalent_radius: Real) -> Real {
+    0.5 * (1.0 + libm::erf(-INTERNAL_CN_KCN * (distance - covalent_radius) / covalent_radius))
+}
+
 /// Geometry-sized working storage for g-xTB model components.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbModelCache {
@@ -772,6 +881,42 @@ impl GxtbModel {
         let qvszp_coordination_numbers =
             qvszp_coordination_numbers.as_slice().ok_or_else(|| {
                 Error::InvalidInput("g-xTB q-vSZP coordination numbers are not contiguous".into())
+            })?;
+
+        self.pre_scf_state_from_solved_eeqbc(
+            positions.view(),
+            translations,
+            qvszp_coordination_numbers,
+            internal_coordination_numbers,
+            d4s_rev_coordination_numbers,
+            cache,
+        )
+    }
+
+    /// Build the g-xTB pre-SCF state with source-backed q-vSZP and internal CNs.
+    ///
+    /// q-vSZP CNs follow `ref/qvSZP::ncoord_basq`; internal CNs follow the
+    /// mctc `erf` channel used for the g-xTB H0, repulsion, TB, and
+    /// Mulliken-Fock terms. D4S-rev stays explicit until its dedicated CN
+    /// producer is wired.
+    pub fn pre_scf_state_from_solved_eeqbc_with_source_qvszp_and_internal_cn(
+        &self,
+        structure: &Structure,
+        translations: ArrayView2<'_, Real>,
+        d4s_rev_coordination_numbers: &[Real],
+        cache: &GxtbModelCache,
+    ) -> Result<GxtbPreScfState> {
+        let positions = self.positions_from_structure(structure)?;
+        let qvszp_coordination_numbers = qvszp_coordination_numbers(structure)?;
+        let qvszp_coordination_numbers =
+            qvszp_coordination_numbers.as_slice().ok_or_else(|| {
+                Error::InvalidInput("g-xTB q-vSZP coordination numbers are not contiguous".into())
+            })?;
+        let internal_coordination_numbers =
+            gxtb_internal_coordination_numbers(structure, translations)?;
+        let internal_coordination_numbers =
+            internal_coordination_numbers.as_slice().ok_or_else(|| {
+                Error::InvalidInput("g-xTB internal coordination numbers are not contiguous".into())
             })?;
 
         self.pre_scf_state_from_solved_eeqbc(
