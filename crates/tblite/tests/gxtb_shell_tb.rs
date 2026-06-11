@@ -10,7 +10,8 @@ use tblite::xtb::gxtb_shell_tb::{
     gxtb_tb1_onsite_chemical_potential, gxtb_tb1_reference_shell_charge,
     gxtb_tb2_base_shell_hardness, gxtb_tb2_shell_hardness, GxtbFirstOrderShellTb,
     GxtbSecondOrderShellTb, GXTB_TB1_CHARGE_OFFSET, GXTB_TB1_CN_SQRT_EPS, GXTB_TB1_CN_SQRT_SHIFT,
-    GXTB_TB1_DAMPING_STRENGTH, GXTB_TB1_ERF_SCALE, GXTB_TB2_AVERAGE_MODE, GXTB_TB2_GEXP,
+    GXTB_TB1_DAMPING_STRENGTH, GXTB_TB1_ERF_SCALE, GXTB_TB2_AVERAGE_MODE, GXTB_TB2_CN_SQRT_EPS,
+    GXTB_TB2_CN_SQRT_SHIFT, GXTB_TB2_GEXP, GXTB_TB2_SCREENING_KX,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -80,6 +81,24 @@ fn water_qvszp_shell_shape_basis(structure: &Structure) -> BasisSet {
 fn gxtb_tb2_shell_hardness_uses_decompiled_tables_and_si_eq_102() {
     assert_close(GXTB_TB2_GEXP, 1.0, 0.0, "g-xTB TB2 gexp");
     assert_eq!(GXTB_TB2_AVERAGE_MODE, "harmonic");
+    assert_close(
+        GXTB_TB2_SCREENING_KX,
+        0.294621155,
+        0.0,
+        "g-xTB TB2 Eq. 101 screening literal",
+    );
+    assert_close(
+        GXTB_TB2_CN_SQRT_EPS,
+        1.0e-12,
+        0.0,
+        "g-xTB TB2 CN sqrt epsilon",
+    );
+    assert_close(
+        GXTB_TB2_CN_SQRT_SHIFT,
+        1.0e-6,
+        0.0,
+        "g-xTB TB2 CN sqrt shift",
+    );
 
     let oxygen_s = gxtb_tb2_base_shell_hardness(8, 0).unwrap();
     let expected_oxygen_s =
@@ -92,9 +111,10 @@ fn gxtb_tb2_shell_hardness_uses_decompiled_tables_and_si_eq_102() {
     );
 
     let scaled = gxtb_tb2_shell_hardness(8, 1, 1.75).unwrap();
+    let cn_factor = (1.75 + GXTB_TB2_CN_SQRT_EPS).sqrt() - GXTB_TB2_CN_SQRT_SHIFT;
     let expected_scaled = gxtb_xtb_param_data::HUBBARD_PARAMETER[7]
         * gxtb_xtb_param_data::TB2_SHELL_HUBBARD[7][1]
-        * (1.0 + gxtb_xtb_param_data::TB2_HUBBARD_CN[7] * 1.75);
+        * (1.0 + gxtb_xtb_param_data::TB2_HUBBARD_CN[7] * cn_factor);
     assert_close(
         scaled,
         expected_scaled,
@@ -219,8 +239,8 @@ fn gxtb_tb1_onsite_model_uses_paper_eqs_83_89_and_binary_sqrt_cn_scaling() {
     let offsite_potential = tb1
         .offsite_potential_from_kernel(&basis, &kernel)
         .expect("evaluate TB1 offsite fixed-source potential");
-    let expected_o_p_offsite = -kernel[[2, 1]] * tb1.reference_shell_charge()[2]
-        - kernel[[3, 1]] * tb1.reference_shell_charge()[3];
+    let expected_o_p_offsite = kernel[[2, 1]] * tb1.reference_shell_charge()[2]
+        + kernel[[3, 1]] * tb1.reference_shell_charge()[3];
     assert_close(
         offsite_potential[1],
         expected_o_p_offsite,
@@ -255,6 +275,10 @@ fn gxtb_tb2_model_builds_cn_scaled_effective_coulomb_matrix() {
         1.0,
         0.0,
         "g-xTB TB2 effective Coulomb gexp",
+    );
+    assert_eq!(
+        tb2.effective_coulomb().charge.hubbard_screening,
+        Some(GXTB_TB2_SCREENING_KX)
     );
 
     let oxygen_p = gxtb_tb2_shell_hardness(8, 1, coordination_numbers[0]).unwrap();
@@ -300,7 +324,8 @@ fn gxtb_tb2_model_builds_cn_scaled_effective_coulomb_matrix() {
     let mut cache = shell_coulomb_cache(tb2.effective_coulomb(), &structure, &basis)
         .expect("build shell Coulomb cache");
     let r_oh = (structure.positions[1] - structure.positions[0]).norm();
-    let expected_oh_kernel = 1.0 / (r_oh + 1.0 / expected_pair_hubbard);
+    let expected_oh_kernel =
+        1.0 / (r_oh + (-GXTB_TB2_SCREENING_KX * r_oh).exp() / expected_pair_hubbard);
     assert_close(
         cache.amat()[[2, 1]],
         expected_oh_kernel,

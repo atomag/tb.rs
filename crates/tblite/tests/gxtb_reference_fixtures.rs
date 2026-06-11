@@ -118,6 +118,17 @@ struct GxtbShellTbFirstOrderPotentialFixture {
 }
 
 #[derive(Debug, serde::Deserialize)]
+struct GxtbShellTbChargeTypePotentialFixture {
+    schema_version: u32,
+    name: String,
+    method: String,
+    source: GxtbShellTbPotentialSource,
+    atomic_charges: Vec<Real>,
+    shell_charges: Vec<Real>,
+    shell_potential_delta: Vec<Real>,
+}
+
+#[derive(Debug, serde::Deserialize)]
 struct GxtbShellTbPotentialSource {
     raw_dump: String,
     call_index: usize,
@@ -818,6 +829,54 @@ fn gxtb_water_first_order_shell_tb_potential_matches_binary_delta_fixture() {
         &fixture.shell_potential_delta,
         3.0e-12,
         "g-xTB water first-order shell-TB shell potential",
+    );
+}
+
+#[test]
+fn gxtb_water_charge_type_shell_tb_potential_matches_binary_delta_fixture() {
+    let root = fixture_root();
+    let fixture: GxtbShellTbChargeTypePotentialFixture =
+        load_json(&root.join("shell_tb_charge_type_potential.json"));
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.name, "water");
+    assert_eq!(fixture.method, "gxtb");
+    assert_eq!(fixture.source.call_index, 9);
+    assert_eq!(
+        fixture.source.raw_dump,
+        "tmp/gxtb_h0_dump/lldb/water_coulomb_charge_type_potential_full.json"
+    );
+    assert_eq!(
+        fixture.source.symbol,
+        "___tblite_coulomb_charge_type_MOD_get_potential"
+    );
+    assert_eq!(fixture.source.potential_shell_offset, "0x60");
+
+    let (structure, model, state, basis) = gxtb_water_prescf_h0_basis();
+    assert_eq!(basis.nsh, fixture.shell_charges.len());
+    assert_eq!(structure.natoms, fixture.atomic_charges.len());
+
+    let mut runtime = model
+        .shell_tb_runtime_from_pre_scf_state(&structure, &basis, &state)
+        .expect("build g-xTB shell-TB runtime");
+    let mut shell_potential = Array1::zeros(basis.nsh);
+    let offsite = runtime
+        .first_order()
+        .offsite_potential_from_kernel(&basis, runtime.second_order_cache().amat())
+        .expect("build g-xTB first-order offsite potential");
+    shell_potential.assign(&offsite);
+    runtime
+        .second_order_cache_mut()
+        .accumulate_potential_into(
+            &Array1::from(fixture.shell_charges.clone()),
+            shell_potential.view_mut(),
+        )
+        .expect("add g-xTB charge-type/effective shell-TB potential");
+
+    assert_slice_close(
+        shell_potential.as_slice().unwrap(),
+        &fixture.shell_potential_delta,
+        3.0e-12,
+        "g-xTB water charge-type/effective shell-TB potential",
     );
 }
 

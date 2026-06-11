@@ -62,9 +62,12 @@ not a runnable g-xTB calculator. Compared with the g-xTB SI Eq. 15 decomposition
   lowering, the separate H0-adapted q-vSZP lowering, non-gradient
   charge-dependent repulsion energy and charge potential, extracted
   H0/ACP/repulsion parameter tables, the ACP local operator, and the x64
-  semantic g-xTB H0 object shape. ARM64 runtime probes currently confirm the
-  H0 object register plus self-energy, CN-shift, `shpoly2`, `shpoly4`,
-  `hscale`, radius, sigma/pi/delta, `diat_trafo`, and final writeback views.
+  semantic g-xTB H0 object shape. First-order onsite/offsite shell TB and the
+  screened second-order shell Coulomb/TB kernel are implemented from SI
+  Sec. 1.9/1.10 plus x64/ARM64 binary fixtures. ARM64 runtime probes currently
+  confirm the H0 object register plus self-energy, CN-shift, `shpoly2`,
+  `shpoly4`, `hscale`, radius, sigma/pi/delta, `diat_trafo`, and final
+  writeback views.
 - **Partially aligned:** H0 uses the SI Sec. 1.3 diatomic-frame scaled overlap,
   the SI Sec. 1.7 Wolfsberg form, and recovered binary H0 slots
   `shpoly = 0`, `shpoly2`, `shpoly4`, and `rad`. The ignored water full-H0 gate
@@ -80,8 +83,8 @@ not a runnable g-xTB calculator. Compared with the g-xTB SI Eq. 15 decomposition
   Rust must follow that binary contract while documenting it as a closed
   implementation extension to the printed equation.
 - **Still missing from Eq. 15:** atomic increment wiring, full one-electron
-  `HEHT + HACP` calculator assembly, first/second/third/fourth-order shell TB,
-  anisotropic electrostatics, spin polarization, range-separated
+  `HEHT + HACP` calculator assembly, broader shell-TB molecule parity,
+  third/fourth-order shell TB, anisotropic electrostatics, spin polarization, range-separated
   Mulliken-Fock exchange, onsite Fock exchange correction, self-consistent
   D4S-rev, gradients, and the public `CalculatorBuilder::gxtb`.
 - **Main architecture gap:** the existing SCF potential machinery is not enough
@@ -171,9 +174,9 @@ Every missing component follows this path:
    fixed. ACP tables and the local operator exist; the calculator/cache layer
    still needs to add them to the one-electron matrix and validate the combined
    contribution against binary fixtures.
-5. Add first- and second-order shell TB next. They define the shell population
-   and shell-potential machinery that later third/fourth-order, spin, and
-   dispersion terms depend on.
+5. Broaden first- and second-order shell TB parity beyond water. Their
+   shell-potential machinery now exists; third/fourth-order, spin, and
+   dispersion terms should build on that verified shape.
 6. Add anisotropic electrostatics and then dense exchange plumbing. Existing
    `InteractionType` atom/shell potentials are not enough for range-separated
    Mulliken Fock exchange; the SCF loop needs a density-matrix-dependent dense

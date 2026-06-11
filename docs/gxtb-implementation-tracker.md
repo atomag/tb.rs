@@ -304,15 +304,21 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   `0.666666666`; and mirrors the closed implementation's square-root CN
   scaling `sqrt(CN + 1e-12) - 1e-6` instead of the printed linear Eq. 84 form.
   The water first-order onsite component is now fixture-gated against the ARM64
-  `tblite_coulomb_firstorder::get_potential` call-9 `vat`/`vsh` deltas. A
+  `tblite_coulomb_firstorder::get_potential` call-9 `vat`/`vsh` deltas. The
+  offsite Eq. 86 sign is now pinned through the ARM64
+  `tblite_coulomb_charge_type::get_potential` call-9 fixture: after the x64
+  `get_amat_0d` slice exposed TB2 square-root CN scaling and the
+  `k^(2),x = 0.294621155` screened denominator from SI Eq. 101, Rust's
+  `TB2 potential + TB1 offsite potential` reproduces the binary shell
+  potential deltas to `3.0e-12`. A
   `GxtbShellTbRuntime` now owns TB1, TB2, and the TB2 shell Coulomb cache, then
   adds the TB1/TB2 raw `vat`/`vsh` channels and matching energy components from
   the current `Wavefunction` shell/atom Mulliken charges. `PreparedSinglepointScfState`
   now builds that runtime automatically for g-xTB Hamiltonians from the prepared
   internal CN channel, and `run_prepared_coulomb_scf` threads it through the SCC
   mixer, Fock-potential update, and energy expression. This is still not the
-  public g-xTB calculator: the remaining work is parity-testing shell
-  populations/TB potentials against binary WFN/charge fixtures and then
+  public g-xTB calculator: the remaining work is broadening shell-population and
+  TB-potential parity beyond water, adding higher-order TB/multipoles, and then
   orchestrating the full pre-SCF-to-SCF path.
 
 ### Implemented Foundation
@@ -1302,12 +1308,11 @@ population state it needs, not another isolated parameter table.
    H0-adapted path against the decompiled source-block assembly and binary
    `diat_trafo`/writeback source blocks rather than the ordinary Molden/SCF
    overlap export.
-5. **Fixture-gate the remaining Coulomb/TB component split.** Repulsion energy,
-   repulsion charge potential, and first-order onsite shell TB are fixture-gated.
-   The next component fixture should target `tblite_coulomb_charge_type` /
-   `tblite_coulomb_charge_effective` so Eq. 86 offsite first-order and the
-   second-order shell kernel are pinned against binary `vat`/`vsh` deltas before
-   changing public calculator orchestration.
+5. **Broaden Coulomb/TB parity before public calculator orchestration.**
+   Repulsion energy, repulsion charge potential, first-order onsite shell TB,
+   Eq. 86 offsite first-order, and the SI Eq. 101/102 second-order shell
+   kernel are fixture-gated for water. Add more molecules/charge states and WFN
+   population fixtures before treating the SCF shell-potential path as stable.
 6. **Add anisotropic electrostatics using existing multipole infrastructure.**
    Use SI Sec. 1.11 with all energy terms through quadrupole-quadrupole, but
    only add Fock contributions for the lower multipole order documented by the

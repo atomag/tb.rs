@@ -38,6 +38,12 @@ pub const GXTB_TB1_CN_SQRT_EPS: Real = 1.0e-12;
 /// exactly the unshifted base IPEA after finite-precision square root.
 pub const GXTB_TB1_CN_SQRT_SHIFT: Real = 1.0e-6;
 
+/// Closed-binary epsilon used by the TB2 `get_amat_0d` shell-hardness scaling.
+pub const GXTB_TB2_CN_SQRT_EPS: Real = 1.0e-12;
+
+/// Closed-binary shift paired with [`GXTB_TB2_CN_SQRT_EPS`].
+pub const GXTB_TB2_CN_SQRT_SHIFT: Real = 1.0e-6;
+
 const GXTB_TB1_TWO_OVER_SQRT_PI: Real = 1.1283791670955126;
 
 /// Closed-binary constructor literal `__NLITPACK_25` passed to
@@ -50,6 +56,10 @@ pub const GXTB_TB2_AVERAGE_ID: i32 = 2;
 
 /// Human-readable name for [`GXTB_TB2_AVERAGE_ID`].
 pub const GXTB_TB2_AVERAGE_MODE: &str = "harmonic";
+
+/// Closed-binary `__NLITPACK_29` and SI Eq. 101 screening exponent `k^(2),x`
+/// for the g-xTB second-order shell Coulomb denominator.
+pub const GXTB_TB2_SCREENING_KX: Real = 0.294621155;
 
 /// First-/second-order g-xTB shell-TB energy components.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -314,7 +324,10 @@ impl GxtbFirstOrderShellTb {
     ///
     /// `kernel[jsh, ish]` is the shell-resolved gamma coupling from source
     /// shell `jsh` into target shell `ish`.  Same-atom shell pairs are skipped
-    /// because Eq. 86 sums over `A != B`.
+    /// because Eq. 86 sums over `A != B`.  Eq. 86 carries a leading minus sign
+    /// for the effective reference density change; the decompiled
+    /// `get_reference_shell_charge` table stores the opposite-sign
+    /// shell-partitioned source, so the Fock potential adds it directly.
     pub fn offsite_potential_from_kernel(
         &self,
         basis: &BasisSet,
@@ -335,7 +348,7 @@ impl GxtbFirstOrderShellTb {
             let iat = basis.sh2at[ish];
             for jsh in 0..basis.nsh {
                 if basis.sh2at[jsh] != iat {
-                    potential[ish] -= kernel[[jsh, ish]] * self.reference_shell_charge[jsh];
+                    potential[ish] += kernel[[jsh, ish]] * self.reference_shell_charge[jsh];
                 }
             }
         }
@@ -377,7 +390,9 @@ impl GxtbSecondOrderShellTb {
     /// Build the g-xTB second-order shell Coulomb model from real binary tables.
     ///
     /// SI Eq. 102 scales each base shell Hubbard value by the atom-local
-    /// coordination number, `U_lA = U_lA^0 * (1 + k_A^U CN_A)`.  The decompiled
+    /// coordination number.  The closed x86_64 `get_amat_0d` implementation
+    /// evaluates the printed CN factor as `sqrt(CN + 1e-12) - 1e-6`, matching
+    /// the same finite-zero convention used by TB1.  The decompiled
     /// `get_shell_hardness` accessor gives `U_lA^0` as
     /// `pa_hubbard_parameter(A) * ps_tb2_shell_hubbard(l, A)`.
     ///
@@ -417,6 +432,7 @@ impl GxtbSecondOrderShellTb {
 
         let mut charge = ChargeCoulomb::from_gfn2();
         charge.gexp = GXTB_TB2_GEXP;
+        charge.hubbard_screening = Some(GXTB_TB2_SCREENING_KX);
         charge.hubbard = Some(hubbard);
         charge.atom_types = Some(atom_types.clone());
 
@@ -513,9 +529,13 @@ pub fn gxtb_tb2_shell_hardness(
     if !coordination_number.is_finite() {
         return None;
     }
+    if coordination_number + GXTB_TB2_CN_SQRT_EPS < 0.0 {
+        return None;
+    }
     let (z0, _) = gxtb_tb2_shell_index(atomic_number, shell)?;
     let base = gxtb_tb2_base_shell_hardness(atomic_number, shell)?;
-    Some(base * (1.0 + gxtb_xtb_param_data::TB2_HUBBARD_CN[z0] * coordination_number))
+    let cn_factor = (coordination_number + GXTB_TB2_CN_SQRT_EPS).sqrt() - GXTB_TB2_CN_SQRT_SHIFT;
+    Some(base * (1.0 + gxtb_xtb_param_data::TB2_HUBBARD_CN[z0] * cn_factor))
 }
 
 fn build_harmonic_hubbard_tensor(

@@ -330,6 +330,7 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
             hubbard,
             atom_types,
             model.charge.gexp,
+            model.charge.hubbard_screening,
             qsh,
             dadr,
             dad_l,
@@ -385,10 +386,24 @@ fn build_shell_coulomb_matrix(
         ) {
             amat
         } else {
-            build_amat_0d(structure, basis, hubbard, atom_types, model.charge.gexp)
+            build_amat_0d(
+                structure,
+                basis,
+                hubbard,
+                atom_types,
+                model.charge.gexp,
+                model.charge.hubbard_screening,
+            )
         }
     } else {
-        build_amat_0d(structure, basis, hubbard, atom_types, model.charge.gexp)
+        build_amat_0d(
+            structure,
+            basis,
+            hubbard,
+            atom_types,
+            model.charge.gexp,
+            model.charge.hubbard_screening,
+        )
     };
 
     if std::env::var("TB_DEBUG_SHELL_AMAT").is_ok() {
@@ -423,12 +438,21 @@ fn accumulate_shell_coulomb_derivs_0d(
     hubbard: &ndarray::Array4<f64>,
     atom_types: Option<&[usize]>,
     gexp: f64,
+    hubbard_screening: Option<f64>,
     qsh: &Array1<f64>,
     dadr: &mut Array3<f64>,
     dad_l: &mut Array3<f64>,
 ) {
     if try_accumulate_shell_coulomb_derivs_0d_parallel(
-        structure, basis, hubbard, atom_types, gexp, qsh, dadr, dad_l,
+        structure,
+        basis,
+        hubbard,
+        atom_types,
+        gexp,
+        hubbard_screening,
+        qsh,
+        dadr,
+        dad_l,
     ) {
         return;
     }
@@ -440,6 +464,7 @@ fn accumulate_shell_coulomb_derivs_0d(
         hubbard,
         atom_types,
         gexp,
+        hubbard_screening,
         qsh,
         dadr,
         dad_l,
@@ -453,6 +478,7 @@ fn try_accumulate_shell_coulomb_derivs_0d_parallel(
     hubbard: &ndarray::Array4<f64>,
     atom_types: Option<&[usize]>,
     gexp: f64,
+    hubbard_screening: Option<f64>,
     qsh: &Array1<f64>,
     dadr: &mut Array3<f64>,
     dad_l: &mut Array3<f64>,
@@ -487,6 +513,7 @@ fn try_accumulate_shell_coulomb_derivs_0d_parallel(
                     hubbard,
                     atom_types,
                     gexp,
+                    hubbard_screening,
                     qsh,
                     &mut local_dadr,
                     &mut local_dad_l,
@@ -558,6 +585,7 @@ fn accumulate_shell_coulomb_derivs_0d_range(
     hubbard: &ndarray::Array4<f64>,
     atom_types: Option<&[usize]>,
     gexp: f64,
+    hubbard_screening: Option<f64>,
     qsh: &Array1<f64>,
     dadr: &mut Array3<f64>,
     dad_l: &mut Array3<f64>,
@@ -577,7 +605,6 @@ fn accumulate_shell_coulomb_derivs_0d_range(
             if r1 < EWD_TOL {
                 continue;
             }
-            let rpow = r1.powf(gexp);
             let _r2 = r1 * r1;
             for local_ish in 0..nsh_i {
                 let ish = ii + local_ish;
@@ -587,8 +614,12 @@ fn accumulate_shell_coulomb_derivs_0d_range(
                     let gam = shell_pair_hubbard(
                         hubbard, atom_types, basis, structure, iat, jat, local_ish, local_jsh,
                     );
-                    let dtmp = 1.0 / (rpow + gam.powf(-gexp));
-                    let dcoeff = -r1.powf(gexp - 2.0) * dtmp * dtmp.powf(1.0 / gexp);
+                    let dcoeff = effective_coulomb_radial_derivative_over_r(
+                        r1,
+                        gam,
+                        gexp,
+                        hubbard_screening,
+                    );
                     let d_g = [dcoeff * vec[0], dcoeff * vec[1], dcoeff * vec[2]];
                     let d_s = [
                         [d_g[0] * vec[0], d_g[0] * vec[1], d_g[0] * vec[2]],
@@ -711,6 +742,7 @@ fn accumulate_shell_coulomb_derivs_3d(
                             vec,
                             gam,
                             model.charge.gexp,
+                            model.charge.hubbard_screening,
                             model.charge.rcut,
                             alpha,
                             &dtrans,
@@ -783,6 +815,7 @@ fn accumulate_shell_coulomb_derivs_3d(
                         vec,
                         gam,
                         model.charge.gexp,
+                        model.charge.hubbard_screening,
                         model.charge.rcut,
                         alpha,
                         &dtrans,
@@ -811,6 +844,7 @@ fn accumulate_shell_coulomb_derivs_3d(
                     vec,
                     gam,
                     model.charge.gexp,
+                    model.charge.hubbard_screening,
                     model.charge.rcut,
                     alpha,
                     &dtrans,
@@ -983,6 +1017,7 @@ fn build_amat_0d(
     hubbard: &ndarray::Array4<f64>,
     atom_types: Option<&[usize]>,
     gexp: f64,
+    hubbard_screening: Option<f64>,
 ) -> Array2<f64> {
     let mut amat = Array2::zeros((basis.nsh, basis.nsh));
 
@@ -1000,7 +1035,6 @@ fn build_amat_0d(
                     continue;
                 }
 
-                let r_g = r.powf(gexp);
                 for local_ish in 0..nsh_i {
                     let ish = ii + local_ish;
                     for local_jsh in 0..nsh_j {
@@ -1008,7 +1042,7 @@ fn build_amat_0d(
                         let gam = shell_pair_hubbard(
                             hubbard, atom_types, basis, structure, iat, jat, local_ish, local_jsh,
                         );
-                        let val = 1.0 / (r_g + gam.powf(-gexp)).powf(1.0 / gexp);
+                        let val = effective_coulomb_kernel(r, gam, gexp, hubbard_screening);
                         amat[[jsh, ish]] += val;
                         amat[[ish, jsh]] += val;
                     }
@@ -1094,7 +1128,15 @@ fn build_amat_3d(
                         let gam = shell_pair_hubbard(
                             hubbard, atom_types, basis, structure, iat, jat, local_ish, local_jsh,
                         );
-                        let dtmp = amat_dir_3d(vec, gam, gexp, rcut, alpha, &dtrans);
+                        let dtmp = amat_dir_3d(
+                            vec,
+                            gam,
+                            gexp,
+                            model.charge.hubbard_screening,
+                            rcut,
+                            alpha,
+                            &dtrans,
+                        );
                         let aval = (dtmp + rtmp) * wsw;
                         amat[[jsh, ish]] += aval;
                         amat[[ish, jsh]] += aval;
@@ -1122,7 +1164,15 @@ fn build_amat_3d(
                     let gam = shell_pair_hubbard(
                         hubbard, atom_types, basis, structure, iat, iat, local_ish, local_jsh,
                     );
-                    let dtmp = amat_dir_3d(vec, gam, gexp, rcut, alpha, &dtrans);
+                    let dtmp = amat_dir_3d(
+                        vec,
+                        gam,
+                        gexp,
+                        model.charge.hubbard_screening,
+                        rcut,
+                        alpha,
+                        &dtrans,
+                    );
                     let aval = (dtmp + rtmp + gam) * wsw;
                     amat[[jsh, ish]] += aval;
                     amat[[ish, jsh]] += aval;
@@ -1131,7 +1181,15 @@ fn build_amat_3d(
                 let gam = shell_pair_hubbard(
                     hubbard, atom_types, basis, structure, iat, iat, local_ish, local_ish,
                 );
-                let dtmp = amat_dir_3d(vec, gam, gexp, rcut, alpha, &dtrans);
+                let dtmp = amat_dir_3d(
+                    vec,
+                    gam,
+                    gexp,
+                    model.charge.hubbard_screening,
+                    rcut,
+                    alpha,
+                    &dtrans,
+                );
                 let aval = (dtmp + rtmp + gam) * wsw;
                 amat[[ish, ish]] += aval;
             }
@@ -1165,6 +1223,34 @@ fn shell_pair_hubbard(
     gam.max(1.0e-12)
 }
 
+fn screened_hubbard(gam: f64, r: f64, hubbard_screening: Option<f64>) -> f64 {
+    let gam = gam.max(1.0e-12);
+    hubbard_screening
+        .map(|screening| gam * (screening * r).exp())
+        .unwrap_or(gam)
+        .max(1.0e-12)
+}
+
+fn effective_coulomb_kernel(r: f64, gam: f64, gexp: f64, hubbard_screening: Option<f64>) -> f64 {
+    let gam_eff = screened_hubbard(gam, r, hubbard_screening);
+    1.0 / (r.powf(gexp) + gam_eff.powf(-gexp)).powf(1.0 / gexp)
+}
+
+fn effective_coulomb_radial_derivative_over_r(
+    r: f64,
+    gam: f64,
+    gexp: f64,
+    hubbard_screening: Option<f64>,
+) -> f64 {
+    let gam = gam.max(1.0e-12);
+    let screening = hubbard_screening.unwrap_or(0.0);
+    let screened_inverse = gam.powf(-gexp) * (-gexp * screening * r).exp();
+    let denom = r.powf(gexp) + screened_inverse;
+    let kernel = 1.0 / denom;
+    let ko = kernel.powf(1.0 / gexp);
+    -((r.powf(gexp - 1.0) - screening * screened_inverse) / r) * kernel * ko
+}
+
 fn fsmooth(r: f64, rcut: f64) -> f64 {
     const OFFSET: f64 = 1.0;
     if r < rcut - OFFSET {
@@ -1181,6 +1267,7 @@ fn amat_dir_3d(
     rij: [f64; 3],
     gam: f64,
     gexp: f64,
+    hubbard_screening: Option<f64>,
     rcut: f64,
     alpha: f64,
     trans: &Array2<f64>,
@@ -1200,7 +1287,7 @@ fn amat_dir_3d(
         }
 
         let fcut = fsmooth(r, rcut);
-        let ko = 1.0 / (r.powf(gexp) + gam_eff.powf(-gexp)).powf(1.0 / gexp);
+        let ko = effective_coulomb_kernel(r, gam_eff, gexp, hubbard_screening);
         let tmp = fcut * ko + (1.0 - fcut) / r - libm::erf(alpha * r) / r;
         value += tmp;
     }
@@ -1222,6 +1309,7 @@ fn damat_dir_3d(
     rij: [f64; 3],
     gam: f64,
     gexp: f64,
+    hubbard_screening: Option<f64>,
     rcut: f64,
     alpha: f64,
     trans: &Array2<f64>,
@@ -1244,9 +1332,10 @@ fn damat_dir_3d(
         let r2 = r1 * r1;
         let fcut = fsmooth(r1, rcut);
         let dcut = dsmooth(r1, rcut);
-        let kernel = 1.0 / (r1.powf(gexp) + gam.powf(-gexp));
-        let ko = kernel.powf(1.0 / gexp);
-        let gtmp = -r1.powf(gexp - 2.0) * kernel * ko * fcut - (1.0 - fcut) / (r2 * r1)
+        let ko = effective_coulomb_kernel(r1, gam, gexp, hubbard_screening);
+        let gtmp = effective_coulomb_radial_derivative_over_r(r1, gam, gexp, hubbard_screening)
+            * fcut
+            - (1.0 - fcut) / (r2 * r1)
             + dcut * (ko * r1 - 1.0) / r2;
         let atmp =
             -2.0 * alpha * (-r2 * alpha2).exp() / (sqrtpi * r2) + libm::erf(r1 * alpha) / (r2 * r1);
@@ -1797,6 +1886,7 @@ mod tests {
             hubbard,
             calc.coulomb.charge.atom_types.as_deref(),
             calc.coulomb.charge.gexp,
+            calc.coulomb.charge.hubbard_screening,
             &qsh,
             &mut dadr_actual,
             &mut dad_l_actual,
@@ -2066,7 +2156,7 @@ mod tests {
         let h = 1.0e-6;
 
         for gamma in gamma_values {
-            let (_dg, ds) = damat_dir_3d(vec, gamma, 2.0, 10.0, alpha, &dtrans);
+            let (_dg, ds) = damat_dir_3d(vec, gamma, 2.0, None, 10.0, alpha, &dtrans);
             let mut dtrans_p = dtrans.clone();
             let mut dtrans_m = dtrans.clone();
             for itr in 0..dtrans.ncols() {
@@ -2075,8 +2165,8 @@ mod tests {
             }
             let vec_p = [vec[0] * (1.0 + h), vec[1], vec[2]];
             let vec_m = [vec[0] * (1.0 - h), vec[1], vec[2]];
-            let e_p = amat_dir_3d(vec_p, gamma, 2.0, 10.0, alpha, &dtrans_p);
-            let e_m = amat_dir_3d(vec_m, gamma, 2.0, 10.0, alpha, &dtrans_m);
+            let e_p = amat_dir_3d(vec_p, gamma, 2.0, None, 10.0, alpha, &dtrans_p);
+            let e_m = amat_dir_3d(vec_m, gamma, 2.0, None, 10.0, alpha, &dtrans_m);
             let fd = (e_p - e_m) / (2.0 * h);
             assert!(
                 (ds[0][0] - fd).abs() < 1.0e-6,

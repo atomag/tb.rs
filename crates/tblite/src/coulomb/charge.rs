@@ -18,6 +18,14 @@ pub struct ChargeCoulomb {
     pub rcut: Real,
     /// Coulomb kernel exponent
     pub gexp: Real,
+    /// Optional distance screening for the Hubbard term.
+    ///
+    /// When present, the effective Hubbard value entering the
+    /// Mataga-Nishimoto/Klopman-Ohno denominator is scaled as
+    /// `gamma_eff(R) = gamma * exp(k_screen * R)`.  This keeps the generic
+    /// tblite behavior unchanged for `None` and allows g-xTB SI Eq. 101 to use
+    /// `exp(-k^(2),x R) / gamma` in the denominator.
+    pub hubbard_screening: Option<Real>,
     /// 4D Hubbard parameter array [mshell, mshell, nid, nid]
     pub hubbard: Option<Array4<Real>>,
     /// Atom type mapping for Hubbard lookup [nat]
@@ -31,8 +39,9 @@ impl ChargeCoulomb {
             cutoff: 40.0, // Bohr
             damp: 2.0,
             qref: 0.0,
-            rcut: 10.0,    // Long-range cutoff (from Fortran: rcut=10.0_wp)
-            gexp: 2.0,     // Coulomb kernel exponent
+            rcut: 10.0, // Long-range cutoff (from Fortran: rcut=10.0_wp)
+            gexp: 2.0,  // Coulomb kernel exponent
+            hubbard_screening: None,
             hubbard: None, // 4D Hubbard array, populated later
             atom_types: None,
         }
@@ -46,6 +55,7 @@ impl ChargeCoulomb {
             qref: 0.0,
             rcut: 10.0, // Long-range cutoff
             gexp: 2.0,
+            hubbard_screening: None,
             hubbard: None,
             atom_types: None,
         }
@@ -59,6 +69,7 @@ impl ChargeCoulomb {
             qref: 0.0,
             rcut: 10.0, // Long-range cutoff
             gexp: 2.0,
+            hubbard_screening: None,
             hubbard: None,
             atom_types: None,
         }
@@ -187,7 +198,11 @@ impl ChargeCoulomb {
         let gexp = self.gexp;
         // General formula: gamma = 1 / (r^gexp + gam^(-gexp))^(1/gexp)
         let r_gexp = r.powf(gexp);
-        let gam_gexp = gam.powf(-gexp);
+        let gam_eff = self
+            .hubbard_screening
+            .map(|screening| gam * (screening * r).exp())
+            .unwrap_or(gam);
+        let gam_gexp = gam_eff.powf(-gexp);
         1.0 / (r_gexp + gam_gexp).powf(1.0 / gexp)
     }
 

@@ -1142,10 +1142,16 @@ compatible.
 
 8. **Coulomb/TB terms**
 
-   Extend `crates/tblite/src/coulomb/` with:
+   Implemented and fixture-gated for the water component path:
 
-   - onsite first-order shell potential
-   - g-xTB effective Coulomb / second-order shell TB
+   - onsite first-order shell potential from SI Eqs. 83/89 and binary literals
+   - Eq. 86 offsite first-order shell potential, with the sign pinned by the
+     ARM64 `tblite_coulomb_charge_type::get_potential` fixture
+   - g-xTB effective Coulomb / second-order shell TB with x64-decompiled
+     square-root CN shell hardness and SI Eq. 101 screening
+
+   Still missing:
+
    - two-body third-order shell TB
    - onsite fourth-order atom TB
    - g-xTB multipole damping/radius model
@@ -1256,8 +1262,9 @@ compatible.
 6. Extend `scripts/gxtb_h0_lldb_dump.py` to more molecules and deeper
    breakpoints so shell-pair rules are not inferred from one public wrapper
    matrix.
-7. Wire `HEHT + HACP` as the first g-xTB one-electron matrix after H0 parity,
-   then move to first- and second-order shell TB.
+7. Broaden first-/second-order shell TB parity beyond the water fixture, then
+   wire the component into the public g-xTB calculator path after the
+   one-electron `HEHT + HACP` orchestration is stable.
 8. Add dense Fock contribution plumbing before implementing range-separated
    Mulliken Fock exchange, so the exchange module has a correct SCF insertion
    point.
