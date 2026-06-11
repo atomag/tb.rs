@@ -49,6 +49,22 @@ MULTIPOLE_CGTO_SYMBOL = "___tblite_integral_multipole_MOD_multipole_cgto"
 QVSZP_GET_COEFFS_SYMBOL = "___tblite_basis_qvszp_MOD_get_coeffs"
 QVSZP_GET_QEFF_SYMBOL = "___tblite_basis_qvszp_MOD_get_qeff"
 QVSZP_CGTO_UPDATE_SYMBOL = "___tblite_basis_qvszp_MOD_cgto_update"
+MCTC_NCOORD_GET_COORDINATION_NUMBER_SYMBOL = (
+    "___mctc_ncoord_type_MOD_get_coordination_number"
+)
+MULTICHARGE_GET_CHARGES_SYMBOL = "___multicharge_charge_MOD_get_charges"
+MULTICHARGE_GET_EEQBC_CHARGES_SYMBOL = "___multicharge_charge_MOD_get_eeqbc_charges"
+MULTICHARGE_PARAM_EEQBC2025_SYMBOLS = {
+    "avg_cn": "___multicharge_param_eeqbc2025_MOD_get_eeqbc_avg_cn_num",
+    "cap": "___multicharge_param_eeqbc2025_MOD_get_eeqbc_cap_num",
+    "chi": "___multicharge_param_eeqbc2025_MOD_get_eeqbc_chi_num",
+    "cov_radii": "___multicharge_param_eeqbc2025_MOD_get_eeqbc_cov_radii_num",
+    "eta": "___multicharge_param_eeqbc2025_MOD_get_eeqbc_eta_num",
+    "kcnchi": "___multicharge_param_eeqbc2025_MOD_get_eeqbc_kcnchi_num",
+    "kqchi": "___multicharge_param_eeqbc2025_MOD_get_eeqbc_kqchi_num",
+    "rad": "___multicharge_param_eeqbc2025_MOD_get_eeqbc_rad_num",
+    "rvdw_scale": "___multicharge_param_eeqbc2025_MOD_get_eeqbc_rvdw_scale_num",
+}
 DIAT_SCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_diat_scale"
 HSCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_hscale"
 H0_ARM64_WRITEBACK_ADDRESS = 0x1001A4050
@@ -90,6 +106,14 @@ def probe_symbol_name(probe: str) -> str:
         return QVSZP_GET_QEFF_SYMBOL
     if probe == "qvszp-cgto-update":
         return QVSZP_CGTO_UPDATE_SYMBOL
+    if probe == "mctc-ncoord-get-coordination-number":
+        return MCTC_NCOORD_GET_COORDINATION_NUMBER_SYMBOL
+    if probe == "multicharge-get-charges":
+        return MULTICHARGE_GET_CHARGES_SYMBOL
+    if probe == "multicharge-get-eeqbc-charges":
+        return MULTICHARGE_GET_EEQBC_CHARGES_SYMBOL
+    if probe == "eeqbc-param-functions":
+        return MULTICHARGE_PARAM_EEQBC2025_SYMBOLS["chi"]
     if probe in {
         "h0-object",
         "h0-object-scan",
@@ -282,6 +306,37 @@ def parse_lldb_qvszp_cgto_update_dump(transcript: str) -> list[dict[str, Any]]:
     """Parse JSON records emitted by the q-vSZP cgto_update router probe."""
     records: list[dict[str, Any]] = []
     prefix = "GXTB_QVSZP_CGTO_UPDATE "
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        if not line.startswith(prefix):
+            continue
+        payload = line[len(prefix) :]
+        records.append(json.loads(payload))
+    return records
+
+
+def parse_lldb_multicharge_charge_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse JSON records emitted by a multicharge charge-output probe."""
+    records: list[dict[str, Any]] = []
+    prefixes = (
+        "GXTB_MULTICHARGE_CHARGES ",
+        "GXTB_MULTICHARGE_EEQBC_CHARGES ",
+        "GXTB_MCTC_NCOORD ",
+    )
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        for prefix in prefixes:
+            if line.startswith(prefix):
+                payload = line[len(prefix) :]
+                records.append(json.loads(payload))
+                break
+    return records
+
+
+def parse_lldb_eeqbc_param_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse JSON records emitted by the EEQBC2025 scalar-parameter probe."""
+    records: list[dict[str, Any]] = []
+    prefix = "GXTB_EEQBC_PARAM "
     for raw_line in transcript.splitlines():
         line = raw_line.strip()
         if not line.startswith(prefix):
@@ -2211,6 +2266,390 @@ def gxtb_qvszp_cgto_update_entry():
     return commands
 
 
+def build_lldb_multicharge_charge_commands(
+    *,
+    charge_symbol_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    result_register: str,
+    tag: str,
+    double_count: int,
+    descriptor_words: int,
+    capture_limit: int,
+) -> list[str]:
+    """Build LLDB commands that capture multicharge qvec output state.
+
+    ``get_charges`` passes the output charge vector descriptor in ``x3`` on
+    ARM64, while ``get_eeqbc_charges`` passes it in ``x2``.  Capturing the
+    descriptor before and after return shows whether the q-vSZP charge scalar
+    comes directly from the multicharge EEQBC solve or from a later g-xTB router.
+    """
+    script = f"""
+import json
+import lldb
+import math
+import struct
+
+charge_symbol_address = {hex(charge_symbol_address)}
+descriptor_words = {descriptor_words}
+double_count = {double_count}
+capture_limit = {capture_limit}
+result_register = "{result_register}"
+record_tag = "{tag}"
+register_names = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
+gxtb_multicharge_charge_counter = 0
+gxtb_multicharge_charge_context = None
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+
+def gxtb_read_memory(address, size):
+    if address == 0:
+        return None
+    err = lldb.SBError()
+    data = process.ReadMemory(address, size, err)
+    if not err.Success() or len(data) < size:
+        return None
+    return data
+
+def gxtb_read_words(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<Q", data, idx * 8)[0] for idx in range(count)]
+
+def gxtb_read_i32s(address, count):
+    data = gxtb_read_memory(address, count * 4)
+    if data is None:
+        return []
+    return [struct.unpack_from("<i", data, idx * 4)[0] for idx in range(count)]
+
+def gxtb_read_doubles(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    values = []
+    for idx in range(count):
+        value = struct.unpack_from("<d", data, idx * 8)[0]
+        values.append(value if math.isfinite(value) else None)
+    return values
+
+def gxtb_register_u64(frame, name):
+    register = frame.FindRegister(name)
+    if not register.IsValid():
+        return 0
+    return register.GetValueAsUnsigned()
+
+def gxtb_register_words(frame):
+    return {{
+        name: {{
+            "value": gxtb_register_u64(frame, name),
+            "value_hex": hex(gxtb_register_u64(frame, name)),
+        }}
+        for name in register_names + ["sp", "fp", "lr", "pc"]
+    }}
+
+def gxtb_resolve_symbol(address):
+    if address == 0:
+        return None
+    resolved = {{
+        "address": address,
+        "address_hex": hex(address),
+    }}
+    sbaddr = target.ResolveLoadAddress(address)
+    symbol = sbaddr.GetSymbol()
+    if symbol and symbol.IsValid():
+        start = symbol.GetStartAddress().GetLoadAddress(target)
+        resolved["symbol"] = symbol.GetName()
+        resolved["symbol_start"] = start
+        resolved["symbol_start_hex"] = hex(start)
+        resolved["symbol_offset"] = address - start
+    return resolved
+
+def gxtb_descriptor_record(register_name, descriptor_address):
+    words = gxtb_read_words(descriptor_address, descriptor_words)
+    base = words[0] if words else 0
+    extent_candidates = [
+        word for word in words[1:] if isinstance(word, int) and 0 < word <= double_count
+    ]
+    values = gxtb_read_doubles(base, double_count) if base else []
+    return {{
+        "register": register_name,
+        "descriptor_address": descriptor_address,
+        "descriptor_address_hex": hex(descriptor_address),
+        "header_words": words,
+        "header_words_hex": [hex(word) for word in words],
+        "base_address": base,
+        "base_address_hex": hex(base) if base else None,
+        "extent_candidates": extent_candidates,
+        "first_doubles": values,
+        "first_i32": gxtb_read_i32s(descriptor_address, min(descriptor_words * 2, 24)),
+    }}
+
+def gxtb_register_descriptor_records(frame):
+    records = {{}}
+    for register_name in register_names:
+        records[register_name] = gxtb_descriptor_record(
+            register_name, gxtb_register_u64(frame, register_name)
+        )
+    return records
+
+def gxtb_multicharge_charge_entry():
+    global gxtb_multicharge_charge_counter
+    global gxtb_multicharge_charge_context
+    if gxtb_multicharge_charge_counter >= capture_limit:
+        gxtb_multicharge_charge_context = None
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    gxtb_multicharge_charge_counter += 1
+
+    lr = gxtb_register_u64(frame, "lr")
+    qvec_descriptor_address = gxtb_register_u64(frame, result_register)
+    register_descriptors = gxtb_register_descriptor_records(frame)
+    qvec_descriptor_pre = gxtb_descriptor_record(result_register, qvec_descriptor_address)
+    gxtb_multicharge_charge_context = {{
+        "call_index": gxtb_multicharge_charge_counter,
+        "break_address": charge_symbol_address,
+        "break_address_hex": hex(charge_symbol_address),
+        "return_address": lr,
+        "return_address_hex": hex(lr),
+        "return_address_symbol": gxtb_resolve_symbol(lr),
+        "result_register": result_register,
+        "register_values_entry": gxtb_register_words(frame),
+        "register_descriptors_pre": register_descriptors,
+        "qvec_descriptor_address": qvec_descriptor_address,
+        "qvec_descriptor_address_hex": hex(qvec_descriptor_address),
+        "qvec_descriptor_pre": qvec_descriptor_pre,
+        "qvec_values_pre": qvec_descriptor_pre.get("first_doubles") or [],
+    }}
+
+    ret_bp = target.BreakpointCreateByAddress(lr)
+    ret_bp.SetOneShot(True)
+    commands = lldb.SBStringList()
+    commands.AppendString("script gxtb_multicharge_charge_return()")
+    commands.AppendString("continue")
+    ret_bp.SetCommandLineCommands(commands)
+
+def gxtb_multicharge_charge_return():
+    global gxtb_multicharge_charge_context
+    context = gxtb_multicharge_charge_context
+    gxtb_multicharge_charge_context = None
+    if context is None:
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    qvec_descriptor_address = context.get("qvec_descriptor_address") or 0
+    qvec_descriptor_post = gxtb_descriptor_record(result_register, qvec_descriptor_address)
+    record = dict(context)
+    record["register_values_return"] = gxtb_register_words(frame)
+    record["qvec_descriptor_post"] = qvec_descriptor_post
+    record["qvec_values_post"] = qvec_descriptor_post.get("first_doubles") or []
+    print(record_tag + " " + json.dumps(record, sort_keys=True))
+"""
+    commands = [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
+        f"run --gxtb --sp --molden 0.0 {_quote(xyz)}",
+        "script exec(" + repr(script) + ")",
+        f"breakpoint set --address {hex(charge_symbol_address)}",
+        "breakpoint command add 2",
+        "script gxtb_multicharge_charge_entry()",
+        "continue",
+        "DONE",
+        "continue",
+        "quit",
+    ]
+    return commands
+
+
+def build_lldb_eeqbc_param_commands(
+    *,
+    param_symbol_addresses: dict[str, int],
+    xtb_share: Path,
+    xyz: Path,
+    capture_limit: int,
+) -> list[str]:
+    """Build LLDB commands that capture closed EEQBC2025 parameter helpers.
+
+    The public ``ref/multicharge`` EEQBC2025 source is the default Rust
+    implementation anchor. The closed g-xTB binary carries an additional
+    ``rvdw_scale`` helper and omits a public ``kqeta`` helper, so this probe
+    records the scalar helper returns used while ``new_eeqbc2025_model`` builds
+    its charge model for the current molecule.
+    """
+    script = f"""
+import json
+import lldb
+import math
+import struct
+
+capture_limit = {capture_limit}
+float_register_names = ["d0", "d1", "d2", "d3"]
+register_names = ["x0", "x1", "x2", "x3", "lr", "pc"]
+gxtb_eeqbc_param_counter = 0
+gxtb_eeqbc_param_context = None
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+
+def gxtb_read_memory(address, size):
+    if address == 0:
+        return None
+    err = lldb.SBError()
+    data = process.ReadMemory(address, size, err)
+    if not err.Success() or len(data) < size:
+        return None
+    return data
+
+def gxtb_read_i32(address):
+    data = gxtb_read_memory(address, 4)
+    if data is None:
+        return None
+    return struct.unpack_from("<i", data, 0)[0]
+
+def gxtb_read_i32s(address, count):
+    data = gxtb_read_memory(address, count * 4)
+    if data is None:
+        return []
+    return [struct.unpack_from("<i", data, idx * 4)[0] for idx in range(count)]
+
+def gxtb_register_u64(frame, name):
+    register = frame.FindRegister(name)
+    if not register.IsValid():
+        return 0
+    return register.GetValueAsUnsigned()
+
+def gxtb_register_words(frame):
+    return {{
+        name: {{
+            "value": gxtb_register_u64(frame, name),
+            "value_hex": hex(gxtb_register_u64(frame, name)),
+        }}
+        for name in register_names
+    }}
+
+def gxtb_u64_to_f64(bits):
+    value = struct.unpack("<d", struct.pack("<Q", bits & 0xffffffffffffffff))[0]
+    return value if math.isfinite(value) else None
+
+def gxtb_register_f64(frame, name):
+    register = frame.FindRegister(name)
+    if not register.IsValid():
+        return {{"value": None, "bits_hex": None, "text": None}}
+    data = register.GetData()
+    err = lldb.SBError()
+    bits = data.GetUnsignedInt64(err, 0)
+    text = register.GetValue()
+    if not err.Success():
+        return {{"value": None, "bits_hex": None, "text": text}}
+    return {{
+        "value": gxtb_u64_to_f64(bits),
+        "bits_hex": hex(bits),
+        "text": text,
+    }}
+
+def gxtb_float_registers(frame):
+    return {{name: gxtb_register_f64(frame, name) for name in float_register_names}}
+
+def gxtb_resolve_symbol(address):
+    if address == 0:
+        return None
+    resolved = {{
+        "address": address,
+        "address_hex": hex(address),
+    }}
+    sbaddr = target.ResolveLoadAddress(address)
+    symbol = sbaddr.GetSymbol()
+    if symbol and symbol.IsValid():
+        start = symbol.GetStartAddress().GetLoadAddress(target)
+        resolved["symbol"] = symbol.GetName()
+        resolved["symbol_start"] = start
+        resolved["symbol_start_hex"] = hex(start)
+        resolved["symbol_offset"] = address - start
+    return resolved
+
+def gxtb_element_number(argument):
+    if 0 < argument <= 118:
+        return argument
+    pointed = gxtb_read_i32(argument)
+    if pointed is not None and 0 < pointed <= 118:
+        return pointed
+    return None
+
+def gxtb_eeqbc_param_entry(name, address):
+    global gxtb_eeqbc_param_counter
+    global gxtb_eeqbc_param_context
+    if gxtb_eeqbc_param_counter >= capture_limit:
+        gxtb_eeqbc_param_context = None
+        return
+    frame = process.GetSelectedThread().GetSelectedFrame()
+    gxtb_eeqbc_param_counter += 1
+    x0 = gxtb_register_u64(frame, "x0")
+    lr = gxtb_register_u64(frame, "lr")
+    gxtb_eeqbc_param_context = {{
+        "call_index": gxtb_eeqbc_param_counter,
+        "name": name,
+        "break_address": address,
+        "break_address_hex": hex(address),
+        "return_address": lr,
+        "return_address_hex": hex(lr),
+        "return_address_symbol": gxtb_resolve_symbol(lr),
+        "register_values_entry": gxtb_register_words(frame),
+        "entry_float_registers": gxtb_float_registers(frame),
+        "argument_address": x0,
+        "argument_address_hex": hex(x0),
+        "argument_i32_values": gxtb_read_i32s(x0, 4),
+        "element_number": gxtb_element_number(x0),
+    }}
+    ret_bp = target.BreakpointCreateByAddress(lr)
+    ret_bp.SetOneShot(True)
+    commands = lldb.SBStringList()
+    commands.AppendString("script gxtb_eeqbc_param_return()")
+    commands.AppendString("continue")
+    ret_bp.SetCommandLineCommands(commands)
+
+def gxtb_eeqbc_param_return():
+    global gxtb_eeqbc_param_context
+    context = gxtb_eeqbc_param_context
+    gxtb_eeqbc_param_context = None
+    if context is None:
+        return
+    frame = process.GetSelectedThread().GetSelectedFrame()
+    float_registers = gxtb_float_registers(frame)
+    x0 = gxtb_register_u64(frame, "x0")
+    record = dict(context)
+    record["register_values_return"] = gxtb_register_words(frame)
+    record["return_float_registers"] = float_registers
+    record["return_register"] = "d0"
+    record["return_value"] = (float_registers.get("d0") or {{}}).get("value")
+    record["return_bits_hex"] = (float_registers.get("d0") or {{}}).get("bits_hex")
+    record["x0_return_as_f64"] = gxtb_u64_to_f64(x0)
+    print("GXTB_EEQBC_PARAM " + json.dumps(record, sort_keys=True))
+"""
+    commands = [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
+        f"run --gxtb --sp --molden 0.0 {_quote(xyz)}",
+        "script exec(" + repr(script) + ")",
+    ]
+    first_param_breakpoint_id = 2
+    for breakpoint_id, (name, address) in enumerate(
+        param_symbol_addresses.items(), start=first_param_breakpoint_id
+    ):
+        commands.extend(
+            [
+                f"breakpoint set --address {hex(address)}",
+                f"breakpoint command add {breakpoint_id}",
+                f"script gxtb_eeqbc_param_entry({name!r}, {hex(address)})",
+                "continue",
+                "DONE",
+            ]
+        )
+    commands.extend(["continue", "quit"])
+    return commands
+
+
 def build_lldb_h0_writeback_commands(
     *,
     symbol_address: int,
@@ -2441,11 +2880,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "qvszp-get-coeffs",
             "qvszp-get-qeff",
             "qvszp-cgto-update",
+            "mctc-ncoord-get-coordination-number",
+            "multicharge-get-charges",
+            "multicharge-get-eeqbc-charges",
+            "eeqbc-param-functions",
             "h0-multipole-cgto",
             "h0-writeback",
         ),
         default="h0-wrapper",
-        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-overlap-cgto captures H0 overlap blocks before diatomic transformation; h0-overlap-materialized captures the coefficient arrays materialized by overlap_cgto descriptor callbacks; qvszp-get-coeffs captures qeff/normalization state at the q-vSZP get_coeffs callback; qvszp-get-qeff captures q-vSZP scalar effective-charge callback returns; qvszp-cgto-update captures upstream per-shell charge/CN router arguments; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions.",
+        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-overlap-cgto captures H0 overlap blocks before diatomic transformation; h0-overlap-materialized captures the coefficient arrays materialized by overlap_cgto descriptor callbacks; qvszp-get-coeffs captures qeff/normalization state at the q-vSZP get_coeffs callback; qvszp-get-qeff captures q-vSZP scalar effective-charge callback returns; qvszp-cgto-update captures upstream per-shell charge/CN router arguments; mctc-ncoord-get-coordination-number captures CN/EN-CN output descriptors; multicharge-get-charges and multicharge-get-eeqbc-charges capture qvec output descriptors; eeqbc-param-functions captures closed EEQBC2025 scalar parameter helper returns; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions.",
     )
     parser.add_argument("--xtb", type=Path, default=DEFAULT_XTB)
     parser.add_argument("--xtb-share", type=Path, default=DEFAULT_XTB_SHARE)
@@ -2480,6 +2923,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--qvszp-get-coeffs-limit", type=int, default=32)
     parser.add_argument("--qvszp-get-qeff-limit", type=int, default=32)
     parser.add_argument("--qvszp-cgto-update-limit", type=int, default=32)
+    parser.add_argument("--multicharge-charge-limit", type=int, default=8)
+    parser.add_argument("--eeqbc-param-limit", type=int, default=128)
     parser.add_argument("--multipole-cgto-limit", type=int, default=32)
     parser.add_argument("--cgto-words", type=int, default=16)
     parser.add_argument("--writeback-limit", type=int, default=64)
@@ -2653,6 +3098,41 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 descriptor_words=args.descriptor_words,
                 capture_limit=args.qvszp_cgto_update_limit,
             )
+        elif args.probe in {
+            "mctc-ncoord-get-coordination-number",
+            "multicharge-get-charges",
+            "multicharge-get-eeqbc-charges",
+        }:
+            if args.probe == "multicharge-get-charges":
+                result_register = "x3"
+                tag = "GXTB_MULTICHARGE_CHARGES"
+            elif args.probe == "mctc-ncoord-get-coordination-number":
+                result_register = "x3"
+                tag = "GXTB_MCTC_NCOORD"
+            else:
+                result_register = "x2"
+                tag = "GXTB_MULTICHARGE_EEQBC_CHARGES"
+            commands = build_lldb_multicharge_charge_commands(
+                charge_symbol_address=symbol_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                result_register=result_register,
+                tag=tag,
+                double_count=args.double_count,
+                descriptor_words=args.descriptor_words,
+                capture_limit=args.multicharge_charge_limit,
+            )
+        elif args.probe == "eeqbc-param-functions":
+            param_symbol_addresses = {
+                name: _find_text_symbol(args.nm, xtb, symbol)
+                for name, symbol in MULTICHARGE_PARAM_EEQBC2025_SYMBOLS.items()
+            }
+            commands = build_lldb_eeqbc_param_commands(
+                param_symbol_addresses=param_symbol_addresses,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                capture_limit=args.eeqbc_param_limit,
+            )
         elif args.probe == "qvszp-get-coeffs":
             qvszp_get_coeffs_address = _find_text_symbol(
                 args.nm, xtb, QVSZP_GET_COEFFS_SYMBOL
@@ -2719,6 +3199,14 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
         descriptors = parse_lldb_qvszp_get_qeff_dump(proc.stdout)
     elif args.probe == "qvszp-cgto-update":
         descriptors = parse_lldb_qvszp_cgto_update_dump(proc.stdout)
+    elif args.probe in {
+        "mctc-ncoord-get-coordination-number",
+        "multicharge-get-charges",
+        "multicharge-get-eeqbc-charges",
+    }:
+        descriptors = parse_lldb_multicharge_charge_dump(proc.stdout)
+    elif args.probe == "eeqbc-param-functions":
+        descriptors = parse_lldb_eeqbc_param_dump(proc.stdout)
     elif args.probe == "qvszp-get-coeffs":
         descriptors = parse_lldb_qvszp_get_coeffs_dump(proc.stdout)
     elif args.probe == "h0-multipole-cgto":
@@ -2760,6 +3248,20 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             else None,
             "qvszp_cgto_update_limit": args.qvszp_cgto_update_limit
             if args.probe == "qvszp-cgto-update"
+            else None,
+            "multicharge_charge_limit": args.multicharge_charge_limit
+            if args.probe
+            in {
+                "mctc-ncoord-get-coordination-number",
+                "multicharge-get-charges",
+                "multicharge-get-eeqbc-charges",
+            }
+            else None,
+            "eeqbc_param_limit": args.eeqbc_param_limit
+            if args.probe == "eeqbc-param-functions"
+            else None,
+            "eeqbc_param_symbols": MULTICHARGE_PARAM_EEQBC2025_SYMBOLS
+            if args.probe == "eeqbc-param-functions"
             else None,
             "multipole_cgto_limit": args.multipole_cgto_limit
             if args.probe == "h0-multipole-cgto"

@@ -291,6 +291,7 @@ pub(crate) fn multicharge_2025_parameters() -> Eeqbc2025Parameters {
             electronegativity_charge: KQ_CHI[index],
             capacitance: CAP[index],
             covalent_radius: COVALENT_RADII[index],
+            vdw_radius_scale: 1.0,
         });
     }
 

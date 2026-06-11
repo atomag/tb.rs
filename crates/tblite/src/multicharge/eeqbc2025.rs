@@ -7,6 +7,11 @@
 //! mctc-style erf coordination numbers, EN-weighted local charges, full
 //! Maxwell capacitance matrix `C`, constrained Coulomb-like matrix `A`, and
 //! `xvec = C * xtmp` before solving the `(N + 1)` charge system.
+//!
+//! `multicharge_2025` preserves public `ref/multicharge` parity. The separate
+//! `gxtb_2025` parameter set uses the closed g-xTB EEQBC2025 scalar helper
+//! tables recovered from the binary; it keeps the same matrix equations but
+//! changes the fitted table, `kcnrad`, `kbc`, and the vdW-radius scaling.
 
 use crate::error::{Error, Result};
 use crate::lapack;
@@ -85,6 +90,7 @@ pub struct Eeqbc2025ElementParameters {
     pub electronegativity_charge: Real,
     pub capacitance: Real,
     pub covalent_radius: Real,
+    pub vdw_radius_scale: Real,
 }
 
 /// Global EEQBC2025 parameters from `new_eeqbc2025_model`.
@@ -107,6 +113,10 @@ pub struct Eeqbc2025Parameters {
 impl Eeqbc2025Parameters {
     pub fn multicharge_2025() -> Self {
         super::eeqbc2025_param::multicharge_2025_parameters()
+    }
+
+    pub fn gxtb_2025() -> Self {
+        super::eeqbc2025_gxtb_param::gxtb_2025_parameters()
     }
 
     pub fn element(&self, atomic_number: usize) -> Result<Eeqbc2025ElementParameters> {
@@ -315,7 +325,12 @@ impl Eeqbc2025Model {
         for iat in 0..natoms {
             for jat in 0..iat {
                 let distance = finite_pair_distance(positions, iat, jat)?;
-                let rvdw = pair_vdw_radius(self.atomic_numbers[iat], self.atomic_numbers[jat])?;
+                let rvdw = eeqbc_pair_vdw_radius(
+                    self.atomic_numbers[iat],
+                    self.atomic_numbers[jat],
+                    atom_parameters[iat],
+                    atom_parameters[jat],
+                )?;
                 let capacity = eeqbc_bond_capacity(
                     atom_parameters[iat],
                     atom_parameters[jat],
@@ -510,7 +525,12 @@ impl Eeqbc2025Model {
             let capi = atom_parameters[iat].capacitance;
             for jat in 0..iat {
                 let capj = atom_parameters[jat].capacitance;
-                let rvdw = pair_vdw_radius(self.atomic_numbers[iat], self.atomic_numbers[jat])?;
+                let rvdw = eeqbc_pair_vdw_radius(
+                    self.atomic_numbers[iat],
+                    self.atomic_numbers[jat],
+                    atom_parameters[iat],
+                    atom_parameters[jat],
+                )?;
                 let image_indices = wigner_seitz.indices(jat, iat)?;
                 let image_weight = 1.0 / image_indices.len() as Real;
 
@@ -533,7 +553,12 @@ impl Eeqbc2025Model {
                 }
             }
 
-            let rvdw = pair_vdw_radius(self.atomic_numbers[iat], self.atomic_numbers[iat])?;
+            let rvdw = eeqbc_pair_vdw_radius(
+                self.atomic_numbers[iat],
+                self.atomic_numbers[iat],
+                atom_parameters[iat],
+                atom_parameters[iat],
+            )?;
             let image_indices = wigner_seitz.indices(iat, iat)?;
             let image_weight = 1.0 / image_indices.len() as Real;
             for &image_index in image_indices {
@@ -555,7 +580,12 @@ impl Eeqbc2025Model {
             let capi = atom_parameters[iat].capacitance;
             for jat in 0..iat {
                 let capj = atom_parameters[jat].capacitance;
-                let rvdw = pair_vdw_radius(self.atomic_numbers[iat], self.atomic_numbers[jat])?;
+                let rvdw = eeqbc_pair_vdw_radius(
+                    self.atomic_numbers[iat],
+                    self.atomic_numbers[jat],
+                    atom_parameters[iat],
+                    atom_parameters[jat],
+                )?;
                 let gam = 1.0 / (radii[iat] * radii[iat] + radii[jat] * radii[jat]).sqrt();
                 let image_indices = wigner_seitz.indices(jat, iat)?;
                 let image_weight = 1.0 / image_indices.len() as Real;
@@ -579,7 +609,12 @@ impl Eeqbc2025Model {
             }
 
             let gam = 1.0 / (2.0 * radii[iat] * radii[iat]).sqrt();
-            let rvdw = pair_vdw_radius(self.atomic_numbers[iat], self.atomic_numbers[iat])?;
+            let rvdw = eeqbc_pair_vdw_radius(
+                self.atomic_numbers[iat],
+                self.atomic_numbers[iat],
+                atom_parameters[iat],
+                atom_parameters[iat],
+            )?;
             let image_indices = wigner_seitz.indices(iat, iat)?;
             let image_weight = 1.0 / image_indices.len() as Real;
             for &image_index in image_indices {
@@ -616,7 +651,12 @@ impl Eeqbc2025Model {
 
         for iat in 0..natoms {
             let capi = atom_parameters[iat].capacitance;
-            let rvdw = pair_vdw_radius(self.atomic_numbers[iat], self.atomic_numbers[iat])?;
+            let rvdw = eeqbc_pair_vdw_radius(
+                self.atomic_numbers[iat],
+                self.atomic_numbers[iat],
+                atom_parameters[iat],
+                atom_parameters[iat],
+            )?;
             let image_indices = wigner_seitz.indices(iat, iat)?;
             let image_weight = 1.0 / image_indices.len() as Real;
             for &image_index in image_indices {
@@ -917,6 +957,7 @@ fn validate_element_parameters(
         params.electronegativity_charge,
         params.capacitance,
         params.covalent_radius,
+        params.vdw_radius_scale,
     ];
     if !values.iter().all(|value| value.is_finite()) {
         return Err(Error::InvalidInput(format!(
@@ -941,6 +982,11 @@ fn validate_element_parameters(
     if params.covalent_radius <= 0.0 {
         return Err(Error::InvalidInput(format!(
             "EEQBC2025 element {atomic_number} covalent radius must be positive"
+        )));
+    }
+    if params.vdw_radius_scale <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "EEQBC2025 element {atomic_number} vdW radius scale must be positive"
         )));
     }
     Ok(())
@@ -1012,6 +1058,17 @@ fn pair_vdw_radius(atomic_number_i: usize, atomic_number_j: usize) -> Result<Rea
             "EEQBC2025 missing pair vdW radius for elements {atomic_number_i}-{atomic_number_j}"
         ))
     })
+}
+
+fn eeqbc_pair_vdw_radius(
+    atomic_number_i: usize,
+    atomic_number_j: usize,
+    lhs: Eeqbc2025ElementParameters,
+    rhs: Eeqbc2025ElementParameters,
+) -> Result<Real> {
+    Ok(pair_vdw_radius(atomic_number_i, atomic_number_j)?
+        * 0.5
+        * (lhs.vdw_radius_scale + rhs.vdw_radius_scale))
 }
 
 fn validate_lattice(lattice: ArrayView2<'_, Real>) -> Result<()> {

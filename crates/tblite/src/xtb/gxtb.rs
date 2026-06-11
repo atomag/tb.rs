@@ -703,7 +703,7 @@ impl GxtbModel {
         Ok(Self {
             atom_map,
             eeqbc2025,
-            eeqbc2025_parameters: Eeqbc2025Parameters::multicharge_2025(),
+            eeqbc2025_parameters: Eeqbc2025Parameters::gxtb_2025(),
             repulsion,
         })
     }
@@ -718,7 +718,7 @@ impl GxtbModel {
         Ok(Self {
             atom_map,
             eeqbc2025,
-            eeqbc2025_parameters: Eeqbc2025Parameters::multicharge_2025(),
+            eeqbc2025_parameters: Eeqbc2025Parameters::gxtb_2025(),
             repulsion,
         })
     }

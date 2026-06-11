@@ -84,6 +84,22 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
             module.probe_symbol_name("qvszp-cgto-update"),
             "___tblite_basis_qvszp_MOD_cgto_update",
         )
+        self.assertEqual(
+            module.probe_symbol_name("multicharge-get-charges"),
+            "___multicharge_charge_MOD_get_charges",
+        )
+        self.assertEqual(
+            module.probe_symbol_name("multicharge-get-eeqbc-charges"),
+            "___multicharge_charge_MOD_get_eeqbc_charges",
+        )
+        self.assertEqual(
+            module.probe_symbol_name("mctc-ncoord-get-coordination-number"),
+            "___mctc_ncoord_type_MOD_get_coordination_number",
+        )
+        self.assertEqual(
+            module.probe_symbol_name("eeqbc-param-functions"),
+            "___multicharge_param_eeqbc2025_MOD_get_eeqbc_chi_num",
+        )
 
     def test_select_h0_object_slots_defaults_to_confirmed_arm64_runtime_views(self) -> None:
         module = load_module()
@@ -426,6 +442,79 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn('"k0"', text)
         self.assertIn('"register_descriptors_pre"', text)
         self.assertIn("GXTB_QVSZP_CGTO_UPDATE", text)
+
+    def test_build_lldb_multicharge_charge_commands_hooks_qvec_output(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_multicharge_charge_commands(
+            charge_symbol_address=0x100201670,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            result_register="x2",
+            tag="GXTB_MULTICHARGE_EEQBC_CHARGES",
+            double_count=8,
+            descriptor_words=12,
+            capture_limit=4,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("OMP_NUM_THREADS=1", text)
+        self.assertIn("charge_symbol_address = 0x100201670", text)
+        self.assertIn('result_register = "x2"', text)
+        self.assertIn('record_tag = "GXTB_MULTICHARGE_EEQBC_CHARGES"', text)
+        self.assertIn("breakpoint set --address 0x100201670", text)
+        self.assertIn("script gxtb_multicharge_charge_entry()", text)
+        self.assertIn('commands.AppendString("script gxtb_multicharge_charge_return()")', text)
+        self.assertIn('"qvec_descriptor_pre"', text)
+        self.assertIn('"qvec_descriptor_post"', text)
+        self.assertIn('"qvec_values_post"', text)
+
+    def test_parse_lldb_multicharge_charge_dump_reads_ncoord_records(self) -> None:
+        module = load_module()
+        transcript = (
+            'noise\n'
+            'GXTB_MCTC_NCOORD {"call_index": 1, "qvec_values_post": [1.0, 2.0]}\n'
+        )
+
+        records = module.parse_lldb_multicharge_charge_dump(transcript)
+
+        self.assertEqual(records, [{"call_index": 1, "qvec_values_post": [1.0, 2.0]}])
+
+    def test_build_lldb_eeqbc_param_commands_hooks_scalar_helpers(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_eeqbc_param_commands(
+            param_symbol_addresses={"chi": 0x1001FE2A0, "rvdw_scale": 0x1001FDFA0},
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            capture_limit=16,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("OMP_NUM_THREADS=1", text)
+        self.assertIn("breakpoint set --address 0x1001fe2a0", text)
+        self.assertIn("breakpoint set --address 0x1001fdfa0", text)
+        self.assertIn("breakpoint command add 2", text)
+        self.assertIn("breakpoint command add 3", text)
+        self.assertIn("script gxtb_eeqbc_param_entry('chi', 0x1001fe2a0)", text)
+        self.assertIn("script gxtb_eeqbc_param_entry('rvdw_scale', 0x1001fdfa0)", text)
+        self.assertIn('"return_register"] = "d0"', text)
+        self.assertIn("GXTB_EEQBC_PARAM", text)
+
+    def test_parse_lldb_eeqbc_param_dump_reads_json_lines(self) -> None:
+        module = load_module()
+        transcript = "\n".join(
+            [
+                "noise",
+                'GXTB_EEQBC_PARAM {"call_index": 2, "name": "chi", "element_number": 8, "return_value": 2.0}',
+            ]
+        )
+
+        records = module.parse_lldb_eeqbc_param_dump(transcript)
+
+        self.assertEqual(records[0]["name"], "chi")
+        self.assertEqual(records[0]["element_number"], 8)
+        self.assertEqual(records[0]["return_value"], 2.0)
 
     def test_decode_fortran_cgto_type_words_parses_packed_header_and_arrays(self) -> None:
         module = load_module()
