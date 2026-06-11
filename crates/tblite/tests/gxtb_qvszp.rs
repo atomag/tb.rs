@@ -18,7 +18,7 @@ use tblite::xtb::qvszp::{
 };
 
 #[test]
-fn qvszp_effective_charge_matches_decompiled_get_qeff_slice() {
+fn qvszp_effective_charge_matches_gxtb_paper_cn_charge_term() {
     let parameters = QvszpEffectiveChargeParameters {
         k0: 1.2,
         k1: -0.3,
@@ -26,8 +26,13 @@ fn qvszp_effective_charge_matches_decompiled_get_qeff_slice() {
         k3: -0.5,
     };
 
-    let actual = qvszp_effective_charge(0.25, 2.25, -0.1, parameters);
-    let expected: Real = 1.2 * (0.25 - 0.3 * 0.25 * 0.25) + 0.4 * 2.25_f64.sqrt() + 0.05;
+    let charge = 0.25;
+    let coordination_number = 2.25;
+    let eeqbc_charge = -0.1;
+    let actual = qvszp_effective_charge(charge, coordination_number, eeqbc_charge, parameters);
+    let expected: Real = 1.2 * (charge - 0.3 * charge * charge)
+        + 0.4 * coordination_number.sqrt()
+        + (-0.5) * coordination_number * eeqbc_charge;
 
     assert!(
         (actual - expected).abs() < 1.0e-14,
@@ -78,7 +83,7 @@ fn gxtb_qvszp_effective_charge_parameters_use_ref_basis_tables() {
     let expected = 0.25
         + 0.22724606550000001 * 0.25 * 0.25
         + 0.42379899189999998 * 2.25_f64.sqrt()
-        + (-0.14822353830000001) * -0.1;
+        + (-0.14822353830000001) * 2.25 * -0.1;
     assert_close(
         actual,
         expected,
@@ -112,8 +117,8 @@ fn qvszp_effective_charges_index_parameters_by_atomic_number() {
     )
     .unwrap();
 
-    let expected_h = 1.0 * (0.2 + 0.5 * 0.2 * 0.2) + 0.25 * 2.0 + 2.0 * 0.05;
-    let expected_o = 0.75 * (-0.3 - 0.2 * 0.09) + 0.1 * 3.0 + (-0.4 * -0.1);
+    let expected_h = 1.0 * (0.2 + 0.5 * 0.2 * 0.2) + 0.25 * 2.0 + 2.0 * 4.0 * 0.05;
+    let expected_o = 0.75 * (-0.3 - 0.2 * 0.09) + 0.1 * 3.0 + (-0.4 * 9.0 * -0.1);
 
     assert_eq!(qeff.len(), 2);
     assert!((qeff[0] - expected_h).abs() < 1.0e-14);

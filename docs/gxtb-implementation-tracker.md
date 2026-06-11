@@ -127,14 +127,14 @@ rather than OCR. The implementation-facing audit notes are in
   linear `shpoly2`, and non-zero quadratic-distance `shpoly4`. Rust now follows
   the binary object contract and documents this as a closed implementation
   extension to the printed equation.
-- **q-vSZP Eq. 28 has a paper/binary call-site audit item.** SI Sec. 1.2
-  Eq. 28, manually checked from the rendered SI page image, and `ref/qvSZP`
-  express the final descriptor term as a CN-charge cross term, while the
-  current x64 `qvszp_get_qeff` slice and generated Rust review artifact
-  recognize `k3 * q_EEQBC` with no explicit CN multiplier. Rust
-  follows the recovered binary helper for parity. The missing proof is whether
-  the binary omitted the CN factor in g-xTB or passes a pre-multiplied
-  charge-like descriptor into the helper.
+- **q-vSZP Eq. 28 now follows the paper/ref CN-charge term.** SI Sec. 1.2
+  Eq. 28, the g-xTB main text Eq. 11, the published q-vSZP Eq. 3, and
+  `ref/qvSZP/src/write_output.f90` express the final descriptor contribution as
+  a CN-charge cross term. Rust `qvszp_effective_charge` now computes
+  `k0*(q + k1*q^2) + k2*sqrt(CN) + k3*CN*q_EEQBC`. The x64
+  `qvszp_get_qeff` slice still recognizes a helper-local `k3 * arg` term, so
+  the remaining binary audit is whether the closed caller pre-multiplies that
+  argument by CN before invoking the helper, especially for H0-adapted q-vSZP.
 - **H0-adapted q-vSZP lowering now has decoded CGTO payload parity and injected-state
   source-block parity.** q-vSZP lowering implements SI Sec. 1.2 Eqs. 26-27,
   the decompiled `get_qeff` slice adjacent to Eq. 28, and the decompiled
@@ -184,11 +184,11 @@ rather than OCR. The implementation-facing audit notes are in
   EEQBC, q-vSZP, repulsion, H0 table shape, and ACP. It does not yet assemble
   the g-xTB energy expression because `HEHT + HACP`, shell TB terms, dense
   exchange, D4S-rev, and gradients are not wired into one calculator.
-- **SI Sec. 1.2 q-vSZP:** q-vSZP coefficient update, normalization, and
-  `BasisSet` lowering are implemented. The current effective-charge helper is
-  aligned to the recovered x64 `qvszp_get_qeff` slice, but the printed SI
-  Eq. 28 / open q-vSZP reference CN-charge cross term must still be audited at
-  the binary call site. The paper-specific H0 q-vSZP variant now has a
+- **SI Sec. 1.2 q-vSZP:** q-vSZP coefficient update, normalization,
+  effective-charge descriptor, and `BasisSet` lowering are implemented from the
+  paper/open-source q-vSZP formula. The remaining decompile audit is the binary
+  caller state that supplies the helper-local third descriptor argument for
+  normal vs H0-adapted q-vSZP. The paper-specific H0 q-vSZP variant now has a
   production lowering path: exponent scaling, H0 effective-charge scaling, and
   light-element polarization-shell removal are table-driven. The
   exponent/shell-prefix part is binary-validated for the water H0 path, and the
@@ -306,9 +306,9 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    from targeted x64 rizin/decompile output and ARM64 probes. The binary H0 raw
    `cgto_type` payload validates exponent scaling and shell-prefix selection,
    and the descriptor callback formula plus supplied-qeff raw/post-transform
-   source values are now known. In the same reduction, audit whether the normal
-   q-vSZP `get_qeff` caller supplies the SI Eq. 28 CN-charge product or whether
-   the shipped binary intentionally uses the recovered no-CN final term. The
+   source values are now known. In the same reduction, audit where the normal
+   and H0 q-vSZP callers form the CN-weighted charge descriptor before the
+   helper-local `k3 * arg` term observed in the x64 slice. The
    next fix should target the qeff producer feeding each callback path, then use
    the existing source-block gates while closing residual full-matrix scalar
    differences.
@@ -448,9 +448,9 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   `tmp/decomp/revng/prescf/slices/qvszp_get_qeff.slice.{md,json}`.
 - [x] Add generated Rust review artifact:
   `tmp/decomp/rust/gxtb_prescf/qvszp_get_qeff.rs`.
-- [x] Implement the recovered x64 g-xTB `qvszp_get_qeff` effective-charge
-  descriptor as safe Rust in `xtb::qvszp`. Paper SI Eq. 28 and `ref/qvSZP`
-  still require a call-site audit for the CN-charge cross term.
+- [x] Implement the g-xTB/q-vSZP effective-charge descriptor as safe Rust in
+  `xtb::qvszp` using the source-backed CN-charge term from g-xTB Eq. 11 /
+  SI Eq. 28 and `ref/qvSZP`.
 - [x] Implement standalone q-vSZP coefficient scaling from
   `ref/qvSZP/src/write_output.f90` separately from the g-xTB descriptor:
   `q - k2*q^2 + k1*sqrt(CN) + k3*CN*q`.
@@ -499,10 +499,9 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 - [x] Teach `GxtbModel` to own default EEQBC2025 parameters, solve the pre-SCF
   EEQBC state into `GxtbModelCache`, and feed the cached charges/CNs into the
   existing g-xTB repulsion wrapper.
-- [x] Add q-vSZP `gxtb_basis_set_from_state`, composing the recovered
-  `qvszp_get_qeff` qeff with normalized q-vSZP lowering so solved EEQBC charges
-  can drive the adaptive basis path. The SI Eq. 28 CN-charge factor remains a
-  binary call-site audit item.
+- [x] Add q-vSZP `gxtb_basis_set_from_state`, composing the source-backed
+  CN-charge qeff with normalized q-vSZP lowering so solved EEQBC charges can
+  drive the adaptive basis path.
 - [x] Generate real g-xTB q-vSZP effective-charge parameter tables from the open
   q-vSZP basis source `ref/qvSZP/q-vSZP_basis/basisq_gxtb`, not from decompiler
   output. The file header supplies `sqrt(CN)`, `q^2`, and `CN*q` parameters,
@@ -520,6 +519,10 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   `q_A^EEQBC` inputs required by SI Sec. 1.2, and still requires q-vSZP,
   internal, and D4S-rev CN channels explicitly so missing CN producers are not
   hidden by EEQBC reuse.
+- [x] Add `GxtbModel::pre_scf_state_from_solved_eeqbc_with_source_qvszp_cn`,
+  which computes the finite q-vSZP CN channel from the structure through the
+  source-backed `ref/qvSZP::ncoord_basq` Rust port while keeping internal and
+  D4S-rev CN channels explicit.
 - [x] Add H0-adapted q-vSZP lowering from SI Sec. 1.2: scale
   `k_q-vSZP,0`, `k_q-vSZP,2`, and `k_q-vSZP,3` with the extracted
   `pa_h0_qvszp_*_scal` tables, leave `k_q-vSZP,1` unchanged, scale shell
@@ -855,12 +858,12 @@ fixture gates against the checked binary export.
   zero base square-root slot, non-zero linear `shpoly2`, and non-zero
   quadratic-distance `shpoly4`. Production Rust follows the binary contract and
   comments this as a closed-implementation extension to the printed equation.
-- **q-vSZP:** SI Sec. 1.2 Eqs. 26-27 are implemented for linear
-  effective-charge coefficient adaptation; the qeff producer follows the x64
-  `qvszp_get_qeff` slice while the Eq. 28 CN-charge cross term remains a
-  call-site audit item. Standalone q-vSZP coefficient scaling is tested against
-  `ref/qvSZP`, where the open source expression applies, and the finite q-vSZP
-  CN channel now ports `ncoord_basq` directly from the same source. The paper
+- **q-vSZP:** SI Sec. 1.2 Eqs. 26-28 are implemented for linear
+  effective-charge coefficient adaptation with the CN-charge cross term from
+  the g-xTB/q-vSZP papers and `ref/qvSZP`. Standalone q-vSZP coefficient
+  scaling is tested against `ref/qvSZP`, where the open source expression
+  applies, and the finite q-vSZP CN channel now ports `ncoord_basq` directly
+  from the same source. The paper
   also says H0 uses an adapted q-vSZP path with first/second-row polarization
   removal plus H0-specific exponent and effective-charge parameter scaling.
   That path now exists in production Rust and is separate from normal q-vSZP
@@ -1019,11 +1022,10 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   accessor zero-fills the output, so the production g-xTB H0 constructor must
   leave the base `shpoly` slot at zero and place `get_shpoly2`/`get_shpoly4` in
   their own object fields.
-- **CN routing is now aligned at the boundary, but not yet produced
-  internally.** SI Sec. 1.2 Eqs. 26-27 are implemented for the q-vSZP
-  contraction update, and the current qeff formula follows the recovered
-  `qvszp_get_qeff` slice while Eq. 28's CN-charge factor is still under
-  call-site audit. `ref/qvSZP` parity exists for the standalone formula.
+- **CN routing is now aligned at the boundary, but not yet fully produced
+  internally.** SI Sec. 1.2 Eqs. 26-28 are implemented for the q-vSZP
+  contraction update and source-backed CN-charge qeff formula. `ref/qvSZP`
+  parity exists for the standalone formula and finite q-vSZP CN provider.
   `GxtbPreScfState` now owns distinct CN arrays for EEQBC,
   q-vSZP, D4S-rev, and the internal H0/repulsion/TB/Mulliken-Fock terms, so the
   model boundary no longer has to reuse one CN vector. The remaining mismatch is
