@@ -7,7 +7,8 @@ use tblite::basis::BasisSet;
 use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
 use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
-    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale, gxtb_mfx_shell_hardness, mfx_average,
+    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
+    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness, mfx_average,
     mfx_fock_matrix_compact, mfx_screened_gamma, GxtbMfxDenseFock, GxtbMfxKernelParameters,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -226,6 +227,38 @@ fn gxtb_mfx_constructor_atom_tables_follow_structure_order() {
         gxtb_xtb_param_data::FOCK_COEFFICIENT_RADIUS[0],
         0.0,
         "H2 pa_fock_crad in water atom order",
+    );
+}
+
+#[test]
+fn gxtb_mfx_reference_distances_match_x64_add_exchange_constructor() {
+    let structure = water_structure();
+
+    let reference_distances = gxtb_mfx_reference_distances_from_tables(&structure).unwrap();
+
+    assert_close(
+        reference_distances[[0, 0]],
+        5.06491198934819,
+        1.0e-14,
+        "O-O MFX R0 from x64 add_exchange",
+    );
+    assert_close(
+        reference_distances[[0, 1]],
+        4.278098061196726,
+        1.0e-14,
+        "O-H MFX R0 from x64 add_exchange",
+    );
+    assert_close(
+        reference_distances[[1, 0]],
+        4.278098061196726,
+        1.0e-14,
+        "symmetric H-O MFX R0 from x64 add_exchange",
+    );
+    assert_close(
+        reference_distances[[1, 2]],
+        4.123949321759188,
+        1.0e-15,
+        "H-H MFX R0 from x64 add_exchange",
     );
 }
 
@@ -505,5 +538,54 @@ fn mfx_dense_fock_can_be_constructed_from_gxtb_tables_and_prescf_state() {
         expected_gamma[[4, 1]],
         1.0e-15,
         "model dense MFX gamma from pre-SCF state",
+    );
+}
+
+#[test]
+fn mfx_dense_fock_default_constructor_uses_recovered_gxtb_r0_and_kernel() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let reference_distances = gxtb_mfx_reference_distances_from_tables(&structure).unwrap();
+    let parameters = GxtbMfxKernelParameters::gxtb_2025_defaults();
+    let expected_gamma =
+        gxtb_mfx_ao_gamma_from_tables(&structure, &basis, reference_distances.view(), parameters)
+            .unwrap();
+
+    let direct = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+
+    assert_close(
+        direct.gamma()[[1, 4]],
+        expected_gamma[[1, 4]],
+        1.0e-15,
+        "direct dense MFX gamma with recovered g-xTB defaults",
+    );
+
+    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let positions = model.positions_from_structure(&structure).unwrap();
+    let translations = array![[0.0, 0.0, 0.0]];
+    let coordination_numbers = GxtbCoordinationNumberInput {
+        eeqbc: &[0.0, 0.0, 0.0],
+        qvszp: &[0.0, 0.0, 0.0],
+        internal: &[0.0, 0.0, 0.0],
+        d4s_rev: &[0.0, 0.0, 0.0],
+    };
+    let state = model
+        .pre_scf_state(
+            positions.view(),
+            translations.view(),
+            coordination_numbers,
+            &[0.0, 0.0, 0.0],
+            &[0.0, 0.0, 0.0],
+        )
+        .unwrap();
+    let from_model = model
+        .mfx_dense_fock_from_pre_scf_state_with_gxtb_defaults(&structure, &basis, &state)
+        .unwrap();
+
+    assert_close(
+        from_model.gamma()[[4, 1]],
+        expected_gamma[[4, 1]],
+        1.0e-15,
+        "model dense MFX gamma with recovered g-xTB defaults",
     );
 }

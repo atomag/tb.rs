@@ -8,6 +8,7 @@
 use crate::basis::BasisSet;
 use crate::error::{Error, Result};
 use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
+use crate::xtb::gxtb_param_data;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -21,6 +22,8 @@ const GXTB_MFX_RANGE_SEPARATION: Real = 0.2;
 const GXTB_MFX_SCREENING_K1: Real = 0.018511538388678535;
 /// Recovered g-xTB SI Eq. 149 screening constant `k_MFX,2`.
 const GXTB_MFX_SCREENING_K2: Real = 1.0;
+/// mctc-lib `aatoau` literal used by x64 `add_exchange` for MFX `R0_AB`.
+const MCTC_BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
 
 /// Global parameters for the g-xTB range-separated Mulliken Fock kernel.
 ///
@@ -201,6 +204,41 @@ pub fn gxtb_mfx_atom_parameters_from_tables(
         coefficient_scale,
         coefficient_radius,
     })
+}
+
+/// Materialize the g-xTB MFX reference-distance matrix for SI Eq. 149.
+///
+/// SI Eq. 149 defines `R0_AB` as the pairwise reference interatomic distances
+/// originally used for D3 damping. The x86_64 `add_exchange` constructor fills
+/// the matrix from `mctc_data_vdwrad::get_vdw_rad_pair_num`, then multiplies
+/// the returned pair radius by the `aatoau` literal
+/// `1.8897261246204404` and by an arithmetic average of `pa_rvdw_scale`:
+/// `R0_AB = vdwrad_pair(Z_A,Z_B) * aatoau * (s_A + s_B) / 2`.
+pub fn gxtb_mfx_reference_distances_from_tables(structure: &Structure) -> Result<Array2<Real>> {
+    if structure.elements.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX reference distances need {} elements, got {}",
+            structure.natoms,
+            structure.elements.len()
+        )));
+    }
+
+    let mut reference_distances = Array2::zeros((structure.natoms, structure.natoms));
+    for iat in 0..structure.natoms {
+        let zi = structure.elements[iat].atomic_number() as usize;
+        let si = gxtb_mfx_rvdw_scale(zi)?;
+        for jat in 0..=iat {
+            let zj = structure.elements[jat].atomic_number() as usize;
+            let sj = gxtb_mfx_rvdw_scale(zj)?;
+            let pair_radius = gxtb_mfx_vdw_pair_radius(zi, zj)?;
+            let reference_distance =
+                pair_radius * MCTC_BOHR_PER_ANGSTROM * arithmetic_average(si, sj);
+            reference_distances[[iat, jat]] = reference_distance;
+            reference_distances[[jat, iat]] = reference_distance;
+        }
+    }
+
+    Ok(reference_distances)
 }
 
 /// Screened range-separated Mulliken Fock kernel from g-xTB SI Eq. 149.
@@ -422,6 +460,25 @@ impl GxtbMfxDenseFock {
         let gamma =
             gxtb_mfx_ao_gamma_from_tables(structure, basis, reference_distances, parameters)?;
         Self::from_ao_gamma(gamma)
+    }
+
+    /// Build dense Mulliken Fock exchange with recovered g-xTB defaults.
+    ///
+    /// This is the binary-aligned default route for SI Eq. 149: shell
+    /// parameters come from the recovered MFX tables, `R0_AB` comes from the
+    /// x64 `add_exchange` reference-distance construction, and global kernel
+    /// constants come from `new_exchange_fock` / `get_gmulliken_0d`.
+    pub fn from_gxtb_tables_with_gxtb_defaults(
+        structure: &Structure,
+        basis: &BasisSet,
+    ) -> Result<Self> {
+        let reference_distances = gxtb_mfx_reference_distances_from_tables(structure)?;
+        Self::from_gxtb_tables(
+            structure,
+            basis,
+            reference_distances.view(),
+            GxtbMfxKernelParameters::gxtb_2025_defaults(),
+        )
     }
 
     pub fn gamma(&self) -> ArrayView2<'_, Real> {
@@ -680,6 +737,58 @@ fn mfx_pair_average_exponent(lhs: Real, rhs: Real) -> Result<Real> {
         )));
     }
     Ok(lhs.max(rhs))
+}
+
+fn arithmetic_average(lhs: Real, rhs: Real) -> Real {
+    0.5 * (lhs + rhs)
+}
+
+fn gxtb_mfx_rvdw_scale(atomic_number: usize) -> Result<Real> {
+    let z0 = gxtb_mfx_param_element_index(atomic_number).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB MFX pa_rvdw_scale table does not cover atomic number {atomic_number}"
+        ))
+    })?;
+    gxtb_param_data::REP_RVDW_SCALE
+        .get(z0)
+        .copied()
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB MFX pa_rvdw_scale table index {z0} is out of bounds"
+            ))
+        })
+}
+
+fn gxtb_mfx_vdw_pair_radius(zi: usize, zj: usize) -> Result<Real> {
+    let index = gxtb_mfx_vdw_pair_table_index(zi, zj).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB MFX vdW pair radius is not tabulated for atomic numbers {zi} and {zj}"
+        ))
+    })?;
+    gxtb_param_data::VDW_RAD_PAIR
+        .get(index)
+        .copied()
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB MFX vdW pair radius table index {index} is out of bounds"
+            ))
+        })
+}
+
+fn gxtb_mfx_vdw_pair_table_index(zi: usize, zj: usize) -> Option<usize> {
+    if zi == 0 || zj == 0 || zi > gxtb_param_data::MAX_ELEM || zj > gxtb_param_data::MAX_ELEM {
+        return None;
+    }
+    let (large, small) = if zi > zj { (zi, zj) } else { (zj, zi) };
+    Some(small + large * (large - 1) / 2 - 1)
+}
+
+fn gxtb_mfx_param_element_index(atomic_number: usize) -> Option<usize> {
+    if (1..=gxtb_param_data::MAX_ELEM).contains(&atomic_number) {
+        Some(atomic_number - 1)
+    } else {
+        None
+    }
 }
 
 fn gxtb_mfx_element_index(atomic_number: usize) -> Option<usize> {
