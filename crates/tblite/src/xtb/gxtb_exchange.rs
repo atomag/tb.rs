@@ -677,6 +677,139 @@ pub fn ofx_fock_from_dual_density(
     Ok(fock)
 }
 
+/// AO-space onsite Fock-exchange correction for the SCF dense-Fock hook.
+///
+/// This is the production boundary for SI Eqs. 155, 156, and 159. `Lambda`
+/// comes from the recovered one-center exchange table and is already scaled by
+/// the g-xTB Fock-exchange fraction `alpha`. The separate onsite-RI/BO branch
+/// visible in decompiled `get_kfock` is not part of this object.
+#[derive(Debug, Clone)]
+pub struct GxtbOfxDenseFock {
+    lambda: Array2<Real>,
+}
+
+impl GxtbOfxDenseFock {
+    pub fn from_lambda(lambda: Array2<Real>) -> Result<Self> {
+        if lambda.nrows() == 0 || lambda.nrows() != lambda.ncols() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB OFX Lambda must be non-empty and square, got {:?}",
+                lambda.dim()
+            )));
+        }
+        Ok(Self { lambda })
+    }
+
+    /// Build dense onsite Fock exchange from the recovered one-center table.
+    pub fn from_gxtb_tables(
+        structure: &Structure,
+        basis: &BasisSet,
+        fock_exchange_fraction: Real,
+    ) -> Result<Self> {
+        let lambda =
+            gxtb_ofx_lambda_from_onecenter_table(structure, basis, fock_exchange_fraction)?;
+        Self::from_lambda(lambda)
+    }
+
+    /// Build dense onsite Fock exchange with recovered g-xTB defaults.
+    ///
+    /// The x64 `add_exchange` constructor passes `alpha = 0.15`; the same
+    /// scalar scales the SI Eq. 155 one-center `Lambda` table.
+    pub fn from_gxtb_tables_with_gxtb_defaults(
+        structure: &Structure,
+        basis: &BasisSet,
+    ) -> Result<Self> {
+        Self::from_gxtb_tables(structure, basis, GXTB_MFX_FOCK_EXCHANGE_FRACTION)
+    }
+
+    pub fn lambda(&self) -> ArrayView2<'_, Real> {
+        self.lambda.view()
+    }
+
+    fn validate_input(&self, input: DenseFockInput<'_>, fock_len: Option<usize>) -> Result<()> {
+        let nao = self.lambda.nrows();
+        if input.basis.nao() != nao {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB OFX Lambda has {nao} AOs but basis has {}",
+                input.basis.nao()
+            )));
+        }
+        if input.structure.natoms != input.basis.nsh_at.len() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB OFX structure/basis atom count mismatch: {} atoms, {} basis atom shell counts",
+                input.structure.natoms,
+                input.basis.nsh_at.len()
+            )));
+        }
+        if input.overlap.dim() != (nao, nao) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB OFX overlap shape {:?} does not match Lambda shape {:?}",
+                input.overlap.dim(),
+                self.lambda.dim()
+            )));
+        }
+        if input.nspin > input.density.len() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB OFX input requests {} spin channels but only {} density matrices are available",
+                input.nspin,
+                input.density.len()
+            )));
+        }
+        if let Some(fock_len) = fock_len {
+            if input.nspin > fock_len {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB OFX input requests {} spin channels but only {fock_len} Fock matrices are available",
+                    input.nspin
+                )));
+            }
+        }
+        for spin in 0..input.nspin {
+            if input.density[spin].dim() != (nao, nao) {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB OFX density channel {spin} shape {:?} does not match Lambda shape {:?}",
+                    input.density[spin].dim(),
+                    self.lambda.dim()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl DenseFockContribution for GxtbOfxDenseFock {
+    fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<Real>]) -> Result<()> {
+        self.validate_input(input, Some(fock.len()))?;
+        for spin in 0..input.nspin {
+            if fock[spin].dim() != self.lambda.dim() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB OFX Fock channel {spin} shape {:?} does not match Lambda shape {:?}",
+                    fock[spin].dim(),
+                    self.lambda.dim()
+                )));
+            }
+            let dual_density = ofx_dual_density(input.overlap.view(), input.density[spin].view())?;
+            let delta = ofx_fock_from_dual_density(
+                input.basis,
+                input.overlap.view(),
+                dual_density.view(),
+                self.lambda.view(),
+            )?;
+            fock[spin] += &delta;
+        }
+        Ok(())
+    }
+
+    fn energy(&mut self, input: DenseFockInput<'_>) -> Result<Real> {
+        self.validate_input(input, None)?;
+        let mut energy = 0.0;
+        for spin in 0..input.nspin {
+            let dual_density = ofx_dual_density(input.overlap.view(), input.density[spin].view())?;
+            energy +=
+                ofx_energy_from_dual_density(input.basis, dual_density.view(), self.lambda.view())?;
+        }
+        Ok(energy)
+    }
+}
+
 /// AO-gamma backed dense MFX contribution for the SCF dense-Fock hook.
 ///
 /// This is the production boundary for SI Eqs. 151-153. The table-backed
@@ -1405,6 +1538,108 @@ mod tests {
             "MFX dense contribution energy",
             energy,
             mfx_energy_from_fock(expected_delta.view(), density.view()).unwrap(),
+            1.0e-13,
+        );
+    }
+
+    #[test]
+    fn ofx_dense_fock_contribution_adds_eq_159_matrix_and_energy() {
+        let structure =
+            Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+        let basis = BasisSet::from_atom_cgtos(
+            &structure,
+            vec![vec![
+                Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.4],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 1,
+                    nprim: 1,
+                    exponents: vec![0.8],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+            ]],
+        )
+        .unwrap();
+        let overlap = array![
+            [1.0, 0.12, -0.04, 0.07],
+            [0.12, 1.0, 0.21, -0.16],
+            [-0.04, 0.21, 1.0, 0.19],
+            [0.07, -0.16, 0.19, 1.0]
+        ];
+        let density = array![
+            [0.8, 0.1, -0.2, 0.05],
+            [0.1, 0.6, 0.03, -0.04],
+            [-0.2, 0.03, 0.7, 0.08],
+            [0.05, -0.04, 0.08, 0.5]
+        ];
+        let lambda = array![
+            [0.0, 0.4, 0.5, 0.6],
+            [0.4, 1.1, 0.2, 0.3],
+            [0.5, 0.2, 1.2, 0.25],
+            [0.6, 0.3, 0.25, 1.3]
+        ];
+        let densities = vec![density.clone()];
+        let mut fock = vec![array![
+            [0.03, 0.01, 0.02, -0.04],
+            [0.01, -0.02, 0.04, 0.05],
+            [0.02, 0.04, 0.06, -0.01],
+            [-0.04, 0.05, -0.01, 0.07]
+        ]];
+
+        let dual_density = ofx_dual_density(overlap.view(), density.view()).unwrap();
+        let expected_delta =
+            ofx_fock_from_dual_density(&basis, overlap.view(), dual_density.view(), lambda.view())
+                .unwrap();
+        let expected_energy =
+            ofx_energy_from_dual_density(&basis, dual_density.view(), lambda.view()).unwrap();
+        let base_fock = fock[0].clone();
+
+        let mut contribution = GxtbOfxDenseFock::from_lambda(lambda.clone()).unwrap();
+        contribution
+            .add_fock(
+                DenseFockInput {
+                    structure: &structure,
+                    basis: &basis,
+                    overlap: &overlap,
+                    density: &densities,
+                    nspin: 1,
+                },
+                &mut fock,
+            )
+            .unwrap();
+
+        for ((actual, base), delta) in fock[0]
+            .iter()
+            .zip(base_fock.iter())
+            .zip(expected_delta.iter())
+        {
+            assert_close(
+                "OFX dense Fock contribution",
+                actual - base,
+                *delta,
+                1.0e-13,
+            );
+        }
+
+        let energy = contribution
+            .energy(DenseFockInput {
+                structure: &structure,
+                basis: &basis,
+                overlap: &overlap,
+                density: &densities,
+                nspin: 1,
+            })
+            .unwrap();
+        assert_close(
+            "OFX dense contribution energy",
+            energy,
+            expected_energy,
             1.0e-13,
         );
     }

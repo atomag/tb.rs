@@ -17,7 +17,7 @@ use crate::repulsion::gxtb::{
     GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
 use crate::xtb::acp::{AcpModel, AcpParameters};
-use crate::xtb::gxtb_exchange::{GxtbMfxDenseFock, GxtbMfxKernelParameters};
+use crate::xtb::gxtb_exchange::{GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbOfxDenseFock};
 use crate::xtb::gxtb_shell_tb::{GxtbShellTbEnergy, GxtbShellTbRuntime};
 use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
 use crate::xtb::qvszp::{
@@ -1304,6 +1304,40 @@ impl GxtbModel {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
         GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
+    }
+
+    /// Build the dense onsite Fock-exchange correction contribution.
+    ///
+    /// SI Sec. 1.16 defines the alpha-scaled one-center `Lambda` integrals and
+    /// SI Eq. 159 defines the corresponding Fock matrix. The recovered x64
+    /// `tblite_data_onecxints` table supplies the integral values; this method
+    /// keeps `alpha` explicit for parity experiments while binding construction
+    /// to the validated pre-SCF state.
+    pub fn ofx_dense_fock_from_pre_scf_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        state: &GxtbPreScfState,
+        fock_exchange_fraction: Real,
+    ) -> Result<GxtbOfxDenseFock> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+        GxtbOfxDenseFock::from_gxtb_tables(structure, basis, fock_exchange_fraction)
+    }
+
+    /// Build the dense OFX contribution with recovered g-xTB defaults.
+    ///
+    /// The x64 `add_exchange` constructor passes `alpha = 0.15`; that scalar is
+    /// used to scale the recovered one-center `Lambda` table.
+    pub fn ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        state: &GxtbPreScfState,
+    ) -> Result<GxtbOfxDenseFock> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+        GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
     }
 
     /// Add first- and second-order g-xTB shell-TB potentials to SCC scratch.
