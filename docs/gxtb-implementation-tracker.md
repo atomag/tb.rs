@@ -24,8 +24,8 @@ The corrected paper-equation read is
 inspection of rendered SI page images under `tmp/gxtb_si_equation_pages/`
 and the re-rendered no-OCR check under `tmp/pdfs/gxtb_equation_check/`, rather
 than OCR. The latest Poppler render from the saved `papers/` PDFs is under
-`tmp/pdfs/manual_equation_audit_2026_06_11/`. The implementation-facing audit notes are in
-`docs/gxtb-manual-equation-audit-2026-06-11.md`.
+`tmp/pdfs/equation_visual_recheck_2026_06_11/`. The implementation-facing
+audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
 
 ### Mismatches Found
 
@@ -216,6 +216,16 @@ than OCR. The latest Poppler render from the saved `papers/` PDFs is under
   expose the linear binary path
   `Zeff * (1 - rep_q * q_EEQBC)`. Keep the decompiled linear path for parity
   until x64 decompile/symbol evidence proves where the quadratic term lives.
+  Production Rust now has an explicit `GxtbRepulsionChargeLaw` with both the
+  decompiled linear law and the full Eq. 53 quadratic form, including the
+  corresponding `dZeff/dq` charge-potential derivative. The default g-xTB table
+  route remains the decompiled-linear law because x64 `libxtb.a` and the ARM64
+  parity dylib expose `pa_rep_q` but no `pa_rep_q2` symbol/table in the current
+  binary artifacts.
+  The same no-OCR recheck confirms Eq. 54 is single-exponential on paper, while
+  current Rust keeps the second exponential branch recovered from the binary;
+  this is a separate closed-implementation extension until isolated repulsion
+  fixtures prove the component behavior.
 - **ACP is local-equation aligned and one-electron wired.** The operator
   follows SI Sec. 1.8 Eqs. 75c, 78c, 79, and 80 with extracted tables. Rust now
   mirrors the x64 object form: primitive-normalized auxiliary projectors plus a
@@ -405,7 +415,7 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   are read from rendered page images, not OCR.
 - [x] Re-render the saved g-xTB, q-vSZP, and EEQBC PDFs with Poppler and
   manually recheck the equations currently implemented in Rust under
-  `tmp/pdfs/manual_equation_audit_2026_06_11/`.
+  `tmp/pdfs/equation_visual_recheck_2026_06_11/`.
 - [x] Install and verify `rz-ghidra`.
 - [x] Install and verify `revng` through persistent Docker/Colima.
 - [x] Increase the Docker decompile workspace to all 16 host logical CPUs /

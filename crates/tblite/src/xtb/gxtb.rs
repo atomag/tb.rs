@@ -13,8 +13,8 @@ use crate::multicharge::eeqbc2025::{
 };
 use crate::repulsion::gxtb::{
     repulsion_charge_potential, repulsion_energy, repulsion_energy_atomwise,
-    update_repulsion_cache, GxtbRepulsionCache, GxtbRepulsionDamping, GxtbRepulsionInverseKernel,
-    GxtbRepulsionPairParameters, GxtbRepulsionParameters,
+    update_repulsion_cache, GxtbRepulsionCache, GxtbRepulsionChargeLaw, GxtbRepulsionDamping,
+    GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
 use crate::xtb::acp::{AcpModel, AcpParameters};
 use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
@@ -189,6 +189,10 @@ impl GxtbElementRepulsionParameters {
             rep_k1: Vec::new(),
             rep_rvdw_scale: Vec::new(),
         })
+    }
+
+    fn charge_law(&self) -> GxtbRepulsionChargeLaw<'_> {
+        GxtbRepulsionChargeLaw::decompiled_linear(self.rep_zeff.as_slice(), self.rep_q.as_slice())
     }
 
     fn validate_atomic_numbers(&self, atomic_numbers: &[usize]) -> Result<()> {
@@ -1101,8 +1105,7 @@ impl GxtbModel {
         self.update_repulsion(input, cache)?;
         repulsion_energy_atomwise(
             self.atom_map.atomic_numbers(),
-            self.repulsion.element.rep_zeff.as_slice(),
-            self.repulsion.element.rep_q.as_slice(),
+            self.repulsion.element.charge_law(),
             input.eeqbc_charges,
             &mut cache.repulsion,
             energies,
@@ -1118,8 +1121,7 @@ impl GxtbModel {
         self.update_repulsion(input, cache)?;
         Ok(repulsion_energy(
             self.atom_map.atomic_numbers(),
-            self.repulsion.element.rep_zeff.as_slice(),
-            self.repulsion.element.rep_q.as_slice(),
+            self.repulsion.element.charge_law(),
             input.eeqbc_charges,
             &mut cache.repulsion,
         ))
@@ -1160,8 +1162,7 @@ impl GxtbModel {
         );
         Ok(repulsion_energy(
             self.atom_map.atomic_numbers(),
-            self.repulsion.element.rep_zeff.as_slice(),
-            self.repulsion.element.rep_q.as_slice(),
+            self.repulsion.element.charge_law(),
             eeqbc_charges,
             repulsion,
         ))
@@ -1277,8 +1278,7 @@ impl GxtbModel {
         self.update_repulsion(input, cache)?;
         repulsion_charge_potential(
             self.atom_map.atomic_numbers(),
-            self.repulsion.element.rep_zeff.as_slice(),
-            self.repulsion.element.rep_q.as_slice(),
+            self.repulsion.element.charge_law(),
             input.eeqbc_charges,
             &mut cache.repulsion,
             potential,
@@ -1408,8 +1408,8 @@ mod tests {
     };
     use crate::repulsion::gxtb::{
         repulsion_charge_potential, repulsion_energy_atomwise, update_repulsion_cache,
-        GxtbRepulsionCache, GxtbRepulsionDamping, GxtbRepulsionInverseKernel,
-        GxtbRepulsionPairParameters, GxtbRepulsionParameters,
+        GxtbRepulsionCache, GxtbRepulsionChargeLaw, GxtbRepulsionDamping,
+        GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
     };
     use crate::xtb::gxtb_xtb_param_data;
     use crate::xtb::qvszp::{
@@ -1863,8 +1863,10 @@ mod tests {
         let mut direct_energy: [Real; 2] = [1.0, -2.0];
         repulsion_energy_atomwise(
             model.atomic_numbers(),
-            model.repulsion().element.rep_zeff.as_slice(),
-            model.repulsion().element.rep_q.as_slice(),
+            GxtbRepulsionChargeLaw::decompiled_linear(
+                model.repulsion().element.rep_zeff.as_slice(),
+                model.repulsion().element.rep_q.as_slice(),
+            ),
             &eeqbc_charges,
             &mut direct_cache,
             &mut direct_energy,
@@ -1884,8 +1886,10 @@ mod tests {
         let mut direct_potential = [10.0, 20.0];
         repulsion_charge_potential(
             model.atomic_numbers(),
-            model.repulsion().element.rep_zeff.as_slice(),
-            model.repulsion().element.rep_q.as_slice(),
+            GxtbRepulsionChargeLaw::decompiled_linear(
+                model.repulsion().element.rep_zeff.as_slice(),
+                model.repulsion().element.rep_q.as_slice(),
+            ),
             &eeqbc_charges,
             &mut direct_cache,
             &mut direct_potential,

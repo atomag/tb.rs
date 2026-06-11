@@ -42,6 +42,12 @@ implementation. Text extraction was used only to locate pages.
 The fresh render set includes `gxtb_paper/page-08.png`, which verifies the
 main-paper Eq. 6 energy-component split against the SI Eq. 15 component list.
 
+Additional visual recheck on 2026-06-11: I rendered the critical pages again
+with Poppler into `tmp/pdfs/equation_visual_recheck_2026_06_11/` and inspected
+the PNGs directly. This was explicitly a no-OCR/no-parser equation check. The
+rechecked pages were g-xTB SI pages 21, 30, 33, 34, 37-39, 42-43, the q-vSZP
+paper pages 3-5, and the EEQBC paper/SI pages used by `eeqbc2025`.
+
 ## Corrected Manual Transcription
 
 ### Eq. 15: Total g-xTB Energy Components
@@ -96,12 +102,14 @@ qeff_Ai(q_Ai, CN_Ai) =
   + k3_A * CN_Ai * q_Ai^EEQBC
 ```
 
-The ARM64 `cgto_update` and `get_qeff` probes now show the executable helper
-receives charge and CN separately and computes the same `CN * q` cross term.
-The open `ref/qvSZP/src/write_output.f90` implementation and the binary helper
-both use the standalone q-vSZP numerical details, `q - k1*q^2` and
+The no-OCR visual recheck confirms the same plus quadratic term in g-xTB SI
+Eq. 28 and in the standalone q-vSZP paper Eq. 3. The ARM64 `cgto_update` and
+`get_qeff` probes show the executable helper receives charge and CN separately
+and computes the same `CN * q` cross term. The open
+`ref/qvSZP/src/write_output.f90` implementation and the binary helper both use
+the standalone q-vSZP numerical details, `q - k1*q^2` and
 `sqrt(CN + 1e-12) - 1e-6`; production Rust follows that source/binary behavior.
-This is a printed-SI/source mismatch, not a text-parser artifact.
+This is a printed-paper/source-binary mismatch, not a text-parser artifact.
 
 The same page states that g-xTB uses EEQBC-predicted partial charges for
 `q_Ai`. That means the production pre-SCF builder should derive q-vSZP charges
@@ -201,15 +209,18 @@ Z_A^eff(q_A^EEQBC) =
 ```
 
 This confirms the second paper/binary tension. The current decompiled binary
-slice and Rust implementation use:
+slice and default Rust table route use:
 
 ```text
 Z_A^eff = Z_A^eff,0 * (1 - rep_q_A * q_A^EEQBC)
 ```
 
-So the quadratic term must be audited in x64 code before final repulsion claims.
-Do not add the quadratic term to production Rust unless binary evidence shows
-where it belongs.
+Rust now exposes both forms through `GxtbRepulsionChargeLaw`: the
+symbol/decompile-backed default is `DecompiledLinear`, while `Eq53Quadratic`
+implements the full paper expression and its `dZeff/dq` potential derivative
+for a future real `kq,2` table. The x64 static archive and ARM64 parity dylib
+currently expose `pa_rep_q` but no `pa_rep_q2` symbol/table, so the default
+g-xTB parameter route must stay linear until that parameter source is recovered.
 
 The rendered SI also confirms the kernel and alpha shape:
 
@@ -226,9 +237,12 @@ alpha_AB = alpha_A * alpha_B / (alpha_A + alpha_B)
 alpha_A(CN_A) = alpha_A^0 * (1 + k_A^CN * sqrt(CN_A))
 ```
 
-The Rust path has the decompiled binary variant of this non-gradient kernel and
-charge potential, but component-level binary fixtures for isolated repulsion are
-still missing.
+The visual recheck confirms Eq. 54 is a single-exponential paper kernel. The
+Rust path has the decompiled binary variant of this non-gradient kernel and
+charge potential, including the extra second exponential branch recovered from
+the executable. Keep that branch classified as a binary extension to the
+printed SI until isolated repulsion fixtures prove otherwise. Component-level
+binary fixtures for isolated repulsion are still missing.
 
 ### Eqs. 62-67: H0/EHT and ACP as One-Electron Terms
 
