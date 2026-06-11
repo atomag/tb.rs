@@ -949,7 +949,11 @@ generated into `xtb::gxtb_xtb_param_data`, and
 x64 `add_acp -> new_acp -> get_acp` slice passes only the level matrix into the
 ACP object; no CN-average or non-zero global scale is visible on that production
 path, so the binary-parity constructor uses the stored levels directly while
-leaving the SI Eq. 80 helper available.
+leaving the SI Eq. 80 helper available. `get_acp` computes the production form
+as an overlap product with a separate signed level matrix; in Rust this is
+`H_ACP = S_ACP diag(c_ACP) S_ACP^T` with primitive-normalized unit auxiliary
+projectors. This is equivalent to the split-coefficient SI form for positive
+levels and is required for negative `ps_acp_level` entries.
 
 The revng raw-slice output for `get_scaled_zeff` is saved at
 `tmp/revng/get_scaled_zeff.revng.ptml.txt`. The cleaner Rizin/Ghidra output is
@@ -1085,11 +1089,12 @@ compatible.
 
 3. **q-vSZP basis**
 
-   Add a q-vSZP basis module, probably under `crates/tblite/src/basis/` or a
-   g-xTB-specific submodule. Reuse CEH diatomic-frame code where possible. The
-   basis builder must support environment-dependent contraction coefficients,
-   EEQBC/CN effective charge descriptors, H-Lr coverage, and `s/p/d/f` shell
-   categories.
+   Keep q-vSZP source-backed. The Rust module now parses
+   `ref/qvSZP/q-vSZP_basis/basisq_gxtb`, ports the standalone q-vSZP coefficient
+   scaling and finite `ncoord_basq` CN from `ref/qvSZP`, and lowers atom-specific
+   shells into `BasisSet`. Decompile is only useful around q-vSZP when it exposes
+   closed g-xTB caller state such as H0-adapted qeff routing, descriptor
+   normalization, or binary table selection.
 
 4. **EEQBC2025 charge model**
 
@@ -1204,8 +1209,9 @@ compatible.
 - Can `export_gxtb_param` be called safely from a harness to dump parameters?
 - Does the reference binary expose enough component values through verbosity or
   JSON to avoid black-box finite-difference-only validation?
-- Are the q-vSZP basis tables embedded in `libxtb.6.dylib`, `libxtb.a`, or
-  generated from compact parameter functions?
+- Which closed g-xTB caller states around q-vSZP are not covered by
+  `ref/qvSZP`, especially H0-adapted descriptor normalization, source-block
+  reuse, and binary table selection?
 - Which g-xTB gradient paths are analytic in this binary and which are numerical?
   The SI marks many nuclear-gradient sections as future work, while the binary
   reports gradient timing buckets.
@@ -1214,28 +1220,31 @@ compatible.
 
 ## Immediate Next Steps
 
-1. Validate the implemented H0-adapted q-vSZP lowering/source-block path against
+1. Keep q-vSZP implementation work source-first through `ref/qvSZP` and
+   `basisq_gxtb`; use Rizin/rev.ng only for the closed g-xTB caller state around
+   q-vSZP, not for regenerating q-vSZP itself.
+2. Validate the implemented H0-adapted q-vSZP lowering/source-block path against
    the binary `h0-overlap-cgto`, `diat_trafo`, and `h0-writeback` source values,
    not only against ordinary Molden/SCF overlap. If the H-H/O-H source block
    still differs, use the generic H0 source-block decompile before changing
    production formulas.
-2. Extend the H0 fixture extraction only where it still informs the source block
+3. Extend the H0 fixture extraction only where it still informs the source block
    and branch rules: shell energies after CN/basis adaptation, polynomial
    factors, branch selectors/scalars, deeper `multipole_cgto` block
    construction/reindexing, and same-center paths. Runtime probes already match
    Rust for `get_hscale`, `get_diat_scale`, CN shift, `shpoly2`, `shpoly4`,
    radii, `diat_trafo`, and final symmetric writeback.
-3. Normalize the remaining generic H0 `get_hamiltonian` Rizin workers into
+4. Normalize the remaining generic H0 `get_hamiltonian` Rizin workers into
    compact Rust-like slice reports focused on source-block assembly and branch
    rules.
-4. Use the focused ignored H0 shell-pair ratio gate as the reducer acceptance
+5. Use the focused ignored H0 shell-pair ratio gate as the reducer acceptance
    check for O(p)-H(s) and H-H, then port the exact source/scalar fix before
    enabling the full water H0 matrix gate at the existing `3.0e-12` tolerance.
-5. Extend `scripts/gxtb_h0_lldb_dump.py` to more molecules and deeper
+6. Extend `scripts/gxtb_h0_lldb_dump.py` to more molecules and deeper
    breakpoints so shell-pair rules are not inferred from one public wrapper
    matrix.
-6. Wire `HEHT + HACP` as the first g-xTB one-electron matrix after H0 parity,
+7. Wire `HEHT + HACP` as the first g-xTB one-electron matrix after H0 parity,
    then move to first- and second-order shell TB.
-7. Add dense Fock contribution plumbing before implementing range-separated
+8. Add dense Fock contribution plumbing before implementing range-separated
    Mulliken Fock exchange, so the exchange module has a correct SCF insertion
    point.

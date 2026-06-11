@@ -6,10 +6,12 @@ use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
 use tblite::integral::overlap::overlap_cgto;
 use tblite::xtb::acp::{
-    acp_hamiltonian_from_overlap, acp_scaled_projector_coefficient, AcpChannelParameters,
-    AcpElementParameters, AcpGlobalParameters, AcpModel, AcpParameters,
+    acp_hamiltonian_from_overlap, acp_hamiltonian_from_weighted_overlap,
+    acp_scaled_projector_coefficient, AcpChannelParameters, AcpElementParameters,
+    AcpGlobalParameters, AcpModel, AcpParameters,
 };
 use tblite::xtb::gxtb_xtb_param_data;
+use tblite::xtb::qvszp::qvszp_primitive_gaussian_normalization;
 
 fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {
     assert!(
@@ -31,6 +33,16 @@ fn acp_hamiltonian_from_overlap_matches_si_eq_78c() {
     let overlap = array![[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]];
     let hamiltonian = acp_hamiltonian_from_overlap(overlap.view());
     let expected = array![[5.0, 11.0, 17.0], [11.0, 25.0, 39.0], [17.0, 39.0, 61.0],];
+
+    assert_eq!(hamiltonian, expected);
+}
+
+#[test]
+fn acp_hamiltonian_from_weighted_overlap_preserves_signed_binary_levels() {
+    let overlap = array![[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]];
+    let weights = [-0.5, 0.25];
+    let hamiltonian = acp_hamiltonian_from_weighted_overlap(overlap.view(), &weights).unwrap();
+    let expected = array![[0.5, 0.5, 0.5], [0.5, -0.5, -1.5], [0.5, -1.5, -3.5],];
 
     assert_eq!(hamiltonian, expected);
 }
@@ -67,12 +79,13 @@ fn acp_model_builds_one_center_aux_overlap_hamiltonian() {
     let model = AcpModel::new(parameters).unwrap();
 
     let hamiltonian = model.hamiltonian(&structure, &basis, &[1.0]).unwrap();
-    let scaled_coefficient = 0.25 * (1.0 + 0.5 * 1.0 / 2.0);
+    let scaled_level = 0.25 * (1.0 + 0.5 * 1.0 / 2.0);
+    let primitive_norm = qvszp_primitive_gaussian_normalization(0, 0.7).unwrap();
     let aux = Cgto {
         angular: 0,
         nprim: 1,
         exponents: vec![0.7],
-        coefficients: vec![scaled_coefficient],
+        coefficients: vec![primitive_norm],
         gamma: 0.0,
     };
     let expected_overlap = overlap_cgto(
@@ -86,7 +99,7 @@ fn acp_model_builds_one_center_aux_overlap_hamiltonian() {
     assert_eq!(hamiltonian.dim(), (1, 1));
     assert_close(
         hamiltonian[[0, 0]],
-        expected_overlap * expected_overlap,
+        scaled_level * expected_overlap * expected_overlap,
         1.0e-14,
         "one-center ACP Hamiltonian",
     );

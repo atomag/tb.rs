@@ -123,11 +123,9 @@ fn gxtb_h0_radius_matches_decompiled_get_rad_accessor() {
     const H_RAD_OVERRIDE: Real = 0.7615595574470001;
     const F_RAD_OVERRIDE: Real = 0.9448629745;
     const NE_RAD_OVERRIDE: Real = 1.15273282889;
-    const AATOAU_BINARY: Real = 1.889725949;
-    const AATOAU_MCTC: Real = 1.88972612462044;
 
     let covalent_radius = mctc::data::covalent_radius(8);
-    let expected_oxygen = covalent_radius * 0.75 / AATOAU_MCTC * AATOAU_BINARY;
+    let expected_oxygen = covalent_radius;
 
     assert_close(
         gxtb_h0_radius(1).unwrap(),

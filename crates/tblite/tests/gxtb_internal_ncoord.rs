@@ -6,7 +6,7 @@ use tblite::xtb::gxtb::{gxtb_internal_coordination_numbers, GxtbModel, GxtbPresc
 use tblite::xtb::gxtb_xtb_param_data;
 
 #[test]
-fn gxtb_internal_coordination_numbers_match_mctc_erf_water() {
+fn gxtb_internal_coordination_numbers_match_gxtb_binary_mctc_erf_water() {
     let structure = water_structure();
     let translations = array![[0.0, 0.0, 0.0]];
 
@@ -21,6 +21,16 @@ fn gxtb_internal_coordination_numbers_match_mctc_erf_water() {
             expected,
             1.0e-14,
             &format!("atom {iat} internal CN"),
+        );
+    }
+
+    let binary_expected = [0.37726467891801985, 0.1886323434799898, 0.1886323434799898];
+    for (iat, (&actual, &expected)) in actual.iter().zip(binary_expected.iter()).enumerate() {
+        assert_close(
+            actual,
+            expected,
+            2.0e-14,
+            &format!("atom {iat} binary internal CN"),
         );
     }
 }
@@ -94,7 +104,7 @@ fn reference_mctc_erf_cn(
     structure: &Structure,
     translations: ndarray::ArrayView2<'_, Real>,
 ) -> Vec<Real> {
-    const KCN: Real = 3.15;
+    const KCN: Real = 2.068;
     const CUTOFF: Real = 25.0;
     const EPSILON: Real = 1.0e-12;
 

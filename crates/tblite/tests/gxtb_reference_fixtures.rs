@@ -4,10 +4,12 @@ use std::path::{Path, PathBuf};
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
-use ndarray::Array2;
+use ndarray::{array, Array2};
 use tblite::basis::r#type::{BasisSet, Cgto};
 use tblite::scf::build_integral_bundle_for_structure;
+use tblite::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
 use tblite::xtb::h0::CoreHamiltonian;
+use tblite::xtb::qvszp::parse_qvszp_basis_table;
 
 #[derive(Debug, serde::Deserialize)]
 struct GxtbReferenceFixture {
@@ -75,6 +77,14 @@ struct GxtbH0MatrixFixture {
 
 fn fixture_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb/water")
+}
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("crates/tblite should be two levels below workspace root")
+        .to_path_buf()
 }
 
 fn load_fixture(path: &Path) -> GxtbReferenceFixture {
@@ -171,6 +181,38 @@ fn matrix_from_rows(rows: &[Vec<Real>], n: usize, label: &str) -> Array2<Real> {
         values.extend_from_slice(row);
     }
     Array2::from_shape_vec((n, n), values).unwrap()
+}
+
+fn gxtb_water_structure_bohr() -> Structure {
+    Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+            Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+        ],
+    )
+    .unwrap()
+}
+
+fn shell_selfenergy_from_cn(
+    h0: &CoreHamiltonian,
+    basis: &BasisSet,
+    structure: &Structure,
+    coordination_numbers: &[Real],
+) -> Vec<Real> {
+    assert_eq!(coordination_numbers.len(), structure.natoms);
+    let mut shell_selfenergy = vec![0.0; basis.nsh];
+    for iat in 0..structure.natoms {
+        let type_idx = basis.atom_types[iat];
+        let shell_start = basis.ish_at[iat];
+        for local_shell in 0..basis.nsh_at[iat] {
+            let shell = shell_start + local_shell;
+            shell_selfenergy[shell] = h0.selfenergy[[local_shell, type_idx]]
+                - h0.kcn[[local_shell, type_idx]] * coordination_numbers[iat];
+        }
+    }
+    shell_selfenergy
 }
 
 #[test]
@@ -326,6 +368,76 @@ fn gxtb_water_reference_fixture_is_cached_and_parseable() {
     assert_eq!(molden_default.return_code, -11);
     assert!(molden_default.expected_failure);
     assert_eq!(molden_default.signal.as_deref(), Some("SIGSEGV"));
+}
+
+#[test]
+#[ignore = "g-xTB H0 parity gate from production pre-SCF H0 q-vSZP state"]
+fn gxtb_water_full_h0_matrix_matches_binary_with_prescf_h0_qvszp_basis() {
+    let root = fixture_root();
+    let fixture: GxtbH0MatrixFixture = load_json(&root.join("h0_matrix.json"));
+    let structure = gxtb_water_structure_bohr();
+    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let positions = model
+        .positions_from_structure(&structure)
+        .expect("lower water positions");
+    let translations = array![[0.0, 0.0, 0.0]];
+    let mut cache = model.new_cache();
+    model
+        .solve_eeqbc2025(
+            GxtbPrescfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                external_potential: None,
+                total_charge: 0.0,
+            },
+            &mut cache,
+        )
+        .expect("solve closed g-xTB EEQBC");
+    let d4s_rev_cn = [0.0, 0.0, 0.0];
+    let state = model
+        .pre_scf_state_from_solved_eeqbc_with_source_qvszp_and_internal_cn(
+            &structure,
+            translations.view(),
+            &d4s_rev_cn,
+            &cache,
+        )
+        .expect("build production pre-SCF state");
+    let table = parse_qvszp_basis_table(
+        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
+            .expect("read source q-vSZP g-xTB basis table"),
+    )
+    .expect("parse source q-vSZP g-xTB basis table");
+    let basis = model
+        .h0_qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
+        .expect("lower H0 q-vSZP basis from production pre-SCF state");
+    assert_eq!(basis.nao(), fixture.nao);
+    assert_eq!(basis.nsh, fixture.shell_selfenergy.len());
+
+    let integrals = build_integral_bundle_for_structure(&basis, &structure)
+        .expect("build H0 integrals from production H0 q-vSZP basis");
+    let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0 defaults");
+    let shell_selfenergy = shell_selfenergy_from_cn(
+        &h0,
+        &basis,
+        &structure,
+        state.coordination_numbers().internal(),
+    );
+    let assembly = h0
+        .assemble_hamiltonian_with_shell_selfenergy(
+            None,
+            integrals,
+            &structure,
+            &basis,
+            Some(&shell_selfenergy),
+        )
+        .expect("assemble g-xTB H0 from production pre-SCF state");
+    let expected_h0 = matrix_from_rows(&fixture.hamiltonian, fixture.nao, "g-xTB H0");
+    assert_matrix_close(
+        &assembly.hamiltonian,
+        &expected_h0,
+        3.0e-12,
+        "g-xTB binary H0 from production pre-SCF q-vSZP",
+    );
 }
 
 #[test]

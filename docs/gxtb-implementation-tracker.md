@@ -45,9 +45,11 @@ rather than OCR. The implementation-facing audit notes are in
   binary O-H and H-H source values. Production `gxtb_h0_basis_set` now applies
   the same descriptor self-normalization, and the seeded source-block reducer
   reproduces the captured O-H/H-H post-transform source values with max error
-  `3.330669073875e-16`. The unresolved part is now above that supplied state:
-  generating the correct path-specific qeffs and closing the full matrix parity
-  gate.
+  `3.330669073875e-16`. Closed EEQBC now also feeds production pre-SCF q-vSZP
+  state that reproduces the binary water normal and H0 `get_qeff` callback
+  values. The unresolved part is therefore the molecule-level H0 assembly gate:
+  make the full matrix path consume that H0 q-vSZP source state and close any
+  remaining shell-pair scalar/branch/writeback differences.
 - **The H0 `overlap_cgto` prepared-CGTO payload now exposes both base and
   charge-coefficient columns, and the callback formula is recovered.**
   The LLDB decoder follows the Fortran descriptors to the actual
@@ -66,8 +68,8 @@ rather than OCR. The implementation-facing audit notes are in
   is `normalization * (base + qeff*qcoeff)`, and the ARM64 materialized arrays
   fit that formula to roundoff. Production H0 q-vSZP lowering now applies the
   same non-gradient normalization state before lowering into a `BasisSet`; the
-  remaining open item is how the binary produces the qeffs supplied to this
-  callback path.
+  water pre-SCF path now produces the same H0 callback qeff values through
+  closed EEQBC plus source-backed q-vSZP CN.
 - **The actual H0 overlap loop uses q-vSZP descriptor callbacks before
   multiplying primitives.** The corrected ARM64
   `--probe h0-overlap-materialized` breakpoint at `0x1000dc1d8` stops after the
@@ -98,8 +100,9 @@ rather than OCR. The implementation-facing audit notes are in
   kernel: `multipole_cgto`/scaled-overlap block construction, shell/AO index
   mapping, same-center/offsite branch choice, or source-block state before
   final writeback.
-- **The H0 overlap/writeback probes narrow the mismatch to H0 qeff production
-  for the immediate source path.** The corrected ARM64 `--probe h0-overlap-cgto` dump captures
+- **The H0 overlap/writeback probes narrow the remaining mismatch to
+  molecule-level H0 source/scalar assembly.** The corrected ARM64
+  `--probe h0-overlap-cgto` dump captures
   the immediate `overlap_cgto` buffers returned to the generic H0 worker at
   `0x1001a4238`. For the first O-H direction, two successive calls leave the
   in-place pre-transform column as `[0.509584906987, 0,
@@ -175,10 +178,10 @@ rather than OCR. The implementation-facing audit notes are in
   presence of the charge-coefficient block for the water H0 H s, O s, and O p
   source CGTOs. Safe Rust descriptor materialization and production H0 q-vSZP
   `BasisSet` lowering now also reproduce the probed binary raw H0 O-H and H-H
-  overlap source values when supplied the binary callback qeffs. The open
-  mismatch is the charge/router that yields that qeff state, not the descriptor
-  callback formula, overlap kernel, descriptor normalization, or first
-  source-block assembly. The writeback
+  overlap source values, and the source-backed pre-SCF path now supplies the
+  same H0 qeffs for the water fixture. The open mismatch is no longer q-vSZP
+  implementation or charge production for that fixture; it is the remaining
+  full H0 matrix assembly/scalar path around the source block. The writeback
   probe still shows why this path needs binary source-block parity: for H-H, the
   binary H0 source is
   `0.22394101782707865 * ksig(H,H) = 0.6938730506311249`, while the exported
@@ -205,9 +208,11 @@ rather than OCR. The implementation-facing audit notes are in
   `Zeff * (1 - rep_q * q_EEQBC)`. Keep the decompiled linear path for parity
   until x64 decompile/symbol evidence proves where the quadratic term lives.
 - **ACP is local-equation aligned but not calculator-wired.** The operator
-  follows SI Sec. 1.8 Eqs. 75c, 78c, 79, and 80 with extracted tables, but
-  `H_ACP` is not yet added to the g-xTB one-electron matrix and there is no
-  molecule-level `HEHT + HACP` fixture gate.
+  follows SI Sec. 1.8 Eqs. 75c, 78c, 79, and 80 with extracted tables. Rust now
+  mirrors the x64 object form: primitive-normalized auxiliary projectors plus a
+  signed `ps_acp_level` diagonal weight between overlap factors. `H_ACP` is not
+  yet added to the g-xTB one-electron matrix and there is no molecule-level
+  `HEHT + HACP` fixture gate.
 
 ### Paper Alignment Audit
 
@@ -217,17 +222,17 @@ rather than OCR. The implementation-facing audit notes are in
   exchange, D4S-rev, and gradients are not wired into one calculator.
 - **SI Sec. 1.2 q-vSZP:** q-vSZP coefficient update, normalization,
   effective-charge descriptor, and `BasisSet` lowering are implemented from the
-  paper/open-source q-vSZP formula. The remaining decompile audit is the binary
-  caller state that supplies the helper-local third descriptor argument for
-  normal vs H0-adapted q-vSZP. The paper-specific H0 q-vSZP variant now has a
-  production lowering path: exponent scaling, H0 effective-charge scaling, and
-  light-element polarization-shell removal are table-driven. The
+  paper/open-source q-vSZP formula. The paper-specific H0 q-vSZP variant now
+  has a production lowering path: exponent scaling, H0 effective-charge
+  scaling, and light-element polarization-shell removal are table-driven. The
   exponent/shell-prefix part is binary-validated for the water H0 path, and the
   raw prepared coefficients match the decoded primitive-normalized H0 CGTO
   payload. Descriptor callback materialization and numeric raw source-block
-  values now match the binary when the probed callback state is injected. The
-  remaining audit is how the binary produces and routes that path-specific
-  state before `diat_trafo`/writeback.
+  values now match the binary when the probed callback state is injected, and
+  closed EEQBC now produces the same water normal/H0 qeff state through the
+  source-backed q-vSZP CN path. The remaining H0 decompile audit is therefore
+  post-qeff matrix assembly: shell-pair scalar, branch, reuse, and writeback
+  context around the source block.
 - **SI Sec. 1.4 CN channels:** the Rust state separates the different CN roles,
   which is the correct shape. q-vSZP CN is now source-backed from
   `ref/qvSZP::ncoord_basq`, and the internal H0/TB/repulsion/MFX CN channel is
@@ -245,9 +250,12 @@ rather than OCR. The implementation-facing audit notes are in
   form itself; it is the closed implementation's H0-adapted q-vSZP source block
   and any shell-pair branch state used before writeback.
 - **SI Sec. 1.8 ACP:** the local auxiliary-overlap operator is implemented with
-  real tables and comments carrying the relevant equations. The alignment gap
-  is integration: add `H_ACP` to the one-electron matrix, then validate
-  `HEHT + HACP` against binary fixtures before moving into SCC terms.
+  real tables and comments carrying the relevant equations. The implementation
+  applies primitive Gaussian normalization and the binary-observed
+  `S_ACP diag(c_ACP) S_ACP^T` form so negative ACP levels survive. The alignment
+  gap is integration: add `H_ACP` to the one-electron matrix, then validate
+  `HEHT + HACP` against a fixture that actually includes ACP before moving into
+  SCC terms.
 - **SI Sec. 1.9+ SCF terms:** the existing `InteractionType` atom/shell
   potential interface can host Coulomb/TB-like potentials, but it cannot express
   range-separated Mulliken Fock exchange. A dense density-matrix-dependent Fock
@@ -277,8 +285,9 @@ rather than OCR. The implementation-facing audit notes are in
   existing Rust `overlap_cgto` self-overlap kernel, and H0 fixtures now
   reproduce both raw and post-transform binary O-H/H-H source values from the
   probed qeffs. The recovered materialization, normalization, and first
-  source-block formulas are known, while the binary charge/router that supplies
-  those qeff inputs remains open.
+  source-block formulas are known, and production pre-SCF qeff generation now
+  matches the binary water callback state. The remaining H0 work is full-matrix
+  source/scalar assembly, not another q-vSZP basis rewrite.
 - Non-gradient g-xTB repulsion cache, energy, and EEQBC-charge potential from
   decompiled binary semantics.
 - g-xTB H0 defaults for shell self-energies, CN shifts, reference occupations,
@@ -309,8 +318,7 @@ rather than OCR. The implementation-facing audit notes are in
 
 ### Waiting Components
 
-- H0-adapted q-vSZP qeff production, residual shell-pair scalar/full matrix
-  parity, and gradients.
+- Residual H0 shell-pair scalar/full matrix parity and gradients.
 - Production CN provider for the D4S-rev SI Sec. 1.4 channel; q-vSZP finite CN
   now follows `ref/qvSZP::ncoord_basq`, and internal H0/TB/repulsion/MFX CN now
   follows the mctc `erf` channel with explicit translations. q-vSZP CN
@@ -559,9 +567,10 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   D4S-rev CN channels explicit.
 - [x] Add `gxtb_internal_coordination_numbers` for the internal
   H0/TB/repulsion/Mulliken-Fock CN channel from SI Sec. 1.4 Eq. 47:
-  `0.5 * (1 + erf(-3.15 * (R - Rcov_AB) / Rcov_AB))`, `25 bohr` cutoff, no
-  maximum-CN cut, and the extracted g-xTB `CN_RCOV` radii. Tests cover finite
-  water and explicit periodic self-image translations.
+  `0.5 * (1 + erf(-2.068 * (R - Rcov_AB) / Rcov_AB))`, `25 bohr` cutoff, no
+  maximum-CN cut, and the extracted g-xTB `CN_RCOV` radii. The `2.068`
+  constant is pinned by the arm64 water `mctc_ncoord` fixture. Tests cover
+  finite water and explicit periodic self-image translations.
 - [x] Add
   `GxtbModel::pre_scf_state_from_solved_eeqbc_with_source_qvszp_and_internal_cn`,
   which computes both q-vSZP and internal CN channels from source-backed Rust
@@ -586,14 +595,20 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 - [x] Add table-driven atomic correction potential (ACP) operator support from
   g-xTB paper Sec. 2.4 / SI Sec. 1.8:
   Eq. 80 coefficient CN scaling, Eq. 79 auxiliary projector construction,
-  Eq. 78c `H_ACP = S_ACP S_ACP^T`, and Eq. 75c energy contraction.
+  Eq. 78c `H_ACP = S_ACP S_ACP^T`, and Eq. 75c energy contraction. The
+  production x64 path stores signed `ps_acp_level` values separately from the
+  auxiliary CGTO coefficient argument; Rust now mirrors this as
+  `H_ACP = S_ACP diag(c_ACP) S_ACP^T` using primitive-normalized unit
+  projectors, preserving negative levels instead of squaring them away.
 - [x] Add host-side extraction of real x86_64 `tblite_xtb_gxtb` ACP/H0-adjacent
   tables into `xtb::gxtb_xtb_param_data`, with exact H/O/Fe ACP sentinels and
   H0 table sentinels under `tests/gxtb_acp.rs`.
 - [x] Wire `AcpParameters::from_gxtb_tables` to the extracted production ACP
   tables. The x64 `add_acp -> new_acp -> get_acp` slice copies `ps_acp_level`
   directly and exposes no CN-average/global-scale argument on that path, so the
-  binary-parity constructor preserves stored levels exactly.
+  binary-parity constructor preserves stored levels exactly. Focused tests now
+  cover the signed weighted-overlap form and the primitive-normalized auxiliary
+  projector convention.
 - [x] Add safe Rust g-xTB H0 scalar accessors for extracted shell self-energy,
   CN shift, reference occupation, q-vSZP exponent scale, decompiled
   `get_shpoly2 = 2 * pa_h0_shpoly2[Z] * pg_h0_shpoly2[l]`, and harmonic
@@ -614,6 +629,12 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 - [x] Add an ignored full H0 matrix parity gate against the binary fixture. The
   initial committed failure diagnosed that g-xTB H0 uses diatomic-frame scaled
   overlaps, while the Rust path only had ordinary overlap plus angular `hscale`.
+  After source-backed H0 q-vSZP and diatomic-frame overlap work, the restored
+  H0-only gate misses by `1.3466439856370646e-3` at O(s)-O(p). LLDB writeback
+  shows that value was already present in the binary target matrix before H0
+  writeback, so the cached matrix is not a pure H0-addition fixture. The next
+  fixture step is either capture the full pre-H0 base potential or capture the
+  pure H0 addition matrix directly.
 - [x] Introduce typed `GxtbPreScfState` / `GxtbCoordinationNumbers` routing so
   EEQBC, q-vSZP, internal H0/repulsion/TB/MFX, and D4S-rev CN channels are
   distinct at the model boundary. The state owns q-vSZP effective charges and
@@ -877,10 +898,11 @@ fixture gates against the checked binary export.
   the exact probed qeff seed, the same command
   `cargo test -p tblite xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary -- --ignored --nocapture`
   reports `qeff_O=-0.03702147`, `qeff_H=0.30622183`, and max source-block error
-  `3.330669073875e-16`. The active H0 mismatch has moved to the exact q-vSZP
-  charge/router feeding the recovered materialization callback. The raw
-  `overlap_cgto` values and first O-H/H-H post-transform source blocks now
-  match once the binary callback qeff state is supplied.
+  `3.330669073875e-16`. Closed EEQBC later made production pre-SCF reproduce
+  those same water callback qeffs, so the active H0 mismatch has moved past
+  q-vSZP state generation into molecule-level H0 source/scalar assembly. The
+  raw `overlap_cgto` values and first O-H/H-H post-transform source blocks now
+  match once that state is supplied.
 - The focused ignored parity gate
   `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` now freezes those
   shell-pair targets. Its current expected failure is:
@@ -914,9 +936,9 @@ fixture gates against the checked binary export.
   lowering. The new materialized-coefficient probe and Rust fixture show the
   descriptor formula and raw H0 overlap source values are reproducible when the
   binary callback state is supplied. The ordinary Molden/SCF basis export is
-  not the right source for H0 integrals, and the current production H0 lowering
-  still misses the binary charge/router plus any path-specific
-  normalization/descriptor-state assembly/reindexing/reuse detail.
+  not the right source for H0 integrals, and the remaining production H0 gap is
+  any path-specific normalization/descriptor-state assembly/reindexing/reuse
+  detail around the full matrix path.
 - **H0 gradients:** the existing generic derivative implementation remains
   useful for GFN-style H0, but it is not paper- or binary-aligned for g-xTB
   because it differentiates only the legacy single `shpoly` slot and has no
@@ -941,9 +963,11 @@ fixture gates against the checked binary export.
   but explicitly verify whether a hidden `kq,2` table/path exists before
   claiming full paper-level repulsion coverage.
 - **ACP:** the local atomic correction potential operator matches SI Sec. 1.8
-  Eqs. 75c, 78c, 79, and 80 shape with extracted tables. It is not yet wired
-  into the g-xTB one-electron matrix, and no molecule-level `HEHT + HACP`
-  fixture gate exists.
+  Eqs. 75c, 78c, 79, and 80 shape with extracted tables. It uses the
+  binary-observed `S_ACP diag(c_ACP) S_ACP^T` representation so signed ACP
+  levels survive, and the auxiliary projectors are primitive-normalized before
+  calling the Rust overlap kernel. It is not yet wired into the g-xTB
+  one-electron matrix, and no molecule-level `HEHT + HACP` fixture gate exists.
 - **Eq. 15 coverage:** atomic increment wiring, first/second/third/fourth-order
   shell TB, anisotropic electrostatics, spin polarization, range-separated
   Mulliken Fock exchange, onsite Fock exchange correction, self-consistent
@@ -970,18 +994,19 @@ fixture gates against the checked binary export.
 
 ### Sequence From Here
 
-1. **Reduce and port the upstream charge router.** The H0-adapted q-vSZP
-   path exists, and supplied binary callback qeffs reproduce the captured raw
-   and post-transform O-H/H-H source values. The direct `get_qeff` hook now
-   proves the scalar callback formula and live H0-scaled parameter slots, but
-   the charge scalars entering that helper differ from the current Rust EEQBC
-   solve. The next check is the decompiled worker span that computes or selects
-   the q-vSZP charge inputs for the immediate H0 overlap path and for the
-   adjacent normal q-vSZP/multipole paths.
-2. **Finish residual H0 scalar parity.** After the charge/router is recovered,
-   reduce the closed generic H0 worker around post-adaptation shell energies,
-   polynomial factors, same-center/offsite branch factors, and any remaining
-   scalar differences before enabling the full matrix gate.
+1. **Finish residual H0 matrix parity.** The H0-adapted q-vSZP path exists,
+   supplied binary callback qeffs reproduce captured raw/post-transform O-H and
+   H-H source values, and production pre-SCF now reproduces the same water
+   normal/H0 qeffs through closed EEQBC plus source-backed q-vSZP CN. The
+   current LLDB matrix includes a small pre-writeback base potential
+   (`1.3466439856370646e-3` at water O(s)-O(p)), so strict H0 parity now needs
+   either a captured pure H0-addition matrix or an explicit captured base matrix
+   before reducing any remaining post-adaptation shell-energy, polynomial,
+   same-center/offsite, reuse, or branch scalar differences.
+2. **Keep decompile focused on H0 scalar/writeback gaps.** q-vSZP itself comes
+   from `ref/qvSZP` and `basisq_gxtb`; use Rizin/rev.ng only where the closed
+   executable has extra H0 source-block state, shell-pair scalars, or binary
+   routing not present in the open q-vSZP source.
 3. **Finish CN producers.** q-vSZP and internal H0/TB/repulsion/MFX CNs are now
    source-backed. D4S-rev is the remaining caller-fed SI Sec. 1.4 CN channel,
    and q-vSZP derivative/PBC policy still needs a deliberate decision before
@@ -1090,8 +1115,9 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   parameters. The Rust lowering path now implements those table-driven
   transformations and keeps it separate from normal q-vSZP. The molecule-level
   descriptor fixture reproduces raw binary O-H/H-H source values when the
-  probed callback state is injected. The production H0 gate still needs the
-  binary charge/router before full matrix parity can generalize.
+  probed callback state is injected, and the production pre-SCF water fixture
+  now reproduces that H0 qeff state. Full matrix parity still needs the
+  molecule-level H0 source/scalar path to consume the same state.
 - **EEQBC2025 is in good shape for charges, not gradients.** The Rust EEQBC
   finite and PBC charge paths follow the paper's Maxwell capacitance `C`, `A`
   construction, `b = C * (chi + psi)`, and constrained solve, and are tested
@@ -1147,11 +1173,12 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    diatomic-frame scaled-overlap port, then make the source block match the
    binary before tuning any scalar. `get_rad`, `get_shpoly4`, the base zero
    `get_shpoly` slot, the three-slot polynomial object layout, `diat_trafo`,
-   and final writeback are now pinned. The ignored H0-adapted q-vSZP
-   source-block reducer shows the current production lowering cannot match the
-   binary source block by O/H effective-charge tuning; the next production work
-   is the binary charge/router, followed by any remaining post-adaptation shell
-   energy, polynomial, same-center/offsite, or branch scalar rules. The focused
+   and final writeback are now pinned. The H0-adapted q-vSZP source-block
+   reducer shows the production lowering can match the binary source block when
+   supplied the closed water H0 qeff state, and the active qeff fixture now
+   proves production pre-SCF supplies that state. The next production work is
+   any remaining post-adaptation shell energy, polynomial, same-center/offsite,
+   reuse, or branch scalar rules. The focused
    `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` gate freezes the
    mismatch, and the acceptance test is enabling
    `gxtb_water_full_h0_matrix_matches_binary_export_fixture` at the existing
@@ -1202,18 +1229,17 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   coefficient updates, shell normalization, normal production `BasisSet`
   lowering, and H0-adapted q-vSZP lowering are implemented. Injected-state H0
   source-block parity is now covered for the first water O-H/H-H raw overlap
-  values, but production molecule-level parity still needs production qeff
-  generation, q-vSZP CN derivatives/periodic policy, and binary basis export
-  checks.
+  values, and production pre-SCF now matches the binary water normal/H0 qeff
+  fixture. Remaining q-vSZP work is CN derivatives/periodic policy and binary
+  basis export checks, not decompiling another q-vSZP implementation.
 - [ ] g-xTB Hamiltonian parity. Real scalar H0 tables, `get_shpoly2`,
   `get_shpoly4`, `get_rad`, `get_diat_scale`, `new_gxtb_h0spec` angular
   scaling, q-vSZP shell mapping, `CoreHamiltonian::new_gxtb` defaults, initial
   diatomic-frame scaled overlap, and a water binary H0 fixture are implemented;
   the base `get_shpoly` accessor is now proven zero and separate
   square-root/linear/quadratic polynomial slots are implemented, and the final
-  symmetric writeback loop is captured. Remaining work is production
-  H0-adapted q-vSZP qeff generation, then same-center/branch scalar semantics
-  before enabling the full matrix parity gate.
+  symmetric writeback loop is captured. Remaining work is same-center/branch
+  scalar/source-state semantics before enabling the full matrix parity gate.
 - [ ] Atomic correction potential (ACP) calculator wiring, potential
   derivative, and gradient contribution.
 - [ ] g-xTB Coulomb, first-, third-, and fourth-order TB terms.

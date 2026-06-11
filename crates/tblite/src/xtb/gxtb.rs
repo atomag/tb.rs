@@ -16,6 +16,7 @@ use crate::repulsion::gxtb::{
     update_repulsion_cache, GxtbRepulsionCache, GxtbRepulsionDamping, GxtbRepulsionInverseKernel,
     GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
+use crate::xtb::acp::{AcpModel, AcpParameters};
 use crate::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charges, gxtb_qvszp_effective_charge_parameters,
     qvszp_coordination_numbers, qvszp_effective_charges, QvszpBasisTable,
@@ -34,7 +35,7 @@ const REPULSION_SECOND_ORDER_LIGHT: Real = 0.012098131381864387;
 const REPULSION_SECOND_ORDER_HEAVY: Real = 0.008544252691968662;
 const REPULSION_THIRD_ORDER: Real = 0.011095539524126988;
 const REPULSION_FOURTH_ORDER: Real = 0.011607795128002491;
-const INTERNAL_CN_KCN: Real = 3.15;
+const INTERNAL_CN_KCN: Real = 2.068;
 const INTERNAL_CN_CUTOFF: Real = 25.0;
 const INTERNAL_CN_EPSILON: Real = 1.0e-12;
 
@@ -565,10 +566,12 @@ fn validate_atom_vector(label: &str, values: &[Real], natoms: usize) -> Result<(
 /// Internal g-xTB coordination numbers for H0/repulsion/TB/Mulliken-Fock terms.
 ///
 /// g-xTB SI Sec. 1.4, Eq. 47 defines an error-function CN channel distinct
-/// from EEQBC, q-vSZP, and D4S-rev. The decompiled constructor calls
-/// `mctc_ncoord::new_ncoord` with the `erf` type; `ref/mctc-lib` gives
-/// `kcn = 3.15`, `cutoff = 25 bohr`, and no maximum-CN cut by default. The
-/// radii are the extracted g-xTB `CN_RCOV` table indexed by `Z - 1`.
+/// from EEQBC, q-vSZP, and D4S-rev. The closed g-xTB `mctc_ncoord` object for
+/// the H0/TB/repulsion/Mulliken-Fock channel exposes `kcn = 2.068`,
+/// `cutoff = 25 bohr`, and no maximum-CN cut; the water LLDB fixture at
+/// `tmp/gxtb_h0_dump/lldb/water_mctc_ncoord_state.json` pins this against the
+/// H0 shell-level diagonal. The radii are the extracted g-xTB `CN_RCOV` table
+/// indexed by `Z - 1`.
 pub fn gxtb_internal_coordination_numbers(
     structure: &Structure,
     translations: ArrayView2<'_, Real>,
@@ -1116,6 +1119,31 @@ impl GxtbModel {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
         table.gxtb_h0_basis_set(structure, state.h0_qvszp_effective_charges())
+    }
+
+    /// Build the g-xTB atomic correction potential matrix for the H0 basis.
+    ///
+    /// The closed binary adds the one-electron ACP matrix before calling the
+    /// generic H0 worker. SI Sec. 1.8 Eq. 78c defines the reduced overlap
+    /// product, and the x64 object realizes it as
+    /// `S_ACP diag(c_ACP) S_ACP^T` so signed ACP levels are preserved. SI
+    /// Sec. 1.4 routes ACP through the same internal CN channel used by H0,
+    /// repulsion, TB, and Mulliken-Fock terms.
+    pub fn acp_hamiltonian_from_pre_scf_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        state: &GxtbPreScfState,
+    ) -> Result<Array2<Real>> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+        Ok(
+            AcpModel::new(AcpParameters::from_gxtb_tables())?.hamiltonian(
+                structure,
+                basis,
+                state.coordination_numbers().internal(),
+            )?,
+        )
     }
 
     pub fn repulsion_charge_potential(

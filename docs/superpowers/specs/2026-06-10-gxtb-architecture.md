@@ -7,12 +7,16 @@ Date: 2026-06-10
 Build g-xTB as its own model stack while reusing existing Rust infrastructure where
 the data flow actually matches. The implementation source of truth is:
 
-1. `ref/xtb-gxtb` binary behavior and decompiled code.
-2. Clean C references generated from decompiled findings.
-3. `c2rust` output as an intermediate translation check.
-4. Safe, idiomatic Rust ports using existing `tblite` infrastructure,
+1. Open references where available, especially `ref/qvSZP`,
+   `ref/qvSZP/q-vSZP_basis/basisq_gxtb`, `ref/multicharge`, `ref/tblite`, and
+   `ref/ptb`.
+2. `ref/xtb-gxtb` binary behavior and decompiled code for closed g-xTB state,
+   routing, and parameter tables that are not present in the open references.
+3. Clean C references generated from decompiled findings.
+4. `c2rust` output as an intermediate translation check.
+5. Safe, idiomatic Rust ports using existing `tblite` infrastructure,
    `ndarray`, and `nalgebra`.
-5. The paper/SI for naming, decomposition, and sanity checks.
+6. The paper/SI for naming, decomposition, and sanity checks.
 
 ## Integration Boundary
 
@@ -44,8 +48,9 @@ The first code boundary is `crates/tblite/src/xtb/gxtb.rs`:
 - `GxtbModel`: validates state and routes to the safe repulsion port.
 
 This is not yet `CalculatorBuilder::gxtb`. It is the safe insertion point for the
-decompiled EEQBC, CN, q-vSZP, and parameter-extraction work that must happen before
-a complete calculator can run.
+source-backed q-vSZP/EEQBC/CN work and the decompiled parameter/routing work that
+must happen before a complete calculator can run. q-vSZP should not go through
+the decompile pipeline except to validate closed g-xTB caller state around it.
 
 ## Current Paper Alignment
 

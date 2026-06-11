@@ -5,6 +5,12 @@
 //! `Tr(H_ACP o P)` (Eq. 75c), reduces the g-xTB operator to an auxiliary-overlap
 //! product `H_ACP = S_ACP S_ACP^T` (Eq. 78c), defines each auxiliary Gaussian
 //! projector in Eq. 79, and scales the projector coefficient by CN in Eq. 80.
+//! The closed g-xTB implementation stores the signed ACP channel level separately
+//! from the auxiliary CGTO coefficient argument, giving the equivalent production
+//! form `H_ACP = S_ACP diag(c_ACP) S_ACP^T`.  The Rust overlap kernel expects
+//! primitive-normalized CGTO coefficients, so the unit coefficient seen at the
+//! `new_cgto` call boundary is materialized with the same primitive Gaussian
+//! normalization used by q-vSZP descriptors.
 //!
 //! `AcpParameters::from_gxtb_tables` installs the real g-xTB ACP defaults
 //! extracted from the Linux x86_64 `tblite_xtb_gxtb` object. Raw generated C and
@@ -28,14 +34,14 @@ pub struct AcpGlobalParameters {
 /// One angular-momentum ACP projector channel for an element.
 ///
 /// In the SI notation this is one `l` channel of the auxiliary projector
-/// `theta_A,l,m` from Eq. 79. The stored coefficient is the base
-/// `c_ACP,0`; `AcpModel::overlap_matrix` applies the environment scaling from
-/// Eq. 80 before building the AO-auxiliary overlap.
+/// `theta_A,l,m` from Eq. 79. The stored coefficient is the signed base channel
+/// level `c_ACP,0`; `AcpModel::hamiltonian` applies the environment scaling from
+/// Eq. 80 as a diagonal weight between the two auxiliary-overlap factors.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AcpChannelParameters {
     /// Spherical angular momentum channel.
     pub angular: usize,
-    /// Base auxiliary projector coefficient `c_ACP,0`.
+    /// Signed base auxiliary projector level `c_ACP,0`.
     pub coefficient: Real,
     /// Auxiliary projector exponent `xi_ACP`.
     pub exponent: Real,
@@ -129,7 +135,13 @@ impl AcpModel {
         })
     }
 
-    /// Build the ACP Hamiltonian `H_ACP = S_ACP S_ACP^T` from SI Eq. 78c.
+    /// Build the ACP Hamiltonian from SI Eq. 78c.
+    ///
+    /// The paper writes the reduced operator as `S_ACP S_ACP^T` after
+    /// symmetrically splitting the Gaussian coefficient. The closed g-xTB
+    /// object instead builds unit-coefficient auxiliary CGTOs and keeps the
+    /// signed channel levels in a separate matrix, which is numerically
+    /// `S_ACP diag(c_ACP) S_ACP^T` and preserves negative ACP levels.
     pub fn hamiltonian(
         &self,
         structure: &Structure,
@@ -137,14 +149,19 @@ impl AcpModel {
         coordination_numbers: &[Real],
     ) -> Result<Array2<Real>> {
         let overlap = self.overlap_matrix(structure, basis, coordination_numbers)?;
-        Ok(acp_hamiltonian_from_overlap(overlap.view()))
+        let weights = self.auxiliary_weights(structure, coordination_numbers)?;
+        acp_hamiltonian_from_weighted_overlap(overlap.view(), &weights)
     }
 
     /// Build the AO-by-auxiliary ACP overlap matrix `S_ACP`.
     ///
     /// Rows are production AOs and columns are the auxiliary functions
-    /// `theta_A,l,m` from SI Eq. 79. Each channel gets its CN-scaled coefficient
-    /// from Eq. 80 before calling the normal contracted-Gaussian overlap kernel.
+    /// `theta_A,l,m` from SI Eq. 79. The closed g-xTB `add_acp` slice passes a
+    /// unit contraction coefficient to `new_cgto` and stores `ps_acp_level`
+    /// separately; therefore the signed level is applied later in
+    /// `AcpModel::hamiltonian`, not embedded in this overlap. The coefficient
+    /// below is only the primitive normalization required by the Rust CGTO
+    /// overlap convention.
     pub fn overlap_matrix(
         &self,
         structure: &Structure,
@@ -163,16 +180,7 @@ impl AcpModel {
         for aux_atom in 0..structure.natoms {
             let element =
                 self.element_parameters(structure.elements[aux_atom].atomic_number() as usize)?;
-            let cn = coordination_numbers[aux_atom];
             for channel in &element.channels {
-                // SI Eq. 80: c_ACP(CN_A) = c_ACP,0 *
-                // (1 + k_ACP,CN * CN_A / CN_avg,A).
-                let coefficient = acp_scaled_projector_coefficient(
-                    channel.coefficient,
-                    cn,
-                    element.average_coordination_number,
-                    self.parameters.global.coefficient_cn_scale,
-                )?;
                 // SI Eq. 79: one auxiliary Gaussian projector theta_A,l,m.
                 // g-xTB stores one radial Gaussian per angular channel; the
                 // spherical/cartesian multiplicity comes from `MSAO[l]`.
@@ -180,7 +188,10 @@ impl AcpModel {
                     angular: channel.angular,
                     nprim: 1,
                     exponents: vec![channel.exponent],
-                    coefficients: vec![coefficient],
+                    coefficients: vec![acp_primitive_gaussian_normalization(
+                        channel.angular,
+                        channel.exponent,
+                    )?],
                     gamma: 0.0,
                 };
                 let naux_channel = MSAO[channel.angular];
@@ -225,6 +236,35 @@ impl AcpModel {
         }
 
         Ok(overlap)
+    }
+
+    fn auxiliary_weights(
+        &self,
+        structure: &Structure,
+        coordination_numbers: &[Real],
+    ) -> Result<Vec<Real>> {
+        let mut weights = Vec::with_capacity(self.auxiliary_count(structure)?);
+        for aux_atom in 0..structure.natoms {
+            let element =
+                self.element_parameters(structure.elements[aux_atom].atomic_number() as usize)?;
+            let cn = coordination_numbers[aux_atom];
+            for channel in &element.channels {
+                // SI Eq. 80: c_ACP(CN_A) = c_ACP,0 *
+                // (1 + k_ACP,CN * CN_A / CN_avg,A). The x64 binary keeps this
+                // value as the signed diagonal level used between overlap
+                // factors, matching `get_acp`'s `S^T * weighted_S` DGEMM.
+                let level = acp_scaled_projector_coefficient(
+                    channel.coefficient,
+                    cn,
+                    element.average_coordination_number,
+                    self.parameters.global.coefficient_cn_scale,
+                )?;
+                for _ in 0..MSAO[channel.angular] {
+                    weights.push(level);
+                }
+            }
+        }
+        Ok(weights)
     }
 
     fn validate_inputs(
@@ -330,6 +370,49 @@ pub fn acp_hamiltonian_from_overlap(overlap: ArrayView2<'_, Real>) -> Array2<Rea
     overlap.dot(&overlap.t())
 }
 
+/// Build `H_ACP = S_ACP diag(c_ACP) S_ACP^T` from an AO-by-auxiliary overlap.
+///
+/// This is the production g-xTB form observed in the x64 `get_acp` object: the
+/// auxiliary overlap is built from unit-coefficient CGTOs and the signed
+/// `ps_acp_level` values weight each auxiliary column before the final DGEMM.
+pub fn acp_hamiltonian_from_weighted_overlap(
+    overlap: ArrayView2<'_, Real>,
+    weights: &[Real],
+) -> Result<Array2<Real>> {
+    if overlap.ncols() != weights.len() {
+        return Err(Error::InvalidInput(format!(
+            "ACP weighted Hamiltonian needs {} weights, got {}",
+            overlap.ncols(),
+            weights.len()
+        )));
+    }
+    if !weights.iter().all(|weight| weight.is_finite()) {
+        return Err(Error::InvalidInput(
+            "ACP weighted Hamiltonian contains non-finite weights".to_string(),
+        ));
+    }
+
+    let nao = overlap.nrows();
+    let mut hamiltonian = Array2::zeros((nao, nao));
+    for aux in 0..overlap.ncols() {
+        let weight = weights[aux];
+        if weight == 0.0 {
+            continue;
+        }
+        for row in 0..nao {
+            let left = overlap[[row, aux]] * weight;
+            if left == 0.0 {
+                continue;
+            }
+            for col in 0..nao {
+                hamiltonian[[row, col]] += left * overlap[[col, aux]];
+            }
+        }
+    }
+
+    Ok(hamiltonian)
+}
+
 /// Evaluate `E_ACP = Tr(H_ACP o P)` for a density matrix in AO order.
 ///
 /// This follows SI Eq. 75c. The Hadamard-product trace form matches the rest of
@@ -407,6 +490,24 @@ fn validate_channel(atomic_number: usize, channel: &AcpChannelParameters) -> Res
         )));
     }
     Ok(())
+}
+
+fn acp_primitive_gaussian_normalization(angular: usize, exponent: Real) -> Result<Real> {
+    const DFACT: [Real; 8] = [1.0, 1.0, 3.0, 15.0, 105.0, 945.0, 10395.0, 135135.0];
+    if angular >= DFACT.len() {
+        return Err(Error::InvalidInput(format!(
+            "ACP primitive normalization does not cover angular momentum {angular}"
+        )));
+    }
+    if exponent <= 0.0 || !exponent.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "ACP primitive normalization received invalid exponent {exponent}"
+        )));
+    }
+
+    Ok((2.0 * exponent / std::f64::consts::PI).powf(0.75)
+        * (4.0 * exponent).sqrt().powi(angular as i32)
+        / DFACT[angular].sqrt())
 }
 
 fn position_difference(structure: &Structure, lhs: usize, rhs: usize) -> [Real; 3] {

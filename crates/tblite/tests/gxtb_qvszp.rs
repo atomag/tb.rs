@@ -588,7 +588,7 @@ fn adapted_qvszp_coefficients_use_ref_qvszp_formula_and_real_table() {
 }
 
 #[test]
-fn gxtb_qvszp_coefficients_match_rizin_get_coeffs_formula() {
+fn gxtb_qvszp_coefficients_match_source_descriptor_update() {
     let qeff = 0.37;
     let normalization = 1.25;
     let base = [0.1, -0.2, 0.4];
@@ -820,7 +820,6 @@ fn qvszp_coordination_numbers_match_ref_ncoord_basq_water() {
 }
 
 #[test]
-#[ignore = "documents the current closed g-xTB charge-router mismatch; q-vSZP formulas/tables stay source-backed from ref/qvSZP"]
 fn source_qvszp_prescf_qeff_matches_binary_get_qeff_water_fixture() {
     let structure = Structure::new(
         vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
