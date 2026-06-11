@@ -17,6 +17,7 @@ use crate::repulsion::gxtb::{
     GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
 use crate::xtb::acp::{AcpModel, AcpParameters};
+use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
 use crate::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charges, gxtb_qvszp_effective_charge_parameters,
     qvszp_coordination_numbers, qvszp_effective_charges, QvszpBasisTable,
@@ -571,7 +572,9 @@ fn validate_atom_vector(label: &str, values: &[Real], natoms: usize) -> Result<(
 /// `cutoff = 25 bohr`, and no maximum-CN cut; the water LLDB fixture at
 /// `tmp/gxtb_h0_dump/lldb/water_mctc_ncoord_state.json` pins this against the
 /// H0 shell-level diagonal. The radii are the extracted g-xTB `CN_RCOV` table
-/// indexed by `Z - 1`.
+/// indexed by `Z - 1`. Rendered SI Eq. 47 prints the opposite sign from the
+/// closed executable; this production path follows the recovered executable
+/// convention where the count decreases with increasing distance.
 pub fn gxtb_internal_coordination_numbers(
     structure: &Structure,
     translations: ArrayView2<'_, Real>,
@@ -685,6 +688,80 @@ impl GxtbModelCache {
             repulsion: GxtbRepulsionCache::new(natoms),
         }
     }
+}
+
+/// Paper-level one-electron g-xTB Hamiltonian components.
+///
+/// SI Eq. 15 separates `E_EHT` and `E_ACP`, while SI Eq. 62 states that the
+/// one-electron reference operator is represented by `Tr(H0 o P) ~= E_EHT +
+/// E_ACP`. Keeping both matrices explicit lets later parity work inspect H0 and
+/// ACP independently while the SCF layer consumes their sum.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbOneElectronHamiltonian {
+    /// Extended-Hueckel reference Hamiltonian from SI Sec. 1.7 Eq. 64.
+    pub h_eht: Array2<Real>,
+    /// Atomic correction potential from SI Sec. 1.8 Eqs. 75c and 78c.
+    pub h_acp: Array2<Real>,
+    /// Combined one-electron matrix `H_EHT + H_ACP`.
+    pub hamiltonian: Array2<Real>,
+}
+
+/// Energy components from contracting the paper-level one-electron matrix.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbOneElectronEnergy {
+    /// `E_EHT = Tr(H_EHT o P)` from SI Sec. 1.7 Eq. 63.
+    pub e_eht: Real,
+    /// `E_ACP = Tr(H_ACP o P)` from SI Sec. 1.8 Eq. 75c.
+    pub e_acp: Real,
+    /// Combined one-electron contribution `E_EHT + E_ACP`.
+    pub total: Real,
+}
+
+impl GxtbOneElectronHamiltonian {
+    /// Contract `H_EHT` and `H_ACP` with an AO density matrix.
+    ///
+    /// The SI writes both one-electron energies as Hadamard trace contractions,
+    /// `Tr(H o P)`.  This helper keeps the two Eq. 15 components visible while
+    /// returning their combined one-electron contribution for later SCF wiring.
+    pub fn energy(&self, density: ArrayView2<'_, Real>) -> Result<GxtbOneElectronEnergy> {
+        if self.h_eht.dim() != self.hamiltonian.dim() || self.h_acp.dim() != self.hamiltonian.dim()
+        {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB one-electron component dimensions H_EHT={:?}, H_ACP={:?} do not match Hamiltonian dimensions {:?}",
+                self.h_eht.dim(),
+                self.h_acp.dim(),
+                self.hamiltonian.dim()
+            )));
+        }
+        if density.dim() != self.hamiltonian.dim() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB one-electron density dimensions {:?} do not match Hamiltonian dimensions {:?}",
+                density.dim(),
+                self.hamiltonian.dim()
+            )));
+        }
+        if !density.iter().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput(
+                "g-xTB one-electron density contains non-finite values".to_string(),
+            ));
+        }
+
+        let e_eht = hadamard_trace(self.h_eht.view(), density);
+        let e_acp = hadamard_trace(self.h_acp.view(), density);
+        Ok(GxtbOneElectronEnergy {
+            e_eht,
+            e_acp,
+            total: e_eht + e_acp,
+        })
+    }
+}
+
+fn hadamard_trace(matrix: ArrayView2<'_, Real>, density: ArrayView2<'_, Real>) -> Real {
+    matrix
+        .iter()
+        .zip(density.iter())
+        .map(|(matrix, density)| matrix * density)
+        .sum()
 }
 
 /// g-xTB model shell for a fixed element sequence.
@@ -1146,6 +1223,51 @@ impl GxtbModel {
         )
     }
 
+    /// Build `H_EHT + H_ACP`, the first paper-level g-xTB one-electron matrix.
+    ///
+    /// This follows SI Eq. 15 and SI Eq. 62 without introducing SCC terms yet:
+    /// H0/EHT uses the H0-adapted q-vSZP basis and internal CN-shifted shell
+    /// energies from SI Sec. 1.7 Eq. 65, then ACP is added from SI Sec. 1.8
+    /// Eqs. 75c and 78c using the same internal CN channel from SI Sec. 1.4.
+    pub fn one_electron_hamiltonian_from_pre_scf_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        integrals: HamiltonianIntegrals,
+        state: &GxtbPreScfState,
+    ) -> Result<GxtbOneElectronHamiltonian> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+
+        let h0 = CoreHamiltonian::new_gxtb(structure, basis)?;
+        let shell_selfenergy =
+            gxtb_h0_shell_selfenergy_from_internal_cn(&h0, basis, structure, state)?;
+        let h_eht = h0
+            .assemble_hamiltonian_with_shell_selfenergy(
+                None,
+                integrals,
+                structure,
+                basis,
+                Some(&shell_selfenergy),
+            )?
+            .hamiltonian;
+        let h_acp = self.acp_hamiltonian_from_pre_scf_state(structure, basis, state)?;
+        if h_eht.dim() != h_acp.dim() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB one-electron H0 dimensions {:?} do not match ACP dimensions {:?}",
+                h_eht.dim(),
+                h_acp.dim()
+            )));
+        }
+        let hamiltonian = &h_eht + &h_acp;
+
+        Ok(GxtbOneElectronHamiltonian {
+            h_eht,
+            h_acp,
+            hamiltonian,
+        })
+    }
+
     pub fn repulsion_charge_potential(
         &self,
         input: GxtbRepulsionInput<'_>,
@@ -1226,6 +1348,56 @@ impl GxtbModel {
         }
         Ok(())
     }
+}
+
+fn gxtb_h0_shell_selfenergy_from_internal_cn(
+    h0: &CoreHamiltonian,
+    basis: &BasisSet,
+    structure: &Structure,
+    state: &GxtbPreScfState,
+) -> Result<Vec<Real>> {
+    let coordination_numbers = state.coordination_numbers().internal();
+    if coordination_numbers.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB H0 internal CN length {} does not match atom count {}",
+            coordination_numbers.len(),
+            structure.natoms
+        )));
+    }
+
+    let mut shell_selfenergy = vec![0.0; basis.nsh];
+    for iat in 0..structure.natoms {
+        let type_idx = *basis.atom_types.get(iat).ok_or_else(|| {
+            Error::InvalidInput(format!("g-xTB H0 basis missing atom type for atom {iat}"))
+        })?;
+        let shell_start = *basis.ish_at.get(iat).ok_or_else(|| {
+            Error::InvalidInput(format!("g-xTB H0 basis missing shell start for atom {iat}"))
+        })?;
+        let shell_count = *basis.nsh_at.get(iat).ok_or_else(|| {
+            Error::InvalidInput(format!("g-xTB H0 basis missing shell count for atom {iat}"))
+        })?;
+        for local_shell in 0..shell_count {
+            let shell = shell_start + local_shell;
+            if shell >= basis.nsh {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB H0 basis shell index {shell} for atom {iat} is out of bounds"
+                )));
+            }
+            if local_shell >= h0.selfenergy.nrows()
+                || local_shell >= h0.kcn.nrows()
+                || type_idx >= h0.selfenergy.ncols()
+                || type_idx >= h0.kcn.ncols()
+            {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB H0 table shape does not cover atom {iat}, local shell {local_shell}, type {type_idx}"
+                )));
+            }
+            shell_selfenergy[shell] = h0.selfenergy[[local_shell, type_idx]]
+                - h0.kcn[[local_shell, type_idx]] * coordination_numbers[iat];
+        }
+    }
+
+    Ok(shell_selfenergy)
 }
 
 #[cfg(test)]
