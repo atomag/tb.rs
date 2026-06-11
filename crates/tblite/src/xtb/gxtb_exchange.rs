@@ -30,6 +30,38 @@ pub struct GxtbMfxKernelParameters {
     pub screening_k2: Real,
 }
 
+/// Atom-ordered Fock-exchange constructor tables recovered from `add_exchange`.
+///
+/// The x86_64 and ARM64 constructor slices copy `pa_fock_cscale[Z]` and
+/// `pa_fock_crad[Z]` for the structure's atom order immediately before calling
+/// `new_exchange_fock`. These arrays are part of the dense exchange object
+/// state used by the MFX/OFX implementation. Their exact downstream role in
+/// `R0_AB`, screening, and onsite exchange remains decompile-gated, so this
+/// type deliberately only materializes the binary-observed atom arrays.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbMfxAtomParameters {
+    coefficient_scale: Vec<Real>,
+    coefficient_radius: Vec<Real>,
+}
+
+impl GxtbMfxAtomParameters {
+    pub fn len(&self) -> usize {
+        self.coefficient_scale.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.coefficient_scale.is_empty()
+    }
+
+    pub fn coefficient_scale(&self) -> &[Real] {
+        &self.coefficient_scale
+    }
+
+    pub fn coefficient_radius(&self) -> &[Real] {
+        &self.coefficient_radius
+    }
+}
+
 impl GxtbMfxKernelParameters {
     /// Use the recovered g-xTB range defaults and explicit SI Eq. 149 screening constants.
     ///
@@ -99,6 +131,61 @@ pub fn gxtb_mfx_shell_hardness(atomic_number: usize, shell: usize) -> Option<Rea
 pub fn gxtb_mfx_average_exponent(atomic_number: usize, shell: usize) -> Option<Real> {
     let (z0, shell) = gxtb_mfx_shell_index(atomic_number, shell)?;
     Some(gxtb_xtb_param_data::FOCK_AVERAGE_EXPONENT[z0][shell])
+}
+
+/// Atom-wise `pa_fock_cscale` accessor recovered from `add_exchange`.
+pub fn gxtb_mfx_coefficient_scale(atomic_number: usize) -> Option<Real> {
+    let z0 = gxtb_mfx_element_index(atomic_number)?;
+    Some(gxtb_xtb_param_data::FOCK_COEFFICIENT_SCALE[z0])
+}
+
+/// Atom-wise `pa_fock_crad` accessor recovered from `add_exchange`.
+pub fn gxtb_mfx_coefficient_radius(atomic_number: usize) -> Option<Real> {
+    let z0 = gxtb_mfx_element_index(atomic_number)?;
+    Some(gxtb_xtb_param_data::FOCK_COEFFICIENT_RADIUS[z0])
+}
+
+/// Materialize the atom-ordered `pa_fock_cscale`/`pa_fock_crad` arrays.
+///
+/// In the closed `add_exchange` constructor these arrays are copied in structure
+/// atom order and passed to `new_exchange_fock` alongside the shell Hubbard,
+/// shell averaging exponent, off-diagonal angular, and charge-exchange scale
+/// tables. Keeping this as a typed Rust object lets the next field-trace step
+/// attach the arrays to the exact MFX/OFX object slots without raw pointer
+/// translation entering production code.
+pub fn gxtb_mfx_atom_parameters_from_tables(
+    structure: &Structure,
+) -> Result<GxtbMfxAtomParameters> {
+    if structure.elements.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX atom table materialization needs {} elements, got {}",
+            structure.natoms,
+            structure.elements.len()
+        )));
+    }
+
+    let mut coefficient_scale = Vec::with_capacity(structure.natoms);
+    let mut coefficient_radius = Vec::with_capacity(structure.natoms);
+    for (iat, element) in structure.elements.iter().enumerate() {
+        let z = element.atomic_number() as usize;
+        let scale = gxtb_mfx_coefficient_scale(z).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB MFX coefficient scale table does not cover atom {iat} with Z={z}"
+            ))
+        })?;
+        let radius = gxtb_mfx_coefficient_radius(z).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB MFX coefficient radius table does not cover atom {iat} with Z={z}"
+            ))
+        })?;
+        coefficient_scale.push(scale);
+        coefficient_radius.push(radius);
+    }
+
+    Ok(GxtbMfxAtomParameters {
+        coefficient_scale,
+        coefficient_radius,
+    })
 }
 
 /// Screened range-separated Mulliken Fock kernel from g-xTB SI Eq. 149.
