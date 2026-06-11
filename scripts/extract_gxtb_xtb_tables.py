@@ -263,6 +263,8 @@ def generate(archive: Path, member: str) -> str:
         "H0_SHPOLY2_ATOM": ("tblite_xtb_gxtb_mp_pa_h0_shpoly2_", MAX_ELEM),
         "H0_DIPOLE_SCALE": ("tblite_xtb_gxtb_mp_pa_h0_dip_scale_", MAX_ELEM),
         "HUBBARD_PARAMETER": ("tblite_xtb_gxtb_mp_pa_hubbard_parameter_", MAX_ELEM),
+        "FOCK_COEFFICIENT_SCALE": ("tblite_xtb_gxtb_mp_pa_fock_cscale_", MAX_ELEM),
+        "FOCK_COEFFICIENT_RADIUS": ("tblite_xtb_gxtb_mp_pa_fock_crad_", MAX_ELEM),
         "TB1_IPEA_CN": ("tblite_xtb_gxtb_mp_pa_tb1_ipea_cn_", MAX_ELEM),
         "TB2_HUBBARD_CN": ("tblite_xtb_gxtb_mp_pa_tb2_hubbard_cn_", MAX_ELEM),
     }
@@ -273,6 +275,8 @@ def generate(archive: Path, member: str) -> str:
         "H0_CN_SHIFT": ("tblite_xtb_gxtb_mp_ps_h0_selfenergy_cn_", MAX_ELEM * MAX_SHELL),
         "H0_REFERENCE_OCC": ("tblite_xtb_gxtb_mp_ps_reference_occ_", MAX_ELEM * MAX_SHELL),
         "H0_QVSZP_EXP_SCALE": ("tblite_xtb_gxtb_mp_ps_h0_qvszp_exp_scal_", MAX_ELEM * MAX_SHELL),
+        "FOCK_AVERAGE_EXPONENT": ("tblite_xtb_gxtb_mp_ps_fock_avg_exp_", MAX_ELEM * MAX_SHELL),
+        "FOCK_SHELL_HUBBARD": ("tblite_xtb_gxtb_mp_ps_fock_shell_hubbard_", MAX_ELEM * MAX_SHELL),
         "TB1_SHELL_IPEA": ("tblite_xtb_gxtb_mp_ps_tb1_ipea_", MAX_ELEM * MAX_SHELL),
         "TB1_ZEFFSH": ("tblite_xtb_gxtb_mp_ps_tb1_zeffsh_", MAX_ELEM * MAX_SHELL),
         "TB2_SHELL_HUBBARD": ("tblite_xtb_gxtb_mp_ps_tb2_shell_hubbard_", MAX_ELEM * MAX_SHELL),
@@ -356,6 +360,30 @@ def generate(archive: Path, member: str) -> str:
                 sections,
                 symbols,
                 "tblite_xtb_gxtb_mp_pg_h0_kshell_",
+                MAX_SHELL,
+            ),
+        )
+    )
+    out.append(
+        rust_global_array(
+            "FOCK_OFFDIAGONAL_ANGULAR_SCALE",
+            read_f64_array(
+                obj,
+                sections,
+                symbols,
+                "tblite_xtb_gxtb_mp_pg_fock_offdiag_l_",
+                MAX_SHELL,
+            ),
+        )
+    )
+    out.append(
+        rust_global_array(
+            "FOCK_CHARGE_EXCHANGE_SCALE",
+            read_f64_array(
+                obj,
+                sections,
+                symbols,
+                "tblite_xtb_gxtb_mp_pg_fock_kq_",
                 MAX_SHELL,
             ),
         )

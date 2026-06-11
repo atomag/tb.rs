@@ -1,0 +1,236 @@
+use mctc::env::Real;
+use mctc::io::{Element, Structure};
+use nalgebra::Point3;
+use ndarray::array;
+use tblite::basis::r#type::Cgto;
+use tblite::basis::BasisSet;
+use tblite::xtb::gxtb_exchange::{
+    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_shell_hardness, mfx_average,
+    mfx_screened_gamma, GxtbMfxKernelParameters,
+};
+use tblite::xtb::gxtb_xtb_param_data;
+
+fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "{label}: actual={actual:.16e}, expected={expected:.16e}, tolerance={tolerance:.1e}"
+    );
+}
+
+fn water_structure() -> Structure {
+    Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 1.4, 1.1),
+            Point3::new(0.0, -1.4, 1.1),
+        ],
+    )
+    .unwrap()
+}
+
+fn water_qvszp_shell_shape_basis(structure: &Structure) -> BasisSet {
+    BasisSet::from_atom_cgtos(
+        structure,
+        vec![
+            vec![
+                Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.4],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 1,
+                    nprim: 1,
+                    exponents: vec![0.8],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+            ],
+            vec![Cgto {
+                angular: 0,
+                nprim: 1,
+                exponents: vec![0.9],
+                coefficients: vec![1.0],
+                gamma: 0.0,
+            }],
+            vec![Cgto {
+                angular: 0,
+                nprim: 1,
+                exponents: vec![1.1],
+                coefficients: vec![1.0],
+                gamma: 0.0,
+            }],
+        ],
+    )
+    .unwrap()
+}
+
+#[test]
+fn gxtb_mfx_tables_match_x64_symbols_and_accessor_formula() {
+    assert_close(
+        gxtb_xtb_param_data::FOCK_SHELL_HUBBARD[0][0],
+        3.3736927441,
+        1.0e-15,
+        "H ps_fock_shell_hubbard(s)",
+    );
+    assert_close(
+        gxtb_xtb_param_data::FOCK_SHELL_HUBBARD[7][0],
+        5.1575887922000003,
+        1.0e-15,
+        "O ps_fock_shell_hubbard(s)",
+    );
+    assert_close(
+        gxtb_xtb_param_data::FOCK_SHELL_HUBBARD[7][1],
+        1.7604336086000001,
+        1.0e-15,
+        "O ps_fock_shell_hubbard(p)",
+    );
+    assert_close(
+        gxtb_xtb_param_data::FOCK_AVERAGE_EXPONENT[7][1],
+        1.0,
+        0.0,
+        "O ps_fock_avg_exp(p)",
+    );
+    assert_close(
+        gxtb_xtb_param_data::FOCK_OFFDIAGONAL_ANGULAR_SCALE[0],
+        0.05,
+        0.0,
+        "pg_fock_offdiag_l(s)",
+    );
+    assert_close(
+        gxtb_xtb_param_data::FOCK_CHARGE_EXCHANGE_SCALE[0],
+        1.1,
+        0.0,
+        "pg_fock_kq(s)",
+    );
+
+    assert_close(
+        gxtb_mfx_shell_hardness(1, 0).unwrap(),
+        1.5943831701693221,
+        1.0e-15,
+        "H MFX shell Hubbard from get_shell_hardness_exchange",
+    );
+    assert_close(
+        gxtb_mfx_shell_hardness(8, 0).unwrap(),
+        3.0270849480213791,
+        1.0e-15,
+        "O(s) MFX shell Hubbard from get_shell_hardness_exchange",
+    );
+    assert_close(
+        gxtb_mfx_shell_hardness(8, 1).unwrap(),
+        1.0332312817654683,
+        1.0e-15,
+        "O(p) MFX shell Hubbard from get_shell_hardness_exchange",
+    );
+    assert_eq!(gxtb_mfx_shell_hardness(1, 1), None);
+    assert_eq!(gxtb_mfx_average_exponent(104, 0), None);
+}
+
+#[test]
+fn mfx_screened_gamma_matches_si_eq_149() {
+    let parameters = GxtbMfxKernelParameters {
+        fock_exchange_fraction: 0.22,
+        range_separation: 0.35,
+        screening_k1: 0.44,
+        screening_k2: 0.07,
+    };
+    let distance = 1.7804493814764855;
+    let reference_distance = 1.65;
+    let u_oxygen_p = gxtb_mfx_shell_hardness(8, 1).unwrap();
+    let u_hydrogen_s = gxtb_mfx_shell_hardness(1, 0).unwrap();
+    let xi = gxtb_mfx_average_exponent(8, 1)
+        .unwrap()
+        .max(gxtb_mfx_average_exponent(1, 0).unwrap());
+    let avg = mfx_average(u_oxygen_p, u_hydrogen_s, xi);
+    let expected = (parameters.fock_exchange_fraction
+        + (1.0 - parameters.fock_exchange_fraction)
+            * libm::erf(parameters.range_separation * distance))
+        / (distance
+            + avg
+                * (-(parameters.screening_k1 + parameters.screening_k2 * reference_distance)
+                    * distance)
+                    .exp());
+
+    let actual = mfx_screened_gamma(
+        distance,
+        reference_distance,
+        u_oxygen_p,
+        u_hydrogen_s,
+        xi,
+        parameters,
+    )
+    .unwrap();
+
+    assert_close(actual, expected, 1.0e-15, "SI Eq. 149 gamma_MFX");
+}
+
+#[test]
+fn gxtb_mfx_ao_gamma_from_tables_expands_shell_pairs_to_ao_pairs() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let reference_distances = array![[0.0, 1.65, 1.65], [1.65, 0.0, 1.8], [1.65, 1.8, 0.0]];
+    let parameters = GxtbMfxKernelParameters {
+        fock_exchange_fraction: 0.22,
+        range_separation: 0.35,
+        screening_k1: 0.44,
+        screening_k2: 0.07,
+    };
+
+    let gamma =
+        gxtb_mfx_ao_gamma_from_tables(&structure, &basis, reference_distances.view(), parameters)
+            .unwrap();
+
+    let oxygen_p_hydrogen_distance = (1.4_f64 * 1.4 + 1.1_f64 * 1.1).sqrt();
+    let oxygen_p_hydrogen = mfx_screened_gamma(
+        oxygen_p_hydrogen_distance,
+        1.65,
+        gxtb_mfx_shell_hardness(8, 1).unwrap(),
+        gxtb_mfx_shell_hardness(1, 0).unwrap(),
+        1.0,
+        parameters,
+    )
+    .unwrap();
+    assert_close(
+        gamma[[1, 4]],
+        oxygen_p_hydrogen,
+        1.0e-15,
+        "O(p_x)-H(1s) AO-expanded gamma",
+    );
+    assert_close(
+        gamma[[2, 4]],
+        oxygen_p_hydrogen,
+        1.0e-15,
+        "O(p_y)-H(1s) AO-expanded gamma",
+    );
+    assert_close(
+        gamma[[3, 4]],
+        oxygen_p_hydrogen,
+        1.0e-15,
+        "O(p_z)-H(1s) AO-expanded gamma",
+    );
+    assert_close(
+        gamma[[4, 1]],
+        oxygen_p_hydrogen,
+        1.0e-15,
+        "symmetric H(1s)-O(p_x) AO-expanded gamma",
+    );
+
+    let oxygen_sp_onsite = mfx_screened_gamma(
+        0.0,
+        0.0,
+        gxtb_mfx_shell_hardness(8, 0).unwrap(),
+        gxtb_mfx_shell_hardness(8, 1).unwrap(),
+        1.0,
+        parameters,
+    )
+    .unwrap();
+    assert_close(
+        gamma[[0, 1]],
+        oxygen_sp_onsite,
+        1.0e-15,
+        "onsite O(s)-O(p) AO-expanded gamma",
+    );
+}
