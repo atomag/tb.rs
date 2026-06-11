@@ -392,7 +392,8 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   `GxtbOneElectronHamiltonian` assembly/energy for `H_EHT + H_ACP`.
 - Dense AO-space SCF contribution plumbing for density-matrix-dependent terms,
   plus the first MFX kernel from SI Eqs. 150-153: `f_avg`, compact Eq. 153
-  AO Fock matrix contraction with direct Eq. 152 parity coverage,
+  AO Fock matrix contraction with direct Eq. 153 parity coverage using the
+  rendered `-1/8` coefficient,
   `1/2 Tr(F o P)` energy, and an AO-gamma-backed
   `GxtbMfxDenseFock` contribution object. The MFX AO gamma builder now expands
   the real recovered g-xTB shell Hubbard and averaging-exponent tables through
@@ -402,6 +403,11 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   production pre-SCF boundary. `GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults`
   and the matching `GxtbModel` wrapper now build the x64-recovered default
   `R0_AB` matrix and SI Eq. 149 kernel defaults without caller injection.
+  OFX now has the paper-level Eq. 156 dual-density builder and Eq. 155 onsite
+  energy assembly over an AO-resolved, already alpha-scaled `Lambda` matrix.
+  The remaining exchange implementation gap is generating/recovering that
+  one-center `Lambda` matrix and deriving/wiring the matching Eq. 159 Fock
+  contribution.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
 - Fast x64 Rizin caller slices for `new_gxtb_calculator`, `add_basis`,
@@ -434,9 +440,12 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   the default `R0_AB` source: `mctc_data_vdwrad::get_vdw_rad_pair_num` times
   the `aatoau = 1.8897261246204404` literal times arithmetic
   `pa_rvdw_scale` averaging (`__NLITPACK_39 = 0`). Water's recovered default
-  matrix is fixture-gated for O-O, O-H, and H-H pairs. Remaining exchange work
-  is now `new_exchange_fock` object field attachment/parity, onsite exchange,
-  and full SCC integration.
+  matrix is fixture-gated for O-O, O-H, and H-H pairs. An ARM64 `get_kfock`
+  cache fixture now captures water call 2 density, overlap, and the AO Fock
+  cache at `cache+0x368`; strict full-cache parity is intentionally an ignored
+  test until OFX/onsite-RI terms are present. Remaining exchange work is now
+  `new_exchange_fock` object field attachment/parity, OFX `Lambda`
+  construction, Eq. 159 Fock assembly, and full SCC integration.
 
 ### Waiting Components
 
@@ -498,9 +507,11 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 7. Continue dense exchange: the SI Eq. 149 AO gamma builder is now wired into
    `GxtbMfxDenseFock` and `GxtbModel`, with x64-proven `alpha`/`omega`,
    `k_MFX,1`/`k_MFX,2`, pair-exponent semantics, and default `R0_AB` source.
-   The next exchange step is binary fixture parity for MFX gamma/Fock and
-   object-field attachment, then anisotropic electrostatics, spin,
-   third/fourth-order TB, and onsite exchange.
+   The next exchange step is the decompiled `new_exchange_fock`/`get_kfock`
+   object layout for OFX `Lambda`, SI Eq. 159 Fock assembly, and the ignored
+   water `get_kfock` cache parity fixture. After full exchange is parity-gated,
+   wire dense exchange into SCC, then continue anisotropic electrostatics, spin,
+   third/fourth-order TB, and D4S-rev.
 8. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
    stable.
 10. Expose `CalculatorBuilder::gxtb` only after H0, ACP, and first/second-order
@@ -1408,7 +1419,8 @@ population state it needs, not another isolated parameter table.
 - [x] Explicit MFX dense-Fock construction from recovered tables and pre-SCF
   model wiring.
 - [x] Compact SI Eq. 153 MFX dense-Fock contraction, tested against a direct
-  SI Eq. 152 four-index reference fixture.
+  SI Eq. 153 four-index reference fixture and corrected to the rendered `-1/8`
+  coefficient.
 - [x] Recovered x64 MFX range defaults `alpha = 0.15` and `omega = 0.2`.
 - [x] Recovered x64 MFX SI Eq. 149 screening defaults
   `k_MFX,1 = 0.018511538388678535` and `k_MFX,2 = 1.0`.
@@ -1416,6 +1428,8 @@ population state it needs, not another isolated parameter table.
   `pa_fock_cscale` and `pa_fock_crad` in production Rust.
 - [x] Recovered default MFX `R0_AB` source from x64 `add_exchange` and exposed
   default dense-MFX constructors through `GxtbMfxDenseFock` and `GxtbModel`.
+- [x] Added OFX SI Eq. 156 dual-density and Eq. 155 onsite energy assembly over
+  AO `Lambda`; `Lambda` generation and Eq. 159 Fock assembly remain.
 - [ ] Complete Mulliken Fock exchange: add binary parity fixtures for gamma/Fock,
   attach to the full SCC iterator, and implement onsite exchange correction.
 - [ ] D4S-rev dispersion path.

@@ -112,6 +112,10 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
             module.probe_symbol_name("acp-get-acp"),
             "___tblite_acp_type_MOD_get_acp",
         )
+        self.assertEqual(
+            module.probe_symbol_name("mfx-get-kfock"),
+            "___tblite_exchange_fock_MOD_get_kfock",
+        )
 
     def test_select_h0_object_slots_defaults_to_confirmed_arm64_runtime_views(self) -> None:
         module = load_module()
@@ -311,6 +315,41 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn("GXTB_ACP_GET_ACP", text)
         self.assertIn('"hamiltonian_delta"', text)
         self.assertIn("x6_plus_0xb0", text)
+        self.assertIn("register_values_entry", text)
+
+    def test_build_lldb_mfx_get_kfock_commands_capture_fock_delta(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_mfx_get_kfock_commands(
+            symbol_address=0x10034ED20,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            double_count=64,
+            descriptor_words=12,
+            capture_limit=2,
+            stack_slots=16,
+            cache_scan_bytes=0x600,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("run --gxtb --sp --molden 0.0 /fixtures/water.xyz", text)
+        self.assertIn("breakpoint set --address 0x10034ed20", text)
+        self.assertIn("gxtb_mfx_get_kfock_entry()", text)
+        self.assertIn("gxtb_mfx_get_kfock_return()", text)
+        self.assertIn("GXTB_MFX_GET_KFOCK", text)
+        self.assertIn('"fock_descriptor_deltas"', text)
+        self.assertIn('"cache_descriptors_entry"', text)
+        self.assertIn('"cache_descriptor_deltas"', text)
+        self.assertIn('"cache_scan_descriptors_entry"', text)
+        self.assertIn('"cache_scan_descriptor_deltas"', text)
+        self.assertIn("cache_scan_bytes = 1536", text)
+        self.assertIn("0x3b0", text)
+        self.assertIn("0x428", text)
+        self.assertIn('"base_word_index"', text)
+        self.assertIn("gxtb_descriptor_base", text)
+        self.assertIn('"stack_descriptors_entry"', text)
+        self.assertIn('"stack_descriptor_deltas"', text)
+        self.assertIn("stack_slots = 16", text)
         self.assertIn("register_values_entry", text)
 
     def test_build_lldb_h0_object_commands_dumps_named_slots(self) -> None:
@@ -749,6 +788,21 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertEqual(records[0]["target_row"], 4)
         self.assertEqual(records[0]["target_col"], 4)
         self.assertEqual(records[0]["source_value"], 0.6)
+
+    def test_parse_lldb_mfx_get_kfock_dump_reads_json_lines(self) -> None:
+        module = load_module()
+        transcript = "\n".join(
+            [
+                "noise",
+                'GXTB_MFX_GET_KFOCK {"call_index": 1, "fock_descriptor_deltas": {"x4": [0.1, -0.2]}, "return_address_hex": "0x1000"}',
+            ]
+        )
+
+        records = module.parse_lldb_mfx_get_kfock_dump(transcript)
+
+        self.assertEqual(records[0]["call_index"], 1)
+        self.assertEqual(records[0]["fock_descriptor_deltas"]["x4"], [0.1, -0.2])
+        self.assertEqual(records[0]["return_address_hex"], "0x1000")
 
     def test_parse_tagged_lldb_dump_sections(self) -> None:
         module = load_module()

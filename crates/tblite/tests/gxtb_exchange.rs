@@ -1,7 +1,10 @@
+use std::fs;
+use std::path::PathBuf;
+
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
-use ndarray::array;
+use ndarray::{array, Array2};
 use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
 use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
@@ -9,9 +12,36 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
     gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
     gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness, mfx_average,
-    mfx_fock_matrix_compact, mfx_screened_gamma, GxtbMfxDenseFock, GxtbMfxKernelParameters,
+    mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
+    GxtbMfxDenseFock, GxtbMfxKernelParameters,
 };
 use tblite::xtb::gxtb_xtb_param_data;
+
+const MCTC_BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbMfxGetKfockFixture {
+    schema_version: u32,
+    name: String,
+    method: String,
+    nao: usize,
+    source: GxtbMfxGetKfockSource,
+    density: Vec<Vec<Real>>,
+    overlap: Vec<Vec<Real>>,
+    ao_fock_cache: Vec<Vec<Real>>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbMfxGetKfockSource {
+    raw_dump: String,
+    probe: String,
+    call_index: usize,
+    symbol: String,
+    cache_descriptor_offset: String,
+    cache_descriptor_name: String,
+    binary: String,
+    note: String,
+}
 
 fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {
     assert!(
@@ -20,7 +50,35 @@ fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {
     );
 }
 
-fn direct_mfx_fock_eq_152(
+fn gxtb_fixture_root(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/gxtb")
+        .join(name)
+}
+
+fn load_json<T: serde::de::DeserializeOwned>(path: PathBuf) -> T {
+    let payload = fs::read_to_string(&path).unwrap_or_else(|err| {
+        panic!("failed to read fixture {}: {err}", path.display());
+    });
+    serde_json::from_str(&payload).unwrap_or_else(|err| {
+        panic!("failed to parse fixture {}: {err}", path.display());
+    })
+}
+
+fn matrix_from_rows(rows: &[Vec<Real>], name: &str) -> Array2<Real> {
+    let nrows = rows.len();
+    assert!(nrows > 0, "{name} must not be empty");
+    let ncols = rows[0].len();
+    assert!(ncols > 0, "{name} rows must not be empty");
+    let mut values = Vec::with_capacity(nrows * ncols);
+    for (row_index, row) in rows.iter().enumerate() {
+        assert_eq!(row.len(), ncols, "{name} row {row_index} length");
+        values.extend_from_slice(row);
+    }
+    Array2::from_shape_vec((nrows, ncols), values).unwrap()
+}
+
+fn direct_mfx_fock_eq_153(
     overlap: ndarray::ArrayView2<'_, Real>,
     density: ndarray::ArrayView2<'_, Real>,
     gamma: ndarray::ArrayView2<'_, Real>,
@@ -41,7 +99,7 @@ fn direct_mfx_fock_eq_152(
                             + gamma[[lambda, nu]]);
                 }
             }
-            fock[[mu, nu]] = -0.25 * contracted;
+            fock[[mu, nu]] = -0.125 * contracted;
         }
     }
     fock
@@ -93,6 +151,26 @@ fn water_qvszp_shell_shape_basis(structure: &Structure) -> BasisSet {
                 coefficients: vec![1.0],
                 gamma: 0.0,
             }],
+        ],
+    )
+    .unwrap()
+}
+
+fn binary_water_structure() -> Structure {
+    Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(
+                0.758_602 * MCTC_BOHR_PER_ANGSTROM,
+                0.0,
+                0.504_284 * MCTC_BOHR_PER_ANGSTROM,
+            ),
+            Point3::new(
+                -0.758_602 * MCTC_BOHR_PER_ANGSTROM,
+                0.0,
+                0.504_284 * MCTC_BOHR_PER_ANGSTROM,
+            ),
         ],
     )
     .unwrap()
@@ -457,12 +535,12 @@ fn gxtb_mfx_ao_gamma_from_tables_expands_shell_pairs_to_ao_pairs() {
 }
 
 #[test]
-fn mfx_compact_eq_153_matches_direct_eq_152_contraction() {
+fn mfx_compact_eq_153_matches_direct_eq_153_contraction() {
     let overlap = array![[1.0, 0.18, -0.07], [0.18, 1.0, 0.24], [-0.07, 0.24, 1.0]];
     let density = array![[0.82, -0.11, 0.07], [-0.11, 0.53, 0.19], [0.07, 0.19, 0.31]];
     let gamma = array![[0.74, 0.29, 0.21], [0.29, 0.62, 0.34], [0.21, 0.34, 0.58]];
 
-    let direct = direct_mfx_fock_eq_152(overlap.view(), density.view(), gamma.view());
+    let direct = direct_mfx_fock_eq_153(overlap.view(), density.view(), gamma.view());
     let compact = mfx_fock_matrix_compact(overlap.view(), density.view(), gamma.view()).unwrap();
 
     for ((mu, nu), &actual) in compact.indexed_iter() {
@@ -473,6 +551,131 @@ fn mfx_compact_eq_153_matches_direct_eq_152_contraction() {
             &format!("SI Eq. 153 compact MFX F({mu},{nu})"),
         );
     }
+}
+
+#[test]
+#[ignore = "strict full get_kfock parity needs OFX/onsite-RI terms in addition to SI Eq. 153 MFX"]
+fn mfx_compact_matches_gxtb_binary_get_kfock_offsite_cache() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.method, "g-xTB");
+    assert_eq!(fixture.nao, 6);
+    assert_eq!(fixture.source.probe, "mfx-get-kfock");
+    assert_eq!(fixture.source.call_index, 2);
+    assert_eq!(
+        fixture.source.symbol,
+        "___tblite_exchange_fock_MOD_get_kfock"
+    );
+    assert_eq!(fixture.source.cache_descriptor_offset, "0x368");
+    assert_eq!(fixture.source.cache_descriptor_name, "cache_plus_0x368");
+    assert_eq!(
+        fixture.source.binary,
+        "ref/xtb-gxtb/gxtb_arm64_parity_test/lib/libxtb.6.dylib"
+    );
+    assert!(
+        fixture.source.note.contains("get_potential_w_overlap"),
+        "fixture note should identify the potential-copy boundary"
+    );
+
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let overlap = matrix_from_rows(&fixture.overlap, "MFX binary overlap");
+    let density = matrix_from_rows(&fixture.density, "MFX binary density");
+    let expected = matrix_from_rows(&fixture.ao_fock_cache, "MFX binary AO Fock cache");
+    let contribution =
+        GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+
+    let actual =
+        mfx_fock_matrix_compact(overlap.view(), density.view(), contribution.gamma()).unwrap();
+
+    for mu in 0..4 {
+        for nu in 4..6 {
+            assert_close(
+                actual[[mu, nu]],
+                expected[[mu, nu]],
+                5.0e-12,
+                &format!(
+                    "g-xTB binary get_kfock O-H offsite cache {} F({mu},{nu}) from {}",
+                    fixture.name, fixture.source.raw_dump
+                ),
+            );
+            assert_close(
+                actual[[nu, mu]],
+                expected[[nu, mu]],
+                5.0e-12,
+                &format!(
+                    "g-xTB binary get_kfock H-O offsite cache {} F({nu},{mu}) from {}",
+                    fixture.name, fixture.source.raw_dump
+                ),
+            );
+        }
+    }
+}
+
+#[test]
+fn ofx_dual_density_matches_si_eq_156() {
+    let overlap = array![[1.0, 0.18, -0.05], [0.18, 1.0, 0.31], [-0.05, 0.31, 1.0]];
+    let density = array![[0.92, -0.14, 0.08], [-0.14, 0.71, 0.27], [0.08, 0.27, 0.43]];
+
+    let actual = ofx_dual_density(overlap.view(), density.view()).unwrap();
+    let expected = (density.dot(&overlap) + overlap.dot(&density)) * 0.5;
+
+    for ((mu, nu), &value) in actual.indexed_iter() {
+        assert_close(
+            value,
+            expected[[mu, nu]],
+            1.0e-15,
+            &format!("SI Eq. 156 OFX dual density P_tilde({mu},{nu})"),
+        );
+    }
+}
+
+#[test]
+fn ofx_energy_matches_si_eq_155_for_single_atom_sp_shells() {
+    let structure =
+        Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+    let basis = BasisSet::from_atom_cgtos(
+        &structure,
+        vec![vec![
+            Cgto {
+                angular: 0,
+                nprim: 1,
+                exponents: vec![1.4],
+                coefficients: vec![1.0],
+                gamma: 0.0,
+            },
+            Cgto {
+                angular: 1,
+                nprim: 1,
+                exponents: vec![0.8],
+                coefficients: vec![1.0],
+                gamma: 0.0,
+            },
+        ]],
+    )
+    .unwrap();
+    let dual_density = array![
+        [0.8, 0.1, -0.2, 0.05],
+        [0.1, 0.6, 0.03, -0.04],
+        [-0.2, 0.03, 0.7, 0.08],
+        [0.05, -0.04, 0.08, 0.5]
+    ];
+    let lambda = array![
+        [0.0, 0.4, 0.5, 0.6],
+        [0.4, 1.1, 0.2, 0.3],
+        [0.5, 0.2, 1.2, 0.25],
+        [0.6, 0.3, 0.25, 1.3]
+    ];
+
+    let actual = ofx_energy_from_dual_density(&basis, dual_density.view(), lambda.view()).unwrap();
+
+    assert_close(
+        actual,
+        0.753_853_333_333_333_3,
+        1.0e-15,
+        "SI Eq. 155 OFX onsite energy",
+    );
 }
 
 #[test]

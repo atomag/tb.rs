@@ -70,6 +70,7 @@ HSCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_hscale"
 REPULSION_GET_ENERGY_SYMBOL = "___tblite_repulsion_gxtb_MOD_get_energy"
 REPULSION_GET_POTENTIAL_SYMBOL = "___tblite_repulsion_gxtb_MOD_get_potential"
 ACP_GET_ACP_SYMBOL = "___tblite_acp_type_MOD_get_acp"
+MFX_GET_KFOCK_SYMBOL = "___tblite_exchange_fock_MOD_get_kfock"
 H0_ARM64_WRITEBACK_ADDRESS = 0x1001A4050
 H0_ARM64_REVERSE_WRITEBACK_ADDRESS = 0x1001A4088
 H0_ARM64_OVERLAP_CGTO_MATERIALIZED_ADDRESS = 0x1000DC1D8
@@ -111,6 +112,8 @@ def probe_symbol_name(probe: str) -> str:
         return REPULSION_GET_POTENTIAL_SYMBOL
     if probe == "acp-get-acp":
         return ACP_GET_ACP_SYMBOL
+    if probe == "mfx-get-kfock":
+        return MFX_GET_KFOCK_SYMBOL
     if probe == "qvszp-get-qeff":
         return QVSZP_GET_QEFF_SYMBOL
     if probe == "qvszp-cgto-update":
@@ -398,6 +401,19 @@ def parse_lldb_acp_get_acp_dump(transcript: str) -> list[dict[str, Any]]:
     """Parse JSON records emitted by the g-xTB ACP matrix delta probe."""
     records: list[dict[str, Any]] = []
     prefix = "GXTB_ACP_GET_ACP "
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        if not line.startswith(prefix):
+            continue
+        payload = line[len(prefix) :]
+        records.append(json.loads(payload))
+    return records
+
+
+def parse_lldb_mfx_get_kfock_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse JSON records emitted by the g-xTB MFX get_kfock probe."""
+    records: list[dict[str, Any]] = []
+    prefix = "GXTB_MFX_GET_KFOCK "
     for raw_line in transcript.splitlines():
         line = raw_line.strip()
         if not line.startswith(prefix):
@@ -2976,9 +2992,30 @@ def gxtb_resolve_symbol(address):
         resolved["symbol_offset"] = address - start
     return resolved
 
+def gxtb_descriptor_base(words):
+    candidate_base_words = []
+    for idx in [0, 5, 8, 10]:
+        if idx >= len(words):
+            continue
+        value = words[idx]
+        if not isinstance(value, int) or value <= 0x10000:
+            continue
+        readable = gxtb_read_memory(value, 8) is not None
+        candidate_base_words.append({{
+            "word_index": idx,
+            "value": value,
+            "value_hex": hex(value),
+            "readable": readable,
+        }})
+        if readable:
+            return value, idx, candidate_base_words
+    if words:
+        return words[0], 0, candidate_base_words
+    return 0, None, candidate_base_words
+
 def gxtb_descriptor_record(name, descriptor_address):
     words = gxtb_read_words(descriptor_address, descriptor_words)
-    base = words[0] if words else 0
+    base, base_word_index, candidate_base_words = gxtb_descriptor_base(words)
     extent_candidates = [
         word for word in words[1:] if isinstance(word, int) and 0 < word <= double_count
     ]
@@ -2991,6 +3028,8 @@ def gxtb_descriptor_record(name, descriptor_address):
         "header_words_hex": [hex(word) for word in words],
         "base_address": base,
         "base_address_hex": hex(base) if base else None,
+        "base_word_index": base_word_index,
+        "candidate_base_words": candidate_base_words,
         "extent_candidates": extent_candidates,
         "first_doubles": values,
     }}
@@ -3368,9 +3407,30 @@ def gxtb_resolve_symbol(address):
         resolved["symbol_offset"] = address - start
     return resolved
 
+def gxtb_descriptor_base(words):
+    candidate_base_words = []
+    for idx in [0, 5, 8, 10]:
+        if idx >= len(words):
+            continue
+        value = words[idx]
+        if not isinstance(value, int) or value <= 0x10000:
+            continue
+        readable = gxtb_read_memory(value, 8) is not None
+        candidate_base_words.append({{
+            "word_index": idx,
+            "value": value,
+            "value_hex": hex(value),
+            "readable": readable,
+        }})
+        if readable:
+            return value, idx, candidate_base_words
+    if words:
+        return words[0], 0, candidate_base_words
+    return 0, None, candidate_base_words
+
 def gxtb_descriptor_record(name, descriptor_address):
     words = gxtb_read_words(descriptor_address, descriptor_words)
-    base = words[0] if words else 0
+    base, base_word_index, candidate_base_words = gxtb_descriptor_base(words)
     extent_candidates = [
         word for word in words[1:] if isinstance(word, int) and 0 < word <= double_count
     ]
@@ -3383,6 +3443,8 @@ def gxtb_descriptor_record(name, descriptor_address):
         "header_words_hex": [hex(word) for word in words],
         "base_address": base,
         "base_address_hex": hex(base) if base else None,
+        "base_word_index": base_word_index,
+        "candidate_base_words": candidate_base_words,
         "extent_candidates": extent_candidates,
         "first_doubles": values,
     }}
@@ -3537,6 +3599,352 @@ def gxtb_acp_get_acp_return():
         f"breakpoint set --address {hex(symbol_address)}",
         "breakpoint command add 2",
         "script gxtb_acp_get_acp_entry()",
+        "continue",
+        "DONE",
+        "continue",
+        "quit",
+    ]
+    return commands
+
+
+def build_lldb_mfx_get_kfock_commands(
+    *,
+    symbol_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    double_count: int,
+    descriptor_words: int,
+    capture_limit: int,
+    stack_slots: int,
+    cache_scan_bytes: int,
+) -> list[str]:
+    """Build LLDB commands that capture g-xTB exchange Fock descriptor deltas.
+
+    The ARM64 binary exports ``tblite_exchange_fock::get_kfock`` but not the
+    scalar ``get_gmulliken_0d`` helper. This first exchange probe records
+    descriptor-shaped payloads for argument registers and their first
+    indirection at entry/return. The resulting fixture identifies the real Fock
+    output descriptor before production Rust depends on a hard-coded ABI guess.
+    """
+    script = f"""
+import json
+import lldb
+import math
+import struct
+
+mfx_get_kfock_symbol_address = {hex(symbol_address)}
+descriptor_words = {descriptor_words}
+double_count = {double_count}
+capture_limit = {capture_limit}
+stack_slots = {stack_slots}
+cache_scan_bytes = {cache_scan_bytes}
+register_names = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
+cache_descriptor_offsets = {{
+    "cache_ao_fock_0x3b0": 0x3b0,
+    "cache_shell_fock_0x428": 0x428,
+}}
+gxtb_mfx_get_kfock_counter = 0
+gxtb_mfx_get_kfock_context = None
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+
+def gxtb_read_memory(address, size):
+    if address == 0:
+        return None
+    err = lldb.SBError()
+    data = process.ReadMemory(address, size, err)
+    if not err.Success() or len(data) < size:
+        return None
+    return data
+
+def gxtb_read_words(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<Q", data, idx * 8)[0] for idx in range(count)]
+
+def gxtb_read_u64(address):
+    data = gxtb_read_memory(address, 8)
+    if data is None:
+        return 0
+    return struct.unpack_from("<Q", data, 0)[0]
+
+def gxtb_read_doubles(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    values = []
+    for idx in range(count):
+        value = struct.unpack_from("<d", data, idx * 8)[0]
+        values.append(value if math.isfinite(value) else None)
+    return values
+
+def gxtb_register_u64(frame, name):
+    register = frame.FindRegister(name)
+    if not register.IsValid():
+        return 0
+    return register.GetValueAsUnsigned()
+
+def gxtb_register_words(frame):
+    return {{
+        name: {{
+            "value": gxtb_register_u64(frame, name),
+            "value_hex": hex(gxtb_register_u64(frame, name)),
+        }}
+        for name in register_names + ["sp", "fp", "lr", "pc"]
+    }}
+
+def gxtb_resolve_symbol(address):
+    if address == 0:
+        return None
+    resolved = {{
+        "address": address,
+        "address_hex": hex(address),
+    }}
+    sbaddr = target.ResolveLoadAddress(address)
+    symbol = sbaddr.GetSymbol()
+    if symbol and symbol.IsValid():
+        start = symbol.GetStartAddress().GetLoadAddress(target)
+        resolved["symbol"] = symbol.GetName()
+        resolved["symbol_start"] = start
+        resolved["symbol_start_hex"] = hex(start)
+        resolved["symbol_offset"] = address - start
+    return resolved
+
+def gxtb_descriptor_base(words):
+    candidate_base_words = []
+    for idx in [0, 5, 8, 10]:
+        if idx >= len(words):
+            continue
+        value = words[idx]
+        if not isinstance(value, int) or value <= 0x10000:
+            continue
+        readable = gxtb_read_memory(value, 8) is not None
+        candidate_base_words.append({{
+            "word_index": idx,
+            "value": value,
+            "value_hex": hex(value),
+            "readable": readable,
+        }})
+        if readable:
+            return value, idx, candidate_base_words
+    if words:
+        return words[0], 0, candidate_base_words
+    return 0, None, candidate_base_words
+
+def gxtb_descriptor_record(name, descriptor_address):
+    words = gxtb_read_words(descriptor_address, descriptor_words)
+    base, base_word_index, candidate_base_words = gxtb_descriptor_base(words)
+    extent_candidates = [
+        word for word in words[1:] if isinstance(word, int) and 0 < word <= double_count
+    ]
+    values = gxtb_read_doubles(base, double_count) if base else []
+    return {{
+        "name": name,
+        "descriptor_address": descriptor_address,
+        "descriptor_address_hex": hex(descriptor_address),
+        "header_words": words,
+        "header_words_hex": [hex(word) for word in words],
+        "base_address": base,
+        "base_address_hex": hex(base) if base else None,
+        "base_word_index": base_word_index,
+        "candidate_base_words": candidate_base_words,
+        "extent_candidates": extent_candidates,
+        "first_doubles": values,
+    }}
+
+def gxtb_register_addresses(frame):
+    return {{name: gxtb_register_u64(frame, name) for name in register_names}}
+
+def gxtb_register_descriptors(addresses):
+    return {{
+        name: gxtb_descriptor_record(name, address)
+        for name, address in addresses.items()
+    }}
+
+def gxtb_indirect_descriptors(addresses):
+    records = {{}}
+    for name, address in addresses.items():
+        indirect = gxtb_read_u64(address)
+        records[f"{{name}}_indirect"] = gxtb_descriptor_record(
+            f"{{name}}_indirect", indirect
+        )
+    return records
+
+def gxtb_stack_slots(frame):
+    sp = gxtb_register_u64(frame, "sp")
+    slots = {{}}
+    for idx in range(stack_slots):
+        slot_address = sp + idx * 8
+        value = gxtb_read_u64(slot_address)
+        slots[f"sp_plus_{{idx * 8:#x}}"] = {{
+            "slot_index": idx,
+            "slot_address": slot_address,
+            "slot_address_hex": hex(slot_address),
+            "value": value,
+            "value_hex": hex(value),
+        }}
+    return slots
+
+def gxtb_stack_descriptors(slots):
+    return {{
+        name: gxtb_descriptor_record(name, slot["value"])
+        for name, slot in slots.items()
+        if slot.get("value")
+    }}
+
+def gxtb_cache_descriptors(cache_address):
+    records = {{}}
+    for name, offset in cache_descriptor_offsets.items():
+        records[name] = gxtb_descriptor_record(name, cache_address + offset)
+    return records
+
+def gxtb_descriptor_has_payload(record):
+    if record.get("base_word_index") is None:
+        return False
+    if not record.get("candidate_base_words"):
+        return False
+    if record.get("extent_candidates"):
+        return True
+    for value in record.get("first_doubles") or []:
+        if isinstance(value, (int, float)) and math.isfinite(value) and abs(value) > 1.0e-300:
+            return True
+    return False
+
+def gxtb_cache_scan_descriptors(cache_address):
+    records = {{}}
+    for offset in range(0, cache_scan_bytes, 8):
+        name = f"cache_plus_{{offset:#x}}"
+        record = gxtb_descriptor_record(name, cache_address + offset)
+        if gxtb_descriptor_has_payload(record):
+            record["offset"] = offset
+            record["offset_hex"] = hex(offset)
+            records[name] = record
+    return records
+
+def gxtb_delta(pre_values, post_values):
+    count = max(len(pre_values), len(post_values))
+    delta = []
+    for idx in range(count):
+        pre = pre_values[idx] if idx < len(pre_values) else 0.0
+        post = post_values[idx] if idx < len(post_values) else None
+        if isinstance(pre, (int, float)) and isinstance(post, (int, float)):
+            if math.isfinite(pre) and math.isfinite(post):
+                delta.append(post - pre)
+                continue
+        delta.append(None)
+    return delta
+
+def gxtb_descriptors_delta(pre, post):
+    delta = {{}}
+    for name, post_descriptor in post.items():
+        pre_descriptor = pre.get(name) or {{}}
+        delta[name] = gxtb_delta(
+            pre_descriptor.get("first_doubles") or [],
+            post_descriptor.get("first_doubles") or [],
+        )
+    return delta
+
+def gxtb_mfx_get_kfock_entry():
+    global gxtb_mfx_get_kfock_counter
+    global gxtb_mfx_get_kfock_context
+    if gxtb_mfx_get_kfock_counter >= capture_limit:
+        gxtb_mfx_get_kfock_context = None
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    gxtb_mfx_get_kfock_counter += 1
+
+    lr = gxtb_register_u64(frame, "lr")
+    addresses = gxtb_register_addresses(frame)
+    register_descriptors = gxtb_register_descriptors(addresses)
+    indirect_descriptors = gxtb_indirect_descriptors(addresses)
+    stack_values = gxtb_stack_slots(frame)
+    stack_descriptors = gxtb_stack_descriptors(stack_values)
+    cache_address = addresses.get("x2", 0)
+    cache_descriptors = gxtb_cache_descriptors(cache_address)
+    cache_scan_descriptors = gxtb_cache_scan_descriptors(cache_address)
+    gxtb_mfx_get_kfock_context = {{
+        "call_index": gxtb_mfx_get_kfock_counter,
+        "break_address": mfx_get_kfock_symbol_address,
+        "break_address_hex": hex(mfx_get_kfock_symbol_address),
+        "return_address": lr,
+        "return_address_hex": hex(lr),
+        "return_address_symbol": gxtb_resolve_symbol(lr),
+        "register_addresses": addresses,
+        "register_addresses_hex": {{name: hex(value) for name, value in addresses.items()}},
+        "register_values_entry": gxtb_register_words(frame),
+        "register_descriptors_entry": register_descriptors,
+        "indirect_descriptors_entry": indirect_descriptors,
+        "stack_values_entry": stack_values,
+        "stack_descriptors_entry": stack_descriptors,
+        "cache_address": cache_address,
+        "cache_address_hex": hex(cache_address),
+        "cache_descriptors_entry": cache_descriptors,
+        "cache_scan_descriptors_entry": cache_scan_descriptors,
+    }}
+
+    ret_bp = target.BreakpointCreateByAddress(lr)
+    ret_bp.SetOneShot(True)
+    commands = lldb.SBStringList()
+    commands.AppendString("script gxtb_mfx_get_kfock_return()")
+    commands.AppendString("continue")
+    ret_bp.SetCommandLineCommands(commands)
+
+def gxtb_mfx_get_kfock_return():
+    global gxtb_mfx_get_kfock_context
+    context = gxtb_mfx_get_kfock_context
+    gxtb_mfx_get_kfock_context = None
+    if context is None:
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    addresses = context.get("register_addresses") or {{}}
+    register_descriptors_return = gxtb_register_descriptors(addresses)
+    indirect_descriptors_return = gxtb_indirect_descriptors(addresses)
+    stack_values_return = gxtb_stack_slots(frame)
+    stack_descriptors_return = gxtb_stack_descriptors(context.get("stack_values_entry") or {{}})
+    cache_descriptors_return = gxtb_cache_descriptors(context.get("cache_address") or 0)
+    cache_scan_descriptors_return = gxtb_cache_scan_descriptors(context.get("cache_address") or 0)
+    record = dict(context)
+    record["register_values_return"] = gxtb_register_words(frame)
+    record["register_descriptors_return"] = register_descriptors_return
+    record["indirect_descriptors_return"] = indirect_descriptors_return
+    record["stack_values_return"] = stack_values_return
+    record["stack_descriptors_return"] = stack_descriptors_return
+    record["cache_descriptors_return"] = cache_descriptors_return
+    record["cache_scan_descriptors_return"] = cache_scan_descriptors_return
+    record["fock_descriptor_deltas"] = gxtb_descriptors_delta(
+        context.get("register_descriptors_entry") or {{}},
+        register_descriptors_return,
+    )
+    record["indirect_descriptor_deltas"] = gxtb_descriptors_delta(
+        context.get("indirect_descriptors_entry") or {{}},
+        indirect_descriptors_return,
+    )
+    record["stack_descriptor_deltas"] = gxtb_descriptors_delta(
+        context.get("stack_descriptors_entry") or {{}},
+        stack_descriptors_return,
+    )
+    record["cache_descriptor_deltas"] = gxtb_descriptors_delta(
+        context.get("cache_descriptors_entry") or {{}},
+        cache_descriptors_return,
+    )
+    record["cache_scan_descriptor_deltas"] = gxtb_descriptors_delta(
+        context.get("cache_scan_descriptors_entry") or {{}},
+        cache_scan_descriptors_return,
+    )
+    print("GXTB_MFX_GET_KFOCK " + json.dumps(record, sort_keys=True))
+"""
+    commands = [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
+        f"run --gxtb --sp --molden 0.0 {_quote(xyz)}",
+        "script exec(" + repr(script) + ")",
+        f"breakpoint set --address {hex(symbol_address)}",
+        "breakpoint command add 2",
+        "script gxtb_mfx_get_kfock_entry()",
         "continue",
         "DONE",
         "continue",
@@ -4019,9 +4427,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "repulsion-get-energy",
             "repulsion-get-potential",
             "acp-get-acp",
+            "mfx-get-kfock",
         ),
         default="h0-wrapper",
-        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-overlap-cgto captures H0 overlap blocks before diatomic transformation; h0-overlap-materialized captures the coefficient arrays materialized by overlap_cgto descriptor callbacks; qvszp-get-coeffs captures qeff/normalization state at the q-vSZP get_coeffs callback; qvszp-get-qeff captures q-vSZP scalar effective-charge callback returns; qvszp-cgto-update captures upstream per-shell charge/CN router arguments; mctc-ncoord-get-coordination-number captures CN/EN-CN output descriptors; multicharge-get-charges and multicharge-get-eeqbc-charges capture qvec output descriptors; eeqbc-param-functions captures closed EEQBC2025 scalar parameter helper returns; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions; repulsion-get-energy captures atomwise repulsion energy deltas; repulsion-get-potential captures atomwise repulsion potential deltas; acp-get-acp captures isolated H_ACP output deltas.",
+        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-overlap-cgto captures H0 overlap blocks before diatomic transformation; h0-overlap-materialized captures the coefficient arrays materialized by overlap_cgto descriptor callbacks; qvszp-get-coeffs captures qeff/normalization state at the q-vSZP get_coeffs callback; qvszp-get-qeff captures q-vSZP scalar effective-charge callback returns; qvszp-cgto-update captures upstream per-shell charge/CN router arguments; mctc-ncoord-get-coordination-number captures CN/EN-CN output descriptors; multicharge-get-charges and multicharge-get-eeqbc-charges capture qvec output descriptors; eeqbc-param-functions captures closed EEQBC2025 scalar parameter helper returns; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions; repulsion-get-energy captures atomwise repulsion energy deltas; repulsion-get-potential captures atomwise repulsion potential deltas; acp-get-acp captures isolated H_ACP output deltas; mfx-get-kfock captures exchange Fock descriptor deltas.",
     )
     parser.add_argument("--xtb", type=Path, default=DEFAULT_XTB)
     parser.add_argument("--xtb-share", type=Path, default=DEFAULT_XTB_SHARE)
@@ -4062,6 +4471,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--repulsion-energy-limit", type=int, default=8)
     parser.add_argument("--repulsion-potential-limit", type=int, default=8)
     parser.add_argument("--acp-get-acp-limit", type=int, default=4)
+    parser.add_argument("--mfx-get-kfock-limit", type=int, default=4)
+    parser.add_argument("--mfx-get-kfock-stack-slots", type=int, default=24)
+    parser.add_argument(
+        "--mfx-get-kfock-cache-scan-bytes",
+        type=lambda value: int(value, 0),
+        default=0x600,
+    )
     parser.add_argument(
         "--acp-output-offset",
         type=lambda value: int(value, 0),
@@ -4351,6 +4767,17 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 capture_limit=args.acp_get_acp_limit,
                 output_offset=args.acp_output_offset,
             )
+        elif args.probe == "mfx-get-kfock":
+            commands = build_lldb_mfx_get_kfock_commands(
+                symbol_address=symbol_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                double_count=args.double_count,
+                descriptor_words=args.descriptor_words,
+                capture_limit=args.mfx_get_kfock_limit,
+                stack_slots=args.mfx_get_kfock_stack_slots,
+                cache_scan_bytes=args.mfx_get_kfock_cache_scan_bytes,
+            )
         else:
             commands = build_lldb_h0_writeback_commands(
                 symbol_address=symbol_address,
@@ -4415,6 +4842,8 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
         descriptors = parse_lldb_repulsion_potential_dump(proc.stdout)
     elif args.probe == "acp-get-acp":
         descriptors = parse_lldb_acp_get_acp_dump(proc.stdout)
+    elif args.probe == "mfx-get-kfock":
+        descriptors = parse_lldb_mfx_get_kfock_dump(proc.stdout)
     else:
         descriptors = parse_lldb_descriptor_dump(proc.stdout)
     payload = {
@@ -4485,6 +4914,15 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             else None,
             "acp_output_offset": hex(args.acp_output_offset)
             if args.probe == "acp-get-acp"
+            else None,
+            "mfx_get_kfock_limit": args.mfx_get_kfock_limit
+            if args.probe == "mfx-get-kfock"
+            else None,
+            "mfx_get_kfock_stack_slots": args.mfx_get_kfock_stack_slots
+            if args.probe == "mfx-get-kfock"
+            else None,
+            "mfx_get_kfock_cache_scan_bytes": hex(args.mfx_get_kfock_cache_scan_bytes)
+            if args.probe == "mfx-get-kfock"
             else None,
             "cgto_words": args.cgto_words
             if args.probe
