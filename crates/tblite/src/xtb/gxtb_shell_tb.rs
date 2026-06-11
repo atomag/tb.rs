@@ -9,7 +9,10 @@
 use crate::basis::BasisSet;
 use crate::coulomb::charge::ChargeCoulomb;
 use crate::coulomb::effective::EffectiveCoulomb;
+use crate::coulomb::shell::{shell_coulomb_cache, ShellCoulombCache};
 use crate::error::{Error, Result};
+use crate::scf::potential::ScfPotentialScratch;
+use crate::wavefunction::Wavefunction;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -38,6 +41,133 @@ pub const GXTB_TB2_AVERAGE_ID: i32 = 2;
 
 /// Human-readable name for [`GXTB_TB2_AVERAGE_ID`].
 pub const GXTB_TB2_AVERAGE_MODE: &str = "harmonic";
+
+/// First-/second-order g-xTB shell-TB energy components.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbShellTbEnergy {
+    /// SI Eq. 83 onsite first-order shell term.
+    pub first_order_onsite: Real,
+    /// SI Eq. 86 offsite fixed-reference first-order shell term.
+    pub first_order_offsite: Real,
+    /// SI Eq. 98 second-order shell interaction.
+    pub second_order: Real,
+    /// Sum of the first- and second-order shell-TB terms.
+    pub total: Real,
+}
+
+/// Runtime shell-TB state for the g-xTB SCC loop.
+///
+/// This is the first SCF-facing layer above the table-backed TB1/TB2 models:
+/// TB1 contributes SI Eqs. 83/86/89 scalar atom/shell potentials, while TB2
+/// reuses the existing shell Coulomb cache to contract the current shell
+/// Mulliken charges with the SI Eq. 102 kernel.
+pub struct GxtbShellTbRuntime {
+    first_order: GxtbFirstOrderShellTb,
+    second_order: GxtbSecondOrderShellTb,
+    second_order_cache: ShellCoulombCache,
+}
+
+impl GxtbShellTbRuntime {
+    pub fn from_gxtb_tables(
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+    ) -> Result<Self> {
+        let first_order =
+            GxtbFirstOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
+        let second_order =
+            GxtbSecondOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
+        let second_order_cache =
+            shell_coulomb_cache(second_order.effective_coulomb(), structure, basis)?;
+        Ok(Self {
+            first_order,
+            second_order,
+            second_order_cache,
+        })
+    }
+
+    pub fn first_order(&self) -> &GxtbFirstOrderShellTb {
+        &self.first_order
+    }
+
+    pub fn second_order(&self) -> &GxtbSecondOrderShellTb {
+        &self.second_order
+    }
+
+    pub fn second_order_cache(&self) -> &ShellCoulombCache {
+        &self.second_order_cache
+    }
+
+    pub fn second_order_cache_mut(&mut self) -> &mut ShellCoulombCache {
+        &mut self.second_order_cache
+    }
+
+    /// Add first- and second-order g-xTB shell-TB terms to raw SCF potentials.
+    ///
+    /// The caller should run the existing Fock preparation step afterwards so
+    /// atom potentials are spread to shells before AO overlap Fock assembly.
+    pub fn add_potential_into(
+        &mut self,
+        basis: &BasisSet,
+        wfn: &Wavefunction,
+        potential: &mut ScfPotentialScratch,
+    ) -> Result<()> {
+        let qsh = wfn.qsh.first().ok_or_else(|| {
+            Error::InvalidInput("g-xTB shell TB needs charge-channel shell charges".to_string())
+        })?;
+        let qat = wfn.qat.first().ok_or_else(|| {
+            Error::InvalidInput("g-xTB shell TB needs charge-channel atomic charges".to_string())
+        })?;
+        validate_shell_tb_potential_inputs(basis, qsh, qat, potential)?;
+
+        self.first_order.accumulate_onsite_potential_into(
+            basis,
+            qat.view(),
+            qsh.view(),
+            potential.vat.column_mut(0),
+            potential.vsh.column_mut(0),
+        )?;
+
+        let offsite = self
+            .first_order
+            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())?;
+        for ish in 0..basis.nsh {
+            potential.vsh[[ish, 0]] += offsite[ish];
+        }
+
+        self.second_order_cache
+            .accumulate_potential_into(qsh, potential.vsh.column_mut(0))?;
+        Ok(())
+    }
+
+    /// Evaluate first- and second-order g-xTB shell-TB energies.
+    pub fn energy(&mut self, basis: &BasisSet, wfn: &Wavefunction) -> Result<GxtbShellTbEnergy> {
+        let qsh = wfn.qsh.first().ok_or_else(|| {
+            Error::InvalidInput("g-xTB shell TB needs charge-channel shell charges".to_string())
+        })?;
+        let qat = wfn.qat.first().ok_or_else(|| {
+            Error::InvalidInput("g-xTB shell TB needs charge-channel atomic charges".to_string())
+        })?;
+        validate_shell_tb_charge_inputs(basis, qsh, qat)?;
+
+        let first_order_onsite = self
+            .first_order
+            .onsite_energy(basis, qat.view(), qsh.view())?;
+        let offsite = self
+            .first_order
+            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())?;
+        let first_order_offsite = self
+            .first_order
+            .offsite_energy_from_potential(qsh.view(), offsite.view())?;
+        let second_order = self.second_order_cache.energy(qsh)?;
+        Ok(GxtbShellTbEnergy {
+            first_order_onsite,
+            first_order_offsite,
+            second_order,
+            total: first_order_onsite + first_order_offsite + second_order,
+        })
+    }
+}
 
 /// g-xTB first-order shell TB model.
 ///
@@ -567,6 +697,52 @@ fn validate_tb1_charge_inputs(
                 atomic_charges.len()
             )));
         }
+    }
+    Ok(())
+}
+
+fn validate_shell_tb_potential_inputs(
+    basis: &BasisSet,
+    shell_charges: &Array1<Real>,
+    atomic_charges: &Array1<Real>,
+    potential: &ScfPotentialScratch,
+) -> Result<()> {
+    validate_shell_tb_charge_inputs(basis, shell_charges, atomic_charges)?;
+    if potential.vat.nrows() < atomic_charges.len() || potential.vat.ncols() == 0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB shell TB atom potential has shape {:?}, needs at least ({}, 1)",
+            potential.vat.dim(),
+            atomic_charges.len()
+        )));
+    }
+    if potential.vsh.nrows() < basis.nsh || potential.vsh.ncols() == 0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB shell TB shell potential has shape {:?}, needs at least ({}, 1)",
+            potential.vsh.dim(),
+            basis.nsh
+        )));
+    }
+    Ok(())
+}
+
+fn validate_shell_tb_charge_inputs(
+    basis: &BasisSet,
+    shell_charges: &Array1<Real>,
+    atomic_charges: &Array1<Real>,
+) -> Result<()> {
+    if shell_charges.len() != basis.nsh {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB shell TB needs {} shell charges, got {}",
+            basis.nsh,
+            shell_charges.len()
+        )));
+    }
+    if atomic_charges.len() != basis.nsh_at.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB shell TB needs {} atomic charges, got {}",
+            basis.nsh_at.len(),
+            atomic_charges.len()
+        )));
     }
     Ok(())
 }

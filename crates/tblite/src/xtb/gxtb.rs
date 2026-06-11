@@ -17,12 +17,14 @@ use crate::repulsion::gxtb::{
     GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
 use crate::xtb::acp::{AcpModel, AcpParameters};
+use crate::xtb::gxtb_shell_tb::{GxtbShellTbEnergy, GxtbShellTbRuntime};
 use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
 use crate::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charges, gxtb_qvszp_effective_charge_parameters,
     qvszp_coordination_numbers, qvszp_effective_charges, QvszpBasisTable,
     QvszpEffectiveChargeParameters,
 };
+use crate::{scf::potential::ScfPotentialScratch, wavefunction::Wavefunction};
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, ArrayView2};
@@ -1244,6 +1246,61 @@ impl GxtbModel {
         table.gxtb_h0_basis_set(structure, state.h0_qvszp_effective_charges())
     }
 
+    /// Build the first SCC-facing g-xTB shell-TB runtime from pre-SCF state.
+    ///
+    /// SI Sec. 1.4 assigns the first-/second-order TB and Mulliken-Fock terms
+    /// to the internal g-xTB CN channel, not the EEQBC, q-vSZP, or D4S-rev CN
+    /// channels. The runtime owns the TB2 shell Coulomb cache so SCC iterations
+    /// can contract the current shell Mulliken charges without rebuilding the
+    /// kernel.
+    pub fn shell_tb_runtime_from_pre_scf_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        state: &GxtbPreScfState,
+    ) -> Result<GxtbShellTbRuntime> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+        GxtbShellTbRuntime::from_gxtb_tables(
+            structure,
+            basis,
+            state.coordination_numbers().internal(),
+        )
+    }
+
+    /// Add first- and second-order g-xTB shell-TB potentials to SCC scratch.
+    ///
+    /// This writes the raw atom/shell channels (`vat`, `vsh`). The existing SCF
+    /// Fock preparation step is still responsible for spreading atom potentials
+    /// to shells before AO overlap matrix assembly.
+    pub fn add_shell_tb_potential_from_pre_scf_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        state: &GxtbPreScfState,
+        wfn: &Wavefunction,
+        runtime: &mut GxtbShellTbRuntime,
+        potential: &mut ScfPotentialScratch,
+    ) -> Result<()> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+        runtime.add_potential_into(basis, wfn, potential)
+    }
+
+    /// Evaluate first- and second-order g-xTB shell-TB energies from SCC charges.
+    pub fn shell_tb_energy_from_pre_scf_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        state: &GxtbPreScfState,
+        wfn: &Wavefunction,
+        runtime: &mut GxtbShellTbRuntime,
+    ) -> Result<GxtbShellTbEnergy> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+        runtime.energy(basis, wfn)
+    }
+
     /// Build the g-xTB atomic correction potential matrix for an AO basis.
     ///
     /// The closed binary `get_acp` adds the one-electron ACP matrix into an
@@ -1472,11 +1529,15 @@ mod tests {
         GxtbCoordinationNumberInput, GxtbElementRepulsionParameters, GxtbModel, GxtbPreScfInput,
         GxtbPrescfInput, GxtbRepulsionInput, GxtbRepulsionModel,
     };
+    use crate::coulomb::shell::shell_coulomb_cache;
     use crate::repulsion::gxtb::{
         repulsion_charge_potential, repulsion_energy_atomwise, update_repulsion_cache,
         GxtbRepulsionCache, GxtbRepulsionChargeLaw, GxtbRepulsionDamping,
         GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
     };
+    use crate::scf::potential::ScfPotentialScratch;
+    use crate::wavefunction::Wavefunction;
+    use crate::xtb::gxtb_shell_tb::{GxtbFirstOrderShellTb, GxtbSecondOrderShellTb};
     use crate::xtb::gxtb_xtb_param_data;
     use crate::xtb::qvszp::{
         gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_effective_charge_parameters,
@@ -1863,6 +1924,174 @@ mod tests {
         assert_ne!(
             h0_h_shells[0].cgto.coefficients, normal_h_shells[0].cgto.coefficients,
             "H0 q-vSZP basis must use H0-scaled effective charges, not normal q-vSZP qeff"
+        );
+    }
+
+    #[test]
+    fn model_adds_shell_tb_potentials_from_pre_scf_internal_cn_and_wavefunction_charges() {
+        let structure = test_structure();
+        let model = GxtbModel::from_repulsion_model(&structure, repulsion_model()).unwrap();
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let internal_cn = [0.25, 0.81];
+        let state = model
+            .pre_scf_state_from_input(GxtbPreScfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                coordination_numbers: GxtbCoordinationNumberInput {
+                    eeqbc: &[0.11, 0.22],
+                    qvszp: &[4.0, 9.0],
+                    internal: &internal_cn,
+                    d4s_rev: &[1.5, 1.6],
+                },
+                qvszp_charges: &[0.2, -0.3],
+                eeqbc_charges: &[0.05, -0.1],
+                qvszp_effective_charge_parameters: &qvszp_effective_charge_parameters(),
+            })
+            .expect("build g-xTB pre-SCF state");
+        let basis = model
+            .qvszp_basis_set_from_pre_scf_state(&structure, &small_qvszp_table(), &state)
+            .expect("lower normal q-vSZP basis");
+
+        let mut wfn = Wavefunction::new(&basis, &structure).expect("wavefunction");
+        wfn.qat[0] = array![0.2, -0.2];
+        wfn.qsh[0] = array![0.2, -0.08, -0.12];
+
+        let mut runtime = model
+            .shell_tb_runtime_from_pre_scf_state(&structure, &basis, &state)
+            .expect("build g-xTB shell TB runtime");
+        let mut potential = ScfPotentialScratch::new(&structure, &basis, 1);
+        model
+            .add_shell_tb_potential_from_pre_scf_state(
+                &structure,
+                &basis,
+                &state,
+                &wfn,
+                &mut runtime,
+                &mut potential,
+            )
+            .expect("add g-xTB shell TB potential");
+
+        let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
+            .expect("reference first-order shell TB");
+        let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
+            .expect("reference second-order shell TB");
+        let mut tb2_cache =
+            shell_coulomb_cache(tb2.effective_coulomb(), &structure, &basis).unwrap();
+
+        let mut expected_vat = ndarray::Array1::zeros(structure.natoms);
+        let mut expected_vsh = ndarray::Array1::zeros(basis.nsh);
+        tb1.accumulate_onsite_potential_into(
+            &basis,
+            wfn.qat[0].view(),
+            wfn.qsh[0].view(),
+            expected_vat.view_mut(),
+            expected_vsh.view_mut(),
+        )
+        .unwrap();
+        let offsite = tb1
+            .offsite_potential_from_kernel(&basis, tb2_cache.amat())
+            .expect("first-order offsite shell potential");
+        expected_vsh += &offsite;
+        tb2_cache
+            .accumulate_potential_into(&wfn.qsh[0], expected_vsh.view_mut())
+            .expect("second-order shell potential");
+
+        for iat in 0..structure.natoms {
+            assert!(
+                (potential.vat[[iat, 0]] - expected_vat[iat]).abs() < 1.0e-12,
+                "TB1 atom potential mismatch at atom {iat}: actual {}, expected {}",
+                potential.vat[[iat, 0]],
+                expected_vat[iat]
+            );
+        }
+        for ish in 0..basis.nsh {
+            assert!(
+                (potential.vsh[[ish, 0]] - expected_vsh[ish]).abs() < 1.0e-12,
+                "g-xTB shell TB potential mismatch at shell {ish}: actual {}, expected {}",
+                potential.vsh[[ish, 0]],
+                expected_vsh[ish]
+            );
+        }
+    }
+
+    #[test]
+    fn model_evaluates_shell_tb_energy_from_pre_scf_internal_cn_and_wavefunction_charges() {
+        let structure = test_structure();
+        let model = GxtbModel::from_repulsion_model(&structure, repulsion_model()).unwrap();
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let internal_cn = [0.25, 0.81];
+        let state = model
+            .pre_scf_state_from_input(GxtbPreScfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                coordination_numbers: GxtbCoordinationNumberInput {
+                    eeqbc: &[0.11, 0.22],
+                    qvszp: &[4.0, 9.0],
+                    internal: &internal_cn,
+                    d4s_rev: &[1.5, 1.6],
+                },
+                qvszp_charges: &[0.2, -0.3],
+                eeqbc_charges: &[0.05, -0.1],
+                qvszp_effective_charge_parameters: &qvszp_effective_charge_parameters(),
+            })
+            .expect("build g-xTB pre-SCF state");
+        let basis = model
+            .qvszp_basis_set_from_pre_scf_state(&structure, &small_qvszp_table(), &state)
+            .expect("lower normal q-vSZP basis");
+        let mut wfn = Wavefunction::new(&basis, &structure).expect("wavefunction");
+        wfn.qat[0] = array![0.2, -0.2];
+        wfn.qsh[0] = array![0.2, -0.08, -0.12];
+
+        let mut runtime = model
+            .shell_tb_runtime_from_pre_scf_state(&structure, &basis, &state)
+            .expect("build g-xTB shell TB runtime");
+        let energy = model
+            .shell_tb_energy_from_pre_scf_state(&structure, &basis, &state, &wfn, &mut runtime)
+            .expect("evaluate g-xTB shell TB energy");
+
+        let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
+            .expect("reference first-order shell TB");
+        let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
+            .expect("reference second-order shell TB");
+        let mut tb2_cache =
+            shell_coulomb_cache(tb2.effective_coulomb(), &structure, &basis).unwrap();
+        let offsite_potential = tb1
+            .offsite_potential_from_kernel(&basis, tb2_cache.amat())
+            .expect("first-order offsite shell potential");
+        let expected_onsite = tb1
+            .onsite_energy(&basis, wfn.qat[0].view(), wfn.qsh[0].view())
+            .unwrap();
+        let expected_offsite = tb1
+            .offsite_energy_from_potential(wfn.qsh[0].view(), offsite_potential.view())
+            .unwrap();
+        let expected_second_order = tb2_cache.energy(&wfn.qsh[0]).unwrap();
+
+        assert!(
+            (energy.first_order_onsite - expected_onsite).abs() < 1.0e-12,
+            "TB1 onsite energy mismatch: actual {}, expected {}",
+            energy.first_order_onsite,
+            expected_onsite
+        );
+        assert!(
+            (energy.first_order_offsite - expected_offsite).abs() < 1.0e-12,
+            "TB1 offsite energy mismatch: actual {}, expected {}",
+            energy.first_order_offsite,
+            expected_offsite
+        );
+        assert!(
+            (energy.second_order - expected_second_order).abs() < 1.0e-12,
+            "TB2 energy mismatch: actual {}, expected {}",
+            energy.second_order,
+            expected_second_order
+        );
+        assert!(
+            (energy.total - (expected_onsite + expected_offsite + expected_second_order)).abs()
+                < 1.0e-12,
+            "total shell TB energy mismatch: actual {}, expected {}",
+            energy.total,
+            expected_onsite + expected_offsite + expected_second_order
         );
     }
 

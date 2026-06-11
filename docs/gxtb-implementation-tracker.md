@@ -300,9 +300,12 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   now extracts `pa_tb1_ipea_cn`, `ps_tb1_ipea`, and `ps_tb1_zeffsh`, implements
   SI Eqs. 83, 84, 86, and 89 with the decompiled onsite literals
   `1.0`, `0.025`, and `0.666666666`, and produces atom/shell scalar
-  potentials ready for the existing Fock-preparation path. This is not full SCF
-  wiring yet; shell Mulliken population production and insertion of the TB1/TB2
-  terms into the SCC loop are next.
+  potentials ready for the existing Fock-preparation path. A
+  `GxtbShellTbRuntime` now owns TB1, TB2, and the TB2 shell Coulomb cache, then
+  adds the TB1/TB2 raw `vat`/`vsh` channels and matching energy components from
+  the current `Wavefunction` shell/atom Mulliken charges. This is still not the
+  public g-xTB SCF driver: the remaining work is threading this runtime through
+  the SCC loop/mixer and then parity-testing against binary WFN/charge fixtures.
 
 ### Implemented Foundation
 
@@ -1087,10 +1090,12 @@ fixture gates against the checked binary export.
    Isolated energy and `potential_type%vat` deltas are now fixture-gated; the
    remaining audit is the printed SI Eq. 53 quadratic charge term against x64
    symbols/decompile output.
-5. **Wire first- and second-order shell TB into SCF.** First-order shell TB and
-   second-order shell TB construction are implemented and tested from real x64
-   tables. The next production work is shell Mulliken charge production plus the
-   SCC potential/Fock path that adds both terms to the matrix.
+5. **Wire first- and second-order shell TB into SCF.** First-order shell TB,
+   second-order shell TB, and their shared runtime are implemented and tested
+   from real x64 tables. The next production work is threading that runtime
+   through the SCC driver/mixer so each iteration adds the TB1/TB2 energy and
+   raw atom/shell potentials before the existing shell-potential Fock
+   preparation step.
 6. **Add anisotropic electrostatics, spin, higher-order TB, and dense exchange.**
    The range-separated Mulliken Fock and onsite exchange terms require a dense
    density-matrix-dependent Fock hook, not only atom/shell scalar potentials.
@@ -1215,8 +1220,9 @@ population state it needs, not another isolated parameter table.
   `H_ACP`, and component `HEHT + HACP` sum; remaining work is integrating this
   into the full SCF calculator.
 - **Most of Eq. 15 is not implemented yet.** The first- and second-order
-  shell TB builders now exist from real x64 tables, but they are not wired into
-  the SCC population/Fock loop. Anisotropic electrostatics (Sec. 1.11), spin
+  shell TB builders and scratch-potential runtime now exist from real x64
+  tables, but they are not wired into the public SCC driver/mixer. Anisotropic
+  electrostatics (Sec. 1.11), spin
   polarization (Sec. 1.12), third/fourth-order TB (Secs. 1.13-1.14),
   range-separated Mulliken Fock exchange and onsite exchange correction
   (Secs. 1.15-1.16), and DFT-revD4 (Sec. 1.17) are still waiting. Existing
@@ -1236,14 +1242,15 @@ population state it needs, not another isolated parameter table.
   operator plus isolated binary fixture; binary water fixture cache; active
   molecule-level H0 overlap / diagonal test; and a base-subtracted
   production-pre-SCF H0-addition gate; table-backed first- and second-order
-  shell TB builders with equation-level tests.
+  shell TB builders plus a runtime that adds TB1/TB2 energy and raw `vat`/`vsh`
+  channels from current Mulliken charges.
 - **Partially implemented:** `GxtbModel` is a pre-SCF component shell with
   EEQBC and repulsion caches plus a typed `GxtbPreScfState` boundary for the
   distinct paper-defined CN channels. It is not yet a
   `CalculatorBuilder::gxtb` path and does not yet own final matrix caches or SCF
-  Fock builders. `GxtbFirstOrderShellTb` and `GxtbSecondOrderShellTb` now model
-  the shell TB scalar data and kernels, but they still need shell population
-  production and SCC-loop insertion.
+  Fock builders. `GxtbFirstOrderShellTb`, `GxtbSecondOrderShellTb`, and
+  `GxtbShellTbRuntime` now model the shell TB scalar data, kernels, energy, and
+  raw SCC potentials, but they still need public SCC-loop insertion.
 - **Waiting for parity before broadening:** component-level binary fixtures for
   shell populations and later SCC/Fock terms. Isolated repulsion energy,
   repulsion charge potential, and component `H_EHT + H_ACP` are already
@@ -1280,11 +1287,12 @@ population state it needs, not another isolated parameter table.
    H0-adapted path against the decompiled source-block assembly and binary
    `diat_trafo`/writeback source blocks rather than the ordinary Molden/SCF
    overlap export.
-5. **Wire first-order shell TB and second-order shell TB into SCF next.**
-   Repulsion energy and charge potential are fixture-gated, and both shell TB
-   builders now exist from the real g-xTB tables. Shell Mulliken population
-   production and SCC-loop insertion are the next pieces needed to turn these
-   builders into self-consistent Fock/potential terms from SI Secs. 1.9-1.10.
+5. **Wire first-order shell TB and second-order shell TB into the public SCF
+   driver next.** Repulsion energy and charge potential are fixture-gated, and
+   both shell TB builders now exist from the real g-xTB tables. The shell-TB
+   runtime already consumes current `Wavefunction` Mulliken charges and writes
+   raw SCC `vat`/`vsh`; the next piece is ownership in the SCF driver/mixer so
+   these terms participate in every self-consistent iteration.
 6. **Add anisotropic electrostatics using existing multipole infrastructure.**
    Use SI Sec. 1.11 with all energy terms through quadrupole-quadrupole, but
    only add Fock contributions for the lower multipole order documented by the
