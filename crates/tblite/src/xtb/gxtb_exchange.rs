@@ -8,6 +8,7 @@
 use crate::basis::BasisSet;
 use crate::error::{Error, Result};
 use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
+use crate::xtb::gxtb_onecxints_data;
 use crate::xtb::gxtb_param_data;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
@@ -498,6 +499,184 @@ pub fn ofx_energy_from_dual_density(
     Ok(energy)
 }
 
+/// One-center exchange integral `Lambda0` from the recovered x64 table.
+///
+/// g-xTB SI Sec. 1.16 defines `Lambda_A,kappa,lambda =
+/// alpha * (kappa lambda | f_FX | kappa lambda)`. The unscaled integral table
+/// comes from the closed `tblite_data_onecxints::onecxints` object; the
+/// accompanying `lidx` map selects one of ten shell-pair channels for angular
+/// momenta `s,p,d,f`.
+pub fn gxtb_onecenter_exchange_integral(
+    atomic_number: usize,
+    lhs_angular: usize,
+    rhs_angular: usize,
+) -> Option<Real> {
+    if atomic_number == 0
+        || atomic_number > gxtb_onecxints_data::MAX_ELEM
+        || lhs_angular >= gxtb_onecxints_data::MAX_ANGULAR
+        || rhs_angular >= gxtb_onecxints_data::MAX_ANGULAR
+    {
+        return None;
+    }
+    let (lower, upper) = if lhs_angular <= rhs_angular {
+        (lhs_angular, rhs_angular)
+    } else {
+        (rhs_angular, lhs_angular)
+    };
+    let channel = gxtb_onecxints_data::LIDX[lower + gxtb_onecxints_data::MAX_ANGULAR * upper];
+    gxtb_onecxints_data::ONECENTER_EXCHANGE_INTEGRALS
+        .get(atomic_number - 1)
+        .and_then(|row| row.get(channel))
+        .copied()
+}
+
+/// Build the AO-resolved OFX `Lambda` matrix from the recovered one-center table.
+///
+/// The returned matrix is already scaled by the base Fock-exchange fraction
+/// `alpha`, matching SI Eq. 155. Values are filled only for AO pairs on the
+/// same atom; off-atom entries remain zero.
+pub fn gxtb_ofx_lambda_from_onecenter_table(
+    structure: &Structure,
+    basis: &BasisSet,
+    fock_exchange_fraction: Real,
+) -> Result<Array2<Real>> {
+    validate_gxtb_ofx_lambda_inputs(structure, basis, fock_exchange_fraction)?;
+
+    let mut shell_angular = Vec::with_capacity(basis.nsh);
+    for ish in 0..basis.nsh {
+        shell_angular.push(shell_angular_from_ao_count(basis.nao_sh[ish], ish)?);
+    }
+
+    let mut lambda = Array2::zeros((basis.nao, basis.nao));
+    for mu in 0..basis.nao {
+        let atom_mu = basis.ao2at[mu];
+        let shell_mu = basis.ao2sh[mu];
+        let z = structure.elements[atom_mu].atomic_number() as usize;
+        for nu in 0..basis.nao {
+            if basis.ao2at[nu] != atom_mu {
+                continue;
+            }
+            let shell_nu = basis.ao2sh[nu];
+            let value = gxtb_onecenter_exchange_integral(
+                z,
+                shell_angular[shell_mu],
+                shell_angular[shell_nu],
+            )
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB OFX one-center exchange table does not cover Z={z}, l={} and l={}",
+                    shell_angular[shell_mu], shell_angular[shell_nu]
+                ))
+            })?;
+            lambda[[mu, nu]] = fock_exchange_fraction * value;
+        }
+    }
+
+    Ok(lambda)
+}
+
+/// Build the g-xTB OFX Fock matrix from SI Eq. 159.
+///
+/// `dual_density` is `P_tilde` from SI Eq. 156, and `lambda` is the
+/// AO-resolved onsite exchange integral matrix from SI Eq. 155. This routine
+/// assembles only the paper-level OFX contribution; construction of the
+/// one-center exchange-integral `Lambda` matrix remains a separate
+/// decompile/source-backed step.
+pub fn ofx_fock_from_dual_density(
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    dual_density: ArrayView2<'_, Real>,
+    lambda: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    validate_ofx_matrix_inputs(basis, "OFX Fock", dual_density, lambda)?;
+    let shape = (basis.nao, basis.nao);
+    if overlap.dim() != shape {
+        return Err(Error::InvalidInput(format!(
+            "OFX Fock needs overlap matrix with shape {:?}, got {:?}",
+            shape,
+            overlap.dim()
+        )));
+    }
+
+    let mut fock = Array2::zeros(shape);
+    for mu in 0..basis.nao {
+        for nu in 0..basis.nao {
+            let mut value = 0.0;
+
+            for lambda_ao in 0..basis.nao {
+                if lambda_ao == mu || basis.ao2at[lambda_ao] != basis.ao2at[mu] {
+                    continue;
+                }
+                value += 0.5
+                    * (overlap[[nu, lambda_ao]]
+                        * lambda[[mu, lambda_ao]]
+                        * dual_density[[mu, lambda_ao]]
+                        + dual_density[[mu, lambda_ao]]
+                            * lambda[[mu, lambda_ao]]
+                            * overlap[[nu, lambda_ao]]);
+            }
+
+            for kappa in 0..basis.nao {
+                if kappa == nu || basis.ao2at[kappa] != basis.ao2at[nu] {
+                    continue;
+                }
+                value += 0.5
+                    * (overlap[[kappa, mu]] * lambda[[kappa, nu]] * dual_density[[kappa, nu]]
+                        + dual_density[[kappa, nu]] * lambda[[kappa, nu]] * overlap[[kappa, mu]]);
+            }
+
+            for iat in 0..basis.nsh_at.len() {
+                let shell_start = basis.ish_at[iat];
+                let shell_end = shell_start + basis.nsh_at[iat];
+                for ish in shell_start..shell_end {
+                    let angular = shell_angular_from_ao_count(basis.nao_sh[ish], ish)?;
+                    if angular == 0 {
+                        continue;
+                    }
+                    let ao_start = basis.iao_sh[ish];
+                    let ao_end = ao_start + basis.nao_sh[ish];
+                    if (ao_start..ao_end).contains(&mu) {
+                        for lambda_ao in ao_start..ao_end {
+                            value += 0.25
+                                * overlap[[nu, mu]]
+                                * ofx_rotational_factor(angular, mu, lambda_ao)
+                                * lambda[[mu, lambda_ao]]
+                                * dual_density[[lambda_ao, lambda_ao]];
+                        }
+                        for kappa in ao_start..ao_end {
+                            value += 0.25
+                                * dual_density[[kappa, kappa]]
+                                * ofx_rotational_factor(angular, kappa, mu)
+                                * lambda[[kappa, mu]]
+                                * overlap[[nu, mu]];
+                        }
+                    }
+                    if (ao_start..ao_end).contains(&nu) {
+                        for lambda_ao in ao_start..ao_end {
+                            value += 0.25
+                                * overlap[[nu, mu]]
+                                * ofx_rotational_factor(angular, nu, lambda_ao)
+                                * lambda[[nu, lambda_ao]]
+                                * dual_density[[lambda_ao, lambda_ao]];
+                        }
+                        for kappa in ao_start..ao_end {
+                            value += 0.25
+                                * dual_density[[kappa, kappa]]
+                                * ofx_rotational_factor(angular, kappa, nu)
+                                * lambda[[kappa, nu]]
+                                * overlap[[nu, mu]];
+                        }
+                    }
+                }
+            }
+
+            fock[[mu, nu]] = value;
+        }
+    }
+
+    Ok(fock)
+}
+
 /// AO-gamma backed dense MFX contribution for the SCF dense-Fock hook.
 ///
 /// This is the production boundary for SI Eqs. 151-153. The table-backed
@@ -749,6 +928,146 @@ fn shell_angular_from_ao_count(ao_count: usize, shell: usize) -> Result<usize> {
         )));
     }
     Ok((ao_count - 1) / 2)
+}
+
+fn ofx_rotational_factor(angular: usize, lhs_ao: usize, rhs_ao: usize) -> Real {
+    let degeneracy = (2 * angular + 1) as Real;
+    let delta = if lhs_ao == rhs_ao { 1.0 } else { 0.0 };
+    (degeneracy * delta - 1.0) / degeneracy
+}
+
+fn validate_gxtb_ofx_lambda_inputs(
+    structure: &Structure,
+    basis: &BasisSet,
+    fock_exchange_fraction: Real,
+) -> Result<()> {
+    if structure.natoms == 0 {
+        return Err(Error::InvalidInput(
+            "g-xTB OFX Lambda builder needs at least one atom".to_string(),
+        ));
+    }
+    if structure.elements.len() != structure.natoms || structure.positions.len() != structure.natoms
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB OFX Lambda structure atom count {} does not match elements {} and positions {}",
+            structure.natoms,
+            structure.elements.len(),
+            structure.positions.len()
+        )));
+    }
+    if !fock_exchange_fraction.is_finite()
+        || fock_exchange_fraction < 0.0
+        || fock_exchange_fraction > 1.0
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB OFX Lambda alpha must be finite and in [0, 1], got {fock_exchange_fraction}"
+        )));
+    }
+    if basis.nao == 0 || basis.nsh == 0 {
+        return Err(Error::InvalidInput(
+            "g-xTB OFX Lambda builder needs non-empty AO and shell bases".to_string(),
+        ));
+    }
+    if basis.nsh_at.len() != structure.natoms || basis.ish_at.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB OFX Lambda basis atom-shell mappings need {} atoms, got nsh_at={} and ish_at={}",
+            structure.natoms,
+            basis.nsh_at.len(),
+            basis.ish_at.len()
+        )));
+    }
+    if basis.ao2at.len() != basis.nao || basis.ao2sh.len() != basis.nao {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB OFX Lambda basis AO mappings need {} entries, got ao2at={} and ao2sh={}",
+            basis.nao,
+            basis.ao2at.len(),
+            basis.ao2sh.len()
+        )));
+    }
+    if basis.nsh != basis.nao_sh.len()
+        || basis.nsh != basis.iao_sh.len()
+        || basis.nsh != basis.sh2at.len()
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB OFX Lambda basis shell mappings are inconsistent for {} shells",
+            basis.nsh
+        )));
+    }
+
+    for (iat, element) in structure.elements.iter().enumerate() {
+        let z = element.atomic_number() as usize;
+        if z == 0 || z > gxtb_onecxints_data::MAX_ELEM {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB OFX one-center exchange table does not cover atom {iat} with Z={z}"
+            )));
+        }
+
+        let shell_start = basis.ish_at[iat];
+        let shell_end = shell_start.checked_add(basis.nsh_at[iat]).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB OFX Lambda shell range for atom {iat} overflows"
+            ))
+        })?;
+        if shell_end > basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB OFX Lambda shell range for atom {iat} ends at {shell_end}, beyond {} shells",
+                basis.nsh
+            )));
+        }
+        for ish in shell_start..shell_end {
+            if basis.sh2at[ish] != iat {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB OFX Lambda shell {ish} belongs to atom {}, expected atom {iat}",
+                    basis.sh2at[ish]
+                )));
+            }
+        }
+    }
+
+    for ish in 0..basis.nsh {
+        if basis.sh2at[ish] >= structure.natoms {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB OFX Lambda shell {ish} maps to atom {}, beyond {} atoms",
+                basis.sh2at[ish], structure.natoms
+            )));
+        }
+        let angular = shell_angular_from_ao_count(basis.nao_sh[ish], ish)?;
+        if angular >= gxtb_onecxints_data::MAX_ANGULAR {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB OFX one-center exchange table supports s/p/d/f shells; shell {ish} has l={angular}"
+            )));
+        }
+
+        let ao_start = basis.iao_sh[ish];
+        let ao_end = ao_start.checked_add(basis.nao_sh[ish]).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB OFX Lambda AO range for shell {ish} overflows"
+            ))
+        })?;
+        if ao_end > basis.nao {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB OFX Lambda AO range for shell {ish} ends at {ao_end}, beyond {} AOs",
+                basis.nao
+            )));
+        }
+    }
+
+    for iao in 0..basis.nao {
+        if basis.ao2at[iao] >= structure.natoms {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB OFX Lambda AO {iao} maps to atom {}, beyond {} atoms",
+                basis.ao2at[iao], structure.natoms
+            )));
+        }
+        if basis.ao2sh[iao] >= basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB OFX Lambda AO {iao} maps to shell {}, beyond {} shells",
+                basis.ao2sh[iao], basis.nsh
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 fn validate_gxtb_mfx_gamma_inputs(

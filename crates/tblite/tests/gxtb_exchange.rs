@@ -11,9 +11,10 @@ use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
 use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
     gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
-    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness, mfx_average,
+    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral, mfx_average,
     mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
-    GxtbMfxDenseFock, GxtbMfxKernelParameters,
+    ofx_fock_from_dual_density, GxtbMfxDenseFock, GxtbMfxKernelParameters,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -172,6 +173,31 @@ fn binary_water_structure() -> Structure {
                 0.504_284 * MCTC_BOHR_PER_ANGSTROM,
             ),
         ],
+    )
+    .unwrap()
+}
+
+fn single_atom_sp_basis() -> BasisSet {
+    let structure =
+        Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+    BasisSet::from_atom_cgtos(
+        &structure,
+        vec![vec![
+            Cgto {
+                angular: 0,
+                nprim: 1,
+                exponents: vec![1.4],
+                coefficients: vec![1.0],
+                gamma: 0.0,
+            },
+            Cgto {
+                angular: 1,
+                nprim: 1,
+                exponents: vec![0.8],
+                coefficients: vec![1.0],
+                gamma: 0.0,
+            },
+        ]],
     )
     .unwrap()
 }
@@ -633,28 +659,7 @@ fn ofx_dual_density_matches_si_eq_156() {
 
 #[test]
 fn ofx_energy_matches_si_eq_155_for_single_atom_sp_shells() {
-    let structure =
-        Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
-    let basis = BasisSet::from_atom_cgtos(
-        &structure,
-        vec![vec![
-            Cgto {
-                angular: 0,
-                nprim: 1,
-                exponents: vec![1.4],
-                coefficients: vec![1.0],
-                gamma: 0.0,
-            },
-            Cgto {
-                angular: 1,
-                nprim: 1,
-                exponents: vec![0.8],
-                coefficients: vec![1.0],
-                gamma: 0.0,
-            },
-        ]],
-    )
-    .unwrap();
+    let basis = single_atom_sp_basis();
     let dual_density = array![
         [0.8, 0.1, -0.2, 0.05],
         [0.1, 0.6, 0.03, -0.04],
@@ -676,6 +681,107 @@ fn ofx_energy_matches_si_eq_155_for_single_atom_sp_shells() {
         1.0e-15,
         "SI Eq. 155 OFX onsite energy",
     );
+}
+
+#[test]
+fn gxtb_onecenter_exchange_integrals_match_x64_table() {
+    assert_close(
+        gxtb_onecenter_exchange_integral(8, 0, 1).unwrap(),
+        0.163_099_9,
+        1.0e-16,
+        "O one-center exchange Lambda0(s,p)",
+    );
+    assert_close(
+        gxtb_onecenter_exchange_integral(8, 1, 0).unwrap(),
+        0.163_099_9,
+        1.0e-16,
+        "symmetric O one-center exchange Lambda0(p,s)",
+    );
+    assert_close(
+        gxtb_onecenter_exchange_integral(8, 1, 1).unwrap(),
+        0.054_713_6,
+        1.0e-16,
+        "O one-center exchange Lambda0(p,p')",
+    );
+    assert_close(
+        gxtb_onecenter_exchange_integral(1, 0, 1).unwrap(),
+        0.109_295_6,
+        1.0e-16,
+        "H table Lambda0(s,p) from extracted x64 onecxints row",
+    );
+    assert_eq!(gxtb_onecenter_exchange_integral(104, 0, 1), None);
+    assert_eq!(gxtb_onecenter_exchange_integral(8, 4, 0), None);
+}
+
+#[test]
+fn gxtb_ofx_lambda_builder_scales_onecenter_table_by_alpha() {
+    let structure =
+        Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+    let basis = single_atom_sp_basis();
+
+    let lambda = gxtb_ofx_lambda_from_onecenter_table(&structure, &basis, 0.15).unwrap();
+
+    assert_close(
+        lambda[[0, 1]],
+        0.15 * 0.163_099_9,
+        1.0e-16,
+        "O Lambda(s,px) = alpha * Lambda0(s,p)",
+    );
+    assert_close(
+        lambda[[1, 2]],
+        0.15 * 0.054_713_6,
+        1.0e-16,
+        "O Lambda(px,py) = alpha * Lambda0(p,p')",
+    );
+    assert_close(
+        lambda[[2, 2]],
+        0.15 * 0.054_713_6,
+        1.0e-16,
+        "O Lambda(py,py) uses shell-resolved p,p' channel for SI Eq. 155",
+    );
+    assert_close(lambda[[0, 0]], 0.0, 0.0, "O Lambda(s,s)");
+}
+
+#[test]
+fn ofx_fock_matches_rendered_si_eq_159_for_single_atom_sp_shells() {
+    let basis = single_atom_sp_basis();
+    let overlap = array![
+        [1.0, 0.12, -0.04, 0.07],
+        [0.12, 1.0, 0.21, -0.16],
+        [-0.04, 0.21, 1.0, 0.19],
+        [0.07, -0.16, 0.19, 1.0]
+    ];
+    let density = array![
+        [0.8, 0.1, -0.2, 0.05],
+        [0.1, 0.6, 0.03, -0.04],
+        [-0.2, 0.03, 0.7, 0.08],
+        [0.05, -0.04, 0.08, 0.5]
+    ];
+    let lambda = array![
+        [0.0, 0.4, 0.5, 0.6],
+        [0.4, 1.1, 0.2, 0.3],
+        [0.5, 0.2, 1.2, 0.25],
+        [0.6, 0.3, 0.25, 1.3]
+    ];
+    let dual_density = ofx_dual_density(overlap.view(), density.view()).unwrap();
+
+    let fock =
+        ofx_fock_from_dual_density(&basis, overlap.view(), dual_density.view(), lambda.view())
+            .unwrap();
+
+    for &(mu, nu, expected) in &[
+        (0, 1, 0.115_306_8),
+        (1, 2, 0.118_131_075),
+        (2, 3, 0.148_149_3),
+        (3, 0, 0.053_238_625),
+    ] {
+        assert_close(
+            fock[[mu, nu]],
+            expected,
+            1.0e-15,
+            &format!("rendered SI Eq. 159 OFX F({mu},{nu})"),
+        );
+    }
 }
 
 #[test]
