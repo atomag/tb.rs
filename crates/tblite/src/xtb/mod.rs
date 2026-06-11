@@ -16,6 +16,7 @@ pub mod gfn2_basis_data;
 pub mod gfn2_coulomb_data;
 pub mod gfn2_h0_data;
 pub mod gxtb;
+pub mod gxtb_exchange;
 pub mod gxtb_param_data;
 pub mod gxtb_shell_tb;
 pub mod gxtb_xtb_param_data;

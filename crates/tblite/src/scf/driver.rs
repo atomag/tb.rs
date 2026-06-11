@@ -11,6 +11,7 @@ use crate::scf::debug::{
     debug_print_projectors_if_requested, debug_print_wavefunction_arrays_if_requested,
     ReducedDebugSolution,
 };
+use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
 use crate::scf::energy::compute_scf_energy_fortran;
 use crate::scf::fock::{
     build_restricted_fock_upper_from_scratch_integrals_cached,
@@ -310,6 +311,7 @@ pub fn scf_iterate_with_cn_dispersion(
         None,
         None,
         None,
+        None,
         dispersion,
         dcache,
         None,
@@ -342,6 +344,7 @@ pub(crate) fn scf_iterate_prepared_gfn2(
         Some(prepared.geometry()),
         None,
         None,
+        None,
         dispersion,
         dcache,
         None,
@@ -362,6 +365,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     third_order: Option<&ThirdOrderInteraction>,
     geometry_cache: Option<&ScfGeometryCache>,
     mut shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
+    mut dense_fock: Option<&mut dyn DenseFockContribution>,
     interactions: Option<&InteractionList>,
     dispersion: Option<&dyn DispersionType>,
     mut dcache: Option<&mut ContainerCache>,
@@ -470,12 +474,14 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let mulliken_projection_cache = &geometry.mulliken_projection_cache;
     let overlap = &integral_bundle.overlap;
     let h0_matrix = &geometry.h0_matrix;
-    let orthogonal_fock_requested = std::env::var_os("TB_EXPERIMENT_ORTHOGONAL_FOCK").is_some()
+    let dense_fock_active = dense_fock.is_some();
+    let orthogonal_fock_requested = !dense_fock_active
+        && std::env::var_os("TB_EXPERIMENT_ORTHOGONAL_FOCK").is_some()
         && matches!(eigensolver_algorithm, ScfEigensolver::Sygvd)
         && level_shift.is_none();
 
     let block_prepare_started = timing.as_ref().map(|_| Instant::now());
-    let mut block_eigensolver = if orthogonal_fock_requested {
+    let mut block_eigensolver = if orthogonal_fock_requested || dense_fock_active {
         None
     } else {
         ScfBlockEigensolver::from_exact_scf_graph(
@@ -730,6 +736,20 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 integral_bundle,
                 sparse_kernel_cache,
             );
+        }
+        if let Some(contribution) = dense_fock.as_mut() {
+            let nspin = wfn.nspin;
+            let Wavefunction { density, coeff, .. } = &mut *wfn;
+            (*contribution).add_fock(
+                DenseFockInput {
+                    structure,
+                    basis,
+                    overlap,
+                    density,
+                    nspin,
+                },
+                &mut coeff[..nspin],
+            )?;
         }
         if let (Some(shift), Some(inputs)) = (level_shift, level_shift_inputs.as_ref()) {
             for (ispin, previous_coeff, previous_occ) in inputs {
@@ -1131,6 +1151,17 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             let dcache_mut = dcache.as_deref_mut();
             let icache_mut = icache.as_deref_mut();
             let multipole = scratch.multipole.as_ref().or(multipole);
+            let e_dense_fock = if let Some(contribution) = dense_fock.as_mut() {
+                (*contribution).energy(DenseFockInput {
+                    structure,
+                    basis,
+                    overlap,
+                    density: &wfn.density,
+                    nspin: wfn.nspin,
+                })?
+            } else {
+                0.0
+            };
             compute_scf_energy_fortran(
                 iter + 1,
                 h0_matrix,
@@ -1152,6 +1183,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 &mut scratch.multipole_input,
                 multipole,
                 external_electric_field,
+                e_dense_fock,
             )?
         };
         if let (Some(stats), Some(started)) = (timing.as_mut(), energy_started) {
@@ -1381,8 +1413,16 @@ pub(crate) fn run_prepared_coulomb_scf(
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
-    let (cn, shell_selfenergy, multipole, third_order, geometry, shell_cache, shell_tb_runtime) =
-        prepared.borrow_parts();
+    let (
+        cn,
+        shell_selfenergy,
+        multipole,
+        third_order,
+        geometry,
+        shell_cache,
+        shell_tb_runtime,
+        dense_fock,
+    ) = prepared.borrow_parts();
     scf_iterate_with_coulomb_model(
         structure,
         basis,
@@ -1397,6 +1437,7 @@ pub(crate) fn run_prepared_coulomb_scf(
         third_order,
         geometry,
         shell_tb_runtime,
+        dense_fock,
         interactions,
         dispersion,
         dcache,
@@ -1411,6 +1452,7 @@ mod tests {
     use crate::basis::BasisSet;
     use crate::coulomb::effective::EffectiveCoulomb;
     use crate::coulomb::multipole::MultipoleInputScratch;
+    use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
     use crate::scf::energy::compute_scf_energy_fortran;
     use crate::scf::fock::prepare_shell_potential_for_fock;
     use crate::scf::geometry::build_scf_geometry_cache;
@@ -1420,6 +1462,8 @@ mod tests {
     use mctc::io::Element;
     use nalgebra::Point3;
     use ndarray::array;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     fn assert_close(label: &str, actual: f64, expected: f64, tol: f64) {
         let diff = (actual - expected).abs();
@@ -1643,6 +1687,7 @@ mod tests {
             &mut base_multipole_input,
             None,
             None,
+            0.0,
         )
         .unwrap();
         let mut energy_runtime =
@@ -1653,6 +1698,164 @@ mod tests {
             "driver g-xTB shell-TB SCF energy",
             result.energy,
             base_energy + shell_tb_energy.total,
+            1.0e-12,
+        );
+    }
+
+    #[derive(Default)]
+    struct DenseProbeState {
+        fock_calls: usize,
+        energy_calls: usize,
+        before_01: f64,
+        after_01: f64,
+    }
+
+    struct ProbeDenseFock {
+        matrix: Array2<f64>,
+        energy: f64,
+        state: Rc<RefCell<DenseProbeState>>,
+    }
+
+    impl DenseFockContribution for ProbeDenseFock {
+        fn add_fock(&mut self, _input: DenseFockInput<'_>, fock: &mut [Array2<f64>]) -> Result<()> {
+            let channel = fock
+                .first_mut()
+                .ok_or_else(|| Error::InvalidInput("probe needs one Fock channel".to_string()))?;
+            let mut state = self.state.borrow_mut();
+            state.fock_calls += 1;
+            state.before_01 = channel[[0, 1]];
+            *channel += &self.matrix;
+            state.after_01 = channel[[0, 1]];
+            Ok(())
+        }
+
+        fn energy(&mut self, _input: DenseFockInput<'_>) -> Result<f64> {
+            self.state.borrow_mut().energy_calls += 1;
+            Ok(self.energy)
+        }
+    }
+
+    #[test]
+    fn dense_fock_contribution_participates_in_driver_fock_and_energy() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::from_atom_cgtos(
+            &structure,
+            vec![
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.1],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![0.9],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+            ],
+        )
+        .unwrap();
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
+        let coordination_numbers = [0.4, 0.7];
+        let mut restart = Wavefunction::new(&basis, &structure).unwrap();
+        restart.qat[0] = array![0.10, -0.10];
+        restart.qsh[0] = array![0.10, -0.10];
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 1;
+        settings.mixer = MixerSettings::None;
+        settings.initial_guess = InitialGuess::Restart {
+            path: "in-memory".to_string(),
+        };
+        settings.restart_wfn = Some(restart);
+
+        let dense_matrix = array![[0.0, 0.037], [0.037, -0.011]];
+        let dense_energy = -0.0042;
+        let dense_state = Rc::new(RefCell::new(DenseProbeState::default()));
+        let dense = ProbeDenseFock {
+            matrix: dense_matrix.clone(),
+            energy: dense_energy,
+            state: Rc::clone(&dense_state),
+        };
+
+        let coulomb_model = EffectiveCoulomb::from_gfn1();
+        let mut prepared = PreparedSinglepointScfState::default();
+        prepared.set_cn(Some(coordination_numbers.to_vec()));
+        prepared.set_dense_fock_contribution(Some(Box::new(dense)));
+        prepared
+            .prepare(&structure, &basis, &h0, &coulomb_model)
+            .expect("prepare dense-Fock SCF geometry");
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            None,
+            None,
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run one dense-Fock SCF iteration");
+
+        let state = dense_state.borrow();
+        assert_eq!(state.fock_calls, 1, "dense Fock add_fock call count");
+        assert_eq!(state.energy_calls, 1, "dense Fock energy call count");
+        assert_close(
+            "dense Fock off-diagonal matrix increment",
+            state.after_01 - state.before_01,
+            dense_matrix[[0, 1]],
+            1.0e-12,
+        );
+
+        let geometry = build_scf_geometry_cache(
+            &h0,
+            &basis,
+            &structure,
+            Some(&coordination_numbers),
+            None,
+            None,
+        )
+        .unwrap();
+        let mut base_multipole_input = MultipoleInputScratch::default();
+        let base_energy = compute_scf_energy_fortran(
+            1,
+            &geometry.h0_matrix,
+            &result.wavefunction,
+            &h0,
+            &structure,
+            &basis,
+            None,
+            None,
+            None,
+            None,
+            Some(&coordination_numbers),
+            None,
+            None,
+            result.wavefunction.kt,
+            None,
+            None,
+            None,
+            &mut base_multipole_input,
+            None,
+            None,
+            0.0,
+        )
+        .unwrap();
+        assert_close(
+            "driver dense-Fock SCF energy",
+            result.energy,
+            base_energy + dense_energy,
             1.0e-12,
         );
     }

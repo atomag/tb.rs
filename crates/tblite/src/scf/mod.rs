@@ -5,6 +5,7 @@
 pub(crate) mod block_solver;
 pub mod convergence;
 pub(crate) mod debug;
+pub(crate) mod dense_fock;
 pub(crate) mod driver;
 pub(crate) mod energy;
 pub(crate) mod fock;
