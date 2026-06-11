@@ -6,7 +6,10 @@ use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
 use tblite::coulomb::shell::shell_coulomb_cache;
 use tblite::xtb::gxtb_shell_tb::{
-    gxtb_tb2_base_shell_hardness, gxtb_tb2_shell_hardness, GxtbSecondOrderShellTb,
+    gxtb_tb1_discontinuity_derivative, gxtb_tb1_discontinuity_switch,
+    gxtb_tb1_onsite_chemical_potential, gxtb_tb1_reference_shell_charge,
+    gxtb_tb2_base_shell_hardness, gxtb_tb2_shell_hardness, GxtbFirstOrderShellTb,
+    GxtbSecondOrderShellTb, GXTB_TB1_CHARGE_OFFSET, GXTB_TB1_DAMPING_STRENGTH, GXTB_TB1_ERF_SCALE,
     GXTB_TB2_AVERAGE_MODE, GXTB_TB2_GEXP,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -101,6 +104,134 @@ fn gxtb_tb2_shell_hardness_uses_decompiled_tables_and_si_eq_102() {
 
     assert_eq!(gxtb_tb2_base_shell_hardness(8, 2), None);
     assert_eq!(gxtb_tb2_shell_hardness(0, 0, 0.0), None);
+}
+
+#[test]
+fn gxtb_tb1_onsite_model_uses_paper_eqs_83_84_89_and_decompiled_tables() {
+    assert_close(GXTB_TB1_ERF_SCALE, 1.0, 0.0, "g-xTB TB1 erf scale literal");
+    assert_close(
+        GXTB_TB1_DAMPING_STRENGTH,
+        0.025,
+        0.0,
+        "g-xTB TB1 damping literal",
+    );
+    assert_close(
+        GXTB_TB1_CHARGE_OFFSET,
+        0.666666666,
+        0.0,
+        "g-xTB TB1 charge-offset literal",
+    );
+
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let coordination_numbers = [1.75, 0.55, 0.85];
+    let atomic_charges = array![0.2, -0.12, -0.08];
+    let shell_charges = array![0.08, 0.12, -0.12, -0.08];
+
+    let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+        .expect("build g-xTB TB1 shell model");
+
+    let oxygen_p_mu = gxtb_tb1_onsite_chemical_potential(8, 1, coordination_numbers[0]).unwrap();
+    let expected_oxygen_p_mu = gxtb_xtb_param_data::TB1_SHELL_IPEA[7][1]
+        * (1.0 + gxtb_xtb_param_data::TB1_IPEA_CN[7] * coordination_numbers[0]);
+    assert_close(
+        oxygen_p_mu,
+        expected_oxygen_p_mu,
+        1.0e-15,
+        "oxygen p first-order onsite chemical potential",
+    );
+
+    let oxygen_p_reference = gxtb_tb1_reference_shell_charge(8, 1).unwrap();
+    let expected_oxygen_p_reference =
+        gxtb_xtb_param_data::H0_REFERENCE_OCC[7][1] - gxtb_xtb_param_data::TB1_ZEFFSH[7][1];
+    assert_close(
+        oxygen_p_reference,
+        expected_oxygen_p_reference,
+        1.0e-15,
+        "oxygen p first-order reference shell charge",
+    );
+    assert_close(
+        tb1.onsite_chemical_potential()[1],
+        oxygen_p_mu,
+        1.0e-15,
+        "oxygen p model chemical potential",
+    );
+    assert_close(
+        tb1.reference_shell_charge()[1],
+        oxygen_p_reference,
+        1.0e-15,
+        "oxygen p model reference shell charge",
+    );
+
+    let expected_energy = (0..basis.nsh)
+        .map(|ish| {
+            let iat = basis.sh2at[ish];
+            tb1.onsite_chemical_potential()[ish]
+                * gxtb_tb1_discontinuity_switch(atomic_charges[iat])
+                * shell_charges[ish]
+        })
+        .sum::<Real>();
+    let actual_energy = tb1
+        .onsite_energy(&basis, atomic_charges.view(), shell_charges.view())
+        .expect("evaluate TB1 onsite energy");
+    assert_close(actual_energy, expected_energy, 1.0e-14, "TB1 onsite energy");
+
+    let mut vat = Array1::zeros(structure.natoms);
+    let mut vsh = Array1::zeros(basis.nsh);
+    tb1.accumulate_onsite_potential_into(
+        &basis,
+        atomic_charges.view(),
+        shell_charges.view(),
+        vat.view_mut(),
+        vsh.view_mut(),
+    )
+    .expect("accumulate TB1 onsite potential");
+
+    let expected_oxygen_atom_derivative = [0, 1]
+        .iter()
+        .map(|&ish| {
+            tb1.onsite_chemical_potential()[ish]
+                * shell_charges[ish]
+                * gxtb_tb1_discontinuity_derivative(atomic_charges[0])
+        })
+        .sum::<Real>();
+    assert_close(
+        vat[0],
+        expected_oxygen_atom_derivative,
+        1.0e-14,
+        "oxygen TB1 onsite atom-potential contribution",
+    );
+    assert_close(
+        vsh[1],
+        oxygen_p_mu * gxtb_tb1_discontinuity_switch(atomic_charges[0]),
+        1.0e-14,
+        "oxygen p TB1 onsite shell-potential contribution",
+    );
+
+    let kernel = array![
+        [0.0, 0.1, 0.2, 0.3],
+        [0.1, 0.0, 0.4, 0.5],
+        [0.2, 0.4, 0.0, 0.6],
+        [0.3, 0.5, 0.6, 0.0],
+    ];
+    let offsite_potential = tb1
+        .offsite_potential_from_kernel(&basis, &kernel)
+        .expect("evaluate TB1 offsite fixed-source potential");
+    let expected_o_p_offsite = -kernel[[2, 1]] * tb1.reference_shell_charge()[2]
+        - kernel[[3, 1]] * tb1.reference_shell_charge()[3];
+    assert_close(
+        offsite_potential[1],
+        expected_o_p_offsite,
+        1.0e-14,
+        "oxygen p TB1 offsite fixed-source potential",
+    );
+    assert_close(
+        tb1.offsite_energy_from_potential(shell_charges.view(), offsite_potential.view())
+            .unwrap(),
+        shell_charges.dot(&offsite_potential),
+        1.0e-14,
+        "TB1 offsite energy",
+    );
 }
 
 #[test]
