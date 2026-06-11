@@ -19,6 +19,9 @@ for structure and equations, but executable parity follows the `ref/xtb-gxtb`
 binary when the closed implementation extends or differs from the printed SI.
 The dedicated mismatch/progress/sequence audit is
 `docs/gxtb-stepback-audit-2026-06-11.md`.
+The corrected paper-equation read is
+`docs/gxtb-manual-equation-audit-2026-06-11.md`, based on manual inspection of
+rendered SI page images under `tmp/gxtb_si_equation_pages/` rather than OCR.
 
 ### Mismatches Found
 
@@ -123,9 +126,10 @@ The dedicated mismatch/progress/sequence audit is
   the binary object contract and documents this as a closed implementation
   extension to the printed equation.
 - **q-vSZP Eq. 28 has a paper/binary call-site audit item.** SI Sec. 1.2
-  Eq. 28 and `ref/qvSZP` express the final descriptor term as a CN-charge cross
-  term, while the current x64 `qvszp_get_qeff` slice and generated Rust review
-  artifact recognize `k3 * q_EEQBC` with no explicit CN multiplier. Rust
+  Eq. 28, manually checked from the rendered SI page image, and `ref/qvSZP`
+  express the final descriptor term as a CN-charge cross term, while the
+  current x64 `qvszp_get_qeff` slice and generated Rust review artifact
+  recognize `k3 * q_EEQBC` with no explicit CN multiplier. Rust
   follows the recovered binary helper for parity. The missing proof is whether
   the binary omitted the CN factor in g-xTB or passes a pre-multiplied
   charge-like descriptor into the helper.
@@ -162,8 +166,9 @@ The dedicated mismatch/progress/sequence audit is
   solved EEQBC charges described in SI Sec. 1.2, and repulsion/H0/TB/MFX should
   consume the internal CN channel, not cached EEQBC CN.
 - **Repulsion has a paper/binary audit item.** SI Sec. 1.6 Eq. 53 includes a
-  quadratic EEQBC-charge term in `Zeff`; the recovered `get_scaled_zeff` slice
-  and extracted `pa_rep_*` tables expose the linear binary path
+  quadratic EEQBC-charge term in `Zeff`, confirmed from the rendered SI page
+  image; the recovered `get_scaled_zeff` slice and extracted `pa_rep_*` tables
+  expose the linear binary path
   `Zeff * (1 - rep_q * q_EEQBC)`. Keep the decompiled linear path for parity
   until x64 decompile/symbol evidence proves where the quadratic term lives.
 - **ACP is local-equation aligned but not calculator-wired.** The operator

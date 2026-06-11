@@ -1,0 +1,341 @@
+# g-xTB Manual Equation Audit
+
+Date: 2026-06-11
+
+This note is a manual correction pass over the hard-to-read equations in the
+g-xTB supporting information. The PDF text extraction is useful for section
+boundaries, but several equations lose structure. For the equations below, I
+rendered the relevant SI pages with `lit screenshot` and read the page images
+directly. OCR output is not used.
+
+Rendered page images are under `tmp/gxtb_si_equation_pages/`:
+
+- `page_17.png`: SI Eq. 15 component list and Eq. 17 basis expansion context.
+- `page_19.png`: SCF/DIIS full-Fock-matrix requirement and gradient Eq. 23.
+- `page_21.png`: q-vSZP Eqs. 26-28.
+- `page_22.png`: g-xTB-specific q-vSZP adaptation for H0.
+- `page_33.png`: repulsion Eqs. 52-53.
+- `page_34.png`: repulsion Eqs. 54-56.
+- `page_37.png`: EHT/ACP reference one-electron operator Eq. 62.
+- `page_39.png`: H0 Eqs. 65-67.
+- `page_43.png`: ACP Eqs. 78-80.
+- `page_76.png`: MFX Eqs. 150-152.
+- `page_77.png`: dense Fock matrix Eq. 153.
+- `page_79.png`: OFX Eqs. 155-156.
+
+## Corrected Manual Transcription
+
+### Eq. 15: Total g-xTB Energy Components
+
+The total g-xTB energy is not a GFN-style SCC-only expression. The paper's
+component list includes:
+
+```text
+E_g-xTB =
+  E_incr
+  + E_rep
+  + E_EHT
+  + E_ACP
+  + E^(1)
+  + E^(2)
+  + E_AES
+  + E_spin
+  + E^(3)
+  + E^(4)
+  + E_lr,MFX
+  + E_OFX
+  + E_revD4
+```
+
+The important implementation consequence from SI Sec. 1.1.4 is that g-xTB uses
+Roothaan-Hall equations and SCF over the full Fock matrix. The paper explicitly
+rules out a pure atomic/shell-charge SCC loop because non-local Fock exchange is
+density-matrix based.
+
+### Eqs. 26-28: q-vSZP
+
+The q-vSZP contracted AO is a linear combination of primitives with an
+atom-local effective charge:
+
+```text
+phi_{k,Ai}(zeta_k, qeff_Ai) =
+    sum_{lambda in k} c_{lambda,Ai}(qeff_Ai) * chi_{lambda,A}(zeta_{lambda,A})
+```
+
+The contraction coefficient is linear in the effective charge:
+
+```text
+c_{lambda,Ai}(qeff_Ai) = c0_{lambda,A} + c1_{lambda,A} * qeff_Ai
+```
+
+The manually read Eq. 28 is:
+
+```text
+qeff_Ai(q_Ai, CN_Ai) =
+    k0_A * (q_Ai + k1_A * q_Ai^2)
+  + k2_A * sqrt(CN_Ai)
+  + k3_A * CN_Ai * q_Ai^EEQBC
+```
+
+This is the clearest paper-level mismatch against the current decompiled
+`qvszp_get_qeff` helper. The x64 slice recognizes the last term as
+`k3 * q_EEQBC` with no explicit `CN` multiplier. Production Rust currently
+follows the binary helper for parity, but the caller must still be audited: the
+binary may either omit the paper factor or pass a pre-multiplied
+`CN * q_EEQBC` descriptor.
+
+The same page states that g-xTB uses EEQBC-predicted partial charges for
+`q_Ai`. That means the production pre-SCF builder should derive q-vSZP charges
+from solved EEQBC charges; caller-injected q-vSZP charges should remain a
+diagnostic/reducer interface.
+
+### H0-Adapted q-vSZP
+
+The SI adaptation paragraph says g-xTB:
+
+- removes first- and second-row polarization functions for H, He, B, C, N, O,
+  F, and Ne;
+- scales the q-vSZP exponents for the H0 construction;
+- scales `k0`, `k2`, and `k3` for the H0 construction;
+- leaves the adapted parameters environment-independent, so they introduce no
+  extra analytical-gradient terms.
+
+Rust is aligned with this shape: normal and H0-adapted q-vSZP basis lowering are
+separate, H0 exponent scaling and shell-prefix removal are table-driven, and the
+coefficient callback formula is recovered. The missing piece is still the
+binary producer for the path-specific H0 qeff values.
+
+### Sec. 1.4: CN Channels
+
+The rendered SI Sec. 1.4 says one g-xTB calculation uses four different CN
+parametrizations:
+
+- q-vSZP basis CN;
+- EEQBC charge-model CN;
+- DFT-revD4 CN;
+- an internal CN for repulsion, H0, first/second-order TB, and MFX.
+
+Rust has the right storage shape in `GxtbCoordinationNumbers`, but only the
+EEQBC channel is currently produced internally. q-vSZP, internal, and D4S-rev CN
+providers still need production implementations.
+
+### Eqs. 52-56: Repulsion
+
+The repulsion energy is:
+
+```text
+E_rep = 1/2 * sum_{A != B} Z_A^eff * Z_B^eff * f_rep(R_AB)
+```
+
+The manually read effective nuclear charge formula is:
+
+```text
+Z_A^eff(q_A^EEQBC) =
+    Z_A^eff,0 * (1 - k_A^q * q_A^EEQBC + k_A^(q,2) * (q_A^EEQBC)^2)
+```
+
+This confirms the second paper/binary tension. The current decompiled binary
+slice and Rust implementation use:
+
+```text
+Z_A^eff = Z_A^eff,0 * (1 - rep_q_A * q_A^EEQBC)
+```
+
+So the quadratic term must be audited in x64 code before final repulsion claims.
+Do not add the quadratic term to production Rust unless binary evidence shows
+where it belongs.
+
+The rendered SI also confirms the kernel and alpha shape:
+
+```text
+f_rep(R_AB) =
+  (1
+   + (k_A^pen,1 + k_B^pen,1) / (2 * R_AB)
+   + k^pen,2 / R_AB^2
+   + k^pen,3 / R_AB^3
+   + k^pen,4 / R_AB^4)
+  * exp(-alpha_AB * (R_AB + R_AB^0)^k_exp)
+
+alpha_AB = alpha_A * alpha_B / (alpha_A + alpha_B)
+alpha_A(CN_A) = alpha_A^0 * (1 + k_A^CN * sqrt(CN_A))
+```
+
+The Rust path has the decompiled binary variant of this non-gradient kernel and
+charge potential, but component-level binary fixtures for isolated repulsion are
+still missing.
+
+### Eqs. 62-67: H0/EHT and ACP as One-Electron Terms
+
+Eq. 62 writes the reference one-electron operator as a Hadamard trace with the
+density matrix and approximates it as:
+
+```text
+Tr(H0 o P) ~= E_EHT + E_ACP
+```
+
+Eq. 63 is:
+
+```text
+E_EHT = Tr(H_EHT o P)
+```
+
+For offsite entries, Eq. 64 is the extended-Hueckel form:
+
+```text
+H_EHT_mu,nu =
+    1/2 * (kW_lA + kW_lB)
+  * 1/2 * (H_lA + H_lB)
+  * Pi_lA,lB(R_AB)
+  * S_sc_mu,nu
+```
+
+The shell level and shell polynomial are:
+
+```text
+H_lA = h_lA - k_lA^(H0,CN) * CN_A
+
+Pi_lA,lB(R_AB) = pi_lA(R_AB) * pi_lB(R_AB)
+
+pi_lA(R_AB) =
+    1 + k_A^shp * k_lA^(shp,l) * R_AB / R_AB^cov
+```
+
+This confirms the H0 polynomial paper/binary mismatch. The printed SI shows a
+first-order shell polynomial. The closed binary H0 object has a wider
+three-slot contract: a zero square-root slot plus non-zero linear and
+quadratic-distance slots (`shpoly2`, `shpoly4`). Rust should continue to follow
+the binary object for parity and document it as a closed implementation
+extension to Eq. 67.
+
+The current H0 blocker is no longer `hscale`, `get_rad`, `shpoly2`,
+`shpoly4`, `diat_trafo`, ordinary overlap, or final writeback. With probed H0
+qeffs injected, Rust reproduces the binary O-H/H-H source blocks. The missing
+part is the production H0 qeff producer and path-specific descriptor routing;
+the full water H0 matrix parity gate still fails without that state.
+
+### Eqs. 78-80: ACP
+
+The rendered ACP page confirms:
+
+```text
+H_ACP = sum_r (S_ACP_mu,r)^T * S_ACP_r,nu
+```
+
+with one auxiliary Gaussian projector:
+
+```text
+<theta_A,l,m| = c_A,l^ACP * exp(-xi_A,l^ACP * r^2) * <Y_lm|
+```
+
+and CN-dependent coefficient:
+
+```text
+c_A,l^ACP =
+    c_A,l^(ACP,0) * (1 + k^(ACP,CN) * CN_A / CN_A^avg)
+```
+
+Rust implements this local operator with real extracted tables. The missing
+alignment is integration: `H_ACP` has not yet been added to the g-xTB
+one-electron matrix and there is no combined `H_EHT + H_ACP` binary fixture
+gate.
+
+### Eqs. 151-156: Dense MFX/OFX Boundary
+
+The MFX energy and Fock matrix are density-matrix expressions, not atom/shell
+potential expressions:
+
+```text
+E_lr,MFX = 1/2 * Tr(F_MFX o P)
+```
+
+The rendered Eq. 153 explicitly uses dense matrix products:
+
+```text
+F_FX = -1/8 * (
+    [gamma o (S * P)] * S
+  + gamma o (S * P * S)
+  + S * (gamma o P) * S
+  + S * [(P * S) o gamma]
+)
+```
+
+Eq. 155/156 for OFX also depends on the dual-density matrix:
+
+```text
+P_tilde_mu,nu =
+    1/2 * (sum_xi P_mu,xi * S_xi,nu + sum_xi S_mu,xi * P_xi,nu)
+```
+
+This is why g-xTB needs a dense density-matrix-dependent Fock contribution hook
+before MFX/OFX can be implemented faithfully. The existing `InteractionType`
+atom/shell potential path is useful for SCC-like terms, but it is not the right
+boundary for exchange.
+
+## Current Implementation Mismatches
+
+1. **q-vSZP Eq. 28 call-site mismatch.** The paper has
+   `k3 * CN * q_EEQBC`; the recovered helper shows `k3 * q_EEQBC`. Audit the
+   caller before changing production Rust.
+2. **Repulsion Eq. 53 mismatch.** The paper has a quadratic EEQBC-charge term;
+   the recovered binary slice is linear. Audit x64 repulsion before changing
+   production Rust.
+3. **H0 Eq. 67 paper/binary extension.** The paper prints a first-order shell
+   polynomial; the binary H0 object carries square-root, linear, and quadratic
+   slots, with the base square-root slot zero for g-xTB.
+4. **H0 qeff production missing.** Injected H0 qeffs reproduce source blocks,
+   but production Rust cannot yet compute the path-specific values.
+5. **CN producers missing outside EEQBC.** The state boundary separates the four
+   CN channels, but q-vSZP, internal, and D4S-rev producers are not wired.
+6. **Pre-SCF charge ownership is transitional.** Production q-vSZP `q_A` should
+   come from solved EEQBC charges. Caller-injected q-vSZP charges are useful
+   only for probes and reducer fixtures.
+7. **ACP is local-equation aligned but not one-electron wired.**
+8. **Dense exchange needs new SCF plumbing.** MFX/OFX cannot be faithfully
+   represented as only atom/shell potentials.
+
+## Current Progress Toward g-xTB
+
+Implemented with real references:
+
+- local papers and rendered SI equation pages;
+- x64/ARM64 binary fixture and decompile workflow;
+- EEQBC2025 finite and 3D periodic charge solve from `ref/multicharge`;
+- q-vSZP table parsing, binary qeff helper, standalone `ref/qvSZP` scaling,
+  normalization, normal `BasisSet` lowering, and H0-adapted lowering;
+- non-gradient g-xTB repulsion kernel, energy, and charge potential from
+  decompiled binary semantics;
+- g-xTB H0 parameter accessors, object layout, diatomic-frame scaled overlap,
+  and writeback evidence;
+- ACP table parsing and local operator;
+- `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the current
+  pre-SCF/component boundary.
+
+Not runnable yet:
+
+- no public `CalculatorBuilder::gxtb`;
+- no production H0 qeff producer;
+- no full H0 matrix parity;
+- no combined `H_EHT + H_ACP`;
+- no first/second-order TB, dense exchange, self-consistent D4S-rev, or
+  gradients.
+
+## Recommended Sequence
+
+1. Recover the H0 qeff producer and the normal q-vSZP `get_qeff` call site
+   together. This resolves both the active H0 source-state blocker and the
+   Eq. 28 paper/binary tension.
+2. Close full water H0 matrix parity, using the existing source-block and
+   molecule-level binary gates.
+3. Turn `GxtbPreScfState` into a producer boundary: solve EEQBC, compute all
+   four CN channels, derive q-vSZP charges from EEQBC, and route repulsion/H0/TB
+   through the internal CN channel.
+4. Wire `H_EHT + H_ACP` as the first g-xTB one-electron matrix and add a binary
+   fixture for that combined contribution.
+5. Close the repulsion Eq. 53 audit and add isolated binary parity fixtures for
+   repulsion energy/potential.
+6. Implement shell populations and first/second-order TB. These establish the
+   SCC backbone used by later terms.
+7. Add the dense Fock contribution hook before implementing MFX/OFX.
+8. Add anisotropic electrostatics, spin, third/fourth-order TB, self-consistent
+   D4S-rev, and gradients after the one-electron and first SCC layers are
+   parity-gated.

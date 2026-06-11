@@ -16,6 +16,11 @@ The source-of-truth order remains:
    closed implementation details, or paper/binary disagreement.
 4. Safe Rust using the existing `tblite` structure, `ndarray`, and `nalgebra`.
 
+The corrected equation notes for this audit are in
+`docs/gxtb-manual-equation-audit-2026-06-11.md`. That file is based on manual
+inspection of rendered SI page images under `tmp/gxtb_si_equation_pages/`;
+no OCR output is used for the corrected formulas.
+
 ## Bottom Line
 
 Yes, we have real mismatches. They are narrower than they were a day ago, but
@@ -49,6 +54,7 @@ term remains an explicit audit item.
 
 The fourth mismatch is the q-vSZP effective-charge cross term. SI Eq. 28 and
 the open `ref/qvSZP` implementation indicate a CN-charge cross term, while the
+manual page-image read confirms the paper term as `k3 * CN * q_EEQBC`. The
 current x64 `qvszp_get_qeff` slice and generated Rust review artifact recognize
 the final term as `k3 * q_EEQBC`. Rust follows the recovered binary helper for
 now. This must be audited at the call site before we claim full paper-level
@@ -206,6 +212,9 @@ The paper anchor is SI Sec. 1.6 Eq. 53:
 ```text
 Zeff(q_EEQBC) = Zeff,0 * (1 - kq*q_EEQBC + kq,2*q_EEQBC^2)
 ```
+
+This quadratic term was confirmed from the rendered SI page image, not from the
+degraded PDF text extraction.
 
 The decompiled `get_scaled_zeff` slice validated against Rust contains only the
 linear path:
