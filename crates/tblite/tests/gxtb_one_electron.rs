@@ -5,11 +5,19 @@ use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use ndarray::{array, Array2};
+use serde::Deserialize;
 use tblite::basis::BasisSet;
 use tblite::scf::build_integral_bundle_for_structure;
 use tblite::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
-use tblite::xtb::h0::CoreHamiltonian;
+use tblite::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
 use tblite::xtb::qvszp::parse_qvszp_basis_table;
+
+#[derive(Debug, Deserialize)]
+struct GxtbH0MatrixFixture {
+    nao: usize,
+    preexisting_base_hamiltonian: Vec<Vec<Real>>,
+    hamiltonian: Vec<Vec<Real>>,
+}
 
 fn assert_matrix_close(
     actual: &Array2<Real>,
@@ -39,12 +47,31 @@ fn assert_matrix_close(
     );
 }
 
+fn load_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> T {
+    let payload = fs::read_to_string(path).unwrap();
+    serde_json::from_str(&payload).unwrap()
+}
+
+fn matrix_from_rows(rows: &[Vec<Real>], n: usize, label: &str) -> Array2<Real> {
+    assert_eq!(rows.len(), n, "{label} row count");
+    let mut values = Vec::with_capacity(n * n);
+    for (row_idx, row) in rows.iter().enumerate() {
+        assert_eq!(row.len(), n, "{label} column count at row {row_idx}");
+        values.extend_from_slice(row);
+    }
+    Array2::from_shape_vec((n, n), values).unwrap()
+}
+
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(|path| path.parent())
         .expect("crates/tblite should be two levels below workspace root")
         .to_path_buf()
+}
+
+fn water_fixture_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb/water")
 }
 
 fn water_structure() -> Structure {
@@ -59,36 +86,13 @@ fn water_structure() -> Structure {
     .unwrap()
 }
 
-fn source_gxtb_qvszp_table() -> tblite::xtb::qvszp::QvszpBasisTable {
-    parse_qvszp_basis_table(
-        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
-            .expect("read source q-vSZP g-xTB basis table"),
-    )
-    .expect("parse source q-vSZP g-xTB basis table")
-}
-
-fn shell_selfenergy_from_cn(
-    h0: &CoreHamiltonian,
-    basis: &BasisSet,
-    structure: &Structure,
-    coordination_numbers: &[Real],
-) -> Vec<Real> {
-    assert_eq!(coordination_numbers.len(), structure.natoms);
-    let mut shell_selfenergy = vec![0.0; basis.nsh];
-    for iat in 0..structure.natoms {
-        let type_idx = basis.atom_types[iat];
-        let shell_start = basis.ish_at[iat];
-        for local_shell in 0..basis.nsh_at[iat] {
-            let shell = shell_start + local_shell;
-            shell_selfenergy[shell] = h0.selfenergy[[local_shell, type_idx]]
-                - h0.kcn[[local_shell, type_idx]] * coordination_numbers[iat];
-        }
-    }
-    shell_selfenergy
-}
-
-#[test]
-fn gxtb_one_electron_matrix_assembles_eht_plus_acp_from_prescf_state() {
+fn water_prescf_model_state_basis_and_integrals() -> (
+    Structure,
+    GxtbModel,
+    tblite::xtb::gxtb::GxtbPreScfState,
+    BasisSet,
+    HamiltonianIntegrals,
+) {
     let structure = water_structure();
     let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
     let positions = model
@@ -122,6 +126,41 @@ fn gxtb_one_electron_matrix_assembles_eht_plus_acp_from_prescf_state() {
         .expect("lower H0 q-vSZP basis");
     let integrals = build_integral_bundle_for_structure(&basis, &structure)
         .expect("build H0 q-vSZP integral bundle");
+    (structure, model, state, basis, integrals)
+}
+
+fn source_gxtb_qvszp_table() -> tblite::xtb::qvszp::QvszpBasisTable {
+    parse_qvszp_basis_table(
+        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
+            .expect("read source q-vSZP g-xTB basis table"),
+    )
+    .expect("parse source q-vSZP g-xTB basis table")
+}
+
+fn shell_selfenergy_from_cn(
+    h0: &CoreHamiltonian,
+    basis: &BasisSet,
+    structure: &Structure,
+    coordination_numbers: &[Real],
+) -> Vec<Real> {
+    assert_eq!(coordination_numbers.len(), structure.natoms);
+    let mut shell_selfenergy = vec![0.0; basis.nsh];
+    for iat in 0..structure.natoms {
+        let type_idx = basis.atom_types[iat];
+        let shell_start = basis.ish_at[iat];
+        for local_shell in 0..basis.nsh_at[iat] {
+            let shell = shell_start + local_shell;
+            shell_selfenergy[shell] = h0.selfenergy[[local_shell, type_idx]]
+                - h0.kcn[[local_shell, type_idx]] * coordination_numbers[iat];
+        }
+    }
+    shell_selfenergy
+}
+
+#[test]
+fn gxtb_one_electron_matrix_assembles_eht_plus_acp_from_prescf_state() {
+    let (structure, model, state, basis, integrals) =
+        water_prescf_model_state_basis_and_integrals();
 
     let one_electron = model
         .one_electron_hamiltonian_from_pre_scf_state(&structure, &basis, integrals.clone(), &state)
@@ -203,5 +242,41 @@ fn gxtb_one_electron_matrix_assembles_eht_plus_acp_from_prescf_state() {
     assert!(
         malformed.energy(density.view()).is_err(),
         "malformed one-electron component dimensions should be rejected"
+    );
+}
+
+#[test]
+#[ignore = "diagnostic: h0_matrix.json captures the pre-H0 binary base matrix, not an isolated H_ACP fixture"]
+fn gxtb_water_one_electron_matrix_matches_binary_h0_fixture() {
+    let fixture: GxtbH0MatrixFixture = load_json(&water_fixture_root().join("h0_matrix.json"));
+    let (structure, model, state, basis, integrals) =
+        water_prescf_model_state_basis_and_integrals();
+
+    let one_electron = model
+        .one_electron_hamiltonian_from_pre_scf_state(&structure, &basis, integrals, &state)
+        .expect("assemble g-xTB one-electron matrix");
+
+    let expected_h_acp = matrix_from_rows(
+        &fixture.preexisting_base_hamiltonian,
+        fixture.nao,
+        "binary g-xTB ACP/base matrix",
+    );
+    let expected_one_electron = matrix_from_rows(
+        &fixture.hamiltonian,
+        fixture.nao,
+        "binary g-xTB one-electron matrix",
+    );
+
+    assert_matrix_close(
+        &one_electron.h_acp,
+        &expected_h_acp,
+        3.0e-12,
+        "g-xTB binary H_ACP from captured pre-H0 base",
+    );
+    assert_matrix_close(
+        &one_electron.hamiltonian,
+        &expected_one_electron,
+        3.0e-12,
+        "g-xTB binary H_EHT + H_ACP",
     );
 }

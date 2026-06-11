@@ -35,10 +35,12 @@ A second no-OCR image check rendered the relevant SI pages with PyMuPDF under
 page images, not parser output.
 
 Fresh check on 2026-06-11: I re-rendered the saved PDFs in `papers/` with
-Poppler `pdftoppm` into `tmp/pdfs/manual_equation_audit_2026_06_11/` and read
+Poppler `pdftoppm` into `tmp/pdfs/rendered_equation_audit_2026_06_11/` and read
 the page images directly. This pass covered the g-xTB main paper, g-xTB SI,
 q-vSZP paper, and EEQBC paper/SI pages used by the current Rust
 implementation. Text extraction was used only to locate pages.
+The fresh render set includes `gxtb_paper/page-08.png`, which verifies the
+main-paper Eq. 6 energy-component split against the SI Eq. 15 component list.
 
 ## Corrected Manual Transcription
 
@@ -154,8 +156,8 @@ is still future work.
 
 ### EEQBC Paper/SI Cross-Check
 
-The current EEQBC implementation follows `ref/multicharge` and the rendered
-EEQBC paper/SI equations. The visual check confirmed these implemented pieces:
+The current EEQBC implementation follows `ref/multicharge`. The rendered
+EEQBC paper/SI check confirmed these implemented pieces:
 
 ```text
 A_ii = 1 + C_ii * (eta_i + 2 * gamma_ii / sqrt(pi))
@@ -168,9 +170,10 @@ eta_i = eta_i^0 + k_eta,i * q_i^loc
 a_i = a_i^0 * (1 - k_a * CN_i / (CN_i^avg)^k_norm)
 ```
 
-For the bond-capacity matrix, the main EEQBC paper page is visually easy to
-misread. The rendered SI derivative Eq. 30 and `ref/multicharge` both carry the
-half factor in the pair capacity:
+For the bond-capacity matrix, the freshly rendered main EEQBC paper Eq. 15
+visibly prints the pair capacity without a half factor. The rendered SI
+derivative Eq. 30 and `ref/multicharge`, however, both carry the half factor in
+the pair capacity:
 
 ```text
 Cpair_ij = 1/2 * sqrt(xi_i * xi_j)
@@ -179,7 +182,8 @@ Cpair_ij = 1/2 * sqrt(xi_i * xi_j)
 
 Rust's `eeqbc_bond_capacity` uses this `0.5 * sqrt(...) * (1 + erf(...))`
 form and is aligned with the source implementation and SI derivative
-normalization.
+normalization. Treat the missing half in the main-paper Eq. 15 render as an
+apparent paper/source inconsistency, not a Rust simplification.
 
 ### Eqs. 52-56: Repulsion
 

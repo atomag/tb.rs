@@ -10,7 +10,7 @@ Source files:
 - `papers/gxtb-supporting-information.txt`
 - re-rendered no-OCR equation-check images under `tmp/pdfs/gxtb_equation_check/`
 - fresh Poppler-rendered no-OCR equation-check images under
-  `tmp/pdfs/manual_equation_audit_2026_06_11/`
+  `tmp/pdfs/rendered_equation_audit_2026_06_11/`
 
 This file is the durable parsed and corrected result for the g-xTB equations
 that were not reliable in plain PDF text extraction. The surrounding text was
@@ -36,11 +36,16 @@ internal-CN sign tension: rendered Eq. 47 prints `erf(k*(R - Rcov)/Rcov)`,
 while the closed executable/Rust path uses the opposite sign so the count
 decreases with distance. A fresh Poppler render from the saved PDFs also checked
 the g-xTB main paper, q-vSZP paper, and EEQBC paper/SI pages used by current
-Rust implementation.
+Rust implementation. That pass found an EEQBC paper/source tension: the
+rendered EEQBC main-paper Eq. 15 prints the pair capacity without the half
+factor, while rendered EEQBC SI Eq. 30 and `ref/multicharge` include the half
+factor used by Rust.
 
 Rendered page evidence currently lives in `tmp/gxtb_si_equation_pages/`. Pages
 visually checked in this pass:
 
+- `tmp/pdfs/rendered_equation_audit_2026_06_11/gxtb_paper/page-08.png`:
+  main-paper Eq. 6 energy-component split.
 - `page_17.png`: SI Eq. 15 and basis-expansion context.
 - `page_19.png`: SCF/DIIS full-Fock-matrix requirement and gradient Eq. 23.
 - `page_21.png`: q-vSZP Eqs. 26-28 and EEQBC charge sentence.
@@ -121,6 +126,36 @@ Production water pre-SCF now reproduces the binary normal/H0 qeff router state;
 the water H0-addition fixture now passes at `3.0e-12 Eh`. The remaining
 one-electron gap is a binary fixture for combined `H_EHT + H_ACP`, not exponent
 scaling or the q-vSZP callback formula.
+
+## Related EEQBC Paper/SI Equations
+
+The current EEQBC Rust path is source-backed by `ref/multicharge`. The rendered
+main EEQBC paper confirms the implemented matrix equations:
+
+```text
+A_ii = 1 + C_ii * (eta_i + 2 * gamma_ii / sqrt(pi))
+A_ij = C_ij * erf(gamma_ij * r_ij) / r_ij
+
+b_i = sum_j C_ij * (chi_j + psi_j)
+
+chi_i = -chi_i^0 + k_CNchi,i * CN_i + k_qchi,i * q_i^loc
+eta_i = eta_i^0 + k_eta,i * q_i^loc
+a_i = a_i^0 * (1 - k_a * CN_i / (CN_i^avg)^k_norm)
+gamma_ij = 1 / sqrt(a_i^2 + a_j^2)
+```
+
+The bond-capacity factor has a paper/source inconsistency. The rendered
+main-paper Eq. 15 omits the half factor, while rendered SI derivative Eq. 30
+and `ref/multicharge::get_cpair` include it:
+
+```text
+Cpair_ij = 1/2 * sqrt(xi_i * xi_j)
+          * (1 + erf(-k_BC * (r_ij - R_ij^vdW) / R_ij^vdW))
+```
+
+Implementation note: Rust keeps the `0.5` because EEQBC parity is gated against
+`ref/multicharge` and the SI derivative normalization, not the apparent
+main-paper Eq. 15 omission.
 
 ## SI Sec. 1.4: Coordination Numbers
 
