@@ -9,6 +9,8 @@ Source files:
 - `papers/gxtb-paper.txt`
 - `papers/gxtb-supporting-information.txt`
 - re-rendered no-OCR equation-check images under `tmp/pdfs/gxtb_equation_check/`
+- fresh Poppler-rendered no-OCR equation-check images under
+  `tmp/pdfs/manual_equation_audit_2026_06_11/`
 
 This file is the durable parsed and corrected result for the g-xTB equations
 that were not reliable in plain PDF text extraction. The surrounding text was
@@ -32,7 +34,9 @@ repulsion Eq. 53 quadratic charge term, H0 Eq. 65 CN shift, first-order printed
 H0 Eq. 67 shell polynomial, and ACP Eqs. 75c/78c/79/80. It also exposed an
 internal-CN sign tension: rendered Eq. 47 prints `erf(k*(R - Rcov)/Rcov)`,
 while the closed executable/Rust path uses the opposite sign so the count
-decreases with distance.
+decreases with distance. A fresh Poppler render from the saved PDFs also checked
+the g-xTB main paper, q-vSZP paper, and EEQBC paper/SI pages used by current
+Rust implementation.
 
 Rendered page evidence currently lives in `tmp/gxtb_si_equation_pages/`. Pages
 visually checked in this pass:
@@ -41,11 +45,13 @@ visually checked in this pass:
 - `page_19.png`: SCF/DIIS full-Fock-matrix requirement and gradient Eq. 23.
 - `page_21.png`: q-vSZP Eqs. 26-28 and EEQBC charge sentence.
 - `page_22.png`: H0-adapted q-vSZP text.
+- `page_30.png`: internal CN Eq. 47.
 - `page_33.png`: repulsion Eqs. 52-53, including the quadratic charge term.
 - `page_34.png`: repulsion Eqs. 54-56.
 - `page_37.png`: one-electron reference operator Eq. 62.
 - `page_38.png`: H0 Eq. 64.
 - `page_39.png`: H0 Eqs. 65-67.
+- `page_42.png`: ACP/ECP energy Eq. 75c.
 - `page_43.png`: ACP Eqs. 78a-80.
 - `page_76.png`: MFX Eqs. 150-152.
 - `page_77.png`: dense Fock matrix Eq. 153.
@@ -111,8 +117,9 @@ The SI H0-adaptation paragraph states that g-xTB:
 - leaves these adapted parameters environment-independent.
 
 Implementation note: Rust has separate normal and H0-adapted q-vSZP lowering.
-The remaining H0 gap is the binary producer/router for the path-specific H0
-qeff values, not the exponent scaling or callback formula.
+Production water pre-SCF now reproduces the binary normal/H0 qeff router state;
+the remaining H0 gap is strict scalar precision/fixture purity, not the exponent
+scaling or callback formula.
 
 ## SI Sec. 1.4: Coordination Numbers
 
@@ -123,8 +130,9 @@ One g-xTB calculation uses four CN parametrizations:
 - DFT-revD4 CN;
 - internal CN for repulsion, H0, first-/second-order TB, and MFX.
 
-Implementation note: `GxtbCoordinationNumbers` has this shape, but production
-providers are still missing outside the EEQBC channel.
+Implementation note: `GxtbCoordinationNumbers` has this shape. EEQBC, finite
+q-vSZP, and internal H0/TB/repulsion/MFX CN providers are implemented; D4S-rev
+remains caller-fed.
 
 ## SI Eqs. 52-56: Repulsion
 

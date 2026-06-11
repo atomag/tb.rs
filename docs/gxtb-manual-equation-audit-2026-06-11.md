@@ -18,10 +18,13 @@ Rendered page images are under `tmp/gxtb_si_equation_pages/`:
 - `page_19.png`: SCF/DIIS full-Fock-matrix requirement and gradient Eq. 23.
 - `page_21.png`: q-vSZP Eqs. 26-28.
 - `page_22.png`: g-xTB-specific q-vSZP adaptation for H0.
+- `page_30.png`: internal CN Eq. 47.
 - `page_33.png`: repulsion Eqs. 52-53.
 - `page_34.png`: repulsion Eqs. 54-56.
 - `page_37.png`: EHT/ACP reference one-electron operator Eq. 62.
+- `page_38.png`: H0 Eq. 64.
 - `page_39.png`: H0 Eqs. 65-67.
+- `page_42.png`: ACP/ECP energy Eq. 75c.
 - `page_43.png`: ACP Eqs. 78-80.
 - `page_76.png`: MFX Eqs. 150-152.
 - `page_77.png`: dense Fock matrix Eq. 153.
@@ -30,6 +33,12 @@ Rendered page images are under `tmp/gxtb_si_equation_pages/`:
 A second no-OCR image check rendered the relevant SI pages with PyMuPDF under
 `tmp/pdfs/gxtb_equation_check/`. It confirmed the notes below directly from PDF
 page images, not parser output.
+
+Fresh check on 2026-06-11: I re-rendered the saved PDFs in `papers/` with
+Poppler `pdftoppm` into `tmp/pdfs/manual_equation_audit_2026_06_11/` and read
+the page images directly. This pass covered the g-xTB main paper, g-xTB SI,
+q-vSZP paper, and EEQBC paper/SI pages used by the current Rust
+implementation. Text extraction was used only to locate pages.
 
 ## Corrected Manual Transcription
 
@@ -110,8 +119,9 @@ The SI adaptation paragraph says g-xTB:
 
 Rust is aligned with this shape: normal and H0-adapted q-vSZP basis lowering are
 separate, H0 exponent scaling and shell-prefix removal are table-driven, and the
-coefficient callback formula is recovered. The missing piece is still the
-binary charge/router for the path-specific H0 qeff values.
+coefficient callback formula is recovered. The water production path now also
+reproduces the binary normal/H0 qeff router state; the remaining H0 work is
+strict scalar parity, not qeff routing.
 
 ### Eq. 47: Internal CN
 
@@ -137,9 +147,39 @@ parametrizations:
 - DFT-revD4 CN;
 - an internal CN for repulsion, H0, first/second-order TB, and MFX.
 
-Rust has the right storage shape in `GxtbCoordinationNumbers`, but only the
-EEQBC channel is currently produced internally. q-vSZP, internal, and D4S-rev CN
-providers still need production implementations.
+Rust has the right storage shape in `GxtbCoordinationNumbers`. EEQBC, finite
+q-vSZP, and internal H0/TB/repulsion/MFX CN channels are currently produced
+internally. D4S-rev remains caller-fed, and q-vSZP/internal gradient/PBC policy
+is still future work.
+
+### EEQBC Paper/SI Cross-Check
+
+The current EEQBC implementation follows `ref/multicharge` and the rendered
+EEQBC paper/SI equations. The visual check confirmed these implemented pieces:
+
+```text
+A_ii = 1 + C_ii * (eta_i + 2 * gamma_ii / sqrt(pi))
+A_ij = C_ij * erf(gamma_ij * r_ij) / r_ij
+
+b_i = sum_j C_ij * (chi_j + psi_j)
+
+chi_i = -chi_i^0 + k_CNchi,i * CN_i + k_qchi,i * q_i^loc
+eta_i = eta_i^0 + k_eta,i * q_i^loc
+a_i = a_i^0 * (1 - k_a * CN_i / (CN_i^avg)^k_norm)
+```
+
+For the bond-capacity matrix, the main EEQBC paper page is visually easy to
+misread. The rendered SI derivative Eq. 30 and `ref/multicharge` both carry the
+half factor in the pair capacity:
+
+```text
+Cpair_ij = 1/2 * sqrt(xi_i * xi_j)
+          * (1 + erf(-k_BC * (r_ij - R_ij^vdW) / R_ij^vdW))
+```
+
+Rust's `eeqbc_bond_capacity` uses this `0.5 * sqrt(...) * (1 + erf(...))`
+form and is aligned with the source implementation and SI derivative
+normalization.
 
 ### Eqs. 52-56: Repulsion
 
@@ -231,9 +271,12 @@ extension to Eq. 67.
 
 The current H0 blocker is no longer `hscale`, `get_rad`, `shpoly2`,
 `shpoly4`, `diat_trafo`, ordinary overlap, or final writeback. With probed H0
-qeffs injected, Rust reproduces the binary O-H/H-H source blocks. The missing
-part is the production q-vSZP charge/router and path-specific descriptor
-routing; the full water H0 matrix parity gate still fails without that state.
+qeffs injected, Rust reproduces the binary O-H/H-H source blocks. Production
+pre-SCF now also reproduces the binary water normal/H0 qeff state and feeds the
+H0 source-state basis. The active H0-addition gate subtracts the captured
+preexisting binary base matrix and passes at `1.0e-9 Eh`; strict `3.0e-12 Eh`
+parity still needs higher-precision scalar extraction or a pure H0-addition
+binary dump.
 
 ### Eqs. 78-80: ACP
 
@@ -295,21 +338,22 @@ boundary for exchange.
 
 ## Current Implementation Mismatches
 
-1. **q-vSZP charge-source mismatch.** The paper and recovered helper both carry
-   the `CN * q` cross term, but the binary q-vSZP charge scalars differ from
-   the current Rust EEQBC solve. Audit the charge/router before changing EEQBC
-   or H0 state.
+1. **q-vSZP/H0 scalar precision gap.** The paper and recovered helper both
+   carry the `CN * q` cross term, and production water pre-SCF now reproduces
+   the binary normal/H0 qeff state. The remaining H0 gap is strict scalar
+   precision/fixture purity, not charge routing.
 2. **Repulsion Eq. 53 mismatch.** The paper has a quadratic EEQBC-charge term;
    the recovered binary slice is linear. Audit x64 repulsion before changing
    production Rust.
 3. **H0 Eq. 67 paper/binary extension.** The paper prints a first-order shell
    polynomial; the binary H0 object carries square-root, linear, and quadratic
    slots, with the base square-root slot zero for g-xTB.
-4. **H0 full-matrix parity still missing.** Injected H0 qeffs reproduce source
-   blocks and production pre-SCF computes the current water qeff state; the
-   remaining blocker is the full molecule-level H0 scalar/branch path.
+4. **H0 strict matrix parity still missing.** Injected H0 qeffs reproduce
+   source blocks, production pre-SCF computes the current water qeff state, and
+   the base-subtracted H0-addition gate is active at `1.0e-9 Eh`. The remaining
+   blocker is tightening scalar precision to the usual `3.0e-12 Eh` gate.
 5. **D4S-rev CN producer missing.** The state boundary separates the four CN
-   channels, and q-vSZP/internal producers are wired; D4S-rev is still
+   channels, and EEQBC/q-vSZP/internal producers are wired; D4S-rev is still
    caller-fed.
 6. **Pre-SCF charge ownership is transitional.** Production q-vSZP `q_A` should
    come from solved EEQBC charges. Caller-injected q-vSZP charges are useful
@@ -343,24 +387,22 @@ Implemented with real references:
 Not runnable yet:
 
 - no public `CalculatorBuilder::gxtb`;
-- no production q-vSZP charge/router;
-- no full H0 matrix parity;
+- no strict `3.0e-12 Eh` H0 addition parity;
 - no binary fixture for combined `H_EHT + H_ACP`;
 - no first/second-order TB, dense exchange, self-consistent D4S-rev, or
   gradients.
 
 ## Recommended Sequence
 
-1. Recover the upstream charge/router for normal and H0 q-vSZP together.
-   The q-vSZP formula and basis implementation should continue to come from
-   `ref/qvSZP`; binary/decompile work should identify the closed state that
-   supplies `get_qeff`/`get_coeffs` callback inputs and resolves the active H0
-   source-state blocker.
-2. Close full water H0 matrix parity, using the existing source-block and
-   molecule-level binary gates.
-3. Turn `GxtbPreScfState` into a producer boundary: solve EEQBC, compute all
-   four CN channels, derive q-vSZP charges from EEQBC, and route repulsion/H0/TB
-   through the internal CN channel.
+1. Tighten H0-addition parity from the current base-subtracted `1.0e-9 Eh` gate
+   to the usual `3.0e-12 Eh`, using higher-precision scalar extraction or a pure
+   H0-addition binary dump.
+2. Keep q-vSZP formula and basis work source-backed by `ref/qvSZP`; use
+   decompile/runtime probes only for closed H0 source-state/scalar details.
+3. Keep `GxtbPreScfState` as the producer boundary: solve EEQBC, compute the
+   q-vSZP and internal CN channels, derive q-vSZP charges from EEQBC, keep
+   D4S-rev explicit for now, and route repulsion/H0/TB through the internal CN
+   channel.
 4. Add a binary fixture for the combined `H_EHT + H_ACP` one-electron matrix and
    energy contraction.
 5. Close the repulsion Eq. 53 and CN Eq. 47 sign audits, then add isolated
