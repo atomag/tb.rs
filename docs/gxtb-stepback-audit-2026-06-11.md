@@ -47,6 +47,14 @@ a quadratic EEQBC-charge term. The decompiled slice currently validates only the
 linear binary path. Rust follows the binary path for parity, but the quadratic
 term remains an explicit audit item.
 
+The fourth mismatch is the q-vSZP effective-charge cross term. SI Eq. 28 and
+the open `ref/qvSZP` implementation indicate a CN-charge cross term, while the
+current x64 `qvszp_get_qeff` slice and generated Rust review artifact recognize
+the final term as `k3 * q_EEQBC`. Rust follows the recovered binary helper for
+now. This must be audited at the call site before we claim full paper-level
+q-vSZP descriptor coverage, because the binary may either omit the CN factor or
+pass a pre-multiplied charge-like argument.
+
 Progress is still meaningful: EEQBC finite/PBC charge solves, normal q-vSZP
 lowering, H0 q-vSZP descriptor materialization, non-gradient repulsion, H0
 table/object shape, and local ACP are implemented with real references. What is
@@ -168,6 +176,29 @@ Rust currently follows the binary object contract. This is the right parity
 choice, but it must remain documented as a closed implementation extension to
 the printed Eq. 67 rather than treated as a paper-derived formula.
 
+### q-vSZP Effective-Charge Cross Term
+
+The paper anchor is SI Sec. 1.2 Eq. 28. The extracted text and the standalone
+`ref/qvSZP/src/write_output.f90` implementation both express the last q-vSZP
+descriptor contribution as a coordination-charge cross term. The current
+decompiled g-xTB `qvszp_get_qeff` slice recognizes:
+
+```text
+qeff = k0 * (q + k1*q^2) + k2*sqrt(CN) + k3*q_EEQBC
+```
+
+This is not enough evidence to rewrite the Rust formula to the standalone
+`CN*q` form. The missing proof is the producer/call-site contract: either the
+binary helper really omits the CN factor in g-xTB, or the argument currently
+labeled `q_EEQBC` in the slice is already a pre-multiplied charge/CN descriptor.
+Until that is resolved, treat `qvszp_effective_charge` as binary-slice aligned,
+not fully paper-closed.
+
+Implementation implication: recover the caller of `qvszp_get_qeff` together
+with the H0 qeff producer. This audit is upstream of H0 source-block parity
+because the probed H0 qeffs are exactly the state the current production builder
+cannot yet reproduce.
+
 ### Repulsion Effective Charge
 
 The paper anchor is SI Sec. 1.6 Eq. 53:
@@ -250,7 +281,7 @@ MFX/OFX.
 | --- | --- | --- | --- |
 | Energy decomposition | SI Eq. 15 | Component foundation exists | No assembled g-xTB energy or public calculator |
 | EEQBC2025 | EEQBC paper/SI, `ref/multicharge` | Finite and 3D periodic solves implemented and parity-tested | Gradients and broader molecular fixture coverage still missing |
-| q-vSZP | SI Sec. 1.2 Eqs. 26-28, `ref/qvSZP` | Parsing, qeff, coefficient update, normalization, `BasisSet` lowering | Production builder should use solved EEQBC charges for `q_A`; q-vSZP CN producer still incomplete |
+| q-vSZP | SI Sec. 1.2 Eqs. 26-28, `ref/qvSZP` | Parsing, binary-slice qeff, coefficient update, normalization, `BasisSet` lowering | Eq. 28 CN-charge cross term versus x64 `get_qeff` no-CN slice needs call-site proof; production builder should use solved EEQBC charges for `q_A`; q-vSZP CN producer still incomplete |
 | H0-adapted q-vSZP | SI Sec. 1.2 adaptation paragraph, Sec. 1.7 | Separate H0 basis lowering, exponent scaling, shell removal, primitive-normalized decoded CGTO coefficients, descriptor normalization, and supplied-qeff O-H/H-H source-block parity | Exact H0 qeff/CN producer still needs binary proof |
 | CN channels | SI Sec. 1.4 | Named channels exist | Only EEQBC channel is internally produced |
 | Repulsion | SI Sec. 1.6 Eqs. 52-53 | Non-gradient binary linear path implemented | Eq. 53 quadratic term unresolved; production path needs internal CN, not cached EEQBC CN |
@@ -332,19 +363,24 @@ Waiting:
 5. Prefer paper/source implementation for open submodels such as EEQBC and
    q-vSZP. Use decompile for closed tables, binary-specific variants, and any
    paper/binary disagreement.
-6. Add a dense Fock contribution interface before MFX/OFX. Trying to force MFX
+6. Keep the current q-vSZP effective-charge helper tied to the decompiled
+   `get_qeff` form until the caller proves whether the SI Eq. 28 CN-charge
+   factor is omitted or pre-applied in the binary state.
+7. Add a dense Fock contribution interface before MFX/OFX. Trying to force MFX
    through atom/shell potentials would contradict SI Sec. 1.1.4.
-7. Do not spend more effort on H0 object slots, `hscale`, or `diat_trafo` unless
+8. Do not spend more effort on H0 object slots, `hscale`, or `diat_trafo` unless
    new evidence appears. The next H0 work is the q-vSZP qeff producer feeding
    the recovered materialization callback.
 
 ## Recommended Sequence
 
 1. Recover the H0 q-vSZP qeff producer around the immediate `overlap_cgto`
-   path. The callback formula, descriptor materialization, overlap-derived
-   non-gradient normalization, and supplied-qeff O-H/H-H source blocks are now
-   known; the next target is the qeff producer and path-specific descriptor
-   selection from targeted x64/ARM64 probes and decompile.
+   path, and audit the normal `qvszp_get_qeff` caller at the same time. The
+   callback formula, descriptor materialization, overlap-derived non-gradient
+   normalization, and supplied-qeff O-H/H-H source blocks are now known; the
+   next target is the qeff producer, the SI Eq. 28 CN-charge call-site contract,
+   and path-specific descriptor selection from targeted x64/ARM64 probes and
+   decompile.
 2. Promote the supplied-qeff H0 source-block diagnostic into a focused parity
    gate once qeffs are production-generated, then close the full water H0 matrix
    gate.

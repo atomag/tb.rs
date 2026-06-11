@@ -3,9 +3,11 @@
 
 //! q-vSZP pre-SCF helpers for g-xTB.
 //!
-//! The effective-charge descriptor follows the g-xTB SI Eq. 28. Binary
-//! decompile artifacts are used to verify table wiring and call sites, while
-//! this formula is implemented directly from the paper.
+//! The effective-charge descriptor is currently the recovered g-xTB binary
+//! `get_qeff` form adjacent to SI Eq. 28. The printed SI and the standalone
+//! q-vSZP reference contain a CN-charge cross term; the x64 slice currently
+//! exposes the last term as `k3 * q_EEQBC`, so the call-site state remains a
+//! documented parity audit item.
 
 use crate::basis::r#type::{BasisSet, Cgto};
 use crate::error::{Error, Result};
@@ -539,7 +541,13 @@ fn gxtb_qvszp_element_index(atomic_number: usize) -> Result<usize> {
     }
 }
 
-/// q-vSZP effective-charge descriptor from g-xTB SI Eq. 28.
+/// q-vSZP effective-charge descriptor from the recovered g-xTB `get_qeff` slice.
+///
+/// g-xTB SI Eq. 28 and `ref/qvSZP` motivate the charge/CN structure, but the
+/// current x64 binary slice recognizes the final contribution as
+/// `k3 * q_EEQBC` rather than the standalone q-vSZP `k3 * CN * q` cross term.
+/// Do not change this to the paper-looking form without proving whether the
+/// binary call site pre-multiplies the supplied charge-like argument.
 pub fn qvszp_effective_charge(
     charge: Real,
     coordination_number: Real,

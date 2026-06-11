@@ -17,7 +17,7 @@ use tblite::xtb::qvszp::{
 };
 
 #[test]
-fn qvszp_effective_charge_matches_si_eq_28() {
+fn qvszp_effective_charge_matches_decompiled_get_qeff_slice() {
     let parameters = QvszpEffectiveChargeParameters {
         k0: 1.2,
         k1: -0.3,

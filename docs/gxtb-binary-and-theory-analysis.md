@@ -851,6 +851,16 @@ H0-adapted q-vSZP lowering path with extracted exponent and `k0/k2/k3`
 effective-charge scales; the remaining audit is whether that path reproduces
 the binary H0 source blocks before any residual scalar/branch reconstruction.
 
+There is one q-vSZP theory/binary detail to keep explicit while recovering that
+state. The printed g-xTB SI Eq. 28 and the open `ref/qvSZP` basis writer use a
+CN-charge cross term in the effective-charge descriptor. The current x64
+`qvszp_get_qeff` slice and generated Rust review artifact recognize the final
+term as `k3 * q_EEQBC`, with no explicit CN multiplier. The production Rust
+helper follows this recovered binary form for parity. The next qeff-producer
+decompile must prove whether the call site pre-multiplies that argument by CN
+or whether the g-xTB binary intentionally differs from the printed/reference
+standalone q-vSZP expression.
+
 June 11, 2026 H0-adapted q-vSZP source-block reducer update:
 `cargo test -p tblite xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary -- --ignored --nocapture`
 now scans water O/H effective charges through the production H0-adapted q-vSZP
