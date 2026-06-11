@@ -368,9 +368,7 @@ pub fn gxtb_mfx_ao_gamma_from_tables(
 ///
 /// `gamma` is the AO-resolved `gamma^MFX` kernel after shell/atom parameters
 /// have been expanded to AO indices. SI Eq. 153 is the dense matrix form of
-/// the four-index Eq. 152 contraction; the implementation keeps the Eq. 152
-/// coefficient `-1/4` and uses a direct-loop parity test to guard the rendered
-/// equation transcription.
+/// the four-index contraction and carries the rendered coefficient `-1/8`.
 pub fn mfx_fock_matrix(
     overlap: ArrayView2<'_, Real>,
     density: ArrayView2<'_, Real>,
@@ -399,7 +397,7 @@ pub fn mfx_fock_matrix_compact(
     let term_lambda_kappa = overlap.dot(&hadamard(gamma, density)).dot(&overlap);
     let term_lambda_nu = overlap.dot(&hadamard(ps.view(), gamma));
 
-    Ok((term_mu_kappa + term_mu_nu + term_lambda_kappa + term_lambda_nu) * -0.25)
+    Ok((term_mu_kappa + term_mu_nu + term_lambda_kappa + term_lambda_nu) * -0.125)
 }
 
 /// Evaluate `1/2 Tr(F_MFX o P)` from SI Eq. 152.
@@ -420,6 +418,84 @@ pub fn mfx_energy_from_fock(
             .zip(density.iter())
             .map(|(f, p)| f * p)
             .sum::<Real>())
+}
+
+/// Build the OFX dual-density matrix from g-xTB SI Eq. 156.
+///
+/// With `P` as the valence density matrix and `S` as the AO overlap matrix,
+/// the onsite exchange correction uses
+/// `P_tilde = 1/2 * (P S + S P)`. This helper is the paper-level input for the
+/// SI Eq. 155 onsite Fock-exchange correction and the decompiled
+/// `onsite_fx_*` / `onsite_ri_*` paths in `get_kfock`.
+pub fn ofx_dual_density(
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    let shape = overlap.dim();
+    if shape.0 != shape.1 || density.dim() != shape {
+        return Err(Error::InvalidInput(format!(
+            "OFX dual density needs square overlap/density matrices with the same shape, got {:?} and {:?}",
+            overlap.dim(),
+            density.dim()
+        )));
+    }
+    Ok((density.dot(&overlap) + overlap.dot(&density)) * 0.5)
+}
+
+/// Evaluate the g-xTB OFX onsite energy from SI Eq. 155.
+///
+/// `dual_density` is `P_tilde` from SI Eq. 156. `lambda` is the AO-resolved
+/// onsite exchange integral matrix
+/// `Lambda_A,kappa,lambda = alpha * (kappa lambda | f_FX | kappa lambda)`;
+/// callers are expected to provide values only for atom-local AO pairs. This
+/// helper deliberately keeps integral generation separate from the energy
+/// assembly, because the binary `get_kfock` path stores the one-center
+/// integrals in constructor-owned data recovered separately from the paper
+/// expression.
+pub fn ofx_energy_from_dual_density(
+    basis: &BasisSet,
+    dual_density: ArrayView2<'_, Real>,
+    lambda: ArrayView2<'_, Real>,
+) -> Result<Real> {
+    validate_ofx_matrix_inputs(basis, "OFX energy", dual_density, lambda)?;
+
+    let mut energy = 0.0;
+    for kappa in 0..basis.nao {
+        for lambda_ao in 0..basis.nao {
+            if kappa == lambda_ao || basis.ao2at[kappa] != basis.ao2at[lambda_ao] {
+                continue;
+            }
+            energy += dual_density[[kappa, lambda_ao]]
+                * lambda[[kappa, lambda_ao]]
+                * dual_density[[kappa, lambda_ao]];
+        }
+    }
+
+    for iat in 0..basis.nsh_at.len() {
+        let shell_start = basis.ish_at[iat];
+        let shell_end = shell_start + basis.nsh_at[iat];
+        for ish in shell_start..shell_end {
+            let angular = shell_angular_from_ao_count(basis.nao_sh[ish], ish)?;
+            if angular == 0 {
+                continue;
+            }
+            let ao_start = basis.iao_sh[ish];
+            let ao_end = ao_start + basis.nao_sh[ish];
+            let degeneracy = (2 * angular + 1) as Real;
+            for kappa in ao_start..ao_end {
+                for lambda_ao in ao_start..ao_end {
+                    let delta = if kappa == lambda_ao { 1.0 } else { 0.0 };
+                    let factor = (degeneracy * delta - 1.0) / degeneracy;
+                    energy += factor
+                        * dual_density[[kappa, kappa]]
+                        * lambda[[kappa, lambda_ao]]
+                        * dual_density[[lambda_ao, lambda_ao]];
+                }
+            }
+        }
+    }
+
+    Ok(energy)
 }
 
 /// AO-gamma backed dense MFX contribution for the SCF dense-Fock hook.
@@ -592,6 +668,87 @@ fn validate_square_same_shape(
 fn hadamard(lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>) -> Array2<Real> {
     debug_assert_eq!(lhs.dim(), rhs.dim());
     Array2::from_shape_fn(lhs.dim(), |index| lhs[index] * rhs[index])
+}
+
+fn validate_ofx_matrix_inputs(
+    basis: &BasisSet,
+    label: &str,
+    dual_density: ArrayView2<'_, Real>,
+    lambda: ArrayView2<'_, Real>,
+) -> Result<()> {
+    let shape = (basis.nao, basis.nao);
+    if basis.nao == 0 {
+        return Err(Error::InvalidInput(format!(
+            "{label} needs at least one AO"
+        )));
+    }
+    if dual_density.dim() != shape || lambda.dim() != shape {
+        return Err(Error::InvalidInput(format!(
+            "{label} needs AO matrices with shape {:?}, got {:?} and {:?}",
+            shape,
+            dual_density.dim(),
+            lambda.dim()
+        )));
+    }
+    if basis.ao2at.len() != basis.nao || basis.ao2sh.len() != basis.nao {
+        return Err(Error::InvalidInput(format!(
+            "{label} basis AO mappings need {} entries, got ao2at={} and ao2sh={}",
+            basis.nao,
+            basis.ao2at.len(),
+            basis.ao2sh.len()
+        )));
+    }
+    if basis.nsh != basis.nao_sh.len()
+        || basis.nsh != basis.iao_sh.len()
+        || basis.nsh != basis.sh2at.len()
+    {
+        return Err(Error::InvalidInput(format!(
+            "{label} basis shell mappings are inconsistent for {} shells",
+            basis.nsh
+        )));
+    }
+    if basis.nsh_at.len() != basis.ish_at.len() {
+        return Err(Error::InvalidInput(format!(
+            "{label} basis atom shell mappings differ: nsh_at={} ish_at={}",
+            basis.nsh_at.len(),
+            basis.ish_at.len()
+        )));
+    }
+    for iat in 0..basis.nsh_at.len() {
+        let shell_start = basis.ish_at[iat];
+        let shell_end = shell_start.checked_add(basis.nsh_at[iat]).ok_or_else(|| {
+            Error::InvalidInput(format!("{label} shell range for atom {iat} overflows"))
+        })?;
+        if shell_end > basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "{label} shell range for atom {iat} ends at {shell_end}, beyond {} shells",
+                basis.nsh
+            )));
+        }
+    }
+    for ish in 0..basis.nsh {
+        let ao_start = basis.iao_sh[ish];
+        let ao_end = ao_start.checked_add(basis.nao_sh[ish]).ok_or_else(|| {
+            Error::InvalidInput(format!("{label} AO range for shell {ish} overflows"))
+        })?;
+        if ao_end > basis.nao {
+            return Err(Error::InvalidInput(format!(
+                "{label} AO range for shell {ish} ends at {ao_end}, beyond {} AOs",
+                basis.nao
+            )));
+        }
+        shell_angular_from_ao_count(basis.nao_sh[ish], ish)?;
+    }
+    Ok(())
+}
+
+fn shell_angular_from_ao_count(ao_count: usize, shell: usize) -> Result<usize> {
+    if ao_count == 0 || ao_count % 2 == 0 {
+        return Err(Error::InvalidInput(format!(
+            "OFX shell {shell} has invalid spherical AO count {ao_count}"
+        )));
+    }
+    Ok((ao_count - 1) / 2)
 }
 
 fn validate_gxtb_mfx_gamma_inputs(
@@ -841,16 +998,16 @@ mod tests {
 
         let fock = mfx_fock_matrix(overlap.view(), density.view(), gamma.view()).unwrap();
 
-        assert_close("MFX F(0,0)", fock[[0, 0]], -0.5876, 1.0e-13);
-        assert_close("MFX F(0,1)", fock[[0, 1]], -0.1479, 1.0e-13);
-        assert_close("MFX F(1,0)", fock[[1, 0]], -0.1479, 1.0e-13);
-        assert_close("MFX F(1,1)", fock[[1, 1]], -0.2732, 1.0e-13);
+        assert_close("MFX F(0,0)", fock[[0, 0]], -0.2938, 1.0e-13);
+        assert_close("MFX F(0,1)", fock[[0, 1]], -0.07395, 1.0e-13);
+        assert_close("MFX F(1,0)", fock[[1, 0]], -0.07395, 1.0e-13);
+        assert_close("MFX F(1,1)", fock[[1, 1]], -0.1366, 1.0e-13);
 
         let energy = mfx_energy_from_fock(fock.view(), density.view()).unwrap();
         assert_close(
             "SI Eq. 152 MFX energy",
             energy,
-            -0.3044700000000001,
+            -0.15223500000000004,
             1.0e-13,
         );
     }
