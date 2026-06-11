@@ -420,13 +420,16 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   `get_gmulliken_0d` code with `pow`, `exp`, and `erf` calls matching the SI
   Eq. 149 kernel family. The final three x64 `add_exchange` scalar constructor
   arguments are now normalized as `alpha = 0.15`, `omega = 0.2`, and
-  `1 - alpha = 0.85`. The binary-observed atom-ordered `pa_fock_cscale` and
-  `pa_fock_crad` arrays are now materialized through
+  `1 - alpha = 0.85`. The `new_exchange_fock` field trace now also maps
+  `get_gmulliken_0d` screening slots `0x320` and `0x328` to SI Eq. 149
+  `k_MFX,1 = 0.018511538388678535` and `k_MFX,2 = 1.0`, exposed as
+  `GxtbMfxKernelParameters::gxtb_2025_defaults()`. The binary-observed
+  atom-ordered `pa_fock_cscale` and `pa_fock_crad` arrays are now materialized through
   `GxtbMfxAtomParameters`, matching the `add_exchange` copy into
   `new_exchange_fock`; their final downstream role is deliberately left behind
-  the constructor field trace. The SI Eq. 149 screening constants, exact
-  pair-exponent rule, and default `R0_AB` source still need binary-gated field
-  tracing before full default MFX construction and `add_exchange` parity.
+  the constructor field trace. The exact pair-exponent rule and default
+  `R0_AB` source still need binary-gated field tracing before full default MFX
+  construction and `add_exchange` parity.
 
 ### Waiting Components
 
@@ -1401,12 +1404,13 @@ population state it needs, not another isolated parameter table.
 - [x] Compact SI Eq. 153 MFX dense-Fock contraction, tested against a direct
   SI Eq. 152 four-index reference fixture.
 - [x] Recovered x64 MFX range defaults `alpha = 0.15` and `omega = 0.2`.
+- [x] Recovered x64 MFX SI Eq. 149 screening defaults
+  `k_MFX,1 = 0.018511538388678535` and `k_MFX,2 = 1.0`.
 - [x] Materialized x64/ARM64 `add_exchange` atom constructor tables
   `pa_fock_cscale` and `pa_fock_crad` in production Rust.
-- [ ] Complete Mulliken Fock exchange: recover SI Eq. 149 screening defaults
-  and exact pair-exponent semantics, recover the default `R0_AB` source, add
-  binary parity fixtures, attach to the full SCC iterator, and implement
-  onsite exchange correction.
+- [ ] Complete Mulliken Fock exchange: recover exact pair-exponent semantics,
+  recover the default `R0_AB` source, add binary parity fixtures, attach to the
+  full SCC iterator, and implement onsite exchange correction.
 - [ ] D4S-rev dispersion path.
 - [x] SCF dense Fock contribution plumbing.
 - [ ] `CalculatorBuilder::gxtb` runnable integration.

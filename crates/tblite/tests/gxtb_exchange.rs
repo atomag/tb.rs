@@ -304,6 +304,63 @@ fn mfx_kernel_range_defaults_match_x64_add_exchange_constructor() {
 }
 
 #[test]
+fn mfx_kernel_defaults_match_x64_get_gmulliken_screening_slots() {
+    let parameters = GxtbMfxKernelParameters::gxtb_2025_defaults();
+
+    assert_close(
+        parameters.fock_exchange_fraction,
+        0.15,
+        0.0,
+        "x64 add_exchange slot 0x30 / SI Eq. 149 alpha",
+    );
+    assert_close(
+        parameters.range_separation,
+        0.2,
+        0.0,
+        "x64 add_exchange slot 0x38 / SI Eq. 149 omega",
+    );
+    assert_close(
+        parameters.screening_k1,
+        0.018511538388678535,
+        1.0e-18,
+        "x64 new_exchange_fock slot 0x320 / SI Eq. 149 k_MFX,1",
+    );
+    assert_close(
+        parameters.screening_k2,
+        1.0,
+        0.0,
+        "x64 new_exchange_fock slot 0x328 / SI Eq. 149 k_MFX,2",
+    );
+
+    let distance = 1.7804493814764855;
+    let reference_distance = 1.65;
+    let expected_screening = libm::exp(-(0.018511538388678535 + reference_distance) * distance);
+    let expected_range = 0.15 + 0.85 * libm::erf(0.2 * distance);
+    let averaged_hubbard = mfx_average(
+        gxtb_mfx_shell_hardness(8, 1).unwrap(),
+        gxtb_mfx_shell_hardness(1, 0).unwrap(),
+        1.0,
+    );
+    let expected = expected_range / (distance + averaged_hubbard * expected_screening);
+    let actual = mfx_screened_gamma(
+        distance,
+        reference_distance,
+        gxtb_mfx_shell_hardness(8, 1).unwrap(),
+        gxtb_mfx_shell_hardness(1, 0).unwrap(),
+        1.0,
+        parameters,
+    )
+    .unwrap();
+
+    assert_close(
+        actual,
+        expected,
+        1.0e-15,
+        "default g-xTB MFX SI Eq. 149 kernel",
+    );
+}
+
+#[test]
 fn gxtb_mfx_ao_gamma_from_tables_expands_shell_pairs_to_ao_pairs() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);

@@ -17,6 +17,10 @@ use ndarray::{Array2, ArrayView2};
 const GXTB_MFX_FOCK_EXCHANGE_FRACTION: Real = 0.15;
 /// Recovered g-xTB range-separation steepness `omega`.
 const GXTB_MFX_RANGE_SEPARATION: Real = 0.2;
+/// Recovered g-xTB SI Eq. 149 screening constant `k_MFX,1`.
+const GXTB_MFX_SCREENING_K1: Real = 0.018511538388678535;
+/// Recovered g-xTB SI Eq. 149 screening constant `k_MFX,2`.
+const GXTB_MFX_SCREENING_K2: Real = 1.0;
 
 /// Global parameters for the g-xTB range-separated Mulliken Fock kernel.
 ///
@@ -63,6 +67,19 @@ impl GxtbMfxAtomParameters {
 }
 
 impl GxtbMfxKernelParameters {
+    /// Use the recovered g-xTB 2025 SI Eq. 149 kernel defaults.
+    ///
+    /// The x86_64 `new_exchange_fock` field trace shows `get_gmulliken_0d`
+    /// evaluating the exponential screen as
+    /// `exp(-((slot 0x320) + (slot 0x328) * R0_AB) * R_AB)`. The constructor
+    /// stores `slot 0x320 = 0.018511538388678535` and `slot 0x328 = 1.0`,
+    /// giving the default `k_MFX,1` and `k_MFX,2` in SI Eq. 149. `R0_AB`
+    /// remains an explicit caller input until the descriptor source for the
+    /// default reference-distance matrix is fully mapped.
+    pub fn gxtb_2025_defaults() -> Self {
+        Self::with_gxtb_2025_range_defaults(GXTB_MFX_SCREENING_K1, GXTB_MFX_SCREENING_K2)
+    }
+
     /// Use the recovered g-xTB range defaults and explicit SI Eq. 149 screening constants.
     ///
     /// The x86_64 `add_exchange` constructor passes three final scalar
@@ -70,9 +87,7 @@ impl GxtbMfxKernelParameters {
     /// with values `0.15`, `0.2`, and `0.85`. `new_exchange_fock` stores them
     /// in object slots `0x30`, `0x38`, and `0x40`; the scalar
     /// `get_gmulliken_0d` path then evaluates
-    /// `alpha + (1 - alpha) * erf(omega * R_AB)`, matching SI Eq. 149. The
-    /// screening constants remain explicit until the constructor field trace
-    /// around `R0_AB` is binary-gated.
+    /// `alpha + (1 - alpha) * erf(omega * R_AB)`, matching SI Eq. 149.
     pub fn with_gxtb_2025_range_defaults(screening_k1: Real, screening_k2: Real) -> Self {
         Self {
             fock_exchange_fraction: GXTB_MFX_FOCK_EXCHANGE_FRACTION,
