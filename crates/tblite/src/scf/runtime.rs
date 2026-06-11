@@ -3,10 +3,11 @@ use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::coulomb::{
     shell_coulomb_cache, EffectiveCoulomb, Multipole, ShellCoulombCache, ThirdOrderInteraction,
 };
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::scf::geometry::{build_gfn2_third_order_interaction, build_scf_geometry_cache};
 use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
+use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
 use crate::xtb::h0::{
     CoreHamiltonian, H0PreparedMetadata, HamiltonianIntegrals, MullikenProjectionCache,
     SparseIntegralKernelCache,
@@ -43,6 +44,7 @@ pub(crate) struct PreparedSinglepointScfState {
     shell_cache: Option<ShellCoulombCache>,
     multipole: Option<Multipole>,
     third_order: Option<ThirdOrderInteraction>,
+    gxtb_shell_tb_runtime: Option<GxtbShellTbRuntime>,
     h0_metadata: H0PreparedMetadata,
     geometry: Option<ScfGeometryCache>,
 }
@@ -106,6 +108,7 @@ impl PreparedSinglepointScfState {
         Option<&'a ThirdOrderInteraction>,
         Option<&'a ScfGeometryCache>,
         Option<&'a mut ShellCoulombCache>,
+        Option<&'a mut GxtbShellTbRuntime>,
     ) {
         let Self {
             cn,
@@ -113,6 +116,7 @@ impl PreparedSinglepointScfState {
             shell_cache,
             multipole,
             third_order,
+            gxtb_shell_tb_runtime,
             geometry,
             ..
         } = self;
@@ -123,6 +127,7 @@ impl PreparedSinglepointScfState {
             third_order.as_ref(),
             geometry.as_ref(),
             shell_cache.as_mut(),
+            gxtb_shell_tb_runtime.as_mut(),
         )
     }
 
@@ -157,6 +162,18 @@ impl PreparedSinglepointScfState {
                 self.shell_cache = None;
                 self.third_order = None;
                 self.multipole = None;
+            }
+            if hamiltonian.is_gxtb() {
+                let cn = cn.ok_or_else(|| {
+                    Error::InvalidInput(
+                        "g-xTB prepared SCF state requires internal coordination numbers"
+                            .to_string(),
+                    )
+                })?;
+                self.gxtb_shell_tb_runtime =
+                    Some(GxtbShellTbRuntime::from_gxtb_tables(structure, basis, cn)?);
+            } else {
+                self.gxtb_shell_tb_runtime = None;
             }
 
             let shell_selfenergy = self.shell_selfenergy.as_deref();

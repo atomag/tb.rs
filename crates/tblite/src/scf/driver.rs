@@ -42,6 +42,7 @@ use crate::wavefunction::fermi::{
     fermi_occupation_at_slice, fermi_tail_selected_count, get_fermi_occupation_at,
 };
 use crate::wavefunction::{apply_fermi_occupation, Wavefunction, OCC_TAIL_CUTOFF};
+use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
@@ -308,6 +309,7 @@ pub fn scf_iterate_with_cn_dispersion(
         None,
         None,
         None,
+        None,
         dispersion,
         dcache,
         None,
@@ -339,6 +341,7 @@ pub(crate) fn scf_iterate_prepared_gfn2(
         Some(prepared.third_order()),
         Some(prepared.geometry()),
         None,
+        None,
         dispersion,
         dcache,
         None,
@@ -358,6 +361,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     multipole: Option<&Multipole>,
     third_order: Option<&ThirdOrderInteraction>,
     geometry_cache: Option<&ScfGeometryCache>,
+    mut shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
     interactions: Option<&InteractionList>,
     dispersion: Option<&dyn DispersionType>,
     mut dcache: Option<&mut ContainerCache>,
@@ -379,6 +383,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         spin_polarization,
         dispersion,
         interactions,
+        shell_tb_runtime.is_some(),
     );
     let mixer_block_dim = mixer_dimension(basis, nat, mixer_info).max(1);
     let mixer_dim = (spin.nspin.max(1) * mixer_block_dim).max(1);
@@ -649,6 +654,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 coulomb,
                 shell_cache.as_deref_mut(),
                 spin_polarization,
+                shell_tb_runtime.as_deref_mut(),
                 cn,
                 third_order,
                 multipole,
@@ -1134,6 +1140,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 basis,
                 coulomb,
                 shell_cache.as_deref_mut(),
+                shell_tb_runtime.as_deref_mut(),
                 spin_polarization,
                 cn,
                 third_order,
@@ -1374,7 +1381,7 @@ pub(crate) fn run_prepared_coulomb_scf(
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
-    let (cn, shell_selfenergy, multipole, third_order, geometry, shell_cache) =
+    let (cn, shell_selfenergy, multipole, third_order, geometry, shell_cache, shell_tb_runtime) =
         prepared.borrow_parts();
     scf_iterate_with_coulomb_model(
         structure,
@@ -1389,6 +1396,7 @@ pub(crate) fn run_prepared_coulomb_scf(
         multipole,
         third_order,
         geometry,
+        shell_tb_runtime,
         interactions,
         dispersion,
         dcache,
@@ -1399,9 +1407,19 @@ pub(crate) fn run_prepared_coulomb_scf(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::basis::r#type::Cgto;
     use crate::basis::BasisSet;
+    use crate::coulomb::effective::EffectiveCoulomb;
+    use crate::coulomb::multipole::MultipoleInputScratch;
+    use crate::scf::energy::compute_scf_energy_fortran;
+    use crate::scf::fock::prepare_shell_potential_for_fock;
+    use crate::scf::geometry::build_scf_geometry_cache;
+    use crate::scf::runtime::PreparedSinglepointScfState;
+    use crate::scf::scc_potential::build_scc_potential_with_coulomb;
+    use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
     use mctc::io::Element;
     use nalgebra::Point3;
+    use ndarray::array;
 
     fn assert_close(label: &str, actual: f64, expected: f64, tol: f64) {
         let diff = (actual - expected).abs();
@@ -1495,6 +1513,148 @@ mod tests {
         let result = scf_iterate(&structure, &basis, &h0, &settings).unwrap();
         assert_eq!(result.status, ConvergenceStatus::FullyConverged);
         assert!(result.iterations <= settings.convergence.max_iter);
+    }
+
+    #[test]
+    fn gxtb_shell_tb_runtime_participates_in_driver_potential_mixing_and_energy() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::from_atom_cgtos(
+            &structure,
+            vec![
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.1],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![0.9],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+            ],
+        )
+        .unwrap();
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
+        let coordination_numbers = [0.4, 0.7];
+        let mut restart = Wavefunction::new(&basis, &structure).unwrap();
+        restart.qat[0] = array![0.15, -0.15];
+        restart.qsh[0] = array![0.15, -0.15];
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 1;
+        settings.mixer = MixerSettings::None;
+        settings.initial_guess = InitialGuess::Restart {
+            path: "in-memory".to_string(),
+        };
+        settings.restart_wfn = Some(restart.clone());
+
+        let coulomb_model = EffectiveCoulomb::from_gfn1();
+        let mut prepared = PreparedSinglepointScfState::default();
+        prepared.set_cn(Some(coordination_numbers.to_vec()));
+        prepared
+            .prepare(&structure, &basis, &h0, &coulomb_model)
+            .expect("prepare g-xTB SCF geometry");
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            None,
+            None,
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run one g-xTB shell-TB SCF iteration");
+
+        let mut expected_runtime =
+            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+                .unwrap();
+        let mut expected_scratch = ScfScratch::new(&structure, &basis, basis.nao(), 1);
+        let mut expected_multipole_input = MultipoleInputScratch::default();
+        build_scc_potential_with_coulomb(
+            &h0,
+            &restart,
+            &structure,
+            &basis,
+            None,
+            None,
+            None,
+            Some(&coordination_numbers),
+            None,
+            None,
+            &mut expected_scratch.scc_potential,
+            &mut expected_multipole_input,
+        )
+        .unwrap();
+        expected_runtime
+            .add_potential_into(&basis, &restart, &mut expected_scratch.scc_potential)
+            .unwrap();
+        prepare_shell_potential_for_fock(&mut expected_scratch.scc_potential, &basis, &structure);
+
+        for ish in 0..basis.nsh {
+            assert_close(
+                "driver g-xTB shell-TB final shell potential",
+                result.final_potential.vsh[[ish, 0]],
+                expected_scratch.scc_potential.vsh[[ish, 0]],
+                1.0e-12,
+            );
+        }
+
+        let geometry = build_scf_geometry_cache(
+            &h0,
+            &basis,
+            &structure,
+            Some(&coordination_numbers),
+            None,
+            None,
+        )
+        .unwrap();
+        let mut base_multipole_input = MultipoleInputScratch::default();
+        let base_energy = compute_scf_energy_fortran(
+            1,
+            &geometry.h0_matrix,
+            &result.wavefunction,
+            &h0,
+            &structure,
+            &basis,
+            None,
+            None,
+            None,
+            None,
+            Some(&coordination_numbers),
+            None,
+            None,
+            result.wavefunction.kt,
+            None,
+            None,
+            None,
+            &mut base_multipole_input,
+            None,
+            None,
+        )
+        .unwrap();
+        let mut energy_runtime =
+            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+                .unwrap();
+        let shell_tb_energy = energy_runtime.energy(&basis, &result.wavefunction).unwrap();
+        assert_close(
+            "driver g-xTB shell-TB SCF energy",
+            result.energy,
+            base_energy + shell_tb_energy.total,
+            1.0e-12,
+        );
     }
 
     #[test]

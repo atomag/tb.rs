@@ -13,6 +13,7 @@ use crate::scf::geometry::gfn2_shell_hubbard_derivs;
 use crate::scf::shell_coulomb::shell_coulomb_energy as legacy_shell_coulomb_energy;
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
+use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
 use ndarray::Array2;
@@ -26,6 +27,7 @@ pub(crate) fn compute_scf_energy_fortran(
     basis: &BasisSet,
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
+    shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
     spin_polarization: Option<&SpinPolarization>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
@@ -52,6 +54,10 @@ pub(crate) fn compute_scf_energy_fortran(
     let e_coulomb = match (coulomb, shell_cache) {
         (Some(_), Some(cache)) if hamiltonian.is_gfn2() => model_shell_coulomb_energy(cache, wfn)?,
         _ => legacy_shell_coulomb_energy(structure, basis, wfn),
+    };
+    let e_shell_tb = match shell_tb_runtime {
+        Some(runtime) => runtime.energy(basis, wfn)?.total,
+        None => 0.0,
     };
 
     let e_3rd = if hamiltonian.is_gfn2() {
@@ -95,6 +101,7 @@ pub(crate) fn compute_scf_energy_fortran(
     let e_entropy = electronic_entropy_correction(wfn, kt);
     let total = e_electronic
         + e_coulomb
+        + e_shell_tb
         + e_3rd
         + e_disp
         + e_interactions
@@ -106,11 +113,12 @@ pub(crate) fn compute_scf_energy_fortran(
 
     if std::env::var("TB_DEBUG_ENERGY").is_ok() {
         eprintln!(
-            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_3rd={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
+            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_shell_tb={:.16e} e_3rd={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
             iter,
             total,
             e_electronic,
             e_coulomb,
+            e_shell_tb,
             e_3rd,
             e_disp,
             e_interactions,
@@ -284,6 +292,7 @@ mod tests {
             &h0,
             &structure,
             &basis,
+            None,
             None,
             None,
             None,

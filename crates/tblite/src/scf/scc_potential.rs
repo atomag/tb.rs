@@ -16,6 +16,7 @@ use crate::scf::runtime::{prepare_disp_vat_buffer, ScfScratch};
 use crate::scf::shell_coulomb::shell_coulomb_potential as legacy_shell_coulomb_potential;
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
+use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
 
@@ -218,6 +219,7 @@ pub(crate) fn update_scc_potential_for_fock(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     spin_polarization: Option<&SpinPolarization>,
+    shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
@@ -247,6 +249,9 @@ pub(crate) fn update_scc_potential_for_fock(
         scc_potential,
         multipole_input,
     )?;
+    if let Some(runtime) = shell_tb_runtime {
+        runtime.add_potential_into(basis, wfn, scc_potential)?;
+    }
     if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
         let ctx = Context::default();
         prepare_disp_vat_buffer(disp_vat, structure.natoms);
@@ -380,6 +385,7 @@ mod tests {
             &wfn,
             &structure,
             &basis,
+            None,
             None,
             None,
             None,

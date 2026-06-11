@@ -1067,8 +1067,15 @@ fn compute_singlepoint_energies_fortran(
     }
 
     {
-        let (_cn, _shell_selfenergy, multipole, third_order, geometry, shell_cache) =
-            runtime.scf.borrow_parts();
+        let (
+            _cn,
+            _shell_selfenergy,
+            multipole,
+            third_order,
+            geometry,
+            shell_cache,
+            _shell_tb_runtime,
+        ) = runtime.scf.borrow_parts();
         let geometry = geometry.ok_or_else(|| {
             Error::InvalidInput("missing prepared SCF geometry for per-atom energies".to_string())
         })?;
@@ -2517,7 +2524,7 @@ mod tests {
         let result = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime).unwrap();
         assert!(result.converged);
 
-        let (_, _, _, _, geometry, _) = runtime.scf.borrow_parts();
+        let (_, _, _, _, geometry, _, _) = runtime.scf.borrow_parts();
         let geometry = geometry.expect("expected prepared SCF geometry");
         let direct_qsh = dense_fortran_style_qsh(&wfn, &geometry.integrals.overlap);
 

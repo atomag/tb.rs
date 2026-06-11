@@ -1758,6 +1758,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             Some(prepared_runtime.third_order()),
             Some(prepared_runtime.multipole()),
             None,
