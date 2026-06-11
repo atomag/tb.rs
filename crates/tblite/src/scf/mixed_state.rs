@@ -15,6 +15,7 @@ pub(crate) fn active_mixer_info(
     spin_polarization: Option<&SpinPolarization>,
     dispersion: Option<&dyn DispersionType>,
     interactions: Option<&InteractionList>,
+    shell_tb_active: bool,
 ) -> PotentialInfo {
     let mut info = PotentialInfo::default();
     if let Some(model) = coulomb {
@@ -31,6 +32,9 @@ pub(crate) fn active_mixer_info(
     }
     if let Some(models) = interactions {
         info = info.max(models.variable_info());
+    }
+    if shell_tb_active {
+        info = info.max(PotentialInfo::shell_resolved());
     }
     info
 }
