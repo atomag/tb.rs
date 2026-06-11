@@ -1019,6 +1019,8 @@ fn eeqbc_bond_capacity(
     vdw_radius: Real,
 ) -> Real {
     let argument = -global.bond_capacity_decay * (distance - vdw_radius) / vdw_radius;
+    // Match ref/multicharge::get_cpair and rendered EEQBC SI Eq. 30. The
+    // rendered main-paper Eq. 15 appears to omit this half factor.
     0.5 * (lhs.capacitance * rhs.capacitance).sqrt() * (1.0 + libm::erf(argument))
 }
 
