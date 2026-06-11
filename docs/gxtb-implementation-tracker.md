@@ -391,8 +391,9 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   binary `get_acp`, local one-electron operator, and
   `GxtbOneElectronHamiltonian` assembly/energy for `H_EHT + H_ACP`.
 - Dense AO-space SCF contribution plumbing for density-matrix-dependent terms,
-  plus the first MFX kernel from SI Eqs. 150-153: `f_avg`, direct four-index
-  AO Fock build, `1/2 Tr(F o P)` energy, and an AO-gamma-backed
+  plus the first MFX kernel from SI Eqs. 150-153: `f_avg`, compact Eq. 153
+  AO Fock matrix contraction with direct Eq. 152 parity coverage,
+  `1/2 Tr(F o P)` energy, and an AO-gamma-backed
   `GxtbMfxDenseFock` contribution object. The MFX AO gamma builder now expands
   the real recovered g-xTB shell Hubbard and averaging-exponent tables through
   SI Eq. 149 with explicit `R0_AB` reference distances, and
@@ -1397,6 +1398,8 @@ population state it needs, not another isolated parameter table.
 - [x] MFX AO gamma table construction from recovered shell tables and SI Eq. 149.
 - [x] Explicit MFX dense-Fock construction from recovered tables and pre-SCF
   model wiring.
+- [x] Compact SI Eq. 153 MFX dense-Fock contraction, tested against a direct
+  SI Eq. 152 four-index reference fixture.
 - [x] Recovered x64 MFX range defaults `alpha = 0.15` and `omega = 0.2`.
 - [x] Materialized x64/ARM64 `add_exchange` atom constructor tables
   `pa_fock_cscale` and `pa_fock_crad` in production Rust.

@@ -8,7 +8,7 @@ use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
 use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
     gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale, gxtb_mfx_shell_hardness, mfx_average,
-    mfx_screened_gamma, GxtbMfxDenseFock, GxtbMfxKernelParameters,
+    mfx_fock_matrix_compact, mfx_screened_gamma, GxtbMfxDenseFock, GxtbMfxKernelParameters,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -17,6 +17,33 @@ fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {
         (actual - expected).abs() <= tolerance,
         "{label}: actual={actual:.16e}, expected={expected:.16e}, tolerance={tolerance:.1e}"
     );
+}
+
+fn direct_mfx_fock_eq_152(
+    overlap: ndarray::ArrayView2<'_, Real>,
+    density: ndarray::ArrayView2<'_, Real>,
+    gamma: ndarray::ArrayView2<'_, Real>,
+) -> ndarray::Array2<Real> {
+    let nao = overlap.nrows();
+    let mut fock = ndarray::Array2::zeros((nao, nao));
+    for mu in 0..nao {
+        for nu in 0..nao {
+            let mut contracted = 0.0;
+            for kappa in 0..nao {
+                for lambda in 0..nao {
+                    contracted += overlap[[mu, lambda]]
+                        * density[[lambda, kappa]]
+                        * overlap[[kappa, nu]]
+                        * (gamma[[mu, kappa]]
+                            + gamma[[mu, nu]]
+                            + gamma[[lambda, kappa]]
+                            + gamma[[lambda, nu]]);
+                }
+            }
+            fock[[mu, nu]] = -0.25 * contracted;
+        }
+    }
+    fock
 }
 
 fn water_structure() -> Structure {
@@ -337,6 +364,25 @@ fn gxtb_mfx_ao_gamma_from_tables_expands_shell_pairs_to_ao_pairs() {
         1.0e-15,
         "onsite O(s)-O(p) AO-expanded gamma",
     );
+}
+
+#[test]
+fn mfx_compact_eq_153_matches_direct_eq_152_contraction() {
+    let overlap = array![[1.0, 0.18, -0.07], [0.18, 1.0, 0.24], [-0.07, 0.24, 1.0]];
+    let density = array![[0.82, -0.11, 0.07], [-0.11, 0.53, 0.19], [0.07, 0.19, 0.31]];
+    let gamma = array![[0.74, 0.29, 0.21], [0.29, 0.62, 0.34], [0.21, 0.34, 0.58]];
+
+    let direct = direct_mfx_fock_eq_152(overlap.view(), density.view(), gamma.view());
+    let compact = mfx_fock_matrix_compact(overlap.view(), density.view(), gamma.view()).unwrap();
+
+    for ((mu, nu), &actual) in compact.indexed_iter() {
+        assert_close(
+            actual,
+            direct[[mu, nu]],
+            1.0e-13,
+            &format!("SI Eq. 153 compact MFX F({mu},{nu})"),
+        );
+    }
 }
 
 #[test]
