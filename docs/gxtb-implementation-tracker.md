@@ -234,7 +234,8 @@ rather than OCR. The implementation-facing audit notes are in
   parity tests against open-source multicharge fixtures.
 - q-vSZP parsing, base parameter extraction from `basisq_gxtb`, g-xTB
   effective-charge descriptors, coefficient adaptation, normalization, normal
-  `BasisSet` lowering, H0-adapted q-vSZP parameter/exponent scaling,
+  `BasisSet` lowering, finite `ref/qvSZP::ncoord_basq` CN production,
+  H0-adapted q-vSZP parameter/exponent scaling,
   polarization-shell removal, and separate H0 `BasisSet` lowering. The
   H0 exponent/shell-prefix path and primitive-normalized raw prepared base/qcoeff
   columns are checked against decoded binary CGTO payloads. Safe Rust q-vSZP
@@ -277,8 +278,9 @@ rather than OCR. The implementation-facing audit notes are in
 
 - H0-adapted q-vSZP qeff production, residual shell-pair scalar/full matrix
   parity, and gradients.
-- Production CN providers for q-vSZP, H0/TB/repulsion/MFX, and D4S-rev SI
-  Sec. 1.4 channels.
+- Production CN providers for H0/TB/repulsion/MFX and D4S-rev SI Sec. 1.4
+  channels; q-vSZP finite CN now follows `ref/qvSZP::ncoord_basq`, but q-vSZP
+  CN derivatives and any periodic extension still need explicit treatment.
 - Calculator-level `HEHT + HACP` one-electron assembly.
 - Component binary fixtures for isolated repulsion energy/potential, ACP, shell
   populations, and later SCC/Fock terms.
@@ -505,9 +507,19 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   q-vSZP basis source `ref/qvSZP/q-vSZP_basis/basisq_gxtb`, not from decompiler
   output. The file header supplies `sqrt(CN)`, `q^2`, and `CN*q` parameters,
   which are mapped to g-xTB `k2`, `k1`, and `k3`; `k0` defaults to unity.
+- [x] Implement the finite q-vSZP CN provider from
+  `ref/qvSZP/src/chargscfcts.f90::ncoord_basq`, including the q-vSZP-local
+  Pyykko radius table (`H = 0.29 A`, not the generic mctc full-table
+  `0.32 A`) and `kn = -3.75`. The water parity test compiles a small Fortran
+  harness with the same `ncoord_basq` loop and matches Rust to roundoff.
 - [x] Add `GxtbModel::pre_scf_state` as the production convenience path using
   the real q-vSZP parameter table, while keeping `pre_scf_state_from_input` for
   explicit parity reducers and binary-state probes.
+- [x] Add `GxtbModel::pre_scf_state_from_solved_eeqbc`, which consumes the
+  solved EEQBC cache, uses cached EEQBC charges as both the q-vSZP `q_A` and
+  `q_A^EEQBC` inputs required by SI Sec. 1.2, and still requires q-vSZP,
+  internal, and D4S-rev CN channels explicitly so missing CN producers are not
+  hidden by EEQBC reuse.
 - [x] Add H0-adapted q-vSZP lowering from SI Sec. 1.2: scale
   `k_q-vSZP,0`, `k_q-vSZP,2`, and `k_q-vSZP,3` with the extracted
   `pa_h0_qvszp_*_scal` tables, leave `k_q-vSZP,1` unchanged, scale shell
@@ -847,15 +859,16 @@ fixture gates against the checked binary export.
   effective-charge coefficient adaptation; the qeff producer follows the x64
   `qvszp_get_qeff` slice while the Eq. 28 CN-charge cross term remains a
   call-site audit item. Standalone q-vSZP coefficient scaling is tested against
-  `ref/qvSZP`, where the open source expression applies. The paper also says H0
-  uses an adapted q-vSZP path with first/second-row polarization removal plus
-  H0-specific exponent and effective-charge parameter scaling. That path now
-  exists in production Rust and is separate from normal q-vSZP lowering. The new
-  materialized-coefficient probe and Rust fixture show the descriptor formula
-  and raw H0 overlap source values are reproducible when the binary callback
-  state is supplied. The ordinary Molden/SCF basis export is not the right
-  source for H0 integrals, and the current production H0 lowering still misses
-  the binary qeff/normalization producer plus descriptor-state
+  `ref/qvSZP`, where the open source expression applies, and the finite q-vSZP
+  CN channel now ports `ncoord_basq` directly from the same source. The paper
+  also says H0 uses an adapted q-vSZP path with first/second-row polarization
+  removal plus H0-specific exponent and effective-charge parameter scaling.
+  That path now exists in production Rust and is separate from normal q-vSZP
+  lowering. The new materialized-coefficient probe and Rust fixture show the
+  descriptor formula and raw H0 overlap source values are reproducible when the
+  binary callback state is supplied. The ordinary Molden/SCF basis export is
+  not the right source for H0 integrals, and the current production H0 lowering
+  still misses the binary qeff/normalization producer plus descriptor-state
   assembly/reindexing/reuse detail.
 - **H0 gradients:** the existing generic derivative implementation remains
   useful for GFN-style H0, but it is not paper- or binary-aligned for g-xTB
@@ -863,9 +876,10 @@ fixture gates against the checked binary export.
   representation of the H0-adapted source block, `shpoly2`, or `shpoly4`
   derivative terms.
 - **CN providers:** `GxtbPreScfState` has distinct EEQBC, q-vSZP, internal,
-  and D4S-rev CN channels as required by SI Sec. 1.4, but only the EEQBC CN is
-  produced internally through the multicharge-backed path. q-vSZP/internal/D4S
-  CN values are still explicit inputs in the component tests.
+  and D4S-rev CN channels as required by SI Sec. 1.4. EEQBC CN is produced
+  through the multicharge-backed path, and finite q-vSZP CN now follows
+  `ref/qvSZP::ncoord_basq`. Internal H0/TB/repulsion/MFX CN and D4S-rev CN
+  values are still explicit inputs in the component tests.
 - **EEQBC2025:** finite and periodic charge solves are implemented from
   `ref/multicharge` and tested against open source fixtures. Missing pieces are
   analytical derivatives, charge-gradient plumbing, and treating external
@@ -1130,12 +1144,13 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   parity-tested against `ref/multicharge`; remaining work is derivatives and
   gradient plumbing.
 - [ ] q-vSZP basis table extraction and full basis-update parity against
-  `ref/qvSZP`; table parsing, standalone/g-xTB coefficient updates, shell
-  normalization, normal production `BasisSet` lowering, and H0-adapted q-vSZP
-  lowering are implemented. Injected-state H0 source-block parity is now
-  covered for the first water O-H/H-H raw overlap values, but production
-  molecule-level parity still needs production qeff generation and binary basis
-  export checks.
+  `ref/qvSZP`; table parsing, finite `ncoord_basq` CN, standalone/g-xTB
+  coefficient updates, shell normalization, normal production `BasisSet`
+  lowering, and H0-adapted q-vSZP lowering are implemented. Injected-state H0
+  source-block parity is now covered for the first water O-H/H-H raw overlap
+  values, but production molecule-level parity still needs production qeff
+  generation, q-vSZP CN derivatives/periodic policy, and binary basis export
+  checks.
 - [ ] g-xTB Hamiltonian parity. Real scalar H0 tables, `get_shpoly2`,
   `get_shpoly4`, `get_rad`, `get_diat_scale`, `new_gxtb_h0spec` angular
   scaling, q-vSZP shell mapping, `CoreHamiltonian::new_gxtb` defaults, initial

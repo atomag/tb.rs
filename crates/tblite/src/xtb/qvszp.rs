@@ -12,7 +12,7 @@
 use crate::basis::r#type::{BasisSet, Cgto};
 use crate::error::{Error, Result};
 use crate::integral::overlap::overlap_cgto;
-use crate::xtb::{gxtb_xtb_param_data, qvszp_param_data};
+use crate::xtb::{gxtb_xtb_param_data, qvszp_ncoord_data, qvszp_param_data};
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::Array1;
@@ -899,6 +899,70 @@ pub fn parse_qvszp_basis_table(source: &str) -> Result<QvszpBasisTable> {
         ));
     }
     Ok(QvszpBasisTable { elements })
+}
+
+/// q-vSZP coordination numbers from `ref/qvSZP::ncoord_basq`.
+///
+/// The standalone q-vSZP implementation uses Pyykko/Atsumi covalent radii
+/// local to `ref/qvSZP/src/chargscfcts.f90` and an error-function count
+/// `0.5 * (1 + erf(kn * (R_AB - Rcov_AB) / Rcov_AB))` with `kn = -3.75`.
+/// These CNs are the q-vSZP basis channel described in g-xTB SI Sec. 1.4; they
+/// are intentionally distinct from EEQBC, D4S-rev, and internal g-xTB CNs.
+pub fn qvszp_coordination_numbers(structure: &Structure) -> Result<Array1<Real>> {
+    const KN: Real = -3.75;
+
+    if structure.natoms != structure.elements.len() || structure.natoms != structure.positions.len()
+    {
+        return Err(Error::InvalidInput(format!(
+            "q-vSZP CN needs matching atom/element/position counts: natoms={}, elements={}, positions={}",
+            structure.natoms,
+            structure.elements.len(),
+            structure.positions.len()
+        )));
+    }
+
+    let mut radii = Vec::with_capacity(structure.natoms);
+    for (iat, element) in structure.elements.iter().enumerate() {
+        let atomic_number = element.atomic_number() as usize;
+        radii.push(
+            qvszp_coordination_covalent_radius(atomic_number).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "q-vSZP CN does not cover atom {iat} with atomic number {atomic_number}"
+                ))
+            })?,
+        );
+    }
+    for (iat, position) in structure.positions.iter().enumerate() {
+        if !position.x.is_finite() || !position.y.is_finite() || !position.z.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "q-vSZP CN position for atom {iat} contains a non-finite value"
+            )));
+        }
+    }
+
+    let mut coordination_numbers = Array1::zeros(structure.natoms);
+    for iat in 0..structure.natoms {
+        let pi = structure.positions[iat];
+        for jat in 0..iat {
+            let pj = structure.positions[jat];
+            let dx = pi.x - pj.x;
+            let dy = pi.y - pj.y;
+            let dz = pi.z - pj.z;
+            let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+            let covalent_radius = radii[iat] + radii[jat];
+            let argument = (distance - covalent_radius) / covalent_radius;
+            let count = 0.5 * (1.0 + libm::erf(KN * argument));
+            coordination_numbers[iat] += count;
+            coordination_numbers[jat] += count;
+        }
+    }
+    Ok(coordination_numbers)
+}
+
+fn qvszp_coordination_covalent_radius(atomic_number: usize) -> Option<Real> {
+    qvszp_ncoord_data::COVALENT_RADII_ANGSTROM
+        .get(atomic_number.checked_sub(1)?)
+        .map(|radius| radius * qvszp_ncoord_data::AATOAU)
 }
 
 /// Compute atom-wise q-vSZP effective charges with parameters indexed by `Z - 1`.

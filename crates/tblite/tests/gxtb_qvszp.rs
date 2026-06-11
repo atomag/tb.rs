@@ -10,11 +10,11 @@ use tblite::multicharge::eeqbc2025::{Eeqbc2025Model, Eeqbc2025Parameters, Eeqbc2
 use tblite::xtb::gxtb_xtb_param_data;
 use tblite::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_effective_charge_parameters,
-    parse_qvszp_basis_table, qvszp_effective_charge, qvszp_effective_charges,
-    qvszp_gxtb_contraction_coefficient, qvszp_gxtb_contraction_coefficients,
-    qvszp_primitive_gaussian_normalization, qvszp_shell_normalization_factor,
-    qvszp_standalone_scaling_factor, QvszpDescriptorState, QvszpEffectiveChargeParameters,
-    QvszpStandaloneScalingParameters,
+    parse_qvszp_basis_table, qvszp_coordination_numbers, qvszp_effective_charge,
+    qvszp_effective_charges, qvszp_gxtb_contraction_coefficient,
+    qvszp_gxtb_contraction_coefficients, qvszp_primitive_gaussian_normalization,
+    qvszp_shell_normalization_factor, qvszp_standalone_scaling_factor, QvszpDescriptorState,
+    QvszpEffectiveChargeParameters, QvszpStandaloneScalingParameters,
 };
 
 #[test]
@@ -727,6 +727,30 @@ fn solved_eeqbc_state_feeds_gxtb_qvszp_basis_lowering() {
     }
 }
 
+#[test]
+fn qvszp_coordination_numbers_match_ref_ncoord_basq_water() {
+    let structure = Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+            Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+        ],
+    )
+    .unwrap();
+
+    let actual = qvszp_coordination_numbers(&structure).expect("compute q-vSZP CN");
+    let expected = evaluate_fortran_qvszp_coordination_numbers(&structure);
+
+    assert_eq!(actual.len(), expected.len());
+    for (iat, (&actual, &expected)) in actual.iter().zip(expected.iter()).enumerate() {
+        assert!(
+            (actual - expected).abs() < 2.0e-14,
+            "atom {iat} q-vSZP CN mismatch: actual={actual}, expected={expected}"
+        );
+    }
+}
+
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -790,6 +814,105 @@ fn evaluate_fortran_standalone_scaling(
         .split_whitespace()
         .map(|value| value.parse().expect("Fortran q-vSZP scaling value"))
         .collect()
+}
+
+fn evaluate_fortran_qvszp_coordination_numbers(structure: &Structure) -> Vec<Real> {
+    let gfortran = std::env::var("GFORTRAN").unwrap_or_else(|_| "gfortran".to_string());
+    let tmp = std::env::temp_dir().join(format!("ctb-qvszp-cn-fortran-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).expect("create q-vSZP CN Fortran parity temp dir");
+    let source = tmp.join("qvszp_cn.f90");
+    let exe = tmp.join("qvszp_cn");
+    fs::write(&source, fortran_qvszp_cn_program(structure))
+        .expect("write q-vSZP CN Fortran harness");
+
+    let compile = Command::new(&gfortran)
+        .arg(&source)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("run gfortran for q-vSZP CN parity");
+    assert!(
+        compile.status.success(),
+        "gfortran failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&compile.stdout),
+        String::from_utf8_lossy(&compile.stderr)
+    );
+
+    let output = Command::new(&exe)
+        .output()
+        .expect("run q-vSZP CN Fortran parity harness");
+    assert!(
+        output.status.success(),
+        "q-vSZP CN Fortran harness failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .map(|value| value.parse().expect("Fortran q-vSZP CN value"))
+        .collect()
+}
+
+fn fortran_qvszp_cn_program(structure: &Structure) -> String {
+    let mut lines = vec![
+        "program qvszp_cn".to_string(),
+        "  implicit none".to_string(),
+        "  integer, parameter :: wp = selected_real_kind(15, 307)".to_string(),
+        format!("  integer, parameter :: nat = {}", structure.natoms),
+        "  integer :: i, j".to_string(),
+        "  integer :: num(nat)".to_string(),
+        "  real(wp) :: xyz(3,nat), cn(nat), dx, dy, dz, r, rcovij, arg, tmp".to_string(),
+        "  real(wp), parameter :: aatoau = 1.889725949_wp".to_string(),
+        "  real(wp), parameter :: kn = -3.75_wp".to_string(),
+    ];
+    for (idx, element) in structure.elements.iter().enumerate() {
+        lines.push(format!("  num({}) = {}", idx + 1, element.atomic_number()));
+        let position = structure.positions[idx];
+        lines.push(format!(
+            "  xyz(1,{}) = {:.17e}_wp; xyz(2,{}) = {:.17e}_wp; xyz(3,{}) = {:.17e}_wp",
+            idx + 1,
+            position.x,
+            idx + 1,
+            position.y,
+            idx + 1,
+            position.z
+        ));
+    }
+    lines.extend([
+        "  cn = 0.0_wp".to_string(),
+        "  do i = 1, nat".to_string(),
+        "    do j = 1, i - 1".to_string(),
+        "      dx = xyz(1,i) - xyz(1,j)".to_string(),
+        "      dy = xyz(2,i) - xyz(2,j)".to_string(),
+        "      dz = xyz(3,i) - xyz(3,j)".to_string(),
+        "      r = sqrt(dx*dx + dy*dy + dz*dz)".to_string(),
+        "      rcovij = qvszp_rcov(num(i)) + qvszp_rcov(num(j))".to_string(),
+        "      arg = (r - rcovij) / rcovij".to_string(),
+        "      tmp = 0.5_wp * (1.0_wp + erf(kn * arg))".to_string(),
+        "      cn(i) = cn(i) + tmp".to_string(),
+        "      cn(j) = cn(j) + tmp".to_string(),
+        "    end do".to_string(),
+        "  end do".to_string(),
+        "  do i = 1, nat".to_string(),
+        "    write(*,'(es26.17)') cn(i)".to_string(),
+        "  end do".to_string(),
+        "contains".to_string(),
+        "  real(wp) function qvszp_rcov(z)".to_string(),
+        "    integer, intent(in) :: z".to_string(),
+        "    select case (z)".to_string(),
+        "    case (1)".to_string(),
+        "      qvszp_rcov = 0.29_wp * aatoau".to_string(),
+        "    case (8)".to_string(),
+        "      qvszp_rcov = 0.63_wp * aatoau".to_string(),
+        "    case default".to_string(),
+        "      error stop 'q-vSZP CN test harness only covers H/O'".to_string(),
+        "    end select".to_string(),
+        "  end function qvszp_rcov".to_string(),
+        "end program qvszp_cn".to_string(),
+    ]);
+    lines.join("\n")
 }
 
 fn fortran_scaling_program(cases: &[(Real, Real, QvszpStandaloneScalingParameters)]) -> String {
