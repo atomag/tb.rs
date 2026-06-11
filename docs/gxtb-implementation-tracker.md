@@ -395,7 +395,10 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   AO Fock build, `1/2 Tr(F o P)` energy, and an AO-gamma-backed
   `GxtbMfxDenseFock` contribution object. The MFX AO gamma builder now expands
   the real recovered g-xTB shell Hubbard and averaging-exponent tables through
-  SI Eq. 149 with explicit `R0_AB` reference distances.
+  SI Eq. 149 with explicit `R0_AB` reference distances, and
+  `GxtbMfxDenseFock::from_gxtb_tables` plus
+  `GxtbModel::mfx_dense_fock_from_pre_scf_state` expose that path at the
+  production pre-SCF boundary.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
 - Fast x64 Rizin caller slices for `new_gxtb_calculator`, `add_basis`,
@@ -415,7 +418,8 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   `src_tblite_exchange_fock.f90.o` contains `new_exchange_fock` and scalar
   `get_gmulliken_0d` code with `pow`, `exp`, and `erf` calls matching the SI
   Eq. 149 kernel family; the exact constructor defaults and pair-exponent rule
-  still need a normalized slice before SCF wiring.
+  still need a normalized slice before default MFX construction and binary
+  `add_exchange` parity.
 
 ### Waiting Components
 
@@ -431,8 +435,9 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   Isolated repulsion energy and charge potential are now fixture-gated for
   water.
 - Atomic increment wiring; third- and fourth-order shell TB; anisotropic
-  electrostatics; spin polarization; MFX constructor defaults, exact pair
-  exponent semantics, binary `add_exchange` parity, onsite exchange correction;
+  electrostatics; spin polarization; MFX constructor defaults, default `R0_AB`
+  source, exact pair exponent semantics, binary `add_exchange` parity, onsite
+  exchange correction, and attachment to the full SCC iterator;
   self-consistent D4S-rev; gradients; and the public `CalculatorBuilder::gxtb`.
 
 ### Better Alignment Direction
@@ -475,10 +480,11 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    they establish shell populations and shell-potential plumbing.
 7. Continue dense exchange: normalize the `new_exchange_fock` and
    `get_gmulliken_0d` slices to recover constructor defaults, exact
-   pair-exponent semantics, and the default `R0_AB` source; wire the current
-   SI Eq. 149 AO gamma builder into `GxtbMfxDenseFock`, gate MFX gamma/Fock
-   against binary fixtures, then add anisotropic electrostatics, spin,
-   third/fourth-order TB, and onsite exchange.
+   pair-exponent semantics, and the default `R0_AB` source; the explicit
+   SI Eq. 149 AO gamma builder is now wired into `GxtbMfxDenseFock` and
+   `GxtbModel`, so the next exchange step is binary fixture parity for
+   MFX gamma/Fock, then anisotropic electrostatics, spin, third/fourth-order
+   TB, and onsite exchange.
 8. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
    stable.
 10. Expose `CalculatorBuilder::gxtb` only after H0, ACP, and first/second-order
@@ -1383,9 +1389,12 @@ population state it needs, not another isolated parameter table.
   contribution; the isolated binary matrix fixture is implemented.
 - [ ] g-xTB Coulomb, first-, third-, and fourth-order TB terms.
 - [x] MFX AO gamma table construction from recovered shell tables and SI Eq. 149.
+- [x] Explicit MFX dense-Fock construction from recovered tables and pre-SCF
+  model wiring.
 - [ ] Complete Mulliken Fock exchange: recover constructor defaults and exact
-  pair-exponent semantics, add binary parity fixtures, wire SCF construction,
-  and implement onsite exchange correction.
+  pair-exponent semantics, recover the default `R0_AB` source, add binary
+  parity fixtures, attach to the full SCC iterator, and implement onsite
+  exchange correction.
 - [ ] D4S-rev dispersion path.
 - [x] SCF dense Fock contribution plumbing.
 - [ ] `CalculatorBuilder::gxtb` runnable integration.

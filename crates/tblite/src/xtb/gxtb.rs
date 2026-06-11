@@ -17,6 +17,7 @@ use crate::repulsion::gxtb::{
     GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
 use crate::xtb::acp::{AcpModel, AcpParameters};
+use crate::xtb::gxtb_exchange::{GxtbMfxDenseFock, GxtbMfxKernelParameters};
 use crate::xtb::gxtb_shell_tb::{GxtbShellTbEnergy, GxtbShellTbRuntime};
 use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
 use crate::xtb::qvszp::{
@@ -1266,6 +1267,27 @@ impl GxtbModel {
             basis,
             state.coordination_numbers().internal(),
         )
+    }
+
+    /// Build the dense range-separated Mulliken Fock exchange contribution.
+    ///
+    /// SI Sec. 1.15 defines the MFX kernel from shell Hubbard values, generalized
+    /// averaging exponents, and `R0_AB` reference distances. The recovered x64
+    /// `add_exchange` caller confirms that g-xTB constructs these arrays after
+    /// the q-vSZP basis exists and before SCC iteration. This method keeps the
+    /// currently decompile-sensitive global constants and `R0_AB` source
+    /// explicit, while binding construction to the validated pre-SCF state.
+    pub fn mfx_dense_fock_from_pre_scf_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        state: &GxtbPreScfState,
+        reference_distances: ArrayView2<'_, Real>,
+        parameters: GxtbMfxKernelParameters,
+    ) -> Result<GxtbMfxDenseFock> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+        GxtbMfxDenseFock::from_gxtb_tables(structure, basis, reference_distances, parameters)
     }
 
     /// Add first- and second-order g-xTB shell-TB potentials to SCC scratch.

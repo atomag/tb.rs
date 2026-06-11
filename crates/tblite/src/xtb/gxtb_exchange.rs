@@ -257,9 +257,10 @@ pub fn mfx_energy_from_fock(
 
 /// AO-gamma backed dense MFX contribution for the SCF dense-Fock hook.
 ///
-/// This is the first production boundary for SI Eqs. 151-153. The remaining
-/// g-xTB-specific work is to build the AO-expanded `gamma^MFX` matrix from the
-/// decompiled shell Hubbard tables, range separation, and averaging rules.
+/// This is the production boundary for SI Eqs. 151-153. The table-backed
+/// constructor builds the AO-expanded `gamma^MFX` matrix with SI Eq. 149; the
+/// remaining exchange work is to recover the binary constructor defaults,
+/// default `R0_AB` source, and onsite exchange correction.
 #[derive(Debug, Clone)]
 pub struct GxtbMfxDenseFock {
     gamma: Array2<Real>,
@@ -274,6 +275,24 @@ impl GxtbMfxDenseFock {
             )));
         }
         Ok(Self { gamma })
+    }
+
+    /// Build dense Mulliken Fock exchange from the recovered g-xTB shell tables.
+    ///
+    /// The x86_64 `add_exchange` caller materializes shell hardness and
+    /// averaging-exponent arrays before constructing `new_exchange_fock`; this
+    /// helper follows that path by expanding those shell parameters to AO-space
+    /// through SI Eq. 149, while keeping `R0_AB` and global kernel constants
+    /// explicit until the decompiled constructor defaults are fully mapped.
+    pub fn from_gxtb_tables(
+        structure: &Structure,
+        basis: &BasisSet,
+        reference_distances: ArrayView2<'_, Real>,
+        parameters: GxtbMfxKernelParameters,
+    ) -> Result<Self> {
+        let gamma =
+            gxtb_mfx_ao_gamma_from_tables(structure, basis, reference_distances, parameters)?;
+        Self::from_ao_gamma(gamma)
     }
 
     pub fn gamma(&self) -> ArrayView2<'_, Real> {

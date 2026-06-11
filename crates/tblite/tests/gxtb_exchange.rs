@@ -4,9 +4,10 @@ use nalgebra::Point3;
 use ndarray::array;
 use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
+use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
 use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_shell_hardness, mfx_average,
-    mfx_screened_gamma, GxtbMfxKernelParameters,
+    mfx_screened_gamma, GxtbMfxDenseFock, GxtbMfxKernelParameters,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -232,5 +233,71 @@ fn gxtb_mfx_ao_gamma_from_tables_expands_shell_pairs_to_ao_pairs() {
         oxygen_sp_onsite,
         1.0e-15,
         "onsite O(s)-O(p) AO-expanded gamma",
+    );
+}
+
+#[test]
+fn mfx_dense_fock_can_be_constructed_from_gxtb_tables_and_prescf_state() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let reference_distances = array![[0.0, 1.65, 1.65], [1.65, 0.0, 1.8], [1.65, 1.8, 0.0]];
+    let parameters = GxtbMfxKernelParameters {
+        fock_exchange_fraction: 0.22,
+        range_separation: 0.35,
+        screening_k1: 0.44,
+        screening_k2: 0.07,
+    };
+
+    let expected_gamma =
+        gxtb_mfx_ao_gamma_from_tables(&structure, &basis, reference_distances.view(), parameters)
+            .unwrap();
+
+    let direct = GxtbMfxDenseFock::from_gxtb_tables(
+        &structure,
+        &basis,
+        reference_distances.view(),
+        parameters,
+    )
+    .unwrap();
+    assert_close(
+        direct.gamma()[[1, 4]],
+        expected_gamma[[1, 4]],
+        1.0e-15,
+        "direct dense MFX gamma from table constructor",
+    );
+
+    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let positions = model.positions_from_structure(&structure).unwrap();
+    let translations = array![[0.0, 0.0, 0.0]];
+    let coordination_numbers = GxtbCoordinationNumberInput {
+        eeqbc: &[0.0, 0.0, 0.0],
+        qvszp: &[0.0, 0.0, 0.0],
+        internal: &[0.0, 0.0, 0.0],
+        d4s_rev: &[0.0, 0.0, 0.0],
+    };
+    let state = model
+        .pre_scf_state(
+            positions.view(),
+            translations.view(),
+            coordination_numbers,
+            &[0.0, 0.0, 0.0],
+            &[0.0, 0.0, 0.0],
+        )
+        .unwrap();
+    let from_model = model
+        .mfx_dense_fock_from_pre_scf_state(
+            &structure,
+            &basis,
+            &state,
+            reference_distances.view(),
+            parameters,
+        )
+        .unwrap();
+
+    assert_close(
+        from_model.gamma()[[4, 1]],
+        expected_gamma[[4, 1]],
+        1.0e-15,
+        "model dense MFX gamma from pre-SCF state",
     );
 }
