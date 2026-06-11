@@ -13,6 +13,11 @@ use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array2, ArrayView2};
 
+/// Recovered g-xTB base Fock exchange fraction `alpha`.
+const GXTB_MFX_FOCK_EXCHANGE_FRACTION: Real = 0.15;
+/// Recovered g-xTB range-separation steepness `omega`.
+const GXTB_MFX_RANGE_SEPARATION: Real = 0.2;
+
 /// Global parameters for the g-xTB range-separated Mulliken Fock kernel.
 ///
 /// SI Eq. 149 uses the base Fock fraction `alpha`, range-separation steepness
@@ -26,6 +31,25 @@ pub struct GxtbMfxKernelParameters {
 }
 
 impl GxtbMfxKernelParameters {
+    /// Use the recovered g-xTB range defaults and explicit SI Eq. 149 screening constants.
+    ///
+    /// The x86_64 `add_exchange` constructor passes three final scalar
+    /// arguments at `.rodata+0x1440`, `.rodata+0x1448`, and `.rodata+0x1450`
+    /// with values `0.15`, `0.2`, and `0.85`. `new_exchange_fock` stores them
+    /// in object slots `0x30`, `0x38`, and `0x40`; the scalar
+    /// `get_gmulliken_0d` path then evaluates
+    /// `alpha + (1 - alpha) * erf(omega * R_AB)`, matching SI Eq. 149. The
+    /// screening constants remain explicit until the constructor field trace
+    /// around `R0_AB` is binary-gated.
+    pub fn with_gxtb_2025_range_defaults(screening_k1: Real, screening_k2: Real) -> Self {
+        Self {
+            fock_exchange_fraction: GXTB_MFX_FOCK_EXCHANGE_FRACTION,
+            range_separation: GXTB_MFX_RANGE_SEPARATION,
+            screening_k1,
+            screening_k2,
+        }
+    }
+
     fn validate(self) -> Result<()> {
         if !self.fock_exchange_fraction.is_finite()
             || self.fock_exchange_fraction < 0.0
