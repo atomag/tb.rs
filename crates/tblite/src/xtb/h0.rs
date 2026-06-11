@@ -24,7 +24,7 @@ use crate::xtb::gfn1::Gfn1Parameters;
 use crate::xtb::ipea1::Ipea1Parameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
 use crate::xtb::{gfn2_basis_data, gfn2_h0_data, gxtb_xtb_param_data};
-use mctc::data::{atomic_radius, covalent_radius, pauling_en};
+use mctc::data::{atomic_radius, covalent_radius_full, pauling_en};
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Element, Structure};
 use ndarray::{Array1, Array2, Array4};
@@ -1921,20 +1921,25 @@ const GXTB_H0_SHPOLY4_SCALE: Real = 0.0804696812;
 const GXTB_H0_RADIUS_H: Real = 0.7615595574470001;
 const GXTB_H0_RADIUS_F: Real = 0.9448629745;
 const GXTB_H0_RADIUS_NE: Real = 1.15273282889;
+const GXTB_H0_COVALENT_AATOAU: Real = 1.889_725_949;
+const MCTC_COVALENT_FULL_AATOAU: Real = 1.889_726_124_620_440_4;
 
 /// g-xTB H0 radius from the decompiled `get_rad` accessor.
 ///
-/// The live H0 object stores the mctc covalent radius directly for ordinary
-/// elements and applies explicit H/F/Ne overrides. These radii define the
-/// covalent-distance scale in g-xTB SI Sec. 1.7 Eq. 67 for the H0 shell
-/// polynomial.
+/// The live H0 object stores the Pyykko covalent radius for ordinary elements
+/// with the older `aatoau` conversion used by the closed binary, and applies
+/// explicit H/F/Ne overrides. These radii define the covalent-distance scale in
+/// g-xTB SI Sec. 1.7 Eq. 67 for the H0 shell polynomial.
 pub fn gxtb_h0_radius(atomic_number: usize) -> Option<Real> {
     gxtb_element_index(atomic_number)?;
     match atomic_number {
         1 => Some(GXTB_H0_RADIUS_H),
         9 => Some(GXTB_H0_RADIUS_F),
         10 => Some(GXTB_H0_RADIUS_NE),
-        _ => Some(covalent_radius(atomic_number)),
+        _ => Some(
+            covalent_radius_full(atomic_number)
+                * (GXTB_H0_COVALENT_AATOAU / MCTC_COVALENT_FULL_AATOAU),
+        ),
     }
 }
 
