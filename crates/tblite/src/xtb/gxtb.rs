@@ -18,7 +18,8 @@ use crate::repulsion::gxtb::{
 };
 use crate::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charges, gxtb_qvszp_effective_charge_parameters,
-    qvszp_effective_charges, QvszpBasisTable, QvszpEffectiveChargeParameters,
+    qvszp_coordination_numbers, qvszp_effective_charges, QvszpBasisTable,
+    QvszpEffectiveChargeParameters,
 };
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -749,6 +750,37 @@ impl GxtbModel {
             },
             eeqbc_charges,
             eeqbc_charges,
+        )
+    }
+
+    /// Build the g-xTB pre-SCF state with source-backed q-vSZP CN production.
+    ///
+    /// This is the preferred finite-molecule path when EEQBC has already been
+    /// solved: q-vSZP CNs are computed with the `ref/qvSZP::ncoord_basq`
+    /// formula, while the internal H0/TB/repulsion/MFX and D4S-rev CN channels
+    /// stay explicit until their own SI Sec. 1.4 producers are implemented.
+    pub fn pre_scf_state_from_solved_eeqbc_with_source_qvszp_cn(
+        &self,
+        structure: &Structure,
+        translations: ArrayView2<'_, Real>,
+        internal_coordination_numbers: &[Real],
+        d4s_rev_coordination_numbers: &[Real],
+        cache: &GxtbModelCache,
+    ) -> Result<GxtbPreScfState> {
+        let positions = self.positions_from_structure(structure)?;
+        let qvszp_coordination_numbers = qvszp_coordination_numbers(structure)?;
+        let qvszp_coordination_numbers =
+            qvszp_coordination_numbers.as_slice().ok_or_else(|| {
+                Error::InvalidInput("g-xTB q-vSZP coordination numbers are not contiguous".into())
+            })?;
+
+        self.pre_scf_state_from_solved_eeqbc(
+            positions.view(),
+            translations,
+            qvszp_coordination_numbers,
+            internal_coordination_numbers,
+            d4s_rev_coordination_numbers,
+            cache,
         )
     }
 
@@ -1676,6 +1708,59 @@ mod tests {
         assert!(
             (state.qvszp_effective_charges()[0] - expected_o).abs() < 1.0e-14,
             "production pre-SCF should use solved EEQBC charges as q-vSZP q input"
+        );
+    }
+
+    #[test]
+    fn model_builds_pre_scf_state_from_solved_eeqbc_and_ref_qvszp_cn() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let mut cache = model.new_cache();
+        model
+            .solve_eeqbc2025(
+                GxtbPrescfInput {
+                    positions: positions.view(),
+                    translations: translations.view(),
+                    external_potential: None,
+                    total_charge: 0.0,
+                },
+                &mut cache,
+            )
+            .unwrap();
+        let internal_cn = [0.41, 0.52, 0.63];
+        let d4s_rev_cn = [1.1, 1.2, 1.3];
+
+        let state = model
+            .pre_scf_state_from_solved_eeqbc_with_source_qvszp_cn(
+                &structure,
+                translations.view(),
+                &internal_cn,
+                &d4s_rev_cn,
+                &cache,
+            )
+            .expect("build g-xTB pre-SCF state with ref/qvSZP CN");
+        let qvszp_cn = qvszp_coordination_numbers(&structure).unwrap();
+
+        assert_eq!(
+            state.coordination_numbers().qvszp(),
+            qvszp_cn.as_slice().unwrap(),
+            "production q-vSZP CN should come from ref/qvSZP ncoord_basq"
+        );
+        assert_eq!(state.coordination_numbers().internal(), &internal_cn);
+        assert_eq!(state.coordination_numbers().d4s_rev(), &d4s_rev_cn);
+        assert_eq!(
+            state.qvszp_charges(),
+            cache.eeqbc2025.charges.as_slice().unwrap()
         );
     }
 

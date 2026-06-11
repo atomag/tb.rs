@@ -3,11 +3,13 @@
 
 //! q-vSZP pre-SCF helpers for g-xTB.
 //!
-//! The effective-charge descriptor is currently the recovered g-xTB binary
-//! `get_qeff` form adjacent to SI Eq. 28. The printed SI and the standalone
-//! q-vSZP reference contain a CN-charge cross term; the x64 slice currently
-//! exposes the last term as `k3 * q_EEQBC`, so the call-site state remains a
-//! documented parity audit item.
+//! q-vSZP basis parsing, coefficient scaling, and finite coordination numbers
+//! are source-backed by `ref/qvSZP`.  g-xTB uses the same effective-charge
+//! descriptor shape in the main paper Eq. 11 / SI Eq. 28: a charge/quadratic
+//! term, a square-root CN term, and a CN-charge cross term.  Binary decompile
+//! output remains useful for the surrounding g-xTB caller state, especially the
+//! H0-adapted q-vSZP path, but it is not the primary source for the q-vSZP
+//! formula itself.
 
 use crate::basis::r#type::{BasisSet, Cgto};
 use crate::error::{Error, Result};
@@ -561,13 +563,12 @@ pub fn gxtb_qvszp_effective_charge_parameters() -> Vec<QvszpEffectiveChargeParam
         .collect()
 }
 
-/// q-vSZP effective-charge descriptor from the recovered g-xTB `get_qeff` slice.
+/// q-vSZP effective-charge descriptor from g-xTB main text Eq. 11 / SI Eq. 28.
 ///
-/// g-xTB SI Eq. 28 and `ref/qvSZP` motivate the charge/CN structure, but the
-/// current x64 binary slice recognizes the final contribution as
-/// `k3 * q_EEQBC` rather than the standalone q-vSZP `k3 * CN * q` cross term.
-/// Do not change this to the paper-looking form without proving whether the
-/// binary call site pre-multiplies the supplied charge-like argument.
+/// The published q-vSZP paper Eq. 3 and `ref/qvSZP/src/write_output.f90` use
+/// the same `CN_A * q_A` cross term.  g-xTB supplies `q_A` from EEQBC, so the
+/// caller keeps the charge source explicit while this helper applies the
+/// paper/source-backed CN coupling.
 pub fn qvszp_effective_charge(
     charge: Real,
     coordination_number: Real,
@@ -576,7 +577,7 @@ pub fn qvszp_effective_charge(
 ) -> Real {
     parameters.k0 * (charge + parameters.k1 * charge * charge)
         + parameters.k2 * coordination_number.sqrt()
-        + parameters.k3 * eeqbc_charge
+        + parameters.k3 * coordination_number * eeqbc_charge
 }
 
 /// H0-adapted q-vSZP effective-charge parameters from g-xTB SI Sec. 1.2.
