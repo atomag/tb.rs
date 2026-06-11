@@ -68,6 +68,7 @@ MULTICHARGE_PARAM_EEQBC2025_SYMBOLS = {
 DIAT_SCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_diat_scale"
 HSCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_hscale"
 REPULSION_GET_ENERGY_SYMBOL = "___tblite_repulsion_gxtb_MOD_get_energy"
+REPULSION_GET_POTENTIAL_SYMBOL = "___tblite_repulsion_gxtb_MOD_get_potential"
 ACP_GET_ACP_SYMBOL = "___tblite_acp_type_MOD_get_acp"
 H0_ARM64_WRITEBACK_ADDRESS = 0x1001A4050
 H0_ARM64_REVERSE_WRITEBACK_ADDRESS = 0x1001A4088
@@ -106,6 +107,8 @@ def probe_symbol_name(probe: str) -> str:
         return HSCALE_SYMBOL
     if probe == "repulsion-get-energy":
         return REPULSION_GET_ENERGY_SYMBOL
+    if probe == "repulsion-get-potential":
+        return REPULSION_GET_POTENTIAL_SYMBOL
     if probe == "acp-get-acp":
         return ACP_GET_ACP_SYMBOL
     if probe == "qvszp-get-qeff":
@@ -369,6 +372,19 @@ def parse_lldb_repulsion_energy_dump(transcript: str) -> list[dict[str, Any]]:
     """Parse JSON records emitted by the g-xTB repulsion energy delta probe."""
     records: list[dict[str, Any]] = []
     prefix = "GXTB_REPULSION_ENERGY "
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        if not line.startswith(prefix):
+            continue
+        payload = line[len(prefix) :]
+        records.append(json.loads(payload))
+    return records
+
+
+def parse_lldb_repulsion_potential_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse JSON records emitted by the g-xTB repulsion potential delta probe."""
+    records: list[dict[str, Any]] = []
+    prefix = "GXTB_REPULSION_POTENTIAL "
     for raw_line in transcript.splitlines():
         line = raw_line.strip()
         if not line.startswith(prefix):
@@ -2825,6 +2841,381 @@ def gxtb_repulsion_energy_return():
     return commands
 
 
+def build_lldb_repulsion_potential_commands(
+    *,
+    symbol_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    potential_register: str,
+    double_count: int,
+    descriptor_words: int,
+    capture_limit: int,
+) -> list[str]:
+    """Build LLDB commands that capture isolated g-xTB repulsion potential deltas.
+
+    ``tblite_repulsion_gxtb::get_potential`` adds an atom-resolved charge
+    potential into ``potential_type%vat``.  The ARM64 parity binary passes the
+    potential object in ``x4``; this probe records named descriptor candidates
+    and a small descriptor scan because the gfortran derived-type padding is
+    not part of the public ABI.
+    """
+    script = f"""
+import json
+import lldb
+import math
+import struct
+
+repulsion_potential_symbol_address = {hex(symbol_address)}
+descriptor_words = {descriptor_words}
+double_count = {double_count}
+capture_limit = {capture_limit}
+potential_register = "{potential_register}"
+register_names = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
+cache_descriptor_offsets = {{
+    "matrix": 0x00,
+    "scaled_zeff": 0x58,
+    "matvec": 0x98,
+    "atomic_alpha": 0xd8,
+    "atomic_alpha_derivative": 0x118,
+}}
+repulsion_descriptor_offsets = {{
+    "rep_alpha": 0x18,
+    "rep_zeff": 0x58,
+    "rep_cn": 0x98,
+    "rep_q": 0xd8,
+    "pair_r_offset": 0x118,
+    "pair_first_order": 0x178,
+    "pair_second_order": 0x1d0,
+    "pair_inverse_scale": 0x250,
+}}
+potential_descriptor_offsets = {{
+    "vat": 0x08,
+    "vsh": 0x48,
+    "vao": 0x88,
+    "vdp": 0xc8,
+    "vqp": 0x108,
+    "dvatdr": 0x148,
+    "dvatdL": 0x188,
+    "dvshdr": 0x1c8,
+    "dvshdL": 0x208,
+}}
+potential_scan_offsets = list(range(0x00, 0x280, 0x8))
+gxtb_repulsion_potential_counter = 0
+gxtb_repulsion_potential_context = None
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+
+def gxtb_read_memory(address, size):
+    if address == 0:
+        return None
+    err = lldb.SBError()
+    data = process.ReadMemory(address, size, err)
+    if not err.Success() or len(data) < size:
+        return None
+    return data
+
+def gxtb_read_words(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<Q", data, idx * 8)[0] for idx in range(count)]
+
+def gxtb_read_u64(address):
+    data = gxtb_read_memory(address, 8)
+    if data is None:
+        return 0
+    return struct.unpack_from("<Q", data, 0)[0]
+
+def gxtb_read_doubles(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    values = []
+    for idx in range(count):
+        value = struct.unpack_from("<d", data, idx * 8)[0]
+        values.append(value if math.isfinite(value) else None)
+    return values
+
+def gxtb_register_u64(frame, name):
+    register = frame.FindRegister(name)
+    if not register.IsValid():
+        return 0
+    return register.GetValueAsUnsigned()
+
+def gxtb_register_words(frame):
+    return {{
+        name: {{
+            "value": gxtb_register_u64(frame, name),
+            "value_hex": hex(gxtb_register_u64(frame, name)),
+        }}
+        for name in register_names + ["sp", "fp", "lr", "pc"]
+    }}
+
+def gxtb_resolve_symbol(address):
+    if address == 0:
+        return None
+    resolved = {{
+        "address": address,
+        "address_hex": hex(address),
+    }}
+    sbaddr = target.ResolveLoadAddress(address)
+    symbol = sbaddr.GetSymbol()
+    if symbol and symbol.IsValid():
+        start = symbol.GetStartAddress().GetLoadAddress(target)
+        resolved["symbol"] = symbol.GetName()
+        resolved["symbol_start"] = start
+        resolved["symbol_start_hex"] = hex(start)
+        resolved["symbol_offset"] = address - start
+    return resolved
+
+def gxtb_descriptor_record(name, descriptor_address):
+    words = gxtb_read_words(descriptor_address, descriptor_words)
+    base = words[0] if words else 0
+    extent_candidates = [
+        word for word in words[1:] if isinstance(word, int) and 0 < word <= double_count
+    ]
+    values = gxtb_read_doubles(base, double_count) if base else []
+    return {{
+        "name": name,
+        "descriptor_address": descriptor_address,
+        "descriptor_address_hex": hex(descriptor_address),
+        "header_words": words,
+        "header_words_hex": [hex(word) for word in words],
+        "base_address": base,
+        "base_address_hex": hex(base) if base else None,
+        "extent_candidates": extent_candidates,
+        "first_doubles": values,
+    }}
+
+def gxtb_cache_object_from_container(cache_container):
+    if cache_container == 0:
+        return 0
+    return gxtb_read_u64(cache_container + 0x8)
+
+def gxtb_cache_descriptors(cache_object):
+    if cache_object == 0:
+        return {{}}
+    return {{
+        name: gxtb_descriptor_record(f"cache_{{name}}", cache_object + offset)
+        for name, offset in cache_descriptor_offsets.items()
+    }}
+
+def gxtb_cache_values(cache_descriptors, name):
+    record = cache_descriptors.get(name) or {{}}
+    return record.get("first_doubles") or []
+
+def gxtb_repulsion_object_from_argument(argument_address):
+    if argument_address == 0:
+        return 0
+    return gxtb_read_u64(argument_address)
+
+def gxtb_repulsion_descriptors(repulsion_object):
+    if repulsion_object == 0:
+        return {{}}
+    return {{
+        name: gxtb_descriptor_record(f"repulsion_{{name}}", repulsion_object + offset)
+        for name, offset in repulsion_descriptor_offsets.items()
+    }}
+
+def gxtb_potential_descriptors(potential_object):
+    if potential_object == 0:
+        return {{}}
+    return {{
+        name: gxtb_descriptor_record(f"potential_{{name}}", potential_object + offset)
+        for name, offset in potential_descriptor_offsets.items()
+    }}
+
+def gxtb_potential_scan(potential_object):
+    if potential_object == 0:
+        return {{}}
+    records = {{}}
+    for offset in potential_scan_offsets:
+        record = gxtb_descriptor_record(f"potential_plus_{{hex(offset)}}", potential_object + offset)
+        values = record.get("first_doubles") or []
+        extents = record.get("extent_candidates") or []
+        if values or extents:
+            records[hex(offset)] = record
+    return records
+
+def gxtb_delta(pre_values, post_values):
+    count = max(len(pre_values), len(post_values))
+    delta = []
+    for idx in range(count):
+        pre = pre_values[idx] if idx < len(pre_values) else 0.0
+        post = post_values[idx] if idx < len(post_values) else None
+        if isinstance(pre, (int, float)) and isinstance(post, (int, float)):
+            if math.isfinite(pre) and math.isfinite(post):
+                delta.append(post - pre)
+                continue
+        delta.append(None)
+    return delta
+
+def gxtb_descriptors_delta(pre, post):
+    delta = {{}}
+    for name, post_descriptor in post.items():
+        pre_descriptor = pre.get(name) or {{}}
+        delta[name] = gxtb_delta(
+            pre_descriptor.get("first_doubles") or [],
+            post_descriptor.get("first_doubles") or [],
+        )
+    return delta
+
+def gxtb_repulsion_potential_entry():
+    global gxtb_repulsion_potential_counter
+    global gxtb_repulsion_potential_context
+    if gxtb_repulsion_potential_counter >= capture_limit:
+        gxtb_repulsion_potential_context = None
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    gxtb_repulsion_potential_counter += 1
+
+    lr = gxtb_register_u64(frame, "lr")
+    repulsion_argument_address = gxtb_register_u64(frame, "x0")
+    repulsion_object_address = gxtb_repulsion_object_from_argument(
+        repulsion_argument_address
+    )
+    cache_container_address = gxtb_register_u64(frame, "x2")
+    cache_object_address = gxtb_cache_object_from_container(cache_container_address)
+    potential_argument_address = gxtb_register_u64(frame, potential_register)
+    potential_indirect_object_address = gxtb_read_u64(potential_argument_address)
+    potential_descriptors_entry = gxtb_potential_descriptors(
+        potential_argument_address
+    )
+    potential_indirect_descriptors_entry = gxtb_potential_descriptors(
+        potential_indirect_object_address
+    )
+    potential_scan_entry = gxtb_potential_scan(potential_argument_address)
+    potential_indirect_scan_entry = gxtb_potential_scan(
+        potential_indirect_object_address
+    )
+    gxtb_repulsion_potential_context = {{
+        "call_index": gxtb_repulsion_potential_counter,
+        "break_address": repulsion_potential_symbol_address,
+        "break_address_hex": hex(repulsion_potential_symbol_address),
+        "return_address": lr,
+        "return_address_hex": hex(lr),
+        "return_address_symbol": gxtb_resolve_symbol(lr),
+        "potential_register": potential_register,
+        "cache_descriptor_offsets": cache_descriptor_offsets,
+        "repulsion_descriptor_offsets": repulsion_descriptor_offsets,
+        "potential_descriptor_offsets": potential_descriptor_offsets,
+        "repulsion_argument_address": repulsion_argument_address,
+        "repulsion_argument_address_hex": hex(repulsion_argument_address),
+        "repulsion_object_address": repulsion_object_address,
+        "repulsion_object_address_hex": hex(repulsion_object_address)
+        if repulsion_object_address
+        else None,
+        "repulsion_descriptors_entry": gxtb_repulsion_descriptors(
+            repulsion_object_address
+        ),
+        "cache_container_address": cache_container_address,
+        "cache_container_address_hex": hex(cache_container_address),
+        "cache_object_address": cache_object_address,
+        "cache_object_address_hex": hex(cache_object_address) if cache_object_address else None,
+        "cache_descriptors_entry": gxtb_cache_descriptors(cache_object_address),
+        "potential_argument_address": potential_argument_address,
+        "potential_argument_address_hex": hex(potential_argument_address),
+        "potential_indirect_object_address": potential_indirect_object_address,
+        "potential_indirect_object_address_hex": hex(potential_indirect_object_address)
+        if potential_indirect_object_address
+        else None,
+        "potential_descriptors_entry": potential_descriptors_entry,
+        "potential_indirect_descriptors_entry": potential_indirect_descriptors_entry,
+        "potential_scan_entry": potential_scan_entry,
+        "potential_indirect_scan_entry": potential_indirect_scan_entry,
+        "register_values_entry": gxtb_register_words(frame),
+    }}
+
+    ret_bp = target.BreakpointCreateByAddress(lr)
+    ret_bp.SetOneShot(True)
+    commands = lldb.SBStringList()
+    commands.AppendString("script gxtb_repulsion_potential_return()")
+    commands.AppendString("continue")
+    ret_bp.SetCommandLineCommands(commands)
+
+def gxtb_repulsion_potential_return():
+    global gxtb_repulsion_potential_context
+    context = gxtb_repulsion_potential_context
+    gxtb_repulsion_potential_context = None
+    if context is None:
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    cache_descriptors_return = gxtb_cache_descriptors(
+        context.get("cache_object_address") or 0
+    )
+    repulsion_descriptors_return = gxtb_repulsion_descriptors(
+        context.get("repulsion_object_address") or 0
+    )
+    potential_descriptors_return = gxtb_potential_descriptors(
+        context.get("potential_argument_address") or 0
+    )
+    potential_indirect_descriptors_return = gxtb_potential_descriptors(
+        context.get("potential_indirect_object_address") or 0
+    )
+    potential_scan_return = gxtb_potential_scan(
+        context.get("potential_argument_address") or 0
+    )
+    potential_indirect_scan_return = gxtb_potential_scan(
+        context.get("potential_indirect_object_address") or 0
+    )
+    record = dict(context)
+    record["register_values_return"] = gxtb_register_words(frame)
+    record["cache_descriptors_return"] = cache_descriptors_return
+    record["repulsion_descriptors_return"] = repulsion_descriptors_return
+    record["potential_descriptors_return"] = potential_descriptors_return
+    record["potential_indirect_descriptors_return"] = potential_indirect_descriptors_return
+    record["potential_descriptor_deltas"] = gxtb_descriptors_delta(
+        context.get("potential_descriptors_entry") or {{}},
+        potential_descriptors_return,
+    )
+    record["potential_indirect_descriptor_deltas"] = gxtb_descriptors_delta(
+        context.get("potential_indirect_descriptors_entry") or {{}},
+        potential_indirect_descriptors_return,
+    )
+    record["potential_scan_return"] = potential_scan_return
+    record["potential_indirect_scan_return"] = potential_indirect_scan_return
+    record["potential_scan_deltas"] = gxtb_descriptors_delta(
+        context.get("potential_scan_entry") or {{}},
+        potential_scan_return,
+    )
+    record["potential_indirect_scan_deltas"] = gxtb_descriptors_delta(
+        context.get("potential_indirect_scan_entry") or {{}},
+        potential_indirect_scan_return,
+    )
+    record["matrix_post_values"] = gxtb_cache_values(cache_descriptors_return, "matrix")
+    record["scaled_zeff_post_values"] = gxtb_cache_values(
+        cache_descriptors_return, "scaled_zeff"
+    )
+    record["matvec_post_values"] = gxtb_cache_values(
+        cache_descriptors_return, "matvec"
+    )
+    record["atomic_alpha_post_values"] = gxtb_cache_values(
+        cache_descriptors_return, "atomic_alpha"
+    )
+    record["atomic_alpha_derivative_post_values"] = gxtb_cache_values(
+        cache_descriptors_return, "atomic_alpha_derivative"
+    )
+    print("GXTB_REPULSION_POTENTIAL " + json.dumps(record, sort_keys=True))
+"""
+    commands = [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
+        f"run --gxtb --sp --molden 0.0 {_quote(xyz)}",
+        "script exec(" + repr(script) + ")",
+        f"breakpoint set --address {hex(symbol_address)}",
+        "breakpoint command add 2",
+        "script gxtb_repulsion_potential_entry()",
+        "continue",
+        "DONE",
+        "continue",
+        "quit",
+    ]
+    return commands
+
+
 def build_lldb_acp_get_acp_commands(
     *,
     symbol_address: int,
@@ -3575,10 +3966,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "h0-multipole-cgto",
             "h0-writeback",
             "repulsion-get-energy",
+            "repulsion-get-potential",
             "acp-get-acp",
         ),
         default="h0-wrapper",
-        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-overlap-cgto captures H0 overlap blocks before diatomic transformation; h0-overlap-materialized captures the coefficient arrays materialized by overlap_cgto descriptor callbacks; qvszp-get-coeffs captures qeff/normalization state at the q-vSZP get_coeffs callback; qvszp-get-qeff captures q-vSZP scalar effective-charge callback returns; qvszp-cgto-update captures upstream per-shell charge/CN router arguments; mctc-ncoord-get-coordination-number captures CN/EN-CN output descriptors; multicharge-get-charges and multicharge-get-eeqbc-charges capture qvec output descriptors; eeqbc-param-functions captures closed EEQBC2025 scalar parameter helper returns; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions; repulsion-get-energy captures atomwise repulsion energy deltas; acp-get-acp captures isolated H_ACP output deltas.",
+        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-overlap-cgto captures H0 overlap blocks before diatomic transformation; h0-overlap-materialized captures the coefficient arrays materialized by overlap_cgto descriptor callbacks; qvszp-get-coeffs captures qeff/normalization state at the q-vSZP get_coeffs callback; qvszp-get-qeff captures q-vSZP scalar effective-charge callback returns; qvszp-cgto-update captures upstream per-shell charge/CN router arguments; mctc-ncoord-get-coordination-number captures CN/EN-CN output descriptors; multicharge-get-charges and multicharge-get-eeqbc-charges capture qvec output descriptors; eeqbc-param-functions captures closed EEQBC2025 scalar parameter helper returns; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions; repulsion-get-energy captures atomwise repulsion energy deltas; repulsion-get-potential captures atomwise repulsion potential deltas; acp-get-acp captures isolated H_ACP output deltas.",
     )
     parser.add_argument("--xtb", type=Path, default=DEFAULT_XTB)
     parser.add_argument("--xtb-share", type=Path, default=DEFAULT_XTB_SHARE)
@@ -3617,6 +4009,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--eeqbc-param-limit", type=int, default=128)
     parser.add_argument("--multipole-cgto-limit", type=int, default=32)
     parser.add_argument("--repulsion-energy-limit", type=int, default=8)
+    parser.add_argument("--repulsion-potential-limit", type=int, default=8)
     parser.add_argument("--acp-get-acp-limit", type=int, default=4)
     parser.add_argument(
         "--acp-output-offset",
@@ -3628,6 +4021,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--repulsion-energy-register",
         default="x4",
         help="Register holding the atomwise energy descriptor at g-xTB repulsion get_energy entry.",
+    )
+    parser.add_argument(
+        "--repulsion-potential-register",
+        default="x4",
+        help="Register holding the potential_type object at g-xTB repulsion get_potential entry.",
     )
     parser.add_argument("--cgto-words", type=int, default=16)
     parser.add_argument("--writeback-limit", type=int, default=64)
@@ -3882,6 +4280,16 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 descriptor_words=args.descriptor_words,
                 capture_limit=args.repulsion_energy_limit,
             )
+        elif args.probe == "repulsion-get-potential":
+            commands = build_lldb_repulsion_potential_commands(
+                symbol_address=symbol_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                potential_register=args.repulsion_potential_register,
+                double_count=args.double_count,
+                descriptor_words=args.descriptor_words,
+                capture_limit=args.repulsion_potential_limit,
+            )
         elif args.probe == "acp-get-acp":
             commands = build_lldb_acp_get_acp_commands(
                 symbol_address=symbol_address,
@@ -3952,6 +4360,8 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
         descriptors = parse_lldb_h0_writeback_dump(proc.stdout)
     elif args.probe == "repulsion-get-energy":
         descriptors = parse_lldb_repulsion_energy_dump(proc.stdout)
+    elif args.probe == "repulsion-get-potential":
+        descriptors = parse_lldb_repulsion_potential_dump(proc.stdout)
     elif args.probe == "acp-get-acp":
         descriptors = parse_lldb_acp_get_acp_dump(proc.stdout)
     else:
@@ -4012,6 +4422,12 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             else None,
             "repulsion_energy_register": args.repulsion_energy_register
             if args.probe == "repulsion-get-energy"
+            else None,
+            "repulsion_potential_limit": args.repulsion_potential_limit
+            if args.probe == "repulsion-get-potential"
+            else None,
+            "repulsion_potential_register": args.repulsion_potential_register
+            if args.probe == "repulsion-get-potential"
             else None,
             "acp_get_acp_limit": args.acp_get_acp_limit
             if args.probe == "acp-get-acp"

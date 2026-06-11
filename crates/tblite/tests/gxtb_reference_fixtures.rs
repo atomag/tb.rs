@@ -90,6 +90,20 @@ struct GxtbRepulsionEnergyFixture {
     total_energy: Real,
 }
 
+#[derive(Debug, serde::Deserialize)]
+struct GxtbRepulsionPotentialFixture {
+    schema_version: u32,
+    name: String,
+    method: String,
+    repulsion_charges: Vec<Real>,
+    matrix: Vec<Vec<Real>>,
+    scaled_zeff: Vec<Real>,
+    matvec: Vec<Real>,
+    potential_vat_pre: Vec<Real>,
+    potential_vat_post: Vec<Real>,
+    charge_potential: Vec<Real>,
+}
+
 fn fixture_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb/water")
 }
@@ -583,6 +597,106 @@ fn gxtb_water_repulsion_energy_matches_binary_delta_fixture() {
         fixture.total_energy,
         3.0e-12,
         "g-xTB water total repulsion energy",
+    );
+}
+
+#[test]
+fn gxtb_water_repulsion_charge_potential_matches_binary_delta_fixture() {
+    let root = fixture_root();
+    let fixture: GxtbRepulsionPotentialFixture = load_json(&root.join("repulsion_potential.json"));
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.name, "water");
+    assert_eq!(fixture.method, "gxtb");
+
+    let structure = gxtb_water_structure_bohr();
+    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let positions = model
+        .positions_from_structure(&structure)
+        .expect("lower water positions");
+    let translations = array![[0.0, 0.0, 0.0]];
+    let mut cache = model.new_cache();
+    model
+        .solve_eeqbc2025(
+            GxtbPrescfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                external_potential: None,
+                total_charge: 0.0,
+            },
+            &mut cache,
+        )
+        .expect("solve closed g-xTB EEQBC");
+    let state = model
+        .pre_scf_state_from_solved_eeqbc_with_source_qvszp_and_internal_cn(
+            &structure,
+            translations.view(),
+            &[0.0, 0.0, 0.0],
+            &cache,
+        )
+        .expect("build production pre-SCF state");
+    // The closed `get_potential` call reads current SCF `wfn%qat`; these are
+    // not the pre-SCF EEQBC seed charges stored in `GxtbPreScfState`.
+
+    let mut state_cache = model.new_cache();
+    let mut potential = vec![0.0; structure.natoms];
+    model
+        .repulsion_charge_potential_from_pre_scf_state_with_charges(
+            &state,
+            &fixture.repulsion_charges,
+            &mut state_cache,
+            &mut potential,
+        )
+        .expect("evaluate g-xTB repulsion charge potential");
+
+    let expected_matrix = matrix_from_rows(
+        &fixture.matrix,
+        structure.natoms,
+        "g-xTB repulsion potential cache matrix",
+    );
+    assert_matrix_close(
+        &state_cache.repulsion.matrix,
+        &expected_matrix,
+        3.0e-14,
+        "g-xTB water repulsion potential matrix",
+    );
+    assert_slice_close(
+        state_cache.repulsion.scaled_zeff.as_slice().unwrap(),
+        &fixture.scaled_zeff,
+        3.0e-14,
+        "g-xTB water scaled Zeff for repulsion potential",
+    );
+    assert_slice_close(
+        state_cache.repulsion.matvec.as_slice().unwrap(),
+        &fixture.matvec,
+        3.0e-14,
+        "g-xTB water full repulsion potential matvec",
+    );
+    assert_slice_close(
+        &potential,
+        &fixture.charge_potential,
+        3.0e-12,
+        "g-xTB water repulsion charge potential",
+    );
+
+    let mut seeded_cache = model.new_cache();
+    let mut seeded_potential = fixture.potential_vat_pre.clone();
+    model
+        .repulsion_charge_potential(
+            GxtbRepulsionInput {
+                positions: state.positions(),
+                translations: state.translations(),
+                coordination_numbers: state.coordination_numbers().internal(),
+                charges: &fixture.repulsion_charges,
+            },
+            &mut seeded_cache,
+            &mut seeded_potential,
+        )
+        .expect("add g-xTB repulsion charge potential to existing vat");
+    assert_slice_close(
+        &seeded_potential,
+        &fixture.potential_vat_post,
+        3.0e-12,
+        "g-xTB water repulsion vat post-addition",
     );
 }
 

@@ -105,6 +105,10 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
             "___tblite_repulsion_gxtb_MOD_get_energy",
         )
         self.assertEqual(
+            module.probe_symbol_name("repulsion-get-potential"),
+            "___tblite_repulsion_gxtb_MOD_get_potential",
+        )
+        self.assertEqual(
             module.probe_symbol_name("acp-get-acp"),
             "___tblite_acp_type_MOD_get_acp",
         )
@@ -262,6 +266,29 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn('"atomwise_delta"', text)
         self.assertIn("cache_descriptor_offsets", text)
         self.assertIn("scaled_zeff_post_values", text)
+
+    def test_build_lldb_repulsion_potential_commands_capture_vat_delta(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_repulsion_potential_commands(
+            symbol_address=0x100145470,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            potential_register="x4",
+            double_count=64,
+            descriptor_words=12,
+            capture_limit=2,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("run --gxtb --sp --molden 0.0 /fixtures/water.xyz", text)
+        self.assertIn("breakpoint set --address 0x100145470", text)
+        self.assertIn("gxtb_repulsion_potential_entry()", text)
+        self.assertIn("gxtb_repulsion_potential_return()", text)
+        self.assertIn("GXTB_REPULSION_POTENTIAL", text)
+        self.assertIn('"potential_descriptor_deltas"', text)
+        self.assertIn('"vat"', text)
+        self.assertIn("potential_register = \"x4\"", text)
 
     def test_build_lldb_acp_get_acp_commands_capture_output_delta(self) -> None:
         module = load_module()

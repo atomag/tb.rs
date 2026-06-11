@@ -321,9 +321,10 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   matches the binary water callback state. The remaining H0 work is full-matrix
   source/scalar assembly, not another q-vSZP basis rewrite.
 - Non-gradient g-xTB repulsion cache, energy, and charge-potential derivative
-  from decompiled binary semantics. The water ARM64 fixture now pins the
-  binary pair damping slots, repulsion matrix, scaled Zeff vector, matvec,
-  atomic alpha, and atomwise energy for an isolated `get_energy` call.
+  from decompiled binary semantics. The water ARM64 fixtures now pin the
+  binary pair damping slots, repulsion matrix, scaled Zeff vector, energy and
+  potential matvecs, atomic alpha, atomwise energy from isolated `get_energy`,
+  and atomwise `potential_type%vat` delta from isolated `get_potential`.
 - g-xTB H0 defaults for shell self-energies, CN shifts, reference occupations,
   q-vSZP exponent scales, `get_rad`, `get_shpoly2`, `get_shpoly4`,
   `get_diat_scale`, `new_gxtb_h0spec`/`get_hscale`, and CEH-style
@@ -362,9 +363,9 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
 - Direct calculator-level fixture for the final `HEHT + HACP` one-electron
   assembly remains useful, but isolated H0 addition, isolated ACP, and their
   component sum are now water-gated.
-- Component binary fixtures for isolated repulsion potential, shell
-  populations, and later SCC/Fock terms. Isolated repulsion energy is now
-  fixture-gated for water.
+- Component binary fixtures for shell populations and later SCC/Fock terms.
+  Isolated repulsion energy and charge potential are now fixture-gated for
+  water.
 - Atomic increment wiring; first-, second-, third-, and fourth-order shell TB;
   anisotropic electrostatics; spin polarization; range-separated Mulliken Fock
   exchange; onsite exchange correction; self-consistent D4S-rev; gradients; and
@@ -384,10 +385,10 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 ### Recommended Sequence
 
 1. Use the closed EEQBC/g-xTB pre-SCF state as the stable charge boundary and
-   keep the strict H0-addition plus ACP gates pinned. q-vSZP equations and
-   basis tables come from `ref/qvSZP`; closed probes should now target
-   repulsion potential, shell populations, and TB/Fock fixtures rather than
-   another q-vSZP or EEQBC rewrite.
+   keep the strict H0-addition plus ACP and repulsion gates pinned. q-vSZP
+   equations and basis tables come from `ref/qvSZP`; closed probes should now
+   target shell populations and TB/Fock fixtures rather than another q-vSZP,
+   EEQBC, or repulsion rewrite.
 2. Extend the pre-SCF decompile target set in the exact recovered calculator
    order: `add_charge_model`, `add_coulomb`, `add_exchange`, `add_dispersion`,
    `add_iterator`, and the helper accessors they call. The new slices should
@@ -865,9 +866,8 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   split, binary radius scale, and final writeback rules.
 - [x] Extend the LLDB/rizin fixture extraction beyond baseline H0 matrix dumps
   for the first one-electron components. H0 addition, isolated ACP, and
-  repulsion energy now have reusable component fixtures; repulsion potential
-  and later shell populations still need the same treatment. The older H0
-  scalar-internals path
+  repulsion energy/potential now have reusable component fixtures; later shell
+  populations still need the same treatment. The older H0 scalar-internals path
   (`multipole_cgto`/block construction, `diat_trafo`, H0 q-vSZP source blocks,
   shell-pair factors, and same-center branch data) is already captured enough
   for the water addition fixture.
@@ -1066,9 +1066,10 @@ fixture gates against the checked binary export.
    source-backed. D4S-rev is the remaining caller-fed SI Sec. 1.4 CN channel,
    and q-vSZP derivative/PBC policy still needs a deliberate decision before
    gradient work.
-4. **Close repulsion parity gaps.** Add isolated binary fixtures for repulsion
-   energy and charge potential, and specifically audit the printed SI Eq. 53
-   quadratic charge term against x64 symbols/decompile output.
+4. **Keep repulsion gates pinned while resolving the paper/binary charge law.**
+   Isolated energy and `potential_type%vat` deltas are now fixture-gated; the
+   remaining audit is the printed SI Eq. 53 quadratic charge term against x64
+   symbols/decompile output.
 5. **Implement first- and second-order shell TB.** These provide the first real
    self-consistent charge/shell potentials and the population infrastructure
    needed by later terms.
@@ -1085,10 +1086,10 @@ fixture gates against the checked binary export.
 
 This review compares the staged Rust implementation against the g-xTB SI energy
 decomposition in Eq. 15 and the supporting q-vSZP / EEQBC papers. The short
-version is that the pre-SCF foundations and strict water H0/ACP component gates
-are real, but the current code is not yet a runnable g-xTB calculator. The next
-milestone is binary-gated repulsion potential plus first/second-order shell TB,
-not another isolated parameter table.
+version is that the pre-SCF foundations and strict water H0/ACP/repulsion
+component gates are real, but the current code is not yet a runnable g-xTB
+calculator. The next milestone is first/second-order shell TB and the shell
+population state it needs, not another isolated parameter table.
 
 ### Mismatches and Alignment Gaps
 
@@ -1119,8 +1120,9 @@ not another isolated parameter table.
   rather than the H0 source-state basis. The active production-pre-SCF
   H0-addition gate instead subtracts the captured base matrix and now passes at
   `3.0e-12 Eh`; isolated ACP probing closes the water component
-  `H_EHT + H_ACP` fixture, so the next blocker is SCC-ready repulsion potential
-  and shell-population plumbing.
+  `H_EHT + H_ACP` fixture, and isolated repulsion probing now closes the water
+  energy and charge-potential fixtures. The next blocker is shell-population
+  plumbing for the first SCC/TB terms.
 - **The first H0 cause is fixed, but exact spec semantics are not.** g-xTB SI
   Sec. 1.7 Eq. 64 defines the extended-Hueckel matrix with the diatomic-frame
   scaled overlap `S^sc` from SI Sec. 1.3 Eq. 32, and SI Eq. 67 makes the shell
@@ -1181,11 +1183,13 @@ not another isolated parameter table.
   against `ref/multicharge`. Remaining paper alignment is analytical charge /
   energy derivatives and making the external-potential path part of the g-xTB
   state rather than an optional loose argument.
-- **Repulsion is source/decompile backed but not yet component-parity backed.**
+- **Repulsion is source/decompile backed and component-gated for water.**
   The implemented energy and charge-potential formulas cover SI Sec. 1.6
-  Eqs. 52-56 with real binary tables. What is still missing is a binary fixture
-  that isolates `Erep` and its atomwise potential from a molecule-level run, plus
-  the gradient path through EEQBC charges and CN.
+  Eqs. 52-56 with real binary tables. Isolated ARM64 `get_energy` and
+  `get_potential` probes gate the matrix, scaled Zeff, energy matvec, potential
+  matvec, atomwise energy, and atomwise `vat` delta. What remains is the
+  gradient path through charge/CN derivatives and the unresolved SI Eq. 53
+  quadratic charge-law paper/binary tension.
 - **ACP matches its local equations and is binary-gated as a one-electron
   component.** `xtb::acp` implements SI Sec. 1.8 Eqs. 75c, 78c, 79, and 80 with
   extracted x64 tables. The isolated `get_acp` fixture validates the normal
@@ -1206,7 +1210,8 @@ not another isolated parameter table.
   extraction pipeline; generic H0 object discovery in that pipeline; real H-Lr
   parameter tables for EEQBC, q-vSZP/H0, ACP, and repulsion; EEQBC2025 finite
   and PBC charge solve; q-vSZP parsing, effective charge, normalization, and
-  `BasisSet` lowering; non-gradient g-xTB repulsion energy/potential; H0 scalar
+  `BasisSet` lowering; non-gradient g-xTB repulsion energy/potential with
+  isolated binary fixtures; H0 scalar
   table accessors and q-vSZP shell metadata; initial g-xTB H0 diatomic-frame
   scaled-overlap assembly; exact `get_rad` and `get_shpoly4` accessors; ACP
   operator plus isolated binary fixture; binary water fixture cache; active
@@ -1218,17 +1223,18 @@ not another isolated parameter table.
   `CalculatorBuilder::gxtb` path and does not yet own final matrix caches or SCF
   Fock builders.
 - **Waiting for parity before broadening:** component-level binary fixtures for
-  repulsion potential and shell populations. Isolated repulsion energy and
-  component `H_EHT + H_ACP` are already water-gated.
+  shell populations and later SCC/Fock terms. Isolated repulsion energy,
+  repulsion charge potential, and component `H_EHT + H_ACP` are already
+  water-gated.
 
 ### Recommended Sequence
 
 1. **Typed pre-SCF state.** Done for the current pre-H0 boundary:
    `GxtbPreScfState` owns positions, translations, EEQBC charges, q-vSZP
    effective charges, atom numbers, and distinct CN arrays for EEQBC, q-vSZP,
-   H0/internal TB/repulsion/MFX, and D4S-rev. H0 and ACP component fixtures now
-   sit on this boundary; the next expansion is to attach repulsion potentials
-   and shell-population state for the first SCC terms.
+   H0/internal TB/repulsion/MFX, and D4S-rev. H0, ACP, and repulsion component
+   fixtures now sit on this boundary; the next expansion is shell-population
+   state for the first SCC terms.
 2. **Keep H0 matrix parity pinned while broadening.** Keep the CEH-style
    diatomic-frame scaled-overlap port and the explicit binary base-matrix split.
    `get_rad`, `get_shpoly4`, the base zero `get_shpoly` slot, the three-slot
@@ -1252,10 +1258,9 @@ not another isolated parameter table.
    H0-adapted path against the decompiled source-block assembly and binary
    `diat_trafo`/writeback source blocks rather than the ordinary Molden/SCF
    overlap export.
-5. **Implement repulsion potentials and first/second-order shell TB next.**
-   Repulsion energy is already fixture-gated, but its charge/potential
-   derivative needs the same treatment before it can enter SCF. First- and
-   second-order shell TB then supply the first
+5. **Implement first/second-order shell TB next.**
+   Repulsion energy and charge potential are fixture-gated. First- and
+   second-order shell TB now supply the first
    self-consistent Fock/potential terms from SI Secs. 1.9-1.10 and define the
    shell charge/population infrastructure needed by later terms.
 6. **Add anisotropic electrostatics using existing multipole infrastructure.**
@@ -1293,10 +1298,11 @@ not another isolated parameter table.
   the base `get_shpoly` accessor is now proven zero and separate
   square-root/linear/quadratic polynomial slots are implemented, the final
   symmetric writeback loop is captured, and the active H0-addition parity gate
-  is strict at `3.0e-12 Eh`. Remaining Hamiltonian work is combined
-  one-electron `H_EHT + H_ACP`, then SCC/TB/Fock terms.
-- [ ] Atomic correction potential (ACP) binary fixture, potential derivative,
-  and gradient contribution.
+  is strict at `3.0e-12 Eh`. Isolated ACP also gates the component
+  `H_EHT + H_ACP` sum. Remaining Hamiltonian work is SCC/TB/Fock terms and the
+  final calculator-level assembly.
+- [ ] Atomic correction potential (ACP) potential derivative and gradient
+  contribution; the isolated binary matrix fixture is implemented.
 - [ ] g-xTB Coulomb, first-, third-, and fourth-order TB terms.
 - [ ] Mulliken Fock exchange and onsite exchange correction.
 - [ ] D4S-rev dispersion path.

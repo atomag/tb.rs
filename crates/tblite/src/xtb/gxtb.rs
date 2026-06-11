@@ -1181,6 +1181,31 @@ impl GxtbModel {
         self.repulsion_energy(state.repulsion_input(), cache)
     }
 
+    /// Add the g-xTB repulsion charge potential using pre-SCF geometry/CN state.
+    ///
+    /// The closed `get_potential` path uses the same internal CN channel as
+    /// non-gradient repulsion energy, but the charges come from the current SCF
+    /// wavefunction (`wfn%qat`), not from the pre-SCF EEQBC seed.
+    pub fn repulsion_charge_potential_from_pre_scf_state_with_charges(
+        &self,
+        state: &GxtbPreScfState,
+        charges: &[Real],
+        cache: &mut GxtbModelCache,
+        potential: &mut [Real],
+    ) -> Result<()> {
+        self.validate_pre_scf_state(state)?;
+        self.repulsion_charge_potential(
+            GxtbRepulsionInput {
+                positions: state.positions(),
+                translations: state.translations(),
+                coordination_numbers: state.coordination_numbers().internal(),
+                charges,
+            },
+            cache,
+            potential,
+        )
+    }
+
     pub fn qvszp_basis_set_from_pre_scf_state(
         &self,
         structure: &Structure,
