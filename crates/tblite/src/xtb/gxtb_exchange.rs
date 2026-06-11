@@ -5,14 +5,199 @@
 //!
 //! References: g-xTB SI Sec. 1.15, especially Eqs. 150-156.
 
+use crate::basis::BasisSet;
 use crate::error::{Error, Result};
 use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
+use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
+use mctc::io::Structure;
 use ndarray::{Array2, ArrayView2};
+
+/// Global parameters for the g-xTB range-separated Mulliken Fock kernel.
+///
+/// SI Eq. 149 uses the base Fock fraction `alpha`, range-separation steepness
+/// `omega`, and exponential screening constants `k_MFX,1` and `k_MFX,2`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbMfxKernelParameters {
+    pub fock_exchange_fraction: Real,
+    pub range_separation: Real,
+    pub screening_k1: Real,
+    pub screening_k2: Real,
+}
+
+impl GxtbMfxKernelParameters {
+    fn validate(self) -> Result<()> {
+        if !self.fock_exchange_fraction.is_finite()
+            || self.fock_exchange_fraction < 0.0
+            || self.fock_exchange_fraction > 1.0
+        {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB MFX alpha must be finite and in [0, 1], got {}",
+                self.fock_exchange_fraction
+            )));
+        }
+        if !self.range_separation.is_finite() || self.range_separation < 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB MFX omega must be finite and non-negative, got {}",
+                self.range_separation
+            )));
+        }
+        if !self.screening_k1.is_finite() || !self.screening_k2.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB MFX screening constants must be finite, got k1={} and k2={}",
+                self.screening_k1, self.screening_k2
+            )));
+        }
+        Ok(())
+    }
+}
 
 /// Universal interpolation formula from g-xTB SI Eq. 150.
 pub fn mfx_average(x: Real, y: Real, xi: Real) -> Real {
     2.0_f64.powf(xi - 1.0) * (x * y).powf(0.5 * xi) / (x + y).powf(xi - 1.0)
+}
+
+/// Fock-exchange shell Hubbard accessor recovered from
+/// `get_shell_hardness_exchange`.
+///
+/// The x86_64 object shows this helper returning
+/// `pa_hubbard_parameter[Z] * ps_fock_shell_hubbard[Z,l]`.
+pub fn gxtb_mfx_shell_hardness(atomic_number: usize, shell: usize) -> Option<Real> {
+    let (z0, shell) = gxtb_mfx_shell_index(atomic_number, shell)?;
+    Some(
+        gxtb_xtb_param_data::HUBBARD_PARAMETER[z0]
+            * gxtb_xtb_param_data::FOCK_SHELL_HUBBARD[z0][shell],
+    )
+}
+
+/// Fock-exchange generalized-average exponent accessor recovered from
+/// `get_exchange_averaging_exponents`.
+pub fn gxtb_mfx_average_exponent(atomic_number: usize, shell: usize) -> Option<Real> {
+    let (z0, shell) = gxtb_mfx_shell_index(atomic_number, shell)?;
+    Some(gxtb_xtb_param_data::FOCK_AVERAGE_EXPONENT[z0][shell])
+}
+
+/// Screened range-separated Mulliken Fock kernel from g-xTB SI Eq. 149.
+pub fn mfx_screened_gamma(
+    distance: Real,
+    reference_distance: Real,
+    shell_hubbard_i: Real,
+    shell_hubbard_j: Real,
+    xi: Real,
+    parameters: GxtbMfxKernelParameters,
+) -> Result<Real> {
+    parameters.validate()?;
+    if !distance.is_finite() || distance < 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX distance must be finite and non-negative, got {distance}"
+        )));
+    }
+    if !reference_distance.is_finite() || reference_distance < 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX reference distance must be finite and non-negative, got {reference_distance}"
+        )));
+    }
+    if !shell_hubbard_i.is_finite() || shell_hubbard_i <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX shell Hubbard U_i must be finite and positive, got {shell_hubbard_i}"
+        )));
+    }
+    if !shell_hubbard_j.is_finite() || shell_hubbard_j <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX shell Hubbard U_j must be finite and positive, got {shell_hubbard_j}"
+        )));
+    }
+    if !xi.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX averaging exponent must be finite, got {xi}"
+        )));
+    }
+
+    let averaged_hubbard = mfx_average(shell_hubbard_i, shell_hubbard_j, xi);
+    if !averaged_hubbard.is_finite() || averaged_hubbard <= 0.0 {
+        return Err(Error::Numerical(format!(
+            "g-xTB MFX SI Eq. 150 average is invalid: {averaged_hubbard}"
+        )));
+    }
+
+    let range_factor = parameters.fock_exchange_fraction
+        + (1.0 - parameters.fock_exchange_fraction)
+            * libm::erf(parameters.range_separation * distance);
+    let screening = (-(parameters.screening_k1 + parameters.screening_k2 * reference_distance)
+        * distance)
+        .exp();
+    let denominator = distance + averaged_hubbard * screening;
+    if !denominator.is_finite() || denominator <= 0.0 {
+        return Err(Error::Numerical(format!(
+            "g-xTB MFX SI Eq. 149 denominator is invalid: {denominator}"
+        )));
+    }
+    Ok(range_factor / denominator)
+}
+
+/// Build an AO-expanded `gamma^MFX` matrix from the real g-xTB shell tables.
+///
+/// The shell Hubbard values and averaging exponents come from the decompiled
+/// x86_64 accessors, while the kernel itself follows SI Eq. 149. `R0_AB` is
+/// supplied explicitly so the caller can use the same pair reference distances
+/// as the repulsion/D3-derived g-xTB pre-SCF state.
+pub fn gxtb_mfx_ao_gamma_from_tables(
+    structure: &Structure,
+    basis: &BasisSet,
+    reference_distances: ArrayView2<'_, Real>,
+    parameters: GxtbMfxKernelParameters,
+) -> Result<Array2<Real>> {
+    parameters.validate()?;
+    validate_gxtb_mfx_gamma_inputs(structure, basis, reference_distances)?;
+
+    let mut shell_hubbard = Vec::with_capacity(basis.nsh);
+    let mut average_exponent = Vec::with_capacity(basis.nsh);
+    for ish in 0..basis.nsh {
+        let iat = basis.sh2at[ish];
+        let local_shell = ish - basis.ish_at[iat];
+        let z = structure.elements[iat].atomic_number() as usize;
+        let shell_u = gxtb_mfx_shell_hardness(z, local_shell).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB MFX has no shell Hubbard parameter for atomic number {z} shell {local_shell}"
+            ))
+        })?;
+        let shell_xi = gxtb_mfx_average_exponent(z, local_shell).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB MFX has no averaging exponent for atomic number {z} shell {local_shell}"
+            ))
+        })?;
+        shell_hubbard.push(shell_u);
+        average_exponent.push(shell_xi);
+    }
+
+    let mut gamma = Array2::zeros((basis.nao, basis.nao));
+    for ish in 0..basis.nsh {
+        let iat = basis.sh2at[ish];
+        let iao_start = basis.iao_sh[ish];
+        let iao_end = iao_start + basis.nao_sh[ish];
+        for jsh in 0..basis.nsh {
+            let jat = basis.sh2at[jsh];
+            let jao_start = basis.iao_sh[jsh];
+            let jao_end = jao_start + basis.nao_sh[jsh];
+            let distance = atom_distance(structure, iat, jat)?;
+            let xi = mfx_pair_average_exponent(average_exponent[ish], average_exponent[jsh])?;
+            let value = mfx_screened_gamma(
+                distance,
+                reference_distances[[iat, jat]],
+                shell_hubbard[ish],
+                shell_hubbard[jsh],
+                xi,
+                parameters,
+            )?;
+            for iao in iao_start..iao_end {
+                for jao in jao_start..jao_end {
+                    gamma[[iao, jao]] = value;
+                }
+            }
+        }
+    }
+
+    Ok(gamma)
 }
 
 /// Build the range-separated Mulliken Fock-exchange matrix from SI Eq. 153.
@@ -197,6 +382,168 @@ fn validate_square_same_shape(
         )));
     }
     Ok(())
+}
+
+fn validate_gxtb_mfx_gamma_inputs(
+    structure: &Structure,
+    basis: &BasisSet,
+    reference_distances: ArrayView2<'_, Real>,
+) -> Result<()> {
+    if structure.natoms == 0 {
+        return Err(Error::InvalidInput(
+            "g-xTB MFX AO gamma needs at least one atom".to_string(),
+        ));
+    }
+    if structure.elements.len() != structure.natoms || structure.positions.len() != structure.natoms
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX structure atom count {} does not match elements {} and positions {}",
+            structure.natoms,
+            structure.elements.len(),
+            structure.positions.len()
+        )));
+    }
+    if reference_distances.dim() != (structure.natoms, structure.natoms) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX reference-distance matrix must be {}x{}, got {:?}",
+            structure.natoms,
+            structure.natoms,
+            reference_distances.dim()
+        )));
+    }
+    for ((iat, jat), &distance) in reference_distances.indexed_iter() {
+        if !distance.is_finite() || distance < 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB MFX reference distance ({iat},{jat}) must be finite and non-negative, got {distance}"
+            )));
+        }
+    }
+    if basis.nsh_at.len() != structure.natoms
+        || basis.ish_at.len() != structure.natoms
+        || basis.atom_types.len() != structure.natoms
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX basis atom mapping length does not match atom count {}",
+            structure.natoms
+        )));
+    }
+    if basis.nsh != basis.nsh_at.iter().sum::<usize>() {
+        return Err(Error::InvalidInput(
+            "g-xTB MFX basis shell count is inconsistent".to_string(),
+        ));
+    }
+    if basis.nao != basis.nao_sh.iter().sum::<usize>() {
+        return Err(Error::InvalidInput(
+            "g-xTB MFX basis AO count is inconsistent".to_string(),
+        ));
+    }
+    if basis.sh2at.len() != basis.nsh
+        || basis.iao_sh.len() != basis.nsh
+        || basis.nao_sh.len() != basis.nsh
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX basis shell mappings need {} entries",
+            basis.nsh
+        )));
+    }
+    if basis.ao2sh.len() != basis.nao || basis.ao2at.len() != basis.nao {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX basis AO mappings need {} entries",
+            basis.nao
+        )));
+    }
+    for iat in 0..structure.natoms {
+        let z = structure.elements[iat].atomic_number() as usize;
+        let z0 = gxtb_mfx_element_index(z).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB MFX parameters do not cover atomic number {z}"
+            ))
+        })?;
+        let expected_shells = gxtb_xtb_param_data::NSHELL[z0];
+        let actual_shells = basis.nsh_at[iat];
+        if actual_shells != expected_shells {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB MFX needs q-vSZP shell layout for atomic number {z}: expected {expected_shells} shells, got {actual_shells}"
+            )));
+        }
+        let start = basis.ish_at[iat];
+        let end = start.checked_add(actual_shells).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB MFX shell range for atom {iat} overflows usize"
+            ))
+        })?;
+        if end > basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB MFX shell range for atom {iat} exceeds shell count {}",
+                basis.nsh
+            )));
+        }
+        for ish in start..end {
+            if basis.sh2at[ish] != iat {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB MFX shell {ish} maps to atom {}, expected {iat}",
+                    basis.sh2at[ish]
+                )));
+            }
+            let ao_start = basis.iao_sh[ish];
+            let ao_end = ao_start.checked_add(basis.nao_sh[ish]).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB MFX AO range for shell {ish} overflows usize"
+                ))
+            })?;
+            if ao_end > basis.nao {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB MFX AO range for shell {ish} exceeds AO count {}",
+                    basis.nao
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn atom_distance(structure: &Structure, iat: usize, jat: usize) -> Result<Real> {
+    if iat == jat {
+        return Ok(0.0);
+    }
+    let ri = structure.positions[iat];
+    let rj = structure.positions[jat];
+    let dx = ri.x - rj.x;
+    let dy = ri.y - rj.y;
+    let dz = ri.z - rj.z;
+    let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+    if !distance.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX atom-pair distance ({iat},{jat}) is not finite"
+        )));
+    }
+    Ok(distance)
+}
+
+fn mfx_pair_average_exponent(lhs: Real, rhs: Real) -> Result<Real> {
+    if !lhs.is_finite() || !rhs.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX averaging exponents must be finite, got {lhs} and {rhs}"
+        )));
+    }
+    Ok(lhs.max(rhs))
+}
+
+fn gxtb_mfx_element_index(atomic_number: usize) -> Option<usize> {
+    if (1..=gxtb_xtb_param_data::MAX_ELEM).contains(&atomic_number) {
+        Some(atomic_number - 1)
+    } else {
+        None
+    }
+}
+
+fn gxtb_mfx_shell_index(atomic_number: usize, shell: usize) -> Option<(usize, usize)> {
+    let z0 = gxtb_mfx_element_index(atomic_number)?;
+    if shell < gxtb_xtb_param_data::NSHELL[z0] && shell < gxtb_xtb_param_data::MAX_SHELL {
+        Some((z0, shell))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
