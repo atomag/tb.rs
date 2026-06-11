@@ -29,6 +29,15 @@ pub const GXTB_TB1_DAMPING_STRENGTH: Real = 0.025;
 /// offset `k^(1),s` in SI Eq. 83b.
 pub const GXTB_TB1_CHARGE_OFFSET: Real = 0.666666666;
 
+/// Closed-binary epsilon used before the square-root CN scaling in the TB1
+/// onsite potential.  The paper prints Eq. 84 as linear in CN, but the closed
+/// implementation evaluates the CN factor as `sqrt(CN + eps) - shift`.
+pub const GXTB_TB1_CN_SQRT_EPS: Real = 1.0e-12;
+
+/// Closed-binary shift paired with [`GXTB_TB1_CN_SQRT_EPS`] so zero CN produces
+/// exactly the unshifted base IPEA after finite-precision square root.
+pub const GXTB_TB1_CN_SQRT_SHIFT: Real = 1.0e-6;
+
 const GXTB_TB1_TWO_OVER_SQRT_PI: Real = 1.1283791670955126;
 
 /// Closed-binary constructor literal `__NLITPACK_25` passed to
@@ -453,9 +462,13 @@ pub fn gxtb_tb1_onsite_chemical_potential(
         return None;
     }
     let (z0, shell) = gxtb_shell_index(atomic_number, shell)?;
+    if coordination_number + GXTB_TB1_CN_SQRT_EPS < 0.0 {
+        return None;
+    }
+    let cn_factor = (coordination_number + GXTB_TB1_CN_SQRT_EPS).sqrt() - GXTB_TB1_CN_SQRT_SHIFT;
     Some(
         gxtb_xtb_param_data::TB1_SHELL_IPEA[z0][shell]
-            * (1.0 + gxtb_xtb_param_data::TB1_IPEA_CN[z0] * coordination_number),
+            * (1.0 + gxtb_xtb_param_data::TB1_IPEA_CN[z0] * cn_factor),
     )
 }
 
