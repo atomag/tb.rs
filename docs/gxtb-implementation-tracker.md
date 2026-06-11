@@ -299,10 +299,12 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   `ps_tb2_shell_hubbard` from the x64 object, applies SI Eq. 102 atom-local CN
   scaling, and uses the decompiled `gexp = 1` plus harmonic averaging selected
   by `tblite_utils_average::new_average(id=2)`. The first-order shell TB helper
-  now extracts `pa_tb1_ipea_cn`, `ps_tb1_ipea`, and `ps_tb1_zeffsh`, implements
-  SI Eqs. 83, 84, 86, and 89 with the decompiled onsite literals
-  `1.0`, `0.025`, and `0.666666666`, and produces atom/shell scalar
-  potentials ready for the existing Fock-preparation path. A
+  now extracts `pa_tb1_ipea_cn`, `ps_tb1_ipea`, and `ps_tb1_zeffsh`; implements
+  SI Eqs. 83 and 89 with the decompiled onsite literals `1.0`, `0.025`, and
+  `0.666666666`; and mirrors the closed implementation's square-root CN
+  scaling `sqrt(CN + 1e-12) - 1e-6` instead of the printed linear Eq. 84 form.
+  The water first-order onsite component is now fixture-gated against the ARM64
+  `tblite_coulomb_firstorder::get_potential` call-9 `vat`/`vsh` deltas. A
   `GxtbShellTbRuntime` now owns TB1, TB2, and the TB2 shell Coulomb cache, then
   adds the TB1/TB2 raw `vat`/`vsh` channels and matching energy components from
   the current `Wavefunction` shell/atom Mulliken charges. `PreparedSinglepointScfState`
@@ -1300,12 +1302,12 @@ population state it needs, not another isolated parameter table.
    H0-adapted path against the decompiled source-block assembly and binary
    `diat_trafo`/writeback source blocks rather than the ordinary Molden/SCF
    overlap export.
-5. **Wire first-order shell TB and second-order shell TB into the public SCF
-   driver next.** Repulsion energy and charge potential are fixture-gated, and
-   both shell TB builders now exist from the real g-xTB tables. The shell-TB
-   runtime already consumes current `Wavefunction` Mulliken charges and writes
-   raw SCC `vat`/`vsh`; the next piece is ownership in the SCF driver/mixer so
-   these terms participate in every self-consistent iteration.
+5. **Fixture-gate the remaining Coulomb/TB component split.** Repulsion energy,
+   repulsion charge potential, and first-order onsite shell TB are fixture-gated.
+   The next component fixture should target `tblite_coulomb_charge_type` /
+   `tblite_coulomb_charge_effective` so Eq. 86 offsite first-order and the
+   second-order shell kernel are pinned against binary `vat`/`vsh` deltas before
+   changing public calculator orchestration.
 6. **Add anisotropic electrostatics using existing multipole infrastructure.**
    Use SI Sec. 1.11 with all energy terms through quadrupole-quadrupole, but
    only add Fock contributions for the lower multipole order documented by the

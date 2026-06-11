@@ -9,8 +9,8 @@ use tblite::xtb::gxtb_shell_tb::{
     gxtb_tb1_discontinuity_derivative, gxtb_tb1_discontinuity_switch,
     gxtb_tb1_onsite_chemical_potential, gxtb_tb1_reference_shell_charge,
     gxtb_tb2_base_shell_hardness, gxtb_tb2_shell_hardness, GxtbFirstOrderShellTb,
-    GxtbSecondOrderShellTb, GXTB_TB1_CHARGE_OFFSET, GXTB_TB1_DAMPING_STRENGTH, GXTB_TB1_ERF_SCALE,
-    GXTB_TB2_AVERAGE_MODE, GXTB_TB2_GEXP,
+    GxtbSecondOrderShellTb, GXTB_TB1_CHARGE_OFFSET, GXTB_TB1_CN_SQRT_EPS, GXTB_TB1_CN_SQRT_SHIFT,
+    GXTB_TB1_DAMPING_STRENGTH, GXTB_TB1_ERF_SCALE, GXTB_TB2_AVERAGE_MODE, GXTB_TB2_GEXP,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -107,7 +107,7 @@ fn gxtb_tb2_shell_hardness_uses_decompiled_tables_and_si_eq_102() {
 }
 
 #[test]
-fn gxtb_tb1_onsite_model_uses_paper_eqs_83_84_89_and_decompiled_tables() {
+fn gxtb_tb1_onsite_model_uses_paper_eqs_83_89_and_binary_sqrt_cn_scaling() {
     assert_close(GXTB_TB1_ERF_SCALE, 1.0, 0.0, "g-xTB TB1 erf scale literal");
     assert_close(
         GXTB_TB1_DAMPING_STRENGTH,
@@ -132,8 +132,10 @@ fn gxtb_tb1_onsite_model_uses_paper_eqs_83_84_89_and_decompiled_tables() {
         .expect("build g-xTB TB1 shell model");
 
     let oxygen_p_mu = gxtb_tb1_onsite_chemical_potential(8, 1, coordination_numbers[0]).unwrap();
+    let cn_factor =
+        (coordination_numbers[0] + GXTB_TB1_CN_SQRT_EPS).sqrt() - GXTB_TB1_CN_SQRT_SHIFT;
     let expected_oxygen_p_mu = gxtb_xtb_param_data::TB1_SHELL_IPEA[7][1]
-        * (1.0 + gxtb_xtb_param_data::TB1_IPEA_CN[7] * coordination_numbers[0]);
+        * (1.0 + gxtb_xtb_param_data::TB1_IPEA_CN[7] * cn_factor);
     assert_close(
         oxygen_p_mu,
         expected_oxygen_p_mu,

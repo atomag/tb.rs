@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "name": "water",
+  "method": "gxtb",
+  "source": {
+    "raw_dump": "tmp/gxtb_h0_dump/lldb/water_coulomb_firstorder_potential_full.json",
+    "call_index": 9,
+    "symbol": "___tblite_coulomb_firstorder_MOD_get_potential",
+    "potential_shell_offset": "0x60"
+  },
+  "atomic_charges": [
+    -0.6553054830462477,
+    0.32765274152312496,
+    0.32765274152312474
+  ],
+  "shell_charges": [
+    -0.11614726298741918,
+    -0.5391582200588285,
+    0.32765274152312496,
+    0.32765274152312474
+  ],
+  "atom_potential_delta": [
+    0.0048161555546200495,
+    -0.0017634627560707305,
+    -0.001763462756070729
+  ],
+  "shell_potential_delta": [
+    -0.3712798751350458,
+    -0.45319833244297836,
+    -0.3037855389520659,
+    -0.3037855389520659
+  ]
+}
