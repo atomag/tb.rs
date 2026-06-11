@@ -9,11 +9,12 @@ use tblite::basis::r#type::Cgto;
 use tblite::multicharge::eeqbc2025::{Eeqbc2025Model, Eeqbc2025Parameters, Eeqbc2025SolveInput};
 use tblite::xtb::gxtb_xtb_param_data;
 use tblite::xtb::qvszp::{
-    gxtb_h0_qvszp_effective_charge_parameters, parse_qvszp_basis_table, qvszp_effective_charge,
-    qvszp_effective_charges, qvszp_gxtb_contraction_coefficient,
-    qvszp_gxtb_contraction_coefficients, qvszp_primitive_gaussian_normalization,
-    qvszp_shell_normalization_factor, qvszp_standalone_scaling_factor, QvszpDescriptorState,
-    QvszpEffectiveChargeParameters, QvszpStandaloneScalingParameters,
+    gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_effective_charge_parameters,
+    parse_qvszp_basis_table, qvszp_effective_charge, qvszp_effective_charges,
+    qvszp_gxtb_contraction_coefficient, qvszp_gxtb_contraction_coefficients,
+    qvszp_primitive_gaussian_normalization, qvszp_shell_normalization_factor,
+    qvszp_standalone_scaling_factor, QvszpDescriptorState, QvszpEffectiveChargeParameters,
+    QvszpStandaloneScalingParameters,
 };
 
 #[test]
@@ -31,6 +32,58 @@ fn qvszp_effective_charge_matches_decompiled_get_qeff_slice() {
     assert!(
         (actual - expected).abs() < 1.0e-14,
         "q-vSZP qeff mismatch: actual={actual}, expected={expected}"
+    );
+}
+
+#[test]
+fn gxtb_qvszp_effective_charge_parameters_use_ref_basis_tables() {
+    let parameters = gxtb_qvszp_effective_charge_parameters();
+
+    assert_eq!(parameters.len(), 103);
+    assert_close(parameters[0].k0, 1.0, 1.0e-14, "H q-vSZP k0");
+    assert_close(
+        parameters[0].k1,
+        0.22724606550000001,
+        1.0e-14,
+        "H q-vSZP k1",
+    );
+    assert_close(
+        parameters[0].k2,
+        0.42379899189999998,
+        1.0e-14,
+        "H q-vSZP k2",
+    );
+    assert_close(
+        parameters[0].k3,
+        -0.14822353830000001,
+        1.0e-14,
+        "H q-vSZP k3",
+    );
+    assert_close(parameters[7].k0, 1.0, 1.0e-14, "O q-vSZP k0");
+    assert_close(parameters[7].k1, 0.0118176989, 1.0e-14, "O q-vSZP k1");
+    assert_close(
+        parameters[7].k2,
+        0.31371072210000001,
+        1.0e-14,
+        "O q-vSZP k2",
+    );
+    assert_close(
+        parameters[7].k3,
+        0.17955661370000001,
+        1.0e-14,
+        "O q-vSZP k3",
+    );
+
+    let actual = qvszp_effective_charge(0.25, 2.25, -0.1, parameters[0]);
+    let expected = 0.25
+        + 0.22724606550000001 * 0.25 * 0.25
+        + 0.42379899189999998 * 2.25_f64.sqrt()
+        + (-0.14822353830000001) * -0.1;
+    assert_close(
+        actual,
+        expected,
+        1.0e-14,
+        "H q-vSZP qeff from extracted table",
     );
 }
 

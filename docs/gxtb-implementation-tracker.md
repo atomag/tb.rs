@@ -225,13 +225,17 @@ rather than OCR. The implementation-facing audit notes are in
 
 - Local paper/SI cache under `papers/`, plus Rizin/rev.ng/c2rust extraction
   tooling and per-function slice reports under `tmp/decomp/`.
-- Real extracted tables for EEQBC2025, q-vSZP/H0-adjacent data, ACP, and
-  non-gradient repulsion.
+- Real extracted/generated tables for EEQBC2025, H0-adjacent data, ACP, and
+  non-gradient repulsion. Base q-vSZP formulas and basis parameters come from
+  the open `ref/qvSZP` implementation and
+  `ref/qvSZP/q-vSZP_basis/basisq_gxtb`; decompile is not the primary q-vSZP
+  implementation route.
 - EEQBC2025 finite and 3D periodic charge solves from `ref/multicharge`, with
   parity tests against open-source multicharge fixtures.
-- q-vSZP parsing, g-xTB effective-charge descriptors, coefficient adaptation,
-  normalization, normal `BasisSet` lowering, H0-adapted q-vSZP parameter/exponent
-  scaling, polarization-shell removal, and separate H0 `BasisSet` lowering. The
+- q-vSZP parsing, base parameter extraction from `basisq_gxtb`, g-xTB
+  effective-charge descriptors, coefficient adaptation, normalization, normal
+  `BasisSet` lowering, H0-adapted q-vSZP parameter/exponent scaling,
+  polarization-shell removal, and separate H0 `BasisSet` lowering. The
   H0 exponent/shell-prefix path and primitive-normalized raw prepared base/qcoeff
   columns are checked against decoded binary CGTO payloads. Safe Rust q-vSZP
   descriptor helpers now preserve the two-column callback payload and reproduce
@@ -497,6 +501,13 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   `qvszp_get_qeff` qeff with normalized q-vSZP lowering so solved EEQBC charges
   can drive the adaptive basis path. The SI Eq. 28 CN-charge factor remains a
   binary call-site audit item.
+- [x] Generate real g-xTB q-vSZP effective-charge parameter tables from the open
+  q-vSZP basis source `ref/qvSZP/q-vSZP_basis/basisq_gxtb`, not from decompiler
+  output. The file header supplies `sqrt(CN)`, `q^2`, and `CN*q` parameters,
+  which are mapped to g-xTB `k2`, `k1`, and `k3`; `k0` defaults to unity.
+- [x] Add `GxtbModel::pre_scf_state` as the production convenience path using
+  the real q-vSZP parameter table, while keeping `pre_scf_state_from_input` for
+  explicit parity reducers and binary-state probes.
 - [x] Add H0-adapted q-vSZP lowering from SI Sec. 1.2: scale
   `k_q-vSZP,0`, `k_q-vSZP,2`, and `k_q-vSZP,3` with the extracted
   `pa_h0_qvszp_*_scal` tables, leave `k_q-vSZP,1` unchanged, scale shell

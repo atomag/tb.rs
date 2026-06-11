@@ -1,4 +1,4 @@
-# g-xTB Supporting Information Manual Parse
+# g-xTB Supporting Information Parsed and Corrected Equations
 
 Date: 2026-06-11
 
@@ -9,22 +9,35 @@ Source files:
 - `papers/gxtb-paper.txt`
 - `papers/gxtb-supporting-information.txt`
 
-This file is the durable corrected parse for the g-xTB equations that were not
-reliable in plain PDF text extraction. The surrounding text was located with
-`lit`/PDF text output, but the equations below were corrected by manually
-inspecting rendered page images. OCR was not used for the corrected formulas.
+This file is the durable parsed and corrected result for the g-xTB equations
+that were not reliable in plain PDF text extraction. The surrounding text was
+located with `lit`/PDF text output, but the equations below were manually
+transcribed and corrected from rendered page images. OCR was not used for the
+corrected formulas.
 
-Rendered page evidence currently lives in `tmp/gxtb_si_equation_pages/`:
+Parsing rules for this artifact:
+
+- preserve the paper formula as printed, even when binary decompilation shows a
+  different executable path;
+- keep binary/parity observations in implementation notes, separated from the
+  transcribed equations;
+- use rendered page images as the correction source for equations, superscripts,
+  products, and matrix notation;
+- do not use OCR output as evidence for corrected formulas.
+
+Rendered page evidence currently lives in `tmp/gxtb_si_equation_pages/`. Pages
+visually checked in this pass:
 
 - `page_17.png`: SI Eq. 15 and basis-expansion context.
 - `page_19.png`: SCF/DIIS full-Fock-matrix requirement and gradient Eq. 23.
-- `page_21.png`: q-vSZP Eqs. 26-28.
+- `page_21.png`: q-vSZP Eqs. 26-28 and EEQBC charge sentence.
 - `page_22.png`: H0-adapted q-vSZP text.
-- `page_33.png`: repulsion Eqs. 52-53.
+- `page_33.png`: repulsion Eqs. 52-53, including the quadratic charge term.
 - `page_34.png`: repulsion Eqs. 54-56.
 - `page_37.png`: one-electron reference operator Eq. 62.
+- `page_38.png`: H0 Eq. 64.
 - `page_39.png`: H0 Eqs. 65-67.
-- `page_43.png`: ACP Eqs. 78-80.
+- `page_43.png`: ACP Eqs. 78a-80.
 - `page_76.png`: MFX Eqs. 150-152.
 - `page_77.png`: dense Fock matrix Eq. 153.
 - `page_79.png`: OFX Eqs. 155-156.
@@ -63,9 +76,9 @@ c_{lambda,Ai}(qeff_Ai) =
     c0_{lambda,A} + c1_{lambda,A} * qeff_Ai
 
 qeff_Ai(q_Ai, CN_Ai) =
-    k0_A * (q_Ai + k1_A * q_Ai^2)
-  + k2_A * sqrt(CN_Ai)
-  + k3_A * CN_Ai * q_Ai^EEQBC
+    k_A^(q-vSZP,0) * (q_Ai + k_A^(q-vSZP,1) * q_Ai^2)
+  + k_A^(q-vSZP,2) * sqrt(CN_Ai)
+  + k_A^(q-vSZP,3) * CN_Ai * q_Ai^EEQBC
 ```
 
 Implementation note: the decompiled g-xTB `qvszp_get_qeff` helper currently
@@ -141,7 +154,8 @@ H_EHT_mu,nu =
     1/2 * (kW_lA + kW_lB)
   * 1/2 * (H_lA + H_lB)
   * Pi_lA,lB(R_AB)
-  * S_sc_mu,nu
+  * S_tilde^sc_mu,nu
+  with mu in l_A, nu in l_B
 
 H_lA = h_lA - k_lA^(H0,CN) * CN_A
 
@@ -157,13 +171,22 @@ non-zero linear slot (`shpoly2`), and non-zero quadratic-distance slot
 (`shpoly4`). Rust should preserve the binary object contract and document it as
 a closed implementation extension to SI Eq. 67.
 
-## SI Eqs. 78-80: ACP
+## SI Eqs. 78a-80: ACP
 
 ```text
-H_ACP = sum_r (S_ACP_mu,r)^T * S_ACP_r,nu
+H_ACP_mu,nu =
+    sum_A sum_l sum_m
+      <phi_mu | theta_A,l,m> * <theta_A,l,m | phi_nu>
+
+H_ACP_mu,nu =
+    sum_r (S_ACP_mu,r)^T * S_ACP_r,nu
+  with N_aux = sum_A L_A
 
 <theta_A,l,m| =
     c_A,l^ACP * exp(-xi_A,l^ACP * r^2) * <Y_lm|
+
+where c_A,l^ACP = sqrt(c_A,l^NL)
+  and xi_A,l^ACP = xi_A,l^NL / 2 for the single Gaussian projector.
 
 c_A,l^ACP =
     c_A,l^(ACP,0) * (1 + k^(ACP,CN) * CN_A / CN_A^avg)
@@ -173,10 +196,24 @@ Implementation note: Rust implements the table-driven local ACP operator. The
 remaining work is one-electron calculator wiring and a molecule-level
 `H_EHT + H_ACP` fixture.
 
-## SI Eqs. 151-156: Dense MFX/OFX Boundary
+## SI Eqs. 150-156: Dense MFX/OFX Boundary
 
 ```text
+f_avg(X, Y, xi) =
+    2^(xi - 1) * (X * Y)^(xi / 2) / (X + Y)^(xi - 1)
+
+E_lr,MFX =
+    -1/8 * sum_mu,nu P_mu,nu
+      * sum_kappa,lambda S_mu,lambda * P_lambda,kappa * S_kappa,nu
+      * (gamma_mu,kappa^MFX + gamma_mu,nu^MFX
+         + gamma_lambda,kappa^MFX + gamma_lambda,nu^MFX)
+
 E_lr,MFX = 1/2 * Tr(F_MFX o P)
+
+F_lr,MFX_mu,nu =
+    -1/4 * sum_kappa,lambda S_mu,lambda * P_lambda,kappa * S_kappa,nu
+      * (gamma_mu,kappa^MFX + gamma_mu,nu^MFX
+         + gamma_lambda,kappa^MFX + gamma_lambda,nu^MFX)
 
 F_FX = -1/8 * (
     [gamma o (S * P)] * S
@@ -184,6 +221,13 @@ F_FX = -1/8 * (
   + S * (gamma o P) * S
   + S * [(P * S) o gamma]
 )
+
+E_OFX =
+    sum_A sum_{kappa,lambda in A; kappa != lambda}
+      P_tilde_kappa,lambda * Lambda_A,kappa,lambda * P_tilde_kappa,lambda
+  + sum_A sum_{l_A in {p,d,f}} sum_{kappa,lambda in l_A}
+      ((2*l_A + 1) * delta_kappa,lambda - 1) / (2*l_A + 1)
+      * P_tilde_kappa,kappa * Lambda_A,kappa,lambda * P_tilde_lambda,lambda
 
 P_tilde_mu,nu =
     1/2 * (sum_xi P_mu,xi * S_xi,nu

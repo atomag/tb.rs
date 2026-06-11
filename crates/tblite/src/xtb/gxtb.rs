@@ -17,8 +17,8 @@ use crate::repulsion::gxtb::{
     GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
 use crate::xtb::qvszp::{
-    gxtb_h0_qvszp_effective_charges, qvszp_effective_charges, QvszpBasisTable,
-    QvszpEffectiveChargeParameters,
+    gxtb_h0_qvszp_effective_charges, gxtb_qvszp_effective_charge_parameters,
+    qvszp_effective_charges, QvszpBasisTable, QvszpEffectiveChargeParameters,
 };
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -677,23 +677,61 @@ impl GxtbModel {
         )
     }
 
+    pub fn pre_scf_state(
+        &self,
+        positions: ArrayView2<'_, Real>,
+        translations: ArrayView2<'_, Real>,
+        coordination_numbers: GxtbCoordinationNumberInput<'_>,
+        qvszp_charges: &[Real],
+        eeqbc_charges: &[Real],
+    ) -> Result<GxtbPreScfState> {
+        let qvszp_parameters = gxtb_qvszp_effective_charge_parameters();
+        self.pre_scf_state_from_parts(
+            positions,
+            translations,
+            coordination_numbers,
+            qvszp_charges,
+            eeqbc_charges,
+            &qvszp_parameters,
+        )
+    }
+
     pub fn pre_scf_state_from_input(&self, input: GxtbPreScfInput<'_>) -> Result<GxtbPreScfState> {
+        self.pre_scf_state_from_parts(
+            input.positions,
+            input.translations,
+            input.coordination_numbers,
+            input.qvszp_charges,
+            input.eeqbc_charges,
+            input.qvszp_effective_charge_parameters,
+        )
+    }
+
+    fn pre_scf_state_from_parts(
+        &self,
+        positions: ArrayView2<'_, Real>,
+        translations: ArrayView2<'_, Real>,
+        coordination_number_input: GxtbCoordinationNumberInput<'_>,
+        qvszp_charges: &[Real],
+        eeqbc_charges: &[Real],
+        qvszp_effective_charge_parameters: &[QvszpEffectiveChargeParameters],
+    ) -> Result<GxtbPreScfState> {
         let natoms = self.atom_map.natoms();
-        if input.positions.nrows() != natoms || input.positions.ncols() != 3 {
+        if positions.nrows() != natoms || positions.ncols() != 3 {
             return Err(Error::InvalidInput(format!(
                 "g-xTB pre-SCF positions must be {natoms}x3, got {}x{}",
-                input.positions.nrows(),
-                input.positions.ncols()
+                positions.nrows(),
+                positions.ncols()
             )));
         }
-        if input.translations.ncols() != 3 {
+        if translations.ncols() != 3 {
             return Err(Error::InvalidInput(format!(
                 "g-xTB pre-SCF translations must have 3 columns, got {}",
-                input.translations.ncols()
+                translations.ncols()
             )));
         }
-        if !input.positions.iter().all(|value| value.is_finite())
-            || !input.translations.iter().all(|value| value.is_finite())
+        if !positions.iter().all(|value| value.is_finite())
+            || !translations.iter().all(|value| value.is_finite())
         {
             return Err(Error::InvalidInput(
                 "g-xTB pre-SCF geometry contains non-finite values".to_string(),
@@ -701,32 +739,32 @@ impl GxtbModel {
         }
 
         let coordination_numbers =
-            GxtbCoordinationNumbers::from_input(input.coordination_numbers, natoms)?;
-        validate_atom_vector("q-vSZP charges", input.qvszp_charges, natoms)?;
-        validate_atom_vector("EEQBC charges", input.eeqbc_charges, natoms)?;
+            GxtbCoordinationNumbers::from_input(coordination_number_input, natoms)?;
+        validate_atom_vector("q-vSZP charges", qvszp_charges, natoms)?;
+        validate_atom_vector("EEQBC charges", eeqbc_charges, natoms)?;
 
         let qvszp_effective_charges = qvszp_effective_charges(
             self.atom_map.atomic_numbers(),
-            input.qvszp_charges,
+            qvszp_charges,
             coordination_numbers.qvszp(),
-            input.eeqbc_charges,
-            input.qvszp_effective_charge_parameters,
+            eeqbc_charges,
+            qvszp_effective_charge_parameters,
         )?;
         let h0_qvszp_effective_charges = gxtb_h0_qvszp_effective_charges(
             self.atom_map.atomic_numbers(),
-            input.qvszp_charges,
+            qvszp_charges,
             coordination_numbers.qvszp(),
-            input.eeqbc_charges,
-            input.qvszp_effective_charge_parameters,
+            eeqbc_charges,
+            qvszp_effective_charge_parameters,
         )?;
 
         Ok(GxtbPreScfState {
             atomic_numbers: self.atom_map.atomic_numbers().to_vec(),
-            positions: input.positions.to_owned(),
-            translations: input.translations.to_owned(),
+            positions: positions.to_owned(),
+            translations: translations.to_owned(),
             coordination_numbers,
-            qvszp_charges: Array1::from_vec(input.qvszp_charges.to_vec()),
-            eeqbc_charges: Array1::from_vec(input.eeqbc_charges.to_vec()),
+            qvszp_charges: Array1::from_vec(qvszp_charges.to_vec()),
+            eeqbc_charges: Array1::from_vec(eeqbc_charges.to_vec()),
             qvszp_effective_charges,
             h0_qvszp_effective_charges,
         })
@@ -953,9 +991,9 @@ mod tests {
     };
     use crate::xtb::gxtb_xtb_param_data;
     use crate::xtb::qvszp::{
-        gxtb_h0_qvszp_effective_charge_parameters, qvszp_effective_charge, QvszpBasisTable,
-        QvszpEffectiveChargeParameters, QvszpElementBasis, QvszpPrimitive, QvszpShell,
-        QvszpStandaloneScalingParameters,
+        gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_effective_charge_parameters,
+        qvszp_effective_charge, QvszpBasisTable, QvszpEffectiveChargeParameters, QvszpElementBasis,
+        QvszpPrimitive, QvszpShell, QvszpStandaloneScalingParameters,
     };
     use mctc::env::Real;
     use mctc::io::{Element, Structure};
@@ -1184,6 +1222,52 @@ mod tests {
             )
             .unwrap();
         assert!((state_energy - direct_energy).abs() < 1.0e-14);
+    }
+
+    #[test]
+    fn pre_scf_state_uses_extracted_qvszp_parameters_by_default() {
+        let structure = test_structure();
+        let model = GxtbModel::from_repulsion_model(&structure, repulsion_model()).unwrap();
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let coordination_numbers = GxtbCoordinationNumberInput {
+            eeqbc: &[0.11, 0.22],
+            qvszp: &[4.0, 9.0],
+            internal: &[0.25, 0.81],
+            d4s_rev: &[1.5, 1.6],
+        };
+        let qvszp_charges = [0.2, -0.3];
+        let eeqbc_charges = [0.05, -0.1];
+        let parameters = gxtb_qvszp_effective_charge_parameters();
+
+        let default_state = model
+            .pre_scf_state(
+                positions.view(),
+                translations.view(),
+                coordination_numbers,
+                &qvszp_charges,
+                &eeqbc_charges,
+            )
+            .expect("build pre-SCF state from extracted q-vSZP tables");
+        let explicit_state = model
+            .pre_scf_state_from_input(GxtbPreScfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                coordination_numbers,
+                qvszp_charges: &qvszp_charges,
+                eeqbc_charges: &eeqbc_charges,
+                qvszp_effective_charge_parameters: &parameters,
+            })
+            .expect("build pre-SCF state with explicit extracted q-vSZP tables");
+
+        assert_eq!(
+            default_state.qvszp_effective_charges(),
+            explicit_state.qvszp_effective_charges()
+        );
+        assert_eq!(
+            default_state.h0_qvszp_effective_charges(),
+            explicit_state.h0_qvszp_effective_charges()
+        );
     }
 
     #[test]
