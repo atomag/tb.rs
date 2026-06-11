@@ -6,7 +6,8 @@ use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
 use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
 use tblite::xtb::gxtb_exchange::{
-    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_shell_hardness, mfx_average,
+    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
+    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale, gxtb_mfx_shell_hardness, mfx_average,
     mfx_screened_gamma, GxtbMfxDenseFock, GxtbMfxKernelParameters,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -126,8 +127,79 @@ fn gxtb_mfx_tables_match_x64_symbols_and_accessor_formula() {
         1.0e-15,
         "O(p) MFX shell Hubbard from get_shell_hardness_exchange",
     );
+    assert_close(
+        gxtb_mfx_coefficient_scale(1).unwrap(),
+        -0.0098632492000000002,
+        1.0e-18,
+        "H pa_fock_cscale from x64 add_exchange copy",
+    );
+    assert_close(
+        gxtb_mfx_coefficient_radius(1).unwrap(),
+        14.383925900099999,
+        1.0e-13,
+        "H pa_fock_crad from x64 add_exchange copy",
+    );
+    assert_close(
+        gxtb_mfx_coefficient_scale(8).unwrap(),
+        -0.0178181598,
+        1.0e-18,
+        "O pa_fock_cscale from x64 add_exchange copy",
+    );
+    assert_close(
+        gxtb_mfx_coefficient_radius(8).unwrap(),
+        2.7996336557000001,
+        1.0e-15,
+        "O pa_fock_crad from x64 add_exchange copy",
+    );
     assert_eq!(gxtb_mfx_shell_hardness(1, 1), None);
     assert_eq!(gxtb_mfx_average_exponent(104, 0), None);
+    assert_eq!(gxtb_mfx_coefficient_scale(104), None);
+    assert_eq!(gxtb_mfx_coefficient_radius(104), None);
+}
+
+#[test]
+fn gxtb_mfx_constructor_atom_tables_follow_structure_order() {
+    let structure = water_structure();
+
+    let atom_parameters = gxtb_mfx_atom_parameters_from_tables(&structure).unwrap();
+
+    assert_eq!(atom_parameters.len(), 3);
+    assert_close(
+        atom_parameters.coefficient_scale()[0],
+        gxtb_xtb_param_data::FOCK_COEFFICIENT_SCALE[7],
+        0.0,
+        "O pa_fock_cscale in water atom order",
+    );
+    assert_close(
+        atom_parameters.coefficient_scale()[1],
+        gxtb_xtb_param_data::FOCK_COEFFICIENT_SCALE[0],
+        0.0,
+        "H1 pa_fock_cscale in water atom order",
+    );
+    assert_close(
+        atom_parameters.coefficient_scale()[2],
+        gxtb_xtb_param_data::FOCK_COEFFICIENT_SCALE[0],
+        0.0,
+        "H2 pa_fock_cscale in water atom order",
+    );
+    assert_close(
+        atom_parameters.coefficient_radius()[0],
+        gxtb_xtb_param_data::FOCK_COEFFICIENT_RADIUS[7],
+        0.0,
+        "O pa_fock_crad in water atom order",
+    );
+    assert_close(
+        atom_parameters.coefficient_radius()[1],
+        gxtb_xtb_param_data::FOCK_COEFFICIENT_RADIUS[0],
+        0.0,
+        "H1 pa_fock_crad in water atom order",
+    );
+    assert_close(
+        atom_parameters.coefficient_radius()[2],
+        gxtb_xtb_param_data::FOCK_COEFFICIENT_RADIUS[0],
+        0.0,
+        "H2 pa_fock_crad in water atom order",
+    );
 }
 
 #[test]
