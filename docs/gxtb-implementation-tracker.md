@@ -71,7 +71,11 @@ The dedicated mismatch/progress/sequence audit is
   `0.5975241203560476` / `0.3062218254099106`, and O(p)
   `0.632543435121114` / `-0.03702146994098896`. The H0 parity target is
   therefore the qeff/normalization state and two-column descriptor carrying that
-  callback, then source-block assembly.
+  callback, then source-block assembly. The newer `--probe qvszp-get-coeffs`
+  callback-state dump confirms those immediate `overlap_cgto` values directly
+  and also shows that adjacent `multipole_cgto` callbacks use different O/H
+  qeff and normalization state. That rules out a single atom-level qeff cache as
+  the full H0-adjacent descriptor contract.
 - **The H0 diatomic transform itself is no longer suspect.** The ARM64
   `--probe h0-diat-trafo` dump captures the binary `diat_trafo` input/output
   block for water, and `ceh::diat_trafo` now matches the first O-H block
@@ -248,8 +252,8 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    from targeted x64 rizin/decompile output and ARM64 probes. The binary H0 raw
    `cgto_type` payload validates exponent scaling and shell-prefix selection,
    and the descriptor callback formula is now known. The next fix should target
-   the state feeding that callback, then the source block/integral convention
-   around `overlap_cgto`, `diat_trafo`, and `h0-writeback`.
+   the state feeding each callback path, then the source block/integral
+   convention around `overlap_cgto`, `diat_trafo`, and `h0-writeback`.
 2. Finish any remaining H0 scalar parity after the source block is correct:
    post-adaptation shell energies, polynomial factors, same-center/offsite
    branch rules, and generic writeback. Do not spend more time on

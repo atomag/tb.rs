@@ -116,6 +116,17 @@ is not the q-vSZP callback formula. It is the H0-specific qeff and
 overlap-derived normalization state supplied to that callback, plus whatever
 source-block assembly/reindexing follows before `diat_trafo`.
 
+The direct `qvszp-get-coeffs` callback-state probe confirms the fitted
+immediate-overlap state and adds one important constraint for the production
+design: the adjacent `multipole_cgto` callbacks inside the same H0 entry use a
+different state. For water, immediate `overlap_cgto` sees O qeff
+`-0.03702146994098871` and H qeff `0.3062218254099106`, while the adjacent
+`multipole_cgto` path sees O qeff `-0.07690875892375719` and H qeff
+`0.45338274732884193`. The normalizations differ as well. That means the Rust
+state should not be modeled as one atom-level qeff array reused by every
+H0-adjacent integral. It needs the same descriptor/state boundary the binary
+uses, or an exactly equivalent safe Rust representation of that boundary.
+
 That does not close H0 source-block parity. The ignored source-block reducer
 still cannot reproduce the binary O-H/H-H source values exactly with the current
 single-column Rust `Cgto` lowering; its best scan remains `qeff_O = 3.01`,
@@ -301,7 +312,9 @@ Waiting:
    Keep caller-fed charge/CN paths only as explicit diagnostics and fixture
    reducers.
 4. Treat H0-adapted q-vSZP as a distinct source of CGTOs for H0, not a view of
-   the normal q-vSZP basis.
+   the normal q-vSZP basis. It also needs per-callback descriptor state; the
+   immediate overlap and adjacent multipole paths are already proven to use
+   different qeff/normalization values.
 5. Prefer paper/source implementation for open submodels such as EEQBC and
    q-vSZP. Use decompile for closed tables, binary-specific variants, and any
    paper/binary disagreement.
@@ -316,11 +329,12 @@ Waiting:
 
 1. Recover the H0 q-vSZP descriptor state and source-block construction around
    the immediate `overlap_cgto` output and `diat_trafo` input. The callback
-   formula is now known; the next target is the qeff source, overlap-derived
-   normalization, descriptor selection/striding, then the closed block assembly,
-   reindexing/reuse, and scalar branch state from targeted x64/ARM64 probes and
-   decompile. Fix only the proven discrepancy, then make the ignored H0
-   source-block diagnostic pass.
+   formula and immediate callback state are now known; the next target is the
+   producer of that state, overlap-derived normalization, descriptor
+   selection/striding, then the closed block assembly, reindexing/reuse, and
+   scalar branch state from targeted x64/ARM64 probes and decompile. Fix only
+   the proven discrepancy, then make the ignored H0 source-block diagnostic
+   pass.
 2. Promote the H0 source-block diagnostic into a focused parity gate, then close
    the full water H0 matrix gate.
 3. Implement geometry-derived CN producers for q-vSZP, internal

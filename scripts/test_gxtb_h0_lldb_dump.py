@@ -72,6 +72,10 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
             module.probe_symbol_name("h0-object"),
             "___tblite_xtb_h0_MOD_get_hamiltonian",
         )
+        self.assertEqual(
+            module.probe_symbol_name("qvszp-get-coeffs"),
+            "___tblite_xtb_h0_MOD_get_hamiltonian",
+        )
 
     def test_select_h0_object_slots_defaults_to_confirmed_arm64_runtime_views(self) -> None:
         module = load_module()
@@ -340,6 +344,28 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn("cgto_words = 10", text)
         self.assertIn("capture_limit = 4", text)
 
+    def test_build_lldb_qvszp_get_coeffs_commands_hooks_callback_state(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_qvszp_get_coeffs_commands(
+            symbol_address=0x1001A5A20,
+            qvszp_get_coeffs_address=0x10007FBAC,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            cgto_words=40,
+            capture_limit=4,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("breakpoint set --address 0x1001a5a20", text)
+        self.assertIn("OMP_NUM_THREADS=1", text)
+        self.assertIn("qvszp_get_coeffs_address = 0x10007fbac", text)
+        self.assertIn("breakpoint set --address 0x10007fbac", text)
+        self.assertIn("script gxtb_qvszp_get_coeffs_entry()", text)
+        self.assertIn('"qeff"', text)
+        self.assertIn('"normalization"', text)
+        self.assertIn("GXTB_QVSZP_GET_COEFFS", text)
+
     def test_decode_fortran_cgto_type_words_parses_packed_header_and_arrays(self) -> None:
         module = load_module()
 
@@ -435,6 +461,22 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertEqual(records[0]["r2"], 2.0)
         self.assertEqual(records[0]["vector"], [1.0, 0.0, 0.0])
         self.assertEqual(records[0]["overlap_post_first_doubles"], [0.4])
+
+    def test_parse_lldb_qvszp_get_coeffs_dump_reads_json_lines(self) -> None:
+        module = load_module()
+        transcript = "\n".join(
+            [
+                "noise",
+                'GXTB_QVSZP_GET_COEFFS {"call_index": 2, "qeff": -0.1, "normalization": 1.2, "output_length": 6}',
+            ]
+        )
+
+        records = module.parse_lldb_qvszp_get_coeffs_dump(transcript)
+
+        self.assertEqual(records[0]["call_index"], 2)
+        self.assertEqual(records[0]["qeff"], -0.1)
+        self.assertEqual(records[0]["normalization"], 1.2)
+        self.assertEqual(records[0]["output_length"], 6)
 
     def test_parse_lldb_h0_writeback_dump_reads_json_lines(self) -> None:
         module = load_module()

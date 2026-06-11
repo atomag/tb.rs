@@ -167,13 +167,32 @@ H(s) `0.5975241203560476` / `0.3062218254099106`, and O(p)
 state with normalization `1.180634869547674` / qeff
 `-0.07690875892375672`.
 
-The mismatch is therefore no longer an unknown q-vSZP callback formula. It is
-the H0-specific qeff/normalization state supplied to the callback, plus the
-source-block assembly around `0x1001a4238`. The current Rust H0 lowering
-collapses q-vSZP into a single `Cgto` coefficient column too early, using
-caller-fed effective charges and primitive normalization. The binary keeps a
-two-column q-vSZP descriptor and computes the callback normalization from
-`overlap_cgto(self,self)` before materializing coefficients.
+A direct callback-state probe now captures the same state at
+`___tblite_basis_qvszp_MOD_get_coeffs` after entering the H0 builder:
+
+```sh
+python3 scripts/gxtb_h0_lldb_dump.py \
+  --probe qvszp-get-coeffs \
+  --qvszp-get-coeffs-limit 12 \
+  --cgto-words 40 \
+  --out tmp/gxtb_h0_dump/lldb/water_h0_qvszp_get_coeffs_state.json \
+  --timeout 240
+```
+
+For the immediate H0 `overlap_cgto` return path, the callback state is O(s)
+qeff/norm `-0.03702146994098871` / `1.1824487781924267`, H(s)
+`0.3062218254099106` / `0.5975241203560478`, and O(p)
+`-0.03702146994098871` / `0.6325434351211138`. Adjacent
+`multipole_cgto` callbacks in the same H0 entry use different state:
+O qeff/norm `-0.07690875892375719` / `1.1806348695476747` for s and
+`0.6310155343343576` for p, and H qeff/norm `0.45338274732884193` /
+`0.6154140596206614`. The mismatch is therefore no longer an unknown
+q-vSZP callback formula. It is the H0-specific qeff/normalization state
+supplied to each callback path, plus the source-block assembly around
+`0x1001a4238`. The current Rust H0 lowering collapses q-vSZP into a single
+`Cgto` coefficient column too early, using caller-fed effective charges and
+primitive normalization. The binary keeps a two-column q-vSZP descriptor and
+computes path-specific normalization before materializing coefficients.
 
 Useful commands:
 
