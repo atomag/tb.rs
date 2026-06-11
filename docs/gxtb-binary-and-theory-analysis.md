@@ -195,9 +195,17 @@ descriptor selection, plus the source-block assembly around `0x1001a4238`. Rust
 now has safe q-vSZP descriptor helpers that reproduce both the H0-overlap and
 normal/multipole materialized coefficient sentinels. The decompiled
 `get_normalization` non-gradient path is also matched by using the existing Rust
-`overlap_cgto` kernel on the descriptor self-overlap. The H0 matrix path still
+`overlap_cgto` kernel on the descriptor self-overlap.
+
+The next Rust parity gate materializes the probed H0 O(s), O(p), and H(s)
+descriptor states into `Cgto` values and feeds them to the existing
+`overlap_cgto` implementation. It reproduces the binary raw H0 source values
+O(s)-H(s) `0.5095849069868829`, O(p_y)-H(s)
+`0.23588876067932163`, O(p_z)-H(s) `0.35485100782268475`, and
+H(s)-H(s) `0.22394101782707865`. This means the overlap kernel and non-gradient
+descriptor materialization are not the current blocker. The H0 matrix path still
 collapses that descriptor into a single `Cgto` coefficient column before the
-closed qeff producer and source-block state are known.
+closed qeff producer and production source-block state are known.
 
 Useful commands:
 

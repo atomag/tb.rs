@@ -21,14 +21,17 @@ The source-of-truth order remains:
 Yes, we have real mismatches. They are narrower than they were a day ago, but
 they are still large enough that a public `gxtb` calculator would be premature.
 
-The strongest mismatch is H0 source-block parity. The paper-level H0 shape,
+The strongest mismatch is H0 state/full-matrix parity. The paper-level H0 shape,
 table layout, diatomic transform, final writeback, H0 q-vSZP exponent scaling,
 decoded primitive coefficient columns, and q-vSZP callback formula are now
-mostly aligned. The binary still produces different raw `overlap_cgto` source
-values for water O-H and H-H than Rust can reproduce from the current
-H0-adapted q-vSZP basis. This is before `diat_trafo`, so the next work is not
-another broad H0 table pass; it is recovering the exact H0 qeff/normalization
-state and source-block/integral convention feeding the first H0 block.
+mostly aligned. A focused Rust fixture now reproduces the binary raw
+`overlap_cgto` source values for water O-H and H-H when the ARM64-probed
+qeff/normalization callback states are injected. The binary still differs from
+the current production H0-adapted q-vSZP basis path because Rust does not yet
+produce and route those path-specific states itself. This is before
+`diat_trafo`, so the next work is not another broad H0 table pass; it is
+recovering the exact H0 qeff/normalization producer and carrying descriptor
+state through production H0 source-block assembly.
 
 The second mismatch is state ownership. The paper says the normal q-vSZP charge
 input `q_A` is predicted by EEQBC, and SI Sec. 1.4 says q-vSZP, EEQBC,
@@ -44,10 +47,10 @@ linear binary path. Rust follows the binary path for parity, but the quadratic
 term remains an explicit audit item.
 
 Progress is still meaningful: EEQBC finite/PBC charge solves, normal q-vSZP
-lowering, H0 q-vSZP lowering, non-gradient repulsion, H0 table/object shape, and
-local ACP are implemented with real references. What is waiting is the first
-trustworthy one-electron matrix (`H_EHT + H_ACP`), then shell populations and the
-first SCC terms.
+lowering, H0 q-vSZP descriptor materialization, non-gradient repulsion, H0
+table/object shape, and local ACP are implemented with real references. What is
+waiting is the first trustworthy one-electron matrix (`H_EHT + H_ACP`), then
+shell populations and the first SCC terms.
 
 ## Current Mismatches
 
@@ -112,9 +115,15 @@ them to roundoff. The first water calls expose normalization/qeff pairs of
 O(s) `1.182448778192427` / `-0.0370214699409933`, H(s)
 `0.5975241203560476` / `0.3062218254099106`, and O(p)
 `0.632543435121114` / `-0.03702146994098896`. Therefore the immediate mismatch
-is not the q-vSZP callback formula. It is the H0-specific qeff and
-overlap-derived normalization state supplied to that callback, plus whatever
-source-block assembly/reindexing follows before `diat_trafo`.
+is not the q-vSZP callback formula. A new non-ignored Rust test,
+`gxtb_h0_qvszp_descriptor_states_reproduce_binary_overlap_source_block`,
+materializes those probed O(s), O(p), and H(s) descriptor states into `Cgto`
+objects and reproduces the binary raw source values O(s)-H(s)
+`0.5095849069868829`, O(p_y)-H(s) `0.23588876067932163`,
+O(p_z)-H(s) `0.35485100782268475`, and H(s)-H(s)
+`0.22394101782707865`. The remaining mismatch is the H0-specific qeff and
+overlap-derived normalization producer supplied to that callback, plus the
+production source-block assembly/reindexing before `diat_trafo`.
 
 The direct `qvszp-get-coeffs` callback-state probe confirms the fitted
 immediate-overlap state and adds one important constraint for the production
@@ -136,7 +145,7 @@ two-column descriptors, uses `overlap_cgto` self-overlap to reproduce
 remaining state gap is the qeff producer and its path-specific descriptor
 selection in the H0 source-block builder.
 
-That does not close H0 source-block parity. The ignored source-block reducer
+That does not close production H0 source-block parity. The ignored source-block reducer
 still cannot reproduce the binary O-H/H-H source values exactly with the current
 single-column Rust `Cgto` lowering; its best scan remains `qeff_O = 3.01`,
 `qeff_H = 0.7175`, max source-block error `8.849581974933e-2`. A raw
@@ -146,8 +155,9 @@ versus binary `0.5095849069868829`, O(p)-H(s) magnitudes
 `0.23588876067932163`/`0.35485100782268475`, and H-H `0.250816890516356`
 versus binary `0.22394101782707865`. Therefore the proven remaining H0
 mismatch is before `diat_trafo`: carry the binary two-column q-vSZP descriptor
-state, recover the H0 qeff/normalization source, and then match the raw overlap
-source-block convention.
+state in production, recover the H0 qeff/normalization source, and then promote
+the raw overlap source-block fixture from injected-state parity to
+production-generated-state parity.
 
 Implementation implication: do not expose a runnable `gxtb` calculator until H0
 source-block parity is resolved. The first one-electron matrix would otherwise
@@ -273,10 +283,11 @@ Implemented with real backing:
 - q-vSZP parsing, qeff calculation, coefficient adaptation, normalization, and
   `BasisSet` lowering.
 - H0-adapted q-vSZP lowering as a separate basis path. The exponent/shell
-  prefix part is now binary-validated for water H0; the open mismatch is that
-  Rust lowers to one coefficient column while the binary keeps a q-vSZP
-  descriptor and materializes coefficients from qeff plus overlap-derived
-  normalization.
+  prefix part is binary-validated for water H0, and safe descriptor
+  materialization reproduces binary raw O-H/H-H overlap source values when
+  supplied probed callback state; the open mismatch is that production H0 still
+  lowers to one coefficient column before it can generate and route the binary
+  path-specific descriptor state.
 - Non-gradient g-xTB repulsion cache, energy, and EEQBC-charge potential.
 - g-xTB H0 table accessors, object shape, diatomic-frame transform, and
   writeback probes.
@@ -285,8 +296,9 @@ Implemented with real backing:
 
 Partially implemented:
 
-- H0/EHT: table/object/transform/writeback evidence is strong, but matrix parity
-  is blocked by H0 q-vSZP qeff/normalization state and source-block assembly.
+- H0/EHT: table/object/transform/writeback evidence is strong, and injected
+  descriptor-state raw source values now match; matrix parity is blocked by H0
+  q-vSZP qeff/normalization production and source-block integration.
 - Pre-SCF: the owned state has the right channels, but not all channels are
   produced internally.
 - q-vSZP state: the formula and basis lowering are implemented, but the
@@ -331,19 +343,20 @@ Waiting:
    through atom/shell potentials would contradict SI Sec. 1.1.4.
 7. Do not spend more effort on H0 object slots, `hscale`, or `diat_trafo` unless
    new evidence appears. The next H0 work is the q-vSZP descriptor state feeding
-   the recovered materialization callback, then source-block
-   assembly/integral-convention decoding.
+   the recovered materialization callback, then production source-block assembly
+   around the now-matched raw overlap values.
 
 ## Recommended Sequence
 
-1. Recover the H0 q-vSZP descriptor state and source-block construction around
+1. Recover the H0 q-vSZP descriptor-state producer and source-block construction around
    the immediate `overlap_cgto` output and `diat_trafo` input. The callback
    formula, descriptor materialization, and overlap-derived non-gradient
-   normalization are now known; the next target is the qeff producer,
-   descriptor selection/striding, then the closed block assembly,
-   reindexing/reuse, and scalar branch state from targeted x64/ARM64 probes and
-   decompile. Fix only the proven discrepancy, then make the ignored H0
-   source-block diagnostic pass.
+   normalization are now known, and the injected-state O-H/H-H raw source values
+   match the binary; the next target is the qeff producer, descriptor
+   selection/striding, then the closed block assembly, reindexing/reuse, and
+   scalar branch state from targeted x64/ARM64 probes and decompile. Fix only
+   the proven discrepancy, then make the ignored H0 source-block diagnostic
+   pass without hardcoded probe state.
 2. Promote the H0 source-block diagnostic into a focused parity gate, then close
    the full water H0 matrix gate.
 3. Implement geometry-derived CN producers for q-vSZP, internal

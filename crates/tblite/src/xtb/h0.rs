@@ -5204,7 +5204,7 @@ mod tests {
     use crate::scf::geometry::build_integral_bundle_for_structure;
     use crate::scf::potential::Potential;
     use crate::xtb::gfn2::Gfn2Parameters;
-    use crate::xtb::qvszp::{parse_qvszp_basis_table, QvszpBasisTable};
+    use crate::xtb::qvszp::{parse_qvszp_basis_table, QvszpBasisTable, QvszpDescriptorState};
     use mctc::data::atomic_radius;
     use mctc::io::{read_structure, CoordinateUnit, Element, Lattice, PeriodicBoundary};
     use nalgebra::{Matrix3, Point3};
@@ -6020,6 +6020,91 @@ mod tests {
         assert!(
             (hs_hs[[0, 0]] - 0.22394101782707865).abs() < 3.0e-12,
             "H(s)-H(s) H0 overlap_cgto output mismatch"
+        );
+    }
+
+    #[test]
+    fn gxtb_h0_qvszp_descriptor_states_reproduce_binary_overlap_source_block() {
+        let table = parse_qvszp_basis_table(
+            &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
+                .expect("basisq_gxtb should be readable"),
+        )
+        .expect("parse real q-vSZP gxtb table");
+        let structure = gxtb_h0_water_structure_bohr();
+        let oxygen = table
+            .gxtb_h0_element_shell_descriptors(8)
+            .expect("O H0 q-vSZP descriptors");
+        let hydrogen = table
+            .gxtb_h0_element_shell_descriptors(1)
+            .expect("H H0 q-vSZP descriptors");
+
+        let oxygen_state = QvszpDescriptorState {
+            effective_charge: -0.03702146994098871,
+            normalization: 1.1824487781924267,
+            normalization_derivative: 0.045465854370721,
+        };
+        let oxygen_p_state = QvszpDescriptorState {
+            normalization: 0.6325434351211138,
+            normalization_derivative: 0.03808697473148575,
+            ..oxygen_state
+        };
+        let hydrogen_state = QvszpDescriptorState {
+            effective_charge: 0.3062218254099106,
+            normalization: 0.5975241203560478,
+            normalization_derivative: 0.1272014444471808,
+        };
+
+        let oxygen_s = oxygen[0]
+            .materialized_cgto(oxygen_state)
+            .expect("materialize O(s) H0 descriptor");
+        let oxygen_p = oxygen[1]
+            .materialized_cgto(oxygen_p_state)
+            .expect("materialize O(p) H0 descriptor");
+        let hydrogen_s = hydrogen[0]
+            .materialized_cgto(hydrogen_state)
+            .expect("materialize H(s) H0 descriptor");
+
+        let rvec_oh = [
+            structure.positions[1].x - structure.positions[0].x,
+            structure.positions[1].y - structure.positions[0].y,
+            structure.positions[1].z - structure.positions[0].z,
+        ];
+        let r2_oh = rvec_oh.iter().map(|value| value * value).sum::<Real>();
+        let os_hs = overlap_cgto(&oxygen_s, &hydrogen_s, r2_oh, &rvec_oh, 25.0);
+        let op_hs = overlap_cgto(&oxygen_p, &hydrogen_s, r2_oh, &rvec_oh, 25.0);
+
+        let rvec_hh = [
+            structure.positions[1].x - structure.positions[2].x,
+            structure.positions[1].y - structure.positions[2].y,
+            structure.positions[1].z - structure.positions[2].z,
+        ];
+        let r2_hh = rvec_hh.iter().map(|value| value * value).sum::<Real>();
+        let hs_hs = overlap_cgto(&hydrogen_s, &hydrogen_s, r2_hh, &rvec_hh, 25.0);
+
+        assert!(
+            (os_hs[[0, 0]] - 0.5095849069868829).abs() < 3.0e-12,
+            "O(s)-H(s) binary H0 source mismatch: got {}",
+            os_hs[[0, 0]]
+        );
+        assert!(
+            op_hs[[0, 0]].abs() < 3.0e-12,
+            "O(p_x)-H(s) binary H0 source mismatch: got {}",
+            op_hs[[0, 0]]
+        );
+        assert!(
+            (op_hs[[1, 0]] - 0.23588876067932163).abs() < 3.0e-12,
+            "O(p_y)-H(s) binary H0 source mismatch: got {}",
+            op_hs[[1, 0]]
+        );
+        assert!(
+            (op_hs[[2, 0]] - 0.35485100782268475).abs() < 3.0e-12,
+            "O(p_z)-H(s) binary H0 source mismatch: got {}",
+            op_hs[[2, 0]]
+        );
+        assert!(
+            (hs_hs[[0, 0]] - 0.22394101782707865).abs() < 3.0e-12,
+            "H(s)-H(s) binary H0 source mismatch: got {}",
+            hs_hs[[0, 0]]
         );
     }
 

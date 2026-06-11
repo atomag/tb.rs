@@ -116,22 +116,7 @@ impl QvszpShellDescriptor {
             normalization: 1.0,
             normalization_derivative: 0.0,
         };
-        let shell = self.materialized_shell(unit_state)?;
-        let cgto = Cgto {
-            angular: shell.angular,
-            nprim: shell.primitives.len(),
-            exponents: shell
-                .primitives
-                .iter()
-                .map(|primitive| primitive.exponent)
-                .collect(),
-            coefficients: shell
-                .primitives
-                .iter()
-                .map(|primitive| primitive.coefficient)
-                .collect(),
-            gamma: 0.0,
-        };
+        let cgto = self.materialized_cgto(unit_state)?;
         let overlap = overlap_cgto(&cgto, &cgto, 0.0, &[0.0, 0.0, 0.0], 1.0e12);
         let self_overlap = overlap[[0, 0]];
         if self_overlap <= 0.0 || !self_overlap.is_finite() {
@@ -180,6 +165,10 @@ impl QvszpShellDescriptor {
                 })
                 .collect(),
         })
+    }
+
+    pub fn materialized_cgto(&self, state: QvszpDescriptorState) -> Result<Cgto> {
+        Ok(adapted_shell_to_cgto(self.materialized_shell(state)?))
     }
 }
 
@@ -487,24 +476,25 @@ impl QvszpBasisTable {
 }
 
 fn adapted_shells_to_cgtos(shells: Vec<QvszpAdaptedShell>) -> Vec<Cgto> {
-    shells
-        .into_iter()
-        .map(|shell| Cgto {
-            angular: shell.angular,
-            nprim: shell.primitives.len(),
-            exponents: shell
-                .primitives
-                .iter()
-                .map(|primitive| primitive.exponent)
-                .collect(),
-            coefficients: shell
-                .primitives
-                .iter()
-                .map(|primitive| primitive.coefficient)
-                .collect(),
-            gamma: 0.0,
-        })
-        .collect()
+    shells.into_iter().map(adapted_shell_to_cgto).collect()
+}
+
+fn adapted_shell_to_cgto(shell: QvszpAdaptedShell) -> Cgto {
+    Cgto {
+        angular: shell.angular,
+        nprim: shell.primitives.len(),
+        exponents: shell
+            .primitives
+            .iter()
+            .map(|primitive| primitive.exponent)
+            .collect(),
+        coefficients: shell
+            .primitives
+            .iter()
+            .map(|primitive| primitive.coefficient)
+            .collect(),
+        gamma: 0.0,
+    }
 }
 
 fn normalize_adapted_shells(shells: &mut [QvszpAdaptedShell]) -> Result<()> {
