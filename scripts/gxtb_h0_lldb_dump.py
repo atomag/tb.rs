@@ -2899,7 +2899,14 @@ potential_descriptor_offsets = {{
     "dvshdr": 0x1c8,
     "dvshdL": 0x208,
 }}
+wfn_descriptor_offsets = {{
+    "n0at": 0x60,
+    "n0sh": 0xa0,
+    "qat": 0x270,
+    "qsh": 0x2c8,
+}}
 potential_scan_offsets = list(range(0x00, 0x280, 0x8))
+wfn_scan_offsets = list(range(0x00, 0x420, 0x8))
 gxtb_repulsion_potential_counter = 0
 gxtb_repulsion_potential_context = None
 
@@ -3038,6 +3045,26 @@ def gxtb_potential_scan(potential_object):
             records[hex(offset)] = record
     return records
 
+def gxtb_wfn_descriptors(wfn_object):
+    if wfn_object == 0:
+        return {{}}
+    return {{
+        name: gxtb_descriptor_record(f"wfn_{{name}}", wfn_object + offset)
+        for name, offset in wfn_descriptor_offsets.items()
+    }}
+
+def gxtb_wfn_scan(wfn_object):
+    if wfn_object == 0:
+        return {{}}
+    records = {{}}
+    for offset in wfn_scan_offsets:
+        record = gxtb_descriptor_record(f"wfn_plus_{{hex(offset)}}", wfn_object + offset)
+        values = record.get("first_doubles") or []
+        extents = record.get("extent_candidates") or []
+        if values or extents:
+            records[hex(offset)] = record
+    return records
+
 def gxtb_delta(pre_values, post_values):
     count = max(len(pre_values), len(post_values))
     delta = []
@@ -3078,6 +3105,9 @@ def gxtb_repulsion_potential_entry():
     )
     cache_container_address = gxtb_register_u64(frame, "x2")
     cache_object_address = gxtb_cache_object_from_container(cache_container_address)
+    wfn_argument_address = gxtb_register_u64(frame, "x3")
+    wfn_descriptors_entry = gxtb_wfn_descriptors(wfn_argument_address)
+    wfn_scan_entry = gxtb_wfn_scan(wfn_argument_address)
     potential_argument_address = gxtb_register_u64(frame, potential_register)
     potential_indirect_object_address = gxtb_read_u64(potential_argument_address)
     potential_descriptors_entry = gxtb_potential_descriptors(
@@ -3101,6 +3131,7 @@ def gxtb_repulsion_potential_entry():
         "cache_descriptor_offsets": cache_descriptor_offsets,
         "repulsion_descriptor_offsets": repulsion_descriptor_offsets,
         "potential_descriptor_offsets": potential_descriptor_offsets,
+        "wfn_descriptor_offsets": wfn_descriptor_offsets,
         "repulsion_argument_address": repulsion_argument_address,
         "repulsion_argument_address_hex": hex(repulsion_argument_address),
         "repulsion_object_address": repulsion_object_address,
@@ -3115,6 +3146,10 @@ def gxtb_repulsion_potential_entry():
         "cache_object_address": cache_object_address,
         "cache_object_address_hex": hex(cache_object_address) if cache_object_address else None,
         "cache_descriptors_entry": gxtb_cache_descriptors(cache_object_address),
+        "wfn_argument_address": wfn_argument_address,
+        "wfn_argument_address_hex": hex(wfn_argument_address),
+        "wfn_descriptors_entry": wfn_descriptors_entry,
+        "wfn_scan_entry": wfn_scan_entry,
         "potential_argument_address": potential_argument_address,
         "potential_argument_address_hex": hex(potential_argument_address),
         "potential_indirect_object_address": potential_indirect_object_address,
@@ -3149,6 +3184,12 @@ def gxtb_repulsion_potential_return():
     repulsion_descriptors_return = gxtb_repulsion_descriptors(
         context.get("repulsion_object_address") or 0
     )
+    wfn_descriptors_return = gxtb_wfn_descriptors(
+        context.get("wfn_argument_address") or 0
+    )
+    wfn_scan_return = gxtb_wfn_scan(
+        context.get("wfn_argument_address") or 0
+    )
     potential_descriptors_return = gxtb_potential_descriptors(
         context.get("potential_argument_address") or 0
     )
@@ -3165,6 +3206,16 @@ def gxtb_repulsion_potential_return():
     record["register_values_return"] = gxtb_register_words(frame)
     record["cache_descriptors_return"] = cache_descriptors_return
     record["repulsion_descriptors_return"] = repulsion_descriptors_return
+    record["wfn_descriptors_return"] = wfn_descriptors_return
+    record["wfn_scan_return"] = wfn_scan_return
+    record["wfn_descriptor_deltas"] = gxtb_descriptors_delta(
+        context.get("wfn_descriptors_entry") or {{}},
+        wfn_descriptors_return,
+    )
+    record["wfn_scan_deltas"] = gxtb_descriptors_delta(
+        context.get("wfn_scan_entry") or {{}},
+        wfn_scan_return,
+    )
     record["potential_descriptors_return"] = potential_descriptors_return
     record["potential_indirect_descriptors_return"] = potential_indirect_descriptors_return
     record["potential_descriptor_deltas"] = gxtb_descriptors_delta(

@@ -317,9 +317,16 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   now builds that runtime automatically for g-xTB Hamiltonians from the prepared
   internal CN channel, and `run_prepared_coulomb_scf` threads it through the SCC
   mixer, Fock-potential update, and energy expression. This is still not the
-  public g-xTB calculator: the remaining work is broadening shell-population and
-  TB-potential parity beyond water, adding higher-order TB/multipoles, and then
-  orchestrating the full pre-SCF-to-SCF path.
+  public g-xTB calculator. The shell-TB parity gate now also includes neutral
+  methane: ARM64 `tblite_coulomb_firstorder::get_potential` and
+  `tblite_coulomb_charge_type::get_potential` final call-8 fixtures reproduce
+  the C/H shell partition and TB1/TB2 shell potentials to `3.0e-12`. The fixture
+  dump path now records binary `wfn%qat`/`wfn%qsh` from the recovered ARM64
+  wavefunction offsets `0x270`/`0x2c8`; the first methane red/green cycle also
+  pinned that molecule fixtures must use the mctc CODATA coordinate conversion,
+  not the older q-vSZP/H0 radius `aatoau`. Remaining work is broader shell
+  population fixtures, higher-order TB/multipoles, and the full
+  pre-SCF-to-SCF orchestration.
 
 ### Implemented Foundation
 
@@ -363,7 +370,9 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   g-xTB SCF state has internal CN, it owns a `GxtbShellTbRuntime`; the shared SCC
   driver treats this as a shell-resolved mixer channel, adds TB1/TB2 raw
   potentials before shell-potential Fock preparation, and adds the matching
-  TB1/TB2 energy contribution each iteration.
+  TB1/TB2 energy contribution each iteration. Molecule-level shell-TB component
+  fixtures now cover water and methane, with methane adding a carbon `s/p`
+  shell split and a second final-SCF-cycle call pattern.
 - g-xTB H0 defaults for shell self-energies, CN shifts, reference occupations,
   q-vSZP exponent scales, `get_rad`, `get_shpoly2`, `get_shpoly4`,
   `get_diat_scale`, `new_gxtb_h0spec`/`get_hscale`, and CEH-style

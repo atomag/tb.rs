@@ -12,6 +12,8 @@ use tblite::xtb::gxtb::{GxtbModel, GxtbPrescfInput, GxtbRepulsionInput};
 use tblite::xtb::h0::CoreHamiltonian;
 use tblite::xtb::qvszp::parse_qvszp_basis_table;
 
+const MCTC_BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
+
 #[derive(Debug, serde::Deserialize)]
 struct GxtbReferenceFixture {
     schema_version: u32,
@@ -134,10 +136,18 @@ struct GxtbShellTbPotentialSource {
     call_index: usize,
     symbol: String,
     potential_shell_offset: String,
+    wfn_atomic_charge_offset: Option<String>,
+    wfn_shell_charge_offset: Option<String>,
 }
 
 fn fixture_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb/water")
+    gxtb_fixture_root("water")
+}
+
+fn gxtb_fixture_root(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/gxtb")
+        .join(name)
 }
 
 fn workspace_root() -> PathBuf {
@@ -280,6 +290,27 @@ fn gxtb_water_structure_bohr() -> Structure {
     .unwrap()
 }
 
+fn gxtb_methane_structure_bohr() -> Structure {
+    let ch = 0.629_118_000_0 * MCTC_BOHR_PER_ANGSTROM;
+    Structure::new(
+        vec![
+            Element::Carbon,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+        ],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(ch, ch, ch),
+            Point3::new(-ch, -ch, ch),
+            Point3::new(-ch, ch, -ch),
+            Point3::new(ch, -ch, -ch),
+        ],
+    )
+    .unwrap()
+}
+
 fn shell_selfenergy_from_cn(
     h0: &CoreHamiltonian,
     basis: &BasisSet,
@@ -306,11 +337,30 @@ fn gxtb_water_prescf_h0_basis() -> (
     tblite::xtb::gxtb::GxtbPreScfState,
     BasisSet,
 ) {
-    let structure = gxtb_water_structure_bohr();
+    gxtb_prescf_h0_basis_for_structure(gxtb_water_structure_bohr())
+}
+
+fn gxtb_methane_prescf_h0_basis() -> (
+    Structure,
+    GxtbModel,
+    tblite::xtb::gxtb::GxtbPreScfState,
+    BasisSet,
+) {
+    gxtb_prescf_h0_basis_for_structure(gxtb_methane_structure_bohr())
+}
+
+fn gxtb_prescf_h0_basis_for_structure(
+    structure: Structure,
+) -> (
+    Structure,
+    GxtbModel,
+    tblite::xtb::gxtb::GxtbPreScfState,
+    BasisSet,
+) {
     let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
     let positions = model
         .positions_from_structure(&structure)
-        .expect("lower water positions");
+        .expect("lower g-xTB positions");
     let translations = array![[0.0, 0.0, 0.0]];
     let mut cache = model.new_cache();
     model
@@ -324,11 +374,12 @@ fn gxtb_water_prescf_h0_basis() -> (
             &mut cache,
         )
         .expect("solve closed g-xTB EEQBC");
+    let d4s_rev_coordination_numbers = vec![0.0; structure.natoms];
     let state = model
         .pre_scf_state_from_solved_eeqbc_with_source_qvszp_and_internal_cn(
             &structure,
             translations.view(),
-            &[0.0, 0.0, 0.0],
+            &d4s_rev_coordination_numbers,
             &cache,
         )
         .expect("build production pre-SCF state");
@@ -877,6 +928,126 @@ fn gxtb_water_charge_type_shell_tb_potential_matches_binary_delta_fixture() {
         &fixture.shell_potential_delta,
         3.0e-12,
         "g-xTB water charge-type/effective shell-TB potential",
+    );
+}
+
+#[test]
+fn gxtb_methane_first_order_shell_tb_potential_matches_binary_delta_fixture() {
+    let root = gxtb_fixture_root("methane");
+    let fixture: GxtbShellTbFirstOrderPotentialFixture =
+        load_json(&root.join("shell_tb_firstorder_potential.json"));
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.name, "methane");
+    assert_eq!(fixture.method, "gxtb");
+    assert_eq!(fixture.source.call_index, 8);
+    assert_eq!(
+        fixture.source.raw_dump,
+        "tmp/gxtb_h0_dump/lldb/methane_coulomb_firstorder_potential_full.json"
+    );
+    assert_eq!(
+        fixture.source.symbol,
+        "___tblite_coulomb_firstorder_MOD_get_potential"
+    );
+    assert_eq!(fixture.source.potential_shell_offset, "0x60");
+    assert_eq!(
+        fixture.source.wfn_atomic_charge_offset.as_deref(),
+        Some("0x270")
+    );
+    assert_eq!(
+        fixture.source.wfn_shell_charge_offset.as_deref(),
+        Some("0x2c8")
+    );
+
+    let (structure, model, state, basis) = gxtb_methane_prescf_h0_basis();
+    assert_eq!(basis.nsh, fixture.shell_charges.len());
+    assert_eq!(structure.natoms, fixture.atomic_charges.len());
+
+    let runtime = model
+        .shell_tb_runtime_from_pre_scf_state(&structure, &basis, &state)
+        .expect("build g-xTB shell-TB runtime");
+    let mut wfn = Wavefunction::new(&basis, &structure).expect("build wavefunction");
+    wfn.qsh[0] = Array1::from(fixture.shell_charges.clone());
+    wfn.qat[0] = Array1::from(fixture.atomic_charges.clone());
+
+    let mut potential = ScfPotentialScratch::new(&structure, &basis, 1);
+    runtime
+        .first_order()
+        .accumulate_onsite_potential_into(
+            &basis,
+            wfn.qat[0].view(),
+            wfn.qsh[0].view(),
+            potential.vat.column_mut(0),
+            potential.vsh.column_mut(0),
+        )
+        .expect("add first-order onsite shell-TB potential");
+
+    assert_slice_close(
+        potential.vat.column(0).as_slice().unwrap(),
+        &fixture.atom_potential_delta,
+        3.0e-12,
+        "g-xTB methane first-order shell-TB atom potential",
+    );
+    assert_slice_close(
+        potential.vsh.column(0).as_slice().unwrap(),
+        &fixture.shell_potential_delta,
+        3.0e-12,
+        "g-xTB methane first-order shell-TB shell potential",
+    );
+}
+
+#[test]
+fn gxtb_methane_charge_type_shell_tb_potential_matches_binary_delta_fixture() {
+    let root = gxtb_fixture_root("methane");
+    let fixture: GxtbShellTbChargeTypePotentialFixture =
+        load_json(&root.join("shell_tb_charge_type_potential.json"));
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.name, "methane");
+    assert_eq!(fixture.method, "gxtb");
+    assert_eq!(fixture.source.call_index, 8);
+    assert_eq!(
+        fixture.source.raw_dump,
+        "tmp/gxtb_h0_dump/lldb/methane_coulomb_charge_type_potential_full.json"
+    );
+    assert_eq!(
+        fixture.source.symbol,
+        "___tblite_coulomb_charge_type_MOD_get_potential"
+    );
+    assert_eq!(fixture.source.potential_shell_offset, "0x60");
+    assert_eq!(
+        fixture.source.wfn_atomic_charge_offset.as_deref(),
+        Some("0x270")
+    );
+    assert_eq!(
+        fixture.source.wfn_shell_charge_offset.as_deref(),
+        Some("0x2c8")
+    );
+
+    let (structure, model, state, basis) = gxtb_methane_prescf_h0_basis();
+    assert_eq!(basis.nsh, fixture.shell_charges.len());
+    assert_eq!(structure.natoms, fixture.atomic_charges.len());
+
+    let mut runtime = model
+        .shell_tb_runtime_from_pre_scf_state(&structure, &basis, &state)
+        .expect("build g-xTB shell-TB runtime");
+    let mut shell_potential = Array1::zeros(basis.nsh);
+    let offsite = runtime
+        .first_order()
+        .offsite_potential_from_kernel(&basis, runtime.second_order_cache().amat())
+        .expect("build g-xTB first-order offsite potential");
+    shell_potential.assign(&offsite);
+    runtime
+        .second_order_cache_mut()
+        .accumulate_potential_into(
+            &Array1::from(fixture.shell_charges.clone()),
+            shell_potential.view_mut(),
+        )
+        .expect("add g-xTB charge-type/effective shell-TB potential");
+
+    assert_slice_close(
+        shell_potential.as_slice().unwrap(),
+        &fixture.shell_potential_delta,
+        3.0e-12,
+        "g-xTB methane charge-type/effective shell-TB potential",
     );
 }
 
