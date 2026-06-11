@@ -1290,6 +1290,22 @@ impl GxtbModel {
         GxtbMfxDenseFock::from_gxtb_tables(structure, basis, reference_distances, parameters)
     }
 
+    /// Build the dense MFX contribution with recovered g-xTB defaults.
+    ///
+    /// This is the default pre-SCF route for SI Sec. 1.15: the model validates
+    /// atom order and pre-SCF state consistency, then the exchange object builds
+    /// its own x64-recovered `R0_AB` matrix and Eq. 149 kernel defaults.
+    pub fn mfx_dense_fock_from_pre_scf_state_with_gxtb_defaults(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        state: &GxtbPreScfState,
+    ) -> Result<GxtbMfxDenseFock> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+        GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
+    }
+
     /// Add first- and second-order g-xTB shell-TB potentials to SCC scratch.
     ///
     /// This writes the raw atom/shell channels (`vat`, `vsh`). The existing SCF
