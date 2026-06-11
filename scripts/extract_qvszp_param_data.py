@@ -12,7 +12,7 @@ Z  sqrt_cn_scale  charge_squared_scale  cn_charge_scale
 For g-xTB SI Eq. 28 / the recovered g-xTB descriptor, these become
 ``k2``, ``k1``, and ``k3`` respectively.  ``k0`` defaults to unity.  The
 standalone q-vSZP code uses this q^2 parameter in ``q - p2*q^2``; the g-xTB
-descriptor uses the paper/binary ``q + k1*q^2`` convention.
+binary helper keeps the same ``q - k1*q^2`` sign convention.
 """
 
 from __future__ import annotations

@@ -81,10 +81,11 @@ qeff_Ai(q_Ai, CN_Ai) =
   + k_A^(q-vSZP,3) * CN_Ai * q_Ai^EEQBC
 ```
 
-Implementation note: the decompiled g-xTB `qvszp_get_qeff` helper currently
-shows the last term as `k3 * q_EEQBC`, without an explicit `CN` factor. Do not
-change production Rust until the call site proves whether the binary omits that
-factor or passes a pre-multiplied `CN * q_EEQBC` descriptor.
+Implementation note: the ARM64 `cgto_update` and `get_qeff` probes now show the
+binary receives charge and CN separately and computes the same `CN * q` cross
+term as the paper. The executable helper differs in two local numerical details:
+it uses the standalone q-vSZP quadratic sign convention `q - k1*q^2`, and it
+evaluates the square-root term as `sqrt(CN + 1e-12) - 1e-6`.
 
 The SI also says the q-vSZP charge input is predicted by EEQBC. Production
 pre-SCF should derive normal q-vSZP charges from solved EEQBC charges; injected

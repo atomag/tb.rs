@@ -80,6 +80,10 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
             module.probe_symbol_name("qvszp-get-qeff"),
             "___tblite_basis_qvszp_MOD_get_qeff",
         )
+        self.assertEqual(
+            module.probe_symbol_name("qvszp-cgto-update"),
+            "___tblite_basis_qvszp_MOD_cgto_update",
+        )
 
     def test_select_h0_object_slots_defaults_to_confirmed_arm64_runtime_views(self) -> None:
         module = load_module()
@@ -393,8 +397,35 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn('"qeff_post_values"', text)
         self.assertIn('"return_float_registers"', text)
         self.assertIn('"qeff_return_register"', text)
+        self.assertIn('"arg1_scalar"', text)
+        self.assertIn('"arg2_scalar"', text)
+        self.assertIn('"qvszp_parameter_slots"', text)
         self.assertIn('"qeff_return_candidate"', text)
         self.assertIn("GXTB_QVSZP_GET_QEFF", text)
+
+    def test_build_lldb_qvszp_cgto_update_commands_hooks_charge_router_state(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_qvszp_cgto_update_commands(
+            qvszp_cgto_update_address=0x10007FC08,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            double_count=8,
+            descriptor_words=12,
+            capture_limit=4,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("OMP_NUM_THREADS=1", text)
+        self.assertIn("qvszp_cgto_update_address = 0x10007fc08", text)
+        self.assertIn("breakpoint set --address 0x10007fc08", text)
+        self.assertIn("script gxtb_qvszp_cgto_update_entry()", text)
+        self.assertIn('"arg3_scalar"', text)
+        self.assertIn('"arg4_scalar"', text)
+        self.assertIn('"qvszp_parameter_slots"', text)
+        self.assertIn('"k0"', text)
+        self.assertIn('"register_descriptors_pre"', text)
+        self.assertIn("GXTB_QVSZP_CGTO_UPDATE", text)
 
     def test_decode_fortran_cgto_type_words_parses_packed_header_and_arrays(self) -> None:
         module = load_module()

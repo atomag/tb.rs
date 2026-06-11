@@ -48,6 +48,7 @@ OVERLAP_CGTO_SYMBOL = "___tblite_integral_overlap_MOD_overlap_cgto"
 MULTIPOLE_CGTO_SYMBOL = "___tblite_integral_multipole_MOD_multipole_cgto"
 QVSZP_GET_COEFFS_SYMBOL = "___tblite_basis_qvszp_MOD_get_coeffs"
 QVSZP_GET_QEFF_SYMBOL = "___tblite_basis_qvszp_MOD_get_qeff"
+QVSZP_CGTO_UPDATE_SYMBOL = "___tblite_basis_qvszp_MOD_cgto_update"
 DIAT_SCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_diat_scale"
 HSCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_hscale"
 H0_ARM64_WRITEBACK_ADDRESS = 0x1001A4050
@@ -87,6 +88,8 @@ def probe_symbol_name(probe: str) -> str:
         return HSCALE_SYMBOL
     if probe == "qvszp-get-qeff":
         return QVSZP_GET_QEFF_SYMBOL
+    if probe == "qvszp-cgto-update":
+        return QVSZP_CGTO_UPDATE_SYMBOL
     if probe in {
         "h0-object",
         "h0-object-scan",
@@ -266,6 +269,19 @@ def parse_lldb_qvszp_get_qeff_dump(transcript: str) -> list[dict[str, Any]]:
     """Parse JSON records emitted by the q-vSZP get_qeff callback probe."""
     records: list[dict[str, Any]] = []
     prefix = "GXTB_QVSZP_GET_QEFF "
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        if not line.startswith(prefix):
+            continue
+        payload = line[len(prefix) :]
+        records.append(json.loads(payload))
+    return records
+
+
+def parse_lldb_qvszp_cgto_update_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse JSON records emitted by the q-vSZP cgto_update router probe."""
+    records: list[dict[str, Any]] = []
+    prefix = "GXTB_QVSZP_CGTO_UPDATE "
     for raw_line in transcript.splitlines():
         line = raw_line.strip()
         if not line.startswith(prefix):
@@ -1789,6 +1805,10 @@ def gxtb_read_doubles(address, count):
         values.append(value if math.isfinite(value) else None)
     return values
 
+def gxtb_read_f64(address):
+    values = gxtb_read_doubles(address, 1)
+    return values[0] if values else None
+
 def gxtb_register_u64(frame, name):
     register = frame.FindRegister(name)
     if not register.IsValid():
@@ -1880,6 +1900,28 @@ def gxtb_values(records, register_name):
     record = records.get(register_name) or {{}}
     return record.get("first_doubles") or []
 
+def gxtb_qvszp_parameter_slots(cgto_address):
+    wrapper_words = gxtb_read_words(cgto_address, 1)
+    payload_address = wrapper_words[0] if wrapper_words else 0
+    slots = {{
+        "k0": 0x128,
+        "k1": 0x130,
+        "k2": 0x138,
+        "k3": 0x140,
+    }}
+    return {{
+        name: {{
+            "offset": offset,
+            "offset_hex": hex(offset),
+            "payload_address": payload_address,
+            "payload_address_hex": hex(payload_address) if payload_address else None,
+            "address": payload_address + offset if payload_address else 0,
+            "address_hex": hex(payload_address + offset) if payload_address else None,
+            "value": gxtb_read_f64(payload_address + offset) if payload_address else None,
+        }}
+        for name, offset in slots.items()
+    }}
+
 def gxtb_qvszp_get_qeff_entry():
     global gxtb_qvszp_qeff_counter
     global gxtb_qvszp_qeff_context
@@ -1891,6 +1933,9 @@ def gxtb_qvszp_get_qeff_entry():
     gxtb_qvszp_qeff_counter += 1
 
     lr = gxtb_register_u64(frame, "lr")
+    x0 = gxtb_register_u64(frame, "x0")
+    x1 = gxtb_register_u64(frame, "x1")
+    x2 = gxtb_register_u64(frame, "x2")
     register_descriptors = gxtb_register_descriptor_records(frame)
     gxtb_qvszp_qeff_context = {{
         "call_index": gxtb_qvszp_qeff_counter,
@@ -1902,6 +1947,13 @@ def gxtb_qvszp_get_qeff_entry():
         "register_values_entry": gxtb_register_words(frame),
         "entry_float_registers": gxtb_float_registers(frame),
         "register_descriptors_pre": register_descriptors,
+        "qvszp_parameter_slots": gxtb_qvszp_parameter_slots(x0),
+        "arg1_address": x1,
+        "arg1_address_hex": hex(x1),
+        "arg1_scalar": gxtb_read_f64(x1),
+        "arg2_address": x2,
+        "arg2_address_hex": hex(x2),
+        "arg2_scalar": gxtb_read_f64(x2),
         "charge_values": gxtb_values(register_descriptors, "x1"),
         "coordination_number_values": gxtb_values(register_descriptors, "x2"),
         "eeqbc_charge_argument_values": gxtb_values(register_descriptors, "x3"),
@@ -1950,6 +2002,207 @@ def gxtb_qvszp_get_qeff_return():
         f"breakpoint set --address {hex(qvszp_get_qeff_address)}",
         "breakpoint command add 2",
         "script gxtb_qvszp_get_qeff_entry()",
+        "continue",
+        "DONE",
+        "continue",
+        "quit",
+    ]
+    return commands
+
+
+def build_lldb_qvszp_cgto_update_commands(
+    *,
+    qvszp_cgto_update_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    double_count: int,
+    descriptor_words: int,
+    capture_limit: int,
+) -> list[str]:
+    """Build LLDB commands that capture q-vSZP cgto_update routing state.
+
+    ``basis_update`` calls ``cgto_update`` per shell.  The fourth and fifth
+    ABI arguments are the first known upstream scalar inputs before
+    ``get_qeff``/``get_coeffs`` materialize callback state, so this probe is
+    targeted at the closed normal/H0 charge router rather than at q-vSZP basis
+    formulas.
+    """
+    script = f"""
+import json
+import lldb
+import math
+import struct
+
+qvszp_cgto_update_address = {hex(qvszp_cgto_update_address)}
+descriptor_words = {descriptor_words}
+double_count = {double_count}
+capture_limit = {capture_limit}
+register_names = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
+gxtb_qvszp_cgto_update_counter = 0
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+
+def gxtb_read_memory(address, size):
+    if address == 0:
+        return None
+    err = lldb.SBError()
+    data = process.ReadMemory(address, size, err)
+    if not err.Success() or len(data) < size:
+        return None
+    return data
+
+def gxtb_read_words(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<Q", data, idx * 8)[0] for idx in range(count)]
+
+def gxtb_read_i32s(address, count):
+    data = gxtb_read_memory(address, count * 4)
+    if data is None:
+        return []
+    return [struct.unpack_from("<i", data, idx * 4)[0] for idx in range(count)]
+
+def gxtb_read_doubles(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    values = []
+    for idx in range(count):
+        value = struct.unpack_from("<d", data, idx * 8)[0]
+        values.append(value if math.isfinite(value) else None)
+    return values
+
+def gxtb_read_f64(address):
+    values = gxtb_read_doubles(address, 1)
+    return values[0] if values else None
+
+def gxtb_register_u64(frame, name):
+    register = frame.FindRegister(name)
+    if not register.IsValid():
+        return 0
+    return register.GetValueAsUnsigned()
+
+def gxtb_register_words(frame):
+    return {{
+        name: {{
+            "value": gxtb_register_u64(frame, name),
+            "value_hex": hex(gxtb_register_u64(frame, name)),
+        }}
+        for name in register_names + ["sp", "fp", "lr", "pc"]
+    }}
+
+def gxtb_resolve_symbol(address):
+    if address == 0:
+        return None
+    resolved = {{
+        "address": address,
+        "address_hex": hex(address),
+    }}
+    sbaddr = target.ResolveLoadAddress(address)
+    symbol = sbaddr.GetSymbol()
+    if symbol and symbol.IsValid():
+        start = symbol.GetStartAddress().GetLoadAddress(target)
+        resolved["symbol"] = symbol.GetName()
+        resolved["symbol_start"] = start
+        resolved["symbol_start_hex"] = hex(start)
+        resolved["symbol_offset"] = address - start
+    return resolved
+
+def gxtb_descriptor_record(register_name, descriptor_address):
+    words = gxtb_read_words(descriptor_address, descriptor_words)
+    base = words[0] if words else 0
+    extent_candidates = [
+        word for word in words[1:] if isinstance(word, int) and 0 < word <= double_count
+    ]
+    values = gxtb_read_doubles(base, double_count) if base else []
+    return {{
+        "register": register_name,
+        "descriptor_address": descriptor_address,
+        "descriptor_address_hex": hex(descriptor_address),
+        "header_words": words,
+        "header_words_hex": [hex(word) for word in words],
+        "base_address": base,
+        "base_address_hex": hex(base) if base else None,
+        "extent_candidates": extent_candidates,
+        "first_doubles": values,
+        "first_i32": gxtb_read_i32s(descriptor_address, min(descriptor_words * 2, 24)),
+    }}
+
+def gxtb_register_descriptor_records(frame):
+    records = {{}}
+    for register_name in register_names:
+        records[register_name] = gxtb_descriptor_record(
+            register_name, gxtb_register_u64(frame, register_name)
+        )
+    return records
+
+def gxtb_qvszp_parameter_slots(cgto_address):
+    wrapper_words = gxtb_read_words(cgto_address, 1)
+    payload_address = wrapper_words[0] if wrapper_words else 0
+    slots = {{
+        "k0": 0x128,
+        "k1": 0x130,
+        "k2": 0x138,
+        "k3": 0x140,
+    }}
+    return {{
+        name: {{
+            "offset": offset,
+            "offset_hex": hex(offset),
+            "payload_address": payload_address,
+            "payload_address_hex": hex(payload_address) if payload_address else None,
+            "address": payload_address + offset if payload_address else 0,
+            "address_hex": hex(payload_address + offset) if payload_address else None,
+            "value": gxtb_read_f64(payload_address + offset) if payload_address else None,
+        }}
+        for name, offset in slots.items()
+    }}
+
+def gxtb_qvszp_cgto_update_entry():
+    global gxtb_qvszp_cgto_update_counter
+    if gxtb_qvszp_cgto_update_counter >= capture_limit:
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    gxtb_qvszp_cgto_update_counter += 1
+
+    x3 = gxtb_register_u64(frame, "x3")
+    x4 = gxtb_register_u64(frame, "x4")
+    x0 = gxtb_register_u64(frame, "x0")
+    lr = gxtb_register_u64(frame, "lr")
+    record = {{
+        "call_index": gxtb_qvszp_cgto_update_counter,
+        "break_address": qvszp_cgto_update_address,
+        "break_address_hex": hex(qvszp_cgto_update_address),
+        "return_address": lr,
+        "return_address_hex": hex(lr),
+        "return_address_symbol": gxtb_resolve_symbol(lr),
+        "register_values_entry": gxtb_register_words(frame),
+        "register_descriptors_pre": gxtb_register_descriptor_records(frame),
+        "qvszp_parameter_slots": gxtb_qvszp_parameter_slots(x0),
+        "arg3_address": x3,
+        "arg3_address_hex": hex(x3),
+        "arg3_scalar": gxtb_read_f64(x3),
+        "arg3_words": gxtb_read_words(x3, 4),
+        "arg3_i32": gxtb_read_i32s(x3, 8),
+        "arg4_address": x4,
+        "arg4_address_hex": hex(x4),
+        "arg4_scalar": gxtb_read_f64(x4),
+        "arg4_words": gxtb_read_words(x4, 4),
+        "arg4_i32": gxtb_read_i32s(x4, 8),
+    }}
+    print("GXTB_QVSZP_CGTO_UPDATE " + json.dumps(record, sort_keys=True))
+"""
+    commands = [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
+        f"run --gxtb --sp --molden 0.0 {_quote(xyz)}",
+        "script exec(" + repr(script) + ")",
+        f"breakpoint set --address {hex(qvszp_cgto_update_address)}",
+        "breakpoint command add 2",
+        "script gxtb_qvszp_cgto_update_entry()",
         "continue",
         "DONE",
         "continue",
@@ -2187,11 +2440,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "h0-overlap-materialized",
             "qvszp-get-coeffs",
             "qvszp-get-qeff",
+            "qvszp-cgto-update",
             "h0-multipole-cgto",
             "h0-writeback",
         ),
         default="h0-wrapper",
-        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-overlap-cgto captures H0 overlap blocks before diatomic transformation; h0-overlap-materialized captures the coefficient arrays materialized by overlap_cgto descriptor callbacks; qvszp-get-coeffs captures qeff/normalization state at the q-vSZP get_coeffs callback; qvszp-get-qeff captures q-vSZP scalar effective-charge callback returns; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions.",
+        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-overlap-cgto captures H0 overlap blocks before diatomic transformation; h0-overlap-materialized captures the coefficient arrays materialized by overlap_cgto descriptor callbacks; qvszp-get-coeffs captures qeff/normalization state at the q-vSZP get_coeffs callback; qvszp-get-qeff captures q-vSZP scalar effective-charge callback returns; qvszp-cgto-update captures upstream per-shell charge/CN router arguments; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions.",
     )
     parser.add_argument("--xtb", type=Path, default=DEFAULT_XTB)
     parser.add_argument("--xtb-share", type=Path, default=DEFAULT_XTB_SHARE)
@@ -2225,6 +2479,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--overlap-materialized-limit", type=int, default=32)
     parser.add_argument("--qvszp-get-coeffs-limit", type=int, default=32)
     parser.add_argument("--qvszp-get-qeff-limit", type=int, default=32)
+    parser.add_argument("--qvszp-cgto-update-limit", type=int, default=32)
     parser.add_argument("--multipole-cgto-limit", type=int, default=32)
     parser.add_argument("--cgto-words", type=int, default=16)
     parser.add_argument("--writeback-limit", type=int, default=64)
@@ -2389,6 +2644,15 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 descriptor_words=args.descriptor_words,
                 capture_limit=args.qvszp_get_qeff_limit,
             )
+        elif args.probe == "qvszp-cgto-update":
+            commands = build_lldb_qvszp_cgto_update_commands(
+                qvszp_cgto_update_address=symbol_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                double_count=args.double_count,
+                descriptor_words=args.descriptor_words,
+                capture_limit=args.qvszp_cgto_update_limit,
+            )
         elif args.probe == "qvszp-get-coeffs":
             qvszp_get_coeffs_address = _find_text_symbol(
                 args.nm, xtb, QVSZP_GET_COEFFS_SYMBOL
@@ -2453,6 +2717,8 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
         descriptors = parse_lldb_overlap_materialized_dump(proc.stdout)
     elif args.probe == "qvszp-get-qeff":
         descriptors = parse_lldb_qvszp_get_qeff_dump(proc.stdout)
+    elif args.probe == "qvszp-cgto-update":
+        descriptors = parse_lldb_qvszp_cgto_update_dump(proc.stdout)
     elif args.probe == "qvszp-get-coeffs":
         descriptors = parse_lldb_qvszp_get_coeffs_dump(proc.stdout)
     elif args.probe == "h0-multipole-cgto":
@@ -2491,6 +2757,9 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             else None,
             "qvszp_get_qeff_limit": args.qvszp_get_qeff_limit
             if args.probe == "qvszp-get-qeff"
+            else None,
+            "qvszp_cgto_update_limit": args.qvszp_cgto_update_limit
+            if args.probe == "qvszp-cgto-update"
             else None,
             "multipole_cgto_limit": args.multipole_cgto_limit
             if args.probe == "h0-multipole-cgto"

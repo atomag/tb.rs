@@ -208,16 +208,36 @@ python3 scripts/gxtb_h0_lldb_dump.py \
   --timeout 180
 ```
 
-This probe shows that `get_qeff` is reached from `cgto_update` and returns the
-qeff scalar in floating register `d1`; `d0` carries a secondary scalar observed
-beside it. The `d1` sequence exactly matches the `get_coeffs` qeff values:
-normal O/H `-0.07690875892375719` / `0.45338274732884193`, then H0 O/H
-`-0.03702146994098871` / `0.3062218254099106`. The helper is therefore useful
-for callback-state parity, but it is not the upstream atom-level qeff producer.
+The companion router probe is:
+
+```sh
+python3 scripts/gxtb_h0_lldb_dump.py \
+  --probe qvszp-cgto-update \
+  --qvszp-cgto-update-limit 48 \
+  --out tmp/gxtb_h0_dump/lldb/water_h0_qvszp_cgto_update_state.json \
+  --timeout 240
+```
+
+Together these probes show that `cgto_update` receives CN in `x3` and charge in
+`x4`, then calls `get_qeff` with charge in `x1` and CN in `x2`. `get_qeff`
+returns the qeff scalar in floating register `d1`; `d0` carries a secondary
+scalar observed beside it. The `d1` sequence exactly matches the `get_coeffs`
+qeff values: normal O/H `-0.07690875892375719` / `0.45338274732884193`, then H0
+O/H `-0.03702146994098871` / `0.3062218254099106`. ARM64 Ghidra/Rizin resolves
+the helper as:
+
+```text
+qeff = k0*(q - k1*q^2) + k2*(sqrt(CN + 1e-12)-1e-6) + k3*CN*q
+```
+
+The live q-vSZP charge scalars entering this helper for water are O/H
+`-0.33341855227710043` / `0.1667092761385502`; the current Rust EEQBC solve
+gives O/H `-0.2902287581598819` / `0.14511437907994093`. The q-vSZP formula,
+parameter slots, and H0 parameter scaling are therefore no longer the blocker.
 The open q-vSZP implementation remains `ref/qvSZP` plus
 `ref/qvSZP/q-vSZP_basis/basisq_gxtb`; the closed binary work should now target
-the caller/router that forms the normal and H0 qeff inputs before descriptor
-update.
+the charge-model/router state that forms the normal and H0 charge inputs before
+descriptor update.
 
 The next Rust parity gate materializes the probed H0 O(s), O(p), and H(s)
 descriptor states into `Cgto` values and feeds them to the existing
@@ -229,7 +249,7 @@ descriptor materialization are not the current blocker. Production
 `gxtb_h0_basis_set` now applies the same descriptor self-normalization, and the
 seeded source-block reducer reproduces the binary O-H/H-H post-transform source
 values with max error `3.330669073875e-16` when supplied the probed qeffs. The
-closed qeff producer remains unknown.
+closed charge/router remains unknown.
 
 Useful commands:
 
@@ -875,13 +895,13 @@ the binary H0 source blocks before any residual scalar/branch reconstruction.
 
 There is one q-vSZP theory/binary detail to keep explicit while recovering that
 state. The printed g-xTB SI Eq. 28 and the open `ref/qvSZP` basis writer use a
-CN-charge cross term in the effective-charge descriptor. The current x64
-`qvszp_get_qeff` slice and generated Rust review artifact recognize the final
-term as `k3 * q_EEQBC`, with no explicit CN multiplier. The production Rust
-helper follows this recovered binary form for parity. The next qeff-producer
-decompile must prove whether the call site pre-multiplies that argument by CN
-or whether the g-xTB binary intentionally differs from the printed/reference
-standalone q-vSZP expression.
+CN-charge cross term in the effective-charge descriptor. The ARM64
+`cgto_update` and `get_qeff` probes now prove the executable helper receives
+the charge and CN separately and computes the same `CN*q` cross term, while it
+keeps the standalone q-vSZP quadratic sign convention and the guarded square
+root. The next decompile target is therefore not the q-vSZP formula; it is the
+charge-model/router state that supplies the charge scalar differing from the
+current Rust EEQBC solve.
 
 June 11, 2026 H0-adapted q-vSZP source-block reducer update:
 `cargo test -p tblite xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary -- --ignored --nocapture`
@@ -899,18 +919,18 @@ H-H `0.6938730506311249`.
 That negative result is useful: the current H0 gap is already visible in raw
 `overlap_cgto` output at the best qeff pair, before `diat_trafo`. The next
 target is the binary state that feeds the now-recovered
-`normalization * (base + qeff*qcoeff)` callback: shell-specific qeff source,
-overlap-derived normalization, descriptor selection, and then the source-block
-assembly/reindexing convention.
+`normalization * (base + qeff*qcoeff)` callback: the charge/router state that
+produces the path-specific qeffs, overlap-derived normalization, descriptor
+selection, and then the source-block assembly/reindexing convention.
 
 Follow-up: production H0 q-vSZP lowering now applies descriptor self-overlap
 normalization before constructing the `BasisSet`. When the reducer is seeded
 with the ARM64-probed immediate-overlap qeffs, `qeff_O=-0.03702146994098871`
 and `qeff_H=0.3062218254099106`, it matches the captured O-H/H-H
 post-transform source blocks to max error `3.330669073875e-16`. The remaining
-source-path recovery target is therefore the qeff producer and path-specific
-descriptor selection, not the overlap kernel, descriptor normalization, or first
-source-block assembly.
+source-path recovery target is therefore the charge/router and path-specific
+descriptor selection, not the overlap kernel, descriptor normalization, q-vSZP
+helper formula, or first source-block assembly.
 
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:

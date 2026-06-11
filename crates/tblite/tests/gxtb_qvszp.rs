@@ -19,7 +19,7 @@ use tblite::xtb::qvszp::{
 };
 
 #[test]
-fn qvszp_effective_charge_matches_gxtb_paper_cn_charge_term() {
+fn qvszp_effective_charge_applies_binary_quadratic_and_cn_charge_terms() {
     let parameters = QvszpEffectiveChargeParameters {
         k0: 1.2,
         k1: -0.3,
@@ -31,14 +31,73 @@ fn qvszp_effective_charge_matches_gxtb_paper_cn_charge_term() {
     let coordination_number = 2.25;
     let eeqbc_charge = -0.1;
     let actual = qvszp_effective_charge(charge, coordination_number, eeqbc_charge, parameters);
-    let expected: Real = 1.2 * (charge - 0.3 * charge * charge)
-        + 0.4 * coordination_number.sqrt()
+    let expected: Real = 1.2 * (charge - (-0.3) * charge * charge)
+        + 0.4 * ((coordination_number + 1.0e-12).sqrt() - 1.0e-6)
         + (-0.5) * coordination_number * eeqbc_charge;
 
     assert!(
         (actual - expected).abs() < 1.0e-14,
         "q-vSZP qeff mismatch: actual={actual}, expected={expected}"
     );
+}
+
+#[test]
+fn qvszp_effective_charge_matches_arm64_get_qeff_formula() {
+    let cases = [
+        (
+            QvszpEffectiveChargeParameters {
+                k0: 1.0,
+                k1: 0.0118176989,
+                k2: 0.3137107221,
+                k3: 0.1795566137,
+            },
+            -0.33341855227710043,
+            1.0417325062067428,
+            -0.07690875892375719,
+            "O normal q-vSZP",
+        ),
+        (
+            QvszpEffectiveChargeParameters {
+                k0: 1.0,
+                k1: 0.2272460655,
+                k2: 0.4237989919,
+                k3: -0.1482235383,
+            },
+            0.1667092761385502,
+            0.5208662531033714,
+            0.45338274732884193,
+            "H normal q-vSZP",
+        ),
+        (
+            QvszpEffectiveChargeParameters {
+                k0: 0.776861648,
+                k1: 0.0118176989,
+                k2: 0.1734468897676697,
+                k3: -0.13240985814388842,
+            },
+            -0.33341855227710043,
+            1.0417325062067428,
+            -0.03702146994098871,
+            "O H0 q-vSZP",
+        ),
+        (
+            QvszpEffectiveChargeParameters {
+                k0: 0.7401773802,
+                k1: 0.2272460655,
+                k2: 0.2597680912355576,
+                k3: 0.0002871218891349321,
+            },
+            0.1667092761385502,
+            0.5208662531033714,
+            0.3062218254099106,
+            "H H0 q-vSZP",
+        ),
+    ];
+
+    for (parameters, charge, coordination_number, expected, label) in cases {
+        let actual = qvszp_effective_charge(charge, coordination_number, charge, parameters);
+        assert_close(actual, expected, 2.0e-14, label);
+    }
 }
 
 #[test]
@@ -81,9 +140,8 @@ fn gxtb_qvszp_effective_charge_parameters_use_ref_basis_tables() {
     );
 
     let actual = qvszp_effective_charge(0.25, 2.25, -0.1, parameters[0]);
-    let expected = 0.25
-        + 0.22724606550000001 * 0.25 * 0.25
-        + 0.42379899189999998 * 2.25_f64.sqrt()
+    let expected = 0.25 - 0.22724606550000001 * 0.25 * 0.25
+        + 0.42379899189999998 * ((2.25 + 1.0e-12_f64).sqrt() - 1.0e-6)
         + (-0.14822353830000001) * 2.25 * -0.1;
     assert_close(
         actual,
@@ -118,8 +176,12 @@ fn qvszp_effective_charges_index_parameters_by_atomic_number() {
     )
     .unwrap();
 
-    let expected_h = 1.0 * (0.2 + 0.5 * 0.2 * 0.2) + 0.25 * 2.0 + 2.0 * 4.0 * 0.05;
-    let expected_o = 0.75 * (-0.3 - 0.2 * 0.09) + 0.1 * 3.0 + (-0.4 * 9.0 * -0.1);
+    let expected_h = 1.0 * (0.2 - 0.5 * 0.2 * 0.2)
+        + 0.25 * ((4.0 + 1.0e-12_f64).sqrt() - 1.0e-6)
+        + 2.0 * 4.0 * 0.05;
+    let expected_o = 0.75 * (-0.3 - (-0.2) * 0.09)
+        + 0.1 * ((9.0 + 1.0e-12_f64).sqrt() - 1.0e-6)
+        + (-0.4 * 9.0 * -0.1);
 
     assert_eq!(qeff.len(), 2);
     assert!((qeff[0] - expected_h).abs() < 1.0e-14);
@@ -758,7 +820,7 @@ fn qvszp_coordination_numbers_match_ref_ncoord_basq_water() {
 }
 
 #[test]
-#[ignore = "documents the current closed g-xTB qeff-router mismatch; q-vSZP formulas/tables stay source-backed from ref/qvSZP"]
+#[ignore = "documents the current closed g-xTB charge-router mismatch; q-vSZP formulas/tables stay source-backed from ref/qvSZP"]
 fn source_qvszp_prescf_qeff_matches_binary_get_qeff_water_fixture() {
     let structure = Structure::new(
         vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],

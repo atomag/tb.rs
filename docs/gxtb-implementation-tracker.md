@@ -127,29 +127,32 @@ rather than OCR. The implementation-facing audit notes are in
   linear `shpoly2`, and non-zero quadratic-distance `shpoly4`. Rust now follows
   the binary object contract and documents this as a closed implementation
   extension to the printed equation.
-- **q-vSZP Eq. 28 now follows the paper/ref CN-charge term.** SI Sec. 1.2
-  Eq. 28, the g-xTB main text Eq. 11, the published q-vSZP Eq. 3, and
-  `ref/qvSZP/src/write_output.f90` express the final descriptor contribution as
-  a CN-charge cross term. Rust `qvszp_effective_charge` now computes
-  `k0*(q + k1*q^2) + k2*sqrt(CN) + k3*CN*q_EEQBC`. The x64
-  `qvszp_get_qeff` slice still recognizes a helper-local `k3 * arg` term, so
-  the remaining binary audit is whether the closed caller pre-multiplies that
-  argument by CN before invoking the helper, especially for H0-adapted q-vSZP.
+- **q-vSZP `get_qeff` is now binary-closed while the paper/source formula stays
+  explicit.** SI Sec. 1.2 Eq. 28, the g-xTB main text Eq. 11, the published
+  q-vSZP Eq. 3, and `ref/qvSZP/src/write_output.f90` express the final
+  descriptor contribution as a CN-charge cross term. ARM64 Ghidra/Rizin for
+  `___tblite_basis_qvszp_MOD_get_qeff`, plus the live `cgto_update` router
+  probe, shows the executable helper computes
+  `k0*(q - k1*q^2) + k2*(sqrt(CN + 1e-12)-1e-6) + k3*CN*q`. Rust
+  `qvszp_effective_charge` now follows that binary helper, while the parsed SI
+  keeps the printed equation as the theory anchor.
 - **The direct binary `get_qeff` hook is a callback-state probe, not the open
   q-vSZP implementation route.** The ARM64 `--probe qvszp-get-qeff` fixture at
   `tmp/gxtb_h0_dump/lldb/water_h0_qvszp_get_qeff_state.json` returns the
   scalar qeff in floating register `d1` from `cgto_update`. For water it matches
   the existing `get_coeffs` callback states exactly: normal O/H qeffs
   `-0.07690875892375719` / `0.45338274732884193`, and H0 O/H qeffs
-  `-0.03702146994098871` / `0.3062218254099106`. The Rust source-backed path
-  currently gives O/H normal qeffs `-0.023330815581325028` /
-  `0.44455650827036586` with the solved EEQBC charges. This is a real parity
-  blocker, but it sits upstream in the closed g-xTB charge/qeff router rather
+  `-0.03702146994098871` / `0.3062218254099106`. The companion
+  `--probe qvszp-cgto-update` fixture proves `cgto_update` receives the q-vSZP
+  CN in `x3` and the charge scalar in `x4`; `get_qeff` then sees charge in `x1`
+  and CN in `x2`. The binary charge scalars entering q-vSZP for water are O/H
+  `-0.33341855227710043` / `0.1667092761385502`, while the current Rust EEQBC
+  solve gives O/H `-0.2902287581598819` / `0.14511437907994093`. This is a real
+  parity blocker, but it sits upstream in the closed g-xTB charge/router rather
   than in the q-vSZP formula or `basisq_gxtb` tables. Production q-vSZP work
   should therefore continue from `ref/qvSZP` and
-  `ref/qvSZP/q-vSZP_basis/basisq_gxtb`; decompile/probes should target
-  `basis_update`, `new_qvszp_basis`, and the caller state that prepares the
-  normal versus H0 qeff inputs.
+  `ref/qvSZP/q-vSZP_basis/basisq_gxtb`; decompile/probes should target the
+  charge-model caller state that prepares the normal and H0 q-vSZP charges.
 - **H0-adapted q-vSZP lowering now has decoded CGTO payload parity and injected-state
   source-block parity.** q-vSZP lowering implements SI Sec. 1.2 Eqs. 26-27,
   the decompiled `get_qeff` slice adjacent to Eq. 28, and the decompiled
@@ -162,7 +165,7 @@ rather than OCR. The implementation-facing audit notes are in
   source CGTOs. Safe Rust descriptor materialization and production H0 q-vSZP
   `BasisSet` lowering now also reproduce the probed binary raw H0 O-H and H-H
   overlap source values when supplied the binary callback qeffs. The open
-  mismatch is the producer/router for that qeff state, not the descriptor
+  mismatch is the charge/router that yields that qeff state, not the descriptor
   callback formula, overlap kernel, descriptor normalization, or first
   source-block assembly. The writeback
   probe still shows why this path needs binary source-block parity: for H-H, the
@@ -263,7 +266,8 @@ rather than OCR. The implementation-facing audit notes are in
   existing Rust `overlap_cgto` self-overlap kernel, and H0 fixtures now
   reproduce both raw and post-transform binary O-H/H-H source values from the
   probed qeffs. The recovered materialization, normalization, and first
-  source-block formulas are known, while the binary qeff producer remains open.
+  source-block formulas are known, while the binary charge/router that supplies
+  those qeff inputs remains open.
 - Non-gradient g-xTB repulsion cache, energy, and EEQBC-charge potential from
   decompiled binary semantics.
 - g-xTB H0 defaults for shell self-energies, CN shifts, reference occupations,
@@ -321,13 +325,14 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 
 ### Recommended Sequence
 
-1. Recover the upstream g-xTB qeff/charge router for normal and H0 q-vSZP.
+1. Recover the upstream g-xTB charge/router for normal and H0 q-vSZP.
    The open q-vSZP equations and basis tables come from `ref/qvSZP`, so the
    next closed-implementation target is not another q-vSZP rewrite. Targeted
    x64 rizin/decompile output and ARM64 probes should instead identify how the
-   binary prepares the charge, CN-weighted charge, and H0-scaled qeff inputs
-   before `cgto_update` calls `get_qeff`/`get_coeffs`. Then use the existing
-   source-block gates while closing residual full-matrix scalar differences.
+   binary prepares the charge scalar that differs from the current Rust EEQBC
+   solve before `cgto_update` calls `get_qeff`/`get_coeffs`. Then use the
+   existing source-block gates while closing residual full-matrix scalar
+   differences.
 2. Extend the pre-SCF decompile target set in the exact recovered calculator
    order: `add_charge_model`, `add_coulomb`, `add_exchange`, `add_dispersion`,
    `add_iterator`, and the helper accessors they call. The new slices should
@@ -466,8 +471,9 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 - [x] Add generated Rust review artifact:
   `tmp/decomp/rust/gxtb_prescf/qvszp_get_qeff.rs`.
 - [x] Implement the g-xTB/q-vSZP effective-charge descriptor as safe Rust in
-  `xtb::qvszp` using the source-backed CN-charge term from g-xTB Eq. 11 /
-  SI Eq. 28 and `ref/qvSZP`.
+  `xtb::qvszp`; the parsed SI and `ref/qvSZP` keep the CN-charge theory anchor,
+  while the production helper follows the recovered binary `get_qeff` form
+  `k0*(q - k1*q^2) + k2*(sqrt(CN + 1e-12)-1e-6) + k3*CN*q`.
 - [x] Implement standalone q-vSZP coefficient scaling from
   `ref/qvSZP/src/write_output.f90` separately from the g-xTB descriptor:
   `q - k2*q^2 + k1*sqrt(CN) + k3*CN*q`.
@@ -861,7 +867,7 @@ fixture gates against the checked binary export.
   `cargo test -p tblite xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary -- --ignored --nocapture`
   reports `qeff_O=-0.03702147`, `qeff_H=0.30622183`, and max source-block error
   `3.330669073875e-16`. The active H0 mismatch has moved to the exact q-vSZP
-  qeff producer feeding the recovered materialization callback. The raw
+  charge/router feeding the recovered materialization callback. The raw
   `overlap_cgto` values and first O-H/H-H post-transform source blocks now
   match once the binary callback qeff state is supplied.
 - The focused ignored parity gate
@@ -898,8 +904,8 @@ fixture gates against the checked binary export.
   descriptor formula and raw H0 overlap source values are reproducible when the
   binary callback state is supplied. The ordinary Molden/SCF basis export is
   not the right source for H0 integrals, and the current production H0 lowering
-  still misses the binary qeff/normalization producer plus descriptor-state
-  assembly/reindexing/reuse detail.
+  still misses the binary charge/router plus any path-specific
+  normalization/descriptor-state assembly/reindexing/reuse detail.
 - **H0 gradients:** the existing generic derivative implementation remains
   useful for GFN-style H0, but it is not paper- or binary-aligned for g-xTB
   because it differentiates only the legacy single `shpoly` slot and has no
@@ -944,23 +950,25 @@ fixture gates against the checked binary export.
    paper requires different H0 exponents/effective-charge parameters, and the
    binary H0 mismatch is too close to that surface to merge the paths.
 4. Treat paper/binary tensions as explicit compatibility notes, not silent
-   "fixes". H0 `shpoly4`, q-vSZP Eq. 28's CN-charge term, ACP CN scaling, and
-   repulsion `kq,2` all need this treatment.
+   "fixes". H0 `shpoly4`, the q-vSZP helper's binary quadratic/sqrt details
+   versus printed Eq. 28, ACP CN scaling, and repulsion `kq,2` all need this
+   treatment.
 5. Add molecule-level component fixtures before broadening terms: H0 shell-pair
    scalars, `HEHT + HACP`, repulsion energy/potential, and later shell
    population/TB terms.
 
 ### Sequence From Here
 
-1. **Reduce and port the upstream qeff/charge router.** The H0-adapted q-vSZP
+1. **Reduce and port the upstream charge router.** The H0-adapted q-vSZP
    path exists, and supplied binary callback qeffs reproduce the captured raw
    and post-transform O-H/H-H source values. The direct `get_qeff` hook now
-   proves the scalar callback returns those qeffs in `d1`, but it does not
-   expose the atom-level source state. The next check is the decompiled worker
-   span that computes or selects those qeff inputs for the immediate H0 overlap
-   path and for the adjacent normal q-vSZP/multipole paths.
-2. **Finish residual H0 scalar parity.** After the qeff producer is recovered, reduce
-   the closed generic H0 worker around post-adaptation shell energies,
+   proves the scalar callback formula and live H0-scaled parameter slots, but
+   the charge scalars entering that helper differ from the current Rust EEQBC
+   solve. The next check is the decompiled worker span that computes or selects
+   the q-vSZP charge inputs for the immediate H0 overlap path and for the
+   adjacent normal q-vSZP/multipole paths.
+2. **Finish residual H0 scalar parity.** After the charge/router is recovered,
+   reduce the closed generic H0 worker around post-adaptation shell energies,
    polynomial factors, same-center/offsite branch factors, and any remaining
    scalar differences before enabling the full matrix gate.
 3. **Finish CN producers.** q-vSZP and internal H0/TB/repulsion/MFX CNs are now
@@ -1072,7 +1080,7 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   transformations and keeps it separate from normal q-vSZP. The molecule-level
   descriptor fixture reproduces raw binary O-H/H-H source values when the
   probed callback state is injected. The production H0 gate still needs the
-  binary qeff producer before full matrix parity can generalize.
+  binary charge/router before full matrix parity can generalize.
 - **EEQBC2025 is in good shape for charges, not gradients.** The Rust EEQBC
   finite and PBC charge paths follow the paper's Maxwell capacitance `C`, `A`
   construction, `b = C * (chi + psi)`, and constrained solve, and are tested
@@ -1131,8 +1139,8 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    and final writeback are now pinned. The ignored H0-adapted q-vSZP
    source-block reducer shows the current production lowering cannot match the
    binary source block by O/H effective-charge tuning; the next production work
-   is the binary qeff producer, followed by any remaining post-adaptation shell energy,
-   polynomial, same-center/offsite, or branch scalar rules. The focused
+   is the binary charge/router, followed by any remaining post-adaptation shell
+   energy, polynomial, same-center/offsite, or branch scalar rules. The focused
    `gxtb_water_h0_shell_pair_ratios_match_binary_fixture` gate freezes the
    mismatch, and the acceptance test is enabling
    `gxtb_water_full_h0_matrix_matches_binary_export_fixture` at the existing

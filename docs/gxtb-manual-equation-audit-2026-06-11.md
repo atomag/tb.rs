@@ -81,12 +81,12 @@ qeff_Ai(q_Ai, CN_Ai) =
   + k3_A * CN_Ai * q_Ai^EEQBC
 ```
 
-This is the clearest paper-level mismatch against the current decompiled
-`qvszp_get_qeff` helper. The x64 slice recognizes the last term as
-`k3 * q_EEQBC` with no explicit `CN` multiplier. Production Rust currently
-follows the binary helper for parity, but the caller must still be audited: the
-binary may either omit the paper factor or pass a pre-multiplied
-`CN * q_EEQBC` descriptor.
+The ARM64 `cgto_update` and `get_qeff` probes now show the executable helper
+receives charge and CN separately and computes the same `CN * q` cross term.
+Production Rust follows the binary helper's local numerical details,
+`q - k1*q^2` and `sqrt(CN + 1e-12) - 1e-6`, for parity. The remaining audit is
+the charge source: the binary q-vSZP charge scalars for water differ from the
+current Rust EEQBC solution.
 
 The same page states that g-xTB uses EEQBC-predicted partial charges for
 `q_Ai`. That means the production pre-SCF builder should derive q-vSZP charges
@@ -107,7 +107,7 @@ The SI adaptation paragraph says g-xTB:
 Rust is aligned with this shape: normal and H0-adapted q-vSZP basis lowering are
 separate, H0 exponent scaling and shell-prefix removal are table-driven, and the
 coefficient callback formula is recovered. The missing piece is still the
-binary producer for the path-specific H0 qeff values.
+binary charge/router for the path-specific H0 qeff values.
 
 ### Sec. 1.4: CN Channels
 
@@ -214,8 +214,8 @@ extension to Eq. 67.
 The current H0 blocker is no longer `hscale`, `get_rad`, `shpoly2`,
 `shpoly4`, `diat_trafo`, ordinary overlap, or final writeback. With probed H0
 qeffs injected, Rust reproduces the binary O-H/H-H source blocks. The missing
-part is the production H0 qeff producer and path-specific descriptor routing;
-the full water H0 matrix parity gate still fails without that state.
+part is the production q-vSZP charge/router and path-specific descriptor
+routing; the full water H0 matrix parity gate still fails without that state.
 
 ### Eqs. 78-80: ACP
 
@@ -277,9 +277,10 @@ boundary for exchange.
 
 ## Current Implementation Mismatches
 
-1. **q-vSZP Eq. 28 call-site mismatch.** The paper has
-   `k3 * CN * q_EEQBC`; the recovered helper shows `k3 * q_EEQBC`. Audit the
-   caller before changing production Rust.
+1. **q-vSZP charge-source mismatch.** The paper and recovered helper both carry
+   the `CN * q` cross term, but the binary q-vSZP charge scalars differ from
+   the current Rust EEQBC solve. Audit the charge/router before changing EEQBC
+   or H0 state.
 2. **Repulsion Eq. 53 mismatch.** The paper has a quadratic EEQBC-charge term;
    the recovered binary slice is linear. Audit x64 repulsion before changing
    production Rust.
@@ -319,7 +320,7 @@ Implemented with real references:
 Not runnable yet:
 
 - no public `CalculatorBuilder::gxtb`;
-- no production H0 qeff producer;
+- no production q-vSZP charge/router;
 - no full H0 matrix parity;
 - no combined `H_EHT + H_ACP`;
 - no first/second-order TB, dense exchange, self-consistent D4S-rev, or
@@ -327,7 +328,7 @@ Not runnable yet:
 
 ## Recommended Sequence
 
-1. Recover the upstream qeff/charge router for normal and H0 q-vSZP together.
+1. Recover the upstream charge/router for normal and H0 q-vSZP together.
    The q-vSZP formula and basis implementation should continue to come from
    `ref/qvSZP`; binary/decompile work should identify the closed state that
    supplies `get_qeff`/`get_coeffs` callback inputs and resolves the active H0
