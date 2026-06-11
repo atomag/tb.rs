@@ -314,36 +314,39 @@ pub fn gxtb_mfx_ao_gamma_from_tables(
 /// Build the range-separated Mulliken Fock-exchange matrix from SI Eq. 153.
 ///
 /// `gamma` is the AO-resolved `gamma^MFX` kernel after shell/atom parameters
-/// have been expanded to AO indices. The direct four-index loop is deliberate:
-/// it is the clearest first production form for binary parity probes, and the
-/// compact Eq. 153 matrix identity can be introduced later as an optimization
-/// after fixtures lock the semantics.
+/// have been expanded to AO indices. SI Eq. 153 is the dense matrix form of
+/// the four-index Eq. 152 contraction; the implementation keeps the Eq. 152
+/// coefficient `-1/4` and uses a direct-loop parity test to guard the rendered
+/// equation transcription.
 pub fn mfx_fock_matrix(
     overlap: ArrayView2<'_, Real>,
     density: ArrayView2<'_, Real>,
     gamma: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
+    mfx_fock_matrix_compact(overlap, density, gamma)
+}
+
+/// Dense matrix contraction for SI Eq. 153.
+///
+/// With `S` as overlap, `P` as density, and `gamma` as the AO-resolved MFX
+/// kernel, this evaluates the four Eq. 152 gamma placements as
+/// `(gamma o SP)S`, `gamma o SPS`, `S(gamma o P)S`, and `S((PS) o gamma)`.
+pub fn mfx_fock_matrix_compact(
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+    gamma: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
     validate_square_same_shape("MFX overlap", overlap, density, gamma)?;
-    let nao = overlap.nrows();
-    let mut fock = Array2::zeros((nao, nao));
-    for mu in 0..nao {
-        for nu in 0..nao {
-            let mut contracted = 0.0;
-            for kappa in 0..nao {
-                for lambda in 0..nao {
-                    contracted += overlap[[mu, lambda]]
-                        * density[[lambda, kappa]]
-                        * overlap[[kappa, nu]]
-                        * (gamma[[mu, kappa]]
-                            + gamma[[mu, nu]]
-                            + gamma[[lambda, kappa]]
-                            + gamma[[lambda, nu]]);
-                }
-            }
-            fock[[mu, nu]] = -0.25 * contracted;
-        }
-    }
-    Ok(fock)
+    let sp = overlap.dot(&density);
+    let ps = density.dot(&overlap);
+    let sps = sp.dot(&overlap);
+
+    let term_mu_kappa = hadamard(gamma, sp.view()).dot(&overlap);
+    let term_mu_nu = hadamard(gamma, sps.view());
+    let term_lambda_kappa = overlap.dot(&hadamard(gamma, density)).dot(&overlap);
+    let term_lambda_nu = overlap.dot(&hadamard(ps.view(), gamma));
+
+    Ok((term_mu_kappa + term_mu_nu + term_lambda_kappa + term_lambda_nu) * -0.25)
 }
 
 /// Evaluate `1/2 Tr(F_MFX o P)` from SI Eq. 152.
@@ -512,6 +515,11 @@ fn validate_square_same_shape(
         )));
     }
     Ok(())
+}
+
+fn hadamard(lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>) -> Array2<Real> {
+    debug_assert_eq!(lhs.dim(), rhs.dim());
+    Array2::from_shape_fn(lhs.dim(), |index| lhs[index] * rhs[index])
 }
 
 fn validate_gxtb_mfx_gamma_inputs(
