@@ -17,6 +17,7 @@ pub mod gfn2_coulomb_data;
 pub mod gfn2_h0_data;
 pub mod gxtb;
 pub mod gxtb_param_data;
+pub mod gxtb_shell_tb;
 pub mod gxtb_xtb_param_data;
 pub mod h0;
 pub mod ipea1;
@@ -44,6 +45,7 @@ pub use gxtb::{
     GxtbAtomMap, GxtbElementRepulsionParameters, GxtbModel, GxtbModelCache, GxtbRepulsionInput,
     GxtbRepulsionModel,
 };
+pub use gxtb_shell_tb::GxtbSecondOrderShellTb;
 pub use h0::CoreHamiltonian;
 pub use ipea1::Ipea1Parameters;
 pub use optimization::{xtb_optimize, OptimizationResult, OptimizationSettings};

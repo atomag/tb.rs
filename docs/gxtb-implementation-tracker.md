@@ -291,7 +291,14 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
 - **SI Sec. 1.9+ SCF terms:** the existing `InteractionType` atom/shell
   potential interface can host Coulomb/TB-like potentials, but it cannot express
   range-separated Mulliken Fock exchange. A dense density-matrix-dependent Fock
-  hook is required before implementing exchange faithfully.
+  hook is required before implementing exchange faithfully. The second-order
+  shell TB/Coulomb builder now exists as a production `EffectiveCoulomb` input:
+  it extracts `pa_hubbard_parameter`, `pa_tb2_hubbard_cn`, and
+  `ps_tb2_shell_hubbard` from the x64 object, applies SI Eq. 102 atom-local CN
+  scaling, and uses the decompiled `gexp = 1` plus harmonic averaging selected
+  by `tblite_utils_average::new_average(id=2)`. This is not full SCF wiring
+  yet; first-order shell TB and shell Mulliken/Fock insertion still need to be
+  connected around it.
 
 ### Implemented Foundation
 
@@ -325,6 +332,12 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   binary pair damping slots, repulsion matrix, scaled Zeff vector, energy and
   potential matvecs, atomic alpha, atomwise energy from isolated `get_energy`,
   and atomwise `potential_type%vat` delta from isolated `get_potential`.
+- g-xTB second-order shell TB/Coulomb model construction. The new
+  `GxtbSecondOrderShellTb` builder produces the CN-scaled shell hardness table,
+  harmonic pair Hubbard tensor, and `EffectiveCoulomb` model used by the shared
+  shell Coulomb cache. Focused tests pin the real extracted TB2 tables, SI
+  Eq. 102 scaling, the decompiled `gexp = 1`/harmonic kernel, and
+  `E = 1/2 q^T A q`, `V = A q` behavior for a water-shaped q-vSZP shell layout.
 - g-xTB H0 defaults for shell self-energies, CN shifts, reference occupations,
   q-vSZP exponent scales, `get_rad`, `get_shpoly2`, `get_shpoly4`,
   `get_diat_scale`, `new_gxtb_h0spec`/`get_hscale`, and CEH-style
@@ -1070,9 +1083,10 @@ fixture gates against the checked binary export.
    Isolated energy and `potential_type%vat` deltas are now fixture-gated; the
    remaining audit is the printed SI Eq. 53 quadratic charge term against x64
    symbols/decompile output.
-5. **Implement first- and second-order shell TB.** These provide the first real
-   self-consistent charge/shell potentials and the population infrastructure
-   needed by later terms.
+5. **Wire first-order shell TB and insert second-order shell TB into SCF.**
+   Second-order shell TB construction is implemented and tested as a shell
+   Coulomb model. The next production work is first-order shell TB plus the
+   shell Mulliken charge/potential path that adds both terms to the Fock matrix.
 6. **Add anisotropic electrostatics, spin, higher-order TB, and dense exchange.**
    The range-separated Mulliken Fock and onsite exchange terms require a dense
    density-matrix-dependent Fock hook, not only atom/shell scalar potentials.
@@ -1258,11 +1272,12 @@ population state it needs, not another isolated parameter table.
    H0-adapted path against the decompiled source-block assembly and binary
    `diat_trafo`/writeback source blocks rather than the ordinary Molden/SCF
    overlap export.
-5. **Implement first/second-order shell TB next.**
-   Repulsion energy and charge potential are fixture-gated. First- and
-   second-order shell TB now supply the first
-   self-consistent Fock/potential terms from SI Secs. 1.9-1.10 and define the
-   shell charge/population infrastructure needed by later terms.
+5. **Wire first-order shell TB and second-order shell TB into SCF next.**
+   Repulsion energy and charge potential are fixture-gated, and second-order
+   shell TB construction is now implemented as a g-xTB `EffectiveCoulomb`
+   model. First-order shell TB plus shell Mulliken population/Fock insertion
+   are the next pieces needed to turn the TB2 builder into self-consistent
+   Fock/potential terms from SI Secs. 1.9-1.10.
 6. **Add anisotropic electrostatics using existing multipole infrastructure.**
    Use SI Sec. 1.11 with all energy terms through quadrupole-quadrupole, but
    only add Fock contributions for the lower multipole order documented by the
