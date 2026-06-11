@@ -291,9 +291,9 @@ MFX/OFX.
 | --- | --- | --- | --- |
 | Energy decomposition | SI Eq. 15 | Component foundation exists | No assembled g-xTB energy or public calculator |
 | EEQBC2025 | EEQBC paper/SI, `ref/multicharge` | Finite and 3D periodic solves implemented and parity-tested | Gradients and broader molecular fixture coverage still missing |
-| q-vSZP | SI Sec. 1.2 Eqs. 26-28, `ref/qvSZP` | Parsing, binary-slice qeff, coefficient update, normalization, `BasisSet` lowering | Eq. 28 CN-charge cross term versus x64 `get_qeff` no-CN slice needs call-site proof; production builder should use solved EEQBC charges for `q_A`; q-vSZP CN producer still incomplete |
+| q-vSZP | SI Sec. 1.2 Eqs. 26-28, `ref/qvSZP` | Source-backed table parsing, finite `ncoord_basq` CN, coefficient update, normalization, normal `BasisSet` lowering, and callback-state binary probes | The open q-vSZP implementation route is `ref/qvSZP`; the remaining binary gap is the upstream normal/H0 qeff router that supplies callback state |
 | H0-adapted q-vSZP | SI Sec. 1.2 adaptation paragraph, Sec. 1.7 | Separate H0 basis lowering, exponent scaling, shell removal, primitive-normalized decoded CGTO coefficients, descriptor normalization, and supplied-qeff O-H/H-H source-block parity | Exact H0 qeff/CN producer still needs binary proof |
-| CN channels | SI Sec. 1.4 | Named channels exist | Only EEQBC channel is internally produced |
+| CN channels | SI Sec. 1.4 | Named channels exist; EEQBC, finite q-vSZP, and internal H0/TB/repulsion/MFX channels are internally produced | D4S-rev CN and q-vSZP derivative/PBC policy remain open |
 | Repulsion | SI Sec. 1.6 Eqs. 52-53 | Non-gradient binary linear path implemented | Eq. 53 quadratic term unresolved; production path needs internal CN, not cached EEQBC CN |
 | H0/EHT | SI Sec. 1.7 Eqs. 62-67 | Tables, object slots, diat transform, writeback shape implemented | Source block and full matrix parity open; gradient path stale |
 | ACP | SI Sec. 1.8 Eqs. 75c, 78c-80 | Local operator implemented with extracted tables | Not wired into one-electron matrix |

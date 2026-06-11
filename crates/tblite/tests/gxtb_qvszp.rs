@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tblite::basis::r#type::Cgto;
 use tblite::multicharge::eeqbc2025::{Eeqbc2025Model, Eeqbc2025Parameters, Eeqbc2025SolveInput};
+use tblite::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
 use tblite::xtb::gxtb_xtb_param_data;
 use tblite::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_effective_charge_parameters,
@@ -752,6 +753,79 @@ fn qvszp_coordination_numbers_match_ref_ncoord_basq_water() {
         assert!(
             (actual - expected).abs() < 2.0e-14,
             "atom {iat} q-vSZP CN mismatch: actual={actual}, expected={expected}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "documents the current closed g-xTB qeff-router mismatch; q-vSZP formulas/tables stay source-backed from ref/qvSZP"]
+fn source_qvszp_prescf_qeff_matches_binary_get_qeff_water_fixture() {
+    let structure = Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+            Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+        ],
+    )
+    .unwrap();
+    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let positions = model.positions_from_structure(&structure).unwrap();
+    let translations = array![[0.0, 0.0, 0.0]];
+    let mut cache = model.new_cache();
+    model
+        .solve_eeqbc2025(
+            GxtbPrescfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                external_potential: None,
+                total_charge: 0.0,
+            },
+            &mut cache,
+        )
+        .unwrap();
+    let d4s_rev_cn = [0.0, 0.0, 0.0];
+
+    let state = model
+        .pre_scf_state_from_solved_eeqbc_with_source_qvszp_and_internal_cn(
+            &structure,
+            translations.view(),
+            &d4s_rev_cn,
+            &cache,
+        )
+        .expect("build pre-SCF q-vSZP state from source-backed producers");
+
+    let expected_normal = [
+        -0.07690875892375719,
+        0.45338274732884193,
+        0.45338274732884193,
+    ];
+    let expected_h0 = [-0.03702146994098871, 0.3062218254099106, 0.3062218254099106];
+
+    for (iat, (&actual, &expected)) in state
+        .qvszp_effective_charges()
+        .iter()
+        .zip(expected_normal.iter())
+        .enumerate()
+    {
+        assert_close(
+            actual,
+            expected,
+            2.0e-14,
+            &format!("atom {iat} normal binary get_qeff"),
+        );
+    }
+    for (iat, (&actual, &expected)) in state
+        .h0_qvszp_effective_charges()
+        .iter()
+        .zip(expected_h0.iter())
+        .enumerate()
+    {
+        assert_close(
+            actual,
+            expected,
+            2.0e-14,
+            &format!("atom {iat} H0 binary get_qeff"),
         );
     }
 }

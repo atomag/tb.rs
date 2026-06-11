@@ -47,6 +47,7 @@ DIAT_TRAFO_SYMBOL = "___tblite_integral_diat_trafo_MOD_diat_trafo"
 OVERLAP_CGTO_SYMBOL = "___tblite_integral_overlap_MOD_overlap_cgto"
 MULTIPOLE_CGTO_SYMBOL = "___tblite_integral_multipole_MOD_multipole_cgto"
 QVSZP_GET_COEFFS_SYMBOL = "___tblite_basis_qvszp_MOD_get_coeffs"
+QVSZP_GET_QEFF_SYMBOL = "___tblite_basis_qvszp_MOD_get_qeff"
 DIAT_SCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_diat_scale"
 HSCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_hscale"
 H0_ARM64_WRITEBACK_ADDRESS = 0x1001A4050
@@ -84,6 +85,8 @@ def probe_symbol_name(probe: str) -> str:
         return DIAT_SCALE_SYMBOL
     if probe == "hscale":
         return HSCALE_SYMBOL
+    if probe == "qvszp-get-qeff":
+        return QVSZP_GET_QEFF_SYMBOL
     if probe in {
         "h0-object",
         "h0-object-scan",
@@ -250,6 +253,19 @@ def parse_lldb_qvszp_get_coeffs_dump(transcript: str) -> list[dict[str, Any]]:
     """Parse JSON records emitted by the q-vSZP get_coeffs probe."""
     records: list[dict[str, Any]] = []
     prefix = "GXTB_QVSZP_GET_COEFFS "
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        if not line.startswith(prefix):
+            continue
+        payload = line[len(prefix) :]
+        records.append(json.loads(payload))
+    return records
+
+
+def parse_lldb_qvszp_get_qeff_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse JSON records emitted by the q-vSZP get_qeff callback probe."""
+    records: list[dict[str, Any]] = []
+    prefix = "GXTB_QVSZP_GET_QEFF "
     for raw_line in transcript.splitlines():
         line = raw_line.strip()
         if not line.startswith(prefix):
@@ -1714,6 +1730,234 @@ def gxtb_qvszp_get_coeffs_entry():
     return commands
 
 
+def build_lldb_qvszp_get_qeff_commands(
+    *,
+    qvszp_get_qeff_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    double_count: int,
+    descriptor_words: int,
+    capture_limit: int,
+) -> list[str]:
+    """Build LLDB commands that capture q-vSZP get_qeff callback state.
+
+    q-vSZP formulas and tables are sourced from ``ref/qvSZP`` in production.
+    This probe only audits the closed g-xTB runtime state: which descriptors
+    call the scalar helper and which floating register carries the qeff result
+    for normal versus H0-adapted descriptor callbacks.
+    """
+    script = f"""
+import json
+import lldb
+import math
+import struct
+
+qvszp_get_qeff_address = {hex(qvszp_get_qeff_address)}
+descriptor_words = {descriptor_words}
+double_count = {double_count}
+capture_limit = {capture_limit}
+register_names = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
+float_register_names = ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"]
+gxtb_qvszp_qeff_counter = 0
+gxtb_qvszp_qeff_context = None
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+
+def gxtb_read_memory(address, size):
+    if address == 0:
+        return None
+    err = lldb.SBError()
+    data = process.ReadMemory(address, size, err)
+    if not err.Success() or len(data) < size:
+        return None
+    return data
+
+def gxtb_read_words(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<Q", data, idx * 8)[0] for idx in range(count)]
+
+def gxtb_read_doubles(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    values = []
+    for idx in range(count):
+        value = struct.unpack_from("<d", data, idx * 8)[0]
+        values.append(value if math.isfinite(value) else None)
+    return values
+
+def gxtb_register_u64(frame, name):
+    register = frame.FindRegister(name)
+    if not register.IsValid():
+        return 0
+    return register.GetValueAsUnsigned()
+
+def gxtb_register_words(frame):
+    return {{
+        name: {{
+            "value": gxtb_register_u64(frame, name),
+            "value_hex": hex(gxtb_register_u64(frame, name)),
+        }}
+        for name in register_names + ["sp", "fp", "lr", "pc"]
+    }}
+
+def gxtb_register_f64(frame, name):
+    register = frame.FindRegister(name)
+    if not register.IsValid():
+        return {{"value": None, "bits_hex": None, "text": None}}
+    data = register.GetData()
+    err = lldb.SBError()
+    bits = data.GetUnsignedInt64(err, 0)
+    text = register.GetValue()
+    if not err.Success():
+        return {{"value": None, "bits_hex": None, "text": text}}
+    value = struct.unpack("<d", struct.pack("<Q", bits & 0xffffffffffffffff))[0]
+    return {{
+        "value": value if math.isfinite(value) else None,
+        "bits_hex": hex(bits),
+        "text": text,
+    }}
+
+def gxtb_float_registers(frame):
+    return {{name: gxtb_register_f64(frame, name) for name in float_register_names}}
+
+def gxtb_resolve_symbol(address):
+    if address == 0:
+        return None
+    resolved = {{
+        "address": address,
+        "address_hex": hex(address),
+    }}
+    sbaddr = target.ResolveLoadAddress(address)
+    symbol = sbaddr.GetSymbol()
+    if symbol and symbol.IsValid():
+        start = symbol.GetStartAddress().GetLoadAddress(target)
+        resolved["symbol"] = symbol.GetName()
+        resolved["symbol_start"] = start
+        resolved["symbol_start_hex"] = hex(start)
+        resolved["symbol_offset"] = address - start
+    return resolved
+
+def gxtb_descriptor_record(register_name, descriptor_address):
+    words = gxtb_read_words(descriptor_address, descriptor_words)
+    base = words[0] if words else 0
+    extent_candidates = [
+        word for word in words[1:] if isinstance(word, int) and 0 < word <= double_count
+    ]
+    values = gxtb_read_doubles(base, double_count) if base else []
+    return {{
+        "register": register_name,
+        "descriptor_address": descriptor_address,
+        "descriptor_address_hex": hex(descriptor_address),
+        "header_words": words,
+        "header_words_hex": [hex(word) for word in words],
+        "base_address": base,
+        "base_address_hex": hex(base) if base else None,
+        "extent_candidates": extent_candidates,
+        "first_doubles": values,
+    }}
+
+def gxtb_register_descriptor_records(frame):
+    records = {{}}
+    for register_name in register_names:
+        records[register_name] = gxtb_descriptor_record(
+            register_name, gxtb_register_u64(frame, register_name)
+        )
+    return records
+
+def gxtb_refresh_saved_descriptors(records):
+    refreshed = {{}}
+    for register_name, record in records.items():
+        refreshed[register_name] = gxtb_descriptor_record(
+            register_name, record.get("descriptor_address") or 0
+        )
+    return refreshed
+
+def gxtb_values(records, register_name):
+    record = records.get(register_name) or {{}}
+    return record.get("first_doubles") or []
+
+def gxtb_qvszp_get_qeff_entry():
+    global gxtb_qvszp_qeff_counter
+    global gxtb_qvszp_qeff_context
+    if gxtb_qvszp_qeff_counter >= capture_limit:
+        gxtb_qvszp_qeff_context = None
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    gxtb_qvszp_qeff_counter += 1
+
+    lr = gxtb_register_u64(frame, "lr")
+    register_descriptors = gxtb_register_descriptor_records(frame)
+    gxtb_qvszp_qeff_context = {{
+        "call_index": gxtb_qvszp_qeff_counter,
+        "break_address": qvszp_get_qeff_address,
+        "break_address_hex": hex(qvszp_get_qeff_address),
+        "return_address": lr,
+        "return_address_hex": hex(lr),
+        "return_address_symbol": gxtb_resolve_symbol(lr),
+        "register_values_entry": gxtb_register_words(frame),
+        "entry_float_registers": gxtb_float_registers(frame),
+        "register_descriptors_pre": register_descriptors,
+        "charge_values": gxtb_values(register_descriptors, "x1"),
+        "coordination_number_values": gxtb_values(register_descriptors, "x2"),
+        "eeqbc_charge_argument_values": gxtb_values(register_descriptors, "x3"),
+        "qeff_pre_values": gxtb_values(register_descriptors, "x4"),
+    }}
+
+    ret_bp = target.BreakpointCreateByAddress(lr)
+    ret_bp.SetOneShot(True)
+    commands = lldb.SBStringList()
+    commands.AppendString("script gxtb_qvszp_get_qeff_return()")
+    commands.AppendString("continue")
+    ret_bp.SetCommandLineCommands(commands)
+
+def gxtb_qvszp_get_qeff_return():
+    global gxtb_qvszp_qeff_context
+    context = gxtb_qvszp_qeff_context
+    gxtb_qvszp_qeff_context = None
+    if context is None:
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    post_descriptors = gxtb_refresh_saved_descriptors(
+        context.get("register_descriptors_pre") or {{}}
+    )
+    record = dict(context)
+    record["register_values_return"] = gxtb_register_words(frame)
+    return_float_registers = gxtb_float_registers(frame)
+    record["return_float_registers"] = return_float_registers
+    record["qeff_return_register"] = "d1"
+    record["secondary_return_register"] = "d0"
+    qeff_return = return_float_registers.get("d1") or {{}}
+    secondary_return = return_float_registers.get("d0") or {{}}
+    record["qeff_return_candidate"] = qeff_return.get("value")
+    record["qeff_return_candidate_bits_hex"] = qeff_return.get("bits_hex")
+    record["secondary_return_candidate"] = secondary_return.get("value")
+    record["secondary_return_candidate_bits_hex"] = secondary_return.get("bits_hex")
+    record["register_descriptors_post"] = post_descriptors
+    record["qeff_post_values"] = gxtb_values(post_descriptors, "x4")
+    print("GXTB_QVSZP_GET_QEFF " + json.dumps(record, sort_keys=True))
+"""
+    commands = [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
+        f"run --gxtb --sp --molden 0.0 {_quote(xyz)}",
+        "script exec(" + repr(script) + ")",
+        f"breakpoint set --address {hex(qvszp_get_qeff_address)}",
+        "breakpoint command add 2",
+        "script gxtb_qvszp_get_qeff_entry()",
+        "continue",
+        "DONE",
+        "continue",
+        "quit",
+    ]
+    return commands
+
+
 def build_lldb_h0_writeback_commands(
     *,
     symbol_address: int,
@@ -1942,11 +2186,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "h0-overlap-cgto",
             "h0-overlap-materialized",
             "qvszp-get-coeffs",
+            "qvszp-get-qeff",
             "h0-multipole-cgto",
             "h0-writeback",
         ),
         default="h0-wrapper",
-        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-overlap-cgto captures H0 overlap blocks before diatomic transformation; h0-overlap-materialized captures the coefficient arrays materialized by overlap_cgto descriptor callbacks; qvszp-get-coeffs captures qeff/normalization state at the q-vSZP get_coeffs callback; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions.",
+        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-overlap-cgto captures H0 overlap blocks before diatomic transformation; h0-overlap-materialized captures the coefficient arrays materialized by overlap_cgto descriptor callbacks; qvszp-get-coeffs captures qeff/normalization state at the q-vSZP get_coeffs callback; qvszp-get-qeff captures q-vSZP scalar effective-charge callback returns; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions.",
     )
     parser.add_argument("--xtb", type=Path, default=DEFAULT_XTB)
     parser.add_argument("--xtb-share", type=Path, default=DEFAULT_XTB_SHARE)
@@ -1979,6 +2224,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--overlap-cgto-limit", type=int, default=32)
     parser.add_argument("--overlap-materialized-limit", type=int, default=32)
     parser.add_argument("--qvszp-get-coeffs-limit", type=int, default=32)
+    parser.add_argument("--qvszp-get-qeff-limit", type=int, default=32)
     parser.add_argument("--multipole-cgto-limit", type=int, default=32)
     parser.add_argument("--cgto-words", type=int, default=16)
     parser.add_argument("--writeback-limit", type=int, default=64)
@@ -2134,6 +2380,15 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 cgto_words=args.cgto_words,
                 capture_limit=args.overlap_materialized_limit,
             )
+        elif args.probe == "qvszp-get-qeff":
+            commands = build_lldb_qvszp_get_qeff_commands(
+                qvszp_get_qeff_address=symbol_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                double_count=args.double_count,
+                descriptor_words=args.descriptor_words,
+                capture_limit=args.qvszp_get_qeff_limit,
+            )
         elif args.probe == "qvszp-get-coeffs":
             qvszp_get_coeffs_address = _find_text_symbol(
                 args.nm, xtb, QVSZP_GET_COEFFS_SYMBOL
@@ -2196,6 +2451,8 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
         descriptors = parse_lldb_overlap_cgto_dump(proc.stdout)
     elif args.probe == "h0-overlap-materialized":
         descriptors = parse_lldb_overlap_materialized_dump(proc.stdout)
+    elif args.probe == "qvszp-get-qeff":
+        descriptors = parse_lldb_qvszp_get_qeff_dump(proc.stdout)
     elif args.probe == "qvszp-get-coeffs":
         descriptors = parse_lldb_qvszp_get_coeffs_dump(proc.stdout)
     elif args.probe == "h0-multipole-cgto":
@@ -2231,6 +2488,9 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             else None,
             "qvszp_get_coeffs_limit": args.qvszp_get_coeffs_limit
             if args.probe == "qvszp-get-coeffs"
+            else None,
+            "qvszp_get_qeff_limit": args.qvszp_get_qeff_limit
+            if args.probe == "qvszp-get-qeff"
             else None,
             "multipole_cgto_limit": args.multipole_cgto_limit
             if args.probe == "h0-multipole-cgto"

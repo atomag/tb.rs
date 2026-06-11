@@ -304,8 +304,10 @@ Implemented with real references:
 - local papers and rendered SI equation pages;
 - x64/ARM64 binary fixture and decompile workflow;
 - EEQBC2025 finite and 3D periodic charge solve from `ref/multicharge`;
-- q-vSZP table parsing, binary qeff helper, standalone `ref/qvSZP` scaling,
-  normalization, normal `BasisSet` lowering, and H0-adapted lowering;
+- q-vSZP table parsing from `ref/qvSZP/q-vSZP_basis/basisq_gxtb`,
+  standalone `ref/qvSZP` scaling, finite `ncoord_basq` CN, normalization,
+  normal `BasisSet` lowering, H0-adapted lowering, and binary callback-state
+  probes;
 - non-gradient g-xTB repulsion kernel, energy, and charge potential from
   decompiled binary semantics;
 - g-xTB H0 parameter accessors, object layout, diatomic-frame scaled overlap,
@@ -325,9 +327,11 @@ Not runnable yet:
 
 ## Recommended Sequence
 
-1. Recover the H0 qeff producer and the normal q-vSZP `get_qeff` call site
-   together. This resolves both the active H0 source-state blocker and the
-   Eq. 28 paper/binary tension.
+1. Recover the upstream qeff/charge router for normal and H0 q-vSZP together.
+   The q-vSZP formula and basis implementation should continue to come from
+   `ref/qvSZP`; binary/decompile work should identify the closed state that
+   supplies `get_qeff`/`get_coeffs` callback inputs and resolves the active H0
+   source-state blocker.
 2. Close full water H0 matrix parity, using the existing source-block and
    molecule-level binary gates.
 3. Turn `GxtbPreScfState` into a producer boundary: solve EEQBC, compute all

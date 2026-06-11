@@ -197,6 +197,28 @@ normal/multipole materialized coefficient sentinels. The decompiled
 `get_normalization` non-gradient path is also matched by using the existing Rust
 `overlap_cgto` kernel on the descriptor self-overlap.
 
+A direct scalar helper probe was added for
+`___tblite_basis_qvszp_MOD_get_qeff`:
+
+```sh
+python3 scripts/gxtb_h0_lldb_dump.py \
+  --probe qvszp-get-qeff \
+  --qvszp-get-qeff-limit 32 \
+  --out tmp/gxtb_h0_dump/lldb/water_h0_qvszp_get_qeff_state.json \
+  --timeout 180
+```
+
+This probe shows that `get_qeff` is reached from `cgto_update` and returns the
+qeff scalar in floating register `d1`; `d0` carries a secondary scalar observed
+beside it. The `d1` sequence exactly matches the `get_coeffs` qeff values:
+normal O/H `-0.07690875892375719` / `0.45338274732884193`, then H0 O/H
+`-0.03702146994098871` / `0.3062218254099106`. The helper is therefore useful
+for callback-state parity, but it is not the upstream atom-level qeff producer.
+The open q-vSZP implementation remains `ref/qvSZP` plus
+`ref/qvSZP/q-vSZP_basis/basisq_gxtb`; the closed binary work should now target
+the caller/router that forms the normal and H0 qeff inputs before descriptor
+update.
+
 The next Rust parity gate materializes the probed H0 O(s), O(p), and H(s)
 descriptor states into `Cgto` values and feeds them to the existing
 `overlap_cgto` implementation. It reproduces the binary raw H0 source values
