@@ -55,9 +55,9 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   reproduces the captured O-H/H-H post-transform source values with max error
   `3.330669073875e-16`. Closed EEQBC now also feeds production pre-SCF q-vSZP
   state that reproduces the binary water normal and H0 `get_qeff` callback
-  values. The remaining one-electron parity gap is therefore no longer H0
-  source-state/scalar assembly; it is the combined `H_EHT + H_ACP` binary
-  fixture.
+  values. The component one-electron parity gap is therefore no longer H0
+  source-state/scalar assembly: isolated H0 addition and isolated ACP are now
+  fixture-gated, and their `H_EHT + H_ACP` sum is gated component-wise.
 - **The H0 `overlap_cgto` prepared-CGTO payload now exposes both base and
   charge-coefficient columns, and the callback formula is recovered.**
   The LLDB decoder follows the Fortran descriptors to the actual
@@ -226,12 +226,16 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   current Rust keeps the second exponential branch recovered from the binary;
   this is a separate closed-implementation extension until isolated repulsion
   fixtures prove the component behavior.
-- **ACP is local-equation aligned and one-electron wired.** The operator
-  follows SI Sec. 1.8 Eqs. 75c, 78c, 79, and 80 with extracted tables. Rust now
-  mirrors the x64 object form: primitive-normalized auxiliary projectors plus a
-  signed `ps_acp_level` diagonal weight between overlap factors. `GxtbModel`
-  now assembles the paper-level `H_EHT + H_ACP` matrix and energy contraction;
-  the missing piece is a molecule-level binary fixture gate.
+- **ACP is binary-gated at the component level.** The operator follows SI
+  Sec. 1.8 Eqs. 75c, 78c, 79, and 80 with extracted tables. Rust mirrors the
+  x64 object form: primitive-normalized auxiliary projectors plus a signed
+  `ps_acp_level` diagonal weight between overlap factors. The ARM64
+  `get_acp` fixture shows `x6 + 0xb0` is the signed `36 x 6`
+  auxiliary-overlap workspace and saved entry `x7` is the existing H0
+  accumulator; post-minus-pre `x7` is isolated `H_ACP`. ACP uses the normal
+  q-vSZP descriptor callback basis, not the H0 qeff basis or the open-source
+  normal q-vSZP shell-normalization path. `GxtbModel` now has a distinct ACP
+  basis route and a component-gated `H_EHT + H_ACP` sum for water.
 
 ### Paper Alignment Audit
 
@@ -250,7 +254,9 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   payload. Descriptor callback materialization and numeric raw source-block
   values now match the binary when the probed callback state is injected, and
   closed EEQBC now produces the same water normal/H0 qeff state through the
-  source-backed q-vSZP CN path. The remaining H0 decompile audit is therefore
+  source-backed q-vSZP CN path. ACP additionally uses the normal descriptor
+  basis recovered from later `overlap_cgto` callback states in `get_acp`.
+  The remaining H0 decompile audit is therefore
   post-qeff matrix assembly: shell-pair scalar, branch, reuse, and writeback
   context around the source block.
 - **SI Sec. 1.4 CN channels:** the Rust state separates the different CN roles,
@@ -279,8 +285,9 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   real tables and comments carrying the relevant equations. The implementation
   applies primitive Gaussian normalization and the binary-observed
   `S_ACP diag(c_ACP) S_ACP^T` form so negative ACP levels survive. The
-  paper-level `H_EHT + H_ACP` matrix is now wired; the alignment gap is an
-  external binary fixture that includes ACP before moving into SCC terms.
+  isolated ARM64 `get_acp` fixture now gates both the signed auxiliary-overlap
+  workspace and final `H_ACP`; the paper-level `H_EHT + H_ACP` matrix is gated
+  component-wise from isolated H0 and ACP binary fixtures.
 - **SI Sec. 1.9+ SCF terms:** the existing `InteractionType` atom/shell
   potential interface can host Coulomb/TB-like potentials, but it cannot express
   range-separated Mulliken Fock exchange. A dense density-matrix-dependent Fock
@@ -331,7 +338,8 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   writeback. These probes define the parity target for the H0-adapted q-vSZP
   source block and show that the immediate blocker is the exact
   effective-charge/source-CGTO state feeding raw `overlap_cgto`.
-- ACP table parsing/defaults, local one-electron operator, and
+- ACP table parsing/defaults, the normal q-vSZP descriptor basis route used by
+  binary `get_acp`, local one-electron operator, and
   `GxtbOneElectronHamiltonian` assembly/energy for `H_EHT + H_ACP`.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
@@ -351,8 +359,10 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   now follows `ref/qvSZP::ncoord_basq`, and internal H0/TB/repulsion/MFX CN now
   follows the mctc `erf` channel with explicit translations. q-vSZP CN
   derivatives and any periodic extension still need explicit treatment.
-- Binary fixture for the calculator-level `HEHT + HACP` one-electron assembly.
-- Component binary fixtures for isolated repulsion potential, ACP, shell
+- Direct calculator-level fixture for the final `HEHT + HACP` one-electron
+  assembly remains useful, but isolated H0 addition, isolated ACP, and their
+  component sum are now water-gated.
+- Component binary fixtures for isolated repulsion potential, shell
   populations, and later SCC/Fock terms. Isolated repulsion energy is now
   fixture-gated for water.
 - Atomic increment wiring; first-, second-, third-, and fourth-order shell TB;
@@ -374,10 +384,10 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 ### Recommended Sequence
 
 1. Use the closed EEQBC/g-xTB pre-SCF state as the stable charge boundary and
-   keep the strict H0-addition gate pinned while gating the combined
-   `H_EHT + H_ACP` one-electron matrix. q-vSZP equations and basis tables come
-   from `ref/qvSZP`; closed probes should now target missing one-electron,
-   repulsion, and TB fixtures rather than another q-vSZP or EEQBC rewrite.
+   keep the strict H0-addition plus ACP gates pinned. q-vSZP equations and
+   basis tables come from `ref/qvSZP`; closed probes should now target
+   repulsion potential, shell populations, and TB/Fock fixtures rather than
+   another q-vSZP or EEQBC rewrite.
 2. Extend the pre-SCF decompile target set in the exact recovered calculator
    order: `add_charge_model`, `add_coulomb`, `add_exchange`, `add_dispersion`,
    `add_iterator`, and the helper accessors they call. The new slices should
@@ -393,16 +403,15 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    uses solved EEQBC charges as the q-vSZP charge source, computes finite
    q-vSZP CN from `ref/qvSZP`, and computes internal H0/TB/repulsion/MFX CN
    from the mctc `erf` channel.
-5. Gate the wired `HEHT + HACP` one-electron matrix against a binary fixture.
-6. Close repulsion/CN audit and parity gaps, especially the SI Eq. 53 quadratic
+5. Close repulsion/CN audit and parity gaps, especially the SI Eq. 53 quadratic
    charge term, the SI Eq. 47 CN sign tension, and isolated energy/potential
    fixtures.
-7. Implement first- and second-order shell TB before higher-order terms because
+6. Implement first- and second-order shell TB before higher-order terms because
    they establish shell populations and shell-potential plumbing.
-8. Add anisotropic electrostatics, spin, third/fourth-order TB, and dense
+7. Add anisotropic electrostatics, spin, third/fourth-order TB, and dense
    exchange after the first SCC terms exist. Add the SCF dense Fock hook before
    implementing range-separated Mulliken exchange.
-9. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
+8. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
    stable.
 10. Expose `CalculatorBuilder::gxtb` only after H0, ACP, and first/second-order
    TB have non-ignored molecule-level parity gates.
@@ -854,9 +863,11 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 - [x] Complete strict water g-xTB H0-addition parity by reducing the closed
   generic H0 slices into exact shell-pair source-block/scalar state, base matrix
   split, binary radius scale, and final writeback rules.
-- [ ] Extend the LLDB/rizin H0 fixture extraction from baseline matrix dumps to
-  reusable component fixtures: `H_EHT + H_ACP`, repulsion energy/potential, and
-  later shell populations. The older H0 scalar-internals path
+- [x] Extend the LLDB/rizin fixture extraction beyond baseline H0 matrix dumps
+  for the first one-electron components. H0 addition, isolated ACP, and
+  repulsion energy now have reusable component fixtures; repulsion potential
+  and later shell populations still need the same treatment. The older H0
+  scalar-internals path
   (`multipole_cgto`/block construction, `diat_trafo`, H0 q-vSZP source blocks,
   shell-pair factors, and same-center branch data) is already captured enough
   for the water addition fixture.
@@ -1009,9 +1020,9 @@ fixture gates against the checked binary export.
   Eqs. 75c, 78c, 79, and 80 shape with extracted tables. It uses the
   binary-observed `S_ACP diag(c_ACP) S_ACP^T` representation so signed ACP
   levels survive, and the auxiliary projectors are primitive-normalized before
-  calling the Rust overlap kernel. It is now wired into the paper-level
-  one-electron matrix; no molecule-level `HEHT + HACP` binary fixture gate
-  exists yet.
+  calling the Rust overlap kernel. The isolated `get_acp` fixture now gates the
+  signed auxiliary-overlap workspace, final `H_ACP`, and component
+  `H_EHT + H_ACP` sum for water.
 - **Eq. 15 coverage:** atomic increment wiring, first/second/third/fourth-order
   shell TB, anisotropic electrostatics, spin polarization, range-separated
   Mulliken Fock exchange, onsite Fock exchange correction, self-consistent
@@ -1032,20 +1043,21 @@ fixture gates against the checked binary export.
    "fixes". H0 `shpoly4`, the q-vSZP helper's binary quadratic/sqrt details
    versus printed Eq. 28, ACP CN scaling, and repulsion `kq,2` all need this
    treatment.
-5. Add molecule-level component fixtures before broadening terms: H0 shell-pair
-   scalars, `HEHT + HACP`, repulsion energy/potential, and later shell
-   population/TB terms.
+5. Keep molecule-level component fixtures pinned while broadening terms:
+   H0 shell-pair scalars and `HEHT + HACP` are now gated for water; repulsion
+   potential and later shell population/TB terms still need fixtures.
 
 ### Sequence From Here
 
-1. **Gate the combined one-electron matrix.** The H0-adapted q-vSZP path exists,
-   supplied binary callback qeffs reproduce captured raw/post-transform O-H and
-   H-H source values, and production pre-SCF now reproduces the same water
-   normal/H0 qeffs through closed EEQBC plus source-backed q-vSZP CN. The
-   current LLDB matrix includes a pre-writeback base matrix; that base is now
-   stored explicitly in `h0_matrix.json`, and the active H0-addition gate now
-   passes at `3.0e-12 Eh`. The next one-electron parity target is the combined
-   `H_EHT + H_ACP` matrix and energy contribution.
+1. **Keep the component one-electron gates pinned.** The H0-adapted q-vSZP
+   path exists, supplied binary callback qeffs reproduce captured
+   raw/post-transform O-H and H-H source values, and production pre-SCF now
+   reproduces the same water normal/H0 qeffs through closed EEQBC plus
+   source-backed q-vSZP CN. The current LLDB H0 matrix includes a pre-writeback
+   base matrix; that base is stored explicitly in `h0_matrix.json`, and the
+   active H0-addition gate passes at `3.0e-12 Eh`. The new ACP fixture stores
+   the binary `get_acp` signed auxiliary workspace and isolated `H_ACP`; the
+   component `H_EHT + H_ACP` sum is now gated from those isolated fixtures.
 2. **Keep decompile focused on H0 scalar/writeback gaps.** q-vSZP itself comes
    from `ref/qvSZP` and `basisq_gxtb`; use Rizin/rev.ng only where the closed
    executable has extra H0 source-block state, shell-pair scalars, or binary
@@ -1054,31 +1066,28 @@ fixture gates against the checked binary export.
    source-backed. D4S-rev is the remaining caller-fed SI Sec. 1.4 CN channel,
    and q-vSZP derivative/PBC policy still needs a deliberate decision before
    gradient work.
-4. **Gate `HEHT + HACP` against the binary.** The component model now assembles
-   ACP with the same basis/CN state; the missing piece is a combined
-   one-electron binary fixture.
-5. **Close repulsion parity gaps.** Add isolated binary fixtures for repulsion
+4. **Close repulsion parity gaps.** Add isolated binary fixtures for repulsion
    energy and charge potential, and specifically audit the printed SI Eq. 53
    quadratic charge term against x64 symbols/decompile output.
-6. **Implement first- and second-order shell TB.** These provide the first real
+5. **Implement first- and second-order shell TB.** These provide the first real
    self-consistent charge/shell potentials and the population infrastructure
    needed by later terms.
-7. **Add anisotropic electrostatics, spin, higher-order TB, and dense exchange.**
+6. **Add anisotropic electrostatics, spin, higher-order TB, and dense exchange.**
    The range-separated Mulliken Fock and onsite exchange terms require a dense
    density-matrix-dependent Fock hook, not only atom/shell scalar potentials.
-8. **Add D4S-rev and gradients after the SCF state is stable.** D4S-rev is
+7. **Add D4S-rev and gradients after the SCF state is stable.** D4S-rev is
    self-consistent in the paper, but it should not precede correct one-electron
    and first SCC plumbing.
-9. **Expose `CalculatorBuilder::gxtb` last.** The public API comes after H0,
+8. **Expose `CalculatorBuilder::gxtb` last.** The public API comes after H0,
    ACP, first/second-order TB, and reference fixtures are no longer ignored.
 
 ## Paper Alignment Review: 2026-06-11
 
 This review compares the staged Rust implementation against the g-xTB SI energy
 decomposition in Eq. 15 and the supporting q-vSZP / EEQBC papers. The short
-version is that the pre-SCF foundations and strict water H0-addition gate are
-real, but the current code is not yet a runnable g-xTB calculator. The next
-milestone is a binary-gated combined `H_EHT + H_ACP` one-electron component,
+version is that the pre-SCF foundations and strict water H0/ACP component gates
+are real, but the current code is not yet a runnable g-xTB calculator. The next
+milestone is binary-gated repulsion potential plus first/second-order shell TB,
 not another isolated parameter table.
 
 ### Mismatches and Alignment Gaps
@@ -1109,8 +1118,9 @@ not another isolated parameter table.
   shell-scalar product, and this path is now known to use the Molden/SCF basis
   rather than the H0 source-state basis. The active production-pre-SCF
   H0-addition gate instead subtracts the captured base matrix and now passes at
-  `3.0e-12 Eh`; the remaining one-electron blocker is the combined
-  `H_EHT + H_ACP` binary fixture, not qeff routing or AO ordering.
+  `3.0e-12 Eh`; isolated ACP probing closes the water component
+  `H_EHT + H_ACP` fixture, so the next blocker is SCC-ready repulsion potential
+  and shell-population plumbing.
 - **The first H0 cause is fixed, but exact spec semantics are not.** g-xTB SI
   Sec. 1.7 Eq. 64 defines the extended-Hueckel matrix with the diatomic-frame
   scaled overlap `S^sc` from SI Sec. 1.3 Eq. 32, and SI Eq. 67 makes the shell
@@ -1176,10 +1186,12 @@ not another isolated parameter table.
   Eqs. 52-56 with real binary tables. What is still missing is a binary fixture
   that isolates `Erep` and its atomwise potential from a molecule-level run, plus
   the gradient path through EEQBC charges and CN.
-- **ACP matches its local equations and is wired into the one-electron matrix.** `xtb::acp`
-  implements SI Sec. 1.8 Eqs. 75c, 78c, 79, and 80 with extracted x64 tables.
-  The missing part is validating the combined `HEHT + HACP` contribution
-  against a binary fixture and then integrating it into the full SCF calculator.
+- **ACP matches its local equations and is binary-gated as a one-electron
+  component.** `xtb::acp` implements SI Sec. 1.8 Eqs. 75c, 78c, 79, and 80 with
+  extracted x64 tables. The isolated `get_acp` fixture validates the normal
+  descriptor q-vSZP ACP basis, signed auxiliary-overlap workspace, final
+  `H_ACP`, and component `HEHT + HACP` sum; remaining work is integrating this
+  into the full SCF calculator.
 - **Most of Eq. 15 is not implemented yet.** The first-order shell TB
   (Sec. 1.9), second-order shell TB / Coulomb kernel (Sec. 1.10), anisotropic
   electrostatics (Sec. 1.11), spin polarization (Sec. 1.12), third/fourth-order
@@ -1197,31 +1209,34 @@ not another isolated parameter table.
   `BasisSet` lowering; non-gradient g-xTB repulsion energy/potential; H0 scalar
   table accessors and q-vSZP shell metadata; initial g-xTB H0 diatomic-frame
   scaled-overlap assembly; exact `get_rad` and `get_shpoly4` accessors; ACP
-  operator; binary water fixture cache; active molecule-level H0 overlap /
-  diagonal test; and a base-subtracted production-pre-SCF H0-addition gate.
+  operator plus isolated binary fixture; binary water fixture cache; active
+  molecule-level H0 overlap / diagonal test; and a base-subtracted
+  production-pre-SCF H0-addition gate.
 - **Partially implemented:** `GxtbModel` is a pre-SCF component shell with
   EEQBC and repulsion caches plus a typed `GxtbPreScfState` boundary for the
   distinct paper-defined CN channels. It is not yet a
-  `CalculatorBuilder::gxtb` path and does not yet own H0/ACP matrices or SCF
+  `CalculatorBuilder::gxtb` path and does not yet own final matrix caches or SCF
   Fock builders.
 - **Waiting for parity before broadening:** component-level binary fixtures for
-  combined `H_EHT + H_ACP`, repulsion energy/potential, and shell populations.
+  repulsion potential and shell populations. Isolated repulsion energy and
+  component `H_EHT + H_ACP` are already water-gated.
 
 ### Recommended Sequence
 
 1. **Typed pre-SCF state.** Done for the current pre-H0 boundary:
    `GxtbPreScfState` owns positions, translations, EEQBC charges, q-vSZP
    effective charges, atom numbers, and distinct CN arrays for EEQBC, q-vSZP,
-   H0/internal TB/repulsion/MFX, and D4S-rev. The next expansion is to attach
-   H0/ACP matrix caches to this boundary after H0 parity is fixed.
+   H0/internal TB/repulsion/MFX, and D4S-rev. H0 and ACP component fixtures now
+   sit on this boundary; the next expansion is to attach repulsion potentials
+   and shell-population state for the first SCC terms.
 2. **Keep H0 matrix parity pinned while broadening.** Keep the CEH-style
    diatomic-frame scaled-overlap port and the explicit binary base-matrix split.
    `get_rad`, `get_shpoly4`, the base zero `get_shpoly` slot, the three-slot
    polynomial object layout, `diat_trafo`, final writeback, H0 qeff state, and
    the production H0 source basis are now pinned. The active acceptance test is
    `gxtb_water_h0_addition_matches_binary_with_prescf_h0_qvszp_basis`, currently
-   green at `3.0e-12 Eh`. The next one-electron task is a binary fixture for
-   the combined `H_EHT + H_ACP` matrix/energy.
+   green at `3.0e-12 Eh`. Isolated `get_acp` probing now also gates the
+   descriptor-normalized ACP basis and `H_EHT + H_ACP` component sum.
 3. **Automate H0 fixture extraction.** Replace the manual LLDB stop/step/dump
    workflow with a script that captures the public H0 descriptors and matrices.
    The first automated water dump now reproduces the existing manual
@@ -1237,25 +1252,25 @@ not another isolated parameter table.
    H0-adapted path against the decompiled source-block assembly and binary
    `diat_trafo`/writeback source blocks rather than the ordinary Molden/SCF
    overlap export.
-5. **Gate `HEHT + HACP` as the first one-electron matrix.** The model/cache
-   layer now exposes the combined matrix; test it against a binary fixture
-   before adding SCC terms to the full calculator.
-6. **Implement first- and second-order shell TB next.** These supply the first
+5. **Implement repulsion potentials and first/second-order shell TB next.**
+   Repulsion energy is already fixture-gated, but its charge/potential
+   derivative needs the same treatment before it can enter SCF. First- and
+   second-order shell TB then supply the first
    self-consistent Fock/potential terms from SI Secs. 1.9-1.10 and define the
    shell charge/population infrastructure needed by later terms.
-7. **Add anisotropic electrostatics using existing multipole infrastructure.**
+6. **Add anisotropic electrostatics using existing multipole infrastructure.**
    Use SI Sec. 1.11 with all energy terms through quadrupole-quadrupole, but
    only add Fock contributions for the lower multipole order documented by the
    paper until the binary proves otherwise.
-8. **Add exchange and higher-order TB.** Implement spin polarization,
+7. **Add exchange and higher-order TB.** Implement spin polarization,
    third/fourth-order TB, range-separated Mulliken Fock exchange, and onsite
    exchange correction. This is also when the SCF loop must gain the dense Fock
    contribution hook; `InteractionType`-style atom/shell potentials are not
    enough for exchange.
-9. **Add D4S-rev after charge/Fock plumbing is stable.** The paper makes
+8. **Add D4S-rev after charge/Fock plumbing is stable.** The paper makes
    DFT-revD4 self-consistent, but it can wait until the SCF density/charge state
    is already correct.
-10. **Only then expose `CalculatorBuilder::gxtb`.** A public calculator before
+9. **Only then expose `CalculatorBuilder::gxtb`.** A public calculator before
    H0 + ACP + first/second-order TB parity would invite accidental simplified
    behavior. Keep the component tests and ignored binary gates as the contract.
 

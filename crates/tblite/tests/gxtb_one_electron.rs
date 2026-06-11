@@ -8,6 +8,7 @@ use ndarray::{array, Array2};
 use serde::Deserialize;
 use tblite::basis::BasisSet;
 use tblite::scf::build_integral_bundle_for_structure;
+use tblite::xtb::acp::{acp_scaled_projector_coefficient, AcpModel, AcpParameters};
 use tblite::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
 use tblite::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
 use tblite::xtb::qvszp::parse_qvszp_basis_table;
@@ -17,6 +18,17 @@ struct GxtbH0MatrixFixture {
     nao: usize,
     preexisting_base_hamiltonian: Vec<Vec<Real>>,
     hamiltonian: Vec<Vec<Real>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GxtbAcpMatrixFixture {
+    schema_version: u32,
+    name: String,
+    method: String,
+    nao: usize,
+    naux: usize,
+    weighted_aux_overlap: Vec<Vec<Real>>,
+    h_acp: Vec<Vec<Real>>,
 }
 
 fn assert_matrix_close(
@@ -60,6 +72,21 @@ fn matrix_from_rows(rows: &[Vec<Real>], n: usize, label: &str) -> Array2<Real> {
         values.extend_from_slice(row);
     }
     Array2::from_shape_vec((n, n), values).unwrap()
+}
+
+fn matrix_from_rect_rows(
+    rows: &[Vec<Real>],
+    nrows: usize,
+    ncols: usize,
+    label: &str,
+) -> Array2<Real> {
+    assert_eq!(rows.len(), nrows, "{label} row count");
+    let mut values = Vec::with_capacity(nrows * ncols);
+    for (row_idx, row) in rows.iter().enumerate() {
+        assert_eq!(row.len(), ncols, "{label} column count at row {row_idx}");
+        values.extend_from_slice(row);
+    }
+    Array2::from_shape_vec((nrows, ncols), values).unwrap()
 }
 
 fn workspace_root() -> PathBuf {
@@ -242,6 +269,112 @@ fn gxtb_one_electron_matrix_assembles_eht_plus_acp_from_prescf_state() {
     assert!(
         malformed.energy(density.view()).is_err(),
         "malformed one-electron component dimensions should be rejected"
+    );
+}
+
+#[test]
+fn gxtb_water_acp_matrix_matches_binary_get_acp_fixture() {
+    let fixture: GxtbAcpMatrixFixture = load_json(&water_fixture_root().join("acp_matrix.json"));
+    let h0_fixture: GxtbH0MatrixFixture = load_json(&water_fixture_root().join("h0_matrix.json"));
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.name, "water");
+    assert_eq!(fixture.method, "gxtb");
+
+    let (structure, model, state, basis, integrals) =
+        water_prescf_model_state_basis_and_integrals();
+    assert_eq!(basis.nao(), fixture.nao);
+    let table = source_gxtb_qvszp_table();
+    let acp_basis = model
+        .qvszp_descriptor_basis_set_from_pre_scf_state(&structure, &table, &state)
+        .expect("lower q-vSZP descriptor basis for ACP");
+    assert_eq!(acp_basis.nao(), fixture.nao);
+
+    let one_electron = model
+        .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis(
+            &structure, &basis, integrals, &acp_basis, &state,
+        )
+        .expect("assemble g-xTB one-electron matrix");
+    let expected_h_acp = matrix_from_rows(&fixture.h_acp, fixture.nao, "binary g-xTB H_ACP");
+    let binary_final_h0 = matrix_from_rows(
+        &h0_fixture.hamiltonian,
+        h0_fixture.nao,
+        "binary g-xTB final H0",
+    );
+    let binary_base = matrix_from_rows(
+        &h0_fixture.preexisting_base_hamiltonian,
+        h0_fixture.nao,
+        "binary g-xTB preexisting H0 base",
+    );
+    let expected_h_eht = &binary_final_h0 - &binary_base;
+    let expected_one_electron = &expected_h_eht + &expected_h_acp;
+    let acp_parameters = AcpParameters::from_gxtb_tables();
+    let acp_model = AcpModel::new(acp_parameters.clone()).expect("build ACP model");
+    let overlap = acp_model
+        .overlap_matrix(
+            &structure,
+            &acp_basis,
+            state.coordination_numbers().internal(),
+        )
+        .expect("build ACP overlap matrix");
+    let mut weights = Vec::new();
+    for iat in 0..structure.natoms {
+        let z = structure.elements[iat].atomic_number() as usize;
+        let element = &acp_parameters.elements[z - 1];
+        for channel in &element.channels {
+            let level = acp_scaled_projector_coefficient(
+                channel.coefficient,
+                state.coordination_numbers().internal()[iat],
+                element.average_coordination_number,
+                acp_parameters.global.coefficient_cn_scale,
+            )
+            .expect("scale ACP channel");
+            let ncart = match channel.angular {
+                0 => 1,
+                1 => 3,
+                2 => 5,
+                3 => 7,
+                other => panic!("unsupported ACP angular {other}"),
+            };
+            for _ in 0..ncart {
+                weights.push(level);
+            }
+        }
+    }
+    assert_eq!(weights.len(), fixture.naux);
+    let weighted_aux_overlap = Array2::from_shape_fn((fixture.naux, fixture.nao), |(aux, ao)| {
+        weights[aux] * overlap[[ao, aux]]
+    });
+    let expected_weighted_aux_overlap = matrix_from_rect_rows(
+        &fixture.weighted_aux_overlap,
+        fixture.naux,
+        fixture.nao,
+        "binary g-xTB weighted ACP auxiliary overlap",
+    );
+
+    assert_matrix_close(
+        &weighted_aux_overlap,
+        &expected_weighted_aux_overlap,
+        3.0e-12,
+        "g-xTB binary get_acp weighted auxiliary overlap",
+    );
+    assert_matrix_close(
+        &one_electron.h_eht,
+        &expected_h_eht,
+        3.0e-12,
+        "g-xTB binary H_EHT addition with H0 q-vSZP basis",
+    );
+
+    assert_matrix_close(
+        &one_electron.h_acp,
+        &expected_h_acp,
+        3.0e-12,
+        "g-xTB binary get_acp H_ACP",
+    );
+    assert_matrix_close(
+        &one_electron.hamiltonian,
+        &expected_one_electron,
+        3.0e-12,
+        "g-xTB binary component-gated H_EHT + H_ACP",
     );
 }
 

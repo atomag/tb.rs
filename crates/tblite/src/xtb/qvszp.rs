@@ -270,6 +270,31 @@ impl QvszpBasisTable {
         Ok(shells)
     }
 
+    /// Materialize the normal g-xTB q-vSZP descriptor callback basis.
+    ///
+    /// The closed `qvszp_get_coeffs` callback computes
+    /// `normalization * (base + qeff * qcoeff)` from primitive-normalized table
+    /// columns. ACP `get_acp` uses this normal descriptor state, while H0 uses
+    /// the H0-scaled variant below.
+    pub fn gxtb_descriptor_normalized_element_shells(
+        &self,
+        atomic_number: usize,
+        effective_charge: Real,
+    ) -> Result<Vec<QvszpAdaptedShell>> {
+        if !effective_charge.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB q-vSZP descriptor basis update for atomic number {atomic_number} received a non-finite effective charge"
+            )));
+        }
+        self.gxtb_element_shell_descriptors(atomic_number)?
+            .iter()
+            .map(|descriptor| {
+                let state = descriptor.normalization_state(effective_charge)?;
+                descriptor.materialized_shell(state)
+            })
+            .collect()
+    }
+
     pub fn gxtb_h0_element_shells(
         &self,
         atomic_number: usize,
@@ -433,6 +458,35 @@ impl QvszpBasisTable {
             let atomic_number = structure.elements[iat].atomic_number() as usize;
             let shells =
                 self.gxtb_normalized_element_shells(atomic_number, effective_charges[iat])?;
+            atom_cgtos.push(adapted_shells_to_cgtos(shells));
+        }
+
+        Ok(BasisSet::from_atom_cgtos(structure, atom_cgtos)?)
+    }
+
+    /// Build a normal q-vSZP basis from binary descriptor callback semantics.
+    ///
+    /// This is distinct from `gxtb_basis_set`, which follows the open q-vSZP
+    /// source normalization path. g-xTB ACP parity requires the descriptor path
+    /// recovered from `qvszp_get_coeffs`.
+    pub fn gxtb_descriptor_basis_set(
+        &self,
+        structure: &Structure,
+        effective_charges: &[Real],
+    ) -> Result<BasisSet> {
+        if structure.natoms != effective_charges.len() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB q-vSZP descriptor basis needs {} effective charges, got {}",
+                structure.natoms,
+                effective_charges.len()
+            )));
+        }
+
+        let mut atom_cgtos = Vec::with_capacity(structure.natoms);
+        for iat in 0..structure.natoms {
+            let atomic_number = structure.elements[iat].atomic_number() as usize;
+            let shells = self
+                .gxtb_descriptor_normalized_element_shells(atomic_number, effective_charges[iat])?;
             atom_cgtos.push(adapted_shells_to_cgtos(shells));
         }
 

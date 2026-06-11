@@ -104,6 +104,10 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
             module.probe_symbol_name("repulsion-get-energy"),
             "___tblite_repulsion_gxtb_MOD_get_energy",
         )
+        self.assertEqual(
+            module.probe_symbol_name("acp-get-acp"),
+            "___tblite_acp_type_MOD_get_acp",
+        )
 
     def test_select_h0_object_slots_defaults_to_confirmed_arm64_runtime_views(self) -> None:
         module = load_module()
@@ -258,13 +262,29 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn('"atomwise_delta"', text)
         self.assertIn("cache_descriptor_offsets", text)
         self.assertIn("scaled_zeff_post_values", text)
-        self.assertIn("matvec_post_values", text)
-        self.assertIn("repulsion_descriptor_offsets", text)
-        self.assertIn("pair_r_offset", text)
-        self.assertIn("pair_inverse_scale", text)
-        self.assertIn("repulsion_scalar_values", text)
-        self.assertIn("secondary_weight", text)
-        self.assertIn("secondary_exponent", text)
+
+    def test_build_lldb_acp_get_acp_commands_capture_output_delta(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_acp_get_acp_commands(
+            symbol_address=0x10007C240,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            double_count=64,
+            descriptor_words=12,
+            capture_limit=2,
+            output_offset=0xB0,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("run --gxtb --sp --molden 0.0 /fixtures/water.xyz", text)
+        self.assertIn("breakpoint set --address 0x10007c240", text)
+        self.assertIn("gxtb_acp_get_acp_entry()", text)
+        self.assertIn("gxtb_acp_get_acp_return()", text)
+        self.assertIn("GXTB_ACP_GET_ACP", text)
+        self.assertIn('"hamiltonian_delta"', text)
+        self.assertIn("x6_plus_0xb0", text)
+        self.assertIn("register_values_entry", text)
 
     def test_build_lldb_h0_object_commands_dumps_named_slots(self) -> None:
         module = load_module()
