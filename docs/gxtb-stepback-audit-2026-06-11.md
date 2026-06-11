@@ -16,9 +16,10 @@ The source-of-truth order remains:
    closed implementation details, or paper/binary disagreement.
 4. Safe Rust using the existing `tblite` structure, `ndarray`, and `nalgebra`.
 
-The corrected equation notes for this audit are in
-`docs/gxtb-manual-equation-audit-2026-06-11.md`. That file is based on manual
-inspection of rendered SI page images under `tmp/gxtb_si_equation_pages/`;
+The corrected equation parse for this audit is in
+`papers/gxtb-supporting-information.manual-parse.md`. The implementation-facing
+notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`. Both are based on
+manual inspection of rendered SI page images under `tmp/gxtb_si_equation_pages/`;
 no OCR output is used for the corrected formulas.
 
 ## Bottom Line

@@ -20,8 +20,10 @@ binary when the closed implementation extends or differs from the printed SI.
 The dedicated mismatch/progress/sequence audit is
 `docs/gxtb-stepback-audit-2026-06-11.md`.
 The corrected paper-equation read is
-`docs/gxtb-manual-equation-audit-2026-06-11.md`, based on manual inspection of
-rendered SI page images under `tmp/gxtb_si_equation_pages/` rather than OCR.
+`papers/gxtb-supporting-information.manual-parse.md`, based on manual
+inspection of rendered SI page images under `tmp/gxtb_si_equation_pages/`
+rather than OCR. The implementation-facing audit notes are in
+`docs/gxtb-manual-equation-audit-2026-06-11.md`.
 
 ### Mismatches Found
 
@@ -258,6 +260,14 @@ rendered SI page images under `tmp/gxtb_si_equation_pages/` rather than OCR.
 - ACP table parsing/defaults and local one-electron operator.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
+- Fast x64 Rizin caller slices for `new_gxtb_calculator`, `add_basis`,
+  `add_hamiltonian`, `add_acp`, and `add_repulsion`. The new calculator order
+  recovered from x64 objdump is charge model, basis, ACP, ncoord, increment,
+  H0, repulsion, dispersion, Coulomb, exchange, spin polarization, iterator.
+  The `add_basis` caller confirms that the binary builds normal q-vSZP CGTOs,
+  then clones/adapts the descriptors for H0 by applying
+  `ps_h0_qvszp_exp_scal` and `pa_h0_qvszp_k{0,2,3}_scal` before calling
+  `new_qvszp_basis`.
 
 ### Waiting Components
 
@@ -296,27 +306,32 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    next fix should target the qeff producer feeding each callback path, then use
    the existing source-block gates while closing residual full-matrix scalar
    differences.
-2. Finish any remaining H0 scalar parity after the source block is correct:
+2. Extend the pre-SCF decompile target set in the exact recovered calculator
+   order: `add_charge_model`, `add_coulomb`, `add_exchange`, `add_dispersion`,
+   `add_iterator`, and the helper accessors they call. The new slices should
+   stay under `tmp/decomp/`; only reviewed semantic reductions should enter
+   production Rust.
+3. Finish any remaining H0 scalar parity after the source block is correct:
    post-adaptation shell energies, polynomial factors, same-center/offsite
    branch rules, and generic writeback. Do not spend more time on
    `get_diat_scale`, `get_hscale`, `get_rad`, CN-shift, `shpoly2`, or
    `shpoly4` unless new evidence contradicts the current runtime probes.
-3. Add production CN providers for q-vSZP, H0/TB/repulsion/MFX, and D4S-rev so
+4. Add production CN providers for q-vSZP, H0/TB/repulsion/MFX, and D4S-rev so
    `GxtbPreScfState` stops depending on caller-fed CN channels. In the same
    pre-SCF pass, make the production q-vSZP charge source the solved EEQBC
    charges and route production repulsion through the internal CN channel.
-4. Wire `HEHT + HACP` as the first g-xTB one-electron matrix and gate the
+5. Wire `HEHT + HACP` as the first g-xTB one-electron matrix and gate the
    combined matrix against a binary fixture.
-5. Close repulsion audit/parity gaps, especially the SI Eq. 53 quadratic charge
+6. Close repulsion audit/parity gaps, especially the SI Eq. 53 quadratic charge
    term and isolated energy/potential fixtures.
-6. Implement first- and second-order shell TB before higher-order terms because
+7. Implement first- and second-order shell TB before higher-order terms because
    they establish shell populations and shell-potential plumbing.
-7. Add anisotropic electrostatics, spin, third/fourth-order TB, and dense
+8. Add anisotropic electrostatics, spin, third/fourth-order TB, and dense
    exchange after the first SCC terms exist. Add the SCF dense Fock hook before
    implementing range-separated Mulliken exchange.
-8. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
+9. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
    stable.
-9. Expose `CalculatorBuilder::gxtb` only after H0, ACP, and first/second-order
+10. Expose `CalculatorBuilder::gxtb` only after H0, ACP, and first/second-order
    TB have non-ignored molecule-level parity gates.
 
 ## Current Slice: g-xTB Pre-SCF, Repulsion, EEQBC PBC, H0 Shape, and ACP
@@ -329,6 +344,9 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   `papers/*.txt` files for local theory/source comparison.
 - [x] Parse g-xTB paper/SI PDFs with `lit` into
   `papers/gxtb-paper.txt` and `papers/gxtb-supporting-information.txt`.
+- [x] Save a corrected manual SI parse into
+  `papers/gxtb-supporting-information.manual-parse.md`; the corrected equations
+  are read from rendered page images, not OCR.
 - [x] Install and verify `rz-ghidra`.
 - [x] Install and verify `revng` through persistent Docker/Colima.
 - [x] Increase the Docker decompile workspace to all 16 host logical CPUs /
@@ -410,6 +428,9 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   `scripts/gxtb_prescf_pipeline.py rizin-decompile`; rev.ng remains available
   for targets where its C backend succeeds, but Rizin is now the first tool for
   per-function C recovery.
+- [x] Add x64 Rizin extraction targets for g-xTB caller functions:
+  `new_gxtb_calculator`, `add_basis`, `add_hamiltonian`, `add_acp`, and
+  `add_repulsion`.
 - [x] Fix generated Rizin artifact labels so compiler variants `.a`, `.A`, and
   `.V` do not overwrite each other (`_a`, `_cap_a`, `_cap_v`).
 - [x] Document the rev.ng `get_xvec` C backend failure mode by keeping the

@@ -95,6 +95,31 @@ class GxtbPrescfPipelineTests(unittest.TestCase):
             module.PRE_SCF_SYMBOLS["src_tblite_xtb_spec.f90.o"]["h0-spec"],
         )
 
+    def test_gxtb_symbols_include_calculator_basis_and_hamiltonian_callers(self) -> None:
+        module = load_module()
+
+        gxtb_symbols = module.PRE_SCF_SYMBOLS["src_tblite_xtb_gxtb.f90.o"]
+        self.assertEqual(
+            gxtb_symbols["gxtb-build"],
+            [
+                "tblite_xtb_gxtb_mp_new_gxtb_calculator_",
+                "tblite_xtb_gxtb_mp_add_basis_",
+                "tblite_xtb_gxtb_mp_add_hamiltonian_",
+            ],
+        )
+
+    def test_gxtb_symbols_include_one_electron_and_repulsion_callers(self) -> None:
+        module = load_module()
+
+        gxtb_symbols = module.PRE_SCF_SYMBOLS["src_tblite_xtb_gxtb.f90.o"]
+        self.assertEqual(
+            gxtb_symbols["gxtb-component"],
+            [
+                "tblite_xtb_gxtb_mp_add_acp_",
+                "tblite_xtb_gxtb_mp_add_repulsion_",
+            ],
+        )
+
     def test_select_targets_filters_group_and_name(self) -> None:
         module = load_module()
         targets = [
@@ -138,6 +163,13 @@ class GxtbPrescfPipelineTests(unittest.TestCase):
         label = module.safe_label("h0-generic", "tblite_xtb_h0_mp_get_hamiltonian_.V")
 
         self.assertEqual(label, "h0_generic_get_hamiltonian_cap_v")
+
+    def test_safe_label_strips_gxtb_builder_prefix(self) -> None:
+        module = load_module()
+
+        label = module.safe_label("gxtb-build", "tblite_xtb_gxtb_mp_add_basis_.V")
+
+        self.assertEqual(label, "gxtb_build_add_basis_cap_v")
 
     def test_slice_report_name_uses_target_directory_label(self) -> None:
         module = load_module()

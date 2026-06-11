@@ -65,6 +65,15 @@ PRE_SCF_SYMBOLS: dict[str, dict[str, list[str]]] = {
         ],
     },
     "src_tblite_xtb_gxtb.f90.o": {
+        "gxtb-build": [
+            "tblite_xtb_gxtb_mp_new_gxtb_calculator_",
+            "tblite_xtb_gxtb_mp_add_basis_",
+            "tblite_xtb_gxtb_mp_add_hamiltonian_",
+        ],
+        "gxtb-component": [
+            "tblite_xtb_gxtb_mp_add_acp_",
+            "tblite_xtb_gxtb_mp_add_repulsion_",
+        ],
         "cn": [
             "tblite_xtb_gxtb_mp_add_ncoord_",
         ],

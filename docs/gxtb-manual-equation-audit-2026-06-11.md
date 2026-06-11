@@ -8,6 +8,10 @@ boundaries, but several equations lose structure. For the equations below, I
 rendered the relevant SI pages with `lit screenshot` and read the page images
 directly. OCR output is not used.
 
+The durable parsed/corrected paper artifact is
+`papers/gxtb-supporting-information.manual-parse.md`. This `docs/` file keeps
+the implementation-facing audit and mismatch commentary.
+
 Rendered page images are under `tmp/gxtb_si_equation_pages/`:
 
 - `page_17.png`: SI Eq. 15 component list and Eq. 17 basis expansion context.
