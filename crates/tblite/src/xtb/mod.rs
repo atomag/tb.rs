@@ -45,7 +45,7 @@ pub use gxtb::{
     GxtbAtomMap, GxtbElementRepulsionParameters, GxtbModel, GxtbModelCache, GxtbRepulsionInput,
     GxtbRepulsionModel,
 };
-pub use gxtb_shell_tb::GxtbSecondOrderShellTb;
+pub use gxtb_shell_tb::{GxtbFirstOrderShellTb, GxtbSecondOrderShellTb};
 pub use h0::CoreHamiltonian;
 pub use ipea1::Ipea1Parameters;
 pub use optimization::{xtb_optimize, OptimizationResult, OptimizationSettings};
