@@ -390,6 +390,11 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
 - ACP table parsing/defaults, the normal q-vSZP descriptor basis route used by
   binary `get_acp`, local one-electron operator, and
   `GxtbOneElectronHamiltonian` assembly/energy for `H_EHT + H_ACP`.
+- Dense AO-space SCF contribution plumbing for density-matrix-dependent terms,
+  plus the first MFX kernel from SI Eqs. 150-153: `f_avg`, direct four-index
+  AO Fock build, `1/2 Tr(F o P)` energy, and an AO-gamma-backed
+  `GxtbMfxDenseFock` contribution object. The AO gamma construction from real
+  g-xTB shell/range-separation tables is still pending.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
 - Fast x64 Rizin caller slices for `new_gxtb_calculator`, `add_basis`,
@@ -415,9 +420,9 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   Isolated repulsion energy and charge potential are now fixture-gated for
   water.
 - Atomic increment wiring; third- and fourth-order shell TB; anisotropic
-  electrostatics; spin polarization; range-separated Mulliken Fock exchange;
-  onsite exchange correction; self-consistent D4S-rev; gradients; and the public
-  `CalculatorBuilder::gxtb`.
+  electrostatics; spin polarization; MFX AO gamma table construction and binary
+  `add_exchange` parity; onsite exchange correction; self-consistent D4S-rev;
+  gradients; and the public `CalculatorBuilder::gxtb`.
 
 ### Better Alignment Direction
 
@@ -457,9 +462,10 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    fixtures.
 6. Implement first- and second-order shell TB before higher-order terms because
    they establish shell populations and shell-potential plumbing.
-7. Add anisotropic electrostatics, spin, third/fourth-order TB, and dense
-   exchange after the first SCC terms exist. Add the SCF dense Fock hook before
-   implementing range-separated Mulliken exchange.
+7. Continue dense exchange: decompile/translate `add_exchange` and
+   `new_exchange_fock` enough to build the AO-expanded MFX gamma from real
+   shell/range-separation tables, gate it against binary fixtures, then add
+   anisotropic electrostatics, spin, third/fourth-order TB, and onsite exchange.
 8. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
    stable.
 10. Expose `CalculatorBuilder::gxtb` only after H0, ACP, and first/second-order
@@ -1363,9 +1369,10 @@ population state it needs, not another isolated parameter table.
 - [ ] Atomic correction potential (ACP) potential derivative and gradient
   contribution; the isolated binary matrix fixture is implemented.
 - [ ] g-xTB Coulomb, first-, third-, and fourth-order TB terms.
-- [ ] Mulliken Fock exchange and onsite exchange correction.
+- [ ] Complete Mulliken Fock exchange: AO gamma table construction, binary
+  parity fixtures, and onsite exchange correction.
 - [ ] D4S-rev dispersion path.
-- [ ] SCF dense Fock contribution plumbing.
+- [x] SCF dense Fock contribution plumbing.
 - [ ] `CalculatorBuilder::gxtb` runnable integration.
 
 ## Architecture Notes

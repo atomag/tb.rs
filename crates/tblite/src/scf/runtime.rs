@@ -4,6 +4,7 @@ use crate::coulomb::{
     shell_coulomb_cache, EffectiveCoulomb, Multipole, ShellCoulombCache, ThirdOrderInteraction,
 };
 use crate::error::{Error, Result};
+use crate::scf::dense_fock::DenseFockContribution;
 use crate::scf::geometry::{build_gfn2_third_order_interaction, build_scf_geometry_cache};
 use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
@@ -45,6 +46,7 @@ pub(crate) struct PreparedSinglepointScfState {
     multipole: Option<Multipole>,
     third_order: Option<ThirdOrderInteraction>,
     gxtb_shell_tb_runtime: Option<GxtbShellTbRuntime>,
+    dense_fock: Option<Box<dyn DenseFockContribution>>,
     h0_metadata: H0PreparedMetadata,
     geometry: Option<ScfGeometryCache>,
 }
@@ -95,6 +97,18 @@ impl PreparedSinglepointScfState {
         self.multipole.as_ref()
     }
 
+    /// Install a dense AO-space SCF contribution such as g-xTB MFX/OFX.
+    ///
+    /// This is staged ahead of the public g-xTB calculator constructor; current
+    /// production callers do not install it yet, but the SCF hook is real.
+    #[allow(dead_code)]
+    pub(crate) fn set_dense_fock_contribution(
+        &mut self,
+        contribution: Option<Box<dyn DenseFockContribution>>,
+    ) {
+        self.dense_fock = contribution;
+    }
+
     pub(crate) fn take_geometry_cache(&mut self) -> Option<ScfGeometryCache> {
         self.geometry.take()
     }
@@ -109,6 +123,7 @@ impl PreparedSinglepointScfState {
         Option<&'a ScfGeometryCache>,
         Option<&'a mut ShellCoulombCache>,
         Option<&'a mut GxtbShellTbRuntime>,
+        Option<&'a mut dyn DenseFockContribution>,
     ) {
         let Self {
             cn,
@@ -117,6 +132,7 @@ impl PreparedSinglepointScfState {
             multipole,
             third_order,
             gxtb_shell_tb_runtime,
+            dense_fock,
             geometry,
             ..
         } = self;
@@ -128,6 +144,9 @@ impl PreparedSinglepointScfState {
             geometry.as_ref(),
             shell_cache.as_mut(),
             gxtb_shell_tb_runtime.as_mut(),
+            dense_fock
+                .as_deref_mut()
+                .map(|contribution| contribution as &mut dyn DenseFockContribution),
         )
     }
 

@@ -39,6 +39,7 @@ pub(crate) fn compute_scf_energy_fortran(
     multipole_input: &mut MultipoleInputScratch,
     multipole: Option<&Multipole>,
     external_electric_field: Option<[f64; 3]>,
+    e_dense_fock: f64,
 ) -> Result<f64> {
     let e_electronic = wfn
         .density
@@ -103,6 +104,7 @@ pub(crate) fn compute_scf_energy_fortran(
         + e_coulomb
         + e_shell_tb
         + e_3rd
+        + e_dense_fock
         + e_disp
         + e_interactions
         + e_spin
@@ -113,13 +115,14 @@ pub(crate) fn compute_scf_energy_fortran(
 
     if std::env::var("TB_DEBUG_ENERGY").is_ok() {
         eprintln!(
-            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_shell_tb={:.16e} e_3rd={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
+            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_shell_tb={:.16e} e_3rd={:.16e} e_dense_fock={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
             iter,
             total,
             e_electronic,
             e_coulomb,
             e_shell_tb,
             e_3rd,
+            e_dense_fock,
             e_disp,
             e_interactions,
             e_spin,
@@ -306,6 +309,7 @@ mod tests {
             &mut multipole_input,
             None,
             None,
+            0.0,
         )
         .expect_err("GFN2 energy should require a prepared third-order interaction");
 
