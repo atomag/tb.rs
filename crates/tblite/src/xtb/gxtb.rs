@@ -1192,6 +1192,22 @@ impl GxtbModel {
         table.gxtb_basis_set(structure, state.qvszp_effective_charges())
     }
 
+    /// Lower the normal q-vSZP descriptor basis used by ACP `get_acp`.
+    ///
+    /// The ARM64 ACP parity probe shows the one-electron ACP path materializes
+    /// normal q-vSZP callback states (`qeff`, descriptor self-normalization),
+    /// not the H0-scaled q-vSZP state used by `H_EHT`.
+    pub fn qvszp_descriptor_basis_set_from_pre_scf_state(
+        &self,
+        structure: &Structure,
+        table: &QvszpBasisTable,
+        state: &GxtbPreScfState,
+    ) -> Result<BasisSet> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+        table.gxtb_descriptor_basis_set(structure, state.qvszp_effective_charges())
+    }
+
     pub fn h0_qvszp_basis_set_from_pre_scf_state(
         &self,
         structure: &Structure,
@@ -1203,10 +1219,10 @@ impl GxtbModel {
         table.gxtb_h0_basis_set(structure, state.h0_qvszp_effective_charges())
     }
 
-    /// Build the g-xTB atomic correction potential matrix for the H0 basis.
+    /// Build the g-xTB atomic correction potential matrix for an AO basis.
     ///
-    /// The closed binary adds the one-electron ACP matrix before calling the
-    /// generic H0 worker. SI Sec. 1.8 Eq. 78c defines the reduced overlap
+    /// The closed binary `get_acp` adds the one-electron ACP matrix into an
+    /// existing H0 accumulator. SI Sec. 1.8 Eq. 78c defines the reduced overlap
     /// product, and the x64 object realizes it as
     /// `S_ACP diag(c_ACP) S_ACP^T` so signed ACP levels are preserved. SI
     /// Sec. 1.4 routes ACP through the same internal CN channel used by H0,
@@ -1234,6 +1250,9 @@ impl GxtbModel {
     /// H0/EHT uses the H0-adapted q-vSZP basis and internal CN-shifted shell
     /// energies from SI Sec. 1.7 Eq. 65, then ACP is added from SI Sec. 1.8
     /// Eqs. 75c and 78c using the same internal CN channel from SI Sec. 1.4.
+    /// Binary parity for ACP requires
+    /// `one_electron_hamiltonian_from_pre_scf_state_with_acp_basis` with the
+    /// normal q-vSZP descriptor basis.
     pub fn one_electron_hamiltonian_from_pre_scf_state(
         &self,
         structure: &Structure,
@@ -1241,22 +1260,40 @@ impl GxtbModel {
         integrals: HamiltonianIntegrals,
         state: &GxtbPreScfState,
     ) -> Result<GxtbOneElectronHamiltonian> {
+        self.one_electron_hamiltonian_from_pre_scf_state_with_acp_basis(
+            structure, basis, integrals, basis, state,
+        )
+    }
+
+    /// Build `H_EHT + H_ACP` with separate binary-observed AO bases.
+    ///
+    /// The recovered `get_acp` call uses the normal q-vSZP descriptor callback
+    /// basis for ACP, while H0/EHT uses the H0-adapted q-vSZP basis. The two
+    /// matrices are added only after their AO dimensions are checked.
+    pub fn one_electron_hamiltonian_from_pre_scf_state_with_acp_basis(
+        &self,
+        structure: &Structure,
+        h0_basis: &BasisSet,
+        integrals: HamiltonianIntegrals,
+        acp_basis: &BasisSet,
+        state: &GxtbPreScfState,
+    ) -> Result<GxtbOneElectronHamiltonian> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
 
-        let h0 = CoreHamiltonian::new_gxtb(structure, basis)?;
+        let h0 = CoreHamiltonian::new_gxtb(structure, h0_basis)?;
         let shell_selfenergy =
-            gxtb_h0_shell_selfenergy_from_internal_cn(&h0, basis, structure, state)?;
+            gxtb_h0_shell_selfenergy_from_internal_cn(&h0, h0_basis, structure, state)?;
         let h_eht = h0
             .assemble_hamiltonian_with_shell_selfenergy(
                 None,
                 integrals,
                 structure,
-                basis,
+                h0_basis,
                 Some(&shell_selfenergy),
             )?
             .hamiltonian;
-        let h_acp = self.acp_hamiltonian_from_pre_scf_state(structure, basis, state)?;
+        let h_acp = self.acp_hamiltonian_from_pre_scf_state(structure, acp_basis, state)?;
         if h_eht.dim() != h_acp.dim() {
             return Err(Error::InvalidInput(format!(
                 "g-xTB one-electron H0 dimensions {:?} do not match ACP dimensions {:?}",
