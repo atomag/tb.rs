@@ -22,7 +22,8 @@ The dedicated mismatch/progress/sequence audit is
 The corrected paper-equation read is
 `papers/gxtb-supporting-information.manual-parse.md`, based on manual
 inspection of rendered SI page images under `tmp/gxtb_si_equation_pages/`
-rather than OCR. The implementation-facing audit notes are in
+and the re-rendered no-OCR check under `tmp/pdfs/gxtb_equation_check/`, rather
+than OCR. The implementation-facing audit notes are in
 `docs/gxtb-manual-equation-audit-2026-06-11.md`.
 
 ### Mismatches Found
@@ -207,19 +208,20 @@ rather than OCR. The implementation-facing audit notes are in
   expose the linear binary path
   `Zeff * (1 - rep_q * q_EEQBC)`. Keep the decompiled linear path for parity
   until x64 decompile/symbol evidence proves where the quadratic term lives.
-- **ACP is local-equation aligned but not calculator-wired.** The operator
+- **ACP is local-equation aligned and one-electron wired.** The operator
   follows SI Sec. 1.8 Eqs. 75c, 78c, 79, and 80 with extracted tables. Rust now
   mirrors the x64 object form: primitive-normalized auxiliary projectors plus a
-  signed `ps_acp_level` diagonal weight between overlap factors. `H_ACP` is not
-  yet added to the g-xTB one-electron matrix and there is no molecule-level
-  `HEHT + HACP` fixture gate.
+  signed `ps_acp_level` diagonal weight between overlap factors. `GxtbModel`
+  now assembles the paper-level `H_EHT + H_ACP` matrix and energy contraction;
+  the missing piece is a molecule-level binary fixture gate.
 
 ### Paper Alignment Audit
 
 - **SI Eq. 15 energy decomposition:** the Rust code has component pieces for
-  EEQBC, q-vSZP, repulsion, H0 table shape, and ACP. It does not yet assemble
-  the g-xTB energy expression because `HEHT + HACP`, shell TB terms, dense
-  exchange, D4S-rev, and gradients are not wired into one calculator.
+  EEQBC, q-vSZP, repulsion, H0 table shape, ACP, and the paper-level
+  `HEHT + HACP` one-electron matrix. It does not yet assemble the full g-xTB
+  energy expression because shell TB terms, dense exchange, D4S-rev, gradients,
+  and the public calculator are not wired into one SCF path.
 - **SI Sec. 1.2 q-vSZP:** q-vSZP coefficient update, normalization,
   effective-charge descriptor, and `BasisSet` lowering are implemented from the
   paper/open-source q-vSZP formula. The paper-specific H0 q-vSZP variant now
@@ -236,8 +238,10 @@ rather than OCR. The implementation-facing audit notes are in
 - **SI Sec. 1.4 CN channels:** the Rust state separates the different CN roles,
   which is the correct shape. q-vSZP CN is now source-backed from
   `ref/qvSZP::ncoord_basq`, and the internal H0/TB/repulsion/MFX CN channel is
-  produced with the recovered g-xTB `erf` form. D4S-rev is still explicit, and
-  derivatives/PBC policy for q-vSZP CN remain future gradient work.
+  produced with the recovered g-xTB `erf` form. The re-rendered SI Eq. 47 image
+  prints the opposite sign from the recovered executable; Rust follows the
+  executable sign where CN decreases with distance. D4S-rev is still explicit,
+  and derivatives/PBC policy for q-vSZP CN remain future gradient work.
 - **SI Sec. 1.6 repulsion:** the implemented non-gradient path follows the
   decompiled binary tables and formulas. The paper/binary mismatch is the
   printed quadratic charge-dependent `Zeff` term versus the recovered linear
@@ -252,10 +256,9 @@ rather than OCR. The implementation-facing audit notes are in
 - **SI Sec. 1.8 ACP:** the local auxiliary-overlap operator is implemented with
   real tables and comments carrying the relevant equations. The implementation
   applies primitive Gaussian normalization and the binary-observed
-  `S_ACP diag(c_ACP) S_ACP^T` form so negative ACP levels survive. The alignment
-  gap is integration: add `H_ACP` to the one-electron matrix, then validate
-  `HEHT + HACP` against a fixture that actually includes ACP before moving into
-  SCC terms.
+  `S_ACP diag(c_ACP) S_ACP^T` form so negative ACP levels survive. The
+  paper-level `H_EHT + H_ACP` matrix is now wired; the alignment gap is an
+  external binary fixture that includes ACP before moving into SCC terms.
 - **SI Sec. 1.9+ SCF terms:** the existing `InteractionType` atom/shell
   potential interface can host Coulomb/TB-like potentials, but it cannot express
   range-separated Mulliken Fock exchange. A dense density-matrix-dependent Fock
@@ -304,7 +307,8 @@ rather than OCR. The implementation-facing audit notes are in
   writeback. These probes define the parity target for the H0-adapted q-vSZP
   source block and show that the immediate blocker is the exact
   effective-charge/source-CGTO state feeding raw `overlap_cgto`.
-- ACP table parsing/defaults and local one-electron operator.
+- ACP table parsing/defaults, local one-electron operator, and
+  `GxtbOneElectronHamiltonian` assembly/energy for `H_EHT + H_ACP`.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
 - Fast x64 Rizin caller slices for `new_gxtb_calculator`, `add_basis`,
@@ -323,7 +327,7 @@ rather than OCR. The implementation-facing audit notes are in
   now follows `ref/qvSZP::ncoord_basq`, and internal H0/TB/repulsion/MFX CN now
   follows the mctc `erf` channel with explicit translations. q-vSZP CN
   derivatives and any periodic extension still need explicit treatment.
-- Calculator-level `HEHT + HACP` one-electron assembly.
+- Binary fixture for the calculator-level `HEHT + HACP` one-electron assembly.
 - Component binary fixtures for isolated repulsion energy/potential, ACP, shell
   populations, and later SCC/Fock terms.
 - Atomic increment wiring; first-, second-, third-, and fourth-order shell TB;
@@ -363,10 +367,10 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    uses solved EEQBC charges as the q-vSZP charge source, computes finite
    q-vSZP CN from `ref/qvSZP`, and computes internal H0/TB/repulsion/MFX CN
    from the mctc `erf` channel.
-5. Wire `HEHT + HACP` as the first g-xTB one-electron matrix and gate the
-   combined matrix against a binary fixture.
-6. Close repulsion audit/parity gaps, especially the SI Eq. 53 quadratic charge
-   term and isolated energy/potential fixtures.
+5. Gate the wired `HEHT + HACP` one-electron matrix against a binary fixture.
+6. Close repulsion/CN audit and parity gaps, especially the SI Eq. 53 quadratic
+   charge term, the SI Eq. 47 CN sign tension, and isolated energy/potential
+   fixtures.
 7. Implement first- and second-order shell TB before higher-order terms because
    they establish shell populations and shell-potential plumbing.
 8. Add anisotropic electrostatics, spin, third/fourth-order TB, and dense
@@ -966,8 +970,9 @@ fixture gates against the checked binary export.
   Eqs. 75c, 78c, 79, and 80 shape with extracted tables. It uses the
   binary-observed `S_ACP diag(c_ACP) S_ACP^T` representation so signed ACP
   levels survive, and the auxiliary projectors are primitive-normalized before
-  calling the Rust overlap kernel. It is not yet wired into the g-xTB
-  one-electron matrix, and no molecule-level `HEHT + HACP` fixture gate exists.
+  calling the Rust overlap kernel. It is now wired into the paper-level
+  one-electron matrix; no molecule-level `HEHT + HACP` binary fixture gate
+  exists yet.
 - **Eq. 15 coverage:** atomic increment wiring, first/second/third/fourth-order
   shell TB, anisotropic electrostatics, spin polarization, range-separated
   Mulliken Fock exchange, onsite Fock exchange correction, self-consistent
@@ -1011,9 +1016,9 @@ fixture gates against the checked binary export.
    source-backed. D4S-rev is the remaining caller-fed SI Sec. 1.4 CN channel,
    and q-vSZP derivative/PBC policy still needs a deliberate decision before
    gradient work.
-4. **Wire `HEHT + HACP` into the component model.** Only after H0 parity,
-   assemble ACP with the same basis/CN state and gate the combined one-electron
-   matrix against a binary fixture.
+4. **Gate `HEHT + HACP` against the binary.** The component model now assembles
+   ACP with the same basis/CN state; the missing piece is a combined
+   one-electron binary fixture.
 5. **Close repulsion parity gaps.** Add isolated binary fixtures for repulsion
    energy and charge potential, and specifically audit the printed SI Eq. 53
    quadratic charge term against x64 symbols/decompile output.
@@ -1129,11 +1134,10 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   Eqs. 52-56 with real binary tables. What is still missing is a binary fixture
   that isolates `Erep` and its atomwise potential from a molecule-level run, plus
   the gradient path through EEQBC charges and CN.
-- **ACP matches its local equations but is not wired into SCF.** `xtb::acp`
+- **ACP matches its local equations and is wired into the one-electron matrix.** `xtb::acp`
   implements SI Sec. 1.8 Eqs. 75c, 78c, 79, and 80 with extracted x64 tables.
-  The missing part is adding `H_ACP` to the one-electron matrix in the g-xTB
-  calculator, then validating the combined `HEHT + HACP` contribution against a
-  binary fixture.
+  The missing part is validating the combined `HEHT + HACP` contribution
+  against a binary fixture and then integrating it into the full SCF calculator.
 - **Most of Eq. 15 is not implemented yet.** The first-order shell TB
   (Sec. 1.9), second-order shell TB / Coulomb kernel (Sec. 1.10), anisotropic
   electrostatics (Sec. 1.11), spin polarization (Sec. 1.12), third/fourth-order
@@ -1198,9 +1202,9 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    H0-adapted path against the decompiled source-block assembly and binary
    `diat_trafo`/writeback source blocks rather than the ordinary Molden/SCF
    overlap export.
-5. **Wire `HEHT + HACP` as the first one-electron matrix.** Add ACP to the H0
-   assembly in the model/cache layer after H0 parity is fixed, and test the
-   combined matrix against a binary fixture before adding SCC terms.
+5. **Gate `HEHT + HACP` as the first one-electron matrix.** The model/cache
+   layer now exposes the combined matrix; test it against a binary fixture
+   before adding SCC terms to the full calculator.
 6. **Implement first- and second-order shell TB next.** These supply the first
    self-consistent Fock/potential terms from SI Secs. 1.9-1.10 and define the
    shell charge/population infrastructure needed by later terms.
@@ -1240,8 +1244,8 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   square-root/linear/quadratic polynomial slots are implemented, and the final
   symmetric writeback loop is captured. Remaining work is same-center/branch
   scalar/source-state semantics before enabling the full matrix parity gate.
-- [ ] Atomic correction potential (ACP) calculator wiring, potential
-  derivative, and gradient contribution.
+- [ ] Atomic correction potential (ACP) binary fixture, potential derivative,
+  and gradient contribution.
 - [ ] g-xTB Coulomb, first-, third-, and fourth-order TB terms.
 - [ ] Mulliken Fock exchange and onsite exchange correction.
 - [ ] D4S-rev dispersion path.

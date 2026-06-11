@@ -27,6 +27,10 @@ Rendered page images are under `tmp/gxtb_si_equation_pages/`:
 - `page_77.png`: dense Fock matrix Eq. 153.
 - `page_79.png`: OFX Eqs. 155-156.
 
+A second no-OCR image check rendered the relevant SI pages with PyMuPDF under
+`tmp/pdfs/gxtb_equation_check/`. It confirmed the notes below directly from PDF
+page images, not parser output.
+
 ## Corrected Manual Transcription
 
 ### Eq. 15: Total g-xTB Energy Components
@@ -83,10 +87,10 @@ qeff_Ai(q_Ai, CN_Ai) =
 
 The ARM64 `cgto_update` and `get_qeff` probes now show the executable helper
 receives charge and CN separately and computes the same `CN * q` cross term.
-Production Rust follows the binary helper's local numerical details,
-`q - k1*q^2` and `sqrt(CN + 1e-12) - 1e-6`, for parity. The remaining audit is
-the charge source: the binary q-vSZP charge scalars for water differ from the
-current Rust EEQBC solution.
+The open `ref/qvSZP/src/write_output.f90` implementation and the binary helper
+both use the standalone q-vSZP numerical details, `q - k1*q^2` and
+`sqrt(CN + 1e-12) - 1e-6`; production Rust follows that source/binary behavior.
+This is a printed-SI/source mismatch, not a text-parser artifact.
 
 The same page states that g-xTB uses EEQBC-predicted partial charges for
 `q_Ai`. That means the production pre-SCF builder should derive q-vSZP charges
@@ -108,6 +112,20 @@ Rust is aligned with this shape: normal and H0-adapted q-vSZP basis lowering are
 separate, H0 exponent scaling and shell-prefix removal are table-driven, and the
 coefficient callback formula is recovered. The missing piece is still the
 binary charge/router for the path-specific H0 qeff values.
+
+### Eq. 47: Internal CN
+
+The rendered page prints the Hamiltonian-construction CN as:
+
+```text
+CN_A = 1/2 * sum_{A != B} (1 + erf(k^CN * (R_AB - R_AB^cov) / R_AB^cov))
+```
+
+The closed `mctc_ncoord` object and current Rust use the opposite sign,
+equivalent to `erf(-k^CN * (R_AB - R_AB^cov) / R_AB^cov)`, so the count
+decreases with increasing distance. Keep this as an explicit paper/binary audit
+item; do not silently switch the production channel without a binary fixture or
+paper erratum resolving the sign.
 
 ### Sec. 1.4: CN Channels
 
@@ -238,10 +256,10 @@ c_A,l^ACP =
     c_A,l^(ACP,0) * (1 + k^(ACP,CN) * CN_A / CN_A^avg)
 ```
 
-Rust implements this local operator with real extracted tables. The missing
-alignment is integration: `H_ACP` has not yet been added to the g-xTB
-one-electron matrix and there is no combined `H_EHT + H_ACP` binary fixture
-gate.
+Rust implements this local operator with real extracted tables. `H_ACP` is now
+assembled with `H_EHT` into a paper-level `H_EHT + H_ACP` one-electron matrix;
+the remaining alignment gap is an external binary fixture for the combined
+matrix/energy contribution.
 
 ### Eqs. 151-156: Dense MFX/OFX Boundary
 
@@ -287,14 +305,19 @@ boundary for exchange.
 3. **H0 Eq. 67 paper/binary extension.** The paper prints a first-order shell
    polynomial; the binary H0 object carries square-root, linear, and quadratic
    slots, with the base square-root slot zero for g-xTB.
-4. **H0 qeff production missing.** Injected H0 qeffs reproduce source blocks,
-   but production Rust cannot yet compute the path-specific values.
-5. **CN producers missing outside EEQBC.** The state boundary separates the four
-   CN channels, but q-vSZP, internal, and D4S-rev producers are not wired.
+4. **H0 full-matrix parity still missing.** Injected H0 qeffs reproduce source
+   blocks and production pre-SCF computes the current water qeff state; the
+   remaining blocker is the full molecule-level H0 scalar/branch path.
+5. **D4S-rev CN producer missing.** The state boundary separates the four CN
+   channels, and q-vSZP/internal producers are wired; D4S-rev is still
+   caller-fed.
 6. **Pre-SCF charge ownership is transitional.** Production q-vSZP `q_A` should
    come from solved EEQBC charges. Caller-injected q-vSZP charges are useful
    only for probes and reducer fixtures.
-7. **ACP is local-equation aligned but not one-electron wired.**
+7. **ACP is local-equation aligned and one-electron wired, but not binary-gated.**
+   `xtb::acp` matches the local ACP form and `GxtbModel` now exposes
+   `H_EHT + H_ACP`; the next missing piece is a binary fixture for the combined
+   matrix/energy.
 8. **Dense exchange needs new SCF plumbing.** MFX/OFX cannot be faithfully
    represented as only atom/shell potentials.
 
@@ -313,7 +336,7 @@ Implemented with real references:
   decompiled binary semantics;
 - g-xTB H0 parameter accessors, object layout, diatomic-frame scaled overlap,
   and writeback evidence;
-- ACP table parsing and local operator;
+- ACP table parsing, local operator, and `H_EHT + H_ACP` one-electron assembly;
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the current
   pre-SCF/component boundary.
 
@@ -322,7 +345,7 @@ Not runnable yet:
 - no public `CalculatorBuilder::gxtb`;
 - no production q-vSZP charge/router;
 - no full H0 matrix parity;
-- no combined `H_EHT + H_ACP`;
+- no binary fixture for combined `H_EHT + H_ACP`;
 - no first/second-order TB, dense exchange, self-consistent D4S-rev, or
   gradients.
 
@@ -338,10 +361,10 @@ Not runnable yet:
 3. Turn `GxtbPreScfState` into a producer boundary: solve EEQBC, compute all
    four CN channels, derive q-vSZP charges from EEQBC, and route repulsion/H0/TB
    through the internal CN channel.
-4. Wire `H_EHT + H_ACP` as the first g-xTB one-electron matrix and add a binary
-   fixture for that combined contribution.
-5. Close the repulsion Eq. 53 audit and add isolated binary parity fixtures for
-   repulsion energy/potential.
+4. Add a binary fixture for the combined `H_EHT + H_ACP` one-electron matrix and
+   energy contraction.
+5. Close the repulsion Eq. 53 and CN Eq. 47 sign audits, then add isolated
+   binary parity fixtures for repulsion energy/potential.
 6. Implement shell populations and first/second-order TB. These establish the
    SCC backbone used by later terms.
 7. Add the dense Fock contribution hook before implementing MFX/OFX.

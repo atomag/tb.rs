@@ -6,9 +6,10 @@
 //! q-vSZP basis parsing, coefficient scaling, and finite coordination numbers
 //! are source-backed by `ref/qvSZP`.  g-xTB uses the same effective-charge
 //! descriptor shape in the main paper Eq. 11 / SI Eq. 28: a charge/quadratic
-//! term, a square-root CN term, and a CN-charge cross term.  The executable
-//! binary form uses the standalone q-vSZP sign convention for the quadratic
-//! term and a guarded square-root term; keep that binary detail local to the
+//! term, a square-root CN term, and a CN-charge cross term. Rendered SI Eq. 28
+//! prints the quadratic piece as `q + k1*q^2`, while `ref/qvSZP` and the closed
+//! g-xTB helper use the standalone q-vSZP sign convention `q - k1*q^2` plus a
+//! guarded square-root term. Keep that source/binary detail local to the
 //! effective-charge helper.
 
 use crate::basis::r#type::{BasisSet, Cgto};
@@ -564,10 +565,11 @@ pub fn gxtb_qvszp_effective_charge_parameters() -> Vec<QvszpEffectiveChargeParam
         .collect()
 }
 
-/// q-vSZP effective-charge descriptor from g-xTB main text Eq. 11 / SI Eq. 28.
+/// q-vSZP effective-charge descriptor from the open q-vSZP source and g-xTB binary.
 ///
-/// The published q-vSZP paper Eq. 3 and `ref/qvSZP/src/write_output.f90` use
-/// the same `CN_A * q_A` cross term.  The ARM64 binary helper computes
+/// Rendered g-xTB SI Eq. 28 prints the quadratic term with a plus sign. The
+/// checked open reference implementation in `ref/qvSZP/src/write_output.f90`
+/// and the ARM64 helper both compute
 /// `k0*(q - k1*q^2) + k2*(sqrt(CN + 1e-12) - 1e-6) + k3*CN*q_EEQBC`.
 pub fn qvszp_effective_charge(
     charge: Real,

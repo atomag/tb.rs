@@ -8,6 +8,7 @@ Source files:
 - `papers/gxtb-supporting-information.pdf`
 - `papers/gxtb-paper.txt`
 - `papers/gxtb-supporting-information.txt`
+- re-rendered no-OCR equation-check images under `tmp/pdfs/gxtb_equation_check/`
 
 This file is the durable parsed and corrected result for the g-xTB equations
 that were not reliable in plain PDF text extraction. The surrounding text was
@@ -24,6 +25,14 @@ Parsing rules for this artifact:
 - use rendered page images as the correction source for equations, superscripts,
   products, and matrix notation;
 - do not use OCR output as evidence for corrected formulas.
+
+Additional 2026-06-11 image check: the equations below were rechecked from
+rendered PDF pages. The check confirmed the printed q-vSZP Eq. 28 plus sign,
+repulsion Eq. 53 quadratic charge term, H0 Eq. 65 CN shift, first-order printed
+H0 Eq. 67 shell polynomial, and ACP Eqs. 75c/78c/79/80. It also exposed an
+internal-CN sign tension: rendered Eq. 47 prints `erf(k*(R - Rcov)/Rcov)`,
+while the closed executable/Rust path uses the opposite sign so the count
+decreases with distance.
 
 Rendered page evidence currently lives in `tmp/gxtb_si_equation_pages/`. Pages
 visually checked in this pass:
@@ -193,9 +202,9 @@ c_A,l^ACP =
     c_A,l^(ACP,0) * (1 + k^(ACP,CN) * CN_A / CN_A^avg)
 ```
 
-Implementation note: Rust implements the table-driven local ACP operator. The
-remaining work is one-electron calculator wiring and a molecule-level
-`H_EHT + H_ACP` fixture.
+Implementation note: Rust implements the table-driven local ACP operator and
+now exposes a paper-level `H_EHT + H_ACP` one-electron matrix. The remaining
+work is a molecule-level binary fixture for the combined matrix/energy.
 
 ## SI Eqs. 150-156: Dense MFX/OFX Boundary
 
