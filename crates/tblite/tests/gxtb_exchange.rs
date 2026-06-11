@@ -169,16 +169,47 @@ fn mfx_screened_gamma_matches_si_eq_149() {
 }
 
 #[test]
+fn mfx_kernel_range_defaults_match_x64_add_exchange_constructor() {
+    let parameters = GxtbMfxKernelParameters::with_gxtb_2025_range_defaults(1.23, -0.04);
+
+    assert_close(
+        parameters.fock_exchange_fraction,
+        0.15,
+        0.0,
+        "x64 add_exchange alpha / base Fock exchange fraction",
+    );
+    assert_close(
+        1.0 - parameters.fock_exchange_fraction,
+        0.85,
+        1.0e-16,
+        "x64 add_exchange one-minus-alpha constructor argument",
+    );
+    assert_close(
+        parameters.range_separation,
+        0.2,
+        0.0,
+        "x64 add_exchange omega / range separation",
+    );
+    assert_close(
+        parameters.screening_k1,
+        1.23,
+        0.0,
+        "caller-supplied SI Eq. 149 k_MFX,1",
+    );
+    assert_close(
+        parameters.screening_k2,
+        -0.04,
+        0.0,
+        "caller-supplied SI Eq. 149 k_MFX,2",
+    );
+}
+
+#[test]
 fn gxtb_mfx_ao_gamma_from_tables_expands_shell_pairs_to_ao_pairs() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let reference_distances = array![[0.0, 1.65, 1.65], [1.65, 0.0, 1.8], [1.65, 1.8, 0.0]];
-    let parameters = GxtbMfxKernelParameters {
-        fock_exchange_fraction: 0.22,
-        range_separation: 0.35,
-        screening_k1: 0.44,
-        screening_k2: 0.07,
-    };
+    let parameters = GxtbMfxKernelParameters::with_gxtb_2025_range_defaults(0.44, 0.07);
 
     let gamma =
         gxtb_mfx_ao_gamma_from_tables(&structure, &basis, reference_distances.view(), parameters)
