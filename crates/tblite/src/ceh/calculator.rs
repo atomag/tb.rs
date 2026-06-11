@@ -289,6 +289,7 @@ fn build_ceh_coulomb(
         // CEH uses Mataga-Nishimoto kernel (gexp=1.0)
         // Formula: gamma = 1 / (r + 1/gam)
         gexp: 1.0,
+        hubbard_screening: None,
         hubbard: None, // Will be populated from hardness
         atom_types: None,
     };
