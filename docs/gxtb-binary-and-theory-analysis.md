@@ -522,16 +522,20 @@ fmul  d30, d29, d30
 With `d31 = 1.0`, this is:
 
 ```text
-scaled_zeff[i] = rep_zeff[Z_i] * (1.0 - rep_q[Z_i] * eeqbc_charge[i])
+scaled_zeff[i] = rep_zeff[Z_i] * (1.0 - rep_q[Z_i] * charge[i])
 ```
 
 The helper first zeros the full output vector, then fills the first `natoms`
 entries. It is called by g-xTB repulsion energy, potential, and gradient paths.
-This confirms that EEQBC charges directly rescale the effective nuclear charges
-before the pairwise repulsion matrix/vector contraction.
+This confirms the charge-state vector supplied to repulsion directly rescales
+the effective nuclear charges before the pairwise repulsion matrix/vector
+contraction. EEQBC is the upstream pre-SCF charge model, but the isolated
+ARM64 `get_energy` call captured for water receives a neutral runtime charge
+state inferred from the same binary `scaled_zeff` slot:
+`[-0.4610768114, 0.2305384057, 0.2305384057]`.
 
 Paper/binary audit note, 2026-06-11: SI Sec. 1.6 Eq. 53 prints a quadratic
-charge term, `+ kq,2 * q_EEQBC^2`, in the effective nuclear charge expression.
+charge term, `+ kq,2 * q^2`, in the effective nuclear charge expression.
 The recovered `get_scaled_zeff` slice and the extracted `pa_rep_*` table set
 currently expose only the linear binary path above. Production Rust therefore
 keeps the linear decompiled formula for executable parity, while the remaining
@@ -569,6 +573,12 @@ The full matrix wrapper uses OpenMP atomic-add loops in the binary because the
 Fortran implementation parallelizes pair/image traversal. The Rust port stores
 the fixed pair tables separately from the dynamic `alpha_ij`, which is inserted
 into `GxtbRepulsionPair` only for scalar evaluation.
+
+The ARM64 object-slot probe also corrected the secondary damping constants:
+offset `0x238` is the secondary weight `0.0046511298`, offset `0x240` is the
+secondary alpha scale `0.73`, and offset `0x248` is the secondary exponent
+`2.0`. The nearby `2.068` scalar belongs to the internal CN model, not the
+secondary damping exponent.
 
 `___tblite_repulsion_gxtb_MOD_get_energy` was decompiled at `0x003c97e8`. Its
 non-gradient path is:
@@ -1039,7 +1049,7 @@ The xtb-level wiring now adds:
 - `Eeqbc2025Model`, currently the validated model/cache boundary for decompiled
   EEQBC2025 work arrays.
 - `GxtbRepulsionInput`, which requires explicit positions, translations, g-xTB
-  CN, and EEQBC charges.
+  CN, and the current repulsion charge-state vector.
 - `GxtbModelCache`, carrying the EEQBC2025 and repulsion caches.
 - `GxtbModel`, which validates the explicit runtime state and routes energy and
   charge-potential calls to the safe decompiled repulsion port.
@@ -1099,8 +1109,11 @@ compatible.
 4. **EEQBC2025 charge model**
 
    Add a multicharge/EEQBC implementation or port it into `crates/tblite/src`.
-   g-xTB uses EEQBC charges for q-vSZP, repulsion, and DFT-revD4, so this must
-   be available before most components can be validated.
+   g-xTB uses EEQBC charges to build the pre-SCF charge state for q-vSZP and
+   later charge-dependent components, so this must be available before most
+   components can be validated. The repulsion kernel itself consumes the current
+   charge-state vector supplied by the caller; the isolated water `get_energy`
+   fixture is therefore pinned with its binary-inferred charge state.
 
 5. **g-xTB H0 spec**
 

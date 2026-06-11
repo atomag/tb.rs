@@ -100,6 +100,10 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
             module.probe_symbol_name("eeqbc-param-functions"),
             "___multicharge_param_eeqbc2025_MOD_get_eeqbc_chi_num",
         )
+        self.assertEqual(
+            module.probe_symbol_name("repulsion-get-energy"),
+            "___tblite_repulsion_gxtb_MOD_get_energy",
+        )
 
     def test_select_h0_object_slots_defaults_to_confirmed_arm64_runtime_views(self) -> None:
         module = load_module()
@@ -230,6 +234,37 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn("thread step-out", text)
         self.assertIn("GXTB_H0_DUMP_DESC x3 HEADER", text)
         self.assertIn("GXTB_H0_DUMP_DESC x5 DOUBLES", text)
+
+    def test_build_lldb_repulsion_energy_commands_capture_atomwise_delta(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_repulsion_energy_commands(
+            symbol_address=0x100145588,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            energy_register="x4",
+            double_count=8,
+            descriptor_words=12,
+            capture_limit=2,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("run --gxtb --sp --molden 0.0 /fixtures/water.xyz", text)
+        self.assertIn("breakpoint set --address 0x100145588", text)
+        self.assertIn("energy_register = \"x4\"", text)
+        self.assertIn("gxtb_repulsion_energy_entry()", text)
+        self.assertIn("gxtb_repulsion_energy_return()", text)
+        self.assertIn("GXTB_REPULSION_ENERGY", text)
+        self.assertIn('"atomwise_delta"', text)
+        self.assertIn("cache_descriptor_offsets", text)
+        self.assertIn("scaled_zeff_post_values", text)
+        self.assertIn("matvec_post_values", text)
+        self.assertIn("repulsion_descriptor_offsets", text)
+        self.assertIn("pair_r_offset", text)
+        self.assertIn("pair_inverse_scale", text)
+        self.assertIn("repulsion_scalar_values", text)
+        self.assertIn("secondary_weight", text)
+        self.assertIn("secondary_exponent", text)
 
     def test_build_lldb_h0_object_commands_dumps_named_slots(self) -> None:
         module = load_module()

@@ -211,10 +211,10 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   stays explicit so no production path silently reuses EEQBC or internal CN for
   self-consistent dispersion.
 - **Repulsion has a paper/binary audit item.** SI Sec. 1.6 Eq. 53 includes a
-  quadratic EEQBC-charge term in `Zeff`, confirmed from the rendered SI page
+  quadratic charge term in `Zeff`, confirmed from the rendered SI page
   image; the recovered `get_scaled_zeff` slice and extracted `pa_rep_*` tables
   expose the linear binary path
-  `Zeff * (1 - rep_q * q_EEQBC)`. Keep the decompiled linear path for parity
+  `Zeff * (1 - rep_q * q)`. Keep the decompiled linear path for parity
   until x64 decompile/symbol evidence proves where the quadratic term lives.
   Production Rust now has an explicit `GxtbRepulsionChargeLaw` with both the
   decompiled linear law and the full Eq. 53 quadratic form, including the
@@ -263,9 +263,13 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
 - **SI Sec. 1.6 repulsion:** the implemented non-gradient path follows the
   decompiled binary tables and formulas. The paper/binary mismatch is the
   printed quadratic charge-dependent `Zeff` term versus the recovered linear
-  `Zeff * (1 - rep_q * q_EEQBC)` path. Keep the binary path, but mark the
-  quadratic term as a required x64 decompile audit before gradients or final
-  component claims.
+  `Zeff * (1 - rep_q * q)` path. The isolated `get_energy` fixture also shows
+  that the closed function receives a runtime charge-state vector, not
+  necessarily the raw solved EEQBC vector; the water fixture's charge state is
+  inverted from the binary `scaled_zeff` cache as
+  `[-0.4610768114, 0.2305384057, 0.2305384057]`. Keep the binary path, but mark
+  the quadratic term as a required x64 decompile audit before gradients or
+  final component claims.
 - **SI Sec. 1.7 H0:** table accessors, angular `hscale`, polynomial slots,
   radii, diatomic scaling, `diat_trafo`, and the final symmetric writeback loop
   are now binary-aligned. The remaining mismatch is not the printed Wolfsberg
@@ -309,8 +313,10 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   source-block formulas are known, and production pre-SCF qeff generation now
   matches the binary water callback state. The remaining H0 work is full-matrix
   source/scalar assembly, not another q-vSZP basis rewrite.
-- Non-gradient g-xTB repulsion cache, energy, and EEQBC-charge potential from
-  decompiled binary semantics.
+- Non-gradient g-xTB repulsion cache, energy, and charge-potential derivative
+  from decompiled binary semantics. The water ARM64 fixture now pins the
+  binary pair damping slots, repulsion matrix, scaled Zeff vector, matvec,
+  atomic alpha, and atomwise energy for an isolated `get_energy` call.
 - g-xTB H0 defaults for shell self-energies, CN shifts, reference occupations,
   q-vSZP exponent scales, `get_rad`, `get_shpoly2`, `get_shpoly4`,
   `get_diat_scale`, `new_gxtb_h0spec`/`get_hscale`, and CEH-style
@@ -346,8 +352,9 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   follows the mctc `erf` channel with explicit translations. q-vSZP CN
   derivatives and any periodic extension still need explicit treatment.
 - Binary fixture for the calculator-level `HEHT + HACP` one-electron assembly.
-- Component binary fixtures for isolated repulsion energy/potential, ACP, shell
-  populations, and later SCC/Fock terms.
+- Component binary fixtures for isolated repulsion potential, ACP, shell
+  populations, and later SCC/Fock terms. Isolated repulsion energy is now
+  fixture-gated for water.
 - Atomic increment wiring; first-, second-, third-, and fourth-order shell TB;
   anisotropic electrostatics; spin polarization; range-separated Mulliken Fock
   exchange; onsite exchange correction; self-consistent D4S-rev; gradients; and
@@ -470,8 +477,8 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 - [x] Decompile and port non-gradient `get_potential` charge derivative:
   subtract `rep_zeff(Z) * rep_q(Z) * (matrix * scaled_zeff)`.
 - [x] Wire a safe `xtb::gxtb` model layer that accepts explicit geometry,
-  translations, g-xTB CN, and EEQBC charges, then routes through the decompiled
-  repulsion port without using GFN2 or Mulliken-charge substitutions.
+  translations, g-xTB CN, and an explicit charge-state vector, then routes
+  through the decompiled repulsion port without using GFN2 substitutions.
 - [x] Add `multicharge::eeqbc2025` as the next production boundary, with
   decompile-named `xvec`, `amat`, and `cmat` work buffers plus geometry/CN input
   validation.
@@ -482,10 +489,13 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   binary, then use them to build real default g-xTB repulsion pair tables.
 - [x] Add `GxtbModel::from_gxtb_tables` for structure-level real repulsion model
   construction.
+- [x] Add isolated ARM64 binary parity for water `get_energy`, including the
+  binary repulsion matrix, `scaled_zeff`, matvec, atomic alpha, and atomwise
+  energy cache values.
 - [ ] Wire the checked g-xTB water fixture into the first runnable Rust g-xTB
   singlepoint parity test.
-- [ ] Integrate the g-xTB repulsion cache with the actual g-xTB CN provider once
-  EEQBC/q-vSZP calculator plumbing exists.
+- [x] Feed the state-owned internal g-xTB CN provider into repulsion from
+  `GxtbPreScfState`.
 - [ ] Decompile and port gradient path.
 - [x] Replace the first synthetic g-xTB repulsion pair-table path with extracted
   binary parameter tables for H-Lr.
@@ -990,9 +1000,9 @@ fixture gates against the checked binary export.
   argument.
 - **Repulsion:** the non-gradient charge-dependent repulsion is decompile
   backed and uses real binary tables. One paper/binary tension remains visible:
-  SI Eq. 53 includes a quadratic `kq,2 * q_EEQBC^2` term, while the recovered
+  SI Eq. 53 includes a quadratic `kq,2 * q^2` term, while the recovered
   `get_scaled_zeff` slice and available `pa_rep_*` tables expose only
-  `Zeff * (1 - rep_q * q_EEQBC)`. Keep the Rust binary-linear path for parity,
+  `Zeff * (1 - rep_q * q)`. Keep the Rust binary-linear path for parity,
   but explicitly verify whether a hidden `kq,2` table/path exists before
   claiming full paper-level repulsion coverage.
 - **ACP:** the local atomic correction potential operator matches SI Sec. 1.8
@@ -1281,8 +1291,8 @@ not another isolated parameter table.
 ## Architecture Notes
 
 - The current GFN `EffectiveRepulsion` path is not a valid g-xTB integration point
-  because it receives only `Structure`. g-xTB repulsion needs EEQBC charges and
-  g-xTB CN every time the cache is updated.
+  because it receives only `Structure`. g-xTB repulsion needs the current
+  charge-state vector and g-xTB CN every time the cache is updated.
 - `crates/tblite/src/xtb/gxtb.rs` is the first model-level wiring point. It owns a
   fixed atom map, validates explicit g-xTB runtime inputs, and calls the safe
   `repulsion::gxtb` implementation.

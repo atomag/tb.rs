@@ -7,7 +7,7 @@ use nalgebra::Point3;
 use ndarray::{array, Array2};
 use tblite::basis::r#type::{BasisSet, Cgto};
 use tblite::scf::build_integral_bundle_for_structure;
-use tblite::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
+use tblite::xtb::gxtb::{GxtbModel, GxtbPrescfInput, GxtbRepulsionInput};
 use tblite::xtb::h0::CoreHamiltonian;
 use tblite::xtb::qvszp::parse_qvszp_basis_table;
 
@@ -76,6 +76,20 @@ struct GxtbH0MatrixFixture {
     hamiltonian: Vec<Vec<Real>>,
 }
 
+#[derive(Debug, serde::Deserialize)]
+struct GxtbRepulsionEnergyFixture {
+    schema_version: u32,
+    name: String,
+    method: String,
+    repulsion_charges: Vec<Real>,
+    matrix: Vec<Vec<Real>>,
+    scaled_zeff: Vec<Real>,
+    matvec: Vec<Real>,
+    atomic_alpha: Vec<Real>,
+    atomwise_energy: Vec<Real>,
+    total_energy: Real,
+}
+
 fn fixture_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb/water")
 }
@@ -102,6 +116,25 @@ fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {
     assert!(
         (actual - expected).abs() <= tolerance,
         "{label}: actual={actual}, expected={expected}, tolerance={tolerance}"
+    );
+}
+
+fn assert_slice_close(actual: &[Real], expected: &[Real], tolerance: Real, label: &str) {
+    assert_eq!(actual.len(), expected.len(), "{label} length");
+    let mut max_diff = 0.0;
+    let mut max_pos = 0;
+    for (idx, (&actual, &expected)) in actual.iter().zip(expected.iter()).enumerate() {
+        let diff = (actual - expected).abs();
+        if diff > max_diff {
+            max_diff = diff;
+            max_pos = idx;
+        }
+    }
+    assert!(
+        max_diff <= tolerance,
+        "{label}: max diff {max_diff:.16e} at {max_pos}, actual={:.16e}, expected={:.16e}, tolerance={tolerance:.1e}",
+        actual[max_pos],
+        expected[max_pos]
     );
 }
 
@@ -452,6 +485,104 @@ fn gxtb_water_h0_addition_matches_binary_with_prescf_h0_qvszp_basis() {
         &expected_h0_addition,
         3.0e-12,
         "g-xTB binary H0 addition from production pre-SCF q-vSZP",
+    );
+}
+
+#[test]
+fn gxtb_water_repulsion_energy_matches_binary_delta_fixture() {
+    let root = fixture_root();
+    let fixture: GxtbRepulsionEnergyFixture = load_json(&root.join("repulsion_energy.json"));
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.name, "water");
+    assert_eq!(fixture.method, "gxtb");
+
+    let structure = gxtb_water_structure_bohr();
+    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let positions = model
+        .positions_from_structure(&structure)
+        .expect("lower water positions");
+    let translations = array![[0.0, 0.0, 0.0]];
+    let mut cache = model.new_cache();
+    model
+        .solve_eeqbc2025(
+            GxtbPrescfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                external_potential: None,
+                total_charge: 0.0,
+            },
+            &mut cache,
+        )
+        .expect("solve closed g-xTB EEQBC");
+    let state = model
+        .pre_scf_state_from_solved_eeqbc_with_source_qvszp_and_internal_cn(
+            &structure,
+            translations.view(),
+            &[0.0, 0.0, 0.0],
+            &cache,
+        )
+        .expect("build production pre-SCF state");
+
+    let mut state_cache = model.new_cache();
+    let mut atomwise = vec![0.0; structure.natoms];
+    let repulsion_input = GxtbRepulsionInput {
+        positions: state.positions(),
+        translations: state.translations(),
+        coordination_numbers: state.coordination_numbers().internal(),
+        charges: &fixture.repulsion_charges,
+    };
+    model
+        .repulsion_energy_atomwise(repulsion_input, &mut state_cache, &mut atomwise)
+        .expect("evaluate g-xTB repulsion atomwise energy");
+
+    let expected_matrix = matrix_from_rows(
+        &fixture.matrix,
+        structure.natoms,
+        "g-xTB repulsion cache matrix",
+    );
+    assert_matrix_close(
+        &state_cache.repulsion.matrix,
+        &expected_matrix,
+        3.0e-14,
+        "g-xTB water repulsion matrix",
+    );
+    assert_slice_close(
+        state_cache.repulsion.scaled_zeff.as_slice().unwrap(),
+        &fixture.scaled_zeff,
+        3.0e-14,
+        "g-xTB water scaled repulsion Zeff",
+    );
+    assert_slice_close(
+        state_cache.repulsion.matvec.as_slice().unwrap(),
+        &fixture.matvec,
+        3.0e-14,
+        "g-xTB water repulsion matvec",
+    );
+    assert_slice_close(
+        state_cache.repulsion.atomic_alpha.as_slice().unwrap(),
+        &fixture.atomic_alpha,
+        3.0e-14,
+        "g-xTB water repulsion atomic alpha",
+    );
+
+    assert_eq!(atomwise.len(), fixture.atomwise_energy.len());
+    for (iat, (&actual, &expected)) in atomwise
+        .iter()
+        .zip(fixture.atomwise_energy.iter())
+        .enumerate()
+    {
+        assert_close(
+            actual,
+            expected,
+            3.0e-12,
+            &format!("g-xTB water atomwise repulsion energy {iat}"),
+        );
+    }
+    assert_close(
+        atomwise.iter().sum(),
+        fixture.total_energy,
+        3.0e-12,
+        "g-xTB water total repulsion energy",
     );
 }
 

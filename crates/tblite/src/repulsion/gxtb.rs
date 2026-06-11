@@ -142,14 +142,14 @@ impl<'a> GxtbRepulsionChargeLaw<'a> {
         }
     }
 
-    pub fn scaled_effective_charge(self, element: usize, eeqbc_charge: Real) -> Real {
+    pub fn scaled_effective_charge(self, element: usize, charge: Real) -> Real {
         let (zeff, q_scale, q2_scale) = self.parameters(element);
-        zeff * (1.0 - q_scale * eeqbc_charge + q2_scale * eeqbc_charge * eeqbc_charge)
+        zeff * (1.0 - q_scale * charge + q2_scale * charge * charge)
     }
 
-    pub fn scaled_effective_charge_derivative(self, element: usize, eeqbc_charge: Real) -> Real {
+    pub fn scaled_effective_charge_derivative(self, element: usize, charge: Real) -> Real {
         let (zeff, q_scale, q2_scale) = self.parameters(element);
-        zeff * (-q_scale + 2.0 * q2_scale * eeqbc_charge)
+        zeff * (-q_scale + 2.0 * q2_scale * charge)
     }
 }
 
@@ -190,13 +190,13 @@ impl GxtbRepulsionCache {
 pub fn scaled_effective_charges(
     atomic_numbers: &[usize],
     charge_law: GxtbRepulsionChargeLaw<'_>,
-    eeqbc_charges: &[Real],
+    charges: &[Real],
     scaled_zeff: &mut [Real],
 ) {
     assert_eq!(
         atomic_numbers.len(),
-        eeqbc_charges.len(),
-        "g-xTB repulsion needs one EEQBC charge per atom"
+        charges.len(),
+        "g-xTB repulsion needs one charge per atom"
     );
     assert!(
         scaled_zeff.len() >= atomic_numbers.len(),
@@ -205,12 +205,10 @@ pub fn scaled_effective_charges(
 
     scaled_zeff.fill(0.0);
 
-    for (iat, (&atomic_number, &eeqbc_charge)) in
-        atomic_numbers.iter().zip(eeqbc_charges.iter()).enumerate()
-    {
+    for (iat, (&atomic_number, &charge)) in atomic_numbers.iter().zip(charges.iter()).enumerate() {
         assert!(atomic_number > 0, "atomic numbers are one-based");
         let element = atomic_number - 1;
-        scaled_zeff[iat] = charge_law.scaled_effective_charge(element, eeqbc_charge);
+        scaled_zeff[iat] = charge_law.scaled_effective_charge(element, charge);
     }
 }
 
@@ -350,7 +348,7 @@ pub fn update_repulsion_cache(
 fn update_scaled_zeff_and_matvec(
     atomic_numbers: &[usize],
     charge_law: GxtbRepulsionChargeLaw<'_>,
-    eeqbc_charges: &[Real],
+    charges: &[Real],
     cache: &mut GxtbRepulsionCache,
 ) {
     let natoms = atomic_numbers.len();
@@ -368,7 +366,7 @@ fn update_scaled_zeff_and_matvec(
     scaled_effective_charges(
         atomic_numbers,
         charge_law,
-        eeqbc_charges,
+        charges,
         cache
             .scaled_zeff
             .as_slice_mut()
@@ -411,7 +409,7 @@ fn symmetric_matrix_vector_product(
 pub fn repulsion_energy_atomwise(
     atomic_numbers: &[usize],
     charge_law: GxtbRepulsionChargeLaw<'_>,
-    eeqbc_charges: &[Real],
+    charges: &[Real],
     cache: &mut GxtbRepulsionCache,
     energies: &mut [Real],
 ) {
@@ -420,7 +418,7 @@ pub fn repulsion_energy_atomwise(
         energies.len() >= natoms,
         "g-xTB atomwise repulsion energy output is shorter than the atom list"
     );
-    update_scaled_zeff_and_matvec(atomic_numbers, charge_law, eeqbc_charges, cache);
+    update_scaled_zeff_and_matvec(atomic_numbers, charge_law, charges, cache);
     let GxtbRepulsionCache {
         matrix,
         scaled_zeff,
@@ -438,17 +436,11 @@ pub fn repulsion_energy_atomwise(
 pub fn repulsion_energy(
     atomic_numbers: &[usize],
     charge_law: GxtbRepulsionChargeLaw<'_>,
-    eeqbc_charges: &[Real],
+    charges: &[Real],
     cache: &mut GxtbRepulsionCache,
 ) -> Real {
     let mut energies = vec![0.0; atomic_numbers.len()];
-    repulsion_energy_atomwise(
-        atomic_numbers,
-        charge_law,
-        eeqbc_charges,
-        cache,
-        &mut energies,
-    );
+    repulsion_energy_atomwise(atomic_numbers, charge_law, charges, cache, &mut energies);
     energies.iter().sum()
 }
 
@@ -461,7 +453,7 @@ pub fn repulsion_energy(
 pub fn repulsion_charge_potential(
     atomic_numbers: &[usize],
     charge_law: GxtbRepulsionChargeLaw<'_>,
-    eeqbc_charges: &[Real],
+    charges: &[Real],
     cache: &mut GxtbRepulsionCache,
     potential: &mut [Real],
 ) {
@@ -470,7 +462,7 @@ pub fn repulsion_charge_potential(
         potential.len() >= natoms,
         "g-xTB repulsion charge-potential output is shorter than the atom list"
     );
-    update_scaled_zeff_and_matvec(atomic_numbers, charge_law, eeqbc_charges, cache);
+    update_scaled_zeff_and_matvec(atomic_numbers, charge_law, charges, cache);
     let GxtbRepulsionCache {
         matrix,
         scaled_zeff,
@@ -483,8 +475,7 @@ pub fn repulsion_charge_potential(
         let element = atomic_numbers[iat]
             .checked_sub(1)
             .expect("atomic numbers are one-based");
-        potential[iat] += charge_law
-            .scaled_effective_charge_derivative(element, eeqbc_charges[iat])
+        potential[iat] += charge_law.scaled_effective_charge_derivative(element, charges[iat])
             * cache.matvec[iat];
     }
 }
