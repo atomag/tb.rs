@@ -74,8 +74,10 @@ The dedicated mismatch/progress/sequence audit is
   callback, then source-block assembly. The newer `--probe qvszp-get-coeffs`
   callback-state dump confirms those immediate `overlap_cgto` values directly
   and also shows that adjacent `multipole_cgto` callbacks use different O/H
-  qeff and normalization state. That rules out a single atom-level qeff cache as
-  the full H0-adjacent descriptor contract.
+  qeff and normalization state. The multipole callbacks also use normal
+  unscaled q-vSZP descriptors rather than the H0 exponent-scaled descriptors.
+  That rules out a single atom-level qeff cache, and also rules out one shared
+  H0 descriptor, as the full H0-adjacent descriptor contract.
 - **The H0 diatomic transform itself is no longer suspect.** The ARM64
   `--probe h0-diat-trafo` dump captures the binary `diat_trafo` input/output
   block for water, and `ceh::diat_trafo` now matches the first O-H block
@@ -198,9 +200,13 @@ The dedicated mismatch/progress/sequence audit is
   normalization, normal `BasisSet` lowering, H0-adapted q-vSZP parameter/exponent
   scaling, polarization-shell removal, and separate H0 `BasisSet` lowering. The
   H0 exponent/shell-prefix path and primitive-normalized raw prepared base/qcoeff
-  columns are checked against decoded binary CGTO payloads; the recovered
-  materialization formula is known, while the binary qeff/normalization state
-  and H0 source-block assembly remain open.
+  columns are checked against decoded binary CGTO payloads. Safe Rust q-vSZP
+  descriptor helpers now preserve the two-column callback payload and reproduce
+  both the H0-overlap and normal/multipole binary materialized coefficient
+  sentinels. The non-gradient `get_normalization` state is reproduced with the
+  existing Rust `overlap_cgto` self-overlap kernel. The recovered
+  materialization and normalization formulas are known, while the binary qeff
+  producer and H0 source-block assembly remain open.
 - Non-gradient g-xTB repulsion cache, energy, and EEQBC-charge potential from
   decompiled binary semantics.
 - g-xTB H0 defaults for shell self-energies, CN shifts, reference occupations,
@@ -252,7 +258,7 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    from targeted x64 rizin/decompile output and ARM64 probes. The binary H0 raw
    `cgto_type` payload validates exponent scaling and shell-prefix selection,
    and the descriptor callback formula is now known. The next fix should target
-   the state feeding each callback path, then the source block/integral
+   the qeff producer feeding each callback path, then the source block/integral
    convention around `overlap_cgto`, `diat_trafo`, and `h0-writeback`.
 2. Finish any remaining H0 scalar parity after the source block is correct:
    post-adaptation shell energies, polynomial factors, same-center/offsite

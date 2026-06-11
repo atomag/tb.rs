@@ -122,10 +122,19 @@ design: the adjacent `multipole_cgto` callbacks inside the same H0 entry use a
 different state. For water, immediate `overlap_cgto` sees O qeff
 `-0.03702146994098871` and H qeff `0.3062218254099106`, while the adjacent
 `multipole_cgto` path sees O qeff `-0.07690875892375719` and H qeff
-`0.45338274732884193`. The normalizations differ as well. That means the Rust
-state should not be modeled as one atom-level qeff array reused by every
-H0-adjacent integral. It needs the same descriptor/state boundary the binary
-uses, or an exactly equivalent safe Rust representation of that boundary.
+`0.45338274732884193`. The normalizations differ as well. The descriptors differ
+too: immediate H0 overlap uses the H0 exponent-scaled q-vSZP descriptor, while
+the adjacent multipole path uses the normal unscaled q-vSZP descriptor. That
+means the Rust state should not be modeled as one atom-level qeff array reused
+by every H0-adjacent integral, and it should not model every H0-adjacent
+callback as one shared H0 descriptor either. It needs the same
+descriptor/state boundary the binary uses, or an exactly equivalent safe Rust
+representation of that boundary. Rust now has that first representation for
+non-gradient coefficient materialization: it preserves normal and H0-scaled
+two-column descriptors, uses `overlap_cgto` self-overlap to reproduce
+`get_normalization`, and materializes the probed binary coefficient arrays. The
+remaining state gap is the qeff producer and its path-specific descriptor
+selection in the H0 source-block builder.
 
 That does not close H0 source-block parity. The ignored source-block reducer
 still cannot reproduce the binary O-H/H-H source values exactly with the current
@@ -329,12 +338,12 @@ Waiting:
 
 1. Recover the H0 q-vSZP descriptor state and source-block construction around
    the immediate `overlap_cgto` output and `diat_trafo` input. The callback
-   formula and immediate callback state are now known; the next target is the
-   producer of that state, overlap-derived normalization, descriptor
-   selection/striding, then the closed block assembly, reindexing/reuse, and
-   scalar branch state from targeted x64/ARM64 probes and decompile. Fix only
-   the proven discrepancy, then make the ignored H0 source-block diagnostic
-   pass.
+   formula, descriptor materialization, and overlap-derived non-gradient
+   normalization are now known; the next target is the qeff producer,
+   descriptor selection/striding, then the closed block assembly,
+   reindexing/reuse, and scalar branch state from targeted x64/ARM64 probes and
+   decompile. Fix only the proven discrepancy, then make the ignored H0
+   source-block diagnostic pass.
 2. Promote the H0 source-block diagnostic into a focused parity gate, then close
    the full water H0 matrix gate.
 3. Implement geometry-derived CN producers for q-vSZP, internal

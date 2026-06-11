@@ -186,13 +186,18 @@ qeff/norm `-0.03702146994098871` / `1.1824487781924267`, H(s)
 `multipole_cgto` callbacks in the same H0 entry use different state:
 O qeff/norm `-0.07690875892375719` / `1.1806348695476747` for s and
 `0.6310155343343576` for p, and H qeff/norm `0.45338274732884193` /
-`0.6154140596206614`. The mismatch is therefore no longer an unknown
-q-vSZP callback formula. It is the H0-specific qeff/normalization state
-supplied to each callback path, plus the source-block assembly around
-`0x1001a4238`. The current Rust H0 lowering collapses q-vSZP into a single
-`Cgto` coefficient column too early, using caller-fed effective charges and
-primitive normalization. The binary keeps a two-column q-vSZP descriptor and
-computes path-specific normalization before materializing coefficients.
+`0.6154140596206614`. The raw descriptors differ too: immediate H0 overlap uses
+the H0 exponent-scaled O(s) descriptor with first exponent `3.5810496908301102`,
+while adjacent multipole uses the normal q-vSZP O(s) descriptor with first
+exponent `3.4835949431`. The mismatch is therefore no longer an unknown q-vSZP
+callback formula. It is the path-specific qeff/normalization state and
+descriptor selection, plus the source-block assembly around `0x1001a4238`. Rust
+now has safe q-vSZP descriptor helpers that reproduce both the H0-overlap and
+normal/multipole materialized coefficient sentinels. The decompiled
+`get_normalization` non-gradient path is also matched by using the existing Rust
+`overlap_cgto` kernel on the descriptor self-overlap. The H0 matrix path still
+collapses that descriptor into a single `Cgto` coefficient column before the
+closed qeff producer and source-block state are known.
 
 Useful commands:
 

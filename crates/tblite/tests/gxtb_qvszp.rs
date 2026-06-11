@@ -12,7 +12,7 @@ use tblite::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charge_parameters, parse_qvszp_basis_table, qvszp_effective_charge,
     qvszp_effective_charges, qvszp_gxtb_contraction_coefficient,
     qvszp_gxtb_contraction_coefficients, qvszp_primitive_gaussian_normalization,
-    qvszp_shell_normalization_factor, qvszp_standalone_scaling_factor,
+    qvszp_shell_normalization_factor, qvszp_standalone_scaling_factor, QvszpDescriptorState,
     QvszpEffectiveChargeParameters, QvszpStandaloneScalingParameters,
 };
 
@@ -252,6 +252,133 @@ fn h0_qvszp_coefficients_match_decoded_binary_primitive_normalization() {
             "H0 H coefficients retain the q-vSZP linear qeff dependency before overlap_cgto",
         );
     }
+}
+
+#[test]
+fn h0_qvszp_descriptor_state_materializes_binary_callback_coefficients() {
+    let table = parse_qvszp_basis_table(
+        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
+            .expect("basisq_gxtb should be readable"),
+    )
+    .expect("parse g-xTB q-vSZP table");
+
+    let oxygen = table
+        .gxtb_h0_element_shell_descriptors(8)
+        .expect("O H0 q-vSZP descriptors");
+    let hydrogen = table
+        .gxtb_h0_element_shell_descriptors(1)
+        .expect("H H0 q-vSZP descriptors");
+    let normal_oxygen = table
+        .gxtb_element_shell_descriptors(8)
+        .expect("normal O q-vSZP descriptors");
+
+    let overlap_o = QvszpDescriptorState {
+        effective_charge: -0.03702146994098871,
+        normalization: 1.1824487781924267,
+        normalization_derivative: 0.045465854370721,
+    };
+    let overlap_h = QvszpDescriptorState {
+        effective_charge: 0.3062218254099106,
+        normalization: 0.5975241203560478,
+        normalization_derivative: 0.1272014444471808,
+    };
+    let multipole_o = QvszpDescriptorState {
+        effective_charge: -0.07690875892375719,
+        normalization: 1.1806348695476747,
+        normalization_derivative: 0.045485599542462334,
+    };
+
+    let oxygen_s_overlap = oxygen[0]
+        .materialized_coefficients(overlap_o)
+        .expect("materialize O(s) overlap coefficients");
+    let oxygen_p_overlap = oxygen[1]
+        .materialized_coefficients(QvszpDescriptorState {
+            normalization: 0.6325434351211138,
+            normalization_derivative: 0.03808697473148575,
+            ..overlap_o
+        })
+        .expect("materialize O(p) overlap coefficients");
+    let hydrogen_s_overlap = hydrogen[0]
+        .materialized_coefficients(overlap_h)
+        .expect("materialize H(s) overlap coefficients");
+    let oxygen_s_multipole = normal_oxygen[0]
+        .materialized_coefficients(multipole_o)
+        .expect("materialize O(s) multipole coefficients");
+    let computed_overlap_o = oxygen[0]
+        .normalization_state(overlap_o.effective_charge)
+        .expect("compute O(s) H0 overlap descriptor normalization");
+    let computed_overlap_h = hydrogen[0]
+        .normalization_state(overlap_h.effective_charge)
+        .expect("compute H(s) H0 overlap descriptor normalization");
+    let computed_multipole_o = normal_oxygen[0]
+        .normalization_state(multipole_o.effective_charge)
+        .expect("compute O(s) normal descriptor normalization");
+
+    for (idx, &expected) in [-1.3426343930911839, 1.1402195984456169, 0.30141628011062471]
+        .iter()
+        .enumerate()
+    {
+        assert_close(
+            oxygen_s_overlap[idx],
+            expected,
+            2.0e-12,
+            "binary H0 overlap O(s) materialized coefficient",
+        );
+    }
+    for (idx, &expected) in [2.0030395668688263, 2.4355527380660207, 1.7729375164291219]
+        .iter()
+        .enumerate()
+    {
+        assert_close(
+            oxygen_p_overlap[idx],
+            expected,
+            2.0e-12,
+            "binary H0 overlap O(p) materialized coefficient",
+        );
+    }
+    for (idx, &expected) in [
+        0.036515103352322935,
+        0.063899161321904971,
+        0.11411514905589239,
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_close(
+            hydrogen_s_overlap[idx],
+            expected,
+            2.0e-12,
+            "binary H0 overlap H(s) materialized coefficient",
+        );
+    }
+    assert_close(
+        oxygen_s_multipole[0],
+        -1.3130238995987369,
+        2.0e-12,
+        "binary H0-adjacent multipole O(s) materialized coefficient",
+    );
+    assert_close(
+        computed_overlap_o.normalization,
+        overlap_o.normalization,
+        2.0e-12,
+        "binary H0 overlap O(s) descriptor normalization",
+    );
+    assert_close(
+        computed_overlap_h.normalization,
+        overlap_h.normalization,
+        2.0e-12,
+        "binary H0 overlap H(s) descriptor normalization",
+    );
+    assert_close(
+        computed_multipole_o.normalization,
+        multipole_o.normalization,
+        2.0e-12,
+        "binary normal q-vSZP O(s) descriptor normalization",
+    );
+    assert!(
+        (oxygen_s_multipole[0] - oxygen_s_overlap[0]).abs() > 1.0e-2,
+        "H0 q-vSZP descriptor and callback state are path-specific"
+    );
 }
 
 #[test]
