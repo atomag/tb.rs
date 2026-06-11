@@ -407,10 +407,13 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   energy assembly over an AO-resolved, already alpha-scaled `Lambda` matrix,
   recovered x64 `tblite_data_onecxints` one-center integral table materialized
   as production Rust data, an alpha-scaled `Lambda` builder, and a rendered
-  SI Eq. 159 Fock assembly test. The remaining exchange implementation gap is
-  composing the MFX/OFX pieces inside the decompiled `new_exchange_fock` /
-  `get_kfock` object layout, including any onsite-RI/BO correction fields, then
-  unignoring the full water `get_kfock` cache parity fixture.
+  SI Eq. 159 Fock assembly test. `GxtbOfxDenseFock` now exposes this path
+  through the dense-Fock trait, and `GxtbModel` can build it from the validated
+  pre-SCF state with recovered `alpha = 0.15`. The remaining exchange
+  implementation gap is composing the MFX/OFX pieces inside the decompiled
+  `new_exchange_fock` / `get_kfock` object layout, including any
+  onsite-RI/BO correction fields, then unignoring the full water `get_kfock`
+  cache parity fixture.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
 - Fast x64 Rizin caller slices for `new_gxtb_calculator`, `add_basis`,
@@ -515,13 +518,13 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 7. Continue dense exchange: the SI Eq. 149 AO gamma builder is now wired into
    `GxtbMfxDenseFock` and `GxtbModel`, with x64-proven `alpha`/`omega`,
    `k_MFX,1`/`k_MFX,2`, pair-exponent semantics, and default `R0_AB` source.
-   OFX now also has recovered x64 one-center `Lambda` data and rendered
-   SI Eq. 159 Fock assembly. The next exchange step is the decompiled
-   `new_exchange_fock`/`get_kfock` object composition: combine MFX, OFX, and
-   onsite-RI/BO correction fields until the ignored water `get_kfock` cache
-   parity fixture can be made strict. After full exchange is parity-gated, wire
-   dense exchange into SCC, then continue anisotropic electrostatics, spin,
-   third/fourth-order TB, and D4S-rev.
+   OFX now also has recovered x64 one-center `Lambda` data, rendered SI Eq. 159
+   Fock assembly, and dense-Fock/model pre-SCF construction. The next exchange
+   step is the decompiled `new_exchange_fock`/`get_kfock` object composition:
+   combine MFX, OFX, and onsite-RI/BO correction fields until the ignored water
+   `get_kfock` cache parity fixture can be made strict. After full exchange is
+   parity-gated, wire dense exchange into SCC, then continue anisotropic
+   electrostatics, spin, third/fourth-order TB, and D4S-rev.
 8. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
    stable.
 10. Expose `CalculatorBuilder::gxtb` only after H0, ACP, and first/second-order
@@ -1444,6 +1447,8 @@ population state it needs, not another isolated parameter table.
   into production Rust and built alpha-scaled OFX `Lambda` from it.
 - [x] Added rendered SI Eq. 159 OFX Fock assembly over `P_tilde`, overlap, and
   AO `Lambda`.
+- [x] Added `GxtbOfxDenseFock` and `GxtbModel` pre-SCF construction for the
+  verified OFX dense-Fock contribution.
 - [ ] Complete Mulliken Fock exchange: add binary parity fixtures for gamma/Fock,
   compose MFX/OFX/onsite-RI inside `get_kfock`, and attach to the full SCC
   iterator.

@@ -14,7 +14,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral, mfx_average,
     mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
-    ofx_fock_from_dual_density, GxtbMfxDenseFock, GxtbMfxKernelParameters,
+    ofx_fock_from_dual_density, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbOfxDenseFock,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -740,6 +740,52 @@ fn gxtb_ofx_lambda_builder_scales_onecenter_table_by_alpha() {
         "O Lambda(py,py) uses shell-resolved p,p' channel for SI Eq. 155",
     );
     assert_close(lambda[[0, 0]], 0.0, 0.0, "O Lambda(s,s)");
+}
+
+#[test]
+fn ofx_dense_fock_default_constructor_uses_recovered_onecenter_table() {
+    let structure =
+        Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+    let basis = single_atom_sp_basis();
+    let expected = gxtb_ofx_lambda_from_onecenter_table(&structure, &basis, 0.15).unwrap();
+
+    let direct = GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+
+    assert_close(
+        direct.lambda()[[0, 1]],
+        expected[[0, 1]],
+        1.0e-16,
+        "direct dense OFX Lambda with recovered g-xTB defaults",
+    );
+
+    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let positions = model.positions_from_structure(&structure).unwrap();
+    let translations = array![[0.0, 0.0, 0.0]];
+    let coordination_numbers = GxtbCoordinationNumberInput {
+        eeqbc: &[0.0],
+        qvszp: &[0.0],
+        internal: &[0.0],
+        d4s_rev: &[0.0],
+    };
+    let state = model
+        .pre_scf_state(
+            positions.view(),
+            translations.view(),
+            coordination_numbers,
+            &[0.0],
+            &[0.0],
+        )
+        .unwrap();
+    let from_model = model
+        .ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(&structure, &basis, &state)
+        .unwrap();
+
+    assert_close(
+        from_model.lambda()[[1, 2]],
+        expected[[1, 2]],
+        1.0e-16,
+        "model dense OFX Lambda with recovered g-xTB defaults",
+    );
 }
 
 #[test]
