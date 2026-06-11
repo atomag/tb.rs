@@ -60,6 +60,99 @@ pub struct GxtbRepulsionCache {
     pub matvec: Array1<Real>,
 }
 
+/// Element-wise charge dependence for the g-xTB repulsion effective charge.
+///
+/// The public paper/SI Eq. 53 defines a quadratic law,
+/// `Zeff(q) = Zeff0 * (1 - kq * q + kq2 * q^2)`. The currently decompiled
+/// executable slice only materializes the linear subset. Keep both forms
+/// explicit so the binary path is not a silent zero-`kq2` fallback.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GxtbRepulsionChargeLaw<'a> {
+    DecompiledLinear {
+        rep_zeff: &'a [Real],
+        rep_q: &'a [Real],
+    },
+    Eq53Quadratic {
+        rep_zeff: &'a [Real],
+        rep_q: &'a [Real],
+        rep_q2: &'a [Real],
+    },
+}
+
+impl<'a> GxtbRepulsionChargeLaw<'a> {
+    pub fn decompiled_linear(rep_zeff: &'a [Real], rep_q: &'a [Real]) -> Self {
+        assert_eq!(
+            rep_zeff.len(),
+            rep_q.len(),
+            "g-xTB linear repulsion charge tables differ in length"
+        );
+        Self::DecompiledLinear { rep_zeff, rep_q }
+    }
+
+    pub fn eq53_quadratic(rep_zeff: &'a [Real], rep_q: &'a [Real], rep_q2: &'a [Real]) -> Self {
+        assert_eq!(
+            rep_zeff.len(),
+            rep_q.len(),
+            "g-xTB Eq. 53 repulsion charge tables differ in length"
+        );
+        assert_eq!(
+            rep_zeff.len(),
+            rep_q2.len(),
+            "g-xTB Eq. 53 quadratic charge table length differs from zeff"
+        );
+        Self::Eq53Quadratic {
+            rep_zeff,
+            rep_q,
+            rep_q2,
+        }
+    }
+
+    fn parameters(self, element: usize) -> (Real, Real, Real) {
+        match self {
+            Self::DecompiledLinear { rep_zeff, rep_q } => {
+                let zeff = rep_zeff
+                    .get(element)
+                    .copied()
+                    .expect("missing g-xTB repulsion zeff parameter");
+                let q_scale = rep_q
+                    .get(element)
+                    .copied()
+                    .expect("missing g-xTB repulsion charge-scaling parameter");
+                (zeff, q_scale, 0.0)
+            }
+            Self::Eq53Quadratic {
+                rep_zeff,
+                rep_q,
+                rep_q2,
+            } => {
+                let zeff = rep_zeff
+                    .get(element)
+                    .copied()
+                    .expect("missing g-xTB repulsion zeff parameter");
+                let q_scale = rep_q
+                    .get(element)
+                    .copied()
+                    .expect("missing g-xTB repulsion charge-scaling parameter");
+                let q2_scale = rep_q2
+                    .get(element)
+                    .copied()
+                    .expect("missing g-xTB repulsion quadratic charge-scaling parameter");
+                (zeff, q_scale, q2_scale)
+            }
+        }
+    }
+
+    pub fn scaled_effective_charge(self, element: usize, eeqbc_charge: Real) -> Real {
+        let (zeff, q_scale, q2_scale) = self.parameters(element);
+        zeff * (1.0 - q_scale * eeqbc_charge + q2_scale * eeqbc_charge * eeqbc_charge)
+    }
+
+    pub fn scaled_effective_charge_derivative(self, element: usize, eeqbc_charge: Real) -> Real {
+        let (zeff, q_scale, q2_scale) = self.parameters(element);
+        zeff * (-q_scale + 2.0 * q2_scale * eeqbc_charge)
+    }
+}
+
 impl GxtbRepulsionCache {
     pub fn new(natoms: usize) -> Self {
         Self {
@@ -91,12 +184,12 @@ impl GxtbRepulsionCache {
 
 /// Compute g-xTB scaled effective nuclear charges.
 ///
-/// Decompiled reference:
-/// `scaled_zeff(i) = rep_zeff(Z_i) * (1 - rep_q(Z_i) * q_eeqbc(i))`.
+/// The decompiled executable path uses the linear subset of g-xTB SI Eq. 53.
+/// The `Eq53Quadratic` charge law carries the full paper form when a real
+/// quadratic table is available.
 pub fn scaled_effective_charges(
     atomic_numbers: &[usize],
-    rep_zeff: &[Real],
-    rep_q: &[Real],
+    charge_law: GxtbRepulsionChargeLaw<'_>,
     eeqbc_charges: &[Real],
     scaled_zeff: &mut [Real],
 ) {
@@ -117,15 +210,7 @@ pub fn scaled_effective_charges(
     {
         assert!(atomic_number > 0, "atomic numbers are one-based");
         let element = atomic_number - 1;
-        let zeff = rep_zeff
-            .get(element)
-            .copied()
-            .expect("missing g-xTB repulsion zeff parameter");
-        let q_scale = rep_q
-            .get(element)
-            .copied()
-            .expect("missing g-xTB repulsion charge-scaling parameter");
-        scaled_zeff[iat] = zeff * (1.0 - q_scale * eeqbc_charge);
+        scaled_zeff[iat] = charge_law.scaled_effective_charge(element, eeqbc_charge);
     }
 }
 
@@ -264,8 +349,7 @@ pub fn update_repulsion_cache(
 
 fn update_scaled_zeff_and_matvec(
     atomic_numbers: &[usize],
-    rep_zeff: &[Real],
-    rep_q: &[Real],
+    charge_law: GxtbRepulsionChargeLaw<'_>,
     eeqbc_charges: &[Real],
     cache: &mut GxtbRepulsionCache,
 ) {
@@ -283,8 +367,7 @@ fn update_scaled_zeff_and_matvec(
     }
     scaled_effective_charges(
         atomic_numbers,
-        rep_zeff,
-        rep_q,
+        charge_law,
         eeqbc_charges,
         cache
             .scaled_zeff
@@ -327,8 +410,7 @@ fn symmetric_matrix_vector_product(
 /// `energy(i) += scaled_zeff(i) * matvec(i)`.
 pub fn repulsion_energy_atomwise(
     atomic_numbers: &[usize],
-    rep_zeff: &[Real],
-    rep_q: &[Real],
+    charge_law: GxtbRepulsionChargeLaw<'_>,
     eeqbc_charges: &[Real],
     cache: &mut GxtbRepulsionCache,
     energies: &mut [Real],
@@ -338,7 +420,7 @@ pub fn repulsion_energy_atomwise(
         energies.len() >= natoms,
         "g-xTB atomwise repulsion energy output is shorter than the atom list"
     );
-    update_scaled_zeff_and_matvec(atomic_numbers, rep_zeff, rep_q, eeqbc_charges, cache);
+    update_scaled_zeff_and_matvec(atomic_numbers, charge_law, eeqbc_charges, cache);
     let GxtbRepulsionCache {
         matrix,
         scaled_zeff,
@@ -355,16 +437,14 @@ pub fn repulsion_energy_atomwise(
 /// Compute the total non-gradient g-xTB repulsion energy from the cached matrix.
 pub fn repulsion_energy(
     atomic_numbers: &[usize],
-    rep_zeff: &[Real],
-    rep_q: &[Real],
+    charge_law: GxtbRepulsionChargeLaw<'_>,
     eeqbc_charges: &[Real],
     cache: &mut GxtbRepulsionCache,
 ) -> Real {
     let mut energies = vec![0.0; atomic_numbers.len()];
     repulsion_energy_atomwise(
         atomic_numbers,
-        rep_zeff,
-        rep_q,
+        charge_law,
         eeqbc_charges,
         cache,
         &mut energies,
@@ -375,12 +455,12 @@ pub fn repulsion_energy(
 /// Add the g-xTB repulsion contribution to the EEQBC charge potential.
 ///
 /// Decompiled reference: `get_potential` calls `get_scaled_zeff`, then
-/// `wrap_dsymv` with default `alpha=1`, then subtracts
-/// `rep_zeff(Z_i) * rep_q(Z_i) * matvec(i)` from the potential.
+/// `wrap_dsymv` with default `alpha=1`, then adds
+/// `dZeff_i / dq_i * matvec(i)` to the potential. For the decompiled linear
+/// law this reduces to subtracting `rep_zeff(Z_i) * rep_q(Z_i) * matvec(i)`.
 pub fn repulsion_charge_potential(
     atomic_numbers: &[usize],
-    rep_zeff: &[Real],
-    rep_q: &[Real],
+    charge_law: GxtbRepulsionChargeLaw<'_>,
     eeqbc_charges: &[Real],
     cache: &mut GxtbRepulsionCache,
     potential: &mut [Real],
@@ -390,7 +470,7 @@ pub fn repulsion_charge_potential(
         potential.len() >= natoms,
         "g-xTB repulsion charge-potential output is shorter than the atom list"
     );
-    update_scaled_zeff_and_matvec(atomic_numbers, rep_zeff, rep_q, eeqbc_charges, cache);
+    update_scaled_zeff_and_matvec(atomic_numbers, charge_law, eeqbc_charges, cache);
     let GxtbRepulsionCache {
         matrix,
         scaled_zeff,
@@ -403,15 +483,9 @@ pub fn repulsion_charge_potential(
         let element = atomic_numbers[iat]
             .checked_sub(1)
             .expect("atomic numbers are one-based");
-        let zeff = rep_zeff
-            .get(element)
-            .copied()
-            .expect("missing g-xTB repulsion zeff parameter");
-        let q_scale = rep_q
-            .get(element)
-            .copied()
-            .expect("missing g-xTB repulsion charge-scaling parameter");
-        potential[iat] -= zeff * q_scale * cache.matvec[iat];
+        potential[iat] += charge_law
+            .scaled_effective_charge_derivative(element, eeqbc_charges[iat])
+            * cache.matvec[iat];
     }
 }
 
@@ -420,9 +494,9 @@ mod tests {
     use super::{
         coordination_dependent_alpha, reduced_pair_alpha, repulsion_charge_potential,
         repulsion_energy, repulsion_energy_atomwise, repulsion_pair_kernel,
-        scaled_effective_charges, update_repulsion_cache, GxtbRepulsionCache, GxtbRepulsionDamping,
-        GxtbRepulsionInverseKernel, GxtbRepulsionPair, GxtbRepulsionPairParameters,
-        GxtbRepulsionParameters,
+        scaled_effective_charges, update_repulsion_cache, GxtbRepulsionCache,
+        GxtbRepulsionChargeLaw, GxtbRepulsionDamping, GxtbRepulsionInverseKernel,
+        GxtbRepulsionPair, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
     };
     use mctc::env::Real;
     use ndarray::{array, Array2};
@@ -444,8 +518,7 @@ mod tests {
 
         scaled_effective_charges(
             &atomic_numbers,
-            &rep_zeff,
-            &rep_q,
+            GxtbRepulsionChargeLaw::decompiled_linear(&rep_zeff, &rep_q),
             &eeqbc_charges,
             &mut scaled,
         );
@@ -457,6 +530,69 @@ mod tests {
                 "scaled charge mismatch: actual={actual}, expected={expected}"
             );
         }
+    }
+
+    #[test]
+    fn eq53_quadratic_charge_law_updates_energy_and_charge_potential() {
+        let atomic_numbers = [1usize, 8];
+        let mut rep_zeff = vec![0.0; 8];
+        let mut rep_q = vec![0.0; 8];
+        let mut rep_q2 = vec![0.0; 8];
+        rep_zeff[0] = 1.5;
+        rep_q[0] = 0.2;
+        rep_q2[0] = 0.05;
+        rep_zeff[7] = 8.0;
+        rep_q[7] = 0.4;
+        rep_q2[7] = -0.03;
+        let charge_law = GxtbRepulsionChargeLaw::eq53_quadratic(&rep_zeff, &rep_q, &rep_q2);
+        let eeqbc_charges: [Real; 2] = [0.5, -0.25];
+
+        let mut scaled = [99.0; 4];
+        scaled_effective_charges(&atomic_numbers, charge_law, &eeqbc_charges, &mut scaled);
+
+        let scaled_h: Real = 1.5 * (1.0 - 0.2 * 0.5 + 0.05 * 0.5 * 0.5);
+        let scaled_o: Real = 8.0 * (1.0 - 0.4 * -0.25 - 0.03 * -0.25 * -0.25);
+        assert!((scaled[0] - scaled_h).abs() < 1.0e-14);
+        assert!((scaled[1] - scaled_o).abs() < 1.0e-14);
+        assert_eq!(scaled[2], 0.0);
+        assert_eq!(scaled[3], 0.0);
+
+        let mut cache = GxtbRepulsionCache::new(2);
+        cache.matrix[[0, 1]] = 2.0;
+        cache.matrix[[1, 0]] = 2.0;
+
+        let mut atomwise_energy: [Real; 2] = [1.0, -2.0];
+        repulsion_energy_atomwise(
+            &atomic_numbers,
+            charge_law,
+            &eeqbc_charges,
+            &mut cache,
+            &mut atomwise_energy,
+        );
+
+        let matvec_h_energy: Real = 0.5 * 2.0 * scaled_o;
+        let matvec_o_energy: Real = 0.5 * 2.0 * scaled_h;
+        assert!((atomwise_energy[0] - (1.0 + scaled_h * matvec_h_energy)).abs() < 1.0e-14);
+        assert!((atomwise_energy[1] - (-2.0 + scaled_o * matvec_o_energy)).abs() < 1.0e-14);
+
+        let total = repulsion_energy(&atomic_numbers, charge_law, &eeqbc_charges, &mut cache);
+        assert!((total - 2.0 * scaled_h * scaled_o).abs() < 1.0e-14);
+
+        let mut potential: [Real; 2] = [10.0, 20.0];
+        repulsion_charge_potential(
+            &atomic_numbers,
+            charge_law,
+            &eeqbc_charges,
+            &mut cache,
+            &mut potential,
+        );
+
+        let matvec_h: Real = 2.0 * scaled_o;
+        let matvec_o: Real = 2.0 * scaled_h;
+        let dzeff_h: Real = 1.5 * (-0.2 + 2.0 * 0.05 * 0.5);
+        let dzeff_o: Real = 8.0 * (-0.4 + 2.0 * -0.03 * -0.25);
+        assert!((potential[0] - (10.0 + dzeff_h * matvec_h)).abs() < 1.0e-14);
+        assert!((potential[1] - (20.0 + dzeff_o * matvec_o)).abs() < 1.0e-14);
     }
 
     #[test]
@@ -591,8 +727,7 @@ mod tests {
         let mut atomwise_energy: [Real; 2] = [1.0, -2.0];
         repulsion_energy_atomwise(
             &atomic_numbers,
-            &rep_zeff,
-            &rep_q,
+            GxtbRepulsionChargeLaw::decompiled_linear(&rep_zeff, &rep_q),
             &eeqbc_charges,
             &mut cache,
             &mut atomwise_energy,
@@ -609,8 +744,7 @@ mod tests {
 
         let total = repulsion_energy(
             &atomic_numbers,
-            &rep_zeff,
-            &rep_q,
+            GxtbRepulsionChargeLaw::decompiled_linear(&rep_zeff, &rep_q),
             &eeqbc_charges,
             &mut cache,
         );
@@ -619,8 +753,7 @@ mod tests {
         let mut potential: [Real; 2] = [10.0, 20.0];
         repulsion_charge_potential(
             &atomic_numbers,
-            &rep_zeff,
-            &rep_q,
+            GxtbRepulsionChargeLaw::decompiled_linear(&rep_zeff, &rep_q),
             &eeqbc_charges,
             &mut cache,
             &mut potential,
