@@ -12,7 +12,7 @@
 use crate::basis::r#type::{BasisSet, Cgto};
 use crate::error::{Error, Result};
 use crate::integral::overlap::overlap_cgto;
-use crate::xtb::gxtb_xtb_param_data;
+use crate::xtb::{gxtb_xtb_param_data, qvszp_param_data};
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::Array1;
@@ -539,6 +539,26 @@ fn gxtb_qvszp_element_index(atomic_number: usize) -> Result<usize> {
     } else {
         Ok(atomic_number - 1)
     }
+}
+
+/// Base g-xTB q-vSZP effective-charge parameters from the open q-vSZP basis source.
+///
+/// These are parsed from `ref/qvSZP/q-vSZP_basis/basisq_gxtb`.  The basis file
+/// stores the three q-vSZP header parameters in standalone order; production
+/// maps them to `k1`, `k2`, and `k3` for the g-xTB SI Eq. 28 descriptor, with
+/// `k0` defaulting to unity before the H0-specific g-xTB scaling of `k0`,
+/// `k2`, and `k3`.  The standalone q-vSZP code applies the q^2 parameter as
+/// `q - p2*q^2`; the g-xTB descriptor keeps the SI/binary `q + k1*q^2`
+/// convention.
+pub fn gxtb_qvszp_effective_charge_parameters() -> Vec<QvszpEffectiveChargeParameters> {
+    (0..qvszp_param_data::MAX_ELEM)
+        .map(|z0| QvszpEffectiveChargeParameters {
+            k0: qvszp_param_data::QVSZP_K0[z0],
+            k1: qvszp_param_data::QVSZP_K1[z0],
+            k2: qvszp_param_data::QVSZP_K2[z0],
+            k3: qvszp_param_data::QVSZP_K3[z0],
+        })
+        .collect()
 }
 
 /// q-vSZP effective-charge descriptor from the recovered g-xTB `get_qeff` slice.

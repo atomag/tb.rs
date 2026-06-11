@@ -23,6 +23,7 @@ pub mod ipea1;
 pub mod optimization;
 pub mod param;
 pub mod qvszp;
+pub mod qvszp_param_data;
 pub mod singlepoint;
 pub mod spec;
 pub mod stress;
