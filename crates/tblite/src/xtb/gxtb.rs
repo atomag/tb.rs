@@ -29,9 +29,13 @@ use ndarray::{Array1, Array2, ArrayView2};
 
 const DEFAULT_REPULSION_CUTOFF: Real = 25.0;
 const REPULSION_PRIMARY_EXPONENT: Real = 1.5;
-const REPULSION_SECONDARY_EXPONENT: Real = 2.068;
+// Live g-xTB repulsion object slots from the ARM64 binary:
+// 0x238 secondary weight, 0x240 secondary alpha scale, 0x248 secondary exponent.
+// Keep these separate from INTERNAL_CN_KCN=2.068, which belongs to the internal
+// coordination-number model and not to the secondary repulsion damping term.
+const REPULSION_SECONDARY_EXPONENT: Real = 2.0;
 const REPULSION_SECONDARY_ALPHA_SCALE: Real = 0.73;
-const REPULSION_SECONDARY_WEIGHT: Real = 2.0;
+const REPULSION_SECONDARY_WEIGHT: Real = 0.0046511298;
 const REPULSION_SECOND_ORDER_LIGHT: Real = 0.012098131381864387;
 const REPULSION_SECOND_ORDER_HEAVY: Real = 0.008544252691968662;
 const REPULSION_THIRD_ORDER: Real = 0.011095539524126988;
@@ -379,7 +383,7 @@ pub struct GxtbRepulsionInput<'a> {
     pub positions: ArrayView2<'a, Real>,
     pub translations: ArrayView2<'a, Real>,
     pub coordination_numbers: &'a [Real],
-    pub eeqbc_charges: &'a [Real],
+    pub charges: &'a [Real],
 }
 
 /// Pre-SCF geometry input for solving the g-xTB EEQBC state.
@@ -531,7 +535,7 @@ impl GxtbPreScfState {
             positions: self.positions(),
             translations: self.translations(),
             coordination_numbers: self.coordination_numbers.internal(),
-            eeqbc_charges: self.eeqbc_charges(),
+            charges: self.eeqbc_charges(),
         }
     }
 }
@@ -1106,7 +1110,7 @@ impl GxtbModel {
         repulsion_energy_atomwise(
             self.atom_map.atomic_numbers(),
             self.repulsion.element.charge_law(),
-            input.eeqbc_charges,
+            input.charges,
             &mut cache.repulsion,
             energies,
         );
@@ -1122,7 +1126,7 @@ impl GxtbModel {
         Ok(repulsion_energy(
             self.atom_map.atomic_numbers(),
             self.repulsion.element.charge_law(),
-            input.eeqbc_charges,
+            input.charges,
             &mut cache.repulsion,
         ))
     }
@@ -1279,7 +1283,7 @@ impl GxtbModel {
         repulsion_charge_potential(
             self.atom_map.atomic_numbers(),
             self.repulsion.element.charge_law(),
-            input.eeqbc_charges,
+            input.charges,
             &mut cache.repulsion,
             potential,
         );
@@ -1291,7 +1295,7 @@ impl GxtbModel {
             input.positions,
             input.translations,
             input.coordination_numbers,
-            input.eeqbc_charges,
+            input.charges,
         )
     }
 
@@ -1300,7 +1304,7 @@ impl GxtbModel {
         positions: ArrayView2<'_, Real>,
         translations: ArrayView2<'_, Real>,
         coordination_numbers: &[Real],
-        eeqbc_charges: &[Real],
+        charges: &[Real],
     ) -> Result<()> {
         let natoms = self.atom_map.natoms();
         if positions.nrows() != natoms || positions.ncols() != 3 {
@@ -1322,16 +1326,16 @@ impl GxtbModel {
                 coordination_numbers.len()
             )));
         }
-        if eeqbc_charges.len() != natoms {
+        if charges.len() != natoms {
             return Err(Error::InvalidInput(format!(
-                "g-xTB repulsion needs {natoms} EEQBC charges, got {}",
-                eeqbc_charges.len()
+                "g-xTB repulsion needs {natoms} charges, got {}",
+                charges.len()
             )));
         }
         if !positions.iter().all(|value| value.is_finite())
             || !translations.iter().all(|value| value.is_finite())
             || !coordination_numbers.iter().all(|value| value.is_finite())
-            || !eeqbc_charges.iter().all(|value| value.is_finite())
+            || !charges.iter().all(|value| value.is_finite())
         {
             return Err(Error::InvalidInput(
                 "g-xTB repulsion input contains non-finite values".to_string(),
@@ -1639,7 +1643,7 @@ mod tests {
                     positions: positions.view(),
                     translations: translations.view(),
                     coordination_numbers: &internal_cn,
-                    eeqbc_charges: &eeqbc_charges,
+                    charges: &eeqbc_charges,
                 },
                 &mut direct_cache,
             )
@@ -1828,7 +1832,7 @@ mod tests {
     }
 
     #[test]
-    fn model_repulsion_uses_explicit_eeqbc_state() {
+    fn model_repulsion_uses_explicit_charge_state() {
         let structure = test_structure();
         let model = GxtbModel::from_repulsion_model(&structure, repulsion_model()).unwrap();
         let mut cache = model.new_cache();
@@ -1840,7 +1844,7 @@ mod tests {
             positions: positions.view(),
             translations: translations.view(),
             coordination_numbers: &coordination_numbers,
-            eeqbc_charges: &eeqbc_charges,
+            charges: &eeqbc_charges,
         };
 
         let mut atomwise_energy: [Real; 2] = [1.0, -2.0];
@@ -1985,7 +1989,7 @@ mod tests {
             positions: positions.view(),
             translations: translations.view(),
             coordination_numbers: cache.eeqbc2025.coordination_numbers.as_slice().unwrap(),
-            eeqbc_charges: cache.eeqbc2025.charges.as_slice().unwrap(),
+            charges: cache.eeqbc2025.charges.as_slice().unwrap(),
         };
         let direct_energy = model
             .repulsion_energy(direct_input, &mut direct_cache)
@@ -2114,7 +2118,7 @@ mod tests {
     }
 
     #[test]
-    fn model_repulsion_rejects_missing_eeqbc_charge_state() {
+    fn model_repulsion_rejects_missing_charge_state() {
         let structure = test_structure();
         let model = GxtbModel::from_repulsion_model(&structure, repulsion_model()).unwrap();
         let mut cache = model.new_cache();
@@ -2126,13 +2130,13 @@ mod tests {
             positions: positions.view(),
             translations: translations.view(),
             coordination_numbers: &coordination_numbers,
-            eeqbc_charges: &eeqbc_charges,
+            charges: &eeqbc_charges,
         };
 
         let err = model
             .repulsion_energy(input, &mut cache)
-            .expect_err("missing EEQBC charges must not use an alternate charge source");
-        assert!(err.to_string().contains("EEQBC"));
+            .expect_err("missing repulsion charges must not use an alternate charge source");
+        assert!(err.to_string().contains("charges"));
     }
 
     #[test]
@@ -2204,8 +2208,8 @@ mod tests {
 
         assert!((oh.damping.primary_exponent - 1.5).abs() < 1.0e-15);
         assert!((oh.damping.secondary_alpha_scale - 0.73).abs() < 1.0e-15);
-        assert!((oh.damping.secondary_weight - 2.0).abs() < 1.0e-15);
-        assert!((oh.damping.secondary_exponent - 2.068).abs() < 1.0e-15);
+        assert!((oh.damping.secondary_weight - 0.0046511298).abs() < 1.0e-15);
+        assert!((oh.damping.secondary_exponent - 2.0).abs() < 1.0e-15);
 
         assert_eq!(model.parameters.pairs[[1, 0]], oh);
     }
