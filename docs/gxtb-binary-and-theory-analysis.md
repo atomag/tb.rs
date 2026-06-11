@@ -203,9 +203,11 @@ descriptor states into `Cgto` values and feeds them to the existing
 O(s)-H(s) `0.5095849069868829`, O(p_y)-H(s)
 `0.23588876067932163`, O(p_z)-H(s) `0.35485100782268475`, and
 H(s)-H(s) `0.22394101782707865`. This means the overlap kernel and non-gradient
-descriptor materialization are not the current blocker. The H0 matrix path still
-collapses that descriptor into a single `Cgto` coefficient column before the
-closed qeff producer and production source-block state are known.
+descriptor materialization are not the current blocker. Production
+`gxtb_h0_basis_set` now applies the same descriptor self-normalization, and the
+seeded source-block reducer reproduces the binary O-H/H-H post-transform source
+values with max error `3.330669073875e-16` when supplied the probed qeffs. The
+closed qeff producer remains unknown.
 
 Useful commands:
 
@@ -853,8 +855,9 @@ June 11, 2026 H0-adapted q-vSZP source-block reducer update:
 `cargo test -p tblite xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary -- --ignored --nocapture`
 now scans water O/H effective charges through the production H0-adapted q-vSZP
 lowering and compares the resulting post-`diat_trafo` source blocks with the
-LLDB writeback targets. After restoring the prepared H0 CGTO qeff dependency,
-the best fit is still not exact but improves substantially: `qeff_O = 3.01`,
+LLDB writeback targets. Before descriptor self-normalization was moved into the
+production H0 q-vSZP basis path, restoring only the prepared H0 CGTO qeff
+dependency gave a non-exact best fit: `qeff_O = 3.01`,
 `qeff_H = 0.7175`, max source-block error `8.849581974933e-2`, O-H first
 values `[1.2211125561308787, 0.0, 0.664683044318372, 0.9998926929785706]`,
 and H-H `0.7771469588781711`. The binary targets are O-H
@@ -867,6 +870,15 @@ target is the binary state that feeds the now-recovered
 `normalization * (base + qeff*qcoeff)` callback: shell-specific qeff source,
 overlap-derived normalization, descriptor selection, and then the source-block
 assembly/reindexing convention.
+
+Follow-up: production H0 q-vSZP lowering now applies descriptor self-overlap
+normalization before constructing the `BasisSet`. When the reducer is seeded
+with the ARM64-probed immediate-overlap qeffs, `qeff_O=-0.03702146994098871`
+and `qeff_H=0.3062218254099106`, it matches the captured O-H/H-H
+post-transform source blocks to max error `3.330669073875e-16`. The remaining
+source-path recovery target is therefore the qeff producer and path-specific
+descriptor selection, not the overlap kernel, descriptor normalization, or first
+source-block assembly.
 
 ACP means **atomic correction potential**. The Rust ACP module currently
 implements the table-driven one-electron operator from g-xTB SI Sec. 1.8:

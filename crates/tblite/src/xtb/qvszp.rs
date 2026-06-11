@@ -395,7 +395,18 @@ impl QvszpBasisTable {
         atomic_number: usize,
         effective_charge: Real,
     ) -> Result<Vec<QvszpAdaptedShell>> {
-        self.gxtb_h0_element_shells(atomic_number, effective_charge)
+        if !effective_charge.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB H0 q-vSZP basis update for atomic number {atomic_number} received a non-finite effective charge"
+            )));
+        }
+        self.gxtb_h0_element_shell_descriptors(atomic_number)?
+            .iter()
+            .map(|descriptor| {
+                let state = descriptor.normalization_state(effective_charge)?;
+                descriptor.materialized_shell(state)
+            })
+            .collect()
     }
 
     pub fn gxtb_basis_set(
