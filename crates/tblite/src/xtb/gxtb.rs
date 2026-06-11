@@ -707,6 +707,51 @@ impl GxtbModel {
         )
     }
 
+    /// Build the g-xTB pre-SCF state from a solved EEQBC cache.
+    ///
+    /// g-xTB SI Sec. 1.2 states that the q-vSZP charge input is predicted by
+    /// EEQBC.  This helper makes that production route explicit by feeding the
+    /// cached EEQBC charges into both `q_A` and `q_A^EEQBC` of the q-vSZP
+    /// effective-charge descriptor.  The other CN channels remain explicit
+    /// because SI Sec. 1.4 defines separate q-vSZP, internal, and D4S-rev
+    /// parametrizations; reusing the EEQBC CN for them would hide missing
+    /// producer work.
+    pub fn pre_scf_state_from_solved_eeqbc(
+        &self,
+        positions: ArrayView2<'_, Real>,
+        translations: ArrayView2<'_, Real>,
+        qvszp_coordination_numbers: &[Real],
+        internal_coordination_numbers: &[Real],
+        d4s_rev_coordination_numbers: &[Real],
+        cache: &GxtbModelCache,
+    ) -> Result<GxtbPreScfState> {
+        let eeqbc_coordination_numbers = cache
+            .eeqbc2025
+            .coordination_numbers
+            .as_slice()
+            .ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB cached EEQBC coordination numbers are not contiguous".into(),
+                )
+            })?;
+        let eeqbc_charges = cache.eeqbc2025.charges.as_slice().ok_or_else(|| {
+            Error::InvalidInput("g-xTB cached EEQBC charges are not contiguous".into())
+        })?;
+
+        self.pre_scf_state(
+            positions,
+            translations,
+            GxtbCoordinationNumberInput {
+                eeqbc: eeqbc_coordination_numbers,
+                qvszp: qvszp_coordination_numbers,
+                internal: internal_coordination_numbers,
+                d4s_rev: d4s_rev_coordination_numbers,
+            },
+            eeqbc_charges,
+            eeqbc_charges,
+        )
+    }
+
     fn pre_scf_state_from_parts(
         &self,
         positions: ArrayView2<'_, Real>,
@@ -992,8 +1037,9 @@ mod tests {
     use crate::xtb::gxtb_xtb_param_data;
     use crate::xtb::qvszp::{
         gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_effective_charge_parameters,
-        qvszp_effective_charge, QvszpBasisTable, QvszpEffectiveChargeParameters, QvszpElementBasis,
-        QvszpPrimitive, QvszpShell, QvszpStandaloneScalingParameters,
+        qvszp_coordination_numbers, qvszp_effective_charge, QvszpBasisTable,
+        QvszpEffectiveChargeParameters, QvszpElementBasis, QvszpPrimitive, QvszpShell,
+        QvszpStandaloneScalingParameters,
     };
     use mctc::env::Real;
     use mctc::io::{Element, Structure};
@@ -1565,6 +1611,72 @@ mod tests {
             .unwrap();
 
         assert!((energy - direct_energy).abs() < 1.0e-14);
+    }
+
+    #[test]
+    fn model_builds_pre_scf_state_from_solved_eeqbc_and_qvszp_cn() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let mut cache = model.new_cache();
+        model
+            .solve_eeqbc2025(
+                GxtbPrescfInput {
+                    positions: positions.view(),
+                    translations: translations.view(),
+                    external_potential: None,
+                    total_charge: 0.0,
+                },
+                &mut cache,
+            )
+            .unwrap();
+        let qvszp_cn = qvszp_coordination_numbers(&structure).unwrap();
+        let internal_cn = [0.41, 0.52, 0.63];
+        let d4s_rev_cn = [1.1, 1.2, 1.3];
+
+        let state = model
+            .pre_scf_state_from_solved_eeqbc(
+                positions.view(),
+                translations.view(),
+                qvszp_cn.as_slice().unwrap(),
+                &internal_cn,
+                &d4s_rev_cn,
+                &cache,
+            )
+            .expect("build g-xTB pre-SCF state from solved EEQBC cache");
+
+        let eeqbc_charges = cache.eeqbc2025.charges.as_slice().unwrap();
+        let eeqbc_cn = cache.eeqbc2025.coordination_numbers.as_slice().unwrap();
+        assert_eq!(state.qvszp_charges(), eeqbc_charges);
+        assert_eq!(state.eeqbc_charges(), eeqbc_charges);
+        assert_eq!(state.coordination_numbers().eeqbc(), eeqbc_cn);
+        assert_eq!(
+            state.coordination_numbers().qvszp(),
+            qvszp_cn.as_slice().unwrap()
+        );
+        assert_eq!(state.coordination_numbers().internal(), &internal_cn);
+        assert_eq!(state.coordination_numbers().d4s_rev(), &d4s_rev_cn);
+
+        let parameters = gxtb_qvszp_effective_charge_parameters();
+        let expected_o = qvszp_effective_charge(
+            eeqbc_charges[0],
+            qvszp_cn[0],
+            eeqbc_charges[0],
+            parameters[7],
+        );
+        assert!(
+            (state.qvszp_effective_charges()[0] - expected_o).abs() < 1.0e-14,
+            "production pre-SCF should use solved EEQBC charges as q-vSZP q input"
+        );
     }
 
     #[test]
