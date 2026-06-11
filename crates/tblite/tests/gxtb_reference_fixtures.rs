@@ -444,15 +444,145 @@ fn gxtb_water_h0_addition_matches_binary_with_prescf_h0_qvszp_basis() {
     );
     let expected_h0_addition =
         matrix_difference(&binary_final_h0, &binary_base, "g-xTB H0 addition");
-    // The binary writeback/base split is captured from LLDB doubles. The current
-    // Rust H0 scalar tables are extracted to the precision visible in the object
-    // dumps, leaving a sub-nanohartree matrix drift until those scalars are
-    // recovered with more precision.
+    // The fixture matrix includes a small preexisting base potential. The H0
+    // addition target is reconstructed from binary final H0 minus that captured
+    // base, while the offsite shell scalar is pinned independently below.
     assert_matrix_close(
         &assembly.hamiltonian,
         &expected_h0_addition,
-        1.0e-9,
+        3.0e-12,
         "g-xTB binary H0 addition from production pre-SCF q-vSZP",
+    );
+}
+
+#[test]
+fn gxtb_water_h0_shell_selfenergy_matches_binary_fixture_from_prescf_state() {
+    let root = fixture_root();
+    let fixture: GxtbH0MatrixFixture = load_json(&root.join("h0_matrix.json"));
+    let structure = gxtb_water_structure_bohr();
+    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let positions = model
+        .positions_from_structure(&structure)
+        .expect("lower water positions");
+    let translations = array![[0.0, 0.0, 0.0]];
+    let mut cache = model.new_cache();
+    model
+        .solve_eeqbc2025(
+            GxtbPrescfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                external_potential: None,
+                total_charge: 0.0,
+            },
+            &mut cache,
+        )
+        .expect("solve closed g-xTB EEQBC");
+    let d4s_rev_cn = [0.0, 0.0, 0.0];
+    let state = model
+        .pre_scf_state_from_solved_eeqbc_with_source_qvszp_and_internal_cn(
+            &structure,
+            translations.view(),
+            &d4s_rev_cn,
+            &cache,
+        )
+        .expect("build production pre-SCF state");
+    let table = parse_qvszp_basis_table(
+        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
+            .expect("read source q-vSZP g-xTB basis table"),
+    )
+    .expect("parse source q-vSZP g-xTB basis table");
+    let basis = model
+        .h0_qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
+        .expect("lower H0 q-vSZP basis from production pre-SCF state");
+    let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0 defaults");
+    let shell_selfenergy = shell_selfenergy_from_cn(
+        &h0,
+        &basis,
+        &structure,
+        state.coordination_numbers().internal(),
+    );
+
+    assert_eq!(shell_selfenergy.len(), fixture.shell_selfenergy.len());
+    for (shell, (&actual, &expected)) in shell_selfenergy
+        .iter()
+        .zip(fixture.shell_selfenergy.iter())
+        .enumerate()
+    {
+        assert_close(
+            actual,
+            expected,
+            3.0e-12,
+            &format!("g-xTB water shell selfenergy {shell}"),
+        );
+    }
+}
+
+#[test]
+fn gxtb_water_h0_oh_shell_scalar_matches_binary_writeback() {
+    let structure = gxtb_water_structure_bohr();
+    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let positions = model
+        .positions_from_structure(&structure)
+        .expect("lower water positions");
+    let translations = array![[0.0, 0.0, 0.0]];
+    let mut cache = model.new_cache();
+    model
+        .solve_eeqbc2025(
+            GxtbPrescfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                external_potential: None,
+                total_charge: 0.0,
+            },
+            &mut cache,
+        )
+        .expect("solve closed g-xTB EEQBC");
+    let d4s_rev_cn = [0.0, 0.0, 0.0];
+    let state = model
+        .pre_scf_state_from_solved_eeqbc_with_source_qvszp_and_internal_cn(
+            &structure,
+            translations.view(),
+            &d4s_rev_cn,
+            &cache,
+        )
+        .expect("build production pre-SCF state");
+    let table = parse_qvszp_basis_table(
+        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
+            .expect("read source q-vSZP g-xTB basis table"),
+    )
+    .expect("parse source q-vSZP g-xTB basis table");
+    let basis = model
+        .h0_qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
+        .expect("lower H0 q-vSZP basis from production pre-SCF state");
+    let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0 defaults");
+    let shell_selfenergy = shell_selfenergy_from_cn(
+        &h0,
+        &basis,
+        &structure,
+        state.coordination_numbers().internal(),
+    );
+
+    let type_o = basis.atom_types[0];
+    let type_h = basis.atom_types[1];
+    let distance = (structure.positions[0] - structure.positions[1]).norm();
+    let rad_sum = (h0.rad[type_o] + h0.rad[type_h]).max(1.0e-12);
+    let linear_arg = distance / rad_sum;
+    let quadratic_arg = distance * linear_arg;
+    let shpoly_o_s =
+        1.0 + h0.get_shpoly2(type_o, 0) * linear_arg + h0.get_shpoly4(type_o, 0) * quadratic_arg;
+    let shpoly_h_s =
+        1.0 + h0.get_shpoly2(type_h, 0) * linear_arg + h0.get_shpoly4(type_h, 0) * quadratic_arg;
+    let scalar = 0.5
+        * (shell_selfenergy[0] + shell_selfenergy[2])
+        * h0.get_hscale(type_h, type_o, 0, 0)
+        * shpoly_o_s
+        * shpoly_h_s;
+
+    assert_close(
+        scalar,
+        -0.2791783548144846,
+        3.0e-12,
+        "g-xTB water O(s)-H(s) H0 writeback scalar",
     );
 }
 

@@ -118,8 +118,9 @@ The SI H0-adaptation paragraph states that g-xTB:
 
 Implementation note: Rust has separate normal and H0-adapted q-vSZP lowering.
 Production water pre-SCF now reproduces the binary normal/H0 qeff router state;
-the remaining H0 gap is strict scalar precision/fixture purity, not the exponent
-scaling or callback formula.
+the water H0-addition fixture now passes at `3.0e-12 Eh`. The remaining
+one-electron gap is a binary fixture for combined `H_EHT + H_ACP`, not exponent
+scaling or the q-vSZP callback formula.
 
 ## SI Sec. 1.4: Coordination Numbers
 

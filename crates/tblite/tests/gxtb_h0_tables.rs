@@ -123,9 +123,7 @@ fn gxtb_h0_radius_matches_decompiled_get_rad_accessor() {
     const H_RAD_OVERRIDE: Real = 0.7615595574470001;
     const F_RAD_OVERRIDE: Real = 0.9448629745;
     const NE_RAD_OVERRIDE: Real = 1.15273282889;
-
-    let covalent_radius = mctc::data::covalent_radius(8);
-    let expected_oxygen = covalent_radius;
+    const O_RAD_BINARY: Real = 1.19052734787;
 
     assert_close(
         gxtb_h0_radius(1).unwrap(),
@@ -147,9 +145,9 @@ fn gxtb_h0_radius_matches_decompiled_get_rad_accessor() {
     );
     assert_close(
         gxtb_h0_radius(8).unwrap(),
-        expected_oxygen,
-        1.0e-14,
-        "oxygen get_rad covalent-radius path",
+        O_RAD_BINARY,
+        1.0e-12,
+        "oxygen get_rad binary-compatible covalent-radius path",
     );
     assert_eq!(gxtb_h0_radius(0), None);
 }

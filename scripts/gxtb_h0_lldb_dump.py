@@ -2660,8 +2660,11 @@ def build_lldb_h0_writeback_commands(
     capture_limit: int,
     hamiltonian_stack_slot: int,
     nao: int,
+    source_window_radius: int = 0,
+    register_names: list[str] | None = None,
 ) -> list[str]:
     """Build LLDB commands that capture the scaled H0 matrix writeback loop."""
+    register_names_json = json.dumps(register_names or [])
     script = f"""
 import json
 import lldb
@@ -2673,6 +2676,8 @@ reverse_writeback_address = {hex(reverse_writeback_address)}
 capture_limit = {capture_limit}
 hamiltonian_stack_slot = {hamiltonian_stack_slot}
 nao = {nao}
+source_window_radius = {source_window_radius}
+register_names = {register_names_json}
 gxtb_h0_writeback_counter = 0
 gxtb_h0_hamiltonian_descriptor = 0
 gxtb_h0_hamiltonian_base = 0
@@ -2732,6 +2737,32 @@ def gxtb_register_f64(frame, name):
         return (struct.unpack("<d", struct.pack("<Q", raw))[0], hex(raw))
     return (None, register.GetValue())
 
+def gxtb_register_snapshot(frame):
+    snapshot = {{}}
+    for name in register_names:
+        register = frame.FindRegister(name)
+        if not register.IsValid():
+            snapshot[name] = {{"valid": False}}
+            continue
+        text = register.GetValue()
+        if name.startswith("d") or name.startswith("q"):
+            f64_value, bits = gxtb_register_f64(frame, name)
+            snapshot[name] = {{
+                "valid": True,
+                "text": text,
+                "f64": f64_value,
+                "u64_hex": bits,
+            }}
+        else:
+            value = gxtb_register_u64(frame, name)
+            snapshot[name] = {{
+                "valid": True,
+                "text": text,
+                "u64": value,
+                "u64_hex": hex(value),
+            }}
+    return snapshot
+
 def gxtb_disable_writeback_breakpoints():
     for breakpoint in gxtb_h0_writeback_breakpoints:
         breakpoint.SetEnabled(False)
@@ -2786,6 +2817,20 @@ def gxtb_h0_writeback_hit(side):
     source_index = gxtb_register_u64(frame, "x2")
     source_address = source_base + source_index * 8
     source_value = gxtb_read_double(source_address)
+    source_window_values = []
+    if source_base != 0 and source_window_radius > 0:
+        for relative_index in range(-source_window_radius, source_window_radius + 1):
+            window_index = source_index + relative_index
+            if window_index < 0:
+                continue
+            window_address = source_base + window_index * 8
+            source_window_values.append({{
+                "relative_index": relative_index,
+                "index": window_index,
+                "address": window_address,
+                "address_hex": hex(window_address),
+                "value": gxtb_read_double(window_address),
+            }})
 
     worker_context = gxtb_register_u64(frame, "x26")
     target_base_from_worker = gxtb_read_u64(worker_context + 0x108)
@@ -2824,6 +2869,9 @@ def gxtb_h0_writeback_hit(side):
         "scale_factor_bits_hex": scale_factor_bits,
         "scale_factor_text": gxtb_register_text(frame, "d29"),
         "addition": addition,
+        "source_window_radius": source_window_radius,
+        "source_window_values": source_window_values,
+        "register_snapshot": gxtb_register_snapshot(frame),
         "worker_context_address": worker_context,
         "worker_context_address_hex": hex(worker_context),
         "target_base_from_worker": target_base_from_worker,
@@ -2928,6 +2976,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--multipole-cgto-limit", type=int, default=32)
     parser.add_argument("--cgto-words", type=int, default=16)
     parser.add_argument("--writeback-limit", type=int, default=64)
+    parser.add_argument(
+        "--writeback-source-window-radius",
+        type=int,
+        default=0,
+        help="For --probe h0-writeback, also dump this many doubles before and after the source index.",
+    )
+    parser.add_argument(
+        "--writeback-registers",
+        nargs="+",
+        default=["x0", "x1", "x2", "x14", "x24", "x25", "x26", "d29"],
+        help="For --probe h0-writeback, include these registers in each captured writeback record.",
+    )
     parser.add_argument(
         "--writeback-address",
         type=lambda value: int(value, 0),
@@ -3167,6 +3227,8 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 capture_limit=args.writeback_limit,
                 hamiltonian_stack_slot=args.hamiltonian_stack_slot,
                 nao=args.nao,
+                source_window_radius=args.writeback_source_window_radius,
+                register_names=args.writeback_registers,
             )
         commands_path.write_text("\n".join(commands) + "\n", encoding="utf-8")
 
@@ -3276,6 +3338,12 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             }
             else None,
             "writeback_limit": args.writeback_limit if args.probe == "h0-writeback" else None,
+            "writeback_source_window_radius": args.writeback_source_window_radius
+            if args.probe == "h0-writeback"
+            else None,
+            "writeback_registers": args.writeback_registers
+            if args.probe == "h0-writeback"
+            else None,
             "writeback_address": hex(args.writeback_address)
             if args.probe == "h0-writeback"
             else None,

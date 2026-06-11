@@ -549,6 +549,8 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
             capture_limit=6,
             hamiltonian_stack_slot=3,
             nao=6,
+            source_window_radius=2,
+            register_names=["x0", "x1", "x2", "x25", "x26", "d29"],
         )
 
         text = "\n".join(commands)
@@ -561,7 +563,10 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn("gxtb_h0_writeback_hit", text)
         self.assertIn("forward", text)
         self.assertIn("reverse", text)
+        self.assertIn("source_window_radius = 2", text)
         self.assertIn("GXTB_H0_WRITEBACK", text)
+        self.assertIn('"source_window_values"', text)
+        self.assertIn('"register_snapshot"', text)
         self.assertIn('"target_linear_index"', text)
 
     def test_parse_lldb_diat_trafo_dump_reads_json_lines(self) -> None:

@@ -120,8 +120,8 @@ The SI adaptation paragraph says g-xTB:
 Rust is aligned with this shape: normal and H0-adapted q-vSZP basis lowering are
 separate, H0 exponent scaling and shell-prefix removal are table-driven, and the
 coefficient callback formula is recovered. The water production path now also
-reproduces the binary normal/H0 qeff router state; the remaining H0 work is
-strict scalar parity, not qeff routing.
+reproduces the binary normal/H0 qeff router state, and the water H0-addition
+gate is strict at `3.0e-12 Eh`.
 
 ### Eq. 47: Internal CN
 
@@ -274,9 +274,9 @@ The current H0 blocker is no longer `hscale`, `get_rad`, `shpoly2`,
 qeffs injected, Rust reproduces the binary O-H/H-H source blocks. Production
 pre-SCF now also reproduces the binary water normal/H0 qeff state and feeds the
 H0 source-state basis. The active H0-addition gate subtracts the captured
-preexisting binary base matrix and passes at `1.0e-9 Eh`; strict `3.0e-12 Eh`
-parity still needs higher-precision scalar extraction or a pure H0-addition
-binary dump.
+preexisting binary base matrix and passes at `3.0e-12 Eh` after recovering the
+binary-compatible H0 covalent-radius scale from the runtime object/writeback
+probe.
 
 ### Eqs. 78-80: ACP
 
@@ -338,20 +338,21 @@ boundary for exchange.
 
 ## Current Implementation Mismatches
 
-1. **q-vSZP/H0 scalar precision gap.** The paper and recovered helper both
+1. **q-vSZP/H0 source-state alignment.** The paper and recovered helper both
    carry the `CN * q` cross term, and production water pre-SCF now reproduces
-   the binary normal/H0 qeff state. The remaining H0 gap is strict scalar
-   precision/fixture purity, not charge routing.
+   the binary normal/H0 qeff state. The water H0-addition gate now also passes
+   at `3.0e-12 Eh`.
 2. **Repulsion Eq. 53 mismatch.** The paper has a quadratic EEQBC-charge term;
    the recovered binary slice is linear. Audit x64 repulsion before changing
    production Rust.
 3. **H0 Eq. 67 paper/binary extension.** The paper prints a first-order shell
    polynomial; the binary H0 object carries square-root, linear, and quadratic
    slots, with the base square-root slot zero for g-xTB.
-4. **H0 strict matrix parity still missing.** Injected H0 qeffs reproduce
-   source blocks, production pre-SCF computes the current water qeff state, and
-   the base-subtracted H0-addition gate is active at `1.0e-9 Eh`. The remaining
-   blocker is tightening scalar precision to the usual `3.0e-12 Eh` gate.
+4. **H0 strict water matrix parity is closed for the addition fixture.** Injected
+   H0 qeffs reproduce source blocks, production pre-SCF computes the current
+   water qeff state, and the base-subtracted H0-addition gate is active at
+   `3.0e-12 Eh`. The next one-electron blocker is a binary fixture for
+   combined `H_EHT + H_ACP`.
 5. **D4S-rev CN producer missing.** The state boundary separates the four CN
    channels, and EEQBC/q-vSZP/internal producers are wired; D4S-rev is still
    caller-fed.
@@ -387,27 +388,22 @@ Implemented with real references:
 Not runnable yet:
 
 - no public `CalculatorBuilder::gxtb`;
-- no strict `3.0e-12 Eh` H0 addition parity;
 - no binary fixture for combined `H_EHT + H_ACP`;
 - no first/second-order TB, dense exchange, self-consistent D4S-rev, or
   gradients.
 
 ## Recommended Sequence
 
-1. Tighten H0-addition parity from the current base-subtracted `1.0e-9 Eh` gate
-   to the usual `3.0e-12 Eh`, using higher-precision scalar extraction or a pure
-   H0-addition binary dump.
+1. Gate the combined `H_EHT + H_ACP` matrix and energy against a binary fixture.
 2. Keep q-vSZP formula and basis work source-backed by `ref/qvSZP`; use
    decompile/runtime probes only for closed H0 source-state/scalar details.
 3. Keep `GxtbPreScfState` as the producer boundary: solve EEQBC, compute the
    q-vSZP and internal CN channels, derive q-vSZP charges from EEQBC, keep
    D4S-rev explicit for now, and route repulsion/H0/TB through the internal CN
    channel.
-4. Add a binary fixture for the combined `H_EHT + H_ACP` one-electron matrix and
-   energy contraction.
-5. Close the repulsion Eq. 53 and CN Eq. 47 sign audits, then add isolated
+4. Close the repulsion Eq. 53 and CN Eq. 47 sign audits, then add isolated
    binary parity fixtures for repulsion energy/potential.
-6. Implement shell populations and first/second-order TB. These establish the
+5. Implement shell populations and first/second-order TB. These establish the
    SCC backbone used by later terms.
 7. Add the dense Fock contribution hook before implementing MFX/OFX.
 8. Add anisotropic electrostatics, spin, third/fourth-order TB, self-consistent

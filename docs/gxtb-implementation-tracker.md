@@ -29,18 +29,18 @@ than OCR. The latest Poppler render from the saved `papers/` PDFs is under
 
 ### Mismatches Found
 
-- **H0 source-state parity is now a production gate; strict scalar parity is the
-  residual H0 blocker.** The old Molden-basis water binary gate is now known to
+- **H0 source-state parity is now a strict production gate for the water
+  addition fixture.** The old Molden-basis water binary gate is now known to
   use the wrong basis for the H0 source state and remains a diagnostic only.
   The production pre-SCF route reproduces the binary water normal and H0
   `get_qeff` callback values, and the active fixture
   `gxtb_water_h0_addition_matches_binary_with_prescf_h0_qvszp_basis` compares
   Rust's H0 addition against the binary final H0 matrix after subtracting the
   captured preexisting base matrix in
-  `tests/fixtures/gxtb/water/h0_matrix.json`. That gate passes at `1.0e-9 Eh`;
-  tightening it to `3.0e-12 Eh` still needs either higher-precision H0 scalar
-  extraction or a pure H0-addition binary dump. The ARM64 writeback probe
-  resolves the final CAS-add loop:
+  `tests/fixtures/gxtb/water/h0_matrix.json`. That gate now passes at the usual
+  `3.0e-12 Eh` tolerance after recovering the binary-compatible H0 covalent
+  radius scale (`aatoau = 1.889725949`) from the ARM64 object/writeback probes.
+  The ARM64 writeback probe resolves the final CAS-add loop:
   the binary writes `old + d29 * source_block_value` into both symmetric AO
   targets. For AO `(3, 4)`, the binary source is `0.9119497961231474`, the scale
   is `-0.2888557523752931`, and the preexisting target value is
@@ -55,8 +55,9 @@ than OCR. The latest Poppler render from the saved `papers/` PDFs is under
   reproduces the captured O-H/H-H post-transform source values with max error
   `3.330669073875e-16`. Closed EEQBC now also feeds production pre-SCF q-vSZP
   state that reproduces the binary water normal and H0 `get_qeff` callback
-  values. The unresolved part is therefore scalar precision/fixture purity, not
-  charge routing, `diat_trafo`, or final writeback orientation.
+  values. The remaining one-electron parity gap is therefore no longer H0
+  source-state/scalar assembly; it is the combined `H_EHT + H_ACP` binary
+  fixture.
 - **The H0 `overlap_cgto` prepared-CGTO payload now exposes both base and
   charge-coefficient columns, and the callback formula is recovered.**
   The LLDB decoder follows the Fortran descriptors to the actual
@@ -124,13 +125,14 @@ than OCR. The latest Poppler render from the saved `papers/` PDFs is under
   but it is not the immediate source path for these first H0 matrix writes.
   Rust now reproduces these source values through the production H0 q-vSZP
   `BasisSet` when supplied the probed O/H qeffs.
-- **H0 object evidence is now table-aligned, but not scalar-aligned.** The x64
+- **H0 object evidence is now table- and scalar-aligned for the water H0-addition
+  gate.** The x64
   Ghidra object layout gives the closed semantic slots, while the ARM64 parity
   binary uses different compiler descriptor views. Runtime LLDB confirms the
   live H0 object is in `x5` and now identifies the self-energy, CN-shift,
   `shpoly2`, `shpoly4`, `hscale`, radius, and sigma/pi/delta views for water.
-  Those values match Rust tables; the remaining H0 gap is the runtime
-  shell-energy/scalar/writeback state.
+  The final scalar miss was the ordinary-element radius conversion; Rust now
+  uses the binary-compatible H0 covalent-radius scale for those object slots.
 - **H0 paper and binary differ in the polynomial detail.** SI Sec. 1.7
   Eqs. 66-67 describe a first-order atomic shell polynomial. The recovered
   generic H0 object has three slots: a zero base square-root slot, non-zero
@@ -355,9 +357,10 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 ### Recommended Sequence
 
 1. Use the closed EEQBC/g-xTB pre-SCF state as the stable charge boundary and
-   finish the remaining H0 matrix parity. q-vSZP equations and basis tables
-   come from `ref/qvSZP`; closed probes should now target H0 source-block
-   scalar/writeback state, not another q-vSZP or EEQBC rewrite.
+   keep the strict H0-addition gate pinned while gating the combined
+   `H_EHT + H_ACP` one-electron matrix. q-vSZP equations and basis tables come
+   from `ref/qvSZP`; closed probes should now target missing one-electron,
+   repulsion, and TB fixtures rather than another q-vSZP or EEQBC rewrite.
 2. Extend the pre-SCF decompile target set in the exact recovered calculator
    order: `add_charge_model`, `add_coulomb`, `add_exchange`, `add_dispersion`,
    `add_iterator`, and the helper accessors they call. The new slices should
@@ -653,7 +656,7 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   now stores `preexisting_base_hamiltonian`, reconstructed from the writeback
   `target_old_value` entries plus the same-center O(s)-O(p) base value. The
   active production-pre-SCF gate subtracts that base and matches the binary H0
-  addition at `1.0e-9 Eh`.
+  addition at `3.0e-12 Eh`.
 - [x] Introduce typed `GxtbPreScfState` / `GxtbCoordinationNumbers` routing so
   EEQBC, q-vSZP, internal H0/repulsion/TB/MFX, and D4S-rev CN channels are
   distinct at the model boundary. The state owns q-vSZP effective charges and
@@ -799,9 +802,12 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   final `-0.26365839067922253`; for H-H AO `(5,4)`, it writes old
   `-0.00033134601818022864` plus addition
   `-0.1828494157223911 * 0.6938730506311249 = -0.1268742818934143`, giving
-  final `-0.1272056279115945`. This proves the remaining water H0 mismatch is
-  not target orientation or the final multiply/add loop; it is the H0-specific
-  source block and any shell-pair branch state used before that loop.
+  final `-0.1272056279115945`. The enriched run
+  `tmp/gxtb_h0_dump/lldb/water_h0_writeback_rich.json` also captures source
+  windows and register snapshots around the writeback. That narrowed the final
+  strict scalar miss to the ordinary-element H0 radius conversion; Rust now uses
+  the binary-compatible covalent-radius scale and the water H0-addition gate is
+  strict at `3.0e-12 Eh`.
 - [x] Add an ignored H0-adapted q-vSZP source-block reducer,
   `xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary`.
   The reducer scans atomwise H0 effective charges for the water fixture against
@@ -825,15 +831,15 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   `gxtb_h0_basis_set_reproduces_binary_overlap_source_block_from_qeff_state`
   gate now proves the production H0 q-vSZP basis lowering reproduces the raw
   binary O-H/H-H source values when supplied the probed qeffs.
-- [ ] Complete g-xTB H0 matrix parity by reducing the closed generic H0 slices
-  into exact shell-pair source-block/scalar state and same-center
-  rules, then port them before enabling
-  `gxtb_water_full_h0_matrix_matches_binary_export_fixture`.
+- [x] Complete strict water g-xTB H0-addition parity by reducing the closed
+  generic H0 slices into exact shell-pair source-block/scalar state, base matrix
+  split, binary radius scale, and final writeback rules.
 - [ ] Extend the LLDB/rizin H0 fixture extraction from baseline matrix dumps to
-  the missing scalar internals: `multipole_cgto`/block-construction input to
-  `diat_trafo`, H0-adapted q-vSZP source-block construction, shell-pair scalar
-  factors, and same-center branch data. The final symmetric writeback CAS loop
-  is already captured for the water fixture.
+  reusable component fixtures: `H_EHT + H_ACP`, repulsion energy/potential, and
+  later shell populations. The older H0 scalar-internals path
+  (`multipole_cgto`/block construction, `diat_trafo`, H0 q-vSZP source blocks,
+  shell-pair factors, and same-center branch data) is already captured enough
+  for the water addition fixture.
 
 ## Later Slices
 
@@ -844,17 +850,19 @@ fixture gates against the checked binary export.
 
 ### Fresh Evidence
 
-- The active production-pre-SCF H0-addition gate now passes:
+- The active production-pre-SCF H0-addition gate now passes at strict tolerance:
   `cargo test -p tblite --test gxtb_reference_fixtures gxtb_water_h0_addition_matches_binary_with_prescf_h0_qvszp_basis -- --nocapture`
   compares Rust H0 against `binary_final - preexisting_base_hamiltonian` at
-  `1.0e-9 Eh`.
+  `3.0e-12 Eh`.
 - The old ignored full-matrix/Molden-basis gates remain diagnostic only. They
   use the exported Molden/SCF basis rather than the H0 source-state q-vSZP
   basis, so their shell-pair `H/S` ratios should not be used as the production
   H0 acceptance target.
-- The remaining H0 error is strict scalar precision/fixture purity: the source
-  blocks, qeff state, `diat_trafo`, and final write orientation are pinned, but
-  the active gate is not yet at the usual `3.0e-12 Eh` tolerance.
+- The final strict H0 scalar residual was the ordinary-element H0 radius path:
+  the closed binary uses the older `aatoau = 1.889725949` covalent-radius scale,
+  not the truncated generic `mctc::data::covalent_radius` value. With that
+  recovered in `gxtb_h0_radius`, the water O(s)-H(s) writeback scalar matches
+  the direct binary `d29` value.
 - ARM64 runtime probes of `get_diat_scale` and `get_hscale` now match the
   extracted Rust values used in the diagnostic, so the current water mismatch is
   not explained by the diatomic sigma/pi/delta table or the angular Wolfsberg
@@ -933,8 +941,7 @@ fixture gates against the checked binary export.
   Eq. 32. Rust now uses that scaled overlap and the recovered Wolfsberg,
   `get_rad`, `get_shpoly2`, and `get_shpoly4` slots. Production pre-SCF now
   feeds the binary water H0 qeff/source basis, and the base-subtracted
-  H0-addition gate passes at `1.0e-9 Eh`. Strict `3.0e-12 Eh` parity is still
-  not reached because scalar extraction/fixture purity needs one more pass.
+  H0-addition gate passes at `3.0e-12 Eh`.
 - **H0 paper versus binary:** SI Sec. 1.7 Eq. 67 prints a first-order shell
   polynomial. The closed generic H0 object exposes a wider contract:
   zero base square-root slot, non-zero linear `shpoly2`, and non-zero
@@ -1011,15 +1018,14 @@ fixture gates against the checked binary export.
 
 ### Sequence From Here
 
-1. **Tighten residual H0 matrix parity.** The H0-adapted q-vSZP path exists,
+1. **Gate the combined one-electron matrix.** The H0-adapted q-vSZP path exists,
    supplied binary callback qeffs reproduce captured raw/post-transform O-H and
    H-H source values, and production pre-SCF now reproduces the same water
    normal/H0 qeffs through closed EEQBC plus source-backed q-vSZP CN. The
    current LLDB matrix includes a pre-writeback base matrix; that base is now
-   stored explicitly in `h0_matrix.json`, and the active H0-addition gate passes
-   at `1.0e-9 Eh`. Remaining work is to tighten this to the usual `3.0e-12 Eh`
-   by recovering higher-precision scalar state or by capturing a pure
-   H0-addition matrix directly.
+   stored explicitly in `h0_matrix.json`, and the active H0-addition gate now
+   passes at `3.0e-12 Eh`. The next one-electron parity target is the combined
+   `H_EHT + H_ACP` matrix and energy contribution.
 2. **Keep decompile focused on H0 scalar/writeback gaps.** q-vSZP itself comes
    from `ref/qvSZP` and `basisq_gxtb`; use Rizin/rev.ng only where the closed
    executable has extra H0 source-block state, shell-pair scalars, or binary
@@ -1050,13 +1056,15 @@ fixture gates against the checked binary export.
 
 This review compares the staged Rust implementation against the g-xTB SI energy
 decomposition in Eq. 15 and the supporting q-vSZP / EEQBC papers. The short
-version is that the pre-SCF foundations are real, but the current code is not
-yet a runnable g-xTB calculator. The next milestone must be H0 matrix parity
-and the pre-SCF producers that feed it, not another isolated parameter table.
+version is that the pre-SCF foundations and strict water H0-addition gate are
+real, but the current code is not yet a runnable g-xTB calculator. The next
+milestone is a binary-gated combined `H_EHT + H_ACP` one-electron component,
+not another isolated parameter table.
 
 ### Mismatches and Alignment Gaps
 
-- **H0 strict scalar parity remains the active blocker.** The ignored Molden-basis gate
+- **The old Molden-basis H0 gate remains diagnostic; strict water H0-addition
+  parity is closed.** The ignored Molden-basis gate
   `cargo test -p tblite --test gxtb_reference_fixtures gxtb_water_full_h0_matrix_matches_binary_export_fixture -- --ignored --nocapture`
   initially failed with max difference `2.2493015447467063e-1 Eh` at AO
   `(0, 4)`: ordinary-overlap Rust `-1.4125145498629788e-1`, binary
@@ -1080,9 +1088,9 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   (`-0.5665522248871` vs `-0.6535630071939`). The Rust ratios equal the local
   shell-scalar product, and this path is now known to use the Molden/SCF basis
   rather than the H0 source-state basis. The active production-pre-SCF
-  H0-addition gate instead subtracts the captured base matrix and passes at
-  `1.0e-9 Eh`; the remaining blocker is strict scalar precision/fixture purity,
-  not qeff routing or AO ordering.
+  H0-addition gate instead subtracts the captured base matrix and now passes at
+  `3.0e-12 Eh`; the remaining one-electron blocker is the combined
+  `H_EHT + H_ACP` binary fixture, not qeff routing or AO ordering.
 - **The first H0 cause is fixed, but exact spec semantics are not.** g-xTB SI
   Sec. 1.7 Eq. 64 defines the extended-Hueckel matrix with the diatomic-frame
   scaled overlap `S^sc` from SI Sec. 1.3 Eq. 32, and SI Eq. 67 makes the shell
@@ -1176,9 +1184,8 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   distinct paper-defined CN channels. It is not yet a
   `CalculatorBuilder::gxtb` path and does not yet own H0/ACP matrices or SCF
   Fock builders.
-- **Waiting for parity before broadening:** strict `3.0e-12 Eh` H0-addition
-  parity, automated pure-H0 fixture extraction, and component-level binary
-  fixtures for repulsion / ACP / shell populations.
+- **Waiting for parity before broadening:** component-level binary fixtures for
+  combined `H_EHT + H_ACP`, repulsion energy/potential, and shell populations.
 
 ### Recommended Sequence
 
@@ -1187,14 +1194,14 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
    effective charges, atom numbers, and distinct CN arrays for EEQBC, q-vSZP,
    H0/internal TB/repulsion/MFX, and D4S-rev. The next expansion is to attach
    H0/ACP matrix caches to this boundary after H0 parity is fixed.
-2. **Tighten H0 matrix parity before broadening.** Keep the CEH-style
+2. **Keep H0 matrix parity pinned while broadening.** Keep the CEH-style
    diatomic-frame scaled-overlap port and the explicit binary base-matrix split.
    `get_rad`, `get_shpoly4`, the base zero `get_shpoly` slot, the three-slot
    polynomial object layout, `diat_trafo`, final writeback, H0 qeff state, and
    the production H0 source basis are now pinned. The active acceptance test is
    `gxtb_water_h0_addition_matches_binary_with_prescf_h0_qvszp_basis`, currently
-   green at `1.0e-9 Eh`; the next H0 task is tightening that to `3.0e-12 Eh`
-   with higher-precision scalar extraction or a pure H0-addition binary dump.
+   green at `3.0e-12 Eh`. The next one-electron task is a binary fixture for
+   the combined `H_EHT + H_ACP` matrix/energy.
 3. **Automate H0 fixture extraction.** Replace the manual LLDB stop/step/dump
    workflow with a script that captures the public H0 descriptors and matrices.
    The first automated water dump now reproduces the existing manual
@@ -1249,10 +1256,10 @@ and the pre-SCF producers that feed it, not another isolated parameter table.
   scaling, q-vSZP shell mapping, `CoreHamiltonian::new_gxtb` defaults, initial
   diatomic-frame scaled overlap, and a water binary H0 fixture are implemented;
   the base `get_shpoly` accessor is now proven zero and separate
-  square-root/linear/quadratic polynomial slots are implemented, and the final
-  symmetric writeback loop is captured. Remaining work is same-center/branch
-  scalar precision before tightening the active H0-addition parity gate from
-  `1.0e-9 Eh` to the usual `3.0e-12 Eh`.
+  square-root/linear/quadratic polynomial slots are implemented, the final
+  symmetric writeback loop is captured, and the active H0-addition parity gate
+  is strict at `3.0e-12 Eh`. Remaining Hamiltonian work is combined
+  one-electron `H_EHT + H_ACP`, then SCC/TB/Fock terms.
 - [ ] Atomic correction potential (ACP) binary fixture, potential derivative,
   and gradient contribution.
 - [ ] g-xTB Coulomb, first-, third-, and fourth-order TB terms.
