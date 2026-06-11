@@ -9,6 +9,7 @@
 
 use crate::basis::r#type::{BasisSet, Cgto};
 use crate::error::{Error, Result};
+use crate::integral::overlap::overlap_cgto;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -65,6 +66,121 @@ pub struct QvszpAdaptedPrimitive {
 pub struct QvszpAdaptedShell {
     pub angular: usize,
     pub primitives: Vec<QvszpAdaptedPrimitive>,
+}
+
+/// Runtime state passed to the q-vSZP `get_coeffs` descriptor callback.
+///
+/// The g-xTB SI Eq. 27 defines the linear contraction update, while the x64
+/// `get_coeffs` decompile shows the binary callback materializes
+/// `normalization * (base + qeff * qcoeff)`.  The derivative field is kept with
+/// the state because the binary carries it next to the normalization and the H0
+/// gradient path will need the same boundary.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QvszpDescriptorState {
+    pub effective_charge: Real,
+    pub normalization: Real,
+    pub normalization_derivative: Real,
+}
+
+impl QvszpDescriptorState {
+    fn validate(self) -> Result<()> {
+        if !self.effective_charge.is_finite()
+            || !self.normalization.is_finite()
+            || !self.normalization_derivative.is_finite()
+        {
+            return Err(Error::InvalidInput(
+                "g-xTB q-vSZP descriptor state contains a non-finite value".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QvszpDescriptorPrimitive {
+    pub exponent: Real,
+    pub base_coefficient: Real,
+    pub charge_coefficient: Real,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QvszpShellDescriptor {
+    pub angular: usize,
+    pub primitives: Vec<QvszpDescriptorPrimitive>,
+}
+
+impl QvszpShellDescriptor {
+    pub fn normalization_state(&self, effective_charge: Real) -> Result<QvszpDescriptorState> {
+        let unit_state = QvszpDescriptorState {
+            effective_charge,
+            normalization: 1.0,
+            normalization_derivative: 0.0,
+        };
+        let shell = self.materialized_shell(unit_state)?;
+        let cgto = Cgto {
+            angular: shell.angular,
+            nprim: shell.primitives.len(),
+            exponents: shell
+                .primitives
+                .iter()
+                .map(|primitive| primitive.exponent)
+                .collect(),
+            coefficients: shell
+                .primitives
+                .iter()
+                .map(|primitive| primitive.coefficient)
+                .collect(),
+            gamma: 0.0,
+        };
+        let overlap = overlap_cgto(&cgto, &cgto, 0.0, &[0.0, 0.0, 0.0], 1.0e12);
+        let self_overlap = overlap[[0, 0]];
+        if self_overlap <= 0.0 || !self_overlap.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB q-vSZP descriptor normalization produced invalid self-overlap {self_overlap}"
+            )));
+        }
+        Ok(QvszpDescriptorState {
+            effective_charge,
+            normalization: 1.0 / self_overlap.sqrt(),
+            normalization_derivative: 0.0,
+        })
+    }
+
+    pub fn materialized_coefficients(&self, state: QvszpDescriptorState) -> Result<Array1<Real>> {
+        state.validate()?;
+        let base = self
+            .primitives
+            .iter()
+            .map(|primitive| primitive.base_coefficient)
+            .collect::<Vec<_>>();
+        let qcoeff = self
+            .primitives
+            .iter()
+            .map(|primitive| primitive.charge_coefficient)
+            .collect::<Vec<_>>();
+        qvszp_gxtb_contraction_coefficients(
+            &base,
+            &qcoeff,
+            state.effective_charge,
+            state.normalization,
+        )
+    }
+
+    pub fn materialized_shell(&self, state: QvszpDescriptorState) -> Result<QvszpAdaptedShell> {
+        let coefficients = self.materialized_coefficients(state)?;
+        Ok(QvszpAdaptedShell {
+            angular: self.angular,
+            primitives: self
+                .primitives
+                .iter()
+                .zip(coefficients.iter())
+                .map(|(primitive, &coefficient)| QvszpAdaptedPrimitive {
+                    exponent: primitive.exponent,
+                    coefficient,
+                })
+                .collect(),
+        })
+    }
 }
 
 impl QvszpBasisTable {
@@ -169,6 +285,22 @@ impl QvszpBasisTable {
                 "g-xTB H0 q-vSZP basis update for atomic number {atomic_number} received a non-finite effective charge"
             )));
         }
+        let descriptors = self.gxtb_h0_element_shell_descriptors(atomic_number)?;
+        let state = QvszpDescriptorState {
+            effective_charge,
+            normalization: 1.0,
+            normalization_derivative: 0.0,
+        };
+        descriptors
+            .iter()
+            .map(|descriptor| descriptor.materialized_shell(state))
+            .collect()
+    }
+
+    pub fn gxtb_h0_element_shell_descriptors(
+        &self,
+        atomic_number: usize,
+    ) -> Result<Vec<QvszpShellDescriptor>> {
         let z0 = gxtb_qvszp_element_index(atomic_number)?;
         let element = self.element(atomic_number).ok_or_else(|| {
             Error::InvalidInput(format!(
@@ -196,33 +328,79 @@ impl QvszpBasisTable {
         // state and source-block convention used before `diat_trafo`.  This
         // lowering keeps the current single-column CGTO model explicit until
         // the H0 source path can carry the binary two-column q-vSZP state.
-        element
-            .shells
-            .iter()
-            .take(expected_shells)
-            .enumerate()
-            .map(|(shell_idx, shell)| {
-                let exponent_scale = gxtb_xtb_param_data::H0_QVSZP_EXP_SCALE[z0][shell_idx];
-                let mut primitives = Vec::with_capacity(shell.primitives.len());
-                for primitive in &shell.primitives {
-                    let exponent = primitive.exponent * exponent_scale;
-                    let normalization =
-                        qvszp_primitive_gaussian_normalization(shell.angular, exponent)?;
-                    primitives.push(QvszpAdaptedPrimitive {
-                        exponent,
-                        coefficient: (primitive.coefficient
-                            + effective_charge * primitive.charge_coefficient)
-                            * normalization,
-                    });
-                }
-                Ok(QvszpAdaptedShell {
-                    angular: shell.angular,
-                    primitives,
-                })
-            })
-            .collect()
+        let exponent_scales = &gxtb_xtb_param_data::H0_QVSZP_EXP_SCALE[z0][..expected_shells];
+        qvszp_element_shell_descriptors(
+            element,
+            expected_shells,
+            exponent_scales,
+            "g-xTB H0 q-vSZP",
+        )
     }
 
+    pub fn gxtb_element_shell_descriptors(
+        &self,
+        atomic_number: usize,
+    ) -> Result<Vec<QvszpShellDescriptor>> {
+        let element = self.element(atomic_number).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "q-vSZP basis table does not contain atomic number {atomic_number}"
+            ))
+        })?;
+        let exponent_scales = vec![1.0; element.shells.len()];
+        qvszp_element_shell_descriptors(
+            element,
+            element.shells.len(),
+            &exponent_scales,
+            "g-xTB q-vSZP",
+        )
+    }
+}
+
+fn qvszp_element_shell_descriptors(
+    element: &QvszpElementBasis,
+    shell_count: usize,
+    exponent_scales: &[Real],
+    label: &str,
+) -> Result<Vec<QvszpShellDescriptor>> {
+    if shell_count > element.shells.len() || exponent_scales.len() != shell_count {
+        return Err(Error::InvalidInput(format!(
+            "{label} descriptor construction for atomic number {} received inconsistent shell metadata",
+            element.atomic_number
+        )));
+    }
+
+    element
+        .shells
+        .iter()
+        .take(shell_count)
+        .enumerate()
+        .map(|(shell_idx, shell)| {
+            let exponent_scale = exponent_scales[shell_idx];
+            if exponent_scale <= 0.0 || !exponent_scale.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "{label} descriptor for atomic number {}, shell {shell_idx} has invalid exponent scale {exponent_scale}",
+                    element.atomic_number
+                )));
+            }
+            let mut primitives = Vec::with_capacity(shell.primitives.len());
+            for primitive in &shell.primitives {
+                let exponent = primitive.exponent * exponent_scale;
+                let normalization = qvszp_primitive_gaussian_normalization(shell.angular, exponent)?;
+                primitives.push(QvszpDescriptorPrimitive {
+                    exponent,
+                    base_coefficient: primitive.coefficient * normalization,
+                    charge_coefficient: primitive.charge_coefficient * normalization,
+                });
+            }
+            Ok(QvszpShellDescriptor {
+                angular: shell.angular,
+                primitives,
+            })
+        })
+        .collect()
+}
+
+impl QvszpBasisTable {
     pub fn gxtb_h0_normalized_element_shells(
         &self,
         atomic_number: usize,
