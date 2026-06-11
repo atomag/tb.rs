@@ -6,10 +6,10 @@
 //! q-vSZP basis parsing, coefficient scaling, and finite coordination numbers
 //! are source-backed by `ref/qvSZP`.  g-xTB uses the same effective-charge
 //! descriptor shape in the main paper Eq. 11 / SI Eq. 28: a charge/quadratic
-//! term, a square-root CN term, and a CN-charge cross term.  Binary decompile
-//! output remains useful for the surrounding g-xTB caller state, especially the
-//! H0-adapted q-vSZP path, but it is not the primary source for the q-vSZP
-//! formula itself.
+//! term, a square-root CN term, and a CN-charge cross term.  The executable
+//! binary form uses the standalone q-vSZP sign convention for the quadratic
+//! term and a guarded square-root term; keep that binary detail local to the
+//! effective-charge helper.
 
 use crate::basis::r#type::{BasisSet, Cgto};
 use crate::error::{Error, Result};
@@ -549,9 +549,9 @@ fn gxtb_qvszp_element_index(atomic_number: usize) -> Result<usize> {
 /// stores the three q-vSZP header parameters in standalone order; production
 /// maps them to `k1`, `k2`, and `k3` for the g-xTB SI Eq. 28 descriptor, with
 /// `k0` defaulting to unity before the H0-specific g-xTB scaling of `k0`,
-/// `k2`, and `k3`.  The standalone q-vSZP code applies the q^2 parameter as
-/// `q - p2*q^2`; the g-xTB descriptor keeps the SI/binary `q + k1*q^2`
-/// convention.
+/// `k2`, and `k3`.  The ARM64 `get_qeff` decompile confirms the executable
+/// helper keeps the standalone q-vSZP quadratic sign convention,
+/// `q - k1*q^2`.
 pub fn gxtb_qvszp_effective_charge_parameters() -> Vec<QvszpEffectiveChargeParameters> {
     (0..qvszp_param_data::MAX_ELEM)
         .map(|z0| QvszpEffectiveChargeParameters {
@@ -566,17 +566,16 @@ pub fn gxtb_qvszp_effective_charge_parameters() -> Vec<QvszpEffectiveChargeParam
 /// q-vSZP effective-charge descriptor from g-xTB main text Eq. 11 / SI Eq. 28.
 ///
 /// The published q-vSZP paper Eq. 3 and `ref/qvSZP/src/write_output.f90` use
-/// the same `CN_A * q_A` cross term.  g-xTB supplies `q_A` from EEQBC, so the
-/// caller keeps the charge source explicit while this helper applies the
-/// paper/source-backed CN coupling.
+/// the same `CN_A * q_A` cross term.  The ARM64 binary helper computes
+/// `k0*(q - k1*q^2) + k2*(sqrt(CN + 1e-12) - 1e-6) + k3*CN*q_EEQBC`.
 pub fn qvszp_effective_charge(
     charge: Real,
     coordination_number: Real,
     eeqbc_charge: Real,
     parameters: QvszpEffectiveChargeParameters,
 ) -> Real {
-    parameters.k0 * (charge + parameters.k1 * charge * charge)
-        + parameters.k2 * coordination_number.sqrt()
+    parameters.k0 * (charge - parameters.k1 * charge * charge)
+        + parameters.k2 * ((coordination_number + 1.0e-12).sqrt() - 1.0e-6)
         + parameters.k3 * coordination_number * eeqbc_charge
 }
 
