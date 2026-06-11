@@ -72,10 +72,11 @@ pub struct QvszpAdaptedShell {
     pub primitives: Vec<QvszpAdaptedPrimitive>,
 }
 
-/// Runtime state passed to the q-vSZP `get_coeffs` descriptor callback.
+/// Runtime state passed to the g-xTB q-vSZP descriptor callback.
 ///
-/// The g-xTB SI Eq. 27 defines the linear contraction update, while the x64
-/// `get_coeffs` decompile shows the binary callback materializes
+/// The q-vSZP source table stores base and charge-coefficient columns, and
+/// g-xTB SI Eq. 27 defines the linear contraction update.  The closed binary
+/// confirms the runtime callback materializes
 /// `normalization * (base + qeff * qcoeff)`.  The derivative field is kept with
 /// the state because the binary carries it next to the normalization and the H0
 /// gradient path will need the same boundary.
@@ -661,7 +662,11 @@ pub fn qvszp_standalone_contraction_coefficient(
             * charge_coefficient
 }
 
-/// g-xTB q-vSZP normalized contraction coefficient recovered from `get_coeffs`.
+/// g-xTB q-vSZP normalized contraction coefficient from SI Eq. 27.
+///
+/// `ref/qvSZP/q-vSZP_basis/basisq_gxtb` supplies the base and charge-dependent
+/// coefficient columns.  Closed-binary probes only validate how g-xTB passes the
+/// runtime `qeff` and normalization state into this source-backed update.
 pub fn qvszp_gxtb_contraction_coefficient(
     base_coefficient: Real,
     charge_coefficient: Real,

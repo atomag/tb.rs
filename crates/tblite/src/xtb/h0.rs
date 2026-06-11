@@ -1918,26 +1918,23 @@ pub fn gxtb_h0_angular_hscale(angular_i: usize, angular_j: usize) -> Option<Real
 }
 
 const GXTB_H0_SHPOLY4_SCALE: Real = 0.0804696812;
-const GXTB_H0_RADIUS_AATOAU_BINARY: Real = 1.889725949;
-const GXTB_H0_RADIUS_AATOAU_MCTC: Real = 1.88972612462044;
-const GXTB_H0_RADIUS_SCALE: Real = 0.75 * GXTB_H0_RADIUS_AATOAU_BINARY / GXTB_H0_RADIUS_AATOAU_MCTC;
 const GXTB_H0_RADIUS_H: Real = 0.7615595574470001;
 const GXTB_H0_RADIUS_F: Real = 0.9448629745;
 const GXTB_H0_RADIUS_NE: Real = 1.15273282889;
 
 /// g-xTB H0 radius from the decompiled `get_rad` accessor.
 ///
-/// The x64 accessor fills radii from `mctc_data_covrad::get_covalent_rad_num`,
-/// scales them by `0.75 / aatoau_mctc * aatoau_binary`, and then applies
-/// explicit H/F/Ne overrides. These radii define the covalent-distance scale in
-/// g-xTB SI Sec. 1.7 Eq. 67 for the H0 shell polynomial.
+/// The live H0 object stores the mctc covalent radius directly for ordinary
+/// elements and applies explicit H/F/Ne overrides. These radii define the
+/// covalent-distance scale in g-xTB SI Sec. 1.7 Eq. 67 for the H0 shell
+/// polynomial.
 pub fn gxtb_h0_radius(atomic_number: usize) -> Option<Real> {
     gxtb_element_index(atomic_number)?;
     match atomic_number {
         1 => Some(GXTB_H0_RADIUS_H),
         9 => Some(GXTB_H0_RADIUS_F),
         10 => Some(GXTB_H0_RADIUS_NE),
-        _ => Some(covalent_radius(atomic_number) * GXTB_H0_RADIUS_SCALE),
+        _ => Some(covalent_radius(atomic_number)),
     }
 }
 
