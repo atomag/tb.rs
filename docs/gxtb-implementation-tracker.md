@@ -1522,6 +1522,12 @@ population state it needs, not another isolated parameter table.
   exactly 103 values and the pair vdW table must have `103*104/2` values. The
   renderer now rustfmt-normalizes output and is tested byte-for-byte against
   `gxtb_param_data.rs`, preventing accidental partial table refreshes.
+- [x] Added a durable x64 archive extractor for the one-center exchange table:
+  `scripts/extract_gxtb_onecxints_data.py` reads
+  `src_tblite_data_onecxints.f90.o`, validates the `onecxints` and `lidx`
+  symbol extents, emits all 103 element rows, and is tested byte-for-byte
+  against `gxtb_onecxints_data.rs`. The generated Rust now points at the
+  archive/member source instead of a temporary recovered object.
 - [x] Recovered and implemented `new_exchange_fock` onsite-RI tensor slot
   `0x288` as `gxtb_fock_onsite_ri_scaling_tensor_from_tables`: rank-4 ndarray
   layout `(local_shell_B, local_shell_A, atom_B, atom_A)`, geometric average of

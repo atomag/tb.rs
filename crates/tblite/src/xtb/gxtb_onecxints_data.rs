@@ -3,7 +3,7 @@
 
 //! g-xTB one-center exchange-integral table recovered from `tblite_data_onecxints`.
 //!
-//! Source object: `tmp/decomp/revng/prescf/scan_objects/src_tblite_data_onecxints.f90.o`.
+//! Source object: `ref/xtb-gxtb/gxtb_x64/lib/libxtb.a` member `src_tblite_data_onecxints.f90.o`.
 //! The table is `onecxints(channel, Z)` in the closed x64 object, with 10
 //! shell-pair channels for elements Z=1..103. `LIDX` is the closed 4x4
 //! angular-pair channel map used by `get_onecxints_number`.
