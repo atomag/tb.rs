@@ -3067,6 +3067,26 @@ pub struct GxtbKfockOutlinedWorkerFlow {
     pub outputs: &'static [GxtbKfockRecoveredDescriptor],
 }
 
+/// Reviewed call boundary for the second x64 `get_kfock` outlined worker.
+///
+/// `fcn.0801667b` is reached after the cluster-3 Hadamard block and the
+/// line-3297 scatter index update. Only the caller contract is recovered here:
+/// the scalar vector-state arguments remain raw decompiler labels until the
+/// worker body is sliced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockPostCluster3WorkerCallContract {
+    pub worker: &'static str,
+    pub serial_line: usize,
+    pub fork_line: usize,
+    pub fork_arg_count: usize,
+    pub serial_descriptors: &'static [GxtbKfockRecoveredDescriptor],
+    pub fork_descriptors: &'static [GxtbKfockRecoveredDescriptor],
+    pub serial_scalar_args: &'static [&'static str],
+    pub loop_index_slot: &'static str,
+    pub post_call_loop_increment: &'static str,
+    pub fork_hidden_stack_args: &'static [GxtbKfockRecoveredStackArg],
+}
+
 /// Rust-like semantic operation recovered from the x64 `fcn.08016cf2` worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GxtbKfockOutlinedWorkerSemanticOperation {
@@ -3258,6 +3278,32 @@ const GXTB_KFOCK_OUTLINED_WORKER_FLOW: GxtbKfockOutlinedWorkerFlow = GxtbKfockOu
         GxtbKfockRecoveredDescriptor::Var728,
     ],
 };
+
+const GXTB_KFOCK_POST_CLUSTER3_WORKER_CALL: GxtbKfockPostCluster3WorkerCallContract =
+    GxtbKfockPostCluster3WorkerCallContract {
+        worker: "fcn.0801667b",
+        serial_line: 3309,
+        fork_line: 3317,
+        fork_arg_count: 4,
+        serial_descriptors: &[
+            GxtbKfockRecoveredDescriptor::Var798,
+            GxtbKfockRecoveredDescriptor::Var4B8,
+            GxtbKfockRecoveredDescriptor::IStackD0,
+            GxtbKfockRecoveredDescriptor::Var798,
+        ],
+        fork_descriptors: &[
+            GxtbKfockRecoveredDescriptor::Var4B8,
+            GxtbKfockRecoveredDescriptor::IStackD0,
+            GxtbKfockRecoveredDescriptor::Var878,
+        ],
+        serial_scalar_args: &["auVar69._0_8_", "auVar70._0_8_"],
+        loop_index_slot: "(int64_t)&var_798h + 4",
+        post_call_loop_increment: "var_798h._4_4_ = var_798h._4_4_ + 1",
+        fork_hidden_stack_args: &[GxtbKfockRecoveredStackArg {
+            offset: "-0x10",
+            value: "(int64_t)&var_798h + 4",
+        }],
+    };
 
 const GXTB_KFOCK_OUTLINED_WORKER_SEMANTIC_OPERATIONS:
     [GxtbKfockOutlinedWorkerSemanticOperation; 4] =
@@ -3745,6 +3791,12 @@ pub fn gxtb_get_kfock_source_setup_events() -> &'static [GxtbKfockSourceSetupEve
 
 pub fn gxtb_get_kfock_outlined_worker_flow() -> &'static GxtbKfockOutlinedWorkerFlow {
     &GXTB_KFOCK_OUTLINED_WORKER_FLOW
+}
+
+/// Caller contract for x64 `get_kfock` line 3309/3317 `fcn.0801667b`.
+pub fn gxtb_get_kfock_post_cluster3_worker_call_contract(
+) -> &'static GxtbKfockPostCluster3WorkerCallContract {
+    &GXTB_KFOCK_POST_CLUSTER3_WORKER_CALL
 }
 
 /// Reviewed x64 `fcn.08016cf2` semantic operations.
