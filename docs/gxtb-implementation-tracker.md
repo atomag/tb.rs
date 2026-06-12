@@ -201,15 +201,17 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   `H0ShellMeta` and differentiates the legacy one-slot expression, so it must
   not be treated as g-xTB gradient coverage until the H0 source-block/scalar
   parity and derivative formulas are recovered.
-- **CN routing is structurally aligned; D4S-rev is the remaining caller-fed
-  producer.**
+- **CN routing is structurally aligned; all four CN producers now have a
+  source-backed finite/explicit-image path.**
   `GxtbPreScfState` separates EEQBC, q-vSZP, internal H0/TB/repulsion/MFX, and
   D4S-rev CN channels as required by SI Sec. 1.4. EEQBC CN is produced through
   the multicharge-backed path, finite q-vSZP CN is produced from
   `ref/qvSZP::ncoord_basq`, and the internal H0/TB/repulsion/MFX CN now follows
-  the mctc `erf` channel with the extracted g-xTB `CN_RCOV` table. D4S-rev CN
-  stays explicit so no production path silently reuses EEQBC or internal CN for
-  self-consistent dispersion.
+  the mctc `erf` channel with the extracted g-xTB `CN_RCOV` table. D4S-rev CN is
+  now produced through the D4 `erf` kernel with Head-Gordon electronegativity
+  weighting, `30 bohr` cutoff from the x64 `new_d4srev_dispersion` constructor,
+  scaled Pyykko radii, and a `Z=1..103` guard matching the extracted D4S-rev
+  model/reference tables.
 - **Repulsion has a paper/binary audit item.** SI Sec. 1.6 Eq. 53 includes a
   quadratic charge term in `Zeff`, confirmed from the rendered SI page
   image; the recovered `get_scaled_zeff` slice and extracted `pa_rep_*` tables
@@ -539,11 +541,11 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    branch rules, and generic writeback. Do not spend more time on
    `get_diat_scale`, `get_hscale`, `get_rad`, CN-shift, `shpoly2`, or
    `shpoly4` unless new evidence contradicts the current runtime probes.
-4. Add the remaining D4S-rev CN producer so the SI Sec. 1.4 split is fully
-   produced. `GxtbPreScfState` already keeps the four CN channels distinct,
-   uses solved EEQBC charges as the q-vSZP charge source, computes finite
-   q-vSZP CN from `ref/qvSZP`, and computes internal H0/TB/repulsion/MFX CN
-   from the mctc `erf` channel.
+4. Use the new all-source-CN pre-SCF helper as the default finite/explicit-image
+   boundary: EEQBC remains cache-backed, q-vSZP comes from `ref/qvSZP`,
+   internal H0/TB/repulsion/MFX comes from the recovered g-xTB `erf` channel, and
+   D4S-rev comes from the DFT-revD4 D4 `erf` CN kernel. The older explicit-CN
+   helpers remain useful for binary fixture reducers.
 5. Close repulsion/CN audit and parity gaps, especially the SI Eq. 53 quadratic
    charge term, the SI Eq. 47 CN sign tension, and isolated energy/potential
    fixtures.
@@ -791,8 +793,20 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
 - [x] Add
   `GxtbModel::pre_scf_state_from_solved_eeqbc_with_source_qvszp_and_internal_cn`,
   which computes both q-vSZP and internal CN channels from source-backed Rust
-  producers, feeds solved EEQBC charges into the q-vSZP descriptor, and leaves
-  only D4S-rev CN caller-fed.
+  producers, feeds solved EEQBC charges into the q-vSZP descriptor, and remains
+  available for reducers that need to inject D4S-rev CN from a binary fixture.
+- [x] Add `gxtb_d4s_rev_coordination_numbers` for the DFT-revD4/D4S-rev CN
+  channel from SI Sec. 1.17: D4 `erf` CN with Head-Gordon electronegativity
+  weighting, `30 bohr` cutoff recovered from the x64 D4S-rev dispersion
+  constructor, scaled Pyykko covalent radii, and `Z=1..103` support matching the
+  extracted D4S-rev model/reference tables. Tests cover finite water and
+  explicit periodic self-image translations.
+- [x] Add
+  `GxtbModel::pre_scf_state_from_solved_eeqbc_with_source_coordination_numbers`,
+  which computes q-vSZP, internal H0/TB/repulsion/MFX, and D4S-rev CN channels
+  from their dedicated producers after EEQBC charges are solved. The explicit
+  D4S-rev helper remains available for fixture reduction and binary-state
+  probes.
 - [x] Add H0-adapted q-vSZP lowering from SI Sec. 1.2: scale
   `k_q-vSZP,0`, `k_q-vSZP,2`, and `k_q-vSZP,3` with the extracted
   `pa_h0_qvszp_*_scal` tables, leave `k_q-vSZP,1` unchanged, scale shell
@@ -1170,7 +1184,9 @@ fixture gates against the checked binary export.
   through the multicharge-backed path, finite q-vSZP CN follows
   `ref/qvSZP::ncoord_basq`, and internal H0/TB/repulsion/MFX CN follows the
   mctc `erf` channel using extracted g-xTB radii and explicit translations.
-  D4S-rev CN remains an explicit input in the component tests.
+  D4S-rev CN now follows the D4 `erf` CN kernel with `30 bohr` cutoff and
+  scaled Pyykko radii; component tests can still inject it explicitly when
+  reducing binary states.
 - **EEQBC2025:** finite and periodic charge solves are implemented from
   `ref/multicharge` and tested against open source fixtures. Missing pieces are
   analytical derivatives, charge-gradient plumbing, and treating external
@@ -1229,9 +1245,9 @@ fixture gates against the checked binary export.
    from `ref/qvSZP` and `basisq_gxtb`; use Rizin/rev.ng only where the closed
    executable has extra H0 source-block state, shell-pair scalars, or binary
    routing not present in the open q-vSZP source.
-3. **Finish CN producers.** q-vSZP and internal H0/TB/repulsion/MFX CNs are now
-   source-backed. D4S-rev is the remaining caller-fed SI Sec. 1.4 CN channel,
-   and q-vSZP derivative/PBC policy still needs a deliberate decision before
+3. **Use the completed finite/explicit-image CN producers.** q-vSZP, internal
+   H0/TB/repulsion/MFX, and D4S-rev CNs are now source-backed after EEQBC is
+   solved. q-vSZP derivative/PBC policy still needs a deliberate decision before
    gradient work.
 4. **Keep repulsion gates pinned while resolving the paper/binary charge law.**
    Isolated energy and `potential_type%vat` deltas are now fixture-gated; the
@@ -1327,16 +1343,17 @@ population state it needs, not another isolated parameter table.
   accessor zero-fills the output, so the production g-xTB H0 constructor must
   leave the base `shpoly` slot at zero and place `get_shpoly2`/`get_shpoly4` in
   their own object fields.
-- **CN routing is now aligned at the boundary; only D4S-rev is not produced
-  internally.** SI Sec. 1.2 Eqs. 26-28 are implemented for the q-vSZP
+- **CN routing is now aligned at the boundary; all finite/explicit-image CN
+  producers are internal.** SI Sec. 1.2 Eqs. 26-28 are implemented for the q-vSZP
   contraction update and source-backed CN-charge qeff formula. `ref/qvSZP`
   parity exists for the standalone formula and finite q-vSZP CN provider.
   `GxtbPreScfState` now owns distinct CN arrays for EEQBC,
   q-vSZP, D4S-rev, and the internal H0/repulsion/TB/Mulliken-Fock terms, so the
   model boundary no longer has to reuse one CN vector. EEQBC, finite q-vSZP,
-  and internal H0/repulsion/TB/Mulliken-Fock CNs now have production Rust
-  providers. The remaining CN mismatch is D4S-rev, plus q-vSZP derivative/PBC
-  policy before gradients.
+  internal H0/repulsion/TB/Mulliken-Fock, and D4S-rev CNs now have production
+  Rust providers. The remaining CN policy gap is q-vSZP derivative/PBC behavior
+  before gradients; full DFT-revD4 energy/potential wiring is still separate
+  work.
 - **H0-adapted q-vSZP has injected-state source validation, but not production
   source validation.** SI Sec. 1.2 states
   that g-xTB modifies q-vSZP for H0 by dropping first/second-row polarization
