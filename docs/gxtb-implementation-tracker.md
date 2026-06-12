@@ -2128,6 +2128,11 @@ population state it needs, not another isolated parameter table.
   descriptor as both the symmetric source and final RHS. This is still
   chemistry-label neutral; it only removes one caller-side ambiguity from the
   decompile-to-Rust `get_kfock` source-field assembly.
+- [x] Added the named line-3211 `Var4A0` DAXPY boundary:
+  `gxtb_get_kfock_apply_var4a0_line3211_daxpy_update` applies the recovered
+  `var_760[:,j] += 0.25 * iStack_520[j] * var_4a0[:,j]` update. This ports the
+  reviewed `wrap_daxpy` source-field operation while keeping the downstream
+  BO/onsite-RI chemistry label and binary activation separate.
 - [x] Added the recovered single-column onsite-FX source-stage bridge:
   `gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers` composes
   the three pinned source producers above with the line-1529/1582/2505

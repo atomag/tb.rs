@@ -24,7 +24,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_apply_recovered_daxpy_updates,
     gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
     gxtb_get_kfock_apply_recovered_quarter_scatter_add,
-    gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment, gxtb_get_kfock_hadamard_cluster_add,
+    gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment,
+    gxtb_get_kfock_apply_var4a0_line3211_daxpy_update, gxtb_get_kfock_hadamard_cluster_add,
     gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
@@ -2340,6 +2341,41 @@ fn get_kfock_recovered_daxpy_updates_apply_decompiled_literals() {
             &format!("line 3283 recovered 0.5 DAXPY update ({row},{col})"),
         );
     }
+}
+
+#[test]
+fn get_kfock_var4a0_line3211_daxpy_update_uses_i_stack_520_scale() {
+    let var_4a0 = array![[1.2, -0.4, 2.0], [-3.0, 0.5, 0.25]];
+    let mut var_760 = array![[0.1, 1.0, -2.0], [4.0, -0.75, 3.5]];
+    let i_stack_520 = array![2.0, -1.5, 0.25];
+
+    let mut expected = var_760.clone();
+    gxtb_source_field_scaled_column_daxpy(&mut expected, var_4a0.view(), i_stack_520.view(), 0.25)
+        .unwrap();
+
+    gxtb_get_kfock_apply_var4a0_line3211_daxpy_update(
+        &mut var_760,
+        var_4a0.view(),
+        i_stack_520.view(),
+    )
+    .unwrap();
+
+    for ((row, col), &value) in var_760.indexed_iter() {
+        assert_close(
+            value,
+            expected[[row, col]],
+            1.0e-15,
+            &format!("x64 get_kfock line 3211 var_4a0 DAXPY ({row},{col})"),
+        );
+    }
+
+    let wrong_var_4a0 = array![[1.0, 2.0]];
+    assert!(gxtb_get_kfock_apply_var4a0_line3211_daxpy_update(
+        &mut var_760,
+        wrong_var_4a0.view(),
+        i_stack_520.view(),
+    )
+    .is_err());
 }
 
 #[test]

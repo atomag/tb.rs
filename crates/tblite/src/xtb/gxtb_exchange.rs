@@ -1732,6 +1732,21 @@ pub fn gxtb_get_kfock_apply_recovered_daxpy_updates(
     Ok(())
 }
 
+/// Apply the recovered x64 line-3211 DAXPY update from `var_4a0h`.
+///
+/// The finite `get_kfock` decompile loads one scale per column from
+/// `iStack_520`, multiplies it by the literal `0.25`, and calls `wrap_daxpy`
+/// with a `var_4a0h` source descriptor and `var_760h` destination column. This
+/// wrapper names that exact recovered source-field update while leaving the
+/// final BO/onsite-RI chemistry label explicit.
+pub fn gxtb_get_kfock_apply_var4a0_line3211_daxpy_update(
+    var_760: &mut Array2<Real>,
+    var_4a0: ArrayView2<'_, Real>,
+    i_stack_520_scales: ArrayView1<'_, Real>,
+) -> Result<()> {
+    gxtb_source_field_scaled_column_daxpy(var_760, var_4a0, i_stack_520_scales, 0.25)
+}
+
 /// Build the recovered `iStack_800` source vector from the current `var_4a8` column.
 ///
 /// The finite x64 `get_kfock` branch stores `var_798h._4_4_` as a one-based
