@@ -9,6 +9,24 @@ Principles:
 - Every production step gets a failing test first.
 - Public/repo-facing names use Rust/domain style. Use `gxtb` for builders and
   method selection; keep `new_gxtb_*` only when documenting binary symbols.
+- Table extraction is all-element by default. New recovered table families must
+  cover the closed g-xTB supported range `Z=1..103` or document a hard symbol
+  extent proving otherwise; partial H/O-only extraction is not acceptable.
+
+## Status Update: 2026-06-12
+
+- Finite `g-xTB` singlepoint runtime preparation now computes the internal
+  H0/TB/repulsion/MFX CN channel automatically before building the prepared SCC
+  state. This lets the prepared runtime install the verified TB1/TB2 shell-TB
+  hook and default dense MFX/OFX hook without callers manually injecting CN.
+  Periodic singlepoint runtime preparation deliberately errors until the caller
+  can pass the explicit translation set required by the recovered CN kernels.
+- The all-element extraction audit is the required table checkpoint:
+  `python3 scripts/gxtb_table_coverage.py --values-out tmp/gxtb_tables/all_element_tables.json`.
+  The ignored cache materializes every currently recovered table family for
+  `Z=1..103`, including xTB-module ACP/H0/TB/Fock tables, repulsion plus the
+  pair-radius triangle, closed/open EEQBC2025, q-vSZP parameters and basis,
+  one-center exchange, and D4S-rev data.
 
 ## Status Snapshot: 2026-06-11
 
@@ -1251,8 +1269,11 @@ fixture gates against the checked binary export.
    routing not present in the open q-vSZP source.
 3. **Use the completed finite/explicit-image CN producers.** q-vSZP, internal
    H0/TB/repulsion/MFX, and D4S-rev CNs are now source-backed after EEQBC is
-   solved. q-vSZP derivative/PBC policy still needs a deliberate decision before
-   gradient work.
+   solved. Finite singlepoint `g-xTB` runtime preparation now installs the
+   internal channel automatically for prepared SCC; periodic runtime preparation
+   still requires explicit image translations before it can be wired without
+   using a finite-image shortcut. q-vSZP derivative/PBC policy still needs a
+   deliberate decision before gradient work.
 4. **Keep repulsion gates pinned while carrying the paper/binary charge-law
    note.**
    Isolated energy and `potential_type%vat` deltas are now fixture-gated; the
@@ -1262,9 +1283,11 @@ fixture gates against the checked binary export.
 5. **Fixture-test first- and second-order shell TB inside SCF.** First-order
    shell TB, second-order shell TB, and their shared runtime are implemented
    from real x64 tables and are now threaded through the prepared SCC
-   driver/mixer. The next production work is molecule-level parity against
-   binary WFN/charge fixtures for shell populations, TB potentials, and SCF
-   energy deltas before broad public calculator wiring.
+   driver/mixer. The singlepoint runtime now reaches that same prepared path
+   for finite `g-xTB` by producing internal CN itself. The next production work
+   is molecule-level parity against binary WFN/charge fixtures for shell
+   populations, TB potentials, and SCF energy deltas before broad public
+   calculator wiring.
 6. **Add anisotropic electrostatics, spin, higher-order TB, and dense exchange.**
    The range-separated Mulliken Fock and onsite exchange terms require a dense
    density-matrix-dependent Fock hook, not only atom/shell scalar potentials.
