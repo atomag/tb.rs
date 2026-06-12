@@ -3067,6 +3067,20 @@ pub struct GxtbKfockOutlinedWorkerSourceTerms {
     pub secondary: Real,
 }
 
+/// Result from applying one same-index `fcn.08016cf2` source slice.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockOutlinedWorkerSameIndexSourceSliceResult {
+    pub tail_indices: GxtbKfockOutlinedWorkerTailIndices,
+    pub accumulators: GxtbKfockOutlinedWorkerAccumulatorResult,
+}
+
+/// Result from applying one off-diagonal `fcn.08016cf2` source slice.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockOutlinedWorkerOffdiagonalSourceSliceResult {
+    pub tail_indices: GxtbKfockOutlinedWorkerTailIndices,
+    pub main_accumulator: Real,
+}
+
 const GXTB_KFOCK_OUTLINED_WORKER_FLOW: GxtbKfockOutlinedWorkerFlow = GxtbKfockOutlinedWorkerFlow {
     line: 2541,
     inputs: &[
@@ -3986,6 +4000,158 @@ pub fn gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slot(
         main_term,
         main_weight,
     )
+}
+
+/// Accumulate the recovered same-index inner source loop for one tail slot.
+///
+/// The x64 `fcn.08016cf2` same-index path loops over source columns at
+/// `0x1bc55f0..0x1bc564d`, updating the secondary accumulator first and the
+/// negative main accumulator second, then performs a single diagonal tail
+/// writeback. The caller supplies already-expanded scalar source inputs so this
+/// helper stays below the unresolved descriptor-to-chemistry labeling layer.
+pub fn gxtb_get_kfock_outlined_worker_accumulate_same_index_source_slice(
+    source_inputs: &[GxtbKfockOutlinedWorkerSameIndexSourceInput],
+    main_accumulator: Real,
+    secondary_accumulator: Real,
+    main_weight: Real,
+    secondary_weight: Real,
+) -> Result<GxtbKfockOutlinedWorkerAccumulatorResult> {
+    validate_kfock_outlined_worker_scalar("main_accumulator", main_accumulator)?;
+    validate_kfock_outlined_worker_scalar("secondary_accumulator", secondary_accumulator)?;
+    validate_kfock_outlined_worker_scalar("main_weight", main_weight)?;
+    validate_kfock_outlined_worker_scalar("secondary_weight", secondary_weight)?;
+
+    let mut accumulators = GxtbKfockOutlinedWorkerAccumulatorResult {
+        main: main_accumulator,
+        secondary: secondary_accumulator,
+    };
+    for &source_input in source_inputs {
+        let source_terms = gxtb_get_kfock_outlined_worker_same_index_source_terms(source_input)?;
+        accumulators = gxtb_get_kfock_outlined_worker_accumulate_pair(
+            accumulators.main,
+            accumulators.secondary,
+            source_terms.main,
+            main_weight,
+            source_terms.secondary,
+            secondary_weight,
+        )?;
+    }
+
+    Ok(accumulators)
+}
+
+/// Accumulate the recovered off-diagonal inner source loop for one tail slot.
+///
+/// This ports the scalar loop at `0x1bc5a10..0x1bc5a54`: every source column
+/// contributes one off-diagonal main term, and the tail later writes both the
+/// primary and mirror outputs from the final main accumulator.
+pub fn gxtb_get_kfock_outlined_worker_accumulate_offdiagonal_source_slice(
+    source_inputs: &[GxtbKfockOutlinedWorkerOffdiagonalSourceInput],
+    main_accumulator: Real,
+    main_weight: Real,
+) -> Result<Real> {
+    validate_kfock_outlined_worker_scalar("main_accumulator", main_accumulator)?;
+    validate_kfock_outlined_worker_scalar("main_weight", main_weight)?;
+
+    let mut main = main_accumulator;
+    for &source_input in source_inputs {
+        let source_term = gxtb_get_kfock_outlined_worker_offdiagonal_source_term(source_input)?;
+        main = gxtb_get_kfock_outlined_worker_accumulate_main(main, source_term, main_weight)?;
+    }
+
+    Ok(main)
+}
+
+/// Apply one recovered same-index source slice and its translated tail store.
+pub fn gxtb_get_kfock_outlined_worker_store_same_index_source_slice_from_recovered_indices(
+    primary_output: ArrayViewMut1<'_, Real>,
+    indices: GxtbKfockOutlinedWorkerTailIndexInput,
+    primary_weight: Real,
+    diagonal_secondary_weight: Real,
+    main_accumulator: Real,
+    secondary_accumulator: Real,
+    source_inputs: &[GxtbKfockOutlinedWorkerSameIndexSourceInput],
+    main_weight: Real,
+    secondary_weight: Real,
+) -> Result<GxtbKfockOutlinedWorkerSameIndexSourceSliceResult> {
+    let tail_indices = gxtb_get_kfock_outlined_worker_tail_indices(indices)?;
+    if tail_indices.branch != GxtbKfockOutlinedWorkerTailBranch::SameIndex {
+        return Err(Error::InvalidInput(
+            "g-xTB fcn.08016cf2 same-index source slice requires a recovered same-index tail branch"
+                .into(),
+        ));
+    }
+
+    let accumulators = gxtb_get_kfock_outlined_worker_accumulate_same_index_source_slice(
+        source_inputs,
+        main_accumulator,
+        secondary_accumulator,
+        main_weight,
+        secondary_weight,
+    )?;
+    gxtb_get_kfock_outlined_worker_store_tail(
+        primary_output,
+        None,
+        tail_indices.primary_output_index,
+        0,
+        primary_weight,
+        diagonal_secondary_weight,
+        0.0,
+        accumulators.main,
+        accumulators.secondary,
+    )?;
+
+    Ok(GxtbKfockOutlinedWorkerSameIndexSourceSliceResult {
+        tail_indices,
+        accumulators,
+    })
+}
+
+/// Apply one recovered off-diagonal source slice and its translated tail store.
+pub fn gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slice_from_recovered_indices(
+    primary_output: ArrayViewMut1<'_, Real>,
+    mirror_output: ArrayViewMut1<'_, Real>,
+    indices: GxtbKfockOutlinedWorkerTailIndexInput,
+    primary_weight: Real,
+    mirror_weight: Real,
+    main_accumulator: Real,
+    source_inputs: &[GxtbKfockOutlinedWorkerOffdiagonalSourceInput],
+    main_weight: Real,
+) -> Result<GxtbKfockOutlinedWorkerOffdiagonalSourceSliceResult> {
+    let tail_indices = gxtb_get_kfock_outlined_worker_tail_indices(indices)?;
+    if tail_indices.branch != GxtbKfockOutlinedWorkerTailBranch::OffDiagonal {
+        return Err(Error::InvalidInput(
+            "g-xTB fcn.08016cf2 off-diagonal source slice requires a recovered off-diagonal tail branch"
+                .into(),
+        ));
+    }
+    let mirror_index = tail_indices.mirror_output_index.ok_or_else(|| {
+        Error::InvalidInput(
+            "g-xTB fcn.08016cf2 off-diagonal source slice lost mirror cursor".into(),
+        )
+    })?;
+
+    let main_accumulator = gxtb_get_kfock_outlined_worker_accumulate_offdiagonal_source_slice(
+        source_inputs,
+        main_accumulator,
+        main_weight,
+    )?;
+    gxtb_get_kfock_outlined_worker_store_tail(
+        primary_output,
+        Some(mirror_output),
+        tail_indices.primary_output_index,
+        mirror_index,
+        primary_weight,
+        0.0,
+        mirror_weight,
+        main_accumulator,
+        0.0,
+    )?;
+
+    Ok(GxtbKfockOutlinedWorkerOffdiagonalSourceSliceResult {
+        tail_indices,
+        main_accumulator,
+    })
 }
 
 fn validate_kfock_outlined_worker_scalar(label: &str, value: Real) -> Result<()> {
