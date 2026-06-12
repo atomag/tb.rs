@@ -413,7 +413,14 @@ Important differences from the current GFN2 path:
 - **DFT-revD4**: g-xTB uses a self-consistent revD4 variant with smoothed reference
   weights, a modified charge scaling function, two-body terms, and the ATM
   three-body term. The binary has g-xTB-specific D4S-rev reference charge and
-  polarizability tables.
+  polarizability tables. The SI Eq. 167 tanh scaling is now implemented as
+  `zeta_tanh(A,B,C,D,qref,q)`, and Eq. 175 is implemented as its charge
+  derivative. The x64 `dftd4_model_utils` body confirms the same argument order.
+  `set_refalpha_gxtb_num_` uses the secondary-system correction
+  `ascale * max(0, ALPHAIW - HCOUNT * SSCALE * SECAIW * zeta_tanh(...))`; its
+  decompiled `.a` body passes `qref = 0` and `qmod = GXTBH[ref]` for that
+  reference-alpha correction. Runtime D4S-rev reference weighting uses the
+  g-xTB `GXTBQ` row as the Eq. 167 denominator charge.
 
 - **Spin constants**: the binary wires g-xTB spin polarization through
   `get_spin_constant_wb97mv_number`, not the existing PBE-like spin constant path.
@@ -1193,6 +1200,13 @@ compatible.
    Add a D4S-rev model path with g-xTB reference charges/polarizabilities and
    the modified charge scaling. The binary symbols show g-xTB-specific reference
    tables, so the existing D4/D4S code must be extended rather than reused as-is.
+   Current Rust status: `dftd4::model::GxtbD4SRevModel` is table-backed for
+   `Z=1..103`, precomputes reference C6 values with the existing D4 quadrature,
+   and implements the pairwise D4S-rev reference weighting. `tblite` exposes
+   `D4Dispersion::new_d4srev_dispersion(structure, s6, s8, a1, s9)` with
+   `a2 = 0` per SI Eq. 170. The SI Eq. 161 ATM term remains represented by
+   `s9`; pass `s9 = 0` for the currently inactive binary-compatible path instead
+   of deleting the term from the implementation.
 
 11. **SCF integration**
 

@@ -1681,6 +1681,22 @@ population state it needs, not another isolated parameter table.
   The manifest covers 9 families at Z=1..103: closed/open EEQBC2025, D4S-rev,
   one-center exchange, spin-polarization, q-vSZP basis/effective-charge,
   repulsion, and the xTB-module tables.
+- [x] Materialized the D4S-rev tables into production Rust as
+  `crates/dftd4/src/model/d4srev_data.rs`, covering all `Z=1..103` elements
+  with `REFN`, 7-reference arrays, `GXTBQ/GXTBH`, reference polarizabilities,
+  secondary-system correction tables, tanh parameters, pair weights, covalent
+  radii, Pauling EN, and R4/R2 rows.
+- [x] Added `dftd4::model::GxtbD4SRevModel`, `zeta_tanh`, and `dzeta_tanh`.
+  The helpers implement SI Eq. 167 and Eq. 175 and match the decompiled
+  `dftd4_model_utils` argument order. `set_refalpha_gxtb` follows the x64
+  `set_refalpha_gxtb_num_.a` body: secondary-system correction with `qref = 0`
+  and `qmod = GXTBH`. Runtime reference weights use `GXTBQ` as the Eq. 167
+  reference charge.
+- [x] Added `D4Dispersion::new_d4srev_dispersion(structure, s6, s8, a1, s9)`.
+  It pins `a2 = 0` per SI Eq. 170 and keeps ATM as the explicit `s9` multiplier
+  from SI Eq. 161. Current g-xTB binary-compatible wiring should pass `s9 = 0`
+  until the binary-enforced ATM status is confirmed; the term is implemented and
+  zero-scaled, not removed.
 - [x] Added cached g-xTB stdout shell populations to the water reference
   fixture and a molecule-level parity gate:
   `gxtb_water_stdout_shell_populations_reconstruct_binary_shell_charges`
@@ -1853,7 +1869,10 @@ population state it needs, not another isolated parameter table.
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`
   cache fixture, and compare the full finite-branch dense exchange cache.
-- [ ] D4S-rev dispersion path.
+- [x] D4S-rev table-backed model path and tblite constructor.
+- [ ] Wire D4S-rev into the public g-xTB calculator with recovered damping
+  parameters and molecule-level parity fixtures against the binary/exported
+  charge state.
 - [x] SCF dense Fock contribution plumbing.
 - [ ] `CalculatorBuilder::gxtb` runnable integration.
 

@@ -6,7 +6,7 @@ use nalgebra::Point3;
 use ndarray::Array1;
 use tblite::container::ContainerCache;
 use tblite::context::Context;
-use tblite::disp::d4::D4Dispersion;
+use tblite::disp::d4::{D4Dispersion, D4DispersionModel};
 use tblite::disp::r#type::DispersionType;
 use tblite::wavefunction::Wavefunction;
 
@@ -85,6 +85,25 @@ fn get_structure(collection: &str, name: &str) -> Structure {
         "03" => mindless03(),
         "04" => mindless04(),
         _ => panic!("unknown MB16-43 structure {name}"),
+    }
+}
+
+#[test]
+fn test_d4srev_constructor_pins_a2_and_allows_zero_scaled_atm() {
+    let mol = new_structure(&["H", "O"], &[[0.0, 0.0, 0.0], [1.8, 0.0, 0.0]]);
+    let d4srev = D4Dispersion::new_d4srev_dispersion(&mol, 1.0, 2.0, 0.4, 0.0);
+
+    assert_eq!(d4srev.param.a2, 0.0);
+    assert_eq!(d4srev.param.s9, 0.0);
+    assert_eq!(d4srev.cutoff.cn, 30.0);
+
+    match &d4srev.model {
+        D4DispersionModel::D4SRev(model) => {
+            assert_eq!(model.ncoup, mol.natoms);
+            assert_eq!(model.unique_vec, vec![1, 8]);
+            assert_eq!(model.ref_count, vec![2, 4]);
+        }
+        other => panic!("expected D4S-rev model, got {other:?}"),
     }
 }
 
