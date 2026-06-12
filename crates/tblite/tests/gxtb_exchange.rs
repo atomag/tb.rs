@@ -18,7 +18,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
     gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
-    gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_ri_hadamard_add,
+    gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, mfx_average,
     mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
     ofx_fock_from_dual_density, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
@@ -1425,6 +1425,36 @@ fn onsite_fx_tensor_hadamard_add_applies_decompiled_slot_0x178_layout() {
         1.0e-12,
         "onsite-FX tensor slot 0x178 O(p row), H1(s col)",
     );
+}
+
+#[test]
+fn onsite_fx_tensor_symv_matches_decompiled_worker_shell_sums() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let source = [0.25, 0.4, -0.1, 0.7, -0.3, 0.9];
+    let mut target = vec![1.0, 2.0, 3.0, 4.0, -1.0, 0.5];
+    let mut expected = target.clone();
+
+    let o_s_sum = source[0];
+    let o_p_sum = source[1] + source[2] + source[3];
+    expected[0] += tensor[[0, 0, 0, 0]] * o_s_sum + tensor[[0, 1, 0, 0]] * o_p_sum;
+    for value in expected.iter_mut().take(4).skip(1) {
+        *value += tensor[[1, 0, 0, 0]] * o_s_sum + tensor[[1, 1, 0, 0]] * o_p_sum;
+    }
+    expected[4] += tensor[[0, 0, 1, 1]] * source[4];
+    expected[5] += tensor[[0, 0, 2, 2]] * source[5];
+
+    gxtb_onsite_fx_tensor_symv(&mut target, &source, &basis, tensor.view()).unwrap();
+
+    for (ao, (&actual, &expected)) in target.iter().zip(&expected).enumerate() {
+        assert_close(
+            actual,
+            expected,
+            1.0e-15,
+            &format!("onsite-FX symv AO {ao} shell-sum update"),
+        );
+    }
 }
 
 #[test]

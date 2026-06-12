@@ -1549,6 +1549,13 @@ population state it needs, not another isolated parameter table.
   same directed rank-4 atom-shell layout and recovered `epsilon(1.0)` skip
   threshold while keeping the chemistry-specific `get_kfock` source field
   explicit.
+- [x] Extracted the x64 `onsite_fx_symv` worker body (`fcn.08026608`) with
+  rizin and ported its shell-sum vector primitive as
+  `gxtb_onsite_fx_tensor_symv`: for each same-atom source shell it sums the
+  source AO vector, skips below `epsilon(1.0)`, then adds
+  `slot_0x178[local_target, local_source, atom, atom] * shell_sum` to every AO
+  in the target shell. This is the first source-field worker needed before full
+  `get_kfock` parity wiring.
 - [x] Ported the next `get_kfock` Hadamard AO primitives from the x64 helper
   workers: `gxtb_shell_hadamard_add` applies directed shell-pair scalars as
   `target[B_shell, A_shell] += scale[B_shell,A_shell] * source[...]`, and
