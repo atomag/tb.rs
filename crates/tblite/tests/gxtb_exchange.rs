@@ -27,8 +27,9 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
-    gxtb_get_kfock_hadamard_source_aliases, gxtb_get_kfock_istack920_row_sum_source,
-    gxtb_get_kfock_line_3297_scatter_indices, gxtb_get_kfock_onsite_fx_source_fields,
+    gxtb_get_kfock_hadamard_source_aliases, gxtb_get_kfock_istack920_product_source,
+    gxtb_get_kfock_istack920_row_sum_source, gxtb_get_kfock_line_3297_scatter_indices,
+    gxtb_get_kfock_onsite_fx_source_fields,
     gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers,
     gxtb_get_kfock_outlined_worker_accumulate_main, gxtb_get_kfock_outlined_worker_accumulate_pair,
     gxtb_get_kfock_outlined_worker_flow, gxtb_get_kfock_outlined_worker_semantic_operations,
@@ -1793,6 +1794,30 @@ fn source_field_elementwise_product_matches_decompiled_var760_to_istack920_store
             &format!("x64 get_kfock var_760h -> iStack_920 product ({row},{col})"),
         );
     }
+}
+
+#[test]
+fn get_kfock_istack920_product_source_names_recovered_elementwise_stores() {
+    let var_760 = array![[0.25, -1.5, 2.0], [3.0, -4.0, 0.125]];
+    let source_factor = array![[4.0, -2.0, 0.5], [-0.25, 1.25, 8.0]];
+
+    let i_stack_920 =
+        gxtb_get_kfock_istack920_product_source(var_760.view(), source_factor.view()).unwrap();
+
+    for ((row, col), &actual) in i_stack_920.indexed_iter() {
+        assert_close(
+            actual,
+            var_760[[row, col]] * source_factor[[row, col]],
+            1.0e-15,
+            &format!("x64 get_kfock iStack_920 product-source ({row},{col})"),
+        );
+    }
+
+    let wrong_shape = array![[1.0, 2.0, 3.0]];
+    assert!(gxtb_get_kfock_istack920_product_source(var_760.view(), wrong_shape.view()).is_err());
+
+    let nonfinite = array![[1.0, Real::NAN, 3.0], [4.0, 5.0, 6.0]];
+    assert!(gxtb_get_kfock_istack920_product_source(var_760.view(), nonfinite.view()).is_err());
 }
 
 #[test]
