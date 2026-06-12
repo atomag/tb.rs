@@ -1735,6 +1735,13 @@ pub struct GxtbKfockOutlinedWorkerStoreResult {
     pub mirror: Option<Real>,
 }
 
+/// Scalar accumulator state from the recovered `fcn.08016cf2` inner loops.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockOutlinedWorkerAccumulatorResult {
+    pub main: Real,
+    pub secondary: Real,
+}
+
 const GXTB_KFOCK_OUTLINED_WORKER_FLOW: GxtbKfockOutlinedWorkerFlow = GxtbKfockOutlinedWorkerFlow {
     line: 2541,
     inputs: &[
@@ -1753,8 +1760,18 @@ const GXTB_KFOCK_OUTLINED_WORKER_FLOW: GxtbKfockOutlinedWorkerFlow = GxtbKfockOu
 };
 
 const GXTB_KFOCK_OUTLINED_WORKER_SEMANTIC_OPERATIONS:
-    [GxtbKfockOutlinedWorkerSemanticOperation; 2] =
+    [GxtbKfockOutlinedWorkerSemanticOperation; 4] =
     [
+        GxtbKfockOutlinedWorkerSemanticOperation {
+            name: "outlined_worker_same_index_accumulators",
+            rust_expression: "secondary_accumulator = secondary_term.mul_add(secondary_weight, secondary_accumulator); main_accumulator = (-main_term).mul_add(main_weight, main_accumulator);",
+            evidence_addresses: &["0x1bc5638", "0x1bc563e"],
+        },
+        GxtbKfockOutlinedWorkerSemanticOperation {
+            name: "outlined_worker_offdiagonal_main_accumulator",
+            rust_expression: "main_accumulator = (-main_term).mul_add(main_weight, main_accumulator);",
+            evidence_addresses: &["0x1bc5a10", "0x1bc5a17", "0x1bc5a3f", "0x1bc5a4b"],
+        },
         GxtbKfockOutlinedWorkerSemanticOperation {
             name: "outlined_worker_diagonal_store",
             rust_expression: "primary = secondary_accumulator.mul_add(diagonal_secondary_weight, primary + primary_weight * main_accumulator);",
@@ -2046,11 +2063,75 @@ pub fn gxtb_get_kfock_outlined_worker_flow() -> &'static GxtbKfockOutlinedWorker
 ///
 /// These operations come from the bounded worker body inside
 /// `tblite_exchange_fock_mp_get_kfock_.a` at actual x64 addresses
-/// `0x1bc4bf2..0x1bc65c3`. They are output-store assembly for the dense
-/// MFX/OFX boundary in SI Eqs. 150-156, not a standalone paper term.
+/// `0x1bc4bf2..0x1bc65c3`. They are source-accumulator and output-store
+/// assembly for the dense MFX/OFX boundary in SI Eqs. 150-156, not standalone
+/// paper terms. If a paper-only exchange equation is added before the released
+/// binary proves it is wired, the runtime contribution must be multiplied by a
+/// named `0.0` prefactor at that equation boundary.
 pub fn gxtb_get_kfock_outlined_worker_semantic_operations(
 ) -> &'static [GxtbKfockOutlinedWorkerSemanticOperation] {
     &GXTB_KFOCK_OUTLINED_WORKER_SEMANTIC_OPERATIONS
+}
+
+/// Apply the recovered negative fused main-accumulator update.
+///
+/// The off-diagonal scalar branch at `0x1bc5a4b` uses
+/// `vfnmadd231sd %xmm12, %xmm17, %xmm5`, i.e.
+/// `main_accumulator = -(main_term * main_weight) + main_accumulator`.
+pub fn gxtb_get_kfock_outlined_worker_accumulate_main(
+    main_accumulator: Real,
+    main_term: Real,
+    main_weight: Real,
+) -> Result<Real> {
+    validate_kfock_outlined_worker_scalar("main_accumulator", main_accumulator)?;
+    validate_kfock_outlined_worker_scalar("main_term", main_term)?;
+    validate_kfock_outlined_worker_scalar("main_weight", main_weight)?;
+
+    let main_out = (-main_term).mul_add(main_weight, main_accumulator);
+    if !main_out.is_finite() {
+        return Err(Error::Numerical(format!(
+            "g-xTB fcn.08016cf2 main accumulator is invalid: {main_out}"
+        )));
+    }
+    Ok(main_out)
+}
+
+/// Apply the recovered same-index paired accumulator update.
+///
+/// The same-index scalar branch at `0x1bc5638..0x1bc563e` updates the secondary
+/// accumulator with a positive fused multiply-add, then updates the main
+/// accumulator with the same negative fused order used by the off-diagonal
+/// branch. This is still a decompile-level source primitive for SI
+/// Eqs. 150-156; final chemistry labels are assigned only after the surrounding
+/// `get_kfock` descriptor indices are fully mapped.
+pub fn gxtb_get_kfock_outlined_worker_accumulate_pair(
+    main_accumulator: Real,
+    secondary_accumulator: Real,
+    main_term: Real,
+    main_weight: Real,
+    secondary_term: Real,
+    secondary_weight: Real,
+) -> Result<GxtbKfockOutlinedWorkerAccumulatorResult> {
+    validate_kfock_outlined_worker_scalar("main_accumulator", main_accumulator)?;
+    validate_kfock_outlined_worker_scalar("secondary_accumulator", secondary_accumulator)?;
+    validate_kfock_outlined_worker_scalar("main_term", main_term)?;
+    validate_kfock_outlined_worker_scalar("main_weight", main_weight)?;
+    validate_kfock_outlined_worker_scalar("secondary_term", secondary_term)?;
+    validate_kfock_outlined_worker_scalar("secondary_weight", secondary_weight)?;
+
+    let secondary_out = secondary_term.mul_add(secondary_weight, secondary_accumulator);
+    let main_out =
+        gxtb_get_kfock_outlined_worker_accumulate_main(main_accumulator, main_term, main_weight)?;
+    if !secondary_out.is_finite() {
+        return Err(Error::Numerical(format!(
+            "g-xTB fcn.08016cf2 secondary accumulator is invalid: {secondary_out}"
+        )));
+    }
+
+    Ok(GxtbKfockOutlinedWorkerAccumulatorResult {
+        main: main_out,
+        secondary: secondary_out,
+    })
 }
 
 /// Apply the recovered scalar store at the tail of `fcn.08016cf2`.
@@ -2079,18 +2160,10 @@ pub fn gxtb_get_kfock_outlined_worker_store_pair(
         ("main_accumulator", main_accumulator),
         ("secondary_accumulator", secondary_accumulator),
     ] {
-        if !value.is_finite() {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB fcn.08016cf2 store {label} must be finite, got {value}"
-            )));
-        }
+        validate_kfock_outlined_worker_scalar(label, value)?;
     }
     if let Some(mirror_value) = mirror {
-        if !mirror_value.is_finite() {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB fcn.08016cf2 store mirror must be finite, got {mirror_value}"
-            )));
-        }
+        validate_kfock_outlined_worker_scalar("mirror", mirror_value)?;
     }
 
     let primary_update = primary_weight * main_accumulator;
@@ -2128,6 +2201,15 @@ pub fn gxtb_get_kfock_outlined_worker_store_pair(
             })
         }
     }
+}
+
+fn validate_kfock_outlined_worker_scalar(label: &str, value: Real) -> Result<()> {
+    if !value.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 scalar {label} must be finite, got {value}"
+        )));
+    }
+    Ok(())
 }
 
 /// Reviewed decompiled call contract for one Hadamard helper invocation.
