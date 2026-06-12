@@ -1,8 +1,11 @@
 use crate::basis::BasisSet;
+use crate::container::ContainerCache;
 use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::coulomb::{
     shell_coulomb_cache, EffectiveCoulomb, Multipole, ShellCoulombCache, ThirdOrderInteraction,
 };
+use crate::disp::d4::D4Dispersion;
+use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
 use crate::scf::dense_fock::DenseFockContribution;
 use crate::scf::geometry::{build_gfn2_third_order_interaction, build_scf_geometry_cache};
@@ -51,6 +54,8 @@ pub(crate) struct PreparedSinglepointScfState {
     gxtb_aes: Option<GxtbAnisotropicElectrostatics>,
     gxtb_shell_tb_runtime: Option<GxtbShellTbRuntime>,
     gxtb_spin_polarization: Option<GxtbSpinPolarization>,
+    gxtb_dispersion: Option<D4Dispersion>,
+    gxtb_dispersion_cache: Option<ContainerCache>,
     dense_fock: Option<Box<dyn DenseFockContribution>>,
     dense_fock_auto_gxtb: bool,
     h0_metadata: H0PreparedMetadata,
@@ -134,6 +139,8 @@ impl PreparedSinglepointScfState {
         Option<&'a mut GxtbShellTbRuntime>,
         Option<&'a GxtbSpinPolarization>,
         Option<&'a mut dyn DenseFockContribution>,
+        Option<&'a dyn DispersionType>,
+        Option<&'a mut ContainerCache>,
     ) {
         let Self {
             cn,
@@ -144,6 +151,8 @@ impl PreparedSinglepointScfState {
             gxtb_aes,
             gxtb_shell_tb_runtime,
             gxtb_spin_polarization,
+            gxtb_dispersion,
+            gxtb_dispersion_cache,
             dense_fock,
             dense_fock_auto_gxtb: _,
             geometry,
@@ -162,6 +171,10 @@ impl PreparedSinglepointScfState {
             dense_fock
                 .as_deref_mut()
                 .map(|contribution| contribution as &mut dyn DenseFockContribution),
+            gxtb_dispersion
+                .as_ref()
+                .map(|dispersion| dispersion as &dyn DispersionType),
+            gxtb_dispersion_cache.as_mut(),
         )
     }
 
@@ -209,6 +222,15 @@ impl PreparedSinglepointScfState {
                 self.gxtb_aes = Some(GxtbAnisotropicElectrostatics::from_gxtb_tables(structure)?);
                 self.gxtb_spin_polarization =
                     Some(GxtbSpinPolarization::from_gxtb_tables(structure, basis)?);
+                self.gxtb_dispersion = Some(D4Dispersion::from_gxtb_binary_wired(structure));
+                let dispersion = self
+                    .gxtb_dispersion
+                    .as_ref()
+                    .expect("g-xTB D4S-rev dispersion must be installed");
+                let cache = self
+                    .gxtb_dispersion_cache
+                    .get_or_insert_with(ContainerCache::new);
+                dispersion.update(structure, cache)?;
                 if self.dense_fock_auto_gxtb || self.dense_fock.is_none() {
                     self.dense_fock = Some(Box::new(
                         GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
@@ -219,6 +241,8 @@ impl PreparedSinglepointScfState {
                 self.gxtb_aes = None;
                 self.gxtb_shell_tb_runtime = None;
                 self.gxtb_spin_polarization = None;
+                self.gxtb_dispersion = None;
+                self.gxtb_dispersion_cache = None;
                 if self.dense_fock_auto_gxtb {
                     self.dense_fock = None;
                     self.dense_fock_auto_gxtb = false;
@@ -310,6 +334,38 @@ impl PreparedSinglepointScfState {
             None,
         )?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn gxtb_dispersion_for_tests(&mut self) -> Option<(&D4Dispersion, &mut ContainerCache)> {
+        match (
+            self.gxtb_dispersion.as_ref(),
+            self.gxtb_dispersion_cache.as_mut(),
+        ) {
+            (Some(dispersion), Some(cache)) => Some((dispersion, cache)),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_gxtb_dispersion_for_tests(
+        &mut self,
+        dispersion: Option<D4Dispersion>,
+        structure: &Structure,
+    ) -> Result<()> {
+        self.gxtb_dispersion = dispersion;
+        match self.gxtb_dispersion.as_ref() {
+            Some(dispersion) => {
+                let cache = self
+                    .gxtb_dispersion_cache
+                    .get_or_insert_with(ContainerCache::new);
+                dispersion.update(structure, cache)
+            }
+            None => {
+                self.gxtb_dispersion_cache = None;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -584,9 +640,16 @@ impl Drop for RestartWavefunctionGuard<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::basis::r#type::Cgto;
     use crate::basis::BasisSet;
+    use crate::disp::d4::{
+        GXTB_D4SREV_A1, GXTB_D4SREV_A2, GXTB_D4SREV_BINARY_PAIR_SCALE,
+        GXTB_D4SREV_BINARY_THREE_BODY_SCALE, GXTB_D4SREV_S6, GXTB_D4SREV_S8, GXTB_D4SREV_S9,
+    };
+    use crate::disp::r#type::DispersionType;
     use mctc::io::Element;
     use nalgebra::Point3;
+    use ndarray::array;
 
     #[test]
     fn test_ensure_scc_potential_reuses_matching_buffer_without_reset() {
@@ -627,5 +690,71 @@ mod tests {
         prepare_disp_vat_buffer(disp_vat, structure.natoms + 1);
         assert_eq!(disp_vat.len(), structure.natoms + 1);
         assert!(disp_vat.iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn prepared_gxtb_state_installs_binary_wired_d4srev_dispersion_and_cache() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::from_atom_cgtos(
+            &structure,
+            vec![
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.1],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![0.9],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+            ],
+        )
+        .unwrap();
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
+        let coulomb = EffectiveCoulomb::from_gfn1();
+        let mut prepared = PreparedSinglepointScfState::default();
+        prepared.set_cn(Some(vec![0.4, 0.7]));
+
+        prepared
+            .prepare(&structure, &basis, &h0, &coulomb)
+            .expect("prepare g-xTB state with binary-wired D4S-rev");
+
+        let (dispersion, mut cache) = prepared
+            .gxtb_dispersion_for_tests()
+            .expect("prepared g-xTB state should own D4S-rev dispersion");
+        assert_eq!(
+            dispersion.params().s6,
+            GXTB_D4SREV_BINARY_PAIR_SCALE * GXTB_D4SREV_S6
+        );
+        assert_eq!(
+            dispersion.params().s8,
+            GXTB_D4SREV_BINARY_PAIR_SCALE * GXTB_D4SREV_S8
+        );
+        assert_eq!(
+            dispersion.param.s9,
+            GXTB_D4SREV_BINARY_THREE_BODY_SCALE * GXTB_D4SREV_S9
+        );
+        assert_eq!(dispersion.param.a1, GXTB_D4SREV_A1);
+        assert_eq!(dispersion.param.a2, GXTB_D4SREV_A2);
+        assert!(cache.raw.is_some(), "D4S-rev cache should be initialized");
+
+        let ctx = crate::context::Context::default();
+        let mut wfn = Wavefunction::default();
+        wfn.qat = vec![array![0.05, -0.05]];
+        assert_eq!(
+            dispersion
+                .get_energy(&ctx, &structure, &mut cache, &wfn)
+                .expect("binary-wired D4S-rev energy should evaluate"),
+            0.0
+        );
     }
 }

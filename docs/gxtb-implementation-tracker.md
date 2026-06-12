@@ -1711,6 +1711,14 @@ population state it needs, not another isolated parameter table.
   requires the binary-wired D4S-rev constructor to evaluate to zero and asserts
   that the paper-full term remains separate from the currently printed binary
   component until decompile recovers the missing runtime wiring.
+- [x] Wired the current binary-compatible D4S-rev object into the prepared
+  internal g-xTB SCF state. `PreparedSinglepointScfState::prepare` now installs
+  `D4Dispersion::from_gxtb_binary_wired(structure)`, initializes its
+  `ContainerCache`, and `run_prepared_coulomb_scf` consumes the prepared
+  dispersion/cache through the existing potential and energy hooks when the
+  caller has not supplied an explicit dispersion component. Tests cover both
+  the zero-scaled binary-wired constructor/cache and a nonzero full-D4S-rev
+  probe proving the prepared slot participates in driver energy assembly.
 - [x] Added cached g-xTB stdout shell populations to the water reference
   fixture and a molecule-level parity gate:
   `gxtb_water_stdout_shell_populations_reconstruct_binary_shell_charges`
@@ -1886,7 +1894,9 @@ population state it needs, not another isolated parameter table.
 - [x] D4S-rev table-backed model path and tblite constructor.
 - [ ] Wire D4S-rev into the public g-xTB calculator with recovered damping
   parameters and molecule-level parity fixtures against the binary/exported
-  charge state.
+  charge state. The internal prepared SCF runtime now owns the binary-wired
+  D4S-rev object; this remaining item is specifically the public
+  `CalculatorBuilder::gxtb` orchestration and end-to-end molecule parity layer.
 - [x] SCF dense Fock contribution plumbing.
 - [ ] `CalculatorBuilder::gxtb` runnable integration.
 

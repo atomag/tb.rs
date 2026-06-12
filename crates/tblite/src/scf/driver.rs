@@ -1442,7 +1442,14 @@ pub(crate) fn run_prepared_coulomb_scf(
         shell_tb_runtime,
         gxtb_spin_polarization,
         dense_fock,
+        prepared_dispersion,
+        prepared_dcache,
     ) = prepared.borrow_parts();
+    let (dispersion, dcache) = if dispersion.is_some() {
+        (dispersion, dcache)
+    } else {
+        (prepared_dispersion, prepared_dcache)
+    };
     scf_iterate_with_coulomb_model(
         structure,
         basis,
@@ -1472,8 +1479,12 @@ mod tests {
     use super::*;
     use crate::basis::r#type::Cgto;
     use crate::basis::BasisSet;
+    use crate::container::ContainerCache;
+    use crate::context::Context;
     use crate::coulomb::effective::EffectiveCoulomb;
     use crate::coulomb::multipole::MultipoleInputScratch;
+    use crate::disp::d4::D4Dispersion;
+    use crate::disp::r#type::DispersionType;
     use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
     use crate::scf::energy::compute_scf_energy_fortran;
     use crate::scf::fock::prepare_shell_potential_for_fock;
@@ -1630,7 +1641,7 @@ mod tests {
             .prepare(&structure, &basis, &h0, &coulomb_model)
             .expect("prepare g-xTB SCF geometry");
         {
-            let (_, _, _, _, _, _, gxtb_aes, _, gxtb_spin, dense_exchange) =
+            let (_, _, _, _, _, _, gxtb_aes, _, gxtb_spin, dense_exchange, gxtb_dispersion, _) =
                 prepared.borrow_parts();
             assert!(
                 gxtb_aes.is_some(),
@@ -1643,6 +1654,10 @@ mod tests {
             assert!(
                 dense_exchange.is_some(),
                 "prepared g-xTB SCF state should install default MFX/OFX dense exchange"
+            );
+            assert!(
+                gxtb_dispersion.is_some(),
+                "prepared g-xTB SCF state should install binary-wired D4S-rev dispersion"
             );
         }
 
@@ -1920,6 +1935,150 @@ mod tests {
             "driver g-xTB shell-TB + dense exchange + spin SCF energy",
             result.energy,
             base_energy + shell_tb_energy.total + dense_exchange_energy + spin_energy,
+            1.0e-12,
+        );
+    }
+
+    #[test]
+    fn prepared_gxtb_d4srev_dispersion_participates_in_driver_energy_when_nonzero() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::from_atom_cgtos(
+            &structure,
+            vec![
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.1],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![0.9],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+            ],
+        )
+        .unwrap();
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
+        let coordination_numbers = [0.4, 0.7];
+        let mut restart = Wavefunction::new(&basis, &structure).unwrap();
+        restart.qat[0] = array![0.15, -0.15];
+        restart.qsh[0] = array![0.15, -0.15];
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 1;
+        settings.mixer = MixerSettings::None;
+        settings.initial_guess = InitialGuess::Restart {
+            path: "in-memory".to_string(),
+        };
+        settings.restart_wfn = Some(restart);
+
+        let coulomb_model = EffectiveCoulomb::from_gfn1();
+        let mut prepared = PreparedSinglepointScfState::default();
+        prepared.set_cn(Some(coordination_numbers.to_vec()));
+        prepared
+            .prepare(&structure, &basis, &h0, &coulomb_model)
+            .expect("prepare g-xTB SCF geometry");
+        prepared
+            .set_gxtb_dispersion_for_tests(Some(D4Dispersion::from_gxtb(&structure)), &structure)
+            .expect("install nonzero D4S-rev probe");
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            None,
+            None,
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run one g-xTB D4S-rev SCF iteration");
+
+        let geometry = build_scf_geometry_cache(
+            &h0,
+            &basis,
+            &structure,
+            Some(&coordination_numbers),
+            None,
+            None,
+        )
+        .unwrap();
+        let gxtb_aes = GxtbAnisotropicElectrostatics::from_gxtb_tables(&structure).unwrap();
+        let mut base_multipole_input = MultipoleInputScratch::default();
+        let base_energy = compute_scf_energy_fortran(
+            1,
+            &geometry.h0_matrix,
+            &result.wavefunction,
+            &h0,
+            &structure,
+            &basis,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&gxtb_aes),
+            Some(&coordination_numbers),
+            None,
+            None,
+            result.wavefunction.kt,
+            None,
+            None,
+            None,
+            &mut base_multipole_input,
+            None,
+            None,
+            0.0,
+        )
+        .unwrap();
+        let mut shell_tb_runtime =
+            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+                .unwrap();
+        let shell_tb_energy = shell_tb_runtime
+            .energy(&basis, &result.wavefunction)
+            .unwrap();
+        let mut dense_exchange =
+            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+        let dense_exchange_energy = dense_exchange
+            .energy(DenseFockInput {
+                structure: &structure,
+                basis: &basis,
+                overlap: &geometry.integrals.overlap,
+                density: &result.wavefunction.density,
+                nspin: result.wavefunction.nspin,
+            })
+            .unwrap();
+        let d4 = D4Dispersion::from_gxtb(&structure);
+        let mut d4_cache = ContainerCache::new();
+        d4.update(&structure, &mut d4_cache)
+            .expect("update expected full D4S-rev cache");
+        let dispersion_energy = d4
+            .get_energy(
+                &Context::default(),
+                &structure,
+                &mut d4_cache,
+                &result.wavefunction,
+            )
+            .expect("evaluate expected full D4S-rev energy");
+        assert!(
+            dispersion_energy.abs() > 1.0e-12,
+            "full D4S-rev probe should be observable in the driver energy"
+        );
+        assert_close(
+            "prepared g-xTB D4S-rev SCF energy",
+            result.energy,
+            base_energy + shell_tb_energy.total + dense_exchange_energy + dispersion_energy,
             1.0e-12,
         );
     }

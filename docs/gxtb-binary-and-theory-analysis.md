@@ -1213,6 +1213,12 @@ compatible.
    SI statement that the DFT-revD4 charge dependency and ATM term were still
    subject to future changes and avoids deleting implemented equations merely
    because the executable has not exposed their SCF/printed-energy wiring.
+   The prepared internal g-xTB SCF runtime now owns this binary-wired D4S-rev
+   object and cache, and routes it through the existing dispersion potential and
+   energy hooks when no explicit dispersion object is supplied. A nonzero
+   full-D4S-rev test probe verifies the prepared slot is actually consumed by
+   the driver; the public `CalculatorBuilder::gxtb` path is still intentionally
+   deferred.
 
 11. **SCF integration**
 
