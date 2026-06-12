@@ -2098,6 +2098,14 @@ population state it needs, not another isolated parameter table.
   `gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases` turns
   those alias groups into `GxtbKfockHadamardDescriptorSources` without assigning
   final onsite-RI/BO chemistry labels.
+- [x] Ported the x64 line-3297 scalar scatter descriptor-index formula.
+  `gxtb_get_kfock_line_3297_scatter_indices` now evaluates the checked element
+  index from lines 3286-3297: outer descriptor stride from the current
+  `var_798h` index, incremented loop slot for the column descriptor, old loop
+  slot for the diagonal descriptor, and the explicit `+8` byte offset as a
+  `+1` element offset. The existing quarter-scatter add consumes those indices,
+  so the numerical FMA path is wired without assigning a premature chemistry
+  label to the recovered target slice.
 - [x] Promoted the `fcn.08016cf2` source-worker hidden stack descriptors into
   typed metadata. The generated `get_kfock` report now records the full line
   2541 descriptor set (`var_760h`, `iStack_800`, `iStack_860`, `iStack_8c0`,

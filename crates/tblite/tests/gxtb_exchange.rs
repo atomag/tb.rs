@@ -27,9 +27,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
-    gxtb_get_kfock_hadamard_source_aliases, gxtb_get_kfock_onsite_fx_source_fields,
-    gxtb_get_kfock_outlined_worker_accumulate_main, gxtb_get_kfock_outlined_worker_accumulate_pair,
-    gxtb_get_kfock_outlined_worker_flow, gxtb_get_kfock_outlined_worker_semantic_operations,
+    gxtb_get_kfock_hadamard_source_aliases, gxtb_get_kfock_line_3297_scatter_indices,
+    gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_accumulate_main,
+    gxtb_get_kfock_outlined_worker_accumulate_pair, gxtb_get_kfock_outlined_worker_flow,
+    gxtb_get_kfock_outlined_worker_semantic_operations,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_slot,
     gxtb_get_kfock_outlined_worker_store_pair,
     gxtb_get_kfock_outlined_worker_store_same_index_slot,
@@ -46,10 +47,10 @@ use tblite::xtb::gxtb_exchange::{
     ofx_fock_from_dual_density, GxtbGetGonsOutputViewsMut, GxtbKfockAtomHadamardTerm,
     GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind,
     GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs,
-    GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm,
-    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
-    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
-    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GxtbKfockLine3297ScatterIndexInput, GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot,
+    GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm,
+    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
+    GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
     GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -2372,6 +2373,55 @@ fn onsite_ri_tensor_hadamard_add_applies_decompiled_rank4_layout() {
         scale(2, 0, 1, 0) * source[[5, 4]],
         1.0e-12,
         "onsite-RI tensor H2(s row), H1(s col)",
+    );
+}
+
+#[test]
+fn get_kfock_line_3297_scatter_indices_follow_recovered_descriptor_formula() {
+    let input = GxtbKfockLine3297ScatterIndexInput {
+        target_len: 48,
+        slot_count: 3,
+        outer_index: 5,
+        outer_lower_bound: 2,
+        outer_stride: 10,
+        column_lower_bound: 1,
+        column_stride: 4,
+        diagonal_lower_bound: 0,
+    };
+
+    let indices = gxtb_get_kfock_line_3297_scatter_indices(input).unwrap();
+    assert_eq!(
+        indices,
+        vec![31, 36, 41],
+        "x64 lines 3286-3297 use outer_stride*(outer-lower) + column_stride*((slot+1)-lower) + 1 + (slot-diagonal_lower)"
+    );
+
+    let mut target = Array2::from_shape_fn((6, 8), |(row, col)| (row * 8 + col) as Real);
+    let i_stack_5e0 = array![8.0, -4.0, 0.25];
+    gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+        target.as_slice_mut().expect("contiguous fixture").into(),
+        i_stack_5e0.view(),
+        &indices,
+    )
+    .unwrap();
+
+    assert_close(
+        target[[3, 7]],
+        31.0 + 0.25 * 8.0,
+        0.0,
+        "line 3297 descriptor scatter slot 0",
+    );
+    assert_close(
+        target[[4, 4]],
+        36.0 + 0.25 * -4.0,
+        0.0,
+        "line 3297 descriptor scatter slot 1",
+    );
+    assert_close(
+        target[[5, 1]],
+        41.0 + 0.25 * 0.25,
+        0.0,
+        "line 3297 descriptor scatter slot 2",
     );
 }
 
