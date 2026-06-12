@@ -549,7 +549,7 @@ def extract_source_setup_events(source: str, context_before: int = 16) -> tuple[
                     line=index + 1,
                     kind="outlined_worker",
                     text=call_text,
-                    descriptors=unique_sorted(STACK_DESCRIPTOR_RE.findall(call_text)),
+                    descriptors=unique_sorted(STACK_DESCRIPTOR_RE.findall(setup_context)),
                     hidden_stack_args=extract_hidden_stack_args(setup_context),
                     literal_selectors=unique_sorted(NLITPACK_RE.findall(setup_context)),
                 )

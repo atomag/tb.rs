@@ -19,10 +19,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_gons_angular_normalization, gxtb_get_gons_completed_source_fields,
     gxtb_get_gons_semantic_operations, gxtb_get_gons_source_products,
     gxtb_get_kfock_apply_recovered_daxpy_updates, gxtb_get_kfock_hadamard_cluster_add,
-    gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_source_setup_events,
-    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
-    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
-    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_flow,
+    gxtb_get_kfock_source_setup_events, gxtb_mfx_ao_gamma_from_tables,
+    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
+    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
@@ -2328,11 +2328,18 @@ fn get_kfock_source_setup_contract_records_decompiled_event_sequence() {
     assert_eq!(
         events[7].descriptors,
         &[
+            GxtbKfockRecoveredDescriptor::IStack800,
+            GxtbKfockRecoveredDescriptor::IStack860,
+            GxtbKfockRecoveredDescriptor::IStack8c0,
             GxtbKfockRecoveredDescriptor::IStackD0,
             GxtbKfockRecoveredDescriptor::Var4A8,
             GxtbKfockRecoveredDescriptor::Var4B0,
             GxtbKfockRecoveredDescriptor::Var4B8,
+            GxtbKfockRecoveredDescriptor::Var720,
+            GxtbKfockRecoveredDescriptor::Var728,
+            GxtbKfockRecoveredDescriptor::Var760,
             GxtbKfockRecoveredDescriptor::Var798,
+            GxtbKfockRecoveredDescriptor::Var878,
         ],
         "line 2541 outlined worker descriptors"
     );
@@ -2416,6 +2423,42 @@ fn get_kfock_source_setup_contract_keeps_hidden_stack_evidence() {
     assert_eq!(
         events[9].hidden_stack_args[0].value, "obj.__NLITPACK_1.0.3.a",
         "line 3220 dsymm keeps the non-default literal stack value"
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_flow_maps_hidden_descriptor_fan_in_and_outputs() {
+    let flow = gxtb_get_kfock_outlined_worker_flow();
+
+    assert_eq!(flow.line, 2541);
+    assert_eq!(
+        flow.inputs,
+        &[
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::IStack800,
+            GxtbKfockRecoveredDescriptor::IStack860,
+            GxtbKfockRecoveredDescriptor::IStack8c0,
+        ],
+        "x64 hidden stack offsets -0x50..-0x38"
+    );
+    assert_eq!(
+        flow.loop_index,
+        GxtbKfockRecoveredDescriptor::Var798,
+        "x64 hidden stack offset -0x30 points at var_798h+4"
+    );
+    assert_eq!(
+        flow.scale,
+        GxtbKfockRecoveredDescriptor::Var878,
+        "x64 hidden stack offset -0x28"
+    );
+    assert_eq!(
+        flow.outputs,
+        &[
+            GxtbKfockRecoveredDescriptor::Var720,
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var728,
+        ],
+        "x64 hidden stack offsets -0x20..-0x10"
     );
 }
 

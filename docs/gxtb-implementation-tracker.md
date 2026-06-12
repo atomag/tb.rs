@@ -1934,6 +1934,16 @@ population state it needs, not another isolated parameter table.
   `get_gons` and `get_gbocorr_3d` decompiles are still wrapper/control-flow
   heavy, so their arithmetic bodies need better slicing before any production
   Rust port.
+- [x] Promoted the `fcn.08016cf2` source-worker hidden stack descriptors into
+  typed metadata. The generated `get_kfock` report now records the full line
+  2541 descriptor set (`var_760h`, `iStack_800`, `iStack_860`, `iStack_8c0`,
+  `var_798h`, `var_878h`, `var_720h`, `var_728h`, plus the object/context
+  descriptors), and production Rust exposes
+  `gxtb_get_kfock_outlined_worker_flow()`: inputs are
+  `var_760h/iStack_800/iStack_860/iStack_8c0`, `var_798h+4` is the loop index,
+  `var_878h` is the recovered scale selector, and outputs are
+  `var_720h/var_760h/var_728h`. This is descriptor-level wiring evidence for
+  the next numerical `fcn.08016cf2` slice; chemistry labels remain pending.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`

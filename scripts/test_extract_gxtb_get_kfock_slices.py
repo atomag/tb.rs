@@ -514,10 +514,30 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         self.assertIn("iStack_670", events[7].descriptors)
         self.assertIn("iStack_580", events[7].descriptors)
         self.assertEqual(events[7].literal_selectors, ("0x3fe0000000000000",))
+        self.assertEqual(
+            events[8].descriptors,
+            (
+                "iStack_800",
+                "iStack_860",
+                "iStack_8c0",
+                "iStack_d0",
+                "var_4a8h",
+                "var_4b0h",
+                "var_4b8h",
+                "var_720h",
+                "var_728h",
+                "var_760h",
+                "var_798h",
+                "var_878h",
+            ),
+        )
         self.assertIn(("-0x50", "&var_760h"), events[8].hidden_stack_args)
         self.assertIn(("-0x48", "&iStack_800"), events[8].hidden_stack_args)
         self.assertIn(("-0x40", "&iStack_860"), events[8].hidden_stack_args)
         self.assertIn(("-0x38", "&iStack_8c0"), events[8].hidden_stack_args)
+        self.assertIn(("-0x28", "&var_878h"), events[8].hidden_stack_args)
+        self.assertIn(("-0x20", "&var_720h"), events[8].hidden_stack_args)
+        self.assertIn(("-0x10", "&var_728h"), events[8].hidden_stack_args)
 
     def test_writes_reviewable_json_and_markdown(self) -> None:
         module = load_module()
