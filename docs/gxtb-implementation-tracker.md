@@ -2234,6 +2234,16 @@ population state it needs, not another isolated parameter table.
   `gxtb_get_kfock_outlined_worker_tail_indices` plus a checked writeback
   wrapper, still without assigning unresolved chemistry labels to the worker
   descriptors.
+- [x] Ported the next `fcn.08016cf2` iteration boundary: same-index source
+  columns now run through the recovered inner loop order
+  (`0x1bc55f0..0x1bc564d`) and off-diagonal columns through
+  `0x1bc5a10..0x1bc5a54`, accumulating all scalar source terms before exactly
+  one recovered tail writeback. The new slice helpers compose the existing
+  source-term reducers, accumulator FMAs, recovered tail-index mapping, and
+  safe ndarray output writes. They still take caller-expanded scalar source
+  inputs, so BO/onsite-RI/onsite-FX descriptor labels remain explicit pending
+  the final `var_760h/iStack_800/iStack_860/iStack_8c0` source-to-output
+  mapping.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and

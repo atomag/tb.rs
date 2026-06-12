@@ -45,9 +45,11 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_same_index_source_terms,
     gxtb_get_kfock_outlined_worker_semantic_operations,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_slot,
+    gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slice_from_recovered_indices,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slot,
     gxtb_get_kfock_outlined_worker_store_pair,
     gxtb_get_kfock_outlined_worker_store_same_index_slot,
+    gxtb_get_kfock_outlined_worker_store_same_index_source_slice_from_recovered_indices,
     gxtb_get_kfock_outlined_worker_store_same_index_source_slot,
     gxtb_get_kfock_outlined_worker_store_tail,
     gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices,
@@ -67,12 +69,13 @@ use tblite::xtb::gxtb_exchange::{
     ofx_fock_from_dual_density, GxtbGetGonsOutputViewsMut, GxtbKfockAtomHadamardTerm,
     GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind,
     GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs,
-    GxtbKfockLine3297ScatterIndexInput, GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
-    GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockOutlinedWorkerTailBranch,
-    GxtbKfockOutlinedWorkerTailIndexInput, GxtbKfockRecoveredDescriptor,
-    GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind,
-    GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
-    GxtbOfxDenseFock, GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GxtbKfockLine3297ScatterIndexInput, GxtbKfockOutlinedWorkerAccumulatorResult,
+    GxtbKfockOutlinedWorkerOffdiagonalSourceInput, GxtbKfockOutlinedWorkerSameIndexSourceInput,
+    GxtbKfockOutlinedWorkerTailBranch, GxtbKfockOutlinedWorkerTailIndexInput,
+    GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm,
+    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
+    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
+    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
     GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -4646,6 +4649,178 @@ fn get_kfock_outlined_worker_source_slot_helpers_compose_source_terms_and_writeb
         0.0,
         "off-diagonal source-slot composed mirror writeback",
     );
+}
+
+#[test]
+fn get_kfock_outlined_worker_source_slices_accumulate_before_recovered_tail_writeback() {
+    let same_inputs = [
+        GxtbKfockOutlinedWorkerSameIndexSourceInput {
+            primary_source: 1.4,
+            primary_weight: -0.25,
+            left_column_scale: 0.8,
+            left_source: -1.5,
+            right_column_scale: -0.6,
+            right_source: 2.25,
+            quadratic_column_scale: 0.7,
+            quadratic_source: -0.4,
+            diagonal_source: 1.2,
+            secondary_source: -0.9,
+            curvature_scale: 0.5,
+        },
+        GxtbKfockOutlinedWorkerSameIndexSourceInput {
+            primary_source: -0.3,
+            primary_weight: 0.6,
+            left_column_scale: -0.4,
+            left_source: 0.25,
+            right_column_scale: 1.1,
+            right_source: -0.75,
+            quadratic_column_scale: -0.2,
+            quadratic_source: 0.9,
+            diagonal_source: -1.4,
+            secondary_source: 0.35,
+            curvature_scale: -0.8,
+        },
+    ];
+
+    let mut expected_accumulators = GxtbKfockOutlinedWorkerAccumulatorResult {
+        main: 1.5,
+        secondary: -0.75,
+    };
+    for input in same_inputs {
+        let terms = gxtb_get_kfock_outlined_worker_same_index_source_terms(input).unwrap();
+        expected_accumulators = gxtb_get_kfock_outlined_worker_accumulate_pair(
+            expected_accumulators.main,
+            expected_accumulators.secondary,
+            terms.main,
+            0.5,
+            terms.secondary,
+            1.25,
+        )
+        .unwrap();
+    }
+    let same_indices = GxtbKfockOutlinedWorkerTailIndexInput {
+        primary_register_index: 0,
+        diagonal_compare_index: 0,
+        mirror_cursor_index: 99,
+    };
+    let mut expected_primary = array![10.0, 1.25, 30.0, -4.0];
+    let expected_tail = gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices(
+        expected_primary.view_mut(),
+        None,
+        same_indices,
+        -0.4,
+        0.75,
+        0.0,
+        expected_accumulators.main,
+        expected_accumulators.secondary,
+    )
+    .unwrap();
+
+    let mut actual_primary = array![10.0, 1.25, 30.0, -4.0];
+    let actual_same =
+        gxtb_get_kfock_outlined_worker_store_same_index_source_slice_from_recovered_indices(
+            actual_primary.view_mut(),
+            same_indices,
+            -0.4,
+            0.75,
+            1.5,
+            -0.75,
+            &same_inputs,
+            0.5,
+            1.25,
+        )
+        .unwrap();
+
+    assert_eq!(actual_same.tail_indices, expected_tail);
+    assert_close(
+        actual_same.accumulators.main,
+        expected_accumulators.main,
+        0.0,
+        "same-index source slice accumulates main term before tail store",
+    );
+    assert_close(
+        actual_same.accumulators.secondary,
+        expected_accumulators.secondary,
+        0.0,
+        "same-index source slice accumulates secondary term before tail store",
+    );
+    assert_eq!(actual_primary, expected_primary);
+
+    let offdiag_inputs = [
+        GxtbKfockOutlinedWorkerOffdiagonalSourceInput {
+            left_column_scale: -1.1,
+            left_source: 0.75,
+            right_column_scale: 0.3,
+            right_source: -2.0,
+            mixed_source: 1.25,
+            mixed_weight: -0.8,
+            quadratic_column_scale: 0.6,
+            quadratic_source: -0.5,
+            diagonal_source: 1.75,
+            curvature_scale: -0.2,
+        },
+        GxtbKfockOutlinedWorkerOffdiagonalSourceInput {
+            left_column_scale: 0.45,
+            left_source: -1.25,
+            right_column_scale: -0.7,
+            right_source: 0.5,
+            mixed_source: -0.9,
+            mixed_weight: 0.4,
+            quadratic_column_scale: -1.2,
+            quadratic_source: 0.2,
+            diagonal_source: -0.6,
+            curvature_scale: 0.3,
+        },
+    ];
+    let mut expected_main = 1.5;
+    for input in offdiag_inputs {
+        let term = gxtb_get_kfock_outlined_worker_offdiagonal_source_term(input).unwrap();
+        expected_main =
+            gxtb_get_kfock_outlined_worker_accumulate_main(expected_main, term, 0.5).unwrap();
+    }
+    let offdiag_indices = GxtbKfockOutlinedWorkerTailIndexInput {
+        primary_register_index: 2,
+        diagonal_compare_index: 0,
+        mirror_cursor_index: 3,
+    };
+    let mut expected_primary = array![10.0, 1.25, 30.0, -4.0];
+    let mut expected_mirror = array![0.5, -0.5, 2.5, 4.0];
+    let expected_tail = gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices(
+        expected_primary.view_mut(),
+        Some(expected_mirror.view_mut()),
+        offdiag_indices,
+        -0.4,
+        0.0,
+        1.5,
+        expected_main,
+        0.0,
+    )
+    .unwrap();
+
+    let mut actual_primary = array![10.0, 1.25, 30.0, -4.0];
+    let mut actual_mirror = array![0.5, -0.5, 2.5, 4.0];
+    let actual_offdiag =
+        gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slice_from_recovered_indices(
+            actual_primary.view_mut(),
+            actual_mirror.view_mut(),
+            offdiag_indices,
+            -0.4,
+            1.5,
+            1.5,
+            &offdiag_inputs,
+            0.5,
+        )
+        .unwrap();
+
+    assert_eq!(actual_offdiag.tail_indices, expected_tail);
+    assert_close(
+        actual_offdiag.main_accumulator,
+        expected_main,
+        0.0,
+        "off-diagonal source slice accumulates main term before tail store",
+    );
+    assert_eq!(actual_primary, expected_primary);
+    assert_eq!(actual_mirror, expected_mirror);
 }
 
 #[test]
