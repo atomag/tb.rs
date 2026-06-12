@@ -35,6 +35,10 @@ DEFAULT_GET_GONS_WORKER_ASM = (
     REPO_ROOT
     / "tmp/decomp/revng/prescf/rizin_exchange/helpers/fcn.0804d862_get_gons_worker_body.asm"
 )
+DEFAULT_KFOCK_OUTLINED_WORKER_ASM = (
+    REPO_ROOT
+    / "tmp/decomp/revng/prescf/rizin_exchange/helpers/fcn.08016cf2_get_kfock_outlined_worker_body.asm"
+)
 DEFAULT_OUT_DIR = REPO_ROOT / "tmp/decomp/revng/prescf/rizin_exchange/reports"
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -231,11 +235,16 @@ class KfockSliceReport:
     onsite_fx_symv_lines: tuple[int, ...]
     get_gons: GonsReport
     source_setup_events: tuple[KfockSourceSetupEvent, ...]
+    outlined_worker_semantic_operations: tuple[GonsSemanticOperation, ...]
 
     def to_json(self) -> dict[str, object]:
         return {
             "name": "gxtb_get_kfock",
             "source_setup_events": [event.to_json() for event in self.source_setup_events],
+            "outlined_worker_semantic_operations": [
+                operation.to_json()
+                for operation in self.outlined_worker_semantic_operations
+            ],
             "hadamard_clusters": [cluster.to_json() for cluster in self.hadamard_clusters],
             "onsite_fx_symv_lines": list(self.onsite_fx_symv_lines),
             "get_gons": self.get_gons.to_json(),
@@ -339,6 +348,23 @@ class KfockSliceReport:
                     f"  - literal selectors: {literals}",
                 ]
             )
+        lines.extend(
+            [
+                "",
+                "## Outlined Worker",
+                "",
+                "- Rust-like semantic operations: "
+                + (
+                    "; ".join(
+                        f"`{operation.name}` lines={','.join(str(line) for line in operation.evidence_lines)}"
+                        for operation in self.outlined_worker_semantic_operations
+                    )
+                    if self.outlined_worker_semantic_operations
+                    else "none found"
+                ),
+                "",
+            ]
+        )
         lines.extend(
             [
                 "",
@@ -968,6 +994,124 @@ def extract_gons_worker_asm_semantic_operations(
     return tuple(operations)
 
 
+def extract_kfock_outlined_worker_asm_semantic_operations(
+    worker_asm_source: str,
+) -> tuple[GonsSemanticOperation, ...]:
+    lines = strip_ansi(worker_asm_source).splitlines()
+    if not lines:
+        return ()
+
+    operations: list[GonsSemanticOperation] = []
+    primary_weight_line = find_first_line(
+        lines,
+        lambda line: "vmulsd" in line and "%xmm5" in line and "%xmm0" in line,
+    )
+    if primary_weight_line is None:
+        return ()
+
+    primary_index = primary_weight_line - 1
+    diagonal_add_line = find_first_line(
+        lines,
+        lambda line: "vaddsd" in line and "%xmm0" in line and "0x8(%r8,%rcx,8)" in line,
+        start=primary_index + 1,
+        end=primary_index + 10,
+    )
+    diagonal_secondary_line = find_first_line(
+        lines,
+        lambda line: "vfmadd231sd" in line and "%xmm6" in line and "%xmm0" in line,
+        start=primary_index + 1,
+        end=primary_index + 12,
+    )
+    diagonal_store_line = find_first_line(
+        lines,
+        lambda line: "vmovsd" in line and "%xmm0" in line and "0x8(%r8,%rcx,8)" in line,
+        start=primary_index + 1,
+        end=primary_index + 14,
+    )
+    if (
+        diagonal_add_line is not None
+        and diagonal_secondary_line is not None
+        and diagonal_store_line is not None
+    ):
+        evidence_lines = (
+            primary_weight_line,
+            diagonal_add_line,
+            diagonal_secondary_line,
+            diagonal_store_line,
+        )
+        operations.append(
+            GonsSemanticOperation(
+                name="outlined_worker_diagonal_store",
+                rust_expression=(
+                    "primary = secondary_accumulator.mul_add("
+                    "diagonal_secondary_weight, primary + primary_weight * "
+                    "main_accumulator);"
+                ),
+                evidence_lines=evidence_lines,
+                evidence=line_evidence(lines, evidence_lines),
+            )
+        )
+
+    offdiag_add_line = find_first_line(
+        lines,
+        lambda line: "vaddsd" in line and "%xmm0" in line and "0x8(%r8,%rcx,8)" in line,
+        start=(diagonal_store_line or primary_weight_line),
+        end=primary_index + 24,
+    )
+    offdiag_primary_store_line = find_first_line(
+        lines,
+        lambda line: "vmovsd" in line and "%xmm0" in line and "0x8(%r8,%rcx,8)" in line,
+        start=(offdiag_add_line or primary_weight_line),
+        end=primary_index + 26,
+    )
+    mirror_weight_line = find_first_line(
+        lines,
+        lambda line: "vmovsd" in line and "%xmm1" in line,
+        start=(offdiag_primary_store_line or primary_weight_line),
+        end=primary_index + 28,
+    )
+    mirror_fma_line = find_first_line(
+        lines,
+        lambda line: "vfmadd213sd" in line and "%xmm1" in line and "%xmm5" in line,
+        start=(mirror_weight_line or primary_weight_line),
+        end=primary_index + 30,
+    )
+    mirror_store_line = find_first_line(
+        lines,
+        lambda line: "vmovsd" in line and "%xmm5" in line and "(%r14)" in line,
+        start=(mirror_fma_line or primary_weight_line),
+        end=primary_index + 32,
+    )
+    if (
+        offdiag_add_line is not None
+        and offdiag_primary_store_line is not None
+        and mirror_weight_line is not None
+        and mirror_fma_line is not None
+        and mirror_store_line is not None
+    ):
+        evidence_lines = (
+            primary_weight_line,
+            offdiag_add_line,
+            offdiag_primary_store_line,
+            mirror_weight_line,
+            mirror_fma_line,
+            mirror_store_line,
+        )
+        operations.append(
+            GonsSemanticOperation(
+                name="outlined_worker_offdiagonal_store",
+                rust_expression=(
+                    "primary = primary + primary_weight * main_accumulator; "
+                    "mirror = main_accumulator.mul_add(mirror_weight, mirror);"
+                ),
+                evidence_lines=evidence_lines,
+                evidence=line_evidence(lines, evidence_lines),
+            )
+        )
+
+    return tuple(operations)
+
+
 def extract_gons_semantic_operations(
     worker_source: str,
     worker_asm_source: str | None = None,
@@ -1080,6 +1224,7 @@ def build_report(
     get_gons_source: str,
     get_gons_worker_source: str | None = None,
     get_gons_worker_asm_source: str | None = None,
+    get_kfock_outlined_worker_asm_source: str | None = None,
 ) -> KfockSliceReport:
     calls = extract_calls(get_kfock_source)
     return KfockSliceReport(
@@ -1091,6 +1236,9 @@ def build_report(
             get_gons_worker_asm_source,
         ),
         source_setup_events=extract_source_setup_events(get_kfock_source),
+        outlined_worker_semantic_operations=extract_kfock_outlined_worker_asm_semantic_operations(
+            get_kfock_outlined_worker_asm_source or "",
+        ),
     )
 
 
@@ -1109,14 +1257,25 @@ def main() -> None:
     parser.add_argument("--get-gons-c", type=Path, default=DEFAULT_GET_GONS_C)
     parser.add_argument("--get-gons-worker-c", type=Path, default=DEFAULT_GET_GONS_WORKER_C)
     parser.add_argument("--get-gons-worker-asm", type=Path, default=DEFAULT_GET_GONS_WORKER_ASM)
+    parser.add_argument(
+        "--get-kfock-outlined-worker-asm",
+        type=Path,
+        default=DEFAULT_KFOCK_OUTLINED_WORKER_ASM,
+    )
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     args = parser.parse_args()
 
+    outlined_worker_asm_source = (
+        args.get_kfock_outlined_worker_asm.read_text(encoding="utf-8")
+        if args.get_kfock_outlined_worker_asm.exists()
+        else ""
+    )
     report = build_report(
         args.get_kfock_c.read_text(encoding="utf-8"),
         args.get_gons_c.read_text(encoding="utf-8"),
         args.get_gons_worker_c.read_text(encoding="utf-8"),
         args.get_gons_worker_asm.read_text(encoding="utf-8"),
+        outlined_worker_asm_source,
     )
     json_path, markdown_path = write_report(report, args.out_dir)
     print(f"wrote {json_path}")

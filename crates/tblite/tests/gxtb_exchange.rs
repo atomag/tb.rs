@@ -20,6 +20,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_gons_semantic_operations, gxtb_get_gons_source_products,
     gxtb_get_kfock_apply_recovered_daxpy_updates, gxtb_get_kfock_hadamard_cluster_add,
     gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_flow,
+    gxtb_get_kfock_outlined_worker_semantic_operations, gxtb_get_kfock_outlined_worker_store_pair,
     gxtb_get_kfock_source_setup_events, gxtb_mfx_ao_gamma_from_tables,
     gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
     gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
@@ -2459,6 +2460,75 @@ fn get_kfock_outlined_worker_flow_maps_hidden_descriptor_fan_in_and_outputs() {
             GxtbKfockRecoveredDescriptor::Var728,
         ],
         "x64 hidden stack offsets -0x20..-0x10"
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_semantic_operations_record_store_tail() {
+    let operations = gxtb_get_kfock_outlined_worker_semantic_operations();
+
+    assert_eq!(
+        operations
+            .iter()
+            .map(|operation| operation.name)
+            .collect::<Vec<_>>(),
+        vec![
+            "outlined_worker_diagonal_store",
+            "outlined_worker_offdiagonal_store",
+        ],
+        "x64 fcn.08016cf2 tail store operations"
+    );
+    assert_eq!(
+        operations[0].rust_expression,
+        "primary = secondary_accumulator.mul_add(diagonal_secondary_weight, primary + primary_weight * main_accumulator);",
+        "diagonal store keeps the fused secondary accumulator"
+    );
+    assert!(
+        operations[0].evidence_addresses.contains(&"0x1bc650b"),
+        "diagonal store keeps the vfmadd231sd x64 evidence"
+    );
+    assert_eq!(
+        operations[1].rust_expression,
+        "primary = primary + primary_weight * main_accumulator; mirror = main_accumulator.mul_add(mirror_weight, mirror);",
+        "off-diagonal store keeps the paired mirror update"
+    );
+    assert!(
+        operations[1].evidence_addresses.contains(&"0x1bc653b"),
+        "off-diagonal store keeps the vfmadd213sd x64 evidence"
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_store_pair_matches_recovered_x64_tail_formula() {
+    let diagonal =
+        gxtb_get_kfock_outlined_worker_store_pair(1.25, None, -0.4, 0.75, 9.0, 2.0, -3.0).unwrap();
+
+    assert_close(
+        diagonal.primary,
+        (-3.0_f64).mul_add(0.75, 1.25 + -0.4 * 2.0),
+        0.0,
+        "diagonal fcn.08016cf2 store",
+    );
+    assert_eq!(
+        diagonal.mirror, None,
+        "diagonal branch writes only the primary output slot"
+    );
+
+    let off_diagonal =
+        gxtb_get_kfock_outlined_worker_store_pair(1.25, Some(-0.5), -0.4, 0.75, 1.5, 2.0, -3.0)
+            .unwrap();
+
+    assert_close(
+        off_diagonal.primary,
+        1.25 + -0.4 * 2.0,
+        0.0,
+        "off-diagonal fcn.08016cf2 primary store",
+    );
+    assert_close(
+        off_diagonal.mirror.unwrap(),
+        2.0_f64.mul_add(1.5, -0.5),
+        0.0,
+        "off-diagonal fcn.08016cf2 mirror store",
     );
 }
 

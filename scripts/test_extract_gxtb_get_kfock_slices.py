@@ -199,6 +199,21 @@ GET_GONS_WORKER_ASM_FIXTURE = """
 │ ╎╎╎╎╎╎╎   0x0804e33d      vmovsd qword [rax + r10], xmm15
 """
 
+GET_KFOCK_OUTLINED_WORKER_ASM_FIXTURE = """
+ 1bc64f3: c4 c1 53 59 01                vmulsd (%r9), %xmm5, %xmm0
+ 1bc64f8: 48 3b cf                      cmpq   %rdi, %rcx
+ 1bc64fb: 75 1e                         jne    0x1bc651b
+ 1bc6504: c4 c1 7b 58 44 c8 08          vaddsd 0x8(%r8,%rcx,8), %xmm0, %xmm0
+ 1bc650b: c4 e2 c9 b9 44 ce 08          vfmadd231sd 0x8(%rsi,%rcx,8), %xmm6, %xmm0
+ 1bc6512: c4 c1 7b 11 44 c8 08          vmovsd %xmm0, 0x8(%r8,%rcx,8)
+ 1bc651b: 48 8b b5 a8 f5 ff ff          movq   -0xa58(%rbp), %rsi
+ 1bc6526: c4 c1 7b 58 44 c8 08          vaddsd 0x8(%r8,%rcx,8), %xmm0, %xmm0
+ 1bc652d: c4 c1 7b 11 44 c8 08          vmovsd %xmm0, 0x8(%r8,%rcx,8)
+ 1bc6534: c4 a1 7b 10 4c 16 08          vmovsd 0x8(%rsi,%r10), %xmm1
+ 1bc653b: c4 c2 f1 a9 2e                vfmadd213sd (%r14), %xmm1, %xmm5
+ 1bc6540: c4 c1 7b 11 2e                vmovsd %xmm5, (%r14)
+"""
+
 GET_GONS_INDIRECT_ZERO_FIXTURE = """
 uVar4 = *(uint64_t *)(arg_10h + 0x60);
 uVar5 = *(uint64_t *)(arg_10h + 0x30);
@@ -539,9 +554,37 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         self.assertIn(("-0x20", "&var_720h"), events[8].hidden_stack_args)
         self.assertIn(("-0x10", "&var_728h"), events[8].hidden_stack_args)
 
+    def test_extracts_kfock_outlined_worker_store_semantics_from_asm(self) -> None:
+        module = load_module()
+
+        operations = module.extract_kfock_outlined_worker_asm_semantic_operations(
+            GET_KFOCK_OUTLINED_WORKER_ASM_FIXTURE
+        )
+
+        self.assertEqual(
+            [operation.name for operation in operations],
+            ["outlined_worker_diagonal_store", "outlined_worker_offdiagonal_store"],
+        )
+        self.assertEqual(
+            operations[0].rust_expression,
+            "primary = secondary_accumulator.mul_add(diagonal_secondary_weight, primary + primary_weight * main_accumulator);",
+        )
+        self.assertEqual(operations[0].evidence_lines, (2, 5, 6, 7))
+        self.assertEqual(
+            operations[1].rust_expression,
+            "primary = primary + primary_weight * main_accumulator; mirror = main_accumulator.mul_add(mirror_weight, mirror);",
+        )
+        self.assertEqual(operations[1].evidence_lines, (2, 9, 10, 11, 12, 13))
+
     def test_writes_reviewable_json_and_markdown(self) -> None:
         module = load_module()
-        report = module.build_report(GET_KFOCK_FIXTURE, GET_GONS_FIXTURE, GET_GONS_WORKER_FIXTURE)
+        report = module.build_report(
+            GET_KFOCK_FIXTURE,
+            GET_GONS_FIXTURE,
+            GET_GONS_WORKER_FIXTURE,
+            None,
+            GET_KFOCK_OUTLINED_WORKER_ASM_FIXTURE,
+        )
 
         with tempfile.TemporaryDirectory() as tmp:
             json_path, markdown_path = module.write_report(report, Path(tmp))
@@ -563,6 +606,11 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             "positive_half_scale",
         )
         self.assertIn("Rust-like semantic operations", markdown)
+        self.assertEqual(
+            payload["outlined_worker_semantic_operations"][0]["name"],
+            "outlined_worker_diagonal_store",
+        )
+        self.assertIn("Outlined Worker", markdown)
         self.assertIn("Cluster 1", markdown)
         self.assertIn("positive half", markdown)
         self.assertIn("onsite_ri_hadamard_add", markdown)

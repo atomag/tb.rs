@@ -1720,6 +1720,21 @@ pub struct GxtbKfockOutlinedWorkerFlow {
     pub outputs: &'static [GxtbKfockRecoveredDescriptor],
 }
 
+/// Rust-like semantic operation recovered from the x64 `fcn.08016cf2` worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockOutlinedWorkerSemanticOperation {
+    pub name: &'static str,
+    pub rust_expression: &'static str,
+    pub evidence_addresses: &'static [&'static str],
+}
+
+/// Scalar store result from the recovered `fcn.08016cf2` tail.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockOutlinedWorkerStoreResult {
+    pub primary: Real,
+    pub mirror: Option<Real>,
+}
+
 const GXTB_KFOCK_OUTLINED_WORKER_FLOW: GxtbKfockOutlinedWorkerFlow = GxtbKfockOutlinedWorkerFlow {
     line: 2541,
     inputs: &[
@@ -1736,6 +1751,28 @@ const GXTB_KFOCK_OUTLINED_WORKER_FLOW: GxtbKfockOutlinedWorkerFlow = GxtbKfockOu
         GxtbKfockRecoveredDescriptor::Var728,
     ],
 };
+
+const GXTB_KFOCK_OUTLINED_WORKER_SEMANTIC_OPERATIONS:
+    [GxtbKfockOutlinedWorkerSemanticOperation; 2] =
+    [
+        GxtbKfockOutlinedWorkerSemanticOperation {
+            name: "outlined_worker_diagonal_store",
+            rust_expression: "primary = secondary_accumulator.mul_add(diagonal_secondary_weight, primary + primary_weight * main_accumulator);",
+            evidence_addresses: &["0x1bc64f3", "0x1bc6504", "0x1bc650b", "0x1bc6512"],
+        },
+        GxtbKfockOutlinedWorkerSemanticOperation {
+            name: "outlined_worker_offdiagonal_store",
+            rust_expression: "primary = primary + primary_weight * main_accumulator; mirror = main_accumulator.mul_add(mirror_weight, mirror);",
+            evidence_addresses: &[
+                "0x1bc64f3",
+                "0x1bc6526",
+                "0x1bc652d",
+                "0x1bc6534",
+                "0x1bc653b",
+                "0x1bc6540",
+            ],
+        },
+    ];
 
 const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
     GxtbKfockSourceSetupEvent {
@@ -2003,6 +2040,94 @@ pub fn gxtb_get_kfock_source_setup_events() -> &'static [GxtbKfockSourceSetupEve
 
 pub fn gxtb_get_kfock_outlined_worker_flow() -> &'static GxtbKfockOutlinedWorkerFlow {
     &GXTB_KFOCK_OUTLINED_WORKER_FLOW
+}
+
+/// Reviewed x64 `fcn.08016cf2` semantic operations.
+///
+/// These operations come from the bounded worker body inside
+/// `tblite_exchange_fock_mp_get_kfock_.a` at actual x64 addresses
+/// `0x1bc4bf2..0x1bc65c3`. They are output-store assembly for the dense
+/// MFX/OFX boundary in SI Eqs. 150-156, not a standalone paper term.
+pub fn gxtb_get_kfock_outlined_worker_semantic_operations(
+) -> &'static [GxtbKfockOutlinedWorkerSemanticOperation] {
+    &GXTB_KFOCK_OUTLINED_WORKER_SEMANTIC_OPERATIONS
+}
+
+/// Apply the recovered scalar store at the tail of `fcn.08016cf2`.
+///
+/// The x64 worker first forms `primary_weight * main_accumulator`
+/// (`0x1bc64f3`). For diagonal slots it writes the single primary output as
+/// `primary + primary_weight * main_accumulator
+///  + diagonal_secondary_weight * secondary_accumulator`
+/// with the secondary term fused by `vfmadd231sd` at `0x1bc650b`.
+/// For off-diagonal slots it writes the primary slot and a paired mirror slot,
+/// with the mirror update fused by `vfmadd213sd` at `0x1bc653b`.
+pub fn gxtb_get_kfock_outlined_worker_store_pair(
+    primary: Real,
+    mirror: Option<Real>,
+    primary_weight: Real,
+    diagonal_secondary_weight: Real,
+    mirror_weight: Real,
+    main_accumulator: Real,
+    secondary_accumulator: Real,
+) -> Result<GxtbKfockOutlinedWorkerStoreResult> {
+    for (label, value) in [
+        ("primary", primary),
+        ("primary_weight", primary_weight),
+        ("diagonal_secondary_weight", diagonal_secondary_weight),
+        ("mirror_weight", mirror_weight),
+        ("main_accumulator", main_accumulator),
+        ("secondary_accumulator", secondary_accumulator),
+    ] {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB fcn.08016cf2 store {label} must be finite, got {value}"
+            )));
+        }
+    }
+    if let Some(mirror_value) = mirror {
+        if !mirror_value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB fcn.08016cf2 store mirror must be finite, got {mirror_value}"
+            )));
+        }
+    }
+
+    let primary_update = primary_weight * main_accumulator;
+    if !primary_update.is_finite() {
+        return Err(Error::Numerical(format!(
+            "g-xTB fcn.08016cf2 primary store update is invalid: {primary_update}"
+        )));
+    }
+
+    match mirror {
+        Some(mirror_value) => {
+            let primary_out = primary + primary_update;
+            let mirror_out = main_accumulator.mul_add(mirror_weight, mirror_value);
+            if !primary_out.is_finite() || !mirror_out.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB fcn.08016cf2 off-diagonal store is invalid: primary={primary_out}, mirror={mirror_out}"
+                )));
+            }
+            Ok(GxtbKfockOutlinedWorkerStoreResult {
+                primary: primary_out,
+                mirror: Some(mirror_out),
+            })
+        }
+        None => {
+            let primary_out =
+                secondary_accumulator.mul_add(diagonal_secondary_weight, primary + primary_update);
+            if !primary_out.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB fcn.08016cf2 diagonal store is invalid: {primary_out}"
+                )));
+            }
+            Ok(GxtbKfockOutlinedWorkerStoreResult {
+                primary: primary_out,
+                mirror: None,
+            })
+        }
+    }
 }
 
 /// Reviewed decompiled call contract for one Hadamard helper invocation.

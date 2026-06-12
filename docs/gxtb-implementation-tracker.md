@@ -1944,6 +1944,21 @@ population state it needs, not another isolated parameter table.
   `var_878h` is the recovered scale selector, and outputs are
   `var_720h/var_760h/var_728h`. This is descriptor-level wiring evidence for
   the next numerical `fcn.08016cf2` slice; chemistry labels remain pending.
+- [x] Resolved pseudo `fcn.08016cf2` to actual x64 address
+  `0x1bc4bf2` by anchoring pseudo return `0x80150ca` to the real DGEMM return
+  `0x1bc2fca`, dumped the bounded worker body under
+  `tmp/decomp/revng/prescf/rizin_exchange/helpers/`, and extended the slicer
+  report with the first output-store semantics. The tail at
+  `0x1bc64f3..0x1bc6540` now maps to safe Rust as:
+  diagonal `primary += primary_weight * main_accumulator
+  + diagonal_secondary_weight * secondary_accumulator`, with the secondary term
+  preserving the recovered fused operation, and off-diagonal
+  `primary += primary_weight * main_accumulator;
+  mirror += mirror_weight * main_accumulator`. Production Rust exposes this as
+  `gxtb_get_kfock_outlined_worker_store_pair()` plus pinned evidence in
+  `gxtb_get_kfock_outlined_worker_semantic_operations()`. This is output
+  assembly for the dense MFX/OFX SI Eqs. 150-156 boundary; it is not yet a
+  complete chemistry-labeled Fock contribution.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`
@@ -1966,6 +1981,10 @@ population state it needs, not another isolated parameter table.
   the wiring point. This keeps the full theory visible for debugging while
   preserving binary-parity fixtures until decompile or fixture evidence turns
   the prefactor on.
+- Dense exchange follows the same rule: SI-level MFX/OFX equations should stay
+  visible at the dense-Fock boundary, while decompile-only `get_kfock` worker
+  slices are kept as source/output assembly helpers until enough binary evidence
+  exists to assign final chemistry labels and enable a nonzero contribution.
 - The current GFN `EffectiveRepulsion` path is not a valid g-xTB integration point
   because it receives only `Structure`. g-xTB repulsion needs the current
   charge-state vector and g-xTB CN every time the cache is updated.
