@@ -15,7 +15,7 @@
 use crate::basis::r#type::{BasisSet, Cgto};
 use crate::error::{Error, Result};
 use crate::integral::overlap::overlap_cgto;
-use crate::xtb::{gxtb_xtb_param_data, qvszp_ncoord_data, qvszp_param_data};
+use crate::xtb::{gxtb_xtb_param_data, qvszp_basis_data, qvszp_ncoord_data, qvszp_param_data};
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::Array1;
@@ -617,6 +617,34 @@ pub fn gxtb_qvszp_effective_charge_parameters() -> Vec<QvszpEffectiveChargeParam
             k3: qvszp_param_data::QVSZP_K3[z0],
         })
         .collect()
+}
+
+/// Complete g-xTB q-vSZP basis table from `ref/qvSZP/q-vSZP_basis/basisq_gxtb`.
+///
+/// The generated table covers the closed g-xTB supported range Z=1..103, so
+/// pre-SCF basis lowering does not depend on test fixtures or runtime parsing
+/// of the reference tree.
+pub fn gxtb_qvszp_basis_table() -> QvszpBasisTable {
+    let table = qvszp_basis_data::gxtb_2025_basis_table();
+    debug_assert_eq!(table.elements.len(), qvszp_basis_data::MAX_ELEM);
+    debug_assert_eq!(
+        table
+            .elements
+            .iter()
+            .map(|element| element.shells.len())
+            .sum::<usize>(),
+        qvszp_basis_data::BASIS_SHELLS
+    );
+    debug_assert_eq!(
+        table
+            .elements
+            .iter()
+            .flat_map(|element| element.shells.iter())
+            .map(|shell| shell.primitives.len())
+            .sum::<usize>(),
+        qvszp_basis_data::BASIS_PRIMITIVES
+    );
+    table
 }
 
 /// q-vSZP effective-charge descriptor from the open q-vSZP source and g-xTB binary.

@@ -26,6 +26,7 @@ pub mod ipea1;
 pub mod optimization;
 pub mod param;
 pub mod qvszp;
+pub(crate) mod qvszp_basis_data;
 pub(crate) mod qvszp_ncoord_data;
 pub mod qvszp_param_data;
 pub mod singlepoint;
