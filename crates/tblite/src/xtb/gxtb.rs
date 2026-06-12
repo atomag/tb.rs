@@ -16,6 +16,7 @@ use crate::repulsion::gxtb::{
     update_repulsion_cache, GxtbRepulsionCache, GxtbRepulsionChargeLaw, GxtbRepulsionDamping,
     GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
+use crate::scf::geometry::build_integral_bundle_for_structure;
 use crate::xtb::acp::{AcpModel, AcpParameters};
 use crate::xtb::gxtb_exchange::{
     GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
@@ -30,7 +31,7 @@ use crate::xtb::qvszp::{
 use crate::{scf::potential::ScfPotentialScratch, wavefunction::Wavefunction};
 use mctc::data::{covalent_radius_full, electronegativity};
 use mctc::env::Real;
-use mctc::io::Structure;
+use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, ArrayView2};
 
 const DEFAULT_REPULSION_CUTOFF: Real = 25.0;
@@ -837,6 +838,31 @@ pub struct GxtbOneElectronHamiltonian {
     pub hamiltonian: Array2<Real>,
 }
 
+/// Prepared finite-molecule g-xTB pre-SCF components.
+///
+/// This is the substrate for a public `gxtb` calculator path: it keeps SI
+/// Eq. 15 components explicit while avoiding any GFN-style repulsion or
+/// dispersion stand-in. Periodic/image-aware variants should use a separate
+/// constructor because the finite route deliberately uses the zero translation
+/// image for all source-backed CN channels.
+#[derive(Debug, Clone)]
+pub struct GxtbPreparedPreScfComponents {
+    /// Solved EEQBC charge state plus all SI Sec. 1.4 CN channels.
+    pub state: GxtbPreScfState,
+    /// H0-adapted q-vSZP AO basis for SI Sec. 1.7 EHT/H0 assembly.
+    pub h0_basis: BasisSet,
+    /// Normal descriptor q-vSZP AO basis used by the recovered ACP call.
+    pub acp_basis: BasisSet,
+    /// H0-basis one-electron integrals used to assemble `H_EHT`.
+    pub integrals: HamiltonianIntegrals,
+    /// Paper-level `H_EHT + H_ACP` component matrix.
+    pub one_electron: GxtbOneElectronHamiltonian,
+    /// Main-text Eq. 13 / SI Eq. 15 frozen-core atomic increment.
+    pub atomic_increment_energy: Real,
+    /// SI Sec. 1.6 charge-dependent g-xTB repulsion from the pre-SCF EEQBC state.
+    pub repulsion_energy: Real,
+}
+
 /// Energy components from contracting the paper-level one-electron matrix.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbOneElectronEnergy {
@@ -936,6 +962,83 @@ impl GxtbModel {
 
     pub fn new_cache(&self) -> GxtbModelCache {
         GxtbModelCache::new(self.atom_map.natoms())
+    }
+
+    /// Prepare finite-molecule pre-SCF g-xTB components with production defaults.
+    ///
+    /// The sequence follows the paper-defined dependency graph rather than a
+    /// decompiler shortcut:
+    ///
+    /// 1. solve EEQBC2025 charges for the requested total charge;
+    /// 2. compute the q-vSZP, internal H0/TB/repulsion/MFX, and D4S-rev CN
+    ///    channels from their dedicated source-backed finite producers;
+    /// 3. lower separate H0-adapted and ACP-descriptor q-vSZP bases;
+    /// 4. assemble SI Eq. 15 one-electron components `H_EHT + H_ACP`;
+    /// 5. evaluate the SI Eq. 15 atomic increment and SI Sec. 1.6 g-xTB
+    ///    charge-dependent repulsion from the solved EEQBC state.
+    ///
+    /// This constructor is finite-only. A periodic variant must pass an
+    /// explicit image/translation policy through EEQBC, q-vSZP CN, internal CN,
+    /// D4S-rev CN, and repulsion together; silently using the finite image set
+    /// for a periodic structure would be a hidden approximation.
+    pub fn prepare_finite_pre_scf_components_with_gxtb_defaults(
+        &self,
+        structure: &Structure,
+        total_charge: Real,
+    ) -> Result<GxtbPreparedPreScfComponents> {
+        self.atom_map.validate_structure(structure)?;
+        if structure.periodic != PeriodicBoundary::None {
+            return Err(Error::InvalidInput(
+                "finite g-xTB pre-SCF preparation cannot be used for periodic structures; use an explicit-image constructor".to_string(),
+            ));
+        }
+        if !total_charge.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB pre-SCF total charge must be finite, got {total_charge}"
+            )));
+        }
+
+        let positions = self.positions_from_structure(structure)?;
+        let translations = Array2::zeros((1, 3));
+        let mut cache = self.new_cache();
+        self.solve_eeqbc2025(
+            GxtbPrescfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                external_potential: None,
+                total_charge,
+            },
+            &mut cache,
+        )?;
+        let state = self.pre_scf_state_from_solved_eeqbc_with_source_coordination_numbers(
+            structure,
+            translations.view(),
+            &cache,
+        )?;
+        let h0_basis =
+            self.h0_qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(structure, &state)?;
+        let acp_basis = self
+            .qvszp_descriptor_basis_set_from_pre_scf_state_with_gxtb_defaults(structure, &state)?;
+        let integrals = build_integral_bundle_for_structure(&h0_basis, structure)?;
+        let one_electron = self.one_electron_hamiltonian_from_pre_scf_state_with_acp_basis(
+            structure,
+            &h0_basis,
+            integrals.clone(),
+            &acp_basis,
+            &state,
+        )?;
+        let atomic_increment_energy = self.atomic_increment_energy()?;
+        let repulsion_energy = self.repulsion_energy_from_pre_scf_state(&state, &mut cache)?;
+
+        Ok(GxtbPreparedPreScfComponents {
+            state,
+            h0_basis,
+            acp_basis,
+            integrals,
+            one_electron,
+            atomic_increment_energy,
+            repulsion_energy,
+        })
     }
 
     pub fn atomic_numbers(&self) -> &[usize] {
@@ -2867,6 +2970,80 @@ mod tests {
         assert_eq!(
             state.qvszp_charges(),
             cache.eeqbc2025.charges.as_slice().unwrap()
+        );
+    }
+
+    #[test]
+    fn model_prepares_finite_prescf_component_bundle_without_gfn_fallbacks() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+
+        let prepared = model
+            .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+            .expect("prepare finite g-xTB pre-SCF component bundle");
+
+        assert_eq!(prepared.state.atomic_numbers(), model.atomic_numbers());
+        assert_eq!(
+            prepared.state.coordination_numbers().internal().len(),
+            structure.natoms
+        );
+        assert_eq!(
+            prepared.h0_basis.nao(),
+            prepared.one_electron.hamiltonian.nrows()
+        );
+        assert_eq!(
+            prepared.acp_basis.nao(),
+            prepared.one_electron.hamiltonian.nrows()
+        );
+        assert!(prepared
+            .one_electron
+            .hamiltonian
+            .iter()
+            .all(|value| value.is_finite()));
+        assert!(prepared.repulsion_energy.is_finite());
+        assert!(
+            prepared.repulsion_energy > 0.0,
+            "g-xTB prepared bundle should include charge-dependent repulsion"
+        );
+        assert!(
+            (prepared.atomic_increment_energy - model.atomic_increment_energy().unwrap()).abs()
+                < 1.0e-14,
+            "prepared bundle should carry the SI Eq. 15 atomic increment"
+        );
+
+        let mut manual_cache = model.new_cache();
+        model
+            .solve_eeqbc2025(
+                GxtbPrescfInput {
+                    positions: prepared.state.positions(),
+                    translations: prepared.state.translations(),
+                    external_potential: None,
+                    total_charge: 0.0,
+                },
+                &mut manual_cache,
+            )
+            .unwrap();
+        let manual_state = model
+            .pre_scf_state_from_solved_eeqbc_with_source_coordination_numbers(
+                &structure,
+                prepared.state.translations(),
+                &manual_cache,
+            )
+            .unwrap();
+        let manual_repulsion = model
+            .repulsion_energy_from_pre_scf_state(&manual_state, &mut manual_cache)
+            .unwrap();
+        assert!(
+            (prepared.repulsion_energy - manual_repulsion).abs() < 1.0e-14,
+            "prepared bundle repulsion should come from the g-xTB pre-SCF state"
         );
     }
 

@@ -27,6 +27,13 @@ Principles:
   hook and default dense MFX/OFX hook without callers manually injecting CN.
   Periodic singlepoint runtime preparation deliberately errors until the caller
   can pass the explicit translation set required by the recovered CN kernels.
+- `GxtbModel::prepare_finite_pre_scf_components_with_gxtb_defaults` is now the
+  safe finite-molecule substrate for public `gxtb` wiring. It solves closed
+  EEQBC2025, computes all source-backed CN channels, lowers separate
+  H0-adapted and ACP descriptor q-vSZP bases, assembles `H_EHT + H_ACP`, and
+  returns the SI Eq. 15 atomic increment plus charge-dependent g-xTB repulsion.
+  It deliberately does not create a runnable calculator yet and does not use a
+  GFN repulsion/dispersion placeholder.
 - The g-xTB spin-polarization term is now wired beyond the table/helper layer:
   direct SCC potential construction and prepared g-xTB SCF runtime construction
   install `GxtbSpinPolarization`, the magnetization-channel shell potential is
@@ -1487,9 +1494,11 @@ population state it needs, not another isolated parameter table.
   update, and SCF energy expression.
 - **Partially implemented:** `GxtbModel` is a pre-SCF component shell with
   EEQBC and repulsion caches plus a typed `GxtbPreScfState` boundary for the
-  distinct paper-defined CN channels. It is not yet a
-  `CalculatorBuilder::gxtb` path and does not yet own final matrix caches or SCF
-  Fock builders. `GxtbShellTbRuntime` now models TB1/TB2/TB3/TB4 scalar data,
+  distinct paper-defined CN channels. The new finite pre-SCF component bundle
+  prepares EEQBC, all CN channels, H0/ACP q-vSZP bases, `H_EHT + H_ACP`, atomic
+  increment, and charge-dependent repulsion without any GFN placeholder, but it
+  is not yet a `CalculatorBuilder::gxtb` path and does not yet own final SCF
+  matrix caches. `GxtbShellTbRuntime` now models TB1/TB2/TB3/TB4 scalar data,
   kernels, energy, and raw SCC potentials, and the prepared SCF state can carry
   them through SCC; it still needs broader charged/spin molecule parity,
   periodic TB3 tau, gradients, and public g-xTB orchestration.
