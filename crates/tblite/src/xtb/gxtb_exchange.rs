@@ -1414,14 +1414,7 @@ pub fn gxtb_get_gons_write_completed_source_fields(
     fields: &GxtbGetGonsCompletedSourceFields,
     mut outputs: GxtbGetGonsOutputViewsMut<'_>,
 ) -> Result<()> {
-    let shape = fields.scaled_auxiliary_complement.dim();
-    if fields.negative_scaled_lhs_auxiliary.dim() != shape {
-        return Err(Error::InvalidInput(format!(
-            "g-xTB get_gons completed fields need matching source shapes, got {:?} and {:?}",
-            shape,
-            fields.negative_scaled_lhs_auxiliary.dim()
-        )));
-    }
+    let shape = validate_gons_completed_field_shapes(fields)?;
 
     validate_gons_output_shape(
         "scaled_auxiliary_complement",
@@ -1484,6 +1477,102 @@ pub fn gxtb_get_gons_write_completed_source_fields(
     }
 
     Ok(())
+}
+
+/// Zero the recovered `get_gons` outputs and apply the reviewed store block.
+///
+/// The decompiled wrapper zeroes all four output descriptors before calling the
+/// worker. This helper combines that wrapper behavior with
+/// [`gxtb_get_gons_write_completed_source_fields`], so the `l=0` normalized
+/// outputs remain zero when the worker skips their stores.
+pub fn gxtb_get_gons_zero_and_write_completed_source_fields(
+    fields: &GxtbGetGonsCompletedSourceFields,
+    mut outputs: GxtbGetGonsOutputViewsMut<'_>,
+) -> Result<()> {
+    let shape = validate_gons_completed_field_shapes(fields)?;
+    validate_gons_output_shape(
+        "scaled_auxiliary_complement",
+        outputs.scaled_auxiliary_complement.dim(),
+        shape,
+    )?;
+    validate_gons_output_shape(
+        "negative_scaled_lhs_auxiliary",
+        outputs.negative_scaled_lhs_auxiliary.dim(),
+        shape,
+    )?;
+    if let Some(target) = outputs.normalized_scaled_auxiliary_complement.as_ref() {
+        validate_gons_output_shape(
+            "normalized_scaled_auxiliary_complement",
+            target.dim(),
+            shape,
+        )?;
+    }
+    if let Some(target) = outputs.normalized_negative_scaled_lhs_auxiliary.as_ref() {
+        validate_gons_output_shape(
+            "normalized_negative_scaled_lhs_auxiliary",
+            target.dim(),
+            shape,
+        )?;
+    }
+    if fields.normalized_scaled_auxiliary_complement.is_some()
+        && outputs.normalized_scaled_auxiliary_complement.is_none()
+    {
+        return Err(Error::InvalidInput(
+            "g-xTB get_gons l>0 normalized_scaled_auxiliary_complement output is missing"
+                .to_string(),
+        ));
+    }
+    if fields.normalized_negative_scaled_lhs_auxiliary.is_some()
+        && outputs.normalized_negative_scaled_lhs_auxiliary.is_none()
+    {
+        return Err(Error::InvalidInput(
+            "g-xTB get_gons l>0 normalized_negative_scaled_lhs_auxiliary output is missing"
+                .to_string(),
+        ));
+    }
+
+    outputs.scaled_auxiliary_complement.fill(0.0);
+    outputs.negative_scaled_lhs_auxiliary.fill(0.0);
+    if let Some(target) = outputs.normalized_scaled_auxiliary_complement.as_mut() {
+        target.fill(0.0);
+    }
+    if let Some(target) = outputs.normalized_negative_scaled_lhs_auxiliary.as_mut() {
+        target.fill(0.0);
+    }
+
+    gxtb_get_gons_write_completed_source_fields(fields, outputs)
+}
+
+fn validate_gons_completed_field_shapes(
+    fields: &GxtbGetGonsCompletedSourceFields,
+) -> Result<(usize, usize)> {
+    let shape = fields.scaled_auxiliary_complement.dim();
+    if fields.negative_scaled_lhs_auxiliary.dim() != shape {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_gons completed fields need matching source shapes, got {:?} and {:?}",
+            shape,
+            fields.negative_scaled_lhs_auxiliary.dim()
+        )));
+    }
+    if let Some(source) = fields.normalized_scaled_auxiliary_complement.as_ref() {
+        if source.dim() != shape {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_gons normalized_scaled_auxiliary_complement source needs shape {:?}, got {:?}",
+                shape,
+                source.dim()
+            )));
+        }
+    }
+    if let Some(source) = fields.normalized_negative_scaled_lhs_auxiliary.as_ref() {
+        if source.dim() != shape {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_gons normalized_negative_scaled_lhs_auxiliary source needs shape {:?}, got {:?}",
+                shape,
+                source.dim()
+            )));
+        }
+    }
+    Ok(shape)
 }
 
 fn validate_gons_output_shape(
