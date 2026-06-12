@@ -1728,6 +1728,15 @@ pub struct GxtbKfockOutlinedWorkerSemanticOperation {
     pub evidence_addresses: &'static [&'static str],
 }
 
+/// Recovered local-stack slot role feeding the `fcn.08016cf2` tail store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockOutlinedWorkerTailSlotRole {
+    pub role: &'static str,
+    pub local_stack_slot: &'static str,
+    pub register: &'static str,
+    pub evidence_addresses: &'static [&'static str],
+}
+
 /// Scalar store result from the recovered `fcn.08016cf2` tail.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbKfockOutlinedWorkerStoreResult {
@@ -1790,6 +1799,57 @@ const GXTB_KFOCK_OUTLINED_WORKER_SEMANTIC_OPERATIONS:
             ],
         },
     ];
+
+const GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_ROLES: [GxtbKfockOutlinedWorkerTailSlotRole; 7] = [
+    GxtbKfockOutlinedWorkerTailSlotRole {
+        role: "mirror_output_cursor",
+        local_stack_slot: "-0xa50",
+        register: "%r14",
+        evidence_addresses: &["0x1bc64c2", "0x1bc653b", "0x1bc6540"],
+    },
+    GxtbKfockOutlinedWorkerTailSlotRole {
+        role: "primary_weight_cursor",
+        local_stack_slot: "-0xa38",
+        register: "%r9",
+        evidence_addresses: &["0x1bc64d7", "0x1bc64f3"],
+    },
+    GxtbKfockOutlinedWorkerTailSlotRole {
+        role: "diagonal_compare_index",
+        local_stack_slot: "-0xa08",
+        register: "%rdi",
+        evidence_addresses: &["0x1bc64de", "0x1bc64f8"],
+    },
+    GxtbKfockOutlinedWorkerTailSlotRole {
+        role: "primary_output_base",
+        local_stack_slot: "-0xa30",
+        register: "%r8",
+        evidence_addresses: &[
+            "0x1bc64e5",
+            "0x1bc6504",
+            "0x1bc6512",
+            "0x1bc6526",
+            "0x1bc652d",
+        ],
+    },
+    GxtbKfockOutlinedWorkerTailSlotRole {
+        role: "primary_index",
+        local_stack_slot: "-0xa00",
+        register: "%rcx",
+        evidence_addresses: &["0x1bc64ec", "0x1bc64f8", "0x1bc6504"],
+    },
+    GxtbKfockOutlinedWorkerTailSlotRole {
+        role: "diagonal_secondary_weight_base",
+        local_stack_slot: "-0xa60",
+        register: "%rsi",
+        evidence_addresses: &["0x1bc64fd", "0x1bc650b"],
+    },
+    GxtbKfockOutlinedWorkerTailSlotRole {
+        role: "mirror_weight_base",
+        local_stack_slot: "-0xa58",
+        register: "%rsi",
+        evidence_addresses: &["0x1bc651b", "0x1bc6534"],
+    },
+];
 
 const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
     GxtbKfockSourceSetupEvent {
@@ -2071,6 +2131,18 @@ pub fn gxtb_get_kfock_outlined_worker_flow() -> &'static GxtbKfockOutlinedWorker
 pub fn gxtb_get_kfock_outlined_worker_semantic_operations(
 ) -> &'static [GxtbKfockOutlinedWorkerSemanticOperation] {
     &GXTB_KFOCK_OUTLINED_WORKER_SEMANTIC_OPERATIONS
+}
+
+/// Reviewed x64 local-stack slots consumed by the `fcn.08016cf2` tail store.
+///
+/// This is the mechanical bridge between the hidden descriptor flow and
+/// `gxtb_get_kfock_outlined_worker_store_pair`. The slots identify where the
+/// primary output, primary weight, diagonal secondary weight, mirror weight,
+/// and mirror output enter the recovered tail. They deliberately do not assign
+/// final paper-level chemistry labels to `var_720`/`var_728`/`var_760`.
+pub fn gxtb_get_kfock_outlined_worker_tail_slot_roles(
+) -> &'static [GxtbKfockOutlinedWorkerTailSlotRole] {
+    &GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_ROLES
 }
 
 /// Apply the recovered negative fused main-accumulator update.
