@@ -628,9 +628,19 @@ impl Calculator for XtbCalculator {
             let interaction_energy =
                 self.interactions
                     .get_engrad_nonsc(&ctx, structure, &mut icache, None, None)?;
+            let mut dcache = ContainerCache::new();
+            self.dispersion.update(structure, &mut dcache)?;
+            let dispersion_energy =
+                self.dispersion
+                    .get_engrad_nonsc(&ctx, structure, &mut dcache)?;
 
+            // The default g-xTB dispersion object is D4S-rev with SI Eq. 161
+            // pair/ATM branches multiplied by named zero scales for current
+            // binary parity. Evaluate it here anyway so paper terms are
+            // disabled by multiplication, not by omitting the constructor path.
             return Ok(prepared.atomic_increment_energy
                 + prepared.repulsion_energy
+                + dispersion_energy
                 + interaction_energy);
         }
 
@@ -860,6 +870,49 @@ mod tests {
         let public = CalculatorBuilder::gxtb(&structure).expect("build public g-xTB calculator");
         assert_eq!(public.method_name(), "g-xTB");
         assert_eq!(public.nao(), components.h0_basis.nao());
+    }
+
+    #[test]
+    fn test_gxtb_classical_energy_evaluates_d4srev_dispersion_object() {
+        use crate::disp::d4::{
+            d4_nonsc_atomwise_energy_call_count_for_tests, reset_d4_nonsc_call_counts_for_tests,
+        };
+        use crate::xtb::gxtb::GxtbModel;
+
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let components = model
+            .prepare_finite_pre_scf_components_with_gxtb_defaults(
+                &structure,
+                structure.total_charge,
+            )
+            .expect("prepare finite g-xTB components");
+        let mut calc = XtbCalculator::gxtb(&structure).expect("build finite g-xTB calculator");
+        calc.dispersion = Box::new(D4Dispersion::from_gxtb_binary_wired(&structure));
+        reset_d4_nonsc_call_counts_for_tests();
+
+        let expected = components.atomic_increment_energy + components.repulsion_energy;
+        let actual = calc
+            .compute_classical_energy(&structure)
+            .expect("compute g-xTB classical energy");
+
+        assert!(
+            (actual - expected).abs() <= 1.0e-12,
+            "binary-wired g-xTB D4S-rev currently contributes through named zero multipliers: actual={actual:.16e}, expected={expected:.16e}"
+        );
+        assert_eq!(
+            d4_nonsc_atomwise_energy_call_count_for_tests(),
+            1,
+            "g-xTB classical energy must evaluate its D4S-rev object instead of omitting the zero-scaled SI Eq. 161 path"
+        );
     }
 
     #[test]
