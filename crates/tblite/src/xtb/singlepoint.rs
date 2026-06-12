@@ -504,6 +504,17 @@ fn run_scf(
         coulomb_model.enable_periodic(mol, 1.0e-6)?;
     }
 
+    // g-xTB runtime preparation installs the binary-wired D4S-rev object and
+    // initializes its cache. Passing the calculator's legacy dispersion slot
+    // would bypass that prepared cache.
+    let (scf_dispersion, scf_dispersion_cache) = if xtb_calc.h0.is_gxtb() {
+        (None, None)
+    } else {
+        (
+            Some(xtb_calc.dispersion.as_ref()),
+            Some(&mut dispersion_cache),
+        )
+    };
     let scf_result = run_prepared_coulomb_scf(
         mol,
         &xtb_calc.basis,
@@ -513,8 +524,8 @@ fn run_scf(
         &mut scf_settings,
         &mut runtime.scf,
         Some(&xtb_calc.interactions),
-        Some(xtb_calc.dispersion.as_ref()),
-        Some(&mut dispersion_cache),
+        scf_dispersion,
+        scf_dispersion_cache,
         Some(&mut interaction_cache),
     );
 

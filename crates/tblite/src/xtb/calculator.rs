@@ -25,6 +25,7 @@ use crate::solvation::{
 };
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
+use crate::xtb::gxtb::GxtbModel;
 use crate::xtb::h0::CoreHamiltonian;
 use crate::xtb::optimization::{xtb_optimize, OptimizationResult, OptimizationSettings};
 use crate::xtb::{Gfn1Parameters, Ipea1Parameters};
@@ -83,6 +84,44 @@ pub struct XtbCalculator {
 }
 
 impl XtbCalculator {
+    /// Create a finite g-xTB calculator.
+    ///
+    /// This uses the source-backed pre-SCF substrate to select the H0-adapted
+    /// q-vSZP basis. The calculator does not expose a periodic shortcut: EEQBC,
+    /// CN channels, repulsion, and q-vSZP lowering all need the same explicit
+    /// image set, so periodic construction must use a separate future path.
+    pub fn gxtb(structure: &Structure) -> Result<Self> {
+        let model = GxtbModel::from_gxtb_tables(structure)?;
+        let prepared = model.prepare_finite_pre_scf_components_with_gxtb_defaults(
+            structure,
+            structure.total_charge,
+        )?;
+        let basis = prepared.h0_basis;
+        let h0 = CoreHamiltonian::new_gxtb(structure, &basis)?;
+
+        // These legacy XtbCalculator slots remain populated because the shared
+        // calculator API expects them. g-xTB singlepoint preparation and
+        // classical energy paths consume `GxtbPreparedPreScfComponents` instead
+        // of these generic GFN-style objects.
+        let gfn1_params = Gfn1Parameters::default();
+        Ok(Self {
+            method: "g-xTB".to_string(),
+            basis,
+            h0,
+            coulomb: EffectiveCoulomb::from_gfn1(),
+            repulsion: EffectiveRepulsion::from_gfn1_structure(&gfn1_params, structure),
+            dispersion: Box::new(D4Dispersion::from_gxtb_binary_wired(structure)),
+            halogen: None,
+            max_iter: 250,
+            mixer_damping: 0.4,
+            save_integrals: false,
+            interactions: InteractionList::new(),
+            solvation_model_type: None,
+            solvation_model_label: None,
+            spin_polarization: None,
+        })
+    }
+
     /// Create a new GFN2-xTB calculator
     pub fn new_gfn2(structure: &Structure) -> Result<Self> {
         let basis = BasisSet::new_gfn2(structure)?;
@@ -571,6 +610,25 @@ impl Calculator for XtbCalculator {
     }
 
     fn compute_classical_energy(&self, structure: &Structure) -> Result<Real> {
+        if matches!(self.method.as_str(), "g-xTB" | "gxtb") {
+            let model = GxtbModel::from_gxtb_tables(structure)?;
+            let prepared = model.prepare_finite_pre_scf_components_with_gxtb_defaults(
+                structure,
+                structure.total_charge,
+            )?;
+
+            let ctx = Context::default();
+            let mut icache = ContainerCache::new();
+            self.interactions.update(structure, &mut icache)?;
+            let interaction_energy =
+                self.interactions
+                    .get_engrad_nonsc(&ctx, structure, &mut icache, None, None)?;
+
+            return Ok(prepared.atomic_increment_energy
+                + prepared.repulsion_energy
+                + interaction_energy);
+        }
+
         let repulsion_energy = self.repulsion.get_energy(structure);
 
         let ctx = Context::default();
@@ -752,6 +810,89 @@ mod tests {
         let halogen_ipea1 = calc_ipea1.halogen.as_ref().unwrap();
         assert_eq!(calc_ipea1.method, "IPEA1-xTB");
         assert!(halogen_ipea1.get_energy(&structure).is_finite());
+    }
+
+    #[test]
+    fn test_gxtb_builder_uses_prepared_basis_and_classical_energy() {
+        use crate::xtb::gxtb::GxtbModel;
+
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let components = model
+            .prepare_finite_pre_scf_components_with_gxtb_defaults(
+                &structure,
+                structure.total_charge,
+            )
+            .expect("prepare finite g-xTB components");
+
+        let direct = XtbCalculator::gxtb(&structure).expect("build finite g-xTB calculator");
+        assert_eq!(direct.method_name(), "g-xTB");
+        assert_eq!(direct.nao(), components.h0_basis.nao());
+        assert_eq!(direct.nsh(), components.h0_basis.nsh);
+        assert!(direct.h0.is_gxtb());
+        assert!(
+            direct.halogen.is_none(),
+            "g-xTB must not inherit GFN halogen"
+        );
+
+        let expected_classical = components.atomic_increment_energy + components.repulsion_energy;
+        let actual_classical = direct
+            .compute_classical_energy(&structure)
+            .expect("compute g-xTB classical energy");
+        assert!(
+            (actual_classical - expected_classical).abs() <= 1.0e-12,
+            "g-xTB calculator classical energy must use prepared increment + repulsion: actual={actual_classical:.16e}, expected={expected_classical:.16e}"
+        );
+
+        let public = CalculatorBuilder::gxtb(&structure).expect("build public g-xTB calculator");
+        assert_eq!(public.method_name(), "g-xTB");
+        assert_eq!(public.nao(), components.h0_basis.nao());
+    }
+
+    #[test]
+    fn test_gxtb_calculator_single_point_runs_through_prepared_runtime() {
+        use crate::xtb::gxtb::GxtbModel;
+
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let components = model
+            .prepare_finite_pre_scf_components_with_gxtb_defaults(
+                &structure,
+                structure.total_charge,
+            )
+            .expect("prepare finite g-xTB components");
+        let expected_classical = components.atomic_increment_energy + components.repulsion_energy;
+        let calc = XtbCalculator::gxtb(&structure)
+            .expect("build finite g-xTB calculator")
+            .with_max_iter(1);
+
+        let result = calc
+            .single_point(&structure, None)
+            .expect("finite g-xTB calculator should run one prepared SCF iteration");
+
+        assert_eq!(result.iterations, 1);
+        assert!(result.energy.is_finite());
+        assert!(result.scf_energy.is_finite());
+        assert!(
+            (result.classical_energy - expected_classical).abs() <= 1.0e-12,
+            "g-xTB single-point classical energy must come from prepared pre-SCF components"
+        );
     }
 
     #[test]
