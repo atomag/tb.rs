@@ -70,9 +70,11 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_post_cluster3_worker_apply_diagonal_scale,
     gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update,
     gxtb_get_kfock_post_cluster3_worker_call_contract,
+    gxtb_get_kfock_post_cluster3_worker_current_slice_descriptor_from_x64_fields,
     gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut,
     gxtb_get_kfock_post_cluster3_worker_scales,
     gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value,
+    gxtb_get_kfock_post_cluster3_worker_update_from_x64_descriptor_fields,
     gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0,
     gxtb_get_kfock_recovered_source_stage_from_var4a0, gxtb_get_kfock_source_setup_events,
     gxtb_get_kfock_var4a8_current_column_source, gxtb_get_kfock_var760_diagonal_source,
@@ -95,7 +97,8 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockOutlinedWorkerOffdiagonalSourceInput, GxtbKfockOutlinedWorkerSameIndexExpandedSlot,
     GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockOutlinedWorkerTailBranch,
     GxtbKfockOutlinedWorkerTailIndexInput, GxtbKfockOutlinedWorkerTailLoopInput,
-    GxtbKfockPostCluster3WorkerSliceDescriptorInput, GxtbKfockRecoveredDescriptor,
+    GxtbKfockPostCluster3WorkerSliceDescriptorInput,
+    GxtbKfockPostCluster3WorkerX64DescriptorFields, GxtbKfockRecoveredDescriptor,
     GxtbKfockRecoveredObjectSlot, GxtbKfockRecoveredStackArg, GxtbKfockShellHadamardTerm,
     GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
     GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
@@ -5351,6 +5354,94 @@ fn get_kfock_post_cluster3_worker_current_slice_view_uses_fixed_index_descriptor
         },
     )
     .is_err());
+}
+
+#[test]
+fn get_kfock_post_cluster3_worker_x64_descriptor_fields_select_and_update_slice() {
+    let fields = GxtbKfockPostCluster3WorkerX64DescriptorFields {
+        extent: 4,
+        second_dim_stride_bytes: 32,
+        fixed_dim_lower_bound: 3,
+        fixed_dim_stride_bytes: 128,
+    };
+
+    let descriptor =
+        gxtb_get_kfock_post_cluster3_worker_current_slice_descriptor_from_x64_fields(5, fields)
+            .unwrap();
+    assert_eq!(
+        descriptor,
+        GxtbKfockPostCluster3WorkerSliceDescriptorInput {
+            fixed_index: 5,
+            fixed_lower_bound: 3,
+            fixed_stride: 16,
+            dimension: 4,
+            row_stride: 1,
+            col_stride: 4,
+        },
+        "x64 fcn.0801667b offsets 0x400/0x418/0x420 lower byte strides into the explicit selector"
+    );
+
+    let mut data = (0..80).map(|index| 1.0 + index as Real).collect::<Vec<_>>();
+    gxtb_get_kfock_post_cluster3_worker_update_from_x64_descriptor_fields(
+        &mut data, 5, fields, 2.0,
+    )
+    .unwrap();
+
+    assert_close(
+        data[32],
+        -33.0,
+        1.0e-15,
+        "fcn.0801667b x64-field diagonal writeback",
+    );
+    assert_close(
+        data[33],
+        -35.5,
+        1.0e-15,
+        "fcn.0801667b x64-field lower writeback",
+    );
+    assert_close(
+        data[36],
+        -35.5,
+        1.0e-15,
+        "fcn.0801667b x64-field upper writeback",
+    );
+
+    assert!(
+        gxtb_get_kfock_post_cluster3_worker_current_slice_descriptor_from_x64_fields(
+            5,
+            GxtbKfockPostCluster3WorkerX64DescriptorFields {
+                extent: 4,
+                second_dim_stride_bytes: 30,
+                fixed_dim_lower_bound: 3,
+                fixed_dim_stride_bytes: 128,
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        gxtb_get_kfock_post_cluster3_worker_current_slice_descriptor_from_x64_fields(
+            5,
+            GxtbKfockPostCluster3WorkerX64DescriptorFields {
+                extent: 0,
+                second_dim_stride_bytes: 32,
+                fixed_dim_lower_bound: 3,
+                fixed_dim_stride_bytes: 128,
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        gxtb_get_kfock_post_cluster3_worker_current_slice_descriptor_from_x64_fields(
+            5,
+            GxtbKfockPostCluster3WorkerX64DescriptorFields {
+                extent: 4,
+                second_dim_stride_bytes: 32,
+                fixed_dim_lower_bound: 3,
+                fixed_dim_stride_bytes: -8,
+            },
+        )
+        .is_err()
+    );
 }
 
 #[test]

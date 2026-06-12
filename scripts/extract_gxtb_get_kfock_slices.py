@@ -2289,6 +2289,51 @@ def extract_kfock_post_cluster3_worker_asm_semantic_operations(
         return ()
 
     operations: list[GonsSemanticOperation] = []
+    base_line = find_first_line(
+        lines,
+        lambda line: "movq" in line and "0x3b0(%r14)" in line,
+    )
+    second_dim_stride_line = find_first_line(
+        lines,
+        lambda line: "movq" in line and "0x400(%r14)" in line,
+    )
+    fixed_dim_stride_line = find_first_line(
+        lines,
+        lambda line: "movq" in line and "0x418(%r14)" in line,
+    )
+    fixed_dim_lower_bound_line = find_first_line(
+        lines,
+        lambda line: "movq" in line and "0x420(%r14)" in line,
+    )
+    if all(
+        line is not None
+        for line in (
+            base_line,
+            second_dim_stride_line,
+            fixed_dim_stride_line,
+            fixed_dim_lower_bound_line,
+        )
+    ):
+        evidence_lines = (
+            second_dim_stride_line,
+            fixed_dim_stride_line,
+            fixed_dim_lower_bound_line,
+            base_line,
+        )
+        operations.append(
+            GonsSemanticOperation(
+                name="post_cluster3_worker_current_slice_descriptor_fields",
+                rust_expression=(
+                    "col_stride = bytes_to_elements(descriptor[0x400]); "
+                    "fixed_stride = bytes_to_elements(descriptor[0x418]); "
+                    "fixed_lower_bound = descriptor[0x420]; "
+                    "data slice base represents descriptor[0x3b0];"
+                ),
+                evidence_lines=evidence_lines,
+                evidence=line_evidence(lines, evidence_lines),
+            )
+        )
+
     positive_quarter_line = find_first_line(
         lines,
         lambda line: "vmulsd" in line and "0x4dc1e38" in line,

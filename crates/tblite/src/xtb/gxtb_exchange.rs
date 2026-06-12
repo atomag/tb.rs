@@ -5033,6 +5033,21 @@ pub struct GxtbKfockPostCluster3WorkerSliceDescriptorInput {
     pub col_stride: isize,
 }
 
+/// Recovered x64 descriptor fields needed to select the `fcn.0801667b` slice.
+///
+/// The worker body reads the current matrix extent from the caller context and
+/// uses the descriptor fields at `arg4 + 0x400`, `arg4 + 0x418`, and
+/// `arg4 + 0x420` for the second-dimension byte stride, fixed-dimension byte
+/// stride, and fixed-dimension lower bound. The descriptor base pointer at
+/// `arg4 + 0x3b0` is represented by the start of the caller data slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockPostCluster3WorkerX64DescriptorFields {
+    pub extent: usize,
+    pub second_dim_stride_bytes: isize,
+    pub fixed_dim_lower_bound: isize,
+    pub fixed_dim_stride_bytes: isize,
+}
+
 /// Select the current cluster-2 `iStack_d0` matrix view using recovered x64 arithmetic.
 pub fn gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view<'a>(
     data: &'a [Real],
@@ -5165,6 +5180,51 @@ pub fn gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut<'a>(
         input.row_stride,
         input.col_stride,
     )
+}
+
+/// Lower recovered x64 byte-stride descriptor fields into the explicit slice selector.
+pub fn gxtb_get_kfock_post_cluster3_worker_current_slice_descriptor_from_x64_fields(
+    fixed_index: isize,
+    fields: GxtbKfockPostCluster3WorkerX64DescriptorFields,
+) -> Result<GxtbKfockPostCluster3WorkerSliceDescriptorInput> {
+    if fields.extent == 0 {
+        return Err(Error::InvalidInput(
+            "g-xTB fcn.0801667b x64 descriptor extent must be nonzero".to_string(),
+        ));
+    }
+    let col_stride = checked_real_byte_stride_to_element_stride(
+        "g-xTB fcn.0801667b x64 descriptor 0x400 second-dimension stride",
+        fields.second_dim_stride_bytes,
+    )?;
+    let fixed_stride = checked_real_byte_stride_to_element_stride(
+        "g-xTB fcn.0801667b x64 descriptor 0x418 fixed-dimension stride",
+        fields.fixed_dim_stride_bytes,
+    )?;
+
+    Ok(GxtbKfockPostCluster3WorkerSliceDescriptorInput {
+        fixed_index,
+        fixed_lower_bound: fields.fixed_dim_lower_bound,
+        fixed_stride,
+        dimension: fields.extent,
+        row_stride: 1,
+        col_stride,
+    })
+}
+
+/// Apply the recovered `fcn.0801667b` update from x64 descriptor fields.
+pub fn gxtb_get_kfock_post_cluster3_worker_update_from_x64_descriptor_fields(
+    data: &mut [Real],
+    fixed_index: isize,
+    fields: GxtbKfockPostCluster3WorkerX64DescriptorFields,
+    worker_scale: Real,
+) -> Result<()> {
+    let descriptor = gxtb_get_kfock_post_cluster3_worker_current_slice_descriptor_from_x64_fields(
+        fixed_index,
+        fields,
+    )?;
+    let current_slice =
+        gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut(data, descriptor)?;
+    gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(current_slice, worker_scale)
 }
 
 fn gxtb_get_kfock_post_cluster3_worker_current_slice_base_offset(
@@ -5378,6 +5438,22 @@ fn checked_positive_descriptor_value(label: &str, value: isize) -> Result<usize>
         )));
     }
     Ok(value as usize)
+}
+
+fn checked_real_byte_stride_to_element_stride(label: &str, byte_stride: isize) -> Result<isize> {
+    if byte_stride <= 0 {
+        return Err(Error::InvalidInput(format!(
+            "{label} must be positive, got {byte_stride}"
+        )));
+    }
+    let real_size = isize::try_from(std::mem::size_of::<Real>())
+        .map_err(|_| Error::InvalidInput("Real byte size exceeds isize range".to_string()))?;
+    if byte_stride % real_size != 0 {
+        return Err(Error::InvalidInput(format!(
+            "{label} must be a multiple of sizeof(Real)={real_size}, got {byte_stride}"
+        )));
+    }
+    Ok(byte_stride / real_size)
 }
 
 const GXTB_KFOCK_CLUSTER2_SOURCE_ALIAS_DESCRIPTORS: [GxtbKfockRecoveredDescriptor; 3] = [

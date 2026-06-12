@@ -2466,6 +2466,18 @@ population state it needs, not another isolated parameter table.
   `(fixed_index - fixed_lower_bound) * fixed_stride` relative to the caller data
   slice, then leave row/col strides explicit. The raw Fortran descriptor field
   extraction remains outside this helper and is still a decompile/parity target.
+- [x] Lowered the first reviewed x64 descriptor fields for the same
+  `fcn.0801667b` slice into safe Rust. The slicer now emits
+  `post_cluster3_worker_current_slice_descriptor_fields` for field reads
+  `arg4+0x400` (second-dimension byte stride), `arg4+0x418`
+  (fixed-dimension byte stride), `arg4+0x420` (fixed lower bound), and
+  `arg4+0x3b0` (data base represented by the caller slice). Production Rust
+  exposes `GxtbKfockPostCluster3WorkerX64DescriptorFields`,
+  `gxtb_get_kfock_post_cluster3_worker_current_slice_descriptor_from_x64_fields()`,
+  and `gxtb_get_kfock_post_cluster3_worker_update_from_x64_descriptor_fields()`.
+  This composes x64 field lowering, current-slice selection, and the recovered
+  symmetric update, but it is not a generic raw-memory descriptor parser and it
+  does not yet recover the full optimized row-loop cursor lattice.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`
