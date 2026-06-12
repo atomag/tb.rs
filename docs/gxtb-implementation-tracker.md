@@ -480,6 +480,9 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   cursor `-0xa50`. The reviewed scalar tail now has a safe array-level writer
   that applies the primary-only diagonal branch or primary+mirror off-diagonal
   branch to explicit output slices while preserving the recovered scalar helper.
+  The same-index and off-diagonal per-slot skeletons are also available as
+  safe Rust helpers: they compose the recovered accumulator FMA sequence with
+  the tail writer while keeping all source terms, weights, and indices explicit.
   These are decompile-level source/output operations for SI Eqs. 150-156, not
   final chemistry labels. The x64 constructor
   descriptors feeding this path are now also materialized:
@@ -1882,6 +1885,14 @@ population state it needs, not another isolated parameter table.
   `gxtb_get_kfock_outlined_worker_store_pair`. This avoids guessing the
   descriptor/index mapping while making the next worker-level port write into
   Rust workspaces instead of returning detached scalars.
+- [x] Added same-index and off-diagonal per-slot skeleton helpers for the
+  outlined worker. `gxtb_get_kfock_outlined_worker_store_same_index_slot`
+  composes the paired `xmm6/xmm5` accumulator update with the diagonal
+  writeback, and `gxtb_get_kfock_outlined_worker_store_offdiagonal_slot`
+  composes the negative main-accumulator update with the primary+mirror
+  writeback. Both take explicit source terms, weights, output slices, and
+  indices, so the future full worker loop can attach descriptor/index evidence
+  without rewriting the recovered FMA/store order.
 - [x] Added the first safe Rust source-field primitive from that report:
   `gxtb_source_field_elementwise_product` ports the direct decompiled
   `var_760h -> iStack_920` elementwise product stores with shape/finite-value

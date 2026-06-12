@@ -21,7 +21,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_apply_recovered_daxpy_updates, gxtb_get_kfock_hadamard_cluster_add,
     gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_accumulate_main,
     gxtb_get_kfock_outlined_worker_accumulate_pair, gxtb_get_kfock_outlined_worker_flow,
-    gxtb_get_kfock_outlined_worker_semantic_operations, gxtb_get_kfock_outlined_worker_store_pair,
+    gxtb_get_kfock_outlined_worker_semantic_operations,
+    gxtb_get_kfock_outlined_worker_store_offdiagonal_slot,
+    gxtb_get_kfock_outlined_worker_store_pair,
+    gxtb_get_kfock_outlined_worker_store_same_index_slot,
     gxtb_get_kfock_outlined_worker_store_tail, gxtb_get_kfock_outlined_worker_tail_slot_roles,
     gxtb_get_kfock_source_setup_events, gxtb_mfx_ao_gamma_from_tables,
     gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
@@ -2684,6 +2687,80 @@ fn get_kfock_outlined_worker_store_tail_updates_explicit_output_slices() {
         0.5,
         0.0,
         "off-diagonal fcn.08016cf2 leaves unrelated mirror slots unchanged",
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_slot_helpers_compose_accumulators_and_tail_writeback() {
+    let mut primary = array![10.0, 1.25, 30.0];
+    let same = gxtb_get_kfock_outlined_worker_store_same_index_slot(
+        primary.view_mut(),
+        1,
+        -0.4,
+        0.75,
+        1.5,
+        -0.75,
+        2.25,
+        0.5,
+        -3.0,
+        1.25,
+    )
+    .unwrap();
+
+    let expected_same_main = (-2.25_f64).mul_add(0.5, 1.5);
+    let expected_same_secondary = (-3.0_f64).mul_add(1.25, -0.75);
+    assert_close(
+        same.main,
+        expected_same_main,
+        0.0,
+        "same-index fcn.08016cf2 composed main accumulator",
+    );
+    assert_close(
+        same.secondary,
+        expected_same_secondary,
+        0.0,
+        "same-index fcn.08016cf2 composed secondary accumulator",
+    );
+    assert_close(
+        primary[1],
+        expected_same_secondary.mul_add(0.75, 1.25 + -0.4 * expected_same_main),
+        0.0,
+        "same-index fcn.08016cf2 composed tail writeback",
+    );
+
+    let mut primary = array![10.0, 1.25, 30.0];
+    let mut mirror = array![0.5, -0.5, 2.5];
+    let offdiag = gxtb_get_kfock_outlined_worker_store_offdiagonal_slot(
+        primary.view_mut(),
+        mirror.view_mut(),
+        1,
+        1,
+        -0.4,
+        1.5,
+        1.5,
+        2.25,
+        0.5,
+    )
+    .unwrap();
+
+    let expected_offdiag_main = (-2.25_f64).mul_add(0.5, 1.5);
+    assert_close(
+        offdiag,
+        expected_offdiag_main,
+        0.0,
+        "off-diagonal fcn.08016cf2 composed main accumulator",
+    );
+    assert_close(
+        primary[1],
+        1.25 + -0.4 * expected_offdiag_main,
+        0.0,
+        "off-diagonal fcn.08016cf2 composed primary writeback",
+    );
+    assert_close(
+        mirror[1],
+        expected_offdiag_main.mul_add(1.5, -0.5),
+        0.0,
+        "off-diagonal fcn.08016cf2 composed mirror writeback",
     );
 }
 
