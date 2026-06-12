@@ -2466,6 +2466,7 @@ pub enum GxtbKfockHadamardOp {
 pub enum GxtbKfockRecoveredDescriptor {
     Var760,
     VarC80,
+    Var4A0,
     Var4A8,
     Var4B0,
     Var4B8,
@@ -2754,6 +2755,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         descriptors: &[
             GxtbKfockRecoveredDescriptor::IStack920,
             GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var4A0,
         ],
         hidden_stack_args: &[],
         literal_selectors: &[],
@@ -2764,6 +2766,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         descriptors: &[
             GxtbKfockRecoveredDescriptor::IStack920,
             GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var4A0,
         ],
         hidden_stack_args: &[],
         literal_selectors: &[],

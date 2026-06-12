@@ -2110,8 +2110,10 @@ population state it needs, not another isolated parameter table.
 - [x] Named the recovered upstream `iStack_920` product stores:
   `gxtb_get_kfock_istack920_product_source` ports the reviewed local semantics
   from x64 lines 2084 and 2254 as
-  `iStack_920[row,col] = var_760[row,col] * source[row,col]`. The companion
-  source descriptor differs between optimized branches, so production keeps it
+  `iStack_920[row,col] = var_760[row,col] * source[row,col]`. The source-setup
+  metadata now records `Var4A0` as the recovered RHS descriptor for both
+  product events. Its optimized branch stride differs between contiguous and
+  strided cases, so production keeps the materialized RHS matrix
   caller-explicit until the BO/onsite-RI labels are pinned by the next
   decompile slice.
 - [x] Added the recovered single-column onsite-FX source-stage bridge:

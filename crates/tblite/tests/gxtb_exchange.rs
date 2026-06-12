@@ -3103,6 +3103,24 @@ fn get_kfock_source_setup_contract_records_decompiled_event_sequence() {
         "line 1468 dsymm descriptors"
     );
     assert_eq!(
+        events[3].descriptors,
+        &[
+            GxtbKfockRecoveredDescriptor::IStack920,
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var4A0,
+        ],
+        "line 2084 elementwise product descriptors"
+    );
+    assert_eq!(
+        events[4].descriptors,
+        &[
+            GxtbKfockRecoveredDescriptor::IStack920,
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var4A0,
+        ],
+        "line 2254 elementwise product descriptors"
+    );
+    assert_eq!(
         events[6].descriptors,
         &[
             GxtbKfockRecoveredDescriptor::IStackC20,
