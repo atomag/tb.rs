@@ -1646,9 +1646,14 @@ population state it needs, not another isolated parameter table.
   `gxtb_source_field_dgemm`, matching `ref/tblite::wrap_dgemm` semantics for
   `transa`, `transb`, `alpha`, and `beta` while using safe Rust loops. This
   covers the decompiled `get_kfock` `dgemm` setup events without introducing an
-  external BLAS dependency. The `dsymm` events remain a closed-wrapper recovery
-  item because this checkout exposes them in the binary slices but not in the
-  open `ref/tblite` wrapper source.
+  external BLAS dependency.
+- [x] Recovered the closed x64 `wrap_dsymm` source-field contract from
+  `tmp/decomp/revng/prescf/rizin_blas/wrap_dsymm_a.rz-ghidra.c` and ported it
+  as `gxtb_source_field_dsymm`: defaults are `side='l'`, `uplo='u'`,
+  `alpha=1`, `beta=0`, then BLAS `dsymm` evaluates
+  `C = alpha * A_sym * B + beta * C` or `C = alpha * B * A_sym + beta * C`.
+  The Rust helper explicitly selects upper/lower symmetric storage, validates
+  only the read triangle, and avoids external BLAS.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`

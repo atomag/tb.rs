@@ -20,13 +20,14 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_dgemm,
-    gxtb_source_field_elementwise_product, gxtb_source_field_onsite_fx_symv_columns, mfx_average,
-    mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
-    ofx_fock_from_dual_density, GxtbKfockAtomHadamardTerm, GxtbKfockHadamardCluster,
-    GxtbKfockHadamardClusterKind, GxtbKfockHadamardOp, GxtbKfockRecoveredDescriptor,
-    GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockTensorHadamardTerm,
-    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
-    GxtbSourceFieldTranspose,
+    gxtb_source_field_dsymm, gxtb_source_field_elementwise_product,
+    gxtb_source_field_onsite_fx_symv_columns, mfx_average, mfx_fock_matrix_compact,
+    mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density, ofx_fock_from_dual_density,
+    GxtbKfockAtomHadamardTerm, GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind,
+    GxtbKfockHadamardOp, GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot,
+    GxtbKfockShellHadamardTerm, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
+    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
+    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -1567,6 +1568,64 @@ fn source_field_dgemm_matches_ref_tblite_wrap_dgemm_contract() {
             expected_transposed[[row, col]],
             1.0e-15,
             &format!("source-field dgemm transpose ({row},{col})"),
+        );
+    }
+}
+
+#[test]
+fn source_field_dsymm_matches_x64_wrap_dsymm_left_upper_contract() {
+    let amat = array![[1.0, 0.25, -0.5], [99.0, 2.0, 0.75], [88.0, 77.0, -1.5]];
+    let bmat = array![[0.5, -1.0], [1.5, 0.25], [-0.75, 2.0]];
+    let cmat = array![[0.1, -0.2], [0.3, 0.4], [-0.5, 0.6]];
+
+    let actual = gxtb_source_field_dsymm(
+        amat.view(),
+        bmat.view(),
+        cmat.view(),
+        GxtbSourceFieldSymmSide::Left,
+        GxtbSourceFieldTriangle::Upper,
+        0.75,
+        -0.5,
+    )
+    .unwrap();
+
+    let symmetric = array![[1.0, 0.25, -0.5], [0.25, 2.0, 0.75], [-0.5, 0.75, -1.5]];
+    let expected = symmetric.dot(&bmat) * 0.75 + cmat.clone() * -0.5;
+    for ((row, col), &value) in actual.indexed_iter() {
+        assert_close(
+            value,
+            expected[[row, col]],
+            1.0e-15,
+            &format!("x64 wrap_dsymm left/upper source field ({row},{col})"),
+        );
+    }
+}
+
+#[test]
+fn source_field_dsymm_matches_x64_wrap_dsymm_right_lower_contract() {
+    let amat = array![[1.0, 99.0, 88.0], [0.25, 2.0, 77.0], [-0.5, 0.75, -1.5]];
+    let bmat = array![[0.5, 1.5, -0.75], [-1.0, 0.25, 2.0]];
+    let cmat = array![[0.1, -0.2, 0.3], [0.4, -0.5, 0.6]];
+
+    let actual = gxtb_source_field_dsymm(
+        amat.view(),
+        bmat.view(),
+        cmat.view(),
+        GxtbSourceFieldSymmSide::Right,
+        GxtbSourceFieldTriangle::Lower,
+        -0.25,
+        0.5,
+    )
+    .unwrap();
+
+    let symmetric = array![[1.0, 0.25, -0.5], [0.25, 2.0, 0.75], [-0.5, 0.75, -1.5]];
+    let expected = bmat.dot(&symmetric) * -0.25 + cmat.clone() * 0.5;
+    for ((row, col), &value) in actual.indexed_iter() {
+        assert_close(
+            value,
+            expected[[row, col]],
+            1.0e-15,
+            &format!("x64 wrap_dsymm right/lower source field ({row},{col})"),
         );
     }
 }
