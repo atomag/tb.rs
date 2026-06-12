@@ -1523,6 +1523,11 @@ population state it needs, not another isolated parameter table.
   `(local_shell_B, local_shell_A, atom_B, atom_A)`, multiplied by the caller
   prefactor, skipped below `epsilon(1.0)`, and applied to the directed AO block
   `target[B_shell, A_shell] += scalar * source[B_shell, A_shell]`.
+- [x] Implemented the matching decompiled slot `0x178`/descriptor-offset
+  `0x1a0` AO application as `gxtb_onsite_fx_tensor_hadamard_add`, sharing the
+  same directed rank-4 atom-shell layout and recovered `epsilon(1.0)` skip
+  threshold while keeping the chemistry-specific `get_kfock` source field
+  explicit.
 - [x] Ported the next `get_kfock` Hadamard AO primitives from the x64 helper
   workers: `gxtb_shell_hadamard_add` applies directed shell-pair scalars as
   `target[B_shell, A_shell] += scale[B_shell,A_shell] * source[...]`, and

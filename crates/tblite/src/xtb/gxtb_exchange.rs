@@ -867,6 +867,31 @@ pub fn gxtb_onsite_ri_hadamard_add(
     Ok(())
 }
 
+/// Add the decompiled onsite-FX rank-4 tensor Hadamard AO-block contribution.
+///
+/// `new_exchange_fock` builds slot `0x178`/descriptor offset `0x1a0` as a
+/// rank-4 tensor. The recovered `onsite_fx_hadamard_add` worker multiplies each
+/// selected scalar by a caller prefactor, skips values below `epsilon(1.0)`,
+/// and applies `target[B_shell AO block, A_shell AO block] += scalar *
+/// source[...]`. The scalar source stays explicit until the full `get_kfock`
+/// source-field wiring is recovered.
+pub fn gxtb_onsite_fx_tensor_hadamard_add(
+    target: &mut Array2<Real>,
+    source: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+    prefactor: Real,
+) -> Result<()> {
+    gxtb_rank4_atom_shell_hadamard_add(
+        target,
+        source,
+        basis,
+        tensor,
+        prefactor,
+        "g-xTB onsite-FX tensor Hadamard add slot 0x178",
+    )
+}
+
 /// Add the decompiled onsite-RI rank-4 tensor Hadamard AO-block contribution.
 ///
 /// `new_exchange_fock` builds slot `0x288` with layout
@@ -881,22 +906,34 @@ pub fn gxtb_onsite_ri_tensor_hadamard_add(
     tensor: ArrayView4<'_, Real>,
     prefactor: Real,
 ) -> Result<()> {
+    gxtb_rank4_atom_shell_hadamard_add(
+        target,
+        source,
+        basis,
+        tensor,
+        prefactor,
+        "g-xTB onsite-RI tensor Hadamard add slot 0x288",
+    )
+}
+
+fn gxtb_rank4_atom_shell_hadamard_add(
+    target: &mut Array2<Real>,
+    source: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+    prefactor: Real,
+    label: &str,
+) -> Result<()> {
     if !prefactor.is_finite() {
         return Err(Error::InvalidInput(format!(
-            "g-xTB onsite-RI tensor Hadamard prefactor must be finite, got {prefactor}"
+            "{label} prefactor must be finite, got {prefactor}"
         )));
     }
-    validate_ofx_matrix_inputs(
-        basis,
-        "g-xTB onsite-RI tensor Hadamard add",
-        target.view(),
-        source,
-    )?;
-    let (max_shells, nat) =
-        validate_gxtb_fock_atom_shell_basis(basis, "onsite-RI tensor Hadamard add slot 0x288")?;
+    validate_ofx_matrix_inputs(basis, label, target.view(), source)?;
+    let (max_shells, nat) = validate_gxtb_fock_atom_shell_basis(basis, label)?;
     if tensor.dim() != (max_shells, max_shells, nat, nat) {
         return Err(Error::InvalidInput(format!(
-            "g-xTB onsite-RI tensor Hadamard add slot 0x288 must have shape ({max_shells}, {max_shells}, {nat}, {nat}), got {:?}",
+            "{label} must have shape ({max_shells}, {max_shells}, {nat}, {nat}), got {:?}",
             tensor.dim()
         )));
     }
@@ -911,13 +948,13 @@ pub fn gxtb_onsite_ri_tensor_hadamard_add(
                     let scale = tensor[[local_b, local_a, atom_b, atom_a]];
                     if !scale.is_finite() {
                         return Err(Error::InvalidInput(format!(
-                            "g-xTB onsite-RI tensor Hadamard slot 0x288 scale ({local_b}, {local_a}, {atom_b}, {atom_a}) must be finite, got {scale}"
+                            "{label} scale ({local_b}, {local_a}, {atom_b}, {atom_a}) must be finite, got {scale}"
                         )));
                     }
                     let effective_scale = prefactor * scale;
                     if !effective_scale.is_finite() {
                         return Err(Error::Numerical(format!(
-                            "g-xTB onsite-RI tensor Hadamard effective scale ({local_b}, {local_a}, {atom_b}, {atom_a}) is invalid: {effective_scale}"
+                            "{label} effective scale ({local_b}, {local_a}, {atom_b}, {atom_a}) is invalid: {effective_scale}"
                         )));
                     }
                     if effective_scale.abs() < GXTB_ONSITE_RI_HADAMARD_ADD_THRESHOLD {

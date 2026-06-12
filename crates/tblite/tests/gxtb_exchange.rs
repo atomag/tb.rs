@@ -16,10 +16,11 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
     gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
-    gxtb_onsite_ri_hadamard_add, gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add,
-    mfx_average, mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density,
-    ofx_energy_from_dual_density, ofx_fock_from_dual_density, GxtbMfxDenseFock,
-    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
+    gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_ri_hadamard_add,
+    gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, mfx_average,
+    mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
+    ofx_fock_from_dual_density, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
+    GxtbOfxDenseFock,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -1265,6 +1266,63 @@ fn atom_hadamard_add_applies_directed_atom_pair_blocks() {
         0.25 * scale[[2, 1]] * source[[5, 4]],
         1.0e-14,
         "atom Hadamard H2 row, H1 col",
+    );
+}
+
+#[test]
+fn onsite_fx_tensor_hadamard_add_applies_decompiled_slot_0x178_layout() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let source = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        (10 * row + col) as Real + 0.25
+    });
+    let mut target = Array2::zeros((basis.nao, basis.nao));
+    let mut tensor = Array4::zeros((2, 2, structure.natoms, structure.natoms));
+
+    for atom_a in 0..structure.natoms {
+        for local_a in 0..basis.nsh_at[atom_a] {
+            for atom_b in 0..structure.natoms {
+                for local_b in 0..basis.nsh_at[atom_b] {
+                    tensor[[local_b, local_a, atom_b, atom_a]] = 2.0
+                        + (1000 * atom_b) as Real
+                        + (100 * atom_a) as Real
+                        + (10 * local_b) as Real
+                        + local_a as Real;
+                }
+            }
+        }
+    }
+
+    gxtb_onsite_fx_tensor_hadamard_add(&mut target, source.view(), &basis, tensor.view(), -0.25)
+        .unwrap();
+
+    let scale = |atom_b: usize, local_b: usize, atom_a: usize, local_a: usize| {
+        -0.25 * tensor[[local_b, local_a, atom_b, atom_a]]
+    };
+
+    assert_close(
+        target[[0, 0]],
+        scale(0, 0, 0, 0) * source[[0, 0]],
+        1.0e-15,
+        "onsite-FX tensor slot 0x178 O(s row), O(s col)",
+    );
+    assert_close(
+        target[[1, 0]],
+        scale(0, 1, 0, 0) * source[[1, 0]],
+        1.0e-14,
+        "onsite-FX tensor slot 0x178 O(p row), O(s col)",
+    );
+    assert_close(
+        target[[4, 1]],
+        scale(1, 0, 0, 1) * source[[4, 1]],
+        1.0e-12,
+        "onsite-FX tensor slot 0x178 H1(s row), O(p col)",
+    );
+    assert_close(
+        target[[1, 4]],
+        scale(0, 1, 1, 0) * source[[1, 4]],
+        1.0e-12,
+        "onsite-FX tensor slot 0x178 O(p row), H1(s col)",
     );
 }
 
