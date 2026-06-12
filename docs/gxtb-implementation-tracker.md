@@ -2225,6 +2225,11 @@ population state it needs, not another isolated parameter table.
   source expansion can now target named input fields without re-reading raw
   assembly, while the final `var_760h/iStack_800/iStack_860/iStack_8c0`
   aliases and BO/onsite-RI/onsite-FX chemistry labels remain unresolved.
+- [x] Extended the host-side `get_kfock` slicer to emit the same
+  outlined-worker source operand role table into generated JSON/Markdown
+  reports. The extractor preserves x64 addresses and report-line evidence for
+  the 21 source-input fields, so production Rust metadata can be checked
+  against regenerated decompile output before descriptor aliasing is attempted.
 - [x] Composed those source terms through the recovered slot writeback:
   `gxtb_get_kfock_outlined_worker_store_same_index_source_slot` and
   `gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slot` now reduce
