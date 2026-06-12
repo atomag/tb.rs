@@ -14,10 +14,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
     gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
     gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
-    gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral, mfx_average,
-    mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
-    ofx_fock_from_dual_density, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
-    GxtbOfxDenseFock,
+    gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
+    gxtb_onsite_ri_hadamard_add, mfx_average, mfx_fock_matrix_compact, mfx_screened_gamma,
+    ofx_dual_density, ofx_energy_from_dual_density, ofx_fock_from_dual_density, GxtbMfxDenseFock,
+    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -993,6 +993,62 @@ fn mfx_dense_fock_default_constructor_uses_recovered_gxtb_r0_and_kernel() {
         expected_gamma[[4, 1]],
         1.0e-15,
         "model dense MFX gamma with recovered g-xTB defaults",
+    );
+}
+
+#[test]
+fn onsite_ri_hadamard_add_updates_only_same_shell_blocks() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let source = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        (10 * row + col) as Real + 0.25
+    });
+    let mut target = Array2::zeros((basis.nao, basis.nao));
+    let shell_scale = vec![2.0, -0.5, Real::EPSILON, 3.0];
+
+    gxtb_onsite_ri_hadamard_add(&mut target, source.view(), &basis, &shell_scale, 0.25).unwrap();
+
+    assert_close(
+        target[[0, 0]],
+        0.125,
+        1.0e-15,
+        "onsite-RI s-shell block scaling",
+    );
+    assert_close(
+        target[[1, 2]],
+        -1.531_25,
+        1.0e-15,
+        "onsite-RI p-shell off-diagonal block scaling",
+    );
+    assert_close(
+        target[[3, 1]],
+        -3.906_25,
+        1.0e-15,
+        "onsite-RI p-shell reverse block scaling",
+    );
+    assert_close(
+        target[[4, 4]],
+        0.0,
+        0.0,
+        "onsite-RI skips scales below machine-epsilon threshold",
+    );
+    assert_close(
+        target[[5, 5]],
+        41.437_5,
+        1.0e-14,
+        "onsite-RI final H shell block scaling",
+    );
+    assert_close(
+        target[[0, 1]],
+        0.0,
+        0.0,
+        "onsite-RI leaves cross-shell AO entry unchanged",
+    );
+    assert_close(
+        target[[1, 4]],
+        0.0,
+        0.0,
+        "onsite-RI leaves cross-atom AO entry unchanged",
     );
 }
 

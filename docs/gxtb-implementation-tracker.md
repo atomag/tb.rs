@@ -422,9 +422,12 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   slot `0x3f0` is arithmetic-averaged atom `pa_fock_cscale`, slot `0x458` is
   geometric-averaged atom `pa_fock_crad`, and slot `0x450` is the
   `1.8897261246204404` erf-argument scalar passed as `__NLITPACK_46`.
-  Remaining BO work is the periodic `get_gbocorr_3d` path, the
-  `onsite_ri_hadamard_add` Fock application, then unignoring the full water
-  `get_kfock` cache parity fixture.
+  The decompiled `onsite_ri_hadamard_add` AO block primitive is now implemented:
+  for each shell-local AO block it applies
+  `target_block += scalar_shell * source_block`, skipping shell scales below the
+  recovered `epsilon(1.0)` threshold. Remaining BO work is mapping the
+  `get_kfock` scalar source into that primitive, the periodic `get_gbocorr_3d`
+  path, then unignoring the full water `get_kfock` cache parity fixture.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
 - Fast x64 Rizin caller slices for `new_gxtb_calculator`, `add_basis`,
@@ -472,9 +475,11 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   `get_gbocorr_0d`, is implemented as an explicit-matrix damping helper from
   the x64 decompile; the table-backed wrapper now constructs `R0_AB`,
   `strength_AB`, `width_AB`, and the recovered erf scalar from the same
-  constructor evidence. Remaining exchange work is now periodic `get_gbocorr_3d`,
-  onsite-RI Hadamard Fock application, full MFX+OFX+BO `get_kfock` parity, and
-  SCC integration.
+  constructor evidence. The x64 `onsite_ri_hadamard_add` block primitive is
+  also implemented as a safe Rust same-shell AO accumulation helper with the
+  recovered machine-epsilon skip threshold. Remaining exchange work is now
+  mapping the `get_kfock` BO scalar vector into that primitive, periodic
+  `get_gbocorr_3d`, full MFX+OFX+BO `get_kfock` parity, and SCC integration.
 
 ### Waiting Components
 
@@ -541,11 +546,12 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    `GxtbMfxOfxDenseFock` SCF hook for the verified paper terms. The first
    decompiled onsite-RI/BO sub-kernel, finite-system `get_gbocorr_0d`, is now
    implemented as a tested table-backed damping-matrix helper, including
-   constructor pair matrices and the recovered erf scalar. The next exchange
-   step is the periodic `get_gbocorr_3d` branch and the
-   `onsite_ri_hadamard_add` Fock application; after that branch is
-   fixture-gated, unignore the water `get_kfock` cache parity fixture and wire
-   dense exchange into SCC, then continue anisotropic
+   constructor pair matrices and the recovered erf scalar. The
+   `onsite_ri_hadamard_add` same-shell AO block primitive is also in Rust. The
+   next exchange step is mapping the `get_kfock` BO scalar source into that
+   primitive, then fixture-gating the finite branch, unignoring the water
+   `get_kfock` cache parity fixture, wiring dense exchange into SCC, and
+   continuing anisotropic
    electrostatics, spin, third/fourth-order TB, and D4S-rev.
 8. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
    stable.
@@ -1479,10 +1485,13 @@ population state it needs, not another isolated parameter table.
 - [x] Recovered x64 BO constructor pair matrices: arithmetic `pa_fock_cscale`
   for `strength_AB`, geometric `pa_fock_crad` for `width_AB`, and
   `__NLITPACK_46 = 1.8897261246204404` as the finite-system BO erf scalar.
+- [x] Implemented the decompiled `onsite_ri_hadamard_add` same-shell AO block
+  primitive with the recovered `epsilon(1.0)` absolute-value skip threshold.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
-  from `get_kfock`, including periodic `get_gbocorr_3d` and
-  `onsite_ri_hadamard_add`; unignore the water `get_kfock` cache fixture, and
-  attach dense exchange to the full SCC iterator.
+  from `get_kfock`, including the BO scalar-vector source for
+  `gxtb_onsite_ri_hadamard_add` and periodic `get_gbocorr_3d`; unignore the
+  water `get_kfock` cache fixture, and attach dense exchange to the full SCC
+  iterator.
 - [ ] D4S-rev dispersion path.
 - [x] SCF dense Fock contribution plumbing.
 - [ ] `CalculatorBuilder::gxtb` runnable integration.
