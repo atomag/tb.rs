@@ -65,6 +65,10 @@ Current source-label guard:
   `gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value` stores the same
   `symmetric_pair_scale * (left + right)` value to both sides. Keep these as
   source/update helpers until descriptor ownership is fully wired.
+- `gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update` may apply
+  that local `fcn.0801667b` math to an already-selected square ndarray view,
+  but it is not allowed to synthesize the `arg4` descriptor view or the fixed
+  `arg6` slice index. Descriptor selection remains the next unrecovered boundary.
 - The recovered Hadamard branch remains binary-inactive through
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until the
   BO/onsite-RI source-producer chain is wired and parity-tested.
@@ -77,6 +81,8 @@ Current source-label guard:
 - current slice: the x64 `fcn.0801667b` body reducer now emits scale setup,
   diagonal scale, and symmetric pair-update operations; safe Rust ports those
   local operations without enabling a new exchange contribution.
+- current slice: the first safe `fcn.0801667b` ndarray view helper applies the
+  recovered symmetric matrix update after caller-side descriptor selection.
 - current slice: the post-cluster3 `var_4a0h` late-BLAS/scatter sequence is now
   one safe Rust boundary that returns the line-3211 intermediate, the line-3220
   overwritten `var_760`, the line-3244 `iStack_980`, and the line-3283/3297

@@ -2453,6 +2453,12 @@ population state it needs, not another isolated parameter table.
   `gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value()`: diagonal slots
   use `-0.5 * worker_scale`, and symmetric pair slots store
   `-0.25 * worker_scale * (left + right)` to both sides.
+- [x] Added the first descriptor-view application boundary for `fcn.0801667b`.
+  `gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update()` applies
+  the recovered diagonal/pair math to an explicit square ndarray view that the
+  caller has already selected from the `arg4` descriptor and fixed `arg6`
+  loop-index slot. The helper prevalidates shape and finiteness before
+  mutation; it does not yet recover or own the descriptor pointer arithmetic.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`

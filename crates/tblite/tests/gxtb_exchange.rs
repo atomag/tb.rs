@@ -68,6 +68,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_tail_index_sequence,
     gxtb_get_kfock_outlined_worker_tail_indices, gxtb_get_kfock_outlined_worker_tail_slot_roles,
     gxtb_get_kfock_post_cluster3_worker_apply_diagonal_scale,
+    gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update,
     gxtb_get_kfock_post_cluster3_worker_call_contract, gxtb_get_kfock_post_cluster3_worker_scales,
     gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value,
     gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0,
@@ -5238,6 +5239,54 @@ fn get_kfock_post_cluster3_worker_math_matches_recovered_body_slice() {
     );
     assert!(
         gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value(1.0, Real::NAN, scales).is_err()
+    );
+}
+
+#[test]
+fn get_kfock_post_cluster3_worker_applies_symmetric_matrix_update_to_current_slice() {
+    let mut actual = array![
+        [2.0, 10.0, -4.0, 8.0],
+        [6.0, -3.0, 5.0, 1.0],
+        [12.0, -7.0, 4.0, 9.0],
+        [-2.0, 3.0, -11.0, -6.0],
+    ];
+
+    gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(actual.view_mut(), 2.0)
+        .unwrap();
+
+    let expected = array![
+        [-2.0, -8.0, -4.0, -3.0],
+        [-8.0, 3.0, 1.0, -2.0],
+        [-4.0, 1.0, -4.0, 1.0],
+        [-3.0, -2.0, 1.0, 6.0],
+    ];
+    for row in 0..expected.nrows() {
+        for col in 0..expected.ncols() {
+            assert_close(
+                actual[[row, col]],
+                expected[[row, col]],
+                1.0e-15,
+                &format!("fcn.0801667b current-slice update ({row},{col})"),
+            );
+        }
+    }
+
+    let mut nonsquare = Array2::<Real>::zeros((2, 3));
+    assert!(
+        gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(
+            nonsquare.view_mut(),
+            1.0,
+        )
+        .is_err()
+    );
+
+    let mut nonfinite = array![[1.0, 2.0], [Real::NAN, 4.0]];
+    assert!(
+        gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(
+            nonfinite.view_mut(),
+            1.0,
+        )
+        .is_err()
     );
 }
 
