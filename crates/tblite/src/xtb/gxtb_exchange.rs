@@ -3053,6 +3053,33 @@ pub struct GxtbKfockSourceSetupEvent {
     pub literal_selectors: &'static [&'static str],
 }
 
+/// Role class for one hidden serial argument passed to `fcn.08016cf2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbKfockOutlinedWorkerHiddenStackRoleKind {
+    /// Source descriptors consumed by the worker body.
+    FanIn,
+    /// The `var_798h._4_4_` loop-index slot.
+    LoopIndex,
+    /// The `var_878h` scalar selector/scale slot.
+    Scale,
+    /// Destination or destination-adjacent descriptor passed back to the worker.
+    Output,
+}
+
+/// Typed view of the hidden serial stack contract at x64 `get_kfock` line 2541.
+///
+/// This is a lossless descriptor-level wrapper over `GxtbKfockSourceSetupEvent`
+/// hidden args. It deliberately stops before naming `Var720`/`Var760`/`Var728`
+/// as BO, onsite-RI, or onsite-FX terms; that mapping requires the worker-body
+/// source slices and molecule-level parity fixtures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockOutlinedWorkerHiddenStackRole {
+    pub label: &'static str,
+    pub kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind,
+    pub descriptor: GxtbKfockRecoveredDescriptor,
+    pub stack_arg: GxtbKfockRecoveredStackArg,
+}
+
 /// Typed hidden descriptor fan-in/fan-out for the `fcn.08016cf2` source worker.
 ///
 /// The offsets are recovered from x64 `get_kfock` line 2541. This contract is
@@ -3290,6 +3317,91 @@ const GXTB_KFOCK_OUTLINED_WORKER_FLOW: GxtbKfockOutlinedWorkerFlow = GxtbKfockOu
         GxtbKfockRecoveredDescriptor::Var728,
     ],
 };
+
+const GXTB_KFOCK_OUTLINED_WORKER_SERIAL_HIDDEN_STACK_ROLES:
+    [GxtbKfockOutlinedWorkerHiddenStackRole; 9] = [
+    GxtbKfockOutlinedWorkerHiddenStackRole {
+        label: "fan_in_var_760",
+        kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::FanIn,
+        descriptor: GxtbKfockRecoveredDescriptor::Var760,
+        stack_arg: GxtbKfockRecoveredStackArg {
+            offset: "-0x50",
+            value: "&var_760h",
+        },
+    },
+    GxtbKfockOutlinedWorkerHiddenStackRole {
+        label: "fan_in_i_stack_800",
+        kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::FanIn,
+        descriptor: GxtbKfockRecoveredDescriptor::IStack800,
+        stack_arg: GxtbKfockRecoveredStackArg {
+            offset: "-0x48",
+            value: "&iStack_800",
+        },
+    },
+    GxtbKfockOutlinedWorkerHiddenStackRole {
+        label: "fan_in_i_stack_860",
+        kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::FanIn,
+        descriptor: GxtbKfockRecoveredDescriptor::IStack860,
+        stack_arg: GxtbKfockRecoveredStackArg {
+            offset: "-0x40",
+            value: "&iStack_860",
+        },
+    },
+    GxtbKfockOutlinedWorkerHiddenStackRole {
+        label: "fan_in_i_stack_8c0",
+        kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::FanIn,
+        descriptor: GxtbKfockRecoveredDescriptor::IStack8c0,
+        stack_arg: GxtbKfockRecoveredStackArg {
+            offset: "-0x38",
+            value: "&iStack_8c0",
+        },
+    },
+    GxtbKfockOutlinedWorkerHiddenStackRole {
+        label: "loop_index_var_798",
+        kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::LoopIndex,
+        descriptor: GxtbKfockRecoveredDescriptor::Var798,
+        stack_arg: GxtbKfockRecoveredStackArg {
+            offset: "-0x30",
+            value: "(int64_t)&var_798h + 4",
+        },
+    },
+    GxtbKfockOutlinedWorkerHiddenStackRole {
+        label: "scale_var_878",
+        kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::Scale,
+        descriptor: GxtbKfockRecoveredDescriptor::Var878,
+        stack_arg: GxtbKfockRecoveredStackArg {
+            offset: "-0x28",
+            value: "&var_878h",
+        },
+    },
+    GxtbKfockOutlinedWorkerHiddenStackRole {
+        label: "output_var_720",
+        kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::Output,
+        descriptor: GxtbKfockRecoveredDescriptor::Var720,
+        stack_arg: GxtbKfockRecoveredStackArg {
+            offset: "-0x20",
+            value: "&var_720h",
+        },
+    },
+    GxtbKfockOutlinedWorkerHiddenStackRole {
+        label: "output_var_760",
+        kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::Output,
+        descriptor: GxtbKfockRecoveredDescriptor::Var760,
+        stack_arg: GxtbKfockRecoveredStackArg {
+            offset: "-0x18",
+            value: "&var_760h",
+        },
+    },
+    GxtbKfockOutlinedWorkerHiddenStackRole {
+        label: "output_var_728",
+        kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::Output,
+        descriptor: GxtbKfockRecoveredDescriptor::Var728,
+        stack_arg: GxtbKfockRecoveredStackArg {
+            offset: "-0x10",
+            value: "&var_728h",
+        },
+    },
+];
 
 const GXTB_KFOCK_POST_CLUSTER3_WORKER_CALL: GxtbKfockPostCluster3WorkerCallContract =
     GxtbKfockPostCluster3WorkerCallContract {
@@ -3803,6 +3915,12 @@ pub fn gxtb_get_kfock_source_setup_events() -> &'static [GxtbKfockSourceSetupEve
 
 pub fn gxtb_get_kfock_outlined_worker_flow() -> &'static GxtbKfockOutlinedWorkerFlow {
     &GXTB_KFOCK_OUTLINED_WORKER_FLOW
+}
+
+/// Hidden serial-stack roles for the line-2541 `fcn.08016cf2` call.
+pub fn gxtb_get_kfock_outlined_worker_serial_hidden_stack_roles(
+) -> &'static [GxtbKfockOutlinedWorkerHiddenStackRole] {
+    &GXTB_KFOCK_OUTLINED_WORKER_SERIAL_HIDDEN_STACK_ROLES
 }
 
 /// Caller contract for x64 `get_kfock` line 3309/3317 `fcn.0801667b`.
