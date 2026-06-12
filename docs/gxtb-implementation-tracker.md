@@ -1575,11 +1575,16 @@ population state it needs, not another isolated parameter table.
   materializes the actual recovered values for all current table families:
   closed/open EEQBC2025, q-vSZP effective-charge, the full q-vSZP basis
   (`318` shells / `1598` primitives), repulsion including the upper-triangular
-  pair vdW table, xTB-module ACP/H0/TB/Fock tables, and one-center exchange
-  rows. Element-shell, element-three, element-channel, and element-basis tables
-  are reshaped as 103 outer rows so later implementation slices can read H-Lr
-  data without reopening the x64 archive, ARM64 helper cache, or reference
-  Fortran sources.
+  pair vdW table, xTB-module ACP/H0/TB/Fock tables, one-center exchange rows,
+  and the closed x64 D4S-rev model/reference tables. D4S-rev coverage validates
+  the separate `dftd4_model_reference_d4srev` object plus tanh, covalent-radius,
+  R4/R2, pair-weight, hardness, effective-charge, and Pauling-EN data objects;
+  the cache reshapes `REFN`, 7-reference arrays, 23-frequency polarizabilities,
+  4-parameter tanh rows, and the 103x103 pair-weight matrix for the g-xTB
+  supported range. Element-shell, element-three, element-channel, element-basis,
+  and D4S-rev reference tables are reshaped as 103 outer rows so later
+  implementation slices can read H-Lr data without reopening the x64 archive,
+  ARM64 helper cache, or reference Fortran sources.
 - [x] Added `scripts/extract_qvszp_basis_data.py` and the generated production
   module `xtb::qvszp_basis_data`. `gxtb_qvszp_basis_table()` now returns the
   complete source-backed `basisq_gxtb` table for Z=1..103, with tests proving

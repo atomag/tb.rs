@@ -292,6 +292,28 @@ def closed_eeqbc2025_value_entry() -> dict[str, Any]:
     }
 
 
+def d4s_rev_entry() -> dict[str, Any]:
+    module = load_sibling_module("extract_gxtb_d4srev_tables")
+    entry = module.coverage_entry()
+    if entry["supported_elements"] != SUPPORTED_MAX_ELEM:
+        raise ValueError(
+            f"D4S-rev supported element count is {entry['supported_elements']}, "
+            f"expected {SUPPORTED_MAX_ELEM}"
+        )
+    return entry
+
+
+def d4s_rev_value_entry() -> dict[str, Any]:
+    module = load_sibling_module("extract_gxtb_d4srev_tables")
+    entry = module.value_entry()
+    if entry["supported_elements"] != SUPPORTED_MAX_ELEM:
+        raise ValueError(
+            f"D4S-rev supported element count is {entry['supported_elements']}, "
+            f"expected {SUPPORTED_MAX_ELEM}"
+        )
+    return entry
+
+
 def open_eeqbc2025_entry() -> dict[str, Any]:
     module = load_sibling_module("extract_eeqbc2025_multicharge_params")
     text = module.EEQBC_SOURCE.read_text(encoding="utf-8")
@@ -523,6 +545,7 @@ def one_center_exchange_value_entry() -> dict[str, Any]:
 def coverage_manifest() -> list[dict[str, Any]]:
     entries = [
         closed_eeqbc2025_entry(),
+        d4s_rev_entry(),
         one_center_exchange_entry(),
         open_eeqbc2025_entry(),
         qvszp_basis_entry(),
@@ -536,6 +559,7 @@ def coverage_manifest() -> list[dict[str, Any]]:
 def all_element_value_cache() -> dict[str, Any]:
     entries = [
         closed_eeqbc2025_value_entry(),
+        d4s_rev_value_entry(),
         one_center_exchange_value_entry(),
         open_eeqbc2025_value_entry(),
         qvszp_basis_value_entry(),

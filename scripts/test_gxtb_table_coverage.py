@@ -37,6 +37,7 @@ class GxtbTableCoverageTests(unittest.TestCase):
             set(families),
             {
                 "closed-eeqbc2025",
+                "d4s-rev",
                 "one-center-exchange",
                 "open-eeqbc2025",
                 "q-vszp-basis",
@@ -71,6 +72,7 @@ class GxtbTableCoverageTests(unittest.TestCase):
         self.assertEqual(repulsion_tables["VDW_RAD_PAIR"]["total_values"], 103 * 104 // 2)
 
         self.assertEqual(families["closed-eeqbc2025"]["table_count"], 9)
+        self.assertGreaterEqual(families["d4s-rev"]["table_count"], 20)
         self.assertEqual(families["open-eeqbc2025"]["table_count"], 9)
         self.assertEqual(families["q-vszp-basis"]["table_count"], 1)
         self.assertEqual(families["q-vszp-basis"]["basis_shells"], 318)
@@ -93,6 +95,7 @@ class GxtbTableCoverageTests(unittest.TestCase):
             set(families),
             {
                 "closed-eeqbc2025",
+                "d4s-rev",
                 "one-center-exchange",
                 "open-eeqbc2025",
                 "q-vszp-basis",
@@ -143,6 +146,15 @@ class GxtbTableCoverageTests(unittest.TestCase):
         onecenter = families["one-center-exchange"]["tables"][0]
         self.assertEqual(len(onecenter["values"]), 103)
         self.assertEqual(len(onecenter["values"][0]), 10)
+
+        d4s_rev = {table["name"]: table for table in families["d4s-rev"]["tables"]}
+        self.assertEqual(len(d4s_rev["REFN"]["values"]), 103)
+        self.assertEqual(len(d4s_rev["REFQ"]["values"][0]), 7)
+        self.assertEqual(len(d4s_rev["ALPHAIW"]["values"][0]), 7)
+        self.assertEqual(len(d4s_rev["ALPHAIW"]["values"][0][0]), 23)
+        self.assertEqual(len(d4s_rev["TANH_PARAMS"]["values"][0]), 4)
+        self.assertEqual(len(d4s_rev["WEIGHT_FACTORS"]["values"]), 103)
+        self.assertEqual(len(d4s_rev["WEIGHT_FACTORS"]["values"][0]), 103)
 
         basis = families["q-vszp-basis"]["tables"][0]
         self.assertEqual(len(basis["values"]), 103)
