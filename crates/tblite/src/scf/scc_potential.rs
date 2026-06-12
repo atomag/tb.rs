@@ -354,6 +354,7 @@ mod tests {
     use crate::scf::runtime::ScfScratch;
     use crate::wavefunction::Wavefunction;
     use crate::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
+    use crate::xtb::gxtb_shell_tb::{GxtbFourthOrderAtomTb, GxtbThirdOrderShellTb};
     use crate::xtb::gxtb_spin::GxtbSpinPolarization;
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::env::Real;
@@ -595,6 +596,24 @@ mod tests {
             expected_scratch.vsh[[ish, 0]] +=
                 first_order.shell_potential_delta[ish] + charge_type.shell_potential_delta[ish];
         }
+        let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(
+            &structure,
+            &basis,
+            state.coordination_numbers().internal(),
+        )
+        .expect("build g-xTB TB3 reference potential");
+        tb3.accumulate_potential_into(
+            &basis,
+            wfn.qat[0].view(),
+            wfn.qsh[0].view(),
+            expected_scratch.vat.column_mut(0),
+            expected_scratch.vsh.column_mut(0),
+        )
+        .expect("accumulate g-xTB TB3 reference potential");
+        let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)
+            .expect("build g-xTB TB4 reference potential");
+        tb4.accumulate_potential_into(wfn.qat[0].view(), expected_scratch.vat.column_mut(0))
+            .expect("accumulate g-xTB TB4 reference potential");
         prepare_shell_potential_for_fock(&mut expected_scratch, &basis, &structure);
         let expected = materialize_ao_overlap_potential(&expected_scratch, &structure, &basis);
 

@@ -1161,11 +1161,15 @@ compatible.
      ARM64 `tblite_coulomb_charge_type::get_potential` fixture
    - g-xTB effective Coulomb / second-order shell TB with x64-decompiled
      square-root CN shell hardness and SI Eq. 101 screening
+   - finite two-body third-order shell TB from rendered SI Eqs. 129/132/133/137/138
+     and x64 `new_twobody_thirdorder` literals `1.3`, `0.2093327496`, `2.3`
+   - finite onsite fourth-order atom TB from SI Eqs. 140/143 and extracted
+     g-xTB descriptor tables
 
    Still missing:
 
-   - two-body third-order shell TB
-   - onsite fourth-order atom TB
+   - periodic TB3 tau from the binary `get_taumat_3d` path
+   - TB3/TB4 gradients
    - g-xTB multipole damping/radius model
 
    The existing GFN2 multipole and third-order code may be reusable, but the

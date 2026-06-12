@@ -1427,15 +1427,13 @@ population state it needs, not another isolated parameter table.
   descriptor q-vSZP ACP basis, signed auxiliary-overlap workspace, final
   `H_ACP`, and component `HEHT + HACP` sum; remaining work is integrating this
   into the full SCF calculator.
-- **Most of Eq. 15 is not implemented yet.** The first- and second-order
-  shell TB builders and prepared SCC runtime now exist from real x64 tables and
-  are wired into the prepared SCC driver/mixer, but not yet into a public g-xTB
-  calculator. Anisotropic electrostatics (Sec. 1.11), spin
-  polarization (Sec. 1.12), third/fourth-order TB (Secs. 1.13-1.14),
-  range-separated Mulliken Fock exchange and onsite exchange correction
-  (Secs. 1.15-1.16), and DFT-revD4 (Sec. 1.17) are still waiting. Existing
-  GFN2 machinery can inform the implementation, but the paper and binary both
-  show g-xTB-specific parameters and formulas.
+- **Eq. 15 is now a component-by-component implementation problem, not an
+  empty scaffold.** First-/second-/third-order shell TB, fourth-order onsite
+  atom TB, anisotropic electrostatics, spin polarization, MFX, and OFX are
+  wired into prepared SCC energy/potential paths from real x64 tables and SI
+  equations. The remaining high-impact gaps are g-xTB multipole damping/radius,
+  D4S-rev, gradients/derivatives, TB3 periodic tau construction, and public
+  `CalculatorBuilder::gxtb` orchestration.
 
 ### Progress Toward g-xTB
 
@@ -1449,19 +1447,19 @@ population state it needs, not another isolated parameter table.
   scaled-overlap assembly; exact `get_rad` and `get_shpoly4` accessors; ACP
   operator plus isolated binary fixture; binary water fixture cache; active
   molecule-level H0 overlap / diagonal test; and a base-subtracted
-  production-pre-SCF H0-addition gate; table-backed first- and second-order
-  shell TB builders plus a runtime that adds TB1/TB2 energy and raw `vat`/`vsh`
-  channels from current Mulliken charges; prepared SCC insertion for that
-  runtime in the mixer, Fock-potential update, and SCF energy expression.
+  production-pre-SCF H0-addition gate; table-backed first-, second-, and
+  third-order shell TB plus fourth-order atom TB builders and a runtime that
+  adds TB1/TB2/TB3/TB4 energy and raw `vat`/`vsh` channels from current Mulliken
+  charges; prepared SCC insertion for that runtime in the mixer, Fock-potential
+  update, and SCF energy expression.
 - **Partially implemented:** `GxtbModel` is a pre-SCF component shell with
   EEQBC and repulsion caches plus a typed `GxtbPreScfState` boundary for the
   distinct paper-defined CN channels. It is not yet a
   `CalculatorBuilder::gxtb` path and does not yet own final matrix caches or SCF
-  Fock builders. `GxtbFirstOrderShellTb`, `GxtbSecondOrderShellTb`, and
-  `GxtbShellTbRuntime` now model the shell TB scalar data, kernels, energy, and
-  raw SCC potentials, and the prepared SCF state can carry them through SCC;
-  they still need broader charged/spin molecule parity and public g-xTB
-  orchestration.
+  Fock builders. `GxtbShellTbRuntime` now models TB1/TB2/TB3/TB4 scalar data,
+  kernels, energy, and raw SCC potentials, and the prepared SCF state can carry
+  them through SCC; it still needs broader charged/spin molecule parity,
+  periodic TB3 tau, gradients, and public g-xTB orchestration.
 - **Waiting for parity before broadening:** component-level binary fixtures for
   later SCC/Fock terms. Isolated repulsion energy, repulsion charge potential,
   component `H_EHT + H_ACP`, neutral water/methane final-WFN shell populations,
@@ -1524,11 +1522,14 @@ population state it needs, not another isolated parameter table.
    zero per SI Sec. 1.11.2 until their Fock path is recovered. The prepared
    g-xTB SCF runtime now owns AES, includes atom multipole channels in the
    mixer, adds lower-order AES potential terms, and includes AES in SCF energy.
-7. **Add exchange and higher-order TB.** Implement spin polarization,
-   third/fourth-order TB, range-separated Mulliken Fock exchange, and onsite
-   exchange correction. This is also when the SCF loop must gain the dense Fock
-   contribution hook; `InteractionType`-style atom/shell potentials are not
-   enough for exchange.
+7. **Add exchange and higher-order TB.** Spin polarization, finite-system
+   third/fourth-order TB, range-separated Mulliken Fock exchange, onsite
+   exchange correction, and the dense-Fock SCC hook are now implemented. TB3
+   follows rendered SI Eqs. 129/132/133/137/138 with x64 constructor constants
+   `k^(3)=1.3`, `k^(3),x=0.2093327496`, and the recovered but not finite-SI
+   `2.3` constructor scalar documented in code. TB4 follows SI Eqs. 140/143.
+   Remaining work in this batch is periodic TB3 tau from the binary
+   `get_taumat_3d` path, gradients, and broader parity fixtures.
 8. **Add D4S-rev after charge/Fock plumbing is stable.** The paper makes
    DFT-revD4 self-consistent, but it can wait until the SCF density/charge state
    is already correct.
@@ -1561,7 +1562,10 @@ population state it needs, not another isolated parameter table.
   final calculator-level assembly.
 - [ ] Atomic correction potential (ACP) potential derivative and gradient
   contribution; the isolated binary matrix fixture is implemented.
-- [ ] g-xTB Coulomb, first-, third-, and fourth-order TB terms.
+- [x] g-xTB first-, second-, third-, and fourth-order TB energy/potential terms
+  for finite systems. TB3/TB4 are theory-first implementations pinned by
+  rendered SI equations and x64 constructor/table constants; periodic TB3 tau
+  and gradients remain open.
 - [x] MFX AO gamma table construction from recovered shell tables and SI Eq. 149.
 - [x] Explicit MFX dense-Fock construction from recovered tables and pre-SCF
   model wiring.

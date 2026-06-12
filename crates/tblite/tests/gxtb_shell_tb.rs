@@ -9,9 +9,11 @@ use tblite::xtb::gxtb_shell_tb::{
     gxtb_tb1_discontinuity_derivative, gxtb_tb1_discontinuity_switch,
     gxtb_tb1_onsite_chemical_potential, gxtb_tb1_reference_shell_charge,
     gxtb_tb2_base_shell_hardness, gxtb_tb2_shell_hardness, GxtbFirstOrderShellTb,
-    GxtbSecondOrderShellTb, GXTB_TB1_CHARGE_OFFSET, GXTB_TB1_CN_SQRT_EPS, GXTB_TB1_CN_SQRT_SHIFT,
-    GXTB_TB1_DAMPING_STRENGTH, GXTB_TB1_ERF_SCALE, GXTB_TB2_AVERAGE_MODE, GXTB_TB2_CN_SQRT_EPS,
-    GXTB_TB2_CN_SQRT_SHIFT, GXTB_TB2_GEXP, GXTB_TB2_SCREENING_KX,
+    GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb, GxtbThirdOrderShellTb, GXTB_TB1_CHARGE_OFFSET,
+    GXTB_TB1_CN_SQRT_EPS, GXTB_TB1_CN_SQRT_SHIFT, GXTB_TB1_DAMPING_STRENGTH, GXTB_TB1_ERF_SCALE,
+    GXTB_TB2_AVERAGE_MODE, GXTB_TB2_CN_SQRT_EPS, GXTB_TB2_CN_SQRT_SHIFT, GXTB_TB2_GEXP,
+    GXTB_TB2_SCREENING_KX, GXTB_TB3_CONSTRUCTOR_RANGE, GXTB_TB3_KERNEL_STRENGTH,
+    GXTB_TB3_SCREENING_EXPONENT,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -24,6 +26,37 @@ fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {
 
 fn harmonic_mean(lhs: Real, rhs: Real) -> Real {
     2.0 / (1.0 / lhs + 1.0 / rhs)
+}
+
+fn hydrogen_dimer_structure(distance: Real) -> Structure {
+    Structure::new(
+        vec![Element::Hydrogen, Element::Hydrogen],
+        vec![Point3::new(0.0, 0.0, 0.0), Point3::new(distance, 0.0, 0.0)],
+    )
+    .unwrap()
+}
+
+fn hydrogen_dimer_qvszp_shell_shape_basis(structure: &Structure) -> BasisSet {
+    BasisSet::from_atom_cgtos(
+        structure,
+        vec![
+            vec![Cgto {
+                angular: 0,
+                nprim: 1,
+                exponents: vec![0.9],
+                coefficients: vec![1.0],
+                gamma: 0.0,
+            }],
+            vec![Cgto {
+                angular: 0,
+                nprim: 1,
+                exponents: vec![1.1],
+                coefficients: vec![1.0],
+                gamma: 0.0,
+            }],
+        ],
+    )
+    .unwrap()
 }
 
 fn water_structure() -> Structure {
@@ -351,4 +384,208 @@ fn gxtb_tb2_model_builds_cn_scaled_effective_coulomb_matrix() {
     let expected_energy = 0.5 * qsh.dot(&expected_potential);
     let actual_energy = cache.energy(&qsh).expect("evaluate TB2 energy");
     assert_close(actual_energy, expected_energy, 1.0e-14, "TB2 energy");
+}
+
+#[test]
+fn gxtb_tb3_tau_matrix_follows_rendered_si_eqs_132_133_and_x64_constructor_literals() {
+    assert_close(
+        GXTB_TB3_KERNEL_STRENGTH,
+        1.3,
+        0.0,
+        "g-xTB TB3 Eq. 132 kernel-strength literal",
+    );
+    assert_close(
+        GXTB_TB3_SCREENING_EXPONENT,
+        0.2093327496,
+        0.0,
+        "g-xTB TB3 Eq. 132 screening-exponent literal",
+    );
+    assert_close(
+        GXTB_TB3_CONSTRUCTOR_RANGE,
+        2.3,
+        0.0,
+        "g-xTB TB3 third constructor literal",
+    );
+
+    let distance = 1.7;
+    let structure = hydrogen_dimer_structure(distance);
+    let basis = hydrogen_dimer_qvszp_shell_shape_basis(&structure);
+    let coordination_numbers = [0.0, 0.0];
+
+    let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+        .expect("build g-xTB third-order shell TB model");
+
+    let hydrogen_hardness = gxtb_tb2_shell_hardness(1, 0, 0.0).unwrap();
+    let uavg = hydrogen_hardness;
+    let expected_offsite_tau = (GXTB_TB3_KERNEL_STRENGTH * uavg * distance
+        - 0.5
+            * GXTB_TB3_SCREENING_EXPONENT
+            * GXTB_TB3_KERNEL_STRENGTH
+            * uavg
+            * uavg
+            * distance
+            * distance)
+        * (-GXTB_TB3_SCREENING_EXPONENT * uavg * distance).exp();
+    let expected_onsite_tau = 0.5;
+
+    assert_close(
+        tb3.tau_matrix()[[0, 1]],
+        expected_offsite_tau,
+        1.0e-14,
+        "H-H TB3 offsite tau from rendered SI Eq. 133b",
+    );
+    assert_close(
+        tb3.tau_matrix()[[1, 0]],
+        expected_offsite_tau,
+        1.0e-14,
+        "H-H TB3 offsite tau symmetry",
+    );
+    assert_close(
+        tb3.tau_matrix()[[0, 0]],
+        expected_onsite_tau,
+        1.0e-14,
+        "H TB3 onsite tau from derivative of SI Eq. 132 onsite harmonic kernel",
+    );
+    assert_close(
+        tb3.shell_hubbard_derivatives()[0],
+        gxtb_xtb_param_data::TB3_HUBBARD_DERIVS[0] * gxtb_xtb_param_data::TB3_KSHELL_GLOBAL[0],
+        1.0e-15,
+        "H TB3 shell Hubbard derivative from extracted tables",
+    );
+}
+
+#[test]
+fn gxtb_tb3_energy_and_potential_follow_si_eqs_129_137_138() {
+    let structure = hydrogen_dimer_structure(1.7);
+    let basis = hydrogen_dimer_qvszp_shell_shape_basis(&structure);
+    let coordination_numbers = [0.0, 0.0];
+    let atomic_charges: Array1<Real> = array![0.17, -0.23];
+    let shell_charges = array![0.17, -0.23];
+    let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+        .expect("build g-xTB third-order shell TB model");
+
+    let expected_energy = (0..basis.nsh)
+        .flat_map(|ish| (0..basis.nsh).map(move |jsh| (ish, jsh)))
+        .map(|(ish, jsh)| {
+            let iat = basis.sh2at[ish];
+            let jat = basis.sh2at[jsh];
+            shell_charges[ish]
+                * shell_charges[jsh]
+                * (atomic_charges[iat]
+                    * tb3.tau_matrix()[[ish, jsh]]
+                    * tb3.shell_hubbard_derivatives()[ish]
+                    + atomic_charges[jat]
+                        * tb3.tau_matrix()[[jsh, ish]]
+                        * tb3.shell_hubbard_derivatives()[jsh])
+                / 6.0
+        })
+        .sum::<Real>();
+    let actual_energy = tb3
+        .energy(&basis, atomic_charges.view(), shell_charges.view())
+        .expect("evaluate TB3 energy");
+    assert_close(
+        actual_energy,
+        expected_energy,
+        1.0e-14,
+        "TB3 energy from SI Eq. 129b",
+    );
+
+    let mut vat = Array1::zeros(structure.natoms);
+    let mut vsh = Array1::zeros(basis.nsh);
+    tb3.accumulate_potential_into(
+        &basis,
+        atomic_charges.view(),
+        shell_charges.view(),
+        vat.view_mut(),
+        vsh.view_mut(),
+    )
+    .expect("accumulate TB3 potentials");
+
+    for ish in 0..basis.nsh {
+        let iat = basis.sh2at[ish];
+        let expected_shell = (0..basis.nsh)
+            .map(|jsh| {
+                let jat = basis.sh2at[jsh];
+                shell_charges[jsh]
+                    * (atomic_charges[iat]
+                        * tb3.tau_matrix()[[ish, jsh]]
+                        * tb3.shell_hubbard_derivatives()[ish]
+                        + atomic_charges[jat]
+                            * tb3.tau_matrix()[[jsh, ish]]
+                            * tb3.shell_hubbard_derivatives()[jsh])
+                    / 3.0
+            })
+            .sum::<Real>();
+        assert_close(
+            vsh[ish],
+            expected_shell,
+            1.0e-14,
+            "TB3 shell potential from SI Eq. 137",
+        );
+    }
+
+    for iat in 0..structure.natoms {
+        let expected_atom = (0..basis.nsh)
+            .filter(|&ish| basis.sh2at[ish] == iat)
+            .flat_map(|ish| (0..basis.nsh).map(move |jsh| (ish, jsh)))
+            .map(|(ish, jsh)| {
+                shell_charges[ish]
+                    * shell_charges[jsh]
+                    * tb3.tau_matrix()[[ish, jsh]]
+                    * tb3.shell_hubbard_derivatives()[ish]
+                    / 3.0
+            })
+            .sum::<Real>();
+        assert_close(
+            vat[iat],
+            expected_atom,
+            1.0e-14,
+            "TB3 atom potential from SI Eq. 138",
+        );
+    }
+}
+
+#[test]
+fn gxtb_tb4_energy_and_atom_potential_follow_si_eqs_140_143() {
+    let structure = hydrogen_dimer_structure(1.7);
+    let basis = hydrogen_dimer_qvszp_shell_shape_basis(&structure);
+    let atomic_charges: Array1<Real> = array![0.17, -0.23];
+    let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)
+        .expect("build g-xTB fourth-order atom TB model");
+
+    let expected_hydrogen_parameter =
+        gxtb_xtb_param_data::TB3_HUBBARD_DERIVS[0] * gxtb_xtb_param_data::TB4_KSHELL_GLOBAL[0];
+    assert_close(
+        tb4.atom_hubbard_derivatives()[0],
+        expected_hydrogen_parameter,
+        1.0e-15,
+        "H TB4 atom Hubbard derivative from extracted tables",
+    );
+
+    let expected_energy = atomic_charges
+        .iter()
+        .enumerate()
+        .map(|(iat, &charge)| charge.powi(4) * tb4.atom_hubbard_derivatives()[iat] / 24.0)
+        .sum::<Real>();
+    let actual_energy = tb4
+        .energy(atomic_charges.view())
+        .expect("evaluate TB4 energy");
+    assert_close(
+        actual_energy,
+        expected_energy,
+        1.0e-14,
+        "TB4 energy from SI Eq. 140b",
+    );
+
+    let mut vat = Array1::zeros(structure.natoms);
+    tb4.accumulate_potential_into(atomic_charges.view(), vat.view_mut())
+        .expect("accumulate TB4 atom potential");
+    for iat in 0..structure.natoms {
+        assert_close(
+            vat[iat],
+            atomic_charges[iat].powi(3) * tb4.atom_hubbard_derivatives()[iat] / 6.0,
+            1.0e-14,
+            "TB4 atom potential from SI Eq. 143",
+        );
+    }
 }

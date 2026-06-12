@@ -1882,7 +1882,9 @@ mod tests {
     };
     use crate::scf::potential::ScfPotentialScratch;
     use crate::wavefunction::Wavefunction;
-    use crate::xtb::gxtb_shell_tb::{GxtbFirstOrderShellTb, GxtbSecondOrderShellTb};
+    use crate::xtb::gxtb_shell_tb::{
+        GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb, GxtbThirdOrderShellTb,
+    };
     use crate::xtb::gxtb_xtb_param_data;
     use crate::xtb::qvszp::{
         gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_basis_table,
@@ -2392,6 +2394,10 @@ mod tests {
             .expect("reference first-order shell TB");
         let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
             .expect("reference second-order shell TB");
+        let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
+            .expect("reference third-order shell TB");
+        let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)
+            .expect("reference fourth-order atom TB");
         let mut tb2_cache =
             shell_coulomb_cache(tb2.effective_coulomb(), &structure, &basis).unwrap();
 
@@ -2412,6 +2418,16 @@ mod tests {
         tb2_cache
             .accumulate_potential_into(&wfn.qsh[0], expected_vsh.view_mut())
             .expect("second-order shell potential");
+        tb3.accumulate_potential_into(
+            &basis,
+            wfn.qat[0].view(),
+            wfn.qsh[0].view(),
+            expected_vat.view_mut(),
+            expected_vsh.view_mut(),
+        )
+        .expect("third-order shell/atom potential");
+        tb4.accumulate_potential_into(wfn.qat[0].view(), expected_vat.view_mut())
+            .expect("fourth-order atom potential");
 
         for iat in 0..structure.natoms {
             assert!(
@@ -2471,6 +2487,10 @@ mod tests {
             .expect("reference first-order shell TB");
         let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
             .expect("reference second-order shell TB");
+        let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
+            .expect("reference third-order shell TB");
+        let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)
+            .expect("reference fourth-order atom TB");
         let mut tb2_cache =
             shell_coulomb_cache(tb2.effective_coulomb(), &structure, &basis).unwrap();
         let offsite_potential = tb1
@@ -2483,6 +2503,10 @@ mod tests {
             .offsite_energy_from_potential(wfn.qsh[0].view(), offsite_potential.view())
             .unwrap();
         let expected_second_order = tb2_cache.energy(&wfn.qsh[0]).unwrap();
+        let expected_third_order = tb3
+            .energy(&basis, wfn.qat[0].view(), wfn.qsh[0].view())
+            .unwrap();
+        let expected_fourth_order = tb4.energy(wfn.qat[0].view()).unwrap();
 
         assert!(
             (energy.first_order_onsite - expected_onsite).abs() < 1.0e-12,
@@ -2503,11 +2527,33 @@ mod tests {
             expected_second_order
         );
         assert!(
-            (energy.total - (expected_onsite + expected_offsite + expected_second_order)).abs()
+            (energy.third_order - expected_third_order).abs() < 1.0e-12,
+            "TB3 energy mismatch: actual {}, expected {}",
+            energy.third_order,
+            expected_third_order
+        );
+        assert!(
+            (energy.fourth_order - expected_fourth_order).abs() < 1.0e-12,
+            "TB4 energy mismatch: actual {}, expected {}",
+            energy.fourth_order,
+            expected_fourth_order
+        );
+        assert!(
+            (energy.total
+                - (expected_onsite
+                    + expected_offsite
+                    + expected_second_order
+                    + expected_third_order
+                    + expected_fourth_order))
+                .abs()
                 < 1.0e-12,
             "total shell TB energy mismatch: actual {}, expected {}",
             energy.total,
-            expected_onsite + expected_offsite + expected_second_order
+            expected_onsite
+                + expected_offsite
+                + expected_second_order
+                + expected_third_order
+                + expected_fourth_order
         );
     }
 

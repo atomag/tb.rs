@@ -52,7 +52,8 @@ pub use gxtb::{
     GxtbRepulsionModel,
 };
 pub use gxtb_shell_tb::{
-    GxtbFirstOrderShellTb, GxtbSecondOrderShellTb, GxtbShellTbEnergy, GxtbShellTbRuntime,
+    GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb, GxtbShellTbEnergy,
+    GxtbShellTbRuntime, GxtbThirdOrderShellTb,
 };
 pub use h0::CoreHamiltonian;
 pub use ipea1::Ipea1Parameters;
