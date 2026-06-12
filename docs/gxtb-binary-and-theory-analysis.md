@@ -623,6 +623,18 @@ in `ref/qvSZP`, open `ref/tblite`, or `ref/ptb`. The Rust constructor uses
 atom-specific q-vSZP basis types, not unique element types, so repeated elements
 with different q-vSZP contractions retain consistent shell metadata.
 
+The x64 `add_coulomb -> new_gxtb_multipole` slice pins the g-xTB AES defaults
+used by SI Eq. 117. The constructor passes `k3=0.3405910191`,
+`k5=0.1691310614`, `k7=0.074034339`, `k9=-0.02`, followed by damping slopes
+`0.5, 1.0, 1.0, 1.0`. `R0_AB` is built from `get_vdw_rad_pair_num` and
+arithmetic averaging (`new_average(id=0)`) of `pa_rvdw_scale`; the atom-ordered
+`pa_aes_dip_scale` descriptor is also materialized into the object state.
+The decompiled `update` path allocates all five SI Eq. 116 interaction arrays
+through quadrupole-quadrupole. In Rust, those five terms are active in energy,
+while the Fock/potential side follows SI Sec. 1.11.2: charge-dipole,
+dipole-dipole, and charge-quadrupole are active, and the DQ/QQ Fock weights are
+explicit zeros until the missing Fock contribution path is recovered.
+
 June 11, 2026 H0 fixture update: the arm64 g-xTB binary was trapped at
 `___tblite_xtb_h0_MOD_get_hamiltonian` for water. The cached Molden export and
 LLDB matrix dump show that ordinary overlap and diagonal shell self-energies are

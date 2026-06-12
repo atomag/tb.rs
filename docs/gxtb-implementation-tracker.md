@@ -1514,6 +1514,16 @@ population state it needs, not another isolated parameter table.
    Use SI Sec. 1.11 with all energy terms through quadrupole-quadrupole, but
    only add Fock contributions for the lower multipole order documented by the
    paper until the binary proves otherwise.
+   Current Rust status: `xtb::gxtb_aes` implements SI Eq. 116 through
+   quadrupole-quadrupole and SI Eq. 117 damping with x64 constructor constants
+   `k3=0.3405910191`, `k5=0.1691310614`, `k7=0.074034339`, `k9=-0.02` and
+   slopes `0.5/1.0/1.0/1.0`. Energy weights default to all five paper terms,
+   matching the decompiled `update` allocation shape. Fock weights are separate:
+   charge-dipole, dipole-dipole, and charge-quadrupole are active, while
+   dipole-quadrupole and quadrupole-quadrupole are explicitly multiplied by
+   zero per SI Sec. 1.11.2 until their Fock path is recovered. The prepared
+   g-xTB SCF runtime now owns AES, includes atom multipole channels in the
+   mixer, adds lower-order AES potential terms, and includes AES in SCF energy.
 7. **Add exchange and higher-order TB.** Implement spin polarization,
    third/fourth-order TB, range-separated Mulliken Fock exchange, and onsite
    exchange correction. This is also when the SCF loop must gain the dense Fock

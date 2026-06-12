@@ -16,6 +16,7 @@ use crate::scf::runtime::{prepare_disp_vat_buffer, ScfScratch};
 use crate::scf::shell_coulomb::shell_coulomb_potential as legacy_shell_coulomb_potential;
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
+use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
 use crate::xtb::gxtb_spin::GxtbSpinPolarization;
 use crate::xtb::h0::CoreHamiltonian;
@@ -61,6 +62,14 @@ pub fn build_scc_potential_with_scratch(
     } else {
         None
     };
+    let gxtb_aes = if hamiltonian.is_gxtb() {
+        Some(
+            GxtbAnisotropicElectrostatics::from_gxtb_tables(structure)
+                .expect("g-xTB AES preparation should not fail"),
+        )
+    } else {
+        None
+    };
     build_scc_potential_with_coulomb(
         hamiltonian,
         wfn,
@@ -70,6 +79,7 @@ pub fn build_scc_potential_with_scratch(
         None,
         None,
         gxtb_spin_polarization.as_ref(),
+        gxtb_aes.as_ref(),
         cn,
         third_order,
         multipole,
@@ -98,6 +108,7 @@ pub fn build_scc_potential_with_coulomb(
     shell_cache: Option<&mut ShellCoulombCache>,
     spin_polarization: Option<&SpinPolarization>,
     gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
+    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
@@ -196,6 +207,11 @@ pub fn build_scc_potential_with_coulomb(
     if let Some(interaction) = gxtb_spin_polarization {
         interaction.add_potential_into(wfn, potential)?;
     }
+    if hamiltonian.is_gxtb() {
+        let interaction = gxtb_aes
+            .ok_or_else(|| Error::InvalidInput("missing prepared g-xTB AES model".to_string()))?;
+        add_gxtb_aes_potential_terms(wfn, structure, interaction, potential, multipole_input)?;
+    }
 
     Ok(())
 }
@@ -233,6 +249,34 @@ pub(crate) fn add_gfn2_multipole_potential_terms(
     );
 }
 
+pub(crate) fn add_gxtb_aes_potential_terms(
+    wfn: &Wavefunction,
+    structure: &Structure,
+    model: &GxtbAnisotropicElectrostatics,
+    potential: &mut ScfPotentialScratch,
+    multipole_input: &mut MultipoleInputScratch,
+) -> Result<()> {
+    let ispin = 0usize;
+    let nat = structure
+        .natoms
+        .min(potential.vat.nrows())
+        .min(wfn.qat.get(ispin).map(|q| q.len()).unwrap_or(0));
+    if nat == 0 {
+        return Ok(());
+    }
+    let Some(inputs) = multipole_input.prepare(wfn, nat, ispin) else {
+        return Ok(());
+    };
+    model.accumulate_potential_into(
+        structure,
+        inputs.charges.as_ref(),
+        inputs.dipoles,
+        inputs.quadrupoles_fortran,
+        potential,
+        ispin,
+    )
+}
+
 pub(crate) fn update_scc_potential_for_fock(
     hamiltonian: &CoreHamiltonian,
     wfn: &Wavefunction,
@@ -242,6 +286,7 @@ pub(crate) fn update_scc_potential_for_fock(
     shell_cache: Option<&mut ShellCoulombCache>,
     spin_polarization: Option<&SpinPolarization>,
     gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
+    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
     shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
@@ -267,6 +312,7 @@ pub(crate) fn update_scc_potential_for_fock(
         shell_cache,
         spin_polarization,
         gxtb_spin_polarization,
+        gxtb_aes,
         cn,
         third_order,
         multipole,
@@ -523,6 +569,8 @@ mod tests {
 
         let mut expected_scratch = ScfPotentialScratch::new(&structure, &basis, 1);
         let mut multipole_input = MultipoleInputScratch::default();
+        let gxtb_aes =
+            GxtbAnisotropicElectrostatics::from_gxtb_tables(&structure).expect("build g-xTB AES");
         build_scc_potential_with_coulomb(
             &h0,
             &wfn,
@@ -532,6 +580,7 @@ mod tests {
             None,
             None,
             None,
+            Some(&gxtb_aes),
             Some(state.coordination_numbers().internal()),
             None,
             None,
@@ -647,6 +696,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             Some(&prepared_runtime.third_order),
             Some(&prepared_runtime.multipole),
             Some(&interactions),
@@ -705,6 +755,7 @@ mod tests {
             &wfn,
             &structure,
             &basis,
+            None,
             None,
             None,
             None,
