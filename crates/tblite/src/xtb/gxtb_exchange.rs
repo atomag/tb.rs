@@ -1632,7 +1632,10 @@ pub enum GxtbKfockRecoveredDescriptor {
     Var4A8,
     Var4B0,
     Var4B8,
+    Var720,
+    Var728,
     Var798,
+    Var878,
     IStack920,
     IStack520,
     IStack800,
@@ -1702,6 +1705,37 @@ pub struct GxtbKfockSourceSetupEvent {
     pub hidden_stack_args: &'static [GxtbKfockRecoveredStackArg],
     pub literal_selectors: &'static [&'static str],
 }
+
+/// Typed hidden descriptor fan-in/fan-out for the `fcn.08016cf2` source worker.
+///
+/// The offsets are recovered from x64 `get_kfock` line 2541. This contract is
+/// intentionally descriptor-level only; the numerical worker body still needs a
+/// dedicated slice before these outputs can be assigned chemistry labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockOutlinedWorkerFlow {
+    pub line: usize,
+    pub inputs: &'static [GxtbKfockRecoveredDescriptor],
+    pub loop_index: GxtbKfockRecoveredDescriptor,
+    pub scale: GxtbKfockRecoveredDescriptor,
+    pub outputs: &'static [GxtbKfockRecoveredDescriptor],
+}
+
+const GXTB_KFOCK_OUTLINED_WORKER_FLOW: GxtbKfockOutlinedWorkerFlow = GxtbKfockOutlinedWorkerFlow {
+    line: 2541,
+    inputs: &[
+        GxtbKfockRecoveredDescriptor::Var760,
+        GxtbKfockRecoveredDescriptor::IStack800,
+        GxtbKfockRecoveredDescriptor::IStack860,
+        GxtbKfockRecoveredDescriptor::IStack8c0,
+    ],
+    loop_index: GxtbKfockRecoveredDescriptor::Var798,
+    scale: GxtbKfockRecoveredDescriptor::Var878,
+    outputs: &[
+        GxtbKfockRecoveredDescriptor::Var720,
+        GxtbKfockRecoveredDescriptor::Var760,
+        GxtbKfockRecoveredDescriptor::Var728,
+    ],
+};
 
 const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
     GxtbKfockSourceSetupEvent {
@@ -1829,11 +1863,18 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         line: 2541,
         kind: GxtbKfockSourceSetupKind::OutlinedWorker,
         descriptors: &[
+            GxtbKfockRecoveredDescriptor::IStack800,
+            GxtbKfockRecoveredDescriptor::IStack860,
+            GxtbKfockRecoveredDescriptor::IStack8c0,
             GxtbKfockRecoveredDescriptor::IStackD0,
             GxtbKfockRecoveredDescriptor::Var4A8,
             GxtbKfockRecoveredDescriptor::Var4B0,
             GxtbKfockRecoveredDescriptor::Var4B8,
+            GxtbKfockRecoveredDescriptor::Var720,
+            GxtbKfockRecoveredDescriptor::Var728,
+            GxtbKfockRecoveredDescriptor::Var760,
             GxtbKfockRecoveredDescriptor::Var798,
+            GxtbKfockRecoveredDescriptor::Var878,
         ],
         hidden_stack_args: &[
             GxtbKfockRecoveredStackArg {
@@ -1958,6 +1999,10 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
 /// Reviewed finite-branch source-setup events from x64 `get_kfock`.
 pub fn gxtb_get_kfock_source_setup_events() -> &'static [GxtbKfockSourceSetupEvent] {
     &GXTB_KFOCK_SOURCE_SETUP_EVENTS
+}
+
+pub fn gxtb_get_kfock_outlined_worker_flow() -> &'static GxtbKfockOutlinedWorkerFlow {
+    &GXTB_KFOCK_OUTLINED_WORKER_FLOW
 }
 
 /// Reviewed decompiled call contract for one Hadamard helper invocation.
