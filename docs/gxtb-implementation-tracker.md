@@ -1673,6 +1673,15 @@ population state it needs, not another isolated parameter table.
   with explicit descriptor `iStack_670`. The safe Rust primitive
   `gxtb_source_field_daxpy` ports the BLAS `Y := alpha * X + Y` contract; the
   surrounding source-field chemistry is still kept explicit for later wiring.
+- [x] Decompiled the small x64 `src_tblite_blas_level1.f90.o` DAXPY wrappers
+  with Rizin (`pdg`) under
+  `tmp/decomp/revng/prescf/rizin_blas_level1/`. The wrapper evidence confirms
+  descriptor length at offset `0x30`, stride/contiguity checks at offsets
+  `0x38`/`0x08`, default alpha `1.0` when the optional scalar is absent, and a
+  final call to Fortran `daxpy_` followed by destination writeback for
+  temporary non-contiguous descriptors. Production Rust now adds
+  `gxtb_source_field_scaled_column_daxpy` for the reviewed `get_kfock` matrix
+  pattern: `target[:,j] += prefactor * scale[j] * source[:,j]`.
 - [x] Added the typed production source-setup contract
   `gxtb_get_kfock_source_setup_events`, preserving the twelve reviewed x64 finite
   `get_kfock` setup events from the generated report: `dsymm`, three

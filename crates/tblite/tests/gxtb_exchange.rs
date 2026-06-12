@@ -24,13 +24,13 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
     gxtb_source_field_dgemm, gxtb_source_field_dsymm, gxtb_source_field_elementwise_product,
-    gxtb_source_field_onsite_fx_symv_columns, mfx_average, mfx_fock_matrix_compact,
-    mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density, ofx_fock_from_dual_density,
-    GxtbKfockAtomHadamardTerm, GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind,
-    GxtbKfockHadamardOp, GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot,
-    GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm,
-    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
-    GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    gxtb_source_field_onsite_fx_symv_columns, gxtb_source_field_scaled_column_daxpy, mfx_average,
+    mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
+    ofx_fock_from_dual_density, GxtbKfockAtomHadamardTerm, GxtbKfockHadamardCluster,
+    GxtbKfockHadamardClusterKind, GxtbKfockHadamardOp, GxtbKfockRecoveredDescriptor,
+    GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind,
+    GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
+    GxtbOfxDenseFock, GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -1541,6 +1541,29 @@ fn source_field_daxpy_matches_closed_wrap_daxpy_contract() {
             expected_value,
             1.0e-15,
             &format!("x64 get_kfock wrap_daxpy source vector index {index}"),
+        );
+    }
+}
+
+#[test]
+fn source_field_scaled_column_daxpy_matches_get_kfock_column_setup() {
+    let source = array![[1.0, -2.0], [0.5, 4.0], [-1.5, 0.25]];
+    let mut target = array![[0.25, 1.0], [-0.5, 2.0], [3.0, -1.0]];
+    let scales = array![2.0, -0.5];
+
+    gxtb_source_field_scaled_column_daxpy(&mut target, source.view(), scales.view(), 0.25).unwrap();
+
+    let expected = array![
+        [0.25 + 0.5 * 1.0, 1.0 + -0.125 * -2.0],
+        [-0.5 + 0.5 * 0.5, 2.0 + -0.125 * 4.0],
+        [3.0 + 0.5 * -1.5, -1.0 + -0.125 * 0.25]
+    ];
+    for ((row, col), &value) in target.indexed_iter() {
+        assert_close(
+            value,
+            expected[[row, col]],
+            1.0e-15,
+            &format!("x64 get_kfock column-scaled daxpy source field ({row},{col})"),
         );
     }
 }
