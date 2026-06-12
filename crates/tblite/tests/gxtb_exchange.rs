@@ -25,7 +25,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
     gxtb_get_kfock_apply_recovered_quarter_scatter_add,
     gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment,
-    gxtb_get_kfock_apply_var4a0_line3211_daxpy_update, gxtb_get_kfock_hadamard_cluster_add,
+    gxtb_get_kfock_apply_var4a0_line3211_daxpy_update,
+    gxtb_get_kfock_apply_var4a0_line3283_daxpy_update, gxtb_get_kfock_hadamard_cluster_add,
     gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
@@ -2379,6 +2380,41 @@ fn get_kfock_var4a0_line3211_daxpy_update_uses_i_stack_520_scale() {
 }
 
 #[test]
+fn get_kfock_var4a0_line3283_daxpy_update_uses_i_stack_580_scale() {
+    let var_4a0 = array![[0.25, -1.25], [2.0, 0.5], [-0.75, 1.5]];
+    let mut i_stack_628 = array![[1.0, -0.5], [0.25, 2.5], [-3.0, 0.75]];
+    let i_stack_580 = array![-1.2, 0.75];
+
+    let mut expected = i_stack_628.clone();
+    gxtb_source_field_scaled_column_daxpy(&mut expected, var_4a0.view(), i_stack_580.view(), 0.5)
+        .unwrap();
+
+    gxtb_get_kfock_apply_var4a0_line3283_daxpy_update(
+        &mut i_stack_628,
+        var_4a0.view(),
+        i_stack_580.view(),
+    )
+    .unwrap();
+
+    for ((row, col), &value) in i_stack_628.indexed_iter() {
+        assert_close(
+            value,
+            expected[[row, col]],
+            1.0e-15,
+            &format!("x64 get_kfock line 3283 var_4a0 DAXPY ({row},{col})"),
+        );
+    }
+
+    let wrong_scales = array![1.0, 2.0, 3.0];
+    assert!(gxtb_get_kfock_apply_var4a0_line3283_daxpy_update(
+        &mut i_stack_628,
+        var_4a0.view(),
+        wrong_scales.view(),
+    )
+    .is_err());
+}
+
+#[test]
 fn source_field_dgemm_matches_ref_tblite_wrap_dgemm_contract() {
     let amat = array![[1.0, -2.0, 0.5], [0.25, 3.0, -4.0]];
     let bmat = array![[0.5, 4.0], [-1.5, -2.0], [0.125, 0.75]];
@@ -3294,6 +3330,12 @@ fn get_kfock_source_setup_contract_records_decompiled_event_sequence() {
             .descriptors
             .contains(&GxtbKfockRecoveredDescriptor::IStack670),
         "line 3283 daxpy keeps the explicit descriptor argument"
+    );
+    assert!(
+        events[11]
+            .descriptors
+            .contains(&GxtbKfockRecoveredDescriptor::Var4A0),
+        "line 3283 daxpy keeps the var_4a0 source descriptor"
     );
 }
 
