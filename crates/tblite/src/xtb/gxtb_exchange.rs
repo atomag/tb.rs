@@ -754,6 +754,127 @@ pub enum GxtbKfockHadamardOp {
     OnsiteRi,
 }
 
+/// Recovered x64 matrix descriptor labels feeding the finite `get_kfock` clusters.
+///
+/// These are intentionally not chemistry names yet. They identify reviewed
+/// Rizin stack descriptors from
+/// `tmp/decomp/revng/prescf/rizin_exchange/reports/get_kfock_call_slices.md`
+/// so the next source-field port can stay tied to decompiled evidence while
+/// the numerical source formulas are recovered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbKfockRecoveredDescriptor {
+    Var760,
+    IStack920,
+    IStackBc0,
+    IStackB60,
+    IStackB00,
+    IStackAa0,
+    IStackA40,
+    IStack9e0,
+}
+
+/// Recovered x64 exchange-object slots consumed by Hadamard helpers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbKfockRecoveredObjectSlot {
+    /// `new_exchange_fock` shell-pair scale slot, passed as `object + 0x4c`.
+    ShellScale0x4c,
+    /// BO-correction atom-pair scale slot, passed as `object + 0x350`.
+    AtomBocorr0x350,
+    /// Onsite-FX rank-4 tensor slot, passed as `object + 0x1a0`.
+    OnsiteFx0x1a0,
+    /// Onsite-RI rank-4 tensor slot, passed as `object + 0x290`.
+    OnsiteRi0x290,
+}
+
+/// Reviewed decompiled call contract for one Hadamard helper invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockRecoveredCallContract {
+    pub op: GxtbKfockHadamardOp,
+    pub source: Option<GxtbKfockRecoveredDescriptor>,
+    pub target: Option<GxtbKfockRecoveredDescriptor>,
+    pub object_slot: Option<GxtbKfockRecoveredObjectSlot>,
+    pub literal_selectors: &'static [&'static str],
+}
+
+const GXTB_KFOCK_CLUSTER1_CONTRACT: [GxtbKfockRecoveredCallContract; 4] = [
+    GxtbKfockRecoveredCallContract {
+        op: GxtbKfockHadamardOp::Shell,
+        source: Some(GxtbKfockRecoveredDescriptor::Var760),
+        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellScale0x4c),
+        literal_selectors: &[],
+    },
+    GxtbKfockRecoveredCallContract {
+        op: GxtbKfockHadamardOp::Atom,
+        source: Some(GxtbKfockRecoveredDescriptor::Var760),
+        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::AtomBocorr0x350),
+        literal_selectors: &["obj.__NLITPACK_2.0.3.a"],
+    },
+    GxtbKfockRecoveredCallContract {
+        op: GxtbKfockHadamardOp::OnsiteFx,
+        source: Some(GxtbKfockRecoveredDescriptor::Var760),
+        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteFx0x1a0),
+        literal_selectors: &["obj.__NLITPACK_0.0.3.a", "obj.__NLITPACK_3.0.3.a"],
+    },
+    GxtbKfockRecoveredCallContract {
+        op: GxtbKfockHadamardOp::OnsiteRi,
+        source: Some(GxtbKfockRecoveredDescriptor::Var760),
+        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteRi0x290),
+        literal_selectors: &["obj.__NLITPACK_4.0.3.a"],
+    },
+];
+
+const GXTB_KFOCK_CLUSTER2_CONTRACT: [GxtbKfockRecoveredCallContract; 3] = [
+    GxtbKfockRecoveredCallContract {
+        op: GxtbKfockHadamardOp::OnsiteFx,
+        source: Some(GxtbKfockRecoveredDescriptor::IStackBc0),
+        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteFx0x1a0),
+        literal_selectors: &["obj.__NLITPACK_0.0.3.a"],
+    },
+    GxtbKfockRecoveredCallContract {
+        op: GxtbKfockHadamardOp::OnsiteRi,
+        source: Some(GxtbKfockRecoveredDescriptor::IStackB60),
+        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteRi0x290),
+        literal_selectors: &["obj.__NLITPACK_4.0.3.a"],
+    },
+    GxtbKfockRecoveredCallContract {
+        op: GxtbKfockHadamardOp::Shell,
+        source: Some(GxtbKfockRecoveredDescriptor::IStackB00),
+        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellScale0x4c),
+        literal_selectors: &[],
+    },
+];
+
+const GXTB_KFOCK_CLUSTER3_CONTRACT: [GxtbKfockRecoveredCallContract; 3] = [
+    GxtbKfockRecoveredCallContract {
+        op: GxtbKfockHadamardOp::Shell,
+        source: Some(GxtbKfockRecoveredDescriptor::IStackAa0),
+        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellScale0x4c),
+        literal_selectors: &[],
+    },
+    GxtbKfockRecoveredCallContract {
+        op: GxtbKfockHadamardOp::OnsiteFx,
+        source: Some(GxtbKfockRecoveredDescriptor::IStackA40),
+        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteFx0x1a0),
+        literal_selectors: &["obj.__NLITPACK_0.0.3.a"],
+    },
+    GxtbKfockRecoveredCallContract {
+        op: GxtbKfockHadamardOp::OnsiteRi,
+        source: Some(GxtbKfockRecoveredDescriptor::IStack9e0),
+        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteRi0x290),
+        literal_selectors: &["obj.__NLITPACK_4.0.3.a"],
+    },
+];
+
 /// Recovered `get_kfock` Hadamard cluster from the x64 finite branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GxtbKfockHadamardClusterKind {
@@ -784,6 +905,14 @@ impl GxtbKfockHadamardClusterKind {
                 GxtbKfockHadamardOp::OnsiteFx,
                 GxtbKfockHadamardOp::OnsiteRi,
             ],
+        }
+    }
+
+    pub fn recovered_call_contract(self) -> &'static [GxtbKfockRecoveredCallContract] {
+        match self {
+            Self::Cluster1 => &GXTB_KFOCK_CLUSTER1_CONTRACT,
+            Self::Cluster2 => &GXTB_KFOCK_CLUSTER2_CONTRACT,
+            Self::Cluster3 => &GXTB_KFOCK_CLUSTER3_CONTRACT,
         }
     }
 
