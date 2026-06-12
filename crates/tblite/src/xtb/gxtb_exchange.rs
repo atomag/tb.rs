@@ -2109,6 +2109,19 @@ pub struct GxtbKfockOnsiteFxSourceVectors {
     pub i_stack_5e0: Array1<Real>,
 }
 
+/// Recovered finite `get_kfock` source stage up to the onsite-FX vectors.
+///
+/// This is still a descriptor-level assembly product, not an enabled chemistry
+/// contribution. It keeps the reviewed `var_760` line-1468 source, the
+/// `iStack_920` product workspace, and the three onsite-FX source vectors
+/// together so downstream source-field wiring can consume one ordered state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockRecoveredSourceStage {
+    pub var_760_after_line1468: Array2<Real>,
+    pub i_stack_920: Array2<Real>,
+    pub onsite_fx_vectors: GxtbKfockOnsiteFxSourceVectors,
+}
+
 /// Build the three recovered onsite-FX source fields from x64 `get_kfock`.
 pub fn gxtb_get_kfock_onsite_fx_source_fields(
     i_stack_800: ArrayView2<'_, Real>,
@@ -2193,6 +2206,48 @@ pub fn gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
         i_stack_520,
         i_stack_580,
         i_stack_5e0,
+    })
+}
+
+/// Compose the recovered finite `get_kfock` source stage from `var_4a0h`.
+///
+/// The reviewed x64 order is:
+/// - line 1468: `var_760 = wrap_dsymm(var_4a0h, var_c80h, ...)`,
+/// - lines 2084/2254: `iStack_920 = var_760 * source_factor`,
+/// - lines 1529/1582/2505: the three onsite-FX source-vector calls.
+///
+/// The companion product descriptor is still not assigned a final BO/onsite-RI
+/// chemistry label, so callers pass it explicitly as `i_stack_920_source_factor`.
+/// This helper only fixes the recovered ordering and safe shape validation.
+pub fn gxtb_get_kfock_recovered_source_stage_from_var4a0(
+    var_4a0: ArrayView2<'_, Real>,
+    var_c80: ArrayView2<'_, Real>,
+    var_760_scratch: ArrayView2<'_, Real>,
+    var_4a8: ArrayView2<'_, Real>,
+    one_based_column: usize,
+    i_stack_920_source_factor: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+) -> Result<GxtbKfockRecoveredSourceStage> {
+    let var_760_after_line1468 =
+        gxtb_get_kfock_apply_var4a0_line1468_dsymm_update(var_4a0, var_c80, var_760_scratch)?;
+    let i_stack_920 = gxtb_get_kfock_istack920_product_source(
+        var_760_after_line1468.view(),
+        i_stack_920_source_factor,
+    )?;
+    let onsite_fx_vectors = gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
+        var_4a8,
+        one_based_column,
+        var_760_after_line1468.view(),
+        i_stack_920.view(),
+        basis,
+        tensor,
+    )?;
+
+    Ok(GxtbKfockRecoveredSourceStage {
+        var_760_after_line1468,
+        i_stack_920,
+        onsite_fx_vectors,
     })
 }
 

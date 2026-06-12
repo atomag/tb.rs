@@ -2164,6 +2164,13 @@ population state it needs, not another isolated parameter table.
   still upstream of the zero-gated Hadamard branch: `iStack_920` construction,
   BO scalar selectors, and final onsite-RI/BO chemistry labels remain
   explicit.
+- [x] Added a larger recovered source-stage boundary:
+  `gxtb_get_kfock_recovered_source_stage_from_var4a0` now composes the
+  line-1468 `var_4a0h` DSYMM source, explicit `iStack_920 = var_760 *
+  source_factor`, and the three onsite-FX source vectors into one ordered safe
+  Rust state. The `source_factor` remains caller-owned because the final
+  BO/onsite-RI chemistry label is still unresolved; the zero-gated exchange
+  branch is not enabled by this wiring.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and

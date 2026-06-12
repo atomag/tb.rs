@@ -42,10 +42,11 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_store_pair,
     gxtb_get_kfock_outlined_worker_store_same_index_slot,
     gxtb_get_kfock_outlined_worker_store_tail, gxtb_get_kfock_outlined_worker_tail_slot_roles,
-    gxtb_get_kfock_source_setup_events, gxtb_get_kfock_var4a8_current_column_source,
-    gxtb_get_kfock_var760_diagonal_source, gxtb_mfx_ao_gamma_from_tables,
-    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
-    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_get_kfock_recovered_source_stage_from_var4a0, gxtb_get_kfock_source_setup_events,
+    gxtb_get_kfock_var4a8_current_column_source, gxtb_get_kfock_var760_diagonal_source,
+    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
+    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
+    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
@@ -3264,6 +3265,113 @@ fn get_kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
         ],
         "x64 lines 3120-3175 source descriptors"
     );
+}
+
+#[test]
+fn get_kfock_recovered_source_stage_composes_line1468_product_and_onsite_sources() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let var_4a0 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        if row <= col {
+            1.0 + row as Real * 0.17 - col as Real * 0.09
+        } else {
+            -99.0
+        }
+    });
+    let var_c80 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.25 + row as Real * 0.11 + col as Real * 0.07
+    });
+    let var_760_scratch = Array2::<Real>::from_elem((basis.nao, basis.nao), 12.5);
+    let var_4a8 = Array2::from_shape_fn((basis.nao, 3), |(row, col)| {
+        -0.4 + row as Real * 0.13 - col as Real * 0.2
+    });
+    let i_stack_920_source_factor = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.8 - row as Real * 0.05 + col as Real * 0.03
+    });
+
+    let actual = gxtb_get_kfock_recovered_source_stage_from_var4a0(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+        var_4a8.view(),
+        2,
+        i_stack_920_source_factor.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+
+    let expected_var_760 = gxtb_get_kfock_apply_var4a0_line1468_dsymm_update(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+    )
+    .unwrap();
+    let expected_i_stack_920 = gxtb_get_kfock_istack920_product_source(
+        expected_var_760.view(),
+        i_stack_920_source_factor.view(),
+    )
+    .unwrap();
+    let expected_vectors = gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
+        var_4a8.view(),
+        2,
+        expected_var_760.view(),
+        expected_i_stack_920.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+
+    for ((row, col), &value) in actual.var_760_after_line1468.indexed_iter() {
+        assert_close(
+            value,
+            expected_var_760[[row, col]],
+            1.0e-14,
+            &format!("composed source stage var_760({row},{col})"),
+        );
+    }
+    for ((row, col), &value) in actual.i_stack_920.indexed_iter() {
+        assert_close(
+            value,
+            expected_i_stack_920[[row, col]],
+            1.0e-14,
+            &format!("composed source stage iStack_920({row},{col})"),
+        );
+    }
+    for index in 0..basis.nao {
+        assert_close(
+            actual.onsite_fx_vectors.i_stack_520[index],
+            expected_vectors.i_stack_520[index],
+            1.0e-14,
+            &format!("composed source stage iStack_520({index})"),
+        );
+        assert_close(
+            actual.onsite_fx_vectors.i_stack_580[index],
+            expected_vectors.i_stack_580[index],
+            1.0e-14,
+            &format!("composed source stage iStack_580({index})"),
+        );
+        assert_close(
+            actual.onsite_fx_vectors.i_stack_5e0[index],
+            expected_vectors.i_stack_5e0[index],
+            1.0e-14,
+            &format!("composed source stage iStack_5e0({index})"),
+        );
+    }
+
+    let wrong_product_source = Array2::<Real>::zeros((basis.nao, basis.nao + 1));
+    assert!(gxtb_get_kfock_recovered_source_stage_from_var4a0(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+        var_4a8.view(),
+        2,
+        wrong_product_source.view(),
+        &basis,
+        tensor.view(),
+    )
+    .is_err());
 }
 
 #[test]
