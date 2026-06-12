@@ -2413,6 +2413,15 @@ population state it needs, not another isolated parameter table.
   `var_878h` is the recovered scale selector, and outputs are
   `var_720h/var_760h/var_728h`. This is descriptor-level wiring evidence for
   the next numerical `fcn.08016cf2` slice; chemistry labels remain pending.
+- [x] Added a lossless typed view of the same line-2541 serial hidden-stack
+  contract as `gxtb_get_kfock_outlined_worker_serial_hidden_stack_roles()`.
+  The role table classifies the four fan-in descriptors, the `var_798h+4`
+  loop-index slot, the `var_878h` scale slot, and the three output descriptors
+  while preserving the raw stack offsets/expressions from
+  `gxtb_get_kfock_source_setup_events()`. This prevents later BO/onsite-RI/
+  onsite-FX work from silently reordering the worker-call boundary; final
+  chemistry labels still require the body source-slice mapping plus parity
+  fixtures.
 - [x] Resolved pseudo `fcn.08016cf2` to actual x64 address
   `0x1bc4bf2` by anchoring pseudo return `0x80150ca` to the real DGEMM return
   `0x1bc2fca`, dumped the bounded worker body under

@@ -80,6 +80,12 @@ Current source-label guard:
   bound `arg4+0x420`, and caller-slice base for `arg4+0x3b0`. It is not a
   generic raw-memory Fortran descriptor parser and does not recover the full
   row-loop cursor lattice.
+- `gxtb_get_kfock_outlined_worker_serial_hidden_stack_roles` is the only
+  production mapping from line-2541 hidden stack offsets to `fcn.08016cf2`
+  fan-in/loop/scale/output descriptor roles. It must remain a lossless view of
+  `gxtb_get_kfock_source_setup_events`; do not promote `Var720`/`Var760`/
+  `Var728` to final BO, onsite-RI, or onsite-FX labels until the worker body
+  source slices and molecule parity fixtures prove the mapping.
 - The recovered Hadamard branch remains binary-inactive through
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until the
   BO/onsite-RI source-producer chain is wired and parity-tested.
@@ -100,6 +106,9 @@ Current source-label guard:
 - current slice: `fcn.0801667b` now has a decompile-backed x64 descriptor-field
   adapter and composed update helper for the current slice; arbitrary raw memory
   descriptor parsing and the deeper optimized cursor lattice remain open.
+- current slice: the line-2541 `fcn.08016cf2` serial hidden-stack roles are now
+  typed and regression-tested against the source-setup event, keeping descriptor
+  ordering explicit before BO/onsite-RI chemistry labels are assigned.
 - current slice: the post-cluster3 `var_4a0h` late-BLAS/scatter sequence is now
   one safe Rust boundary that returns the line-3211 intermediate, the line-3220
   overwritten `var_760`, the line-3244 `iStack_980`, and the line-3283/3297

@@ -55,6 +55,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_flow, gxtb_get_kfock_outlined_worker_offdiagonal_source_term,
     gxtb_get_kfock_outlined_worker_same_index_source_terms,
     gxtb_get_kfock_outlined_worker_semantic_operations,
+    gxtb_get_kfock_outlined_worker_serial_hidden_stack_roles,
     gxtb_get_kfock_outlined_worker_source_operand_roles,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_slot,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slice_from_recovered_indices,
@@ -93,11 +94,11 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockHadamardClusterKind, GxtbKfockHadamardClusterScaleSet,
     GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs,
     GxtbKfockLine3297ScatterIndexInput, GxtbKfockOutlinedWorkerAccumulatorResult,
-    GxtbKfockOutlinedWorkerExpandedSlot, GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot,
-    GxtbKfockOutlinedWorkerOffdiagonalSourceInput, GxtbKfockOutlinedWorkerSameIndexExpandedSlot,
-    GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockOutlinedWorkerTailBranch,
-    GxtbKfockOutlinedWorkerTailIndexInput, GxtbKfockOutlinedWorkerTailLoopInput,
-    GxtbKfockPostCluster3WorkerSliceDescriptorInput,
+    GxtbKfockOutlinedWorkerExpandedSlot, GxtbKfockOutlinedWorkerHiddenStackRoleKind,
+    GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot, GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
+    GxtbKfockOutlinedWorkerSameIndexExpandedSlot, GxtbKfockOutlinedWorkerSameIndexSourceInput,
+    GxtbKfockOutlinedWorkerTailBranch, GxtbKfockOutlinedWorkerTailIndexInput,
+    GxtbKfockOutlinedWorkerTailLoopInput, GxtbKfockPostCluster3WorkerSliceDescriptorInput,
     GxtbKfockPostCluster3WorkerX64DescriptorFields, GxtbKfockRecoveredDescriptor,
     GxtbKfockRecoveredObjectSlot, GxtbKfockRecoveredStackArg, GxtbKfockShellHadamardTerm,
     GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
@@ -5154,6 +5155,66 @@ fn get_kfock_outlined_worker_flow_maps_hidden_descriptor_fan_in_and_outputs() {
             GxtbKfockRecoveredDescriptor::Var728,
         ],
         "x64 hidden stack offsets -0x20..-0x10"
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_serial_hidden_stack_roles_match_source_setup_event() {
+    let roles = gxtb_get_kfock_outlined_worker_serial_hidden_stack_roles();
+    let event = gxtb_get_kfock_source_setup_events()
+        .iter()
+        .find(|event| event.line == 2541 && event.kind == GxtbKfockSourceSetupKind::OutlinedWorker)
+        .expect("line 2541 outlined worker event must stay recorded");
+
+    assert_eq!(
+        roles.iter().map(|role| role.label).collect::<Vec<_>>(),
+        vec![
+            "fan_in_var_760",
+            "fan_in_i_stack_800",
+            "fan_in_i_stack_860",
+            "fan_in_i_stack_8c0",
+            "loop_index_var_798",
+            "scale_var_878",
+            "output_var_720",
+            "output_var_760",
+            "output_var_728",
+        ],
+        "serial call must keep reviewed line-2541 hidden argument order"
+    );
+    assert_eq!(
+        roles.iter().map(|role| role.kind).collect::<Vec<_>>(),
+        vec![
+            GxtbKfockOutlinedWorkerHiddenStackRoleKind::FanIn,
+            GxtbKfockOutlinedWorkerHiddenStackRoleKind::FanIn,
+            GxtbKfockOutlinedWorkerHiddenStackRoleKind::FanIn,
+            GxtbKfockOutlinedWorkerHiddenStackRoleKind::FanIn,
+            GxtbKfockOutlinedWorkerHiddenStackRoleKind::LoopIndex,
+            GxtbKfockOutlinedWorkerHiddenStackRoleKind::Scale,
+            GxtbKfockOutlinedWorkerHiddenStackRoleKind::Output,
+            GxtbKfockOutlinedWorkerHiddenStackRoleKind::Output,
+            GxtbKfockOutlinedWorkerHiddenStackRoleKind::Output,
+        ],
+        "roles classify only the call boundary, not final BO/onsite chemistry"
+    );
+    assert_eq!(
+        roles.iter().map(|role| role.descriptor).collect::<Vec<_>>(),
+        vec![
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::IStack800,
+            GxtbKfockRecoveredDescriptor::IStack860,
+            GxtbKfockRecoveredDescriptor::IStack8c0,
+            GxtbKfockRecoveredDescriptor::Var798,
+            GxtbKfockRecoveredDescriptor::Var878,
+            GxtbKfockRecoveredDescriptor::Var720,
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var728,
+        ],
+        "line 2541 descriptors must bridge the fan-in/loop/scale/output split"
+    );
+    assert_eq!(
+        roles.iter().map(|role| role.stack_arg).collect::<Vec<_>>(),
+        event.hidden_stack_args,
+        "typed roles must be a lossless view of the decompiled hidden stack args"
     );
 }
 
