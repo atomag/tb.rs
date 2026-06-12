@@ -94,7 +94,10 @@ class ExtractGxtbXtbTablesTests(unittest.TestCase):
             "REP_ALPHA": "tblite_xtb_gxtb_mp_pa_rep_alpha_",
             "REP_RVDW_SCALE": "tblite_xtb_gxtb_mp_pa_rvdw_scale_",
         }
-        arm_specs = {name: (offset, length) for name, _source, offset, length in repulsion.TABLES}
+        arm_specs = {
+            name: (offset, length)
+            for name, offset, length in repulsion.ARM64_FIXTURE_TABLES
+        }
 
         for const_name, symbol_name in x64_symbols.items():
             with self.subTest(table=const_name):
