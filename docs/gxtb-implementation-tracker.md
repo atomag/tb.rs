@@ -47,6 +47,13 @@ Principles:
   `E_incr` comes from the recovered element increment table and repulsion comes
   from the charge-dependent g-xTB repulsion cache. The branch no longer asks the
   generic `EffectiveRepulsion` or non-SC D4 objects for g-xTB classical energy.
+- A finite public `CalculatorBuilder::gxtb` / `XtbCalculator::gxtb` path now
+  exists. It uses the prepared H0-adapted q-vSZP basis, rejects periodic inputs
+  through the finite pre-SCF substrate, routes public classical energy through
+  `E_incr + E_rep`, and runs at least one prepared SCF iteration using the
+  runtime-owned binary-wired D4S-rev cache rather than an unprepared generic D4
+  slot. This is runnable finite orchestration, not a claim of full
+  end-to-end binary parity yet.
 - The g-xTB spin-polarization term is now wired beyond the table/helper layer:
   direct SCC potential construction and prepared g-xTB SCF runtime construction
   install `GxtbSpinPolarization`, the magnetization-channel shell potential is
@@ -1510,13 +1517,13 @@ population state it needs, not another isolated parameter table.
   distinct paper-defined CN channels. The new finite pre-SCF component bundle
   prepares EEQBC, all CN channels, H0/ACP q-vSZP bases, `H_EHT + H_ACP`, atomic
   increment, and charge-dependent repulsion without any GFN placeholder, but it
-  is not yet a `CalculatorBuilder::gxtb` path. The finite singlepoint runtime
-  now uses the bundle for both classical pre-SCF energy and SCF geometry H0,
-  rather than reusing generic repulsion or bare generic H0. `GxtbShellTbRuntime`
-  now models TB1/TB2/TB3/TB4 scalar data, kernels, energy, and raw SCC
-  potentials, and the prepared SCF state can carry them through SCC; it still
-  needs broader charged/spin molecule parity, periodic TB3 tau, gradients, and
-  public g-xTB orchestration.
+  now feeds a finite `CalculatorBuilder::gxtb` path. The finite singlepoint
+  runtime uses the bundle for both classical pre-SCF energy and SCF geometry
+  H0, rather than reusing generic repulsion or bare generic H0.
+  `GxtbShellTbRuntime` now models TB1/TB2/TB3/TB4 scalar data, kernels, energy,
+  and raw SCC potentials, and the prepared SCF state can carry them through
+  SCC; it still needs broader charged/spin molecule parity, periodic TB3 tau,
+  gradients, and end-to-end binary parity hardening.
 - **Waiting for parity before broadening:** component-level binary fixtures for
   later SCC/Fock terms. Isolated repulsion energy, repulsion charge potential,
   component `H_EHT + H_ACP`, neutral water/methane final-WFN shell populations,
@@ -2064,7 +2071,15 @@ population state it needs, not another isolated parameter table.
   `E_incr` atomwise vector plus charge-dependent g-xTB repulsion atomwise
   vector. This explicitly bypasses generic GFN-style repulsion and non-SC D4
   placeholders for g-xTB.
-- [ ] `CalculatorBuilder::gxtb` runnable integration.
+- [x] Finite `CalculatorBuilder::gxtb` runnable integration. The public builder
+  uses `gxtb` naming, lowers the H0-adapted q-vSZP basis through the prepared
+  substrate, computes public classical energy from prepared g-xTB components,
+  and runs a one-iteration prepared SCF smoke test.
+- [ ] End-to-end finite g-xTB molecule parity hardening for public calculator
+  runs: broaden charged/spin fixtures, unignore complete `get_kfock` parity,
+  compare full final energy/component output against the binary, and keep
+  periodic/gradient paths disabled until their explicit-image derivative
+  plumbing exists.
 
 ## Architecture Notes
 

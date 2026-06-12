@@ -98,6 +98,18 @@ impl CalculatorBuilder {
         Ok(Box::new(calc))
     }
 
+    /// Create a finite g-xTB calculator.
+    ///
+    /// The current g-xTB path is finite-only because the pre-SCF substrate needs
+    /// explicit image translations for periodic EEQBC, CN, repulsion, and basis
+    /// preparation.
+    pub fn gxtb(structure: &Structure) -> Result<Box<dyn Calculator>> {
+        use crate::xtb::calculator::XtbCalculator;
+
+        let calc = XtbCalculator::gxtb(structure)?;
+        Ok(Box::new(calc))
+    }
+
     /// Create a CEH calculator
     pub fn ceh(structure: &Structure) -> Result<Box<dyn Calculator>> {
         use crate::ceh::calculator::CehCalculator;
