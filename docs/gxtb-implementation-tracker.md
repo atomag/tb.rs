@@ -2438,6 +2438,21 @@ population state it needs, not another isolated parameter table.
   `gxtb_get_kfock_post_cluster3_worker_call_contract()`. This is a caller
   contract only; do not assign final chemistry labels until the
   `fcn.0801667b` body is sliced.
+- [x] Sliced and ported the first `fcn.0801667b` body math. The actual x64 body
+  starts at `0x1bc457b`; the hot block is bounded by the existing
+  `fcn.08016cf2` entry at `0x1bc4bf2`, with cold remainder jumps at
+  `0x1bc71b8..0x1bc71db`. The local ignored decompile artifacts are
+  `tmp/decomp/revng/prescf/rizin_exchange/helpers/fcn.0801667b_get_kfock_post_cluster3_worker_body.asm`
+  and `.rz-ghidra.c`. The tracked slicer now reduces the body to
+  `post_cluster3_worker_scale_setup`,
+  `post_cluster3_worker_diagonal_scale`,
+  `post_cluster3_worker_symmetric_scalar_pair`, and
+  `post_cluster3_worker_symmetric_vector_pair`. Production Rust exposes the
+  matching safe helpers as `gxtb_get_kfock_post_cluster3_worker_scales()`,
+  `gxtb_get_kfock_post_cluster3_worker_apply_diagonal_scale()`, and
+  `gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value()`: diagonal slots
+  use `-0.5 * worker_scale`, and symmetric pair slots store
+  `-0.25 * worker_scale * (left + right)` to both sides.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`

@@ -58,6 +58,13 @@ Current source-label guard:
   payloads, fork `var_878`, and hidden loop-index slot
   `(int64_t)&var_798h + 4`. The raw scalar states `auVar69._0_8_` and
   `auVar70._0_8_` must stay unlabeled until the `fcn.0801667b` body is sliced.
+- The first `fcn.0801667b` body slice has only local matrix-symmetrization
+  semantics: `gxtb_get_kfock_post_cluster3_worker_scales` recovers
+  `diagonal_scale = -0.5 * worker_scale`, `symmetric_pair_scale =
+  -0.25 * worker_scale`, and the vector pre-sign `+0.25 * worker_scale`;
+  `gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value` stores the same
+  `symmetric_pair_scale * (left + right)` value to both sides. Keep these as
+  source/update helpers until descriptor ownership is fully wired.
 - The recovered Hadamard branch remains binary-inactive through
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until the
   BO/onsite-RI source-producer chain is wired and parity-tested.
@@ -67,6 +74,9 @@ Current source-label guard:
 - current slice: the x64 slicer and Rust exchange module now expose the
   post-cluster3 `fcn.0801667b` caller contract after the line-3297 scatter;
   this is the next worker-body recovery target, not an enabled chemistry term.
+- current slice: the x64 `fcn.0801667b` body reducer now emits scale setup,
+  diagonal scale, and symmetric pair-update operations; safe Rust ports those
+  local operations without enabling a new exchange contribution.
 - current slice: the post-cluster3 `var_4a0h` late-BLAS/scatter sequence is now
   one safe Rust boundary that returns the line-3211 intermediate, the line-3220
   overwritten `var_760`, the line-3244 `iStack_980`, and the line-3283/3297

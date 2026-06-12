@@ -39,6 +39,10 @@ DEFAULT_KFOCK_OUTLINED_WORKER_ASM = (
     REPO_ROOT
     / "tmp/decomp/revng/prescf/rizin_exchange/helpers/fcn.08016cf2_get_kfock_outlined_worker_body.asm"
 )
+DEFAULT_KFOCK_POST_CLUSTER3_WORKER_ASM = (
+    REPO_ROOT
+    / "tmp/decomp/revng/prescf/rizin_exchange/helpers/fcn.0801667b_get_kfock_post_cluster3_worker_body.asm"
+)
 DEFAULT_OUT_DIR = REPO_ROOT / "tmp/decomp/revng/prescf/rizin_exchange/reports"
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -438,6 +442,7 @@ class KfockSliceReport:
     outlined_worker_semantic_operations: tuple[GonsSemanticOperation, ...]
     outlined_worker_source_operand_roles: tuple[KfockOutlinedWorkerSourceOperandRole, ...]
     outlined_worker_tail_slots: tuple[KfockOutlinedWorkerTailSlotRole, ...]
+    post_cluster3_worker_semantic_operations: tuple[GonsSemanticOperation, ...]
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -452,6 +457,10 @@ class KfockSliceReport:
             ],
             "outlined_worker_tail_slots": [
                 slot.to_json() for slot in self.outlined_worker_tail_slots
+            ],
+            "post_cluster3_worker_semantic_operations": [
+                operation.to_json()
+                for operation in self.post_cluster3_worker_semantic_operations
             ],
             "hadamard_clusters": [cluster.to_json() for cluster in self.hadamard_clusters],
             "hadamard_source_aliases": [
@@ -690,6 +699,15 @@ class KfockSliceReport:
                     f"- loop index slot: `{call.loop_index_slot}`",
                     f"- post-call loop increment: `{call.post_call_loop_increment}`",
                     f"- fork hidden stack args: {hidden_args}",
+                    "- Rust-like semantic operations: "
+                    + (
+                        "; ".join(
+                            f"`{operation.name}` lines={','.join(str(line) for line in operation.evidence_lines)}"
+                            for operation in self.post_cluster3_worker_semantic_operations
+                        )
+                        if self.post_cluster3_worker_semantic_operations
+                        else "none found"
+                    ),
                 ]
             )
         lines.extend(
@@ -2263,6 +2281,190 @@ def extract_kfock_outlined_worker_tail_slot_roles(
     return tuple(roles)
 
 
+def extract_kfock_post_cluster3_worker_asm_semantic_operations(
+    worker_asm_source: str,
+) -> tuple[GonsSemanticOperation, ...]:
+    lines = strip_ansi(worker_asm_source).splitlines()
+    if not lines:
+        return ()
+
+    operations: list[GonsSemanticOperation] = []
+    positive_quarter_line = find_first_line(
+        lines,
+        lambda line: "vmulsd" in line and "0x4dc1e38" in line,
+    )
+    negative_half_line = find_first_line(
+        lines,
+        lambda line: "vmulsd" in line and "0x4dc1e40" in line,
+    )
+    negative_quarter_line = find_first_line(
+        lines,
+        lambda line: "vmulsd" in line and "0x4dc1e48" in line,
+    )
+    if all(
+        line is not None
+        for line in (positive_quarter_line, negative_half_line, negative_quarter_line)
+    ):
+        evidence_lines = (positive_quarter_line, negative_half_line, negative_quarter_line)
+        operations.append(
+            GonsSemanticOperation(
+                name="post_cluster3_worker_scale_setup",
+                rust_expression=(
+                    "let diagonal_scale = -0.5 * worker_scale; "
+                    "let symmetric_pair_scale = -0.25 * worker_scale; "
+                    "let vector_pair_pre_sign_scale = 0.25 * worker_scale;"
+                ),
+                evidence_lines=evidence_lines,
+                evidence=line_evidence(lines, evidence_lines),
+            )
+        )
+
+    diagonal_scale_line = find_first_line(
+        lines,
+        lambda line: "vmulsd" in line and "(%r11,%rsi)" in line and "%xmm1" in line,
+    )
+    diagonal_store_line = find_first_line(
+        lines,
+        lambda line: "vmovsd" in line and "%xmm3" in line and "(%r11,%rsi)" in line,
+        start=(diagonal_scale_line or 1),
+        end=(diagonal_scale_line or 1) + 4,
+    )
+    if diagonal_scale_line is not None and diagonal_store_line is not None:
+        evidence_lines = (diagonal_scale_line, diagonal_store_line)
+        operations.append(
+            GonsSemanticOperation(
+                name="post_cluster3_worker_diagonal_scale",
+                rust_expression="diagonal = diagonal * diagonal_scale;",
+                evidence_lines=evidence_lines,
+                evidence=line_evidence(lines, evidence_lines),
+            )
+        )
+
+    scalar_load_line = find_first_line(
+        lines,
+        lambda line: "vmovsd" in line and "0x8(%r9,%r11,8)" in line,
+    )
+    scalar_add_line = find_first_line(
+        lines,
+        lambda line: "vaddsd" in line and "(%r15)" in line,
+        start=scalar_load_line or 0,
+        end=(scalar_load_line or 0) + 4,
+    )
+    scalar_mul_line = find_first_line(
+        lines,
+        lambda line: "vmulsd" in line and "%xmm4" in line and "%xmm0" in line,
+        start=scalar_add_line or 0,
+        end=(scalar_add_line or 0) + 4,
+    )
+    scalar_left_store_line = find_first_line(
+        lines,
+        lambda line: "vmovsd" in line and "%xmm5" in line and "0x8(%r9,%r11,8)" in line,
+        start=scalar_mul_line or 0,
+        end=(scalar_mul_line or 0) + 5,
+    )
+    scalar_right_store_line = find_first_line(
+        lines,
+        lambda line: "vmovsd" in line and "%xmm5" in line and "(%r15)" in line,
+        start=scalar_left_store_line or 0,
+        end=(scalar_left_store_line or 0) + 6,
+    )
+    if all(
+        line is not None
+        for line in (
+            scalar_load_line,
+            scalar_add_line,
+            scalar_mul_line,
+            scalar_left_store_line,
+            scalar_right_store_line,
+        )
+    ):
+        evidence_lines = (
+            scalar_load_line,
+            scalar_add_line,
+            scalar_mul_line,
+            scalar_left_store_line,
+            scalar_right_store_line,
+        )
+        operations.append(
+            GonsSemanticOperation(
+                name="post_cluster3_worker_symmetric_scalar_pair",
+                rust_expression=(
+                    "pair_value = symmetric_pair_scale * (left + right); "
+                    "left = pair_value; right = pair_value;"
+                ),
+                evidence_lines=evidence_lines,
+                evidence=line_evidence(lines, evidence_lines),
+            )
+        )
+
+    vector_add_line = find_first_line(
+        lines,
+        lambda line: "vaddpd" in line and "0x8(%r15,%r14,8)" in line,
+    )
+    vector_mul_line = find_first_line(
+        lines,
+        lambda line: "vmulpd" in line and "%xmm2" in line,
+        start=vector_add_line or 0,
+        end=(vector_add_line or 0) + 4,
+    )
+    vector_sign_line = find_first_line(
+        lines,
+        lambda line: "vxorpd" in line and "0x4dc1db0" in line,
+        start=vector_mul_line or 0,
+        end=(vector_mul_line or 0) + 4,
+    )
+    vector_left_store_line = find_first_line(
+        lines,
+        lambda line: "vmovupd" in line and "%xmm7" in line and "0x8(%r15,%r14,8)" in line,
+        start=vector_sign_line or 0,
+        end=(vector_sign_line or 0) + 5,
+    )
+    vector_right_store_line = find_first_line(
+        lines,
+        lambda line: "vmovsd" in line and "%xmm7" in line and "(%r13)" in line,
+        start=vector_left_store_line or 0,
+        end=(vector_left_store_line or 0) + 5,
+    )
+    vector_right_store_high_line = find_first_line(
+        lines,
+        lambda line: "vmovhpd" in line and "%xmm7" in line and "(%rcx,%r13)" in line,
+        start=vector_right_store_line or 0,
+        end=(vector_right_store_line or 0) + 5,
+    )
+    if all(
+        line is not None
+        for line in (
+            vector_add_line,
+            vector_mul_line,
+            vector_sign_line,
+            vector_left_store_line,
+            vector_right_store_line,
+            vector_right_store_high_line,
+        )
+    ):
+        evidence_lines = (
+            vector_add_line,
+            vector_mul_line,
+            vector_sign_line,
+            vector_left_store_line,
+            vector_right_store_line,
+            vector_right_store_high_line,
+        )
+        operations.append(
+            GonsSemanticOperation(
+                name="post_cluster3_worker_symmetric_vector_pair",
+                rust_expression=(
+                    "pair_value = -vector_pair_pre_sign_scale * (left + right); "
+                    "left = pair_value; right = pair_value;"
+                ),
+                evidence_lines=evidence_lines,
+                evidence=line_evidence(lines, evidence_lines),
+            )
+        )
+
+    return tuple(operations)
+
+
 def extract_gons_semantic_operations(
     worker_source: str,
     worker_asm_source: str | None = None,
@@ -2380,6 +2582,7 @@ def build_report(
     get_gons_worker_source: str | None = None,
     get_gons_worker_asm_source: str | None = None,
     get_kfock_outlined_worker_asm_source: str | None = None,
+    get_kfock_post_cluster3_worker_asm_source: str | None = None,
 ) -> KfockSliceReport:
     calls = extract_calls(get_kfock_source)
     return KfockSliceReport(
@@ -2402,6 +2605,11 @@ def build_report(
         ),
         outlined_worker_tail_slots=extract_kfock_outlined_worker_tail_slot_roles(
             get_kfock_outlined_worker_asm_source or "",
+        ),
+        post_cluster3_worker_semantic_operations=(
+            extract_kfock_post_cluster3_worker_asm_semantic_operations(
+                get_kfock_post_cluster3_worker_asm_source or "",
+            )
         ),
     )
 
@@ -2426,6 +2634,11 @@ def main() -> None:
         type=Path,
         default=DEFAULT_KFOCK_OUTLINED_WORKER_ASM,
     )
+    parser.add_argument(
+        "--get-kfock-post-cluster3-worker-asm",
+        type=Path,
+        default=DEFAULT_KFOCK_POST_CLUSTER3_WORKER_ASM,
+    )
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     args = parser.parse_args()
 
@@ -2434,12 +2647,18 @@ def main() -> None:
         if args.get_kfock_outlined_worker_asm.exists()
         else ""
     )
+    post_cluster3_worker_asm_source = (
+        args.get_kfock_post_cluster3_worker_asm.read_text(encoding="utf-8")
+        if args.get_kfock_post_cluster3_worker_asm.exists()
+        else ""
+    )
     report = build_report(
         args.get_kfock_c.read_text(encoding="utf-8"),
         args.get_gons_c.read_text(encoding="utf-8"),
         args.get_gons_worker_c.read_text(encoding="utf-8"),
         args.get_gons_worker_asm.read_text(encoding="utf-8"),
         outlined_worker_asm_source,
+        post_cluster3_worker_asm_source,
     )
     json_path, markdown_path = write_report(report, args.out_dir)
     print(f"wrote {json_path}")

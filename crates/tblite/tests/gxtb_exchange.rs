@@ -67,7 +67,9 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices,
     gxtb_get_kfock_outlined_worker_tail_index_sequence,
     gxtb_get_kfock_outlined_worker_tail_indices, gxtb_get_kfock_outlined_worker_tail_slot_roles,
-    gxtb_get_kfock_post_cluster3_worker_call_contract,
+    gxtb_get_kfock_post_cluster3_worker_apply_diagonal_scale,
+    gxtb_get_kfock_post_cluster3_worker_call_contract, gxtb_get_kfock_post_cluster3_worker_scales,
+    gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value,
     gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0,
     gxtb_get_kfock_recovered_source_stage_from_var4a0, gxtb_get_kfock_source_setup_events,
     gxtb_get_kfock_var4a8_current_column_source, gxtb_get_kfock_var760_diagonal_source,
@@ -5192,6 +5194,50 @@ fn get_kfock_post_cluster3_worker_call_contract_records_second_outlined_boundary
             value: "(int64_t)&var_798h + 4",
         }],
         "fork path passes the same loop-index slot through the hidden stack"
+    );
+}
+
+#[test]
+fn get_kfock_post_cluster3_worker_math_matches_recovered_body_slice() {
+    let scales = gxtb_get_kfock_post_cluster3_worker_scales(2.0).unwrap();
+
+    assert_close(
+        scales.diagonal,
+        -1.0,
+        1.0e-15,
+        "fcn.0801667b diagonal -0.5 scale",
+    );
+    assert_close(
+        scales.symmetric_pair,
+        -0.5,
+        1.0e-15,
+        "fcn.0801667b symmetric pair -0.25 scale",
+    );
+    assert_close(
+        scales.vector_pair_pre_sign,
+        0.5,
+        1.0e-15,
+        "fcn.0801667b vector pre-sign +0.25 scale",
+    );
+
+    let diagonal = gxtb_get_kfock_post_cluster3_worker_apply_diagonal_scale(-3.0, scales).unwrap();
+    assert_close(diagonal, 3.0, 1.0e-15, "fcn.0801667b diagonal value");
+
+    let pair_value =
+        gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value(10.0, -2.0, scales).unwrap();
+    assert_close(
+        pair_value,
+        -4.0,
+        1.0e-15,
+        "fcn.0801667b symmetric pair value",
+    );
+
+    assert!(gxtb_get_kfock_post_cluster3_worker_scales(Real::NAN).is_err());
+    assert!(
+        gxtb_get_kfock_post_cluster3_worker_apply_diagonal_scale(Real::INFINITY, scales).is_err()
+    );
+    assert!(
+        gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value(1.0, Real::NAN, scales).is_err()
     );
 }
 

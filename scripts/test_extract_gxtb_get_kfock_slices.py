@@ -232,6 +232,25 @@ GET_KFOCK_OUTLINED_WORKER_ASM_FIXTURE = """
  1bc6540: c4 c1 7b 11 2e                vmovsd %xmm5, (%r14)
 """
 
+GET_KFOCK_POST_CLUSTER3_WORKER_ASM_FIXTURE = """
+ 1bc4632:       vmulsd  0x31fd7fe(%rip), %xmm1, %xmm0 # 0x4dc1e38
+ 1bc463a:       vmulsd  0x31fd7fe(%rip), %xmm1, %xmm2 # 0x4dc1e40
+ 1bc4646:       vmulsd  0x31fd7fa(%rip), %xmm1, %xmm0 # 0x4dc1e48
+ 1bc4860:       vmulsd  (%r11,%rsi), %xmm1, %xmm3
+ 1bc4866:       vmovsd  %xmm3, (%r11,%rsi)
+ 1bc4910:       vmovsd  0x8(%r9,%r11,8), %xmm3
+ 1bc4917:       vaddsd  (%r15), %xmm3, %xmm4
+ 1bc491c:       vmulsd  %xmm4, %xmm0, %xmm5
+ 1bc4920:       vmovsd  %xmm5, 0x8(%r9,%r11,8)
+ 1bc492a:       vmovsd  %xmm5, (%r15)
+ 1bc49ba:       vaddpd  0x8(%r15,%r14,8), %xmm4, %xmm5
+ 1bc49c1:       vmulpd  %xmm5, %xmm2, %xmm6
+ 1bc49c5:       vxorpd  0x31fd3e3(%rip), %xmm6, %xmm7 # 0x4dc1db0
+ 1bc49cd:       vmovupd %xmm7, 0x8(%r15,%r14,8)
+ 1bc49d4:       vmovsd  %xmm7, (%r13)
+ 1bc49da:       vmovhpd %xmm7, (%rcx,%r13)
+"""
+
 GET_GONS_INDIRECT_ZERO_FIXTURE = """
 uVar4 = *(uint64_t *)(arg_10h + 0x60);
 uVar5 = *(uint64_t *)(arg_10h + 0x30);
@@ -809,6 +828,43 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             "primary = primary + primary_weight * main_accumulator; mirror = main_accumulator.mul_add(mirror_weight, mirror);",
         )
         self.assertEqual(operations[3].evidence_lines, (13, 21, 22, 23, 24, 25))
+
+    def test_extracts_post_cluster3_worker_body_semantics_from_asm(self) -> None:
+        module = load_module()
+
+        operations = module.extract_kfock_post_cluster3_worker_asm_semantic_operations(
+            GET_KFOCK_POST_CLUSTER3_WORKER_ASM_FIXTURE
+        )
+
+        self.assertEqual(
+            [operation.name for operation in operations],
+            [
+                "post_cluster3_worker_scale_setup",
+                "post_cluster3_worker_diagonal_scale",
+                "post_cluster3_worker_symmetric_scalar_pair",
+                "post_cluster3_worker_symmetric_vector_pair",
+            ],
+        )
+        self.assertEqual(
+            operations[0].rust_expression,
+            "let diagonal_scale = -0.5 * worker_scale; let symmetric_pair_scale = -0.25 * worker_scale; let vector_pair_pre_sign_scale = 0.25 * worker_scale;",
+        )
+        self.assertEqual(operations[0].evidence_lines, (2, 3, 4))
+        self.assertEqual(
+            operations[1].rust_expression,
+            "diagonal = diagonal * diagonal_scale;",
+        )
+        self.assertEqual(operations[1].evidence_lines, (5, 6))
+        self.assertEqual(
+            operations[2].rust_expression,
+            "pair_value = symmetric_pair_scale * (left + right); left = pair_value; right = pair_value;",
+        )
+        self.assertEqual(operations[2].evidence_lines, (7, 8, 9, 10, 11))
+        self.assertEqual(
+            operations[3].rust_expression,
+            "pair_value = -vector_pair_pre_sign_scale * (left + right); left = pair_value; right = pair_value;",
+        )
+        self.assertEqual(operations[3].evidence_lines, (12, 13, 14, 15, 16, 17))
 
     def test_extracts_kfock_outlined_worker_tail_slot_roles_from_asm(self) -> None:
         module = load_module()
