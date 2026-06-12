@@ -728,6 +728,19 @@ def find_line_numbers(lines: list[str], predicate) -> tuple[int, ...]:
     return tuple(index + 1 for index, line in enumerate(lines) if predicate(line))
 
 
+def find_first_line(
+    lines: list[str],
+    predicate,
+    start: int = 0,
+    end: int | None = None,
+) -> int | None:
+    stop = len(lines) if end is None else min(end, len(lines))
+    for index in range(max(start, 0), stop):
+        if predicate(lines[index]):
+            return index + 1
+    return None
+
+
 def extract_gons_worker_asm_semantic_operations(
     worker_asm_source: str,
 ) -> tuple[GonsSemanticOperation, ...]:
@@ -735,6 +748,130 @@ def extract_gons_worker_asm_semantic_operations(
     if not lines:
         return ()
 
+    operations: list[GonsSemanticOperation] = []
+    fma_line = find_first_line(
+        lines,
+        lambda line: "vfnmadd213sd xmm19, xmm14, xmm14" in line,
+    )
+    if fma_line is not None:
+        fma_index = fma_line - 1
+        lhs_times_rhs_line = find_first_line(
+            lines,
+            lambda line: "vmulsd xmm19" in line,
+            start=max(0, fma_index - 20),
+            end=fma_index,
+        )
+        half_lhs_line = find_first_line(
+            lines,
+            lambda line: "vmulsd xmm15, xmm2" in line,
+            start=max(0, fma_index - 20),
+            end=fma_index,
+        )
+        auxiliary_load_line = find_first_line(
+            lines,
+            lambda line: "vmovsd xmm16" in line,
+            start=max(0, fma_index - 20),
+            end=fma_index,
+        )
+        half_lhs_auxiliary_line = find_first_line(
+            lines,
+            lambda line: "vmulsd xmm17, xmm15, xmm16" in line,
+            start=max(0, fma_index - 20),
+            end=fma_index,
+        )
+        scaled_auxiliary_line = find_first_line(
+            lines,
+            lambda line: "vmulsd xmm14, xmm12, xmm16" in line,
+            start=max(0, fma_index - 20),
+            end=fma_index,
+        )
+        sign_flip_line = find_first_line(
+            lines,
+            lambda line: "vxorpd xmm18, xmm17" in line,
+            start=max(0, fma_index - 20),
+            end=fma_index,
+        )
+        doubled_negative_line = find_first_line(
+            lines,
+            lambda line: "vaddsd xmm15, xmm18, xmm18" in line,
+            start=fma_index + 1,
+            end=fma_index + 6,
+        )
+        complement_store_line = find_first_line(
+            lines,
+            lambda line: "vmovsd qword" in line and "xmm19" in line,
+            start=fma_index + 1,
+            end=fma_index + 8,
+        )
+        negative_store_line = find_first_line(
+            lines,
+            lambda line: "vmovsd qword" in line and "xmm15" in line,
+            start=fma_index + 1,
+            end=fma_index + 8,
+        )
+
+        if all(
+            line is not None
+            for line in (
+                lhs_times_rhs_line,
+                auxiliary_load_line,
+                scaled_auxiliary_line,
+                complement_store_line,
+            )
+        ):
+            evidence_lines = (
+                lhs_times_rhs_line,
+                auxiliary_load_line,
+                scaled_auxiliary_line,
+                fma_line,
+                complement_store_line,
+            )
+            operations.append(
+                GonsSemanticOperation(
+                    name="scaled_auxiliary_complement",
+                    rust_expression=(
+                        "scaled_auxiliary_complement[(row, col)] = "
+                        "(-scaled_auxiliary).mul_add("
+                        "lhs_times_rhs[(row, col)], scaled_auxiliary);"
+                    ),
+                    evidence_lines=evidence_lines,
+                    evidence=line_evidence(lines, evidence_lines),
+                )
+            )
+
+        if all(
+            line is not None
+            for line in (
+                half_lhs_line,
+                auxiliary_load_line,
+                half_lhs_auxiliary_line,
+                sign_flip_line,
+                doubled_negative_line,
+                negative_store_line,
+            )
+        ):
+            evidence_lines = (
+                half_lhs_line,
+                auxiliary_load_line,
+                half_lhs_auxiliary_line,
+                sign_flip_line,
+                doubled_negative_line,
+                negative_store_line,
+            )
+            operations.append(
+                GonsSemanticOperation(
+                    name="negative_scaled_lhs_auxiliary",
+                    rust_expression=(
+                        "negative_scaled_lhs_auxiliary[(row, col)] = "
+                        "-2.0 * (lhs_times_positive_half[(row, col)] * "
+                        "auxiliary[(row, col)]);"
+                    ),
+                    evidence_lines=evidence_lines,
+                    evidence=line_evidence(lines, evidence_lines),
+                )
+            )
+
+    angular_divide_line: int | None = None
     for index, line in enumerate(lines):
         if "lea" not in line or "*4 + 2" not in line:
             continue
@@ -756,8 +893,9 @@ def extract_gons_worker_asm_semantic_operations(
         )
         if convert_index is None or divide_index is None:
             continue
+        angular_divide_line = divide_index + 1
         evidence_lines = (index + 1, convert_index + 1, divide_index + 1)
-        return (
+        operations.append(
             GonsSemanticOperation(
                 name="angular_normalization",
                 rust_expression=(
@@ -766,9 +904,68 @@ def extract_gons_worker_asm_semantic_operations(
                 ),
                 evidence_lines=evidence_lines,
                 evidence=line_evidence(lines, evidence_lines),
-            ),
+            )
         )
-    return ()
+        break
+
+    if angular_divide_line is not None:
+        divide_index = angular_divide_line - 1
+        normalized_complement_line = find_first_line(
+            lines,
+            lambda line: "vmulsd xmm16, xmm19, xmm14" in line,
+            start=divide_index + 1,
+            end=divide_index + 12,
+        )
+        normalized_complement_store_line = find_first_line(
+            lines,
+            lambda line: "vmovsd qword" in line and "xmm16" in line,
+            start=divide_index + 1,
+            end=divide_index + 16,
+        )
+        normalized_negative_line = find_first_line(
+            lines,
+            lambda line: "vmulsd xmm15, xmm14, xmm15" in line,
+            start=divide_index + 1,
+            end=divide_index + 12,
+        )
+        normalized_negative_store_line = find_first_line(
+            lines,
+            lambda line: "vmovsd qword" in line and "xmm15" in line,
+            start=divide_index + 1,
+            end=divide_index + 16,
+        )
+
+        if normalized_complement_line is not None and normalized_complement_store_line is not None:
+            evidence_lines = (normalized_complement_line, normalized_complement_store_line)
+            operations.append(
+                GonsSemanticOperation(
+                    name="normalized_scaled_auxiliary_complement",
+                    rust_expression=(
+                        "normalized_scaled_auxiliary_complement[(row, col)] = "
+                        "scaled_auxiliary_complement[(row, col)] * "
+                        "angular_normalization;"
+                    ),
+                    evidence_lines=evidence_lines,
+                    evidence=line_evidence(lines, evidence_lines),
+                )
+            )
+
+        if normalized_negative_line is not None and normalized_negative_store_line is not None:
+            evidence_lines = (normalized_negative_line, normalized_negative_store_line)
+            operations.append(
+                GonsSemanticOperation(
+                    name="normalized_negative_scaled_lhs_auxiliary",
+                    rust_expression=(
+                        "normalized_negative_scaled_lhs_auxiliary[(row, col)] = "
+                        "negative_scaled_lhs_auxiliary[(row, col)] * "
+                        "angular_normalization;"
+                    ),
+                    evidence_lines=evidence_lines,
+                    evidence=line_evidence(lines, evidence_lines),
+                )
+            )
+
+    return tuple(operations)
 
 
 def extract_gons_semantic_operations(

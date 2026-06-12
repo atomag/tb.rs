@@ -16,12 +16,13 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_fock_charge_exchange_scaling_by_atom_shell, gxtb_fock_offdiagonal_scaling_by_atom_shell,
     gxtb_fock_onecenter_exchange_tensor_from_tables,
     gxtb_fock_onsite_fx_scaling_tensor_from_tables, gxtb_fock_onsite_ri_scaling_tensor_from_tables,
-    gxtb_get_gons_angular_normalization, gxtb_get_gons_semantic_operations,
-    gxtb_get_gons_source_products, gxtb_get_kfock_apply_recovered_daxpy_updates,
-    gxtb_get_kfock_hadamard_cluster_add, gxtb_get_kfock_onsite_fx_source_fields,
-    gxtb_get_kfock_source_setup_events, gxtb_mfx_ao_gamma_from_tables,
-    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
-    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_get_gons_angular_normalization, gxtb_get_gons_completed_source_fields,
+    gxtb_get_gons_semantic_operations, gxtb_get_gons_source_products,
+    gxtb_get_kfock_apply_recovered_daxpy_updates, gxtb_get_kfock_hadamard_cluster_add,
+    gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_source_setup_events,
+    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
+    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
+    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
@@ -1608,7 +1609,7 @@ fn source_field_elementwise_product_matches_decompiled_var760_to_istack920_store
 fn get_gons_source_products_match_recovered_worker_literals() {
     let lhs = array![[1.0, -2.0, 0.5], [4.0, -1.25, 0.25]];
     let rhs = array![[0.25, -1.5, 2.0], [0.125, 3.0, -4.0]];
-    let scale = 1.75;
+    let scale: Real = 1.75;
 
     let products = gxtb_get_gons_source_products(lhs.view(), rhs.view(), scale).unwrap();
 
@@ -1660,6 +1661,73 @@ fn get_gons_angular_normalization_matches_recovered_worker_branch() {
 }
 
 #[test]
+fn get_gons_completed_source_fields_match_recovered_scalar_store_sequence() {
+    let lhs = array![[0.25, -1.5], [2.0, 0.5]];
+    let rhs = array![[0.4, -0.2], [0.125, 1.5]];
+    let auxiliary = array![[1.2, -0.75], [0.5, 2.0]];
+    let scale = 1.75;
+    let angular = 2;
+
+    let fields = gxtb_get_gons_completed_source_fields(
+        lhs.view(),
+        rhs.view(),
+        auxiliary.view(),
+        angular,
+        scale,
+    )
+    .unwrap();
+    let angular_normalization = 1.0 / 10.0;
+    let normalized_scaled_auxiliary_complement = fields
+        .normalized_scaled_auxiliary_complement
+        .as_ref()
+        .unwrap();
+    let normalized_negative_scaled_lhs_auxiliary = fields
+        .normalized_negative_scaled_lhs_auxiliary
+        .as_ref()
+        .unwrap();
+
+    for ((row, col), &lhs_value) in lhs.indexed_iter() {
+        let lhs_times_rhs: Real = lhs_value * rhs[[row, col]];
+        let lhs_times_positive_half: Real = lhs_value * 0.5 * scale;
+        let scaled_auxiliary: Real = scale * auxiliary[[row, col]];
+        let expected_complement: Real =
+            (-scaled_auxiliary).mul_add(lhs_times_rhs, scaled_auxiliary);
+        let expected_negative = -2.0 * (lhs_times_positive_half * auxiliary[[row, col]]);
+
+        assert_close(
+            fields.scaled_auxiliary_complement[[row, col]],
+            expected_complement,
+            1.0e-15,
+            &format!("x64 get_gons vfnmadd213sd scalar store ({row},{col})"),
+        );
+        assert_close(
+            fields.negative_scaled_lhs_auxiliary[[row, col]],
+            expected_negative,
+            1.0e-15,
+            &format!("x64 get_gons doubled sign-flipped scalar store ({row},{col})"),
+        );
+        assert_close(
+            normalized_scaled_auxiliary_complement[[row, col]],
+            expected_complement * angular_normalization,
+            1.0e-15,
+            &format!("x64 get_gons normalized complement store ({row},{col})"),
+        );
+        assert_close(
+            normalized_negative_scaled_lhs_auxiliary[[row, col]],
+            expected_negative * angular_normalization,
+            1.0e-15,
+            &format!("x64 get_gons normalized negative store ({row},{col})"),
+        );
+    }
+
+    let s_fields =
+        gxtb_get_gons_completed_source_fields(lhs.view(), rhs.view(), auxiliary.view(), 0, scale)
+            .unwrap();
+    assert!(s_fields.normalized_scaled_auxiliary_complement.is_none());
+    assert!(s_fields.normalized_negative_scaled_lhs_auxiliary.is_none());
+}
+
+#[test]
 fn get_gons_semantic_contract_matches_rust_like_slice_report() {
     let operations = gxtb_get_gons_semantic_operations();
 
@@ -1673,7 +1741,11 @@ fn get_gons_semantic_contract_matches_rust_like_slice_report() {
             "negative_half_scale",
             "lhs_times_positive_half",
             "lhs_times_rhs",
+            "scaled_auxiliary_complement",
+            "negative_scaled_lhs_auxiliary",
             "angular_normalization",
+            "normalized_scaled_auxiliary_complement",
+            "normalized_negative_scaled_lhs_auxiliary",
         ],
         "tmp/decomp get_kfock_call_slices.json worker_semantic_operations order"
     );
@@ -1681,7 +1753,14 @@ fn get_gons_semantic_contract_matches_rust_like_slice_report() {
     assert_eq!(operations[1].evidence_lines, &[203]);
     assert_eq!(operations[2].evidence_lines, &[316, 348]);
     assert_eq!(operations[3].evidence_lines, &[319, 345]);
-    assert_eq!(operations[4].evidence_lines, &[587, 588, 589]);
+    assert_eq!(operations[4].evidence_lines, &[563, 573, 577, 579, 582]);
+    assert_eq!(
+        operations[5].evidence_lines,
+        &[564, 573, 576, 578, 580, 583]
+    );
+    assert_eq!(operations[6].evidence_lines, &[587, 588, 589]);
+    assert_eq!(operations[7].evidence_lines, &[595, 597]);
+    assert_eq!(operations[8].evidence_lines, &[596, 601]);
     assert_eq!(
         operations[2].rust_expression,
         "lhs_times_positive_half[(row, col)] = lhs[(row, col)] * positive_half_scale;"
@@ -1692,7 +1771,23 @@ fn get_gons_semantic_contract_matches_rust_like_slice_report() {
     );
     assert_eq!(
         operations[4].rust_expression,
+        "scaled_auxiliary_complement[(row, col)] = (-scaled_auxiliary).mul_add(lhs_times_rhs[(row, col)], scaled_auxiliary);"
+    );
+    assert_eq!(
+        operations[5].rust_expression,
+        "negative_scaled_lhs_auxiliary[(row, col)] = -2.0 * (lhs_times_positive_half[(row, col)] * auxiliary[(row, col)]);"
+    );
+    assert_eq!(
+        operations[6].rust_expression,
         "let angular_normalization = 1.0 / (4.0 * angular_momentum as Real + 2.0);"
+    );
+    assert_eq!(
+        operations[7].rust_expression,
+        "normalized_scaled_auxiliary_complement[(row, col)] = scaled_auxiliary_complement[(row, col)] * angular_normalization;"
+    );
+    assert_eq!(
+        operations[8].rust_expression,
+        "normalized_negative_scaled_lhs_auxiliary[(row, col)] = negative_scaled_lhs_auxiliary[(row, col)] * angular_normalization;"
     );
 }
 

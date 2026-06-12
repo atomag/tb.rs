@@ -176,6 +176,17 @@ void fcn.0804d862(int64_t arg1, int64_t arg3, int64_t arg4, int64_t arg5, int64_
 """
 
 GET_GONS_WORKER_ASM_FIXTURE = """
+│ ╎╎╎╎╎╎╎   0x0804e24e      vmovsd xmm13, qword [rdx + rsi]
+│ ╎╎╎╎╎╎╎   0x0804e253      vmulsd xmm19, xmm13, qword [rdi + r8]
+│ ╎╎╎╎╎╎╎   0x0804e25a      vmulsd xmm15, xmm2, xmm13
+│ ╎╎╎╎╎╎╎   0x0804e298      vmovsd xmm16, qword [r11 + r12]
+│ ╎╎╎╎╎╎╎   0x0804e2a7      vmulsd xmm17, xmm15, xmm16
+│ ╎╎╎╎╎╎╎   0x0804e2ad      vmulsd xmm14, xmm12, xmm16
+│ ╎╎╎╎╎╎╎   0x0804e2b3      vxorpd xmm18, xmm17, xmmword [0x0805cf80]
+│ ╎╎╎╎╎╎╎   0x0804e2bd      vfnmadd213sd xmm19, xmm14, xmm14
+│ ╎╎╎╎╎╎╎   0x0804e2c3      vaddsd xmm15, xmm18, xmm18
+│ ╎╎╎╎╎╎╎   0x0804e2d1      vmovsd qword [r15 + rdx], xmm19
+│ ╎╎╎╎╎╎╎   0x0804e2d8      vmovsd qword [r8 + r9], xmm15
 │ ╎╎╎╎╎╎╎   0x0804e2de      test  ebx, ebx
 │ ────────< 0x0804e2e0      jle   0x804e343
 │ ╎╎╎╎╎╎╎   0x0804e2e2      vxorpd xmm13, xmm13, xmm13
@@ -184,6 +195,8 @@ GET_GONS_WORKER_ASM_FIXTURE = """
 │ ╎╎╎╎╎╎╎   0x0804e2f2      vdivsd xmm14, xmm11, xmm13
 │ ╎╎╎╎╎╎╎   0x0804e31b      vmulsd xmm16, xmm19, xmm14
 │ ╎╎╎╎╎╎╎   0x0804e321      vmulsd xmm15, xmm14, xmm15
+│ ╎╎╎╎╎╎╎   0x0804e326      vmovsd qword [rsi + rdi], xmm16
+│ ╎╎╎╎╎╎╎   0x0804e33d      vmovsd qword [rax + r10], xmm15
 """
 
 GET_GONS_INDIRECT_ZERO_FIXTURE = """
@@ -401,13 +414,47 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             for op in report.get_gons.worker_semantic_operations
             if op.name == "angular_normalization"
         ]
+        asm_ops = {
+            op.name: op
+            for op in report.get_gons.worker_semantic_operations
+            if op.name
+            in {
+                "scaled_auxiliary_complement",
+                "negative_scaled_lhs_auxiliary",
+                "angular_normalization",
+                "normalized_scaled_auxiliary_complement",
+                "normalized_negative_scaled_lhs_auxiliary",
+            }
+        }
 
         self.assertEqual(len(angular_ops), 1)
+        self.assertEqual(
+            tuple(asm_ops),
+            (
+                "scaled_auxiliary_complement",
+                "negative_scaled_lhs_auxiliary",
+                "angular_normalization",
+                "normalized_scaled_auxiliary_complement",
+                "normalized_negative_scaled_lhs_auxiliary",
+            ),
+        )
+        self.assertEqual(
+            asm_ops["scaled_auxiliary_complement"].rust_expression,
+            "scaled_auxiliary_complement[(row, col)] = (-scaled_auxiliary).mul_add(lhs_times_rhs[(row, col)], scaled_auxiliary);",
+        )
+        self.assertEqual(
+            asm_ops["negative_scaled_lhs_auxiliary"].rust_expression,
+            "negative_scaled_lhs_auxiliary[(row, col)] = -2.0 * (lhs_times_positive_half[(row, col)] * auxiliary[(row, col)]);",
+        )
         self.assertEqual(
             angular_ops[0].rust_expression,
             "let angular_normalization = 1.0 / (4.0 * angular_momentum as Real + 2.0);",
         )
-        self.assertEqual(angular_ops[0].evidence_lines, (5, 6, 7))
+        self.assertEqual(asm_ops["scaled_auxiliary_complement"].evidence_lines, (3, 5, 7, 9, 11))
+        self.assertEqual(asm_ops["negative_scaled_lhs_auxiliary"].evidence_lines, (4, 5, 6, 8, 10, 12))
+        self.assertEqual(angular_ops[0].evidence_lines, (16, 17, 18))
+        self.assertEqual(asm_ops["normalized_scaled_auxiliary_complement"].evidence_lines, (19, 21))
+        self.assertEqual(asm_ops["normalized_negative_scaled_lhs_auxiliary"].evidence_lines, (20, 22))
         self.assertIn("lea   edx, [rbx*4 + 2]", angular_ops[0].evidence)
 
     def test_tracks_indirect_descriptor_zeroing_from_real_wrapper_shape(self) -> None:

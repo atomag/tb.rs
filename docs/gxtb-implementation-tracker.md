@@ -1915,6 +1915,16 @@ population state it needs, not another isolated parameter table.
   and `Some(1/(4*l+2))` for `p/d/f`. The destination descriptors remain
   decompile-gated, so this is a verified scalar primitive, not yet a complete
   onsite-RI/BO contribution.
+- [x] Extended the ASM-backed `get_gons` reducer and production helper to cover
+  the completed scalar store sequence around the first `vfnmadd213sd`: Rust now
+  materializes `scaled_auxiliary_complement =
+  fma(-scale*auxiliary, lhs_times_rhs, scale*auxiliary)`,
+  `negative_scaled_lhs_auxiliary = -2*(lhs_times_positive_half*auxiliary)`, and
+  the two `l>0` normalized copies multiplied by `1/(4*l+2)`. This preserves the
+  fused negative multiply-add operation order needed for binary parity. The
+  chemical labels and target descriptor mapping are still pending; these fields
+  are source primitives for the onsite-RI/BO `get_kfock` wiring, not final Fock
+  contributions.
 - [x] Added the typed production source-setup contract
   `gxtb_get_kfock_source_setup_events`, preserving the twelve reviewed x64 finite
   `get_kfock` setup events from the generated report: `dsymm`, three
