@@ -925,6 +925,13 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   auxiliary CGTO coefficient argument; Rust now mirrors this as
   `H_ACP = S_ACP diag(c_ACP) S_ACP^T` using primitive-normalized unit
   projectors, preserving negative levels instead of squaring them away.
+- [x] Add the SI Eq. 80 ACP CN-response primitive for later gradients:
+  `acp_scaled_projector_coefficient_cn_derivative`,
+  `AcpModel::auxiliary_weight_cn_derivatives`, and
+  `acp_energy_cn_derivative_from_weighted_overlap` compute
+  `dE_ACP/dCN_A` from Eq. 75c and Eq. 80 without wiring a Cartesian gradient.
+  The remaining gradient work is the coordinate derivative of `S_ACP` and the
+  selected CN provider, not the ACP coefficient chain rule.
 - [x] Add host-side extraction of real x86_64 `tblite_xtb_gxtb` ACP/H0-adjacent
   tables into `xtb::gxtb_xtb_param_data`, with exact H/O/Fe ACP sentinels and
   H0 table sentinels under `tests/gxtb_acp.rs`.
@@ -1637,8 +1644,10 @@ population state it needs, not another isolated parameter table.
   is strict at `3.0e-12 Eh`. Isolated ACP also gates the component
   `H_EHT + H_ACP` sum. Remaining Hamiltonian work is SCC/TB/Fock terms and the
   final calculator-level assembly.
-- [ ] Atomic correction potential (ACP) potential derivative and gradient
-  contribution; the isolated binary matrix fixture is implemented.
+- [ ] Atomic correction potential (ACP) Cartesian gradient contribution; the
+  isolated binary matrix fixture and the SI Eq. 80 `dE_ACP/dCN_A` response are
+  implemented. Remaining work is derivative overlap blocks, CN derivative
+  plumbing, and binary-compatible gradient gating.
 - [x] g-xTB first-, second-, third-, and fourth-order TB energy/potential terms
   for finite systems. TB3/TB4 are theory-first implementations pinned by
   rendered SI equations and x64 constructor/table constants; periodic TB3 tau

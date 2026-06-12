@@ -6,8 +6,9 @@ use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
 use tblite::integral::overlap::overlap_cgto;
 use tblite::xtb::acp::{
-    acp_hamiltonian_from_overlap, acp_hamiltonian_from_weighted_overlap,
-    acp_scaled_projector_coefficient, AcpChannelParameters, AcpElementParameters,
+    acp_energy_cn_derivative_from_weighted_overlap, acp_hamiltonian_from_overlap,
+    acp_hamiltonian_from_weighted_overlap, acp_scaled_projector_coefficient,
+    acp_scaled_projector_coefficient_cn_derivative, AcpChannelParameters, AcpElementParameters,
     AcpGlobalParameters, AcpModel, AcpParameters,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -29,12 +30,64 @@ fn acp_scaled_projector_coefficient_matches_si_eq_80() {
 }
 
 #[test]
+fn acp_scaled_projector_coefficient_cn_derivative_matches_si_eq_80() {
+    let actual = acp_scaled_projector_coefficient_cn_derivative(2.0, 6.0, -0.4).unwrap();
+    let expected = 2.0 * -0.4 / 6.0;
+
+    assert_close(
+        actual,
+        expected,
+        1.0e-15,
+        "ACP CN derivative of SI Eq. 80 coefficient",
+    );
+}
+
+#[test]
 fn acp_hamiltonian_from_overlap_matches_si_eq_78c() {
     let overlap = array![[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]];
     let hamiltonian = acp_hamiltonian_from_overlap(overlap.view());
     let expected = array![[5.0, 11.0, 17.0], [11.0, 25.0, 39.0], [17.0, 39.0, 61.0],];
 
     assert_eq!(hamiltonian, expected);
+}
+
+#[test]
+fn acp_energy_cn_derivative_from_weighted_overlap_matches_si_eq_80_chain_rule() {
+    let overlap = array![[1.0, -0.5, 2.0], [0.25, 1.5, -1.0]];
+    let density = array![[0.7, 0.2], [-0.3, 0.4]];
+    let weight_derivatives = array![[0.1, 0.0, -0.2], [0.0, 0.3, 0.4]];
+
+    let actual = acp_energy_cn_derivative_from_weighted_overlap(
+        overlap.view(),
+        weight_derivatives.view(),
+        density.view(),
+    )
+    .unwrap();
+
+    let mut expected = [0.0, 0.0];
+    for aux in 0..overlap.ncols() {
+        let mut projection = 0.0;
+        for row in 0..overlap.nrows() {
+            for col in 0..overlap.nrows() {
+                projection += overlap[[row, aux]] * density[[row, col]] * overlap[[col, aux]];
+            }
+        }
+        expected[0] += weight_derivatives[[0, aux]] * projection;
+        expected[1] += weight_derivatives[[1, aux]] * projection;
+    }
+
+    assert_close(
+        actual[0],
+        expected[0],
+        1.0e-15,
+        "ACP dE/dCN atom 0 from SI Eq. 80 chain rule",
+    );
+    assert_close(
+        actual[1],
+        expected[1],
+        1.0e-15,
+        "ACP dE/dCN atom 1 from SI Eq. 80 chain rule",
+    );
 }
 
 #[test]
@@ -102,6 +155,75 @@ fn acp_model_builds_one_center_aux_overlap_hamiltonian() {
         scaled_level * expected_overlap * expected_overlap,
         1.0e-14,
         "one-center ACP Hamiltonian",
+    );
+}
+
+#[test]
+fn acp_model_expands_si_eq_80_cn_derivatives_by_auxiliary_atom() {
+    let structure = Structure::new(
+        vec![Element::Hydrogen, Element::Helium],
+        vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+    )
+    .unwrap();
+    let parameters = AcpParameters {
+        global: AcpGlobalParameters {
+            coefficient_cn_scale: 0.5,
+        },
+        elements: vec![
+            AcpElementParameters {
+                atomic_number: 1,
+                average_coordination_number: 2.0,
+                channels: vec![AcpChannelParameters {
+                    angular: 0,
+                    coefficient: 0.25,
+                    exponent: 0.7,
+                }],
+            },
+            AcpElementParameters {
+                atomic_number: 2,
+                average_coordination_number: 4.0,
+                channels: vec![AcpChannelParameters {
+                    angular: 1,
+                    coefficient: -0.4,
+                    exponent: 0.8,
+                }],
+            },
+        ],
+    };
+    let model = AcpModel::new(parameters).unwrap();
+
+    let derivatives = model.auxiliary_weight_cn_derivatives(&structure).unwrap();
+
+    assert_eq!(derivatives.dim(), (2, 4));
+    assert_close(
+        derivatives[[0, 0]],
+        0.25 * 0.5 / 2.0,
+        1.0e-15,
+        "H s ACP auxiliary dweight/dCN",
+    );
+    assert_close(
+        derivatives[[1, 1]],
+        -0.4 * 0.5 / 4.0,
+        1.0e-15,
+        "He p ACP auxiliary dweight/dCN x",
+    );
+    assert_close(
+        derivatives[[1, 2]],
+        -0.4 * 0.5 / 4.0,
+        1.0e-15,
+        "He p ACP auxiliary dweight/dCN y",
+    );
+    assert_close(
+        derivatives[[1, 3]],
+        -0.4 * 0.5 / 4.0,
+        1.0e-15,
+        "He p ACP auxiliary dweight/dCN z",
+    );
+    assert_close(
+        derivatives[[0, 1]],
+        0.0,
+        0.0,
+        "H row must not receive He auxiliary derivatives",
     );
 }
 
