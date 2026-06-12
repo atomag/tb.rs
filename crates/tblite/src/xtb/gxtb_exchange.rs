@@ -4498,6 +4498,24 @@ pub struct GxtbExchangeTermWeights {
     pub recovered_kfock_hadamard: Real,
 }
 
+/// Runtime-visible exchange term that is implemented or recovered but disabled.
+///
+/// This is intentionally small metadata, not a replacement for tests. It keeps
+/// paper/SI or decompile-backed terms visible at the SCF wiring point when the
+/// released binary path has not enabled the contribution.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbInactiveExchangeTerm {
+    pub name: &'static str,
+    pub scale: Real,
+    pub reason: &'static str,
+}
+
+const GXTB_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 1] = [GxtbInactiveExchangeTerm {
+    name: "recovered get_kfock Hadamard clusters",
+    scale: GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
+    reason: "the x64 helper clusters are ported, but the source-producer alias chain for onsite-RI/BO fields is not fully recovered",
+}];
+
 impl GxtbExchangeTermWeights {
     /// Default finite-runtime weights for SI Secs. 1.15-1.16 exchange.
     ///
@@ -4616,19 +4634,48 @@ impl GxtbMfxOfxDenseFock {
     pub fn term_weights(&self) -> GxtbExchangeTermWeights {
         self.term_weights
     }
+
+    /// Exchange branches present in the implementation but zero-scaled by default.
+    ///
+    /// The recovered `get_kfock` Hadamard clusters are part of the binary Fock
+    /// assembly surface, but their source-producer alias chain is not complete
+    /// enough to enable without breaking parity. Keeping the term visible here
+    /// makes the `0.0 * term` policy inspectable at runtime.
+    pub fn inactive_exchange_terms(&self) -> &'static [GxtbInactiveExchangeTerm] {
+        &GXTB_INACTIVE_EXCHANGE_TERMS
+    }
 }
 
 impl DenseFockContribution for GxtbMfxOfxDenseFock {
     fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<Real>]) -> Result<()> {
         add_scaled_dense_fock_contribution(&mut self.mfx, input, fock, self.term_weights.mfx)?;
         add_scaled_dense_fock_contribution(&mut self.ofx, input, fock, self.term_weights.ofx)?;
+        add_inactive_recovered_kfock_hadamard_contribution(
+            self.term_weights.recovered_kfock_hadamard,
+        )?;
         Ok(())
     }
 
     fn energy(&mut self, input: DenseFockInput<'_>) -> Result<Real> {
         Ok(self.term_weights.mfx * self.mfx.energy(input)?
-            + self.term_weights.ofx * self.ofx.energy(input)?)
+            + self.term_weights.ofx * self.ofx.energy(input)?
+            + inactive_recovered_kfock_hadamard_energy(self.term_weights.recovered_kfock_hadamard)?)
     }
+}
+
+fn add_inactive_recovered_kfock_hadamard_contribution(scale: Real) -> Result<()> {
+    if scale == 0.0 {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput(format!(
+            "g-xTB recovered get_kfock Hadamard exchange cannot be enabled before source producers are wired; got scale {scale}"
+        )))
+    }
+}
+
+fn inactive_recovered_kfock_hadamard_energy(scale: Real) -> Result<Real> {
+    add_inactive_recovered_kfock_hadamard_contribution(scale)?;
+    Ok(0.0)
 }
 
 fn add_scaled_dense_fock_contribution(
@@ -5749,6 +5796,33 @@ mod tests {
             energy,
             expected_energy,
             1.0e-13,
+        );
+    }
+
+    #[test]
+    fn combined_exchange_exposes_zero_scaled_recovered_kfock_branch() {
+        let contribution = GxtbMfxOfxDenseFock::new(
+            GxtbMfxDenseFock::from_ao_gamma(array![[0.7]]).unwrap(),
+            GxtbOfxDenseFock::from_lambda(array![[0.0]]).unwrap(),
+        )
+        .unwrap();
+
+        let inactive_terms = contribution.inactive_exchange_terms();
+
+        assert_eq!(inactive_terms.len(), 1);
+        assert_eq!(
+            inactive_terms[0].name,
+            "recovered get_kfock Hadamard clusters"
+        );
+        assert_close(
+            "inactive get_kfock Hadamard scale",
+            inactive_terms[0].scale,
+            GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
+            0.0,
+        );
+        assert!(
+            inactive_terms[0].reason.contains("source-producer"),
+            "inactive term reason should identify the unresolved source-producer chain"
         );
     }
 }
