@@ -72,6 +72,36 @@
           0.32765423
         ],
         "scf_cycles": 9,
+        "shell_populations": [
+          {
+            "atom": 1,
+            "atomic_number": 8,
+            "charge": -0.655308,
+            "shell_populations": [
+              1.789177,
+              4.866131
+            ],
+            "symbol": "O"
+          },
+          {
+            "atom": 2,
+            "atomic_number": 1,
+            "charge": 0.327654,
+            "shell_populations": [
+              0.672346
+            ],
+            "symbol": "H"
+          },
+          {
+            "atom": 3,
+            "atomic_number": 1,
+            "charge": 0.327654,
+            "shell_populations": [
+              0.672346
+            ],
+            "symbol": "H"
+          }
+        ],
         "total_energy_hartree": -76.432502146434,
         "wbo": [
           {
@@ -148,6 +178,36 @@
           0.32765423
         ],
         "scf_cycles": 9,
+        "shell_populations": [
+          {
+            "atom": 1,
+            "atomic_number": 8,
+            "charge": -0.655308,
+            "shell_populations": [
+              1.789177,
+              4.866131
+            ],
+            "symbol": "O"
+          },
+          {
+            "atom": 2,
+            "atomic_number": 1,
+            "charge": 0.327654,
+            "shell_populations": [
+              0.672346
+            ],
+            "symbol": "H"
+          },
+          {
+            "atom": 3,
+            "atomic_number": 1,
+            "charge": 0.327654,
+            "shell_populations": [
+              0.672346
+            ],
+            "symbol": "H"
+          }
+        ],
         "total_energy_hartree": -76.432502146434,
         "wbo": [
           {
@@ -194,6 +254,7 @@
         "homo_lumo_gap_ev": null,
         "mulliken_charges": [],
         "scf_cycles": null,
+        "shell_populations": [],
         "total_energy_hartree": null,
         "wbo": []
       },

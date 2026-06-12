@@ -49,7 +49,17 @@ struct GxtbParsedOutput {
     homo_lumo_gap_ev: Option<Real>,
     scf_cycles: Option<usize>,
     mulliken_charges: Vec<Real>,
+    shell_populations: Vec<GxtbShellPopulation>,
     wbo: Vec<GxtbWbo>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbShellPopulation {
+    atom: usize,
+    atomic_number: usize,
+    symbol: String,
+    charge: Real,
+    shell_populations: Vec<Real>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -457,6 +467,42 @@ fn gxtb_water_reference_fixture_is_cached_and_parseable() {
     );
     assert_close(charges.iter().sum(), 0.0, 2.0e-8, "Mulliken charge sum");
 
+    let shell_populations = &reference.parsed.shell_populations;
+    assert_eq!(shell_populations.len(), 3);
+    assert_eq!(shell_populations[0].atom, 1);
+    assert_eq!(shell_populations[0].atomic_number, 8);
+    assert_eq!(shell_populations[0].symbol, "O");
+    assert_close(
+        shell_populations[0].charge,
+        -0.655308,
+        1.0e-6,
+        "oxygen stdout shell-population charge",
+    );
+    assert_slice_close(
+        &shell_populations[0].shell_populations,
+        &[1.789177, 4.866131],
+        1.0e-12,
+        "oxygen stdout shell populations",
+    );
+    assert_eq!(shell_populations[1].atom, 2);
+    assert_eq!(shell_populations[1].atomic_number, 1);
+    assert_eq!(shell_populations[1].symbol, "H");
+    assert_slice_close(
+        &shell_populations[1].shell_populations,
+        &[0.672346],
+        1.0e-12,
+        "first hydrogen stdout shell population",
+    );
+    assert_eq!(shell_populations[2].atom, 3);
+    assert_eq!(shell_populations[2].atomic_number, 1);
+    assert_eq!(shell_populations[2].symbol, "H");
+    assert_slice_close(
+        &shell_populations[2].shell_populations,
+        &[0.672346],
+        1.0e-12,
+        "second hydrogen stdout shell population",
+    );
+
     assert_eq!(reference.parsed.wbo.len(), 2);
     assert_eq!(reference.parsed.wbo[0].atom_i, 1);
     assert_eq!(reference.parsed.wbo[0].atom_j, 2);
@@ -534,6 +580,61 @@ fn gxtb_water_reference_fixture_is_cached_and_parseable() {
     assert_eq!(molden_default.return_code, -11);
     assert!(molden_default.expected_failure);
     assert_eq!(molden_default.signal.as_deref(), Some("SIGSEGV"));
+}
+
+#[test]
+fn gxtb_water_stdout_shell_populations_reconstruct_binary_shell_charges() {
+    let root = fixture_root();
+    let fixture = load_fixture(&root.join("fixture.json"));
+    let reference = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "reference")
+        .expect("missing g-XTB water reference run");
+    let shell_fixture: GxtbShellTbFirstOrderPotentialFixture =
+        load_json(&root.join("shell_tb_firstorder_potential.json"));
+    let (structure, _model, _state, basis) = gxtb_water_prescf_h0_basis();
+    let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0 defaults");
+
+    assert_eq!(reference.parsed.shell_populations.len(), structure.natoms);
+    let mut reconstructed_qsh = Vec::with_capacity(basis.nsh);
+    let mut reconstructed_qat = Vec::with_capacity(structure.natoms);
+    for iat in 0..structure.natoms {
+        let row = &reference.parsed.shell_populations[iat];
+        assert_eq!(row.atom, iat + 1, "stdout shell-population atom index");
+        assert_eq!(
+            row.atomic_number, basis.atomic_numbers[iat],
+            "stdout shell-population atomic number"
+        );
+        assert_eq!(
+            row.shell_populations.len(),
+            basis.nsh_at[iat],
+            "stdout shell-population shell count for atom {iat}"
+        );
+
+        let atom_type = basis.atom_types[iat];
+        let mut atom_charge = 0.0;
+        for local_shell in 0..basis.nsh_at[iat] {
+            let reference_population = h0.refocc[[local_shell, atom_type]];
+            let shell_charge = reference_population - row.shell_populations[local_shell];
+            reconstructed_qsh.push(shell_charge);
+            atom_charge += shell_charge;
+        }
+        reconstructed_qat.push(atom_charge);
+    }
+
+    assert_slice_close(
+        &reconstructed_qat,
+        &reference.parsed.mulliken_charges,
+        1.0e-6,
+        "g-xTB stdout shell populations reconstruct Mulliken atom charges",
+    );
+    assert_slice_close(
+        &reconstructed_qsh,
+        &shell_fixture.shell_charges,
+        5.0e-6,
+        "g-xTB stdout shell populations reconstruct binary shell charges",
+    );
 }
 
 #[test]

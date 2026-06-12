@@ -1453,11 +1453,12 @@ population state it needs, not another isolated parameter table.
   Fock builders. `GxtbFirstOrderShellTb`, `GxtbSecondOrderShellTb`, and
   `GxtbShellTbRuntime` now model the shell TB scalar data, kernels, energy, and
   raw SCC potentials, and the prepared SCF state can carry them through SCC;
-  they still need binary molecule-level parity and public g-xTB orchestration.
+  they still need broader charged/spin molecule parity and public g-xTB
+  orchestration.
 - **Waiting for parity before broadening:** component-level binary fixtures for
-  shell populations and later SCC/Fock terms. Isolated repulsion energy,
-  repulsion charge potential, and component `H_EHT + H_ACP` are already
-  water-gated.
+  later SCC/Fock terms. Isolated repulsion energy, repulsion charge potential,
+  component `H_EHT + H_ACP`, and water shell populations/shell charges are
+  already water-gated.
 
 ### Recommended Sequence
 
@@ -1493,8 +1494,11 @@ population state it needs, not another isolated parameter table.
 5. **Broaden Coulomb/TB parity before public calculator orchestration.**
    Repulsion energy, repulsion charge potential, first-order onsite shell TB,
    Eq. 86 offsite first-order, and the SI Eq. 101/102 second-order shell
-   kernel are fixture-gated for water. Add more molecules/charge states and WFN
-   population fixtures before treating the SCF shell-potential path as stable.
+   kernel are fixture-gated for water. The cached binary stdout shell
+   populations now reconstruct the water binary shell-charge fixture through
+   `q_sh = n0_sh - p_sh`, tying SCC shell populations to g-xTB H0 reference
+   occupations. Add more molecules/charge states and WFN population fixtures
+   before treating the SCF shell-potential path as stable.
 6. **Add anisotropic electrostatics using existing multipole infrastructure.**
    Use SI Sec. 1.11 with all energy terms through quadrupole-quadrupole, but
    only add Fock contributions for the lower multipole order documented by the
@@ -1639,6 +1643,16 @@ population state it needs, not another isolated parameter table.
   and D4S-rev reference tables are reshaped as 103 outer rows so later
   implementation slices can read H-Lr data without reopening the x64 archive,
   ARM64 helper cache, or reference Fortran sources.
+- [x] Regenerated the all-element value cache on 2026-06-12 with
+  `python3 scripts/gxtb_table_coverage.py --values-out tmp/gxtb_tables/all_element_tables.json > tmp/gxtb_tables/coverage_manifest.json`.
+  The manifest covers 8 families at Z=1..103: closed/open EEQBC2025, D4S-rev,
+  one-center exchange, q-vSZP basis/effective-charge, repulsion, and the
+  xTB-module tables.
+- [x] Added cached g-xTB stdout shell populations to the water reference
+  fixture and a molecule-level parity gate:
+  `gxtb_water_stdout_shell_populations_reconstruct_binary_shell_charges`
+  reconstructs atom charges and shell charges from `CoreHamiltonian::new_gxtb`
+  reference occupations and the parsed binary populations.
 - [x] Added `scripts/extract_qvszp_basis_data.py` and the generated production
   module `xtb::qvszp_basis_data`. `gxtb_qvszp_basis_table()` now returns the
   complete source-backed `basisq_gxtb` table for Z=1..103, with tests proving

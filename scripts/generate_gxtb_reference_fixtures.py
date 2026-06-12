@@ -107,6 +107,49 @@ def parse_wbo(path: Path) -> list[dict[str, float | int]]:
     return entries
 
 
+def parse_shell_populations(stdout: str) -> list[dict[str, object]]:
+    """Parse g-xTB's per-atom shell population table from stdout.
+
+    The binary prints one row per atom after the SCF orbital block.  The number
+    of shell-population columns is element dependent, so rows are parsed by
+    fixed leading fields followed by a variable list of floats.
+    """
+
+    marker = "Atomic charges and shell populations"
+    start = stdout.find(marker)
+    if start < 0:
+        return []
+
+    entries: list[dict[str, object]] = []
+    row_pattern = re.compile(
+        r"^\s*(\d+)\s+(\d+)\s+([A-Za-z]{1,3})\s+"
+        r"([-+]?\d+\.\d+(?:[ED][-+]?\d+)?)\s+(.+?)\s*$"
+    )
+    for line in stdout[start:].splitlines()[1:]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("-") or stripped.startswith("#"):
+            if entries and stripped.startswith("-"):
+                break
+            continue
+        match = row_pattern.match(line)
+        if match is None:
+            if entries:
+                break
+            continue
+
+        populations = [parse_float(value) for value in match.group(5).split()]
+        entries.append(
+            {
+                "atom": int(match.group(1)),
+                "atomic_number": int(match.group(2)),
+                "symbol": match.group(3),
+                "charge": parse_float(match.group(4)),
+                "shell_populations": populations,
+            }
+        )
+    return entries
+
+
 def parse_version(stdout: str) -> str | None:
     match = re.search(r"\* xtb version ([^ ]+ \([^)]+\))", stdout)
     return match.group(1) if match else None
@@ -134,6 +177,7 @@ def parse_output(run_dir: Path, stdout: str) -> dict[str, object]:
         ),
         "scf_cycles": parse_scf_cycles(stdout),
         "mulliken_charges": parse_charges(run_dir / "charges"),
+        "shell_populations": parse_shell_populations(stdout),
         "wbo": parse_wbo(run_dir / "wbo"),
     }
 
