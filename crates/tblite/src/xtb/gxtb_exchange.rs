@@ -3859,6 +3859,51 @@ pub fn gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value(
     Ok(updated)
 }
 
+/// Apply the recovered `fcn.0801667b` in-place symmetric update to one selected slice.
+///
+/// The caller is responsible for selecting the descriptor-owned slice addressed
+/// by `arg4` and the fixed loop-index slot `arg6`. This helper ports the local
+/// update semantics recovered from the body:
+/// diagonal slots use `-0.5 * worker_scale`, and every off-diagonal pair is
+/// replaced on both sides by `-0.25 * worker_scale * (left + right)`.
+pub fn gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(
+    mut current_slice: ArrayViewMut2<'_, Real>,
+    worker_scale: Real,
+) -> Result<()> {
+    if current_slice.nrows() != current_slice.ncols() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.0801667b current slice must be square, got {:?}",
+            current_slice.raw_dim()
+        )));
+    }
+    let scales = gxtb_get_kfock_post_cluster3_worker_scales(worker_scale)?;
+    for row in 0..current_slice.nrows() {
+        for col in 0..current_slice.ncols() {
+            validate_kfock_post_cluster3_worker_scalar(
+                &format!("current_slice({row},{col})"),
+                current_slice[[row, col]],
+            )?;
+        }
+    }
+
+    for row in 0..current_slice.nrows() {
+        current_slice[[row, row]] = gxtb_get_kfock_post_cluster3_worker_apply_diagonal_scale(
+            current_slice[[row, row]],
+            scales,
+        )?;
+        for col in 0..row {
+            let pair_value = gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value(
+                current_slice[[row, col]],
+                current_slice[[col, row]],
+                scales,
+            )?;
+            current_slice[[row, col]] = pair_value;
+            current_slice[[col, row]] = pair_value;
+        }
+    }
+    Ok(())
+}
+
 /// Reviewed x64 `fcn.08016cf2` semantic operations.
 ///
 /// These operations come from the bounded worker body inside
