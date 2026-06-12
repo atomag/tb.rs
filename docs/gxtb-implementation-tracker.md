@@ -42,6 +42,11 @@ Principles:
   numbers, internal CN, and H0 q-vSZP AO layout before replacing the generic
   bare-H0 matrix, so the eventual public `gxtb` path cannot accidentally enter
   SCC with ACP missing.
+- The finite g-xTB singlepoint classical pre-SCF path now consumes the same
+  prepared substrate for SI Eq. 15 scalar and atomwise energy storage:
+  `E_incr` comes from the recovered element increment table and repulsion comes
+  from the charge-dependent g-xTB repulsion cache. The branch no longer asks the
+  generic `EffectiveRepulsion` or non-SC D4 objects for g-xTB classical energy.
 - The g-xTB spin-polarization term is now wired beyond the table/helper layer:
   direct SCC potential construction and prepared g-xTB SCF runtime construction
   install `GxtbSpinPolarization`, the magnetization-channel shell potential is
@@ -1505,9 +1510,9 @@ population state it needs, not another isolated parameter table.
   distinct paper-defined CN channels. The new finite pre-SCF component bundle
   prepares EEQBC, all CN channels, H0/ACP q-vSZP bases, `H_EHT + H_ACP`, atomic
   increment, and charge-dependent repulsion without any GFN placeholder, but it
-  is not yet a `CalculatorBuilder::gxtb` path. The prepared SCF state now
-  validates that bundle and installs its combined one-electron matrix as the
-  geometry H0 for SCC, rather than reusing bare generic H0. `GxtbShellTbRuntime`
+  is not yet a `CalculatorBuilder::gxtb` path. The finite singlepoint runtime
+  now uses the bundle for both classical pre-SCF energy and SCF geometry H0,
+  rather than reusing generic repulsion or bare generic H0. `GxtbShellTbRuntime`
   now models TB1/TB2/TB3/TB4 scalar data, kernels, energy, and raw SCC
   potentials, and the prepared SCF state can carry them through SCC; it still
   needs broader charged/spin molecule parity, periodic TB3 tau, gradients, and
@@ -2055,6 +2060,10 @@ population state it needs, not another isolated parameter table.
 - [x] Finite g-xTB singlepoint runtime preparation now builds that bundle from
   `GxtbModel` with `Structure::total_charge`, installs it into the prepared SCF
   state, and rejects basis/layout drift through the same runtime validation.
+- [x] Finite g-xTB classical pre-SCF energy now comes from the prepared
+  `E_incr` atomwise vector plus charge-dependent g-xTB repulsion atomwise
+  vector. This explicitly bypasses generic GFN-style repulsion and non-SC D4
+  placeholders for g-xTB.
 - [ ] `CalculatorBuilder::gxtb` runnable integration.
 
 ## Architecture Notes

@@ -123,6 +123,10 @@ impl PreparedSinglepointScfState {
         self.gxtb_pre_scf_components = components;
     }
 
+    pub(crate) fn gxtb_pre_scf_components(&self) -> Option<&GxtbPreparedPreScfComponents> {
+        self.gxtb_pre_scf_components.as_ref()
+    }
+
     /// Install a dense AO-space SCF contribution such as g-xTB MFX/OFX.
     ///
     /// Explicit callers can still install a probe or a more complete recovered
