@@ -4,6 +4,12 @@
 //! g-xTB dense exchange helpers.
 //!
 //! References: g-xTB SI Sec. 1.15, especially Eqs. 150-156.
+//!
+//! When the paper/SI defines an exchange term that is not yet enabled by the
+//! recovered binary control flow, keep the full equation-shaped Rust branch at
+//! the eventual wiring point and gate its contribution with an explicit `0.0`
+//! prefactor named for the inactive term. That preserves the theory shape for
+//! debugging without silently changing binary-parity fixtures.
 
 use crate::basis::BasisSet;
 use crate::error::{Error, Result};
@@ -945,7 +951,7 @@ pub struct GxtbGetGonsSemanticOperation {
     pub evidence_lines: &'static [usize],
 }
 
-const GXTB_GET_GONS_SEMANTIC_OPERATIONS: [GxtbGetGonsSemanticOperation; 4] = [
+const GXTB_GET_GONS_SEMANTIC_OPERATIONS: [GxtbGetGonsSemanticOperation; 5] = [
     GxtbGetGonsSemanticOperation {
         name: "positive_half_scale",
         rust_expression: "let positive_half_scale = 0.5 * scale;",
@@ -967,6 +973,12 @@ const GXTB_GET_GONS_SEMANTIC_OPERATIONS: [GxtbGetGonsSemanticOperation; 4] = [
         rust_expression: "lhs_times_rhs[(row, col)] = lhs[(row, col)] * rhs[(row, col)];",
         evidence_lines: &[319, 345],
     },
+    GxtbGetGonsSemanticOperation {
+        name: "angular_normalization",
+        rust_expression:
+            "let angular_normalization = 1.0 / (4.0 * angular_momentum as Real + 2.0);",
+        evidence_lines: &[587, 588, 589],
+    },
 ];
 
 /// Reviewed x64 `get_gons` semantic operations from the generated slice report.
@@ -979,6 +991,17 @@ const GXTB_GET_GONS_SEMANTIC_OPERATIONS: [GxtbGetGonsSemanticOperation; 4] = [
 /// generated C into the crate.
 pub fn gxtb_get_gons_semantic_operations() -> &'static [GxtbGetGonsSemanticOperation] {
     &GXTB_GET_GONS_SEMANTIC_OPERATIONS
+}
+
+/// Angular post-normalization recovered from the closed x64 `get_gons` worker.
+///
+/// The assembly branch after the first source-product stores tests the local
+/// angular momentum and jumps over this division for `l=0`. For `l>0`, it
+/// evaluates `1/(4*l + 2)` before writing the additional normalized source
+/// descriptors. The destination meaning is still decompile-gated, so this
+/// helper exposes only the verified scalar factor.
+pub fn gxtb_get_gons_angular_normalization(angular_momentum: usize) -> Option<Real> {
+    (angular_momentum > 0).then_some(1.0 / (4.0 * angular_momentum as Real + 2.0))
 }
 
 pub fn gxtb_get_gons_source_products(
