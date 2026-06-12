@@ -22,6 +22,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_gons_write_completed_source_fields,
     gxtb_get_gons_zero_and_write_completed_source_fields,
     gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero,
+    gxtb_get_kfock_apply_cluster3_post_hadamard_var4a0_sequence,
     gxtb_get_kfock_apply_line2524_zero_dgemm_update, gxtb_get_kfock_apply_recovered_daxpy_updates,
     gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
     gxtb_get_kfock_apply_recovered_quarter_scatter_add,
@@ -2875,6 +2876,121 @@ fn get_kfock_line3283_var4a0_daxpy_and_scatter_preserves_recovered_order() {
         i_stack_580.view(),
         scatter_target.view_mut(),
         i_stack_5e0.view(),
+        &wrong_indices,
+    )
+    .is_err());
+}
+
+#[test]
+fn get_kfock_cluster3_post_hadamard_var4a0_sequence_preserves_recovered_order() {
+    let var_4a0 = array![[1.2, -0.3, 0.5], [99.0, 0.7, -1.1], [88.0, 77.0, 1.6]];
+    let var_760 = array![[0.1, -0.2, 0.3], [0.4, 0.5, -0.6], [0.7, -0.8, 0.9]];
+    let i_stack_920 = array![[0.2, -0.4, 0.6], [0.8, 1.0, -1.2], [-1.4, 1.6, 1.8]];
+    let i_stack_520 = array![0.5, -1.0, 0.25];
+    let i_stack_580 = array![1.5, -0.5, 0.75];
+    let i_stack_5e0 = array![2.0, -4.0, 6.0];
+    let i_stack_980_scratch = Array2::<Real>::from_elem((3, 3), -8.0);
+    let i_stack_628_scratch = Array2::<Real>::from_elem((3, 3), 3.0);
+    let scatter_target = array![10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
+    let target_indices = [4usize, 1, 5];
+
+    let actual = gxtb_get_kfock_apply_cluster3_post_hadamard_var4a0_sequence(
+        var_760.view(),
+        var_4a0.view(),
+        i_stack_920.view(),
+        i_stack_520.view(),
+        i_stack_580.view(),
+        i_stack_5e0.view(),
+        i_stack_980_scratch.view(),
+        i_stack_628_scratch.view(),
+        scatter_target.view(),
+        &target_indices,
+    )
+    .unwrap();
+
+    let mut expected_line3211 = var_760.clone();
+    gxtb_get_kfock_apply_var4a0_line3211_daxpy_update(
+        &mut expected_line3211,
+        var_4a0.view(),
+        i_stack_520.view(),
+    )
+    .unwrap();
+    let expected_segment = gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment(
+        var_4a0.view(),
+        i_stack_920.view(),
+        expected_line3211.view(),
+        i_stack_980_scratch.view(),
+    )
+    .unwrap();
+    let mut expected_i_stack_628 = i_stack_628_scratch.clone();
+    let mut expected_scatter = scatter_target.clone();
+    gxtb_get_kfock_apply_var4a0_line3283_daxpy_and_scatter(
+        &mut expected_i_stack_628,
+        var_4a0.view(),
+        i_stack_580.view(),
+        expected_scatter.view_mut(),
+        i_stack_5e0.view(),
+        &target_indices,
+    )
+    .unwrap();
+
+    for ((row, col), &value) in actual.var_760_after_line_3211.indexed_iter() {
+        assert_close(
+            value,
+            expected_line3211[[row, col]],
+            1.0e-15,
+            &format!("post-cluster3 line 3211 var_760({row},{col})"),
+        );
+    }
+    for ((row, col), &value) in actual.var_760_after_line_3220.indexed_iter() {
+        assert_close(
+            value,
+            expected_segment.var_760_after_line_3220[[row, col]],
+            1.0e-15,
+            &format!("post-cluster3 line 3220 var_760({row},{col})"),
+        );
+    }
+    for ((row, col), &value) in actual.i_stack_980_after_line_3244.indexed_iter() {
+        assert_close(
+            value,
+            expected_segment.i_stack_980_after_line_3244[[row, col]],
+            1.0e-12,
+            &format!("post-cluster3 line 3244 iStack_980({row},{col})"),
+        );
+    }
+    for ((row, col), &value) in actual.i_stack_628_after_line_3283.indexed_iter() {
+        assert_close(
+            value,
+            expected_i_stack_628[[row, col]],
+            1.0e-15,
+            &format!("post-cluster3 line 3283 iStack_628({row},{col})"),
+        );
+    }
+    for (index, (&value, &expected)) in actual
+        .scatter_target_after_line_3297
+        .iter()
+        .zip(expected_scatter.iter())
+        .enumerate()
+    {
+        assert_close(
+            value,
+            expected,
+            1.0e-15,
+            &format!("post-cluster3 line 3297 scatter target({index})"),
+        );
+    }
+
+    let wrong_indices = [1usize, 2];
+    assert!(gxtb_get_kfock_apply_cluster3_post_hadamard_var4a0_sequence(
+        var_760.view(),
+        var_4a0.view(),
+        i_stack_920.view(),
+        i_stack_520.view(),
+        i_stack_580.view(),
+        i_stack_5e0.view(),
+        i_stack_980_scratch.view(),
+        i_stack_628_scratch.view(),
+        scatter_target.view(),
         &wrong_indices,
     )
     .is_err());

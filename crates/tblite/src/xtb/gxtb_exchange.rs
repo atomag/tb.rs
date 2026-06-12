@@ -2770,6 +2770,16 @@ pub struct GxtbKfockDsymmDgemmSourceFields {
     pub i_stack_980_after_line_3244: Array2<Real>,
 }
 
+/// Source fields produced by the recovered post-cluster3 `var_4a0h` sequence.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockPostCluster3Var4A0SourceFields {
+    pub var_760_after_line_3211: Array2<Real>,
+    pub var_760_after_line_3220: Array2<Real>,
+    pub i_stack_980_after_line_3244: Array2<Real>,
+    pub i_stack_628_after_line_3283: Array2<Real>,
+    pub scatter_target_after_line_3297: Array1<Real>,
+}
+
 /// Apply x64 `get_kfock` source setup lines 3220 and 3244.
 ///
 /// The reviewed decompile has:
@@ -2833,6 +2843,64 @@ pub fn gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment(
         var_4a0,
         i_stack_980_scratch,
     )
+}
+
+/// Apply the recovered post-cluster3 `var_4a0h` source-update sequence.
+///
+/// After the cluster-3 Hadamard helpers, x64 finite `get_kfock` executes:
+/// - line 3211: `var_760 += 0.25 * iStack_520[col] * var_4a0`
+/// - lines 3220/3244: `var_760 = var_4a0 * iStack_920`, then
+///   `iStack_980 = var_760 * var_4a0`
+/// - lines 3283/3297: `iStack_628 += 0.5 * iStack_580[col] * var_4a0`,
+///   then scatter `0.25 * iStack_5e0` into the caller-selected target slots.
+///
+/// The line-3220 DSYMM has `beta=0`, so it overwrites the line-3211
+/// `var_760` matrix. This wrapper returns both states to keep the recovered
+/// order auditable while avoiding another caller-side orchestration layer.
+pub fn gxtb_get_kfock_apply_cluster3_post_hadamard_var4a0_sequence(
+    var_760: ArrayView2<'_, Real>,
+    var_4a0: ArrayView2<'_, Real>,
+    i_stack_920: ArrayView2<'_, Real>,
+    i_stack_520_scales: ArrayView1<'_, Real>,
+    i_stack_580_scales: ArrayView1<'_, Real>,
+    i_stack_5e0: ArrayView1<'_, Real>,
+    i_stack_980_scratch: ArrayView2<'_, Real>,
+    i_stack_628_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+) -> Result<GxtbKfockPostCluster3Var4A0SourceFields> {
+    let mut var_760_after_line_3211 = var_760.to_owned();
+    gxtb_get_kfock_apply_var4a0_line3211_daxpy_update(
+        &mut var_760_after_line_3211,
+        var_4a0,
+        i_stack_520_scales,
+    )?;
+
+    let dsymm_dgemm = gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment(
+        var_4a0,
+        i_stack_920,
+        var_760_after_line_3211.view(),
+        i_stack_980_scratch,
+    )?;
+
+    let mut i_stack_628_after_line_3283 = i_stack_628_scratch.to_owned();
+    let mut scatter_target_after_line_3297 = scatter_target.to_owned();
+    gxtb_get_kfock_apply_var4a0_line3283_daxpy_and_scatter(
+        &mut i_stack_628_after_line_3283,
+        var_4a0,
+        i_stack_580_scales,
+        scatter_target_after_line_3297.view_mut(),
+        i_stack_5e0,
+        scatter_target_indices,
+    )?;
+
+    Ok(GxtbKfockPostCluster3Var4A0SourceFields {
+        var_760_after_line_3211,
+        var_760_after_line_3220: dsymm_dgemm.var_760_after_line_3220,
+        i_stack_980_after_line_3244: dsymm_dgemm.i_stack_980_after_line_3244,
+        i_stack_628_after_line_3283,
+        scatter_target_after_line_3297,
+    })
 }
 
 fn source_field_op_shape(

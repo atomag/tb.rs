@@ -2396,6 +2396,13 @@ population state it needs, not another isolated parameter table.
   `+1` element offset. The existing quarter-scatter add consumes those indices,
   so the numerical FMA path is wired without assigning a premature chemistry
   label to the recovered target slice.
+- [x] Composed the recovered post-cluster3 `var_4a0h` source-update sequence.
+  `gxtb_get_kfock_apply_cluster3_post_hadamard_var4a0_sequence` now applies
+  the x64 order directly: line-3211 DAXPY into `var_760`, line-3220/3244
+  DSYMM/DGEMM using `var_4a0h` as the shared source, and line-3283 DAXPY plus
+  line-3297 scalar scatter. The helper returns both the line-3211 intermediate
+  and the line-3220 overwritten `var_760` state, making the recovered `beta=0`
+  overwrite explicit for later parity debugging.
 - [x] Promoted the `fcn.08016cf2` source-worker hidden stack descriptors into
   typed metadata. The generated `get_kfock` report now records the full line
   2541 descriptor set (`var_760h`, `iStack_800`, `iStack_860`, `iStack_8c0`,

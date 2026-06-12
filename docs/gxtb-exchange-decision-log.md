@@ -48,12 +48,20 @@ Current source-label guard:
   recovered post-cluster2 data movement: copy `iStack_920` into the current
   `iStack_d0` source descriptor, then zero `iStack_920`. It must validate the
   source before zeroing so a rejected copy cannot destroy the scratch source.
+- `gxtb_get_kfock_apply_cluster3_post_hadamard_var4a0_sequence` preserves the
+  recovered post-cluster3 order: line-3211 DAXPY, line-3220/3244 DSYMM/DGEMM,
+  then line-3283 DAXPY plus line-3297 scatter. Line 3220 has `beta=0`, so it
+  overwrites the line-3211 `var_760` state; keep both states visible for debug.
 - The recovered Hadamard branch remains binary-inactive through
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until the
   BO/onsite-RI source-producer chain is wired and parity-tested.
 
 ## Recent Decision Entries
 
+- current slice: the post-cluster3 `var_4a0h` late-BLAS/scatter sequence is now
+  one safe Rust boundary that returns the line-3211 intermediate, the line-3220
+  overwritten `var_760`, the line-3244 `iStack_980`, and the line-3283/3297
+  outputs.
 - current slice: the post-cluster2 `iStack_920 -> current iStack_d0` copy and
   following `iStack_920` zero loop are now emitted by the slicer report and
   ported as a checked safe Rust boundary.
