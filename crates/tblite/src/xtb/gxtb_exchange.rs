@@ -943,6 +943,21 @@ pub struct GxtbGetGonsSourceProducts {
     pub lhs_times_rhs: Array2<Real>,
 }
 
+/// Completed scalar source fields recovered from the closed `get_gons` worker.
+///
+/// These arrays correspond to the first scalar store sequence after the local
+/// `lhs_times_positive_half` and `lhs_times_rhs` products. The normalized
+/// arrays are present only for `l>0`, matching the x64 branch that skips the
+/// post-normalization stores for `s` functions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbGetGonsCompletedSourceFields {
+    pub source_products: GxtbGetGonsSourceProducts,
+    pub scaled_auxiliary_complement: Array2<Real>,
+    pub negative_scaled_lhs_auxiliary: Array2<Real>,
+    pub normalized_scaled_auxiliary_complement: Option<Array2<Real>>,
+    pub normalized_negative_scaled_lhs_auxiliary: Option<Array2<Real>>,
+}
+
 /// Rust-like semantic operation emitted by the x64 `get_gons` slicer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GxtbGetGonsSemanticOperation {
@@ -951,7 +966,7 @@ pub struct GxtbGetGonsSemanticOperation {
     pub evidence_lines: &'static [usize],
 }
 
-const GXTB_GET_GONS_SEMANTIC_OPERATIONS: [GxtbGetGonsSemanticOperation; 5] = [
+const GXTB_GET_GONS_SEMANTIC_OPERATIONS: [GxtbGetGonsSemanticOperation; 9] = [
     GxtbGetGonsSemanticOperation {
         name: "positive_half_scale",
         rust_expression: "let positive_half_scale = 0.5 * scale;",
@@ -974,10 +989,30 @@ const GXTB_GET_GONS_SEMANTIC_OPERATIONS: [GxtbGetGonsSemanticOperation; 5] = [
         evidence_lines: &[319, 345],
     },
     GxtbGetGonsSemanticOperation {
+        name: "scaled_auxiliary_complement",
+        rust_expression: "scaled_auxiliary_complement[(row, col)] = (-scaled_auxiliary).mul_add(lhs_times_rhs[(row, col)], scaled_auxiliary);",
+        evidence_lines: &[563, 573, 577, 579, 582],
+    },
+    GxtbGetGonsSemanticOperation {
+        name: "negative_scaled_lhs_auxiliary",
+        rust_expression: "negative_scaled_lhs_auxiliary[(row, col)] = -2.0 * (lhs_times_positive_half[(row, col)] * auxiliary[(row, col)]);",
+        evidence_lines: &[564, 573, 576, 578, 580, 583],
+    },
+    GxtbGetGonsSemanticOperation {
         name: "angular_normalization",
         rust_expression:
             "let angular_normalization = 1.0 / (4.0 * angular_momentum as Real + 2.0);",
         evidence_lines: &[587, 588, 589],
+    },
+    GxtbGetGonsSemanticOperation {
+        name: "normalized_scaled_auxiliary_complement",
+        rust_expression: "normalized_scaled_auxiliary_complement[(row, col)] = scaled_auxiliary_complement[(row, col)] * angular_normalization;",
+        evidence_lines: &[595, 597],
+    },
+    GxtbGetGonsSemanticOperation {
+        name: "normalized_negative_scaled_lhs_auxiliary",
+        rust_expression: "normalized_negative_scaled_lhs_auxiliary[(row, col)] = negative_scaled_lhs_auxiliary[(row, col)] * angular_normalization;",
+        evidence_lines: &[596, 601],
     },
 ];
 
@@ -1060,6 +1095,83 @@ pub fn gxtb_get_gons_source_products(
         negative_half_scale,
         lhs_times_positive_half,
         lhs_times_rhs,
+    })
+}
+
+pub fn gxtb_get_gons_completed_source_fields(
+    lhs: ArrayView2<'_, Real>,
+    rhs: ArrayView2<'_, Real>,
+    auxiliary: ArrayView2<'_, Real>,
+    angular_momentum: usize,
+    scale: Real,
+) -> Result<GxtbGetGonsCompletedSourceFields> {
+    if lhs.dim() != auxiliary.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_gons completed fields need same-shaped lhs/auxiliary matrices, got {:?} and {:?}",
+            lhs.dim(),
+            auxiliary.dim()
+        )));
+    }
+
+    let source_products = gxtb_get_gons_source_products(lhs, rhs, scale)?;
+    let mut scaled_auxiliary_complement = Array2::zeros(lhs.dim());
+    let mut negative_scaled_lhs_auxiliary = Array2::zeros(lhs.dim());
+
+    for ((row, col), &auxiliary_value) in auxiliary.indexed_iter() {
+        if !auxiliary_value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_gons auxiliary({row},{col}) must be finite, got {auxiliary_value}"
+            )));
+        }
+
+        let scaled_auxiliary = scale * auxiliary_value;
+        // vfnmadd213sd xmm19,xmm14,xmm14:
+        // destination = -(scaled_auxiliary * lhs_times_rhs) + scaled_auxiliary.
+        let complement = (-scaled_auxiliary)
+            .mul_add(source_products.lhs_times_rhs[[row, col]], scaled_auxiliary);
+        let negative =
+            -2.0 * (source_products.lhs_times_positive_half[[row, col]] * auxiliary_value);
+        if !scaled_auxiliary.is_finite() || !complement.is_finite() || !negative.is_finite() {
+            return Err(Error::Numerical(format!(
+                "g-xTB get_gons completed field({row},{col}) is invalid: scaled_auxiliary={scaled_auxiliary} complement={complement} negative={negative}"
+            )));
+        }
+
+        scaled_auxiliary_complement[[row, col]] = complement;
+        negative_scaled_lhs_auxiliary[[row, col]] = negative;
+    }
+
+    let angular_normalization = gxtb_get_gons_angular_normalization(angular_momentum);
+    let (normalized_scaled_auxiliary_complement, normalized_negative_scaled_lhs_auxiliary) =
+        if let Some(normalization) = angular_normalization {
+            let mut normalized_complement = Array2::zeros(lhs.dim());
+            let mut normalized_negative = Array2::zeros(lhs.dim());
+            for ((row, col), &complement) in scaled_auxiliary_complement.indexed_iter() {
+                let normalized_complement_value = complement * normalization;
+                let normalized_negative_value =
+                    negative_scaled_lhs_auxiliary[[row, col]] * normalization;
+                if !normalized_complement_value.is_finite()
+                    || !normalized_negative_value.is_finite()
+                {
+                    return Err(Error::Numerical(format!(
+                        "g-xTB get_gons normalized field({row},{col}) is invalid: \
+                         complement={normalized_complement_value} negative={normalized_negative_value}"
+                    )));
+                }
+                normalized_complement[[row, col]] = normalized_complement_value;
+                normalized_negative[[row, col]] = normalized_negative_value;
+            }
+            (Some(normalized_complement), Some(normalized_negative))
+        } else {
+            (None, None)
+        };
+
+    Ok(GxtbGetGonsCompletedSourceFields {
+        source_products,
+        scaled_auxiliary_complement,
+        negative_scaled_lhs_auxiliary,
+        normalized_scaled_auxiliary_complement,
+        normalized_negative_scaled_lhs_auxiliary,
     })
 }
 
