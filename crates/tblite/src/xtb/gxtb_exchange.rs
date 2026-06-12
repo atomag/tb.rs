@@ -994,6 +994,16 @@ pub struct GxtbGetGonsWrapperContract {
     pub scalar_constants: &'static [GxtbGetGonsScalarConstant],
 }
 
+/// Store destination recovered from the x64 `get_gons` worker ASM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbGetGonsStoreDestination {
+    pub name: &'static str,
+    pub value_register: &'static str,
+    pub base_register: &'static str,
+    pub index_register: &'static str,
+    pub evidence_lines: &'static [usize],
+}
+
 const GXTB_GET_GONS_OUTPUT_DESCRIPTORS: [&str; 4] = ["arg_10h", "arg_18h", "arg_20h", "arg_28h"];
 
 const GXTB_GET_GONS_WORKER_POINTER_BINDINGS: [GxtbGetGonsWorkerPointerBinding; 4] = [
@@ -1039,6 +1049,37 @@ const GXTB_GET_GONS_WRAPPER_CONTRACT: GxtbGetGonsWrapperContract = GxtbGetGonsWr
     worker_pointer_bindings: &GXTB_GET_GONS_WORKER_POINTER_BINDINGS,
     scalar_constants: &GXTB_GET_GONS_SCALAR_CONSTANTS,
 };
+
+const GXTB_GET_GONS_STORE_DESTINATIONS: [GxtbGetGonsStoreDestination; 4] = [
+    GxtbGetGonsStoreDestination {
+        name: "scaled_auxiliary_complement",
+        value_register: "xmm19",
+        base_register: "r15",
+        index_register: "rdx",
+        evidence_lines: &[582],
+    },
+    GxtbGetGonsStoreDestination {
+        name: "negative_scaled_lhs_auxiliary",
+        value_register: "xmm15",
+        base_register: "r8",
+        index_register: "r9",
+        evidence_lines: &[583],
+    },
+    GxtbGetGonsStoreDestination {
+        name: "normalized_scaled_auxiliary_complement",
+        value_register: "xmm16",
+        base_register: "rsi",
+        index_register: "rdi",
+        evidence_lines: &[597],
+    },
+    GxtbGetGonsStoreDestination {
+        name: "normalized_negative_scaled_lhs_auxiliary",
+        value_register: "xmm15",
+        base_register: "rax",
+        index_register: "r10",
+        evidence_lines: &[601],
+    },
+];
 
 const GXTB_GET_GONS_SEMANTIC_OPERATIONS: [GxtbGetGonsSemanticOperation; 9] = [
     GxtbGetGonsSemanticOperation {
@@ -1113,6 +1154,17 @@ pub fn gxtb_get_gons_semantic_operations() -> &'static [GxtbGetGonsSemanticOpera
 /// decompile contract that future safe Rust source-field wiring must preserve.
 pub fn gxtb_get_gons_wrapper_contract() -> &'static GxtbGetGonsWrapperContract {
     &GXTB_GET_GONS_WRAPPER_CONTRACT
+}
+
+/// Reviewed x64 store destinations for the first recovered `get_gons` ASM block.
+///
+/// These records are intentionally register-level. They connect the safe Rust
+/// source arrays in [`gxtb_get_gons_completed_source_fields`] to the ASM store
+/// instructions, but they do not assign the four stores to BO/onsite-RI
+/// chemistry descriptors yet. That final mapping depends on unresolved Fortran
+/// descriptor aliases around the wrapper output arguments.
+pub fn gxtb_get_gons_store_destinations() -> &'static [GxtbGetGonsStoreDestination] {
+    &GXTB_GET_GONS_STORE_DESTINATIONS
 }
 
 /// Angular post-normalization recovered from the closed x64 `get_gons` worker.

@@ -18,7 +18,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_fock_onsite_fx_scaling_tensor_from_tables, gxtb_fock_onsite_ri_scaling_tensor_from_tables,
     gxtb_get_gons_angular_normalization, gxtb_get_gons_completed_source_fields,
     gxtb_get_gons_semantic_operations, gxtb_get_gons_source_products,
-    gxtb_get_gons_wrapper_contract, gxtb_get_kfock_apply_recovered_daxpy_updates,
+    gxtb_get_gons_store_destinations, gxtb_get_gons_wrapper_contract,
+    gxtb_get_kfock_apply_recovered_daxpy_updates,
     gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
     gxtb_get_kfock_apply_recovered_quarter_scatter_add, gxtb_get_kfock_hadamard_cluster_add,
     gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_accumulate_main,
@@ -1860,6 +1861,42 @@ fn get_gons_wrapper_contract_matches_decompiled_slice_report() {
         0.0,
         "get_gons negative-half scalar literal",
     );
+}
+
+#[test]
+fn get_gons_store_destination_contract_matches_asm_slice_report() {
+    let destinations = gxtb_get_gons_store_destinations();
+
+    assert_eq!(
+        destinations
+            .iter()
+            .map(|destination| destination.name)
+            .collect::<Vec<_>>(),
+        vec![
+            "scaled_auxiliary_complement",
+            "negative_scaled_lhs_auxiliary",
+            "normalized_scaled_auxiliary_complement",
+            "normalized_negative_scaled_lhs_auxiliary",
+        ],
+        "get_gons ASM store destination order"
+    );
+
+    assert_eq!(destinations[0].value_register, "xmm19");
+    assert_eq!(destinations[0].base_register, "r15");
+    assert_eq!(destinations[0].index_register, "rdx");
+    assert_eq!(destinations[0].evidence_lines, &[582]);
+    assert_eq!(destinations[1].value_register, "xmm15");
+    assert_eq!(destinations[1].base_register, "r8");
+    assert_eq!(destinations[1].index_register, "r9");
+    assert_eq!(destinations[1].evidence_lines, &[583]);
+    assert_eq!(destinations[2].value_register, "xmm16");
+    assert_eq!(destinations[2].base_register, "rsi");
+    assert_eq!(destinations[2].index_register, "rdi");
+    assert_eq!(destinations[2].evidence_lines, &[597]);
+    assert_eq!(destinations[3].value_register, "xmm15");
+    assert_eq!(destinations[3].base_register, "rax");
+    assert_eq!(destinations[3].index_register, "r10");
+    assert_eq!(destinations[3].evidence_lines, &[601]);
 }
 
 #[test]

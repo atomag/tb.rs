@@ -2031,6 +2031,14 @@ population state it needs, not another isolated parameter table.
   is implemented as safe source-field arrays, but assigning those stores to
   final BO/onsite-RI chemistry remains decompile-gated until the descriptor
   aliases are unambiguous.
+- [x] Extended the `get_gons` ASM slicer and production metadata with
+  `worker_store_destinations` / `gxtb_get_gons_store_destinations`: the four
+  reviewed stores now retain value/base/index registers and evidence lines for
+  `scaled_auxiliary_complement`, `negative_scaled_lhs_auxiliary`,
+  `normalized_scaled_auxiliary_complement`, and
+  `normalized_negative_scaled_lhs_auxiliary`. These records deliberately stay
+  register-level and do not assign the stores to final BO/onsite-RI descriptors
+  until the Fortran descriptor aliases are resolved.
 - [x] Added the typed production source-setup contract
   `gxtb_get_kfock_source_setup_events`, preserving the twelve reviewed x64 finite
   `get_kfock` setup events from the generated report: `dsymm`, three

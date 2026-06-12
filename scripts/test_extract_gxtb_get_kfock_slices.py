@@ -484,6 +484,43 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         self.assertEqual(asm_ops["normalized_negative_scaled_lhs_auxiliary"].evidence_lines, (20, 22))
         self.assertIn("lea   edx, [rbx*4 + 2]", angular_ops[0].evidence)
 
+    def test_extracts_get_gons_worker_store_destinations_from_asm(self) -> None:
+        module = load_module()
+
+        report = module.build_report(
+            GET_KFOCK_FIXTURE,
+            GET_GONS_FIXTURE,
+            GET_GONS_WORKER_FIXTURE,
+            GET_GONS_WORKER_ASM_FIXTURE,
+        )
+
+        destinations = report.get_gons.worker_store_destinations
+        self.assertEqual(
+            tuple(destination.name for destination in destinations),
+            (
+                "scaled_auxiliary_complement",
+                "negative_scaled_lhs_auxiliary",
+                "normalized_scaled_auxiliary_complement",
+                "normalized_negative_scaled_lhs_auxiliary",
+            ),
+        )
+        self.assertEqual(destinations[0].value_register, "xmm19")
+        self.assertEqual(destinations[0].base_register, "r15")
+        self.assertEqual(destinations[0].index_register, "rdx")
+        self.assertEqual(destinations[0].evidence_lines, (11,))
+        self.assertEqual(destinations[1].value_register, "xmm15")
+        self.assertEqual(destinations[1].base_register, "r8")
+        self.assertEqual(destinations[1].index_register, "r9")
+        self.assertEqual(destinations[1].evidence_lines, (12,))
+        self.assertEqual(destinations[2].value_register, "xmm16")
+        self.assertEqual(destinations[2].base_register, "rsi")
+        self.assertEqual(destinations[2].index_register, "rdi")
+        self.assertEqual(destinations[2].evidence_lines, (21,))
+        self.assertEqual(destinations[3].value_register, "xmm15")
+        self.assertEqual(destinations[3].base_register, "rax")
+        self.assertEqual(destinations[3].index_register, "r10")
+        self.assertEqual(destinations[3].evidence_lines, (22,))
+
     def test_tracks_indirect_descriptor_zeroing_from_real_wrapper_shape(self) -> None:
         module = load_module()
 

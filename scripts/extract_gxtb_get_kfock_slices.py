@@ -74,6 +74,9 @@ GONS_ARITHMETIC_RE = re.compile(r"\b(?:vmulsd_avx|vaddsd_avx|vsubsd_avx|vfmadd\w
 GONS_ARITHMETIC_SYMBOL_RE = re.compile(
     r"\b(?:var_[0-9A-Za-z]+h?|[a-z]{1,3}Var[0-9]+|[iu]Stack_[0-9A-Za-z]+h?)\b"
 )
+GONS_ASM_STORE_RE = re.compile(
+    r"vmovsd\s+qword\s+\[(?P<base>[a-z0-9]+)\s+\+\s+(?P<index>[a-z0-9]+)\],\s*(?P<value>xmm[0-9]+)"
+)
 EXCHANGE_OBJECT_SLOTS = {
     "0x4c",
     "0x58",
@@ -167,6 +170,26 @@ class GonsSemanticOperation:
 
 
 @dataclass(frozen=True)
+class GonsStoreDestination:
+    name: str
+    value_register: str
+    base_register: str
+    index_register: str
+    evidence_lines: tuple[int, ...]
+    evidence: str
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "value_register": self.value_register,
+            "base_register": self.base_register,
+            "index_register": self.index_register,
+            "evidence_lines": list(self.evidence_lines),
+            "evidence": compact(self.evidence, 480),
+        }
+
+
+@dataclass(frozen=True)
 class GonsReport:
     worker: str | None
     output_descriptors: tuple[str, ...]
@@ -175,6 +198,7 @@ class GonsReport:
     worker_constants: tuple[tuple[str, float, str], ...]
     worker_arithmetic_fragments: tuple[GonsArithmeticFragment, ...]
     worker_semantic_operations: tuple[GonsSemanticOperation, ...]
+    worker_store_destinations: tuple[GonsStoreDestination, ...]
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -202,6 +226,10 @@ class GonsReport:
             ],
             "worker_semantic_operations": [
                 operation.to_json() for operation in self.worker_semantic_operations
+            ],
+            "worker_store_destinations": [
+                destination.to_json()
+                for destination in self.worker_store_destinations
             ],
         }
 
@@ -327,6 +355,15 @@ class KfockSliceReport:
                     for operation in self.get_gons.worker_semantic_operations
                 )
                 if self.get_gons.worker_semantic_operations
+                else "none found"
+            ),
+            "- worker store destinations: "
+            + (
+                "; ".join(
+                    f"`{destination.name}` {destination.value_register}->[{destination.base_register}+{destination.index_register}] lines={','.join(str(line) for line in destination.evidence_lines)}"
+                    for destination in self.get_gons.worker_store_destinations
+                )
+                if self.get_gons.worker_store_destinations
                 else "none found"
             ),
             "",
@@ -1026,6 +1063,117 @@ def extract_gons_worker_asm_semantic_operations(
     return tuple(operations)
 
 
+def gons_store_destination_from_line(
+    name: str,
+    lines: list[str],
+    line_number: int | None,
+) -> GonsStoreDestination | None:
+    if line_number is None:
+        return None
+    line = lines[line_number - 1]
+    match = GONS_ASM_STORE_RE.search(line)
+    if match is None:
+        return None
+    evidence_lines = (line_number,)
+    return GonsStoreDestination(
+        name=name,
+        value_register=match.group("value"),
+        base_register=match.group("base"),
+        index_register=match.group("index"),
+        evidence_lines=evidence_lines,
+        evidence=line_evidence(lines, evidence_lines),
+    )
+
+
+def extract_gons_worker_asm_store_destinations(
+    worker_asm_source: str,
+) -> tuple[GonsStoreDestination, ...]:
+    lines = strip_ansi(worker_asm_source).splitlines()
+    if not lines:
+        return ()
+
+    destinations: list[GonsStoreDestination] = []
+    fma_line = find_first_line(
+        lines,
+        lambda line: "vfnmadd213sd xmm19, xmm14, xmm14" in line,
+    )
+    if fma_line is not None:
+        fma_index = fma_line - 1
+        complement_store_line = find_first_line(
+            lines,
+            lambda line: "vmovsd qword" in line and "xmm19" in line,
+            start=fma_index + 1,
+            end=fma_index + 8,
+        )
+        negative_store_line = find_first_line(
+            lines,
+            lambda line: "vmovsd qword" in line and "xmm15" in line,
+            start=fma_index + 1,
+            end=fma_index + 8,
+        )
+        for destination in (
+            gons_store_destination_from_line(
+                "scaled_auxiliary_complement",
+                lines,
+                complement_store_line,
+            ),
+            gons_store_destination_from_line(
+                "negative_scaled_lhs_auxiliary",
+                lines,
+                negative_store_line,
+            ),
+        ):
+            if destination is not None:
+                destinations.append(destination)
+
+    angular_divide_line: int | None = None
+    for index, line in enumerate(lines):
+        if "lea" not in line or "*4 + 2" not in line:
+            continue
+        divide_index = next(
+            (
+                probe
+                for probe in range(index + 1, min(index + 5, len(lines)))
+                if "vdivsd" in lines[probe]
+            ),
+            None,
+        )
+        if divide_index is not None:
+            angular_divide_line = divide_index + 1
+            break
+
+    if angular_divide_line is not None:
+        divide_index = angular_divide_line - 1
+        normalized_complement_store_line = find_first_line(
+            lines,
+            lambda line: "vmovsd qword" in line and "xmm16" in line,
+            start=divide_index + 1,
+            end=divide_index + 16,
+        )
+        normalized_negative_store_line = find_first_line(
+            lines,
+            lambda line: "vmovsd qword" in line and "xmm15" in line,
+            start=divide_index + 1,
+            end=divide_index + 16,
+        )
+        for destination in (
+            gons_store_destination_from_line(
+                "normalized_scaled_auxiliary_complement",
+                lines,
+                normalized_complement_store_line,
+            ),
+            gons_store_destination_from_line(
+                "normalized_negative_scaled_lhs_auxiliary",
+                lines,
+                normalized_negative_store_line,
+            ),
+        ):
+            if destination is not None:
+                destinations.append(destination)
+
+    return tuple(destinations)
+
+
 def extract_kfock_outlined_worker_asm_semantic_operations(
     worker_asm_source: str,
 ) -> tuple[GonsSemanticOperation, ...]:
@@ -1530,6 +1678,9 @@ def extract_get_gons(
         worker_semantic_operations=extract_gons_semantic_operations(
             worker_source,
             worker_asm_source,
+        ),
+        worker_store_destinations=extract_gons_worker_asm_store_destinations(
+            worker_asm_source or ""
         ),
     )
 
