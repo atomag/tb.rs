@@ -4882,6 +4882,35 @@ pub fn gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors<'a>(
     gxtb_get_kfock_hadamard_cluster_add(target, basis, &cluster)
 }
 
+/// Apply the three recovered finite `get_kfock` Hadamard clusters in x64 order.
+///
+/// This composes the reviewed descriptor-alias groups with the per-cluster
+/// helper contracts: cluster 1 consumes explicit `var_760`, cluster 2 consumes
+/// the current `iStack_d0` slice through `iStack_bc0/iStack_b60/iStack_b00`,
+/// and cluster 3 consumes the current `var_4a8` slice through
+/// `iStack_aa0/iStack_a40/iStack_9e0`. The default SCF exchange object still
+/// keeps this recovered branch under
+/// [`GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE`]; this helper
+/// only removes caller-side orchestration from the decompile-backed path.
+pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases<'a>(
+    target: &mut Array2<Real>,
+    basis: &BasisSet,
+    inputs: GxtbKfockHadamardAliasInputs<'a>,
+    scales: &GxtbKfockHadamardScaleInputs<'a>,
+) -> Result<()> {
+    let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases(inputs);
+    for kind in [
+        GxtbKfockHadamardClusterKind::Cluster1,
+        GxtbKfockHadamardClusterKind::Cluster2,
+        GxtbKfockHadamardClusterKind::Cluster3,
+    ] {
+        gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors(
+            target, basis, kind, &sources, scales,
+        )?;
+    }
+    Ok(())
+}
+
 /// Apply one recovered `get_kfock` Hadamard cluster through safe Rust helpers.
 ///
 /// This is a decompile-backed orchestration boundary, not the full `get_kfock`
