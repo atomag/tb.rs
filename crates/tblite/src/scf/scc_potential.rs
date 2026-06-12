@@ -67,6 +67,14 @@ pub fn build_scc_potential_with_scratch(
         multipole_input,
     )
     .expect("legacy shell Coulomb path should not fail");
+    if hamiltonian.is_gxtb() {
+        let cn = cn.expect("g-xTB SCC potential needs internal coordination numbers");
+        let mut runtime = GxtbShellTbRuntime::from_gxtb_tables(structure, basis, cn)
+            .expect("g-xTB shell-TB runtime preparation should not fail");
+        runtime
+            .add_potential_into(basis, wfn, &mut potential)
+            .expect("g-xTB shell-TB potential assembly should not fail");
+    }
     prepare_shell_potential_for_fock(&mut potential, basis, structure);
     materialize_ao_overlap_potential(&potential, structure, basis)
 }
@@ -283,12 +291,31 @@ mod tests {
     use crate::scf::info::PotentialInfo;
     use crate::scf::runtime::ScfScratch;
     use crate::wavefunction::Wavefunction;
+    use crate::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::env::Real;
     use mctc::io::Element;
     use mctc::io::Structure;
     use nalgebra::Point3;
-    use ndarray::Array1;
+    use ndarray::{array, Array1};
+    use serde::Deserialize;
+    use std::fs;
+    use std::path::PathBuf;
+
+    #[derive(Debug, Deserialize)]
+    struct GxtbShellTbFirstOrderPotentialFixture {
+        atomic_charges: Vec<Real>,
+        shell_charges: Vec<Real>,
+        atom_potential_delta: Vec<Real>,
+        shell_potential_delta: Vec<Real>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct GxtbShellTbChargeTypePotentialFixture {
+        atomic_charges: Vec<Real>,
+        shell_charges: Vec<Real>,
+        shell_potential_delta: Vec<Real>,
+    }
 
     struct MockAtomPotentialSolvation {
         vat: Array1<Real>,
@@ -331,6 +358,84 @@ mod tests {
         }
     }
 
+    fn gxtb_fixture_root(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/gxtb")
+            .join(name)
+    }
+
+    fn load_gxtb_json<T: serde::de::DeserializeOwned>(path: PathBuf) -> T {
+        let payload = fs::read_to_string(path).unwrap();
+        serde_json::from_str(&payload).unwrap()
+    }
+
+    fn assert_slice_close(actual: &[Real], expected: &[Real], tolerance: Real, label: &str) {
+        assert_eq!(actual.len(), expected.len(), "{label} length");
+        let mut max_diff = 0.0;
+        let mut max_pos = 0;
+        for (idx, (&actual, &expected)) in actual.iter().zip(expected.iter()).enumerate() {
+            let diff = (actual - expected).abs();
+            if diff > max_diff {
+                max_diff = diff;
+                max_pos = idx;
+            }
+        }
+        assert!(
+            max_diff <= tolerance,
+            "{label}: max diff {max_diff:.16e} at {max_pos}, actual={:.16e}, expected={:.16e}, tolerance={tolerance:.1e}",
+            actual[max_pos],
+            expected[max_pos]
+        );
+    }
+
+    fn gxtb_water_prescf_h0_basis() -> (
+        Structure,
+        GxtbModel,
+        crate::xtb::gxtb::GxtbPreScfState,
+        BasisSet,
+    ) {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+        let positions = model
+            .positions_from_structure(&structure)
+            .expect("lower g-xTB positions");
+        let translations = array![[0.0, 0.0, 0.0]];
+        let mut cache = model.new_cache();
+        model
+            .solve_eeqbc2025(
+                GxtbPrescfInput {
+                    positions: positions.view(),
+                    translations: translations.view(),
+                    external_potential: None,
+                    total_charge: 0.0,
+                },
+                &mut cache,
+            )
+            .expect("solve closed g-xTB EEQBC");
+        let d4s_rev_coordination_numbers = vec![0.0; structure.natoms];
+        let state = model
+            .pre_scf_state_from_solved_eeqbc_with_source_qvszp_and_internal_cn(
+                &structure,
+                translations.view(),
+                &d4s_rev_coordination_numbers,
+                &cache,
+            )
+            .expect("build production pre-SCF state");
+        let basis = model
+            .h0_qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(&structure, &state)
+            .expect("lower generated H0 q-vSZP basis");
+
+        (structure, model, state, basis)
+    }
+
     #[test]
     fn test_build_scc_potential_couples_effective_and_thirdorder_terms() {
         let elements = vec![Element::Hydrogen, Element::Hydrogen];
@@ -352,6 +457,80 @@ mod tests {
 
         assert!((pot.vat[[0, 0]] - charge_only[0]).abs() > 1e-6);
         assert!(pot.vsh[[basis.ish_at[0], 0]].abs() > 0.0);
+    }
+
+    #[test]
+    fn test_build_scc_potential_adds_gxtb_shell_tb_binary_fixture_delta() {
+        let root = gxtb_fixture_root("water");
+        let first_order: GxtbShellTbFirstOrderPotentialFixture =
+            load_gxtb_json(root.join("shell_tb_firstorder_potential.json"));
+        let charge_type: GxtbShellTbChargeTypePotentialFixture =
+            load_gxtb_json(root.join("shell_tb_charge_type_potential.json"));
+        let (structure, _model, state, basis) = gxtb_water_prescf_h0_basis();
+        assert_eq!(first_order.atomic_charges, charge_type.atomic_charges);
+        assert_eq!(first_order.shell_charges, charge_type.shell_charges);
+        assert_eq!(structure.natoms, first_order.atom_potential_delta.len());
+        assert_eq!(basis.nsh, first_order.shell_potential_delta.len());
+        assert_eq!(basis.nsh, charge_type.shell_potential_delta.len());
+
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0");
+        let mut wfn = Wavefunction::new(&basis, &structure).expect("build wavefunction");
+        wfn.qat[0] = Array1::from(first_order.atomic_charges.clone());
+        wfn.qsh[0] = Array1::from(first_order.shell_charges.clone());
+
+        let actual = build_scc_potential(
+            &h0,
+            &wfn,
+            &structure,
+            &basis,
+            Some(state.coordination_numbers().internal()),
+        );
+
+        let mut expected_scratch = ScfPotentialScratch::new(&structure, &basis, 1);
+        let mut multipole_input = MultipoleInputScratch::default();
+        build_scc_potential_with_coulomb(
+            &h0,
+            &wfn,
+            &structure,
+            &basis,
+            None,
+            None,
+            None,
+            Some(state.coordination_numbers().internal()),
+            None,
+            None,
+            &mut expected_scratch,
+            &mut multipole_input,
+        )
+        .expect("build baseline g-xTB SCC potential");
+        for iat in 0..structure.natoms {
+            expected_scratch.vat[[iat, 0]] += first_order.atom_potential_delta[iat];
+        }
+        for ish in 0..basis.nsh {
+            expected_scratch.vsh[[ish, 0]] +=
+                first_order.shell_potential_delta[ish] + charge_type.shell_potential_delta[ish];
+        }
+        prepare_shell_potential_for_fock(&mut expected_scratch, &basis, &structure);
+        let expected = materialize_ao_overlap_potential(&expected_scratch, &structure, &basis);
+
+        assert_slice_close(
+            actual.vat.column(0).as_slice().unwrap(),
+            expected.vat.column(0).as_slice().unwrap(),
+            3.0e-12,
+            "g-xTB public SCC atom potential with binary shell-TB delta",
+        );
+        assert_slice_close(
+            actual.vsh.column(0).as_slice().unwrap(),
+            expected.vsh.column(0).as_slice().unwrap(),
+            3.0e-12,
+            "g-xTB public SCC shell potential with binary shell-TB delta",
+        );
+        assert_slice_close(
+            actual.vao.column(0).as_slice().unwrap(),
+            expected.vao.column(0).as_slice().unwrap(),
+            3.0e-12,
+            "g-xTB public SCC AO potential with binary shell-TB delta",
+        );
     }
 
     #[test]

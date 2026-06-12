@@ -21,6 +21,12 @@ Principles:
   hook and default dense MFX/OFX hook without callers manually injecting CN.
   Periodic singlepoint runtime preparation deliberately errors until the caller
   can pass the explicit translation set required by the recovered CN kernels.
+- The public SCC potential convenience builder now also includes the g-xTB
+  TB1/TB2 shell-TB contribution when called with a g-xTB H0 and internal CN.
+  A water binary fixture gate compares the combined first-order onsite and
+  charge-type/offsite shell potential deltas after the normal Fock-preparation
+  spread, so direct potential probes and the prepared SCF loop no longer
+  exercise different g-xTB shell-TB surfaces.
 - The all-element extraction audit is the required table checkpoint:
   `python3 scripts/gxtb_table_coverage.py --values-out tmp/gxtb_tables/all_element_tables.json`.
   The ignored cache materializes every currently recovered table family for
@@ -1284,10 +1290,11 @@ fixture gates against the checked binary export.
    shell TB, second-order shell TB, and their shared runtime are implemented
    from real x64 tables and are now threaded through the prepared SCC
    driver/mixer. The singlepoint runtime now reaches that same prepared path
-   for finite `g-xTB` by producing internal CN itself. The next production work
-   is molecule-level parity against binary WFN/charge fixtures for shell
-   populations, TB potentials, and SCF energy deltas before broad public
-   calculator wiring.
+   for finite `g-xTB` by producing internal CN itself, and the public SCC
+   potential builder now has a water fixture gate for the combined TB1/TB2
+   potential delta. The next production work is molecule-level parity against
+   binary WFN/charge fixtures for shell populations and SCF energy deltas before
+   broad public calculator wiring.
 6. **Add anisotropic electrostatics, spin, higher-order TB, and dense exchange.**
    The range-separated Mulliken Fock and onsite exchange terms require a dense
    density-matrix-dependent Fock hook, not only atom/shell scalar potentials.
