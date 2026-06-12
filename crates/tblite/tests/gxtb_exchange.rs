@@ -3163,16 +3163,35 @@ fn get_kfock_source_setup_contract_records_decompiled_event_sequence() {
             .contains(&GxtbKfockRecoveredDescriptor::IStack700),
         "line 3211 daxpy keeps the destination descriptor"
     );
+    assert!(
+        events[8]
+            .descriptors
+            .contains(&GxtbKfockRecoveredDescriptor::Var4A0),
+        "line 3211 daxpy keeps the var_4a0 source descriptor"
+    );
     assert_eq!(
         events[9].literal_selectors,
         &["obj.__NLITPACK_0.0.3.a"],
         "line 3220 dsymm literal selectors"
+    );
+    assert!(
+        events[9]
+            .descriptors
+            .contains(&GxtbKfockRecoveredDescriptor::Var4A0),
+        "line 3220 dsymm keeps the var_4a0 symmetric descriptor"
+    );
+    assert!(
+        events[10]
+            .descriptors
+            .contains(&GxtbKfockRecoveredDescriptor::Var4A0),
+        "line 3244 dgemm keeps the var_4a0 rhs descriptor"
     );
     assert_eq!(
         events[10].descriptors,
         &[
             GxtbKfockRecoveredDescriptor::IStack980,
             GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var4A0,
         ],
         "line 3244 dgemm descriptors"
     );

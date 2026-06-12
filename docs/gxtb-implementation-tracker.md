@@ -2116,6 +2116,12 @@ population state it needs, not another isolated parameter table.
   strided cases, so production keeps the materialized RHS matrix
   caller-explicit until the BO/onsite-RI labels are pinned by the next
   decompile slice.
+- [x] Extended the recovered `Var4A0` descriptor trace beyond the direct product
+  stores. The source-setup contract now records `Var4A0` as the line-3211
+  DAXPY source descriptor, the line-3220 DSYMM symmetric descriptor, and the
+  line-3244 DGEMM RHS descriptor, matching the reviewed `var_4a0h` operands in
+  the x64 decompile. This keeps the late BLAS source chain mechanically tied to
+  the density/source matrix that still needs final BO/onsite-RI labeling.
 - [x] Added the recovered single-column onsite-FX source-stage bridge:
   `gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers` composes
   the three pinned source producers above with the line-1529/1582/2505
