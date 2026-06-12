@@ -17,6 +17,7 @@ use crate::scf::shell_coulomb::shell_coulomb_potential as legacy_shell_coulomb_p
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
+use crate::xtb::gxtb_spin::GxtbSpinPolarization;
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
 
@@ -52,6 +53,14 @@ pub fn build_scc_potential_with_scratch(
         Some(prepared) => (Some(&prepared.third_order), Some(&prepared.multipole)),
         None => (None, None),
     };
+    let gxtb_spin_polarization = if hamiltonian.is_gxtb() && wfn.nspin >= 2 {
+        Some(
+            GxtbSpinPolarization::from_gxtb_tables(structure, basis)
+                .expect("g-xTB spin-polarization preparation should not fail"),
+        )
+    } else {
+        None
+    };
     build_scc_potential_with_coulomb(
         hamiltonian,
         wfn,
@@ -60,6 +69,7 @@ pub fn build_scc_potential_with_scratch(
         None,
         None,
         None,
+        gxtb_spin_polarization.as_ref(),
         cn,
         third_order,
         multipole,
@@ -87,6 +97,7 @@ pub fn build_scc_potential_with_coulomb(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     spin_polarization: Option<&SpinPolarization>,
+    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
@@ -182,6 +193,9 @@ pub fn build_scc_potential_with_coulomb(
     if let Some(interaction) = spin_polarization {
         interaction.add_potential(structure, wfn, potential);
     }
+    if let Some(interaction) = gxtb_spin_polarization {
+        interaction.add_potential_into(wfn, potential)?;
+    }
 
     Ok(())
 }
@@ -227,6 +241,7 @@ pub(crate) fn update_scc_potential_for_fock(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     spin_polarization: Option<&SpinPolarization>,
+    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
     shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
@@ -251,6 +266,7 @@ pub(crate) fn update_scc_potential_for_fock(
         coulomb,
         shell_cache,
         spin_polarization,
+        gxtb_spin_polarization,
         cn,
         third_order,
         multipole,
@@ -292,6 +308,7 @@ mod tests {
     use crate::scf::runtime::ScfScratch;
     use crate::wavefunction::Wavefunction;
     use crate::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
+    use crate::xtb::gxtb_spin::GxtbSpinPolarization;
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::env::Real;
     use mctc::io::Element;
@@ -388,7 +405,25 @@ mod tests {
         );
     }
 
+    fn assert_close(label: &str, actual: Real, expected: Real, tolerance: Real) {
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "{label}: actual={actual:.16e}, expected={expected:.16e}, tolerance={tolerance:.1e}"
+        );
+    }
+
     fn gxtb_water_prescf_h0_basis() -> (
+        Structure,
+        GxtbModel,
+        crate::xtb::gxtb::GxtbPreScfState,
+        BasisSet,
+    ) {
+        gxtb_water_prescf_h0_basis_with_charge(0.0)
+    }
+
+    fn gxtb_water_prescf_h0_basis_with_charge(
+        total_charge: Real,
+    ) -> (
         Structure,
         GxtbModel,
         crate::xtb::gxtb::GxtbPreScfState,
@@ -415,7 +450,7 @@ mod tests {
                     positions: positions.view(),
                     translations: translations.view(),
                     external_potential: None,
-                    total_charge: 0.0,
+                    total_charge,
                 },
                 &mut cache,
             )
@@ -496,6 +531,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             Some(state.coordination_numbers().internal()),
             None,
             None,
@@ -534,6 +570,47 @@ mod tests {
     }
 
     #[test]
+    fn test_build_scc_potential_adds_gxtb_spin_polarization_magnetization_channel() {
+        let (structure, _model, state, basis) = gxtb_water_prescf_h0_basis_with_charge(1.0);
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0");
+        let mut wfn = Wavefunction::new(&basis, &structure).expect("build wavefunction");
+        wfn.initialize_occupation(structure.nelectrons(), 2);
+        wfn.qsh[1] = Array1::from(vec![0.025435, 1.159212, -0.092323, -0.092323]);
+
+        let actual = build_scc_potential(
+            &h0,
+            &wfn,
+            &structure,
+            &basis,
+            Some(state.coordination_numbers().internal()),
+        );
+        let expected_spin =
+            GxtbSpinPolarization::from_gxtb_tables(&structure, &basis).expect("build g-xTB spin");
+        let expected_vsh = expected_spin
+            .potential_from_shell_magnetizations(wfn.qsh[1].as_slice().unwrap())
+            .expect("evaluate g-xTB spin potential");
+        let actual_vsh = actual.vsh.column(1).iter().copied().collect::<Vec<_>>();
+
+        assert_slice_close(
+            &actual_vsh,
+            &expected_vsh,
+            1.0e-14,
+            "g-xTB SCC magnetization-channel shell potential",
+        );
+        for ish in 0..basis.nsh {
+            let iao = basis.iao_sh[ish];
+            for iao_local in 0..basis.nao_sh[ish] {
+                assert_close(
+                    "g-xTB SCC magnetization-channel AO potential",
+                    actual.vao[[iao + iao_local, 1]],
+                    expected_vsh[ish],
+                    1.0e-14,
+                );
+            }
+        }
+    }
+
+    #[test]
     fn test_build_fock_from_h0_injects_solvation_atom_potential() {
         let elements = vec![Element::Hydrogen, Element::Hydrogen];
         let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.8, 0.0, 0.0)];
@@ -564,6 +641,7 @@ mod tests {
             &wfn,
             &structure,
             &basis,
+            None,
             None,
             None,
             None,
@@ -627,6 +705,7 @@ mod tests {
             &wfn,
             &structure,
             &basis,
+            None,
             None,
             None,
             None,

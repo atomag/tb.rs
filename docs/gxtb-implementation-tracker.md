@@ -21,6 +21,13 @@ Principles:
   hook and default dense MFX/OFX hook without callers manually injecting CN.
   Periodic singlepoint runtime preparation deliberately errors until the caller
   can pass the explicit translation set required by the recovered CN kernels.
+- The g-xTB spin-polarization term is now wired beyond the table/helper layer:
+  direct SCC potential construction and prepared g-xTB SCF runtime construction
+  install `GxtbSpinPolarization`, the magnetization-channel shell potential is
+  added through SI Eq. 124, and SCF energy includes the matching SI Eq. 120
+  term. For g-xTB, the generic upstream `SpinPolarization` object is treated as
+  the spin-channel request only; the actual energy/potential constants come
+  from the recovered g-xTB W0 table and `pa_wll_scale`.
 - The public SCC potential convenience builder now also includes the g-xTB
   TB1/TB2 shell-TB contribution when called with a g-xTB H0 and internal CN.
   A water binary fixture gate compares the combined first-order onsite and
@@ -1683,8 +1690,13 @@ population state it needs, not another isolated parameter table.
   SI Eq. 121 onsite `W_l,l',A` matrices from the extracted all-element
   WB97M-V W0 table and g-xTB `pa_wll_scale`. The water-cation fixture now
   exercises SI Eq. 120/124 against binary stdout shell magnetizations and
-  manually evaluated O/H reference constants, producing a real open-shell
-  pre-SCF spin-polarization energy/potential gate before full SCF wiring.
+  manually evaluated O/H reference constants. Direct SCC potential construction
+  and `PreparedSinglepointScfState` now install this model for g-xTB, add its
+  SI Eq. 124 shell shifts to `vsh[:, 1]`, and include its SI Eq. 120 energy in
+  `compute_scf_energy_fortran`. The prepared-driver gate
+  `gxtb_spin_polarization_participates_in_driver_potential_and_energy` verifies
+  the g-xTB spin contribution alongside shell-TB and dense exchange while
+  suppressing the upstream generic spin constants for g-xTB Hamiltonians.
 - [x] Added `scripts/extract_qvszp_basis_data.py` and the generated production
   module `xtb::qvszp_basis_data`. `gxtb_qvszp_basis_table()` now returns the
   complete source-backed `basisq_gxtb` table for Z=1..103, with tests proving

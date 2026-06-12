@@ -1092,6 +1092,7 @@ fn compute_singlepoint_energies_fortran(
             geometry,
             shell_cache,
             _shell_tb_runtime,
+            _gxtb_spin_polarization,
             _dense_fock,
         ) = runtime.scf.borrow_parts();
         let geometry = geometry.ok_or_else(|| {
@@ -2162,7 +2163,7 @@ mod runtime_guard_tests {
         let zero_translation = Array2::zeros((1, 3));
         let expected_cn =
             gxtb_internal_coordination_numbers(&structure, zero_translation.view()).unwrap();
-        let (cn, _, _, _, geometry, shell_cache, shell_tb_runtime, dense_exchange) =
+        let (cn, _, _, _, geometry, shell_cache, shell_tb_runtime, gxtb_spin, dense_exchange) =
             runtime.scf.borrow_parts();
         assert_eq!(
             cn.unwrap(),
@@ -2171,6 +2172,7 @@ mod runtime_guard_tests {
         );
         assert!(shell_cache.is_none());
         assert!(shell_tb_runtime.is_some());
+        assert!(gxtb_spin.is_some());
         assert!(dense_exchange.is_some());
         assert!(geometry.is_some());
     }
@@ -2620,7 +2622,7 @@ mod tests {
         let result = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime).unwrap();
         assert!(result.converged);
 
-        let (_, _, _, _, geometry, _, _, _) = runtime.scf.borrow_parts();
+        let (_, _, _, _, geometry, _, _, _, _) = runtime.scf.borrow_parts();
         let geometry = geometry.expect("expected prepared SCF geometry");
         let direct_qsh = dense_fortran_style_qsh(&wfn, &geometry.integrals.overlap);
 

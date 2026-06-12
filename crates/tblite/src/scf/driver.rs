@@ -44,6 +44,7 @@ use crate::wavefunction::fermi::{
 };
 use crate::wavefunction::{apply_fermi_occupation, Wavefunction, OCC_TAIL_CUTOFF};
 use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
+use crate::xtb::gxtb_spin::GxtbSpinPolarization;
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
@@ -312,6 +313,7 @@ pub fn scf_iterate_with_cn_dispersion(
         None,
         None,
         None,
+        None,
         dispersion,
         dcache,
         None,
@@ -345,6 +347,7 @@ pub(crate) fn scf_iterate_prepared_gfn2(
         None,
         None,
         None,
+        None,
         dispersion,
         dcache,
         None,
@@ -365,6 +368,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     third_order: Option<&ThirdOrderInteraction>,
     geometry_cache: Option<&ScfGeometryCache>,
     mut shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
+    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
     mut dense_fock: Option<&mut dyn DenseFockContribution>,
     interactions: Option<&InteractionList>,
     dispersion: Option<&dyn DispersionType>,
@@ -380,14 +384,19 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let target_electrons = reference_electron_count(hamiltonian, basis, structure);
     let spin =
         validate_spin_occupation_model(structure, target_electrons, spin_polarization.is_some())?;
+    let generic_spin_polarization = if hamiltonian.is_gxtb() {
+        None
+    } else {
+        spin_polarization
+    };
     let nat = structure.natoms;
     let mixer_info = active_mixer_info(
         coulomb,
         third_order,
-        spin_polarization,
+        generic_spin_polarization,
         dispersion,
         interactions,
-        shell_tb_runtime.is_some(),
+        shell_tb_runtime.is_some() || gxtb_spin_polarization.is_some(),
     );
     let mixer_block_dim = mixer_dimension(basis, nat, mixer_info).max(1);
     let mixer_dim = (spin.nspin.max(1) * mixer_block_dim).max(1);
@@ -425,7 +434,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         structure,
         hamiltonian,
         spin,
-        spin_polarization,
+        generic_spin_polarization,
     );
     let mut mixer = build_mixer(&resolved_mixer, mixer_dim);
 
@@ -659,7 +668,8 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 basis,
                 coulomb,
                 shell_cache.as_deref_mut(),
-                spin_polarization,
+                generic_spin_polarization,
+                gxtb_spin_polarization,
                 shell_tb_runtime.as_deref_mut(),
                 cn,
                 third_order,
@@ -1172,7 +1182,8 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 coulomb,
                 shell_cache.as_deref_mut(),
                 shell_tb_runtime.as_deref_mut(),
-                spin_polarization,
+                generic_spin_polarization,
+                gxtb_spin_polarization,
                 cn,
                 third_order,
                 interactions,
@@ -1421,6 +1432,7 @@ pub(crate) fn run_prepared_coulomb_scf(
         geometry,
         shell_cache,
         shell_tb_runtime,
+        gxtb_spin_polarization,
         dense_fock,
     ) = prepared.borrow_parts();
     scf_iterate_with_coulomb_model(
@@ -1437,6 +1449,7 @@ pub(crate) fn run_prepared_coulomb_scf(
         third_order,
         geometry,
         shell_tb_runtime,
+        gxtb_spin_polarization,
         dense_fock,
         interactions,
         dispersion,
@@ -1608,7 +1621,11 @@ mod tests {
             .prepare(&structure, &basis, &h0, &coulomb_model)
             .expect("prepare g-xTB SCF geometry");
         {
-            let (_, _, _, _, _, _, _, dense_exchange) = prepared.borrow_parts();
+            let (_, _, _, _, _, _, _, gxtb_spin, dense_exchange) = prepared.borrow_parts();
+            assert!(
+                gxtb_spin.is_some(),
+                "prepared g-xTB SCF state should install spin-polarization"
+            );
             assert!(
                 dense_exchange.is_some(),
                 "prepared g-xTB SCF state should install default MFX/OFX dense exchange"
@@ -1640,6 +1657,7 @@ mod tests {
             &restart,
             &structure,
             &basis,
+            None,
             None,
             None,
             None,
@@ -1685,6 +1703,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             Some(&coordination_numbers),
             None,
             None,
@@ -1717,6 +1736,170 @@ mod tests {
             "driver g-xTB shell-TB + dense exchange SCF energy",
             result.energy,
             base_energy + shell_tb_energy.total + dense_exchange_energy,
+            1.0e-12,
+        );
+    }
+
+    #[test]
+    fn gxtb_spin_polarization_participates_in_driver_potential_and_energy() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::from_atom_cgtos(
+            &structure,
+            vec![
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.1],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![0.9],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+            ],
+        )
+        .unwrap();
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
+        let coordination_numbers = [0.4, 0.7];
+        let mut restart = Wavefunction::new(&basis, &structure).unwrap();
+        restart.initialize_occupation(structure.nelectrons(), 2);
+        restart.qat[0] = array![0.10, -0.10];
+        restart.qsh[0] = array![0.10, -0.10];
+        restart.qsh[1] = array![0.20, -0.05];
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 1;
+        settings.mixer = MixerSettings::None;
+        settings.initial_guess = InitialGuess::Restart {
+            path: "in-memory".to_string(),
+        };
+        settings.restart_wfn = Some(restart.clone());
+
+        let coulomb_model = EffectiveCoulomb::from_gfn1();
+        let mut prepared = PreparedSinglepointScfState::default();
+        prepared.set_cn(Some(coordination_numbers.to_vec()));
+        prepared
+            .prepare(&structure, &basis, &h0, &coulomb_model)
+            .expect("prepare g-xTB SCF geometry");
+        let generic_spin_request = SpinPolarization::new(&structure, &basis);
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            None,
+            Some(&generic_spin_request),
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run one spin-polarized g-xTB SCF iteration");
+
+        let gxtb_spin =
+            GxtbSpinPolarization::from_gxtb_tables(&structure, &basis).expect("build g-xTB spin");
+        let mut expected_runtime =
+            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+                .unwrap();
+        let mut expected_scratch = ScfScratch::new(&structure, &basis, basis.nao(), 2);
+        let mut expected_multipole_input = MultipoleInputScratch::default();
+        build_scc_potential_with_coulomb(
+            &h0,
+            &restart,
+            &structure,
+            &basis,
+            None,
+            None,
+            None,
+            Some(&gxtb_spin),
+            Some(&coordination_numbers),
+            None,
+            None,
+            &mut expected_scratch.scc_potential,
+            &mut expected_multipole_input,
+        )
+        .unwrap();
+        expected_runtime
+            .add_potential_into(&basis, &restart, &mut expected_scratch.scc_potential)
+            .unwrap();
+        prepare_shell_potential_for_fock(&mut expected_scratch.scc_potential, &basis, &structure);
+
+        for ish in 0..basis.nsh {
+            assert_close(
+                "driver g-xTB spin final shell potential",
+                result.final_potential.vsh[[ish, 1]],
+                expected_scratch.scc_potential.vsh[[ish, 1]],
+                1.0e-12,
+            );
+        }
+
+        let geometry = build_scf_geometry_cache(
+            &h0,
+            &basis,
+            &structure,
+            Some(&coordination_numbers),
+            None,
+            None,
+        )
+        .unwrap();
+        let mut base_multipole_input = MultipoleInputScratch::default();
+        let base_energy = compute_scf_energy_fortran(
+            1,
+            &geometry.h0_matrix,
+            &result.wavefunction,
+            &h0,
+            &structure,
+            &basis,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&coordination_numbers),
+            None,
+            None,
+            result.wavefunction.kt,
+            None,
+            None,
+            None,
+            &mut base_multipole_input,
+            None,
+            None,
+            0.0,
+        )
+        .unwrap();
+        let mut shell_tb_runtime =
+            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+                .unwrap();
+        let shell_tb_energy = shell_tb_runtime
+            .energy(&basis, &result.wavefunction)
+            .unwrap();
+        let mut dense_exchange =
+            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+        let dense_exchange_energy = dense_exchange
+            .energy(DenseFockInput {
+                structure: &structure,
+                basis: &basis,
+                overlap: &geometry.integrals.overlap,
+                density: &result.wavefunction.density,
+                nspin: result.wavefunction.nspin,
+            })
+            .unwrap();
+        let spin_energy = gxtb_spin.energy(&result.wavefunction).unwrap();
+        assert_close(
+            "driver g-xTB shell-TB + dense exchange + spin SCF energy",
+            result.energy,
+            base_energy + shell_tb_energy.total + dense_exchange_energy + spin_energy,
             1.0e-12,
         );
     }
@@ -1854,6 +2037,7 @@ mod tests {
             &h0,
             &structure,
             &basis,
+            None,
             None,
             None,
             None,

@@ -10,6 +10,7 @@ use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock;
 use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
+use crate::xtb::gxtb_spin::GxtbSpinPolarization;
 use crate::xtb::h0::{
     CoreHamiltonian, H0PreparedMetadata, HamiltonianIntegrals, MullikenProjectionCache,
     SparseIntegralKernelCache,
@@ -47,6 +48,7 @@ pub(crate) struct PreparedSinglepointScfState {
     multipole: Option<Multipole>,
     third_order: Option<ThirdOrderInteraction>,
     gxtb_shell_tb_runtime: Option<GxtbShellTbRuntime>,
+    gxtb_spin_polarization: Option<GxtbSpinPolarization>,
     dense_fock: Option<Box<dyn DenseFockContribution>>,
     dense_fock_auto_gxtb: bool,
     h0_metadata: H0PreparedMetadata,
@@ -127,6 +129,7 @@ impl PreparedSinglepointScfState {
         Option<&'a ScfGeometryCache>,
         Option<&'a mut ShellCoulombCache>,
         Option<&'a mut GxtbShellTbRuntime>,
+        Option<&'a GxtbSpinPolarization>,
         Option<&'a mut dyn DenseFockContribution>,
     ) {
         let Self {
@@ -136,6 +139,7 @@ impl PreparedSinglepointScfState {
             multipole,
             third_order,
             gxtb_shell_tb_runtime,
+            gxtb_spin_polarization,
             dense_fock,
             dense_fock_auto_gxtb: _,
             geometry,
@@ -149,6 +153,7 @@ impl PreparedSinglepointScfState {
             geometry.as_ref(),
             shell_cache.as_mut(),
             gxtb_shell_tb_runtime.as_mut(),
+            gxtb_spin_polarization.as_ref(),
             dense_fock
                 .as_deref_mut()
                 .map(|contribution| contribution as &mut dyn DenseFockContribution),
@@ -196,6 +201,8 @@ impl PreparedSinglepointScfState {
                 })?;
                 self.gxtb_shell_tb_runtime =
                     Some(GxtbShellTbRuntime::from_gxtb_tables(structure, basis, cn)?);
+                self.gxtb_spin_polarization =
+                    Some(GxtbSpinPolarization::from_gxtb_tables(structure, basis)?);
                 if self.dense_fock_auto_gxtb || self.dense_fock.is_none() {
                     self.dense_fock = Some(Box::new(
                         GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
@@ -204,6 +211,7 @@ impl PreparedSinglepointScfState {
                 }
             } else {
                 self.gxtb_shell_tb_runtime = None;
+                self.gxtb_spin_polarization = None;
                 if self.dense_fock_auto_gxtb {
                     self.dense_fock = None;
                     self.dense_fock_auto_gxtb = false;
