@@ -1515,11 +1515,15 @@ population state it needs, not another isolated parameter table.
   layout `(local_shell_B, local_shell_A, atom_B, atom_A)`, geometric average of
   the `pg_fock_offdiag_l` atom-shell descriptor, and zero-filled unused
   atom-local shell slots.
+- [x] Implemented the decompiled slot `0x288` AO application as
+  `gxtb_onsite_ri_tensor_hadamard_add`: each scalar is read as
+  `(local_shell_B, local_shell_A, atom_B, atom_A)`, multiplied by the caller
+  prefactor, skipped below `epsilon(1.0)`, and applied to the directed AO block
+  `target[B_shell, A_shell] += scalar * source[B_shell, A_shell]`.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
-  from `get_kfock`, including the AO application of slot `0x288`, the BO
-  scalar-vector source for `gxtb_onsite_ri_hadamard_add`, periodic
-  `get_gbocorr_3d`; unignore the water `get_kfock` cache fixture, and attach
-  dense exchange to the full SCC iterator.
+  from `get_kfock`, including the BO scalar-vector/source fields for the
+  Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`
+  cache fixture, and attach dense exchange to the full SCC iterator.
 - [ ] D4S-rev dispersion path.
 - [x] SCF dense Fock contribution plumbing.
 - [ ] `CalculatorBuilder::gxtb` runnable integration.
