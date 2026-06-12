@@ -33,9 +33,11 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases,
     gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_cluster_scales,
+    gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_labeled_cluster_scales,
     gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
-    gxtb_get_kfock_hadamard_source_aliases, gxtb_get_kfock_istack920_product_source,
-    gxtb_get_kfock_istack920_row_sum_source, gxtb_get_kfock_line_3297_scatter_indices,
+    gxtb_get_kfock_hadamard_recovered_scale_source_labels, gxtb_get_kfock_hadamard_source_aliases,
+    gxtb_get_kfock_istack920_product_source, gxtb_get_kfock_istack920_row_sum_source,
+    gxtb_get_kfock_line_3297_scatter_indices,
     gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers,
     gxtb_get_kfock_onsite_fx_source_fields,
     gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers,
@@ -4227,6 +4229,117 @@ fn get_kfock_hadamard_alias_sequence_accepts_cluster_specific_scale_sources() {
             expected[[row, col]],
             1.0e-10,
             &format!("cluster-specific recovered alias sequence F({row},{col})"),
+        );
+    }
+}
+
+#[test]
+fn get_kfock_hadamard_alias_sequence_validates_cluster_scale_source_labels_before_writeback() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let var_760 = Array2::from_elem((basis.nao, basis.nao), 0.2);
+    let cluster2_i_stack_d0 = Array2::from_elem((basis.nao, basis.nao), -0.4);
+    let cluster3_var_4a8 = Array2::from_elem((basis.nao, basis.nao), 0.7);
+    let shell_scale = Array2::from_elem((basis.nsh, basis.nsh), 0.03);
+    let atom_scale = Array2::from_elem((structure.natoms, structure.natoms), -0.02);
+    let max_local_shells = basis.nsh_at.iter().copied().max().unwrap();
+    let fx_tensor = Array4::from_elem(
+        (
+            max_local_shells,
+            max_local_shells,
+            structure.natoms,
+            structure.natoms,
+        ),
+        0.11,
+    );
+    let ri_tensor = Array4::from_elem(
+        (
+            max_local_shells,
+            max_local_shells,
+            structure.natoms,
+            structure.natoms,
+        ),
+        -0.13,
+    );
+    let scales = GxtbKfockHadamardClusterScaleSet {
+        cluster1: GxtbKfockHadamardScaleInputs {
+            shell_scale: shell_scale.view(),
+            atom_scale: atom_scale.view(),
+            onsite_fx_tensor: fx_tensor.view(),
+            onsite_ri_tensor: ri_tensor.view(),
+            shell_prefactor: 0.17,
+            atom_prefactor: -0.19,
+            onsite_fx_prefactor: 0.23,
+            onsite_ri_prefactor: -0.29,
+        },
+        cluster2: GxtbKfockHadamardScaleInputs {
+            shell_scale: shell_scale.view(),
+            atom_scale: atom_scale.view(),
+            onsite_fx_tensor: fx_tensor.view(),
+            onsite_ri_tensor: ri_tensor.view(),
+            shell_prefactor: 0.31,
+            atom_prefactor: 0.0,
+            onsite_fx_prefactor: -0.37,
+            onsite_ri_prefactor: 0.41,
+        },
+        cluster3: GxtbKfockHadamardScaleInputs {
+            shell_scale: shell_scale.view(),
+            atom_scale: atom_scale.view(),
+            onsite_fx_tensor: fx_tensor.view(),
+            onsite_ri_tensor: ri_tensor.view(),
+            shell_prefactor: -0.43,
+            atom_prefactor: 0.0,
+            onsite_fx_prefactor: 0.47,
+            onsite_ri_prefactor: -0.53,
+        },
+    };
+    let alias_inputs = GxtbKfockHadamardAliasInputs {
+        var_760: Some(var_760.view()),
+        cluster2_current_i_stack_d0: Some(cluster2_i_stack_d0.view()),
+        cluster3_current_var_4a8: Some(cluster3_var_4a8.view()),
+    };
+    let recovered_labels = gxtb_get_kfock_hadamard_recovered_scale_source_labels();
+    assert_eq!(
+        recovered_labels.cluster3.onsite_ri_tensor,
+        Some("iVar28"),
+        "x64 cluster-3 onsite-RI helper uses a bare iVar28 object expression, not slot 0x290"
+    );
+
+    let mut accepted = Array2::zeros((basis.nao, basis.nao));
+    gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_labeled_cluster_scales(
+        &mut accepted,
+        &basis,
+        alias_inputs,
+        &scales,
+        &recovered_labels,
+    )
+    .unwrap();
+
+    let mut wrong_labels = recovered_labels;
+    wrong_labels.cluster3.onsite_ri_tensor = Some("iStack_3c0 + 0x290");
+    let mut rejected = Array2::from_elem((basis.nao, basis.nao), 7.0);
+    let before = rejected.clone();
+    let err =
+        gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_labeled_cluster_scales(
+            &mut rejected,
+            &basis,
+            alias_inputs,
+            &scales,
+            &wrong_labels,
+        )
+        .expect_err("mismatched cluster-3 onsite-RI source label must reject before writeback");
+    assert!(
+        err.to_string().contains("Cluster3")
+            && err.to_string().contains("onsite_ri_tensor")
+            && err.to_string().contains("iVar28"),
+        "error should name the recovered source-label mismatch, got {err}"
+    );
+    for ((row, col), &value) in rejected.indexed_iter() {
+        assert_close(
+            value,
+            before[[row, col]],
+            0.0,
+            &format!("target entry ({row},{col}) must remain unchanged after label mismatch"),
         );
     }
 }

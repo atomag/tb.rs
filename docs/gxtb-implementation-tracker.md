@@ -2350,6 +2350,14 @@ population state it needs, not another isolated parameter table.
   object-expression field into `get_kfock_call_slices.json` and Markdown, so
   later source-producer wiring can be checked mechanically instead of inferred
   from coarse slots like `0x1a0` or `0x290`.
+- [x] Added a checked scale-source label boundary for recovered Hadamard
+  cluster execution. `GxtbKfockHadamardScaleSourceLabels`,
+  `gxtb_get_kfock_hadamard_recovered_scale_source_labels`, and
+  `gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_labeled_cluster_scales`
+  let the next source-producer layer declare the x64 object expression used for
+  each shell/atom/onsite-FX/onsite-RI scale view and reject mismatches before
+  AO writeback. This keeps the zero-gated branch auditable while preserving the
+  current binary-inactive multiplier.
 - [x] Ported the x64 line-3297 scalar scatter descriptor-index formula.
   `gxtb_get_kfock_line_3297_scatter_indices` now evaluates the checked element
   index from lines 3286-3297: outer descriptor stride from the current
