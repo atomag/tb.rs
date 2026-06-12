@@ -1695,9 +1695,9 @@ impl GxtbModel {
     /// Build the verified dense g-xTB exchange contribution.
     ///
     /// This composes SI Sec. 1.15 MFX and SI Sec. 1.16 OFX through the same
-    /// dense-Fock hook. The decompiled `get_kfock` onsite-RI/BO branch is not
-    /// included here; it remains a separate recovery target before strict full
-    /// exchange parity can be enabled.
+    /// dense-Fock hook. The recovered `get_kfock` Hadamard onsite-FX/onsite-RI
+    /// branch is carried by the exchange term weights with an explicit `0.0`
+    /// default scale until the source-producer descriptors are fully wired.
     pub fn mfx_ofx_dense_fock_from_pre_scf_state(
         &self,
         structure: &Structure,
@@ -1723,7 +1723,8 @@ impl GxtbModel {
     /// This is the current production-ready exchange constructor for the
     /// recovered paper terms: MFX uses the x64-recovered default kernel and
     /// reference-distance route, and OFX uses the recovered one-center table
-    /// scaled by `alpha = 0.15`.
+    /// scaled by `alpha = 0.15`. The recovered `get_kfock` Hadamard branch is
+    /// still present as the named zero-scale compatibility slot.
     pub fn mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(
         &self,
         structure: &Structure,

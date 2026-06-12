@@ -2080,6 +2080,15 @@ population state it needs, not another isolated parameter table.
   `recovered_call_contract` for clusters 1-3. This removes hand-built cluster
   routing at the next `get_kfock` wiring layer while keeping the unresolved
   source producers, scale tensors, and prefactors explicit.
+- [x] Added the direct descriptor-to-AO application boundary for those recovered
+  clusters: `gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors`
+  now assembles and applies a reviewed helper cluster in one safe Rust call.
+  The default SCC exchange object also exposes `GxtbExchangeTermWeights` with
+  SI Sec. 1.15 MFX and SI Sec. 1.16 OFX weights active at `1.0` and the
+  recovered `get_kfock` Hadamard branch present as
+  `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0`. This
+  keeps the implementation surface visible without silently enabling an
+  unresolved source-producer alias chain.
 - [x] Promoted the `fcn.08016cf2` source-worker hidden stack descriptors into
   typed metadata. The generated `get_kfock` report now records the full line
   2541 descriptor set (`var_760h`, `iStack_800`, `iStack_860`, `iStack_8c0`,

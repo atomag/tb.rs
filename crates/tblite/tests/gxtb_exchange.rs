@@ -24,6 +24,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_apply_recovered_daxpy_updates,
     gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
     gxtb_get_kfock_apply_recovered_quarter_scatter_add, gxtb_get_kfock_hadamard_cluster_add,
+    gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
     gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_accumulate_main,
     gxtb_get_kfock_outlined_worker_accumulate_pair, gxtb_get_kfock_outlined_worker_flow,
@@ -47,6 +48,7 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind,
     GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
     GxtbOfxDenseFock, GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -2652,6 +2654,24 @@ fn get_kfock_hadamard_cluster_builder_uses_recovered_descriptor_sources() {
             &format!("descriptor-built cluster 2 AO F({row},{col})"),
         );
     }
+
+    let mut direct = Array2::zeros((basis.nao, basis.nao));
+    gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors(
+        &mut direct,
+        &basis,
+        GxtbKfockHadamardClusterKind::Cluster2,
+        &sources,
+        &scales,
+    )
+    .unwrap();
+    for ((row, col), &value) in direct.indexed_iter() {
+        assert_close(
+            value,
+            expected[[row, col]],
+            1.0e-10,
+            &format!("descriptor-applied cluster 2 AO F({row},{col})"),
+        );
+    }
 }
 
 #[test]
@@ -3223,6 +3243,24 @@ fn mfx_ofx_dense_fock_default_constructor_uses_recovered_exchange_tables() {
         expected_lambda.lambda()[[1, 2]],
         1.0e-16,
         "combined dense exchange OFX Lambda with recovered defaults",
+    );
+    assert_close(
+        direct.term_weights().mfx,
+        1.0,
+        0.0,
+        "combined dense exchange keeps SI Sec. 1.15 MFX active",
+    );
+    assert_close(
+        direct.term_weights().ofx,
+        1.0,
+        0.0,
+        "combined dense exchange keeps SI Sec. 1.16 OFX active",
+    );
+    assert_close(
+        direct.term_weights().recovered_kfock_hadamard,
+        GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
+        0.0,
+        "recovered get_kfock Hadamard correction is explicit but zero-scaled until source producers are wired",
     );
 
     let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
