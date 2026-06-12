@@ -638,6 +638,151 @@ fn gxtb_water_stdout_shell_populations_reconstruct_binary_shell_charges() {
 }
 
 #[test]
+fn gxtb_methane_reference_fixture_is_cached_and_parseable() {
+    let root = gxtb_fixture_root("methane");
+    let fixture = load_fixture(&root.join("fixture.json"));
+
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.name, "methane");
+    assert_eq!(fixture.method, "gxtb");
+    assert_eq!(fixture.input.charge, 0);
+    assert_eq!(fixture.input.unpaired, 0);
+    assert_eq!(fixture.input.xyz_file, "methane.xyz");
+    assert!(root.join(&fixture.input.xyz_file).is_file());
+
+    let reference = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "reference")
+        .expect("missing g-XTB methane reference run");
+    assert_eq!(reference.return_code, 0);
+    assert!(!reference.expected_failure);
+    assert!(reference.signal.is_none());
+    assert_close(
+        reference.parsed.total_energy_hartree.unwrap(),
+        -40.4944755042,
+        1.0e-12,
+        "g-XTB methane total energy",
+    );
+    assert_close(
+        reference.parsed.electronic_energy_hartree.unwrap(),
+        -5.6270710041601,
+        1.0e-13,
+        "g-XTB methane electronic energy",
+    );
+    assert_eq!(reference.parsed.scf_cycles, Some(8));
+    assert_slice_close(
+        &reference.parsed.mulliken_charges,
+        &[-0.35915512, 0.08978878, 0.08978878, 0.08978878, 0.08978878],
+        1.0e-8,
+        "g-XTB methane Mulliken charges",
+    );
+    assert_close(
+        reference.parsed.mulliken_charges.iter().sum(),
+        0.0,
+        3.0e-8,
+        "g-XTB methane Mulliken charge sum",
+    );
+    assert_eq!(reference.parsed.shell_populations.len(), 5);
+    assert_slice_close(
+        &reference.parsed.shell_populations[0].shell_populations,
+        &[1.177917, 3.181238],
+        1.0e-12,
+        "g-XTB methane carbon shell populations",
+    );
+    for iat in 1..5 {
+        assert_slice_close(
+            &reference.parsed.shell_populations[iat].shell_populations,
+            &[0.910211],
+            1.0e-12,
+            &format!("g-XTB methane hydrogen {iat} shell population"),
+        );
+    }
+    assert_eq!(reference.parsed.wbo.len(), 4);
+
+    let artifact_names: Vec<_> = reference
+        .artifacts
+        .iter()
+        .map(|artifact| artifact.path.as_str())
+        .collect();
+    for expected in [
+        "reference/stdout.txt",
+        "reference/stderr.txt",
+        "reference/charges",
+        "reference/wbo",
+        "reference/xtbrestart",
+        "reference/xtbtopo.mol",
+    ] {
+        assert!(
+            artifact_names.contains(&expected),
+            "missing cached g-XTB methane artifact {expected}"
+        );
+    }
+    for artifact in &reference.artifacts {
+        assert!(
+            root.join(&artifact.path).is_file(),
+            "missing {}",
+            artifact.path
+        );
+        assert_eq!(
+            fs::metadata(root.join(&artifact.path)).unwrap().len(),
+            artifact.bytes,
+            "byte count mismatch for {}",
+            artifact.path
+        );
+        assert_eq!(
+            artifact.sha256.len(),
+            64,
+            "sha256 digest should be recorded for {}",
+            artifact.path
+        );
+    }
+}
+
+#[test]
+fn gxtb_methane_stdout_shell_populations_reconstruct_mulliken_charges() {
+    let root = gxtb_fixture_root("methane");
+    let fixture = load_fixture(&root.join("fixture.json"));
+    let reference = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "reference")
+        .expect("missing g-XTB methane reference run");
+    let (structure, _model, _state, basis) = gxtb_methane_prescf_h0_basis();
+    let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0 defaults");
+
+    assert_eq!(reference.parsed.shell_populations.len(), structure.natoms);
+    let mut reconstructed_qat = Vec::with_capacity(structure.natoms);
+    for iat in 0..structure.natoms {
+        let row = &reference.parsed.shell_populations[iat];
+        assert_eq!(row.atom, iat + 1, "methane stdout atom index");
+        assert_eq!(
+            row.atomic_number, basis.atomic_numbers[iat],
+            "methane stdout atomic number"
+        );
+        assert_eq!(
+            row.shell_populations.len(),
+            basis.nsh_at[iat],
+            "methane stdout shell count for atom {iat}"
+        );
+
+        let atom_type = basis.atom_types[iat];
+        let mut atom_charge = 0.0;
+        for local_shell in 0..basis.nsh_at[iat] {
+            atom_charge += h0.refocc[[local_shell, atom_type]] - row.shell_populations[local_shell];
+        }
+        reconstructed_qat.push(atom_charge);
+    }
+
+    assert_slice_close(
+        &reconstructed_qat,
+        &reference.parsed.mulliken_charges,
+        2.0e-6,
+        "g-xTB methane stdout shell populations reconstruct Mulliken atom charges",
+    );
+}
+
+#[test]
 fn gxtb_water_atomic_increment_matches_binary_core_increment_energy() {
     let root = fixture_root();
     let fixture = load_fixture(&root.join("fixture.json"));

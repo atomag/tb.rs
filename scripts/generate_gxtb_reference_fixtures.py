@@ -27,6 +27,15 @@ H  0.7586020000  0.0000000000  0.5042840000
 H -0.7586020000  0.0000000000  0.5042840000
 """
 
+METHANE_XYZ = """5
+methane shell-TB parity fixture
+C  0.0000000000  0.0000000000  0.0000000000
+H  0.6291180000  0.6291180000  0.6291180000
+H -0.6291180000 -0.6291180000  0.6291180000
+H -0.6291180000  0.6291180000 -0.6291180000
+H  0.6291180000 -0.6291180000 -0.6291180000
+"""
+
 
 @dataclass(frozen=True)
 class ReferenceRun:
@@ -35,16 +44,59 @@ class ReferenceRun:
     expected_failure: bool = False
 
 
-RUNS = (
+@dataclass(frozen=True)
+class MoleculeFixture:
+    name: str
+    xyz_file: str
+    xyz_text: str
+    runs: tuple[ReferenceRun, ...]
+    notes: tuple[str, ...]
+    charge: int = 0
+    unpaired: int = 0
+
+
+WATER_RUNS = (
     ReferenceRun("reference", ("--gxtb", "--sp", "--json", "--pop", "--wbo")),
     ReferenceRun("molden_threshold_export", ("--gxtb", "--sp", "--molden", "0.0")),
     ReferenceRun("molden_default_export", ("--gxtb", "--sp", "--molden"), True),
 )
 
+METHANE_RUNS = (
+    ReferenceRun("reference", ("--gxtb", "--sp", "--json", "--pop", "--wbo")),
+)
+
+MOLECULES = {
+    "water": MoleculeFixture(
+        name="water",
+        xyz_file="water.xyz",
+        xyz_text=WATER_XYZ,
+        runs=WATER_RUNS,
+        notes=(
+            "`--json` is accepted by this g-xTB binary but did not emit xtbout.json for the water singlepoint.",
+            "Bare `--molden` crashes with SIGSEGV; `--molden 0.0` emits molden.input and terminates normally.",
+        ),
+    ),
+    "methane": MoleculeFixture(
+        name="methane",
+        xyz_file="methane.xyz",
+        xyz_text=METHANE_XYZ,
+        runs=METHANE_RUNS,
+        notes=(
+            "Methane final-WFN population fixture complements the LLDB shell-TB potential fixtures, which were captured at a slightly different SCF point.",
+        ),
+    ),
+}
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Generate checked g-xTB binary reference fixtures."
+    )
+    parser.add_argument(
+        "--molecule",
+        choices=sorted(MOLECULES),
+        default="water",
+        help="Named fixture molecule to generate.",
     )
     parser.add_argument("--xtb", type=Path, default=DEFAULT_XTB)
     parser.add_argument("--xtb-share", type=Path, default=DEFAULT_XTB_SHARE)
@@ -217,6 +269,7 @@ def run_xtb(
     xtb: Path,
     run: ReferenceRun,
     fixture_root: Path,
+    xyz_file: str,
     env: dict[str, str],
     timeout: float,
 ) -> dict[str, object]:
@@ -225,7 +278,7 @@ def run_xtb(
         shutil.rmtree(run_dir)
     run_dir.mkdir(parents=True)
 
-    command = [str(xtb), *run.args, "../water.xyz"]
+    command = [str(xtb), *run.args, f"../{xyz_file}"]
     proc = subprocess.run(
         command,
         cwd=run_dir,
@@ -242,7 +295,7 @@ def run_xtb(
 
     return {
         "name": run.name,
-        "arguments": [*run.args, "../water.xyz"],
+        "arguments": [*run.args, f"../{xyz_file}"],
         "return_code": proc.returncode,
         "expected_failure": run.expected_failure,
         "signal": signal_name(proc.returncode),
@@ -257,14 +310,15 @@ def main() -> None:
     xtb_share = args.xtb_share.resolve()
     xtb_lib = args.xtb_lib.resolve()
     out_root = args.out.resolve()
+    molecule = MOLECULES[args.molecule]
 
     require_path(xtb, "xtb-gxtb binary")
     require_path(xtb_share, "xtb-gxtb shared data directory")
     require_path(xtb_lib, "xtb-gxtb library directory")
 
-    fixture_root = out_root / "water"
+    fixture_root = out_root / molecule.name
     fixture_root.mkdir(parents=True, exist_ok=True)
-    (fixture_root / "water.xyz").write_text(WATER_XYZ, encoding="utf-8")
+    (fixture_root / molecule.xyz_file).write_text(molecule.xyz_text, encoding="utf-8")
 
     env = os.environ.copy()
     env["XTBPATH"] = str(xtb_share)
@@ -273,7 +327,10 @@ def main() -> None:
         dyld_entries.append(env["DYLD_LIBRARY_PATH"])
     env["DYLD_LIBRARY_PATH"] = os.pathsep.join(dyld_entries)
 
-    runs = [run_xtb(xtb, run, fixture_root, env, args.timeout) for run in RUNS]
+    runs = [
+        run_xtb(xtb, run, fixture_root, molecule.xyz_file, env, args.timeout)
+        for run in molecule.runs
+    ]
     version = next(
         (
             parse_version((fixture_root / run["name"] / "stdout.txt").read_text())
@@ -285,23 +342,20 @@ def main() -> None:
 
     fixture = {
         "schema_version": 1,
-        "name": "water",
+        "name": molecule.name,
         "method": "gxtb",
         "binary": {
             "path": str(xtb.relative_to(ROOT)) if xtb.is_relative_to(ROOT) else str(xtb),
             "version": version,
         },
         "input": {
-            "charge": 0,
-            "unpaired": 0,
+            "charge": molecule.charge,
+            "unpaired": molecule.unpaired,
             "coordinate_unit": "angstrom",
-            "xyz_file": "water.xyz",
-            "sha256": sha256(fixture_root / "water.xyz"),
+            "xyz_file": molecule.xyz_file,
+            "sha256": sha256(fixture_root / molecule.xyz_file),
         },
-        "notes": [
-            "`--json` is accepted by this g-xTB binary but did not emit xtbout.json for the water singlepoint.",
-            "Bare `--molden` crashes with SIGSEGV; `--molden 0.0` emits molden.input and terminates normally.",
-        ],
+        "notes": list(molecule.notes),
         "runs": runs,
     }
     (fixture_root / "fixture.json").write_text(

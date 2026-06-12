@@ -1,0 +1,153 @@
+{
+  "binary": {
+    "path": "ref/xtb-gxtb/gxtb_arm64_parity_test/bin/xtb",
+    "version": "6.7.1 (30c6303)"
+  },
+  "input": {
+    "charge": 0,
+    "coordinate_unit": "angstrom",
+    "sha256": "1cd92170d02471c7cb00186d017648110e25bbef98f2e469583ff39c0933fa5f",
+    "unpaired": 0,
+    "xyz_file": "methane.xyz"
+  },
+  "method": "gxtb",
+  "name": "methane",
+  "notes": [
+    "Methane final-WFN population fixture complements the LLDB shell-TB potential fixtures, which were captured at a slightly different SCF point."
+  ],
+  "runs": [
+    {
+      "arguments": [
+        "--gxtb",
+        "--sp",
+        "--json",
+        "--pop",
+        "--wbo",
+        "../methane.xyz"
+      ],
+      "artifacts": [
+        {
+          "bytes": 75,
+          "path": "reference/charges",
+          "sha256": "15f1a0d99d9b67b9dfbaaabaa3cd1823c84fd06b65dc95028cc899ad459c5966"
+        },
+        {
+          "bytes": 108,
+          "path": "reference/stderr.txt",
+          "sha256": "bf5c9cdf23d8dc7f60f20a1cdf60b45c7cc958ef85a6fe89265db432612f6da9"
+        },
+        {
+          "bytes": 11584,
+          "path": "reference/stdout.txt",
+          "sha256": "a25b1da3cae3ad1d5f2d6fa257f67ccceec0ca1d8054b97f8d67c34f307b150f"
+        },
+        {
+          "bytes": 204,
+          "path": "reference/wbo",
+          "sha256": "60c22209636412095e3961affa2f29903bfab10de755bd20293b93f4f345476a"
+        },
+        {
+          "bytes": 1008,
+          "path": "reference/xtbrestart",
+          "sha256": "b1cf5a04e80b42f2270803fdf237bf0ebf2c4cc94923f5b643590ca9b9ffb0b7"
+        },
+        {
+          "bytes": 531,
+          "path": "reference/xtbtopo.mol",
+          "sha256": "c71a9ba24da6af388c3c35801f8bc57033abbacb8f661ba300f9de43ba1f98d7"
+        }
+      ],
+      "expected_failure": false,
+      "name": "reference",
+      "parsed": {
+        "core_increment_energy_hartree": -34.8674300187,
+        "dispersion_energy_hartree": 2.5518660097109e-05,
+        "electronic_energy_hartree": -5.6270710041601,
+        "gradient_norm_hartree_per_bohr": 0.002502759621,
+        "homo_lumo_gap_ev": 22.733362985482,
+        "mulliken_charges": [
+          -0.35915512,
+          0.08978878,
+          0.08978878,
+          0.08978878,
+          0.08978878
+        ],
+        "scf_cycles": 8,
+        "shell_populations": [
+          {
+            "atom": 1,
+            "atomic_number": 6,
+            "charge": -0.359155,
+            "shell_populations": [
+              1.177917,
+              3.181238
+            ],
+            "symbol": "C"
+          },
+          {
+            "atom": 2,
+            "atomic_number": 1,
+            "charge": 0.089789,
+            "shell_populations": [
+              0.910211
+            ],
+            "symbol": "H"
+          },
+          {
+            "atom": 3,
+            "atomic_number": 1,
+            "charge": 0.089789,
+            "shell_populations": [
+              0.910211
+            ],
+            "symbol": "H"
+          },
+          {
+            "atom": 4,
+            "atomic_number": 1,
+            "charge": 0.089789,
+            "shell_populations": [
+              0.910211
+            ],
+            "symbol": "H"
+          },
+          {
+            "atom": 5,
+            "atomic_number": 1,
+            "charge": 0.089789,
+            "shell_populations": [
+              0.910211
+            ],
+            "symbol": "H"
+          }
+        ],
+        "total_energy_hartree": -40.4944755042,
+        "wbo": [
+          {
+            "atom_i": 1,
+            "atom_j": 2,
+            "value": 0.9893491288745342
+          },
+          {
+            "atom_i": 1,
+            "atom_j": 3,
+            "value": 0.9893491288754621
+          },
+          {
+            "atom_i": 1,
+            "atom_j": 4,
+            "value": 0.9893491288659559
+          },
+          {
+            "atom_i": 1,
+            "atom_j": 5,
+            "value": 0.9893491288814197
+          }
+        ]
+      },
+      "return_code": 0,
+      "signal": null
+    }
+  ],
+  "schema_version": 1
+}

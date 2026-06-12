@@ -25,6 +25,21 @@ def load_module():
 
 
 class GenerateGxtbReferenceFixturesTests(unittest.TestCase):
+    def test_methane_fixture_spec_uses_reference_population_run(self) -> None:
+        module = load_module()
+
+        methane = module.MOLECULES["methane"]
+
+        self.assertEqual(methane.name, "methane")
+        self.assertEqual(methane.xyz_file, "methane.xyz")
+        self.assertIn("C  0.0000000000", methane.xyz_text)
+        self.assertEqual(len(methane.runs), 1)
+        self.assertEqual(methane.runs[0].name, "reference")
+        self.assertEqual(
+            methane.runs[0].args,
+            ("--gxtb", "--sp", "--json", "--pop", "--wbo"),
+        )
+
     def test_parse_shell_populations_from_stdout_block(self) -> None:
         module = load_module()
         stdout = """

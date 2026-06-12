@@ -1457,8 +1457,8 @@ population state it needs, not another isolated parameter table.
   orchestration.
 - **Waiting for parity before broadening:** component-level binary fixtures for
   later SCC/Fock terms. Isolated repulsion energy, repulsion charge potential,
-  component `H_EHT + H_ACP`, and water shell populations/shell charges are
-  already water-gated.
+  component `H_EHT + H_ACP`, and water/methane final-WFN shell populations are
+  already gated.
 
 ### Recommended Sequence
 
@@ -1497,8 +1497,9 @@ population state it needs, not another isolated parameter table.
    kernel are fixture-gated for water. The cached binary stdout shell
    populations now reconstruct the water binary shell-charge fixture through
    `q_sh = n0_sh - p_sh`, tying SCC shell populations to g-xTB H0 reference
-   occupations. Add more molecules/charge states and WFN population fixtures
-   before treating the SCF shell-potential path as stable.
+   occupations. Methane adds the same final-WFN population gate for a carbon
+   `s/p` split and four hydrogen shells. Add charged/spin WFN population
+   fixtures before treating the SCF shell-potential path as stable.
 6. **Add anisotropic electrostatics using existing multipole infrastructure.**
    Use SI Sec. 1.11 with all energy terms through quadrupole-quadrupole, but
    only add Fock contributions for the lower multipole order documented by the
@@ -1653,6 +1654,14 @@ population state it needs, not another isolated parameter table.
   `gxtb_water_stdout_shell_populations_reconstruct_binary_shell_charges`
   reconstructs atom charges and shell charges from `CoreHamiltonian::new_gxtb`
   reference occupations and the parsed binary populations.
+- [x] Extended `scripts/generate_gxtb_reference_fixtures.py` to generate named
+  molecule fixtures and added the methane final-WFN reference cache. The new
+  methane gates parse the cached binary stdout, verify final charges/WBO
+  artifacts, and reconstruct Mulliken atom charges from
+  `CoreHamiltonian::new_gxtb` reference occupations plus shell populations.
+  The existing methane shell-TB LLDB potential fixtures remain separate because
+  they were captured at a slightly different SCF point than the final stdout
+  population table.
 - [x] Added `scripts/extract_qvszp_basis_data.py` and the generated production
   module `xtb::qvszp_basis_data`. `gxtb_qvszp_basis_table()` now returns the
   complete source-backed `basisq_gxtb` table for Z=1..103, with tests proving
