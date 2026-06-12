@@ -1907,6 +1907,14 @@ population state it needs, not another isolated parameter table.
   names and evidence through `gxtb_get_gons_semantic_operations`, keeping the
   decompile -> semantic report -> safe helper pipeline explicit without
   importing raw generated C into the crate.
+- [x] Added ASM-backed semantic extraction for the first recovered `get_gons`
+  post-store normalization branch. The x64 worker lines 587-589 compute
+  `1/(4*l + 2)` after testing `l > 0`; the slicer now emits
+  `angular_normalization`, and production Rust exposes
+  `gxtb_get_gons_angular_normalization(l)` as `None` for the skipped `s` branch
+  and `Some(1/(4*l+2))` for `p/d/f`. The destination descriptors remain
+  decompile-gated, so this is a verified scalar primitive, not yet a complete
+  onsite-RI/BO contribution.
 - [x] Added the typed production source-setup contract
   `gxtb_get_kfock_source_setup_events`, preserving the twelve reviewed x64 finite
   `get_kfock` setup events from the generated report: `dsymm`, three
@@ -1931,6 +1939,13 @@ population state it needs, not another isolated parameter table.
 
 ## Architecture Notes
 
+- Paper/SI terms that are easier to implement directly than to recover from the
+  binary should be implemented in equation-shaped Rust first. If the closed
+  binary has not enabled or wired that term yet, keep the branch present but
+  multiply it by an explicitly named `0.0` prefactor and document the reason at
+  the wiring point. This keeps the full theory visible for debugging while
+  preserving binary-parity fixtures until decompile or fixture evidence turns
+  the prefactor on.
 - The current GFN `EffectiveRepulsion` path is not a valid g-xTB integration point
   because it receives only `Structure`. g-xTB repulsion needs the current
   charge-state vector and g-xTB CN every time the cache is updated.

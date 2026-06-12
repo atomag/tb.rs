@@ -175,6 +175,17 @@ void fcn.0804d862(int64_t arg1, int64_t arg3, int64_t arg4, int64_t arg5, int64_
 }
 """
 
+GET_GONS_WORKER_ASM_FIXTURE = """
+│ ╎╎╎╎╎╎╎   0x0804e2de      test  ebx, ebx
+│ ────────< 0x0804e2e0      jle   0x804e343
+│ ╎╎╎╎╎╎╎   0x0804e2e2      vxorpd xmm13, xmm13, xmm13
+│ ╎╎╎╎╎╎╎   0x0804e2e7      lea   edx, [rbx*4 + 2]
+│ ╎╎╎╎╎╎╎   0x0804e2ee      vcvtsi2sd xmm13, xmm13, edx
+│ ╎╎╎╎╎╎╎   0x0804e2f2      vdivsd xmm14, xmm11, xmm13
+│ ╎╎╎╎╎╎╎   0x0804e31b      vmulsd xmm16, xmm19, xmm14
+│ ╎╎╎╎╎╎╎   0x0804e321      vmulsd xmm15, xmm14, xmm15
+"""
+
 GET_GONS_INDIRECT_ZERO_FIXTURE = """
 uVar4 = *(uint64_t *)(arg_10h + 0x60);
 uVar5 = *(uint64_t *)(arg_10h + 0x30);
@@ -375,6 +386,29 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         )
         self.assertEqual(ops[2].evidence_lines, (15,))
         self.assertEqual(ops[3].evidence_lines, (17,))
+
+    def test_reduces_get_gons_worker_asm_to_angular_normalization_op(self) -> None:
+        module = load_module()
+
+        report = module.build_report(
+            GET_KFOCK_FIXTURE,
+            GET_GONS_FIXTURE,
+            GET_GONS_WORKER_FIXTURE,
+            GET_GONS_WORKER_ASM_FIXTURE,
+        )
+        angular_ops = [
+            op
+            for op in report.get_gons.worker_semantic_operations
+            if op.name == "angular_normalization"
+        ]
+
+        self.assertEqual(len(angular_ops), 1)
+        self.assertEqual(
+            angular_ops[0].rust_expression,
+            "let angular_normalization = 1.0 / (4.0 * angular_momentum as Real + 2.0);",
+        )
+        self.assertEqual(angular_ops[0].evidence_lines, (5, 6, 7))
+        self.assertIn("lea   edx, [rbx*4 + 2]", angular_ops[0].evidence)
 
     def test_tracks_indirect_descriptor_zeroing_from_real_wrapper_shape(self) -> None:
         module = load_module()

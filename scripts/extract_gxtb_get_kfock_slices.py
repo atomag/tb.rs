@@ -31,6 +31,10 @@ DEFAULT_GET_GONS_WORKER_C = (
     REPO_ROOT
     / "tmp/decomp/revng/prescf/rizin_exchange/helpers/fcn.0804d862_get_gons_worker_body.c"
 )
+DEFAULT_GET_GONS_WORKER_ASM = (
+    REPO_ROOT
+    / "tmp/decomp/revng/prescf/rizin_exchange/helpers/fcn.0804d862_get_gons_worker_body.asm"
+)
 DEFAULT_OUT_DIR = REPO_ROOT / "tmp/decomp/revng/prescf/rizin_exchange/reports"
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -724,84 +728,138 @@ def find_line_numbers(lines: list[str], predicate) -> tuple[int, ...]:
     return tuple(index + 1 for index, line in enumerate(lines) if predicate(line))
 
 
-def extract_gons_semantic_operations(worker_source: str) -> tuple[GonsSemanticOperation, ...]:
-    lines = strip_ansi(worker_source).splitlines()
+def extract_gons_worker_asm_semantic_operations(
+    worker_asm_source: str,
+) -> tuple[GonsSemanticOperation, ...]:
+    lines = strip_ansi(worker_asm_source).splitlines()
     if not lines:
         return ()
 
-    positive_half_lines = find_line_numbers(
-        lines,
-        lambda line: "0x3fe0000000000000" in line and "vmulsd_avx" in line,
-    )
-    negative_half_lines = find_line_numbers(
-        lines,
-        lambda line: "0xbfe0000000000000" in line and "vmulsd_avx" in line,
-    )
-
-    positive_product_lines: list[int] = []
-    source_product_lines: list[int] = []
-    saw_lhs_source = False
-    saw_rhs_source = False
     for index, line in enumerate(lines):
-        if "var_100h" in line and ("*(uint64_t *)" in line or "_0_8_" in line):
-            saw_lhs_source = True
-        if "var_f8h" in line and ("*(uint64_t *)" in line or "_0_8_" in line):
-            saw_rhs_source = True
-        if saw_lhs_source and (
-            "vmulsd_avx(auVar45, auVar43)" in line
-            or "vmulsd_avx(auVar21, auVar43)" in line
-        ):
-            positive_product_lines.append(index + 1)
-        if saw_lhs_source and saw_rhs_source and (
-            "vmulsd_avx(auVar45, auVar49)" in line
-            or "vmulsd_avx(auVar20, auVar44)" in line
-        ):
-            source_product_lines.append(index + 1)
-
-    operations: list[GonsSemanticOperation] = []
-    if positive_half_lines:
-        operations.append(
-            GonsSemanticOperation(
-                name="positive_half_scale",
-                rust_expression="let positive_half_scale = 0.5 * scale;",
-                evidence_lines=positive_half_lines,
-                evidence=line_evidence(lines, positive_half_lines),
-            )
+        if "lea" not in line or "*4 + 2" not in line:
+            continue
+        convert_index = next(
+            (
+                probe
+                for probe in range(index + 1, min(index + 4, len(lines)))
+                if "vcvtsi2sd" in lines[probe]
+            ),
+            None,
         )
-    if negative_half_lines:
-        operations.append(
-            GonsSemanticOperation(
-                name="negative_half_scale",
-                rust_expression="let negative_half_scale = -0.5 * scale;",
-                evidence_lines=negative_half_lines,
-                evidence=line_evidence(lines, negative_half_lines),
-            )
+        divide_index = next(
+            (
+                probe
+                for probe in range(index + 1, min(index + 5, len(lines)))
+                if "vdivsd" in lines[probe]
+            ),
+            None,
         )
-    if positive_product_lines:
-        evidence_lines = tuple(positive_product_lines)
-        operations.append(
+        if convert_index is None or divide_index is None:
+            continue
+        evidence_lines = (index + 1, convert_index + 1, divide_index + 1)
+        return (
             GonsSemanticOperation(
-                name="lhs_times_positive_half",
-                rust_expression="lhs_times_positive_half[(row, col)] = lhs[(row, col)] * positive_half_scale;",
+                name="angular_normalization",
+                rust_expression=(
+                    "let angular_normalization = "
+                    "1.0 / (4.0 * angular_momentum as Real + 2.0);"
+                ),
                 evidence_lines=evidence_lines,
                 evidence=line_evidence(lines, evidence_lines),
-            )
+            ),
         )
-    if source_product_lines:
-        evidence_lines = tuple(source_product_lines)
-        operations.append(
-            GonsSemanticOperation(
-                name="lhs_times_rhs",
-                rust_expression="lhs_times_rhs[(row, col)] = lhs[(row, col)] * rhs[(row, col)];",
-                evidence_lines=evidence_lines,
-                evidence=line_evidence(lines, evidence_lines),
-            )
+    return ()
+
+
+def extract_gons_semantic_operations(
+    worker_source: str,
+    worker_asm_source: str | None = None,
+) -> tuple[GonsSemanticOperation, ...]:
+    lines = strip_ansi(worker_source).splitlines()
+    if not lines:
+        c_operations: tuple[GonsSemanticOperation, ...] = ()
+    else:
+        positive_half_lines = find_line_numbers(
+            lines,
+            lambda line: "0x3fe0000000000000" in line and "vmulsd_avx" in line,
+        )
+        negative_half_lines = find_line_numbers(
+            lines,
+            lambda line: "0xbfe0000000000000" in line and "vmulsd_avx" in line,
         )
 
-    return tuple(operations)
+        positive_product_lines: list[int] = []
+        source_product_lines: list[int] = []
+        saw_lhs_source = False
+        saw_rhs_source = False
+        for index, line in enumerate(lines):
+            if "var_100h" in line and ("*(uint64_t *)" in line or "_0_8_" in line):
+                saw_lhs_source = True
+            if "var_f8h" in line and ("*(uint64_t *)" in line or "_0_8_" in line):
+                saw_rhs_source = True
+            if saw_lhs_source and (
+                "vmulsd_avx(auVar45, auVar43)" in line
+                or "vmulsd_avx(auVar21, auVar43)" in line
+            ):
+                positive_product_lines.append(index + 1)
+            if saw_lhs_source and saw_rhs_source and (
+                "vmulsd_avx(auVar45, auVar49)" in line
+                or "vmulsd_avx(auVar20, auVar44)" in line
+            ):
+                source_product_lines.append(index + 1)
+
+        operations: list[GonsSemanticOperation] = []
+        if positive_half_lines:
+            operations.append(
+                GonsSemanticOperation(
+                    name="positive_half_scale",
+                    rust_expression="let positive_half_scale = 0.5 * scale;",
+                    evidence_lines=positive_half_lines,
+                    evidence=line_evidence(lines, positive_half_lines),
+                )
+            )
+        if negative_half_lines:
+            operations.append(
+                GonsSemanticOperation(
+                    name="negative_half_scale",
+                    rust_expression="let negative_half_scale = -0.5 * scale;",
+                    evidence_lines=negative_half_lines,
+                    evidence=line_evidence(lines, negative_half_lines),
+                )
+            )
+        if positive_product_lines:
+            evidence_lines = tuple(positive_product_lines)
+            operations.append(
+                GonsSemanticOperation(
+                    name="lhs_times_positive_half",
+                    rust_expression="lhs_times_positive_half[(row, col)] = lhs[(row, col)] * positive_half_scale;",
+                    evidence_lines=evidence_lines,
+                    evidence=line_evidence(lines, evidence_lines),
+                )
+            )
+        if source_product_lines:
+            evidence_lines = tuple(source_product_lines)
+            operations.append(
+                GonsSemanticOperation(
+                    name="lhs_times_rhs",
+                    rust_expression="lhs_times_rhs[(row, col)] = lhs[(row, col)] * rhs[(row, col)];",
+                    evidence_lines=evidence_lines,
+                    evidence=line_evidence(lines, evidence_lines),
+                )
+            )
+        c_operations = tuple(operations)
+
+    return (
+        *c_operations,
+        *extract_gons_worker_asm_semantic_operations(worker_asm_source or ""),
+    )
 
 
-def extract_get_gons(source: str, worker_source: str | None = None) -> GonsReport:
+def extract_get_gons(
+    source: str,
+    worker_source: str | None = None,
+    worker_asm_source: str | None = None,
+) -> GonsReport:
     clean = strip_ansi(source)
     worker_match = GONS_WORKER_RE.search(clean)
     output_descriptors = unique_sorted(GONS_OUTPUT_RE.findall(clean))
@@ -813,7 +871,10 @@ def extract_get_gons(source: str, worker_source: str | None = None) -> GonsRepor
         worker_pointer_bindings=extract_worker_pointer_bindings(worker_source),
         worker_constants=extract_worker_constants(worker_source),
         worker_arithmetic_fragments=extract_worker_arithmetic_fragments(worker_source),
-        worker_semantic_operations=extract_gons_semantic_operations(worker_source),
+        worker_semantic_operations=extract_gons_semantic_operations(
+            worker_source,
+            worker_asm_source,
+        ),
     )
 
 
@@ -821,12 +882,17 @@ def build_report(
     get_kfock_source: str,
     get_gons_source: str,
     get_gons_worker_source: str | None = None,
+    get_gons_worker_asm_source: str | None = None,
 ) -> KfockSliceReport:
     calls = extract_calls(get_kfock_source)
     return KfockSliceReport(
         hadamard_clusters=cluster_hadamard_calls(calls),
         onsite_fx_symv_lines=tuple(call.line for call in calls if call.helper == "onsite_fx_symv"),
-        get_gons=extract_get_gons(get_gons_source, get_gons_worker_source),
+        get_gons=extract_get_gons(
+            get_gons_source,
+            get_gons_worker_source,
+            get_gons_worker_asm_source,
+        ),
         source_setup_events=extract_source_setup_events(get_kfock_source),
     )
 
@@ -845,6 +911,7 @@ def main() -> None:
     parser.add_argument("--get-kfock-c", type=Path, default=DEFAULT_GET_KFOCK_C)
     parser.add_argument("--get-gons-c", type=Path, default=DEFAULT_GET_GONS_C)
     parser.add_argument("--get-gons-worker-c", type=Path, default=DEFAULT_GET_GONS_WORKER_C)
+    parser.add_argument("--get-gons-worker-asm", type=Path, default=DEFAULT_GET_GONS_WORKER_ASM)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     args = parser.parse_args()
 
@@ -852,6 +919,7 @@ def main() -> None:
         args.get_kfock_c.read_text(encoding="utf-8"),
         args.get_gons_c.read_text(encoding="utf-8"),
         args.get_gons_worker_c.read_text(encoding="utf-8"),
+        args.get_gons_worker_asm.read_text(encoding="utf-8"),
     )
     json_path, markdown_path = write_report(report, args.out_dir)
     print(f"wrote {json_path}")
