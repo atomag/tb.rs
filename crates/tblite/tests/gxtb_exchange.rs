@@ -19,7 +19,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_gons_angular_normalization, gxtb_get_gons_completed_source_fields,
     gxtb_get_gons_semantic_operations, gxtb_get_gons_source_products,
     gxtb_get_kfock_apply_recovered_daxpy_updates, gxtb_get_kfock_hadamard_cluster_add,
-    gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_flow,
+    gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_accumulate_main,
+    gxtb_get_kfock_outlined_worker_accumulate_pair, gxtb_get_kfock_outlined_worker_flow,
     gxtb_get_kfock_outlined_worker_semantic_operations, gxtb_get_kfock_outlined_worker_store_pair,
     gxtb_get_kfock_source_setup_events, gxtb_mfx_ao_gamma_from_tables,
     gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
@@ -2473,28 +2474,79 @@ fn get_kfock_outlined_worker_semantic_operations_record_store_tail() {
             .map(|operation| operation.name)
             .collect::<Vec<_>>(),
         vec![
+            "outlined_worker_same_index_accumulators",
+            "outlined_worker_offdiagonal_main_accumulator",
             "outlined_worker_diagonal_store",
             "outlined_worker_offdiagonal_store",
         ],
-        "x64 fcn.08016cf2 tail store operations"
+        "x64 fcn.08016cf2 accumulator and tail store operations"
     );
     assert_eq!(
         operations[0].rust_expression,
+        "secondary_accumulator = secondary_term.mul_add(secondary_weight, secondary_accumulator); main_accumulator = (-main_term).mul_add(main_weight, main_accumulator);",
+        "same-index branch keeps the fused secondary and negative main accumulators"
+    );
+    assert!(
+        operations[0].evidence_addresses.contains(&"0x1bc5638"),
+        "same-index branch keeps the secondary-accumulator FMA evidence"
+    );
+    assert!(
+        operations[0].evidence_addresses.contains(&"0x1bc563e"),
+        "same-index branch keeps the negative main-accumulator FMA evidence"
+    );
+    assert_eq!(
+        operations[1].rust_expression,
+        "main_accumulator = (-main_term).mul_add(main_weight, main_accumulator);",
+        "off-diagonal scalar branch keeps the negative main accumulator"
+    );
+    assert!(
+        operations[1].evidence_addresses.contains(&"0x1bc5a4b"),
+        "off-diagonal branch keeps the vfnmadd231sd x64 evidence"
+    );
+    assert_eq!(
+        operations[2].rust_expression,
         "primary = secondary_accumulator.mul_add(diagonal_secondary_weight, primary + primary_weight * main_accumulator);",
         "diagonal store keeps the fused secondary accumulator"
     );
     assert!(
-        operations[0].evidence_addresses.contains(&"0x1bc650b"),
+        operations[2].evidence_addresses.contains(&"0x1bc650b"),
         "diagonal store keeps the vfmadd231sd x64 evidence"
     );
     assert_eq!(
-        operations[1].rust_expression,
+        operations[3].rust_expression,
         "primary = primary + primary_weight * main_accumulator; mirror = main_accumulator.mul_add(mirror_weight, mirror);",
         "off-diagonal store keeps the paired mirror update"
     );
     assert!(
-        operations[1].evidence_addresses.contains(&"0x1bc653b"),
+        operations[3].evidence_addresses.contains(&"0x1bc653b"),
         "off-diagonal store keeps the vfmadd213sd x64 evidence"
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_accumulators_match_recovered_x64_fma_order() {
+    let pair =
+        gxtb_get_kfock_outlined_worker_accumulate_pair(1.5, -0.75, 2.25, 0.5, -3.0, 1.25).unwrap();
+
+    assert_close(
+        pair.secondary,
+        (-3.0_f64).mul_add(1.25, -0.75),
+        0.0,
+        "same-index fcn.08016cf2 secondary accumulator",
+    );
+    assert_close(
+        pair.main,
+        (-2.25_f64).mul_add(0.5, 1.5),
+        0.0,
+        "same-index fcn.08016cf2 main accumulator",
+    );
+
+    let main = gxtb_get_kfock_outlined_worker_accumulate_main(1.5, 2.25, 0.5).unwrap();
+    assert_close(
+        main,
+        (-2.25_f64).mul_add(0.5, 1.5),
+        0.0,
+        "off-diagonal fcn.08016cf2 main accumulator",
     );
 }
 

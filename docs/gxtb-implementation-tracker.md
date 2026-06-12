@@ -470,7 +470,13 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   recovered `epsilon(1.0)` threshold. Remaining BO work is mapping the
   `get_kfock` scalar source into that primitive, the periodic `get_gbocorr_3d`
   path, then unignoring the full water `get_kfock` cache parity fixture. The
-  x64 constructor descriptors feeding this path are now also materialized:
+  x64 `fcn.08016cf2` outlined worker now also has pinned scalar accumulator
+  primitives for the same-index `xmm6/xmm5` updates at
+  `0x1bc5638..0x1bc563e`, the off-diagonal main-accumulator update at
+  `0x1bc5a4b`, and the tail primary/mirror stores at
+  `0x1bc64f3..0x1bc6540`. These are decompile-level source/output operations
+  for SI Eqs. 150-156, not final chemistry labels. The x64 constructor
+  descriptors feeding this path are now also materialized:
   `get_offdiagonal_exchange_scaling` builds a local-shell-by-atom matrix from
   `pg_fock_offdiag_l`, and `get_charge_exchange_fraction_scaling` builds the
   matching descriptor from `pg_fock_kq`; both preserve the x64 first-index
@@ -603,7 +609,8 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    the constructor atom-shell descriptors from `pg_fock_offdiag_l` and
    `pg_fock_kq` now match the x64 local-shell-by-atom layout. The next exchange
    step is mapping the recovered onsite-RI/onsite-FX tensors and the remaining
-   BO scalar/source fields through the `get_kfock` Rust primitives, then
+   BO scalar/source fields through the `get_kfock` Rust primitives, including
+   the pinned `fcn.08016cf2` accumulator/store helpers, then
    fixture-gating the finite branch, unignoring the water
    `get_kfock` cache parity fixture, and continuing anisotropic
    electrostatics, spin, third/fourth-order TB, and D4S-rev.
@@ -1843,6 +1850,15 @@ population state it needs, not another isolated parameter table.
   worker handoff with all hidden stack descriptors. This is still evidence,
   not a chemistry formula; the next Rust step is to map these source fields
   onto the existing safe Hadamard primitives and paper-level MFX/OFX terms.
+- [x] Extended the `fcn.08016cf2` outlined-worker slicer and safe Rust helpers
+  past the tail stores. The report now records the same-index accumulator
+  update (`xmm6 = xmm19*xmm7 + xmm6`, then
+  `xmm5 = -(xmm16*xmm12) + xmm5`) at `0x1bc5638..0x1bc563e`, the off-diagonal
+  scalar main-accumulator update (`xmm5 = -(xmm17*xmm12) + xmm5`) at
+  `0x1bc5a10..0x1bc5a4b`, and the existing diagonal/off-diagonal store tails.
+  Production Rust exposes these as fused scalar primitives with finite-value
+  validation; they intentionally remain decompile-level assembly operations
+  until the surrounding descriptor indices assign the BO/MFX source labels.
 - [x] Added the first safe Rust source-field primitive from that report:
   `gxtb_source_field_elementwise_product` ports the direct decompiled
   `var_760h -> iStack_920` elementwise product stores with shape/finite-value

@@ -1002,6 +1002,90 @@ def extract_kfock_outlined_worker_asm_semantic_operations(
         return ()
 
     operations: list[GonsSemanticOperation] = []
+    same_secondary_accumulator_line = find_first_line(
+        lines,
+        lambda line: "vfmadd231sd" in line
+        and "%xmm19" in line
+        and "%xmm7" in line
+        and "%xmm6" in line,
+    )
+    same_main_accumulator_line = find_first_line(
+        lines,
+        lambda line: "vfnmadd231sd" in line
+        and "%xmm16" in line
+        and "%xmm12" in line
+        and "%xmm5" in line,
+        start=(same_secondary_accumulator_line or 1),
+        end=((same_secondary_accumulator_line or 1) + 8),
+    )
+    if same_secondary_accumulator_line is not None and same_main_accumulator_line is not None:
+        evidence_lines = (same_secondary_accumulator_line, same_main_accumulator_line)
+        operations.append(
+            GonsSemanticOperation(
+                name="outlined_worker_same_index_accumulators",
+                rust_expression=(
+                    "secondary_accumulator = secondary_term.mul_add("
+                    "secondary_weight, secondary_accumulator); "
+                    "main_accumulator = (-main_term).mul_add("
+                    "main_weight, main_accumulator);"
+                ),
+                evidence_lines=evidence_lines,
+                evidence=line_evidence(lines, evidence_lines),
+            )
+        )
+
+    offdiag_seed_line = find_first_line(
+        lines,
+        lambda line: "vmulsd" in line and "%xmm1," in line and "%xmm16" in line,
+    )
+    offdiag_auxiliary_seed_line = find_first_line(
+        lines,
+        lambda line: "vmulsd" in line and "%xmm0," in line and "%xmm17" in line,
+        start=(offdiag_seed_line or 1),
+        end=((offdiag_seed_line or 1) + 8),
+    )
+    offdiag_main_term_line = find_first_line(
+        lines,
+        lambda line: "vfmadd213sd" in line
+        and "%xmm16" in line
+        and "%xmm8," in line
+        and "%xmm17" in line,
+        start=(offdiag_seed_line or 1),
+        end=((offdiag_seed_line or 1) + 16),
+    )
+    offdiag_main_accumulator_line = find_first_line(
+        lines,
+        lambda line: "vfnmadd231sd" in line
+        and "%xmm17" in line
+        and "%xmm12," in line
+        and "%xmm5" in line,
+        start=(offdiag_main_term_line or offdiag_seed_line or 1),
+        end=((offdiag_main_term_line or offdiag_seed_line or 1) + 8),
+    )
+    if (
+        offdiag_seed_line is not None
+        and offdiag_auxiliary_seed_line is not None
+        and offdiag_main_term_line is not None
+        and offdiag_main_accumulator_line is not None
+    ):
+        evidence_lines = (
+            offdiag_seed_line,
+            offdiag_auxiliary_seed_line,
+            offdiag_main_term_line,
+            offdiag_main_accumulator_line,
+        )
+        operations.append(
+            GonsSemanticOperation(
+                name="outlined_worker_offdiagonal_main_accumulator",
+                rust_expression=(
+                    "main_accumulator = (-main_term).mul_add("
+                    "main_weight, main_accumulator);"
+                ),
+                evidence_lines=evidence_lines,
+                evidence=line_evidence(lines, evidence_lines),
+            )
+        )
+
     primary_weight_line = find_first_line(
         lines,
         lambda line: "vmulsd" in line and "%xmm5" in line and "%xmm0" in line,

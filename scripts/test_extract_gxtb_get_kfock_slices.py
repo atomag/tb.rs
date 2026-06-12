@@ -200,6 +200,12 @@ GET_GONS_WORKER_ASM_FIXTURE = """
 """
 
 GET_KFOCK_OUTLINED_WORKER_ASM_FIXTURE = """
+ 1bc5638: 62 f2 e5 00 b9 f7             vfmadd231sd %xmm7, %xmm19, %xmm6 # xmm6 = (xmm19 * xmm7) + xmm6
+ 1bc563e: 62 d2 fd 00 bd ec             vfnmadd231sd %xmm12, %xmm16, %xmm5 # xmm5 = -(xmm16 * xmm12) + xmm5
+ 1bc5a10: 62 c1 f7 08 59 04 f3          vmulsd (%r11,%rsi,8), %xmm1, %xmm16
+ 1bc5a17: 62 c1 ff 08 59 0c f4          vmulsd (%r12,%rsi,8), %xmm0, %xmm17
+ 1bc5a3f: 62 a2 bd 08 a9 c8             vfmadd213sd %xmm16, %xmm8, %xmm17 # xmm17 = (xmm8 * xmm17) + xmm16
+ 1bc5a4b: 62 d2 f5 00 bd ec             vfnmadd231sd %xmm12, %xmm17, %xmm5 # xmm5 = -(xmm17 * xmm12) + xmm5
  1bc64f3: c4 c1 53 59 01                vmulsd (%r9), %xmm5, %xmm0
  1bc64f8: 48 3b cf                      cmpq   %rdi, %rcx
  1bc64fb: 75 1e                         jne    0x1bc651b
@@ -563,18 +569,33 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
 
         self.assertEqual(
             [operation.name for operation in operations],
-            ["outlined_worker_diagonal_store", "outlined_worker_offdiagonal_store"],
+            [
+                "outlined_worker_same_index_accumulators",
+                "outlined_worker_offdiagonal_main_accumulator",
+                "outlined_worker_diagonal_store",
+                "outlined_worker_offdiagonal_store",
+            ],
         )
         self.assertEqual(
             operations[0].rust_expression,
-            "primary = secondary_accumulator.mul_add(diagonal_secondary_weight, primary + primary_weight * main_accumulator);",
+            "secondary_accumulator = secondary_term.mul_add(secondary_weight, secondary_accumulator); main_accumulator = (-main_term).mul_add(main_weight, main_accumulator);",
         )
-        self.assertEqual(operations[0].evidence_lines, (2, 5, 6, 7))
+        self.assertEqual(operations[0].evidence_lines, (2, 3))
         self.assertEqual(
             operations[1].rust_expression,
+            "main_accumulator = (-main_term).mul_add(main_weight, main_accumulator);",
+        )
+        self.assertEqual(operations[1].evidence_lines, (4, 5, 6, 7))
+        self.assertEqual(
+            operations[2].rust_expression,
+            "primary = secondary_accumulator.mul_add(diagonal_secondary_weight, primary + primary_weight * main_accumulator);",
+        )
+        self.assertEqual(operations[2].evidence_lines, (8, 11, 12, 13))
+        self.assertEqual(
+            operations[3].rust_expression,
             "primary = primary + primary_weight * main_accumulator; mirror = main_accumulator.mul_add(mirror_weight, mirror);",
         )
-        self.assertEqual(operations[1].evidence_lines, (2, 9, 10, 11, 12, 13))
+        self.assertEqual(operations[3].evidence_lines, (8, 15, 16, 17, 18, 19))
 
     def test_writes_reviewable_json_and_markdown(self) -> None:
         module = load_module()
@@ -608,7 +629,7 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         self.assertIn("Rust-like semantic operations", markdown)
         self.assertEqual(
             payload["outlined_worker_semantic_operations"][0]["name"],
-            "outlined_worker_diagonal_store",
+            "outlined_worker_same_index_accumulators",
         )
         self.assertIn("Outlined Worker", markdown)
         self.assertIn("Cluster 1", markdown)
