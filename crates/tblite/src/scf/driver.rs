@@ -43,6 +43,7 @@ use crate::wavefunction::fermi::{
     fermi_occupation_at_slice, fermi_tail_selected_count, get_fermi_occupation_at,
 };
 use crate::wavefunction::{apply_fermi_occupation, Wavefunction, OCC_TAIL_CUTOFF};
+use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
 use crate::xtb::gxtb_spin::GxtbSpinPolarization;
 use crate::xtb::h0::CoreHamiltonian;
@@ -314,6 +315,7 @@ pub fn scf_iterate_with_cn_dispersion(
         None,
         None,
         None,
+        None,
         dispersion,
         dcache,
         None,
@@ -348,6 +350,7 @@ pub(crate) fn scf_iterate_prepared_gfn2(
         None,
         None,
         None,
+        None,
         dispersion,
         dcache,
         None,
@@ -367,6 +370,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     multipole: Option<&Multipole>,
     third_order: Option<&ThirdOrderInteraction>,
     geometry_cache: Option<&ScfGeometryCache>,
+    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
     mut shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
     gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
     mut dense_fock: Option<&mut dyn DenseFockContribution>,
@@ -397,6 +401,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         dispersion,
         interactions,
         shell_tb_runtime.is_some() || gxtb_spin_polarization.is_some(),
+        gxtb_aes.is_some(),
     );
     let mixer_block_dim = mixer_dimension(basis, nat, mixer_info).max(1);
     let mixer_dim = (spin.nspin.max(1) * mixer_block_dim).max(1);
@@ -670,6 +675,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 shell_cache.as_deref_mut(),
                 generic_spin_polarization,
                 gxtb_spin_polarization,
+                gxtb_aes,
                 shell_tb_runtime.as_deref_mut(),
                 cn,
                 third_order,
@@ -1184,6 +1190,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 shell_tb_runtime.as_deref_mut(),
                 generic_spin_polarization,
                 gxtb_spin_polarization,
+                gxtb_aes,
                 cn,
                 third_order,
                 interactions,
@@ -1431,6 +1438,7 @@ pub(crate) fn run_prepared_coulomb_scf(
         third_order,
         geometry,
         shell_cache,
+        gxtb_aes,
         shell_tb_runtime,
         gxtb_spin_polarization,
         dense_fock,
@@ -1448,6 +1456,7 @@ pub(crate) fn run_prepared_coulomb_scf(
         multipole,
         third_order,
         geometry,
+        gxtb_aes,
         shell_tb_runtime,
         gxtb_spin_polarization,
         dense_fock,
@@ -1621,7 +1630,12 @@ mod tests {
             .prepare(&structure, &basis, &h0, &coulomb_model)
             .expect("prepare g-xTB SCF geometry");
         {
-            let (_, _, _, _, _, _, _, gxtb_spin, dense_exchange) = prepared.borrow_parts();
+            let (_, _, _, _, _, _, gxtb_aes, _, gxtb_spin, dense_exchange) =
+                prepared.borrow_parts();
+            assert!(
+                gxtb_aes.is_some(),
+                "prepared g-xTB SCF state should install AES"
+            );
             assert!(
                 gxtb_spin.is_some(),
                 "prepared g-xTB SCF state should install spin-polarization"
@@ -1650,6 +1664,7 @@ mod tests {
         let mut expected_runtime =
             GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
                 .unwrap();
+        let gxtb_aes = GxtbAnisotropicElectrostatics::from_gxtb_tables(&structure).unwrap();
         let mut expected_scratch = ScfScratch::new(&structure, &basis, basis.nao(), 1);
         let mut expected_multipole_input = MultipoleInputScratch::default();
         build_scc_potential_with_coulomb(
@@ -1661,6 +1676,7 @@ mod tests {
             None,
             None,
             None,
+            Some(&gxtb_aes),
             Some(&coordination_numbers),
             None,
             None,
@@ -1704,6 +1720,7 @@ mod tests {
             None,
             None,
             None,
+            Some(&gxtb_aes),
             Some(&coordination_numbers),
             None,
             None,
@@ -1811,6 +1828,7 @@ mod tests {
         let mut expected_runtime =
             GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
                 .unwrap();
+        let gxtb_aes = GxtbAnisotropicElectrostatics::from_gxtb_tables(&structure).unwrap();
         let mut expected_scratch = ScfScratch::new(&structure, &basis, basis.nao(), 2);
         let mut expected_multipole_input = MultipoleInputScratch::default();
         build_scc_potential_with_coulomb(
@@ -1822,6 +1840,7 @@ mod tests {
             None,
             None,
             Some(&gxtb_spin),
+            Some(&gxtb_aes),
             Some(&coordination_numbers),
             None,
             None,
@@ -1865,6 +1884,7 @@ mod tests {
             None,
             None,
             None,
+            Some(&gxtb_aes),
             Some(&coordination_numbers),
             None,
             None,
@@ -2030,6 +2050,7 @@ mod tests {
         )
         .unwrap();
         let mut base_multipole_input = MultipoleInputScratch::default();
+        let gxtb_aes = GxtbAnisotropicElectrostatics::from_gxtb_tables(&structure).unwrap();
         let base_energy = compute_scf_energy_fortran(
             1,
             &geometry.h0_matrix,
@@ -2042,6 +2063,7 @@ mod tests {
             None,
             None,
             None,
+            Some(&gxtb_aes),
             Some(&coordination_numbers),
             None,
             None,

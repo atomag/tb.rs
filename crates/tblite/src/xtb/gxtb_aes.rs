@@ -1,0 +1,783 @@
+// This file is part of tb.rs.
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
+//! g-xTB anisotropic multipole-expanded electrostatics.
+//!
+//! References:
+//! - g-xTB SI Sec. 1.11, Eq. 116 for the full multipole energy through
+//!   quadrupole-quadrupole interaction.
+//! - g-xTB SI Eq. 117 for the error-function damping.
+//! - g-xTB SI Sec. 1.11.2 for the current Fock matrix scope: only the
+//!   charge-dipole, dipole-dipole, and charge-quadrupole terms enter the SCF
+//!   potential. Dipole-quadrupole and quadrupole-quadrupole are implemented in
+//!   the energy expression, but their binary-parity Fock weights are `0.0`.
+
+use crate::error::{Error, Result};
+use crate::scf::potential::ScfPotentialScratch;
+use crate::xtb::{gxtb_param_data, gxtb_xtb_param_data};
+use mctc::env::Real;
+use mctc::io::{PeriodicBoundary, Structure};
+use ndarray::Array2;
+
+const GXTB_AES_K3: Real = 0.340_591_019_1;
+const GXTB_AES_K5: Real = 0.169_131_061_4;
+const GXTB_AES_K7: Real = 0.074_034_339;
+const GXTB_AES_K9: Real = -0.02;
+const GXTB_AES_K3S: Real = 0.5;
+const GXTB_AES_K5S: Real = 1.0;
+const GXTB_AES_K7S: Real = 1.0;
+const GXTB_AES_K9S: Real = 1.0;
+
+const FORTRAN_TO_INTERNAL_QPAT_INDEX: [usize; 6] = [0, 1, 3, 2, 4, 5];
+
+/// Global g-xTB AES damping constants for SI Eq. 117.
+///
+/// The defaults are recovered from the x86_64
+/// `tblite_xtb_gxtb::add_coulomb -> new_gxtb_multipole` call:
+/// `k3`, `k5`, `k7`, `k9` are passed as arguments 5-8, while `k3s` through
+/// `k9s` are the final four stack arguments. The order matters because `k9`
+/// is negative in the binary.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbAesDampingParameters {
+    pub k3: Real,
+    pub k5: Real,
+    pub k7: Real,
+    pub k9: Real,
+    pub k3s: Real,
+    pub k5s: Real,
+    pub k7s: Real,
+    pub k9s: Real,
+}
+
+/// Damping values `f_n^AES(R_AB)` from SI Eq. 117 for a single pair.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GxtbAesDampingValues {
+    pub f3: Real,
+    pub f5: Real,
+    pub f7: Real,
+    pub f9: Real,
+}
+
+/// Explicit multipliers for the five SI Eq. 116 groups.
+///
+/// Energy and Fock weights are stored separately in
+/// `GxtbAnisotropicElectrostatics`: binary parity keeps all five paper energy
+/// terms active, while DQ/QQ Fock weights are explicitly zero because SI
+/// Sec. 1.11.2 says those Fock contributions are still under development.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbAesTermWeights {
+    pub charge_dipole: Real,
+    pub dipole_dipole: Real,
+    pub charge_quadrupole: Real,
+    pub dipole_quadrupole: Real,
+    pub quadrupole_quadrupole: Real,
+}
+
+/// Decomposed SI Eq. 116 energy terms.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GxtbAesEnergyTerms {
+    pub charge_dipole: Real,
+    pub dipole_dipole: Real,
+    pub charge_quadrupole: Real,
+    pub dipole_quadrupole: Real,
+    pub quadrupole_quadrupole: Real,
+}
+
+/// Finite-system g-xTB AES model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbAnisotropicElectrostatics {
+    reference_distances: Array2<Real>,
+    damping: GxtbAesDampingParameters,
+    energy_weights: GxtbAesTermWeights,
+    fock_weights: GxtbAesTermWeights,
+}
+
+impl GxtbAesDampingParameters {
+    /// Recovered g-xTB 2025 damping defaults for SI Eq. 117.
+    pub fn gxtb_2025_defaults() -> Self {
+        Self {
+            k3: GXTB_AES_K3,
+            k5: GXTB_AES_K5,
+            k7: GXTB_AES_K7,
+            k9: GXTB_AES_K9,
+            k3s: GXTB_AES_K3S,
+            k5s: GXTB_AES_K5S,
+            k7s: GXTB_AES_K7S,
+            k9s: GXTB_AES_K9S,
+        }
+    }
+
+    /// Evaluate SI Eq. 117:
+    /// `f_n^AES(R_AB) = 0.5 k_n^AES [1 - erf(-k_n^{AES,s}(R_AB - R0_AB))]`.
+    pub fn damping_values(self, distance: Real, reference_distance: Real) -> GxtbAesDampingValues {
+        GxtbAesDampingValues {
+            f3: aes_damping_value(self.k3, self.k3s, distance, reference_distance),
+            f5: aes_damping_value(self.k5, self.k5s, distance, reference_distance),
+            f7: aes_damping_value(self.k7, self.k7s, distance, reference_distance),
+            f9: aes_damping_value(self.k9, self.k9s, distance, reference_distance),
+        }
+    }
+}
+
+impl GxtbAesTermWeights {
+    /// Binary-parity energy default: all SI Eq. 116 terms active.
+    pub fn binary_parity_defaults() -> Self {
+        Self::all_paper_terms()
+    }
+
+    /// Binary-parity Fock default: only SI Sec. 1.11.2 lower-order terms
+    /// active; dipole-quadrupole and quadrupole-quadrupole are multiplied by
+    /// zero until their Fock matrix path is implemented.
+    pub fn binary_parity_fock_defaults() -> Self {
+        Self {
+            charge_dipole: 1.0,
+            dipole_dipole: 1.0,
+            charge_quadrupole: 1.0,
+            dipole_quadrupole: 0.0,
+            quadrupole_quadrupole: 0.0,
+        }
+    }
+
+    /// Enable all five SI Eq. 116 paper terms. This is also the current
+    /// binary-parity energy default.
+    pub fn all_paper_terms() -> Self {
+        Self {
+            charge_dipole: 1.0,
+            dipole_dipole: 1.0,
+            charge_quadrupole: 1.0,
+            dipole_quadrupole: 1.0,
+            quadrupole_quadrupole: 1.0,
+        }
+    }
+}
+
+impl GxtbAesEnergyTerms {
+    pub fn total(self) -> Real {
+        self.charge_dipole
+            + self.dipole_dipole
+            + self.charge_quadrupole
+            + self.dipole_quadrupole
+            + self.quadrupole_quadrupole
+    }
+
+    fn weighted(self, weights: GxtbAesTermWeights) -> Self {
+        Self {
+            charge_dipole: self.charge_dipole * weights.charge_dipole,
+            dipole_dipole: self.dipole_dipole * weights.dipole_dipole,
+            charge_quadrupole: self.charge_quadrupole * weights.charge_quadrupole,
+            dipole_quadrupole: self.dipole_quadrupole * weights.dipole_quadrupole,
+            quadrupole_quadrupole: self.quadrupole_quadrupole * weights.quadrupole_quadrupole,
+        }
+    }
+}
+
+impl GxtbAnisotropicElectrostatics {
+    /// Build the finite-system AES model from the closed-binary tables.
+    ///
+    /// The x64 `add_coulomb` constructor fills `R0_AB` from
+    /// `get_vdw_rad_pair_num(Z_A,Z_B)` multiplied by arithmetic averaging
+    /// (`new_average(id=0)`) of `pa_rvdw_scale`. It also materializes the
+    /// atom-ordered `pa_aes_dip_scale` descriptor, but the decompiled pair
+    /// radius callback consumes the `R0_AB` matrix directly.
+    pub fn from_gxtb_tables(structure: &Structure) -> Result<Self> {
+        Self::from_reference_distances(
+            gxtb_aes_reference_distances_from_tables(structure)?,
+            GxtbAesDampingParameters::gxtb_2025_defaults(),
+            GxtbAesTermWeights::binary_parity_defaults(),
+        )
+    }
+
+    pub fn from_reference_distances(
+        reference_distances: Array2<Real>,
+        damping: GxtbAesDampingParameters,
+        weights: GxtbAesTermWeights,
+    ) -> Result<Self> {
+        if reference_distances.nrows() != reference_distances.ncols() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB AES reference-distance matrix must be square, got {}x{}",
+                reference_distances.nrows(),
+                reference_distances.ncols()
+            )));
+        }
+        if !reference_distances.iter().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput(
+                "g-xTB AES reference-distance matrix contains non-finite values".to_string(),
+            ));
+        }
+        validate_damping_parameters(damping)?;
+        validate_term_weights(weights)?;
+        Ok(Self {
+            reference_distances,
+            damping,
+            energy_weights: weights,
+            fock_weights: GxtbAesTermWeights::binary_parity_fock_defaults(),
+        })
+    }
+
+    pub fn term_weights(&self) -> GxtbAesTermWeights {
+        self.energy_weights
+    }
+
+    pub fn fock_term_weights(&self) -> GxtbAesTermWeights {
+        self.fock_weights
+    }
+
+    pub fn damping_parameters(&self) -> GxtbAesDampingParameters {
+        self.damping
+    }
+
+    pub fn reference_distances(&self) -> &Array2<Real> {
+        &self.reference_distances
+    }
+
+    pub fn with_term_weights(mut self, weights: GxtbAesTermWeights) -> Result<Self> {
+        validate_term_weights(weights)?;
+        self.energy_weights = weights;
+        Ok(self)
+    }
+
+    pub fn with_fock_term_weights(mut self, weights: GxtbAesTermWeights) -> Result<Self> {
+        validate_term_weights(weights)?;
+        self.fock_weights = weights;
+        Ok(self)
+    }
+
+    /// Raw SI Eq. 116 terms before production multipliers are applied.
+    pub fn paper_energy_terms(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+        quadrupoles: &Array2<Real>,
+    ) -> Result<GxtbAesEnergyTerms> {
+        validate_finite_structure(structure)?;
+        let nat = self.validated_natoms(structure, charges, dipoles, quadrupoles)?;
+        let mut terms = GxtbAesEnergyTerms::default();
+        if nat == 0 {
+            return Ok(terms);
+        }
+
+        for iat in 0..nat {
+            for jat in (iat + 1)..nat {
+                let pair = self.pair_geometry(structure, iat, jat)?;
+                let pair_terms = aes_pair_paper_terms(
+                    pair,
+                    charges[iat],
+                    charges[jat],
+                    dipole_at(dipoles, iat),
+                    dipole_at(dipoles, jat),
+                    quadrupole_at(quadrupoles, iat),
+                    quadrupole_at(quadrupoles, jat),
+                );
+                terms.charge_dipole += pair_terms.charge_dipole;
+                terms.dipole_dipole += pair_terms.dipole_dipole;
+                terms.charge_quadrupole += pair_terms.charge_quadrupole;
+                terms.dipole_quadrupole += pair_terms.dipole_quadrupole;
+                terms.quadrupole_quadrupole += pair_terms.quadrupole_quadrupole;
+            }
+        }
+
+        Ok(terms)
+    }
+
+    /// Production-weighted SI Eq. 116 terms.
+    pub fn energy_terms(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+        quadrupoles: &Array2<Real>,
+    ) -> Result<GxtbAesEnergyTerms> {
+        Ok(self
+            .paper_energy_terms(structure, charges, dipoles, quadrupoles)?
+            .weighted(self.energy_weights))
+    }
+
+    pub fn energy(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+        quadrupoles: &Array2<Real>,
+    ) -> Result<Real> {
+        Ok(self
+            .energy_terms(structure, charges, dipoles, quadrupoles)?
+            .total())
+    }
+
+    /// Accumulate the current g-xTB AES Fock-matrix scope into SCF potential
+    /// channels.
+    ///
+    /// Per SI Sec. 1.11.2 only the charge-dipole, dipole-dipole, and
+    /// charge-quadrupole pieces enter the Fock matrix. The DQ/QQ paper terms
+    /// are active in the energy expression, but their Fock weights are
+    /// explicitly zero until that binary path is available.
+    pub fn accumulate_potential_into(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+        quadrupoles: &Array2<Real>,
+        potential: &mut ScfPotentialScratch,
+        ispin: usize,
+    ) -> Result<()> {
+        validate_finite_structure(structure)?;
+        if ispin >= potential.nspin {
+            return Ok(());
+        }
+        let nat = self
+            .validated_natoms(structure, charges, dipoles, quadrupoles)?
+            .min(potential.nat);
+        for iat in 0..nat {
+            for jat in (iat + 1)..nat {
+                let pair = self.pair_geometry(structure, iat, jat)?;
+                accumulate_pair_lower_order_potential(
+                    pair,
+                    charges[iat],
+                    charges[jat],
+                    dipole_at(dipoles, iat),
+                    dipole_at(dipoles, jat),
+                    quadrupole_at(quadrupoles, iat),
+                    quadrupole_at(quadrupoles, jat),
+                    potential,
+                    self.fock_weights,
+                    ispin,
+                    iat,
+                    jat,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn validated_natoms(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+        quadrupoles: &Array2<Real>,
+    ) -> Result<usize> {
+        if structure.periodic != PeriodicBoundary::None {
+            return Err(Error::InvalidInput(
+                "g-xTB AES finite pair implementation does not yet support PBC".to_string(),
+            ));
+        }
+        if dipoles.nrows() < 3 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB AES dipoles must have at least 3 rows, got {}",
+                dipoles.nrows()
+            )));
+        }
+        if quadrupoles.nrows() < 6 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB AES quadrupoles must have at least 6 rows, got {}",
+                quadrupoles.nrows()
+            )));
+        }
+        Ok(structure
+            .natoms
+            .min(charges.len())
+            .min(dipoles.ncols())
+            .min(quadrupoles.ncols())
+            .min(self.reference_distances.nrows()))
+    }
+
+    fn pair_geometry(&self, structure: &Structure, iat: usize, jat: usize) -> Result<AesPair> {
+        let ri = structure.positions[iat];
+        let rj = structure.positions[jat];
+        let vec = [rj.x - ri.x, rj.y - ri.y, rj.z - ri.z];
+        let r2 = dot3(vec, vec);
+        if r2 <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB AES atom pair ({iat}, {jat}) has zero distance"
+            )));
+        }
+        let distance = r2.sqrt();
+        let damping = self
+            .damping
+            .damping_values(distance, self.reference_distances[[iat, jat]]);
+        Ok(AesPair {
+            vec,
+            distance,
+            r2,
+            damping,
+        })
+    }
+}
+
+/// Materialize the binary-observed `R0_AB` matrix used by SI Eq. 117 damping.
+pub fn gxtb_aes_reference_distances_from_tables(structure: &Structure) -> Result<Array2<Real>> {
+    if structure.elements.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB AES reference distances need {} elements, got {}",
+            structure.natoms,
+            structure.elements.len()
+        )));
+    }
+    let mut reference_distances = Array2::zeros((structure.natoms, structure.natoms));
+    for iat in 0..structure.natoms {
+        let zi = structure.elements[iat].atomic_number() as usize;
+        let si = gxtb_aes_rvdw_scale(zi)?;
+        for jat in 0..=iat {
+            let zj = structure.elements[jat].atomic_number() as usize;
+            let sj = gxtb_aes_rvdw_scale(zj)?;
+            let pair_radius = gxtb_aes_vdw_pair_radius(zi, zj)?;
+            let reference_distance = pair_radius * arithmetic_average(si, sj);
+            reference_distances[[iat, jat]] = reference_distance;
+            reference_distances[[jat, iat]] = reference_distance;
+        }
+    }
+    Ok(reference_distances)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AesPair {
+    vec: [Real; 3],
+    distance: Real,
+    r2: Real,
+    damping: GxtbAesDampingValues,
+}
+
+fn aes_pair_paper_terms(
+    pair: AesPair,
+    qi: Real,
+    qj: Real,
+    mui: [Real; 3],
+    muj: [Real; 3],
+    theta_i: [Real; 6],
+    theta_j: [Real; 6],
+) -> GxtbAesEnergyTerms {
+    let r = pair.distance;
+    let r3 = r * pair.r2;
+    let r5 = r3 * pair.r2;
+    let r7 = r5 * pair.r2;
+    let r9 = r7 * pair.r2;
+    let r_mui = dot3(pair.vec, mui);
+    let r_muj = dot3(pair.vec, muj);
+    let ti_rr = quadrupole_scalar(theta_i, pair.vec);
+    let tj_rr = quadrupole_scalar(theta_j, pair.vec);
+    let ti_r = quadrupole_vector_contract(theta_i, pair.vec);
+    let tj_r = quadrupole_vector_contract(theta_j, pair.vec);
+    let ti_muj = dot3(ti_r, muj);
+    let tj_mui = dot3(tj_r, mui);
+    let ti_tj_rr = dot3(ti_r, tj_r);
+    let ti_tj_trace = quadrupole_trace_product(theta_i, theta_j);
+
+    let charge_dipole = pair.damping.f3 * (qj * r_mui - qi * r_muj) / r3;
+    let dipole_dipole = pair.damping.f5 * (pair.r2 * dot3(mui, muj) - 3.0 * r_mui * r_muj) / r5;
+    let charge_quadrupole = pair.damping.f5 * (qj * ti_rr + qi * tj_rr) / r5;
+    let dq_i = 5.0 * ti_rr * r_muj - 2.0 * ti_muj * pair.r2;
+    let dq_j = 5.0 * r_mui * tj_rr - 2.0 * tj_mui * pair.r2;
+    let dipole_quadrupole = -pair.damping.f7 * (dq_i - dq_j) / r7;
+    let quadrupole_quadrupole = pair.damping.f9
+        * (35.0 * ti_rr * tj_rr - 20.0 * ti_tj_rr * pair.r2
+            + 3.0 * ti_tj_trace * pair.r2 * pair.r2)
+        / (3.0 * r9);
+
+    GxtbAesEnergyTerms {
+        charge_dipole,
+        dipole_dipole,
+        charge_quadrupole,
+        dipole_quadrupole,
+        quadrupole_quadrupole,
+    }
+}
+
+fn accumulate_pair_lower_order_potential(
+    pair: AesPair,
+    qi: Real,
+    qj: Real,
+    mui: [Real; 3],
+    muj: [Real; 3],
+    theta_i: [Real; 6],
+    theta_j: [Real; 6],
+    potential: &mut ScfPotentialScratch,
+    fock_weights: GxtbAesTermWeights,
+    ispin: usize,
+    iat: usize,
+    jat: usize,
+) {
+    let r = pair.distance;
+    let r3 = r * pair.r2;
+    let r5 = r3 * pair.r2;
+    let sd = fock_weights.charge_dipole * pair.damping.f3 / r3;
+    let dd = fock_weights.dipole_dipole * pair.damping.f5 / r5;
+    let sq = fock_weights.charge_quadrupole * pair.damping.f5 / r5;
+    let r_mui = dot3(pair.vec, mui);
+    let r_muj = dot3(pair.vec, muj);
+
+    potential.vat[[iat, ispin]] -= sd * r_muj;
+    potential.vat[[jat, ispin]] += sd * r_mui;
+    for axis in 0..3 {
+        potential.vdp[[axis, iat, ispin]] += sd * qj * pair.vec[axis];
+        potential.vdp[[axis, jat, ispin]] -= sd * qi * pair.vec[axis];
+        potential.vdp[[axis, iat, ispin]] +=
+            dd * (pair.r2 * muj[axis] - 3.0 * r_muj * pair.vec[axis]);
+        potential.vdp[[axis, jat, ispin]] +=
+            dd * (pair.r2 * mui[axis] - 3.0 * r_mui * pair.vec[axis]);
+    }
+
+    let qshape = [
+        pair.vec[0] * pair.vec[0] * sq,
+        2.0 * pair.vec[0] * pair.vec[1] * sq,
+        pair.vec[1] * pair.vec[1] * sq,
+        2.0 * pair.vec[0] * pair.vec[2] * sq,
+        2.0 * pair.vec[1] * pair.vec[2] * sq,
+        pair.vec[2] * pair.vec[2] * sq,
+    ];
+    let ti_rr = quadrupole_scalar(theta_i, pair.vec);
+    let tj_rr = quadrupole_scalar(theta_j, pair.vec);
+    potential.vat[[iat, ispin]] += sq * tj_rr;
+    potential.vat[[jat, ispin]] += sq * ti_rr;
+    for component in 0..6 {
+        let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
+        potential.vqp[[mapped, iat, ispin]] += qj * qshape[component];
+        potential.vqp[[mapped, jat, ispin]] += qi * qshape[component];
+    }
+}
+
+fn aes_damping_value(k: Real, ks: Real, distance: Real, reference_distance: Real) -> Real {
+    0.5 * k * (1.0 - libm::erf(-ks * (distance - reference_distance)))
+}
+
+fn validate_damping_parameters(parameters: GxtbAesDampingParameters) -> Result<()> {
+    let values = [
+        parameters.k3,
+        parameters.k5,
+        parameters.k7,
+        parameters.k9,
+        parameters.k3s,
+        parameters.k5s,
+        parameters.k7s,
+        parameters.k9s,
+    ];
+    if values.iter().all(|value| value.is_finite()) {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput(format!(
+            "g-xTB AES damping parameters must be finite, got {parameters:?}"
+        )))
+    }
+}
+
+fn validate_term_weights(weights: GxtbAesTermWeights) -> Result<()> {
+    let values = [
+        weights.charge_dipole,
+        weights.dipole_dipole,
+        weights.charge_quadrupole,
+        weights.dipole_quadrupole,
+        weights.quadrupole_quadrupole,
+    ];
+    if values.iter().all(|value| value.is_finite()) {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput(format!(
+            "g-xTB AES term weights must be finite, got {weights:?}"
+        )))
+    }
+}
+
+fn validate_finite_structure(structure: &Structure) -> Result<()> {
+    if structure
+        .positions
+        .iter()
+        .all(|position| position.x.is_finite() && position.y.is_finite() && position.z.is_finite())
+    {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput(
+            "g-xTB AES structure contains non-finite coordinates".to_string(),
+        ))
+    }
+}
+
+fn dipole_at(dipoles: &Array2<Real>, atom: usize) -> [Real; 3] {
+    [dipoles[[0, atom]], dipoles[[1, atom]], dipoles[[2, atom]]]
+}
+
+fn quadrupole_at(quadrupoles: &Array2<Real>, atom: usize) -> [Real; 6] {
+    [
+        quadrupoles[[0, atom]],
+        quadrupoles[[1, atom]],
+        quadrupoles[[2, atom]],
+        quadrupoles[[3, atom]],
+        quadrupoles[[4, atom]],
+        quadrupoles[[5, atom]],
+    ]
+}
+
+fn quadrupole_vector_contract(q: [Real; 6], v: [Real; 3]) -> [Real; 3] {
+    [
+        q[0] * v[0] + q[1] * v[1] + q[3] * v[2],
+        q[1] * v[0] + q[2] * v[1] + q[4] * v[2],
+        q[3] * v[0] + q[4] * v[1] + q[5] * v[2],
+    ]
+}
+
+fn quadrupole_scalar(q: [Real; 6], v: [Real; 3]) -> Real {
+    let qv = quadrupole_vector_contract(q, v);
+    dot3(v, qv)
+}
+
+fn quadrupole_trace_product(lhs: [Real; 6], rhs: [Real; 6]) -> Real {
+    lhs[0] * rhs[0]
+        + lhs[2] * rhs[2]
+        + lhs[5] * rhs[5]
+        + 2.0 * (lhs[1] * rhs[1] + lhs[3] * rhs[3] + lhs[4] * rhs[4])
+}
+
+fn dot3(lhs: [Real; 3], rhs: [Real; 3]) -> Real {
+    lhs[0] * rhs[0] + lhs[1] * rhs[1] + lhs[2] * rhs[2]
+}
+
+fn arithmetic_average(lhs: Real, rhs: Real) -> Real {
+    0.5 * (lhs + rhs)
+}
+
+fn gxtb_aes_rvdw_scale(atomic_number: usize) -> Result<Real> {
+    let z0 = gxtb_aes_element_index(atomic_number)?;
+    gxtb_xtb_param_data::REP_RVDW_SCALE
+        .get(z0)
+        .copied()
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB AES pa_rvdw_scale table index {z0} is out of bounds"
+            ))
+        })
+}
+
+fn gxtb_aes_vdw_pair_radius(zi: usize, zj: usize) -> Result<Real> {
+    let index = gxtb_aes_vdw_pair_table_index(zi, zj).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB AES vdW pair radius is not tabulated for atomic numbers {zi} and {zj}"
+        ))
+    })?;
+    gxtb_param_data::VDW_RAD_PAIR
+        .get(index)
+        .copied()
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB AES vdW pair radius table index {index} is out of bounds"
+            ))
+        })
+}
+
+fn gxtb_aes_vdw_pair_table_index(zi: usize, zj: usize) -> Option<usize> {
+    if zi == 0 || zj == 0 || zi > gxtb_param_data::MAX_ELEM || zj > gxtb_param_data::MAX_ELEM {
+        return None;
+    }
+    let (large, small) = if zi > zj { (zi, zj) } else { (zj, zi) };
+    Some(small + large * (large - 1) / 2 - 1)
+}
+
+fn gxtb_aes_element_index(atomic_number: usize) -> Result<usize> {
+    if (1..=gxtb_xtb_param_data::MAX_ELEM).contains(&atomic_number) {
+        Ok(atomic_number - 1)
+    } else {
+        Err(Error::InvalidInput(format!(
+            "g-xTB AES tables do not cover atomic number {atomic_number}"
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mctc::io::{Element, Structure};
+    use nalgebra::Point3;
+    use ndarray::{array, Array2};
+
+    fn assert_close(actual: f64, expected: f64, tol: f64) {
+        assert!(
+            (actual - expected).abs() <= tol,
+            "actual {actual:.16e} expected {expected:.16e}"
+        );
+    }
+
+    #[test]
+    fn damping_defaults_match_decompiled_x64_constructor_and_si_eq_117() {
+        let params = GxtbAesDampingParameters::gxtb_2025_defaults();
+        assert_close(params.k3, 0.3405910191, 1.0e-15);
+        assert_close(params.k5, 0.1691310614, 1.0e-15);
+        assert_close(params.k7, 0.074034339, 1.0e-15);
+        assert_close(params.k9, -0.02, 1.0e-15);
+        assert_close(params.k3s, 0.5, 1.0e-15);
+        assert_close(params.k5s, 1.0, 1.0e-15);
+        assert_close(params.k7s, 1.0, 1.0e-15);
+        assert_close(params.k9s, 1.0, 1.0e-15);
+
+        let damping = params.damping_values(2.3, 2.0);
+        assert_close(
+            damping.f3,
+            0.5 * 0.3405910191 * (1.0 - libm::erf(-0.5 * 0.3)),
+            1.0e-15,
+        );
+        assert_close(
+            damping.f5,
+            0.5 * 0.1691310614 * (1.0 - libm::erf(-0.3)),
+            1.0e-15,
+        );
+        assert_close(
+            damping.f7,
+            0.5 * 0.074034339 * (1.0 - libm::erf(-0.3)),
+            1.0e-15,
+        );
+        assert_close(damping.f9, 0.5 * -0.02 * (1.0 - libm::erf(-0.3)), 1.0e-15);
+    }
+
+    #[test]
+    fn default_energy_keeps_full_eq_116_while_fock_weights_disable_higher_terms() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.7, 0.4, -0.2)],
+        )
+        .unwrap();
+        let reference_distances = Array2::from_shape_vec((2, 2), vec![0.0, 1.1, 1.1, 0.0])
+            .expect("reference distance matrix");
+        let charges = [0.31, -0.27];
+        let dipoles = array![[0.18, -0.11], [-0.07, 0.16], [0.05, 0.09]];
+        let quadrupoles = array![
+            [0.21, -0.14],
+            [0.03, 0.08],
+            [-0.11, 0.19],
+            [0.07, -0.05],
+            [-0.04, 0.06],
+            [-0.10, -0.05],
+        ];
+
+        let model = GxtbAnisotropicElectrostatics::from_reference_distances(
+            reference_distances.clone(),
+            GxtbAesDampingParameters::gxtb_2025_defaults(),
+            GxtbAesTermWeights::binary_parity_defaults(),
+        )
+        .unwrap();
+        let full_model = GxtbAnisotropicElectrostatics::from_reference_distances(
+            reference_distances,
+            GxtbAesDampingParameters::gxtb_2025_defaults(),
+            GxtbAesTermWeights::all_paper_terms(),
+        )
+        .unwrap();
+
+        let paper_terms = model
+            .paper_energy_terms(&structure, &charges, &dipoles, &quadrupoles)
+            .unwrap();
+        assert!(paper_terms.dipole_quadrupole.abs() > 1.0e-12);
+        assert!(paper_terms.quadrupole_quadrupole.abs() > 1.0e-12);
+
+        let parity_terms = model
+            .energy_terms(&structure, &charges, &dipoles, &quadrupoles)
+            .unwrap();
+        assert_close(parity_terms.total(), paper_terms.total(), 1.0e-14);
+        assert_close(model.fock_term_weights().dipole_quadrupole, 0.0, 1.0e-15);
+        assert_close(
+            model.fock_term_weights().quadrupole_quadrupole,
+            0.0,
+            1.0e-15,
+        );
+
+        let full_terms = full_model
+            .energy_terms(&structure, &charges, &dipoles, &quadrupoles)
+            .unwrap();
+        assert_close(full_terms.total(), paper_terms.total(), 1.0e-14);
+    }
+}

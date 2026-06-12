@@ -16,6 +16,7 @@ pub(crate) fn active_mixer_info(
     dispersion: Option<&dyn DispersionType>,
     interactions: Option<&InteractionList>,
     shell_tb_active: bool,
+    atom_multipole_active: bool,
 ) -> PotentialInfo {
     let mut info = PotentialInfo::default();
     if let Some(model) = coulomb {
@@ -35,6 +36,13 @@ pub(crate) fn active_mixer_info(
     }
     if shell_tb_active {
         info = info.max(PotentialInfo::shell_resolved());
+    }
+    if atom_multipole_active {
+        info = info.max(
+            PotentialInfo::atom_resolved()
+                .with_dipole(Resolution::AtomResolved)
+                .with_quadrupole(Resolution::AtomResolved),
+        );
     }
     info
 }

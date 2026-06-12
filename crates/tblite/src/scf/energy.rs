@@ -13,6 +13,7 @@ use crate::scf::geometry::gfn2_shell_hubbard_derivs;
 use crate::scf::shell_coulomb::shell_coulomb_energy as legacy_shell_coulomb_energy;
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
+use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
 use crate::xtb::gxtb_spin::GxtbSpinPolarization;
 use crate::xtb::h0::CoreHamiltonian;
@@ -31,6 +32,7 @@ pub(crate) fn compute_scf_energy_fortran(
     shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
     spin_polarization: Option<&SpinPolarization>,
     gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
+    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     interactions: Option<&InteractionList>,
@@ -100,11 +102,14 @@ pub(crate) fn compute_scf_energy_fortran(
             "missing prepared GFN2 multipole model".to_string(),
         ));
     }
-    let (e_aes, e_axc) = if hamiltonian.is_gfn2() {
+    let (mut e_aes, e_axc) = if hamiltonian.is_gfn2() {
         compute_gfn2_multipole_energies(wfn, structure, cn, multipole, multipole_input)
     } else {
         (0.0, 0.0)
     };
+    if hamiltonian.is_gxtb() {
+        e_aes += compute_gxtb_aes_energy(wfn, structure, gxtb_aes, multipole_input)?;
+    }
     let e_entropy = electronic_entropy_correction(wfn, kt);
     let total = e_electronic
         + e_coulomb
@@ -192,6 +197,32 @@ pub(crate) fn compute_gfn2_multipole_energies(
     };
 
     model.energy_terms(
+        inputs.charges.as_ref(),
+        inputs.dipoles,
+        inputs.quadrupoles_fortran,
+    )
+}
+
+pub(crate) fn compute_gxtb_aes_energy(
+    wfn: &Wavefunction,
+    structure: &Structure,
+    model: Option<&GxtbAnisotropicElectrostatics>,
+    multipole_input: &mut MultipoleInputScratch,
+) -> Result<f64> {
+    let model =
+        model.ok_or_else(|| Error::InvalidInput("missing prepared g-xTB AES model".to_string()))?;
+    let ispin = 0usize;
+    let nat = structure
+        .natoms
+        .min(wfn.qat.get(ispin).map(|q| q.len()).unwrap_or(0));
+    if nat == 0 {
+        return Ok(0.0);
+    }
+    let Some(inputs) = multipole_input.prepare(wfn, nat, ispin) else {
+        return Ok(0.0);
+    };
+    model.energy(
+        structure,
         inputs.charges.as_ref(),
         inputs.dipoles,
         inputs.quadrupoles_fortran,
@@ -303,6 +334,7 @@ mod tests {
             &h0,
             &structure,
             &basis,
+            None,
             None,
             None,
             None,

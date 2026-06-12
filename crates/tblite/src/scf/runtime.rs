@@ -8,6 +8,7 @@ use crate::scf::dense_fock::DenseFockContribution;
 use crate::scf::geometry::{build_gfn2_third_order_interaction, build_scf_geometry_cache};
 use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
+use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock;
 use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
 use crate::xtb::gxtb_spin::GxtbSpinPolarization;
@@ -47,6 +48,7 @@ pub(crate) struct PreparedSinglepointScfState {
     shell_cache: Option<ShellCoulombCache>,
     multipole: Option<Multipole>,
     third_order: Option<ThirdOrderInteraction>,
+    gxtb_aes: Option<GxtbAnisotropicElectrostatics>,
     gxtb_shell_tb_runtime: Option<GxtbShellTbRuntime>,
     gxtb_spin_polarization: Option<GxtbSpinPolarization>,
     dense_fock: Option<Box<dyn DenseFockContribution>>,
@@ -128,6 +130,7 @@ impl PreparedSinglepointScfState {
         Option<&'a ThirdOrderInteraction>,
         Option<&'a ScfGeometryCache>,
         Option<&'a mut ShellCoulombCache>,
+        Option<&'a GxtbAnisotropicElectrostatics>,
         Option<&'a mut GxtbShellTbRuntime>,
         Option<&'a GxtbSpinPolarization>,
         Option<&'a mut dyn DenseFockContribution>,
@@ -138,6 +141,7 @@ impl PreparedSinglepointScfState {
             shell_cache,
             multipole,
             third_order,
+            gxtb_aes,
             gxtb_shell_tb_runtime,
             gxtb_spin_polarization,
             dense_fock,
@@ -152,6 +156,7 @@ impl PreparedSinglepointScfState {
             third_order.as_ref(),
             geometry.as_ref(),
             shell_cache.as_mut(),
+            gxtb_aes.as_ref(),
             gxtb_shell_tb_runtime.as_mut(),
             gxtb_spin_polarization.as_ref(),
             dense_fock
@@ -201,6 +206,7 @@ impl PreparedSinglepointScfState {
                 })?;
                 self.gxtb_shell_tb_runtime =
                     Some(GxtbShellTbRuntime::from_gxtb_tables(structure, basis, cn)?);
+                self.gxtb_aes = Some(GxtbAnisotropicElectrostatics::from_gxtb_tables(structure)?);
                 self.gxtb_spin_polarization =
                     Some(GxtbSpinPolarization::from_gxtb_tables(structure, basis)?);
                 if self.dense_fock_auto_gxtb || self.dense_fock.is_none() {
@@ -210,6 +216,7 @@ impl PreparedSinglepointScfState {
                     self.dense_fock_auto_gxtb = true;
                 }
             } else {
+                self.gxtb_aes = None;
                 self.gxtb_shell_tb_runtime = None;
                 self.gxtb_spin_polarization = None;
                 if self.dense_fock_auto_gxtb {
