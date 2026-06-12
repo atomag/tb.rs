@@ -3080,6 +3080,22 @@ pub struct GxtbKfockOutlinedWorkerHiddenStackRole {
     pub stack_arg: GxtbKfockRecoveredStackArg,
 }
 
+/// Entry-prologue load recovered from the x64 `fcn.08016cf2` body.
+///
+/// These records map the caller descriptors to the first callee-visible
+/// register/local-stack loads. They are still mechanical decompile metadata:
+/// `Var728` is present in the caller hidden stack contract, but no reviewed
+/// entry-prologue load has been recovered for it yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockOutlinedWorkerEntryLoadRole {
+    pub label: &'static str,
+    pub descriptor: Option<GxtbKfockRecoveredDescriptor>,
+    pub source_expression: &'static str,
+    pub loaded_value: &'static str,
+    pub local_stack_slot: &'static str,
+    pub evidence_addresses: &'static [&'static str],
+}
+
 /// Typed hidden descriptor fan-in/fan-out for the `fcn.08016cf2` source worker.
 ///
 /// The offsets are recovered from x64 `get_kfock` line 2541. This contract is
@@ -3400,6 +3416,113 @@ const GXTB_KFOCK_OUTLINED_WORKER_SERIAL_HIDDEN_STACK_ROLES:
             offset: "-0x10",
             value: "&var_728h",
         },
+    },
+];
+
+const GXTB_KFOCK_OUTLINED_WORKER_ENTRY_LOAD_ROLES: [GxtbKfockOutlinedWorkerEntryLoadRole; 13] = [
+    GxtbKfockOutlinedWorkerEntryLoadRole {
+        label: "explicit_loop_var_798",
+        descriptor: Some(GxtbKfockRecoveredDescriptor::Var798),
+        source_expression: "%rdi",
+        loaded_value: "i32 *(%rdi)",
+        local_stack_slot: "none",
+        evidence_addresses: &["0x1bc4c9d"],
+    },
+    GxtbKfockOutlinedWorkerEntryLoadRole {
+        label: "explicit_var_4b0",
+        descriptor: Some(GxtbKfockRecoveredDescriptor::Var4B0),
+        source_expression: "%rdx",
+        loaded_value: "%r13 = *(%rdx)",
+        local_stack_slot: "none",
+        evidence_addresses: &["0x1bc4c34"],
+    },
+    GxtbKfockOutlinedWorkerEntryLoadRole {
+        label: "explicit_var_4b8",
+        descriptor: Some(GxtbKfockRecoveredDescriptor::Var4B8),
+        source_expression: "%rcx",
+        loaded_value: "%r12 = *(%rcx)",
+        local_stack_slot: "none",
+        evidence_addresses: &["0x1bc4ca3"],
+    },
+    GxtbKfockOutlinedWorkerEntryLoadRole {
+        label: "explicit_i_stack_d0",
+        descriptor: Some(GxtbKfockRecoveredDescriptor::IStackD0),
+        source_expression: "%r8",
+        loaded_value: "%r8 = *(%r8)",
+        local_stack_slot: "none",
+        evidence_addresses: &["0x1bc4c3b"],
+    },
+    GxtbKfockOutlinedWorkerEntryLoadRole {
+        label: "explicit_var_4a8",
+        descriptor: Some(GxtbKfockRecoveredDescriptor::Var4A8),
+        source_expression: "%r9",
+        loaded_value: "%r14 = *(%r9)",
+        local_stack_slot: "none",
+        evidence_addresses: &["0x1bc4ca0"],
+    },
+    GxtbKfockOutlinedWorkerEntryLoadRole {
+        label: "hidden_fan_in_var_760",
+        descriptor: Some(GxtbKfockRecoveredDescriptor::Var760),
+        source_expression: "0x10(%rbx)",
+        loaded_value: "%rax",
+        local_stack_slot: "-0xb58",
+        evidence_addresses: &["0x1bc4c37", "0x1bc4c53"],
+    },
+    GxtbKfockOutlinedWorkerEntryLoadRole {
+        label: "hidden_fan_in_i_stack_800",
+        descriptor: Some(GxtbKfockRecoveredDescriptor::IStack800),
+        source_expression: "0x18(%rbx)",
+        loaded_value: "%r10",
+        local_stack_slot: "-0xb48",
+        evidence_addresses: &["0x1bc4c13", "0x1bc4c1e"],
+    },
+    GxtbKfockOutlinedWorkerEntryLoadRole {
+        label: "hidden_fan_in_i_stack_860",
+        descriptor: Some(GxtbKfockRecoveredDescriptor::IStack860),
+        source_expression: "0x20(%rbx)",
+        loaded_value: "%r11",
+        local_stack_slot: "-0xb50",
+        evidence_addresses: &["0x1bc4c0f", "0x1bc4c17"],
+    },
+    GxtbKfockOutlinedWorkerEntryLoadRole {
+        label: "hidden_fan_in_i_stack_8c0",
+        descriptor: Some(GxtbKfockRecoveredDescriptor::IStack8c0),
+        source_expression: "0x28(%rbx)",
+        loaded_value: "%r15",
+        local_stack_slot: "-0xb40",
+        evidence_addresses: &["0x1bc4c5a", "0x1bc4c79"],
+    },
+    GxtbKfockOutlinedWorkerEntryLoadRole {
+        label: "hidden_loop_index_var_798",
+        descriptor: Some(GxtbKfockRecoveredDescriptor::Var798),
+        source_expression: "0x30(%rbx)",
+        loaded_value: "i64 *(%r11)",
+        local_stack_slot: "-0xb78",
+        evidence_addresses: &["0x1bc4c25", "0x1bc4c62", "0x1bc4c87"],
+    },
+    GxtbKfockOutlinedWorkerEntryLoadRole {
+        label: "hidden_scale_var_878",
+        descriptor: Some(GxtbKfockRecoveredDescriptor::Var878),
+        source_expression: "0x38(%rbx)",
+        loaded_value: "f64 *(%r10)",
+        local_stack_slot: "-0xb80",
+        evidence_addresses: &["0x1bc4c29", "0x1bc4c69", "0x1bc4c95"],
+    },
+    GxtbKfockOutlinedWorkerEntryLoadRole {
+        label: "hidden_output_var_720",
+        descriptor: Some(GxtbKfockRecoveredDescriptor::Var720),
+        source_expression: "0x40(%rbx)",
+        loaded_value: "%r14",
+        local_stack_slot: "-0xb68",
+        evidence_addresses: &["0x1bc4c5e", "0x1bc4c80"],
+    },
+    GxtbKfockOutlinedWorkerEntryLoadRole {
+        label: "hidden_output_var_760",
+        descriptor: Some(GxtbKfockRecoveredDescriptor::Var760),
+        source_expression: "0x48(%rbx)",
+        loaded_value: "%rax",
+        local_stack_slot: "-0xb70",
+        evidence_addresses: &["0x1bc4c65", "0x1bc4c8e"],
     },
 ];
 
@@ -3921,6 +4044,12 @@ pub fn gxtb_get_kfock_outlined_worker_flow() -> &'static GxtbKfockOutlinedWorker
 pub fn gxtb_get_kfock_outlined_worker_serial_hidden_stack_roles(
 ) -> &'static [GxtbKfockOutlinedWorkerHiddenStackRole] {
     &GXTB_KFOCK_OUTLINED_WORKER_SERIAL_HIDDEN_STACK_ROLES
+}
+
+/// Entry-prologue descriptor loads from the x64 `fcn.08016cf2` body.
+pub fn gxtb_get_kfock_outlined_worker_entry_load_roles(
+) -> &'static [GxtbKfockOutlinedWorkerEntryLoadRole] {
+    &GXTB_KFOCK_OUTLINED_WORKER_ENTRY_LOAD_ROLES
 }
 
 /// Caller contract for x64 `get_kfock` line 3309/3317 `fcn.0801667b`.
