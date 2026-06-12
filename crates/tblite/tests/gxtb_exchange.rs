@@ -14,9 +14,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_fock_charge_exchange_scaling_by_atom_shell, gxtb_fock_offdiagonal_scaling_by_atom_shell,
     gxtb_fock_onecenter_exchange_tensor_from_tables,
     gxtb_fock_onsite_fx_scaling_tensor_from_tables, gxtb_fock_onsite_ri_scaling_tensor_from_tables,
-    gxtb_get_kfock_hadamard_cluster_add, gxtb_mfx_ao_gamma_from_tables,
-    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
-    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_get_kfock_hadamard_cluster_add, gxtb_get_kfock_source_setup_events,
+    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
+    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
+    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_dgemm,
@@ -25,9 +26,9 @@ use tblite::xtb::gxtb_exchange::{
     mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density, ofx_fock_from_dual_density,
     GxtbKfockAtomHadamardTerm, GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind,
     GxtbKfockHadamardOp, GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot,
-    GxtbKfockShellHadamardTerm, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
-    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
-    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm,
+    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
+    GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -1916,6 +1917,108 @@ fn get_kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
             Some(GxtbKfockRecoveredDescriptor::IStack9e0),
         ],
         "x64 lines 3120-3175 source descriptors"
+    );
+}
+
+#[test]
+fn get_kfock_source_setup_contract_records_decompiled_event_sequence() {
+    let events = gxtb_get_kfock_source_setup_events();
+
+    assert_eq!(
+        events.iter().map(|event| event.line).collect::<Vec<_>>(),
+        vec![1468, 1529, 1582, 2084, 2254, 2505, 2524, 2541, 3220, 3244],
+        "x64 get_kfock source setup event lines"
+    );
+    assert_eq!(
+        events.iter().map(|event| event.kind).collect::<Vec<_>>(),
+        vec![
+            GxtbKfockSourceSetupKind::BlasDsymm,
+            GxtbKfockSourceSetupKind::OnsiteFxSymv,
+            GxtbKfockSourceSetupKind::OnsiteFxSymv,
+            GxtbKfockSourceSetupKind::ElementwiseProduct,
+            GxtbKfockSourceSetupKind::ElementwiseProduct,
+            GxtbKfockSourceSetupKind::OnsiteFxSymv,
+            GxtbKfockSourceSetupKind::BlasDgemm,
+            GxtbKfockSourceSetupKind::OutlinedWorker,
+            GxtbKfockSourceSetupKind::BlasDsymm,
+            GxtbKfockSourceSetupKind::BlasDgemm,
+        ],
+        "x64 get_kfock source setup event kinds"
+    );
+
+    assert_eq!(
+        events[0].descriptors,
+        &[
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::VarC80,
+        ],
+        "line 1468 dsymm descriptors"
+    );
+    assert_eq!(
+        events[6].descriptors,
+        &[
+            GxtbKfockRecoveredDescriptor::IStackC20,
+            GxtbKfockRecoveredDescriptor::Var760,
+        ],
+        "line 2524 dgemm descriptors"
+    );
+    assert_eq!(
+        events[7].descriptors,
+        &[
+            GxtbKfockRecoveredDescriptor::IStackD0,
+            GxtbKfockRecoveredDescriptor::Var4A8,
+            GxtbKfockRecoveredDescriptor::Var4B0,
+            GxtbKfockRecoveredDescriptor::Var4B8,
+            GxtbKfockRecoveredDescriptor::Var798,
+        ],
+        "line 2541 outlined worker descriptors"
+    );
+    assert_eq!(
+        events[8].literal_selectors,
+        &["obj.__NLITPACK_0.0.3.a"],
+        "line 3220 dsymm literal selectors"
+    );
+    assert_eq!(
+        events[9].descriptors,
+        &[
+            GxtbKfockRecoveredDescriptor::IStack980,
+            GxtbKfockRecoveredDescriptor::Var760,
+        ],
+        "line 3244 dgemm descriptors"
+    );
+}
+
+#[test]
+fn get_kfock_source_setup_contract_keeps_hidden_stack_evidence() {
+    let events = gxtb_get_kfock_source_setup_events();
+
+    assert_eq!(
+        events[1].hidden_stack_args[0].value, "iVar47",
+        "line 1529 onsite_fx_symv hidden basis/work argument"
+    );
+    assert_eq!(
+        events[1].hidden_stack_args[1].value, "&iStack_800",
+        "line 1529 onsite_fx_symv source descriptor"
+    );
+    assert_eq!(
+        events[1].hidden_stack_args[2].value, "&iStack_520",
+        "line 1529 onsite_fx_symv output descriptor"
+    );
+    assert_eq!(
+        events[7].hidden_stack_args.len(),
+        9,
+        "line 2541 outlined worker hidden descriptor fan-in"
+    );
+    assert!(
+        events[7]
+            .hidden_stack_args
+            .iter()
+            .any(|arg| arg.value == "&iStack_8c0"),
+        "line 2541 outlined worker must retain the third onsite-FX source descriptor"
+    );
+    assert_eq!(
+        events[8].hidden_stack_args[0].value, "obj.__NLITPACK_1.0.3.a",
+        "line 3220 dsymm keeps the non-default literal stack value"
     );
 }
 

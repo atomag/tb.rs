@@ -1654,6 +1654,15 @@ population state it needs, not another isolated parameter table.
   `C = alpha * A_sym * B + beta * C` or `C = alpha * B * A_sym + beta * C`.
   The Rust helper explicitly selects upper/lower symmetric storage, validates
   only the read triangle, and avoids external BLAS.
+- [x] Added the typed production source-setup contract
+  `gxtb_get_kfock_source_setup_events`, preserving the ten reviewed x64 finite
+  `get_kfock` setup events from the generated report: `dsymm`, three
+  `onsite_fx_symv` calls, two direct products, two `dgemm` calls, and the
+  outlined worker fan-in. This is the assembly boundary for wiring the safe
+  source-field helpers to the recovered Hadamard clusters. The current
+  `get_gons` and `get_gbocorr_3d` decompiles are still wrapper/control-flow
+  heavy, so their arithmetic bodies need better slicing before any production
+  Rust port.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`
