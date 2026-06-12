@@ -3168,6 +3168,20 @@ pub struct GxtbKfockOutlinedWorkerTailSlotRole {
     pub evidence_addresses: &'static [&'static str],
 }
 
+/// Recovered seed expression for one `fcn.08016cf2` tail slot.
+///
+/// These records stop at descriptor ancestry proved by the x64 seed block. The
+/// weight-base slots remain intentionally descriptor-free until the mixed
+/// pointer arithmetic is reduced; `Var728` is not a proven tail seed source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockOutlinedWorkerTailSlotSeedRole {
+    pub role: &'static str,
+    pub local_stack_slot: &'static str,
+    pub source_expression: &'static str,
+    pub source_descriptors: &'static [GxtbKfockRecoveredDescriptor],
+    pub evidence_addresses: &'static [&'static str],
+}
+
 /// Recovered branch selected by `fcn.08016cf2` tail index comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GxtbKfockOutlinedWorkerTailBranch {
@@ -3765,6 +3779,59 @@ const GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_ROLES: [GxtbKfockOutlinedWorkerTailSl
     },
 ];
 
+const GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_SEED_ROLES: [GxtbKfockOutlinedWorkerTailSlotSeedRole;
+    7] = [
+    GxtbKfockOutlinedWorkerTailSlotSeedRole {
+        role: "primary_output_base",
+        local_stack_slot: "-0xa30",
+        source_expression: "iStack_d0 current base (-0xb20) + shell index * 8",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        evidence_addresses: &["0x1bc5103", "0x1bc5121", "0x1bc513e"],
+    },
+    GxtbKfockOutlinedWorkerTailSlotSeedRole {
+        role: "mirror_output_cursor",
+        local_stack_slot: "-0xa50",
+        source_expression: "primary_output_base + 8",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        evidence_addresses: &["0x1bc5179", "0x1bc5207", "0x1bc521f"],
+    },
+    GxtbKfockOutlinedWorkerTailSlotSeedRole {
+        role: "diagonal_secondary_weight_base",
+        local_stack_slot: "-0xa60",
+        source_expression: "iStack_d0 secondary base (-0xb18) + shell index stride",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        evidence_addresses: &["0x1bc5017", "0x1bc5172", "0x1bc5228"],
+    },
+    GxtbKfockOutlinedWorkerTailSlotSeedRole {
+        role: "primary_weight_cursor",
+        local_stack_slot: "-0xa38",
+        source_expression: "unresolved mixed weight base 0x8 + -0xab8 + row/column offset",
+        source_descriptors: &[],
+        evidence_addresses: &["0x1bc521a", "0x1bc53d7"],
+    },
+    GxtbKfockOutlinedWorkerTailSlotSeedRole {
+        role: "diagonal_compare_index",
+        local_stack_slot: "-0xa08",
+        source_expression: "current inner primary loop index",
+        source_descriptors: &[],
+        evidence_addresses: &["0x1bc51fe", "0x1bc53de"],
+    },
+    GxtbKfockOutlinedWorkerTailSlotSeedRole {
+        role: "primary_index",
+        local_stack_slot: "-0xa00",
+        source_expression: "current outer primary loop index",
+        source_descriptors: &[],
+        evidence_addresses: &["0x1bc53e9"],
+    },
+    GxtbKfockOutlinedWorkerTailSlotSeedRole {
+        role: "mirror_weight_base",
+        local_stack_slot: "-0xa58",
+        source_expression: "unresolved mirror weight base (-0xab0) + row offset",
+        source_descriptors: &[],
+        evidence_addresses: &["0x1bc51f5", "0x1bc5231"],
+    },
+];
+
 const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
     GxtbKfockSourceSetupEvent {
         line: 1468,
@@ -4185,6 +4252,12 @@ pub fn gxtb_get_kfock_outlined_worker_source_operand_roles(
 pub fn gxtb_get_kfock_outlined_worker_tail_slot_roles(
 ) -> &'static [GxtbKfockOutlinedWorkerTailSlotRole] {
     &GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_ROLES
+}
+
+/// Reviewed seed expressions for the `fcn.08016cf2` tail slots.
+pub fn gxtb_get_kfock_outlined_worker_tail_slot_seed_roles(
+) -> &'static [GxtbKfockOutlinedWorkerTailSlotSeedRole] {
+    &GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_SEED_ROLES
 }
 
 /// Form the recovered same-index source terms before accumulator weighting.
