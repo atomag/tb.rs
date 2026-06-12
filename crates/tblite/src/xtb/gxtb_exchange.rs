@@ -47,6 +47,18 @@ const GXTB_ONSITE_RI_HADAMARD_ADD_THRESHOLD: Real = f64::EPSILON;
 /// Recovered x64 `get_kfock` line-3283 scalar scatter-add literal.
 const GXTB_KFOCK_LINE_3283_SCATTER_PREFACTOR: Real = 0.25;
 
+/// Default runtime scale for recovered but not-yet-wired `get_kfock` Hadamard clusters.
+///
+/// SI Secs. 1.15-1.16 define the dense exchange Fock boundary through MFX
+/// Eqs. 151-153 and OFX Eqs. 155-159. The closed x64 implementation adds
+/// further `get_kfock` Hadamard helper clusters around onsite-FX/onsite-RI/BO
+/// source fields in the same exchange object. Those helper clusters are
+/// recovered and implemented below, but the full source-producer alias chain is
+/// not wired into the default SCC runtime yet, so binary-compatible production
+/// carries the term with an explicit zero multiplier instead of silently
+/// omitting it.
+pub const GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE: Real = 0.0;
+
 /// Global parameters for the g-xTB range-separated Mulliken Fock kernel.
 ///
 /// SI Eq. 149 uses the base Fock fraction `alpha`, range-separation steepness
@@ -3225,6 +3237,25 @@ pub fn gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors<'a>(
     Ok(cluster)
 }
 
+/// Assemble and apply one recovered `get_kfock` Hadamard cluster.
+///
+/// This is the direct production boundary for the descriptor-driven recovered
+/// helper clusters. Default SCC exchange still multiplies this family by
+/// [`GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE`] until the
+/// upstream source-producer descriptors are fully wired, but the finite AO
+/// update itself is implemented and tested here.
+pub fn gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors<'a>(
+    target: &mut Array2<Real>,
+    basis: &BasisSet,
+    kind: GxtbKfockHadamardClusterKind,
+    sources: &GxtbKfockHadamardDescriptorSources<'a>,
+    scales: &GxtbKfockHadamardScaleInputs<'a>,
+) -> Result<()> {
+    let cluster =
+        gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(kind, sources, scales)?;
+    gxtb_get_kfock_hadamard_cluster_add(target, basis, &cluster)
+}
+
 /// Apply one recovered `get_kfock` Hadamard cluster through safe Rust helpers.
 ///
 /// This is a decompile-backed orchestration boundary, not the full `get_kfock`
@@ -4257,22 +4288,83 @@ impl DenseFockContribution for GxtbMfxDenseFock {
     }
 }
 
+/// Exchange term weights for the current g-xTB dense-Fock runtime.
+///
+/// MFX and OFX are paper-defined SI Secs. 1.15-1.16 terms. The
+/// `recovered_kfock_hadamard` slot names the decompile-backed helper clusters
+/// at the same exchange-Fock boundary and keeps them explicitly zero-scaled in
+/// default production until their source producers are wired.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbExchangeTermWeights {
+    pub mfx: Real,
+    pub ofx: Real,
+    pub recovered_kfock_hadamard: Real,
+}
+
+impl GxtbExchangeTermWeights {
+    /// Default finite-runtime weights for SI Secs. 1.15-1.16 exchange.
+    ///
+    /// MFX and OFX are active because their paper equations and source tables
+    /// are wired. The recovered `get_kfock` Hadamard clusters remain multiplied
+    /// by `0.0` until the source-field alias chain is fully recovered.
+    pub fn binary_parity_defaults() -> Self {
+        Self {
+            mfx: 1.0,
+            ofx: 1.0,
+            recovered_kfock_hadamard: GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
+        }
+    }
+
+    fn validate(self) -> Result<()> {
+        for (name, value) in [
+            ("MFX", self.mfx),
+            ("OFX", self.ofx),
+            (
+                "recovered get_kfock Hadamard",
+                self.recovered_kfock_hadamard,
+            ),
+        ] {
+            if !value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB exchange term weight {name} must be finite, got {value}"
+                )));
+            }
+        }
+        if self.recovered_kfock_hadamard != 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB recovered get_kfock Hadamard exchange cannot be enabled before source producers are wired; got scale {}",
+                self.recovered_kfock_hadamard
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Combined dense exchange contribution for the verified g-xTB paper terms.
 ///
 /// This object composes SI Sec. 1.15 MFX and SI Sec. 1.16 OFX as one
 /// `DenseFockContribution`, matching the additive structure visible in the
-/// decompiled `get_kfock` caller. It deliberately does not include the
-/// decompiled onsite-RI/BO-correction branch; that branch still needs a
-/// separate recovery and fixture gate before it can be part of production
-/// exchange.
+/// decompiled `get_kfock` caller. It also carries an explicit zero-scaled slot
+/// for the recovered but not-yet-wired `get_kfock` Hadamard branch so default
+/// runtime exchange does not silently omit that implementation surface.
 #[derive(Debug, Clone)]
 pub struct GxtbMfxOfxDenseFock {
     mfx: GxtbMfxDenseFock,
     ofx: GxtbOfxDenseFock,
+    term_weights: GxtbExchangeTermWeights,
 }
 
 impl GxtbMfxOfxDenseFock {
     pub fn new(mfx: GxtbMfxDenseFock, ofx: GxtbOfxDenseFock) -> Result<Self> {
+        Self::with_term_weights(mfx, ofx, GxtbExchangeTermWeights::binary_parity_defaults())
+    }
+
+    pub fn with_term_weights(
+        mfx: GxtbMfxDenseFock,
+        ofx: GxtbOfxDenseFock,
+        term_weights: GxtbExchangeTermWeights,
+    ) -> Result<Self> {
+        term_weights.validate()?;
         let mfx_nao = mfx.gamma().nrows();
         let ofx_nao = ofx.lambda().nrows();
         if mfx_nao != ofx_nao {
@@ -4280,7 +4372,11 @@ impl GxtbMfxOfxDenseFock {
                 "g-xTB combined MFX+OFX exchange needs matching AO dimensions, got MFX {mfx_nao} and OFX {ofx_nao}"
             )));
         }
-        Ok(Self { mfx, ofx })
+        Ok(Self {
+            mfx,
+            ofx,
+            term_weights,
+        })
     }
 
     /// Build combined dense exchange from explicit MFX and OFX scalar inputs.
@@ -4319,17 +4415,47 @@ impl GxtbMfxOfxDenseFock {
     pub fn ofx(&self) -> &GxtbOfxDenseFock {
         &self.ofx
     }
+
+    pub fn term_weights(&self) -> GxtbExchangeTermWeights {
+        self.term_weights
+    }
 }
 
 impl DenseFockContribution for GxtbMfxOfxDenseFock {
     fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<Real>]) -> Result<()> {
-        self.mfx.add_fock(input, fock)?;
-        self.ofx.add_fock(input, fock)
+        add_scaled_dense_fock_contribution(&mut self.mfx, input, fock, self.term_weights.mfx)?;
+        add_scaled_dense_fock_contribution(&mut self.ofx, input, fock, self.term_weights.ofx)?;
+        Ok(())
     }
 
     fn energy(&mut self, input: DenseFockInput<'_>) -> Result<Real> {
-        Ok(self.mfx.energy(input)? + self.ofx.energy(input)?)
+        Ok(self.term_weights.mfx * self.mfx.energy(input)?
+            + self.term_weights.ofx * self.ofx.energy(input)?)
     }
+}
+
+fn add_scaled_dense_fock_contribution(
+    contribution: &mut dyn DenseFockContribution,
+    input: DenseFockInput<'_>,
+    fock: &mut [Array2<Real>],
+    scale: Real,
+) -> Result<()> {
+    if scale == 0.0 {
+        return Ok(());
+    }
+    if scale == 1.0 {
+        return contribution.add_fock(input, fock);
+    }
+
+    let mut delta = fock
+        .iter()
+        .map(|matrix| Array2::zeros(matrix.dim()))
+        .collect::<Vec<_>>();
+    contribution.add_fock(input, &mut delta)?;
+    for spin in 0..input.nspin {
+        fock[spin] += &(delta[spin].mapv(|value| scale * value));
+    }
+    Ok(())
 }
 
 fn validate_square_same_shape(
