@@ -13,7 +13,7 @@ use crate::xtb::gxtb_param_data;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::{Array2, Array3, Array4, ArrayView2, ArrayView4};
+use ndarray::{Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView4};
 
 /// Recovered g-xTB base Fock exchange fraction `alpha`.
 const GXTB_MFX_FOCK_EXCHANGE_FRACTION: Real = 0.15;
@@ -920,6 +920,54 @@ pub fn gxtb_source_field_elementwise_product(
     Ok(out)
 }
 
+/// Safe Rust source-field port of the closed g-xTB `wrap_daxpy` call.
+///
+/// The x64 finite `get_kfock` source setup calls
+/// `tblite_blas_level1_mp_wrap_daxpy_` before the final source-field BLAS
+/// products. This keeps the BLAS level-1 primitive explicit as
+/// `Y := alpha * X + Y`, without relying on external BLAS.
+pub fn gxtb_source_field_daxpy(
+    xvec: ArrayView1<'_, Real>,
+    yvec: ArrayView1<'_, Real>,
+    alpha: Real,
+) -> Result<Array1<Real>> {
+    if xvec.len() != yvec.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field daxpy needs same-length vectors, got X={} Y={}",
+            xvec.len(),
+            yvec.len()
+        )));
+    }
+    if !alpha.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field daxpy needs finite alpha, got {alpha}"
+        )));
+    }
+
+    let mut out = Array1::zeros(xvec.len());
+    for (index, (&x_value, &y_value)) in xvec.iter().zip(yvec.iter()).enumerate() {
+        if !x_value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock source-field daxpy X({index}) must be finite, got {x_value}"
+            )));
+        }
+        if !y_value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock source-field daxpy Y({index}) must be finite, got {y_value}"
+            )));
+        }
+        let value = alpha * x_value + y_value;
+        if !value.is_finite() {
+            return Err(Error::Numerical(format!(
+                "g-xTB get_kfock source-field daxpy result({index}) is invalid: {value}"
+            )));
+        }
+        out[index] = value;
+    }
+
+    Ok(out)
+}
+
 /// Apply the decompiled `onsite_fx_symv` source setup to every matrix column.
 ///
 /// The x64 `get_kfock` source setup copies current AO slices into temporary
@@ -1232,6 +1280,10 @@ pub enum GxtbKfockRecoveredDescriptor {
     IStack580,
     IStack860,
     IStack5e0,
+    IStack628,
+    IStack670,
+    IStack6b8,
+    IStack700,
     IStack8c0,
     IStackC20,
     IStackD0,
@@ -1242,6 +1294,13 @@ pub enum GxtbKfockRecoveredDescriptor {
     IStackAa0,
     IStackA40,
     IStack9e0,
+    Var6D0,
+    Var6E0,
+    Var6E8,
+    Var6F0,
+    Var6F8,
+    Var708,
+    Var710,
 }
 
 /// Recovered x64 exchange-object slots consumed by Hadamard helpers.
@@ -1261,6 +1320,7 @@ pub enum GxtbKfockRecoveredObjectSlot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GxtbKfockSourceSetupKind {
     BlasDsymm,
+    BlasDaxpy,
     OnsiteFxSymv,
     ElementwiseProduct,
     BlasDgemm,
@@ -1284,7 +1344,7 @@ pub struct GxtbKfockSourceSetupEvent {
     pub literal_selectors: &'static [&'static str],
 }
 
-const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 10] = [
+const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
     GxtbKfockSourceSetupEvent {
         line: 1468,
         kind: GxtbKfockSourceSetupKind::BlasDsymm,
@@ -1457,6 +1517,25 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 10] = [
         literal_selectors: &[],
     },
     GxtbKfockSourceSetupEvent {
+        line: 3211,
+        kind: GxtbKfockSourceSetupKind::BlasDaxpy,
+        descriptors: &[
+            GxtbKfockRecoveredDescriptor::IStack520,
+            GxtbKfockRecoveredDescriptor::IStack6b8,
+            GxtbKfockRecoveredDescriptor::IStack700,
+            GxtbKfockRecoveredDescriptor::Var6D0,
+            GxtbKfockRecoveredDescriptor::Var6E0,
+            GxtbKfockRecoveredDescriptor::Var6E8,
+            GxtbKfockRecoveredDescriptor::Var6F0,
+            GxtbKfockRecoveredDescriptor::Var6F8,
+            GxtbKfockRecoveredDescriptor::Var708,
+            GxtbKfockRecoveredDescriptor::Var710,
+            GxtbKfockRecoveredDescriptor::Var760,
+        ],
+        hidden_stack_args: &[],
+        literal_selectors: &["0x3fd0000000000000"],
+    },
+    GxtbKfockSourceSetupEvent {
         line: 3220,
         kind: GxtbKfockSourceSetupKind::BlasDsymm,
         descriptors: &[
@@ -1501,6 +1580,19 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 10] = [
             },
         ],
         literal_selectors: &[],
+    },
+    GxtbKfockSourceSetupEvent {
+        line: 3283,
+        kind: GxtbKfockSourceSetupKind::BlasDaxpy,
+        descriptors: &[
+            GxtbKfockRecoveredDescriptor::IStack580,
+            GxtbKfockRecoveredDescriptor::IStack628,
+            GxtbKfockRecoveredDescriptor::IStack670,
+            GxtbKfockRecoveredDescriptor::IStackD0,
+            GxtbKfockRecoveredDescriptor::Var4B8,
+        ],
+        hidden_stack_args: &[],
+        literal_selectors: &["0x3fe0000000000000"],
     },
 ];
 
