@@ -89,6 +89,40 @@ pub const GXTB_D4SREV_BINARY_PAIR_SCALE: Real = 0.0;
 /// three-body contribution disabled by multiplication, not by deleting code.
 pub const GXTB_D4SREV_BINARY_THREE_BODY_SCALE: Real = 0.0;
 
+/// Runtime-visible g-xTB D4S-rev term that is implemented but zero-scaled.
+///
+/// `D4Dispersion::from_gxtb` keeps the full SI Sec. 1.17 Eq. 161 paper
+/// expression available. `D4Dispersion::from_gxtb_binary_wired` is the current
+/// executable-parity route and applies the named zero multipliers below until
+/// the released binary's self-consistent D4S-rev wiring is recovered.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbD4SRevInactiveTerm {
+    pub name: &'static str,
+    pub equation: &'static str,
+    pub scale: Real,
+    pub reason: &'static str,
+}
+
+const GXTB_D4SREV_INACTIVE_TERMS: [GxtbD4SRevInactiveTerm; 2] = [
+    GxtbD4SRevInactiveTerm {
+        name: "d4srev_eq161_two_body",
+        equation: "g-xTB SI Eq. 161",
+        scale: GXTB_D4SREV_BINARY_PAIR_SCALE,
+        reason: "The full two-body D4S-rev pair expression is implemented in from_gxtb, but the current binary-wired constructor keeps it inactive for binary parity with a named zero multiplier.",
+    },
+    GxtbD4SRevInactiveTerm {
+        name: "d4srev_eq161_atm",
+        equation: "g-xTB SI Eq. 161",
+        scale: GXTB_D4SREV_BINARY_THREE_BODY_SCALE,
+        reason: "The full ATM D4S-rev expression is implemented in from_gxtb, but the current binary-wired constructor applies a named zero multiplier until the released executable wiring is recovered.",
+    },
+];
+
+/// D4S-rev paper terms that are present in Rust but zero-scaled in binary mode.
+pub fn gxtb_d4srev_inactive_terms() -> &'static [GxtbD4SRevInactiveTerm] {
+    &GXTB_D4SREV_INACTIVE_TERMS
+}
+
 //============================================================================
 // Backward Compatibility: D4Parameters
 //============================================================================
