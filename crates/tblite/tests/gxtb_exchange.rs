@@ -25,6 +25,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
     gxtb_get_kfock_apply_recovered_quarter_scatter_add,
     gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment,
+    gxtb_get_kfock_apply_var4a0_line1468_dsymm_update,
     gxtb_get_kfock_apply_var4a0_line3211_daxpy_update,
     gxtb_get_kfock_apply_var4a0_line3283_daxpy_and_scatter,
     gxtb_get_kfock_apply_var4a0_line3283_daxpy_update, gxtb_get_kfock_hadamard_cluster_add,
@@ -2522,6 +2523,47 @@ fn source_field_dsymm_matches_x64_wrap_dsymm_right_lower_contract() {
 }
 
 #[test]
+fn get_kfock_var4a0_line1468_dsymm_update_uses_default_alpha_beta() {
+    let var_4a0 = array![[1.5, -0.25, 0.5], [99.0, 0.75, -1.25], [88.0, 77.0, 2.0]];
+    let var_c80 = array![[0.4, -1.2], [1.1, 0.6], [-0.3, 2.5]];
+    let var_760_scratch = Array2::<Real>::from_elem((3, 2), -99.0);
+
+    let actual = gxtb_get_kfock_apply_var4a0_line1468_dsymm_update(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+    )
+    .unwrap();
+
+    let expected = gxtb_source_field_dsymm(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+        GxtbSourceFieldSymmSide::Left,
+        GxtbSourceFieldTriangle::Upper,
+        1.0,
+        0.0,
+    )
+    .unwrap();
+    for ((row, col), &value) in actual.indexed_iter() {
+        assert_close(
+            value,
+            expected[[row, col]],
+            1.0e-15,
+            &format!("x64 get_kfock line 1468 var_4a0 DSYMM ({row},{col})"),
+        );
+    }
+
+    let wrong_var_c80 = array![[1.0, 2.0]];
+    assert!(gxtb_get_kfock_apply_var4a0_line1468_dsymm_update(
+        var_4a0.view(),
+        wrong_var_c80.view(),
+        var_760_scratch.view(),
+    )
+    .is_err());
+}
+
+#[test]
 fn get_kfock_line2524_dgemm_keeps_explicit_zero_alpha_update() {
     let var_760 = array![[1.0, -2.0, 0.5], [0.25, 3.0, -4.0]];
     let var_4a0 = array![[0.5, 4.0], [-1.5, -2.0], [0.125, 0.75]];
@@ -3329,6 +3371,7 @@ fn get_kfock_source_setup_contract_records_decompiled_event_sequence() {
     assert_eq!(
         events[0].descriptors,
         &[
+            GxtbKfockRecoveredDescriptor::Var4A0,
             GxtbKfockRecoveredDescriptor::Var760,
             GxtbKfockRecoveredDescriptor::VarC80,
         ],

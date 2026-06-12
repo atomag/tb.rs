@@ -2078,6 +2078,12 @@ population state it needs, not another isolated parameter table.
   `gxtb_get_gons_zero_and_write_completed_source_fields` adds the recovered
   wrapper zeroing step before the same stores, so the `l=0` normalized outputs
   remain zero when the worker skips their branch.
+- [x] Added the recovered line-1468 `var_4a0h` DSYMM source boundary:
+  `gxtb_get_kfock_apply_var4a0_line1468_dsymm_update` applies the default
+  `wrap_dsymm(var_4a0h, var_c80h, var_760h)` source update as left/upper,
+  `alpha=1`, `beta=0`. The source-setup contract now records `Var4A0` for
+  that call, matching the clean x64 C rather than the earlier abbreviated
+  report descriptors.
 - [x] Added the recovered line-2524 explicit-zero DGEMM source boundary:
   `gxtb_get_kfock_apply_line2524_zero_dgemm_update` applies
   `0.0 * (var_760 * var_4a0) + 0.0 * iStack_c20` through the pure Rust
