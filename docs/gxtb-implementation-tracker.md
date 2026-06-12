@@ -2370,6 +2370,16 @@ population state it needs, not another isolated parameter table.
   explicit shape-checked cluster-2 current `iStack_d0` plus cluster-3 current
   `var_4a8` matrices. This prevents future wiring from guessing the late source
   producer loop while still reducing one recovered source-stage boundary.
+- [x] Added the recovered late-source descriptor selectors for those Hadamard
+  aliases. `gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view` ports the
+  x64 line-2863/2907/2921 `(outer_index - lower_bound) * stride + base`
+  selection, and `gxtb_get_kfock_hadamard_cluster3_current_var4a8_view` ports
+  the line-3102/3112/3144/3152 `(one_based_column - 1) * stride + base`
+  selection. Both return safe ndarray views over caller-owned flat data, and
+  `gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage_and_current_source_descriptors`
+  composes those views with the existing pre-worker alias shape check. The next
+  missing layer is the producer of the flat current-source data, not the
+  descriptor pointer arithmetic.
 - [x] Ported the x64 line-3297 scalar scatter descriptor-index formula.
   `gxtb_get_kfock_line_3297_scatter_indices` now evaluates the checked element
   index from lines 3286-3297: outer descriptor stride from the current

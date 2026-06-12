@@ -30,7 +30,9 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_apply_var4a0_line3283_daxpy_and_scatter,
     gxtb_get_kfock_apply_var4a0_line3283_daxpy_update,
     gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage,
-    gxtb_get_kfock_hadamard_cluster_add,
+    gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage_and_current_source_descriptors,
+    gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view,
+    gxtb_get_kfock_hadamard_cluster3_current_var4a8_view, gxtb_get_kfock_hadamard_cluster_add,
     gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases,
@@ -76,17 +78,19 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_source_field_onsite_fx_symv_columns, gxtb_source_field_scaled_column_daxpy, mfx_average,
     mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
     ofx_fock_from_dual_density, GxtbGetGonsOutputViewsMut, GxtbKfockAtomHadamardTerm,
-    GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind,
-    GxtbKfockHadamardClusterScaleSet, GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp,
-    GxtbKfockHadamardScaleInputs, GxtbKfockLine3297ScatterIndexInput,
-    GxtbKfockOutlinedWorkerAccumulatorResult, GxtbKfockOutlinedWorkerExpandedSlot,
-    GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot, GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
-    GxtbKfockOutlinedWorkerSameIndexExpandedSlot, GxtbKfockOutlinedWorkerSameIndexSourceInput,
-    GxtbKfockOutlinedWorkerTailBranch, GxtbKfockOutlinedWorkerTailIndexInput,
-    GxtbKfockOutlinedWorkerTailLoopInput, GxtbKfockRecoveredDescriptor,
-    GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind,
-    GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
-    GxtbOfxDenseFock, GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster,
+    GxtbKfockHadamardCluster2SourceDescriptorInput, GxtbKfockHadamardCluster3SourceDescriptorInput,
+    GxtbKfockHadamardClusterKind, GxtbKfockHadamardClusterScaleSet,
+    GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs,
+    GxtbKfockLine3297ScatterIndexInput, GxtbKfockOutlinedWorkerAccumulatorResult,
+    GxtbKfockOutlinedWorkerExpandedSlot, GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot,
+    GxtbKfockOutlinedWorkerOffdiagonalSourceInput, GxtbKfockOutlinedWorkerSameIndexExpandedSlot,
+    GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockOutlinedWorkerTailBranch,
+    GxtbKfockOutlinedWorkerTailIndexInput, GxtbKfockOutlinedWorkerTailLoopInput,
+    GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm,
+    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
+    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
+    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
     GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -3877,6 +3881,121 @@ fn get_kfock_hadamard_alias_inputs_from_pre_worker_stage_keeps_late_sources_expl
 }
 
 #[test]
+fn get_kfock_hadamard_alias_inputs_from_recovered_current_descriptors_select_views() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let var_4a0 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        if row <= col {
+            0.7 + row as Real * 0.04 + col as Real * 0.01
+        } else {
+            -9.0
+        }
+    });
+    let var_c80 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.2 - row as Real * 0.03 + col as Real * 0.02
+    });
+    let var_760_scratch = Array2::<Real>::from_elem((basis.nao, basis.nao), -2.0);
+    let var_4a8 = Array2::from_shape_fn((basis.nao, 3), |(row, col)| {
+        -0.1 + row as Real * 0.06 + col as Real * 0.05
+    });
+    let i_stack_920_source_factor = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.5 + row as Real * 0.01 - col as Real * 0.04
+    });
+    let i_stack_c20_scratch = Array2::<Real>::zeros((basis.nao, basis.nao));
+    let stage = gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+        var_4a8.view(),
+        3,
+        i_stack_920_source_factor.view(),
+        i_stack_c20_scratch.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+
+    let matrix_len = basis.nao * basis.nao;
+    let cluster2_data = (0..matrix_len * 4)
+        .map(|index| 100.0 + index as Real)
+        .collect::<Vec<_>>();
+    let cluster3_data = (0..matrix_len * 3)
+        .map(|index| -50.0 + index as Real * 0.25)
+        .collect::<Vec<_>>();
+
+    let aliases =
+        gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage_and_current_source_descriptors(
+            &stage,
+            &cluster2_data,
+            GxtbKfockHadamardCluster2SourceDescriptorInput {
+                outer_index: 4,
+                outer_lower_bound: 2,
+                outer_stride: matrix_len as isize,
+                rows: basis.nao,
+                cols: basis.nao,
+                row_stride: 1,
+                col_stride: basis.nao as isize,
+            },
+            &cluster3_data,
+            GxtbKfockHadamardCluster3SourceDescriptorInput {
+                one_based_column: 2,
+                column_stride: matrix_len as isize,
+                rows: basis.nao,
+                cols: basis.nao,
+                row_stride: 1,
+                col_stride: basis.nao as isize,
+            },
+        )
+        .unwrap();
+    let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases(aliases);
+
+    assert_close(
+        sources.var_760.unwrap()[[0, 0]],
+        stage.source_stage.var_760_after_line1468[[0, 0]],
+        0.0,
+        "cluster-1 source still comes from the recovered pre-worker stage",
+    );
+    assert_close(
+        sources.i_stack_bc0.unwrap()[[1, 2]],
+        cluster2_data[2 * matrix_len + 1 + 2 * basis.nao],
+        0.0,
+        "cluster-2 descriptor selects the recovered iStack_d0 current matrix",
+    );
+    assert_close(
+        sources.i_stack_aa0.unwrap()[[2, 1]],
+        cluster3_data[matrix_len + 2 + basis.nao],
+        0.0,
+        "cluster-3 descriptor selects the recovered var_4a8 current matrix",
+    );
+
+    let wrong_shape =
+        gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage_and_current_source_descriptors(
+            &stage,
+            &cluster2_data,
+            GxtbKfockHadamardCluster2SourceDescriptorInput {
+                outer_index: 2,
+                outer_lower_bound: 2,
+                outer_stride: matrix_len as isize,
+                rows: basis.nao + 1,
+                cols: basis.nao,
+                row_stride: 1,
+                col_stride: (basis.nao + 1) as isize,
+            },
+            &cluster3_data,
+            GxtbKfockHadamardCluster3SourceDescriptorInput {
+                one_based_column: 1,
+                column_stride: matrix_len as isize,
+                rows: basis.nao,
+                cols: basis.nao,
+                row_stride: 1,
+                col_stride: basis.nao as isize,
+            },
+        );
+    assert!(wrong_shape.is_err());
+}
+
+#[test]
 fn get_kfock_outlined_worker_call_state_keeps_recovered_scalar_descriptors() {
     let singleton = gxtb_get_kfock_outlined_worker_call_scalars(1, 1).unwrap();
     assert_eq!(singleton.one_based_column, 1);
@@ -4022,6 +4141,82 @@ fn get_kfock_hadamard_alias_sources_follow_decompiled_cluster_pointer_groups() {
             &format!("cluster-3 alias source {name}"),
         );
     }
+}
+
+#[test]
+fn get_kfock_hadamard_current_source_views_follow_recovered_pointer_arithmetic() {
+    let cluster2_data = (0..48)
+        .map(|index| 10.0 + index as Real)
+        .collect::<Vec<_>>();
+    let cluster2 = gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view(
+        &cluster2_data,
+        GxtbKfockHadamardCluster2SourceDescriptorInput {
+            outer_index: 5,
+            outer_lower_bound: 3,
+            outer_stride: 12,
+            rows: 3,
+            cols: 4,
+            row_stride: 1,
+            col_stride: 3,
+        },
+    )
+    .unwrap();
+    assert_eq!(cluster2.shape(), &[3, 4]);
+    assert_close(
+        cluster2[[2, 3]],
+        cluster2_data[24 + 2 + 3 * 3],
+        0.0,
+        "cluster-2 iStack_d0 current source uses (outer-lower)*stride + base",
+    );
+
+    let cluster3_data = (0..64)
+        .map(|index| -20.0 + index as Real * 0.5)
+        .collect::<Vec<_>>();
+    let cluster3 = gxtb_get_kfock_hadamard_cluster3_current_var4a8_view(
+        &cluster3_data,
+        GxtbKfockHadamardCluster3SourceDescriptorInput {
+            one_based_column: 3,
+            column_stride: 16,
+            rows: 4,
+            cols: 4,
+            row_stride: 1,
+            col_stride: 4,
+        },
+    )
+    .unwrap();
+    assert_eq!(cluster3.shape(), &[4, 4]);
+    assert_close(
+        cluster3[[1, 2]],
+        cluster3_data[32 + 1 + 2 * 4],
+        0.0,
+        "cluster-3 var_4a8 current source uses (one_based_column - 1)*stride + base",
+    );
+
+    assert!(gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view(
+        &cluster2_data,
+        GxtbKfockHadamardCluster2SourceDescriptorInput {
+            outer_index: 2,
+            outer_lower_bound: 3,
+            outer_stride: 12,
+            rows: 3,
+            cols: 4,
+            row_stride: 1,
+            col_stride: 3,
+        },
+    )
+    .is_err());
+    assert!(gxtb_get_kfock_hadamard_cluster3_current_var4a8_view(
+        &cluster3_data,
+        GxtbKfockHadamardCluster3SourceDescriptorInput {
+            one_based_column: 0,
+            column_stride: 16,
+            rows: 4,
+            cols: 4,
+            row_stride: 1,
+            col_stride: 4,
+        },
+    )
+    .is_err());
 }
 
 #[test]

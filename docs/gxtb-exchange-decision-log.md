@@ -40,12 +40,19 @@ Current source-label guard:
   current `iStack_d0` and cluster-3 current `var_4a8` remain explicit inputs
   until their producer loop is recovered; do not synthesize them from the
   pre-worker stage.
+- `gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage_and_current_source_descriptors`
+  may select cluster-2 and cluster-3 current source views from caller-owned flat
+  data using the recovered pointer arithmetic, but the flat data itself remains
+  an explicit producer input until the surrounding source loop is recovered.
 - The recovered Hadamard branch remains binary-inactive through
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until the
   BO/onsite-RI source-producer chain is wired and parity-tested.
 
 ## Recent Decision Entries
 
+- current slice: cluster-2 `iStack_d0` and cluster-3 `var_4a8` current source
+  descriptors now use checked x64 pointer arithmetic to build safe ndarray
+  views before entering the pre-worker Hadamard alias bridge.
 - current slice: pre-worker-to-Hadamard alias inputs now derive cluster-1
   `var_760` from the recovered source stage and validate explicit late
   cluster-2/cluster-3 source shapes.
