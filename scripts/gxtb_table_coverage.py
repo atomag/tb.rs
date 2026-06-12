@@ -36,6 +36,28 @@ def relative(path: Path) -> str:
     return str(path.resolve().relative_to(REPO_ROOT))
 
 
+def table_record(
+    name: str,
+    shape: str,
+    total_values: int,
+    *,
+    symbol: str | None = None,
+    elements: int | None = SUPPORTED_MAX_ELEM,
+    **extra: Any,
+) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "name": name,
+        "shape": shape,
+        "total_values": total_values,
+    }
+    if symbol is not None:
+        record["symbol"] = symbol
+    if elements is not None:
+        record["elements"] = elements
+    record.update(extra)
+    return record
+
+
 def xtb_module_entry() -> dict[str, Any]:
     module = load_sibling_module("extract_gxtb_xtb_tables")
     obj = module.read_archive_member(module.DEFAULT_ARCHIVE, module.DEFAULT_MEMBER)
@@ -49,12 +71,24 @@ def xtb_module_entry() -> dict[str, Any]:
         raise ValueError(f"xTB-module MAX_ELEM is {module.MAX_ELEM}, expected {SUPPORTED_MAX_ELEM}")
     if any(spec.element_extent not in (None, SUPPORTED_MAX_ELEM) for spec in specs):
         raise ValueError("xTB-module contains an element table with the wrong extent")
+    tables = [
+        table_record(
+            spec.const_name,
+            spec.shape,
+            spec.count,
+            symbol=spec.symbol,
+            elements=spec.element_extent,
+            value_type=spec.value_type,
+        )
+        for spec in specs
+    ]
 
     return {
         "family": "xtb-module",
         "source": f"{relative(module.DEFAULT_ARCHIVE)}:{module.DEFAULT_MEMBER}",
         "supported_elements": module.MAX_ELEM,
-        "table_count": len(specs),
+        "table_count": len(tables),
+        "tables": tables,
         "symbols": len(module.expected_parameter_symbols()),
     }
 
@@ -75,6 +109,18 @@ def repulsion_entry() -> dict[str, Any]:
     _source, pair_values = tables["VDW_RAD_PAIR"]
     if len(pair_values) != module.MAX_ELEM_PAIR:
         raise ValueError(f"repulsion VDW_RAD_PAIR has {len(pair_values)} values")
+    table_records = [
+        table_record(name, "element", len(tables[name][1]), symbol=symbol)
+        for name, symbol in module.ELEMENT_TABLES
+    ]
+    table_records.append(
+        table_record(
+            "VDW_RAD_PAIR",
+            "element_pair_upper",
+            len(pair_values),
+            symbol=module.VDW_RAD_PAIR_SYMBOL,
+        )
+    )
 
     return {
         "family": "repulsion",
@@ -83,7 +129,8 @@ def repulsion_entry() -> dict[str, Any]:
             f"{module.DEFAULT_XTB_MEMBER},{module.DEFAULT_VDW_MEMBER}"
         ),
         "supported_elements": module.MAX_ELEM,
-        "table_count": len(module.ELEMENT_TABLES) + 1,
+        "table_count": len(table_records),
+        "tables": table_records,
         "pair_table_values": module.MAX_ELEM_PAIR,
     }
 
@@ -97,28 +144,48 @@ def closed_eeqbc2025_entry() -> dict[str, Any]:
             f"closed EEQBC2025 max element is {module.SUPPORTED_MAX_ELEM}, "
             f"expected {SUPPORTED_MAX_ELEM}"
         )
+    tables = [
+        table_record(
+            const_name,
+            "element",
+            len(payload["arrays"][array_name]),
+            symbol=module.PARAM_SYMBOLS[array_name],
+        )
+        for const_name, array_name in module.RUST_ARRAYS
+    ]
 
     return {
         "family": "closed-eeqbc2025",
         "source": f"{relative(module.DEFAULT_XTB)} helpers cached in {relative(module.DEFAULT_JSON_OUT)}",
         "supported_elements": module.SUPPORTED_MAX_ELEM,
-        "table_count": len(module.PARAM_SYMBOLS),
+        "table_count": len(tables),
+        "tables": tables,
     }
 
 
 def open_eeqbc2025_entry() -> dict[str, Any]:
     module = load_sibling_module("extract_eeqbc2025_multicharge_params")
     text = module.EEQBC_SOURCE.read_text(encoding="utf-8")
+    tables = []
     for rust_name, fortran_name in module.EEQBC_ARRAYS.items():
         values = module.parse_eeqbc_array(text, fortran_name)
         if len(values) != SUPPORTED_MAX_ELEM:
             raise ValueError(f"open EEQBC2025 table {rust_name} has {len(values)} values")
+        tables.append(
+            table_record(
+                rust_name,
+                "element",
+                len(values),
+                symbol=fortran_name,
+            )
+        )
 
     return {
         "family": "open-eeqbc2025",
         "source": relative(module.EEQBC_SOURCE),
         "supported_elements": SUPPORTED_MAX_ELEM,
-        "table_count": len(module.EEQBC_ARRAYS),
+        "table_count": len(tables),
+        "tables": tables,
     }
 
 
@@ -130,12 +197,20 @@ def qvszp_effective_charge_entry() -> dict[str, Any]:
     for index, values in enumerate(arrays, start=1):
         if len(values) != SUPPORTED_MAX_ELEM:
             raise ValueError(f"q-vSZP header table {index} has {len(values)} values")
+    tables = [
+        table_record("QVSZP_K0", "element", SUPPORTED_MAX_ELEM, symbol="implicit unity"),
+        *[
+            table_record(name, "element", len(values), symbol="basisq_gxtb header")
+            for name, values in zip(("QVSZP_K1", "QVSZP_K2", "QVSZP_K3"), arrays)
+        ],
+    ]
 
     return {
         "family": "q-vszp-effective-charge",
         "source": relative(module.DEFAULT_BASIS),
         "supported_elements": module.MAX_ELEM,
-        "table_count": 4,
+        "table_count": len(tables),
+        "tables": tables,
     }
 
 
@@ -149,12 +224,22 @@ def one_center_exchange_entry() -> dict[str, Any]:
         raise ValueError(
             f"one-center exchange MAX_ELEM is {module.MAX_ELEM}, expected {SUPPORTED_MAX_ELEM}"
         )
+    tables = [
+        table_record(
+            "ONECENTER_EXCHANGE_INTEGRALS",
+            "element_channel",
+            module.MAX_ELEM * module.N_CHANNELS,
+            symbol=module.ONECENTER_SYMBOL,
+            channels=module.N_CHANNELS,
+        )
+    ]
 
     return {
         "family": "one-center-exchange",
         "source": f"{relative(module.DEFAULT_ARCHIVE)}:{module.DEFAULT_MEMBER}",
         "supported_elements": module.MAX_ELEM,
-        "table_count": 1,
+        "table_count": len(tables),
+        "tables": tables,
         "channels": module.N_CHANNELS,
     }
 

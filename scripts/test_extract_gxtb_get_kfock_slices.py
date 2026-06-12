@@ -146,9 +146,42 @@ sym.tblite_exchange_fock_mp_onsite_ri_hadamard_add(iVar47, iVar36, iVar49, iVar4
 GET_GONS_FIXTURE = """
 sym.tblite_exchange_fock_mp_get_gons_.a(..., int64_t arg_10h, int64_t arg_18h, int64_t arg_20h, int64_t arg_28h)
 {
+    *(undefined8 *)(arg_10h + uVar12 * 8) = 0;
+    *(undefined8 *)(arg_18h + uVar12 * 8) = 0;
+    *(undefined8 *)(arg_20h + uVar12 * 8) = 0;
+    *(undefined8 *)(arg_28h + uVar12 * 8) = 0;
     fcn.0804d862(&uStack_3d0, &arg_10h, &arg_18h, &arg_20h, &arg_28h,
                  &var_3e8h, &var_400h, &var_3e0h, &var_3d8h);
 }
+"""
+
+GET_GONS_WORKER_FIXTURE = """
+void fcn.0804d862(int64_t arg1, int64_t arg3, int64_t arg4, int64_t arg5, int64_t arg6,
+                  int64_t arg_10h, int64_t arg_18h, int64_t arg_20h, int64_t arg_28h)
+{
+    piVar52 = *(int64_t **)arg_28h;
+    piVar4 = *(int32_t **)arg_10h;
+    puVar51 = *(uint64_t **)arg_18h;
+    piVar11 = *(int64_t **)arg_20h;
+    auVar43 = vmulsd_avx(auVar40, ZEXT816(0x3fe0000000000000));
+    auVar20 = vmulsd_avx(auVar40, ZEXT816(0xbfe0000000000000));
+}
+"""
+
+GET_GONS_INDIRECT_ZERO_FIXTURE = """
+uVar4 = *(uint64_t *)(arg_10h + 0x60);
+uVar5 = *(uint64_t *)(arg_10h + 0x30);
+if (0 < (int64_t)uVar4) {
+    iVar24 = *(int64_t *)arg_10h;
+    *(undefined8 *)(iVar24 + uVar12 * 8) = 0;
+}
+uVar4 = *(uint64_t *)(arg_18h + 0x48);
+uVar5 = *(uint64_t *)(arg_18h + 0x30);
+if (0 < (int64_t)uVar4) {
+    uVar20 = *(uint64_t *)arg_18h;
+    *(undefined8 *)(uVar20 + uVar21 * 8) = 0;
+}
+uVar4 = *(uint64_t *)(arg_20h + 0x60);
 """
 
 
@@ -156,7 +189,7 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
     def test_extracts_hadamard_clusters_and_gons_worker(self) -> None:
         module = load_module()
 
-        report = module.build_report(GET_KFOCK_FIXTURE, GET_GONS_FIXTURE)
+        report = module.build_report(GET_KFOCK_FIXTURE, GET_GONS_FIXTURE, GET_GONS_WORKER_FIXTURE)
 
         self.assertEqual(len(report.hadamard_clusters), 3)
         self.assertEqual(
@@ -179,10 +212,38 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             report.get_gons.output_descriptors,
             ("arg_10h", "arg_18h", "arg_20h", "arg_28h"),
         )
+        self.assertEqual(
+            report.get_gons.zeroed_descriptors,
+            ("arg_10h", "arg_18h", "arg_20h", "arg_28h"),
+        )
+        self.assertEqual(
+            report.get_gons.worker_pointer_bindings,
+            (
+                ("arg_10h", "piVar4", "int32_t **"),
+                ("arg_18h", "puVar51", "uint64_t **"),
+                ("arg_20h", "piVar11", "int64_t **"),
+                ("arg_28h", "piVar52", "int64_t **"),
+            ),
+        )
+        self.assertEqual(
+            report.get_gons.worker_constants,
+            (
+                ("0x3fe0000000000000", 0.5, "positive half"),
+                ("0xbfe0000000000000", -0.5, "negative half"),
+            ),
+        )
+
+    def test_tracks_indirect_descriptor_zeroing_from_real_wrapper_shape(self) -> None:
+        module = load_module()
+
+        self.assertEqual(
+            module.extract_zeroed_descriptors(GET_GONS_INDIRECT_ZERO_FIXTURE),
+            ("arg_10h", "arg_18h"),
+        )
 
     def test_writes_reviewable_json_and_markdown(self) -> None:
         module = load_module()
-        report = module.build_report(GET_KFOCK_FIXTURE, GET_GONS_FIXTURE)
+        report = module.build_report(GET_KFOCK_FIXTURE, GET_GONS_FIXTURE, GET_GONS_WORKER_FIXTURE)
 
         with tempfile.TemporaryDirectory() as tmp:
             json_path, markdown_path = module.write_report(report, Path(tmp))
@@ -191,7 +252,9 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
 
         self.assertEqual(payload["name"], "gxtb_get_kfock")
         self.assertIn("hadamard_clusters", payload)
+        self.assertEqual(payload["get_gons"]["worker_constants"][0]["value"], 0.5)
         self.assertIn("Cluster 1", markdown)
+        self.assertIn("positive half", markdown)
         self.assertIn("onsite_ri_hadamard_add", markdown)
 
 

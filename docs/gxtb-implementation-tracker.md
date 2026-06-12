@@ -567,7 +567,9 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    from the x64 Rizin C, reducing the raw helper-heavy decompile into the three
    hadamard clusters, `onsite_fx_symv` call sites, and the `get_gons`
    worker/output-descriptor mapping that should drive the next safe Rust
-   wiring.
+   wiring. The `get_gons` reducer now also records the four descriptor zeroing
+   passes, the worker's local pointer bindings, and the recovered `+/-0.5`
+   scalar literals.
 8. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
    stable.
 10. Expose `CalculatorBuilder::gxtb` only after H0, ACP, and first/second-order
@@ -1544,6 +1546,10 @@ population state it needs, not another isolated parameter table.
   manifest for g-xTB extraction work. It delegates back to the owning extractors
   and guards xTB-module, repulsion, closed EEQBC2025, open EEQBC2025, q-vSZP
   effective-charge, and one-center exchange table families at Z=1..103.
+  The manifest now emits individual table records with shape, source symbol,
+  total value count, and per-table element extent, so ACP, H0, TB/Fock,
+  repulsion, EEQBC, q-vSZP, and one-center exchange coverage can be audited
+  without revisiting the binary/source extraction.
 - [x] Recovered and implemented `new_exchange_fock` onsite-RI tensor slot
   `0x288` as `gxtb_fock_onsite_ri_scaling_tensor_from_tables`: rank-4 ndarray
   layout `(local_shell_B, local_shell_A, atom_B, atom_A)`, geometric average of
@@ -1592,6 +1598,11 @@ population state it needs, not another isolated parameter table.
   `gxtb_get_kfock_hadamard_cluster_add` applies caller-supplied shell, atom,
   onsite-FX, and onsite-RI terms through the existing safe primitives while
   rejecting helper terms not present in the selected decompiled cluster.
+- [x] Hardened the `get_kfock` slice extractor for the `get_gons` wrapper:
+  it now reports all four zeroed output descriptors, worker pointer bindings
+  (`arg_10h`, `arg_18h`, `arg_20h`, `arg_28h`), and the worker `+0.5`/`-0.5`
+  literals from the x64 Rizin worker body before Rust wiring consumes those
+  source fields.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`

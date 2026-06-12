@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +26,10 @@ DEFAULT_GET_KFOCK_C = (
 DEFAULT_GET_GONS_C = (
     REPO_ROOT
     / "tmp/decomp/revng/prescf/rizin_exchange/helpers/tblite_exchange_fock_mp_get_gons__a.c"
+)
+DEFAULT_GET_GONS_WORKER_C = (
+    REPO_ROOT
+    / "tmp/decomp/revng/prescf/rizin_exchange/helpers/fcn.0804d862_get_gons_worker_body.c"
 )
 DEFAULT_OUT_DIR = REPO_ROOT / "tmp/decomp/revng/prescf/rizin_exchange/reports"
 
@@ -39,6 +44,14 @@ OBJECT_SLOT_RE = re.compile(r"\+\s*(0x[0-9a-fA-F]+)")
 NLITPACK_RE = re.compile(r"obj\.__NLITPACK_[A-Za-z0-9_.]+")
 GONS_WORKER_RE = re.compile(r"\b(fcn\.[0-9a-fA-F]+)\s*\(")
 GONS_OUTPUT_RE = re.compile(r"&((?:arg_10h|arg_18h|arg_20h|arg_28h))")
+GONS_DESCRIPTOR_RE = re.compile(r"\b(arg_10h|arg_18h|arg_20h|arg_28h)\b")
+GONS_POINTER_BINDING_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\*\(([^)]+)\)\s*(arg_10h|arg_18h|arg_20h|arg_28h)\b"
+)
+MEMORY_ZERO_WRITE_RE = re.compile(
+    r"\*\s*(?:\([^)]*\)\s*)?(?:\([^;\n]*\)|[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]+\])?)\s*=\s*0\b"
+)
+HEX_FLOAT_RE = re.compile(r"0x[0-9a-fA-F]{16}")
 EXCHANGE_OBJECT_SLOTS = {
     "0x4c",
     "0x58",
@@ -98,11 +111,31 @@ class KfockCluster:
 class GonsReport:
     worker: str | None
     output_descriptors: tuple[str, ...]
+    zeroed_descriptors: tuple[str, ...]
+    worker_pointer_bindings: tuple[tuple[str, str, str], ...]
+    worker_constants: tuple[tuple[str, float, str], ...]
 
     def to_json(self) -> dict[str, object]:
         return {
             "worker": self.worker,
             "output_descriptors": list(self.output_descriptors),
+            "zeroed_descriptors": list(self.zeroed_descriptors),
+            "worker_pointer_bindings": [
+                {
+                    "descriptor": descriptor,
+                    "local": local,
+                    "pointer_type": pointer_type,
+                }
+                for descriptor, local, pointer_type in self.worker_pointer_bindings
+            ],
+            "worker_constants": [
+                {
+                    "hex": hex_value,
+                    "value": value,
+                    "label": label,
+                }
+                for hex_value, value, label in self.worker_constants
+            ],
         }
 
 
@@ -133,6 +166,30 @@ class KfockSliceReport:
             + (
                 ", ".join(f"`{name}`" for name in self.get_gons.output_descriptors)
                 if self.get_gons.output_descriptors
+                else "none found"
+            ),
+            "- zeroed descriptors before worker: "
+            + (
+                ", ".join(f"`{name}`" for name in self.get_gons.zeroed_descriptors)
+                if self.get_gons.zeroed_descriptors
+                else "none found"
+            ),
+            "- worker pointer bindings: "
+            + (
+                ", ".join(
+                    f"`{descriptor}` -> `{local}` ({pointer_type})"
+                    for descriptor, local, pointer_type in self.get_gons.worker_pointer_bindings
+                )
+                if self.get_gons.worker_pointer_bindings
+                else "none found"
+            ),
+            "- worker scalar constants: "
+            + (
+                ", ".join(
+                    f"`{hex_value}` = {value:g} ({label})"
+                    for hex_value, value, label in self.get_gons.worker_constants
+                )
+                if self.get_gons.worker_constants
                 else "none found"
             ),
             "",
@@ -183,6 +240,10 @@ def compact(text: str, max_len: int) -> str:
 
 
 def unique_sorted(values: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(sorted(dict.fromkeys(values)))
+
+
+def unique_sorted_records(values: list[tuple[str, ...]]) -> tuple[tuple[str, ...], ...]:
     return tuple(sorted(dict.fromkeys(values)))
 
 
@@ -254,22 +315,80 @@ def cluster_hadamard_calls(calls: list[KfockCall], max_line_gap: int = 40) -> tu
     return tuple(out)
 
 
-def extract_get_gons(source: str) -> GonsReport:
+def decode_hex_float(hex_value: str) -> float:
+    raw = int(hex_value, 16).to_bytes(8, byteorder="big")
+    return struct.unpack(">d", raw)[0]
+
+
+def label_gons_worker_constant(value: float) -> str:
+    if value == 0.5:
+        return "positive half"
+    if value == -0.5:
+        return "negative half"
+    return "floating literal"
+
+
+def extract_zeroed_descriptors(source: str) -> tuple[str, ...]:
+    clean = strip_ansi(source)
+    descriptors: list[str] = []
+    matches = list(GONS_DESCRIPTOR_RE.finditer(clean))
+    for index, match in enumerate(matches):
+        start = clean.rfind("\n", 0, match.start()) + 1
+        if index + 1 < len(matches):
+            next_line = clean.rfind("\n", 0, matches[index + 1].start()) + 1
+            end = next_line if next_line > start else matches[index + 1].start()
+        else:
+            end = len(clean)
+        section = clean[start:end]
+        if MEMORY_ZERO_WRITE_RE.search(section):
+            descriptors.append(match.group(1))
+    return unique_sorted(tuple(descriptors))
+
+
+def extract_worker_pointer_bindings(worker_source: str) -> tuple[tuple[str, str, str], ...]:
+    clean = strip_ansi(worker_source)
+    records = [
+        (descriptor, local, " ".join(pointer_type.split()))
+        for local, pointer_type, descriptor in GONS_POINTER_BINDING_RE.findall(clean)
+    ]
+    return unique_sorted_records(records)
+
+
+def extract_worker_constants(worker_source: str) -> tuple[tuple[str, float, str], ...]:
+    clean = strip_ansi(worker_source)
+    records: list[tuple[str, float, str]] = []
+    for hex_value in HEX_FLOAT_RE.findall(clean):
+        value = decode_hex_float(hex_value)
+        if abs(value) != 0.5:
+            continue
+        records.append((hex_value.lower(), value, label_gons_worker_constant(value)))
+    return unique_sorted_records(records)
+
+
+def extract_get_gons(source: str, worker_source: str | None = None) -> GonsReport:
     clean = strip_ansi(source)
     worker_match = GONS_WORKER_RE.search(clean)
     output_descriptors = unique_sorted(GONS_OUTPUT_RE.findall(clean))
+    worker_source = worker_source or ""
     return GonsReport(
         worker=worker_match.group(1) if worker_match else None,
         output_descriptors=output_descriptors,
+        zeroed_descriptors=extract_zeroed_descriptors(clean),
+        worker_pointer_bindings=extract_worker_pointer_bindings(worker_source),
+        worker_constants=extract_worker_constants(worker_source),
     )
 
 
-def build_report(get_kfock_source: str, get_gons_source: str) -> KfockSliceReport:
+def build_report(
+    get_kfock_source: str,
+    get_gons_source: str,
+    get_gons_worker_source: str | None = None,
+) -> KfockSliceReport:
     calls = extract_calls(get_kfock_source)
     return KfockSliceReport(
         hadamard_clusters=cluster_hadamard_calls(calls),
         onsite_fx_symv_lines=tuple(call.line for call in calls if call.helper == "onsite_fx_symv"),
-        get_gons=extract_get_gons(get_gons_source),
+        get_gons=extract_get_gons(get_gons_source, get_gons_worker_source),
     )
 
 
@@ -286,12 +405,14 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--get-kfock-c", type=Path, default=DEFAULT_GET_KFOCK_C)
     parser.add_argument("--get-gons-c", type=Path, default=DEFAULT_GET_GONS_C)
+    parser.add_argument("--get-gons-worker-c", type=Path, default=DEFAULT_GET_GONS_WORKER_C)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     args = parser.parse_args()
 
     report = build_report(
         args.get_kfock_c.read_text(encoding="utf-8"),
         args.get_gons_c.read_text(encoding="utf-8"),
+        args.get_gons_worker_c.read_text(encoding="utf-8"),
     )
     json_path, markdown_path = write_report(report, args.out_dir)
     print(f"wrote {json_path}")
