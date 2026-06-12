@@ -2364,6 +2364,12 @@ population state it needs, not another isolated parameter table.
   `get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts`, which
   compares it against `GxtbKfockRecoveredCallContract` evidence lines and object
   expressions, including the special cluster-3 `iVar28` onsite-RI source.
+- [x] Added the first pre-worker-to-Hadamard alias bridge:
+  `gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage` derives only
+  cluster-1 `var_760` from `GxtbKfockRecoveredPreWorkerStage` and requires
+  explicit shape-checked cluster-2 current `iStack_d0` plus cluster-3 current
+  `var_4a8` matrices. This prevents future wiring from guessing the late source
+  producer loop while still reducing one recovered source-stage boundary.
 - [x] Ported the x64 line-3297 scalar scatter descriptor-index formula.
   `gxtb_get_kfock_line_3297_scatter_indices` now evaluates the checked element
   index from lines 3286-3297: outer descriptor stride from the current

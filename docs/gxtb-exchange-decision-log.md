@@ -35,12 +35,20 @@ Current source-label guard:
   recovered Hadamard AO writeback.
 - cluster3 onsite_ri_tensor source remains `iVar28`. This is a recovered bare
   object expression, not `iStack_3c0 + 0x290`.
+- `gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage` may derive only
+  cluster-1 `var_760` from `GxtbKfockRecoveredPreWorkerStage`. Cluster-2
+  current `iStack_d0` and cluster-3 current `var_4a8` remain explicit inputs
+  until their producer loop is recovered; do not synthesize them from the
+  pre-worker stage.
 - The recovered Hadamard branch remains binary-inactive through
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until the
   BO/onsite-RI source-producer chain is wired and parity-tested.
 
 ## Recent Decision Entries
 
+- current slice: pre-worker-to-Hadamard alias inputs now derive cluster-1
+  `var_760` from the recovered source stage and validate explicit late
+  cluster-2/cluster-3 source shapes.
 - `2ba7e092 Validate gxtb kfock scale labels`: scale/tensor source labels are
   validated before the recovered Hadamard alias executor can write the AO
   target.

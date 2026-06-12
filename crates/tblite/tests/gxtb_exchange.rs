@@ -28,7 +28,9 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_apply_var4a0_line1468_dsymm_update,
     gxtb_get_kfock_apply_var4a0_line3211_daxpy_update,
     gxtb_get_kfock_apply_var4a0_line3283_daxpy_and_scatter,
-    gxtb_get_kfock_apply_var4a0_line3283_daxpy_update, gxtb_get_kfock_hadamard_cluster_add,
+    gxtb_get_kfock_apply_var4a0_line3283_daxpy_update,
+    gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage,
+    gxtb_get_kfock_hadamard_cluster_add,
     gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases,
@@ -3788,6 +3790,90 @@ fn get_kfock_pre_worker_stage_maps_line2541_outlined_worker_fan_in() {
             &format!("line 2541 fan-in iStack_8c0({index})"),
         );
     }
+}
+
+#[test]
+fn get_kfock_hadamard_alias_inputs_from_pre_worker_stage_keeps_late_sources_explicit() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let var_4a0 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        if row <= col {
+            0.4 + row as Real * 0.03 - col as Real * 0.02
+        } else {
+            -5.0
+        }
+    });
+    let var_c80 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        -0.2 + row as Real * 0.04 + col as Real * 0.01
+    });
+    let var_760_scratch = Array2::<Real>::from_elem((basis.nao, basis.nao), 1.5);
+    let var_4a8 = Array2::from_shape_fn((basis.nao, 3), |(row, col)| {
+        0.8 + row as Real * 0.05 - col as Real * 0.07
+    });
+    let i_stack_920_source_factor = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.3 + row as Real * 0.02 + col as Real * 0.04
+    });
+    let i_stack_c20_scratch = Array2::<Real>::zeros((basis.nao, basis.nao));
+    let stage = gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+        var_4a8.view(),
+        2,
+        i_stack_920_source_factor.view(),
+        i_stack_c20_scratch.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+    let cluster2_i_stack_d0 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        -0.6 + row as Real * 0.08 + col as Real * 0.03
+    });
+    let cluster3_var_4a8 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.9 - row as Real * 0.01 + col as Real * 0.09
+    });
+
+    let aliases = gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage(
+        &stage,
+        cluster2_i_stack_d0.view(),
+        cluster3_var_4a8.view(),
+    )
+    .unwrap();
+    let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases(aliases);
+    assert_close(
+        sources.var_760.unwrap()[[0, 1]],
+        stage.source_stage.var_760_after_line1468[[0, 1]],
+        0.0,
+        "cluster-1 var_760 comes from recovered pre-worker source stage",
+    );
+    assert_close(
+        sources.i_stack_bc0.unwrap()[[1, 0]],
+        cluster2_i_stack_d0[[1, 0]],
+        0.0,
+        "cluster-2 aliases still require the explicit current iStack_d0 source",
+    );
+    assert_close(
+        sources.i_stack_aa0.unwrap()[[1, 1]],
+        cluster3_var_4a8[[1, 1]],
+        0.0,
+        "cluster-3 aliases still require the explicit current var_4a8 source",
+    );
+
+    let wrong_cluster2 = Array2::<Real>::zeros((basis.nao + 1, basis.nao));
+    assert!(gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage(
+        &stage,
+        wrong_cluster2.view(),
+        cluster3_var_4a8.view(),
+    )
+    .is_err());
+    let wrong_cluster3 = Array2::<Real>::zeros((basis.nao, basis.nao + 1));
+    assert!(gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage(
+        &stage,
+        cluster2_i_stack_d0.view(),
+        wrong_cluster3.view(),
+    )
+    .is_err());
 }
 
 #[test]
