@@ -968,6 +968,54 @@ pub fn gxtb_source_field_daxpy(
     Ok(out)
 }
 
+/// Apply the recovered `get_kfock` column-scaled DAXPY source-field pattern.
+///
+/// The reviewed x64 setup around lines 3211 and 3283 loads one scalar per
+/// column from a source vector (`iStack_520` or `iStack_580`), multiplies it by
+/// a closed literal (`0.25` or `0.5`), then calls `wrap_daxpy` on the current
+/// source/destination vector descriptor. This helper ports that matrix-level
+/// pattern as `target[:,j] += prefactor * column_scales[j] * source[:,j]`.
+pub fn gxtb_source_field_scaled_column_daxpy(
+    target: &mut Array2<Real>,
+    source: ArrayView2<'_, Real>,
+    column_scales: ArrayView1<'_, Real>,
+    prefactor: Real,
+) -> Result<()> {
+    if target.dim() != source.dim() || column_scales.len() != source.ncols() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock column-scaled daxpy needs matching source/target matrices and one scale per column, got target={:?} source={:?} scales={}",
+            target.dim(),
+            source.dim(),
+            column_scales.len()
+        )));
+    }
+    if !prefactor.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock column-scaled daxpy needs finite prefactor, got {prefactor}"
+        )));
+    }
+
+    for column in 0..source.ncols() {
+        let scale = column_scales[column];
+        if !scale.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock column-scaled daxpy scale({column}) must be finite, got {scale}"
+            )));
+        }
+        let alpha = prefactor * scale;
+        if !alpha.is_finite() {
+            return Err(Error::Numerical(format!(
+                "g-xTB get_kfock column-scaled daxpy alpha({column}) is invalid: {alpha}"
+            )));
+        }
+        let current = target.column(column).to_owned();
+        let updated = gxtb_source_field_daxpy(source.column(column), current.view(), alpha)?;
+        target.column_mut(column).assign(&updated);
+    }
+
+    Ok(())
+}
+
 /// Apply the decompiled `onsite_fx_symv` source setup to every matrix column.
 ///
 /// The x64 `get_kfock` source setup copies current AO slices into temporary
