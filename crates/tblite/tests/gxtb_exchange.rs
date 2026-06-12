@@ -26,6 +26,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_apply_recovered_quarter_scatter_add,
     gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment,
     gxtb_get_kfock_apply_var4a0_line3211_daxpy_update,
+    gxtb_get_kfock_apply_var4a0_line3283_daxpy_and_scatter,
     gxtb_get_kfock_apply_var4a0_line3283_daxpy_update, gxtb_get_kfock_hadamard_cluster_add,
     gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
@@ -2627,6 +2628,73 @@ fn get_kfock_recovered_quarter_scatter_add_matches_line_3283_scalar_fma() {
             &format!("x64 get_kfock line 3283 quarter scatter add target({index})"),
         );
     }
+}
+
+#[test]
+fn get_kfock_line3283_var4a0_daxpy_and_scatter_preserves_recovered_order() {
+    let var_4a0 = array![[0.5, -1.0], [2.0, 0.25], [-0.75, 1.5]];
+    let i_stack_580 = array![1.2, -0.4];
+    let mut i_stack_628 = array![[1.0, -2.0], [0.5, 3.0], [-1.5, 0.75]];
+    let i_stack_5e0 = array![8.0, -2.0, 0.5];
+    let target_indices = [5usize, 1, 7];
+    let mut scatter_target = array![0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0];
+
+    let mut expected_i_stack_628 = i_stack_628.clone();
+    let mut expected_scatter = scatter_target.clone();
+    gxtb_get_kfock_apply_var4a0_line3283_daxpy_update(
+        &mut expected_i_stack_628,
+        var_4a0.view(),
+        i_stack_580.view(),
+    )
+    .unwrap();
+    gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+        expected_scatter.view_mut(),
+        i_stack_5e0.view(),
+        &target_indices,
+    )
+    .unwrap();
+
+    gxtb_get_kfock_apply_var4a0_line3283_daxpy_and_scatter(
+        &mut i_stack_628,
+        var_4a0.view(),
+        i_stack_580.view(),
+        scatter_target.view_mut(),
+        i_stack_5e0.view(),
+        &target_indices,
+    )
+    .unwrap();
+
+    for ((row, col), &value) in i_stack_628.indexed_iter() {
+        assert_close(
+            value,
+            expected_i_stack_628[[row, col]],
+            1.0e-15,
+            &format!("line 3283 composed DAXPY iStack_628({row},{col})"),
+        );
+    }
+    for (index, (&value, &expected)) in scatter_target
+        .iter()
+        .zip(expected_scatter.iter())
+        .enumerate()
+    {
+        assert_close(
+            value,
+            expected,
+            1.0e-15,
+            &format!("line 3283 composed scalar scatter target({index})"),
+        );
+    }
+
+    let wrong_indices = [0usize, 1];
+    assert!(gxtb_get_kfock_apply_var4a0_line3283_daxpy_and_scatter(
+        &mut i_stack_628,
+        var_4a0.view(),
+        i_stack_580.view(),
+        scatter_target.view_mut(),
+        i_stack_5e0.view(),
+        &wrong_indices,
+    )
+    .is_err());
 }
 
 #[test]

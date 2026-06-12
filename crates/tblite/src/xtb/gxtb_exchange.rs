@@ -1762,6 +1762,25 @@ pub fn gxtb_get_kfock_apply_var4a0_line3283_daxpy_update(
     gxtb_source_field_scaled_column_daxpy(i_stack_628, var_4a0, i_stack_580_scales, 0.5)
 }
 
+/// Apply the recovered line-3283 DAXPY and scalar scatter sequence.
+///
+/// The x64 branch first updates `iStack_628` from the `var_4a0h`-rooted
+/// `iStack_670` descriptor with the `0.5 * iStack_580[j]` DAXPY scale, then
+/// immediately performs the explicit-index `0.25 * iStack_5e0` scalar scatter
+/// into the caller's target descriptor. Descriptor-index arithmetic remains
+/// caller-owned until the surrounding `iStack_d0` layout is fully labeled.
+pub fn gxtb_get_kfock_apply_var4a0_line3283_daxpy_and_scatter(
+    i_stack_628: &mut Array2<Real>,
+    var_4a0: ArrayView2<'_, Real>,
+    i_stack_580_scales: ArrayView1<'_, Real>,
+    scatter_target: ArrayViewMut1<'_, Real>,
+    i_stack_5e0: ArrayView1<'_, Real>,
+    target_indices: &[usize],
+) -> Result<()> {
+    gxtb_get_kfock_apply_var4a0_line3283_daxpy_update(i_stack_628, var_4a0, i_stack_580_scales)?;
+    gxtb_get_kfock_apply_recovered_quarter_scatter_add(scatter_target, i_stack_5e0, target_indices)
+}
+
 /// Build the recovered `iStack_800` source vector from the current `var_4a8` column.
 ///
 /// The finite x64 `get_kfock` branch stores `var_798h._4_4_` as a one-based

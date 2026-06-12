@@ -2139,6 +2139,12 @@ population state it needs, not another isolated parameter table.
   `gxtb_get_kfock_apply_var4a0_line3283_daxpy_update` applies
   `iStack_628[:,j] += 0.5 * iStack_580[j] * var_4a0[:,j]`. The following
   `0.25 * iStack_5e0` scalar scatter remains its own recovered operation.
+- [x] Added the composed line-3283 source update boundary:
+  `gxtb_get_kfock_apply_var4a0_line3283_daxpy_and_scatter` applies the
+  recovered `Var4A0` DAXPY first and then the explicit-index
+  `0.25 * iStack_5e0` scatter. The `iStack_d0` descriptor-index arithmetic is
+  still caller-owned, but the reviewed operation order is now encoded in one
+  safe Rust boundary.
 - [x] Added the recovered single-column onsite-FX source-stage bridge:
   `gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers` composes
   the three pinned source producers above with the line-1529/1582/2505
