@@ -8,6 +8,7 @@ use crate::scf::dense_fock::DenseFockContribution;
 use crate::scf::geometry::{build_gfn2_third_order_interaction, build_scf_geometry_cache};
 use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
+use crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock;
 use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
 use crate::xtb::h0::{
     CoreHamiltonian, H0PreparedMetadata, HamiltonianIntegrals, MullikenProjectionCache,
@@ -47,6 +48,7 @@ pub(crate) struct PreparedSinglepointScfState {
     third_order: Option<ThirdOrderInteraction>,
     gxtb_shell_tb_runtime: Option<GxtbShellTbRuntime>,
     dense_fock: Option<Box<dyn DenseFockContribution>>,
+    dense_fock_auto_gxtb: bool,
     h0_metadata: H0PreparedMetadata,
     geometry: Option<ScfGeometryCache>,
 }
@@ -99,14 +101,16 @@ impl PreparedSinglepointScfState {
 
     /// Install a dense AO-space SCF contribution such as g-xTB MFX/OFX.
     ///
-    /// This is staged ahead of the public g-xTB calculator constructor; current
-    /// production callers do not install it yet, but the SCF hook is real.
+    /// Explicit callers can still install a probe or a more complete recovered
+    /// exchange object. The g-xTB runtime installs the verified default MFX/OFX
+    /// paper terms during `prepare` only when this slot is empty.
     #[allow(dead_code)]
     pub(crate) fn set_dense_fock_contribution(
         &mut self,
         contribution: Option<Box<dyn DenseFockContribution>>,
     ) {
         self.dense_fock = contribution;
+        self.dense_fock_auto_gxtb = false;
     }
 
     pub(crate) fn take_geometry_cache(&mut self) -> Option<ScfGeometryCache> {
@@ -133,6 +137,7 @@ impl PreparedSinglepointScfState {
             third_order,
             gxtb_shell_tb_runtime,
             dense_fock,
+            dense_fock_auto_gxtb: _,
             geometry,
             ..
         } = self;
@@ -191,8 +196,18 @@ impl PreparedSinglepointScfState {
                 })?;
                 self.gxtb_shell_tb_runtime =
                     Some(GxtbShellTbRuntime::from_gxtb_tables(structure, basis, cn)?);
+                if self.dense_fock_auto_gxtb || self.dense_fock.is_none() {
+                    self.dense_fock = Some(Box::new(
+                        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
+                    ));
+                    self.dense_fock_auto_gxtb = true;
+                }
             } else {
                 self.gxtb_shell_tb_runtime = None;
+                if self.dense_fock_auto_gxtb {
+                    self.dense_fock = None;
+                    self.dense_fock_auto_gxtb = false;
+                }
             }
 
             let shell_selfenergy = self.shell_selfenergy.as_deref();

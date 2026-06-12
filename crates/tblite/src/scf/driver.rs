@@ -1458,6 +1458,7 @@ mod tests {
     use crate::scf::geometry::build_scf_geometry_cache;
     use crate::scf::runtime::PreparedSinglepointScfState;
     use crate::scf::scc_potential::build_scc_potential_with_coulomb;
+    use crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock;
     use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
     use mctc::io::Element;
     use nalgebra::Point3;
@@ -1606,6 +1607,13 @@ mod tests {
         prepared
             .prepare(&structure, &basis, &h0, &coulomb_model)
             .expect("prepare g-xTB SCF geometry");
+        {
+            let (_, _, _, _, _, _, _, dense_exchange) = prepared.borrow_parts();
+            assert!(
+                dense_exchange.is_some(),
+                "prepared g-xTB SCF state should install default MFX/OFX dense exchange"
+            );
+        }
 
         let result = run_prepared_coulomb_scf(
             &structure,
@@ -1694,10 +1702,21 @@ mod tests {
             GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
                 .unwrap();
         let shell_tb_energy = energy_runtime.energy(&basis, &result.wavefunction).unwrap();
+        let mut dense_exchange =
+            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+        let dense_exchange_energy = dense_exchange
+            .energy(DenseFockInput {
+                structure: &structure,
+                basis: &basis,
+                overlap: &geometry.integrals.overlap,
+                density: &result.wavefunction.density,
+                nspin: result.wavefunction.nspin,
+            })
+            .unwrap();
         assert_close(
-            "driver g-xTB shell-TB SCF energy",
+            "driver g-xTB shell-TB + dense exchange SCF energy",
             result.energy,
-            base_energy + shell_tb_energy.total,
+            base_energy + shell_tb_energy.total + dense_exchange_energy,
             1.0e-12,
         );
     }
