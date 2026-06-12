@@ -7,8 +7,9 @@ use ndarray::Array1;
 use tblite::container::ContainerCache;
 use tblite::context::Context;
 use tblite::disp::d4::{
-    D4Dispersion, D4DispersionModel, GXTB_D4SREV_A1, GXTB_D4SREV_A2, GXTB_D4SREV_BINARY_PAIR_SCALE,
-    GXTB_D4SREV_BINARY_THREE_BODY_SCALE, GXTB_D4SREV_S6, GXTB_D4SREV_S8, GXTB_D4SREV_S9,
+    gxtb_d4srev_inactive_terms, D4Dispersion, D4DispersionModel, GXTB_D4SREV_A1, GXTB_D4SREV_A2,
+    GXTB_D4SREV_BINARY_PAIR_SCALE, GXTB_D4SREV_BINARY_THREE_BODY_SCALE, GXTB_D4SREV_S6,
+    GXTB_D4SREV_S8, GXTB_D4SREV_S9,
 };
 use tblite::disp::r#type::DispersionType;
 use tblite::wavefunction::Wavefunction;
@@ -174,6 +175,27 @@ fn test_gxtb_binary_wired_d4srev_constructor_zero_scales_unwired_terms() {
         }
         other => panic!("expected binary-wired g-xTB D4S-rev model, got {other:?}"),
     }
+}
+
+#[test]
+fn test_gxtb_d4srev_inactive_terms_expose_zero_scaled_eq_161_branches() {
+    let inactive_terms = gxtb_d4srev_inactive_terms();
+
+    assert_eq!(inactive_terms.len(), 2);
+    assert_eq!(inactive_terms[0].name, "d4srev_eq161_two_body");
+    assert_eq!(inactive_terms[0].equation, "g-xTB SI Eq. 161");
+    assert_eq!(inactive_terms[0].scale, GXTB_D4SREV_BINARY_PAIR_SCALE);
+    assert!(
+        inactive_terms[0].reason.contains("binary parity"),
+        "inactive D4S-rev pair reason should identify binary parity"
+    );
+    assert_eq!(inactive_terms[1].name, "d4srev_eq161_atm");
+    assert_eq!(inactive_terms[1].equation, "g-xTB SI Eq. 161");
+    assert_eq!(inactive_terms[1].scale, GXTB_D4SREV_BINARY_THREE_BODY_SCALE);
+    assert!(
+        inactive_terms[1].reason.contains("zero multiplier"),
+        "inactive D4S-rev ATM reason should identify the zero multiplier"
+    );
 }
 
 fn mindless01() -> Structure {

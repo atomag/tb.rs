@@ -1795,6 +1795,11 @@ population state it needs, not another isolated parameter table.
   `GXTB_D4SREV_BINARY_THREE_BODY_SCALE = 0`. This keeps the full SI Eq. 161
   implementation available while making it explicit that terms not yet exposed
   by the executable are disabled by multiplication, not by removing code.
+- [x] Exposed the binary-inactive SI Eq. 161 D4S-rev branches as runtime
+  metadata. `gxtb_d4srev_inactive_terms()` now records the zero-scaled two-body
+  and ATM terms with their equation number, named multiplier, and binary-parity
+  reason, matching the AES/exchange convention for paper-implemented terms
+  that remain disabled by multiplication in the released-binary path.
 - [x] Added the water fixture gate
   `gxtb_water_d4srev_full_theory_and_binary_wiring_are_separated`. With cached
   final Mulliken charges, the full SI D4S-rev expression gives about
