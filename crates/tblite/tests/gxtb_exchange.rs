@@ -38,6 +38,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_onsite_fx_source_fields,
     gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers,
     gxtb_get_kfock_outlined_worker_accumulate_main, gxtb_get_kfock_outlined_worker_accumulate_pair,
+    gxtb_get_kfock_outlined_worker_apply_expanded_source_slots,
     gxtb_get_kfock_outlined_worker_call_scalars,
     gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage,
     gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage,
@@ -71,12 +72,14 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind,
     GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs,
     GxtbKfockLine3297ScatterIndexInput, GxtbKfockOutlinedWorkerAccumulatorResult,
-    GxtbKfockOutlinedWorkerOffdiagonalSourceInput, GxtbKfockOutlinedWorkerSameIndexSourceInput,
-    GxtbKfockOutlinedWorkerTailBranch, GxtbKfockOutlinedWorkerTailIndexInput,
-    GxtbKfockOutlinedWorkerTailLoopInput, GxtbKfockRecoveredDescriptor,
-    GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind,
-    GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
-    GxtbOfxDenseFock, GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GxtbKfockOutlinedWorkerExpandedSlot, GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot,
+    GxtbKfockOutlinedWorkerOffdiagonalSourceInput, GxtbKfockOutlinedWorkerSameIndexExpandedSlot,
+    GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockOutlinedWorkerTailBranch,
+    GxtbKfockOutlinedWorkerTailIndexInput, GxtbKfockOutlinedWorkerTailLoopInput,
+    GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm,
+    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
+    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
+    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
     GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -4894,6 +4897,193 @@ fn get_kfock_outlined_worker_source_slices_accumulate_before_recovered_tail_writ
     );
     assert_eq!(actual_primary, expected_primary);
     assert_eq!(actual_mirror, expected_mirror);
+}
+
+#[test]
+fn get_kfock_outlined_worker_expanded_source_slots_apply_recovered_loop_order() {
+    let same00_sources = [GxtbKfockOutlinedWorkerSameIndexSourceInput {
+        primary_source: 1.4,
+        primary_weight: -0.25,
+        left_column_scale: 0.8,
+        left_source: -1.5,
+        right_column_scale: -0.6,
+        right_source: 2.25,
+        quadratic_column_scale: 0.7,
+        quadratic_source: -0.4,
+        diagonal_source: 1.2,
+        secondary_source: -0.9,
+        curvature_scale: 0.5,
+    }];
+    let off01_sources = [GxtbKfockOutlinedWorkerOffdiagonalSourceInput {
+        left_column_scale: -1.1,
+        left_source: 0.75,
+        right_column_scale: 0.3,
+        right_source: -2.0,
+        mixed_source: 1.25,
+        mixed_weight: -0.8,
+        quadratic_column_scale: 0.6,
+        quadratic_source: -0.5,
+        diagonal_source: 1.75,
+        curvature_scale: -0.2,
+    }];
+    let off10_sources = [
+        GxtbKfockOutlinedWorkerOffdiagonalSourceInput {
+            left_column_scale: 0.45,
+            left_source: -1.25,
+            right_column_scale: -0.7,
+            right_source: 0.5,
+            mixed_source: -0.9,
+            mixed_weight: 0.4,
+            quadratic_column_scale: -1.2,
+            quadratic_source: 0.2,
+            diagonal_source: -0.6,
+            curvature_scale: 0.3,
+        },
+        GxtbKfockOutlinedWorkerOffdiagonalSourceInput {
+            left_column_scale: -0.15,
+            left_source: 0.8,
+            right_column_scale: 0.9,
+            right_source: -0.35,
+            mixed_source: 0.6,
+            mixed_weight: -0.25,
+            quadratic_column_scale: 0.4,
+            quadratic_source: -0.7,
+            diagonal_source: 0.55,
+            curvature_scale: -0.45,
+        },
+    ];
+    let same11_sources = [GxtbKfockOutlinedWorkerSameIndexSourceInput {
+        primary_source: -0.3,
+        primary_weight: 0.6,
+        left_column_scale: -0.4,
+        left_source: 0.25,
+        right_column_scale: 1.1,
+        right_source: -0.75,
+        quadratic_column_scale: -0.2,
+        quadratic_source: 0.9,
+        diagonal_source: -1.4,
+        secondary_source: 0.35,
+        curvature_scale: -0.8,
+    }];
+
+    let loop_input = GxtbKfockOutlinedWorkerTailLoopInput {
+        slot_count: 2,
+        mirror_cursor_start: 0,
+    };
+    let expanded_slots = [
+        GxtbKfockOutlinedWorkerExpandedSlot::SameIndex(
+            GxtbKfockOutlinedWorkerSameIndexExpandedSlot {
+                source_inputs: &same00_sources,
+                primary_weight: -0.4,
+                diagonal_secondary_weight: 0.75,
+                main_accumulator: 0.0,
+                secondary_accumulator: 0.0,
+                main_weight: 0.5,
+                secondary_weight: 1.25,
+            },
+        ),
+        GxtbKfockOutlinedWorkerExpandedSlot::OffDiagonal(
+            GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot {
+                source_inputs: &off01_sources,
+                primary_weight: -0.2,
+                mirror_weight: 1.5,
+                main_accumulator: 0.1,
+                main_weight: 0.75,
+            },
+        ),
+        GxtbKfockOutlinedWorkerExpandedSlot::OffDiagonal(
+            GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot {
+                source_inputs: &off10_sources,
+                primary_weight: 0.3,
+                mirror_weight: -0.8,
+                main_accumulator: -0.2,
+                main_weight: 0.25,
+            },
+        ),
+        GxtbKfockOutlinedWorkerExpandedSlot::SameIndex(
+            GxtbKfockOutlinedWorkerSameIndexExpandedSlot {
+                source_inputs: &same11_sources,
+                primary_weight: 0.6,
+                diagonal_secondary_weight: -0.5,
+                main_accumulator: 0.25,
+                secondary_accumulator: -0.3,
+                main_weight: 0.4,
+                secondary_weight: -0.6,
+            },
+        ),
+    ];
+
+    let sequence = gxtb_get_kfock_outlined_worker_tail_index_sequence(loop_input).unwrap();
+    let mut expected_primary = array![10.0, 1.25, -4.0];
+    let mut expected_mirror = array![0.5, -0.5, 2.5, 4.0];
+    for (slot, tail_slot) in expanded_slots.iter().zip(sequence.iter()) {
+        match slot {
+            GxtbKfockOutlinedWorkerExpandedSlot::SameIndex(slot) => {
+                gxtb_get_kfock_outlined_worker_store_same_index_source_slice_from_recovered_indices(
+                    expected_primary.view_mut(),
+                    tail_slot.raw,
+                    slot.primary_weight,
+                    slot.diagonal_secondary_weight,
+                    slot.main_accumulator,
+                    slot.secondary_accumulator,
+                    slot.source_inputs,
+                    slot.main_weight,
+                    slot.secondary_weight,
+                )
+                .unwrap();
+            }
+            GxtbKfockOutlinedWorkerExpandedSlot::OffDiagonal(slot) => {
+                gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slice_from_recovered_indices(
+                    expected_primary.view_mut(),
+                    expected_mirror.view_mut(),
+                    tail_slot.raw,
+                    slot.primary_weight,
+                    slot.mirror_weight,
+                    slot.main_accumulator,
+                    slot.source_inputs,
+                    slot.main_weight,
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    let mut actual_primary = array![10.0, 1.25, -4.0];
+    let mut actual_mirror = array![0.5, -0.5, 2.5, 4.0];
+    let results = gxtb_get_kfock_outlined_worker_apply_expanded_source_slots(
+        actual_primary.view_mut(),
+        actual_mirror.view_mut(),
+        loop_input,
+        &expanded_slots,
+    )
+    .unwrap();
+
+    assert_eq!(results.len(), sequence.len());
+    assert_eq!(results[0].tail_indices, sequence[0].indices);
+    assert!(results[0].secondary_accumulator.is_some());
+    assert_eq!(results[1].tail_indices, sequence[1].indices);
+    assert_eq!(results[1].secondary_accumulator, None);
+    assert_eq!(results[3].tail_indices, sequence[3].indices);
+    assert!(results[3].secondary_accumulator.is_some());
+    assert_eq!(actual_primary, expected_primary);
+    assert_eq!(actual_mirror, expected_mirror);
+
+    let mismatched = [
+        expanded_slots[1],
+        expanded_slots[0],
+        expanded_slots[2],
+        expanded_slots[3],
+    ];
+    assert!(
+        gxtb_get_kfock_outlined_worker_apply_expanded_source_slots(
+            actual_primary.view_mut(),
+            actual_mirror.view_mut(),
+            loop_input,
+            &mismatched,
+        )
+        .is_err(),
+        "expanded source slots must follow the recovered branch order",
+    );
 }
 
 #[test]

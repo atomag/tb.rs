@@ -3095,6 +3095,43 @@ pub struct GxtbKfockOutlinedWorkerOffdiagonalSourceSliceResult {
     pub main_accumulator: Real,
 }
 
+/// Caller-expanded data for one same-index `fcn.08016cf2` source slot.
+#[derive(Debug, Clone, Copy)]
+pub struct GxtbKfockOutlinedWorkerSameIndexExpandedSlot<'a> {
+    pub source_inputs: &'a [GxtbKfockOutlinedWorkerSameIndexSourceInput],
+    pub primary_weight: Real,
+    pub diagonal_secondary_weight: Real,
+    pub main_accumulator: Real,
+    pub secondary_accumulator: Real,
+    pub main_weight: Real,
+    pub secondary_weight: Real,
+}
+
+/// Caller-expanded data for one off-diagonal `fcn.08016cf2` source slot.
+#[derive(Debug, Clone, Copy)]
+pub struct GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot<'a> {
+    pub source_inputs: &'a [GxtbKfockOutlinedWorkerOffdiagonalSourceInput],
+    pub primary_weight: Real,
+    pub mirror_weight: Real,
+    pub main_accumulator: Real,
+    pub main_weight: Real,
+}
+
+/// Branch-specific caller-expanded source slot in recovered tail-loop order.
+#[derive(Debug, Clone, Copy)]
+pub enum GxtbKfockOutlinedWorkerExpandedSlot<'a> {
+    SameIndex(GxtbKfockOutlinedWorkerSameIndexExpandedSlot<'a>),
+    OffDiagonal(GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot<'a>),
+}
+
+/// Result from one expanded source slot in recovered tail-loop order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockOutlinedWorkerExpandedSlotResult {
+    pub tail_indices: GxtbKfockOutlinedWorkerTailIndices,
+    pub main_accumulator: Real,
+    pub secondary_accumulator: Option<Real>,
+}
+
 const GXTB_KFOCK_OUTLINED_WORKER_FLOW: GxtbKfockOutlinedWorkerFlow = GxtbKfockOutlinedWorkerFlow {
     line: 2541,
     inputs: &[
@@ -4212,6 +4249,95 @@ pub fn gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slice_from_recove
         tail_indices,
         main_accumulator,
     })
+}
+
+/// Apply caller-expanded source slots in the recovered `fcn.08016cf2` loop order.
+///
+/// This is the first full control-flow composition for the outlined worker:
+/// it replays the recovered nested `%rcx`/`%rdi` tail order, validates that
+/// caller-expanded source slices match the expected same-index/off-diagonal
+/// branch at every slot, then delegates each slot to the reviewed source-slice
+/// reducers and tail writebacks. The source slices are still caller-expanded,
+/// so this helper does not assign final BO/onsite-RI/onsite-FX labels.
+pub fn gxtb_get_kfock_outlined_worker_apply_expanded_source_slots(
+    mut primary_output: ArrayViewMut1<'_, Real>,
+    mut mirror_output: ArrayViewMut1<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    expanded_slots: &[GxtbKfockOutlinedWorkerExpandedSlot<'_>],
+) -> Result<Vec<GxtbKfockOutlinedWorkerExpandedSlotResult>> {
+    let tail_sequence = gxtb_get_kfock_outlined_worker_tail_index_sequence(loop_input)?;
+    if expanded_slots.len() != tail_sequence.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 expanded source slot count {} does not match recovered tail sequence length {}",
+            expanded_slots.len(),
+            tail_sequence.len()
+        )));
+    }
+
+    for (slot_index, (expanded_slot, tail_slot)) in
+        expanded_slots.iter().zip(tail_sequence.iter()).enumerate()
+    {
+        let expanded_branch = match expanded_slot {
+            GxtbKfockOutlinedWorkerExpandedSlot::SameIndex(_) => {
+                GxtbKfockOutlinedWorkerTailBranch::SameIndex
+            }
+            GxtbKfockOutlinedWorkerExpandedSlot::OffDiagonal(_) => {
+                GxtbKfockOutlinedWorkerTailBranch::OffDiagonal
+            }
+        };
+        if expanded_branch != tail_slot.indices.branch {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB fcn.08016cf2 expanded source slot {slot_index} has branch {:?}, expected {:?} from recovered tail sequence",
+                expanded_branch,
+                tail_slot.indices.branch
+            )));
+        }
+    }
+
+    let mut results = Vec::with_capacity(tail_sequence.len());
+    for (expanded_slot, tail_slot) in expanded_slots.iter().zip(tail_sequence.iter()) {
+        match *expanded_slot {
+            GxtbKfockOutlinedWorkerExpandedSlot::SameIndex(slot) => {
+                let result =
+                    gxtb_get_kfock_outlined_worker_store_same_index_source_slice_from_recovered_indices(
+                        primary_output.view_mut(),
+                        tail_slot.raw,
+                        slot.primary_weight,
+                        slot.diagonal_secondary_weight,
+                        slot.main_accumulator,
+                        slot.secondary_accumulator,
+                        slot.source_inputs,
+                        slot.main_weight,
+                        slot.secondary_weight,
+                    )?;
+                results.push(GxtbKfockOutlinedWorkerExpandedSlotResult {
+                    tail_indices: result.tail_indices,
+                    main_accumulator: result.accumulators.main,
+                    secondary_accumulator: Some(result.accumulators.secondary),
+                });
+            }
+            GxtbKfockOutlinedWorkerExpandedSlot::OffDiagonal(slot) => {
+                let result =
+                    gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slice_from_recovered_indices(
+                        primary_output.view_mut(),
+                        mirror_output.view_mut(),
+                        tail_slot.raw,
+                        slot.primary_weight,
+                        slot.mirror_weight,
+                        slot.main_accumulator,
+                        slot.source_inputs,
+                        slot.main_weight,
+                    )?;
+                results.push(GxtbKfockOutlinedWorkerExpandedSlotResult {
+                    tail_indices: result.tail_indices,
+                    main_accumulator: result.main_accumulator,
+                    secondary_accumulator: None,
+                });
+            }
+        }
+    }
+
+    Ok(results)
 }
 
 fn validate_kfock_outlined_worker_scalar(label: &str, value: Real) -> Result<()> {

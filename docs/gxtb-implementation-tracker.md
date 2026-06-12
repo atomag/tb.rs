@@ -2252,6 +2252,14 @@ population state it needs, not another isolated parameter table.
   `slot_count * slot_count` sizing and mirror-cursor overflow handling. This
   gives the eventual full worker a deterministic safe slot order while keeping
   source descriptor chemistry labels separate.
+- [x] Added the first full control-flow executor for `fcn.08016cf2`:
+  `gxtb_get_kfock_outlined_worker_apply_expanded_source_slots` replays the
+  recovered tail sequence, prevalidates that caller-expanded same-index and
+  off-diagonal source slots match the recovered branch order, then dispatches
+  through the reviewed source-slice reducers and tail writebacks. This removes
+  the caller-side loop orchestration from future descriptor wiring while still
+  keeping `var_760h/iStack_800/iStack_860/iStack_8c0` source expansion and
+  BO/onsite-RI/onsite-FX chemistry labels explicit.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and
