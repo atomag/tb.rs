@@ -1786,6 +1786,41 @@ pub fn gxtb_get_kfock_var760_diagonal_source(
     Ok(source)
 }
 
+/// Build the recovered `iStack_8c0` source vector from `iStack_920` row sums.
+///
+/// The x64 finite `get_kfock` branch zeroes the temporary `puVar29` scratch
+/// vector at lines 2274-2297, accumulates row pairs plus an optional tail from
+/// `iStack_920` into it at lines 2324-2460, copies that vector to `iStack_8c0`
+/// at lines 2474-2490, and passes `&iStack_8c0` to the line-2505
+/// `onsite_fx_symv` call. The vectorized pair loop is a column-wise row
+/// reduction, so this safe Rust helper exposes the semantic source as
+/// `source[col] = sum_row iStack_920[row,col]`. The upstream construction of
+/// `iStack_920` and final BO/onsite-RI labels remain caller-owned.
+pub fn gxtb_get_kfock_istack920_row_sum_source(
+    i_stack_920: ArrayView2<'_, Real>,
+) -> Result<Array1<Real>> {
+    let mut source: Array1<Real> = Array1::zeros(i_stack_920.ncols());
+    for row in 0..i_stack_920.nrows() {
+        for column in 0..i_stack_920.ncols() {
+            let value = i_stack_920[[row, column]];
+            if !value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB get_kfock iStack_920 row-sum source ({row},{column}) must be finite, got {value}"
+                )));
+            }
+            let updated = source[column] + value;
+            if !updated.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB get_kfock iStack_920 row-sum source column {column} overflowed to {updated}"
+                )));
+            }
+            source[column] = updated;
+        }
+    }
+
+    Ok(source)
+}
+
 /// Apply the recovered x64 `get_kfock` line-3283 scalar scatter update.
 ///
 /// Immediately after the second recovered DAXPY loop, the decompile loads one
