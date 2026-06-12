@@ -2484,6 +2484,39 @@ pub fn gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage<'a>(
     })
 }
 
+/// Build Hadamard alias inputs from the recovered pre-worker source stage.
+///
+/// Cluster 1 consumes `var_760` from the recovered line-1468 source state.
+/// The later cluster-2 `iStack_d0` and cluster-3 `var_4a8` current matrix
+/// slices are deliberately explicit caller inputs: their producer loop is still
+/// decompile-gated and must not be guessed from the pre-worker stage.
+pub fn gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage<'a>(
+    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    cluster2_current_i_stack_d0: ArrayView2<'a, Real>,
+    cluster3_current_var_4a8: ArrayView2<'a, Real>,
+) -> Result<GxtbKfockHadamardAliasInputs<'a>> {
+    let expected_shape = stage.source_stage.var_760_after_line1468.raw_dim();
+    if cluster2_current_i_stack_d0.raw_dim() != expected_shape {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock cluster-2 current iStack_d0 source shape {:?} does not match recovered var_760 shape {:?}",
+            cluster2_current_i_stack_d0.raw_dim(),
+            expected_shape
+        )));
+    }
+    if cluster3_current_var_4a8.raw_dim() != expected_shape {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock cluster-3 current var_4a8 source shape {:?} does not match recovered var_760 shape {:?}",
+            cluster3_current_var_4a8.raw_dim(),
+            expected_shape
+        )));
+    }
+    Ok(GxtbKfockHadamardAliasInputs {
+        var_760: Some(stage.source_stage.var_760_after_line1468.view()),
+        cluster2_current_i_stack_d0: Some(cluster2_current_i_stack_d0),
+        cluster3_current_var_4a8: Some(cluster3_current_var_4a8),
+    })
+}
+
 /// Matrix transpose selector matching `ref/tblite` `wrap_dgemm` flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GxtbSourceFieldTranspose {
