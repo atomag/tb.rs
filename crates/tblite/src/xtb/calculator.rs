@@ -98,6 +98,11 @@ impl XtbCalculator {
         )?;
         let basis = prepared.h0_basis;
         let h0 = CoreHamiltonian::new_gxtb(structure, &basis)?;
+        let spin_polarization = if structure.num_unpaired > 0 {
+            Some(SpinPolarization::new(structure, &basis))
+        } else {
+            None
+        };
 
         // These legacy XtbCalculator slots remain populated because the shared
         // calculator API expects them. g-xTB singlepoint preparation and
@@ -118,7 +123,7 @@ impl XtbCalculator {
             interactions: InteractionList::new(),
             solvation_model_type: None,
             solvation_model_label: None,
-            spin_polarization: None,
+            spin_polarization,
         })
     }
 

@@ -34,8 +34,8 @@ Principles:
   EEQBC2025, computes all source-backed CN channels, lowers separate
   H0-adapted and ACP descriptor q-vSZP bases, assembles `H_EHT + H_ACP`, and
   returns the SI Eq. 15 atomic increment plus charge-dependent g-xTB repulsion.
-  It deliberately does not create the public `CalculatorBuilder::gxtb` entry
-  point yet and does not use a GFN repulsion/dispersion placeholder.
+  It now feeds the public `CalculatorBuilder::gxtb` entry point and does not
+  use a GFN repulsion/dispersion placeholder.
 - `PreparedSinglepointScfState` can now consume that finite pre-SCF substrate
   and install the prepared SI Eq. 15 / SI Eq. 62 one-electron matrix
   `H_EHT + H_ACP` into `ScfGeometryCache::h0_matrix`. The hook validates atom
@@ -52,8 +52,11 @@ Principles:
   through the finite pre-SCF substrate, routes public classical energy through
   `E_incr + E_rep`, and runs at least one prepared SCF iteration using the
   runtime-owned binary-wired D4S-rev cache rather than an unprepared generic D4
-  slot. This is runnable finite orchestration, not a claim of full
-  end-to-end binary parity yet.
+  slot. The constructor also turns `Structure::num_unpaired > 0` into the
+  required spin-channel request, matching the cached water-cation binary fixture
+  boundary (`--chrg 1 --uhf 1`) while leaving the actual g-xTB spin
+  energy/potential constants in `GxtbSpinPolarization`. This is runnable finite
+  orchestration, not a claim of full end-to-end binary parity yet.
 - The g-xTB spin-polarization term is now wired beyond the table/helper layer:
   direct SCC potential construction and prepared g-xTB SCF runtime construction
   install `GxtbSpinPolarization`, the magnetization-channel shell potential is
@@ -1602,9 +1605,12 @@ population state it needs, not another isolated parameter table.
 8. **Add D4S-rev after charge/Fock plumbing is stable.** The paper makes
    DFT-revD4 self-consistent, but it can wait until the SCF density/charge state
    is already correct.
-9. **Only then expose `CalculatorBuilder::gxtb`.** A public calculator before
-   H0 + ACP + first/second-order TB parity would invite accidental simplified
-   behavior. Keep the component tests and ignored binary gates as the contract.
+9. **Harden the public `CalculatorBuilder::gxtb` path against binary fixtures.**
+   The finite public calculator is now exposed after H0, ACP, pre-SCF energy,
+   TB, spin, AES, and dense-Fock hooks exist. Treat it as a parity-hardening
+   surface: broaden charged/open-shell fixtures, keep periodic/gradient paths
+   disabled until their explicit-image derivative plumbing exists, and do not
+   turn missing SI terms into simplified placeholders.
 
 - [ ] EEQBC2025 gradients:
   finite and 3D-periodic table/CN/qloc/solve paths are implemented and
@@ -2074,7 +2080,11 @@ population state it needs, not another isolated parameter table.
 - [x] Finite `CalculatorBuilder::gxtb` runnable integration. The public builder
   uses `gxtb` naming, lowers the H0-adapted q-vSZP basis through the prepared
   substrate, computes public classical energy from prepared g-xTB components,
-  and runs a one-iteration prepared SCF smoke test.
+  auto-enables the open-shell spin-channel request when the structure requests
+  unpaired electrons (`num_unpaired > 0`), and runs a one-iteration prepared SCF
+  smoke test. The water-cation fixture now gates the public/direct constructor
+  boundary against the cached `--chrg 1 --uhf 1` binary input and checks the
+  resulting valence alpha/beta split.
 - [ ] End-to-end finite g-xTB molecule parity hardening for public calculator
   runs: broaden charged/spin fixtures, unignore complete `get_kfock` parity,
   compare full final energy/component output against the binary, and keep

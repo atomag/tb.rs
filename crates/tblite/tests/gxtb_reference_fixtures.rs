@@ -6,12 +6,14 @@ use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use ndarray::{array, Array1, Array2};
 use tblite::basis::r#type::{BasisSet, Cgto};
+use tblite::calculator::{Calculator, CalculatorBuilder};
 use tblite::container::ContainerCache;
 use tblite::context::Context;
 use tblite::disp::d4::D4Dispersion;
 use tblite::disp::r#type::DispersionType;
 use tblite::scf::{build_integral_bundle_for_structure, potential::ScfPotentialScratch};
 use tblite::wavefunction::Wavefunction;
+use tblite::xtb::calculator::XtbCalculator;
 use tblite::xtb::gxtb::{GxtbModel, GxtbPrescfInput, GxtbRepulsionInput};
 use tblite::xtb::gxtb_spin::GxtbSpinPolarization;
 use tblite::xtb::h0::CoreHamiltonian;
@@ -1016,6 +1018,77 @@ fn gxtb_water_cation_stdout_shell_populations_reconstruct_open_shell_charges() {
         &reference.parsed.mulliken_charges,
         2.0e-6,
         "g-XTB water cation stdout shell populations reconstruct Mulliken atom charges",
+    );
+}
+
+#[test]
+fn gxtb_public_water_cation_enables_open_shell_runtime_from_fixture_state() {
+    let fixture: GxtbReferenceFixture =
+        load_fixture(&gxtb_fixture_root("water_cation").join("fixture.json"));
+    assert_eq!(fixture.input.charge, 1);
+    assert_eq!(fixture.input.unpaired, 1);
+    let reference = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "reference")
+        .expect("missing g-xTB water cation reference run");
+    assert_eq!(reference.return_code, 0);
+    assert!(!reference.expected_failure);
+
+    let mut structure = gxtb_water_structure_bohr();
+    structure.total_charge = fixture.input.charge as Real;
+    structure.num_unpaired = fixture.input.unpaired;
+
+    let public = CalculatorBuilder::gxtb(&structure).expect("build public g-xTB water cation");
+    let public_xtb = public
+        .as_any()
+        .downcast_ref::<XtbCalculator>()
+        .expect("public g-xTB calculator should downcast to XtbCalculator");
+    assert!(
+        public_xtb.is_spin_polarized(),
+        "public g-xTB must honor the binary fixture's --uhf state"
+    );
+
+    let direct = XtbCalculator::gxtb(&structure)
+        .expect("build direct g-xTB water cation")
+        .with_max_iter(1);
+    assert!(
+        direct.is_spin_polarized(),
+        "direct g-xTB constructor must enable spin-polarization for num_unpaired > 0"
+    );
+    let result = direct
+        .single_point(&structure, None)
+        .expect("open-shell g-xTB water cation should run one prepared SCF iteration");
+
+    assert_eq!(result.iterations, 1);
+    assert_eq!(result.wfn.nspin, 2);
+    assert_close(
+        result.wfn.nuhf,
+        fixture.input.unpaired as Real,
+        1.0e-12,
+        "public g-XTB water cation unpaired electron count",
+    );
+    let reference_valence_electrons = reference
+        .parsed
+        .shell_populations
+        .iter()
+        .map(|row| row.shell_populations.iter().sum::<Real>())
+        .sum::<Real>();
+    assert_close(
+        reference_valence_electrons,
+        7.0,
+        2.0e-6,
+        "g-XTB water cation fixture valence electron count",
+    );
+    let expected_nel = Wavefunction::alpha_beta_electrons(
+        reference_valence_electrons.round(),
+        fixture.input.unpaired as Real,
+    );
+    assert_slice_close(
+        &result.wfn.nel,
+        &expected_nel,
+        1.0e-12,
+        "public g-XTB water cation alpha/beta electron counts",
     );
 }
 
