@@ -21,19 +21,27 @@ Principles:
 
 ## Status Update: 2026-06-12
 
-- Finite `g-xTB` singlepoint runtime preparation now computes the internal
-  H0/TB/repulsion/MFX CN channel automatically before building the prepared SCC
-  state. This lets the prepared runtime install the verified TB1/TB2 shell-TB
-  hook and default dense MFX/OFX hook without callers manually injecting CN.
-  Periodic singlepoint runtime preparation deliberately errors until the caller
-  can pass the explicit translation set required by the recovered CN kernels.
+- Finite `g-xTB` singlepoint runtime preparation now builds the full
+  `GxtbPreparedPreScfComponents` substrate before preparing SCC. The runtime
+  derives the internal H0/TB/repulsion/MFX CN channel from that state, installs
+  the verified `H_EHT + H_ACP` matrix as geometry H0, and then wires the
+  TB1/TB2 shell-TB hook plus default dense MFX/OFX hook without callers
+  manually injecting CN. Periodic singlepoint runtime preparation deliberately
+  errors until the caller can pass the explicit translation set required by the
+  recovered CN kernels.
 - `GxtbModel::prepare_finite_pre_scf_components_with_gxtb_defaults` is now the
   safe finite-molecule substrate for public `gxtb` wiring. It solves closed
   EEQBC2025, computes all source-backed CN channels, lowers separate
   H0-adapted and ACP descriptor q-vSZP bases, assembles `H_EHT + H_ACP`, and
   returns the SI Eq. 15 atomic increment plus charge-dependent g-xTB repulsion.
-  It deliberately does not create a runnable calculator yet and does not use a
-  GFN repulsion/dispersion placeholder.
+  It deliberately does not create the public `CalculatorBuilder::gxtb` entry
+  point yet and does not use a GFN repulsion/dispersion placeholder.
+- `PreparedSinglepointScfState` can now consume that finite pre-SCF substrate
+  and install the prepared SI Eq. 15 / SI Eq. 62 one-electron matrix
+  `H_EHT + H_ACP` into `ScfGeometryCache::h0_matrix`. The hook validates atom
+  numbers, internal CN, and H0 q-vSZP AO layout before replacing the generic
+  bare-H0 matrix, so the eventual public `gxtb` path cannot accidentally enter
+  SCC with ACP missing.
 - The g-xTB spin-polarization term is now wired beyond the table/helper layer:
   direct SCC potential construction and prepared g-xTB SCF runtime construction
   install `GxtbSpinPolarization`, the magnetization-channel shell potential is
@@ -1497,11 +1505,13 @@ population state it needs, not another isolated parameter table.
   distinct paper-defined CN channels. The new finite pre-SCF component bundle
   prepares EEQBC, all CN channels, H0/ACP q-vSZP bases, `H_EHT + H_ACP`, atomic
   increment, and charge-dependent repulsion without any GFN placeholder, but it
-  is not yet a `CalculatorBuilder::gxtb` path and does not yet own final SCF
-  matrix caches. `GxtbShellTbRuntime` now models TB1/TB2/TB3/TB4 scalar data,
-  kernels, energy, and raw SCC potentials, and the prepared SCF state can carry
-  them through SCC; it still needs broader charged/spin molecule parity,
-  periodic TB3 tau, gradients, and public g-xTB orchestration.
+  is not yet a `CalculatorBuilder::gxtb` path. The prepared SCF state now
+  validates that bundle and installs its combined one-electron matrix as the
+  geometry H0 for SCC, rather than reusing bare generic H0. `GxtbShellTbRuntime`
+  now models TB1/TB2/TB3/TB4 scalar data, kernels, energy, and raw SCC
+  potentials, and the prepared SCF state can carry them through SCC; it still
+  needs broader charged/spin molecule parity, periodic TB3 tau, gradients, and
+  public g-xTB orchestration.
 - **Waiting for parity before broadening:** component-level binary fixtures for
   later SCC/Fock terms. Isolated repulsion energy, repulsion charge potential,
   component `H_EHT + H_ACP`, neutral water/methane final-WFN shell populations,
@@ -1514,8 +1524,9 @@ population state it needs, not another isolated parameter table.
    `GxtbPreScfState` owns positions, translations, EEQBC charges, q-vSZP
    effective charges, atom numbers, and distinct CN arrays for EEQBC, q-vSZP,
    H0/internal TB/repulsion/MFX, and D4S-rev. H0, ACP, and repulsion component
-   fixtures now sit on this boundary; the next expansion is shell-population
-   state for the first SCC terms.
+   fixtures now sit on this boundary, and the prepared SCF state can install
+   the resulting `H_EHT + H_ACP` matrix after AO-layout validation; the next
+   expansion is shell-population state for the first SCC terms.
 2. **Keep H0 matrix parity pinned while broadening.** Keep the CEH-style
    diatomic-frame scaled-overlap port and the explicit binary base-matrix split.
    `get_rad`, `get_shpoly4`, the base zero `get_shpoly` slot, the three-slot
@@ -2037,6 +2048,13 @@ population state it needs, not another isolated parameter table.
   D4S-rev object; this remaining item is specifically the public
   `CalculatorBuilder::gxtb` orchestration and end-to-end molecule parity layer.
 - [x] SCF dense Fock contribution plumbing.
+- [x] Prepared pre-SCF one-electron matrix hook into SCF geometry: when a
+  `GxtbPreparedPreScfComponents` bundle is installed, `PreparedSinglepointScfState`
+  validates atom numbers, internal CN, and H0 q-vSZP AO layout, then uses
+  `H_EHT + H_ACP` for `ScfGeometryCache::h0_matrix`.
+- [x] Finite g-xTB singlepoint runtime preparation now builds that bundle from
+  `GxtbModel` with `Structure::total_charge`, installs it into the prepared SCF
+  state, and rejects basis/layout drift through the same runtime validation.
 - [ ] `CalculatorBuilder::gxtb` runnable integration.
 
 ## Architecture Notes

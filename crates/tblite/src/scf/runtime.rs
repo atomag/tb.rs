@@ -11,6 +11,7 @@ use crate::scf::dense_fock::DenseFockContribution;
 use crate::scf::geometry::{build_gfn2_third_order_interaction, build_scf_geometry_cache};
 use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
+use crate::xtb::gxtb::GxtbPreparedPreScfComponents;
 use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock;
 use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
@@ -56,6 +57,7 @@ pub(crate) struct PreparedSinglepointScfState {
     gxtb_spin_polarization: Option<GxtbSpinPolarization>,
     gxtb_dispersion: Option<D4Dispersion>,
     gxtb_dispersion_cache: Option<ContainerCache>,
+    gxtb_pre_scf_components: Option<GxtbPreparedPreScfComponents>,
     dense_fock: Option<Box<dyn DenseFockContribution>>,
     dense_fock_auto_gxtb: bool,
     h0_metadata: H0PreparedMetadata,
@@ -106,6 +108,19 @@ impl PreparedSinglepointScfState {
 
     pub(crate) fn multipole(&self) -> Option<&Multipole> {
         self.multipole.as_ref()
+    }
+
+    /// Install paper-level pre-SCF g-xTB components for the next SCF prepare.
+    ///
+    /// When present, the SCF geometry consumes the prepared SI Eq. 15/SI Eq. 62
+    /// one-electron matrix `H_EHT + H_ACP` instead of the generic bare H0
+    /// matrix. Callers still pass the same H0-adapted q-vSZP basis and internal
+    /// CN vector so the runtime can validate AO ordering and CN consistency.
+    pub(crate) fn set_gxtb_pre_scf_components(
+        &mut self,
+        components: Option<GxtbPreparedPreScfComponents>,
+    ) {
+        self.gxtb_pre_scf_components = components;
     }
 
     /// Install a dense AO-space SCF contribution such as g-xTB MFX/OFX.
@@ -250,7 +265,7 @@ impl PreparedSinglepointScfState {
             }
 
             let shell_selfenergy = self.shell_selfenergy.as_deref();
-            let geometry = build_scf_geometry_cache(
+            let mut geometry = build_scf_geometry_cache(
                 hamiltonian,
                 basis,
                 structure,
@@ -258,6 +273,14 @@ impl PreparedSinglepointScfState {
                 shell_selfenergy,
                 Some(&mut self.h0_metadata),
             )?;
+            if hamiltonian.is_gxtb() {
+                self.apply_gxtb_pre_scf_one_electron_matrix(
+                    &mut geometry,
+                    structure,
+                    basis,
+                    cn.expect("g-xTB CN was validated before geometry preparation"),
+                )?;
+            }
             self.geometry = Some(geometry);
             Ok(())
         })();
@@ -336,6 +359,30 @@ impl PreparedSinglepointScfState {
         Ok(())
     }
 
+    fn apply_gxtb_pre_scf_one_electron_matrix(
+        &self,
+        geometry: &mut ScfGeometryCache,
+        structure: &Structure,
+        basis: &BasisSet,
+        cn: &[Real],
+    ) -> Result<()> {
+        let Some(components) = self.gxtb_pre_scf_components.as_ref() else {
+            return Ok(());
+        };
+        validate_gxtb_pre_scf_components_for_geometry(components, structure, basis, cn)?;
+        let prepared_h0 = &components.one_electron.hamiltonian;
+        if prepared_h0.dim() != geometry.h0_matrix.dim() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB prepared one-electron matrix dimensions {:?} do not match SCF geometry H0 dimensions {:?}",
+                prepared_h0.dim(),
+                geometry.h0_matrix.dim()
+            )));
+        }
+
+        geometry.h0_matrix = prepared_h0.clone();
+        Ok(())
+    }
+
     #[cfg(test)]
     fn gxtb_dispersion_for_tests(&mut self) -> Option<(&D4Dispersion, &mut ContainerCache)> {
         match (
@@ -367,6 +414,83 @@ impl PreparedSinglepointScfState {
             }
         }
     }
+}
+
+fn validate_gxtb_pre_scf_components_for_geometry(
+    components: &GxtbPreparedPreScfComponents,
+    structure: &Structure,
+    basis: &BasisSet,
+    cn: &[Real],
+) -> Result<()> {
+    let expected_atomic_numbers = structure
+        .elements
+        .iter()
+        .map(|element| element.atomic_number() as usize)
+        .collect::<Vec<_>>();
+    if components.state.atomic_numbers() != expected_atomic_numbers.as_slice() {
+        return Err(Error::InvalidInput(
+            "g-xTB prepared pre-SCF components do not match the SCF structure atomic numbers"
+                .to_string(),
+        ));
+    }
+
+    let state_cn = components.state.coordination_numbers().internal();
+    if state_cn.len() != cn.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB prepared internal CN length {} does not match SCF CN length {}",
+            state_cn.len(),
+            cn.len()
+        )));
+    }
+    for (iat, (&expected, &actual)) in state_cn.iter().zip(cn.iter()).enumerate() {
+        if (expected - actual).abs() > 1.0e-12 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB prepared internal CN for atom {iat} ({expected:.16e}) does not match SCF CN ({actual:.16e})"
+            )));
+        }
+    }
+
+    let prepared_basis = &components.h0_basis;
+    let same_layout = prepared_basis.maxl == basis.maxl
+        && prepared_basis.nsh == basis.nsh
+        && prepared_basis.nao == basis.nao
+        && prepared_basis.nsh_id == basis.nsh_id
+        && prepared_basis.nsh_at == basis.nsh_at
+        && prepared_basis.nao_sh == basis.nao_sh
+        && prepared_basis.iao_sh == basis.iao_sh
+        && prepared_basis.ish_at == basis.ish_at
+        && prepared_basis.atomic_numbers == basis.atomic_numbers
+        && prepared_basis.atom_types == basis.atom_types
+        && prepared_basis.sh2type == basis.sh2type
+        && prepared_basis.ao2at == basis.ao2at
+        && prepared_basis.ao2sh == basis.ao2sh
+        && prepared_basis.sh2at == basis.sh2at;
+    if !same_layout {
+        return Err(Error::InvalidInput(
+            "g-xTB prepared H0 q-vSZP basis layout does not match the SCF basis".to_string(),
+        ));
+    }
+    let prepared_dim = components.one_electron.hamiltonian.dim();
+    if prepared_dim != (basis.nao(), basis.nao()) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB prepared one-electron matrix dimensions {:?} do not match basis AO dimensions {}x{}",
+            prepared_dim,
+            basis.nao(),
+            basis.nao()
+        )));
+    }
+    if components.one_electron.h_eht.dim() != prepared_dim
+        || components.one_electron.h_acp.dim() != prepared_dim
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB prepared one-electron component dimensions H_EHT={:?}, H_ACP={:?} do not match Hamiltonian dimensions {:?}",
+            components.one_electron.h_eht.dim(),
+            components.one_electron.h_acp.dim(),
+            prepared_dim
+        )));
+    }
+
+    Ok(())
 }
 
 pub(crate) struct ScfScratch {
@@ -647,6 +771,7 @@ mod tests {
         GXTB_D4SREV_BINARY_THREE_BODY_SCALE, GXTB_D4SREV_S6, GXTB_D4SREV_S8, GXTB_D4SREV_S9,
     };
     use crate::disp::r#type::DispersionType;
+    use crate::xtb::gxtb::GxtbModel;
     use mctc::io::Element;
     use nalgebra::Point3;
     use ndarray::array;
@@ -756,5 +881,59 @@ mod tests {
                 .expect("binary-wired D4S-rev energy should evaluate"),
             0.0
         );
+    }
+
+    #[test]
+    fn prepared_gxtb_state_uses_prescf_one_electron_matrix_for_geometry_h0() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let components = model
+            .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+            .expect("prepare finite g-xTB pre-SCF components");
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &components.h0_basis)
+            .expect("build g-xTB H0 defaults");
+        let coulomb = EffectiveCoulomb::from_gfn1();
+        let mut prepared = PreparedSinglepointScfState::default();
+        prepared.set_cn(Some(
+            components.state.coordination_numbers().internal().to_vec(),
+        ));
+        prepared.set_gxtb_pre_scf_components(Some(components.clone()));
+
+        prepared
+            .prepare(&structure, &components.h0_basis, &h0, &coulomb)
+            .expect("prepare g-xTB state with pre-SCF one-electron matrix");
+
+        let acp_max = components
+            .one_electron
+            .h_acp
+            .iter()
+            .fold(0.0_f64, |acc, value| acc.max(value.abs()));
+        assert!(
+            acp_max > 1.0e-12,
+            "water fixture must exercise a non-zero ACP contribution"
+        );
+        let (_, _, _, _, geometry, _, _, _, _, _, _, _) = prepared.borrow_parts();
+        let geometry = geometry.expect("prepared geometry should be available");
+        assert_eq!(
+            geometry.h0_matrix.dim(),
+            components.one_electron.hamiltonian.dim()
+        );
+        for ((row, col), actual) in geometry.h0_matrix.indexed_iter() {
+            let expected = components.one_electron.hamiltonian[[row, col]];
+            assert!(
+                (*actual - expected).abs() <= 1.0e-14,
+                "geometry H0 differs from prepared H_EHT + H_ACP at ({row}, {col}): actual={:.16e}, expected={:.16e}",
+                actual,
+                expected
+            );
+        }
     }
 }
