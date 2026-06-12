@@ -353,6 +353,23 @@ def rust_symbol_manifest() -> str:
     )
 
 
+def rustfmt_module(content: str) -> str:
+    try:
+        result = subprocess.run(
+            ["rustfmt", "--edition", "2021"],
+            input=content.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("rustfmt is required to generate g-xTB table data") from exc
+    if result.returncode != 0:
+        stderr = result.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"rustfmt failed while generating g-xTB table data: {stderr}")
+    return result.stdout.decode("utf-8")
+
+
 def expected_parameter_symbols() -> set[str]:
     return {spec.symbol for spec in parameter_table_specs()}
 
@@ -534,7 +551,7 @@ def generate(archive: Path, member: str) -> str:
             )
         )
 
-    return "\n".join(out)
+    return rustfmt_module("\n".join(out))
 
 
 def main() -> None:

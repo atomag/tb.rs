@@ -50,6 +50,13 @@ class ExtractGxtbXtbTablesTests(unittest.TestCase):
         self.assertIn("pub const TB3_KSHELL_GLOBAL: [Real; MAX_SHELL]", generated)
         self.assertIn("pub const TB4_KSHELL_GLOBAL: [Real; MAX_SHELL]", generated)
 
+    def test_checked_in_rust_table_module_matches_generator_output(self) -> None:
+        module = load_module()
+        generated = module.generate(module.DEFAULT_ARCHIVE.resolve(), module.DEFAULT_MEMBER)
+        checked_in = module.DEFAULT_OUTPUT.read_text(encoding="utf-8")
+
+        self.assertEqual(generated, checked_in)
+
     def test_every_mapped_symbol_has_exact_supported_element_extent(self) -> None:
         module = load_module()
         obj = module.read_archive_member(module.DEFAULT_ARCHIVE, module.DEFAULT_MEMBER)
