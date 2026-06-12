@@ -1682,6 +1682,15 @@ population state it needs, not another isolated parameter table.
   temporary non-contiguous descriptors. Production Rust now adds
   `gxtb_source_field_scaled_column_daxpy` for the reviewed `get_kfock` matrix
   pattern: `target[:,j] += prefactor * scale[j] * source[:,j]`.
+- [x] Added the first typed source-field workspace helpers for the recovered
+  finite `get_kfock` descriptor flow. `gxtb_get_kfock_onsite_fx_source_fields`
+  materializes the three reviewed onsite-FX descriptor triples
+  `iStack_800 -> iStack_520`, `iStack_860 -> iStack_580`, and
+  `iStack_8c0 -> iStack_5e0`. `gxtb_get_kfock_apply_recovered_daxpy_updates`
+  applies the line-3211 `0.25 * iStack_520` and line-3283
+  `0.5 * iStack_580` column-scaled DAXPY updates in one place. This starts
+  turning the recovered source setup from metadata into reusable production
+  assembly while keeping still-unknown chemistry labels explicit.
 - [x] Added the typed production source-setup contract
   `gxtb_get_kfock_source_setup_events`, preserving the twelve reviewed x64 finite
   `get_kfock` setup events from the generated report: `dsymm`, three

@@ -16,7 +16,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_fock_charge_exchange_scaling_by_atom_shell, gxtb_fock_offdiagonal_scaling_by_atom_shell,
     gxtb_fock_onecenter_exchange_tensor_from_tables,
     gxtb_fock_onsite_fx_scaling_tensor_from_tables, gxtb_fock_onsite_ri_scaling_tensor_from_tables,
-    gxtb_get_kfock_hadamard_cluster_add, gxtb_get_kfock_source_setup_events,
+    gxtb_get_kfock_apply_recovered_daxpy_updates, gxtb_get_kfock_hadamard_cluster_add,
+    gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_source_setup_events,
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
     gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
     gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
@@ -1511,6 +1512,81 @@ fn source_field_onsite_fx_symv_columns_matches_vector_worker_per_column() {
 }
 
 #[test]
+fn get_kfock_onsite_fx_source_fields_match_recovered_descriptor_triples() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let i_stack_800 = Array2::from_shape_fn((basis.nao, 3), |(row, col)| {
+        0.1 + (row as Real) * 0.25 - (col as Real) * 0.5
+    });
+    let i_stack_860 = Array2::from_shape_fn((basis.nao, 3), |(row, col)| {
+        -0.2 + (row as Real) * 0.4 + (col as Real) * 0.125
+    });
+    let i_stack_8c0 = Array2::from_shape_fn((basis.nao, 3), |(row, col)| {
+        0.7 - (row as Real) * 0.1 + (col as Real) * 0.3
+    });
+
+    let fields = gxtb_get_kfock_onsite_fx_source_fields(
+        i_stack_800.view(),
+        i_stack_860.view(),
+        i_stack_8c0.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+
+    let mut expected_520 = Array2::zeros(i_stack_800.dim());
+    let mut expected_580 = Array2::zeros(i_stack_860.dim());
+    let mut expected_5e0 = Array2::zeros(i_stack_8c0.dim());
+    gxtb_source_field_onsite_fx_symv_columns(
+        &mut expected_520,
+        i_stack_800.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+    gxtb_source_field_onsite_fx_symv_columns(
+        &mut expected_580,
+        i_stack_860.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+    gxtb_source_field_onsite_fx_symv_columns(
+        &mut expected_5e0,
+        i_stack_8c0.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+
+    for ((row, col), &value) in fields.i_stack_520.indexed_iter() {
+        assert_close(
+            value,
+            expected_520[[row, col]],
+            1.0e-15,
+            &format!("line 1529 iStack_800 -> iStack_520 source field ({row},{col})"),
+        );
+    }
+    for ((row, col), &value) in fields.i_stack_580.indexed_iter() {
+        assert_close(
+            value,
+            expected_580[[row, col]],
+            1.0e-15,
+            &format!("line 1582 iStack_860 -> iStack_580 source field ({row},{col})"),
+        );
+    }
+    for ((row, col), &value) in fields.i_stack_5e0.indexed_iter() {
+        assert_close(
+            value,
+            expected_5e0[[row, col]],
+            1.0e-15,
+            &format!("line 2505 iStack_8c0 -> iStack_5e0 source field ({row},{col})"),
+        );
+    }
+}
+
+#[test]
 fn source_field_elementwise_product_matches_decompiled_var760_to_istack920_store() {
     let lhs = array![[1.0, -2.0, 0.5], [0.25, 3.0, -4.0]];
     let rhs = array![[0.5, 4.0, -1.5], [-2.0, 0.125, 0.75]];
@@ -1564,6 +1640,60 @@ fn source_field_scaled_column_daxpy_matches_get_kfock_column_setup() {
             expected[[row, col]],
             1.0e-15,
             &format!("x64 get_kfock column-scaled daxpy source field ({row},{col})"),
+        );
+    }
+}
+
+#[test]
+fn get_kfock_recovered_daxpy_updates_apply_decompiled_literals() {
+    let source_025 = array![[1.0, -2.0], [0.5, 4.0], [-1.5, 0.25]];
+    let source_05 = array![[-0.25, 2.0], [3.0, -1.0], [0.75, 1.5]];
+    let mut target_025 = array![[0.25, 1.0], [-0.5, 2.0], [3.0, -1.0]];
+    let mut target_05 = array![[1.5, -0.75], [0.5, 0.25], [-2.0, 4.0]];
+    let i_stack_520 = array![2.0, -0.5];
+    let i_stack_580 = array![-1.25, 0.75];
+
+    let mut expected_025 = target_025.clone();
+    let mut expected_05 = target_05.clone();
+    gxtb_source_field_scaled_column_daxpy(
+        &mut expected_025,
+        source_025.view(),
+        i_stack_520.view(),
+        0.25,
+    )
+    .unwrap();
+    gxtb_source_field_scaled_column_daxpy(
+        &mut expected_05,
+        source_05.view(),
+        i_stack_580.view(),
+        0.5,
+    )
+    .unwrap();
+
+    gxtb_get_kfock_apply_recovered_daxpy_updates(
+        &mut target_025,
+        source_025.view(),
+        i_stack_520.view(),
+        &mut target_05,
+        source_05.view(),
+        i_stack_580.view(),
+    )
+    .unwrap();
+
+    for ((row, col), &value) in target_025.indexed_iter() {
+        assert_close(
+            value,
+            expected_025[[row, col]],
+            1.0e-15,
+            &format!("line 3211 recovered 0.25 DAXPY update ({row},{col})"),
+        );
+    }
+    for ((row, col), &value) in target_05.indexed_iter() {
+        assert_close(
+            value,
+            expected_05[[row, col]],
+            1.0e-15,
+            &format!("line 3283 recovered 0.5 DAXPY update ({row},{col})"),
         );
     }
 }

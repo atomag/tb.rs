@@ -1016,6 +1016,26 @@ pub fn gxtb_source_field_scaled_column_daxpy(
     Ok(())
 }
 
+/// Apply the two reviewed finite `get_kfock` DAXPY setup updates.
+///
+/// Line 3211 uses the `0.25` literal with scales loaded from `iStack_520`.
+/// Line 3283 uses the `0.5` literal with scales loaded from `iStack_580`.
+/// The descriptor-to-chemistry mapping is still explicit at the call site; this
+/// helper only fixes the recovered source-field arithmetic.
+pub fn gxtb_get_kfock_apply_recovered_daxpy_updates(
+    target_025: &mut Array2<Real>,
+    source_025: ArrayView2<'_, Real>,
+    i_stack_520_scales: ArrayView1<'_, Real>,
+    target_05: &mut Array2<Real>,
+    source_05: ArrayView2<'_, Real>,
+    i_stack_580_scales: ArrayView1<'_, Real>,
+) -> Result<()> {
+    gxtb_source_field_scaled_column_daxpy(target_025, source_025, i_stack_520_scales, 0.25)?;
+    gxtb_source_field_scaled_column_daxpy(target_05, source_05, i_stack_580_scales, 0.5)?;
+
+    Ok(())
+}
+
 /// Apply the decompiled `onsite_fx_symv` source setup to every matrix column.
 ///
 /// The x64 `get_kfock` source setup copies current AO slices into temporary
@@ -1048,6 +1068,42 @@ pub fn gxtb_source_field_onsite_fx_symv_columns(
     }
 
     Ok(())
+}
+
+/// Recovered onsite-FX source descriptors before the finite `get_kfock` clusters.
+///
+/// The x64 setup calls `onsite_fx_symv` three times, with descriptor pairs
+/// `iStack_800 -> iStack_520`, `iStack_860 -> iStack_580`, and
+/// `iStack_8c0 -> iStack_5e0`. These names deliberately remain recovered stack
+/// labels until the surrounding source formulas are fully mapped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockOnsiteFxSourceFields {
+    pub i_stack_520: Array2<Real>,
+    pub i_stack_580: Array2<Real>,
+    pub i_stack_5e0: Array2<Real>,
+}
+
+/// Build the three recovered onsite-FX source fields from x64 `get_kfock`.
+pub fn gxtb_get_kfock_onsite_fx_source_fields(
+    i_stack_800: ArrayView2<'_, Real>,
+    i_stack_860: ArrayView2<'_, Real>,
+    i_stack_8c0: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+) -> Result<GxtbKfockOnsiteFxSourceFields> {
+    let mut i_stack_520 = Array2::zeros(i_stack_800.dim());
+    let mut i_stack_580 = Array2::zeros(i_stack_860.dim());
+    let mut i_stack_5e0 = Array2::zeros(i_stack_8c0.dim());
+
+    gxtb_source_field_onsite_fx_symv_columns(&mut i_stack_520, i_stack_800, basis, tensor)?;
+    gxtb_source_field_onsite_fx_symv_columns(&mut i_stack_580, i_stack_860, basis, tensor)?;
+    gxtb_source_field_onsite_fx_symv_columns(&mut i_stack_5e0, i_stack_8c0, basis, tensor)?;
+
+    Ok(GxtbKfockOnsiteFxSourceFields {
+        i_stack_520,
+        i_stack_580,
+        i_stack_5e0,
+    })
 }
 
 /// Matrix transpose selector matching `ref/tblite` `wrap_dgemm` flags.
