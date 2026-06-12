@@ -1586,6 +1586,12 @@ population state it needs, not another isolated parameter table.
   finite scalars, and use the recovered `epsilon(1.0)` skip threshold. These
   are the reusable safe-Rust block ports needed before wiring the remaining BO
   scalar/source fields from `get_kfock`.
+- [x] Added the safe `get_kfock` Hadamard-cluster bridge:
+  `GxtbKfockHadamardClusterKind` records the three recovered x64 helper orders
+  from `get_kfock_call_slices.md`, and
+  `gxtb_get_kfock_hadamard_cluster_add` applies caller-supplied shell, atom,
+  onsite-FX, and onsite-RI terms through the existing safe primitives while
+  rejecting helper terms not present in the selected decompiled cluster.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`

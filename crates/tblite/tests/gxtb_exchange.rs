@@ -14,14 +14,16 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_fock_charge_exchange_scaling_by_atom_shell, gxtb_fock_offdiagonal_scaling_by_atom_shell,
     gxtb_fock_onecenter_exchange_tensor_from_tables,
     gxtb_fock_onsite_fx_scaling_tensor_from_tables, gxtb_fock_onsite_ri_scaling_tensor_from_tables,
-    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
-    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
-    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_get_kfock_hadamard_cluster_add, gxtb_mfx_ao_gamma_from_tables,
+    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
+    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, mfx_average,
     mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
-    ofx_fock_from_dual_density, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
+    ofx_fock_from_dual_density, GxtbKfockAtomHadamardTerm, GxtbKfockHadamardCluster,
+    GxtbKfockHadamardClusterKind, GxtbKfockHadamardOp, GxtbKfockShellHadamardTerm,
+    GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
     GxtbOfxDenseFock,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -1517,6 +1519,163 @@ fn onsite_ri_tensor_hadamard_add_applies_decompiled_rank4_layout() {
         scale(2, 0, 1, 0) * source[[5, 4]],
         1.0e-12,
         "onsite-RI tensor H2(s row), H1(s col)",
+    );
+}
+
+#[test]
+fn get_kfock_hadamard_cluster_wrapper_follows_decompiled_helper_sets() {
+    assert_eq!(
+        GxtbKfockHadamardClusterKind::Cluster1.helper_order(),
+        &[
+            GxtbKfockHadamardOp::Shell,
+            GxtbKfockHadamardOp::Atom,
+            GxtbKfockHadamardOp::OnsiteFx,
+            GxtbKfockHadamardOp::OnsiteRi,
+        ],
+        "x64 get_kfock lines 2648-2682 helper order"
+    );
+    assert_eq!(
+        GxtbKfockHadamardClusterKind::Cluster2.helper_order(),
+        &[
+            GxtbKfockHadamardOp::OnsiteFx,
+            GxtbKfockHadamardOp::OnsiteRi,
+            GxtbKfockHadamardOp::Shell,
+        ],
+        "x64 get_kfock lines 2882-2932 helper order"
+    );
+    assert_eq!(
+        GxtbKfockHadamardClusterKind::Cluster3.helper_order(),
+        &[
+            GxtbKfockHadamardOp::Shell,
+            GxtbKfockHadamardOp::OnsiteFx,
+            GxtbKfockHadamardOp::OnsiteRi,
+        ],
+        "x64 get_kfock lines 3120-3175 helper order"
+    );
+
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let shell_source = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.25 + (7 * row + col) as Real
+    });
+    let atom_source = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        -0.5 + (3 * row + 2 * col) as Real
+    });
+    let fx_source = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.75 + (row + 5 * col) as Real
+    });
+    let ri_source = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        1.25 + (11 * row + 13 * col) as Real
+    });
+    let shell_scale = Array2::from_shape_fn((basis.nsh, basis.nsh), |(row_shell, col_shell)| {
+        0.1 + (10 * row_shell + col_shell) as Real
+    });
+    let atom_scale = Array2::from_shape_fn(
+        (structure.natoms, structure.natoms),
+        |(row_atom, col_atom)| -0.2 + (10 * row_atom + col_atom) as Real,
+    );
+    let mut fx_tensor = Array4::zeros((2, 2, structure.natoms, structure.natoms));
+    let mut ri_tensor = Array4::zeros((2, 2, structure.natoms, structure.natoms));
+    for atom_a in 0..structure.natoms {
+        for local_a in 0..basis.nsh_at[atom_a] {
+            for atom_b in 0..structure.natoms {
+                for local_b in 0..basis.nsh_at[atom_b] {
+                    fx_tensor[[local_b, local_a, atom_b, atom_a]] = 0.4
+                        + (1000 * atom_b) as Real
+                        + (100 * atom_a) as Real
+                        + (10 * local_b) as Real
+                        + local_a as Real;
+                    ri_tensor[[local_b, local_a, atom_b, atom_a]] = -0.7
+                        + (2000 * atom_b) as Real
+                        + (200 * atom_a) as Real
+                        + (20 * local_b) as Real
+                        + local_a as Real;
+                }
+            }
+        }
+    }
+
+    let cluster = GxtbKfockHadamardCluster {
+        kind: GxtbKfockHadamardClusterKind::Cluster1,
+        shell: Some(GxtbKfockShellHadamardTerm {
+            source: shell_source.view(),
+            scale: shell_scale.view(),
+            prefactor: -0.125,
+        }),
+        atom: Some(GxtbKfockAtomHadamardTerm {
+            source: atom_source.view(),
+            scale: atom_scale.view(),
+            prefactor: 0.25,
+        }),
+        onsite_fx: Some(GxtbKfockTensorHadamardTerm {
+            source: fx_source.view(),
+            tensor: fx_tensor.view(),
+            prefactor: -0.5,
+        }),
+        onsite_ri: Some(GxtbKfockTensorHadamardTerm {
+            source: ri_source.view(),
+            tensor: ri_tensor.view(),
+            prefactor: 0.75,
+        }),
+    };
+
+    let mut actual = Array2::zeros((basis.nao, basis.nao));
+    gxtb_get_kfock_hadamard_cluster_add(&mut actual, &basis, &cluster).unwrap();
+
+    let mut expected = Array2::zeros((basis.nao, basis.nao));
+    gxtb_shell_hadamard_add(
+        &mut expected,
+        shell_source.view(),
+        &basis,
+        shell_scale.view(),
+        -0.125,
+    )
+    .unwrap();
+    gxtb_atom_hadamard_add(
+        &mut expected,
+        atom_source.view(),
+        &basis,
+        atom_scale.view(),
+        0.25,
+    )
+    .unwrap();
+    gxtb_onsite_fx_tensor_hadamard_add(
+        &mut expected,
+        fx_source.view(),
+        &basis,
+        fx_tensor.view(),
+        -0.5,
+    )
+    .unwrap();
+    gxtb_onsite_ri_tensor_hadamard_add(
+        &mut expected,
+        ri_source.view(),
+        &basis,
+        ri_tensor.view(),
+        0.75,
+    )
+    .unwrap();
+
+    for ((row, col), &value) in actual.indexed_iter() {
+        assert_close(
+            value,
+            expected[[row, col]],
+            1.0e-10,
+            &format!("decompiled get_kfock cluster-1 AO F({row},{col})"),
+        );
+    }
+
+    let invalid_cluster2 = GxtbKfockHadamardCluster {
+        kind: GxtbKfockHadamardClusterKind::Cluster2,
+        shell: cluster.shell,
+        atom: cluster.atom,
+        onsite_fx: cluster.onsite_fx,
+        onsite_ri: cluster.onsite_ri,
+    };
+    let mut target = Array2::zeros((basis.nao, basis.nao));
+    assert!(
+        gxtb_get_kfock_hadamard_cluster_add(&mut target, &basis, &invalid_cluster2).is_err(),
+        "cluster 2 must reject an atom Hadamard term because the x64 slice has no atom helper there"
     );
 }
 
