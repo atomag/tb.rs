@@ -19,7 +19,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_gons_angular_normalization, gxtb_get_gons_completed_source_fields,
     gxtb_get_gons_semantic_operations, gxtb_get_gons_source_loads, gxtb_get_gons_source_products,
     gxtb_get_gons_store_destinations, gxtb_get_gons_wrapper_contract,
-    gxtb_get_kfock_apply_recovered_daxpy_updates,
+    gxtb_get_gons_write_completed_source_fields, gxtb_get_kfock_apply_recovered_daxpy_updates,
     gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
     gxtb_get_kfock_apply_recovered_quarter_scatter_add, gxtb_get_kfock_hadamard_cluster_add,
     gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_accumulate_main,
@@ -38,11 +38,12 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_source_field_dgemm, gxtb_source_field_dsymm, gxtb_source_field_elementwise_product,
     gxtb_source_field_onsite_fx_symv_columns, gxtb_source_field_scaled_column_daxpy, mfx_average,
     mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
-    ofx_fock_from_dual_density, GxtbKfockAtomHadamardTerm, GxtbKfockHadamardCluster,
-    GxtbKfockHadamardClusterKind, GxtbKfockHadamardOp, GxtbKfockRecoveredDescriptor,
-    GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind,
-    GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
-    GxtbOfxDenseFock, GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    ofx_fock_from_dual_density, GxtbGetGonsOutputViewsMut, GxtbKfockAtomHadamardTerm,
+    GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind, GxtbKfockHadamardOp,
+    GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm,
+    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
+    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
+    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -1734,6 +1735,59 @@ fn get_gons_completed_source_fields_match_recovered_scalar_store_sequence() {
             .unwrap();
     assert!(s_fields.normalized_scaled_auxiliary_complement.is_none());
     assert!(s_fields.normalized_negative_scaled_lhs_auxiliary.is_none());
+}
+
+#[test]
+fn get_gons_write_completed_source_fields_updates_explicit_output_descriptors() {
+    let lhs = array![[0.25, -1.5], [2.0, 0.5]];
+    let rhs = array![[0.4, -0.2], [0.125, 1.5]];
+    let auxiliary = array![[1.2, -0.75], [0.5, 2.0]];
+    let fields =
+        gxtb_get_gons_completed_source_fields(lhs.view(), rhs.view(), auxiliary.view(), 1, 1.75)
+            .unwrap();
+
+    let mut scaled_auxiliary_complement = Array2::from_elem(lhs.dim(), -99.0);
+    let mut negative_scaled_lhs_auxiliary = Array2::from_elem(lhs.dim(), -88.0);
+    let mut normalized_scaled_auxiliary_complement = Array2::from_elem(lhs.dim(), -77.0);
+    let mut normalized_negative_scaled_lhs_auxiliary = Array2::from_elem(lhs.dim(), -66.0);
+
+    gxtb_get_gons_write_completed_source_fields(
+        &fields,
+        GxtbGetGonsOutputViewsMut {
+            scaled_auxiliary_complement: scaled_auxiliary_complement.view_mut(),
+            negative_scaled_lhs_auxiliary: negative_scaled_lhs_auxiliary.view_mut(),
+            normalized_scaled_auxiliary_complement: Some(
+                normalized_scaled_auxiliary_complement.view_mut(),
+            ),
+            normalized_negative_scaled_lhs_auxiliary: Some(
+                normalized_negative_scaled_lhs_auxiliary.view_mut(),
+            ),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        scaled_auxiliary_complement,
+        fields.scaled_auxiliary_complement
+    );
+    assert_eq!(
+        negative_scaled_lhs_auxiliary,
+        fields.negative_scaled_lhs_auxiliary
+    );
+    assert_eq!(
+        normalized_scaled_auxiliary_complement,
+        *fields
+            .normalized_scaled_auxiliary_complement
+            .as_ref()
+            .unwrap()
+    );
+    assert_eq!(
+        normalized_negative_scaled_lhs_auxiliary,
+        *fields
+            .normalized_negative_scaled_lhs_auxiliary
+            .as_ref()
+            .unwrap()
+    );
 }
 
 #[test]

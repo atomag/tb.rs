@@ -2054,6 +2054,12 @@ population state it needs, not another isolated parameter table.
   `[var_b8h + (r9 + r10) * rax]`. These names match the safe Rust helper inputs
   but remain register-origin evidence until final BO/onsite-RI descriptor
   aliases are assigned.
+- [x] Added a safe Rust write boundary for the first recovered `get_gons`
+  output block. `GxtbGetGonsOutputViewsMut` and
+  `gxtb_get_gons_write_completed_source_fields` copy the two unnormalized fields
+  and, for `l>0`, the two normalized fields into explicit caller-owned output
+  arrays with shape validation. This ports the reviewed store mechanics while
+  keeping final BO/onsite-RI descriptor labels unresolved and caller-owned.
 - [x] Added the typed production source-setup contract
   `gxtb_get_kfock_source_setup_events`, preserving the twelve reviewed x64 finite
   `get_kfock` setup events from the generated report: `dsymm`, three
