@@ -1603,6 +1603,10 @@ population state it needs, not another isolated parameter table.
    potentials against the full SI Eq. 116 energy. The prepared g-xTB SCF
    runtime now owns AES, includes atom multipole channels in the mixer, adds
    binary-weighted AES potential terms, and includes AES in SCF energy.
+   `GxtbAnisotropicElectrostatics::inactive_fock_terms()` now exposes the two
+   zero-scaled SI Eq. 116 DQ/QQ Fock branches as runtime metadata, mirroring
+   the exchange inactive-term hook and making the paper-implemented but
+   binary-inactive status inspectable by parity tests.
 7. **Add exchange and higher-order TB.** Spin polarization, finite-system
    third/fourth-order TB, range-separated Mulliken Fock exchange, onsite
    exchange correction, and the dense-Fock SCC hook are now implemented. TB3
