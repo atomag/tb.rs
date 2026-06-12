@@ -21,7 +21,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_gons_store_destinations, gxtb_get_gons_wrapper_contract,
     gxtb_get_gons_write_completed_source_fields,
     gxtb_get_gons_zero_and_write_completed_source_fields,
-    gxtb_get_kfock_apply_recovered_daxpy_updates,
+    gxtb_get_kfock_apply_line2524_zero_dgemm_update, gxtb_get_kfock_apply_recovered_daxpy_updates,
     gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
     gxtb_get_kfock_apply_recovered_quarter_scatter_add,
     gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment,
@@ -2519,6 +2519,51 @@ fn source_field_dsymm_matches_x64_wrap_dsymm_right_lower_contract() {
             &format!("x64 wrap_dsymm right/lower source field ({row},{col})"),
         );
     }
+}
+
+#[test]
+fn get_kfock_line2524_dgemm_keeps_explicit_zero_alpha_update() {
+    let var_760 = array![[1.0, -2.0, 0.5], [0.25, 3.0, -4.0]];
+    let var_4a0 = array![[0.5, 4.0], [-1.5, -2.0], [0.125, 0.75]];
+    let i_stack_c20 = array![[9.0, -8.0], [7.0, 6.0]];
+
+    let actual = gxtb_get_kfock_apply_line2524_zero_dgemm_update(
+        var_760.view(),
+        var_4a0.view(),
+        i_stack_c20.view(),
+    )
+    .unwrap();
+
+    let expected = gxtb_source_field_dgemm(
+        var_760.view(),
+        var_4a0.view(),
+        i_stack_c20.view(),
+        GxtbSourceFieldTranspose::None,
+        GxtbSourceFieldTranspose::None,
+        0.0,
+        0.0,
+    )
+    .unwrap();
+    for ((row, col), &value) in actual.indexed_iter() {
+        assert_close(
+            value,
+            expected[[row, col]],
+            0.0,
+            &format!("x64 get_kfock line 2524 explicit-zero DGEMM ({row},{col})"),
+        );
+    }
+    assert!(
+        actual.iter().all(|value| *value == 0.0),
+        "line 2524 explicit alpha=0 and absent beta=0 produce a zero source field"
+    );
+
+    let wrong_rhs = array![[1.0, 2.0]];
+    assert!(gxtb_get_kfock_apply_line2524_zero_dgemm_update(
+        var_760.view(),
+        wrong_rhs.view(),
+        i_stack_c20.view(),
+    )
+    .is_err());
 }
 
 #[test]

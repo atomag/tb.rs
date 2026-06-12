@@ -2078,6 +2078,11 @@ population state it needs, not another isolated parameter table.
   `gxtb_get_gons_zero_and_write_completed_source_fields` adds the recovered
   wrapper zeroing step before the same stores, so the `l=0` normalized outputs
   remain zero when the worker skips their branch.
+- [x] Added the recovered line-2524 explicit-zero DGEMM source boundary:
+  `gxtb_get_kfock_apply_line2524_zero_dgemm_update` applies
+  `0.0 * (var_760 * var_4a0) + 0.0 * iStack_c20` through the pure Rust
+  `wrap_dgemm` port. This preserves the reviewed descriptor shape and finite
+  input validation while keeping the binary-observed zero multiplier explicit.
 - [x] Added the typed production source-setup contract
   `gxtb_get_kfock_source_setup_events`, preserving the twelve reviewed x64 finite
   `get_kfock` setup events from the generated report: `dsymm`, three
