@@ -41,6 +41,8 @@ const MCTC_BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
 const GXTB_BOCORR_DAMPING_STEEPNESS: Real = MCTC_BOHR_PER_ANGSTROM;
 /// Recovered `onsite_ri_hadamard_add` absolute-value skip threshold.
 const GXTB_ONSITE_RI_HADAMARD_ADD_THRESHOLD: Real = f64::EPSILON;
+/// Recovered x64 `get_kfock` line-3283 scalar scatter-add literal.
+const GXTB_KFOCK_LINE_3283_SCATTER_PREFACTOR: Real = 0.25;
 
 /// Global parameters for the g-xTB range-separated Mulliken Fock kernel.
 ///
@@ -1287,6 +1289,59 @@ pub fn gxtb_get_kfock_apply_recovered_daxpy_updates(
 ) -> Result<()> {
     gxtb_source_field_scaled_column_daxpy(target_025, source_025, i_stack_520_scales, 0.25)?;
     gxtb_source_field_scaled_column_daxpy(target_05, source_05, i_stack_580_scales, 0.5)?;
+
+    Ok(())
+}
+
+/// Apply the recovered x64 `get_kfock` line-3283 scalar scatter update.
+///
+/// Immediately after the second recovered DAXPY loop, the decompile loads one
+/// scalar from `iStack_5e0`, loads an existing target scalar through the
+/// descriptor-index arithmetic around `iStack_d0`, and stores
+/// `old + 0.25 * iStack_5e0[k]` using `vfmadd213sd`. The descriptor arithmetic
+/// is still caller-owned; this helper ports only the safe explicit-index
+/// scatter-add and keeps the recovered `0.25` literal named.
+pub fn gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+    mut target: ArrayViewMut1<'_, Real>,
+    i_stack_5e0: ArrayView1<'_, Real>,
+    target_indices: &[usize],
+) -> Result<()> {
+    if i_stack_5e0.len() != target_indices.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock line-3283 scatter add needs one target index per iStack_5e0 scalar, got {} values and {} indices",
+            i_stack_5e0.len(),
+            target_indices.len()
+        )));
+    }
+
+    for (slot, (&source_value, &target_index)) in
+        i_stack_5e0.iter().zip(target_indices.iter()).enumerate()
+    {
+        if target_index >= target.len() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3283 scatter target index {target_index} for slot {slot} is out of bounds for length {}",
+                target.len()
+            )));
+        }
+        if !source_value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3283 iStack_5e0 scalar {slot} must be finite, got {source_value}"
+            )));
+        }
+        let previous = target[target_index];
+        if !previous.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3283 target scalar {target_index} must start finite, got {previous}"
+            )));
+        }
+        let updated = source_value.mul_add(GXTB_KFOCK_LINE_3283_SCATTER_PREFACTOR, previous);
+        if !updated.is_finite() {
+            return Err(Error::Numerical(format!(
+                "g-xTB get_kfock line-3283 scatter result for slot {slot} is invalid: {updated}"
+            )));
+        }
+        target[target_index] = updated;
+    }
 
     Ok(())
 }
