@@ -3087,6 +3087,18 @@ pub struct GxtbKfockPostCluster3WorkerCallContract {
     pub fork_hidden_stack_args: &'static [GxtbKfockRecoveredStackArg],
 }
 
+/// Scale factors recovered from x64 `fcn.0801667b` body lines
+/// `0x1bc4632..0x1bc4646`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockPostCluster3WorkerScales {
+    /// Scalar diagonal update factor loaded from `-0xc00(%rbp)`.
+    pub diagonal: Real,
+    /// Scalar symmetric-pair update factor loaded from `-0xc08(%rbp)`.
+    pub symmetric_pair: Real,
+    /// Vector path uses `+0.25 * scale`, then flips the sign with `vxorpd`.
+    pub vector_pair_pre_sign: Real,
+}
+
 /// Rust-like semantic operation recovered from the x64 `fcn.08016cf2` worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GxtbKfockOutlinedWorkerSemanticOperation {
@@ -3797,6 +3809,54 @@ pub fn gxtb_get_kfock_outlined_worker_flow() -> &'static GxtbKfockOutlinedWorker
 pub fn gxtb_get_kfock_post_cluster3_worker_call_contract(
 ) -> &'static GxtbKfockPostCluster3WorkerCallContract {
     &GXTB_KFOCK_POST_CLUSTER3_WORKER_CALL
+}
+
+/// Recover x64 `fcn.0801667b` scale setup from `0x1bc4632..0x1bc4646`.
+pub fn gxtb_get_kfock_post_cluster3_worker_scales(
+    worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3WorkerScales> {
+    validate_kfock_post_cluster3_worker_scalar("worker_scale", worker_scale)?;
+    Ok(GxtbKfockPostCluster3WorkerScales {
+        diagonal: -0.5 * worker_scale,
+        symmetric_pair: -0.25 * worker_scale,
+        vector_pair_pre_sign: 0.25 * worker_scale,
+    })
+}
+
+/// Apply the recovered scalar diagonal update at x64 `0x1bc4860..0x1bc4866`.
+pub fn gxtb_get_kfock_post_cluster3_worker_apply_diagonal_scale(
+    diagonal: Real,
+    scales: GxtbKfockPostCluster3WorkerScales,
+) -> Result<Real> {
+    validate_kfock_post_cluster3_worker_scalar("diagonal", diagonal)?;
+    validate_kfock_post_cluster3_worker_scalar("diagonal_scale", scales.diagonal)?;
+    let updated = diagonal * scales.diagonal;
+    validate_kfock_post_cluster3_worker_scalar("diagonal_update", updated)?;
+    Ok(updated)
+}
+
+/// Apply the recovered symmetric pair update used by scalar and vector paths.
+///
+/// The scalar path at `0x1bc4910..0x1bc492a` multiplies `(left + right)` by
+/// `-0.25 * worker_scale`; the vector path at `0x1bc49ba..0x1bc49da`
+/// multiplies by `+0.25 * worker_scale` and flips the sign with `vxorpd`.
+pub fn gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value(
+    left: Real,
+    right: Real,
+    scales: GxtbKfockPostCluster3WorkerScales,
+) -> Result<Real> {
+    validate_kfock_post_cluster3_worker_scalar("left", left)?;
+    validate_kfock_post_cluster3_worker_scalar("right", right)?;
+    validate_kfock_post_cluster3_worker_scalar("symmetric_pair_scale", scales.symmetric_pair)?;
+    validate_kfock_post_cluster3_worker_scalar(
+        "vector_pair_pre_sign_scale",
+        scales.vector_pair_pre_sign,
+    )?;
+    let sum = left + right;
+    validate_kfock_post_cluster3_worker_scalar("symmetric_pair_sum", sum)?;
+    let updated = scales.symmetric_pair * sum;
+    validate_kfock_post_cluster3_worker_scalar("symmetric_pair_update", updated)?;
+    Ok(updated)
 }
 
 /// Reviewed x64 `fcn.08016cf2` semantic operations.
@@ -4646,6 +4706,15 @@ fn validate_kfock_outlined_worker_scalar(label: &str, value: Real) -> Result<()>
     if !value.is_finite() {
         return Err(Error::InvalidInput(format!(
             "g-xTB fcn.08016cf2 scalar {label} must be finite, got {value}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_kfock_post_cluster3_worker_scalar(label: &str, value: Real) -> Result<()> {
+    if !value.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.0801667b scalar {label} must be finite, got {value}"
         )));
     }
     Ok(())
