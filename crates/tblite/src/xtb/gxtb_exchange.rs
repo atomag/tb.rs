@@ -2392,6 +2392,30 @@ pub fn gxtb_source_field_dsymm(
     Ok(out)
 }
 
+/// Apply the recovered line-1468 `var_4a0h` DSYMM source update.
+///
+/// The finite x64 `get_kfock` branch builds `var_c80h` from the current
+/// `var_4a8h` descriptor, then calls
+/// `wrap_dsymm(var_4a0h, var_c80h, var_760h, side=absent, uplo=absent,
+/// alpha=absent, beta=absent)`. The Fortran wrapper defaults that to
+/// left-side, upper-triangle, `alpha=1.0`, `beta=0.0`, so the scratch `var_760h`
+/// is overwritten by the symmetric `var_4a0h * var_c80h` product.
+pub fn gxtb_get_kfock_apply_var4a0_line1468_dsymm_update(
+    var_4a0: ArrayView2<'_, Real>,
+    var_c80: ArrayView2<'_, Real>,
+    var_760_scratch: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    gxtb_source_field_dsymm(
+        var_4a0,
+        var_c80,
+        var_760_scratch,
+        GxtbSourceFieldSymmSide::Left,
+        GxtbSourceFieldTriangle::Upper,
+        1.0,
+        0.0,
+    )
+}
+
 /// Apply the recovered line-2524 explicit-zero DGEMM source update.
 ///
 /// The x64 finite `get_kfock` branch calls
@@ -2790,6 +2814,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         line: 1468,
         kind: GxtbKfockSourceSetupKind::BlasDsymm,
         descriptors: &[
+            GxtbKfockRecoveredDescriptor::Var4A0,
             GxtbKfockRecoveredDescriptor::Var760,
             GxtbKfockRecoveredDescriptor::VarC80,
         ],
