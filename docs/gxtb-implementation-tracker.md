@@ -2422,6 +2422,15 @@ population state it needs, not another isolated parameter table.
   onsite-FX work from silently reordering the worker-call boundary; final
   chemistry labels still require the body source-slice mapping plus parity
   fixtures.
+- [x] Extended the decompile slicer and production Rust with
+  `fcn.08016cf2` entry-prologue load roles. The generated report now emits
+  `outlined_worker_entry_load_roles`, and
+  `gxtb_get_kfock_outlined_worker_entry_load_roles()` mirrors the 13 reviewed
+  loads: five explicit caller descriptors (`var_798h`, `var_4b0h`,
+  `var_4b8h`, `iStack_d0`, `var_4a8h`) plus eight hidden stack loads through
+  `0x10(%rbx)..0x48(%rbx)`. `var_728h` remains caller-hidden evidence only at
+  this point; it must not be wired to a worker-body output cursor until a
+  later slice proves where it enters the callee.
 - [x] Resolved pseudo `fcn.08016cf2` to actual x64 address
   `0x1bc4bf2` by anchoring pseudo return `0x80150ca` to the real DGEMM return
   `0x1bc2fca`, dumped the bounded worker body under

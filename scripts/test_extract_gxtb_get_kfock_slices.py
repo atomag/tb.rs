@@ -232,6 +232,32 @@ GET_KFOCK_OUTLINED_WORKER_ASM_FIXTURE = """
  1bc6540: c4 c1 7b 11 2e                vmovsd %xmm5, (%r14)
 """
 
+GET_KFOCK_OUTLINED_WORKER_ENTRY_ASM_FIXTURE = """
+ 1bc4c0f: 4c 8b 5b 20                   movq 0x20(%rbx), %r11
+ 1bc4c13: 4c 8b 53 18                   movq 0x18(%rbx), %r10
+ 1bc4c17: 4c 89 9d b0 f4 ff ff          movq %r11, -0xb50(%rbp)
+ 1bc4c1e: 4c 89 95 b8 f4 ff ff          movq %r10, -0xb48(%rbp)
+ 1bc4c25: 4c 8b 5b 30                   movq 0x30(%rbx), %r11
+ 1bc4c29: 4c 8b 53 38                   movq 0x38(%rbx), %r10
+ 1bc4c34: 4c 8b 2a                      movq (%rdx), %r13
+ 1bc4c37: 48 8b 43 10                   movq 0x10(%rbx), %rax
+ 1bc4c3b: 4d 8b 00                      movq (%r8), %r8
+ 1bc4c53: 48 89 85 a8 f4 ff ff          movq %rax, -0xb58(%rbp)
+ 1bc4c5a: 4c 8b 7b 28                   movq 0x28(%rbx), %r15
+ 1bc4c5e: 4c 8b 73 40                   movq 0x40(%rbx), %r14
+ 1bc4c62: 4d 63 23                      movslq (%r11), %r12
+ 1bc4c65: 48 8b 43 48                   movq 0x48(%rbx), %rax
+ 1bc4c69: c4 c1 7b 10 02                vmovsd (%r10), %xmm0
+ 1bc4c79: 4c 89 bd c0 f4 ff ff          movq %r15, -0xb40(%rbp)
+ 1bc4c80: 4c 89 b5 98 f4 ff ff          movq %r14, -0xb68(%rbp)
+ 1bc4c87: 4c 89 a5 88 f4 ff ff          movq %r12, -0xb78(%rbp)
+ 1bc4c8e: 48 89 85 90 f4 ff ff          movq %rax, -0xb70(%rbp)
+ 1bc4c95: c5 fb 11 85 80 f4 ff ff       vmovsd %xmm0, -0xb80(%rbp)
+ 1bc4c9d: 44 8b 3f                      movl (%rdi), %r15d
+ 1bc4ca0: 4d 8b 31                      movq (%r9), %r14
+ 1bc4ca3: 4c 8b 21                      movq (%rcx), %r12
+"""
+
 GET_KFOCK_POST_CLUSTER3_WORKER_ASM_FIXTURE = """
  1bc46f1:       movq    0x400(%r14), %rcx
  1bc46fc:       movq    0x418(%r14), %r11
@@ -833,6 +859,38 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         )
         self.assertEqual(operations[3].evidence_lines, (13, 21, 22, 23, 24, 25))
 
+    def test_extracts_kfock_outlined_worker_entry_load_roles_from_asm(self) -> None:
+        module = load_module()
+
+        roles = module.extract_kfock_outlined_worker_entry_load_roles(
+            GET_KFOCK_OUTLINED_WORKER_ENTRY_ASM_FIXTURE
+        )
+
+        self.assertEqual(
+            [
+                (role.label, role.descriptor, role.source_expression, role.local_stack_slot)
+                for role in roles
+            ],
+            [
+                ("explicit_loop_var_798", "var_798h", "%rdi", "none"),
+                ("explicit_var_4b0", "var_4b0h", "%rdx", "none"),
+                ("explicit_var_4b8", "var_4b8h", "%rcx", "none"),
+                ("explicit_i_stack_d0", "iStack_d0", "%r8", "none"),
+                ("explicit_var_4a8", "var_4a8h", "%r9", "none"),
+                ("hidden_fan_in_var_760", "var_760h", "0x10(%rbx)", "-0xb58"),
+                ("hidden_fan_in_i_stack_800", "iStack_800", "0x18(%rbx)", "-0xb48"),
+                ("hidden_fan_in_i_stack_860", "iStack_860", "0x20(%rbx)", "-0xb50"),
+                ("hidden_fan_in_i_stack_8c0", "iStack_8c0", "0x28(%rbx)", "-0xb40"),
+                ("hidden_loop_index_var_798", "var_798h", "0x30(%rbx)", "-0xb78"),
+                ("hidden_scale_var_878", "var_878h", "0x38(%rbx)", "-0xb80"),
+                ("hidden_output_var_720", "var_720h", "0x40(%rbx)", "-0xb68"),
+                ("hidden_output_var_760", "var_760h", "0x48(%rbx)", "-0xb70"),
+            ],
+        )
+        self.assertEqual(roles[5].evidence_lines, (9, 11))
+        self.assertEqual(roles[10].evidence_lines, (7, 16, 21))
+        self.assertNotIn("var_728h", [role.descriptor for role in roles])
+
     def test_extracts_post_cluster3_worker_body_semantics_from_asm(self) -> None:
         module = load_module()
 
@@ -906,7 +964,9 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             GET_GONS_FIXTURE,
             GET_GONS_WORKER_FIXTURE,
             None,
-            GET_KFOCK_OUTLINED_WORKER_ASM_FIXTURE,
+            GET_KFOCK_OUTLINED_WORKER_ENTRY_ASM_FIXTURE
+            + "\n"
+            + GET_KFOCK_OUTLINED_WORKER_ASM_FIXTURE,
         )
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -938,6 +998,11 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             payload["outlined_worker_semantic_operations"][0]["name"],
             "outlined_worker_same_index_accumulators",
         )
+        self.assertEqual(
+            payload["outlined_worker_entry_load_roles"][0]["label"],
+            "explicit_loop_var_798",
+        )
+        self.assertIn("Entry load roles", markdown)
         self.assertEqual(
             payload["outlined_worker_tail_slots"][0]["role"],
             "mirror_output_cursor",

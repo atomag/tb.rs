@@ -393,6 +393,30 @@ class KfockPostCluster3WorkerCall:
 
 
 @dataclass(frozen=True)
+class KfockOutlinedWorkerEntryLoadRole:
+    label: str
+    descriptor: str | None
+    source_expression: str
+    loaded_value: str
+    local_stack_slot: str
+    evidence_addresses: tuple[str, ...]
+    evidence_lines: tuple[int, ...]
+    evidence: str
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "label": self.label,
+            "descriptor": self.descriptor,
+            "source_expression": self.source_expression,
+            "loaded_value": self.loaded_value,
+            "local_stack_slot": self.local_stack_slot,
+            "evidence_addresses": list(self.evidence_addresses),
+            "evidence_lines": list(self.evidence_lines),
+            "evidence": compact(self.evidence, 480),
+        }
+
+
+@dataclass(frozen=True)
 class KfockOutlinedWorkerTailSlotRole:
     role: str
     local_stack_slot: str
@@ -440,6 +464,7 @@ class KfockSliceReport:
     get_gons: GonsReport
     source_setup_events: tuple[KfockSourceSetupEvent, ...]
     outlined_worker_semantic_operations: tuple[GonsSemanticOperation, ...]
+    outlined_worker_entry_load_roles: tuple[KfockOutlinedWorkerEntryLoadRole, ...]
     outlined_worker_source_operand_roles: tuple[KfockOutlinedWorkerSourceOperandRole, ...]
     outlined_worker_tail_slots: tuple[KfockOutlinedWorkerTailSlotRole, ...]
     post_cluster3_worker_semantic_operations: tuple[GonsSemanticOperation, ...]
@@ -451,6 +476,9 @@ class KfockSliceReport:
             "outlined_worker_semantic_operations": [
                 operation.to_json()
                 for operation in self.outlined_worker_semantic_operations
+            ],
+            "outlined_worker_entry_load_roles": [
+                role.to_json() for role in self.outlined_worker_entry_load_roles
             ],
             "outlined_worker_source_operand_roles": [
                 role.to_json() for role in self.outlined_worker_source_operand_roles
@@ -610,6 +638,18 @@ class KfockSliceReport:
                         for operation in self.outlined_worker_semantic_operations
                     )
                     if self.outlined_worker_semantic_operations
+                    else "none found"
+                ),
+                "- Entry load roles: "
+                + (
+                    "; ".join(
+                        f"`{role.label}` {role.descriptor or 'raw'} "
+                        f"{role.source_expression}->{role.loaded_value} "
+                        f"slot={role.local_stack_slot} "
+                        f"addrs={','.join(role.evidence_addresses)}"
+                        for role in self.outlined_worker_entry_load_roles
+                    )
+                    if self.outlined_worker_entry_load_roles
                     else "none found"
                 ),
                 "- Tail slot roles: "
@@ -2022,6 +2062,154 @@ def extract_kfock_outlined_worker_asm_semantic_operations(
     return tuple(operations)
 
 
+def extract_kfock_outlined_worker_entry_load_roles(
+    worker_asm_source: str,
+) -> tuple[KfockOutlinedWorkerEntryLoadRole, ...]:
+    lines = strip_ansi(worker_asm_source).splitlines()
+    if not lines:
+        return ()
+
+    def address_line(address: str) -> int | None:
+        bare_address = address.removeprefix("0x")
+        return find_first_line(
+            lines, lambda line: address in line or bare_address in line
+        )
+
+    def role(
+        label: str,
+        descriptor: str | None,
+        source_expression: str,
+        loaded_value: str,
+        local_stack_slot: str,
+        evidence_addresses: tuple[str, ...],
+    ) -> KfockOutlinedWorkerEntryLoadRole | None:
+        evidence_lines = tuple(
+            line
+            for address in evidence_addresses
+            if (line := address_line(address)) is not None
+        )
+        if not evidence_lines:
+            return None
+        return KfockOutlinedWorkerEntryLoadRole(
+            label=label,
+            descriptor=descriptor,
+            source_expression=source_expression,
+            loaded_value=loaded_value,
+            local_stack_slot=local_stack_slot,
+            evidence_addresses=evidence_addresses,
+            evidence_lines=evidence_lines,
+            evidence=line_evidence(lines, evidence_lines),
+        )
+
+    candidates = (
+        role(
+            "explicit_loop_var_798",
+            "var_798h",
+            "%rdi",
+            "i32 *(%rdi)",
+            "none",
+            ("0x1bc4c9d",),
+        ),
+        role(
+            "explicit_var_4b0",
+            "var_4b0h",
+            "%rdx",
+            "%r13 = *(%rdx)",
+            "none",
+            ("0x1bc4c34",),
+        ),
+        role(
+            "explicit_var_4b8",
+            "var_4b8h",
+            "%rcx",
+            "%r12 = *(%rcx)",
+            "none",
+            ("0x1bc4ca3",),
+        ),
+        role(
+            "explicit_i_stack_d0",
+            "iStack_d0",
+            "%r8",
+            "%r8 = *(%r8)",
+            "none",
+            ("0x1bc4c3b",),
+        ),
+        role(
+            "explicit_var_4a8",
+            "var_4a8h",
+            "%r9",
+            "%r14 = *(%r9)",
+            "none",
+            ("0x1bc4ca0",),
+        ),
+        role(
+            "hidden_fan_in_var_760",
+            "var_760h",
+            "0x10(%rbx)",
+            "%rax",
+            "-0xb58",
+            ("0x1bc4c37", "0x1bc4c53"),
+        ),
+        role(
+            "hidden_fan_in_i_stack_800",
+            "iStack_800",
+            "0x18(%rbx)",
+            "%r10",
+            "-0xb48",
+            ("0x1bc4c13", "0x1bc4c1e"),
+        ),
+        role(
+            "hidden_fan_in_i_stack_860",
+            "iStack_860",
+            "0x20(%rbx)",
+            "%r11",
+            "-0xb50",
+            ("0x1bc4c0f", "0x1bc4c17"),
+        ),
+        role(
+            "hidden_fan_in_i_stack_8c0",
+            "iStack_8c0",
+            "0x28(%rbx)",
+            "%r15",
+            "-0xb40",
+            ("0x1bc4c5a", "0x1bc4c79"),
+        ),
+        role(
+            "hidden_loop_index_var_798",
+            "var_798h",
+            "0x30(%rbx)",
+            "i64 *(%r11)",
+            "-0xb78",
+            ("0x1bc4c25", "0x1bc4c62", "0x1bc4c87"),
+        ),
+        role(
+            "hidden_scale_var_878",
+            "var_878h",
+            "0x38(%rbx)",
+            "f64 *(%r10)",
+            "-0xb80",
+            ("0x1bc4c29", "0x1bc4c69", "0x1bc4c95"),
+        ),
+        role(
+            "hidden_output_var_720",
+            "var_720h",
+            "0x40(%rbx)",
+            "%r14",
+            "-0xb68",
+            ("0x1bc4c5e", "0x1bc4c80"),
+        ),
+        role(
+            "hidden_output_var_760",
+            "var_760h",
+            "0x48(%rbx)",
+            "%rax",
+            "-0xb70",
+            ("0x1bc4c65", "0x1bc4c8e"),
+        ),
+    )
+    return tuple(candidate for candidate in candidates if candidate is not None)
+
+
 def extract_kfock_outlined_worker_source_operand_roles(
     worker_asm_source: str,
 ) -> tuple[KfockOutlinedWorkerSourceOperandRole, ...]:
@@ -2030,7 +2218,10 @@ def extract_kfock_outlined_worker_source_operand_roles(
         return ()
 
     def address_line(address: str) -> int | None:
-        return find_first_line(lines, lambda line: address in line)
+        bare_address = address.removeprefix("0x")
+        return find_first_line(
+            lines, lambda line: address in line or bare_address in line
+        )
 
     def role(
         branch: str,
@@ -2643,6 +2834,9 @@ def build_report(
         ),
         source_setup_events=extract_source_setup_events(get_kfock_source),
         outlined_worker_semantic_operations=extract_kfock_outlined_worker_asm_semantic_operations(
+            get_kfock_outlined_worker_asm_source or "",
+        ),
+        outlined_worker_entry_load_roles=extract_kfock_outlined_worker_entry_load_roles(
             get_kfock_outlined_worker_asm_source or "",
         ),
         outlined_worker_source_operand_roles=extract_kfock_outlined_worker_source_operand_roles(

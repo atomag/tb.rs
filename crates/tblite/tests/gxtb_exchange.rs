@@ -51,6 +51,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_apply_expanded_source_slots,
     gxtb_get_kfock_outlined_worker_call_scalars,
     gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage,
+    gxtb_get_kfock_outlined_worker_entry_load_roles,
     gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage,
     gxtb_get_kfock_outlined_worker_flow, gxtb_get_kfock_outlined_worker_offdiagonal_source_term,
     gxtb_get_kfock_outlined_worker_same_index_source_terms,
@@ -5215,6 +5216,82 @@ fn get_kfock_outlined_worker_serial_hidden_stack_roles_match_source_setup_event(
         roles.iter().map(|role| role.stack_arg).collect::<Vec<_>>(),
         event.hidden_stack_args,
         "typed roles must be a lossless view of the decompiled hidden stack args"
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_entry_load_roles_match_decompiled_body_prologue() {
+    let roles = gxtb_get_kfock_outlined_worker_entry_load_roles();
+
+    assert_eq!(
+        roles.iter().map(|role| role.label).collect::<Vec<_>>(),
+        vec![
+            "explicit_loop_var_798",
+            "explicit_var_4b0",
+            "explicit_var_4b8",
+            "explicit_i_stack_d0",
+            "explicit_var_4a8",
+            "hidden_fan_in_var_760",
+            "hidden_fan_in_i_stack_800",
+            "hidden_fan_in_i_stack_860",
+            "hidden_fan_in_i_stack_8c0",
+            "hidden_loop_index_var_798",
+            "hidden_scale_var_878",
+            "hidden_output_var_720",
+            "hidden_output_var_760",
+        ],
+        "fcn.08016cf2 entry loads must match the generated x64 slice report"
+    );
+    assert_eq!(
+        roles.iter().map(|role| role.descriptor).collect::<Vec<_>>(),
+        vec![
+            Some(GxtbKfockRecoveredDescriptor::Var798),
+            Some(GxtbKfockRecoveredDescriptor::Var4B0),
+            Some(GxtbKfockRecoveredDescriptor::Var4B8),
+            Some(GxtbKfockRecoveredDescriptor::IStackD0),
+            Some(GxtbKfockRecoveredDescriptor::Var4A8),
+            Some(GxtbKfockRecoveredDescriptor::Var760),
+            Some(GxtbKfockRecoveredDescriptor::IStack800),
+            Some(GxtbKfockRecoveredDescriptor::IStack860),
+            Some(GxtbKfockRecoveredDescriptor::IStack8c0),
+            Some(GxtbKfockRecoveredDescriptor::Var798),
+            Some(GxtbKfockRecoveredDescriptor::Var878),
+            Some(GxtbKfockRecoveredDescriptor::Var720),
+            Some(GxtbKfockRecoveredDescriptor::Var760),
+        ],
+        "entry prologue descriptor ownership"
+    );
+    assert_eq!(
+        roles
+            .iter()
+            .map(|role| (
+                role.source_expression,
+                role.loaded_value,
+                role.local_stack_slot
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            ("%rdi", "i32 *(%rdi)", "none"),
+            ("%rdx", "%r13 = *(%rdx)", "none"),
+            ("%rcx", "%r12 = *(%rcx)", "none"),
+            ("%r8", "%r8 = *(%r8)", "none"),
+            ("%r9", "%r14 = *(%r9)", "none"),
+            ("0x10(%rbx)", "%rax", "-0xb58"),
+            ("0x18(%rbx)", "%r10", "-0xb48"),
+            ("0x20(%rbx)", "%r11", "-0xb50"),
+            ("0x28(%rbx)", "%r15", "-0xb40"),
+            ("0x30(%rbx)", "i64 *(%r11)", "-0xb78"),
+            ("0x38(%rbx)", "f64 *(%r10)", "-0xb80"),
+            ("0x40(%rbx)", "%r14", "-0xb68"),
+            ("0x48(%rbx)", "%rax", "-0xb70"),
+        ],
+        "entry prologue register/local-stack loads"
+    );
+    assert!(
+        roles
+            .iter()
+            .all(|role| role.descriptor != Some(GxtbKfockRecoveredDescriptor::Var728)),
+        "var_728h is caller-hidden evidence but not yet a recovered entry load"
     );
 }
 
