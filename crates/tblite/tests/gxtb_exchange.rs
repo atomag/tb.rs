@@ -29,6 +29,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
     gxtb_get_kfock_hadamard_source_aliases, gxtb_get_kfock_istack920_row_sum_source,
     gxtb_get_kfock_line_3297_scatter_indices, gxtb_get_kfock_onsite_fx_source_fields,
+    gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers,
     gxtb_get_kfock_outlined_worker_accumulate_main, gxtb_get_kfock_outlined_worker_accumulate_pair,
     gxtb_get_kfock_outlined_worker_flow, gxtb_get_kfock_outlined_worker_semantic_operations,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_slot,
@@ -1687,6 +1688,94 @@ fn get_kfock_istack920_row_sum_source_matches_line_2505_copy() {
 
     let nonfinite = array![[1.0, 2.0], [Real::INFINITY, 3.0]];
     assert!(gxtb_get_kfock_istack920_row_sum_source(nonfinite.view()).is_err());
+}
+
+#[test]
+fn get_kfock_recovered_source_vectors_feed_three_onsite_fx_symv_calls() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let var_4a8 = Array2::from_shape_fn((basis.nao, 3), |(row, col)| {
+        0.2 + row as Real * 0.17 - col as Real
+    });
+    let var_760 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        -0.3 + row as Real * 0.11 + col as Real * 0.07
+    });
+    let i_stack_920 = Array2::from_shape_fn((4, basis.nao), |(row, col)| {
+        0.5 - row as Real * 0.13 + col as Real * 0.19
+    });
+
+    let vectors = gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
+        var_4a8.view(),
+        2,
+        var_760.view(),
+        i_stack_920.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+
+    let source_800 = gxtb_get_kfock_var4a8_current_column_source(var_4a8.view(), 2).unwrap();
+    let source_860 = gxtb_get_kfock_var760_diagonal_source(var_760.view()).unwrap();
+    let source_8c0 = gxtb_get_kfock_istack920_row_sum_source(i_stack_920.view()).unwrap();
+    let mut expected_520 = vec![0.0; basis.nao];
+    let mut expected_580 = vec![0.0; basis.nao];
+    let mut expected_5e0 = vec![0.0; basis.nao];
+    gxtb_onsite_fx_tensor_symv(
+        &mut expected_520,
+        source_800.as_slice().unwrap(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+    gxtb_onsite_fx_tensor_symv(
+        &mut expected_580,
+        source_860.as_slice().unwrap(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+    gxtb_onsite_fx_tensor_symv(
+        &mut expected_5e0,
+        source_8c0.as_slice().unwrap(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+
+    for index in 0..basis.nao {
+        assert_close(
+            vectors.i_stack_520[index],
+            expected_520[index],
+            1.0e-15,
+            &format!("line 1529 recovered source-stage iStack_520 AO {index}"),
+        );
+        assert_close(
+            vectors.i_stack_580[index],
+            expected_580[index],
+            1.0e-15,
+            &format!("line 1582 recovered source-stage iStack_580 AO {index}"),
+        );
+        assert_close(
+            vectors.i_stack_5e0[index],
+            expected_5e0[index],
+            1.0e-15,
+            &format!("line 2505 recovered source-stage iStack_5e0 AO {index}"),
+        );
+    }
+
+    let wrong_i_stack_920 = Array2::<Real>::zeros((2, basis.nao + 1));
+    assert!(
+        gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
+            var_4a8.view(),
+            2,
+            var_760.view(),
+            wrong_i_stack_920.view(),
+            &basis,
+            tensor.view(),
+        )
+        .is_err()
+    );
 }
 
 #[test]

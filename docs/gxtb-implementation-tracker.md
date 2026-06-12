@@ -2107,6 +2107,14 @@ population state it needs, not another isolated parameter table.
   vector and copies it to `iStack_8c0` before the line-2505 `onsite_fx_symv`
   call. The upstream construction of `iStack_920` from the surrounding product
   blocks and final BO/onsite-RI chemistry labels remain explicit.
+- [x] Added the recovered single-column onsite-FX source-stage bridge:
+  `gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers` composes
+  the three pinned source producers above with the line-1529/1582/2505
+  `onsite_fx_symv` calls, yielding `iStack_520`, `iStack_580`, and
+  `iStack_5e0` vectors for the current finite `get_kfock` column. This is
+  still upstream of the zero-gated Hadamard branch: `iStack_920` construction,
+  BO scalar selectors, and final onsite-RI/BO chemistry labels remain
+  explicit.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and
