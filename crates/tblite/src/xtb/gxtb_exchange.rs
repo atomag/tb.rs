@@ -3120,6 +3120,87 @@ impl<'a> GxtbKfockHadamardDescriptorSources<'a> {
     }
 }
 
+/// Recovered descriptor alias group feeding Hadamard-cluster source matrices.
+///
+/// These aliases come from the x64 finite `get_kfock` decompile around the
+/// cluster call sites. They identify only pointer/source equivalence at the
+/// descriptor level, not final onsite-RI/BO chemistry labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockHadamardSourceAlias {
+    pub descriptors: &'static [GxtbKfockRecoveredDescriptor],
+    pub source_base: GxtbKfockRecoveredDescriptor,
+    pub pointer_expression: &'static str,
+    pub evidence_lines: &'static [usize],
+}
+
+/// Caller-owned source views for applying the recovered Hadamard alias groups.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GxtbKfockHadamardAliasInputs<'a> {
+    /// Source descriptor used directly by cluster 1.
+    pub var_760: Option<ArrayView2<'a, Real>>,
+    /// Current `iStack_d0` slice selected by x64 lines 2863, 2907, and 2921.
+    pub cluster2_current_i_stack_d0: Option<ArrayView2<'a, Real>>,
+    /// Current `var_4a8` slice selected by x64 lines 3102, 3112, 3144, and 3152.
+    pub cluster3_current_var_4a8: Option<ArrayView2<'a, Real>>,
+}
+
+const GXTB_KFOCK_CLUSTER2_SOURCE_ALIAS_DESCRIPTORS: [GxtbKfockRecoveredDescriptor; 3] = [
+    GxtbKfockRecoveredDescriptor::IStackBc0,
+    GxtbKfockRecoveredDescriptor::IStackB60,
+    GxtbKfockRecoveredDescriptor::IStackB00,
+];
+
+const GXTB_KFOCK_CLUSTER3_SOURCE_ALIAS_DESCRIPTORS: [GxtbKfockRecoveredDescriptor; 3] = [
+    GxtbKfockRecoveredDescriptor::IStackAa0,
+    GxtbKfockRecoveredDescriptor::IStackA40,
+    GxtbKfockRecoveredDescriptor::IStack9e0,
+];
+
+const GXTB_KFOCK_CLUSTER2_SOURCE_ALIAS_LINES: [usize; 3] = [2863, 2907, 2921];
+const GXTB_KFOCK_CLUSTER3_SOURCE_ALIAS_LINES: [usize; 4] = [3102, 3112, 3144, 3152];
+
+const GXTB_KFOCK_HADAMARD_SOURCE_ALIASES: [GxtbKfockHadamardSourceAlias; 2] = [
+    GxtbKfockHadamardSourceAlias {
+        descriptors: &GXTB_KFOCK_CLUSTER2_SOURCE_ALIAS_DESCRIPTORS,
+        source_base: GxtbKfockRecoveredDescriptor::IStackD0,
+        pointer_expression: "(loop_index - lower_bound) * stride + base",
+        evidence_lines: &GXTB_KFOCK_CLUSTER2_SOURCE_ALIAS_LINES,
+    },
+    GxtbKfockHadamardSourceAlias {
+        descriptors: &GXTB_KFOCK_CLUSTER3_SOURCE_ALIAS_DESCRIPTORS,
+        source_base: GxtbKfockRecoveredDescriptor::Var4A8,
+        pointer_expression: "(loop_index - 1) * stride + base",
+        evidence_lines: &GXTB_KFOCK_CLUSTER3_SOURCE_ALIAS_LINES,
+    },
+];
+
+/// Recovered source-alias groups feeding finite `get_kfock` Hadamard clusters.
+pub fn gxtb_get_kfock_hadamard_source_aliases() -> &'static [GxtbKfockHadamardSourceAlias] {
+    &GXTB_KFOCK_HADAMARD_SOURCE_ALIASES
+}
+
+/// Populate descriptor-named Hadamard sources from recovered alias groups.
+///
+/// The decompiled finite branch computes cluster-2 descriptors `iStack_bc0`,
+/// `iStack_b60`, and `iStack_b00` from the same current `iStack_d0` slice.
+/// Cluster-3 descriptors `iStack_aa0`, `iStack_a40`, and `iStack_9e0` likewise
+/// point at the same current `var_4a8` slice. This helper ports only that
+/// descriptor aliasing so callers can feed the existing cluster builder without
+/// duplicating the mapping.
+pub fn gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases<'a>(
+    inputs: GxtbKfockHadamardAliasInputs<'a>,
+) -> GxtbKfockHadamardDescriptorSources<'a> {
+    GxtbKfockHadamardDescriptorSources {
+        var_760: inputs.var_760,
+        i_stack_bc0: inputs.cluster2_current_i_stack_d0,
+        i_stack_b60: inputs.cluster2_current_i_stack_d0,
+        i_stack_b00: inputs.cluster2_current_i_stack_d0,
+        i_stack_aa0: inputs.cluster3_current_var_4a8,
+        i_stack_a40: inputs.cluster3_current_var_4a8,
+        i_stack_9e0: inputs.cluster3_current_var_4a8,
+    }
+}
+
 /// Scale tensors and prefactors used when assembling recovered Hadamard clusters.
 ///
 /// The x64 call contract fixes which helper is called and which descriptor is
