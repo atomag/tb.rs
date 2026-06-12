@@ -1,0 +1,54 @@
+# g-xTB Exchange Decision Log
+
+Purpose: keep recovered `get_kfock` exchange decisions stable across
+implementation passes. This file is intentionally narrower than
+`docs/gxtb-implementation-tracker.md`: it records decisions that should not be
+changed back and forth without new paper, decompile, dump, or parity evidence.
+
+Rules:
+
+- Treat each anchored decision as append-only. If new evidence changes it, add a
+  superseding entry with the evidence source and update the test that checks the
+  affected anchor.
+- Do not rewrite these object expressions from slot names alone. The full x64
+  object expression matters because different clusters can use the same slot
+  offset from different object bases.
+- Keep paper equations visible in production even when binary-inactive terms are
+  multiplied by an explicit `0.0` scale for parity.
+- Keep raw generated C and temporary decompiler output outside production Rust;
+  production code should consume reviewed semantic contracts.
+
+## Exchange Hadamard Anchors
+
+These rows are verified by
+`get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts`.
+
+| cluster | helper order | evidence lines | object expressions |
+| --- | --- | --- | --- |
+| cluster1 | Shell -> Atom -> OnsiteFx -> OnsiteRi | 2648, 2662, 2672, 2682 | iVar47 + 0x4c; iVar43 + 0x350; iVar43 + 0x1a0; iVar43 + 0x290 |
+| cluster2 | OnsiteFx -> OnsiteRi -> Shell | 2882, 2911, 2932 | iStack_d0 + 0x1a0; iVar55 + 0x290; iVar23 + 0x4c |
+| cluster3 | Shell -> OnsiteFx -> OnsiteRi | 3120, 3148, 3175 | iVar53 + 0x4c; iStack_3c0 + 0x1a0; iVar28 |
+
+Current source-label guard:
+
+- `GxtbKfockHadamardScaleSourceLabels` must preserve these expressions before
+  recovered Hadamard AO writeback.
+- cluster3 onsite_ri_tensor source remains `iVar28`. This is a recovered bare
+  object expression, not `iStack_3c0 + 0x290`.
+- The recovered Hadamard branch remains binary-inactive through
+  `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until the
+  BO/onsite-RI source-producer chain is wired and parity-tested.
+
+## Recent Decision Entries
+
+- `2ba7e092 Validate gxtb kfock scale labels`: scale/tensor source labels are
+  validated before the recovered Hadamard alias executor can write the AO
+  target.
+- `9f851ed4 Pin gxtb kfock object sources`: object expressions are part of the
+  recovered call contract and are emitted by the x64 slicer report.
+- `57c93a2f Split gxtb kfock cluster scales`: per-cluster scale sets are
+  required because the x64 clusters read different object bases.
+- `b15f5fc0 Emit gxtb kfock hadamard aliases`,
+  `579b38a7 Prevalidate gxtb kfock hadamard aliases`, and
+  `15beb362 Compose gxtb kfock hadamard aliases`: descriptor aliases are
+  reviewed and prevalidated before AO target mutation.

@@ -2358,6 +2358,12 @@ population state it needs, not another isolated parameter table.
   each shell/atom/onsite-FX/onsite-RI scale view and reject mismatches before
   AO writeback. This keeps the zero-gated branch auditable while preserving the
   current binary-inactive multiplier.
+- [x] Added `docs/gxtb-exchange-decision-log.md` as the durable exchange
+  decision log requested for avoiding repeated reinterpretation. The log's
+  Hadamard anchor table is checked by
+  `get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts`, which
+  compares it against `GxtbKfockRecoveredCallContract` evidence lines and object
+  expressions, including the special cluster-3 `iVar28` onsite-RI source.
 - [x] Ported the x64 line-3297 scalar scatter descriptor-index formula.
   `gxtb_get_kfock_line_3297_scatter_indices` now evaluates the checked element
   index from lines 3286-3297: outer descriptor stride from the current

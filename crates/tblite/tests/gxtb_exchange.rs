@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
@@ -126,6 +126,13 @@ fn gxtb_fixture_root(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/gxtb")
         .join(name)
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
 }
 
 fn load_json<T: serde::de::DeserializeOwned>(path: PathBuf) -> T {
@@ -3397,6 +3404,60 @@ fn get_kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
             Some("iVar28"),
         ],
         "x64 cluster-3 helper object expressions"
+    );
+}
+
+#[test]
+fn get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
+    let log_path = repo_root().join("docs/gxtb-exchange-decision-log.md");
+    let log = fs::read_to_string(&log_path).unwrap_or_else(|err| {
+        panic!(
+            "failed to read exchange decision log {}: {err}",
+            log_path.display()
+        );
+    });
+
+    let rows = [
+        (GxtbKfockHadamardClusterKind::Cluster1, "cluster1"),
+        (GxtbKfockHadamardClusterKind::Cluster2, "cluster2"),
+        (GxtbKfockHadamardClusterKind::Cluster3, "cluster3"),
+    ];
+    for (kind, label) in rows {
+        let calls = kind.recovered_call_contract();
+        let helpers = calls
+            .iter()
+            .map(|call| format!("{:?}", call.op))
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        let evidence = calls
+            .iter()
+            .map(|call| call.evidence_line.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let objects = calls
+            .iter()
+            .map(|call| call.object_expression.unwrap_or("none"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let expected_row = format!("| {label} | {helpers} | {evidence} | {objects} |");
+        assert!(
+            log.contains(&expected_row),
+            "exchange decision log {} must contain recovered row: {expected_row}",
+            log_path.display()
+        );
+    }
+
+    let labels = gxtb_get_kfock_hadamard_recovered_scale_source_labels();
+    assert!(
+        log.contains(&format!(
+            "cluster3 onsite_ri_tensor source remains `{}`",
+            labels.cluster3.onsite_ri_tensor.unwrap()
+        )),
+        "decision log must explicitly preserve the special cluster-3 onsite-RI object source"
+    );
+    assert!(
+        log.contains("Do not rewrite these object expressions from slot names alone"),
+        "decision log must warn against replacing recovered object expressions with coarse slots"
     );
 }
 
