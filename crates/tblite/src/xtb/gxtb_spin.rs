@@ -11,6 +11,8 @@
 
 use crate::basis::r#type::BasisSet;
 use crate::error::{Error, Result};
+use crate::scf::potential::ScfPotentialScratch;
+use crate::wavefunction::Wavefunction;
 use crate::xtb::{gxtb_spin_data, gxtb_xtb_param_data};
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -114,6 +116,53 @@ impl GxtbSpinPolarization {
             }
         }
         Ok(potential)
+    }
+
+    /// Evaluate SI Eq. 120 from the wavefunction magnetization channel.
+    pub fn energy(&self, wfn: &Wavefunction) -> Result<Real> {
+        if wfn.nspin < 2 || wfn.qsh.len() < 2 {
+            return Ok(0.0);
+        }
+        self.energy_from_shell_magnetizations(wfn.qsh[1].as_slice().ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB spin-polarization shell magnetization storage is not contiguous".to_string(),
+            )
+        })?)
+    }
+
+    /// Add the SI Eq. 124 shell potential to the magnetization channel.
+    pub fn add_potential_into(
+        &self,
+        wfn: &Wavefunction,
+        potential: &mut ScfPotentialScratch,
+    ) -> Result<()> {
+        if wfn.nspin < 2 || wfn.qsh.len() < 2 {
+            return Ok(());
+        }
+        if potential.nspin < 2 || potential.vsh.ncols() < 2 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB spin-polarization potential has {} spin channels, expected at least 2",
+                potential.nspin
+            )));
+        }
+        if potential.vsh.nrows() < self.total_shells {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB spin-polarization shell potential has {} shells, expected at least {}",
+                potential.vsh.nrows(),
+                self.total_shells
+            )));
+        }
+        let shifts =
+            self.potential_from_shell_magnetizations(wfn.qsh[1].as_slice().ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB spin-polarization shell magnetization storage is not contiguous"
+                        .to_string(),
+                )
+            })?)?;
+        for (ish, shift) in shifts.into_iter().enumerate() {
+            potential.vsh[[ish, 1]] += shift;
+        }
+        Ok(())
     }
 
     fn validate_shell_vector(&self, shell_values: &[Real], label: &str) -> Result<()> {

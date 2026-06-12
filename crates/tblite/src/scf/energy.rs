@@ -14,6 +14,7 @@ use crate::scf::shell_coulomb::shell_coulomb_energy as legacy_shell_coulomb_ener
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
+use crate::xtb::gxtb_spin::GxtbSpinPolarization;
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
 use ndarray::Array2;
@@ -29,6 +30,7 @@ pub(crate) fn compute_scf_energy_fortran(
     shell_cache: Option<&mut ShellCoulombCache>,
     shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
     spin_polarization: Option<&SpinPolarization>,
+    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     interactions: Option<&InteractionList>,
@@ -84,6 +86,10 @@ pub(crate) fn compute_scf_energy_fortran(
     let e_spin = spin_polarization
         .map(|interaction| interaction.get_energy(structure, wfn))
         .unwrap_or(0.0);
+    let e_gxtb_spin = match gxtb_spin_polarization {
+        Some(interaction) => interaction.energy(wfn)?,
+        None => 0.0,
+    };
     let e_field = if let Some(field) = external_electric_field {
         ElectricField::from_vector(field).energy(structure, wfn)?
     } else {
@@ -108,6 +114,7 @@ pub(crate) fn compute_scf_energy_fortran(
         + e_disp
         + e_interactions
         + e_spin
+        + e_gxtb_spin
         + e_field
         + e_aes
         + e_axc
@@ -115,7 +122,7 @@ pub(crate) fn compute_scf_energy_fortran(
 
     if std::env::var("TB_DEBUG_ENERGY").is_ok() {
         eprintln!(
-            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_shell_tb={:.16e} e_3rd={:.16e} e_dense_fock={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
+            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_shell_tb={:.16e} e_3rd={:.16e} e_dense_fock={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_gxtb_spin={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
             iter,
             total,
             e_electronic,
@@ -126,6 +133,7 @@ pub(crate) fn compute_scf_energy_fortran(
             e_disp,
             e_interactions,
             e_spin,
+            e_gxtb_spin,
             e_field,
             e_aes,
             e_axc,
@@ -295,6 +303,7 @@ mod tests {
             &h0,
             &structure,
             &basis,
+            None,
             None,
             None,
             None,
