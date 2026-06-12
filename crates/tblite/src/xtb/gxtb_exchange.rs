@@ -262,6 +262,62 @@ pub fn gxtb_fock_onsite_ri_scaling_tensor_from_tables(basis: &BasisSet) -> Resul
     gxtb_fock_onsite_ri_scaling_tensor(basis, offdiagonal.view())
 }
 
+/// Build `new_exchange_fock` onsite-FX tensor slot `0x178` from x64 tables.
+///
+/// The recovered constructor fills this rank-4 tensor with the generalized
+/// average from SI Eq. 150 over the shell hardness descriptor produced by
+/// `get_shell_hardness_exchange`. The averaging exponent for each shell pair is
+/// the `max` of the two `get_exchange_averaging_exponents` entries. The layout
+/// matches slot `0x288`: `(local shell on atom B, local shell on atom A,
+/// atom B, atom A)`, with unused atom-local shell slots left at zero.
+pub fn gxtb_fock_onsite_fx_scaling_tensor_from_tables(
+    structure: &Structure,
+    basis: &BasisSet,
+) -> Result<Array4<Real>> {
+    let (shell_hardness, average_exponent) =
+        gxtb_fock_shell_hardness_and_average_exponents_by_atom_shell(structure, basis)?;
+    gxtb_fock_onsite_fx_scaling_tensor(basis, shell_hardness.view(), average_exponent.view())
+}
+
+/// Build the onsite-FX scaling tensor from explicit atom-shell descriptors.
+pub fn gxtb_fock_onsite_fx_scaling_tensor(
+    basis: &BasisSet,
+    shell_hardness: ArrayView2<'_, Real>,
+    average_exponent: ArrayView2<'_, Real>,
+) -> Result<Array4<Real>> {
+    let (max_shells, nat) =
+        validate_gxtb_fock_atom_shell_descriptor(basis, shell_hardness, "slot 0x178 hardness")?;
+    validate_gxtb_fock_atom_shell_descriptor(basis, average_exponent, "slot 0x178 exponent")?;
+    let mut tensor = Array4::zeros((max_shells, max_shells, nat, nat));
+
+    for atom_a in 0..nat {
+        for local_a in 0..basis.nsh_at[atom_a] {
+            let hardness_a = shell_hardness[[local_a, atom_a]];
+            validate_positive_fock_hardness(hardness_a, "atom A", atom_a, local_a)?;
+            let xi_a = average_exponent[[local_a, atom_a]];
+            validate_fock_average_exponent(xi_a, "atom A", atom_a, local_a)?;
+            for atom_b in 0..nat {
+                for local_b in 0..basis.nsh_at[atom_b] {
+                    let hardness_b = shell_hardness[[local_b, atom_b]];
+                    validate_positive_fock_hardness(hardness_b, "atom B", atom_b, local_b)?;
+                    let xi_b = average_exponent[[local_b, atom_b]];
+                    validate_fock_average_exponent(xi_b, "atom B", atom_b, local_b)?;
+                    let xi = mfx_pair_average_exponent(xi_b, xi_a)?;
+                    let value = mfx_average(hardness_b, hardness_a, xi);
+                    if !value.is_finite() || value <= 0.0 {
+                        return Err(Error::Numerical(format!(
+                            "g-xTB onsite-FX slot 0x178 generalized average ({local_b}, {local_a}, {atom_b}, {atom_a}) is invalid: {value}"
+                        )));
+                    }
+                    tensor[[local_b, local_a, atom_b, atom_a]] = value;
+                }
+            }
+        }
+    }
+
+    Ok(tensor)
+}
+
 /// Build the onsite-RI scaling tensor from an explicit atom-shell descriptor.
 pub fn gxtb_fock_onsite_ri_scaling_tensor(
     basis: &BasisSet,
@@ -1715,6 +1771,56 @@ fn gxtb_fock_shell_scaling_by_atom_shell(
     Ok(descriptor)
 }
 
+fn gxtb_fock_shell_hardness_and_average_exponents_by_atom_shell(
+    structure: &Structure,
+    basis: &BasisSet,
+) -> Result<(Array2<Real>, Array2<Real>)> {
+    if structure.natoms == 0 {
+        return Err(Error::InvalidInput(
+            "g-xTB onsite-FX slot 0x178 needs at least one atom".to_string(),
+        ));
+    }
+    if structure.elements.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB onsite-FX slot 0x178 needs {} elements, got {}",
+            structure.natoms,
+            structure.elements.len()
+        )));
+    }
+
+    let (max_shells, nat) = validate_gxtb_fock_atom_shell_basis(basis, "slot 0x178")?;
+    if nat != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB onsite-FX slot 0x178 basis has {nat} atoms, structure has {}",
+            structure.natoms
+        )));
+    }
+
+    let mut shell_hardness = Array2::zeros((max_shells, nat));
+    let mut average_exponent = Array2::zeros((max_shells, nat));
+    for atom in 0..nat {
+        let z = structure.elements[atom].atomic_number() as usize;
+        for local_shell in 0..basis.nsh_at[atom] {
+            let hardness = gxtb_mfx_shell_hardness(z, local_shell).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB onsite-FX slot 0x178 shell hardness table does not cover atom {atom} with Z={z}, local shell {local_shell}"
+                ))
+            })?;
+            let xi = gxtb_mfx_average_exponent(z, local_shell).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB onsite-FX slot 0x178 averaging-exponent table does not cover atom {atom} with Z={z}, local shell {local_shell}"
+                ))
+            })?;
+            validate_positive_fock_hardness(hardness, "atom", atom, local_shell)?;
+            validate_fock_average_exponent(xi, "atom", atom, local_shell)?;
+            shell_hardness[[local_shell, atom]] = hardness;
+            average_exponent[[local_shell, atom]] = xi;
+        }
+    }
+
+    Ok((shell_hardness, average_exponent))
+}
+
 fn validate_gxtb_fock_atom_shell_descriptor(
     basis: &BasisSet,
     descriptor: ArrayView2<'_, Real>,
@@ -1841,6 +1947,34 @@ fn validate_nonnegative_fock_scale(
     if !value.is_finite() || value < 0.0 {
         return Err(Error::InvalidInput(format!(
             "g-xTB Fock onsite-RI {role} scale for atom {atom} local shell {local_shell} must be finite and non-negative, got {value}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_positive_fock_hardness(
+    value: Real,
+    role: &str,
+    atom: usize,
+    local_shell: usize,
+) -> Result<()> {
+    if !value.is_finite() || value <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Fock onsite-FX {role} shell hardness for atom {atom} local shell {local_shell} must be finite and positive, got {value}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_fock_average_exponent(
+    value: Real,
+    role: &str,
+    atom: usize,
+    local_shell: usize,
+) -> Result<()> {
+    if !value.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Fock onsite-FX {role} averaging exponent for atom {atom} local shell {local_shell} must be finite, got {value}"
         )));
     }
     Ok(())

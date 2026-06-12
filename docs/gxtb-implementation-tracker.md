@@ -1533,6 +1533,12 @@ population state it needs, not another isolated parameter table.
   `Lambda0[Z,l_inner,l_outer]` values from `tblite_data_onecxints`, and
   zero-filled unused atom-local shell slots. The AO `Lambda` path still owns the
   SI Eq. 155 `alpha` scaling.
+- [x] Recovered and implemented `new_exchange_fock` onsite-FX tensor slot
+  `0x178` as `gxtb_fock_onsite_fx_scaling_tensor_from_tables`: rank-4 ndarray
+  layout `(local_shell_B, local_shell_A, atom_B, atom_A)`, shell hardness from
+  `pa_hubbard_parameter[Z] * ps_fock_shell_hubbard[Z,l]`, generalized SI Eq. 150
+  averaging, and `max(ps_fock_avg_exp_B, ps_fock_avg_exp_A)` as the decompiled
+  pair exponent. Unused atom-local shell slots stay zero.
 - [x] Implemented the decompiled slot `0x288` AO application as
   `gxtb_onsite_ri_tensor_hadamard_add`: each scalar is read as
   `(local_shell_B, local_shell_A, atom_B, atom_A)`, multiplied by the caller

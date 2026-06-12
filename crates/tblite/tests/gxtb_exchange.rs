@@ -13,9 +13,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_bocorr_pair_strength_from_atom_parameters, gxtb_bocorr_pair_width_from_atom_parameters,
     gxtb_fock_charge_exchange_scaling_by_atom_shell, gxtb_fock_offdiagonal_scaling_by_atom_shell,
     gxtb_fock_onecenter_exchange_tensor_from_tables,
-    gxtb_fock_onsite_ri_scaling_tensor_from_tables, gxtb_mfx_ao_gamma_from_tables,
-    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
-    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_fock_onsite_fx_scaling_tensor_from_tables, gxtb_fock_onsite_ri_scaling_tensor_from_tables,
+    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
+    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
+    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, mfx_average,
@@ -465,6 +466,59 @@ fn gxtb_fock_onsite_ri_tensor_matches_x64_new_exchange_fock_layout() {
         0.0,
         0.0,
         "slot 0x288 unused atom-A local shell remains zero",
+    );
+}
+
+#[test]
+fn gxtb_fock_onsite_fx_tensor_matches_x64_new_exchange_fock_layout() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+
+    let o_s = gxtb_mfx_shell_hardness(8, 0).unwrap();
+    let o_p = gxtb_mfx_shell_hardness(8, 1).unwrap();
+    let h_s = gxtb_mfx_shell_hardness(1, 0).unwrap();
+    let o_s_xi = gxtb_mfx_average_exponent(8, 0).unwrap();
+    let o_p_xi = gxtb_mfx_average_exponent(8, 1).unwrap();
+    let h_s_xi = gxtb_mfx_average_exponent(1, 0).unwrap();
+
+    assert_eq!(tensor.dim(), (2, 2, 3, 3));
+    assert_close(
+        tensor[[0, 0, 0, 0]],
+        o_s,
+        1.0e-15,
+        "slot 0x178 O(s),O(s),O,O generalized shell hardness",
+    );
+    assert_close(
+        tensor[[1, 0, 0, 0]],
+        mfx_average(o_p, o_s, o_p_xi.max(o_s_xi)),
+        1.0e-15,
+        "slot 0x178 O(p as atom-B local shell),O(s),O,O",
+    );
+    assert_close(
+        tensor[[0, 1, 1, 0]],
+        mfx_average(h_s, o_p, h_s_xi.max(o_p_xi)),
+        1.0e-15,
+        "slot 0x178 H(s as atom-B local shell),O(p),H,O",
+    );
+    assert_close(
+        tensor[[0, 0, 2, 1]],
+        h_s,
+        1.0e-15,
+        "slot 0x178 H2(s),H1(s),H2,H1",
+    );
+    assert_close(
+        tensor[[1, 0, 1, 0]],
+        0.0,
+        0.0,
+        "slot 0x178 unused atom-B local shell remains zero",
+    );
+    assert_close(
+        tensor[[0, 1, 1, 1]],
+        0.0,
+        0.0,
+        "slot 0x178 unused atom-A local shell remains zero",
     );
 }
 
