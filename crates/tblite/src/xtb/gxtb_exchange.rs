@@ -25,6 +25,14 @@ const GXTB_MFX_SCREENING_K1: Real = 0.018511538388678535;
 const GXTB_MFX_SCREENING_K2: Real = 1.0;
 /// mctc-lib `aatoau` literal used by x64 `add_exchange` for MFX `R0_AB`.
 const MCTC_BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
+/// Recovered x64 `new_exchange_fock` slot `0x450` used in `get_gbocorr_0d`.
+///
+/// The constructor passes `__NLITPACK_46 = 1.8897261246204404`; the BO loop
+/// multiplies this scalar into the erf argument for the finite-system
+/// bond-order correction. The value is numerically the same `aatoau` literal
+/// used while constructing `R0_AB`, but it is kept separately named here because
+/// the decompiled BO branch consumes it as its own damping factor.
+const GXTB_BOCORR_DAMPING_STEEPNESS: Real = MCTC_BOHR_PER_ANGSTROM;
 
 /// Global parameters for the g-xTB range-separated Mulliken Fock kernel.
 ///
@@ -240,6 +248,98 @@ pub fn gxtb_mfx_reference_distances_from_tables(structure: &Structure) -> Result
     }
 
     Ok(reference_distances)
+}
+
+/// Build the BO-correction pair-strength matrix from recovered constructor tables.
+///
+/// The x86_64 `add_exchange` constructor copies atom-ordered
+/// `pa_fock_cscale` into the `arg_50h` descriptor and passes an average selector
+/// created from `__NLITPACK_39 = 0`. The decompiled
+/// `tblite_utils_average::new_average` maps selector `0` to the arithmetic
+/// average, and `new_exchange_fock` stores the resulting nat x nat matrix in
+/// slot `0x3f0`, which `get_gbocorr_0d` later multiplies by `0.5*(1+erf(...))`.
+pub fn gxtb_bocorr_pair_strength_from_atom_parameters(
+    atom_parameters: &GxtbMfxAtomParameters,
+) -> Result<Array2<Real>> {
+    validate_bocorr_atom_parameters(atom_parameters)?;
+
+    let nat = atom_parameters.len();
+    let mut pair_strength = Array2::zeros((nat, nat));
+    for iat in 0..nat {
+        let ci = atom_parameters.coefficient_scale[iat];
+        for jat in 0..=iat {
+            let cj = atom_parameters.coefficient_scale[jat];
+            let value = arithmetic_average(ci, cj);
+            pair_strength[[iat, jat]] = value;
+            pair_strength[[jat, iat]] = value;
+        }
+    }
+
+    Ok(pair_strength)
+}
+
+/// Build the BO-correction pair-width matrix from recovered constructor tables.
+///
+/// The x86_64 `add_exchange` constructor copies atom-ordered `pa_fock_crad`
+/// into the `arg_68h` descriptor and passes an average selector created from
+/// `__NLITPACK_41 = 1`. `tblite_utils_average::new_average` maps selector `1`
+/// to the geometric average, and `new_exchange_fock` stores the nat x nat matrix
+/// in slot `0x458`, the divisor in the `get_gbocorr_0d` erf argument.
+pub fn gxtb_bocorr_pair_width_from_atom_parameters(
+    atom_parameters: &GxtbMfxAtomParameters,
+) -> Result<Array2<Real>> {
+    validate_bocorr_atom_parameters(atom_parameters)?;
+
+    let nat = atom_parameters.len();
+    let mut pair_width = Array2::zeros((nat, nat));
+    for iat in 0..nat {
+        let ri = atom_parameters.coefficient_radius[iat];
+        for jat in 0..=iat {
+            let rj = atom_parameters.coefficient_radius[jat];
+            let value = geometric_average(ri, rj);
+            pair_width[[iat, jat]] = value;
+            pair_width[[jat, iat]] = value;
+        }
+    }
+
+    Ok(pair_width)
+}
+
+/// Build the finite-system g-xTB BO-correction damping matrix from recovered tables.
+///
+/// This is the table-backed wrapper around the decompiled `get_gbocorr_0d`
+/// branch: `R0_AB` comes from the x64 `add_exchange` vdW-radius construction,
+/// `strength_AB` is arithmetic-averaged `pa_fock_cscale`, `width_AB` is
+/// geometric-averaged `pa_fock_crad`, and the erf damping factor is the
+/// constructor scalar stored in `new_exchange_fock` slot `0x450`.
+pub fn gxtb_bocorr_damping_matrix_from_tables(structure: &Structure) -> Result<Array2<Real>> {
+    if structure.positions.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB BO correction needs {} positions, got {}",
+            structure.natoms,
+            structure.positions.len()
+        )));
+    }
+
+    let mut positions = Array2::zeros((structure.natoms, 3));
+    for (iat, position) in structure.positions.iter().enumerate() {
+        positions[[iat, 0]] = position.x;
+        positions[[iat, 1]] = position.y;
+        positions[[iat, 2]] = position.z;
+    }
+
+    let reference_distances = gxtb_mfx_reference_distances_from_tables(structure)?;
+    let atom_parameters = gxtb_mfx_atom_parameters_from_tables(structure)?;
+    let pair_strength = gxtb_bocorr_pair_strength_from_atom_parameters(&atom_parameters)?;
+    let pair_width = gxtb_bocorr_pair_width_from_atom_parameters(&atom_parameters)?;
+
+    gxtb_bocorr_damping_matrix(
+        positions.view(),
+        reference_distances.view(),
+        pair_strength.view(),
+        pair_width.view(),
+        GXTB_BOCORR_DAMPING_STEEPNESS,
+    )
 }
 
 /// Build the decompiled g-xTB BO-correction damping matrix.
@@ -1140,6 +1240,36 @@ fn validate_bocorr_pair_matrix(
     Ok(())
 }
 
+fn validate_bocorr_atom_parameters(atom_parameters: &GxtbMfxAtomParameters) -> Result<()> {
+    if atom_parameters.coefficient_scale.len() != atom_parameters.coefficient_radius.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB BO correction atom parameter length mismatch: {} scales and {} radii",
+            atom_parameters.coefficient_scale.len(),
+            atom_parameters.coefficient_radius.len()
+        )));
+    }
+
+    for (iat, (&scale, &radius)) in atom_parameters
+        .coefficient_scale
+        .iter()
+        .zip(&atom_parameters.coefficient_radius)
+        .enumerate()
+    {
+        if !scale.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB BO correction pa_fock_cscale atom {iat} must be finite, got {scale}"
+            )));
+        }
+        if !radius.is_finite() || radius <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB BO correction pa_fock_crad atom {iat} must be finite and positive, got {radius}"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
 fn hadamard(lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>) -> Array2<Real> {
     debug_assert_eq!(lhs.dim(), rhs.dim());
     Array2::from_shape_fn(lhs.dim(), |index| lhs[index] * rhs[index])
@@ -1513,6 +1643,10 @@ fn mfx_pair_average_exponent(lhs: Real, rhs: Real) -> Result<Real> {
 
 fn arithmetic_average(lhs: Real, rhs: Real) -> Real {
     0.5 * (lhs + rhs)
+}
+
+fn geometric_average(lhs: Real, rhs: Real) -> Real {
+    (lhs * rhs).sqrt()
 }
 
 fn gxtb_mfx_rvdw_scale(atomic_number: usize) -> Result<Real> {
