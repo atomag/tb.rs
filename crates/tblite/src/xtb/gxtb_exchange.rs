@@ -1753,6 +1753,39 @@ pub fn gxtb_get_kfock_var4a8_current_column_source(
     Ok(source)
 }
 
+/// Build the recovered `iStack_860` source vector from the `var_760` diagonal.
+///
+/// After the line-1529 `onsite_fx_symv` call, x64 `get_kfock` copies
+/// `var_760` into `iStack_860` at lines 1543-1550 and 1564-1566 before the
+/// line-1582 `onsite_fx_symv` call. The descriptor state is explicit in the
+/// same function: `var_708 = 1`, `var_720 = 1`, row stride is `8`, and column
+/// stride is `var_710`. Substituting those bounds into the recovered address
+/// formula selects `var_760[k,k]`. This helper ports only that diagonal
+/// producer; it does not assign the later BO/onsite-RI chemistry labels.
+pub fn gxtb_get_kfock_var760_diagonal_source(
+    var_760: ArrayView2<'_, Real>,
+) -> Result<Array1<Real>> {
+    if var_760.nrows() != var_760.ncols() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock var_760 diagonal source needs a square matrix, got {:?}",
+            var_760.dim()
+        )));
+    }
+
+    let mut source = Array1::zeros(var_760.nrows());
+    for index in 0..var_760.nrows() {
+        let value = var_760[[index, index]];
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock var_760 diagonal source ({index},{index}) must be finite, got {value}"
+            )));
+        }
+        source[index] = value;
+    }
+
+    Ok(source)
+}
+
 /// Apply the recovered x64 `get_kfock` line-3283 scalar scatter update.
 ///
 /// Immediately after the second recovered DAXPY loop, the decompile loads one

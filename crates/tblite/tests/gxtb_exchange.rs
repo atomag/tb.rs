@@ -36,9 +36,9 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_store_same_index_slot,
     gxtb_get_kfock_outlined_worker_store_tail, gxtb_get_kfock_outlined_worker_tail_slot_roles,
     gxtb_get_kfock_source_setup_events, gxtb_get_kfock_var4a8_current_column_source,
-    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
-    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
-    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_get_kfock_var760_diagonal_source, gxtb_mfx_ao_gamma_from_tables,
+    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
+    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
@@ -1630,6 +1630,34 @@ fn get_kfock_var4a8_current_column_source_matches_line_1529_copy() {
 
     assert!(gxtb_get_kfock_var4a8_current_column_source(var_4a8.view(), 0).is_err());
     assert!(gxtb_get_kfock_var4a8_current_column_source(var_4a8.view(), 4).is_err());
+}
+
+#[test]
+fn get_kfock_var760_diagonal_source_matches_line_1582_copy() {
+    let var_760 = array![
+        [0.11, -0.12, 0.13, 0.14],
+        [-1.21, 1.22, -1.23, 1.24],
+        [2.31, -2.32, 2.33, -2.34],
+        [-3.41, 3.42, -3.43, 3.44]
+    ];
+
+    let source = gxtb_get_kfock_var760_diagonal_source(var_760.view()).unwrap();
+
+    assert_eq!(source.len(), var_760.nrows());
+    for index in 0..var_760.nrows() {
+        assert_close(
+            source[index],
+            var_760[[index, index]],
+            0.0,
+            &format!("x64 get_kfock line 1582 iStack_860 source diagonal {index}"),
+        );
+    }
+
+    let nonsquare = array![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]];
+    assert!(gxtb_get_kfock_var760_diagonal_source(nonsquare.view()).is_err());
+
+    let nonfinite = array![[1.0, 0.0], [0.0, Real::NAN]];
+    assert!(gxtb_get_kfock_var760_diagonal_source(nonfinite.view()).is_err());
 }
 
 #[test]

@@ -2091,8 +2091,15 @@ population state it needs, not another isolated parameter table.
   `gxtb_get_kfock_var4a8_current_column_source` ports the x64
   `var_4a8 -> iStack_800` copy at lines 1487-1495/1510-1512 and preserves the
   one-based `var_798h._4_4_` loop-index convention before the line-1529
-  `onsite_fx_symv` call. The harder `iStack_860`/`iStack_8c0` scratch producers
-  remain explicit until their lower-bound/stride formulas are pinned.
+  `onsite_fx_symv` call.
+- [x] Promoted the second source producer before those setup events:
+  `gxtb_get_kfock_var760_diagonal_source` ports the x64
+  `var_760 -> iStack_860` copy at lines 1543-1550/1564-1566. The recovered
+  descriptor state in the same function fixes `var_708 = 1`, `var_720 = 1`,
+  row stride `8`, and column stride `var_710`, reducing the address expression
+  to the `var_760[k,k]` diagonal before the line-1582 `onsite_fx_symv` call.
+  The `iStack_8c0` scratch producer and final BO/onsite-RI chemistry labels
+  remain explicit until their source formulas are pinned.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and
