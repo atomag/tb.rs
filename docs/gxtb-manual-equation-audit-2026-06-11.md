@@ -221,6 +221,10 @@ implements the full paper expression and its `dZeff/dq` potential derivative
 for a future real `kq,2` table. The x64 static archive and ARM64 parity dylib
 currently expose `pa_rep_q` but no `pa_rep_q2` symbol/table, so the default
 g-xTB parameter route must stay linear until that parameter source is recovered.
+This is now a checked extractor invariant:
+`scripts/extract_gxtb_xtb_tables.py::audit_repulsion_quadratic_charge_symbols`
+requires the linear `pa_rep_q` symbol and records that no `pa_rep_q2` /
+`pa_rep_kq2` candidate exists in the current x64 archive.
 
 The rendered SI also confirms the kernel and alpha shape:
 

@@ -107,6 +107,7 @@ def xtb_module_entry() -> dict[str, Any]:
         "supported_elements": module.MAX_ELEM,
         "table_count": len(tables),
         "tables": tables,
+        "repulsion_charge_law": module.audit_repulsion_quadratic_charge_symbols(symbols),
         "symbols": len(module.expected_parameter_symbols()),
     }
 
@@ -145,6 +146,7 @@ def xtb_module_value_entry() -> dict[str, Any]:
         "supported_elements": module.MAX_ELEM,
         "table_count": len(table_records),
         "tables": table_records,
+        "repulsion_charge_law": module.audit_repulsion_quadratic_charge_symbols(symbols),
         "symbols": len(module.expected_parameter_symbols()),
     }
 

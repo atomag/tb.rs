@@ -59,6 +59,13 @@ class GxtbTableCoverageTests(unittest.TestCase):
                         self.assertEqual(table["elements"], module.SUPPORTED_MAX_ELEM)
 
         self.assertEqual(families["xtb-module"]["table_count"], 44)
+        charge_law = families["xtb-module"]["repulsion_charge_law"]
+        self.assertEqual(
+            charge_law["expected_linear_symbol"],
+            "tblite_xtb_gxtb_mp_pa_rep_q_",
+        )
+        self.assertTrue(charge_law["linear_symbol_present"])
+        self.assertEqual(charge_law["quadratic_symbol_hits"], [])
         xtb_tables = {table["name"]: table for table in families["xtb-module"]["tables"]}
         self.assertEqual(xtb_tables["ACP_EXPONENT"]["shape"], "element_shell")
         self.assertEqual(xtb_tables["ACP_EXPONENT"]["total_values"], 103 * 4)
@@ -132,6 +139,9 @@ class GxtbTableCoverageTests(unittest.TestCase):
         xtb_tables = {
             table["name"]: table for table in families["xtb-module"]["tables"]
         }
+        charge_law = families["xtb-module"]["repulsion_charge_law"]
+        self.assertTrue(charge_law["linear_symbol_present"])
+        self.assertEqual(charge_law["quadratic_symbol_hits"], [])
         self.assertEqual(len(xtb_tables["ACP_EXPONENT"]["values"]), 103)
         self.assertEqual(len(xtb_tables["ACP_EXPONENT"]["values"][0]), 4)
         self.assertEqual(len(xtb_tables["H0_DIAT_SCALE"]["values"][0]), 3)

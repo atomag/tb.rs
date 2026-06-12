@@ -36,6 +36,20 @@ class ExtractGxtbXtbTablesTests(unittest.TestCase):
             module.expected_parameter_symbols(),
         )
 
+    def test_repulsion_eq53_quadratic_charge_table_is_absent_from_x64_symbols(self) -> None:
+        module = load_module()
+        obj = module.read_archive_member(module.DEFAULT_ARCHIVE, module.DEFAULT_MEMBER)
+        sections = module.parse_elf_sections(obj)
+        symbols = module.parse_elf_symbols(obj, sections)
+
+        audit = module.audit_repulsion_quadratic_charge_symbols(symbols)
+
+        self.assertEqual(audit["expected_linear_symbol"], "tblite_xtb_gxtb_mp_pa_rep_q_")
+        self.assertTrue(audit["linear_symbol_present"])
+        self.assertEqual(audit["quadratic_symbol_hits"], [])
+        self.assertIn("tblite_xtb_gxtb_mp_pa_rep_q2_", audit["checked_candidates"])
+        self.assertIn("tblite_xtb_gxtb_mp_pa_rep_kq2_", audit["checked_candidates"])
+
     def test_generate_extracts_all_supported_element_tables(self) -> None:
         module = load_module()
         generated = module.generate(module.DEFAULT_ARCHIVE.resolve(), module.DEFAULT_MEMBER)

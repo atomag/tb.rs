@@ -268,8 +268,9 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   `ref/qvSZP::ncoord_basq`, and the internal H0/TB/repulsion/MFX CN channel is
   produced with the recovered g-xTB `erf` form. The re-rendered SI Eq. 47 image
   prints the opposite sign from the recovered executable; Rust follows the
-  executable sign where CN decreases with distance. D4S-rev is still explicit,
-  and derivatives/PBC policy for q-vSZP CN remain future gradient work.
+  executable sign where CN decreases with distance. D4S-rev CN is now produced
+  through the D4 `erf` kernel with the recovered `30 bohr` cutoff. Derivatives
+  and PBC policy for q-vSZP CN remain future gradient work.
 - **SI Sec. 1.6 repulsion:** the implemented non-gradient path follows the
   decompiled binary tables and formulas. The paper/binary mismatch is the
   printed quadratic charge-dependent `Zeff` term versus the recovered linear
@@ -278,8 +279,10 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   necessarily the raw solved EEQBC vector; the water fixture's charge state is
   inverted from the binary `scaled_zeff` cache as
   `[-0.4610768114, 0.2305384057, 0.2305384057]`. Keep the binary path, but mark
-  the quadratic term as a required x64 decompile audit before gradients or
-  final component claims.
+  the quadratic term as an explicit paper/binary compatibility note before
+  gradients or final component claims: the x64 symbol audit in
+  `scripts/extract_gxtb_xtb_tables.py` now verifies the current archive exposes
+  `pa_rep_q` and no `pa_rep_q2`/`pa_rep_kq2` candidate table.
 - **SI Sec. 1.7 H0:** table accessors, angular `hscale`, polynomial slots,
   radii, diatomic scaling, `diat_trafo`, and the final symmetric writeback loop
   are now binary-aligned. The remaining mismatch is not the printed Wolfsberg
@@ -1196,9 +1199,9 @@ fixture gates against the checked binary export.
   backed and uses real binary tables. One paper/binary tension remains visible:
   SI Eq. 53 includes a quadratic `kq,2 * q^2` term, while the recovered
   `get_scaled_zeff` slice and available `pa_rep_*` tables expose only
-  `Zeff * (1 - rep_q * q)`. Keep the Rust binary-linear path for parity,
-  but explicitly verify whether a hidden `kq,2` table/path exists before
-  claiming full paper-level repulsion coverage.
+  `Zeff * (1 - rep_q * q)`. Keep the Rust binary-linear path for parity; the
+  host extractor now emits a checked symbol audit showing the current x64
+  archive has `pa_rep_q` and no `pa_rep_q2`/`pa_rep_kq2` candidate.
 - **ACP:** the local atomic correction potential operator matches SI Sec. 1.8
   Eqs. 75c, 78c, 79, and 80 shape with extracted tables. It uses the
   binary-observed `S_ACP diag(c_ACP) S_ACP^T` representation so signed ACP
@@ -1224,8 +1227,9 @@ fixture gates against the checked binary export.
    binary H0 mismatch is too close to that surface to merge the paths.
 4. Treat paper/binary tensions as explicit compatibility notes, not silent
    "fixes". H0 `shpoly4`, the q-vSZP helper's binary quadratic/sqrt details
-   versus printed Eq. 28, ACP CN scaling, and repulsion `kq,2` all need this
-   treatment.
+   versus printed Eq. 28, ACP CN scaling, and repulsion `kq,2` are tracked this
+   way; the current repulsion extractor now records that no `kq,2` table symbol
+   is present in the x64 archive.
 5. Keep molecule-level component fixtures pinned while broadening terms:
    H0 shell-pair scalars and `HEHT + HACP` are now gated for water; repulsion
    potential and later shell population/TB terms still need fixtures.
@@ -1249,10 +1253,12 @@ fixture gates against the checked binary export.
    H0/TB/repulsion/MFX, and D4S-rev CNs are now source-backed after EEQBC is
    solved. q-vSZP derivative/PBC policy still needs a deliberate decision before
    gradient work.
-4. **Keep repulsion gates pinned while resolving the paper/binary charge law.**
+4. **Keep repulsion gates pinned while carrying the paper/binary charge-law
+   note.**
    Isolated energy and `potential_type%vat` deltas are now fixture-gated; the
-   remaining audit is the printed SI Eq. 53 quadratic charge term against x64
-   symbols/decompile output.
+   x64 symbol audit now proves the current table surface has only the linear
+   `pa_rep_q` path, so later repulsion work should focus on gradients and any
+   newly discovered binary source that contradicts the current table evidence.
 5. **Fixture-test first- and second-order shell TB inside SCF.** First-order
    shell TB, second-order shell TB, and their shared runtime are implemented
    from real x64 tables and are now threaded through the prepared SCC
@@ -1374,9 +1380,10 @@ population state it needs, not another isolated parameter table.
   The implemented energy and charge-potential formulas cover SI Sec. 1.6
   Eqs. 52-56 with real binary tables. Isolated ARM64 `get_energy` and
   `get_potential` probes gate the matrix, scaled Zeff, energy matvec, potential
-  matvec, atomwise energy, and atomwise `vat` delta. What remains is the
-  gradient path through charge/CN derivatives and the unresolved SI Eq. 53
-  quadratic charge-law paper/binary tension.
+  matvec, atomwise energy, and atomwise `vat` delta. The Eq. 53 quadratic
+  charge-law tension remains documented, but the current x64 table-symbol audit
+  is now reproducible and shows no quadratic repulsion charge table; remaining
+  production work is the gradient path through charge/CN derivatives.
 - **ACP matches its local equations and is binary-gated as a one-electron
   component.** `xtb::acp` implements SI Sec. 1.8 Eqs. 75c, 78c, 79, and 80 with
   extracted x64 tables. The isolated `get_acp` fixture validates the normal

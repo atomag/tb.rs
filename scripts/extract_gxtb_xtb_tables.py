@@ -90,6 +90,16 @@ F64_GLOBAL_TABLES = {
     "TB4_KSHELL_GLOBAL": ("tblite_xtb_gxtb_mp_pg_tb4_kshell_", MAX_SHELL),
 }
 
+REPULSION_LINEAR_CHARGE_SYMBOL = "tblite_xtb_gxtb_mp_pa_rep_q_"
+REPULSION_QUADRATIC_CHARGE_SYMBOL_CANDIDATES = (
+    "tblite_xtb_gxtb_mp_pa_rep_q2_",
+    "tblite_xtb_gxtb_mp_pa_rep_kq2_",
+    "tblite_xtb_gxtb_mp_pa_rep_q_2_",
+    "tblite_xtb_gxtb_mp_pa_rep_kq_2_",
+    "tblite_xtb_gxtb_mp_pa_rep_qsq_",
+    "tblite_xtb_gxtb_mp_pa_rep_qquad_",
+)
+
 
 @dataclass(frozen=True)
 class Section:
@@ -442,6 +452,39 @@ def discover_parameter_table_symbols(symbols: dict[str, Symbol]) -> set[str]:
         "tblite_xtb_gxtb_mp_pg_",
     )
     return {name for name in symbols if name.startswith(prefixes)}
+
+
+def audit_repulsion_quadratic_charge_symbols(symbols: dict[str, Symbol]) -> dict[str, object]:
+    """Return x64 symbol evidence for the SI Eq. 53 quadratic repulsion term.
+
+    The g-xTB SI Eq. 53 prints ``Zeff0 * (1 - kq*q + kq,2*q^2)``.  The current
+    x64 archive exposes the linear ``pa_rep_q`` table used by the decompiled
+    ``get_scaled_zeff`` path, but no table-like ``pa_rep_q2``/``pa_rep_kq2``
+    symbol.  This audit is intentionally explicit so future closed binaries
+    that add a quadratic table fail the tests instead of being silently treated
+    as the current linear parity path.
+    """
+
+    parameter_symbols = discover_parameter_table_symbols(symbols)
+    checked_candidates = sorted(REPULSION_QUADRATIC_CHARGE_SYMBOL_CANDIDATES)
+    exact_hits = [
+        name for name in checked_candidates if name in parameter_symbols or name in symbols
+    ]
+
+    broad_hits = []
+    for name in parameter_symbols:
+        lowered = name.lower()
+        if "rep" not in lowered:
+            continue
+        if any(token in lowered for token in ("q2", "kq2", "q_2", "kq_2", "qsq", "quad")):
+            broad_hits.append(name)
+
+    return {
+        "expected_linear_symbol": REPULSION_LINEAR_CHARGE_SYMBOL,
+        "linear_symbol_present": REPULSION_LINEAR_CHARGE_SYMBOL in symbols,
+        "checked_candidates": checked_candidates,
+        "quadratic_symbol_hits": sorted(set(exact_hits + broad_hits)),
+    }
 
 
 def verify_parameter_symbol_coverage(symbols: dict[str, Symbol]) -> None:
