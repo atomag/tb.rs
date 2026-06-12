@@ -36,6 +36,12 @@ H -0.6291180000  0.6291180000 -0.6291180000
 H  0.6291180000 -0.6291180000 -0.6291180000
 """
 
+HYDROXYL_XYZ = """2
+hydroxyl radical neutral open-shell g-xTB fixture
+O  0.0000000000  0.0000000000  0.0000000000
+H  0.0000000000  0.0000000000  0.9696600000
+"""
+
 
 @dataclass(frozen=True)
 class ReferenceRun:
@@ -72,6 +78,13 @@ WATER_CATION_RUNS = (
     ),
 )
 
+HYDROXYL_RADICAL_RUNS = (
+    ReferenceRun(
+        "reference",
+        ("--gxtb", "--sp", "--json", "--pop", "--wbo", "--chrg", "0", "--uhf", "1"),
+    ),
+)
+
 MOLECULES = {
     "water": MoleculeFixture(
         name="water",
@@ -101,6 +114,17 @@ MOLECULES = {
             "Open-shell water cation final-WFN population fixture uses `--chrg 1 --uhf 1` to exercise charged/spin shell populations.",
         ),
         charge=1,
+        unpaired=1,
+    ),
+    "hydroxyl_radical": MoleculeFixture(
+        name="hydroxyl_radical",
+        xyz_file="hydroxyl.xyz",
+        xyz_text=HYDROXYL_XYZ,
+        runs=HYDROXYL_RADICAL_RUNS,
+        notes=(
+            "Neutral open-shell hydroxyl radical fixture uses `--chrg 0 --uhf 1` to broaden spin-polarized final-WFN population and magnetization coverage beyond water cation.",
+        ),
+        charge=0,
         unpaired=1,
     ),
 }

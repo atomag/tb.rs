@@ -330,6 +330,15 @@ fn gxtb_methane_structure_bohr() -> Structure {
     .unwrap()
 }
 
+fn gxtb_hydroxyl_structure_bohr() -> Structure {
+    let oh = 0.969_660_000_0 * MCTC_BOHR_PER_ANGSTROM;
+    Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen],
+        vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 0.0, oh)],
+    )
+    .unwrap()
+}
+
 fn shell_selfenergy_from_cn(
     h0: &CoreHamiltonian,
     basis: &BasisSet,
@@ -366,6 +375,15 @@ fn gxtb_methane_prescf_h0_basis() -> (
     BasisSet,
 ) {
     gxtb_prescf_h0_basis_for_structure(gxtb_methane_structure_bohr())
+}
+
+fn gxtb_hydroxyl_prescf_h0_basis() -> (
+    Structure,
+    GxtbModel,
+    tblite::xtb::gxtb::GxtbPreScfState,
+    BasisSet,
+) {
+    gxtb_prescf_h0_basis_for_structure(gxtb_hydroxyl_structure_bohr())
 }
 
 fn gxtb_prescf_h0_basis_for_structure(
@@ -864,6 +882,197 @@ fn gxtb_methane_stdout_shell_populations_reconstruct_mulliken_charges() {
 }
 
 #[test]
+fn gxtb_hydroxyl_radical_reference_fixture_is_cached_and_parseable() {
+    let root = gxtb_fixture_root("hydroxyl_radical");
+    let fixture = load_fixture(&root.join("fixture.json"));
+
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.name, "hydroxyl_radical");
+    assert_eq!(fixture.method, "gxtb");
+    assert_eq!(fixture.input.charge, 0);
+    assert_eq!(fixture.input.unpaired, 1);
+    assert_eq!(fixture.input.xyz_file, "hydroxyl.xyz");
+    assert!(root.join(&fixture.input.xyz_file).is_file());
+
+    let reference = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "reference")
+        .expect("missing g-XTB hydroxyl radical reference run");
+    assert_eq!(reference.return_code, 0);
+    assert!(!reference.expected_failure);
+    assert!(reference.signal.is_none());
+    assert_close(
+        reference.parsed.total_energy_hartree.unwrap(),
+        -75.738244828184,
+        1.0e-12,
+        "g-XTB hydroxyl radical total energy",
+    );
+    assert_close(
+        reference.parsed.electronic_energy_hartree.unwrap(),
+        -6.3108276074839,
+        1.0e-13,
+        "g-XTB hydroxyl radical electronic energy",
+    );
+    assert_eq!(reference.parsed.scf_cycles, Some(9));
+    assert_slice_close(
+        &reference.parsed.mulliken_charges,
+        &[-0.33361546, 0.33361546],
+        1.0e-8,
+        "g-XTB hydroxyl radical Mulliken charges",
+    );
+    assert_close(
+        reference.parsed.mulliken_charges.iter().sum(),
+        0.0,
+        1.0e-10,
+        "g-XTB hydroxyl radical Mulliken charge sum",
+    );
+    assert_eq!(reference.parsed.shell_populations.len(), 2);
+    assert_slice_close(
+        &reference.parsed.shell_populations[0].shell_populations,
+        &[1.915105, 4.418511],
+        1.0e-12,
+        "g-XTB hydroxyl radical oxygen shell populations",
+    );
+    assert_slice_close(
+        &reference.parsed.shell_populations[1].shell_populations,
+        &[0.666385],
+        1.0e-12,
+        "g-XTB hydroxyl radical hydrogen shell population",
+    );
+    assert_eq!(reference.parsed.shell_magnetizations.len(), 2);
+    assert_slice_close(
+        &reference
+            .parsed
+            .shell_magnetizations
+            .iter()
+            .map(|row| row.magnetization)
+            .collect::<Vec<_>>(),
+        &[1.111973, -0.111973],
+        1.0e-12,
+        "g-XTB hydroxyl radical atom magnetizations",
+    );
+    assert_close(
+        reference
+            .parsed
+            .shell_magnetizations
+            .iter()
+            .map(|row| row.magnetization)
+            .sum(),
+        1.0,
+        1.0e-6,
+        "g-XTB hydroxyl radical total magnetization",
+    );
+    assert_eq!(reference.parsed.wbo.len(), 1);
+    assert_eq!(reference.parsed.wbo[0].atom_i, 1);
+    assert_eq!(reference.parsed.wbo[0].atom_j, 2);
+    assert_close(
+        reference.parsed.wbo[0].value,
+        0.8761627258625676,
+        1.0e-15,
+        "g-XTB hydroxyl radical WBO",
+    );
+
+    let artifact_names: Vec<_> = reference
+        .artifacts
+        .iter()
+        .map(|artifact| artifact.path.as_str())
+        .collect();
+    for expected in [
+        "reference/stdout.txt",
+        "reference/stderr.txt",
+        "reference/charges",
+        "reference/wbo",
+        "reference/xtbrestart",
+        "reference/xtbtopo.mol",
+    ] {
+        assert!(
+            artifact_names.contains(&expected),
+            "missing cached g-XTB hydroxyl radical artifact {expected}"
+        );
+    }
+    for artifact in &reference.artifacts {
+        assert!(
+            root.join(&artifact.path).is_file(),
+            "missing {}",
+            artifact.path
+        );
+        assert_eq!(
+            fs::metadata(root.join(&artifact.path)).unwrap().len(),
+            artifact.bytes,
+            "byte count mismatch for {}",
+            artifact.path
+        );
+        assert_eq!(
+            artifact.sha256.len(),
+            64,
+            "sha256 digest should be recorded for {}",
+            artifact.path
+        );
+    }
+}
+
+#[test]
+fn gxtb_hydroxyl_radical_stdout_shell_populations_reconstruct_open_shell_charges() {
+    let fixture: GxtbReferenceFixture =
+        load_fixture(&gxtb_fixture_root("hydroxyl_radical").join("fixture.json"));
+    let reference = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "reference")
+        .expect("missing g-XTB hydroxyl radical reference run");
+    let (structure, _model, _state, basis) = gxtb_hydroxyl_prescf_h0_basis();
+    let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0 defaults");
+
+    assert_eq!(reference.parsed.shell_populations.len(), structure.natoms);
+    let mut reconstructed_qat = Vec::with_capacity(structure.natoms);
+    for iat in 0..structure.natoms {
+        let row = &reference.parsed.shell_populations[iat];
+        assert_eq!(row.atom, iat + 1, "hydroxyl stdout atom index");
+        assert_eq!(
+            row.atomic_number, basis.atomic_numbers[iat],
+            "hydroxyl stdout atomic number"
+        );
+        assert_eq!(
+            row.shell_populations.len(),
+            basis.nsh_at[iat],
+            "hydroxyl stdout shell count for atom {iat}"
+        );
+
+        let atom_type = basis.atom_types[iat];
+        let mut atom_charge = 0.0;
+        for local_shell in 0..basis.nsh_at[iat] {
+            atom_charge += h0.refocc[[local_shell, atom_type]] - row.shell_populations[local_shell];
+        }
+        reconstructed_qat.push(atom_charge);
+    }
+
+    assert_slice_close(
+        &reconstructed_qat,
+        &reference.parsed.mulliken_charges,
+        2.0e-6,
+        "g-XTB hydroxyl radical stdout shell populations reconstruct Mulliken atom charges",
+    );
+
+    for (iat, row) in reference.parsed.shell_magnetizations.iter().enumerate() {
+        assert_eq!(row.atom, iat + 1, "hydroxyl magnetization atom index");
+        assert_eq!(
+            row.shell_magnetizations.len(),
+            reference.parsed.shell_populations[iat]
+                .shell_populations
+                .len(),
+            "hydroxyl magnetization shell count for atom {iat}"
+        );
+        assert_close(
+            row.shell_magnetizations.iter().sum(),
+            row.magnetization,
+            1.0e-6,
+            &format!("hydroxyl shell magnetization sum for atom {iat}"),
+        );
+    }
+}
+
+#[test]
 fn gxtb_water_cation_stdout_shell_populations_reconstruct_open_shell_charges() {
     let root = gxtb_fixture_root("water_cation");
     let fixture = load_fixture(&root.join("fixture.json"));
@@ -1089,6 +1298,73 @@ fn gxtb_public_water_cation_enables_open_shell_runtime_from_fixture_state() {
         &expected_nel,
         1.0e-12,
         "public g-XTB water cation alpha/beta electron counts",
+    );
+}
+
+#[test]
+fn gxtb_public_hydroxyl_radical_enables_open_shell_runtime_from_fixture_state() {
+    let fixture: GxtbReferenceFixture =
+        load_fixture(&gxtb_fixture_root("hydroxyl_radical").join("fixture.json"));
+    assert_eq!(fixture.input.charge, 0);
+    assert_eq!(fixture.input.unpaired, 1);
+    let reference = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "reference")
+        .expect("missing g-xTB hydroxyl radical reference run");
+    assert_eq!(reference.return_code, 0);
+    assert!(!reference.expected_failure);
+
+    let mut structure = gxtb_hydroxyl_structure_bohr();
+    structure.total_charge = fixture.input.charge as Real;
+    structure.num_unpaired = fixture.input.unpaired;
+
+    let public = CalculatorBuilder::gxtb(&structure).expect("build public g-xTB hydroxyl radical");
+    let public_xtb = public
+        .as_any()
+        .downcast_ref::<XtbCalculator>()
+        .expect("public g-xTB calculator should downcast to XtbCalculator");
+    assert!(
+        public_xtb.is_spin_polarized(),
+        "public g-xTB must honor the neutral radical fixture's --uhf state"
+    );
+
+    let direct = XtbCalculator::gxtb(&structure)
+        .expect("build direct g-xTB hydroxyl radical")
+        .with_max_iter(1);
+    let result = direct
+        .single_point(&structure, None)
+        .expect("open-shell g-xTB hydroxyl radical should run one prepared SCF iteration");
+
+    assert_eq!(result.iterations, 1);
+    assert_eq!(result.wfn.nspin, 2);
+    assert_close(
+        result.wfn.nuhf,
+        fixture.input.unpaired as Real,
+        1.0e-12,
+        "public g-XTB hydroxyl radical unpaired electron count",
+    );
+    let reference_valence_electrons = reference
+        .parsed
+        .shell_populations
+        .iter()
+        .map(|row| row.shell_populations.iter().sum::<Real>())
+        .sum::<Real>();
+    assert_close(
+        reference_valence_electrons,
+        7.0,
+        2.0e-6,
+        "g-XTB hydroxyl radical fixture valence electron count",
+    );
+    let expected_nel = Wavefunction::alpha_beta_electrons(
+        reference_valence_electrons.round(),
+        fixture.input.unpaired as Real,
+    );
+    assert_slice_close(
+        &result.wfn.nel,
+        &expected_nel,
+        1.0e-12,
+        "public g-XTB hydroxyl radical alpha/beta electron counts",
     );
 }
 

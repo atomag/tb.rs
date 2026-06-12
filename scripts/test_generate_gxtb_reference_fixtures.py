@@ -64,6 +64,32 @@ class GenerateGxtbReferenceFixturesTests(unittest.TestCase):
             ),
         )
 
+    def test_hydroxyl_radical_fixture_spec_records_neutral_open_shell_state(self) -> None:
+        module = load_module()
+
+        self.assertIn("hydroxyl_radical", module.MOLECULES)
+        hydroxyl = module.MOLECULES["hydroxyl_radical"]
+
+        self.assertEqual(hydroxyl.name, "hydroxyl_radical")
+        self.assertEqual(hydroxyl.charge, 0)
+        self.assertEqual(hydroxyl.unpaired, 1)
+        self.assertEqual(hydroxyl.xyz_file, "hydroxyl.xyz")
+        self.assertIn("hydroxyl radical", hydroxyl.xyz_text)
+        self.assertEqual(
+            hydroxyl.runs[0].args,
+            (
+                "--gxtb",
+                "--sp",
+                "--json",
+                "--pop",
+                "--wbo",
+                "--chrg",
+                "0",
+                "--uhf",
+                "1",
+            ),
+        )
+
     def test_parse_shell_populations_from_stdout_block(self) -> None:
         module = load_module()
         stdout = """
