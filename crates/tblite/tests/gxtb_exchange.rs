@@ -9,9 +9,11 @@ use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
 use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
 use tblite::xtb::gxtb_exchange::{
-    gxtb_bocorr_damping_matrix, gxtb_mfx_ao_gamma_from_tables,
-    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
-    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_bocorr_damping_matrix, gxtb_bocorr_damping_matrix_from_tables,
+    gxtb_bocorr_pair_strength_from_atom_parameters, gxtb_bocorr_pair_width_from_atom_parameters,
+    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
+    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
+    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral, mfx_average,
     mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
     ofx_fock_from_dual_density, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
@@ -364,6 +366,54 @@ fn gxtb_mfx_reference_distances_match_x64_add_exchange_constructor() {
         4.123949321759188,
         1.0e-15,
         "H-H MFX R0 from x64 add_exchange",
+    );
+}
+
+#[test]
+fn bocorr_pair_matrices_follow_x64_constructor_average_selectors() {
+    let structure = water_structure();
+    let atom_parameters = gxtb_mfx_atom_parameters_from_tables(&structure).unwrap();
+
+    let pair_strength = gxtb_bocorr_pair_strength_from_atom_parameters(&atom_parameters).unwrap();
+    let pair_width = gxtb_bocorr_pair_width_from_atom_parameters(&atom_parameters).unwrap();
+
+    assert_eq!(pair_strength.dim(), (3, 3));
+    assert_eq!(pair_width.dim(), (3, 3));
+    assert_close(
+        pair_strength[[0, 0]],
+        -0.017_818_159_8,
+        1.0e-18,
+        "BO pair strength O-O: arithmetic pa_fock_cscale",
+    );
+    assert_close(
+        pair_strength[[0, 1]],
+        -0.013_840_704_5,
+        1.0e-18,
+        "BO pair strength O-H: arithmetic pa_fock_cscale",
+    );
+    assert_close(
+        pair_strength[[1, 2]],
+        -0.009_863_249_2,
+        1.0e-18,
+        "BO pair strength H-H: arithmetic pa_fock_cscale",
+    );
+    assert_close(
+        pair_width[[0, 0]],
+        2.799_633_655_7,
+        1.0e-15,
+        "BO pair width O-O: geometric pa_fock_crad",
+    );
+    assert_close(
+        pair_width[[0, 1]],
+        6.345_842_974_027_555,
+        1.0e-15,
+        "BO pair width O-H: geometric pa_fock_crad",
+    );
+    assert_close(
+        pair_width[[1, 2]],
+        14.383_925_900_1,
+        1.0e-13,
+        "BO pair width H-H: geometric pa_fock_crad",
     );
 }
 
@@ -1004,6 +1054,39 @@ fn mfx_ofx_dense_fock_default_constructor_uses_recovered_exchange_tables() {
         expected_lambda.lambda()[[1, 2]],
         1.0e-16,
         "model combined dense exchange OFX Lambda with recovered defaults",
+    );
+}
+
+#[test]
+fn bocorr_damping_from_tables_uses_recovered_constructor_defaults() {
+    let structure = water_structure();
+
+    let damping = gxtb_bocorr_damping_matrix_from_tables(&structure).unwrap();
+
+    assert_close(damping[[0, 0]], 0.0, 0.0, "BO table damping diagonal");
+    assert_close(
+        damping[[1, 0]],
+        -0.011_813_968_199_354_279,
+        1.0e-17,
+        "BO table damping O-H from x64 R0/cscale/crad/erf-scalar defaults",
+    );
+    assert_close(
+        damping[[2, 0]],
+        -0.011_813_968_199_354_279,
+        1.0e-17,
+        "BO table damping symmetric O-H geometry",
+    );
+    assert_close(
+        damping[[2, 1]],
+        -0.005_889_867_811_469_779,
+        1.0e-18,
+        "BO table damping H-H from x64 R0/cscale/crad/erf-scalar defaults",
+    );
+    assert_close(
+        damping[[0, 1]],
+        damping[[1, 0]],
+        0.0,
+        "BO table damping symmetric writeback",
     );
 }
 
