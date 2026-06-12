@@ -1203,10 +1203,12 @@ compatible.
    Current Rust status: `dftd4::model::GxtbD4SRevModel` is table-backed for
    `Z=1..103`, precomputes reference C6 values with the existing D4 quadrature,
    and implements the pairwise D4S-rev reference weighting. `tblite` exposes
-   `D4Dispersion::new_d4srev_dispersion(structure, s6, s8, a1, s9)` with
-   `a2 = 0` per SI Eq. 170. The SI Eq. 161 ATM term remains represented by
-   `s9`; pass `s9 = 0` for the currently inactive binary-compatible path instead
-   of deleting the term from the implementation.
+   `D4Dispersion::from_gxtb(structure)` with the x64 call-site parameters
+   `s6 = 1.0`, `s8 = 8.5302496868`, `a1 = 0.5395219242`, `a2 = 0`, and
+   `s9 = 1.826410691`, plus the lower-level
+   `new_d4srev_dispersion(structure, s6, s8, a1, s9)`. The lower-level form is
+   used when a binary-parity path must zero-scale an implemented paper term
+   instead of removing it from the implementation.
 
 11. **SCF integration**
 

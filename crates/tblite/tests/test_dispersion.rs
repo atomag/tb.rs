@@ -6,7 +6,10 @@ use nalgebra::Point3;
 use ndarray::Array1;
 use tblite::container::ContainerCache;
 use tblite::context::Context;
-use tblite::disp::d4::{D4Dispersion, D4DispersionModel};
+use tblite::disp::d4::{
+    D4Dispersion, D4DispersionModel, GXTB_D4SREV_A1, GXTB_D4SREV_A2, GXTB_D4SREV_S6,
+    GXTB_D4SREV_S8, GXTB_D4SREV_S9,
+};
 use tblite::disp::r#type::DispersionType;
 use tblite::wavefunction::Wavefunction;
 
@@ -104,6 +107,32 @@ fn test_d4srev_constructor_pins_a2_and_allows_zero_scaled_atm() {
             assert_eq!(model.ref_count, vec![2, 4]);
         }
         other => panic!("expected D4S-rev model, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_gxtb_d4srev_constructor_uses_decompiled_global_parameters() {
+    let mol = new_structure(&["H", "O"], &[[0.0, 0.0, 0.0], [1.8, 0.0, 0.0]]);
+    let d4srev = D4Dispersion::from_gxtb(&mol);
+
+    assert_eq!(d4srev.params().s6, GXTB_D4SREV_S6);
+    assert_eq!(d4srev.params().s8, GXTB_D4SREV_S8);
+    assert_eq!(d4srev.param.s6, GXTB_D4SREV_S6);
+    assert_eq!(d4srev.param.s8, GXTB_D4SREV_S8);
+    assert_eq!(d4srev.param.s9, GXTB_D4SREV_S9);
+    assert_eq!(d4srev.param.a1, GXTB_D4SREV_A1);
+    assert_eq!(d4srev.param.a2, GXTB_D4SREV_A2);
+    assert_eq!(d4srev.cutoff.cn, 30.0);
+    assert_eq!(d4srev.cutoff.disp2, 50.0);
+    assert_eq!(d4srev.cutoff.disp3, 25.0);
+
+    match &d4srev.model {
+        D4DispersionModel::D4SRev(model) => {
+            assert_eq!(model.ncoup, mol.natoms);
+            assert_eq!(model.unique_vec, vec![1, 8]);
+            assert_eq!(model.ref_count, vec![2, 4]);
+        }
+        other => panic!("expected g-xTB D4S-rev model, got {other:?}"),
     }
 }
 

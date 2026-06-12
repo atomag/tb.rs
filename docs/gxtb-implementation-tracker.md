@@ -1692,11 +1692,14 @@ population state it needs, not another isolated parameter table.
   `set_refalpha_gxtb_num_.a` body: secondary-system correction with `qref = 0`
   and `qmod = GXTBH`. Runtime reference weights use `GXTBQ` as the Eq. 167
   reference charge.
-- [x] Added `D4Dispersion::new_d4srev_dispersion(structure, s6, s8, a1, s9)`.
-  It pins `a2 = 0` per SI Eq. 170 and keeps ATM as the explicit `s9` multiplier
-  from SI Eq. 161. Current g-xTB binary-compatible wiring should pass `s9 = 0`
-  until the binary-enforced ATM status is confirmed; the term is implemented and
-  zero-scaled, not removed.
+- [x] Added `D4Dispersion::new_d4srev_dispersion(structure, s6, s8, a1, s9)`
+  plus the named `D4Dispersion::from_gxtb(structure)` constructor. The named
+  constructor uses the SI Sec. 1.17 Eq. 161/Eq. 170 global parameters recovered
+  from the x64 `add_dispersion` call site:
+  `s6 = 1.0`, `s8 = 8.5302496868`, `a1 = 0.5395219242`, `a2 = 0`, and
+  `s9 = 1.826410691`. The lower-level constructor remains explicit so parity
+  modes can zero-scale an implemented paper term, for example by passing
+  `s9 = 0`, without deleting the term from the code.
 - [x] Added cached g-xTB stdout shell populations to the water reference
   fixture and a molecule-level parity gate:
   `gxtb_water_stdout_shell_populations_reconstruct_binary_shell_charges`

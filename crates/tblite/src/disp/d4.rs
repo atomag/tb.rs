@@ -50,6 +50,29 @@ pub use dftd4::model::{
     dzeta, weight_cn, zeta, D4Model, D4QMod, D4SModel, DispersionModel, GxtbD4SRevModel,
 };
 
+/// g-xTB DFT-revD4 C6 scale, SI Sec. 1.17 Eq. 161.
+///
+/// Source-backed by the x64 `tblite_xtb_gxtb_mp_add_dispersion_` call to
+/// `tblite_disp_d4_mp_new_d4srev_dispersion_`.
+pub const GXTB_D4SREV_S6: Real = 1.0;
+/// g-xTB DFT-revD4 C8 scale, SI Sec. 1.17 Eq. 161.
+///
+/// The closed x64 build also forwards a `0.0` through a legacy rational
+/// parameter slot before this fitted revD4 value. The Rust implementation
+/// evaluates the explicit Eq. 161 `s8` term directly, so this is the C8
+/// multiplier used by `D4Dispersion::from_gxtb`.
+pub const GXTB_D4SREV_S8: Real = 8.530_249_686_8;
+/// g-xTB DFT-revD4 BJ damping parameter, SI Sec. 1.17 Eq. 170.
+pub const GXTB_D4SREV_A1: Real = 0.539_521_924_2;
+/// g-xTB DFT-revD4 has no `a2` shift in SI Sec. 1.17 Eq. 170.
+pub const GXTB_D4SREV_A2: Real = 0.0;
+/// g-xTB DFT-revD4 ATM scale, SI Sec. 1.17 Eq. 161.
+///
+/// If a future binary-state parity gate proves the released executable disables
+/// the ATM path for a specific mode, call `new_d4srev_dispersion` with `s9 = 0`
+/// at that call site. Keep the equation-level parameter nonzero here.
+pub const GXTB_D4SREV_S9: Real = 1.826_410_691;
+
 //============================================================================
 // Backward Compatibility: D4Parameters
 //============================================================================
@@ -582,6 +605,23 @@ impl D4Dispersion {
         Self::new(D4Parameters::GFN1_XTB, structure, None)
     }
 
+    /// Create DFT-revD4 dispersion for the g-xTB Hamiltonian.
+    ///
+    /// Uses the SI Sec. 1.17 Eq. 161/Eq. 170 global parameters recovered from
+    /// the x64 g-xTB `add_dispersion` call site. The lower-level
+    /// `new_d4srev_dispersion` constructor stays available for explicit
+    /// zero-scaling when a parity mode needs to keep an implemented paper term
+    /// disabled by multiplying its scale by zero.
+    pub fn from_gxtb(structure: &Structure) -> Self {
+        Self::new_d4srev_dispersion(
+            structure,
+            GXTB_D4SREV_S6,
+            GXTB_D4SREV_S8,
+            GXTB_D4SREV_A1,
+            GXTB_D4SREV_S9,
+        )
+    }
+
     //========================================================================
     // New Fortran-style Constructors
     //========================================================================
@@ -658,8 +698,8 @@ impl D4Dispersion {
     ///
     /// g-xTB SI Sec. 1.17 Eq. 170 defines the DFT-revD4 BJ damping without an
     /// `a2` shift, so the Rust constructor pins `a2 = 0`. The SI Eq. 161 ATM
-    /// term is controlled by `s9`; pass `s9 = 0` for the currently inactive
-    /// g-xTB binary-compatible path instead of omitting the term from code.
+    /// term is controlled by `s9`; callers that need a binary-parity mode with
+    /// ATM disabled should pass `s9 = 0` instead of removing the term from code.
     pub fn new_d4srev_dispersion(
         structure: &Structure,
         s6: Real,
