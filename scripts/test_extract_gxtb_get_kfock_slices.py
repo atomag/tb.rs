@@ -165,6 +165,13 @@ void fcn.0804d862(int64_t arg1, int64_t arg3, int64_t arg4, int64_t arg5, int64_
     piVar11 = *(int64_t **)arg_20h;
     auVar43 = vmulsd_avx(auVar40, ZEXT816(0x3fe0000000000000));
     auVar20 = vmulsd_avx(auVar40, ZEXT816(0xbfe0000000000000));
+    auVar45._0_8_ = *(uint64_t *)(var_100h + var_c8h * (int32_t)uVar27);
+    if (var_98h != 0) {
+        auVar45._8_8_ = 0;
+    }
+    vmulsd_avx(auVar45, auVar43);
+    auVar49._0_8_ = *(uint64_t *)(var_f8h + var_d0h * (int32_t)uVar27);
+    vmulsd_avx(auVar45, auVar49);
 }
 """
 
@@ -295,6 +302,32 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
                 ("0x3fe0000000000000", 0.5, "positive half"),
                 ("0xbfe0000000000000", -0.5, "negative half"),
             ),
+        )
+
+    def test_extracts_get_gons_worker_arithmetic_fragments(self) -> None:
+        module = load_module()
+
+        report = module.build_report(
+            GET_KFOCK_FIXTURE,
+            GET_GONS_FIXTURE,
+            GET_GONS_WORKER_FIXTURE,
+        )
+        fragments = report.get_gons.worker_arithmetic_fragments
+
+        self.assertTrue(
+            any(
+                "var_100h" in fragment.text and "vmulsd_avx(auVar45, auVar43)" in fragment.text
+                for fragment in fragments
+            ),
+            "get_gons arithmetic fragments should retain source-load times half-scale evidence",
+        )
+        self.assertTrue(
+            any("var_f8h" in fragment.text and "auVar49" in fragment.text for fragment in fragments),
+            "get_gons arithmetic fragments should retain second source-load product evidence",
+        )
+        self.assertTrue(
+            any("0xbfe0000000000000" in fragment.text for fragment in fragments),
+            "get_gons arithmetic fragments should retain negative-half setup evidence",
         )
 
     def test_tracks_indirect_descriptor_zeroing_from_real_wrapper_shape(self) -> None:

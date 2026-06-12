@@ -60,6 +60,10 @@ MEMORY_ZERO_WRITE_RE = re.compile(
     r"\*\s*(?:\([^)]*\)\s*)?(?:\([^;\n]*\)|[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]+\])?)\s*=\s*0\b"
 )
 HEX_FLOAT_RE = re.compile(r"0x[0-9a-fA-F]{16}")
+GONS_ARITHMETIC_RE = re.compile(r"\b(?:vmulsd_avx|vaddsd_avx|vsubsd_avx|vfmadd\w*|vfmsub\w*)\b")
+GONS_ARITHMETIC_SYMBOL_RE = re.compile(
+    r"\b(?:var_[0-9A-Za-z]+h?|[a-z]{1,3}Var[0-9]+|[iu]Stack_[0-9A-Za-z]+h?)\b"
+)
 EXCHANGE_OBJECT_SLOTS = {
     "0x4c",
     "0x58",
@@ -123,12 +127,27 @@ class KfockCluster:
 
 
 @dataclass(frozen=True)
+class GonsArithmeticFragment:
+    line: int
+    symbols: tuple[str, ...]
+    text: str
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "line": self.line,
+            "symbols": list(self.symbols),
+            "text": compact(self.text, 480),
+        }
+
+
+@dataclass(frozen=True)
 class GonsReport:
     worker: str | None
     output_descriptors: tuple[str, ...]
     zeroed_descriptors: tuple[str, ...]
     worker_pointer_bindings: tuple[tuple[str, str, str], ...]
     worker_constants: tuple[tuple[str, float, str], ...]
+    worker_arithmetic_fragments: tuple[GonsArithmeticFragment, ...]
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -150,6 +169,9 @@ class GonsReport:
                     "label": label,
                 }
                 for hex_value, value, label in self.worker_constants
+            ],
+            "worker_arithmetic_fragments": [
+                fragment.to_json() for fragment in self.worker_arithmetic_fragments
             ],
         }
 
@@ -230,6 +252,15 @@ class KfockSliceReport:
                     for hex_value, value, label in self.get_gons.worker_constants
                 )
                 if self.get_gons.worker_constants
+                else "none found"
+            ),
+            "- worker arithmetic fragments: "
+            + (
+                "; ".join(
+                    f"line {fragment.line} symbols={','.join(fragment.symbols) or 'none'}"
+                    for fragment in self.get_gons.worker_arithmetic_fragments
+                )
+                if self.get_gons.worker_arithmetic_fragments
                 else "none found"
             ),
             "",
@@ -597,6 +628,35 @@ def extract_worker_constants(worker_source: str) -> tuple[tuple[str, float, str]
     return unique_sorted_records(records)
 
 
+def extract_worker_arithmetic_fragments(
+    worker_source: str,
+    context_before: int = 6,
+    context_after: int = 2,
+) -> tuple[GonsArithmeticFragment, ...]:
+    lines = strip_ansi(worker_source).splitlines()
+    fragments: list[GonsArithmeticFragment] = []
+    seen_lines: set[int] = set()
+    for index, line in enumerate(lines):
+        if GONS_ARITHMETIC_RE.search(line) is None:
+            continue
+        line_number = index + 1
+        if line_number in seen_lines:
+            continue
+        start = max(0, index - context_before)
+        end = min(len(lines), index + context_after + 1)
+        block = "\n".join(lines[start:end])
+        symbols = unique_sorted(tuple(GONS_ARITHMETIC_SYMBOL_RE.findall(block)))
+        fragments.append(
+            GonsArithmeticFragment(
+                line=line_number,
+                symbols=symbols,
+                text=block,
+            )
+        )
+        seen_lines.add(line_number)
+    return tuple(fragments)
+
+
 def extract_get_gons(source: str, worker_source: str | None = None) -> GonsReport:
     clean = strip_ansi(source)
     worker_match = GONS_WORKER_RE.search(clean)
@@ -608,6 +668,7 @@ def extract_get_gons(source: str, worker_source: str | None = None) -> GonsRepor
         zeroed_descriptors=extract_zeroed_descriptors(clean),
         worker_pointer_bindings=extract_worker_pointer_bindings(worker_source),
         worker_constants=extract_worker_constants(worker_source),
+        worker_arithmetic_fragments=extract_worker_arithmetic_fragments(worker_source),
     )
 
 

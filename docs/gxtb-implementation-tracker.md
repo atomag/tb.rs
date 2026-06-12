@@ -568,8 +568,11 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    hadamard clusters, `onsite_fx_symv` call sites, and the `get_gons`
    worker/output-descriptor mapping that should drive the next safe Rust
    wiring. The `get_gons` reducer now also records the four descriptor zeroing
-   passes, the worker's local pointer bindings, and the recovered `+/-0.5`
-   scalar literals.
+   passes, the worker's local pointer bindings, the recovered `+/-0.5` scalar
+   literals, and compact arithmetic fragments around the guarded source loads
+   and scalar multiplies (`var_100h * auVar43`, `var_f8h * auVar49`, plus the
+   adjacent truncated multiply sites). These fragments are evidence for the next
+   Rust port, not a complete `get_gons` formula yet.
 8. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
    stable.
 10. Expose `CalculatorBuilder::gxtb` only after H0, ACP, and first/second-order
