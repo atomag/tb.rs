@@ -2340,6 +2340,80 @@ pub fn gxtb_get_kfock_outlined_worker_store_tail(
     Ok(())
 }
 
+/// Apply one recovered same-index `fcn.08016cf2` slot update.
+///
+/// This composes the same-index accumulator FMA sequence
+/// (`0x1bc5638..0x1bc563e`) with the diagonal tail writeback
+/// (`0x1bc64f3..0x1bc6512`). The caller still supplies explicit source terms,
+/// weights, and output index because the descriptor-to-chemistry mapping is not
+/// complete enough for a production `get_kfock` worker loop.
+pub fn gxtb_get_kfock_outlined_worker_store_same_index_slot(
+    primary_output: ArrayViewMut1<'_, Real>,
+    primary_index: usize,
+    primary_weight: Real,
+    diagonal_secondary_weight: Real,
+    main_accumulator: Real,
+    secondary_accumulator: Real,
+    main_term: Real,
+    main_weight: Real,
+    secondary_term: Real,
+    secondary_weight: Real,
+) -> Result<GxtbKfockOutlinedWorkerAccumulatorResult> {
+    let accumulators = gxtb_get_kfock_outlined_worker_accumulate_pair(
+        main_accumulator,
+        secondary_accumulator,
+        main_term,
+        main_weight,
+        secondary_term,
+        secondary_weight,
+    )?;
+    gxtb_get_kfock_outlined_worker_store_tail(
+        primary_output,
+        None,
+        primary_index,
+        0,
+        primary_weight,
+        diagonal_secondary_weight,
+        0.0,
+        accumulators.main,
+        accumulators.secondary,
+    )?;
+    Ok(accumulators)
+}
+
+/// Apply one recovered off-diagonal `fcn.08016cf2` slot update.
+///
+/// This composes the off-diagonal main-accumulator FMA at `0x1bc5a4b` with the
+/// primary+mirror tail writeback at `0x1bc6526..0x1bc6540`. Source terms and
+/// indices remain explicit until the surrounding descriptor flow is fully
+/// assigned to BO/MFX chemistry labels.
+pub fn gxtb_get_kfock_outlined_worker_store_offdiagonal_slot(
+    primary_output: ArrayViewMut1<'_, Real>,
+    mirror_output: ArrayViewMut1<'_, Real>,
+    primary_index: usize,
+    mirror_index: usize,
+    primary_weight: Real,
+    mirror_weight: Real,
+    main_accumulator: Real,
+    main_term: Real,
+    main_weight: Real,
+) -> Result<Real> {
+    let main =
+        gxtb_get_kfock_outlined_worker_accumulate_main(main_accumulator, main_term, main_weight)?;
+    gxtb_get_kfock_outlined_worker_store_tail(
+        primary_output,
+        Some(mirror_output),
+        primary_index,
+        mirror_index,
+        primary_weight,
+        0.0,
+        mirror_weight,
+        main,
+        0.0,
+    )?;
+    Ok(main)
+}
+
 fn validate_kfock_outlined_worker_scalar(label: &str, value: Real) -> Result<()> {
     if !value.is_finite() {
         return Err(Error::InvalidInput(format!(
