@@ -22,10 +22,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_accumulate_main,
     gxtb_get_kfock_outlined_worker_accumulate_pair, gxtb_get_kfock_outlined_worker_flow,
     gxtb_get_kfock_outlined_worker_semantic_operations, gxtb_get_kfock_outlined_worker_store_pair,
-    gxtb_get_kfock_outlined_worker_tail_slot_roles, gxtb_get_kfock_source_setup_events,
-    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
-    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
-    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_get_kfock_outlined_worker_store_tail, gxtb_get_kfock_outlined_worker_tail_slot_roles,
+    gxtb_get_kfock_source_setup_events, gxtb_mfx_ao_gamma_from_tables,
+    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
+    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
@@ -2620,6 +2620,70 @@ fn get_kfock_outlined_worker_store_pair_matches_recovered_x64_tail_formula() {
         2.0_f64.mul_add(1.5, -0.5),
         0.0,
         "off-diagonal fcn.08016cf2 mirror store",
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_store_tail_updates_explicit_output_slices() {
+    let mut primary = array![10.0, 1.25, 30.0, -4.0];
+    gxtb_get_kfock_outlined_worker_store_tail(
+        primary.view_mut(),
+        None,
+        1,
+        0,
+        -0.4,
+        0.75,
+        9.0,
+        2.0,
+        -3.0,
+    )
+    .unwrap();
+
+    assert_close(
+        primary[1],
+        (-3.0_f64).mul_add(0.75, 1.25 + -0.4 * 2.0),
+        0.0,
+        "diagonal fcn.08016cf2 primary output slice",
+    );
+    assert_close(
+        primary[0],
+        10.0,
+        0.0,
+        "diagonal fcn.08016cf2 leaves unrelated primary slots unchanged",
+    );
+
+    let mut primary = array![10.0, 1.25, 30.0, -4.0];
+    let mut mirror = array![0.5, -0.5, 2.5];
+    gxtb_get_kfock_outlined_worker_store_tail(
+        primary.view_mut(),
+        Some(mirror.view_mut()),
+        1,
+        1,
+        -0.4,
+        0.75,
+        1.5,
+        2.0,
+        -3.0,
+    )
+    .unwrap();
+
+    assert_close(
+        primary[1],
+        1.25 + -0.4 * 2.0,
+        0.0,
+        "off-diagonal fcn.08016cf2 primary output slice",
+    );
+    assert_close(
+        mirror[1],
+        2.0_f64.mul_add(1.5, -0.5),
+        0.0,
+        "off-diagonal fcn.08016cf2 mirror output slice",
+    );
+    assert_close(
+        mirror[0],
+        0.5,
+        0.0,
+        "off-diagonal fcn.08016cf2 leaves unrelated mirror slots unchanged",
     );
 }
 
