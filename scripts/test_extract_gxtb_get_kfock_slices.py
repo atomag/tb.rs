@@ -521,6 +521,43 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         self.assertEqual(destinations[3].index_register, "r10")
         self.assertEqual(destinations[3].evidence_lines, (22,))
 
+    def test_extracts_get_gons_source_load_register_origins_from_asm(self) -> None:
+        module = load_module()
+        asm = """
+│ ╎╎╎╎╎╎╎   0x0804e203      movsxd rax, ebx
+│ ╎╎╎╎╎╎╎   0x0804e206      mov   rsi, qword [var_90h]
+│ ╎╎╎╎╎╎╎   0x0804e20e      imul  rsi, rax
+│ ╎╎╎╎╎╎╎   0x0804e212      mov   r8, qword [var_98h]
+│ ╎╎╎╎╎╎╎   0x0804e21a      imul  r8, rax
+│ ╎╎╎╎╎╎╎   0x0804e21e      mov   r9, qword [var_128h]
+│ ╎╎╎╎╎╎╎   0x0804e226      mov   r10, qword [var_88h]
+│ ╎╎╎╎╎╎╎   0x0804e22e      mov   rdx, qword [var_38h]
+│ ╎╎╎╎╎╎╎   0x0804e236      mov   rdi, qword [var_c0h]
+│ ╎╎╎╎╎╎╎   0x0804e246      lea   r12, [r9 + r10]
+│ ╎╎╎╎╎╎╎   0x0804e24a      imul  r12, rax
+│ ╎╎╎╎╎╎╎   0x0804e24e      vmovsd xmm13, qword [rdx + rsi]
+│ ╎╎╎╎╎╎╎   0x0804e253      vmulsd xmm19, xmm13, qword [rdi + r8]
+│ ╎╎╎╎╎╎╎   0x0804e277      mov   r11, qword [var_b8h]
+│ ╎╎╎╎╎╎╎   0x0804e298      vmovsd xmm16, qword [r11 + r12]
+│ ╎╎╎╎╎╎╎   0x0804e2bd      vfnmadd213sd xmm19, xmm14, xmm14
+"""
+
+        source_loads = module.extract_gons_worker_asm_source_loads(asm)
+
+        self.assertEqual(
+            tuple(source.name for source in source_loads),
+            ("lhs_source", "rhs_source", "auxiliary_source"),
+        )
+        self.assertEqual(source_loads[0].value_register, "xmm13")
+        self.assertEqual(source_loads[0].base_origin, "var_38h")
+        self.assertEqual(source_loads[0].index_origin, "var_90h * rax")
+        self.assertEqual(source_loads[1].value_register, "xmm19")
+        self.assertEqual(source_loads[1].base_origin, "var_c0h")
+        self.assertEqual(source_loads[1].index_origin, "var_98h * rax")
+        self.assertEqual(source_loads[2].value_register, "xmm16")
+        self.assertEqual(source_loads[2].base_origin, "var_b8h")
+        self.assertEqual(source_loads[2].index_origin, "(r9 + r10) * rax")
+
     def test_extracts_get_gons_store_register_origins_from_asm(self) -> None:
         module = load_module()
         asm = """

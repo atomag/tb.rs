@@ -17,7 +17,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_fock_onecenter_exchange_tensor_from_tables,
     gxtb_fock_onsite_fx_scaling_tensor_from_tables, gxtb_fock_onsite_ri_scaling_tensor_from_tables,
     gxtb_get_gons_angular_normalization, gxtb_get_gons_completed_source_fields,
-    gxtb_get_gons_semantic_operations, gxtb_get_gons_source_products,
+    gxtb_get_gons_semantic_operations, gxtb_get_gons_source_loads, gxtb_get_gons_source_products,
     gxtb_get_gons_store_destinations, gxtb_get_gons_wrapper_contract,
     gxtb_get_kfock_apply_recovered_daxpy_updates,
     gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
@@ -1861,6 +1861,36 @@ fn get_gons_wrapper_contract_matches_decompiled_slice_report() {
         0.0,
         "get_gons negative-half scalar literal",
     );
+}
+
+#[test]
+fn get_gons_source_load_contract_matches_asm_slice_report() {
+    let sources = gxtb_get_gons_source_loads();
+
+    assert_eq!(
+        sources.iter().map(|source| source.name).collect::<Vec<_>>(),
+        vec!["lhs_source", "rhs_source", "auxiliary_source"],
+        "get_gons ASM source load order"
+    );
+
+    assert_eq!(sources[0].value_register, "xmm13");
+    assert_eq!(sources[0].base_register, "rdx");
+    assert_eq!(sources[0].index_register, "rsi");
+    assert_eq!(sources[0].base_origin, "var_38h");
+    assert_eq!(sources[0].index_origin, "var_90h * rax");
+    assert_eq!(sources[0].evidence_lines, &[562]);
+    assert_eq!(sources[1].value_register, "xmm19");
+    assert_eq!(sources[1].base_register, "rdi");
+    assert_eq!(sources[1].index_register, "r8");
+    assert_eq!(sources[1].base_origin, "var_c0h");
+    assert_eq!(sources[1].index_origin, "var_98h * rax");
+    assert_eq!(sources[1].evidence_lines, &[563]);
+    assert_eq!(sources[2].value_register, "xmm16");
+    assert_eq!(sources[2].base_register, "r11");
+    assert_eq!(sources[2].index_register, "r12");
+    assert_eq!(sources[2].base_origin, "var_b8h");
+    assert_eq!(sources[2].index_origin, "(r9 + r10) * rax");
+    assert_eq!(sources[2].evidence_lines, &[573]);
 }
 
 #[test]

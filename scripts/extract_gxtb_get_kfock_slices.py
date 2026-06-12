@@ -77,6 +77,12 @@ GONS_ARITHMETIC_SYMBOL_RE = re.compile(
 GONS_ASM_STORE_RE = re.compile(
     r"vmovsd\s+qword\s+\[(?P<base>[a-z0-9]+)\s+\+\s+(?P<index>[a-z0-9]+)\],\s*(?P<value>xmm[0-9]+)"
 )
+GONS_ASM_LOAD_RE = re.compile(
+    r"vmovsd\s+(?P<value>xmm[0-9]+),\s*qword\s+\[(?P<base>[a-z0-9]+)\s+\+\s+(?P<index>[a-z0-9]+)\]"
+)
+GONS_ASM_MUL_MEMORY_RE = re.compile(
+    r"vmulsd\s+(?P<value>xmm[0-9]+),\s*(?P<src>xmm[0-9]+),\s*qword\s+\[(?P<base>[a-z0-9]+)\s+\+\s+(?P<index>[a-z0-9]+)\]"
+)
 ASM_MOV_QWORD_VAR_RE = re.compile(
     r"\bmov\s+(?P<dst>[a-z0-9]+),\s*qword\s+\[(?P<var>var_[0-9A-Za-z]+h?)\]"
 )
@@ -208,6 +214,30 @@ class GonsStoreDestination:
 
 
 @dataclass(frozen=True)
+class GonsSourceLoad:
+    name: str
+    value_register: str
+    base_register: str
+    index_register: str
+    base_origin: str | None
+    index_origin: str | None
+    evidence_lines: tuple[int, ...]
+    evidence: str
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "value_register": self.value_register,
+            "base_register": self.base_register,
+            "index_register": self.index_register,
+            "base_origin": self.base_origin,
+            "index_origin": self.index_origin,
+            "evidence_lines": list(self.evidence_lines),
+            "evidence": compact(self.evidence, 480),
+        }
+
+
+@dataclass(frozen=True)
 class GonsReport:
     worker: str | None
     output_descriptors: tuple[str, ...]
@@ -216,6 +246,7 @@ class GonsReport:
     worker_constants: tuple[tuple[str, float, str], ...]
     worker_arithmetic_fragments: tuple[GonsArithmeticFragment, ...]
     worker_semantic_operations: tuple[GonsSemanticOperation, ...]
+    worker_source_loads: tuple[GonsSourceLoad, ...]
     worker_store_destinations: tuple[GonsStoreDestination, ...]
 
     def to_json(self) -> dict[str, object]:
@@ -244,6 +275,10 @@ class GonsReport:
             ],
             "worker_semantic_operations": [
                 operation.to_json() for operation in self.worker_semantic_operations
+            ],
+            "worker_source_loads": [
+                source_load.to_json()
+                for source_load in self.worker_source_loads
             ],
             "worker_store_destinations": [
                 destination.to_json()
@@ -373,6 +408,17 @@ class KfockSliceReport:
                     for operation in self.get_gons.worker_semantic_operations
                 )
                 if self.get_gons.worker_semantic_operations
+                else "none found"
+            ),
+            "- worker source loads: "
+            + (
+                "; ".join(
+                    f"`{source_load.name}` {source_load.value_register}<-[{source_load.base_register}+{source_load.index_register}]"
+                    f" origin=[{source_load.base_origin or '?'}+{source_load.index_origin or '?'}]"
+                    f" lines={','.join(str(line) for line in source_load.evidence_lines)}"
+                    for source_load in self.get_gons.worker_source_loads
+                )
+                if self.get_gons.worker_source_loads
                 else "none found"
             ),
             "- worker store destinations: "
@@ -856,6 +902,19 @@ def find_first_line(
     return None
 
 
+def find_last_line(
+    lines: list[str],
+    predicate,
+    start: int = 0,
+    end: int | None = None,
+) -> int | None:
+    stop = len(lines) if end is None else min(end, len(lines))
+    for index in range(stop - 1, max(start, 0) - 1, -1):
+        if predicate(lines[index]):
+            return index + 1
+    return None
+
+
 def extract_gons_worker_asm_semantic_operations(
     worker_asm_source: str,
 ) -> tuple[GonsSemanticOperation, ...]:
@@ -1081,6 +1140,84 @@ def extract_gons_worker_asm_semantic_operations(
             )
 
     return tuple(operations)
+
+
+def gons_source_load_from_line(
+    name: str,
+    lines: list[str],
+    line_number: int | None,
+) -> GonsSourceLoad | None:
+    if line_number is None:
+        return None
+    line = lines[line_number - 1]
+    match = GONS_ASM_LOAD_RE.search(line) or GONS_ASM_MUL_MEMORY_RE.search(line)
+    if match is None:
+        return None
+    register_origins = infer_asm_register_origins(lines, line_number)
+    evidence_lines = (line_number,)
+    return GonsSourceLoad(
+        name=name,
+        value_register=match.group("value"),
+        base_register=match.group("base"),
+        index_register=match.group("index"),
+        base_origin=register_origins.get(match.group("base")),
+        index_origin=register_origins.get(match.group("index")),
+        evidence_lines=evidence_lines,
+        evidence=line_evidence(lines, evidence_lines),
+    )
+
+
+def extract_gons_worker_asm_source_loads(
+    worker_asm_source: str,
+) -> tuple[GonsSourceLoad, ...]:
+    lines = strip_ansi(worker_asm_source).splitlines()
+    if not lines:
+        return ()
+
+    fma_line = find_first_line(
+        lines,
+        lambda line: "vfnmadd213sd xmm19, xmm14, xmm14" in line,
+    )
+    if fma_line is None:
+        return ()
+
+    fma_index = fma_line - 1
+    search_start = max(0, fma_index - 24)
+    source_lines = (
+        (
+            "lhs_source",
+            find_last_line(
+                lines,
+                lambda line: "vmovsd xmm13, qword" in line,
+                start=search_start,
+                end=fma_index,
+            ),
+        ),
+        (
+            "rhs_source",
+            find_last_line(
+                lines,
+                lambda line: "vmulsd xmm19, xmm13, qword" in line,
+                start=search_start,
+                end=fma_index,
+            ),
+        ),
+        (
+            "auxiliary_source",
+            find_last_line(
+                lines,
+                lambda line: "vmovsd xmm16, qword" in line,
+                start=search_start,
+                end=fma_index,
+            ),
+        ),
+    )
+    source_loads: list[GonsSourceLoad] = []
+    for name, line_number in source_lines:
+        source_load = gons_source_load_from_line(name, lines, line_number)
+        if source_load is not None:
+            source_loads.append(source_load)
+    return tuple(source_loads)
 
 
 def gons_store_destination_from_line(
@@ -1742,6 +1879,7 @@ def extract_get_gons(
             worker_source,
             worker_asm_source,
         ),
+        worker_source_loads=extract_gons_worker_asm_source_loads(worker_asm_source or ""),
         worker_store_destinations=extract_gons_worker_asm_store_destinations(
             worker_asm_source or ""
         ),

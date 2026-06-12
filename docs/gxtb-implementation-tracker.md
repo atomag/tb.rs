@@ -2046,6 +2046,14 @@ population state it needs, not another isolated parameter table.
   `rax * var_108h`, `(r8 + r9) * rax`) into both the generated report and
   `gxtb_get_gons_store_destinations`. This narrows the descriptor-alias search
   without promoting any unverified onsite-RI/BO chemistry label.
+- [x] Added the matching source-load side of the same recovered `get_gons`
+  block. The slicer now emits `worker_source_loads`, and production Rust
+  exposes `gxtb_get_gons_source_loads` for the three memory operands feeding the
+  scalar sequence: `lhs_source` from `[var_38h + var_90h * rax]`, `rhs_source`
+  from `[var_c0h + var_98h * rax]`, and `auxiliary_source` from
+  `[var_b8h + (r9 + r10) * rax]`. These names match the safe Rust helper inputs
+  but remain register-origin evidence until final BO/onsite-RI descriptor
+  aliases are assigned.
 - [x] Added the typed production source-setup contract
   `gxtb_get_kfock_source_setup_events`, preserving the twelve reviewed x64 finite
   `get_kfock` setup events from the generated report: `dsymm`, three
