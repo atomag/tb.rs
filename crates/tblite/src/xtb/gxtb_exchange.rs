@@ -1717,6 +1717,42 @@ pub fn gxtb_get_kfock_apply_recovered_daxpy_updates(
     Ok(())
 }
 
+/// Build the recovered `iStack_800` source vector from the current `var_4a8` column.
+///
+/// The finite x64 `get_kfock` branch stores `var_798h._4_4_` as a one-based
+/// loop index, computes the descriptor base `(index - lower_bound) * stride`
+/// at lines 1458 and 1470, copies that current `var_4a8` column into
+/// `iStack_800` at lines 1487-1495 plus the scalar tail at lines 1510-1512,
+/// and then passes `&iStack_800` to the line-1529 `onsite_fx_symv` call. This
+/// helper ports only that clear producer. The later `iStack_860` and
+/// `iStack_8c0` scratch producers remain explicit until their descriptor
+/// lower-bound arithmetic is fully assigned.
+pub fn gxtb_get_kfock_var4a8_current_column_source(
+    var_4a8: ArrayView2<'_, Real>,
+    one_based_column: usize,
+) -> Result<Array1<Real>> {
+    if one_based_column == 0 || one_based_column > var_4a8.ncols() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock var_4a8 current column index must be in 1..={}, got {one_based_column}",
+            var_4a8.ncols()
+        )));
+    }
+
+    let column = one_based_column - 1;
+    let mut source = Array1::zeros(var_4a8.nrows());
+    for row in 0..var_4a8.nrows() {
+        let value = var_4a8[[row, column]];
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock var_4a8 current-column source ({row},{column}) must be finite, got {value}"
+            )));
+        }
+        source[row] = value;
+    }
+
+    Ok(source)
+}
+
 /// Apply the recovered x64 `get_kfock` line-3283 scalar scatter update.
 ///
 /// Immediately after the second recovered DAXPY loop, the decompile loads one
