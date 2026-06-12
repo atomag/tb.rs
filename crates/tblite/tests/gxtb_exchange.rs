@@ -45,6 +45,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_flow, gxtb_get_kfock_outlined_worker_offdiagonal_source_term,
     gxtb_get_kfock_outlined_worker_same_index_source_terms,
     gxtb_get_kfock_outlined_worker_semantic_operations,
+    gxtb_get_kfock_outlined_worker_source_operand_roles,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_slot,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slice_from_recovered_indices,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slot,
@@ -4239,6 +4240,109 @@ fn get_kfock_outlined_worker_source_terms_match_recovered_scalar_loop_formulas()
         .is_err(),
         "recovered source-term reducers reject non-finite source values"
     );
+}
+
+#[test]
+fn get_kfock_outlined_worker_source_operand_roles_pin_scalar_field_loads() {
+    let roles = gxtb_get_kfock_outlined_worker_source_operand_roles();
+    assert_eq!(
+        roles.len(),
+        21,
+        "same-index has 11 source fields and off-diagonal has 10 source fields"
+    );
+
+    let same_fields = [
+        "primary_source",
+        "primary_weight",
+        "left_column_scale",
+        "left_source",
+        "right_column_scale",
+        "right_source",
+        "quadratic_column_scale",
+        "quadratic_source",
+        "diagonal_source",
+        "secondary_source",
+        "curvature_scale",
+    ];
+    for field in same_fields {
+        let matches: Vec<_> = roles
+            .iter()
+            .filter(|role| {
+                role.branch == GxtbKfockOutlinedWorkerTailBranch::SameIndex && role.field == field
+            })
+            .collect();
+        assert_eq!(
+            matches.len(),
+            1,
+            "same-index source field {field} must have one recovered operand role"
+        );
+    }
+
+    let offdiag_fields = [
+        "left_column_scale",
+        "left_source",
+        "right_column_scale",
+        "right_source",
+        "mixed_source",
+        "mixed_weight",
+        "quadratic_column_scale",
+        "quadratic_source",
+        "diagonal_source",
+        "curvature_scale",
+    ];
+    for field in offdiag_fields {
+        let matches: Vec<_> = roles
+            .iter()
+            .filter(|role| {
+                role.branch == GxtbKfockOutlinedWorkerTailBranch::OffDiagonal && role.field == field
+            })
+            .collect();
+        assert_eq!(
+            matches.len(),
+            1,
+            "off-diagonal source field {field} must have one recovered operand role"
+        );
+    }
+
+    let same_primary = roles
+        .iter()
+        .find(|role| {
+            role.branch == GxtbKfockOutlinedWorkerTailBranch::SameIndex
+                && role.field == "primary_source"
+        })
+        .unwrap();
+    assert_eq!(same_primary.operand_expression, "(%r9,%rsi,8)");
+    assert!(same_primary.evidence_addresses.contains(&"0x1bc55f0"));
+
+    let same_secondary = roles
+        .iter()
+        .find(|role| {
+            role.branch == GxtbKfockOutlinedWorkerTailBranch::SameIndex
+                && role.field == "secondary_source"
+        })
+        .unwrap();
+    assert_eq!(same_secondary.operand_expression, "0x8(%r15,%rsi,8)");
+    assert!(same_secondary.evidence_addresses.contains(&"0x1bc562a"));
+
+    let offdiag_mixed = roles
+        .iter()
+        .find(|role| {
+            role.branch == GxtbKfockOutlinedWorkerTailBranch::OffDiagonal
+                && role.field == "mixed_source"
+        })
+        .unwrap();
+    assert_eq!(offdiag_mixed.operand_expression, "0x8(%r9,%rsi,8)");
+    assert!(offdiag_mixed.evidence_addresses.contains(&"0x1bc5a1e"));
+
+    let offdiag_curvature = roles
+        .iter()
+        .find(|role| {
+            role.branch == GxtbKfockOutlinedWorkerTailBranch::OffDiagonal
+                && role.field == "curvature_scale"
+        })
+        .unwrap();
+    assert_eq!(offdiag_curvature.operand_expression, "%xmm8");
+    assert!(offdiag_curvature.evidence_addresses.contains(&"0x1bc5a3f"));
 }
 
 #[test]

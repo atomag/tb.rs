@@ -2216,6 +2216,15 @@ population state it needs, not another isolated parameter table.
   scalar arithmetic and finite checks only; descriptor-to-chemistry labels and
   branch activation remain zero-gated until the surrounding worker index
   mapping is complete.
+- [x] Pinned the scalar source-input operand roles for that worker. Production
+  Rust now exposes `gxtb_get_kfock_outlined_worker_source_operand_roles`, a
+  reviewed table that maps every field of
+  `GxtbKfockOutlinedWorkerSameIndexSourceInput` and
+  `GxtbKfockOutlinedWorkerOffdiagonalSourceInput` to its recovered x64 operand
+  expression and evidence address. This is the next descriptor-wiring bridge:
+  source expansion can now target named input fields without re-reading raw
+  assembly, while the final `var_760h/iStack_800/iStack_860/iStack_8c0`
+  aliases and BO/onsite-RI/onsite-FX chemistry labels remain unresolved.
 - [x] Composed those source terms through the recovered slot writeback:
   `gxtb_get_kfock_outlined_worker_store_same_index_source_slot` and
   `gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slot` now reduce

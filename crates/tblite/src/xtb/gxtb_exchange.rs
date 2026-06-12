@@ -2974,6 +2974,15 @@ pub struct GxtbKfockOutlinedWorkerSemanticOperation {
     pub evidence_addresses: &'static [&'static str],
 }
 
+/// Recovered operand role for one scalar source-input field in `fcn.08016cf2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockOutlinedWorkerSourceOperandRole {
+    pub branch: GxtbKfockOutlinedWorkerTailBranch,
+    pub field: &'static str,
+    pub operand_expression: &'static str,
+    pub evidence_addresses: &'static [&'static str],
+}
+
 /// Recovered local-stack slot role feeding the `fcn.08016cf2` tail store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GxtbKfockOutlinedWorkerTailSlotRole {
@@ -3180,6 +3189,136 @@ const GXTB_KFOCK_OUTLINED_WORKER_SEMANTIC_OPERATIONS:
             ],
         },
     ];
+
+const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_OPERAND_ROLES: [GxtbKfockOutlinedWorkerSourceOperandRole;
+    21] = [
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "primary_source",
+        operand_expression: "(%r9,%rsi,8)",
+        evidence_addresses: &["0x1bc55f0", "0x1bc55f6"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "primary_weight",
+        operand_expression: "0x8(%rdi,%rsi,8)",
+        evidence_addresses: &["0x1bc55f6"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "left_column_scale",
+        operand_expression: "%xmm3",
+        evidence_addresses: &["0x1bc558d", "0x1bc560b"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "left_source",
+        operand_expression: "(%r11,%rsi,8)",
+        evidence_addresses: &["0x1bc5605", "0x1bc560b"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "right_column_scale",
+        operand_expression: "%xmm15",
+        evidence_addresses: &["0x1bc5583", "0x1bc5624"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "right_source",
+        operand_expression: "(%r10,%rsi,8)",
+        evidence_addresses: &["0x1bc5624"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "quadratic_column_scale",
+        operand_expression: "%xmm2",
+        evidence_addresses: &["0x1bc5558", "0x1bc55fe"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "quadratic_source",
+        operand_expression: "(%r12,%rsi,8)",
+        evidence_addresses: &["0x1bc55fe"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "diagonal_source",
+        operand_expression: "0x8(%rdx)",
+        evidence_addresses: &["0x1bc5611", "0x1bc5618", "0x1bc561e"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "secondary_source",
+        operand_expression: "0x8(%r15,%rsi,8)",
+        evidence_addresses: &["0x1bc562a"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "curvature_scale",
+        operand_expression: "%xmm8",
+        evidence_addresses: &["0x1bc561e", "0x1bc5632"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "left_column_scale",
+        operand_expression: "%xmm1",
+        evidence_addresses: &["0x1bc59a4", "0x1bc5a10"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "left_source",
+        operand_expression: "(%r11,%rsi,8)",
+        evidence_addresses: &["0x1bc5a10"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "right_column_scale",
+        operand_expression: "%xmm2",
+        evidence_addresses: &["0x1bc59ae", "0x1bc5a38"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "right_source",
+        operand_expression: "(%r10,%rsi,8)",
+        evidence_addresses: &["0x1bc5a38"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "mixed_source",
+        operand_expression: "0x8(%r9,%rsi,8)",
+        evidence_addresses: &["0x1bc5a1e", "0x1bc5a25"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "mixed_weight",
+        operand_expression: "(%rdi,%rsi,8)",
+        evidence_addresses: &["0x1bc5a25"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "quadratic_column_scale",
+        operand_expression: "%xmm0",
+        evidence_addresses: &["0x1bc5979", "0x1bc5a17"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "quadratic_source",
+        operand_expression: "(%r12,%rsi,8)",
+        evidence_addresses: &["0x1bc5a17"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "diagonal_source",
+        operand_expression: "0x8(%r15)",
+        evidence_addresses: &["0x1bc5a2c", "0x1bc5a32"],
+    },
+    GxtbKfockOutlinedWorkerSourceOperandRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "curvature_scale",
+        operand_expression: "%xmm8",
+        evidence_addresses: &["0x1bc5a3f"],
+    },
+];
 
 const GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_ROLES: [GxtbKfockOutlinedWorkerTailSlotRole; 7] = [
     GxtbKfockOutlinedWorkerTailSlotRole {
@@ -3519,6 +3658,16 @@ pub fn gxtb_get_kfock_outlined_worker_flow() -> &'static GxtbKfockOutlinedWorker
 pub fn gxtb_get_kfock_outlined_worker_semantic_operations(
 ) -> &'static [GxtbKfockOutlinedWorkerSemanticOperation] {
     &GXTB_KFOCK_OUTLINED_WORKER_SEMANTIC_OPERATIONS
+}
+
+/// Reviewed scalar source operands consumed by `fcn.08016cf2`.
+///
+/// These records pin the assembly-level operands behind the same-index and
+/// off-diagonal source-input structs. They deliberately stop before top-level
+/// descriptor aliases or BO/onsite-RI/onsite-FX chemistry labels are assigned.
+pub fn gxtb_get_kfock_outlined_worker_source_operand_roles(
+) -> &'static [GxtbKfockOutlinedWorkerSourceOperandRole] {
+    &GXTB_KFOCK_OUTLINED_WORKER_SOURCE_OPERAND_ROLES
 }
 
 /// Reviewed x64 local-stack slots consumed by the `fcn.08016cf2` tail store.
