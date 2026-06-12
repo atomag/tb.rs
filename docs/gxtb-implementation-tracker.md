@@ -484,7 +484,10 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   also implemented as a safe Rust same-shell AO accumulation helper with the
   recovered machine-epsilon skip threshold. Remaining exchange work is now
   mapping the `get_kfock` BO scalar vector into that primitive, periodic
-  `get_gbocorr_3d`, full MFX+OFX+BO `get_kfock` parity, and SCC integration.
+  `get_gbocorr_3d`, and full MFX+OFX+BO `get_kfock` parity. The verified
+  MFX/OFX paper terms are now attached to the prepared g-xTB SCC path as the
+  default dense-Fock contribution when no explicit dense-Fock object is
+  installed.
 
 ### Waiting Components
 
@@ -500,9 +503,8 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   Isolated repulsion energy and charge potential are now fixture-gated for
   water.
 - Atomic increment wiring; third- and fourth-order shell TB; anisotropic
-  electrostatics; spin polarization; MFX constructor defaults, default `R0_AB`
-  source, exact pair exponent semantics, binary `add_exchange` parity, onsite
-  exchange correction, and attachment to the full SCC iterator;
+  electrostatics; spin polarization; remaining onsite exchange correction and
+  strict full `get_kfock` parity;
   self-consistent D4S-rev; gradients; and the public `CalculatorBuilder::gxtb`.
 
 ### Better Alignment Direction
@@ -555,11 +557,10 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    `onsite_ri_hadamard_add` same-shell AO block primitive is also in Rust, and
    the constructor atom-shell descriptors from `pg_fock_offdiag_l` and
    `pg_fock_kq` now match the x64 local-shell-by-atom layout. The next exchange
-   step is building the `new_exchange_fock` onsite-RI tensor at slot `0x288`
-   from those descriptors and mapping its `get_kfock` use into the Rust
-   primitive, then fixture-gating the finite branch, unignoring the water
-   `get_kfock` cache parity fixture, wiring dense exchange into SCC, and
-   continuing anisotropic
+   step is mapping the recovered onsite-RI/onsite-FX tensors and the remaining
+   BO scalar/source fields through the `get_kfock` Rust primitives, then
+   fixture-gating the finite branch, unignoring the water
+   `get_kfock` cache parity fixture, and continuing anisotropic
    electrostatics, spin, third/fourth-order TB, and D4S-rev.
 8. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
    stable.
@@ -1487,6 +1488,11 @@ population state it needs, not another isolated parameter table.
   verified OFX dense-Fock contribution.
 - [x] Added `GxtbMfxOfxDenseFock` and `GxtbModel` construction for the combined
   verified MFX+OFX dense exchange SCF hook.
+- [x] Attached the verified MFX+OFX dense exchange terms to prepared g-xTB SCC:
+  `PreparedSinglepointScfState::prepare` installs
+  `GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults` for g-xTB H0 when
+  no explicit dense-Fock contribution is present, and rebuilds the automatic
+  object on repeated prepares so basis-dependent AO tables do not go stale.
 - [x] Recovered and implemented finite-system `get_gbocorr_0d` BO damping as
   `gxtb_bocorr_damping_matrix` with explicit `R0_AB`, `strength_AB`, `width_AB`,
   and `kq` inputs.
@@ -1573,7 +1579,7 @@ population state it needs, not another isolated parameter table.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`
-  cache fixture, and attach dense exchange to the full SCC iterator.
+  cache fixture, and compare the full finite-branch dense exchange cache.
 - [ ] D4S-rev dispersion path.
 - [x] SCF dense Fock contribution plumbing.
 - [ ] `CalculatorBuilder::gxtb` runnable integration.

@@ -58,6 +58,13 @@ class ExtractQvszpParamDataTests(unittest.TestCase):
         finally:
             path.unlink(missing_ok=True)
 
+    def test_checked_in_qvszp_table_matches_generator_output(self) -> None:
+        module = load_module()
+        generated = module.generate(module.DEFAULT_BASIS.resolve())
+        checked_in = module.DEFAULT_OUTPUT.read_text(encoding="utf-8")
+
+        self.assertEqual(generated, checked_in)
+
 
 if __name__ == "__main__":
     unittest.main()

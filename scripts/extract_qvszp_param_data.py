@@ -18,6 +18,7 @@ binary helper keeps the same ``q - k1*q^2`` sign convention.
 from __future__ import annotations
 
 import argparse
+import subprocess
 from pathlib import Path
 
 
@@ -43,6 +44,23 @@ def rust_scalar_array(name: str, values: list[float], ty: str) -> str:
         for idx in range(0, len(values), 8)
     )
     return f"pub const {name}: [{ty}; MAX_ELEM] = [\n{body}\n];\n"
+
+
+def rustfmt_module(content: str) -> str:
+    try:
+        result = subprocess.run(
+            ["rustfmt", "--edition", "2021"],
+            input=content.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("rustfmt is required to generate q-vSZP table data") from exc
+    if result.returncode != 0:
+        stderr = result.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"rustfmt failed while generating q-vSZP table data: {stderr}")
+    return result.stdout.decode("utf-8")
 
 
 def parse_basis_header_parameters(path: Path) -> tuple[list[float], list[float], list[float]]:
@@ -108,7 +126,7 @@ def generate(basis: Path) -> str:
         rust_scalar_array("QVSZP_K3", k3, "Real"),
         "",
     ]
-    return "\n".join(out)
+    return rustfmt_module("\n".join(out))
 
 
 def main() -> None:
