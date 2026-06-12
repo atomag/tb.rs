@@ -4791,6 +4791,39 @@ pub struct GxtbKfockHadamardScaleInputs<'a> {
     pub onsite_ri_prefactor: Real,
 }
 
+/// Decompiled object/source labels for one cluster's scale and tensor inputs.
+///
+/// These labels are recovered x64 expressions such as `iVar43 + 0x1a0` or
+/// `iVar28`. They are deliberately separate from the ndarray views because the
+/// safe Rust test fixtures can reuse arrays while still checking that future
+/// source-producer wiring names the same binary object source as the reviewed
+/// `get_kfock` slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GxtbKfockHadamardScaleSourceLabels {
+    pub shell_scale: Option<&'static str>,
+    pub atom_scale: Option<&'static str>,
+    pub onsite_fx_tensor: Option<&'static str>,
+    pub onsite_ri_tensor: Option<&'static str>,
+}
+
+/// Per-cluster recovered source labels for the Hadamard scale/tensor views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockHadamardClusterScaleSourceLabelSet {
+    pub cluster1: GxtbKfockHadamardScaleSourceLabels,
+    pub cluster2: GxtbKfockHadamardScaleSourceLabels,
+    pub cluster3: GxtbKfockHadamardScaleSourceLabels,
+}
+
+impl GxtbKfockHadamardClusterScaleSourceLabelSet {
+    fn get(&self, kind: GxtbKfockHadamardClusterKind) -> &GxtbKfockHadamardScaleSourceLabels {
+        match kind {
+            GxtbKfockHadamardClusterKind::Cluster1 => &self.cluster1,
+            GxtbKfockHadamardClusterKind::Cluster2 => &self.cluster2,
+            GxtbKfockHadamardClusterKind::Cluster3 => &self.cluster3,
+        }
+    }
+}
+
 /// Per-cluster scale/tensor sources for recovered `get_kfock` Hadamard helpers.
 ///
 /// The x64 finite branch does not use one shared hidden helper object for every
@@ -4823,6 +4856,89 @@ impl<'a> GxtbKfockHadamardClusterScaleSet<'a> {
             GxtbKfockHadamardClusterKind::Cluster3 => &self.cluster3,
         }
     }
+}
+
+/// Return the reviewed x64 object expressions expected for Hadamard scale sources.
+///
+/// This is derived from `GxtbKfockRecoveredCallContract::object_expression` so
+/// tests and future wiring can compare source labels mechanically against the
+/// same contracts that drive helper order and descriptor routing.
+pub fn gxtb_get_kfock_hadamard_recovered_scale_source_labels(
+) -> GxtbKfockHadamardClusterScaleSourceLabelSet {
+    GxtbKfockHadamardClusterScaleSourceLabelSet {
+        cluster1: gxtb_kfock_hadamard_scale_source_labels_from_contract(
+            GxtbKfockHadamardClusterKind::Cluster1,
+        ),
+        cluster2: gxtb_kfock_hadamard_scale_source_labels_from_contract(
+            GxtbKfockHadamardClusterKind::Cluster2,
+        ),
+        cluster3: gxtb_kfock_hadamard_scale_source_labels_from_contract(
+            GxtbKfockHadamardClusterKind::Cluster3,
+        ),
+    }
+}
+
+fn gxtb_kfock_hadamard_scale_source_labels_from_contract(
+    kind: GxtbKfockHadamardClusterKind,
+) -> GxtbKfockHadamardScaleSourceLabels {
+    let mut labels = GxtbKfockHadamardScaleSourceLabels::default();
+    for call in kind.recovered_call_contract() {
+        match call.op {
+            GxtbKfockHadamardOp::Shell => labels.shell_scale = call.object_expression,
+            GxtbKfockHadamardOp::Atom => labels.atom_scale = call.object_expression,
+            GxtbKfockHadamardOp::OnsiteFx => labels.onsite_fx_tensor = call.object_expression,
+            GxtbKfockHadamardOp::OnsiteRi => labels.onsite_ri_tensor = call.object_expression,
+        }
+    }
+    labels
+}
+
+/// Validate caller-provided scale/tensor source labels against recovered x64 evidence.
+pub fn gxtb_validate_kfock_hadamard_scale_source_labels(
+    kind: GxtbKfockHadamardClusterKind,
+    labels: &GxtbKfockHadamardScaleSourceLabels,
+) -> Result<()> {
+    let expected = gxtb_kfock_hadamard_scale_source_labels_from_contract(kind);
+    validate_kfock_hadamard_scale_source_label(
+        kind,
+        "shell_scale",
+        expected.shell_scale,
+        labels.shell_scale,
+    )?;
+    validate_kfock_hadamard_scale_source_label(
+        kind,
+        "atom_scale",
+        expected.atom_scale,
+        labels.atom_scale,
+    )?;
+    validate_kfock_hadamard_scale_source_label(
+        kind,
+        "onsite_fx_tensor",
+        expected.onsite_fx_tensor,
+        labels.onsite_fx_tensor,
+    )?;
+    validate_kfock_hadamard_scale_source_label(
+        kind,
+        "onsite_ri_tensor",
+        expected.onsite_ri_tensor,
+        labels.onsite_ri_tensor,
+    )?;
+    Ok(())
+}
+
+fn validate_kfock_hadamard_scale_source_label(
+    kind: GxtbKfockHadamardClusterKind,
+    field: &str,
+    expected: Option<&'static str>,
+    actual: Option<&'static str>,
+) -> Result<()> {
+    if expected == actual {
+        return Ok(());
+    }
+    Err(Error::InvalidInput(format!(
+        "g-xTB get_kfock {:?} {field} source-label mismatch: expected {:?}, got {:?}",
+        kind, expected, actual
+    )))
 }
 
 #[derive(Debug, Clone)]
@@ -4995,6 +5111,34 @@ pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_cluster_
         gxtb_get_kfock_hadamard_cluster_add(target, basis, &cluster)?;
     }
     Ok(())
+}
+
+/// Apply recovered Hadamard clusters after checking scale/tensor source labels.
+///
+/// This helper is meant for the next binary-wiring layer: it accepts the same
+/// numerical scale views as the unlabeled cluster-scale path, but first checks
+/// that the caller's source labels match the reviewed x64 object expressions.
+/// Validation happens before descriptor assembly, so label mismatches cannot
+/// leave partially written AO exchange output.
+pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_labeled_cluster_scales<
+    'a,
+>(
+    target: &mut Array2<Real>,
+    basis: &BasisSet,
+    inputs: GxtbKfockHadamardAliasInputs<'a>,
+    scales: &GxtbKfockHadamardClusterScaleSet<'a>,
+    labels: &GxtbKfockHadamardClusterScaleSourceLabelSet,
+) -> Result<()> {
+    for kind in [
+        GxtbKfockHadamardClusterKind::Cluster1,
+        GxtbKfockHadamardClusterKind::Cluster2,
+        GxtbKfockHadamardClusterKind::Cluster3,
+    ] {
+        gxtb_validate_kfock_hadamard_scale_source_labels(kind, labels.get(kind))?;
+    }
+    gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_cluster_scales(
+        target, basis, inputs, scales,
+    )
 }
 
 /// Apply one recovered `get_kfock` Hadamard cluster through safe Rust helpers.
