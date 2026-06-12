@@ -2130,6 +2130,8 @@ pub struct GxtbKfockOnsiteFxInputVectors {
 /// together so downstream source-field wiring can consume one ordered state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockRecoveredSourceStage {
+    pub source_column_count: usize,
+    pub one_based_column: usize,
     pub var_760_after_line1468: Array2<Real>,
     pub i_stack_920: Array2<Real>,
     pub onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors,
@@ -2375,6 +2377,8 @@ pub fn gxtb_get_kfock_recovered_source_stage_from_var4a0(
     };
 
     Ok(GxtbKfockRecoveredSourceStage {
+        source_column_count: var_4a8.ncols(),
+        one_based_column,
         var_760_after_line1468,
         i_stack_920,
         onsite_fx_inputs,
@@ -2470,14 +2474,12 @@ pub fn gxtb_get_kfock_outlined_worker_call_scalars(
 /// Build the borrowed line-2541 call boundary from recovered pre-worker state.
 pub fn gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage<'a>(
     stage: &'a GxtbKfockRecoveredPreWorkerStage,
-    var_4a8_column_count: usize,
-    one_based_column: usize,
 ) -> Result<GxtbKfockOutlinedWorkerCallState<'a>> {
     Ok(GxtbKfockOutlinedWorkerCallState {
         fan_in: gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage(stage),
         scalars: gxtb_get_kfock_outlined_worker_call_scalars(
-            var_4a8_column_count,
-            one_based_column,
+            stage.source_stage.source_column_count,
+            stage.source_stage.one_based_column,
         )?,
     })
 }

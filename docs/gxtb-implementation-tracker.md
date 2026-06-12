@@ -2200,6 +2200,13 @@ population state it needs, not another isolated parameter table.
   columns select `1.0`. `GxtbKfockOutlinedWorkerCallState` now bundles these
   scalars with the borrowed fan-in without executing the unresolved worker
   loop.
+- [x] Tightened the line-2541 call-state metadata ownership:
+  `GxtbKfockRecoveredSourceStage` now retains both the `var_4a8` source column
+  count and the recovered one-based `var_798h._4_4_` column used to build its
+  `iStack_800` source. The call-state builder derives `var_878h` and the
+  `var_720h`/`var_728h` descriptor scalars from that stage metadata, avoiding a
+  possible mismatch between the fan-in vectors and separately supplied loop
+  scalars.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and

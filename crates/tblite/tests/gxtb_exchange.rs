@@ -3445,6 +3445,15 @@ fn get_kfock_recovered_source_stage_composes_line1468_product_and_onsite_sources
             &format!("composed source stage iStack_5e0({index})"),
         );
     }
+    assert_eq!(
+        actual.source_column_count,
+        var_4a8.ncols(),
+        "source stage retains the recovered var_4a8 loop extent"
+    );
+    assert_eq!(
+        actual.one_based_column, 2,
+        "source stage retains the recovered one-based var_798 loop column"
+    );
 
     let wrong_product_source = Array2::<Real>::zeros((basis.nao, basis.nao + 1));
     assert!(gxtb_get_kfock_recovered_source_stage_from_var4a0(
@@ -3711,8 +3720,7 @@ fn get_kfock_outlined_worker_call_state_keeps_recovered_scalar_descriptors() {
     )
     .unwrap();
     let call_state =
-        gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage(&stage, var_4a8.ncols(), 2)
-            .unwrap();
+        gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage(&stage).unwrap();
 
     assert_close(
         call_state.fan_in.i_stack_800[0],
