@@ -740,6 +740,183 @@ pub fn ofx_dual_density(
     Ok((density.dot(&overlap) + overlap.dot(&density)) * 0.5)
 }
 
+/// Decompiled `get_kfock` Hadamard helper kind.
+///
+/// These labels come from
+/// `tmp/decomp/revng/prescf/rizin_exchange/reports/get_kfock_call_slices.md`
+/// and describe only the finite-branch helper choreography. The source
+/// matrices and scale descriptors are still explicit caller inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbKfockHadamardOp {
+    Shell,
+    Atom,
+    OnsiteFx,
+    OnsiteRi,
+}
+
+/// Recovered `get_kfock` Hadamard cluster from the x64 finite branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbKfockHadamardClusterKind {
+    /// x64 `get_kfock` report lines 2648-2682.
+    Cluster1,
+    /// x64 `get_kfock` report lines 2882-2932.
+    Cluster2,
+    /// x64 `get_kfock` report lines 3120-3175.
+    Cluster3,
+}
+
+impl GxtbKfockHadamardClusterKind {
+    pub fn helper_order(self) -> &'static [GxtbKfockHadamardOp] {
+        match self {
+            Self::Cluster1 => &[
+                GxtbKfockHadamardOp::Shell,
+                GxtbKfockHadamardOp::Atom,
+                GxtbKfockHadamardOp::OnsiteFx,
+                GxtbKfockHadamardOp::OnsiteRi,
+            ],
+            Self::Cluster2 => &[
+                GxtbKfockHadamardOp::OnsiteFx,
+                GxtbKfockHadamardOp::OnsiteRi,
+                GxtbKfockHadamardOp::Shell,
+            ],
+            Self::Cluster3 => &[
+                GxtbKfockHadamardOp::Shell,
+                GxtbKfockHadamardOp::OnsiteFx,
+                GxtbKfockHadamardOp::OnsiteRi,
+            ],
+        }
+    }
+
+    fn has_helper(self, op: GxtbKfockHadamardOp) -> bool {
+        self.helper_order().contains(&op)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GxtbKfockShellHadamardTerm<'a> {
+    pub source: ArrayView2<'a, Real>,
+    pub scale: ArrayView2<'a, Real>,
+    pub prefactor: Real,
+}
+
+#[derive(Debug, Clone)]
+pub struct GxtbKfockAtomHadamardTerm<'a> {
+    pub source: ArrayView2<'a, Real>,
+    pub scale: ArrayView2<'a, Real>,
+    pub prefactor: Real,
+}
+
+#[derive(Debug, Clone)]
+pub struct GxtbKfockTensorHadamardTerm<'a> {
+    pub source: ArrayView2<'a, Real>,
+    pub tensor: ArrayView4<'a, Real>,
+    pub prefactor: Real,
+}
+
+#[derive(Debug, Clone)]
+pub struct GxtbKfockHadamardCluster<'a> {
+    pub kind: GxtbKfockHadamardClusterKind,
+    pub shell: Option<GxtbKfockShellHadamardTerm<'a>>,
+    pub atom: Option<GxtbKfockAtomHadamardTerm<'a>>,
+    pub onsite_fx: Option<GxtbKfockTensorHadamardTerm<'a>>,
+    pub onsite_ri: Option<GxtbKfockTensorHadamardTerm<'a>>,
+}
+
+/// Apply one recovered `get_kfock` Hadamard cluster through safe Rust helpers.
+///
+/// This is a decompile-backed orchestration boundary, not the full `get_kfock`
+/// implementation. It preserves the recovered helper set and order while the
+/// caller supplies explicit source matrices, scale descriptors, and prefactors.
+pub fn gxtb_get_kfock_hadamard_cluster_add(
+    target: &mut Array2<Real>,
+    basis: &BasisSet,
+    cluster: &GxtbKfockHadamardCluster<'_>,
+) -> Result<()> {
+    validate_gxtb_get_kfock_hadamard_cluster(cluster)?;
+    for &helper in cluster.kind.helper_order() {
+        match helper {
+            GxtbKfockHadamardOp::Shell => {
+                let term = cluster.shell.as_ref().ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB get_kfock {:?} is missing shell_hadamard_add input",
+                        cluster.kind
+                    ))
+                })?;
+                gxtb_shell_hadamard_add(
+                    target,
+                    term.source.view(),
+                    basis,
+                    term.scale.view(),
+                    term.prefactor,
+                )?;
+            }
+            GxtbKfockHadamardOp::Atom => {
+                let term = cluster.atom.as_ref().ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB get_kfock {:?} is missing atom_hadamard_add input",
+                        cluster.kind
+                    ))
+                })?;
+                gxtb_atom_hadamard_add(
+                    target,
+                    term.source.view(),
+                    basis,
+                    term.scale.view(),
+                    term.prefactor,
+                )?;
+            }
+            GxtbKfockHadamardOp::OnsiteFx => {
+                let term = cluster.onsite_fx.as_ref().ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB get_kfock {:?} is missing onsite_fx_hadamard_add input",
+                        cluster.kind
+                    ))
+                })?;
+                gxtb_onsite_fx_tensor_hadamard_add(
+                    target,
+                    term.source.view(),
+                    basis,
+                    term.tensor.view(),
+                    term.prefactor,
+                )?;
+            }
+            GxtbKfockHadamardOp::OnsiteRi => {
+                let term = cluster.onsite_ri.as_ref().ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB get_kfock {:?} is missing onsite_ri_hadamard_add input",
+                        cluster.kind
+                    ))
+                })?;
+                gxtb_onsite_ri_tensor_hadamard_add(
+                    target,
+                    term.source.view(),
+                    basis,
+                    term.tensor.view(),
+                    term.prefactor,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_gxtb_get_kfock_hadamard_cluster(cluster: &GxtbKfockHadamardCluster<'_>) -> Result<()> {
+    for (helper, present) in [
+        (GxtbKfockHadamardOp::Shell, cluster.shell.is_some()),
+        (GxtbKfockHadamardOp::Atom, cluster.atom.is_some()),
+        (GxtbKfockHadamardOp::OnsiteFx, cluster.onsite_fx.is_some()),
+        (GxtbKfockHadamardOp::OnsiteRi, cluster.onsite_ri.is_some()),
+    ] {
+        if present && !cluster.kind.has_helper(helper) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock {:?} does not contain recovered helper {:?}",
+                cluster.kind, helper
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Add the decompiled shell-pair Hadamard AO-block contribution.
 ///
 /// The x64 `shell_hadamard_add` worker uses the same core FMA shape as the
