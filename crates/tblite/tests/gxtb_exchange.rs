@@ -16,11 +16,11 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_fock_charge_exchange_scaling_by_atom_shell, gxtb_fock_offdiagonal_scaling_by_atom_shell,
     gxtb_fock_onecenter_exchange_tensor_from_tables,
     gxtb_fock_onsite_fx_scaling_tensor_from_tables, gxtb_fock_onsite_ri_scaling_tensor_from_tables,
-    gxtb_get_kfock_apply_recovered_daxpy_updates, gxtb_get_kfock_hadamard_cluster_add,
-    gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_source_setup_events,
-    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
-    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
-    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_get_gons_source_products, gxtb_get_kfock_apply_recovered_daxpy_updates,
+    gxtb_get_kfock_hadamard_cluster_add, gxtb_get_kfock_onsite_fx_source_fields,
+    gxtb_get_kfock_source_setup_events, gxtb_mfx_ao_gamma_from_tables,
+    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
+    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
@@ -1599,6 +1599,43 @@ fn source_field_elementwise_product_matches_decompiled_var760_to_istack920_store
             lhs[[row, col]] * rhs[[row, col]],
             1.0e-15,
             &format!("x64 get_kfock var_760h -> iStack_920 product ({row},{col})"),
+        );
+    }
+}
+
+#[test]
+fn get_gons_source_products_match_recovered_worker_literals() {
+    let lhs = array![[1.0, -2.0, 0.5], [4.0, -1.25, 0.25]];
+    let rhs = array![[0.25, -1.5, 2.0], [0.125, 3.0, -4.0]];
+    let scale = 1.75;
+
+    let products = gxtb_get_gons_source_products(lhs.view(), rhs.view(), scale).unwrap();
+
+    assert_close(
+        products.positive_half_scale,
+        0.5 * scale,
+        1.0e-15,
+        "x64 get_gons recovered +0.5 scalar literal",
+    );
+    assert_close(
+        products.negative_half_scale,
+        -0.5 * scale,
+        1.0e-15,
+        "x64 get_gons recovered -0.5 scalar literal",
+    );
+
+    for ((row, col), &value) in lhs.indexed_iter() {
+        assert_close(
+            products.lhs_times_positive_half[[row, col]],
+            value * 0.5 * scale,
+            1.0e-15,
+            &format!("x64 get_gons var_100h * auVar43 source ({row},{col})"),
+        );
+        assert_close(
+            products.lhs_times_rhs[[row, col]],
+            value * rhs[[row, col]],
+            1.0e-15,
+            &format!("x64 get_gons var_100h * var_f8h product ({row},{col})"),
         );
     }
 }

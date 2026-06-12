@@ -920,6 +920,82 @@ pub fn gxtb_source_field_elementwise_product(
     Ok(out)
 }
 
+/// Recovered source products from the closed finite `get_gons` worker.
+///
+/// The x64 worker `fcn.0804d862` loads one scalar from the second wrapper
+/// argument, forms `+0.5 * scale` and `-0.5 * scale`, then the reviewed
+/// arithmetic fragments multiply the `var_100h` source by the positive
+/// half-scale and by a same-shaped `var_f8h` source. The decompile truncates
+/// before the destination stores, so this type deliberately exposes only those
+/// verified local products; the caller must still attach the paper-level
+/// onsite-RI/BO meaning before contributing anything to the Fock matrix.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbGetGonsSourceProducts {
+    pub positive_half_scale: Real,
+    pub negative_half_scale: Real,
+    pub lhs_times_positive_half: Array2<Real>,
+    pub lhs_times_rhs: Array2<Real>,
+}
+
+pub fn gxtb_get_gons_source_products(
+    lhs: ArrayView2<'_, Real>,
+    rhs: ArrayView2<'_, Real>,
+    scale: Real,
+) -> Result<GxtbGetGonsSourceProducts> {
+    if lhs.dim() != rhs.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_gons source products need same-shaped matrices, got {:?} and {:?}",
+            lhs.dim(),
+            rhs.dim()
+        )));
+    }
+    if !scale.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_gons source scale must be finite, got {scale}"
+        )));
+    }
+
+    let positive_half_scale = 0.5 * scale;
+    let negative_half_scale = -0.5 * scale;
+    if !positive_half_scale.is_finite() || !negative_half_scale.is_finite() {
+        return Err(Error::Numerical(format!(
+            "g-xTB get_gons half-scales are invalid: +{} -{}",
+            positive_half_scale, negative_half_scale
+        )));
+    }
+
+    let mut lhs_times_positive_half = Array2::zeros(lhs.dim());
+    let mut lhs_times_rhs = Array2::zeros(lhs.dim());
+    for (((row, col), &lhs_value), &rhs_value) in lhs.indexed_iter().zip(rhs.iter()) {
+        if !lhs_value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_gons lhs({row},{col}) must be finite, got {lhs_value}"
+            )));
+        }
+        if !rhs_value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_gons rhs({row},{col}) must be finite, got {rhs_value}"
+            )));
+        }
+        let scaled_lhs = lhs_value * positive_half_scale;
+        let product = lhs_value * rhs_value;
+        if !scaled_lhs.is_finite() || !product.is_finite() {
+            return Err(Error::Numerical(format!(
+                "g-xTB get_gons source product({row},{col}) is invalid: scaled={scaled_lhs} product={product}"
+            )));
+        }
+        lhs_times_positive_half[[row, col]] = scaled_lhs;
+        lhs_times_rhs[[row, col]] = product;
+    }
+
+    Ok(GxtbGetGonsSourceProducts {
+        positive_half_scale,
+        negative_half_scale,
+        lhs_times_positive_half,
+        lhs_times_rhs,
+    })
+}
+
 /// Safe Rust source-field port of the closed g-xTB `wrap_daxpy` call.
 ///
 /// The x64 finite `get_kfock` source setup calls

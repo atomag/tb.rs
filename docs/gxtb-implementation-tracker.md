@@ -12,6 +12,12 @@ Principles:
 - Table extraction is all-element by default. New recovered table families must
   cover the closed g-xTB supported range `Z=1..103` or document a hard symbol
   extent proving otherwise; partial H/O-only extraction is not acceptable.
+- When the paper/SI gives a complete equation but the closed binary has not yet
+  proved that the term is enabled or wired for the current runtime, implement
+  the full equation in production and gate its runtime contribution with an
+  explicit zero multiplier. The code comment must state the paper equation and
+  why the weight is zero for binary parity. Do not replace those terms with
+  simplified placeholders.
 
 ## Status Update: 2026-06-12
 
@@ -1885,6 +1891,14 @@ population state it needs, not another isolated parameter table.
   `0.5 * iStack_580` column-scaled DAXPY updates in one place. This starts
   turning the recovered source setup from metadata into reusable production
   assembly while keeping still-unknown chemistry labels explicit.
+- [x] Added the first safe production primitive from the recovered finite
+  `get_gons` worker body. `gxtb_get_gons_source_products` ports the reviewed
+  local arithmetic from `fcn.0804d862`: one source scalar is split into
+  `+0.5 * scale` and `-0.5 * scale`, `var_100h` is multiplied by the positive
+  half-scale, and `var_100h` is also multiplied elementwise with the same-shaped
+  `var_f8h` source. The decompile still truncates before the destination
+  stores, so this is not yet treated as a complete onsite-RI/BO formula or a
+  Fock contribution.
 - [x] Added the typed production source-setup contract
   `gxtb_get_kfock_source_setup_events`, preserving the twelve reviewed x64 finite
   `get_kfock` setup events from the generated report: `dsymm`, three
