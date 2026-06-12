@@ -943,6 +943,60 @@ fn prepare_classical_prescf(
         .unwrap_or(true);
     if needs_refresh {
         let ctx = Context::default();
+        if matches!(calc.method.as_str(), "g-xTB" | "gxtb") {
+            if compute_derivatives {
+                return Err(Error::InvalidInput(
+                    "g-xTB classical pre-SCF gradients need explicit EEQBC/repulsion derivative plumbing"
+                        .to_string(),
+                ));
+            }
+            let components = runtime.scf.gxtb_pre_scf_components().ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB classical pre-SCF energy requires prepared g-xTB components".to_string(),
+                )
+            })?;
+            let repulsion_energy = components.repulsion_energy;
+            let atomic_increment_energy = components.atomic_increment_energy;
+            let mut total_energies =
+                &components.atomic_increment_energies + &components.repulsion_energies;
+
+            calc.interactions
+                .update(mol, &mut runtime.interaction_cache)?;
+            let interaction_energy = calc.interactions.get_engrad_nonsc(
+                &ctx,
+                mol,
+                &mut runtime.interaction_cache,
+                None,
+                None,
+            )?;
+            let interaction_energies = calc.interactions.get_engrad_nonsc_energies(
+                &ctx,
+                mol,
+                &mut runtime.interaction_cache,
+            )?;
+            debug_assert!((interaction_energies.sum() - interaction_energy).abs() <= 1.0e-8);
+            total_energies += &interaction_energies;
+            let total_energy = total_energies.sum();
+
+            if std::env::var("TB_DEBUG_CLASSICAL").is_ok() {
+                eprintln!(
+                    "DBG_CLASSICAL_GXTB increment={:.12} repulsion={:.12} interactions={:.12} total={:.12}",
+                    atomic_increment_energy,
+                    repulsion_energy,
+                    interaction_energy,
+                    total_energy
+                );
+            }
+
+            runtime.classical_prescf = Some(ClassicalPrescfResult {
+                energy: total_energy,
+                energies: total_energies,
+                gradient: None,
+                sigma: None,
+            });
+            return Ok(total_energy);
+        }
+
         let (repulsion_energies, repulsion_grad, repulsion_sigma) = if compute_derivatives {
             calc.repulsion.get_engrad_sigma_atomwise(mol)
         } else {
@@ -2194,6 +2248,83 @@ mod runtime_guard_tests {
         assert!(dense_exchange.is_some());
         assert!(gxtb_dispersion.is_some());
         assert!(gxtb_dispersion_cache.is_some());
+    }
+
+    #[test]
+    fn test_gxtb_classical_prescf_uses_prepared_atomic_increment_and_repulsion() {
+        use crate::container::InteractionList;
+        use crate::coulomb::effective::EffectiveCoulomb;
+        use crate::disp::d4::D4Dispersion;
+        use crate::repulsion::effective::EffectiveRepulsion;
+        use crate::xtb::gxtb::GxtbModel;
+        use crate::xtb::h0::CoreHamiltonian;
+        use crate::xtb::Gfn1Parameters;
+
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let components = model
+            .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+            .expect("prepare finite g-xTB components");
+        let expected_classical = components.atomic_increment_energy + components.repulsion_energy;
+        let expected_atomwise =
+            &components.atomic_increment_energies + &components.repulsion_energies;
+        let basis = components.h0_basis.clone();
+        let gfn1_params = Gfn1Parameters::default();
+        let calc = XtbCalculator {
+            method: "g-xTB".to_string(),
+            h0: CoreHamiltonian::new_gxtb(&structure, &basis).unwrap(),
+            basis,
+            coulomb: EffectiveCoulomb::from_gfn1(),
+            repulsion: EffectiveRepulsion::from_gfn1_structure(&gfn1_params, &structure),
+            dispersion: Box::new(D4Dispersion::from_gxtb_binary_wired(&structure)),
+            halogen: None,
+            max_iter: 250,
+            mixer_damping: 0.4,
+            save_integrals: false,
+            interactions: InteractionList::new(),
+            solvation_model_type: None,
+            solvation_model_label: None,
+            spin_polarization: None,
+        };
+        let mut runtime = build_singlepoint_runtime(
+            &structure,
+            &calc,
+            false,
+            AccuracySettings::default().integral_cutoff,
+        )
+        .unwrap();
+
+        let actual_classical = prepare_classical_prescf(&structure, &calc, false, &mut runtime)
+            .expect("prepare g-xTB classical pre-SCF energy");
+
+        assert!(
+            (actual_classical - expected_classical).abs() <= 1.0e-12,
+            "g-xTB classical pre-SCF energy must use atomic increment + charge-dependent repulsion: actual={actual_classical:.16e}, expected={expected_classical:.16e}"
+        );
+        let cached_classical = runtime
+            .classical_prescf
+            .as_ref()
+            .expect("g-xTB classical pre-SCF result should be cached");
+        assert_eq!(cached_classical.energies.dim(), expected_atomwise.dim());
+        for (iat, (&actual, &expected)) in cached_classical
+            .energies
+            .iter()
+            .zip(expected_atomwise.iter())
+            .enumerate()
+        {
+            assert!(
+                (actual - expected).abs() <= 1.0e-12,
+                "g-xTB atomwise classical pre-SCF energy mismatch at atom {iat}: actual={actual:.16e}, expected={expected:.16e}"
+            );
+        }
     }
 
     #[test]

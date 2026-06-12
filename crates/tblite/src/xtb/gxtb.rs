@@ -857,9 +857,13 @@ pub struct GxtbPreparedPreScfComponents {
     pub integrals: HamiltonianIntegrals,
     /// Paper-level `H_EHT + H_ACP` component matrix.
     pub one_electron: GxtbOneElectronHamiltonian,
-    /// Main-text Eq. 13 / SI Eq. 15 frozen-core atomic increment.
+    /// Atom-resolved main-text Eq. 13 / SI Eq. 15 frozen-core increments.
+    pub atomic_increment_energies: Array1<Real>,
+    /// Atom-resolved SI Sec. 1.6 charge-dependent g-xTB repulsion.
+    pub repulsion_energies: Array1<Real>,
+    /// Main-text Eq. 13 / SI Eq. 15 frozen-core atomic increment sum.
     pub atomic_increment_energy: Real,
-    /// SI Sec. 1.6 charge-dependent g-xTB repulsion from the pre-SCF EEQBC state.
+    /// SI Sec. 1.6 charge-dependent g-xTB repulsion sum from the pre-SCF EEQBC state.
     pub repulsion_energy: Real,
 }
 
@@ -1027,8 +1031,17 @@ impl GxtbModel {
             &acp_basis,
             &state,
         )?;
-        let atomic_increment_energy = self.atomic_increment_energy()?;
-        let repulsion_energy = self.repulsion_energy_from_pre_scf_state(&state, &mut cache)?;
+        let atomic_increment_energies = self.atomic_increment_energies()?;
+        let atomic_increment_energy = atomic_increment_energies.sum();
+        let mut repulsion_energies = Array1::zeros(structure.natoms);
+        self.repulsion_energy_atomwise(
+            state.repulsion_input(),
+            &mut cache,
+            repulsion_energies
+                .as_slice_mut()
+                .expect("owned g-xTB repulsion energy array is contiguous"),
+        )?;
+        let repulsion_energy = repulsion_energies.sum();
 
         Ok(GxtbPreparedPreScfComponents {
             state,
@@ -1036,6 +1049,8 @@ impl GxtbModel {
             acp_basis,
             integrals,
             one_electron,
+            atomic_increment_energies,
+            repulsion_energies,
             atomic_increment_energy,
             repulsion_energy,
         })
@@ -1070,8 +1085,8 @@ impl GxtbModel {
     /// Main-text Eq. 13 defines `E_incr = sum_A Delta E_A^incr`, and SI Eq. 15
     /// makes this the first component of the total g-xTB energy. The recovered
     /// x64 xTB-module table supplies the element increments as `pa_increment`.
-    pub fn atomic_increment_energy(&self) -> Result<Real> {
-        let mut energy = 0.0;
+    pub fn atomic_increment_energies(&self) -> Result<Array1<Real>> {
+        let mut energies = Array1::zeros(self.atom_map.natoms());
         for (iat, &atomic_number) in self.atom_map.atomic_numbers().iter().enumerate() {
             let index = atomic_number.checked_sub(1).ok_or_else(|| {
                 Error::InvalidInput(format!(
@@ -1091,9 +1106,13 @@ impl GxtbModel {
                     "g-xTB atomic increment table value for atom {iat} with Z={atomic_number} is not finite: {value}"
                 )));
             }
-            energy += value;
+            energies[iat] = value;
         }
-        Ok(energy)
+        Ok(energies)
+    }
+
+    pub fn atomic_increment_energy(&self) -> Result<Real> {
+        Ok(self.atomic_increment_energies()?.sum())
     }
 
     pub fn positions_from_structure(&self, structure: &Structure) -> Result<Array2<Real>> {
@@ -3017,6 +3036,17 @@ mod tests {
             (prepared.atomic_increment_energy - model.atomic_increment_energy().unwrap()).abs()
                 < 1.0e-14,
             "prepared bundle should carry the SI Eq. 15 atomic increment"
+        );
+        assert_eq!(prepared.atomic_increment_energies.len(), structure.natoms);
+        assert_eq!(prepared.repulsion_energies.len(), structure.natoms);
+        assert!(
+            (prepared.atomic_increment_energies.sum() - prepared.atomic_increment_energy).abs()
+                < 1.0e-14,
+            "prepared bundle atomwise increment should sum to the scalar increment"
+        );
+        assert!(
+            (prepared.repulsion_energies.sum() - prepared.repulsion_energy).abs() < 1.0e-14,
+            "prepared bundle atomwise repulsion should sum to the scalar repulsion"
         );
 
         let mut manual_cache = model.new_cache();
