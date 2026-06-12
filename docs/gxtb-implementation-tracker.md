@@ -2244,6 +2244,14 @@ population state it needs, not another isolated parameter table.
   inputs, so BO/onsite-RI/onsite-FX descriptor labels remain explicit pending
   the final `var_760h/iStack_800/iStack_860/iStack_8c0` source-to-output
   mapping.
+- [x] Added the recovered nested tail-index sequence for the same worker. The
+  prologue zeroes `%rcx` for the outer primary loop and `%rdi` for the inner
+  compare loop, then the tail increments `%rdi` and the mirror cursor after
+  every slot before incrementing `%rcx`. Production Rust exposes this as
+  `gxtb_get_kfock_outlined_worker_tail_index_sequence`, with checked
+  `slot_count * slot_count` sizing and mirror-cursor overflow handling. This
+  gives the eventual full worker a deterministic safe slot order while keeping
+  source descriptor chemistry labels separate.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and

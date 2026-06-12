@@ -53,6 +53,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_store_same_index_source_slot,
     gxtb_get_kfock_outlined_worker_store_tail,
     gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices,
+    gxtb_get_kfock_outlined_worker_tail_index_sequence,
     gxtb_get_kfock_outlined_worker_tail_indices, gxtb_get_kfock_outlined_worker_tail_slot_roles,
     gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0,
     gxtb_get_kfock_recovered_source_stage_from_var4a0, gxtb_get_kfock_source_setup_events,
@@ -72,10 +73,10 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockLine3297ScatterIndexInput, GxtbKfockOutlinedWorkerAccumulatorResult,
     GxtbKfockOutlinedWorkerOffdiagonalSourceInput, GxtbKfockOutlinedWorkerSameIndexSourceInput,
     GxtbKfockOutlinedWorkerTailBranch, GxtbKfockOutlinedWorkerTailIndexInput,
-    GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm,
-    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
-    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
-    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GxtbKfockOutlinedWorkerTailLoopInput, GxtbKfockRecoveredDescriptor,
+    GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind,
+    GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
+    GxtbOfxDenseFock, GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
     GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -4446,6 +4447,78 @@ fn get_kfock_outlined_worker_tail_indices_apply_recovered_output_offsets() {
         )
         .is_err(),
         "off-diagonal recovered tail indices require a mirror output view"
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_tail_index_sequence_follows_recovered_nested_cursor_order() {
+    let slots =
+        gxtb_get_kfock_outlined_worker_tail_index_sequence(GxtbKfockOutlinedWorkerTailLoopInput {
+            slot_count: 3,
+            mirror_cursor_start: 7,
+        })
+        .unwrap();
+
+    assert_eq!(
+        slots.len(),
+        9,
+        "rcx and rdi both iterate over the slot count"
+    );
+
+    let raw_triplets: Vec<_> = slots
+        .iter()
+        .map(|slot| {
+            (
+                slot.raw.primary_register_index,
+                slot.raw.diagonal_compare_index,
+                slot.raw.mirror_cursor_index,
+            )
+        })
+        .collect();
+    assert_eq!(
+        raw_triplets,
+        vec![
+            (0, 0, 7),
+            (0, 1, 8),
+            (0, 2, 9),
+            (1, 0, 10),
+            (1, 1, 11),
+            (1, 2, 12),
+            (2, 0, 13),
+            (2, 1, 14),
+            (2, 2, 15),
+        ],
+        "tail cursor advances rdi/mirror inside each rcx row before rcx increments",
+    );
+
+    assert_eq!(
+        slots[0].indices.branch,
+        GxtbKfockOutlinedWorkerTailBranch::SameIndex
+    );
+    assert_eq!(slots[0].indices.primary_output_index, 1);
+    assert_eq!(slots[0].indices.mirror_output_index, None);
+    assert_eq!(
+        slots[1].indices.branch,
+        GxtbKfockOutlinedWorkerTailBranch::OffDiagonal
+    );
+    assert_eq!(slots[1].indices.primary_output_index, 1);
+    assert_eq!(slots[1].indices.mirror_output_index, Some(8));
+    assert_eq!(
+        slots[4].indices.branch,
+        GxtbKfockOutlinedWorkerTailBranch::SameIndex
+    );
+    assert_eq!(slots[8].indices.primary_output_index, 3);
+    assert_eq!(slots[8].indices.mirror_output_index, None);
+
+    let empty =
+        gxtb_get_kfock_outlined_worker_tail_index_sequence(GxtbKfockOutlinedWorkerTailLoopInput {
+            slot_count: 0,
+            mirror_cursor_start: 4,
+        })
+        .unwrap();
+    assert!(
+        empty.is_empty(),
+        "non-positive binary loop bound skips the tail loop"
     );
 }
 

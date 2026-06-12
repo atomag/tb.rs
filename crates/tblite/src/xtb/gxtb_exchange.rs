@@ -2998,12 +2998,26 @@ pub struct GxtbKfockOutlinedWorkerTailIndexInput {
     pub mirror_cursor_index: usize,
 }
 
+/// Bounds for replaying the recovered nested tail-index loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockOutlinedWorkerTailLoopInput {
+    pub slot_count: usize,
+    pub mirror_cursor_start: usize,
+}
+
 /// Rust slice indices selected by the recovered `fcn.08016cf2` tail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GxtbKfockOutlinedWorkerTailIndices {
     pub branch: GxtbKfockOutlinedWorkerTailBranch,
     pub primary_output_index: usize,
     pub mirror_output_index: Option<usize>,
+}
+
+/// One raw/transformed slot from the recovered tail-index loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockOutlinedWorkerTailLoopSlot {
+    pub raw: GxtbKfockOutlinedWorkerTailIndexInput,
+    pub indices: GxtbKfockOutlinedWorkerTailIndices,
 }
 
 /// Scalar store result from the recovered `fcn.08016cf2` tail.
@@ -3808,6 +3822,52 @@ pub fn gxtb_get_kfock_outlined_worker_tail_indices(
         primary_output_index,
         mirror_output_index,
     })
+}
+
+/// Replay the recovered nested `%rcx`/`%rdi` tail-index loop.
+///
+/// The bounded worker prologue zeroes `%rcx` for the outer primary loop at
+/// `0x1bc50e7` and `%rdi` for the inner compare loop at `0x1bc51fe`.
+/// The tail then increments `%rdi` and the mirror cursor after every store
+/// (`0x1bc6545..0x1bc6553`) before advancing `%rcx` at `0x1bc656f`. This
+/// helper exposes that order as checked Rust indices; it does not execute any
+/// chemistry-labeled source arithmetic.
+pub fn gxtb_get_kfock_outlined_worker_tail_index_sequence(
+    input: GxtbKfockOutlinedWorkerTailLoopInput,
+) -> Result<Vec<GxtbKfockOutlinedWorkerTailLoopSlot>> {
+    let slot_total = input
+        .slot_count
+        .checked_mul(input.slot_count)
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB fcn.08016cf2 tail loop slot count {} overflows usize when squared",
+                input.slot_count
+            ))
+        })?;
+    let mut slots = Vec::with_capacity(slot_total);
+    let mut mirror_cursor = input.mirror_cursor_start;
+
+    for primary_register_index in 0..input.slot_count {
+        for diagonal_compare_index in 0..input.slot_count {
+            let raw = GxtbKfockOutlinedWorkerTailIndexInput {
+                primary_register_index,
+                diagonal_compare_index,
+                mirror_cursor_index: mirror_cursor,
+            };
+            let indices = gxtb_get_kfock_outlined_worker_tail_indices(raw)?;
+            slots.push(GxtbKfockOutlinedWorkerTailLoopSlot { raw, indices });
+            if slots.len() != slot_total {
+                mirror_cursor = mirror_cursor.checked_add(1).ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB fcn.08016cf2 mirror cursor overflows after slot {}",
+                        slots.len() - 1
+                    ))
+                })?;
+            }
+        }
+    }
+
+    Ok(slots)
 }
 
 /// Apply the recovered tail writeback after translating raw x64 tail indices.
