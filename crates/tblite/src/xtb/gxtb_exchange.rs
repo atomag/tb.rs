@@ -13,7 +13,7 @@ use crate::xtb::gxtb_param_data;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::{Array2, ArrayView2};
+use ndarray::{Array2, Array4, ArrayView2};
 
 /// Recovered g-xTB base Fock exchange fraction `alpha`.
 const GXTB_MFX_FOCK_EXCHANGE_FRACTION: Real = 0.15;
@@ -245,6 +245,48 @@ pub fn gxtb_fock_charge_exchange_scaling_by_atom_shell(basis: &BasisSet) -> Resu
         &gxtb_xtb_param_data::FOCK_CHARGE_EXCHANGE_SCALE,
         "pg_fock_kq",
     )
+}
+
+/// Build `new_exchange_fock` onsite-RI tensor slot `0x288` from x64 tables.
+///
+/// The constructor allocates a rank-4 tensor with extents
+/// `(max_local_shells, max_local_shells, nat, nat)`. Its write strides show
+/// indices ordered as `(local shell on atom B, local shell on atom A, atom B,
+/// atom A)`. The values are the geometric average of the
+/// `get_offdiagonal_exchange_scaling` descriptor entries built from
+/// `pg_fock_offdiag_l`; unused atom-local shell slots remain zero because the
+/// decompiled constructor zeroes the whole descriptor before filling only
+/// active local-shell ranges.
+pub fn gxtb_fock_onsite_ri_scaling_tensor_from_tables(basis: &BasisSet) -> Result<Array4<Real>> {
+    let offdiagonal = gxtb_fock_offdiagonal_scaling_by_atom_shell(basis)?;
+    gxtb_fock_onsite_ri_scaling_tensor(basis, offdiagonal.view())
+}
+
+/// Build the onsite-RI scaling tensor from an explicit atom-shell descriptor.
+pub fn gxtb_fock_onsite_ri_scaling_tensor(
+    basis: &BasisSet,
+    offdiagonal_scaling: ArrayView2<'_, Real>,
+) -> Result<Array4<Real>> {
+    let (max_shells, nat) =
+        validate_gxtb_fock_atom_shell_descriptor(basis, offdiagonal_scaling, "slot 0x288")?;
+    let mut tensor = Array4::zeros((max_shells, max_shells, nat, nat));
+
+    for atom_a in 0..nat {
+        for local_a in 0..basis.nsh_at[atom_a] {
+            let scale_a = offdiagonal_scaling[[local_a, atom_a]];
+            validate_nonnegative_fock_scale(scale_a, "atom A", atom_a, local_a)?;
+            for atom_b in 0..nat {
+                for local_b in 0..basis.nsh_at[atom_b] {
+                    let scale_b = offdiagonal_scaling[[local_b, atom_b]];
+                    validate_nonnegative_fock_scale(scale_b, "atom B", atom_b, local_b)?;
+                    tensor[[local_b, local_a, atom_b, atom_a]] =
+                        geometric_average(scale_b, scale_a);
+                }
+            }
+        }
+    }
+
+    Ok(tensor)
 }
 
 /// Materialize the g-xTB MFX reference-distance matrix for SI Eq. 149.
@@ -1363,36 +1405,7 @@ fn gxtb_fock_shell_scaling_by_atom_shell(
     table: &[Real],
     table_name: &str,
 ) -> Result<Array2<Real>> {
-    if basis.nsh_at.is_empty() {
-        return Err(Error::InvalidInput(format!(
-            "g-xTB {table_name} descriptor needs at least one atom"
-        )));
-    }
-    if basis.nsh != basis.nao_sh.len()
-        || basis.nsh != basis.iao_sh.len()
-        || basis.nsh != basis.sh2at.len()
-    {
-        return Err(Error::InvalidInput(format!(
-            "g-xTB {table_name} descriptor basis shell mappings are inconsistent for {} shells",
-            basis.nsh
-        )));
-    }
-    if basis.nsh_at.len() != basis.ish_at.len() {
-        return Err(Error::InvalidInput(format!(
-            "g-xTB {table_name} descriptor atom shell mappings differ: nsh_at={} ish_at={}",
-            basis.nsh_at.len(),
-            basis.ish_at.len()
-        )));
-    }
-
-    let max_shells = basis.nsh_at.iter().copied().max().unwrap_or(0);
-    if max_shells == 0 {
-        return Err(Error::InvalidInput(format!(
-            "g-xTB {table_name} descriptor has no atom-local shells"
-        )));
-    }
-
-    let nat = basis.nsh_at.len();
+    let (max_shells, nat) = validate_gxtb_fock_atom_shell_basis(basis, table_name)?;
     let mut descriptor = Array2::zeros((max_shells, nat));
     for iat in 0..nat {
         let shell_start = basis.ish_at[iat];
@@ -1420,6 +1433,91 @@ fn gxtb_fock_shell_scaling_by_atom_shell(
     }
 
     Ok(descriptor)
+}
+
+fn validate_gxtb_fock_atom_shell_descriptor(
+    basis: &BasisSet,
+    descriptor: ArrayView2<'_, Real>,
+    label: &str,
+) -> Result<(usize, usize)> {
+    let (max_shells, nat) = validate_gxtb_fock_atom_shell_basis(basis, label)?;
+    if descriptor.dim() != (max_shells, nat) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {label} atom-shell descriptor must have shape ({max_shells}, {nat}), got {:?}",
+            descriptor.dim()
+        )));
+    }
+    Ok((max_shells, nat))
+}
+
+fn validate_gxtb_fock_atom_shell_basis(basis: &BasisSet, label: &str) -> Result<(usize, usize)> {
+    if basis.nsh_at.is_empty() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {label} descriptor needs at least one atom"
+        )));
+    }
+    if basis.nsh != basis.nao_sh.len()
+        || basis.nsh != basis.iao_sh.len()
+        || basis.nsh != basis.sh2at.len()
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {label} descriptor basis shell mappings are inconsistent for {} shells",
+            basis.nsh
+        )));
+    }
+    if basis.nsh_at.len() != basis.ish_at.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {label} descriptor atom shell mappings differ: nsh_at={} ish_at={}",
+            basis.nsh_at.len(),
+            basis.ish_at.len()
+        )));
+    }
+
+    let max_shells = basis.nsh_at.iter().copied().max().unwrap_or(0);
+    if max_shells == 0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {label} descriptor has no atom-local shells"
+        )));
+    }
+
+    for iat in 0..basis.nsh_at.len() {
+        let shell_start = basis.ish_at[iat];
+        let shell_end = shell_start.checked_add(basis.nsh_at[iat]).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB {label} shell range for atom {iat} overflows"
+            ))
+        })?;
+        if shell_end > basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB {label} shell range for atom {iat} ends at {shell_end}, beyond {} shells",
+                basis.nsh
+            )));
+        }
+        for ish in shell_start..shell_end {
+            if basis.sh2at[ish] != iat {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB {label} shell {ish} maps to atom {}, expected {iat}",
+                    basis.sh2at[ish]
+                )));
+            }
+        }
+    }
+
+    Ok((max_shells, basis.nsh_at.len()))
+}
+
+fn validate_nonnegative_fock_scale(
+    value: Real,
+    role: &str,
+    atom: usize,
+    local_shell: usize,
+) -> Result<()> {
+    if !value.is_finite() || value < 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Fock onsite-RI {role} scale for atom {atom} local shell {local_shell} must be finite and non-negative, got {value}"
+        )));
+    }
+    Ok(())
 }
 
 fn hadamard(lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>) -> Array2<Real> {
