@@ -542,10 +542,9 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
 - Component binary fixtures for shell populations and later SCC/Fock terms.
   Isolated repulsion energy and charge potential are now fixture-gated for
   water.
-- Third- and fourth-order shell TB; anisotropic electrostatics; spin
-  polarization; remaining onsite exchange correction and strict full
-  `get_kfock` parity;
-  self-consistent D4S-rev; gradients; and the public `CalculatorBuilder::gxtb`.
+- AES PBC/gradients, TB3 periodic tau/gradients, remaining onsite exchange
+  correction and strict full `get_kfock` parity, self-consistent D4S-rev
+  public wiring, gradients, and the public `CalculatorBuilder::gxtb`.
 
 ### Better Alignment Direction
 
@@ -1240,10 +1239,11 @@ fixture gates against the checked binary export.
   calling the Rust overlap kernel. The isolated `get_acp` fixture now gates the
   signed auxiliary-overlap workspace, final `H_ACP`, and component
   `H_EHT + H_ACP` sum for water.
-- **Eq. 15 coverage:** atomic increment wiring, first/second/third/fourth-order
-  shell TB, anisotropic electrostatics, spin polarization, range-separated
-  Mulliken Fock exchange, onsite Fock exchange correction, self-consistent
-  D4S-rev, gradients, and `CalculatorBuilder::gxtb` are still waiting.
+- **Eq. 15 coverage:** first/second/third/fourth-order TB, finite AES,
+  spin polarization, range-separated Mulliken Fock exchange, and onsite Fock
+  exchange correction now have prepared-SCC component paths. Atomic increment
+  orchestration, strict `get_kfock` parity, self-consistent public D4S-rev
+  wiring, gradients, and `CalculatorBuilder::gxtb` are still waiting.
 
 ### Better Alignment Targets
 
@@ -1302,9 +1302,11 @@ fixture gates against the checked binary export.
    potential delta. The next production work is molecule-level parity against
    binary WFN/charge fixtures for shell populations and SCF energy deltas before
    broad public calculator wiring.
-6. **Add anisotropic electrostatics, spin, higher-order TB, and dense exchange.**
-   The range-separated Mulliken Fock and onsite exchange terms require a dense
-   density-matrix-dependent Fock hook, not only atom/shell scalar potentials.
+6. **Keep broadening prepared SCC components before public calculator wiring.**
+   Finite AES, spin, higher-order TB, and the verified MFX/OFX dense exchange
+   hook are present. The next dense-exchange work is strict `get_kfock` parity
+   for the decompiled onsite-RI/BO branch, not another simplified atom/shell
+   potential approximation.
 7. **Add D4S-rev and gradients after the SCF state is stable.** D4S-rev is
    self-consistent in the paper, but it should not precede correct one-electron
    and first SCC plumbing.
@@ -1431,8 +1433,9 @@ population state it needs, not another isolated parameter table.
   empty scaffold.** First-/second-/third-order shell TB, fourth-order onsite
   atom TB, anisotropic electrostatics, spin polarization, MFX, and OFX are
   wired into prepared SCC energy/potential paths from real x64 tables and SI
-  equations. The remaining high-impact gaps are g-xTB multipole damping/radius,
-  D4S-rev, gradients/derivatives, TB3 periodic tau construction, and public
+  equations. The remaining high-impact gaps are AES PBC/gradients, strict
+  `get_kfock` parity for the onsite-RI/BO branch, D4S-rev public wiring,
+  gradients/derivatives, TB3 periodic tau construction, and public
   `CalculatorBuilder::gxtb` orchestration.
 
 ### Progress Toward g-xTB
@@ -1509,19 +1512,23 @@ population state it needs, not another isolated parameter table.
    populations. Add more charged/spin molecule diversity before treating the
    SCF shell-potential path as stable.
 6. **Add anisotropic electrostatics using existing multipole infrastructure.**
-   Use SI Sec. 1.11 with all energy terms through quadrupole-quadrupole, but
-   only add Fock contributions for the lower multipole order documented by the
-   paper until the binary proves otherwise.
+   Use SI Sec. 1.11 with all energy terms through quadrupole-quadrupole and keep
+   all corresponding finite-system potential derivatives in code. Binary
+   compatibility must be an explicit term multiplier, not removal of the paper
+   formula.
    Current Rust status: `xtb::gxtb_aes` implements SI Eq. 116 through
    quadrupole-quadrupole and SI Eq. 117 damping with x64 constructor constants
    `k3=0.3405910191`, `k5=0.1691310614`, `k7=0.074034339`, `k9=-0.02` and
    slopes `0.5/1.0/1.0/1.0`. Energy weights default to all five paper terms,
    matching the decompiled `update` allocation shape. Fock weights are separate:
-   charge-dipole, dipole-dipole, and charge-quadrupole are active, while
-   dipole-quadrupole and quadrupole-quadrupole are explicitly multiplied by
-   zero per SI Sec. 1.11.2 until their Fock path is recovered. The prepared
-   g-xTB SCF runtime now owns AES, includes atom multipole channels in the
-   mixer, adds lower-order AES potential terms, and includes AES in SCF energy.
+   charge-dipole, dipole-dipole, and charge-quadrupole are active by default,
+   while dipole-quadrupole and quadrupole-quadrupole are explicitly multiplied
+   by zero per SI Sec. 1.11.2 until the closed binary enables those Fock terms.
+   The formulas are still implemented: a focused finite-difference gate enables
+   only the DQ/QQ weights and checks the accumulated dipole/quadrupole
+   potentials against the full SI Eq. 116 energy. The prepared g-xTB SCF
+   runtime now owns AES, includes atom multipole channels in the mixer, adds
+   binary-weighted AES potential terms, and includes AES in SCF energy.
 7. **Add exchange and higher-order TB.** Spin polarization, finite-system
    third/fourth-order TB, range-separated Mulliken Fock exchange, onsite
    exchange correction, and the dense-Fock SCC hook are now implemented. TB3
