@@ -23,7 +23,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_gons_zero_and_write_completed_source_fields,
     gxtb_get_kfock_apply_recovered_daxpy_updates,
     gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
-    gxtb_get_kfock_apply_recovered_quarter_scatter_add, gxtb_get_kfock_hadamard_cluster_add,
+    gxtb_get_kfock_apply_recovered_quarter_scatter_add,
+    gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment, gxtb_get_kfock_hadamard_cluster_add,
     gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
@@ -2484,6 +2485,52 @@ fn get_kfock_recovered_dsymm_dgemm_segment_applies_line_3220_3244_defaults() {
             &format!("x64 get_kfock line 3244 DGEMM iStack_980({row},{col})"),
         );
     }
+}
+
+#[test]
+fn get_kfock_var4a0_dsymm_dgemm_segment_uses_same_recovered_descriptor() {
+    let var_4a0 = array![[1.5, -0.25, 0.5], [99.0, 0.75, -1.25], [88.0, 77.0, 2.0]];
+    let i_stack_920 = array![[0.4, -1.2, 0.8], [1.1, 0.6, -0.4], [-0.3, 2.5, 1.7]];
+    let var_760_scratch = Array2::<Real>::from_elem((3, 3), -99.0);
+    let i_stack_980_scratch = Array2::<Real>::from_elem((3, 3), 77.0);
+
+    let actual = gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment(
+        var_4a0.view(),
+        i_stack_920.view(),
+        var_760_scratch.view(),
+        i_stack_980_scratch.view(),
+    )
+    .unwrap();
+
+    let symmetric_var_4a0 = array![[1.5, -0.25, 0.5], [-0.25, 0.75, -1.25], [0.5, -1.25, 2.0]];
+    let expected_var_760 = symmetric_var_4a0.dot(&i_stack_920);
+    let expected_i_stack_980 = expected_var_760.dot(&var_4a0);
+
+    for ((row, col), &value) in actual.var_760_after_line_3220.indexed_iter() {
+        assert_close(
+            value,
+            expected_var_760[[row, col]],
+            1.0e-15,
+            &format!("x64 get_kfock var_4a0 line 3220 DSYMM ({row},{col})"),
+        );
+    }
+    for ((row, col), &value) in actual.i_stack_980_after_line_3244.indexed_iter() {
+        assert_close(
+            value,
+            expected_i_stack_980[[row, col]],
+            1.0e-12,
+            &format!("x64 get_kfock var_4a0 line 3244 DGEMM ({row},{col})"),
+        );
+    }
+
+    let wrong_i_stack_920 = array![[1.0, 2.0]];
+    assert!(gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment(
+        var_4a0.view(),
+        wrong_i_stack_920.view(),
+        var_760_scratch.view(),
+        i_stack_980_scratch.view(),
+    )
+    .is_err());
 }
 
 #[test]

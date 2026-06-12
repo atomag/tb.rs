@@ -2122,6 +2122,12 @@ population state it needs, not another isolated parameter table.
   line-3244 DGEMM RHS descriptor, matching the reviewed `var_4a0h` operands in
   the x64 decompile. This keeps the late BLAS source chain mechanically tied to
   the density/source matrix that still needs final BO/onsite-RI labeling.
+- [x] Added the named `Var4A0` late-BLAS numerical boundary:
+  `gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment` applies the recovered
+  line-3220 DSYMM and line-3244 DGEMM sequence with the same `var_4a0h`
+  descriptor as both the symmetric source and final RHS. This is still
+  chemistry-label neutral; it only removes one caller-side ambiguity from the
+  decompile-to-Rust `get_kfock` source-field assembly.
 - [x] Added the recovered single-column onsite-FX source-stage bridge:
   `gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers` composes
   the three pinned source producers above with the line-1529/1582/2505
