@@ -33,6 +33,8 @@ const MCTC_BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
 /// used while constructing `R0_AB`, but it is kept separately named here because
 /// the decompiled BO branch consumes it as its own damping factor.
 const GXTB_BOCORR_DAMPING_STEEPNESS: Real = MCTC_BOHR_PER_ANGSTROM;
+/// Recovered `onsite_ri_hadamard_add` absolute-value skip threshold.
+const GXTB_ONSITE_RI_HADAMARD_ADD_THRESHOLD: Real = f64::EPSILON;
 
 /// Global parameters for the g-xTB range-separated Mulliken Fock kernel.
 ///
@@ -608,6 +610,62 @@ pub fn ofx_dual_density(
         )));
     }
     Ok((density.dot(&overlap) + overlap.dot(&density)) * 0.5)
+}
+
+/// Add the decompiled onsite-RI Hadamard AO block contribution.
+///
+/// The x64 `onsite_ri_hadamard_add` wrapper dispatches to `fcn.08028410`, whose
+/// inner loop loads a scalar, skips it when `abs(scalar) < epsilon(1.0)`, and
+/// performs `target_block += scalar * source_block` over each same-shell AO
+/// block. This helper keeps the chemistry-specific scalar source explicit for
+/// now: `shell_scale[ish] * prefactor` is the scalar consumed by that loop.
+pub fn gxtb_onsite_ri_hadamard_add(
+    target: &mut Array2<Real>,
+    source: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    shell_scale: &[Real],
+    prefactor: Real,
+) -> Result<()> {
+    if !prefactor.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB onsite-RI Hadamard prefactor must be finite, got {prefactor}"
+        )));
+    }
+    if shell_scale.len() != basis.nsh {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB onsite-RI Hadamard needs {} shell scales, got {}",
+            basis.nsh,
+            shell_scale.len()
+        )));
+    }
+    validate_ofx_matrix_inputs(basis, "g-xTB onsite-RI Hadamard add", target.view(), source)?;
+
+    for (ish, &scale) in shell_scale.iter().enumerate() {
+        if !scale.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB onsite-RI Hadamard shell scale {ish} must be finite, got {scale}"
+            )));
+        }
+        let effective_scale = prefactor * scale;
+        if !effective_scale.is_finite() {
+            return Err(Error::Numerical(format!(
+                "g-xTB onsite-RI Hadamard effective shell scale {ish} is invalid: {effective_scale}"
+            )));
+        }
+        if effective_scale.abs() < GXTB_ONSITE_RI_HADAMARD_ADD_THRESHOLD {
+            continue;
+        }
+
+        let ao_start = basis.iao_sh[ish];
+        let ao_end = ao_start + basis.nao_sh[ish];
+        for mu in ao_start..ao_end {
+            for nu in ao_start..ao_end {
+                target[[mu, nu]] += effective_scale * source[[mu, nu]];
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// Evaluate the g-xTB OFX onsite energy from SI Eq. 155.
