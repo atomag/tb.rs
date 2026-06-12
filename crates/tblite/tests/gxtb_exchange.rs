@@ -9,17 +9,17 @@ use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
 use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
 use tblite::xtb::gxtb_exchange::{
-    gxtb_bocorr_damping_matrix, gxtb_bocorr_damping_matrix_from_tables,
+    gxtb_atom_hadamard_add, gxtb_bocorr_damping_matrix, gxtb_bocorr_damping_matrix_from_tables,
     gxtb_bocorr_pair_strength_from_atom_parameters, gxtb_bocorr_pair_width_from_atom_parameters,
     gxtb_fock_charge_exchange_scaling_by_atom_shell, gxtb_fock_offdiagonal_scaling_by_atom_shell,
     gxtb_fock_onsite_ri_scaling_tensor_from_tables, gxtb_mfx_ao_gamma_from_tables,
     gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
     gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
-    gxtb_onsite_ri_hadamard_add, gxtb_onsite_ri_tensor_hadamard_add, mfx_average,
-    mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
-    ofx_fock_from_dual_density, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
-    GxtbOfxDenseFock,
+    gxtb_onsite_ri_hadamard_add, gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add,
+    mfx_average, mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density,
+    ofx_energy_from_dual_density, ofx_fock_from_dual_density, GxtbMfxDenseFock,
+    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -1178,6 +1178,93 @@ fn onsite_ri_hadamard_add_updates_only_same_shell_blocks() {
         0.0,
         0.0,
         "onsite-RI leaves cross-atom AO entry unchanged",
+    );
+}
+
+#[test]
+fn shell_hadamard_add_applies_directed_shell_pair_blocks() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let source = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        (10 * row + col) as Real + 0.25
+    });
+    let mut target = Array2::zeros((basis.nao, basis.nao));
+    let scale = Array2::from_shape_fn((basis.nsh, basis.nsh), |(row_shell, col_shell)| {
+        1.0 + (10 * row_shell + col_shell) as Real
+    });
+
+    gxtb_shell_hadamard_add(&mut target, source.view(), &basis, scale.view(), -0.125).unwrap();
+
+    assert_close(
+        target[[0, 0]],
+        -0.125 * scale[[0, 0]] * source[[0, 0]],
+        1.0e-15,
+        "shell Hadamard O(s row), O(s col)",
+    );
+    assert_close(
+        target[[1, 0]],
+        -0.125 * scale[[1, 0]] * source[[1, 0]],
+        1.0e-15,
+        "shell Hadamard O(p row), O(s col)",
+    );
+    assert_close(
+        target[[0, 1]],
+        -0.125 * scale[[0, 1]] * source[[0, 1]],
+        1.0e-15,
+        "shell Hadamard O(s row), O(p col)",
+    );
+    assert_close(
+        target[[4, 1]],
+        -0.125 * scale[[2, 1]] * source[[4, 1]],
+        1.0e-14,
+        "shell Hadamard H1(s row), O(p col)",
+    );
+    assert_close(
+        target[[1, 5]],
+        -0.125 * scale[[1, 3]] * source[[1, 5]],
+        1.0e-14,
+        "shell Hadamard O(p row), H2(s col)",
+    );
+}
+
+#[test]
+fn atom_hadamard_add_applies_directed_atom_pair_blocks() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let source = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        (10 * row + col) as Real + 0.25
+    });
+    let mut target = Array2::zeros((basis.nao, basis.nao));
+    let scale = Array2::from_shape_fn(
+        (structure.natoms, structure.natoms),
+        |(row_atom, col_atom)| 1.0 + (10 * row_atom + col_atom) as Real,
+    );
+
+    gxtb_atom_hadamard_add(&mut target, source.view(), &basis, scale.view(), 0.25).unwrap();
+
+    assert_close(
+        target[[0, 1]],
+        0.25 * scale[[0, 0]] * source[[0, 1]],
+        1.0e-15,
+        "atom Hadamard O row, O col",
+    );
+    assert_close(
+        target[[4, 0]],
+        0.25 * scale[[1, 0]] * source[[4, 0]],
+        1.0e-14,
+        "atom Hadamard H1 row, O col",
+    );
+    assert_close(
+        target[[0, 4]],
+        0.25 * scale[[0, 1]] * source[[0, 4]],
+        1.0e-14,
+        "atom Hadamard O row, H1 col",
+    );
+    assert_close(
+        target[[5, 4]],
+        0.25 * scale[[2, 1]] * source[[5, 4]],
+        1.0e-14,
+        "atom Hadamard H2 row, H1 col",
     );
 }
 

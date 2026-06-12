@@ -1523,6 +1523,14 @@ population state it needs, not another isolated parameter table.
   `(local_shell_B, local_shell_A, atom_B, atom_A)`, multiplied by the caller
   prefactor, skipped below `epsilon(1.0)`, and applied to the directed AO block
   `target[B_shell, A_shell] += scalar * source[B_shell, A_shell]`.
+- [x] Ported the next `get_kfock` Hadamard AO primitives from the x64 helper
+  workers: `gxtb_shell_hadamard_add` applies directed shell-pair scalars as
+  `target[B_shell, A_shell] += scale[B_shell,A_shell] * source[...]`, and
+  `gxtb_atom_hadamard_add` applies directed atom-pair scalars over every shell
+  block on the corresponding atom pair. Both helpers validate matrix shapes,
+  finite scalars, and use the recovered `epsilon(1.0)` skip threshold. These
+  are the reusable safe-Rust block ports needed before wiring the remaining BO
+  scalar/source fields from `get_kfock`.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`

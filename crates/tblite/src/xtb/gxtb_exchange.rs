@@ -684,6 +684,133 @@ pub fn ofx_dual_density(
     Ok((density.dot(&overlap) + overlap.dot(&density)) * 0.5)
 }
 
+/// Add the decompiled shell-pair Hadamard AO-block contribution.
+///
+/// The x64 `shell_hadamard_add` worker uses the same core FMA shape as the
+/// onsite-RI helper family: skip tiny scalars and add a scaled source AO block
+/// into the target. The caller owns the chemistry-specific scalar source; this
+/// helper only ports the directed shell-pair AO block operation.
+pub fn gxtb_shell_hadamard_add(
+    target: &mut Array2<Real>,
+    source: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    shell_pair_scale: ArrayView2<'_, Real>,
+    prefactor: Real,
+) -> Result<()> {
+    if !prefactor.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB shell Hadamard prefactor must be finite, got {prefactor}"
+        )));
+    }
+    validate_ofx_matrix_inputs(basis, "g-xTB shell Hadamard add", target.view(), source)?;
+    if shell_pair_scale.dim() != (basis.nsh, basis.nsh) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB shell Hadamard scale must have shape ({}, {}), got {:?}",
+            basis.nsh,
+            basis.nsh,
+            shell_pair_scale.dim()
+        )));
+    }
+
+    for col_shell in 0..basis.nsh {
+        let col_start = basis.iao_sh[col_shell];
+        let col_end = col_start + basis.nao_sh[col_shell];
+        for row_shell in 0..basis.nsh {
+            let scale = shell_pair_scale[[row_shell, col_shell]];
+            if !scale.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB shell Hadamard scale ({row_shell},{col_shell}) must be finite, got {scale}"
+                )));
+            }
+            let effective_scale = prefactor * scale;
+            if !effective_scale.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB shell Hadamard effective scale ({row_shell},{col_shell}) is invalid: {effective_scale}"
+                )));
+            }
+            if effective_scale.abs() < GXTB_ONSITE_RI_HADAMARD_ADD_THRESHOLD {
+                continue;
+            }
+
+            let row_start = basis.iao_sh[row_shell];
+            let row_end = row_start + basis.nao_sh[row_shell];
+            for mu in row_start..row_end {
+                for nu in col_start..col_end {
+                    target[[mu, nu]] += effective_scale * source[[mu, nu]];
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Add the decompiled atom-pair Hadamard AO-block contribution.
+///
+/// This is the atom-granular counterpart to `gxtb_shell_hadamard_add`. The
+/// recovered `atom_hadamard_add` worker consumes one scalar per directed atom
+/// pair and applies it to every AO block whose row shell belongs to the row
+/// atom and whose column shell belongs to the column atom.
+pub fn gxtb_atom_hadamard_add(
+    target: &mut Array2<Real>,
+    source: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    atom_pair_scale: ArrayView2<'_, Real>,
+    prefactor: Real,
+) -> Result<()> {
+    if !prefactor.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB atom Hadamard prefactor must be finite, got {prefactor}"
+        )));
+    }
+    validate_ofx_matrix_inputs(basis, "g-xTB atom Hadamard add", target.view(), source)?;
+    let nat = basis.nsh_at.len();
+    if atom_pair_scale.dim() != (nat, nat) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB atom Hadamard scale must have shape ({nat}, {nat}), got {:?}",
+            atom_pair_scale.dim()
+        )));
+    }
+
+    for col_atom in 0..nat {
+        for row_atom in 0..nat {
+            let scale = atom_pair_scale[[row_atom, col_atom]];
+            if !scale.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB atom Hadamard scale ({row_atom},{col_atom}) must be finite, got {scale}"
+                )));
+            }
+            let effective_scale = prefactor * scale;
+            if !effective_scale.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB atom Hadamard effective scale ({row_atom},{col_atom}) is invalid: {effective_scale}"
+                )));
+            }
+            if effective_scale.abs() < GXTB_ONSITE_RI_HADAMARD_ADD_THRESHOLD {
+                continue;
+            }
+
+            for local_col in 0..basis.nsh_at[col_atom] {
+                let col_shell = basis.ish_at[col_atom] + local_col;
+                let col_start = basis.iao_sh[col_shell];
+                let col_end = col_start + basis.nao_sh[col_shell];
+                for local_row in 0..basis.nsh_at[row_atom] {
+                    let row_shell = basis.ish_at[row_atom] + local_row;
+                    let row_start = basis.iao_sh[row_shell];
+                    let row_end = row_start + basis.nao_sh[row_shell];
+                    for mu in row_start..row_end {
+                        for nu in col_start..col_end {
+                            target[[mu, nu]] += effective_scale * source[[mu, nu]];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// Add the decompiled onsite-RI Hadamard AO block contribution.
 ///
 /// The x64 `onsite_ri_hadamard_add` wrapper dispatches to `fcn.08028410`, whose
