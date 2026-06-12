@@ -45,6 +45,30 @@ pub const GXTB_AES_EQ116_BINARY_INACTIVE_QUADRUPOLE_QUADRUPOLE_FOCK_SCALE: Real 
 
 const FORTRAN_TO_INTERNAL_QPAT_INDEX: [usize; 6] = [0, 1, 3, 2, 4, 5];
 
+/// Runtime-visible g-xTB AES Fock term that is implemented but zero-scaled.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbAesInactiveFockTerm {
+    pub name: &'static str,
+    pub equation: &'static str,
+    pub scale: Real,
+    pub reason: &'static str,
+}
+
+const GXTB_AES_INACTIVE_FOCK_TERMS: [GxtbAesInactiveFockTerm; 2] = [
+    GxtbAesInactiveFockTerm {
+        name: "aes_eq116_dipole_quadrupole_fock",
+        equation: "g-xTB SI Eq. 116",
+        scale: GXTB_AES_EQ116_BINARY_INACTIVE_DIPOLE_QUADRUPOLE_FOCK_SCALE,
+        reason: "The full dipole-quadrupole derivative is implemented, but SI Sec. 1.11.2 and current closed-binary get_potential evidence keep this Fock branch inactive for binary parity; production applies the named zero multiplier.",
+    },
+    GxtbAesInactiveFockTerm {
+        name: "aes_eq116_quadrupole_quadrupole_fock",
+        equation: "g-xTB SI Eq. 116",
+        scale: GXTB_AES_EQ116_BINARY_INACTIVE_QUADRUPOLE_QUADRUPOLE_FOCK_SCALE,
+        reason: "The full quadrupole-quadrupole derivative is implemented, but SI Sec. 1.11.2 and current closed-binary get_potential evidence keep this Fock branch inactive for binary parity; production applies the named zero multiplier.",
+    },
+];
+
 /// Global g-xTB AES damping constants for SI Eq. 117.
 ///
 /// The defaults are recovered from the x86_64
@@ -237,6 +261,12 @@ impl GxtbAnisotropicElectrostatics {
 
     pub fn fock_term_weights(&self) -> GxtbAesTermWeights {
         self.fock_weights
+    }
+
+    /// Fock branches whose full SI Eq. 116 derivatives exist in Rust but whose
+    /// default binary-parity contribution is an explicit zero multiplier.
+    pub fn inactive_fock_terms() -> &'static [GxtbAesInactiveFockTerm] {
+        &GXTB_AES_INACTIVE_FOCK_TERMS
     }
 
     pub fn damping_parameters(&self) -> GxtbAesDampingParameters {
@@ -871,6 +901,39 @@ mod tests {
             .energy_terms(&structure, &charges, &dipoles, &quadrupoles)
             .unwrap();
         assert_close(full_terms.total(), paper_terms.total(), 1.0e-14);
+    }
+
+    #[test]
+    fn inactive_aes_fock_terms_expose_zero_scaled_eq_116_branches() {
+        let inactive_terms = GxtbAnisotropicElectrostatics::inactive_fock_terms();
+
+        assert_eq!(inactive_terms.len(), 2);
+        assert_eq!(inactive_terms[0].name, "aes_eq116_dipole_quadrupole_fock");
+        assert_eq!(inactive_terms[0].equation, "g-xTB SI Eq. 116");
+        assert_close(
+            inactive_terms[0].scale,
+            GXTB_AES_EQ116_BINARY_INACTIVE_DIPOLE_QUADRUPOLE_FOCK_SCALE,
+            0.0,
+        );
+        assert!(
+            inactive_terms[0].reason.contains("binary parity"),
+            "inactive AES DQ reason should identify binary parity"
+        );
+
+        assert_eq!(
+            inactive_terms[1].name,
+            "aes_eq116_quadrupole_quadrupole_fock"
+        );
+        assert_eq!(inactive_terms[1].equation, "g-xTB SI Eq. 116");
+        assert_close(
+            inactive_terms[1].scale,
+            GXTB_AES_EQ116_BINARY_INACTIVE_QUADRUPOLE_QUADRUPOLE_FOCK_SCALE,
+            0.0,
+        );
+        assert!(
+            inactive_terms[1].reason.contains("zero multiplier"),
+            "inactive AES QQ reason should identify the zero multiplier"
+        );
     }
 
     #[test]
