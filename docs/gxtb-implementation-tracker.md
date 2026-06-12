@@ -1540,6 +1540,10 @@ population state it needs, not another isolated parameter table.
   symbol extents, emits all 103 element rows, and is tested byte-for-byte
   against `gxtb_onecxints_data.rs`. The generated Rust now points at the
   archive/member source instead of a temporary recovered object.
+- [x] Added `scripts/gxtb_table_coverage.py` as the consolidated all-element
+  manifest for g-xTB extraction work. It delegates back to the owning extractors
+  and guards xTB-module, repulsion, closed EEQBC2025, open EEQBC2025, q-vSZP
+  effective-charge, and one-center exchange table families at Z=1..103.
 - [x] Recovered and implemented `new_exchange_fock` onsite-RI tensor slot
   `0x288` as `gxtb_fock_onsite_ri_scaling_tensor_from_tables`: rank-4 ndarray
   layout `(local_shell_B, local_shell_A, atom_B, atom_A)`, geometric average of
