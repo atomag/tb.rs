@@ -58,6 +58,7 @@ BLAS_LEVEL3_RE = re.compile(r"\btblite_blas_level3_mp_wrap_(dsymm|dgemm)_\b")
 BLAS_LEVEL1_RE = re.compile(r"\btblite_blas_level1_mp_wrap_(daxpy)_\b")
 DAXPY_DESCRIPTOR_RE = re.compile(r"\b((?:iStack|var)_[0-9A-Za-z]+h?)\b")
 KFOCK_OUTLINED_WORKER_RE = re.compile(r"\bfcn\.08016cf2\s*\(")
+KFOCK_POST_CLUSTER3_WORKER_RE = re.compile(r"\bfcn\.0801667b\s*\(")
 KFOCK_ELEMENTWISE_PRODUCT_TARGETS = ("iStack_920",)
 KFOCK_ELEMENTWISE_PRODUCT_SOURCES = ("var_760h",)
 GONS_WORKER_RE = re.compile(r"\b(fcn\.[0-9a-fA-F]+)\s*\(")
@@ -355,6 +356,39 @@ class KfockPostHadamardSourceUpdate:
 
 
 @dataclass(frozen=True)
+class KfockPostCluster3WorkerCall:
+    worker: str
+    serial_line: int
+    fork_line: int
+    fork_arg_count: int
+    serial_descriptors: tuple[str, ...]
+    fork_descriptors: tuple[str, ...]
+    serial_scalar_args: tuple[str, ...]
+    loop_index_slot: str
+    post_call_loop_increment: str
+    fork_hidden_stack_args: tuple[tuple[str, str], ...]
+    evidence: str
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "worker": self.worker,
+            "serial_line": self.serial_line,
+            "fork_line": self.fork_line,
+            "fork_arg_count": self.fork_arg_count,
+            "serial_descriptors": list(self.serial_descriptors),
+            "fork_descriptors": list(self.fork_descriptors),
+            "serial_scalar_args": list(self.serial_scalar_args),
+            "loop_index_slot": self.loop_index_slot,
+            "post_call_loop_increment": self.post_call_loop_increment,
+            "fork_hidden_stack_args": [
+                {"offset": offset, "value": value}
+                for offset, value in self.fork_hidden_stack_args
+            ],
+            "evidence": compact(self.evidence, 720),
+        }
+
+
+@dataclass(frozen=True)
 class KfockOutlinedWorkerTailSlotRole:
     role: str
     local_stack_slot: str
@@ -397,6 +431,7 @@ class KfockSliceReport:
     hadamard_clusters: tuple[KfockCluster, ...]
     hadamard_source_aliases: tuple[KfockHadamardSourceAlias, ...]
     post_hadamard_source_updates: tuple[KfockPostHadamardSourceUpdate, ...]
+    post_cluster3_worker_call: KfockPostCluster3WorkerCall | None
     onsite_fx_symv_lines: tuple[int, ...]
     get_gons: GonsReport
     source_setup_events: tuple[KfockSourceSetupEvent, ...]
@@ -425,6 +460,11 @@ class KfockSliceReport:
             "post_hadamard_source_updates": [
                 update.to_json() for update in self.post_hadamard_source_updates
             ],
+            "post_cluster3_worker_call": (
+                self.post_cluster3_worker_call.to_json()
+                if self.post_cluster3_worker_call is not None
+                else None
+            ),
             "onsite_fx_symv_lines": list(self.onsite_fx_symv_lines),
             "get_gons": self.get_gons.to_json(),
         }
@@ -616,6 +656,41 @@ class KfockSliceReport:
                 f"- after `{update.after_cluster}` `{update.kind}` `{update.source}` -> "
                 f"`{update.target}` via `{update.pointer_expression}` "
                 + f"lines={','.join(str(line) for line in update.evidence_lines)}"
+            )
+        lines.extend(
+            [
+                "",
+                "## Post-Cluster3 Worker Call",
+                "",
+            ]
+        )
+        if self.post_cluster3_worker_call is None:
+            lines.append("- none found")
+        else:
+            call = self.post_cluster3_worker_call
+            hidden_args = (
+                ", ".join(
+                    f"`{offset}` = `{value}`" for offset, value in call.fork_hidden_stack_args
+                )
+                if call.fork_hidden_stack_args
+                else "none"
+            )
+            lines.extend(
+                [
+                    f"- worker: `{call.worker}`",
+                    f"- serial line: {call.serial_line}",
+                    f"- fork line: {call.fork_line}",
+                    f"- fork arg count: {call.fork_arg_count}",
+                    "- serial descriptors: "
+                    + ", ".join(f"`{descriptor}`" for descriptor in call.serial_descriptors),
+                    "- fork descriptors: "
+                    + ", ".join(f"`{descriptor}`" for descriptor in call.fork_descriptors),
+                    "- serial scalar args: "
+                    + ", ".join(f"`{scalar}`" for scalar in call.serial_scalar_args),
+                    f"- loop index slot: `{call.loop_index_slot}`",
+                    f"- post-call loop increment: `{call.post_call_loop_increment}`",
+                    f"- fork hidden stack args: {hidden_args}",
+                ]
             )
         lines.extend(
             [
@@ -1068,6 +1143,91 @@ def extract_post_hadamard_source_updates(
             )
         )
     return tuple(updates)
+
+
+def extract_post_cluster3_worker_call(source: str) -> KfockPostCluster3WorkerCall | None:
+    lines = strip_ansi(source).splitlines()
+    if not lines:
+        return None
+
+    serial_line: int | None = None
+    serial_text = ""
+    serial_end = 0
+    for index, line in enumerate(lines):
+        if KFOCK_POST_CLUSTER3_WORKER_RE.search(line) is None:
+            continue
+        if "__kmpc_fork_call" in line:
+            continue
+        serial_text, serial_end = collect_call_block(lines, index)
+        serial_line = index + 1
+        break
+    if serial_line is None:
+        return None
+
+    fork_line: int | None = None
+    fork_text = ""
+    fork_end = 0
+    for index in range(serial_end + 1, len(lines)):
+        if "__kmpc_fork_call" not in lines[index]:
+            continue
+        call_text, end = collect_call_block(lines, index)
+        if "fcn.0801667b" not in call_text:
+            continue
+        fork_text = call_text
+        fork_line = index + 1
+        fork_end = end
+        break
+    if fork_line is None:
+        return None
+
+    increment_line = find_first_line(
+        lines,
+        lambda line: "var_798h._4_4_" in line and "+ 1" in line,
+        start=fork_end + 1,
+        end=fork_end + 8,
+    )
+    serial_args = split_call_arguments(serial_text)
+    fork_args = split_call_arguments(fork_text)
+    scalar_args = tuple(
+        arg for arg in serial_args if STACK_DESCRIPTOR_RE.search(arg) is None
+    )
+    loop_index_slot = next(
+        (
+            arg
+            for arg in serial_args
+            if "var_798h" in arg and "+ 4" in arg
+        ),
+        "",
+    )
+    fork_arg_count = 0
+    if len(fork_args) > 1 and fork_args[1].isdigit():
+        fork_arg_count = int(fork_args[1])
+
+    fork_setup_start = max(serial_end + 1, fork_line - 4)
+    fork_setup_context = "\n".join(lines[fork_setup_start : fork_end + 1])
+    hidden_args = extract_hidden_stack_args(fork_setup_context)
+    if not loop_index_slot:
+        loop_index_slot = dict(hidden_args).get("-0x10", "")
+
+    increment_expression = ""
+    evidence_lines = [serial_line, fork_line]
+    if increment_line is not None:
+        increment_expression = normalize_expr(lines[increment_line - 1].strip().rstrip(";"))
+        evidence_lines.append(increment_line)
+
+    return KfockPostCluster3WorkerCall(
+        worker="fcn.0801667b",
+        serial_line=serial_line,
+        fork_line=fork_line,
+        fork_arg_count=fork_arg_count,
+        serial_descriptors=tuple(STACK_DESCRIPTOR_RE.findall(serial_text)),
+        fork_descriptors=tuple(STACK_DESCRIPTOR_RE.findall(fork_text)),
+        serial_scalar_args=scalar_args,
+        loop_index_slot=loop_index_slot,
+        post_call_loop_increment=increment_expression,
+        fork_hidden_stack_args=hidden_args,
+        evidence=line_evidence(lines, tuple(evidence_lines)),
+    )
 
 
 def decode_hex_float(hex_value: str) -> float:
@@ -2226,6 +2386,7 @@ def build_report(
         hadamard_clusters=cluster_hadamard_calls(calls),
         hadamard_source_aliases=extract_hadamard_source_aliases(get_kfock_source),
         post_hadamard_source_updates=extract_post_hadamard_source_updates(get_kfock_source),
+        post_cluster3_worker_call=extract_post_cluster3_worker_call(get_kfock_source),
         onsite_fx_symv_lines=tuple(call.line for call in calls if call.helper == "onsite_fx_symv"),
         get_gons=extract_get_gons(
             get_gons_source,

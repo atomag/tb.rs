@@ -292,6 +292,13 @@ tblite_blas_level1_mp_wrap_daxpy_(&iStack_670);
 *(int64_t **)((int64_t)piVar31 + -0x10) = &var_728h;
 fcn.08016cf2((int64_t)&var_798h, auVar69._0_8_, (int64_t)&var_4b0h, (int64_t)&var_4b8h,
              (int64_t)&iStack_d0, (int64_t)&var_4a8h);
+fcn.0801667b((int64_t)&var_798h, auVar69._0_8_, (int64_t)&var_4b8h,
+             (int64_t)&iStack_d0, auVar70._0_8_, (int64_t)&var_798h + 4);
+*(int64_t *)((int64_t)piVar31 + -0x10) = (int64_t)&var_798h + 4;
+*(undefined8 *)((int64_t)piVar31 + -0x18) = 0x8016542;
+__kmpc_fork_call(obj..2.54_2_kmpc_loc_struct_pack.66, 4, fcn.0801667b,
+                 &var_4b8h, &iStack_d0, &var_878h);
+var_798h._4_4_ = var_798h._4_4_ + 1;
 """
 
 
@@ -737,6 +744,35 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         self.assertIn(("-0x20", "&var_720h"), events[8].hidden_stack_args)
         self.assertIn(("-0x10", "&var_728h"), events[8].hidden_stack_args)
 
+    def test_extracts_post_cluster3_worker_call_boundary(self) -> None:
+        module = load_module()
+
+        report = module.build_report(
+            GET_KFOCK_SOURCE_SETUP_FIXTURE,
+            GET_GONS_FIXTURE,
+            GET_GONS_WORKER_FIXTURE,
+        )
+
+        call = report.post_cluster3_worker_call
+        self.assertEqual(call.worker, "fcn.0801667b")
+        self.assertEqual(call.serial_line, 45)
+        self.assertEqual(call.fork_line, 49)
+        self.assertEqual(call.fork_arg_count, 4)
+        self.assertEqual(
+            call.serial_descriptors,
+            ("var_798h", "var_4b8h", "iStack_d0", "var_798h"),
+        )
+        self.assertEqual(
+            call.fork_descriptors,
+            ("var_4b8h", "iStack_d0", "var_878h"),
+        )
+        self.assertEqual(
+            call.serial_scalar_args,
+            ("auVar69._0_8_", "auVar70._0_8_"),
+        )
+        self.assertEqual(call.loop_index_slot, "(int64_t)&var_798h + 4")
+        self.assertEqual(call.post_call_loop_increment, "var_798h._4_4_ = var_798h._4_4_ + 1")
+
     def test_extracts_kfock_outlined_worker_store_semantics_from_asm(self) -> None:
         module = load_module()
 
@@ -800,7 +836,7 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
     def test_writes_reviewable_json_and_markdown(self) -> None:
         module = load_module()
         report = module.build_report(
-            GET_KFOCK_FIXTURE,
+            GET_KFOCK_FIXTURE + "\n" + GET_KFOCK_SOURCE_SETUP_FIXTURE,
             GET_GONS_FIXTURE,
             GET_GONS_WORKER_FIXTURE,
             None,
@@ -842,6 +878,8 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         )
         self.assertIn("Tail slot roles", markdown)
         self.assertIn("Outlined Worker", markdown)
+        self.assertEqual(payload["post_cluster3_worker_call"]["worker"], "fcn.0801667b")
+        self.assertIn("Post-Cluster3 Worker Call", markdown)
         self.assertIn("Cluster 1", markdown)
         self.assertIn("positive half", markdown)
         self.assertIn("onsite_ri_hadamard_add", markdown)

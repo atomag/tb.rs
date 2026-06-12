@@ -67,6 +67,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices,
     gxtb_get_kfock_outlined_worker_tail_index_sequence,
     gxtb_get_kfock_outlined_worker_tail_indices, gxtb_get_kfock_outlined_worker_tail_slot_roles,
+    gxtb_get_kfock_post_cluster3_worker_call_contract,
     gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0,
     gxtb_get_kfock_recovered_source_stage_from_var4a0, gxtb_get_kfock_source_setup_events,
     gxtb_get_kfock_var4a8_current_column_source, gxtb_get_kfock_var760_diagonal_source,
@@ -89,10 +90,10 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockOutlinedWorkerOffdiagonalSourceInput, GxtbKfockOutlinedWorkerSameIndexExpandedSlot,
     GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockOutlinedWorkerTailBranch,
     GxtbKfockOutlinedWorkerTailIndexInput, GxtbKfockOutlinedWorkerTailLoopInput,
-    GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm,
-    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
-    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
-    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot, GxtbKfockRecoveredStackArg,
+    GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm,
+    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
+    GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
     GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -5144,6 +5145,53 @@ fn get_kfock_outlined_worker_flow_maps_hidden_descriptor_fan_in_and_outputs() {
             GxtbKfockRecoveredDescriptor::Var728,
         ],
         "x64 hidden stack offsets -0x20..-0x10"
+    );
+}
+
+#[test]
+fn get_kfock_post_cluster3_worker_call_contract_records_second_outlined_boundary() {
+    let call = gxtb_get_kfock_post_cluster3_worker_call_contract();
+
+    assert_eq!(call.worker, "fcn.0801667b");
+    assert_eq!(call.serial_line, 3309);
+    assert_eq!(call.fork_line, 3317);
+    assert_eq!(call.fork_arg_count, 4);
+    assert_eq!(
+        call.serial_descriptors,
+        &[
+            GxtbKfockRecoveredDescriptor::Var798,
+            GxtbKfockRecoveredDescriptor::Var4B8,
+            GxtbKfockRecoveredDescriptor::IStackD0,
+            GxtbKfockRecoveredDescriptor::Var798,
+        ],
+        "x64 serial call keeps the loop/control descriptor pair and two source descriptors"
+    );
+    assert_eq!(
+        call.fork_descriptors,
+        &[
+            GxtbKfockRecoveredDescriptor::Var4B8,
+            GxtbKfockRecoveredDescriptor::IStackD0,
+            GxtbKfockRecoveredDescriptor::Var878,
+        ],
+        "x64 fork call exposes the three explicit OpenMP payload descriptors"
+    );
+    assert_eq!(
+        call.serial_scalar_args,
+        &["auVar69._0_8_", "auVar70._0_8_"],
+        "the two vector-state scalar payloads stay unlabeled until worker-body recovery"
+    );
+    assert_eq!(call.loop_index_slot, "(int64_t)&var_798h + 4");
+    assert_eq!(
+        call.post_call_loop_increment,
+        "var_798h._4_4_ = var_798h._4_4_ + 1"
+    );
+    assert_eq!(
+        call.fork_hidden_stack_args,
+        &[GxtbKfockRecoveredStackArg {
+            offset: "-0x10",
+            value: "(int64_t)&var_798h + 4",
+        }],
+        "fork path passes the same loop-index slot through the hidden stack"
     );
 }
 

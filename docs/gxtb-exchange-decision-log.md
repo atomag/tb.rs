@@ -52,12 +52,21 @@ Current source-label guard:
   recovered post-cluster3 order: line-3211 DAXPY, line-3220/3244 DSYMM/DGEMM,
   then line-3283 DAXPY plus line-3297 scatter. Line 3220 has `beta=0`, so it
   overwrites the line-3211 `var_760` state; keep both states visible for debug.
+- `gxtb_get_kfock_post_cluster3_worker_call_contract` is a caller-boundary
+  anchor for `fcn.0801667b` only. It pins serial line 3309, fork line 3317, the
+  duplicate `var_798` loop/control descriptors, explicit `var_4b8`/`iStack_d0`
+  payloads, fork `var_878`, and hidden loop-index slot
+  `(int64_t)&var_798h + 4`. The raw scalar states `auVar69._0_8_` and
+  `auVar70._0_8_` must stay unlabeled until the `fcn.0801667b` body is sliced.
 - The recovered Hadamard branch remains binary-inactive through
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until the
   BO/onsite-RI source-producer chain is wired and parity-tested.
 
 ## Recent Decision Entries
 
+- current slice: the x64 slicer and Rust exchange module now expose the
+  post-cluster3 `fcn.0801667b` caller contract after the line-3297 scatter;
+  this is the next worker-body recovery target, not an enabled chemistry term.
 - current slice: the post-cluster3 `var_4a0h` late-BLAS/scatter sequence is now
   one safe Rust boundary that returns the line-3211 intermediate, the line-3220
   overwritten `var_760`, the line-3244 `iStack_980`, and the line-3283/3297

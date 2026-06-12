@@ -2428,6 +2428,16 @@ population state it needs, not another isolated parameter table.
   `gxtb_get_kfock_outlined_worker_semantic_operations()`. This is output
   assembly for the dense MFX/OFX SI Eqs. 150-156 boundary; it is not yet a
   complete chemistry-labeled Fock contribution.
+- [x] Captured the second post-cluster3 `get_kfock` outlined-worker caller
+  boundary. The regenerated slicer report now emits `Post-Cluster3 Worker Call`
+  for `fcn.0801667b`: serial line 3309 passes `var_798h`, `var_4b8h`,
+  `iStack_d0`, raw scalar states `auVar69._0_8_`/`auVar70._0_8_`, and the
+  `(int64_t)&var_798h + 4` loop-index slot; the OpenMP fork line 3317 passes
+  `var_4b8h`, `iStack_d0`, and `var_878h` with four fork arguments. Production
+  Rust exposes this as
+  `gxtb_get_kfock_post_cluster3_worker_call_contract()`. This is a caller
+  contract only; do not assign final chemistry labels until the
+  `fcn.0801667b` body is sliced.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`
