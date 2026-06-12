@@ -1770,6 +1770,122 @@ pub fn gxtb_get_kfock_apply_recovered_quarter_scatter_add(
     Ok(())
 }
 
+/// Descriptor fields for the recovered x64 `get_kfock` line-3297 scatter index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockLine3297ScatterIndexInput {
+    /// Length of the flattened target buffer addressed by the recovered store.
+    pub target_len: usize,
+    /// Number of loop slots to translate into target indices.
+    pub slot_count: usize,
+    /// Outer descriptor index loaded as `var_798h._4_4_`.
+    pub outer_index: isize,
+    /// Outer descriptor lower bound loaded from `iStack_d0 + 0x420`.
+    pub outer_lower_bound: isize,
+    /// Element-normalized outer stride corresponding to `iStack_d0 + 0x418`.
+    pub outer_stride: isize,
+    /// Column descriptor lower bound loaded from `iStack_d0 + 0x408`.
+    pub column_lower_bound: isize,
+    /// Element-normalized column stride corresponding to `iStack_d0 + 0x400`.
+    pub column_stride: isize,
+    /// Diagonal descriptor lower bound loaded from `iStack_d0 + 0x3f0`.
+    pub diagonal_lower_bound: isize,
+}
+
+/// Translate the recovered x64 line-3297 scatter descriptor arithmetic.
+///
+/// Lines 3286-3297 compute `iVar46` from the current loop slot, increment the
+/// loop slot for the column descriptor, then read/write
+/// `base + byte_outer_stride*(outer-lower) + byte_column_stride*(slot+1-lower)
+/// + 8 + 8*(slot-diagonal_lower)`. This helper takes the two byte strides after
+/// division by `sizeof(Real)` and returns element indices relative to the target
+/// base so the caller can feed them to
+/// [`gxtb_get_kfock_apply_recovered_quarter_scatter_add`].
+pub fn gxtb_get_kfock_line_3297_scatter_indices(
+    input: GxtbKfockLine3297ScatterIndexInput,
+) -> Result<Vec<usize>> {
+    let outer_delta = input
+        .outer_index
+        .checked_sub(input.outer_lower_bound)
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3297 outer index overflow: {} - {}",
+                input.outer_index, input.outer_lower_bound
+            ))
+        })?;
+    let outer_offset = outer_delta.checked_mul(input.outer_stride).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB get_kfock line-3297 outer offset overflow: {outer_delta} * {}",
+            input.outer_stride
+        ))
+    })?;
+
+    let mut indices = Vec::with_capacity(input.slot_count);
+    for slot in 0..input.slot_count {
+        let slot_index = isize::try_from(slot).map_err(|_| {
+            Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3297 slot {slot} exceeds isize range"
+            ))
+        })?;
+        let incremented_slot = slot_index.checked_add(1).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3297 incremented slot overflows for slot {slot}"
+            ))
+        })?;
+        let column_delta = incremented_slot
+            .checked_sub(input.column_lower_bound)
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB get_kfock line-3297 column index overflow: {incremented_slot} - {}",
+                    input.column_lower_bound
+                ))
+            })?;
+        let column_offset = column_delta
+            .checked_mul(input.column_stride)
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB get_kfock line-3297 column offset overflow: {column_delta} * {}",
+                    input.column_stride
+                ))
+            })?;
+        let diagonal_offset = slot_index
+            .checked_sub(input.diagonal_lower_bound)
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB get_kfock line-3297 diagonal index overflow: {slot_index} - {}",
+                    input.diagonal_lower_bound
+                ))
+            })?;
+        let descriptor_index = outer_offset
+            .checked_add(column_offset)
+            .and_then(|value| value.checked_add(1))
+            .and_then(|value| value.checked_add(diagonal_offset))
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB get_kfock line-3297 target index overflow for slot {slot}"
+                ))
+            })?;
+        if descriptor_index < 0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3297 target index {descriptor_index} for slot {slot} is negative"
+            )));
+        }
+        let target_index = usize::try_from(descriptor_index).map_err(|_| {
+            Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3297 target index {descriptor_index} for slot {slot} exceeds usize range"
+            ))
+        })?;
+        if target_index >= input.target_len {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3297 target index {target_index} for slot {slot} is out of bounds for length {}",
+                input.target_len
+            )));
+        }
+        indices.push(target_index);
+    }
+
+    Ok(indices)
+}
+
 /// Apply the decompiled `onsite_fx_symv` source setup to every matrix column.
 ///
 /// The x64 `get_kfock` source setup copies current AO slices into temporary
