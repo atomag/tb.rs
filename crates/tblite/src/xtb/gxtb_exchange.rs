@@ -1084,7 +1084,21 @@ pub enum GxtbKfockHadamardOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GxtbKfockRecoveredDescriptor {
     Var760,
+    VarC80,
+    Var4A8,
+    Var4B0,
+    Var4B8,
+    Var798,
     IStack920,
+    IStack520,
+    IStack800,
+    IStack580,
+    IStack860,
+    IStack5e0,
+    IStack8c0,
+    IStackC20,
+    IStackD0,
+    IStack980,
     IStackBc0,
     IStackB60,
     IStackB00,
@@ -1104,6 +1118,258 @@ pub enum GxtbKfockRecoveredObjectSlot {
     OnsiteFx0x1a0,
     /// Onsite-RI rank-4 tensor slot, passed as `object + 0x290`.
     OnsiteRi0x290,
+}
+
+/// Recovered source-setup operation kind before the Hadamard clusters run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbKfockSourceSetupKind {
+    BlasDsymm,
+    OnsiteFxSymv,
+    ElementwiseProduct,
+    BlasDgemm,
+    OutlinedWorker,
+}
+
+/// Hidden stack argument captured from a reviewed x64 source-setup call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockRecoveredStackArg {
+    pub offset: &'static str,
+    pub value: &'static str,
+}
+
+/// Reviewed source-setup event from the finite x64 `get_kfock` branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockSourceSetupEvent {
+    pub line: usize,
+    pub kind: GxtbKfockSourceSetupKind,
+    pub descriptors: &'static [GxtbKfockRecoveredDescriptor],
+    pub hidden_stack_args: &'static [GxtbKfockRecoveredStackArg],
+    pub literal_selectors: &'static [&'static str],
+}
+
+const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 10] = [
+    GxtbKfockSourceSetupEvent {
+        line: 1468,
+        kind: GxtbKfockSourceSetupKind::BlasDsymm,
+        descriptors: &[
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::VarC80,
+        ],
+        hidden_stack_args: &[GxtbKfockRecoveredStackArg {
+            offset: "-0x10",
+            value: "0",
+        }],
+        literal_selectors: &[],
+    },
+    GxtbKfockSourceSetupEvent {
+        line: 1529,
+        kind: GxtbKfockSourceSetupKind::OnsiteFxSymv,
+        descriptors: &[
+            GxtbKfockRecoveredDescriptor::IStack520,
+            GxtbKfockRecoveredDescriptor::IStack800,
+        ],
+        hidden_stack_args: &[
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x20",
+                value: "iVar47",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x18",
+                value: "&iStack_800",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x10",
+                value: "&iStack_520",
+            },
+        ],
+        literal_selectors: &[],
+    },
+    GxtbKfockSourceSetupEvent {
+        line: 1582,
+        kind: GxtbKfockSourceSetupKind::OnsiteFxSymv,
+        descriptors: &[
+            GxtbKfockRecoveredDescriptor::IStack580,
+            GxtbKfockRecoveredDescriptor::IStack860,
+        ],
+        hidden_stack_args: &[
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x20",
+                value: "iVar47",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x18",
+                value: "&iStack_860",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x10",
+                value: "&iStack_580",
+            },
+        ],
+        literal_selectors: &[],
+    },
+    GxtbKfockSourceSetupEvent {
+        line: 2084,
+        kind: GxtbKfockSourceSetupKind::ElementwiseProduct,
+        descriptors: &[
+            GxtbKfockRecoveredDescriptor::IStack920,
+            GxtbKfockRecoveredDescriptor::Var760,
+        ],
+        hidden_stack_args: &[],
+        literal_selectors: &[],
+    },
+    GxtbKfockSourceSetupEvent {
+        line: 2254,
+        kind: GxtbKfockSourceSetupKind::ElementwiseProduct,
+        descriptors: &[
+            GxtbKfockRecoveredDescriptor::IStack920,
+            GxtbKfockRecoveredDescriptor::Var760,
+        ],
+        hidden_stack_args: &[],
+        literal_selectors: &[],
+    },
+    GxtbKfockSourceSetupEvent {
+        line: 2505,
+        kind: GxtbKfockSourceSetupKind::OnsiteFxSymv,
+        descriptors: &[
+            GxtbKfockRecoveredDescriptor::IStack5e0,
+            GxtbKfockRecoveredDescriptor::IStack8c0,
+        ],
+        hidden_stack_args: &[
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x20",
+                value: "iStack_d0 + 0x1a0",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x18",
+                value: "&iStack_8c0",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x10",
+                value: "&iStack_5e0",
+            },
+        ],
+        literal_selectors: &[],
+    },
+    GxtbKfockSourceSetupEvent {
+        line: 2524,
+        kind: GxtbKfockSourceSetupKind::BlasDgemm,
+        descriptors: &[
+            GxtbKfockRecoveredDescriptor::IStackC20,
+            GxtbKfockRecoveredDescriptor::Var760,
+        ],
+        hidden_stack_args: &[
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x18",
+                value: "0",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x10",
+                value: "0",
+            },
+        ],
+        literal_selectors: &["obj.__NLITPACK_0.0.3.a"],
+    },
+    GxtbKfockSourceSetupEvent {
+        line: 2541,
+        kind: GxtbKfockSourceSetupKind::OutlinedWorker,
+        descriptors: &[
+            GxtbKfockRecoveredDescriptor::IStackD0,
+            GxtbKfockRecoveredDescriptor::Var4A8,
+            GxtbKfockRecoveredDescriptor::Var4B0,
+            GxtbKfockRecoveredDescriptor::Var4B8,
+            GxtbKfockRecoveredDescriptor::Var798,
+        ],
+        hidden_stack_args: &[
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x50",
+                value: "&var_760h",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x48",
+                value: "&iStack_800",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x40",
+                value: "&iStack_860",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x38",
+                value: "&iStack_8c0",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x30",
+                value: "(int64_t)&var_798h + 4",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x28",
+                value: "&var_878h",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x20",
+                value: "&var_720h",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x18",
+                value: "&var_760h",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x10",
+                value: "&var_728h",
+            },
+        ],
+        literal_selectors: &[],
+    },
+    GxtbKfockSourceSetupEvent {
+        line: 3220,
+        kind: GxtbKfockSourceSetupKind::BlasDsymm,
+        descriptors: &[
+            GxtbKfockRecoveredDescriptor::IStack920,
+            GxtbKfockRecoveredDescriptor::Var760,
+        ],
+        hidden_stack_args: &[
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x20",
+                value: "obj.__NLITPACK_1.0.3.a",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x18",
+                value: "0",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x10",
+                value: "0",
+            },
+        ],
+        literal_selectors: &["obj.__NLITPACK_0.0.3.a"],
+    },
+    GxtbKfockSourceSetupEvent {
+        line: 3244,
+        kind: GxtbKfockSourceSetupKind::BlasDgemm,
+        descriptors: &[
+            GxtbKfockRecoveredDescriptor::IStack980,
+            GxtbKfockRecoveredDescriptor::Var760,
+        ],
+        hidden_stack_args: &[
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x20",
+                value: "obj.__NLITPACK_1.0.3.a",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x18",
+                value: "0",
+            },
+            GxtbKfockRecoveredStackArg {
+                offset: "-0x10",
+                value: "0",
+            },
+        ],
+        literal_selectors: &[],
+    },
+];
+
+/// Reviewed finite-branch source-setup events from x64 `get_kfock`.
+pub fn gxtb_get_kfock_source_setup_events() -> &'static [GxtbKfockSourceSetupEvent] {
+    &GXTB_KFOCK_SOURCE_SETUP_EVENTS
 }
 
 /// Reviewed decompiled call contract for one Hadamard helper invocation.
