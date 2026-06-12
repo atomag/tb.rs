@@ -2983,6 +2983,29 @@ pub struct GxtbKfockOutlinedWorkerTailSlotRole {
     pub evidence_addresses: &'static [&'static str],
 }
 
+/// Recovered branch selected by `fcn.08016cf2` tail index comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbKfockOutlinedWorkerTailBranch {
+    SameIndex,
+    OffDiagonal,
+}
+
+/// Raw recovered tail indices before x64 addressing offsets are applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockOutlinedWorkerTailIndexInput {
+    pub primary_register_index: usize,
+    pub diagonal_compare_index: usize,
+    pub mirror_cursor_index: usize,
+}
+
+/// Rust slice indices selected by the recovered `fcn.08016cf2` tail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockOutlinedWorkerTailIndices {
+    pub branch: GxtbKfockOutlinedWorkerTailBranch,
+    pub primary_output_index: usize,
+    pub mirror_output_index: Option<usize>,
+}
+
 /// Scalar store result from the recovered `fcn.08016cf2` tail.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbKfockOutlinedWorkerStoreResult {
@@ -3737,6 +3760,97 @@ pub fn gxtb_get_kfock_outlined_worker_store_tail(
     }
 
     Ok(())
+}
+
+/// Translate recovered `fcn.08016cf2` tail registers to Rust slice indices.
+///
+/// The reviewed x64 tail compares raw `%rcx` with `%rdi` to choose the
+/// same-index branch. Primary writes and diagonal secondary-weight loads use
+/// `0x8(%r8,%rcx,8)` / `0x8(%rsi,%rcx,8)`, so the raw `%rcx` register value
+/// maps to element index `rcx + 1` in the Rust primary-output view. The mirror
+/// branch stores through `%r14` as `(%r14)` after the caller-owned cursor is
+/// restored from `-0xa50`, so that cursor maps directly to the mirror view.
+pub fn gxtb_get_kfock_outlined_worker_tail_indices(
+    input: GxtbKfockOutlinedWorkerTailIndexInput,
+) -> Result<GxtbKfockOutlinedWorkerTailIndices> {
+    let primary_output_index = input.primary_register_index.checked_add(1).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 primary register index {} cannot apply recovered +1 output offset",
+            input.primary_register_index
+        ))
+    })?;
+    let branch = if input.primary_register_index == input.diagonal_compare_index {
+        GxtbKfockOutlinedWorkerTailBranch::SameIndex
+    } else {
+        GxtbKfockOutlinedWorkerTailBranch::OffDiagonal
+    };
+    let mirror_output_index = match branch {
+        GxtbKfockOutlinedWorkerTailBranch::SameIndex => None,
+        GxtbKfockOutlinedWorkerTailBranch::OffDiagonal => Some(input.mirror_cursor_index),
+    };
+
+    Ok(GxtbKfockOutlinedWorkerTailIndices {
+        branch,
+        primary_output_index,
+        mirror_output_index,
+    })
+}
+
+/// Apply the recovered tail writeback after translating raw x64 tail indices.
+pub fn gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices(
+    primary_output: ArrayViewMut1<'_, Real>,
+    mirror_output: Option<ArrayViewMut1<'_, Real>>,
+    indices: GxtbKfockOutlinedWorkerTailIndexInput,
+    primary_weight: Real,
+    diagonal_secondary_weight: Real,
+    mirror_weight: Real,
+    main_accumulator: Real,
+    secondary_accumulator: Real,
+) -> Result<GxtbKfockOutlinedWorkerTailIndices> {
+    let tail_indices = gxtb_get_kfock_outlined_worker_tail_indices(indices)?;
+
+    match tail_indices.branch {
+        GxtbKfockOutlinedWorkerTailBranch::SameIndex => {
+            gxtb_get_kfock_outlined_worker_store_tail(
+                primary_output,
+                None,
+                tail_indices.primary_output_index,
+                0,
+                primary_weight,
+                diagonal_secondary_weight,
+                mirror_weight,
+                main_accumulator,
+                secondary_accumulator,
+            )?;
+        }
+        GxtbKfockOutlinedWorkerTailBranch::OffDiagonal => {
+            let mirror_output = mirror_output.ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB fcn.08016cf2 off-diagonal recovered tail indices need a mirror output view"
+                        .into(),
+                )
+            })?;
+            let mirror_index = tail_indices.mirror_output_index.ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB fcn.08016cf2 off-diagonal recovered tail indices lost mirror cursor"
+                        .into(),
+                )
+            })?;
+            gxtb_get_kfock_outlined_worker_store_tail(
+                primary_output,
+                Some(mirror_output),
+                tail_indices.primary_output_index,
+                mirror_index,
+                primary_weight,
+                diagonal_secondary_weight,
+                mirror_weight,
+                main_accumulator,
+                secondary_accumulator,
+            )?;
+        }
+    }
+
+    Ok(tail_indices)
 }
 
 /// Apply one recovered same-index `fcn.08016cf2` slot update.
