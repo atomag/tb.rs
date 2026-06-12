@@ -19,7 +19,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_gons_angular_normalization, gxtb_get_gons_completed_source_fields,
     gxtb_get_gons_semantic_operations, gxtb_get_gons_source_products,
     gxtb_get_kfock_apply_recovered_daxpy_updates,
-    gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment, gxtb_get_kfock_hadamard_cluster_add,
+    gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
+    gxtb_get_kfock_apply_recovered_quarter_scatter_add, gxtb_get_kfock_hadamard_cluster_add,
     gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_accumulate_main,
     gxtb_get_kfock_outlined_worker_accumulate_pair, gxtb_get_kfock_outlined_worker_flow,
     gxtb_get_kfock_outlined_worker_semantic_operations,
@@ -2034,6 +2035,30 @@ fn get_kfock_recovered_dsymm_dgemm_segment_applies_line_3220_3244_defaults() {
             expected_i_stack_980[[row, col]],
             1.0e-15,
             &format!("x64 get_kfock line 3244 DGEMM iStack_980({row},{col})"),
+        );
+    }
+}
+
+#[test]
+fn get_kfock_recovered_quarter_scatter_add_matches_line_3283_scalar_fma() {
+    let mut target = array![10.0, -2.0, 0.5, 4.0];
+    let i_stack_5e0 = array![8.0, -4.0, 0.25];
+    let target_indices = [2usize, 0, 3];
+
+    gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+        target.view_mut(),
+        i_stack_5e0.view(),
+        &target_indices,
+    )
+    .unwrap();
+
+    let expected = array![9.0, -2.0, 2.5, 4.0625];
+    for (index, (&value, &expected_value)) in target.iter().zip(expected.iter()).enumerate() {
+        assert_close(
+            value,
+            expected_value,
+            1.0e-15,
+            &format!("x64 get_kfock line 3283 quarter scatter add target({index})"),
         );
     }
 }

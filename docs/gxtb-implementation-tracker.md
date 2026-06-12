@@ -489,6 +489,8 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   The late source setup also has the reviewed x64 line 3220/3244
   `DSYMM -> DGEMM` reducer: `var_760 = symm(var_4a0) * iStack_920` followed by
   `iStack_980 = var_760 * var_4a0`, both with recovered `alpha=1, beta=0`.
+  The adjacent line-3283 scalar scatter update is now a safe explicit-index
+  helper using the recovered `old + 0.25 * iStack_5e0[k]` fused-add order.
   These are decompile-level source/output operations for SI Eqs. 150-156, not
   final chemistry labels. The x64 constructor
   descriptors feeding this path are now also materialized:
