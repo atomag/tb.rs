@@ -2060,6 +2060,9 @@ population state it needs, not another isolated parameter table.
   and, for `l>0`, the two normalized fields into explicit caller-owned output
   arrays with shape validation. This ports the reviewed store mechanics while
   keeping final BO/onsite-RI descriptor labels unresolved and caller-owned.
+  `gxtb_get_gons_zero_and_write_completed_source_fields` adds the recovered
+  wrapper zeroing step before the same stores, so the `l=0` normalized outputs
+  remain zero when the worker skips their branch.
 - [x] Added the typed production source-setup contract
   `gxtb_get_kfock_source_setup_events`, preserving the twelve reviewed x64 finite
   `get_kfock` setup events from the generated report: `dsymm`, three
