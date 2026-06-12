@@ -9,6 +9,7 @@ feed production Rust directly.
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import sys
@@ -19,6 +20,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_DIR = REPO_ROOT / "scripts"
 SUPPORTED_MAX_ELEM = 103
+DEFAULT_VALUE_CACHE = REPO_ROOT / "tmp" / "gxtb_tables" / "all_element_tables.json"
 
 
 def load_sibling_module(name: str):
@@ -58,6 +60,22 @@ def table_record(
     return record
 
 
+def chunked(values: list[Any] | tuple[Any, ...], width: int) -> list[list[Any]]:
+    if len(values) % width != 0:
+        raise ValueError(f"cannot reshape {len(values)} values into rows of {width}")
+    return [list(values[start : start + width]) for start in range(0, len(values), width)]
+
+
+def shaped_values(values: list[Any] | tuple[Any, ...], shape: str) -> list[Any]:
+    if shape == "element_shell":
+        return chunked(values, 4)
+    if shape == "element_three":
+        return chunked(values, 3)
+    if shape in {"element", "global_shell", "element_pair_upper"}:
+        return list(values)
+    raise ValueError(f"unsupported table shape for value cache: {shape}")
+
+
 def xtb_module_entry() -> dict[str, Any]:
     module = load_sibling_module("extract_gxtb_xtb_tables")
     obj = module.read_archive_member(module.DEFAULT_ARCHIVE, module.DEFAULT_MEMBER)
@@ -89,6 +107,44 @@ def xtb_module_entry() -> dict[str, Any]:
         "supported_elements": module.MAX_ELEM,
         "table_count": len(tables),
         "tables": tables,
+        "symbols": len(module.expected_parameter_symbols()),
+    }
+
+
+def xtb_module_value_entry() -> dict[str, Any]:
+    module = load_sibling_module("extract_gxtb_xtb_tables")
+    obj = module.read_archive_member(module.DEFAULT_ARCHIVE, module.DEFAULT_MEMBER)
+    sections = module.parse_elf_sections(obj)
+    symbols = module.parse_elf_symbols(obj, sections)
+    module.verify_parameter_symbol_coverage(symbols)
+    module.verify_parameter_symbol_sizes(symbols)
+
+    table_records = []
+    for spec in module.parameter_table_specs():
+        if spec.value_type == "i32":
+            raw_values = module.read_i32_array(obj, sections, symbols, spec.symbol, spec.count)
+        elif spec.value_type == "f64":
+            raw_values = module.read_f64_array(obj, sections, symbols, spec.symbol, spec.count)
+        else:
+            raise ValueError(f"unsupported xTB table value type {spec.value_type}")
+        table_records.append(
+            table_record(
+                spec.const_name,
+                spec.shape,
+                spec.count,
+                symbol=spec.symbol,
+                elements=spec.element_extent,
+                value_type=spec.value_type,
+                values=shaped_values(raw_values, spec.shape),
+            )
+        )
+
+    return {
+        "family": "xtb-module",
+        "source": f"{relative(module.DEFAULT_ARCHIVE)}:{module.DEFAULT_MEMBER}",
+        "supported_elements": module.MAX_ELEM,
+        "table_count": len(table_records),
+        "tables": table_records,
         "symbols": len(module.expected_parameter_symbols()),
     }
 
@@ -135,6 +191,55 @@ def repulsion_entry() -> dict[str, Any]:
     }
 
 
+def repulsion_value_entry() -> dict[str, Any]:
+    module = load_sibling_module("extract_gxtb_repulsion_tables")
+    tables = module.extract_x64_tables(
+        module.DEFAULT_ARCHIVE.resolve(),
+        module.DEFAULT_XTB_MEMBER,
+        module.DEFAULT_VDW_MEMBER,
+    )
+    table_records = []
+    for name, symbol in module.ELEMENT_TABLES:
+        _source, values = tables[name]
+        if len(values) != SUPPORTED_MAX_ELEM:
+            raise ValueError(f"repulsion table {name} has {len(values)} values")
+        table_records.append(
+            table_record(
+                name,
+                "element",
+                len(values),
+                symbol=symbol,
+                values=list(values),
+            )
+        )
+
+    _source, pair_values = tables["VDW_RAD_PAIR"]
+    if len(pair_values) != module.MAX_ELEM_PAIR:
+        raise ValueError(f"repulsion VDW_RAD_PAIR has {len(pair_values)} values")
+    table_records.append(
+        table_record(
+            "VDW_RAD_PAIR",
+            "element_pair_upper",
+            len(pair_values),
+            symbol=module.VDW_RAD_PAIR_SYMBOL,
+            elements=None,
+            values=list(pair_values),
+        )
+    )
+
+    return {
+        "family": "repulsion",
+        "source": (
+            f"{relative(module.DEFAULT_ARCHIVE)}:"
+            f"{module.DEFAULT_XTB_MEMBER},{module.DEFAULT_VDW_MEMBER}"
+        ),
+        "supported_elements": module.MAX_ELEM,
+        "table_count": len(table_records),
+        "tables": table_records,
+        "pair_table_values": module.MAX_ELEM_PAIR,
+    }
+
+
 def closed_eeqbc2025_entry() -> dict[str, Any]:
     module = load_sibling_module("extract_gxtb_eeqbc_params")
     payload = json.loads(module.DEFAULT_JSON_OUT.read_text(encoding="utf-8"))
@@ -150,6 +255,30 @@ def closed_eeqbc2025_entry() -> dict[str, Any]:
             "element",
             len(payload["arrays"][array_name]),
             symbol=module.PARAM_SYMBOLS[array_name],
+        )
+        for const_name, array_name in module.RUST_ARRAYS
+    ]
+
+    return {
+        "family": "closed-eeqbc2025",
+        "source": f"{relative(module.DEFAULT_XTB)} helpers cached in {relative(module.DEFAULT_JSON_OUT)}",
+        "supported_elements": module.SUPPORTED_MAX_ELEM,
+        "table_count": len(tables),
+        "tables": tables,
+    }
+
+
+def closed_eeqbc2025_value_entry() -> dict[str, Any]:
+    module = load_sibling_module("extract_gxtb_eeqbc_params")
+    payload = json.loads(module.DEFAULT_JSON_OUT.read_text(encoding="utf-8"))
+    module.validate_extracted_arrays(payload["arrays"], module.SUPPORTED_MAX_ELEM)
+    tables = [
+        table_record(
+            const_name,
+            "element",
+            len(payload["arrays"][array_name]),
+            symbol=module.PARAM_SYMBOLS[array_name],
+            values=list(payload["arrays"][array_name]),
         )
         for const_name, array_name in module.RUST_ARRAYS
     ]
@@ -189,6 +318,33 @@ def open_eeqbc2025_entry() -> dict[str, Any]:
     }
 
 
+def open_eeqbc2025_value_entry() -> dict[str, Any]:
+    module = load_sibling_module("extract_eeqbc2025_multicharge_params")
+    text = module.EEQBC_SOURCE.read_text(encoding="utf-8")
+    tables = []
+    for rust_name, fortran_name in module.EEQBC_ARRAYS.items():
+        values = module.parse_eeqbc_array(text, fortran_name)
+        if len(values) != SUPPORTED_MAX_ELEM:
+            raise ValueError(f"open EEQBC2025 table {rust_name} has {len(values)} values")
+        tables.append(
+            table_record(
+                rust_name,
+                "element",
+                len(values),
+                symbol=fortran_name,
+                values=list(values),
+            )
+        )
+
+    return {
+        "family": "open-eeqbc2025",
+        "source": relative(module.EEQBC_SOURCE),
+        "supported_elements": SUPPORTED_MAX_ELEM,
+        "table_count": len(tables),
+        "tables": tables,
+    }
+
+
 def qvszp_effective_charge_entry() -> dict[str, Any]:
     module = load_sibling_module("extract_qvszp_param_data")
     arrays = module.parse_basis_header_parameters(module.DEFAULT_BASIS)
@@ -203,6 +359,35 @@ def qvszp_effective_charge_entry() -> dict[str, Any]:
             table_record(name, "element", len(values), symbol="basisq_gxtb header")
             for name, values in zip(("QVSZP_K1", "QVSZP_K2", "QVSZP_K3"), arrays)
         ],
+    ]
+
+    return {
+        "family": "q-vszp-effective-charge",
+        "source": relative(module.DEFAULT_BASIS),
+        "supported_elements": module.MAX_ELEM,
+        "table_count": len(tables),
+        "tables": tables,
+    }
+
+
+def qvszp_effective_charge_value_entry() -> dict[str, Any]:
+    module = load_sibling_module("extract_qvszp_param_data")
+    k1, k2, k3 = module.parse_basis_header_parameters(module.DEFAULT_BASIS)
+    arrays = {
+        "QVSZP_K0": [1.0] * SUPPORTED_MAX_ELEM,
+        "QVSZP_K1": k1,
+        "QVSZP_K2": k2,
+        "QVSZP_K3": k3,
+    }
+    tables = [
+        table_record(
+            name,
+            "element",
+            len(values),
+            symbol="implicit unity" if name == "QVSZP_K0" else "basisq_gxtb header",
+            values=list(values),
+        )
+        for name, values in arrays.items()
     ]
 
     return {
@@ -244,6 +429,40 @@ def one_center_exchange_entry() -> dict[str, Any]:
     }
 
 
+def one_center_exchange_value_entry() -> dict[str, Any]:
+    module = load_sibling_module("extract_gxtb_onecxints_data")
+    obj = module.read_archive_member(module.DEFAULT_ARCHIVE, module.DEFAULT_MEMBER)
+    sections = module.parse_elf_sections(obj)
+    symbols = module.parse_elf_symbols(obj, sections)
+    module.validate_symbol_sizes(symbols)
+    values = module.read_f64_array(
+        obj,
+        sections,
+        symbols,
+        module.ONECENTER_SYMBOL,
+        module.MAX_ELEM * module.N_CHANNELS,
+    )
+    table_records = [
+        table_record(
+            "ONECENTER_EXCHANGE_INTEGRALS",
+            "element_channel",
+            len(values),
+            symbol=module.ONECENTER_SYMBOL,
+            channels=module.N_CHANNELS,
+            values=chunked(values, module.N_CHANNELS),
+        )
+    ]
+
+    return {
+        "family": "one-center-exchange",
+        "source": f"{relative(module.DEFAULT_ARCHIVE)}:{module.DEFAULT_MEMBER}",
+        "supported_elements": module.MAX_ELEM,
+        "table_count": len(table_records),
+        "tables": table_records,
+        "channels": module.N_CHANNELS,
+    }
+
+
 def coverage_manifest() -> list[dict[str, Any]]:
     entries = [
         closed_eeqbc2025_entry(),
@@ -256,8 +475,44 @@ def coverage_manifest() -> list[dict[str, Any]]:
     return sorted(entries, key=lambda entry: entry["family"])
 
 
+def all_element_value_cache() -> dict[str, Any]:
+    entries = [
+        closed_eeqbc2025_value_entry(),
+        one_center_exchange_value_entry(),
+        open_eeqbc2025_value_entry(),
+        qvszp_effective_charge_value_entry(),
+        repulsion_value_entry(),
+        xtb_module_value_entry(),
+    ]
+    return {
+        "supported_elements": SUPPORTED_MAX_ELEM,
+        "families": sorted(entries, key=lambda entry: entry["family"]),
+    }
+
+
+def write_all_element_value_cache(output: Path = DEFAULT_VALUE_CACHE) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(
+        json.dumps(all_element_value_cache(), indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--values-out",
+        type=Path,
+        help=(
+            "Write a reusable JSON cache with the actual values for every "
+            "currently recovered all-element g-xTB table."
+        ),
+    )
+    args = parser.parse_args()
+
     print(json.dumps(coverage_manifest(), indent=2, sort_keys=True))
+    if args.values_out is not None:
+        write_all_element_value_cache(args.values_out)
 
 
 if __name__ == "__main__":

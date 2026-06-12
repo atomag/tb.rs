@@ -1550,6 +1550,15 @@ population state it needs, not another isolated parameter table.
   total value count, and per-table element extent, so ACP, H0, TB/Fock,
   repulsion, EEQBC, q-vSZP, and one-center exchange coverage can be audited
   without revisiting the binary/source extraction.
+- [x] Extended the same all-element manifest path with
+  `--values-out tmp/gxtb_tables/all_element_tables.json`. The ignored cache
+  materializes the actual recovered values for all current table families:
+  closed/open EEQBC2025, q-vSZP effective-charge, repulsion including the
+  upper-triangular pair vdW table, xTB-module ACP/H0/TB/Fock tables, and
+  one-center exchange rows. Element-shell, element-three, and element-channel
+  tables are reshaped as 103 outer rows so later implementation slices can read
+  H-Lr data without reopening the x64 archive, ARM64 helper cache, or reference
+  Fortran sources.
 - [x] Recovered and implemented `new_exchange_fock` onsite-RI tensor slot
   `0x288` as `gxtb_fock_onsite_ri_scaling_tensor_from_tables`: rank-4 ndarray
   layout `(local_shell_B, local_shell_A, atom_B, atom_A)`, geometric average of

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -75,6 +77,74 @@ class GxtbTableCoverageTests(unittest.TestCase):
             families["one-center-exchange"]["tables"][0]["total_values"],
             103 * 10,
         )
+
+    def test_all_element_value_cache_materializes_every_table_family(self) -> None:
+        module = load_module()
+
+        cache = module.all_element_value_cache()
+        families = {entry["family"]: entry for entry in cache["families"]}
+
+        self.assertEqual(cache["supported_elements"], module.SUPPORTED_MAX_ELEM)
+        self.assertEqual(
+            set(families),
+            {
+                "closed-eeqbc2025",
+                "one-center-exchange",
+                "open-eeqbc2025",
+                "q-vszp-effective-charge",
+                "repulsion",
+                "xtb-module",
+            },
+        )
+
+        for family in cache["families"]:
+            with self.subTest(family=family["family"]):
+                self.assertEqual(family["supported_elements"], module.SUPPORTED_MAX_ELEM)
+                self.assertEqual(family["table_count"], len(family["tables"]))
+                for table in family["tables"]:
+                    self.assertIn("values", table)
+                    values = table["values"]
+                    shape = table["shape"]
+                    if "elements" in table:
+                        self.assertEqual(len(values), module.SUPPORTED_MAX_ELEM)
+                    if shape == "element_shell":
+                        self.assertEqual(len(values[0]), 4)
+                    elif shape == "element_three":
+                        self.assertEqual(len(values[0]), 3)
+                    elif shape == "element_channel":
+                        self.assertEqual(len(values[0]), table["channels"])
+                    elif shape == "element_pair_upper":
+                        self.assertEqual(len(values), module.SUPPORTED_MAX_ELEM * 104 // 2)
+                    elif shape == "global_shell":
+                        self.assertEqual(len(values), 4)
+
+        xtb_tables = {
+            table["name"]: table for table in families["xtb-module"]["tables"]
+        }
+        self.assertEqual(len(xtb_tables["ACP_EXPONENT"]["values"]), 103)
+        self.assertEqual(len(xtb_tables["ACP_EXPONENT"]["values"][0]), 4)
+        self.assertEqual(len(xtb_tables["H0_DIAT_SCALE"]["values"][0]), 3)
+        self.assertEqual(len(xtb_tables["H0_KSHELL_GLOBAL"]["values"]), 4)
+
+        repulsion_tables = {
+            table["name"]: table for table in families["repulsion"]["tables"]
+        }
+        self.assertEqual(len(repulsion_tables["REP_ZEFF"]["values"]), 103)
+        self.assertEqual(len(repulsion_tables["VDW_RAD_PAIR"]["values"]), 103 * 104 // 2)
+
+        onecenter = families["one-center-exchange"]["tables"][0]
+        self.assertEqual(len(onecenter["values"]), 103)
+        self.assertEqual(len(onecenter["values"][0]), 10)
+
+    def test_write_all_element_value_cache_round_trips_json(self) -> None:
+        module = load_module()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "all_element_tables.json"
+            module.write_all_element_value_cache(output)
+            payload = json.loads(output.read_text(encoding="utf-8"))
+
+        self.assertEqual(payload, module.all_element_value_cache())
 
 
 if __name__ == "__main__":
