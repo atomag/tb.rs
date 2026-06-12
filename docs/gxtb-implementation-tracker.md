@@ -1455,14 +1455,15 @@ population state it needs, not another isolated parameter table.
   finite and 3D-periodic table/CN/qloc/solve paths are implemented and
   parity-tested against `ref/multicharge`; remaining work is derivatives and
   gradient plumbing.
-- [ ] q-vSZP basis table extraction and full basis-update parity against
+- [x] q-vSZP basis table extraction and full basis-update parity against
   `ref/qvSZP`; table parsing, finite `ncoord_basq` CN, standalone/g-xTB
-  coefficient updates, shell normalization, normal production `BasisSet`
-  lowering, and H0-adapted q-vSZP lowering are implemented. Injected-state H0
-  source-block parity is now covered for the first water O-H/H-H raw overlap
-  values, and production pre-SCF now matches the binary water normal/H0 qeff
-  fixture. Remaining q-vSZP work is CN derivatives/periodic policy and binary
-  basis export checks, not decompiling another q-vSZP implementation.
+  coefficient updates, shell normalization, generated all-element basis table
+  construction, normal production `BasisSet` lowering, and H0-adapted q-vSZP
+  lowering are implemented. Injected-state H0 source-block parity is now
+  covered for the first water O-H/H-H raw overlap values, and production
+  pre-SCF now matches the binary water normal/H0 qeff fixture. Remaining
+  q-vSZP work is CN derivatives/periodic policy and binary basis export checks,
+  not decompiling another q-vSZP implementation.
 - [ ] g-xTB Hamiltonian parity. Real scalar H0 tables, `get_shpoly2`,
   `get_shpoly4`, `get_rad`, `get_diat_scale`, `new_gxtb_h0spec` angular
   scaling, q-vSZP shell mapping, `CoreHamiltonian::new_gxtb` defaults, initial
@@ -1557,7 +1558,8 @@ population state it needs, not another isolated parameter table.
 - [x] Added `scripts/gxtb_table_coverage.py` as the consolidated all-element
   manifest for g-xTB extraction work. It delegates back to the owning extractors
   and guards xTB-module, repulsion, closed EEQBC2025, open EEQBC2025, q-vSZP
-  effective-charge, and one-center exchange table families at Z=1..103.
+  effective-charge, q-vSZP basis, and one-center exchange table families at
+  Z=1..103.
   The manifest now emits individual table records with shape, source symbol,
   total value count, and per-table element extent, so ACP, H0, TB/Fock,
   repulsion, EEQBC, q-vSZP, and one-center exchange coverage can be audited
@@ -1565,12 +1567,18 @@ population state it needs, not another isolated parameter table.
 - [x] Extended the same all-element manifest path with
   `--values-out tmp/gxtb_tables/all_element_tables.json`. The ignored cache
   materializes the actual recovered values for all current table families:
-  closed/open EEQBC2025, q-vSZP effective-charge, repulsion including the
-  upper-triangular pair vdW table, xTB-module ACP/H0/TB/Fock tables, and
-  one-center exchange rows. Element-shell, element-three, and element-channel
-  tables are reshaped as 103 outer rows so later implementation slices can read
-  H-Lr data without reopening the x64 archive, ARM64 helper cache, or reference
+  closed/open EEQBC2025, q-vSZP effective-charge, the full q-vSZP basis
+  (`318` shells / `1598` primitives), repulsion including the upper-triangular
+  pair vdW table, xTB-module ACP/H0/TB/Fock tables, and one-center exchange
+  rows. Element-shell, element-three, element-channel, and element-basis tables
+  are reshaped as 103 outer rows so later implementation slices can read H-Lr
+  data without reopening the x64 archive, ARM64 helper cache, or reference
   Fortran sources.
+- [x] Added `scripts/extract_qvszp_basis_data.py` and the generated production
+  module `xtb::qvszp_basis_data`. `gxtb_qvszp_basis_table()` now returns the
+  complete source-backed `basisq_gxtb` table for Z=1..103, with tests proving
+  the checked-in Rust module matches the extractor and that the generated
+  `QvszpBasisTable` equals `parse_qvszp_basis_table(basisq_gxtb)`.
 - [x] Recovered and implemented `new_exchange_fock` onsite-RI tensor slot
   `0x288` as `gxtb_fock_onsite_ri_scaling_tensor_from_tables`: rank-4 ndarray
   layout `(local_shell_B, local_shell_A, atom_B, atom_A)`, geometric average of

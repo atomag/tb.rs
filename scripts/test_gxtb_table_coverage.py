@@ -39,6 +39,7 @@ class GxtbTableCoverageTests(unittest.TestCase):
                 "closed-eeqbc2025",
                 "one-center-exchange",
                 "open-eeqbc2025",
+                "q-vszp-basis",
                 "q-vszp-effective-charge",
                 "repulsion",
                 "xtb-module",
@@ -71,6 +72,9 @@ class GxtbTableCoverageTests(unittest.TestCase):
 
         self.assertEqual(families["closed-eeqbc2025"]["table_count"], 9)
         self.assertEqual(families["open-eeqbc2025"]["table_count"], 9)
+        self.assertEqual(families["q-vszp-basis"]["table_count"], 1)
+        self.assertEqual(families["q-vszp-basis"]["basis_shells"], 318)
+        self.assertEqual(families["q-vszp-basis"]["basis_primitives"], 1598)
         self.assertEqual(families["q-vszp-effective-charge"]["table_count"], 4)
         self.assertEqual(families["one-center-exchange"]["channels"], 10)
         self.assertEqual(
@@ -91,6 +95,7 @@ class GxtbTableCoverageTests(unittest.TestCase):
                 "closed-eeqbc2025",
                 "one-center-exchange",
                 "open-eeqbc2025",
+                "q-vszp-basis",
                 "q-vszp-effective-charge",
                 "repulsion",
                 "xtb-module",
@@ -113,6 +118,9 @@ class GxtbTableCoverageTests(unittest.TestCase):
                         self.assertEqual(len(values[0]), 3)
                     elif shape == "element_channel":
                         self.assertEqual(len(values[0]), table["channels"])
+                    elif shape == "element_basis":
+                        self.assertEqual(values[0]["atomic_number"], 1)
+                        self.assertIn("shells", values[0])
                     elif shape == "element_pair_upper":
                         self.assertEqual(len(values), module.SUPPORTED_MAX_ELEM * 104 // 2)
                     elif shape == "global_shell":
@@ -135,6 +143,11 @@ class GxtbTableCoverageTests(unittest.TestCase):
         onecenter = families["one-center-exchange"]["tables"][0]
         self.assertEqual(len(onecenter["values"]), 103)
         self.assertEqual(len(onecenter["values"][0]), 10)
+
+        basis = families["q-vszp-basis"]["tables"][0]
+        self.assertEqual(len(basis["values"]), 103)
+        self.assertEqual(basis["values"][7]["atomic_number"], 8)
+        self.assertEqual([shell["angular"] for shell in basis["values"][7]["shells"]], [0, 1])
 
     def test_write_all_element_value_cache_round_trips_json(self) -> None:
         module = load_module()

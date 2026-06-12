@@ -399,6 +399,63 @@ def qvszp_effective_charge_value_entry() -> dict[str, Any]:
     }
 
 
+def qvszp_basis_entry() -> dict[str, Any]:
+    module = load_sibling_module("extract_qvszp_basis_data")
+    table = module.parse_qvszp_basis(module.DEFAULT_BASIS)
+    if module.MAX_ELEM != SUPPORTED_MAX_ELEM:
+        raise ValueError(f"q-vSZP basis MAX_ELEM is {module.MAX_ELEM}, expected {SUPPORTED_MAX_ELEM}")
+    if len(table) != SUPPORTED_MAX_ELEM:
+        raise ValueError(f"q-vSZP basis table has {len(table)} elements")
+    table_records = [
+        table_record(
+            "QVSZP_BASIS",
+            "element_basis",
+            len(table),
+            symbol="basisq_gxtb",
+            basis_shells=module.basis_shell_count(table),
+            basis_primitives=module.basis_primitive_count(table),
+        )
+    ]
+
+    return {
+        "family": "q-vszp-basis",
+        "source": relative(module.DEFAULT_BASIS),
+        "supported_elements": module.MAX_ELEM,
+        "table_count": len(table_records),
+        "tables": table_records,
+        "basis_shells": module.basis_shell_count(table),
+        "basis_primitives": module.basis_primitive_count(table),
+    }
+
+
+def qvszp_basis_value_entry() -> dict[str, Any]:
+    module = load_sibling_module("extract_qvszp_basis_data")
+    table = module.parse_qvszp_basis(module.DEFAULT_BASIS)
+    if len(table) != SUPPORTED_MAX_ELEM:
+        raise ValueError(f"q-vSZP basis table has {len(table)} elements")
+    table_records = [
+        table_record(
+            "QVSZP_BASIS",
+            "element_basis",
+            len(table),
+            symbol="basisq_gxtb",
+            basis_shells=module.basis_shell_count(table),
+            basis_primitives=module.basis_primitive_count(table),
+            values=table,
+        )
+    ]
+
+    return {
+        "family": "q-vszp-basis",
+        "source": relative(module.DEFAULT_BASIS),
+        "supported_elements": module.MAX_ELEM,
+        "table_count": len(table_records),
+        "tables": table_records,
+        "basis_shells": module.basis_shell_count(table),
+        "basis_primitives": module.basis_primitive_count(table),
+    }
+
+
 def one_center_exchange_entry() -> dict[str, Any]:
     module = load_sibling_module("extract_gxtb_onecxints_data")
     obj = module.read_archive_member(module.DEFAULT_ARCHIVE, module.DEFAULT_MEMBER)
@@ -468,6 +525,7 @@ def coverage_manifest() -> list[dict[str, Any]]:
         closed_eeqbc2025_entry(),
         one_center_exchange_entry(),
         open_eeqbc2025_entry(),
+        qvszp_basis_entry(),
         qvszp_effective_charge_entry(),
         repulsion_entry(),
         xtb_module_entry(),
@@ -480,6 +538,7 @@ def all_element_value_cache() -> dict[str, Any]:
         closed_eeqbc2025_value_entry(),
         one_center_exchange_value_entry(),
         open_eeqbc2025_value_entry(),
+        qvszp_basis_value_entry(),
         qvszp_effective_charge_value_entry(),
         repulsion_value_entry(),
         xtb_module_value_entry(),

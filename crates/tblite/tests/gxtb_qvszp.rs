@@ -10,9 +10,9 @@ use tblite::multicharge::eeqbc2025::{Eeqbc2025Model, Eeqbc2025Parameters, Eeqbc2
 use tblite::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
 use tblite::xtb::gxtb_xtb_param_data;
 use tblite::xtb::qvszp::{
-    gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_effective_charge_parameters,
-    parse_qvszp_basis_table, qvszp_coordination_numbers, qvszp_effective_charge,
-    qvszp_effective_charges, qvszp_gxtb_contraction_coefficient,
+    gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_basis_table,
+    gxtb_qvszp_effective_charge_parameters, parse_qvszp_basis_table, qvszp_coordination_numbers,
+    qvszp_effective_charge, qvszp_effective_charges, qvszp_gxtb_contraction_coefficient,
     qvszp_gxtb_contraction_coefficients, qvszp_primitive_gaussian_normalization,
     qvszp_shell_normalization_factor, qvszp_standalone_scaling_factor, QvszpDescriptorState,
     QvszpEffectiveChargeParameters, QvszpStandaloneScalingParameters,
@@ -557,6 +557,27 @@ fn parses_real_qvszp_gxtb_basis_table() {
     assert_eq!(o.shells[0].angular, 0);
     assert_eq!(o.shells[1].angular, 1);
     assert_eq!(o.shells[1].primitives.len(), 6);
+}
+
+#[test]
+fn generated_gxtb_qvszp_basis_table_matches_source_for_all_supported_elements() {
+    let basis_file = workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb");
+    let parsed = parse_qvszp_basis_table(
+        &fs::read_to_string(&basis_file).expect("basisq_gxtb should be readable"),
+    )
+    .expect("parse real q-vSZP gxtb basis table");
+    let generated = gxtb_qvszp_basis_table();
+
+    assert_eq!(generated.elements.len(), 103);
+    assert_eq!(generated, parsed);
+    assert_eq!(
+        generated
+            .elements
+            .iter()
+            .map(|element| element.atomic_number)
+            .collect::<Vec<_>>(),
+        (1..=103).collect::<Vec<_>>()
+    );
 }
 
 #[test]
