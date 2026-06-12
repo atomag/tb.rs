@@ -19,7 +19,7 @@ use crate::xtb::gxtb_param_data;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::{Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView4};
+use ndarray::{Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView4, ArrayViewMut1};
 
 /// Recovered g-xTB base Fock exchange fraction `alpha`.
 const GXTB_MFX_FOCK_EXCHANGE_FRACTION: Real = 0.15;
@@ -2273,6 +2273,71 @@ pub fn gxtb_get_kfock_outlined_worker_store_pair(
             })
         }
     }
+}
+
+/// Apply the recovered `fcn.08016cf2` tail store to explicit output slices.
+///
+/// The x64 tail writes one primary output slot in both branches and, for
+/// off-diagonal slots, one paired mirror output slot. The surrounding descriptor
+/// and index mapping is still decompile-gated, so callers must pass explicit
+/// output slices and indices. This function only ports the reviewed writeback
+/// mechanics from `0x1bc64f3..0x1bc6540`.
+pub fn gxtb_get_kfock_outlined_worker_store_tail(
+    mut primary_output: ArrayViewMut1<'_, Real>,
+    mirror_output: Option<ArrayViewMut1<'_, Real>>,
+    primary_index: usize,
+    mirror_index: usize,
+    primary_weight: Real,
+    diagonal_secondary_weight: Real,
+    mirror_weight: Real,
+    main_accumulator: Real,
+    secondary_accumulator: Real,
+) -> Result<()> {
+    if primary_index >= primary_output.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 primary output index {primary_index} is out of bounds for length {}",
+            primary_output.len()
+        )));
+    }
+
+    let primary_value = primary_output[primary_index];
+    match mirror_output {
+        Some(mut mirror_output) => {
+            if mirror_index >= mirror_output.len() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB fcn.08016cf2 mirror output index {mirror_index} is out of bounds for length {}",
+                    mirror_output.len()
+                )));
+            }
+            let result = gxtb_get_kfock_outlined_worker_store_pair(
+                primary_value,
+                Some(mirror_output[mirror_index]),
+                primary_weight,
+                diagonal_secondary_weight,
+                mirror_weight,
+                main_accumulator,
+                secondary_accumulator,
+            )?;
+            primary_output[primary_index] = result.primary;
+            if let Some(mirror_value) = result.mirror {
+                mirror_output[mirror_index] = mirror_value;
+            }
+        }
+        None => {
+            let result = gxtb_get_kfock_outlined_worker_store_pair(
+                primary_value,
+                None,
+                primary_weight,
+                diagonal_secondary_weight,
+                mirror_weight,
+                main_accumulator,
+                secondary_accumulator,
+            )?;
+            primary_output[primary_index] = result.primary;
+        }
+    }
+
+    Ok(())
 }
 
 fn validate_kfock_outlined_worker_scalar(label: &str, value: Real) -> Result<()> {
