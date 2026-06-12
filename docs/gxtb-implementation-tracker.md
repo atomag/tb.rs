@@ -2431,6 +2431,15 @@ population state it needs, not another isolated parameter table.
   `0x10(%rbx)..0x48(%rbx)`. `var_728h` remains caller-hidden evidence only at
   this point; it must not be wired to a worker-body output cursor until a
   later slice proves where it enters the callee.
+- [x] Added tail-slot seed roles for `fcn.08016cf2`. The slicer now emits
+  `outlined_worker_tail_slot_seed_roles`, and production Rust exposes
+  `gxtb_get_kfock_outlined_worker_tail_slot_seed_roles()`. The proven output
+  cursor seeds are descriptor-ancestry-limited: `primary_output_base`,
+  `mirror_output_cursor`, and `diagonal_secondary_weight_base` derive from
+  `iStack_d0` descriptor arithmetic, while `primary_weight_cursor` and
+  `mirror_weight_base` stay unresolved mixed weight bases. `var_728h` remains
+  absent from proven tail seed sources, so it is still not a valid chemistry or
+  output-cursor label.
 - [x] Resolved pseudo `fcn.08016cf2` to actual x64 address
   `0x1bc4bf2` by anchoring pseudo return `0x80150ca` to the real DGEMM return
   `0x1bc2fca`, dumped the bounded worker body under

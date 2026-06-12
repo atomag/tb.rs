@@ -435,6 +435,28 @@ class KfockOutlinedWorkerTailSlotRole:
 
 
 @dataclass(frozen=True)
+class KfockOutlinedWorkerTailSlotSeedRole:
+    role: str
+    local_stack_slot: str
+    source_expression: str
+    source_descriptors: tuple[str, ...]
+    evidence_addresses: tuple[str, ...]
+    evidence_lines: tuple[int, ...]
+    evidence: str
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "role": self.role,
+            "local_stack_slot": self.local_stack_slot,
+            "source_expression": self.source_expression,
+            "source_descriptors": list(self.source_descriptors),
+            "evidence_addresses": list(self.evidence_addresses),
+            "evidence_lines": list(self.evidence_lines),
+            "evidence": compact(self.evidence, 480),
+        }
+
+
+@dataclass(frozen=True)
 class KfockOutlinedWorkerSourceOperandRole:
     branch: str
     field: str
@@ -467,6 +489,7 @@ class KfockSliceReport:
     outlined_worker_entry_load_roles: tuple[KfockOutlinedWorkerEntryLoadRole, ...]
     outlined_worker_source_operand_roles: tuple[KfockOutlinedWorkerSourceOperandRole, ...]
     outlined_worker_tail_slots: tuple[KfockOutlinedWorkerTailSlotRole, ...]
+    outlined_worker_tail_slot_seed_roles: tuple[KfockOutlinedWorkerTailSlotSeedRole, ...]
     post_cluster3_worker_semantic_operations: tuple[GonsSemanticOperation, ...]
 
     def to_json(self) -> dict[str, object]:
@@ -485,6 +508,9 @@ class KfockSliceReport:
             ],
             "outlined_worker_tail_slots": [
                 slot.to_json() for slot in self.outlined_worker_tail_slots
+            ],
+            "outlined_worker_tail_slot_seed_roles": [
+                slot.to_json() for slot in self.outlined_worker_tail_slot_seed_roles
             ],
             "post_cluster3_worker_semantic_operations": [
                 operation.to_json()
@@ -660,6 +686,18 @@ class KfockSliceReport:
                         for slot in self.outlined_worker_tail_slots
                     )
                     if self.outlined_worker_tail_slots
+                    else "none found"
+                ),
+                "- Tail slot seed roles: "
+                + (
+                    "; ".join(
+                        f"`{slot.role}` {slot.local_stack_slot} "
+                        f"from {slot.source_expression} "
+                        f"descriptors={','.join(slot.source_descriptors) or 'unresolved'} "
+                        f"addrs={','.join(slot.evidence_addresses)}"
+                        for slot in self.outlined_worker_tail_slot_seed_roles
+                    )
+                    if self.outlined_worker_tail_slot_seed_roles
                     else "none found"
                 ),
                 "- Source operand roles: "
@@ -2472,6 +2510,97 @@ def extract_kfock_outlined_worker_tail_slot_roles(
     return tuple(roles)
 
 
+def extract_kfock_outlined_worker_tail_slot_seed_roles(
+    worker_asm_source: str,
+) -> tuple[KfockOutlinedWorkerTailSlotSeedRole, ...]:
+    lines = strip_ansi(worker_asm_source).splitlines()
+    if not lines:
+        return ()
+
+    def address_line(address: str) -> int | None:
+        bare_address = address.removeprefix("0x")
+        return find_first_line(
+            lines, lambda line: address in line or bare_address in line
+        )
+
+    def role(
+        name: str,
+        local_stack_slot: str,
+        source_expression: str,
+        source_descriptors: tuple[str, ...],
+        evidence_addresses: tuple[str, ...],
+    ) -> KfockOutlinedWorkerTailSlotSeedRole | None:
+        evidence_lines = tuple(
+            line
+            for address in evidence_addresses
+            if (line := address_line(address)) is not None
+        )
+        if not evidence_lines:
+            return None
+        return KfockOutlinedWorkerTailSlotSeedRole(
+            role=name,
+            local_stack_slot=local_stack_slot,
+            source_expression=source_expression,
+            source_descriptors=source_descriptors,
+            evidence_addresses=evidence_addresses,
+            evidence_lines=evidence_lines,
+            evidence=line_evidence(lines, evidence_lines),
+        )
+
+    candidates = (
+        role(
+            "primary_output_base",
+            "-0xa30",
+            "iStack_d0 current base (-0xb20) + shell index * 8",
+            ("iStack_d0",),
+            ("0x1bc5103", "0x1bc5121", "0x1bc513e"),
+        ),
+        role(
+            "mirror_output_cursor",
+            "-0xa50",
+            "primary_output_base + 8",
+            ("iStack_d0",),
+            ("0x1bc5179", "0x1bc5207", "0x1bc521f"),
+        ),
+        role(
+            "diagonal_secondary_weight_base",
+            "-0xa60",
+            "iStack_d0 secondary base (-0xb18) + shell index stride",
+            ("iStack_d0",),
+            ("0x1bc5017", "0x1bc5172", "0x1bc5228"),
+        ),
+        role(
+            "primary_weight_cursor",
+            "-0xa38",
+            "unresolved mixed weight base 0x8 + -0xab8 + row/column offset",
+            (),
+            ("0x1bc521a", "0x1bc53d7"),
+        ),
+        role(
+            "diagonal_compare_index",
+            "-0xa08",
+            "current inner primary loop index",
+            (),
+            ("0x1bc51fe", "0x1bc53de"),
+        ),
+        role(
+            "primary_index",
+            "-0xa00",
+            "current outer primary loop index",
+            (),
+            ("0x1bc53e9",),
+        ),
+        role(
+            "mirror_weight_base",
+            "-0xa58",
+            "unresolved mirror weight base (-0xab0) + row offset",
+            (),
+            ("0x1bc51f5", "0x1bc5231"),
+        ),
+    )
+    return tuple(candidate for candidate in candidates if candidate is not None)
+
+
 def extract_kfock_post_cluster3_worker_asm_semantic_operations(
     worker_asm_source: str,
 ) -> tuple[GonsSemanticOperation, ...]:
@@ -2844,6 +2973,11 @@ def build_report(
         ),
         outlined_worker_tail_slots=extract_kfock_outlined_worker_tail_slot_roles(
             get_kfock_outlined_worker_asm_source or "",
+        ),
+        outlined_worker_tail_slot_seed_roles=(
+            extract_kfock_outlined_worker_tail_slot_seed_roles(
+                get_kfock_outlined_worker_asm_source or "",
+            )
         ),
         post_cluster3_worker_semantic_operations=(
             extract_kfock_post_cluster3_worker_asm_semantic_operations(

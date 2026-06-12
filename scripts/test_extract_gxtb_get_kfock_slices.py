@@ -258,6 +258,25 @@ GET_KFOCK_OUTLINED_WORKER_ENTRY_ASM_FIXTURE = """
  1bc4ca3: 4c 8b 21                      movq (%rcx), %r12
 """
 
+GET_KFOCK_OUTLINED_WORKER_TAIL_SEED_ASM_FIXTURE = """
+ 1bc5017: 48 89 85 e8 f4 ff ff          movq %rax, -0xb18(%rbp)
+ 1bc5103: 48 8b 85 e0 f4 ff ff          movq -0xb20(%rbp), %rax
+ 1bc5121: 4a 8d 14 c8                   leaq (%rax,%r9,8), %rdx
+ 1bc513e: 48 89 95 d0 f5 ff ff          movq %rdx, -0xa30(%rbp)
+ 1bc5172: 48 03 b5 e8 f4 ff ff          addq -0xb18(%rbp), %rsi
+ 1bc5179: 4c 8b 85 d0 f5 ff ff          movq -0xa30(%rbp), %r8
+ 1bc51f5: 4f 8d 24 1f                   leaq (%r15,%r11), %r12
+ 1bc51fe: 33 ff                         xorl %edi, %edi
+ 1bc5207: 4d 8d 78 08                   leaq 0x8(%r8), %r15
+ 1bc521a: 4c 8d 4c 10 08                leaq 0x8(%rax,%rdx), %r9
+ 1bc521f: 4c 89 bd b0 f5 ff ff          movq %r15, -0xa50(%rbp)
+ 1bc5228: 48 89 b5 a0 f5 ff ff          movq %rsi, -0xa60(%rbp)
+ 1bc5231: 4c 89 a5 a8 f5 ff ff          movq %r12, -0xa58(%rbp)
+ 1bc53d7: 4c 89 8d c8 f5 ff ff          movq %r9, -0xa38(%rbp)
+ 1bc53de: 48 89 bd f8 f5 ff ff          movq %rdi, -0xa08(%rbp)
+ 1bc53e9: 48 89 8d 00 f6 ff ff          movq %rcx, -0xa00(%rbp)
+"""
+
 GET_KFOCK_POST_CLUSTER3_WORKER_ASM_FIXTURE = """
  1bc46f1:       movq    0x400(%r14), %rcx
  1bc46fc:       movq    0x418(%r14), %r11
@@ -957,6 +976,41 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         self.assertEqual(roles[5].evidence_lines, (16, 18))
         self.assertEqual(roles[6].evidence_lines, (20, 23))
 
+    def test_extracts_kfock_outlined_worker_tail_slot_seed_roles_from_asm(self) -> None:
+        module = load_module()
+
+        roles = module.extract_kfock_outlined_worker_tail_slot_seed_roles(
+            GET_KFOCK_OUTLINED_WORKER_TAIL_SEED_ASM_FIXTURE
+        )
+
+        self.assertEqual(
+            [
+                (role.role, role.local_stack_slot, role.source_descriptors)
+                for role in roles
+            ],
+            [
+                ("primary_output_base", "-0xa30", ("iStack_d0",)),
+                ("mirror_output_cursor", "-0xa50", ("iStack_d0",)),
+                ("diagonal_secondary_weight_base", "-0xa60", ("iStack_d0",)),
+                ("primary_weight_cursor", "-0xa38", ()),
+                ("diagonal_compare_index", "-0xa08", ()),
+                ("primary_index", "-0xa00", ()),
+                ("mirror_weight_base", "-0xa58", ()),
+            ],
+        )
+        self.assertIn("-0xb20", roles[0].source_expression)
+        self.assertIn("primary_output_base + 8", roles[1].source_expression)
+        self.assertEqual(roles[0].evidence_lines, (3, 4, 5))
+        self.assertEqual(roles[1].evidence_lines, (7, 10, 12))
+        self.assertNotIn(
+            "var_728h",
+            [
+                descriptor
+                for role in roles
+                for descriptor in role.source_descriptors
+            ],
+        )
+
     def test_writes_reviewable_json_and_markdown(self) -> None:
         module = load_module()
         report = module.build_report(
@@ -965,6 +1019,8 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             GET_GONS_WORKER_FIXTURE,
             None,
             GET_KFOCK_OUTLINED_WORKER_ENTRY_ASM_FIXTURE
+            + "\n"
+            + GET_KFOCK_OUTLINED_WORKER_TAIL_SEED_ASM_FIXTURE
             + "\n"
             + GET_KFOCK_OUTLINED_WORKER_ASM_FIXTURE,
         )
@@ -1007,7 +1063,12 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             payload["outlined_worker_tail_slots"][0]["role"],
             "mirror_output_cursor",
         )
+        self.assertEqual(
+            payload["outlined_worker_tail_slot_seed_roles"][0]["role"],
+            "primary_output_base",
+        )
         self.assertIn("Tail slot roles", markdown)
+        self.assertIn("Tail slot seed roles", markdown)
         self.assertIn("Outlined Worker", markdown)
         self.assertEqual(payload["post_cluster3_worker_call"]["worker"], "fcn.0801667b")
         self.assertIn("Post-Cluster3 Worker Call", markdown)

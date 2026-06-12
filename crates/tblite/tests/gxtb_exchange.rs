@@ -69,6 +69,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices,
     gxtb_get_kfock_outlined_worker_tail_index_sequence,
     gxtb_get_kfock_outlined_worker_tail_indices, gxtb_get_kfock_outlined_worker_tail_slot_roles,
+    gxtb_get_kfock_outlined_worker_tail_slot_seed_roles,
     gxtb_get_kfock_post_cluster3_worker_apply_diagonal_scale,
     gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update,
     gxtb_get_kfock_post_cluster3_worker_call_contract,
@@ -5676,6 +5677,58 @@ fn get_kfock_outlined_worker_tail_slot_roles_record_store_inputs() {
     assert!(
         roles[6].evidence_addresses.contains(&"0x1bc6534"),
         "mirror weight role must include the off-diagonal mirror load"
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_tail_slot_seed_roles_keep_descriptor_ancestry_explicit() {
+    let roles = gxtb_get_kfock_outlined_worker_tail_slot_seed_roles();
+
+    assert_eq!(
+        roles
+            .iter()
+            .map(|role| (role.role, role.local_stack_slot))
+            .collect::<Vec<_>>(),
+        vec![
+            ("primary_output_base", "-0xa30"),
+            ("mirror_output_cursor", "-0xa50"),
+            ("diagonal_secondary_weight_base", "-0xa60"),
+            ("primary_weight_cursor", "-0xa38"),
+            ("diagonal_compare_index", "-0xa08"),
+            ("primary_index", "-0xa00"),
+            ("mirror_weight_base", "-0xa58"),
+        ],
+        "tail seed roles must follow the generated x64 seed report"
+    );
+    assert_eq!(
+        roles
+            .iter()
+            .map(|role| role.source_descriptors)
+            .collect::<Vec<_>>(),
+        vec![
+            &[GxtbKfockRecoveredDescriptor::IStackD0][..],
+            &[GxtbKfockRecoveredDescriptor::IStackD0][..],
+            &[GxtbKfockRecoveredDescriptor::IStackD0][..],
+            &[][..],
+            &[][..],
+            &[][..],
+            &[][..],
+        ],
+        "only proven iStack_d0 output/secondary bases get descriptor ancestry"
+    );
+    assert!(
+        roles[0].source_expression.contains("-0xb20"),
+        "primary output seed must preserve the recovered iStack_d0 base slot"
+    );
+    assert_eq!(
+        roles[1].source_expression, "primary_output_base + 8",
+        "mirror output cursor is seeded from the adjacent primary output cursor"
+    );
+    assert!(
+        roles.iter().all(|role| !role
+            .source_descriptors
+            .contains(&GxtbKfockRecoveredDescriptor::Var728)),
+        "Var728 remains caller-hidden only; no tail seed source owns it yet"
     );
 }
 
