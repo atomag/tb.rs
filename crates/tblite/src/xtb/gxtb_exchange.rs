@@ -937,6 +937,50 @@ pub struct GxtbGetGonsSourceProducts {
     pub lhs_times_rhs: Array2<Real>,
 }
 
+/// Rust-like semantic operation emitted by the x64 `get_gons` slicer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbGetGonsSemanticOperation {
+    pub name: &'static str,
+    pub rust_expression: &'static str,
+    pub evidence_lines: &'static [usize],
+}
+
+const GXTB_GET_GONS_SEMANTIC_OPERATIONS: [GxtbGetGonsSemanticOperation; 4] = [
+    GxtbGetGonsSemanticOperation {
+        name: "positive_half_scale",
+        rust_expression: "let positive_half_scale = 0.5 * scale;",
+        evidence_lines: &[201],
+    },
+    GxtbGetGonsSemanticOperation {
+        name: "negative_half_scale",
+        rust_expression: "let negative_half_scale = -0.5 * scale;",
+        evidence_lines: &[203],
+    },
+    GxtbGetGonsSemanticOperation {
+        name: "lhs_times_positive_half",
+        rust_expression:
+            "lhs_times_positive_half[(row, col)] = lhs[(row, col)] * positive_half_scale;",
+        evidence_lines: &[316, 348],
+    },
+    GxtbGetGonsSemanticOperation {
+        name: "lhs_times_rhs",
+        rust_expression: "lhs_times_rhs[(row, col)] = lhs[(row, col)] * rhs[(row, col)];",
+        evidence_lines: &[319, 345],
+    },
+];
+
+/// Reviewed x64 `get_gons` semantic operations from the generated slice report.
+///
+/// This mirrors
+/// `tmp/decomp/revng/prescf/rizin_exchange/reports/get_kfock_call_slices.json`
+/// `get_gons.worker_semantic_operations`. Keeping the expressions and evidence
+/// lines in production tests ties the safe Rust source-product helper to the
+/// decompile -> semantic slice -> production-port pipeline without carrying raw
+/// generated C into the crate.
+pub fn gxtb_get_gons_semantic_operations() -> &'static [GxtbGetGonsSemanticOperation] {
+    &GXTB_GET_GONS_SEMANTIC_OPERATIONS
+}
+
 pub fn gxtb_get_gons_source_products(
     lhs: ArrayView2<'_, Real>,
     rhs: ArrayView2<'_, Real>,
