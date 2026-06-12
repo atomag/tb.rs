@@ -562,6 +562,12 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    fixture-gating the finite branch, unignoring the water
    `get_kfock` cache parity fixture, and continuing anisotropic
    electrostatics, spin, third/fourth-order TB, and D4S-rev.
+   `scripts/extract_gxtb_get_kfock_slices.py` now generates
+   `tmp/decomp/revng/prescf/rizin_exchange/reports/get_kfock_call_slices.*`
+   from the x64 Rizin C, reducing the raw helper-heavy decompile into the three
+   hadamard clusters, `onsite_fx_symv` call sites, and the `get_gons`
+   worker/output-descriptor mapping that should drive the next safe Rust
+   wiring.
 8. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
    stable.
 10. Expose `CalculatorBuilder::gxtb` only after H0, ACP, and first/second-order
