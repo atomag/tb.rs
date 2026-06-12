@@ -1642,6 +1642,13 @@ population state it needs, not another isolated parameter table.
   vector worker to every AO slice, matching the `iStack_800 -> iStack_520`,
   `iStack_860 -> iStack_580`, and `iStack_8c0 -> iStack_5e0` descriptor pattern
   from the source-setup report.
+- [x] Added the open-source-backed source-field BLAS helper
+  `gxtb_source_field_dgemm`, matching `ref/tblite::wrap_dgemm` semantics for
+  `transa`, `transb`, `alpha`, and `beta` while using safe Rust loops. This
+  covers the decompiled `get_kfock` `dgemm` setup events without introducing an
+  external BLAS dependency. The `dsymm` events remain a closed-wrapper recovery
+  item because this checkout exposes them in the binary slices but not in the
+  open `ref/tblite` wrapper source.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`

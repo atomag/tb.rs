@@ -19,13 +19,14 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
-    gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add,
+    gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_dgemm,
     gxtb_source_field_elementwise_product, gxtb_source_field_onsite_fx_symv_columns, mfx_average,
     mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
     ofx_fock_from_dual_density, GxtbKfockAtomHadamardTerm, GxtbKfockHadamardCluster,
     GxtbKfockHadamardClusterKind, GxtbKfockHadamardOp, GxtbKfockRecoveredDescriptor,
     GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockTensorHadamardTerm,
     GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
+    GxtbSourceFieldTranspose,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -1518,6 +1519,54 @@ fn source_field_elementwise_product_matches_decompiled_var760_to_istack920_store
             lhs[[row, col]] * rhs[[row, col]],
             1.0e-15,
             &format!("x64 get_kfock var_760h -> iStack_920 product ({row},{col})"),
+        );
+    }
+}
+
+#[test]
+fn source_field_dgemm_matches_ref_tblite_wrap_dgemm_contract() {
+    let amat = array![[1.0, -2.0, 0.5], [0.25, 3.0, -4.0]];
+    let bmat = array![[0.5, 4.0], [-1.5, -2.0], [0.125, 0.75]];
+    let cmat = array![[0.1, -0.2], [0.3, 0.4]];
+
+    let actual = gxtb_source_field_dgemm(
+        amat.view(),
+        bmat.view(),
+        cmat.view(),
+        GxtbSourceFieldTranspose::None,
+        GxtbSourceFieldTranspose::None,
+        0.5,
+        -2.0,
+    )
+    .unwrap();
+
+    let expected = amat.dot(&bmat) * 0.5 + cmat.clone() * -2.0;
+    for ((row, col), &value) in actual.indexed_iter() {
+        assert_close(
+            value,
+            expected[[row, col]],
+            1.0e-15,
+            &format!("source-field dgemm no-transpose ({row},{col})"),
+        );
+    }
+
+    let transposed = gxtb_source_field_dgemm(
+        amat.t(),
+        bmat.t(),
+        cmat.t(),
+        GxtbSourceFieldTranspose::Transpose,
+        GxtbSourceFieldTranspose::Transpose,
+        -0.25,
+        0.75,
+    )
+    .unwrap();
+    let expected_transposed = amat.dot(&bmat) * -0.25 + cmat.t().to_owned() * 0.75;
+    for ((row, col), &value) in transposed.indexed_iter() {
+        assert_close(
+            value,
+            expected_transposed[[row, col]],
+            1.0e-15,
+            &format!("source-field dgemm transpose ({row},{col})"),
         );
     }
 }
