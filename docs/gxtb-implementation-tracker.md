@@ -2023,6 +2023,14 @@ population state it needs, not another isolated parameter table.
   chemical labels and target descriptor mapping are still pending; these fields
   are source primitives for the onsite-RI/BO `get_kfock` wiring, not final Fock
   contributions.
+- [x] Promoted the decompiled `get_gons` wrapper contract into production Rust:
+  `gxtb_get_gons_wrapper_contract` records the four output descriptors
+  (`arg_10h`, `arg_18h`, `arg_20h`, `arg_28h`), the matching zero-before-worker
+  behavior, the worker `fcn.0804d862`, recovered pointer bindings, and the
+  `+0.5`/`-0.5` scalar literals from the slice report. The first store sequence
+  is implemented as safe source-field arrays, but assigning those stores to
+  final BO/onsite-RI chemistry remains decompile-gated until the descriptor
+  aliases are unambiguous.
 - [x] Added the typed production source-setup contract
   `gxtb_get_kfock_source_setup_events`, preserving the twelve reviewed x64 finite
   `get_kfock` setup events from the generated report: `dsymm`, three

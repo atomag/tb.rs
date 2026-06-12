@@ -18,7 +18,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_fock_onsite_fx_scaling_tensor_from_tables, gxtb_fock_onsite_ri_scaling_tensor_from_tables,
     gxtb_get_gons_angular_normalization, gxtb_get_gons_completed_source_fields,
     gxtb_get_gons_semantic_operations, gxtb_get_gons_source_products,
-    gxtb_get_kfock_apply_recovered_daxpy_updates,
+    gxtb_get_gons_wrapper_contract, gxtb_get_kfock_apply_recovered_daxpy_updates,
     gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
     gxtb_get_kfock_apply_recovered_quarter_scatter_add, gxtb_get_kfock_hadamard_cluster_add,
     gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_accumulate_main,
@@ -1796,6 +1796,69 @@ fn get_gons_semantic_contract_matches_rust_like_slice_report() {
     assert_eq!(
         operations[8].rust_expression,
         "normalized_negative_scaled_lhs_auxiliary[(row, col)] = negative_scaled_lhs_auxiliary[(row, col)] * angular_normalization;"
+    );
+}
+
+#[test]
+fn get_gons_wrapper_contract_matches_decompiled_slice_report() {
+    let contract = gxtb_get_gons_wrapper_contract();
+
+    assert_eq!(
+        contract.worker, "fcn.0804d862",
+        "tmp/decomp get_kfock_call_slices.json get_gons.worker"
+    );
+    assert_eq!(
+        contract.output_descriptors,
+        &["arg_10h", "arg_18h", "arg_20h", "arg_28h"],
+        "get_gons wrapper output descriptors"
+    );
+    assert_eq!(
+        contract.zeroed_descriptors, contract.output_descriptors,
+        "get_gons wrapper zeroes all four output descriptors before the worker"
+    );
+
+    assert_eq!(contract.worker_pointer_bindings.len(), 4);
+    assert_eq!(contract.worker_pointer_bindings[0].descriptor, "arg_10h");
+    assert_eq!(contract.worker_pointer_bindings[0].local, "piVar4");
+    assert_eq!(
+        contract.worker_pointer_bindings[0].pointer_type,
+        "int32_t **"
+    );
+    assert_eq!(contract.worker_pointer_bindings[1].descriptor, "arg_18h");
+    assert_eq!(contract.worker_pointer_bindings[1].local, "puVar51");
+    assert_eq!(
+        contract.worker_pointer_bindings[1].pointer_type,
+        "uint64_t **"
+    );
+    assert_eq!(contract.worker_pointer_bindings[2].descriptor, "arg_20h");
+    assert_eq!(contract.worker_pointer_bindings[2].local, "piVar11");
+    assert_eq!(
+        contract.worker_pointer_bindings[2].pointer_type,
+        "int64_t **"
+    );
+    assert_eq!(contract.worker_pointer_bindings[3].descriptor, "arg_28h");
+    assert_eq!(contract.worker_pointer_bindings[3].local, "piVar52");
+    assert_eq!(
+        contract.worker_pointer_bindings[3].pointer_type,
+        "int64_t **"
+    );
+
+    assert_eq!(contract.scalar_constants.len(), 2);
+    assert_eq!(contract.scalar_constants[0].hex, "0x3fe0000000000000");
+    assert_eq!(contract.scalar_constants[0].label, "positive half");
+    assert_close(
+        contract.scalar_constants[0].value,
+        0.5,
+        0.0,
+        "get_gons positive-half scalar literal",
+    );
+    assert_eq!(contract.scalar_constants[1].hex, "0xbfe0000000000000");
+    assert_eq!(contract.scalar_constants[1].label, "negative half");
+    assert_close(
+        contract.scalar_constants[1].value,
+        -0.5,
+        0.0,
+        "get_gons negative-half scalar literal",
     );
 }
 
