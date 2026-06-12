@@ -217,6 +217,36 @@ pub fn gxtb_mfx_atom_parameters_from_tables(
     })
 }
 
+/// Build the x64 `get_offdiagonal_exchange_scaling` atom-shell descriptor.
+///
+/// `add_exchange` calls `get_offdiagonal_exchange_scaling` immediately before
+/// `new_exchange_fock`. The decompiled helper allocates a rank-2 descriptor
+/// with first index = local shell on the atom and second index = atom, fills it
+/// from the global `pg_fock_offdiag_l[l]` table, and leaves unused local-shell
+/// slots at zero. `new_exchange_fock` later combines this descriptor with a
+/// geometric average callback while constructing the onsite-RI exchange tensor.
+pub fn gxtb_fock_offdiagonal_scaling_by_atom_shell(basis: &BasisSet) -> Result<Array2<Real>> {
+    gxtb_fock_shell_scaling_by_atom_shell(
+        basis,
+        &gxtb_xtb_param_data::FOCK_OFFDIAGONAL_ANGULAR_SCALE,
+        "pg_fock_offdiag_l",
+    )
+}
+
+/// Build the x64 `get_charge_exchange_fraction_scaling` atom-shell descriptor.
+///
+/// This is the same local-shell-by-atom descriptor layout as
+/// `get_offdiagonal_exchange_scaling`, but populated from `pg_fock_kq[l]`. The
+/// descriptor is passed through `new_exchange_fock` and becomes part of the
+/// decompiled onsite exchange / bond-order correction `get_kfock` state.
+pub fn gxtb_fock_charge_exchange_scaling_by_atom_shell(basis: &BasisSet) -> Result<Array2<Real>> {
+    gxtb_fock_shell_scaling_by_atom_shell(
+        basis,
+        &gxtb_xtb_param_data::FOCK_CHARGE_EXCHANGE_SCALE,
+        "pg_fock_kq",
+    )
+}
+
 /// Materialize the g-xTB MFX reference-distance matrix for SI Eq. 149.
 ///
 /// SI Eq. 149 defines `R0_AB` as the pairwise reference interatomic distances
@@ -1326,6 +1356,70 @@ fn validate_bocorr_atom_parameters(atom_parameters: &GxtbMfxAtomParameters) -> R
     }
 
     Ok(())
+}
+
+fn gxtb_fock_shell_scaling_by_atom_shell(
+    basis: &BasisSet,
+    table: &[Real],
+    table_name: &str,
+) -> Result<Array2<Real>> {
+    if basis.nsh_at.is_empty() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {table_name} descriptor needs at least one atom"
+        )));
+    }
+    if basis.nsh != basis.nao_sh.len()
+        || basis.nsh != basis.iao_sh.len()
+        || basis.nsh != basis.sh2at.len()
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {table_name} descriptor basis shell mappings are inconsistent for {} shells",
+            basis.nsh
+        )));
+    }
+    if basis.nsh_at.len() != basis.ish_at.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {table_name} descriptor atom shell mappings differ: nsh_at={} ish_at={}",
+            basis.nsh_at.len(),
+            basis.ish_at.len()
+        )));
+    }
+
+    let max_shells = basis.nsh_at.iter().copied().max().unwrap_or(0);
+    if max_shells == 0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {table_name} descriptor has no atom-local shells"
+        )));
+    }
+
+    let nat = basis.nsh_at.len();
+    let mut descriptor = Array2::zeros((max_shells, nat));
+    for iat in 0..nat {
+        let shell_start = basis.ish_at[iat];
+        let shell_end = shell_start.checked_add(basis.nsh_at[iat]).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB {table_name} shell range for atom {iat} overflows"
+            ))
+        })?;
+        if shell_end > basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB {table_name} shell range for atom {iat} ends at {shell_end}, beyond {} shells",
+                basis.nsh
+            )));
+        }
+
+        for (local_shell, ish) in (shell_start..shell_end).enumerate() {
+            let angular = shell_angular_from_ao_count(basis.nao_sh[ish], ish)?;
+            let value = table.get(angular).copied().ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB {table_name} table does not cover angular momentum l={angular}"
+                ))
+            })?;
+            descriptor[[local_shell, iat]] = value;
+        }
+    }
+
+    Ok(descriptor)
 }
 
 fn hadamard(lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>) -> Array2<Real> {
