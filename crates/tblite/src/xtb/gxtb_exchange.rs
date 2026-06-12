@@ -2162,6 +2162,32 @@ pub struct GxtbKfockOutlinedWorkerFanIn<'a> {
     pub i_stack_8c0: ArrayView1<'a, Real>,
 }
 
+/// Scalar descriptors passed beside the line-2541 outlined-worker fan-in.
+///
+/// x64 `get_kfock` initializes `var_720h = 1` and `var_728h = 8` before the
+/// source loop, and sets `var_878h` to `0.5` for one-column sources or `1.0`
+/// otherwise. These are still recovered call descriptors, not final
+/// paper-level names for the worker's output-side chemistry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockOutlinedWorkerCallScalars {
+    pub one_based_column: usize,
+    pub var_878_scale: Real,
+    pub var_720_unit_stride: usize,
+    pub var_728_byte_stride: usize,
+}
+
+/// Borrowed line-2541 outlined-worker call boundary.
+///
+/// This combines the hidden input descriptors with the recovered scalar
+/// descriptors visible at the call site. It deliberately stops before the
+/// worker loop and output writeback; unresolved paper/SI contributions remain
+/// represented downstream with named `0.0` gates until binary wiring is proven.
+#[derive(Debug, Clone, Copy)]
+pub struct GxtbKfockOutlinedWorkerCallState<'a> {
+    pub fan_in: GxtbKfockOutlinedWorkerFanIn<'a>,
+    pub scalars: GxtbKfockOutlinedWorkerCallScalars,
+}
+
 /// Build the three recovered onsite-FX source fields from x64 `get_kfock`.
 pub fn gxtb_get_kfock_onsite_fx_source_fields(
     i_stack_800: ArrayView2<'_, Real>,
@@ -2411,6 +2437,49 @@ pub fn gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage<'a>(
         i_stack_860: stage.source_stage.onsite_fx_inputs.i_stack_860.view(),
         i_stack_8c0: stage.source_stage.onsite_fx_inputs.i_stack_8c0.view(),
     }
+}
+
+/// Recover the scalar descriptor values passed to line-2541 `fcn.08016cf2`.
+///
+/// The scale branch is from x64 lines 1277-1283. The worker loop itself starts
+/// at one (`var_798h._4_4_ = 1`) and runs over the source column count, so a
+/// zero or out-of-range column has no corresponding binary worker call.
+pub fn gxtb_get_kfock_outlined_worker_call_scalars(
+    var_4a8_column_count: usize,
+    one_based_column: usize,
+) -> Result<GxtbKfockOutlinedWorkerCallScalars> {
+    if var_4a8_column_count == 0 {
+        return Err(Error::InvalidInput(
+            "g-xTB get_kfock outlined worker needs at least one var_4a8 source column".into(),
+        ));
+    }
+    if one_based_column == 0 || one_based_column > var_4a8_column_count {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock outlined worker one-based column {one_based_column} is outside 1..={var_4a8_column_count}"
+        )));
+    }
+
+    Ok(GxtbKfockOutlinedWorkerCallScalars {
+        one_based_column,
+        var_878_scale: if var_4a8_column_count < 2 { 0.5 } else { 1.0 },
+        var_720_unit_stride: 1,
+        var_728_byte_stride: 8,
+    })
+}
+
+/// Build the borrowed line-2541 call boundary from recovered pre-worker state.
+pub fn gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage<'a>(
+    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    var_4a8_column_count: usize,
+    one_based_column: usize,
+) -> Result<GxtbKfockOutlinedWorkerCallState<'a>> {
+    Ok(GxtbKfockOutlinedWorkerCallState {
+        fan_in: gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage(stage),
+        scalars: gxtb_get_kfock_outlined_worker_call_scalars(
+            var_4a8_column_count,
+            one_based_column,
+        )?,
+    })
 }
 
 /// Matrix transpose selector matching `ref/tblite` `wrap_dgemm` flags.
