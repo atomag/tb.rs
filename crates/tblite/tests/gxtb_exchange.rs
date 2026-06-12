@@ -27,10 +27,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
-    gxtb_get_kfock_hadamard_source_aliases, gxtb_get_kfock_line_3297_scatter_indices,
-    gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_accumulate_main,
-    gxtb_get_kfock_outlined_worker_accumulate_pair, gxtb_get_kfock_outlined_worker_flow,
-    gxtb_get_kfock_outlined_worker_semantic_operations,
+    gxtb_get_kfock_hadamard_source_aliases, gxtb_get_kfock_istack920_row_sum_source,
+    gxtb_get_kfock_line_3297_scatter_indices, gxtb_get_kfock_onsite_fx_source_fields,
+    gxtb_get_kfock_outlined_worker_accumulate_main, gxtb_get_kfock_outlined_worker_accumulate_pair,
+    gxtb_get_kfock_outlined_worker_flow, gxtb_get_kfock_outlined_worker_semantic_operations,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_slot,
     gxtb_get_kfock_outlined_worker_store_pair,
     gxtb_get_kfock_outlined_worker_store_same_index_slot,
@@ -1658,6 +1658,35 @@ fn get_kfock_var760_diagonal_source_matches_line_1582_copy() {
 
     let nonfinite = array![[1.0, 0.0], [0.0, Real::NAN]];
     assert!(gxtb_get_kfock_var760_diagonal_source(nonfinite.view()).is_err());
+}
+
+#[test]
+fn get_kfock_istack920_row_sum_source_matches_line_2505_copy() {
+    let i_stack_920 = array![
+        [0.1, -0.2, 0.3, 0.4],
+        [1.5, 1.6, -1.7, 1.8],
+        [-2.1, 2.2, 2.3, -2.4]
+    ];
+
+    let source = gxtb_get_kfock_istack920_row_sum_source(i_stack_920.view()).unwrap();
+
+    assert_eq!(source.len(), i_stack_920.ncols());
+    for column in 0..i_stack_920.ncols() {
+        let expected = i_stack_920.column(column).sum();
+        assert_close(
+            source[column],
+            expected,
+            1.0e-15,
+            &format!("x64 get_kfock line 2505 iStack_8c0 source column {column}"),
+        );
+    }
+
+    let empty_rows = Array2::<Real>::zeros((0, 4));
+    let zero_source = gxtb_get_kfock_istack920_row_sum_source(empty_rows.view()).unwrap();
+    assert_eq!(zero_source.to_vec(), vec![0.0; 4]);
+
+    let nonfinite = array![[1.0, 2.0], [Real::INFINITY, 3.0]];
+    assert!(gxtb_get_kfock_istack920_row_sum_source(nonfinite.view()).is_err());
 }
 
 #[test]

@@ -2098,8 +2098,15 @@ population state it needs, not another isolated parameter table.
   descriptor state in the same function fixes `var_708 = 1`, `var_720 = 1`,
   row stride `8`, and column stride `var_710`, reducing the address expression
   to the `var_760[k,k]` diagonal before the line-1582 `onsite_fx_symv` call.
-  The `iStack_8c0` scratch producer and final BO/onsite-RI chemistry labels
-  remain explicit until their source formulas are pinned.
+  Final BO/onsite-RI chemistry labels remain explicit until their source
+  formulas are pinned.
+- [x] Promoted the third source producer before those setup events:
+  `gxtb_get_kfock_istack920_row_sum_source` ports the x64
+  `iStack_920 -> puVar29 -> iStack_8c0` reduction/copy at lines
+  2274-2490. The vectorized pair loop sums `iStack_920` rows into a scratch
+  vector and copies it to `iStack_8c0` before the line-2505 `onsite_fx_symv`
+  call. The upstream construction of `iStack_920` from the surrounding product
+  blocks and final BO/onsite-RI chemistry labels remain explicit.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and
