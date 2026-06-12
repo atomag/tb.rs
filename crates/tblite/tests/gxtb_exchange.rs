@@ -49,7 +49,9 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_store_pair,
     gxtb_get_kfock_outlined_worker_store_same_index_slot,
     gxtb_get_kfock_outlined_worker_store_same_index_source_slot,
-    gxtb_get_kfock_outlined_worker_store_tail, gxtb_get_kfock_outlined_worker_tail_slot_roles,
+    gxtb_get_kfock_outlined_worker_store_tail,
+    gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices,
+    gxtb_get_kfock_outlined_worker_tail_indices, gxtb_get_kfock_outlined_worker_tail_slot_roles,
     gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0,
     gxtb_get_kfock_recovered_source_stage_from_var4a0, gxtb_get_kfock_source_setup_events,
     gxtb_get_kfock_var4a8_current_column_source, gxtb_get_kfock_var760_diagonal_source,
@@ -66,7 +68,8 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind,
     GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs,
     GxtbKfockLine3297ScatterIndexInput, GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
-    GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockRecoveredDescriptor,
+    GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockOutlinedWorkerTailBranch,
+    GxtbKfockOutlinedWorkerTailIndexInput, GxtbKfockRecoveredDescriptor,
     GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind,
     GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
     GxtbOfxDenseFock, GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
@@ -4326,6 +4329,120 @@ fn get_kfock_outlined_worker_store_tail_updates_explicit_output_slices() {
         0.5,
         0.0,
         "off-diagonal fcn.08016cf2 leaves unrelated mirror slots unchanged",
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_tail_indices_apply_recovered_output_offsets() {
+    let same = gxtb_get_kfock_outlined_worker_tail_indices(GxtbKfockOutlinedWorkerTailIndexInput {
+        primary_register_index: 0,
+        diagonal_compare_index: 0,
+        mirror_cursor_index: 4,
+    })
+    .unwrap();
+    assert_eq!(same.branch, GxtbKfockOutlinedWorkerTailBranch::SameIndex);
+    assert_eq!(
+        same.primary_output_index, 1,
+        "0x8(%r8,%rcx,8) maps raw rcx=0 to element index 1"
+    );
+    assert_eq!(
+        same.mirror_output_index, None,
+        "same-index branch does not write the mirror cursor"
+    );
+
+    let offdiag =
+        gxtb_get_kfock_outlined_worker_tail_indices(GxtbKfockOutlinedWorkerTailIndexInput {
+            primary_register_index: 2,
+            diagonal_compare_index: 0,
+            mirror_cursor_index: 3,
+        })
+        .unwrap();
+    assert_eq!(
+        offdiag.branch,
+        GxtbKfockOutlinedWorkerTailBranch::OffDiagonal
+    );
+    assert_eq!(
+        offdiag.primary_output_index, 3,
+        "off-diagonal primary output keeps the same +1 element offset"
+    );
+    assert_eq!(
+        offdiag.mirror_output_index,
+        Some(3),
+        "off-diagonal mirror output stores at the recovered cursor"
+    );
+
+    let mut primary = array![10.0, 1.25, 30.0, -4.0];
+    let applied_same = gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices(
+        primary.view_mut(),
+        None,
+        GxtbKfockOutlinedWorkerTailIndexInput {
+            primary_register_index: 0,
+            diagonal_compare_index: 0,
+            mirror_cursor_index: 0,
+        },
+        -0.4,
+        0.75,
+        9.0,
+        2.0,
+        -3.0,
+    )
+    .unwrap();
+    assert_eq!(applied_same, same);
+    assert_close(
+        primary[1],
+        (-3.0_f64).mul_add(0.75, 1.25 + -0.4 * 2.0),
+        0.0,
+        "same-index recovered tail indices drive diagonal writeback",
+    );
+
+    let mut primary = array![10.0, 1.25, 30.0, -4.0];
+    let mut mirror = array![0.5, -0.5, 2.5, 4.0];
+    let applied_offdiag = gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices(
+        primary.view_mut(),
+        Some(mirror.view_mut()),
+        GxtbKfockOutlinedWorkerTailIndexInput {
+            primary_register_index: 2,
+            diagonal_compare_index: 0,
+            mirror_cursor_index: 3,
+        },
+        -0.4,
+        0.75,
+        1.5,
+        2.0,
+        -3.0,
+    )
+    .unwrap();
+    assert_eq!(applied_offdiag, offdiag);
+    assert_close(
+        primary[3],
+        -4.0 + -0.4 * 2.0,
+        0.0,
+        "off-diagonal recovered tail indices drive primary writeback",
+    );
+    assert_close(
+        mirror[3],
+        2.0_f64.mul_add(1.5, 4.0),
+        0.0,
+        "off-diagonal recovered tail indices drive mirror writeback",
+    );
+
+    assert!(
+        gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices(
+            primary.view_mut(),
+            None,
+            GxtbKfockOutlinedWorkerTailIndexInput {
+                primary_register_index: 2,
+                diagonal_compare_index: 0,
+                mirror_cursor_index: 3,
+            },
+            -0.4,
+            0.75,
+            1.5,
+            2.0,
+            -3.0,
+        )
+        .is_err(),
+        "off-diagonal recovered tail indices require a mirror output view"
     );
 }
 

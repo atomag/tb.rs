@@ -2224,6 +2224,16 @@ population state it needs, not another isolated parameter table.
   before a full worker loop is the descriptor/index iteration that maps
   `var_760h/iStack_800/iStack_860/iStack_8c0` and `var_720h/var_728h` onto
   these per-slot source inputs and outputs.
+- [x] Added the recovered `fcn.08016cf2` tail-index mapper. The x64 tail uses
+  raw `%rcx` for the primary loop index, compares it with `%rdi` to select the
+  same-index branch, then addresses primary output and diagonal-secondary
+  weights as `0x8(%base,%rcx,8)`, which is a Rust element offset of
+  `primary_register_index + 1`. The off-diagonal mirror output stores through
+  the restored `%r14` cursor at `(%r14)`, so that cursor maps directly to the
+  caller-owned mirror slice. Production Rust now exposes this translation as
+  `gxtb_get_kfock_outlined_worker_tail_indices` plus a checked writeback
+  wrapper, still without assigning unresolved chemistry labels to the worker
+  descriptors.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and
