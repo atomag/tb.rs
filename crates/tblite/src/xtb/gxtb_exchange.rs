@@ -2394,6 +2394,27 @@ pub fn gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment(
     })
 }
 
+/// Apply the recovered line-3220/3244 segment with `var_4a0h` as both operands.
+///
+/// The x64 decompile passes `var_4a0h` to the line-3220 `wrap_dsymm` as the
+/// symmetric descriptor and again to the line-3244 `wrap_dgemm` as the RHS
+/// descriptor. This wrapper names that shared recovered source without
+/// assigning the final BO/onsite-RI chemistry label.
+pub fn gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment(
+    var_4a0: ArrayView2<'_, Real>,
+    i_stack_920: ArrayView2<'_, Real>,
+    var_760_scratch: ArrayView2<'_, Real>,
+    i_stack_980_scratch: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockDsymmDgemmSourceFields> {
+    gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment(
+        var_4a0,
+        i_stack_920,
+        var_760_scratch,
+        var_4a0,
+        i_stack_980_scratch,
+    )
+}
+
 fn source_field_op_shape(
     matrix: ArrayView2<'_, Real>,
     transpose: GxtbSourceFieldTranspose,
