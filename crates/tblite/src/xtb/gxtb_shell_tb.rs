@@ -1,10 +1,12 @@
-//! g-xTB first- and second-order shell-resolved tight-binding interactions.
+//! g-xTB shell-resolved tight-binding interactions.
 //!
 //! The g-xTB SI Sec. 1.9 defines shell Mulliken populations, first-order
-//! shell IPEA shifts, and the second-order shell interaction.  The closed
-//! x86_64 `tblite_xtb_gxtb::add_coulomb` slice supplies the same TB1/TB2
-//! shell tables and binary literals used here.  Production Fock assembly still
-//! flows through the existing atom/shell potential infrastructure.
+//! shell IPEA shifts, and the second-order shell interaction.  SI Secs. 1.13
+//! and 1.14 add the third-order two-body shell term and fourth-order onsite
+//! atom term.  The closed x86_64 `tblite_xtb_gxtb::add_coulomb` slice supplies
+//! the same TB1/TB2/TB3/TB4 tables and binary literals used here.  Production
+//! Fock assembly still flows through the existing atom/shell potential
+//! infrastructure.
 
 use crate::basis::BasisSet;
 use crate::coulomb::charge::ChargeCoulomb;
@@ -15,7 +17,7 @@ use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
-use mctc::io::Structure;
+use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array4, ArrayView1, ArrayViewMut1};
 
 /// Closed-binary literal passed into `new_onsite_firstorder` as the erf scale.
@@ -61,7 +63,23 @@ pub const GXTB_TB2_AVERAGE_MODE: &str = "harmonic";
 /// for the g-xTB second-order shell Coulomb denominator.
 pub const GXTB_TB2_SCREENING_KX: Real = 0.294621155;
 
-/// First-/second-order g-xTB shell-TB energy components.
+/// Closed-binary `__NLITPACK_30` and SI Eq. 132 global strength `k^(3)` for
+/// the g-xTB third-order shell interaction kernel.
+pub const GXTB_TB3_KERNEL_STRENGTH: Real = 1.3;
+
+/// Closed-binary `__NLITPACK_31` and SI Eq. 132 global exponent `k^(3),x`.
+pub const GXTB_TB3_SCREENING_EXPONENT: Real = 0.2093327496;
+
+/// Closed-binary `__NLITPACK_32` passed into `new_twobody_thirdorder`.
+///
+/// The finite SI Eqs. 132-133 do not contain this third constructor scalar.
+/// Rizin shows it stored in the object, while the implemented finite tau
+/// matrix follows the printed SI equation exactly.  It is kept as a named
+/// recovered literal so the future 3D/update slice can wire it without another
+/// binary archaeology pass.
+pub const GXTB_TB3_CONSTRUCTOR_RANGE: Real = 2.3;
+
+/// g-xTB shell-TB energy components.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbShellTbEnergy {
     /// SI Eq. 83 onsite first-order shell term.
@@ -70,20 +88,27 @@ pub struct GxtbShellTbEnergy {
     pub first_order_offsite: Real,
     /// SI Eq. 98 second-order shell interaction.
     pub second_order: Real,
-    /// Sum of the first- and second-order shell-TB terms.
+    /// SI Eq. 129 third-order two-body shell interaction.
+    pub third_order: Real,
+    /// SI Eq. 140 fourth-order onsite atom interaction.
+    pub fourth_order: Real,
+    /// Sum of all active shell/atom TB terms.
     pub total: Real,
 }
 
 /// Runtime shell-TB state for the g-xTB SCC loop.
 ///
-/// This is the first SCF-facing layer above the table-backed TB1/TB2 models:
-/// TB1 contributes SI Eqs. 83/86/89 scalar atom/shell potentials, while TB2
-/// reuses the existing shell Coulomb cache to contract the current shell
-/// Mulliken charges with the SI Eq. 102 kernel.
+/// This is the first SCF-facing layer above the table-backed TB models: TB1
+/// contributes SI Eqs. 83/86/89 scalar atom/shell potentials, TB2 reuses the
+/// existing shell Coulomb cache to contract shell Mulliken charges with the SI
+/// Eq. 102 kernel, TB3 adds the SI Eqs. 137/138 shell and atom potentials, and
+/// TB4 adds the atom-resolved SI Eq. 143 potential.
 pub struct GxtbShellTbRuntime {
     first_order: GxtbFirstOrderShellTb,
     second_order: GxtbSecondOrderShellTb,
     second_order_cache: ShellCoulombCache,
+    third_order: GxtbThirdOrderShellTb,
+    fourth_order: GxtbFourthOrderAtomTb,
 }
 
 impl GxtbShellTbRuntime {
@@ -98,10 +123,15 @@ impl GxtbShellTbRuntime {
             GxtbSecondOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
         let second_order_cache =
             shell_coulomb_cache(second_order.effective_coulomb(), structure, basis)?;
+        let third_order =
+            GxtbThirdOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
+        let fourth_order = GxtbFourthOrderAtomTb::from_gxtb_tables(structure, basis)?;
         Ok(Self {
             first_order,
             second_order,
             second_order_cache,
+            third_order,
+            fourth_order,
         })
     }
 
@@ -121,7 +151,15 @@ impl GxtbShellTbRuntime {
         &mut self.second_order_cache
     }
 
-    /// Add first- and second-order g-xTB shell-TB terms to raw SCF potentials.
+    pub fn third_order(&self) -> &GxtbThirdOrderShellTb {
+        &self.third_order
+    }
+
+    pub fn fourth_order(&self) -> &GxtbFourthOrderAtomTb {
+        &self.fourth_order
+    }
+
+    /// Add g-xTB shell/atom TB terms to raw SCF potentials.
     ///
     /// The caller should run the existing Fock preparation step afterwards so
     /// atom potentials are spread to shells before AO overlap Fock assembly.
@@ -156,10 +194,19 @@ impl GxtbShellTbRuntime {
 
         self.second_order_cache
             .accumulate_potential_into(qsh, potential.vsh.column_mut(0))?;
+        self.third_order.accumulate_potential_into(
+            basis,
+            qat.view(),
+            qsh.view(),
+            potential.vat.column_mut(0),
+            potential.vsh.column_mut(0),
+        )?;
+        self.fourth_order
+            .accumulate_potential_into(qat.view(), potential.vat.column_mut(0))?;
         Ok(())
     }
 
-    /// Evaluate first- and second-order g-xTB shell-TB energies.
+    /// Evaluate g-xTB shell/atom TB energies.
     pub fn energy(&mut self, basis: &BasisSet, wfn: &Wavefunction) -> Result<GxtbShellTbEnergy> {
         let qsh = wfn.qsh.first().ok_or_else(|| {
             Error::InvalidInput("g-xTB shell TB needs charge-channel shell charges".to_string())
@@ -179,11 +226,19 @@ impl GxtbShellTbRuntime {
             .first_order
             .offsite_energy_from_potential(qsh.view(), offsite.view())?;
         let second_order = self.second_order_cache.energy(qsh)?;
+        let third_order = self.third_order.energy(basis, qat.view(), qsh.view())?;
+        let fourth_order = self.fourth_order.energy(qat.view())?;
         Ok(GxtbShellTbEnergy {
             first_order_onsite,
             first_order_offsite,
             second_order,
-            total: first_order_onsite + first_order_offsite + second_order,
+            third_order,
+            fourth_order,
+            total: first_order_onsite
+                + first_order_offsite
+                + second_order
+                + third_order
+                + fourth_order,
         })
     }
 }
@@ -469,6 +524,282 @@ impl GxtbSecondOrderShellTb {
     }
 }
 
+/// g-xTB third-order two-body shell TB model.
+///
+/// SI Sec. 1.13 reduces the three-density term to a two-body shell sum.  The
+/// finite implementation stores the rendered SI Eq. 133 tau matrix and the
+/// table-backed shell derivatives `Gamma_lA` from SI Eq. 131.  The x64
+/// constructor also stores [`GXTB_TB3_CONSTRUCTOR_RANGE`], but the finite SI
+/// equations do not include a range/cutoff factor; the 3D/update path must be
+/// recovered before that scalar can be given a production role.
+#[derive(Debug, Clone)]
+pub struct GxtbThirdOrderShellTb {
+    shell_hubbard_derivatives: Array1<Real>,
+    tau_matrix: Array2<Real>,
+}
+
+impl GxtbThirdOrderShellTb {
+    /// Build SI Sec. 1.13 TB3 data from the extracted g-xTB tables.
+    ///
+    /// Periodic tau construction is deliberately rejected here: the closed
+    /// binary has separate `get_taumat_3d` routines, and using the finite
+    /// `R_AB` expression for periodic images would be a hidden approximation.
+    pub fn from_gxtb_tables(
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+    ) -> Result<Self> {
+        validate_gxtb_shell_tb_inputs("TB3", structure, basis, coordination_numbers)?;
+        if structure.periodic != PeriodicBoundary::None {
+            return Err(Error::InvalidInput(
+                "g-xTB TB3 finite tau matrix cannot be used for periodic structures; recover and implement the binary get_taumat_3d path first".to_string(),
+            ));
+        }
+
+        let second_order =
+            GxtbSecondOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
+        Self::from_shell_hardness(structure, basis, second_order.shell_hardness())
+    }
+
+    pub fn from_shell_hardness(
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_hardness: &Array2<Real>,
+    ) -> Result<Self> {
+        validate_gxtb_shell_tb_shape("TB3", structure, basis)?;
+        if structure.periodic != PeriodicBoundary::None {
+            return Err(Error::InvalidInput(
+                "g-xTB TB3 finite tau matrix cannot be used for periodic structures; recover and implement the binary get_taumat_3d path first".to_string(),
+            ));
+        }
+        if shell_hardness.nrows() < gxtb_xtb_param_data::MAX_SHELL
+            || shell_hardness.ncols() < structure.natoms
+        {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB TB3 shell hardness table needs at least ({}, {}) entries, got {:?}",
+                gxtb_xtb_param_data::MAX_SHELL,
+                structure.natoms,
+                shell_hardness.dim()
+            )));
+        }
+
+        let mut shell_hubbard_derivatives = Array1::zeros(basis.nsh);
+        for iat in 0..structure.natoms {
+            let z = structure.elements[iat].atomic_number() as usize;
+            let z0 = gxtb_element_index(z).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB TB3 has no parameter table for atomic number {z}"
+                ))
+            })?;
+            let start = basis.ish_at[iat];
+            for shell in 0..basis.nsh_at[iat] {
+                let ish = start + shell;
+                shell_hubbard_derivatives[ish] = gxtb_xtb_param_data::TB3_HUBBARD_DERIVS[z0]
+                    * gxtb_xtb_param_data::TB3_KSHELL_GLOBAL[shell];
+            }
+        }
+
+        let mut tau_matrix = Array2::zeros((basis.nsh, basis.nsh));
+        for ish in 0..basis.nsh {
+            let iat = basis.sh2at[ish];
+            let ilocal = ish - basis.ish_at[iat];
+            let ui = shell_hardness[[ilocal, iat]];
+            if ui <= 0.0 || !ui.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB TB3 shell hardness for shell {ish} must be finite and positive, got {ui}"
+                )));
+            }
+
+            for jsh in 0..basis.nsh {
+                let jat = basis.sh2at[jsh];
+                let jlocal = jsh - basis.ish_at[jat];
+                let uj = shell_hardness[[jlocal, jat]];
+                if uj <= 0.0 || !uj.is_finite() {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB TB3 shell hardness for shell {jsh} must be finite and positive, got {uj}"
+                    )));
+                }
+
+                tau_matrix[[ish, jsh]] = if iat == jat {
+                    gxtb_tb3_onsite_tau(ui, uj)
+                } else {
+                    let distance = (structure.positions[iat] - structure.positions[jat]).norm();
+                    gxtb_tb3_offsite_tau(ui, uj, distance)
+                };
+            }
+        }
+
+        Ok(Self {
+            shell_hubbard_derivatives,
+            tau_matrix,
+        })
+    }
+
+    pub fn shell_hubbard_derivatives(&self) -> &Array1<Real> {
+        &self.shell_hubbard_derivatives
+    }
+
+    pub fn tau_matrix(&self) -> &Array2<Real> {
+        &self.tau_matrix
+    }
+
+    /// Evaluate the SI Eq. 129b two-body third-order energy.
+    pub fn energy(
+        &self,
+        basis: &BasisSet,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+    ) -> Result<Real> {
+        validate_tb3_charge_inputs(self, basis, atomic_charges, shell_charges)?;
+
+        let mut energy = 0.0;
+        for ish in 0..basis.nsh {
+            let iat = basis.sh2at[ish];
+            let qi = shell_charges[ish];
+            let gamma_i = self.shell_hubbard_derivatives[ish];
+            for jsh in 0..basis.nsh {
+                let jat = basis.sh2at[jsh];
+                energy += qi
+                    * shell_charges[jsh]
+                    * (atomic_charges[iat] * self.tau_matrix[[ish, jsh]] * gamma_i
+                        + atomic_charges[jat]
+                            * self.tau_matrix[[jsh, ish]]
+                            * self.shell_hubbard_derivatives[jsh])
+                    / 6.0;
+            }
+        }
+        Ok(energy)
+    }
+
+    /// Accumulate SI Eqs. 137 and 138 shell/atom potentials.
+    pub fn accumulate_potential_into(
+        &self,
+        basis: &BasisSet,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+        mut atom_potential: ArrayViewMut1<'_, Real>,
+        mut shell_potential: ArrayViewMut1<'_, Real>,
+    ) -> Result<()> {
+        validate_tb3_charge_inputs(self, basis, atomic_charges, shell_charges)?;
+        if atom_potential.len() != atomic_charges.len() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB TB3 atom potential needs {} entries, got {}",
+                atomic_charges.len(),
+                atom_potential.len()
+            )));
+        }
+        if shell_potential.len() != basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB TB3 shell potential needs {} entries, got {}",
+                basis.nsh,
+                shell_potential.len()
+            )));
+        }
+
+        for ish in 0..basis.nsh {
+            let iat = basis.sh2at[ish];
+            let gamma_i = self.shell_hubbard_derivatives[ish];
+            let mut shell_value = 0.0;
+            for jsh in 0..basis.nsh {
+                let jat = basis.sh2at[jsh];
+                shell_value += shell_charges[jsh]
+                    * (atomic_charges[iat] * self.tau_matrix[[ish, jsh]] * gamma_i
+                        + atomic_charges[jat]
+                            * self.tau_matrix[[jsh, ish]]
+                            * self.shell_hubbard_derivatives[jsh])
+                    / 3.0;
+            }
+            shell_potential[ish] += shell_value;
+        }
+
+        for iat in 0..atomic_charges.len() {
+            let mut atom_value = 0.0;
+            let start = basis.ish_at[iat];
+            for shell in 0..basis.nsh_at[iat] {
+                let ish = start + shell;
+                for jsh in 0..basis.nsh {
+                    atom_value += shell_charges[ish]
+                        * shell_charges[jsh]
+                        * self.tau_matrix[[ish, jsh]]
+                        * self.shell_hubbard_derivatives[ish]
+                        / 3.0;
+                }
+            }
+            atom_potential[iat] += atom_value;
+        }
+
+        Ok(())
+    }
+}
+
+/// g-xTB fourth-order onsite atom TB model.
+///
+/// SI Sec. 1.14 keeps the fourth-order correction atom-resolved.  The closed
+/// implementation evaluates the same `q_A^4 / 24` energy and `q_A^3 / 6`
+/// potential shape; the scalar per atom is sourced from the extracted g-xTB
+/// descriptor tables.
+#[derive(Debug, Clone)]
+pub struct GxtbFourthOrderAtomTb {
+    atom_hubbard_derivatives: Array1<Real>,
+}
+
+impl GxtbFourthOrderAtomTb {
+    pub fn from_gxtb_tables(structure: &Structure, basis: &BasisSet) -> Result<Self> {
+        validate_gxtb_shell_tb_shape("TB4", structure, basis)?;
+
+        let mut atom_hubbard_derivatives = Array1::zeros(structure.natoms);
+        for iat in 0..structure.natoms {
+            let z = structure.elements[iat].atomic_number() as usize;
+            atom_hubbard_derivatives[iat] =
+                gxtb_tb4_atom_hubbard_derivative(z).ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB TB4 missing atom Hubbard derivative for atomic number {z}"
+                    ))
+                })?;
+        }
+
+        Ok(Self {
+            atom_hubbard_derivatives,
+        })
+    }
+
+    pub fn atom_hubbard_derivatives(&self) -> &Array1<Real> {
+        &self.atom_hubbard_derivatives
+    }
+
+    /// Evaluate the SI Eq. 140b onsite fourth-order energy.
+    pub fn energy(&self, atomic_charges: ArrayView1<'_, Real>) -> Result<Real> {
+        validate_tb4_charge_inputs(self, atomic_charges)?;
+        Ok(atomic_charges
+            .iter()
+            .zip(self.atom_hubbard_derivatives.iter())
+            .map(|(&charge, &derivative)| charge.powi(4) * derivative / 24.0)
+            .sum())
+    }
+
+    /// Accumulate the SI Eq. 143 atom-resolved fourth-order potential.
+    pub fn accumulate_potential_into(
+        &self,
+        atomic_charges: ArrayView1<'_, Real>,
+        mut atom_potential: ArrayViewMut1<'_, Real>,
+    ) -> Result<()> {
+        validate_tb4_charge_inputs(self, atomic_charges)?;
+        if atom_potential.len() != atomic_charges.len() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB TB4 atom potential needs {} entries, got {}",
+                atomic_charges.len(),
+                atom_potential.len()
+            )));
+        }
+
+        for iat in 0..atomic_charges.len() {
+            atom_potential[iat] +=
+                atomic_charges[iat].powi(3) * self.atom_hubbard_derivatives[iat] / 6.0;
+        }
+        Ok(())
+    }
+}
+
 pub fn gxtb_tb1_onsite_chemical_potential(
     atomic_number: usize,
     shell: usize,
@@ -538,6 +869,37 @@ pub fn gxtb_tb2_shell_hardness(
     Some(base * (1.0 + gxtb_xtb_param_data::TB2_HUBBARD_CN[z0] * cn_factor))
 }
 
+pub fn gxtb_tb3_shell_hubbard_derivative(atomic_number: usize, shell: usize) -> Option<Real> {
+    let (z0, shell) = gxtb_shell_index(atomic_number, shell)?;
+    Some(
+        gxtb_xtb_param_data::TB3_HUBBARD_DERIVS[z0] * gxtb_xtb_param_data::TB3_KSHELL_GLOBAL[shell],
+    )
+}
+
+pub fn gxtb_tb4_atom_hubbard_derivative(atomic_number: usize) -> Option<Real> {
+    let z0 = gxtb_element_index(atomic_number)?;
+    Some(gxtb_xtb_param_data::TB3_HUBBARD_DERIVS[z0] * gxtb_xtb_param_data::TB4_KSHELL_GLOBAL[0])
+}
+
+fn gxtb_tb3_offsite_tau(lhs_hardness: Real, rhs_hardness: Real, distance: Real) -> Real {
+    let average_hardness = 0.5 * (lhs_hardness + rhs_hardness);
+    let scaled_distance = average_hardness * distance;
+    (GXTB_TB3_KERNEL_STRENGTH * average_hardness * distance
+        - 0.5
+            * GXTB_TB3_SCREENING_EXPONENT
+            * GXTB_TB3_KERNEL_STRENGTH
+            * average_hardness
+            * average_hardness
+            * distance
+            * distance)
+        * (-GXTB_TB3_SCREENING_EXPONENT * scaled_distance).exp()
+}
+
+fn gxtb_tb3_onsite_tau(lhs_hardness: Real, rhs_hardness: Real) -> Real {
+    let denom = lhs_hardness + rhs_hardness;
+    2.0 * rhs_hardness * rhs_hardness / (denom * denom)
+}
+
 fn build_harmonic_hubbard_tensor(
     structure: &Structure,
     basis: &BasisSet,
@@ -568,16 +930,32 @@ fn validate_gxtb_shell_tb_inputs(
     basis: &BasisSet,
     coordination_numbers: &[Real],
 ) -> Result<()> {
-    if structure.natoms == 0 {
-        return Err(Error::InvalidInput(format!(
-            "g-xTB {label} needs at least one atom"
-        )));
-    }
+    validate_gxtb_shell_tb_shape(label, structure, basis)?;
     if coordination_numbers.len() != structure.natoms {
         return Err(Error::InvalidInput(format!(
             "g-xTB {label} needs {} coordination numbers, got {}",
             structure.natoms,
             coordination_numbers.len()
+        )));
+    }
+    for (iat, &cn) in coordination_numbers.iter().enumerate() {
+        if !cn.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB {label} coordination number for atom {iat} is not finite"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_gxtb_shell_tb_shape(
+    label: &str,
+    structure: &Structure,
+    basis: &BasisSet,
+) -> Result<()> {
+    if structure.natoms == 0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {label} needs at least one atom"
         )));
     }
     if basis.nsh_at.len() != structure.natoms
@@ -602,12 +980,7 @@ fn validate_gxtb_shell_tb_inputs(
         )));
     }
 
-    for (iat, &cn) in coordination_numbers.iter().enumerate() {
-        if !cn.is_finite() {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB {label} coordination number for atom {iat} is not finite"
-            )));
-        }
+    for iat in 0..structure.natoms {
         let z = structure.elements[iat].atomic_number() as usize;
         let z0 = gxtb_element_index(z).ok_or_else(|| {
             Error::InvalidInput(format!(
@@ -648,6 +1021,69 @@ fn validate_gxtb_shell_tb_inputs(
         }
     }
 
+    Ok(())
+}
+
+fn validate_tb3_charge_inputs(
+    model: &GxtbThirdOrderShellTb,
+    basis: &BasisSet,
+    atomic_charges: ArrayView1<'_, Real>,
+    shell_charges: ArrayView1<'_, Real>,
+) -> Result<()> {
+    if model.shell_hubbard_derivatives.len() != basis.nsh
+        || model.tau_matrix.dim() != (basis.nsh, basis.nsh)
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB TB3 model needs {} shells, got derivatives {} and tau shape {:?}",
+            basis.nsh,
+            model.shell_hubbard_derivatives.len(),
+            model.tau_matrix.dim()
+        )));
+    }
+    if atomic_charges.len() != basis.nsh_at.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB TB3 atomic charges need {} entries, got {}",
+            basis.nsh_at.len(),
+            atomic_charges.len()
+        )));
+    }
+    if shell_charges.len() != basis.nsh {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB TB3 shell charges need {} entries, got {}",
+            basis.nsh,
+            shell_charges.len()
+        )));
+    }
+    if basis.sh2at.len() != basis.nsh {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB TB3 basis shell-to-atom mapping needs {} entries, got {}",
+            basis.nsh,
+            basis.sh2at.len()
+        )));
+    }
+    for ish in 0..basis.nsh {
+        if basis.sh2at[ish] >= atomic_charges.len() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB TB3 shell {ish} maps to atom {}, outside {} charges",
+                basis.sh2at[ish],
+                atomic_charges.len()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_tb4_charge_inputs(
+    model: &GxtbFourthOrderAtomTb,
+    atomic_charges: ArrayView1<'_, Real>,
+) -> Result<()> {
+    if atomic_charges.len() != model.atom_hubbard_derivatives.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB TB4 atomic charges need {} entries, got {}",
+            model.atom_hubbard_derivatives.len(),
+            atomic_charges.len()
+        )));
+    }
     Ok(())
 }
 
