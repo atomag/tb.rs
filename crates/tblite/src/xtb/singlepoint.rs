@@ -22,13 +22,13 @@ use crate::scf::types::{InitialGuess, MixerSettings, ScfProgressCallback};
 use crate::scf::ScfEigensolver;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
-use crate::xtb::gxtb::gxtb_internal_coordination_numbers;
+use crate::xtb::gxtb::{GxtbModel, GxtbPreparedPreScfComponents};
 use crate::xtb::h0::{
     build_hamiltonian_derivative_context, HamiltonianDerivativeContext,
     HamiltonianGradientWorkspace, HamiltonianSpinInputs,
 };
 use mctc::env::Real;
-use mctc::io::{PeriodicBoundary, Structure};
+use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
 use std::time::{Duration, Instant};
 
@@ -877,6 +877,7 @@ fn prepare_singlepoint_runtime(
     compute_derivatives: bool,
     _integral_cutoff: Real,
 ) -> Result<()> {
+    runtime.scf.set_gxtb_pre_scf_components(None);
     if compute_derivatives {
         let (cn, coord) = compute_coordination_derivatives(mol, calc).ok_or_else(|| {
             Error::InvalidInput("missing coordination derivative builder".to_string())
@@ -884,12 +885,18 @@ fn prepare_singlepoint_runtime(
         runtime.scf.set_cn(Some(cn));
         runtime.coord = Some(coord);
     } else {
-        runtime.scf.set_cn(match calc.method.as_str() {
-            "GFN2-xTB" => Some(Gfn2NCoord::new(mol).get_cn(mol)),
-            "GFN1-xTB" | "IPEA1-xTB" => Some(Gfn1NCoord::new(mol).get_cn(mol)),
-            "g-xTB" | "gxtb" => Some(finite_gxtb_runtime_coordination_numbers(mol)?),
-            _ => None,
-        });
+        match calc.method.as_str() {
+            "GFN2-xTB" => runtime.scf.set_cn(Some(Gfn2NCoord::new(mol).get_cn(mol))),
+            "GFN1-xTB" | "IPEA1-xTB" => runtime.scf.set_cn(Some(Gfn1NCoord::new(mol).get_cn(mol))),
+            "g-xTB" | "gxtb" => {
+                let components = finite_gxtb_runtime_pre_scf_components(mol)?;
+                runtime.scf.set_cn(Some(
+                    components.state.coordination_numbers().internal().to_vec(),
+                ));
+                runtime.scf.set_gxtb_pre_scf_components(Some(components));
+            }
+            _ => runtime.scf.set_cn(None),
+        }
         runtime.coord = None;
     }
     runtime
@@ -905,19 +912,9 @@ fn prepare_singlepoint_runtime(
     Ok(())
 }
 
-fn finite_gxtb_runtime_coordination_numbers(mol: &Structure) -> Result<Vec<Real>> {
-    if mol.periodic != PeriodicBoundary::None {
-        return Err(Error::InvalidInput(
-            "g-xTB runtime CN for periodic structures needs explicit image translations"
-                .to_string(),
-        ));
-    }
-
-    // g-xTB SI Sec. 1.4 defines method-specific CN channels. For finite
-    // singlepoint preparation the internal CN channel is evaluated over the
-    // zero-image only; periodic callers must route an explicit translation set.
-    let translations = Array2::zeros((1, 3));
-    Ok(gxtb_internal_coordination_numbers(mol, translations.view())?.to_vec())
+fn finite_gxtb_runtime_pre_scf_components(mol: &Structure) -> Result<GxtbPreparedPreScfComponents> {
+    let model = GxtbModel::from_gxtb_tables(mol)?;
+    model.prepare_finite_pre_scf_components_with_gxtb_defaults(mol, mol.total_charge)
 }
 
 fn debug_exit_in_runtime_stage(stage: &str) {
@@ -2103,40 +2100,28 @@ mod runtime_guard_tests {
 
     #[test]
     fn test_build_singlepoint_runtime_auto_prepares_gxtb_internal_cn() {
-        use crate::basis::r#type::Cgto;
         use crate::container::InteractionList;
         use crate::coulomb::effective::EffectiveCoulomb;
         use crate::disp::d4::D4Dispersion;
         use crate::repulsion::effective::EffectiveRepulsion;
-        use crate::xtb::gxtb::gxtb_internal_coordination_numbers;
+        use crate::xtb::gxtb::GxtbModel;
         use crate::xtb::h0::CoreHamiltonian;
         use crate::xtb::Gfn1Parameters;
 
         let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::from_atom_cgtos(
-            &structure,
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
             vec![
-                vec![Cgto {
-                    angular: 0,
-                    nprim: 1,
-                    exponents: vec![1.1],
-                    coefficients: vec![1.0],
-                    gamma: 0.0,
-                }],
-                vec![Cgto {
-                    angular: 0,
-                    nprim: 1,
-                    exponents: vec![0.9],
-                    coefficients: vec![1.0],
-                    gamma: 0.0,
-                }],
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
             ],
         )
         .unwrap();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let components = model
+            .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+            .expect("prepare finite g-xTB components");
+        let basis = components.h0_basis.clone();
         let gfn1_params = Gfn1Parameters::default();
         let calc = XtbCalculator {
             method: "g-xTB".to_string(),
@@ -2163,9 +2148,7 @@ mod runtime_guard_tests {
         )
         .unwrap();
 
-        let zero_translation = Array2::zeros((1, 3));
-        let expected_cn =
-            gxtb_internal_coordination_numbers(&structure, zero_translation.view()).unwrap();
+        let expected_cn = components.state.coordination_numbers().internal();
         let (
             cn,
             _,
@@ -2182,9 +2165,28 @@ mod runtime_guard_tests {
         ) = runtime.scf.borrow_parts();
         assert_eq!(
             cn.unwrap(),
-            expected_cn.as_slice().unwrap(),
+            expected_cn,
             "finite g-xTB runtime should own internal coordination numbers"
         );
+        let geometry = geometry.expect("finite g-xTB runtime should prepare SCF geometry");
+        let acp_max = components
+            .one_electron
+            .h_acp
+            .iter()
+            .fold(0.0_f64, |acc, value| acc.max(value.abs()));
+        assert!(
+            acp_max > 1.0e-12,
+            "water fixture must exercise a non-zero ACP contribution"
+        );
+        for ((row, col), actual) in geometry.h0_matrix.indexed_iter() {
+            let expected = components.one_electron.hamiltonian[[row, col]];
+            assert!(
+                (*actual - expected).abs() <= 1.0e-14,
+                "singlepoint g-xTB geometry H0 differs from prepared H_EHT + H_ACP at ({row}, {col}): actual={:.16e}, expected={:.16e}",
+                actual,
+                expected
+            );
+        }
         assert!(shell_cache.is_none());
         assert!(gxtb_aes.is_some());
         assert!(shell_tb_runtime.is_some());
@@ -2192,7 +2194,6 @@ mod runtime_guard_tests {
         assert!(dense_exchange.is_some());
         assert!(gxtb_dispersion.is_some());
         assert!(gxtb_dispersion_cache.is_some());
-        assert!(geometry.is_some());
     }
 
     #[test]
