@@ -4899,14 +4899,17 @@ pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases<'a>(
     scales: &GxtbKfockHadamardScaleInputs<'a>,
 ) -> Result<()> {
     let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases(inputs);
-    for kind in [
+    let clusters = [
         GxtbKfockHadamardClusterKind::Cluster1,
         GxtbKfockHadamardClusterKind::Cluster2,
         GxtbKfockHadamardClusterKind::Cluster3,
-    ] {
-        gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors(
-            target, basis, kind, &sources, scales,
-        )?;
+    ]
+    .into_iter()
+    .map(|kind| gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(kind, &sources, scales))
+    .collect::<Result<Vec<_>>>()?;
+
+    for cluster in clusters {
+        gxtb_get_kfock_hadamard_cluster_add(target, basis, &cluster)?;
     }
     Ok(())
 }

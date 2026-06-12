@@ -3980,6 +3980,61 @@ fn get_kfock_hadamard_alias_sequence_applies_recovered_cluster_order() {
 }
 
 #[test]
+fn get_kfock_hadamard_alias_sequence_rejects_missing_sources_before_writeback() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let var_760 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.5 + (row + col) as Real
+    });
+    let cluster2_i_stack_d0 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        -0.25 + (row * 2 + col) as Real
+    });
+    let shell_scale = Array2::from_elem((basis.nsh, basis.nsh), 0.17);
+    let atom_scale = Array2::from_elem((structure.natoms, structure.natoms), -0.19);
+    let fx_tensor = Array4::from_elem((2, 2, structure.natoms, structure.natoms), 0.23);
+    let ri_tensor = Array4::from_elem((2, 2, structure.natoms, structure.natoms), -0.29);
+    let scales = GxtbKfockHadamardScaleInputs {
+        shell_scale: shell_scale.view(),
+        atom_scale: atom_scale.view(),
+        onsite_fx_tensor: fx_tensor.view(),
+        onsite_ri_tensor: ri_tensor.view(),
+        shell_prefactor: 0.31,
+        atom_prefactor: -0.37,
+        onsite_fx_prefactor: 0.41,
+        onsite_ri_prefactor: -0.43,
+    };
+    let mut target = Array2::from_elem((basis.nao, basis.nao), 7.0);
+    let before = target.clone();
+
+    let err = gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases(
+        &mut target,
+        &basis,
+        GxtbKfockHadamardAliasInputs {
+            var_760: Some(var_760.view()),
+            cluster2_current_i_stack_d0: Some(cluster2_i_stack_d0.view()),
+            cluster3_current_var_4a8: None,
+        },
+        &scales,
+    )
+    .expect_err("missing cluster-3 var_4a8 source must reject before writing output");
+
+    assert!(
+        err.to_string().contains("Cluster3"),
+        "error should identify the missing recovered cluster, got {err}"
+    );
+    for ((row, col), &value) in target.indexed_iter() {
+        assert_close(
+            value,
+            before[[row, col]],
+            0.0,
+            &format!(
+                "target entry ({row},{col}) must remain unchanged after rejected alias sequence"
+            ),
+        );
+    }
+}
+
+#[test]
 fn get_kfock_source_setup_contract_records_decompiled_event_sequence() {
     let events = gxtb_get_kfock_source_setup_events();
 
