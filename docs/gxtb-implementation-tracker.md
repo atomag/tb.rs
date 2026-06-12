@@ -1579,6 +1579,10 @@ population state it needs, not another isolated parameter table.
   complete source-backed `basisq_gxtb` table for Z=1..103, with tests proving
   the checked-in Rust module matches the extractor and that the generated
   `QvszpBasisTable` equals `parse_qvszp_basis_table(basisq_gxtb)`.
+- [x] Added `GxtbModel` default q-vSZP basis lowering helpers for the normal
+  basis, ACP descriptor basis, and H0-adapted basis. These helpers route
+  production pre-SCF/H0 fixture paths through the generated `basisq_gxtb` table
+  instead of requiring callers to parse `ref/qvSZP` directly.
 - [x] Recovered and implemented `new_exchange_fock` onsite-RI tensor slot
   `0x288` as `gxtb_fock_onsite_ri_scaling_tensor_from_tables`: rank-4 ndarray
   layout `(local_shell_B, local_shell_A, atom_B, atom_A)`, geometric average of

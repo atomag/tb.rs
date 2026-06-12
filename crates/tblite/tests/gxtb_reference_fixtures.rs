@@ -10,7 +10,6 @@ use tblite::scf::{build_integral_bundle_for_structure, potential::ScfPotentialSc
 use tblite::wavefunction::Wavefunction;
 use tblite::xtb::gxtb::{GxtbModel, GxtbPrescfInput, GxtbRepulsionInput};
 use tblite::xtb::h0::CoreHamiltonian;
-use tblite::xtb::qvszp::parse_qvszp_basis_table;
 
 const MCTC_BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
 
@@ -148,14 +147,6 @@ fn gxtb_fixture_root(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/gxtb")
         .join(name)
-}
-
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("crates/tblite should be two levels below workspace root")
-        .to_path_buf()
 }
 
 fn load_fixture(path: &Path) -> GxtbReferenceFixture {
@@ -383,14 +374,9 @@ fn gxtb_prescf_h0_basis_for_structure(
             &cache,
         )
         .expect("build production pre-SCF state");
-    let table = parse_qvszp_basis_table(
-        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
-            .expect("read source q-vSZP g-xTB basis table"),
-    )
-    .expect("parse source q-vSZP g-xTB basis table");
     let basis = model
-        .h0_qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
-        .expect("lower H0 q-vSZP basis from production pre-SCF state");
+        .h0_qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(&structure, &state)
+        .expect("lower generated H0 q-vSZP basis from production pre-SCF state");
 
     (structure, model, state, basis)
 }
@@ -581,14 +567,9 @@ fn gxtb_water_h0_addition_matches_binary_with_prescf_h0_qvszp_basis() {
             &cache,
         )
         .expect("build production pre-SCF state");
-    let table = parse_qvszp_basis_table(
-        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
-            .expect("read source q-vSZP g-xTB basis table"),
-    )
-    .expect("parse source q-vSZP g-xTB basis table");
     let basis = model
-        .h0_qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
-        .expect("lower H0 q-vSZP basis from production pre-SCF state");
+        .h0_qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(&structure, &state)
+        .expect("lower generated H0 q-vSZP basis from production pre-SCF state");
     assert_eq!(basis.nao(), fixture.nao);
     assert_eq!(basis.nsh, fixture.shell_selfenergy.len());
 
@@ -1082,14 +1063,9 @@ fn gxtb_water_h0_shell_selfenergy_matches_binary_fixture_from_prescf_state() {
             &cache,
         )
         .expect("build production pre-SCF state");
-    let table = parse_qvszp_basis_table(
-        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
-            .expect("read source q-vSZP g-xTB basis table"),
-    )
-    .expect("parse source q-vSZP g-xTB basis table");
     let basis = model
-        .h0_qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
-        .expect("lower H0 q-vSZP basis from production pre-SCF state");
+        .h0_qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(&structure, &state)
+        .expect("lower generated H0 q-vSZP basis from production pre-SCF state");
     let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0 defaults");
     let shell_selfenergy = shell_selfenergy_from_cn(
         &h0,
@@ -1142,14 +1118,9 @@ fn gxtb_water_h0_oh_shell_scalar_matches_binary_writeback() {
             &cache,
         )
         .expect("build production pre-SCF state");
-    let table = parse_qvszp_basis_table(
-        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
-            .expect("read source q-vSZP g-xTB basis table"),
-    )
-    .expect("parse source q-vSZP g-xTB basis table");
     let basis = model
-        .h0_qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
-        .expect("lower H0 q-vSZP basis from production pre-SCF state");
+        .h0_qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(&structure, &state)
+        .expect("lower generated H0 q-vSZP basis from production pre-SCF state");
     let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0 defaults");
     let shell_selfenergy = shell_selfenergy_from_cn(
         &h0,

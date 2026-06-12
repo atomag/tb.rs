@@ -23,9 +23,9 @@ use crate::xtb::gxtb_exchange::{
 use crate::xtb::gxtb_shell_tb::{GxtbShellTbEnergy, GxtbShellTbRuntime};
 use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
 use crate::xtb::qvszp::{
-    gxtb_h0_qvszp_effective_charges, gxtb_qvszp_effective_charge_parameters,
-    qvszp_coordination_numbers, qvszp_effective_charges, QvszpBasisTable,
-    QvszpEffectiveChargeParameters,
+    gxtb_h0_qvszp_effective_charges, gxtb_qvszp_basis_table,
+    gxtb_qvszp_effective_charge_parameters, qvszp_coordination_numbers, qvszp_effective_charges,
+    QvszpBasisTable, QvszpEffectiveChargeParameters,
 };
 use crate::{scf::potential::ScfPotentialScratch, wavefunction::Wavefunction};
 use mctc::env::Real;
@@ -1222,6 +1222,21 @@ impl GxtbModel {
         table.gxtb_basis_set(structure, state.qvszp_effective_charges())
     }
 
+    /// Lower the normal g-xTB q-vSZP basis from the generated `basisq_gxtb`
+    /// table.
+    ///
+    /// This is the production path for source-backed q-vSZP basis construction;
+    /// the explicit-table overload remains available for tests and reference
+    /// comparisons.
+    pub fn qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(
+        &self,
+        structure: &Structure,
+        state: &GxtbPreScfState,
+    ) -> Result<BasisSet> {
+        let table = gxtb_qvszp_basis_table();
+        self.qvszp_basis_set_from_pre_scf_state(structure, &table, state)
+    }
+
     /// Lower the normal q-vSZP descriptor basis used by ACP `get_acp`.
     ///
     /// The ARM64 ACP parity probe shows the one-electron ACP path materializes
@@ -1238,6 +1253,17 @@ impl GxtbModel {
         table.gxtb_descriptor_basis_set(structure, state.qvszp_effective_charges())
     }
 
+    /// Lower the normal q-vSZP descriptor basis used by ACP from the generated
+    /// `basisq_gxtb` table.
+    pub fn qvszp_descriptor_basis_set_from_pre_scf_state_with_gxtb_defaults(
+        &self,
+        structure: &Structure,
+        state: &GxtbPreScfState,
+    ) -> Result<BasisSet> {
+        let table = gxtb_qvszp_basis_table();
+        self.qvszp_descriptor_basis_set_from_pre_scf_state(structure, &table, state)
+    }
+
     pub fn h0_qvszp_basis_set_from_pre_scf_state(
         &self,
         structure: &Structure,
@@ -1247,6 +1273,17 @@ impl GxtbModel {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
         table.gxtb_h0_basis_set(structure, state.h0_qvszp_effective_charges())
+    }
+
+    /// Lower the H0-adapted q-vSZP basis from the generated `basisq_gxtb`
+    /// table and extracted g-xTB H0 scale tables.
+    pub fn h0_qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(
+        &self,
+        structure: &Structure,
+        state: &GxtbPreScfState,
+    ) -> Result<BasisSet> {
+        let table = gxtb_qvszp_basis_table();
+        self.h0_qvszp_basis_set_from_pre_scf_state(structure, &table, state)
     }
 
     /// Build the first SCC-facing g-xTB shell-TB runtime from pre-SCF state.
@@ -1657,10 +1694,10 @@ mod tests {
     use crate::xtb::gxtb_shell_tb::{GxtbFirstOrderShellTb, GxtbSecondOrderShellTb};
     use crate::xtb::gxtb_xtb_param_data;
     use crate::xtb::qvszp::{
-        gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_effective_charge_parameters,
-        qvszp_coordination_numbers, qvszp_effective_charge, QvszpBasisTable,
-        QvszpEffectiveChargeParameters, QvszpElementBasis, QvszpPrimitive, QvszpShell,
-        QvszpStandaloneScalingParameters,
+        gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_basis_table,
+        gxtb_qvszp_effective_charge_parameters, qvszp_coordination_numbers, qvszp_effective_charge,
+        QvszpBasisTable, QvszpEffectiveChargeParameters, QvszpElementBasis, QvszpPrimitive,
+        QvszpShell, QvszpStandaloneScalingParameters,
     };
     use mctc::env::Real;
     use mctc::io::{Element, Structure};
@@ -2041,6 +2078,77 @@ mod tests {
         assert_ne!(
             h0_h_shells[0].cgto.coefficients, normal_h_shells[0].cgto.coefficients,
             "H0 q-vSZP basis must use H0-scaled effective charges, not normal q-vSZP qeff"
+        );
+    }
+
+    #[test]
+    fn pre_scf_state_lowers_generated_gxtb_qvszp_bases_by_default() {
+        let structure = test_structure();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let parameters = gxtb_qvszp_effective_charge_parameters();
+        let state = model
+            .pre_scf_state_from_input(GxtbPreScfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                coordination_numbers: GxtbCoordinationNumberInput {
+                    eeqbc: &[0.11, 0.22],
+                    qvszp: &[4.0, 9.0],
+                    internal: &[0.25, 0.81],
+                    d4s_rev: &[1.5, 1.6],
+                },
+                qvszp_charges: &[0.2, -0.3],
+                eeqbc_charges: &[0.05, -0.1],
+                qvszp_effective_charge_parameters: &parameters,
+            })
+            .expect("build typed g-xTB pre-SCF state");
+        let table = gxtb_qvszp_basis_table();
+
+        let default_normal = model
+            .qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(&structure, &state)
+            .expect("lower default normal q-vSZP basis");
+        let explicit_normal = model
+            .qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
+            .expect("lower explicit normal q-vSZP basis");
+        assert_eq!(default_normal.nsh_at, explicit_normal.nsh_at);
+        assert_eq!(default_normal.nao_sh, explicit_normal.nao_sh);
+        assert_eq!(
+            default_normal.cgtos[0][0].coefficients,
+            explicit_normal.cgtos[0][0].coefficients
+        );
+
+        let default_descriptor = model
+            .qvszp_descriptor_basis_set_from_pre_scf_state_with_gxtb_defaults(&structure, &state)
+            .expect("lower default descriptor q-vSZP basis");
+        let explicit_descriptor = model
+            .qvszp_descriptor_basis_set_from_pre_scf_state(&structure, &table, &state)
+            .expect("lower explicit descriptor q-vSZP basis");
+        assert_eq!(default_descriptor.nsh_at, explicit_descriptor.nsh_at);
+        assert_eq!(
+            default_descriptor.cgtos[1][0].coefficients,
+            explicit_descriptor.cgtos[1][0].coefficients
+        );
+
+        let default_h0 = model
+            .h0_qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(&structure, &state)
+            .expect("lower default H0 q-vSZP basis");
+        let explicit_h0 = model
+            .h0_qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
+            .expect("lower explicit H0 q-vSZP basis");
+        assert_eq!(default_h0.nsh_at, explicit_h0.nsh_at);
+        assert_eq!(default_h0.nao_sh, explicit_h0.nao_sh);
+        assert_eq!(default_h0.cgtos.len(), explicit_h0.cgtos.len());
+        for (default_atom, explicit_atom) in default_h0.cgtos.iter().zip(explicit_h0.cgtos.iter()) {
+            assert_eq!(default_atom.len(), explicit_atom.len());
+            for (default_shell, explicit_shell) in default_atom.iter().zip(explicit_atom.iter()) {
+                assert_eq!(default_shell.exponents, explicit_shell.exponents);
+                assert_eq!(default_shell.coefficients, explicit_shell.coefficients);
+            }
+        }
+        assert_ne!(
+            default_h0.cgtos[0][0].coefficients, default_normal.cgtos[0][0].coefficients,
+            "default H0 basis must stay separate from normal q-vSZP"
         );
     }
 
