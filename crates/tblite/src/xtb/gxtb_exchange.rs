@@ -948,6 +948,91 @@ pub fn gxtb_onsite_fx_tensor_hadamard_add(
     )
 }
 
+/// Add the decompiled onsite-FX tensor symmetric-vector shell contraction.
+///
+/// The x64 `onsite_fx_symv` worker `fcn.08026608` first reduces the source AO
+/// vector over each active source shell on an atom. If the shell sum is above
+/// the recovered `epsilon(1.0)` threshold, it adds
+/// `tensor[local_target, local_source, atom, atom] * shell_sum` to every AO in
+/// each same-atom target shell. This is the vector primitive used by
+/// `get_kfock` before the later Hadamard block additions.
+pub fn gxtb_onsite_fx_tensor_symv(
+    target: &mut [Real],
+    source: &[Real],
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+) -> Result<()> {
+    if target.len() != basis.nao || source.len() != basis.nao {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB onsite-FX symv needs source/target vectors with {} AOs, got target={} source={}",
+            basis.nao,
+            target.len(),
+            source.len()
+        )));
+    }
+    let (max_shells, nat) = validate_gxtb_fock_atom_shell_basis(basis, "onsite-FX symv")?;
+    if tensor.dim() != (max_shells, max_shells, nat, nat) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB onsite-FX symv tensor must have shape ({max_shells}, {max_shells}, {nat}, {nat}), got {:?}",
+            tensor.dim()
+        )));
+    }
+    for (ao, &value) in source.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB onsite-FX symv source AO {ao} must be finite, got {value}"
+            )));
+        }
+    }
+    for (ao, &value) in target.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB onsite-FX symv target AO {ao} must start finite, got {value}"
+            )));
+        }
+    }
+
+    for atom in 0..nat {
+        for local_source in 0..basis.nsh_at[atom] {
+            let source_shell = basis.ish_at[atom] + local_source;
+            let source_start = basis.iao_sh[source_shell];
+            let source_end = source_start + basis.nao_sh[source_shell];
+            let shell_sum = source[source_start..source_end].iter().sum::<Real>();
+            if !shell_sum.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB onsite-FX symv source shell {source_shell} sum is invalid: {shell_sum}"
+                )));
+            }
+            if shell_sum.abs() < GXTB_ONSITE_RI_HADAMARD_ADD_THRESHOLD {
+                continue;
+            }
+
+            for local_target in 0..basis.nsh_at[atom] {
+                let scale = tensor[[local_target, local_source, atom, atom]];
+                if !scale.is_finite() {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB onsite-FX symv tensor scale ({local_target}, {local_source}, {atom}, {atom}) must be finite, got {scale}"
+                    )));
+                }
+                let contribution = scale * shell_sum;
+                if !contribution.is_finite() {
+                    return Err(Error::Numerical(format!(
+                        "g-xTB onsite-FX symv contribution ({local_target}, {local_source}, {atom}) is invalid: {contribution}"
+                    )));
+                }
+                let target_shell = basis.ish_at[atom] + local_target;
+                let target_start = basis.iao_sh[target_shell];
+                let target_end = target_start + basis.nao_sh[target_shell];
+                for value in &mut target[target_start..target_end] {
+                    *value += contribution;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// Add the decompiled onsite-RI rank-4 tensor Hadamard AO-block contribution.
 ///
 /// `new_exchange_fock` builds slot `0x288` with layout
