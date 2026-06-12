@@ -14,7 +14,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral, mfx_average,
     mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
-    ofx_fock_from_dual_density, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbOfxDenseFock,
+    ofx_fock_from_dual_density, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
+    GxtbOfxDenseFock,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -942,5 +943,66 @@ fn mfx_dense_fock_default_constructor_uses_recovered_gxtb_r0_and_kernel() {
         expected_gamma[[4, 1]],
         1.0e-15,
         "model dense MFX gamma with recovered g-xTB defaults",
+    );
+}
+
+#[test]
+fn mfx_ofx_dense_fock_default_constructor_uses_recovered_exchange_tables() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let expected_gamma =
+        GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+    let expected_lambda =
+        GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+
+    let direct =
+        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+
+    assert_close(
+        direct.mfx().gamma()[[1, 4]],
+        expected_gamma.gamma()[[1, 4]],
+        1.0e-15,
+        "combined dense exchange MFX gamma with recovered defaults",
+    );
+    assert_close(
+        direct.ofx().lambda()[[1, 2]],
+        expected_lambda.lambda()[[1, 2]],
+        1.0e-16,
+        "combined dense exchange OFX Lambda with recovered defaults",
+    );
+
+    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let positions = model.positions_from_structure(&structure).unwrap();
+    let translations = array![[0.0, 0.0, 0.0]];
+    let coordination_numbers = GxtbCoordinationNumberInput {
+        eeqbc: &[0.0, 0.0, 0.0],
+        qvszp: &[0.0, 0.0, 0.0],
+        internal: &[0.0, 0.0, 0.0],
+        d4s_rev: &[0.0, 0.0, 0.0],
+    };
+    let state = model
+        .pre_scf_state(
+            positions.view(),
+            translations.view(),
+            coordination_numbers,
+            &[0.0, 0.0, 0.0],
+            &[0.0, 0.0, 0.0],
+        )
+        .unwrap();
+    let from_model = model
+        .mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(&structure, &basis, &state)
+        .unwrap();
+
+    assert_close(
+        from_model.mfx().gamma()[[4, 1]],
+        expected_gamma.gamma()[[4, 1]],
+        1.0e-15,
+        "model combined dense exchange MFX gamma with recovered defaults",
+    );
+    assert_close(
+        from_model.ofx().lambda()[[1, 2]],
+        expected_lambda.lambda()[[1, 2]],
+        1.0e-16,
+        "model combined dense exchange OFX Lambda with recovered defaults",
     );
 }

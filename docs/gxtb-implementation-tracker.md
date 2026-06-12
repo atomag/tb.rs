@@ -409,11 +409,12 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   as production Rust data, an alpha-scaled `Lambda` builder, and a rendered
   SI Eq. 159 Fock assembly test. `GxtbOfxDenseFock` now exposes this path
   through the dense-Fock trait, and `GxtbModel` can build it from the validated
-  pre-SCF state with recovered `alpha = 0.15`. The remaining exchange
-  implementation gap is composing the MFX/OFX pieces inside the decompiled
-  `new_exchange_fock` / `get_kfock` object layout, including any
-  onsite-RI/BO correction fields, then unignoring the full water `get_kfock`
-  cache parity fixture.
+  pre-SCF state with recovered `alpha = 0.15`. `GxtbMfxOfxDenseFock` now
+  composes the verified SI Sec. 1.15 MFX and SI Sec. 1.16 OFX dense-Fock terms
+  through one SCF hook, matching the additive `get_kfock` call structure visible
+  in the x64 object. The remaining exchange implementation gap is the
+  decompiled onsite-RI/BO correction branch inside `new_exchange_fock` /
+  `get_kfock`, then unignoring the full water `get_kfock` cache parity fixture.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
 - Fast x64 Rizin caller slices for `new_gxtb_calculator`, `add_basis`,
@@ -454,9 +455,11 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   `gxtb_onecxints_data`: 103 elements, 10 shell-pair channels, and the closed
   `lidx` channel map for s/p/d/f angular pairs. Production Rust uses that table
   to build the alpha-scaled OFX `Lambda` matrix, while d/f channel orientation
-  remains a future parity probe before broad d/f fixture claims. Remaining
-  exchange work is now `new_exchange_fock` object field attachment/parity, full
-  MFX+OFX+onsite-RI `get_kfock` composition, and SCC integration.
+  remains a future parity probe before broad d/f fixture claims.
+  `GxtbMfxOfxDenseFock` now composes the verified MFX and OFX branches as one
+  dense-Fock contribution; remaining exchange work is now `new_exchange_fock`
+  object field attachment/parity for the onsite-RI/BO branch, full
+  MFX+OFX+BO `get_kfock` parity, and SCC integration.
 
 ### Waiting Components
 
@@ -519,11 +522,12 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    `GxtbMfxDenseFock` and `GxtbModel`, with x64-proven `alpha`/`omega`,
    `k_MFX,1`/`k_MFX,2`, pair-exponent semantics, and default `R0_AB` source.
    OFX now also has recovered x64 one-center `Lambda` data, rendered SI Eq. 159
-   Fock assembly, and dense-Fock/model pre-SCF construction. The next exchange
-   step is the decompiled `new_exchange_fock`/`get_kfock` object composition:
-   combine MFX, OFX, and onsite-RI/BO correction fields until the ignored water
-   `get_kfock` cache parity fixture can be made strict. After full exchange is
-   parity-gated, wire dense exchange into SCC, then continue anisotropic
+   Fock assembly, dense-Fock/model pre-SCF construction, and a combined
+   `GxtbMfxOfxDenseFock` SCF hook for the verified paper terms. The next
+   exchange step is the decompiled onsite-RI/BO correction branch in
+   `new_exchange_fock`/`get_kfock`; after that branch is fixture-gated, unignore
+   the water `get_kfock` cache parity fixture and wire dense exchange into SCC,
+   then continue anisotropic
    electrostatics, spin, third/fourth-order TB, and D4S-rev.
 8. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
    stable.
@@ -1449,9 +1453,11 @@ population state it needs, not another isolated parameter table.
   AO `Lambda`.
 - [x] Added `GxtbOfxDenseFock` and `GxtbModel` pre-SCF construction for the
   verified OFX dense-Fock contribution.
-- [ ] Complete Mulliken Fock exchange: add binary parity fixtures for gamma/Fock,
-  compose MFX/OFX/onsite-RI inside `get_kfock`, and attach to the full SCC
-  iterator.
+- [x] Added `GxtbMfxOfxDenseFock` and `GxtbModel` construction for the combined
+  verified MFX+OFX dense exchange SCF hook.
+- [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
+  from `new_exchange_fock`/`get_kfock`, unignore the water `get_kfock` cache
+  fixture, and attach dense exchange to the full SCC iterator.
 - [ ] D4S-rev dispersion path.
 - [x] SCF dense Fock contribution plumbing.
 - [ ] `CalculatorBuilder::gxtb` runnable integration.
