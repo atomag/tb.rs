@@ -537,6 +537,32 @@ fn gxtb_water_reference_fixture_is_cached_and_parseable() {
 }
 
 #[test]
+fn gxtb_water_atomic_increment_matches_binary_core_increment_energy() {
+    let root = fixture_root();
+    let fixture = load_fixture(&root.join("fixture.json"));
+    let reference = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "reference")
+        .expect("missing g-xTB water reference run");
+    let expected = reference
+        .parsed
+        .core_increment_energy_hartree
+        .expect("missing cached g-xTB core increment energy");
+    let structure = gxtb_water_structure_bohr();
+    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+
+    let actual = model.atomic_increment_energy().unwrap();
+
+    assert_close(
+        actual,
+        expected,
+        1.0e-12,
+        "g-xTB water atomic increment energy from pa_increment",
+    );
+}
+
+#[test]
 fn gxtb_water_h0_addition_matches_binary_with_prescf_h0_qvszp_basis() {
     let root = fixture_root();
     let fixture: GxtbH0MatrixFixture = load_json(&root.join("h0_matrix.json"));

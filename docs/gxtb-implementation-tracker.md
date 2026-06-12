@@ -435,6 +435,10 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   local-shell, second-index atom layout and zero unused atom-shell slots.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
+- `GxtbModel::atomic_increment_energy` consumes the recovered all-element
+  `pa_increment` table for the zeroth-order frozen-core increment in main-text
+  Eq. 13 / SI Eq. 15. The cached ARM64 water fixture gates this against the
+  binary `core increment energy` line.
 - Fast x64 Rizin caller slices for `new_gxtb_calculator`, `add_basis`,
   `add_hamiltonian`, `add_acp`, and `add_repulsion`. The new calculator order
   recovered from x64 objdump is charge model, basis, ACP, ncoord, increment,
@@ -502,9 +506,9 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
 - Component binary fixtures for shell populations and later SCC/Fock terms.
   Isolated repulsion energy and charge potential are now fixture-gated for
   water.
-- Atomic increment wiring; third- and fourth-order shell TB; anisotropic
-  electrostatics; spin polarization; remaining onsite exchange correction and
-  strict full `get_kfock` parity;
+- Third- and fourth-order shell TB; anisotropic electrostatics; spin
+  polarization; remaining onsite exchange correction and strict full
+  `get_kfock` parity;
   self-consistent D4S-rev; gradients; and the public `CalculatorBuilder::gxtb`.
 
 ### Better Alignment Direction
@@ -660,6 +664,8 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   binary, then use them to build real default g-xTB repulsion pair tables.
 - [x] Add `GxtbModel::from_gxtb_tables` for structure-level real repulsion model
   construction.
+- [x] Wire the recovered g-xTB atomic increment table into `GxtbModel` and gate
+  water against the ARM64 binary `core increment energy` fixture.
 - [x] Add isolated ARM64 binary parity for water `get_energy`, including the
   binary repulsion matrix, `scaled_zeff`, matvec, atomic alpha, and atomwise
   energy cache values.

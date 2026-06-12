@@ -844,6 +844,37 @@ impl GxtbModel {
         &self.eeqbc2025_parameters
     }
 
+    /// Atomic frozen-core increment from the g-xTB zeroth-order energy.
+    ///
+    /// Main-text Eq. 13 defines `E_incr = sum_A Delta E_A^incr`, and SI Eq. 15
+    /// makes this the first component of the total g-xTB energy. The recovered
+    /// x64 xTB-module table supplies the element increments as `pa_increment`.
+    pub fn atomic_increment_energy(&self) -> Result<Real> {
+        let mut energy = 0.0;
+        for (iat, &atomic_number) in self.atom_map.atomic_numbers().iter().enumerate() {
+            let index = atomic_number.checked_sub(1).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB atomic increment needs one-based atomic number at atom {iat}, got {atomic_number}"
+                ))
+            })?;
+            let value = crate::xtb::gxtb_xtb_param_data::SHELL_INCREMENT
+                .get(index)
+                .copied()
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB atomic increment table does not cover atom {iat} with Z={atomic_number}"
+                    ))
+                })?;
+            if !value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB atomic increment table value for atom {iat} with Z={atomic_number} is not finite: {value}"
+                )));
+            }
+            energy += value;
+        }
+        Ok(energy)
+    }
+
     pub fn positions_from_structure(&self, structure: &Structure) -> Result<Array2<Real>> {
         self.atom_map.validate_structure(structure)?;
         let mut positions = Array2::zeros((self.atom_map.natoms(), 3));
