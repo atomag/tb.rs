@@ -344,6 +344,38 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             "get_gons arithmetic fragments should retain negative-half setup evidence",
         )
 
+    def test_reduces_get_gons_worker_to_rust_like_semantic_ops(self) -> None:
+        module = load_module()
+
+        report = module.build_report(
+            GET_KFOCK_FIXTURE,
+            GET_GONS_FIXTURE,
+            GET_GONS_WORKER_FIXTURE,
+        )
+        ops = report.get_gons.worker_semantic_operations
+
+        self.assertEqual(
+            tuple(op.name for op in ops),
+            (
+                "positive_half_scale",
+                "negative_half_scale",
+                "lhs_times_positive_half",
+                "lhs_times_rhs",
+            ),
+        )
+        self.assertEqual(ops[0].rust_expression, "let positive_half_scale = 0.5 * scale;")
+        self.assertEqual(ops[1].rust_expression, "let negative_half_scale = -0.5 * scale;")
+        self.assertEqual(
+            ops[2].rust_expression,
+            "lhs_times_positive_half[(row, col)] = lhs[(row, col)] * positive_half_scale;",
+        )
+        self.assertEqual(
+            ops[3].rust_expression,
+            "lhs_times_rhs[(row, col)] = lhs[(row, col)] * rhs[(row, col)];",
+        )
+        self.assertEqual(ops[2].evidence_lines, (15,))
+        self.assertEqual(ops[3].evidence_lines, (17,))
+
     def test_tracks_indirect_descriptor_zeroing_from_real_wrapper_shape(self) -> None:
         module = load_module()
 
@@ -425,6 +457,11 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         self.assertIn("hidden stack args", markdown)
         self.assertIn("Source Setup Events", markdown)
         self.assertEqual(payload["get_gons"]["worker_constants"][0]["value"], 0.5)
+        self.assertEqual(
+            payload["get_gons"]["worker_semantic_operations"][0]["name"],
+            "positive_half_scale",
+        )
+        self.assertIn("Rust-like semantic operations", markdown)
         self.assertIn("Cluster 1", markdown)
         self.assertIn("positive half", markdown)
         self.assertIn("onsite_ri_hadamard_add", markdown)

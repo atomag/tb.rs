@@ -143,6 +143,22 @@ class GonsArithmeticFragment:
 
 
 @dataclass(frozen=True)
+class GonsSemanticOperation:
+    name: str
+    rust_expression: str
+    evidence_lines: tuple[int, ...]
+    evidence: str
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "rust_expression": self.rust_expression,
+            "evidence_lines": list(self.evidence_lines),
+            "evidence": compact(self.evidence, 480),
+        }
+
+
+@dataclass(frozen=True)
 class GonsReport:
     worker: str | None
     output_descriptors: tuple[str, ...]
@@ -150,6 +166,7 @@ class GonsReport:
     worker_pointer_bindings: tuple[tuple[str, str, str], ...]
     worker_constants: tuple[tuple[str, float, str], ...]
     worker_arithmetic_fragments: tuple[GonsArithmeticFragment, ...]
+    worker_semantic_operations: tuple[GonsSemanticOperation, ...]
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -174,6 +191,9 @@ class GonsReport:
             ],
             "worker_arithmetic_fragments": [
                 fragment.to_json() for fragment in self.worker_arithmetic_fragments
+            ],
+            "worker_semantic_operations": [
+                operation.to_json() for operation in self.worker_semantic_operations
             ],
         }
 
@@ -263,6 +283,15 @@ class KfockSliceReport:
                     for fragment in self.get_gons.worker_arithmetic_fragments
                 )
                 if self.get_gons.worker_arithmetic_fragments
+                else "none found"
+            ),
+            "- Rust-like semantic operations: "
+            + (
+                "; ".join(
+                    f"`{operation.name}` lines={','.join(str(line) for line in operation.evidence_lines)}"
+                    for operation in self.get_gons.worker_semantic_operations
+                )
+                if self.get_gons.worker_semantic_operations
                 else "none found"
             ),
             "",
@@ -687,6 +716,91 @@ def extract_worker_arithmetic_fragments(
     return tuple(fragments)
 
 
+def line_evidence(lines: list[str], line_numbers: tuple[int, ...]) -> str:
+    return "\n".join(f"{line}: {lines[line - 1].strip()}" for line in line_numbers)
+
+
+def find_line_numbers(lines: list[str], predicate) -> tuple[int, ...]:
+    return tuple(index + 1 for index, line in enumerate(lines) if predicate(line))
+
+
+def extract_gons_semantic_operations(worker_source: str) -> tuple[GonsSemanticOperation, ...]:
+    lines = strip_ansi(worker_source).splitlines()
+    if not lines:
+        return ()
+
+    positive_half_lines = find_line_numbers(
+        lines,
+        lambda line: "0x3fe0000000000000" in line and "vmulsd_avx" in line,
+    )
+    negative_half_lines = find_line_numbers(
+        lines,
+        lambda line: "0xbfe0000000000000" in line and "vmulsd_avx" in line,
+    )
+
+    positive_product_lines: list[int] = []
+    source_product_lines: list[int] = []
+    saw_lhs_source = False
+    saw_rhs_source = False
+    for index, line in enumerate(lines):
+        if "var_100h" in line and ("*(uint64_t *)" in line or "_0_8_" in line):
+            saw_lhs_source = True
+        if "var_f8h" in line and ("*(uint64_t *)" in line or "_0_8_" in line):
+            saw_rhs_source = True
+        if saw_lhs_source and (
+            "vmulsd_avx(auVar45, auVar43)" in line
+            or "vmulsd_avx(auVar21, auVar43)" in line
+        ):
+            positive_product_lines.append(index + 1)
+        if saw_lhs_source and saw_rhs_source and (
+            "vmulsd_avx(auVar45, auVar49)" in line
+            or "vmulsd_avx(auVar20, auVar44)" in line
+        ):
+            source_product_lines.append(index + 1)
+
+    operations: list[GonsSemanticOperation] = []
+    if positive_half_lines:
+        operations.append(
+            GonsSemanticOperation(
+                name="positive_half_scale",
+                rust_expression="let positive_half_scale = 0.5 * scale;",
+                evidence_lines=positive_half_lines,
+                evidence=line_evidence(lines, positive_half_lines),
+            )
+        )
+    if negative_half_lines:
+        operations.append(
+            GonsSemanticOperation(
+                name="negative_half_scale",
+                rust_expression="let negative_half_scale = -0.5 * scale;",
+                evidence_lines=negative_half_lines,
+                evidence=line_evidence(lines, negative_half_lines),
+            )
+        )
+    if positive_product_lines:
+        evidence_lines = tuple(positive_product_lines)
+        operations.append(
+            GonsSemanticOperation(
+                name="lhs_times_positive_half",
+                rust_expression="lhs_times_positive_half[(row, col)] = lhs[(row, col)] * positive_half_scale;",
+                evidence_lines=evidence_lines,
+                evidence=line_evidence(lines, evidence_lines),
+            )
+        )
+    if source_product_lines:
+        evidence_lines = tuple(source_product_lines)
+        operations.append(
+            GonsSemanticOperation(
+                name="lhs_times_rhs",
+                rust_expression="lhs_times_rhs[(row, col)] = lhs[(row, col)] * rhs[(row, col)];",
+                evidence_lines=evidence_lines,
+                evidence=line_evidence(lines, evidence_lines),
+            )
+        )
+
+    return tuple(operations)
+
+
 def extract_get_gons(source: str, worker_source: str | None = None) -> GonsReport:
     clean = strip_ansi(source)
     worker_match = GONS_WORKER_RE.search(clean)
@@ -699,6 +813,7 @@ def extract_get_gons(source: str, worker_source: str | None = None) -> GonsRepor
         worker_pointer_bindings=extract_worker_pointer_bindings(worker_source),
         worker_constants=extract_worker_constants(worker_source),
         worker_arithmetic_fragments=extract_worker_arithmetic_fragments(worker_source),
+        worker_semantic_operations=extract_gons_semantic_operations(worker_source),
     )
 
 

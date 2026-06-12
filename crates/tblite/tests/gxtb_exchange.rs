@@ -16,11 +16,12 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_fock_charge_exchange_scaling_by_atom_shell, gxtb_fock_offdiagonal_scaling_by_atom_shell,
     gxtb_fock_onecenter_exchange_tensor_from_tables,
     gxtb_fock_onsite_fx_scaling_tensor_from_tables, gxtb_fock_onsite_ri_scaling_tensor_from_tables,
-    gxtb_get_gons_source_products, gxtb_get_kfock_apply_recovered_daxpy_updates,
-    gxtb_get_kfock_hadamard_cluster_add, gxtb_get_kfock_onsite_fx_source_fields,
-    gxtb_get_kfock_source_setup_events, gxtb_mfx_ao_gamma_from_tables,
-    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
-    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_get_gons_semantic_operations, gxtb_get_gons_source_products,
+    gxtb_get_kfock_apply_recovered_daxpy_updates, gxtb_get_kfock_hadamard_cluster_add,
+    gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_source_setup_events,
+    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
+    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
+    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
@@ -1638,6 +1639,37 @@ fn get_gons_source_products_match_recovered_worker_literals() {
             &format!("x64 get_gons var_100h * var_f8h product ({row},{col})"),
         );
     }
+}
+
+#[test]
+fn get_gons_semantic_contract_matches_rust_like_slice_report() {
+    let operations = gxtb_get_gons_semantic_operations();
+
+    assert_eq!(
+        operations
+            .iter()
+            .map(|operation| operation.name)
+            .collect::<Vec<_>>(),
+        vec![
+            "positive_half_scale",
+            "negative_half_scale",
+            "lhs_times_positive_half",
+            "lhs_times_rhs",
+        ],
+        "tmp/decomp get_kfock_call_slices.json worker_semantic_operations order"
+    );
+    assert_eq!(operations[0].evidence_lines, &[201]);
+    assert_eq!(operations[1].evidence_lines, &[203]);
+    assert_eq!(operations[2].evidence_lines, &[316, 348]);
+    assert_eq!(operations[3].evidence_lines, &[319, 345]);
+    assert_eq!(
+        operations[2].rust_expression,
+        "lhs_times_positive_half[(row, col)] = lhs[(row, col)] * positive_half_scale;"
+    );
+    assert_eq!(
+        operations[3].rust_expression,
+        "lhs_times_rhs[(row, col)] = lhs[(row, col)] * rhs[(row, col)];"
+    );
 }
 
 #[test]

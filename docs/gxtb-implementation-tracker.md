@@ -1899,6 +1899,14 @@ population state it needs, not another isolated parameter table.
   `var_f8h` source. The decompile still truncates before the destination
   stores, so this is not yet treated as a complete onsite-RI/BO formula or a
   Fock contribution.
+- [x] Extended `scripts/extract_gxtb_get_kfock_slices.py` so the `get_gons`
+  worker reducer emits `worker_semantic_operations` with stable Rust-like
+  expressions and source evidence lines. The generated ignored report now maps
+  the reviewed x64 lines to `positive_half_scale`, `negative_half_scale`,
+  `lhs_times_positive_half`, and `lhs_times_rhs`. Production Rust pins the same
+  names and evidence through `gxtb_get_gons_semantic_operations`, keeping the
+  decompile -> semantic report -> safe helper pipeline explicit without
+  importing raw generated C into the crate.
 - [x] Added the typed production source-setup contract
   `gxtb_get_kfock_source_setup_events`, preserving the twelve reviewed x64 finite
   `get_kfock` setup events from the generated report: `dsymm`, three
