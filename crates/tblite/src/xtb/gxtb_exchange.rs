@@ -5016,6 +5016,23 @@ pub struct GxtbKfockHadamardCluster3SourceDescriptorInput {
     pub col_stride: isize,
 }
 
+/// Recovered descriptor fields for the `fcn.0801667b` current `arg4` slice.
+///
+/// The worker reads the fixed loop index from `arg6`, subtracts the descriptor
+/// lower bound at the same dimension, and scales by that dimension stride before
+/// applying the square matrix update recovered from the worker body. The
+/// descriptor base is represented by the start of the caller data slice; the
+/// caller still owns extracting these fields from the Fortran descriptor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockPostCluster3WorkerSliceDescriptorInput {
+    pub fixed_index: isize,
+    pub fixed_lower_bound: isize,
+    pub fixed_stride: isize,
+    pub dimension: usize,
+    pub row_stride: isize,
+    pub col_stride: isize,
+}
+
 /// Select the current cluster-2 `iStack_d0` matrix view using recovered x64 arithmetic.
 pub fn gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view<'a>(
     data: &'a [Real],
@@ -5131,6 +5148,56 @@ pub fn gxtb_get_kfock_hadamard_cluster3_current_var4a8_view<'a>(
         input.row_stride,
         input.col_stride,
     )
+}
+
+/// Select the mutable current `arg4` matrix slice consumed by `fcn.0801667b`.
+pub fn gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut<'a>(
+    data: &'a mut [Real],
+    input: GxtbKfockPostCluster3WorkerSliceDescriptorInput,
+) -> Result<ArrayViewMut2<'a, Real>> {
+    let base_offset = gxtb_get_kfock_post_cluster3_worker_current_slice_base_offset(input)?;
+    gxtb_get_kfock_hadamard_current_source_view_mut(
+        data,
+        "g-xTB fcn.0801667b current arg4 slice",
+        base_offset,
+        input.dimension,
+        input.dimension,
+        input.row_stride,
+        input.col_stride,
+    )
+}
+
+fn gxtb_get_kfock_post_cluster3_worker_current_slice_base_offset(
+    input: GxtbKfockPostCluster3WorkerSliceDescriptorInput,
+) -> Result<usize> {
+    if input.fixed_stride <= 0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.0801667b fixed-index stride must be positive, got {}",
+            input.fixed_stride
+        )));
+    }
+    let fixed_delta = input
+        .fixed_index
+        .checked_sub(input.fixed_lower_bound)
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB fcn.0801667b fixed-index overflow: {} - {}",
+                input.fixed_index, input.fixed_lower_bound
+            ))
+        })?;
+    if fixed_delta < 0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.0801667b fixed index {} is below lower bound {}",
+            input.fixed_index, input.fixed_lower_bound
+        )));
+    }
+    let base_offset = fixed_delta.checked_mul(input.fixed_stride).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB fcn.0801667b current slice offset overflow: {fixed_delta} * {}",
+            input.fixed_stride
+        ))
+    })?;
+    checked_nonnegative_descriptor_value("g-xTB fcn.0801667b current slice offset", base_offset)
 }
 
 /// Apply the recovered post-cluster2 copy/reset source update.

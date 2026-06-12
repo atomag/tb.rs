@@ -69,7 +69,9 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_tail_indices, gxtb_get_kfock_outlined_worker_tail_slot_roles,
     gxtb_get_kfock_post_cluster3_worker_apply_diagonal_scale,
     gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update,
-    gxtb_get_kfock_post_cluster3_worker_call_contract, gxtb_get_kfock_post_cluster3_worker_scales,
+    gxtb_get_kfock_post_cluster3_worker_call_contract,
+    gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut,
+    gxtb_get_kfock_post_cluster3_worker_scales,
     gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value,
     gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0,
     gxtb_get_kfock_recovered_source_stage_from_var4a0, gxtb_get_kfock_source_setup_events,
@@ -93,10 +95,11 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockOutlinedWorkerOffdiagonalSourceInput, GxtbKfockOutlinedWorkerSameIndexExpandedSlot,
     GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockOutlinedWorkerTailBranch,
     GxtbKfockOutlinedWorkerTailIndexInput, GxtbKfockOutlinedWorkerTailLoopInput,
-    GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot, GxtbKfockRecoveredStackArg,
-    GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm,
-    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
-    GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GxtbKfockPostCluster3WorkerSliceDescriptorInput, GxtbKfockRecoveredDescriptor,
+    GxtbKfockRecoveredObjectSlot, GxtbKfockRecoveredStackArg, GxtbKfockShellHadamardTerm,
+    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
+    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
+    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
     GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -5288,6 +5291,66 @@ fn get_kfock_post_cluster3_worker_applies_symmetric_matrix_update_to_current_sli
         )
         .is_err()
     );
+}
+
+#[test]
+fn get_kfock_post_cluster3_worker_current_slice_view_uses_fixed_index_descriptor_offset() {
+    let mut data = (0..80).map(|index| 1.0 + index as Real).collect::<Vec<_>>();
+    let descriptor = GxtbKfockPostCluster3WorkerSliceDescriptorInput {
+        fixed_index: 5,
+        fixed_lower_bound: 3,
+        fixed_stride: 16,
+        dimension: 4,
+        row_stride: 1,
+        col_stride: 4,
+    };
+
+    {
+        let mut view =
+            gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut(&mut data, descriptor)
+                .unwrap();
+        assert_eq!(view.shape(), &[4, 4]);
+        assert_close(
+            view[[2, 3]],
+            1.0 + (32 + 2 + 3 * 4) as Real,
+            0.0,
+            "fcn.0801667b selected arg4 slice",
+        );
+        gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(view.view_mut(), 2.0)
+            .unwrap();
+    }
+
+    assert_close(
+        data[32],
+        -33.0,
+        1.0e-15,
+        "fcn.0801667b selected-slice diagonal writeback",
+    );
+    assert_close(
+        data[32 + 1],
+        -35.5,
+        1.0e-15,
+        "fcn.0801667b selected-slice lower writeback",
+    );
+    assert_close(
+        data[32 + 4],
+        -35.5,
+        1.0e-15,
+        "fcn.0801667b selected-slice upper writeback",
+    );
+
+    assert!(gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut(
+        &mut data,
+        GxtbKfockPostCluster3WorkerSliceDescriptorInput {
+            fixed_index: 2,
+            fixed_lower_bound: 3,
+            fixed_stride: 16,
+            dimension: 4,
+            row_stride: 1,
+            col_stride: 4,
+        },
+    )
+    .is_err());
 }
 
 #[test]

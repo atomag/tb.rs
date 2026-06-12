@@ -2459,6 +2459,13 @@ population state it needs, not another isolated parameter table.
   caller has already selected from the `arg4` descriptor and fixed `arg6`
   loop-index slot. The helper prevalidates shape and finiteness before
   mutation; it does not yet recover or own the descriptor pointer arithmetic.
+- [x] Added the first explicit-field selector for the `fcn.0801667b` current
+  `arg4` slice. `GxtbKfockPostCluster3WorkerSliceDescriptorInput` and
+  `gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut()` select a
+  square mutable ndarray view with
+  `(fixed_index - fixed_lower_bound) * fixed_stride` relative to the caller data
+  slice, then leave row/col strides explicit. The raw Fortran descriptor field
+  extraction remains outside this helper and is still a decompile/parity target.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`

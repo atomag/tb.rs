@@ -69,6 +69,11 @@ Current source-label guard:
   that local `fcn.0801667b` math to an already-selected square ndarray view,
   but it is not allowed to synthesize the `arg4` descriptor view or the fixed
   `arg6` slice index. Descriptor selection remains the next unrecovered boundary.
+- `gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut` may select the
+  mutable square view only from explicit descriptor fields using
+  `(fixed_index - fixed_lower_bound) * fixed_stride` relative to the caller data
+  slice; it must not claim that raw Fortran descriptor field extraction is
+  complete.
 - The recovered Hadamard branch remains binary-inactive through
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until the
   BO/onsite-RI source-producer chain is wired and parity-tested.
@@ -83,6 +88,9 @@ Current source-label guard:
   local operations without enabling a new exchange contribution.
 - current slice: the first safe `fcn.0801667b` ndarray view helper applies the
   recovered symmetric matrix update after caller-side descriptor selection.
+- current slice: `fcn.0801667b` now has an explicit-field current-slice
+  selector for the fixed `arg6` index, with the descriptor base represented by
+  the caller data slice; raw descriptor extraction remains open.
 - current slice: the post-cluster3 `var_4a0h` late-BLAS/scatter sequence is now
   one safe Rust boundary that returns the line-3211 intermediate, the line-3220
   overwritten `var_760`, the line-3244 `iStack_980`, and the line-3283/3297
