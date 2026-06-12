@@ -521,6 +521,49 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         self.assertEqual(destinations[3].index_register, "r10")
         self.assertEqual(destinations[3].evidence_lines, (22,))
 
+    def test_extracts_get_gons_store_register_origins_from_asm(self) -> None:
+        module = load_module()
+        asm = """
+│ ╎╎╎╎╎╎╎   0x0804e23e      mov   r13, qword [var_f0h]
+│ ╎╎╎╎╎╎╎   0x0804e25f      mov   rdi, qword [var_120h]
+│ ╎╎╎╎╎╎╎   0x0804e267      mov   rsi, qword [var_78h]
+│ ╎╎╎╎╎╎╎   0x0804e26f      mov   r14, qword [var_68h]
+│ ╎╎╎╎╎╎╎   0x0804e27f      mov   r15, qword [var_a8h]
+│ ╎╎╎╎╎╎╎   0x0804e287      lea   r9, [rsi + rdi]
+│ ╎╎╎╎╎╎╎   0x0804e28b      add   r9, qword [var_70h]
+│ ╎╎╎╎╎╎╎   0x0804e293      lea   rdx, [r13 + r14]
+│ ╎╎╎╎╎╎╎   0x0804e29f      imul  rdx, rax
+│ ╎╎╎╎╎╎╎   0x0804e2a3      imul  r9, rax
+│ ╎╎╎╎╎╎╎   0x0804e2bd      vfnmadd213sd xmm19, xmm14, xmm14
+│ ╎╎╎╎╎╎╎   0x0804e2c9      mov   r8, qword [var_f8h]
+│ ╎╎╎╎╎╎╎   0x0804e2d1      vmovsd qword [r15 + rdx], xmm19
+│ ╎╎╎╎╎╎╎   0x0804e2d8      vmovsd qword [r8 + r9], xmm15
+│ ╎╎╎╎╎╎╎   0x0804e2e7      lea   edx, [rbx*4 + 2]
+│ ╎╎╎╎╎╎╎   0x0804e2ee      vcvtsi2sd xmm13, xmm13, edx
+│ ╎╎╎╎╎╎╎   0x0804e2f2      vdivsd xmm14, xmm11, xmm13
+│ ╎╎╎╎╎╎╎   0x0804e2f7      mov   r9, qword [var_110h]
+│ ╎╎╎╎╎╎╎   0x0804e2ff      mov   rdi, rax
+│ ╎╎╎╎╎╎╎   0x0804e302      mov   r8, qword [var_100h]
+│ ╎╎╎╎╎╎╎   0x0804e30a      mov   rsi, qword [var_a0h]
+│ ╎╎╎╎╎╎╎   0x0804e312      imul  rdi, qword [var_108h]
+│ ╎╎╎╎╎╎╎   0x0804e326      vmovsd qword [rsi + rdi], xmm16
+│ ╎╎╎╎╎╎╎   0x0804e32d      lea   r10, [r8 + r9]
+│ ╎╎╎╎╎╎╎   0x0804e331      imul  r10, rax
+│ ╎╎╎╎╎╎╎   0x0804e335      mov   rax, qword [var_118h]
+│ ╎╎╎╎╎╎╎   0x0804e33d      vmovsd qword [rax + r10], xmm15
+"""
+
+        destinations = module.extract_gons_worker_asm_store_destinations(asm)
+
+        self.assertEqual(destinations[0].base_origin, "var_a8h")
+        self.assertEqual(destinations[0].index_origin, "(r13 + r14) * rax")
+        self.assertEqual(destinations[1].base_origin, "var_f8h")
+        self.assertEqual(destinations[1].index_origin, "((rsi + rdi) + var_70h) * rax")
+        self.assertEqual(destinations[2].base_origin, "var_a0h")
+        self.assertEqual(destinations[2].index_origin, "rax * var_108h")
+        self.assertEqual(destinations[3].base_origin, "var_118h")
+        self.assertEqual(destinations[3].index_origin, "(r8 + r9) * rax")
+
     def test_tracks_indirect_descriptor_zeroing_from_real_wrapper_shape(self) -> None:
         module = load_module()
 

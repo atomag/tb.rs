@@ -1884,18 +1884,29 @@ fn get_gons_store_destination_contract_matches_asm_slice_report() {
     assert_eq!(destinations[0].value_register, "xmm19");
     assert_eq!(destinations[0].base_register, "r15");
     assert_eq!(destinations[0].index_register, "rdx");
+    assert_eq!(destinations[0].base_origin, "var_a8h");
+    assert_eq!(destinations[0].index_origin, "(r13 + r14) * rax");
     assert_eq!(destinations[0].evidence_lines, &[582]);
     assert_eq!(destinations[1].value_register, "xmm15");
     assert_eq!(destinations[1].base_register, "r8");
     assert_eq!(destinations[1].index_register, "r9");
+    assert_eq!(destinations[1].base_origin, "var_f8h");
+    assert_eq!(
+        destinations[1].index_origin,
+        "((rsi + rdi) + var_70h) * rax"
+    );
     assert_eq!(destinations[1].evidence_lines, &[583]);
     assert_eq!(destinations[2].value_register, "xmm16");
     assert_eq!(destinations[2].base_register, "rsi");
     assert_eq!(destinations[2].index_register, "rdi");
+    assert_eq!(destinations[2].base_origin, "var_a0h");
+    assert_eq!(destinations[2].index_origin, "rax * var_108h");
     assert_eq!(destinations[2].evidence_lines, &[597]);
     assert_eq!(destinations[3].value_register, "xmm15");
     assert_eq!(destinations[3].base_register, "rax");
     assert_eq!(destinations[3].index_register, "r10");
+    assert_eq!(destinations[3].base_origin, "var_118h");
+    assert_eq!(destinations[3].index_origin, "(r8 + r9) * rax");
     assert_eq!(destinations[3].evidence_lines, &[601]);
 }
 

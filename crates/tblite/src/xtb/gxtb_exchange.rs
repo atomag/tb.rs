@@ -1001,6 +1001,14 @@ pub struct GxtbGetGonsStoreDestination {
     pub value_register: &'static str,
     pub base_register: &'static str,
     pub index_register: &'static str,
+    /// Immediate stack/local origin of the base register before the store.
+    ///
+    /// This is a decompiler audit aid for assigning SI Eq. 154-156 source
+    /// fields to the final onsite-RI/BO descriptors. It deliberately remains a
+    /// register-level origin, not a chemical descriptor label.
+    pub base_origin: &'static str,
+    /// Immediate arithmetic origin of the index register before the store.
+    pub index_origin: &'static str,
     pub evidence_lines: &'static [usize],
 }
 
@@ -1056,6 +1064,8 @@ const GXTB_GET_GONS_STORE_DESTINATIONS: [GxtbGetGonsStoreDestination; 4] = [
         value_register: "xmm19",
         base_register: "r15",
         index_register: "rdx",
+        base_origin: "var_a8h",
+        index_origin: "(r13 + r14) * rax",
         evidence_lines: &[582],
     },
     GxtbGetGonsStoreDestination {
@@ -1063,6 +1073,8 @@ const GXTB_GET_GONS_STORE_DESTINATIONS: [GxtbGetGonsStoreDestination; 4] = [
         value_register: "xmm15",
         base_register: "r8",
         index_register: "r9",
+        base_origin: "var_f8h",
+        index_origin: "((rsi + rdi) + var_70h) * rax",
         evidence_lines: &[583],
     },
     GxtbGetGonsStoreDestination {
@@ -1070,6 +1082,8 @@ const GXTB_GET_GONS_STORE_DESTINATIONS: [GxtbGetGonsStoreDestination; 4] = [
         value_register: "xmm16",
         base_register: "rsi",
         index_register: "rdi",
+        base_origin: "var_a0h",
+        index_origin: "rax * var_108h",
         evidence_lines: &[597],
     },
     GxtbGetGonsStoreDestination {
@@ -1077,6 +1091,8 @@ const GXTB_GET_GONS_STORE_DESTINATIONS: [GxtbGetGonsStoreDestination; 4] = [
         value_register: "xmm15",
         base_register: "rax",
         index_register: "r10",
+        base_origin: "var_118h",
+        index_origin: "(r8 + r9) * rax",
         evidence_lines: &[601],
     },
 ];

@@ -2039,6 +2039,13 @@ population state it needs, not another isolated parameter table.
   `normalized_negative_scaled_lhs_auxiliary`. These records deliberately stay
   register-level and do not assign the stores to final BO/onsite-RI descriptors
   until the Fortran descriptor aliases are resolved.
+- [x] Added local register-origin recovery for those `get_gons` stores. The
+  slicer now records the immediate stack/local base origins (`var_a8h`,
+  `var_f8h`, `var_a0h`, `var_118h`) and index expressions
+  (`(r13 + r14) * rax`, `((rsi + rdi) + var_70h) * rax`,
+  `rax * var_108h`, `(r8 + r9) * rax`) into both the generated report and
+  `gxtb_get_gons_store_destinations`. This narrows the descriptor-alias search
+  without promoting any unverified onsite-RI/BO chemistry label.
 - [x] Added the typed production source-setup contract
   `gxtb_get_kfock_source_setup_events`, preserving the twelve reviewed x64 finite
   `get_kfock` setup events from the generated report: `dsymm`, three

@@ -77,6 +77,20 @@ GONS_ARITHMETIC_SYMBOL_RE = re.compile(
 GONS_ASM_STORE_RE = re.compile(
     r"vmovsd\s+qword\s+\[(?P<base>[a-z0-9]+)\s+\+\s+(?P<index>[a-z0-9]+)\],\s*(?P<value>xmm[0-9]+)"
 )
+ASM_MOV_QWORD_VAR_RE = re.compile(
+    r"\bmov\s+(?P<dst>[a-z0-9]+),\s*qword\s+\[(?P<var>var_[0-9A-Za-z]+h?)\]"
+)
+ASM_MOV_REG_RE = re.compile(r"\bmov\s+(?P<dst>[a-z0-9]+),\s*(?P<src>[a-z0-9]+)\b")
+ASM_LEA_SUM_RE = re.compile(
+    r"\blea\s+(?P<dst>[a-z0-9]+),\s*\[(?P<lhs>[a-z0-9]+)\s+\+\s+(?P<rhs>[a-z0-9]+)\]"
+)
+ASM_ADD_QWORD_VAR_RE = re.compile(
+    r"\badd\s+(?P<dst>[a-z0-9]+),\s*qword\s+\[(?P<var>var_[0-9A-Za-z]+h?)\]"
+)
+ASM_IMUL_REG_RE = re.compile(r"\bimul\s+(?P<dst>[a-z0-9]+),\s*(?P<src>[a-z0-9]+)\b")
+ASM_IMUL_QWORD_VAR_RE = re.compile(
+    r"\bimul\s+(?P<dst>[a-z0-9]+),\s*qword\s+\[(?P<var>var_[0-9A-Za-z]+h?)\]"
+)
 EXCHANGE_OBJECT_SLOTS = {
     "0x4c",
     "0x58",
@@ -175,6 +189,8 @@ class GonsStoreDestination:
     value_register: str
     base_register: str
     index_register: str
+    base_origin: str | None
+    index_origin: str | None
     evidence_lines: tuple[int, ...]
     evidence: str
 
@@ -184,6 +200,8 @@ class GonsStoreDestination:
             "value_register": self.value_register,
             "base_register": self.base_register,
             "index_register": self.index_register,
+            "base_origin": self.base_origin,
+            "index_origin": self.index_origin,
             "evidence_lines": list(self.evidence_lines),
             "evidence": compact(self.evidence, 480),
         }
@@ -360,7 +378,9 @@ class KfockSliceReport:
             "- worker store destinations: "
             + (
                 "; ".join(
-                    f"`{destination.name}` {destination.value_register}->[{destination.base_register}+{destination.index_register}] lines={','.join(str(line) for line in destination.evidence_lines)}"
+                    f"`{destination.name}` {destination.value_register}->[{destination.base_register}+{destination.index_register}]"
+                    f" origin=[{destination.base_origin or '?'}+{destination.index_origin or '?'}]"
+                    f" lines={','.join(str(line) for line in destination.evidence_lines)}"
                     for destination in self.get_gons.worker_store_destinations
                 )
                 if self.get_gons.worker_store_destinations
@@ -1074,15 +1094,58 @@ def gons_store_destination_from_line(
     match = GONS_ASM_STORE_RE.search(line)
     if match is None:
         return None
+    register_origins = infer_asm_register_origins(lines, line_number)
     evidence_lines = (line_number,)
     return GonsStoreDestination(
         name=name,
         value_register=match.group("value"),
         base_register=match.group("base"),
         index_register=match.group("index"),
+        base_origin=register_origins.get(match.group("base")),
+        index_origin=register_origins.get(match.group("index")),
         evidence_lines=evidence_lines,
         evidence=line_evidence(lines, evidence_lines),
     )
+
+
+def infer_asm_register_origins(lines: list[str], line_number: int) -> dict[str, str]:
+    """Recover the immediate local register origins before an ASM store.
+
+    This is deliberately a local x64 slice parser, not a full data-flow engine:
+    it preserves the registers used inside addressing expressions and only
+    normalizes the helper-heavy stack temporaries that are visible immediately
+    before the reviewed `get_gons` stores.
+    """
+
+    start = max(0, line_number - 32)
+    origins: dict[str, str] = {}
+    for line in lines[start : line_number - 1]:
+        if match := ASM_MOV_QWORD_VAR_RE.search(line):
+            origins[match.group("dst")] = match.group("var")
+            continue
+        if match := ASM_MOV_REG_RE.search(line):
+            origins[match.group("dst")] = origins.get(match.group("src"), match.group("src"))
+            continue
+        if match := ASM_LEA_SUM_RE.search(line):
+            origins[match.group("dst")] = f"({match.group('lhs')} + {match.group('rhs')})"
+            continue
+        if match := ASM_ADD_QWORD_VAR_RE.search(line):
+            dst = match.group("dst")
+            lhs = origins.get(dst, dst)
+            origins[dst] = f"({lhs} + {match.group('var')})"
+            continue
+        if match := ASM_IMUL_QWORD_VAR_RE.search(line):
+            dst = match.group("dst")
+            lhs = origins.get(dst, dst)
+            origins[dst] = f"{lhs} * {match.group('var')}"
+            continue
+        if match := ASM_IMUL_REG_RE.search(line):
+            dst = match.group("dst")
+            lhs = origins.get(dst, dst)
+            origins[dst] = f"{lhs} * {match.group('src')}"
+            continue
+
+    return origins
 
 
 def extract_gons_worker_asm_store_destinations(
