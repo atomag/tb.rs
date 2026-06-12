@@ -7,10 +7,9 @@
 //! - g-xTB SI Sec. 1.11, Eq. 116 for the full multipole energy through
 //!   quadrupole-quadrupole interaction.
 //! - g-xTB SI Eq. 117 for the error-function damping.
-//! - g-xTB SI Sec. 1.11.2 for the current Fock matrix scope: only the
-//!   charge-dipole, dipole-dipole, and charge-quadrupole terms enter the SCF
-//!   potential. Dipole-quadrupole and quadrupole-quadrupole are implemented in
-//!   the energy expression, but their binary-parity Fock weights are `0.0`.
+//! - g-xTB SI Sec. 1.11.2 for the binary Fock-matrix scope: all finite-system
+//!   potential derivatives are implemented, but the dipole-quadrupole and
+//!   quadrupole-quadrupole Fock weights default to `0.0` for binary parity.
 
 use crate::error::{Error, Result};
 use crate::scf::potential::ScfPotentialScratch;
@@ -62,8 +61,9 @@ pub struct GxtbAesDampingValues {
 ///
 /// Energy and Fock weights are stored separately in
 /// `GxtbAnisotropicElectrostatics`: binary parity keeps all five paper energy
-/// terms active, while DQ/QQ Fock weights are explicitly zero because SI
-/// Sec. 1.11.2 says those Fock contributions are still under development.
+/// terms active, while DQ/QQ Fock weights are explicitly zero for binary parity.
+/// The DQ/QQ potential derivatives are still implemented; the default path
+/// disables them by multiplying their term weights by `0.0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbAesTermWeights {
     pub charge_dipole: Real,
@@ -127,7 +127,8 @@ impl GxtbAesTermWeights {
 
     /// Binary-parity Fock default: only SI Sec. 1.11.2 lower-order terms
     /// active; dipole-quadrupole and quadrupole-quadrupole are multiplied by
-    /// zero until their Fock matrix path is implemented.
+    /// zero. Their formulas remain implemented and can be enabled explicitly
+    /// for paper-equation tests.
     pub fn binary_parity_fock_defaults() -> Self {
         Self {
             charge_dipole: 1.0,
@@ -308,10 +309,11 @@ impl GxtbAnisotropicElectrostatics {
     /// Accumulate the current g-xTB AES Fock-matrix scope into SCF potential
     /// channels.
     ///
-    /// Per SI Sec. 1.11.2 only the charge-dipole, dipole-dipole, and
-    /// charge-quadrupole pieces enter the Fock matrix. The DQ/QQ paper terms
-    /// are active in the energy expression, but their Fock weights are
-    /// explicitly zero until that binary path is available.
+    /// The full finite-system SI Eq. 116 derivative is implemented. The
+    /// binary-parity default keeps only charge-dipole, dipole-dipole, and
+    /// charge-quadrupole active by multiplying the DQ/QQ Fock weights by zero;
+    /// callers can enable the paper DQ/QQ potential terms explicitly with
+    /// [`GxtbAnisotropicElectrostatics::with_fock_term_weights`].
     pub fn accumulate_potential_into(
         &self,
         structure: &Structure,
@@ -331,7 +333,7 @@ impl GxtbAnisotropicElectrostatics {
         for iat in 0..nat {
             for jat in (iat + 1)..nat {
                 let pair = self.pair_geometry(structure, iat, jat)?;
-                accumulate_pair_lower_order_potential(
+                accumulate_pair_potential(
                     pair,
                     charges[iat],
                     charges[jat],
@@ -483,7 +485,7 @@ fn aes_pair_paper_terms(
     }
 }
 
-fn accumulate_pair_lower_order_potential(
+fn accumulate_pair_potential(
     pair: AesPair,
     qi: Real,
     qj: Real,
@@ -500,9 +502,13 @@ fn accumulate_pair_lower_order_potential(
     let r = pair.distance;
     let r3 = r * pair.r2;
     let r5 = r3 * pair.r2;
+    let r7 = r5 * pair.r2;
+    let r9 = r7 * pair.r2;
     let sd = fock_weights.charge_dipole * pair.damping.f3 / r3;
     let dd = fock_weights.dipole_dipole * pair.damping.f5 / r5;
     let sq = fock_weights.charge_quadrupole * pair.damping.f5 / r5;
+    let dq = fock_weights.dipole_quadrupole * pair.damping.f7 / r7;
+    let qq = fock_weights.quadrupole_quadrupole * pair.damping.f9 / (3.0 * r9);
     let r_mui = dot3(pair.vec, mui);
     let r_muj = dot3(pair.vec, muj);
 
@@ -517,22 +523,55 @@ fn accumulate_pair_lower_order_potential(
             dd * (pair.r2 * mui[axis] - 3.0 * r_mui * pair.vec[axis]);
     }
 
-    let qshape = [
-        pair.vec[0] * pair.vec[0] * sq,
-        2.0 * pair.vec[0] * pair.vec[1] * sq,
-        pair.vec[1] * pair.vec[1] * sq,
-        2.0 * pair.vec[0] * pair.vec[2] * sq,
-        2.0 * pair.vec[1] * pair.vec[2] * sq,
-        pair.vec[2] * pair.vec[2] * sq,
-    ];
+    let scalar_shape = quadrupole_scalar_shape(pair.vec);
     let ti_rr = quadrupole_scalar(theta_i, pair.vec);
     let tj_rr = quadrupole_scalar(theta_j, pair.vec);
     potential.vat[[iat, ispin]] += sq * tj_rr;
     potential.vat[[jat, ispin]] += sq * ti_rr;
     for component in 0..6 {
         let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
-        potential.vqp[[mapped, iat, ispin]] += qj * qshape[component];
-        potential.vqp[[mapped, jat, ispin]] += qi * qshape[component];
+        potential.vqp[[mapped, iat, ispin]] += qj * sq * scalar_shape[component];
+        potential.vqp[[mapped, jat, ispin]] += qi * sq * scalar_shape[component];
+    }
+
+    // SI Eq. 116 dipole-quadrupole and quadrupole-quadrupole derivatives.
+    // Binary g-xTB currently keeps these Fock weights at 0.0, but the formulas
+    // remain in the production path so enabling the paper terms does not need a
+    // separate implementation later.
+    let ti_r = quadrupole_vector_contract(theta_i, pair.vec);
+    let tj_r = quadrupole_vector_contract(theta_j, pair.vec);
+
+    for axis in 0..3 {
+        potential.vdp[[axis, iat, ispin]] +=
+            dq * (5.0 * tj_rr * pair.vec[axis] - 2.0 * pair.r2 * tj_r[axis]);
+        potential.vdp[[axis, jat, ispin]] -=
+            dq * (5.0 * ti_rr * pair.vec[axis] - 2.0 * pair.r2 * ti_r[axis]);
+    }
+
+    let ti_muj_shape = quadrupole_vector_dot_shape(pair.vec, muj);
+    let tj_mui_shape = quadrupole_vector_dot_shape(pair.vec, mui);
+    let ti_tj_rr_shape_i = quadrupole_vector_dot_shape(pair.vec, tj_r);
+    let ti_tj_rr_shape_j = quadrupole_vector_dot_shape(pair.vec, ti_r);
+    let trace_shape_i = quadrupole_trace_shape(theta_j);
+    let trace_shape_j = quadrupole_trace_shape(theta_i);
+    let r4 = pair.r2 * pair.r2;
+    for component in 0..6 {
+        let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
+        let dq_i_shape =
+            5.0 * r_muj * scalar_shape[component] - 2.0 * pair.r2 * ti_muj_shape[component];
+        let dq_j_shape =
+            5.0 * r_mui * scalar_shape[component] - 2.0 * pair.r2 * tj_mui_shape[component];
+        potential.vqp[[mapped, iat, ispin]] -= dq * dq_i_shape;
+        potential.vqp[[mapped, jat, ispin]] += dq * dq_j_shape;
+
+        let qq_i_shape = 35.0 * scalar_shape[component] * tj_rr
+            - 20.0 * pair.r2 * ti_tj_rr_shape_i[component]
+            + 3.0 * r4 * trace_shape_i[component];
+        let qq_j_shape = 35.0 * ti_rr * scalar_shape[component]
+            - 20.0 * pair.r2 * ti_tj_rr_shape_j[component]
+            + 3.0 * r4 * trace_shape_j[component];
+        potential.vqp[[mapped, iat, ispin]] += qq * qq_i_shape;
+        potential.vqp[[mapped, jat, ispin]] += qq * qq_j_shape;
     }
 }
 
@@ -619,11 +658,44 @@ fn quadrupole_scalar(q: [Real; 6], v: [Real; 3]) -> Real {
     dot3(v, qv)
 }
 
+fn quadrupole_scalar_shape(v: [Real; 3]) -> [Real; 6] {
+    [
+        v[0] * v[0],
+        2.0 * v[0] * v[1],
+        v[1] * v[1],
+        2.0 * v[0] * v[2],
+        2.0 * v[1] * v[2],
+        v[2] * v[2],
+    ]
+}
+
+fn quadrupole_vector_dot_shape(v: [Real; 3], w: [Real; 3]) -> [Real; 6] {
+    [
+        v[0] * w[0],
+        v[1] * w[0] + v[0] * w[1],
+        v[1] * w[1],
+        v[2] * w[0] + v[0] * w[2],
+        v[2] * w[1] + v[1] * w[2],
+        v[2] * w[2],
+    ]
+}
+
 fn quadrupole_trace_product(lhs: [Real; 6], rhs: [Real; 6]) -> Real {
     lhs[0] * rhs[0]
         + lhs[2] * rhs[2]
         + lhs[5] * rhs[5]
         + 2.0 * (lhs[1] * rhs[1] + lhs[3] * rhs[3] + lhs[4] * rhs[4])
+}
+
+fn quadrupole_trace_shape(other: [Real; 6]) -> [Real; 6] {
+    [
+        other[0],
+        2.0 * other[1],
+        other[2],
+        2.0 * other[3],
+        2.0 * other[4],
+        other[5],
+    ]
 }
 
 fn dot3(lhs: [Real; 3], rhs: [Real; 3]) -> Real {
@@ -685,7 +757,7 @@ mod tests {
     use super::*;
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
-    use ndarray::{array, Array2};
+    use ndarray::{array, Array2, Array3};
 
     fn assert_close(actual: f64, expected: f64, tol: f64) {
         assert!(
@@ -779,5 +851,94 @@ mod tests {
             .energy_terms(&structure, &charges, &dipoles, &quadrupoles)
             .unwrap();
         assert_close(full_terms.total(), paper_terms.total(), 1.0e-14);
+    }
+
+    #[test]
+    fn high_order_aes_potential_matches_full_eq_116_finite_difference_when_enabled() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.7, 0.4, -0.2)],
+        )
+        .unwrap();
+        let reference_distances = Array2::from_shape_vec((2, 2), vec![0.0, 1.1, 1.1, 0.0])
+            .expect("reference distance matrix");
+        let charges = [0.31, -0.27];
+        let dipoles = array![[0.18, -0.11], [-0.07, 0.16], [0.05, 0.09]];
+        let quadrupoles = array![
+            [0.21, -0.14],
+            [0.03, 0.08],
+            [-0.11, 0.19],
+            [0.07, -0.05],
+            [-0.04, 0.06],
+            [-0.10, -0.05],
+        ];
+        let high_order_weights = GxtbAesTermWeights {
+            charge_dipole: 0.0,
+            dipole_dipole: 0.0,
+            charge_quadrupole: 0.0,
+            dipole_quadrupole: 1.0,
+            quadrupole_quadrupole: 1.0,
+        };
+        let model = GxtbAnisotropicElectrostatics::from_reference_distances(
+            reference_distances,
+            GxtbAesDampingParameters::gxtb_2025_defaults(),
+            high_order_weights,
+        )
+        .unwrap()
+        .with_fock_term_weights(high_order_weights)
+        .unwrap();
+
+        let mut potential = ScfPotentialScratch {
+            nspin: 1,
+            nat: 2,
+            nsh: 0,
+            nao: 0,
+            vat: Array2::zeros((2, 1)),
+            vsh: Array2::zeros((0, 1)),
+            vdp: Array3::zeros((3, 2, 1)),
+            vqp: Array3::zeros((6, 2, 1)),
+        };
+        model
+            .accumulate_potential_into(
+                &structure,
+                &charges,
+                &dipoles,
+                &quadrupoles,
+                &mut potential,
+                0,
+            )
+            .unwrap();
+
+        let energy = |test_dipoles: &Array2<Real>, test_quadrupoles: &Array2<Real>| -> Real {
+            model
+                .energy_terms(&structure, &charges, test_dipoles, test_quadrupoles)
+                .unwrap()
+                .total()
+        };
+        let step = 1.0e-6;
+        for atom in 0..2 {
+            for axis in 0..3 {
+                let mut plus = dipoles.clone();
+                let mut minus = dipoles.clone();
+                plus[[axis, atom]] += step;
+                minus[[axis, atom]] -= step;
+                let expected =
+                    (energy(&plus, &quadrupoles) - energy(&minus, &quadrupoles)) / (2.0 * step);
+                assert_close(potential.vdp[[axis, atom, 0]], expected, 1.0e-8);
+            }
+
+            for component in 0..6 {
+                let mut plus = quadrupoles.clone();
+                let mut minus = quadrupoles.clone();
+                plus[[component, atom]] += step;
+                minus[[component, atom]] -= step;
+                let expected = (energy(&dipoles, &plus) - energy(&dipoles, &minus)) / (2.0 * step);
+                let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
+                assert_close(potential.vqp[[mapped, atom, 0]], expected, 1.0e-8);
+            }
+        }
+
+        assert_close(potential.vat[[0, 0]], 0.0, 1.0e-15);
+        assert_close(potential.vat[[1, 0]], 0.0, 1.0e-15);
     }
 }
