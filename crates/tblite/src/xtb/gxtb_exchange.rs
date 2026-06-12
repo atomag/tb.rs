@@ -3076,6 +3076,56 @@ impl GxtbKfockHadamardClusterKind {
     }
 }
 
+/// Descriptor-named source matrices for recovered finite `get_kfock` clusters.
+///
+/// These names intentionally mirror the Rizin stack descriptors in
+/// [`GxtbKfockRecoveredDescriptor`]. They let the safe Rust path assemble
+/// Hadamard clusters mechanically from reviewed decompile evidence while the
+/// upstream source-field producers, including `get_gons`, remain explicit.
+#[derive(Debug, Clone, Default)]
+pub struct GxtbKfockHadamardDescriptorSources<'a> {
+    pub var_760: Option<ArrayView2<'a, Real>>,
+    pub i_stack_bc0: Option<ArrayView2<'a, Real>>,
+    pub i_stack_b60: Option<ArrayView2<'a, Real>>,
+    pub i_stack_b00: Option<ArrayView2<'a, Real>>,
+    pub i_stack_aa0: Option<ArrayView2<'a, Real>>,
+    pub i_stack_a40: Option<ArrayView2<'a, Real>>,
+    pub i_stack_9e0: Option<ArrayView2<'a, Real>>,
+}
+
+impl<'a> GxtbKfockHadamardDescriptorSources<'a> {
+    fn get(&self, descriptor: GxtbKfockRecoveredDescriptor) -> Option<ArrayView2<'a, Real>> {
+        match descriptor {
+            GxtbKfockRecoveredDescriptor::Var760 => self.var_760,
+            GxtbKfockRecoveredDescriptor::IStackBc0 => self.i_stack_bc0,
+            GxtbKfockRecoveredDescriptor::IStackB60 => self.i_stack_b60,
+            GxtbKfockRecoveredDescriptor::IStackB00 => self.i_stack_b00,
+            GxtbKfockRecoveredDescriptor::IStackAa0 => self.i_stack_aa0,
+            GxtbKfockRecoveredDescriptor::IStackA40 => self.i_stack_a40,
+            GxtbKfockRecoveredDescriptor::IStack9e0 => self.i_stack_9e0,
+            _ => None,
+        }
+    }
+}
+
+/// Scale tensors and prefactors used when assembling recovered Hadamard clusters.
+///
+/// The x64 call contract fixes which helper is called and which descriptor is
+/// its source. This struct keeps the numerical scale arrays and prefactors
+/// explicit because some literal selectors still need final chemistry assignment
+/// before full `get_kfock` parity can be claimed.
+#[derive(Debug, Clone)]
+pub struct GxtbKfockHadamardScaleInputs<'a> {
+    pub shell_scale: ArrayView2<'a, Real>,
+    pub atom_scale: ArrayView2<'a, Real>,
+    pub onsite_fx_tensor: ArrayView4<'a, Real>,
+    pub onsite_ri_tensor: ArrayView4<'a, Real>,
+    pub shell_prefactor: Real,
+    pub atom_prefactor: Real,
+    pub onsite_fx_prefactor: Real,
+    pub onsite_ri_prefactor: Real,
+}
+
 #[derive(Debug, Clone)]
 pub struct GxtbKfockShellHadamardTerm<'a> {
     pub source: ArrayView2<'a, Real>,
@@ -3104,6 +3154,75 @@ pub struct GxtbKfockHadamardCluster<'a> {
     pub atom: Option<GxtbKfockAtomHadamardTerm<'a>>,
     pub onsite_fx: Option<GxtbKfockTensorHadamardTerm<'a>>,
     pub onsite_ri: Option<GxtbKfockTensorHadamardTerm<'a>>,
+}
+
+/// Assemble a Hadamard cluster from recovered descriptor-named source matrices.
+///
+/// This is the safe Rust bridge between the decompiled cluster contract and the
+/// existing AO-block helper implementations. It does not resolve final
+/// BO/onsite-RI chemistry labels; callers must still provide the source
+/// workspaces and scale tensors corresponding to the recovered descriptors.
+pub fn gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors<'a>(
+    kind: GxtbKfockHadamardClusterKind,
+    sources: &GxtbKfockHadamardDescriptorSources<'a>,
+    scales: &GxtbKfockHadamardScaleInputs<'a>,
+) -> Result<GxtbKfockHadamardCluster<'a>> {
+    let mut cluster = GxtbKfockHadamardCluster {
+        kind,
+        shell: None,
+        atom: None,
+        onsite_fx: None,
+        onsite_ri: None,
+    };
+
+    for call in kind.recovered_call_contract() {
+        let descriptor = call.source.ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB get_kfock {:?} {:?} call is missing recovered source descriptor",
+                kind, call.op
+            ))
+        })?;
+        let source = sources.get(descriptor).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB get_kfock {:?} {:?} needs recovered source descriptor {:?}",
+                kind, call.op, descriptor
+            ))
+        })?;
+
+        match call.op {
+            GxtbKfockHadamardOp::Shell => {
+                cluster.shell = Some(GxtbKfockShellHadamardTerm {
+                    source,
+                    scale: scales.shell_scale,
+                    prefactor: scales.shell_prefactor,
+                });
+            }
+            GxtbKfockHadamardOp::Atom => {
+                cluster.atom = Some(GxtbKfockAtomHadamardTerm {
+                    source,
+                    scale: scales.atom_scale,
+                    prefactor: scales.atom_prefactor,
+                });
+            }
+            GxtbKfockHadamardOp::OnsiteFx => {
+                cluster.onsite_fx = Some(GxtbKfockTensorHadamardTerm {
+                    source,
+                    tensor: scales.onsite_fx_tensor,
+                    prefactor: scales.onsite_fx_prefactor,
+                });
+            }
+            GxtbKfockHadamardOp::OnsiteRi => {
+                cluster.onsite_ri = Some(GxtbKfockTensorHadamardTerm {
+                    source,
+                    tensor: scales.onsite_ri_tensor,
+                    prefactor: scales.onsite_ri_prefactor,
+                });
+            }
+        }
+    }
+
+    validate_gxtb_get_kfock_hadamard_cluster(&cluster)?;
+    Ok(cluster)
 }
 
 /// Apply one recovered `get_kfock` Hadamard cluster through safe Rust helpers.

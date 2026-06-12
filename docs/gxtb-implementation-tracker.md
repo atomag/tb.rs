@@ -2072,6 +2072,14 @@ population state it needs, not another isolated parameter table.
   `get_gons` and `get_gbocorr_3d` decompiles are still wrapper/control-flow
   heavy, so their arithmetic bodies need better slicing before any production
   Rust port.
+- [x] Added contract-driven Hadamard cluster construction from recovered
+  descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
+  `GxtbKfockHadamardScaleInputs`, and
+  `gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors` now assemble
+  `GxtbKfockHadamardCluster` inputs by walking the reviewed
+  `recovered_call_contract` for clusters 1-3. This removes hand-built cluster
+  routing at the next `get_kfock` wiring layer while keeping the unresolved
+  source producers, scale tensors, and prefactors explicit.
 - [x] Promoted the `fcn.08016cf2` source-worker hidden stack descriptors into
   typed metadata. The generated `get_kfock` report now records the full line
   2541 descriptor set (`var_760h`, `iStack_800`, `iStack_860`, `iStack_8c0`,

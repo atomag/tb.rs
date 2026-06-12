@@ -24,6 +24,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_apply_recovered_daxpy_updates,
     gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
     gxtb_get_kfock_apply_recovered_quarter_scatter_add, gxtb_get_kfock_hadamard_cluster_add,
+    gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
     gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_accumulate_main,
     gxtb_get_kfock_outlined_worker_accumulate_pair, gxtb_get_kfock_outlined_worker_flow,
     gxtb_get_kfock_outlined_worker_semantic_operations,
@@ -41,11 +42,11 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_source_field_onsite_fx_symv_columns, gxtb_source_field_scaled_column_daxpy, mfx_average,
     mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
     ofx_fock_from_dual_density, GxtbGetGonsOutputViewsMut, GxtbKfockAtomHadamardTerm,
-    GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind, GxtbKfockHadamardOp,
-    GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm,
-    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
-    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
-    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind, GxtbKfockHadamardDescriptorSources,
+    GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs, GxtbKfockRecoveredDescriptor,
+    GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind,
+    GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
+    GxtbOfxDenseFock, GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -2525,6 +2526,132 @@ fn get_kfock_hadamard_cluster_wrapper_follows_decompiled_helper_sets() {
         gxtb_get_kfock_hadamard_cluster_add(&mut target, &basis, &invalid_cluster2).is_err(),
         "cluster 2 must reject an atom Hadamard term because the x64 slice has no atom helper there"
     );
+}
+
+#[test]
+fn get_kfock_hadamard_cluster_builder_uses_recovered_descriptor_sources() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let var_760 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        1.0 + (row * 10 + col) as Real
+    });
+    let i_stack_bc0 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        -2.0 + (row * 11 + col) as Real
+    });
+    let i_stack_b60 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        3.0 + (row * 13 + col) as Real
+    });
+    let i_stack_b00 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        -4.0 + (row * 17 + col) as Real
+    });
+    let shell_scale = Array2::from_shape_fn((basis.nsh, basis.nsh), |(row_shell, col_shell)| {
+        0.2 + (row_shell * 5 + col_shell) as Real
+    });
+    let atom_scale = Array2::from_shape_fn(
+        (structure.natoms, structure.natoms),
+        |(row_atom, col_atom)| 0.3 + (row_atom * 7 + col_atom) as Real,
+    );
+    let mut fx_tensor = Array4::zeros((2, 2, structure.natoms, structure.natoms));
+    let mut ri_tensor = Array4::zeros((2, 2, structure.natoms, structure.natoms));
+    for atom_a in 0..structure.natoms {
+        for local_a in 0..basis.nsh_at[atom_a] {
+            for atom_b in 0..structure.natoms {
+                for local_b in 0..basis.nsh_at[atom_b] {
+                    fx_tensor[[local_b, local_a, atom_b, atom_a]] = 0.4
+                        + (100 * atom_b) as Real
+                        + (10 * atom_a) as Real
+                        + local_b as Real
+                        + 0.1 * local_a as Real;
+                    ri_tensor[[local_b, local_a, atom_b, atom_a]] = -0.6
+                        + (200 * atom_b) as Real
+                        + (20 * atom_a) as Real
+                        + local_b as Real
+                        + 0.2 * local_a as Real;
+                }
+            }
+        }
+    }
+
+    let mut sources = GxtbKfockHadamardDescriptorSources::default();
+    sources.var_760 = Some(var_760.view());
+    sources.i_stack_bc0 = Some(i_stack_bc0.view());
+    sources.i_stack_b60 = Some(i_stack_b60.view());
+    sources.i_stack_b00 = Some(i_stack_b00.view());
+
+    let scales = GxtbKfockHadamardScaleInputs {
+        shell_scale: shell_scale.view(),
+        atom_scale: atom_scale.view(),
+        onsite_fx_tensor: fx_tensor.view(),
+        onsite_ri_tensor: ri_tensor.view(),
+        shell_prefactor: 0.125,
+        atom_prefactor: -0.25,
+        onsite_fx_prefactor: 0.5,
+        onsite_ri_prefactor: -0.75,
+    };
+    let cluster = gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(
+        GxtbKfockHadamardClusterKind::Cluster2,
+        &sources,
+        &scales,
+    )
+    .unwrap();
+
+    assert!(cluster.atom.is_none());
+    assert_close(
+        cluster.onsite_fx.as_ref().unwrap().source[[0, 0]],
+        i_stack_bc0[[0, 0]],
+        0.0,
+        "cluster 2 onsite-FX source is iStack_bc0",
+    );
+    assert_close(
+        cluster.onsite_ri.as_ref().unwrap().source[[0, 1]],
+        i_stack_b60[[0, 1]],
+        0.0,
+        "cluster 2 onsite-RI source is iStack_b60",
+    );
+    assert_close(
+        cluster.shell.as_ref().unwrap().source[[1, 0]],
+        i_stack_b00[[1, 0]],
+        0.0,
+        "cluster 2 shell source is iStack_b00",
+    );
+
+    let mut actual = Array2::zeros((basis.nao, basis.nao));
+    gxtb_get_kfock_hadamard_cluster_add(&mut actual, &basis, &cluster).unwrap();
+
+    let mut expected = Array2::zeros((basis.nao, basis.nao));
+    gxtb_onsite_fx_tensor_hadamard_add(
+        &mut expected,
+        i_stack_bc0.view(),
+        &basis,
+        fx_tensor.view(),
+        0.5,
+    )
+    .unwrap();
+    gxtb_onsite_ri_tensor_hadamard_add(
+        &mut expected,
+        i_stack_b60.view(),
+        &basis,
+        ri_tensor.view(),
+        -0.75,
+    )
+    .unwrap();
+    gxtb_shell_hadamard_add(
+        &mut expected,
+        i_stack_b00.view(),
+        &basis,
+        shell_scale.view(),
+        0.125,
+    )
+    .unwrap();
+
+    for ((row, col), &value) in actual.indexed_iter() {
+        assert_close(
+            value,
+            expected[[row, col]],
+            1.0e-10,
+            &format!("descriptor-built cluster 2 AO F({row},{col})"),
+        );
+    }
 }
 
 #[test]
