@@ -11,9 +11,11 @@ table module.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import struct
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -105,6 +107,41 @@ class Symbol:
     value: int
     size: int
     section_index: int
+
+
+@dataclass(frozen=True)
+class TableSpec:
+    const_name: str
+    symbol: str
+    count: int
+    value_type: str
+    rust_type: str
+    shape: str
+
+    @property
+    def expected_symbol_size(self) -> int:
+        if self.value_type == "i32":
+            return self.count * 4
+        if self.value_type == "f64":
+            return self.count * 8
+        raise ValueError(f"unsupported table value type {self.value_type}")
+
+    @property
+    def element_extent(self) -> int | None:
+        if self.shape in {"element", "element_shell", "element_three"}:
+            return MAX_ELEM
+        return None
+
+
+def load_sibling_module(name: str):
+    path = Path(__file__).resolve().with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"could not load sibling script {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def find_ar_tool() -> str:
@@ -317,16 +354,68 @@ def rust_symbol_manifest() -> str:
 
 
 def expected_parameter_symbols() -> set[str]:
-    symbols: set[str] = set()
-    for table in (
-        I32_TABLES,
-        F64_SCALAR_TABLES,
-        F64_SHELL_TABLES,
-        F64_THREE_TABLES,
-        F64_GLOBAL_TABLES,
-    ):
-        symbols.update(symbol for symbol, *_ in table.values())
-    return symbols
+    return {spec.symbol for spec in parameter_table_specs()}
+
+
+def parameter_table_specs() -> list[TableSpec]:
+    specs: list[TableSpec] = []
+    for const_name, (symbol, count, ty) in I32_TABLES.items():
+        shape = "element" if count == MAX_ELEM else "element_shell"
+        specs.append(
+            TableSpec(
+                const_name=const_name,
+                symbol=symbol,
+                count=count,
+                value_type="i32",
+                rust_type=ty,
+                shape=shape,
+            )
+        )
+    for const_name, (symbol, count) in F64_SCALAR_TABLES.items():
+        specs.append(
+            TableSpec(
+                const_name=const_name,
+                symbol=symbol,
+                count=count,
+                value_type="f64",
+                rust_type="Real",
+                shape="element",
+            )
+        )
+    for const_name, (symbol, count) in F64_SHELL_TABLES.items():
+        specs.append(
+            TableSpec(
+                const_name=const_name,
+                symbol=symbol,
+                count=count,
+                value_type="f64",
+                rust_type="Real",
+                shape="element_shell",
+            )
+        )
+    for const_name, (symbol, count) in F64_THREE_TABLES.items():
+        specs.append(
+            TableSpec(
+                const_name=const_name,
+                symbol=symbol,
+                count=count,
+                value_type="f64",
+                rust_type="Real",
+                shape="element_three",
+            )
+        )
+    for const_name, (symbol, count) in F64_GLOBAL_TABLES.items():
+        specs.append(
+            TableSpec(
+                const_name=const_name,
+                symbol=symbol,
+                count=count,
+                value_type="f64",
+                rust_type="Real",
+                shape="global_shell",
+            )
+        )
+    return specs
 
 
 def discover_parameter_table_symbols(symbols: dict[str, Symbol]) -> set[str]:
@@ -352,11 +441,34 @@ def verify_parameter_symbol_coverage(symbols: dict[str, Symbol]) -> None:
         raise ValueError("; ".join(messages))
 
 
+def verify_parameter_symbol_sizes(symbols: dict[str, Symbol]) -> None:
+    messages = []
+    for spec in parameter_table_specs():
+        symbol = symbols.get(spec.symbol)
+        if symbol is None:
+            continue
+        if symbol.size != spec.expected_symbol_size:
+            messages.append(
+                f"{spec.symbol} has {symbol.size} bytes, expected {spec.expected_symbol_size}"
+            )
+        if spec.shape == "element" and spec.count != MAX_ELEM:
+            messages.append(f"{spec.symbol} does not cover {MAX_ELEM} elements")
+        if spec.shape == "element_shell" and spec.count != MAX_ELEM * MAX_SHELL:
+            messages.append(
+                f"{spec.symbol} does not cover {MAX_ELEM} elements x {MAX_SHELL} shells"
+            )
+        if spec.shape == "element_three" and spec.count != MAX_ELEM * 3:
+            messages.append(f"{spec.symbol} does not cover {MAX_ELEM} elements x 3 channels")
+    if messages:
+        raise ValueError("; ".join(messages))
+
+
 def generate(archive: Path, member: str) -> str:
     obj = read_archive_member(archive, member)
     sections = parse_elf_sections(obj)
     symbols = parse_elf_symbols(obj, sections)
     verify_parameter_symbol_coverage(symbols)
+    verify_parameter_symbol_sizes(symbols)
 
     out: list[str] = [
         "// This file is part of tb.rs.",

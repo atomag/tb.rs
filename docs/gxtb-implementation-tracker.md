@@ -1505,6 +1505,11 @@ population state it needs, not another isolated parameter table.
   table copies. The generated module now carries an
   `EXTRACTED_XTB_PARAMETER_SYMBOLS` manifest and the script test fails if any
   compiled parameter table is left unmapped.
+- [x] Hardened the x64 table extractor with explicit table-shape metadata and
+  symbol-size checks, so `generate()` rejects any partial table before writing
+  Rust. The test suite now also compares all 103 x64 per-element repulsion
+  scalars against the ARM64 parity dylib tables (`REP_ZEFF`, `REP_ROFFSET`,
+  `REP_Q`, `REP_K1`, `REP_CN`, `REP_ALPHA`, and `REP_RVDW_SCALE`) exactly.
 - [x] Recovered and implemented `new_exchange_fock` onsite-RI tensor slot
   `0x288` as `gxtb_fock_onsite_ri_scaling_tensor_from_tables`: rank-4 ndarray
   layout `(local_shell_B, local_shell_A, atom_B, atom_A)`, geometric average of

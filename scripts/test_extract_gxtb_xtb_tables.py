@@ -50,6 +50,55 @@ class ExtractGxtbXtbTablesTests(unittest.TestCase):
         self.assertIn("pub const TB3_KSHELL_GLOBAL: [Real; MAX_SHELL]", generated)
         self.assertIn("pub const TB4_KSHELL_GLOBAL: [Real; MAX_SHELL]", generated)
 
+    def test_every_mapped_symbol_has_exact_supported_element_extent(self) -> None:
+        module = load_module()
+        obj = module.read_archive_member(module.DEFAULT_ARCHIVE, module.DEFAULT_MEMBER)
+        sections = module.parse_elf_sections(obj)
+        symbols = module.parse_elf_symbols(obj, sections)
+
+        specs = module.parameter_table_specs()
+        self.assertEqual(len(specs), len(module.expected_parameter_symbols()))
+        self.assertTrue(specs)
+
+        for spec in specs:
+            with self.subTest(spec=spec.const_name):
+                symbol = symbols[spec.symbol]
+                self.assertEqual(symbol.size, spec.expected_symbol_size)
+                if spec.element_extent:
+                    self.assertEqual(spec.element_extent, module.MAX_ELEM)
+
+    def test_x64_repulsion_tables_match_arm64_reference_for_all_supported_elements(self) -> None:
+        module = load_module()
+        repulsion = module.load_sibling_module("extract_gxtb_repulsion_tables")
+        obj = module.read_archive_member(module.DEFAULT_ARCHIVE, module.DEFAULT_MEMBER)
+        sections = module.parse_elf_sections(obj)
+        symbols = module.parse_elf_symbols(obj, sections)
+        binary = (
+            module.REPO_ROOT
+            / "ref/xtb-gxtb/gxtb_arm64_parity_test/lib/libxtb.6.dylib"
+        )
+
+        x64_symbols = {
+            "REP_ZEFF": "tblite_xtb_gxtb_mp_pa_rep_zeff_",
+            "REP_ROFFSET": "tblite_xtb_gxtb_mp_pa_rep_roffset_",
+            "REP_Q": "tblite_xtb_gxtb_mp_pa_rep_q_",
+            "REP_K1": "tblite_xtb_gxtb_mp_pa_rep_k1_",
+            "REP_CN": "tblite_xtb_gxtb_mp_pa_rep_cn_",
+            "REP_ALPHA": "tblite_xtb_gxtb_mp_pa_rep_alpha_",
+            "REP_RVDW_SCALE": "tblite_xtb_gxtb_mp_pa_rvdw_scale_",
+        }
+        arm_specs = {name: (offset, length) for name, _source, offset, length in repulsion.TABLES}
+
+        for const_name, symbol_name in x64_symbols.items():
+            with self.subTest(table=const_name):
+                x64 = module.read_f64_array(
+                    obj, sections, symbols, symbol_name, module.MAX_ELEM
+                )
+                offset, length = arm_specs[const_name]
+                arm64 = list(repulsion.read_table(binary, offset, length))
+                self.assertEqual(len(x64), module.MAX_ELEM)
+                self.assertEqual(x64, arm64)
+
 
 if __name__ == "__main__":
     unittest.main()
