@@ -20,12 +20,25 @@ use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::Array1;
 
+/// Closed/source q-vSZP guarded square-root shift for the CN term.
+pub const QVSZP_EFFECTIVE_CHARGE_CN_SQRT_EPS: Real = 1.0e-12;
+/// Shift paired with [`QVSZP_EFFECTIVE_CHARGE_CN_SQRT_EPS`] so zero CN is finite.
+pub const QVSZP_EFFECTIVE_CHARGE_CN_SQRT_SHIFT: Real = 1.0e-6;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct QvszpEffectiveChargeParameters {
     pub k0: Real,
     pub k1: Real,
     pub k2: Real,
     pub k3: Real,
+}
+
+/// Analytic derivatives of the g-xTB q-vSZP effective-charge descriptor.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct QvszpEffectiveChargeDerivatives {
+    pub charge: Real,
+    pub coordination_number: Real,
+    pub eeqbc_charge: Real,
 }
 
 /// Standalone q-vSZP coefficient-scaling parameters from `ref/qvSZP`.
@@ -660,8 +673,48 @@ pub fn qvszp_effective_charge(
     parameters: QvszpEffectiveChargeParameters,
 ) -> Real {
     parameters.k0 * (charge - parameters.k1 * charge * charge)
-        + parameters.k2 * ((coordination_number + 1.0e-12).sqrt() - 1.0e-6)
+        + parameters.k2
+            * ((coordination_number + QVSZP_EFFECTIVE_CHARGE_CN_SQRT_EPS).sqrt()
+                - QVSZP_EFFECTIVE_CHARGE_CN_SQRT_SHIFT)
         + parameters.k3 * coordination_number * eeqbc_charge
+}
+
+/// Analytic derivatives of the g-xTB q-vSZP effective-charge descriptor.
+///
+/// This differentiates the source/binary formula used by
+/// [`qvszp_effective_charge`]. It is the local q-vSZP response needed for
+/// future basis-gradient plumbing; it does not choose a Cartesian CN derivative
+/// or wire a runtime gradient contribution.
+pub fn qvszp_effective_charge_derivatives(
+    charge: Real,
+    coordination_number: Real,
+    eeqbc_charge: Real,
+    parameters: QvszpEffectiveChargeParameters,
+) -> Result<QvszpEffectiveChargeDerivatives> {
+    if !charge.is_finite()
+        || !coordination_number.is_finite()
+        || !eeqbc_charge.is_finite()
+        || !parameters.k0.is_finite()
+        || !parameters.k1.is_finite()
+        || !parameters.k2.is_finite()
+        || !parameters.k3.is_finite()
+    {
+        return Err(Error::InvalidInput(
+            "q-vSZP effective-charge derivative inputs must be finite".to_string(),
+        ));
+    }
+    let guarded_cn = coordination_number + QVSZP_EFFECTIVE_CHARGE_CN_SQRT_EPS;
+    if guarded_cn <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "q-vSZP effective-charge derivative received invalid CN {coordination_number}"
+        )));
+    }
+
+    Ok(QvszpEffectiveChargeDerivatives {
+        charge: parameters.k0 * (1.0 - 2.0 * parameters.k1 * charge),
+        coordination_number: 0.5 * parameters.k2 / guarded_cn.sqrt() + parameters.k3 * eeqbc_charge,
+        eeqbc_charge: parameters.k3 * coordination_number,
+    })
 }
 
 /// H0-adapted q-vSZP effective-charge parameters from g-xTB SI Sec. 1.2.
