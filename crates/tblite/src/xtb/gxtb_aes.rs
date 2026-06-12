@@ -27,6 +27,22 @@ const GXTB_AES_K5S: Real = 1.0;
 const GXTB_AES_K7S: Real = 1.0;
 const GXTB_AES_K9S: Real = 1.0;
 
+/// SI Eq. 116 dipole-quadrupole Fock derivative weight for the released binary path.
+///
+/// The full finite-system derivative is implemented in `accumulate_pair_potential`.
+/// SI Sec. 1.11.2 and current closed-binary `get_potential` evidence keep this
+/// Fock term inactive, so binary-compatible production multiplies it by zero
+/// instead of deleting the paper equation from the code.
+pub const GXTB_AES_EQ116_BINARY_INACTIVE_DIPOLE_QUADRUPOLE_FOCK_SCALE: Real = 0.0;
+
+/// SI Eq. 116 quadrupole-quadrupole Fock derivative weight for the released binary path.
+///
+/// The full finite-system derivative is implemented in `accumulate_pair_potential`.
+/// SI Sec. 1.11.2 and current closed-binary `get_potential` evidence keep this
+/// Fock term inactive, so binary-compatible production multiplies it by zero
+/// instead of deleting the paper equation from the code.
+pub const GXTB_AES_EQ116_BINARY_INACTIVE_QUADRUPOLE_QUADRUPOLE_FOCK_SCALE: Real = 0.0;
+
 const FORTRAN_TO_INTERNAL_QPAT_INDEX: [usize; 6] = [0, 1, 3, 2, 4, 5];
 
 /// Global g-xTB AES damping constants for SI Eq. 117.
@@ -134,8 +150,8 @@ impl GxtbAesTermWeights {
             charge_dipole: 1.0,
             dipole_dipole: 1.0,
             charge_quadrupole: 1.0,
-            dipole_quadrupole: 0.0,
-            quadrupole_quadrupole: 0.0,
+            dipole_quadrupole: GXTB_AES_EQ116_BINARY_INACTIVE_DIPOLE_QUADRUPOLE_FOCK_SCALE,
+            quadrupole_quadrupole: GXTB_AES_EQ116_BINARY_INACTIVE_QUADRUPOLE_QUADRUPOLE_FOCK_SCALE,
         }
     }
 
@@ -840,10 +856,14 @@ mod tests {
             .energy_terms(&structure, &charges, &dipoles, &quadrupoles)
             .unwrap();
         assert_close(parity_terms.total(), paper_terms.total(), 1.0e-14);
-        assert_close(model.fock_term_weights().dipole_quadrupole, 0.0, 1.0e-15);
+        assert_close(
+            model.fock_term_weights().dipole_quadrupole,
+            GXTB_AES_EQ116_BINARY_INACTIVE_DIPOLE_QUADRUPOLE_FOCK_SCALE,
+            1.0e-15,
+        );
         assert_close(
             model.fock_term_weights().quadrupole_quadrupole,
-            0.0,
+            GXTB_AES_EQ116_BINARY_INACTIVE_QUADRUPOLE_QUADRUPOLE_FOCK_SCALE,
             1.0e-15,
         );
 
