@@ -22,9 +22,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_accumulate_main,
     gxtb_get_kfock_outlined_worker_accumulate_pair, gxtb_get_kfock_outlined_worker_flow,
     gxtb_get_kfock_outlined_worker_semantic_operations, gxtb_get_kfock_outlined_worker_store_pair,
-    gxtb_get_kfock_source_setup_events, gxtb_mfx_ao_gamma_from_tables,
-    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
-    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_get_kfock_outlined_worker_tail_slot_roles, gxtb_get_kfock_source_setup_events,
+    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
+    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
+    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
@@ -2520,6 +2521,44 @@ fn get_kfock_outlined_worker_semantic_operations_record_store_tail() {
     assert!(
         operations[3].evidence_addresses.contains(&"0x1bc653b"),
         "off-diagonal store keeps the vfmadd213sd x64 evidence"
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_tail_slot_roles_record_store_inputs() {
+    let roles = gxtb_get_kfock_outlined_worker_tail_slot_roles();
+
+    assert_eq!(
+        roles
+            .iter()
+            .map(|role| (role.role, role.local_stack_slot, role.register))
+            .collect::<Vec<_>>(),
+        vec![
+            ("mirror_output_cursor", "-0xa50", "%r14"),
+            ("primary_weight_cursor", "-0xa38", "%r9"),
+            ("diagonal_compare_index", "-0xa08", "%rdi"),
+            ("primary_output_base", "-0xa30", "%r8"),
+            ("primary_index", "-0xa00", "%rcx"),
+            ("diagonal_secondary_weight_base", "-0xa60", "%rsi"),
+            ("mirror_weight_base", "-0xa58", "%rsi"),
+        ],
+        "x64 fcn.08016cf2 tail stack slots feeding the store helper"
+    );
+    assert!(
+        roles[3].evidence_addresses.contains(&"0x1bc6512"),
+        "primary output role must include the diagonal primary store"
+    );
+    assert!(
+        roles[3].evidence_addresses.contains(&"0x1bc652d"),
+        "primary output role must include the off-diagonal primary store"
+    );
+    assert!(
+        roles[5].evidence_addresses.contains(&"0x1bc650b"),
+        "diagonal secondary weight role must include the fused diagonal add"
+    );
+    assert!(
+        roles[6].evidence_addresses.contains(&"0x1bc6534"),
+        "mirror weight role must include the off-diagonal mirror load"
     );
 }
 

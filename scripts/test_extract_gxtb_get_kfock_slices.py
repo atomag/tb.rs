@@ -206,9 +206,15 @@ GET_KFOCK_OUTLINED_WORKER_ASM_FIXTURE = """
  1bc5a17: 62 c1 ff 08 59 0c f4          vmulsd (%r12,%rsi,8), %xmm0, %xmm17
  1bc5a3f: 62 a2 bd 08 a9 c8             vfmadd213sd %xmm16, %xmm8, %xmm17 # xmm17 = (xmm8 * xmm17) + xmm16
  1bc5a4b: 62 d2 f5 00 bd ec             vfnmadd231sd %xmm12, %xmm17, %xmm5 # xmm5 = -(xmm17 * xmm12) + xmm5
+ 1bc64c2: 4c 8b b5 b0 f5 ff ff          movq -0xa50(%rbp), %r14
+ 1bc64d7: 4c 8b 8d c8 f5 ff ff          movq -0xa38(%rbp), %r9
+ 1bc64de: 48 8b bd f8 f5 ff ff          movq -0xa08(%rbp), %rdi
+ 1bc64e5: 4c 8b 85 d0 f5 ff ff          movq -0xa30(%rbp), %r8
+ 1bc64ec: 48 8b 8d 00 f6 ff ff          movq -0xa00(%rbp), %rcx
  1bc64f3: c4 c1 53 59 01                vmulsd (%r9), %xmm5, %xmm0
  1bc64f8: 48 3b cf                      cmpq   %rdi, %rcx
  1bc64fb: 75 1e                         jne    0x1bc651b
+ 1bc64fd: 48 8b b5 a0 f5 ff ff          movq -0xa60(%rbp), %rsi
  1bc6504: c4 c1 7b 58 44 c8 08          vaddsd 0x8(%r8,%rcx,8), %xmm0, %xmm0
  1bc650b: c4 e2 c9 b9 44 ce 08          vfmadd231sd 0x8(%rsi,%rcx,8), %xmm6, %xmm0
  1bc6512: c4 c1 7b 11 44 c8 08          vmovsd %xmm0, 0x8(%r8,%rcx,8)
@@ -590,12 +596,35 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             operations[2].rust_expression,
             "primary = secondary_accumulator.mul_add(diagonal_secondary_weight, primary + primary_weight * main_accumulator);",
         )
-        self.assertEqual(operations[2].evidence_lines, (8, 11, 12, 13))
+        self.assertEqual(operations[2].evidence_lines, (13, 17, 18, 19))
         self.assertEqual(
             operations[3].rust_expression,
             "primary = primary + primary_weight * main_accumulator; mirror = main_accumulator.mul_add(mirror_weight, mirror);",
         )
-        self.assertEqual(operations[3].evidence_lines, (8, 15, 16, 17, 18, 19))
+        self.assertEqual(operations[3].evidence_lines, (13, 21, 22, 23, 24, 25))
+
+    def test_extracts_kfock_outlined_worker_tail_slot_roles_from_asm(self) -> None:
+        module = load_module()
+
+        roles = module.extract_kfock_outlined_worker_tail_slot_roles(
+            GET_KFOCK_OUTLINED_WORKER_ASM_FIXTURE
+        )
+
+        self.assertEqual(
+            [(role.role, role.local_stack_slot, role.register) for role in roles],
+            [
+                ("mirror_output_cursor", "-0xa50", "%r14"),
+                ("primary_weight_cursor", "-0xa38", "%r9"),
+                ("diagonal_compare_index", "-0xa08", "%rdi"),
+                ("primary_output_base", "-0xa30", "%r8"),
+                ("primary_index", "-0xa00", "%rcx"),
+                ("diagonal_secondary_weight_base", "-0xa60", "%rsi"),
+                ("mirror_weight_base", "-0xa58", "%rsi"),
+            ],
+        )
+        self.assertEqual(roles[3].evidence_lines, (11, 17, 19, 21, 22))
+        self.assertEqual(roles[5].evidence_lines, (16, 18))
+        self.assertEqual(roles[6].evidence_lines, (20, 23))
 
     def test_writes_reviewable_json_and_markdown(self) -> None:
         module = load_module()
@@ -631,6 +660,11 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             payload["outlined_worker_semantic_operations"][0]["name"],
             "outlined_worker_same_index_accumulators",
         )
+        self.assertEqual(
+            payload["outlined_worker_tail_slots"][0]["role"],
+            "mirror_output_cursor",
+        )
+        self.assertIn("Tail slot roles", markdown)
         self.assertIn("Outlined Worker", markdown)
         self.assertIn("Cluster 1", markdown)
         self.assertIn("positive half", markdown)

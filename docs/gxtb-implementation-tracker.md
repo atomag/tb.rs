@@ -474,8 +474,11 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   primitives for the same-index `xmm6/xmm5` updates at
   `0x1bc5638..0x1bc563e`, the off-diagonal main-accumulator update at
   `0x1bc5a4b`, and the tail primary/mirror stores at
-  `0x1bc64f3..0x1bc6540`. These are decompile-level source/output operations
-  for SI Eqs. 150-156, not final chemistry labels. The x64 constructor
+  `0x1bc64f3..0x1bc6540`. The tail store now also has a reviewed local-slot
+  role contract: primary output base `-0xa30`, primary weight `-0xa38`,
+  diagonal secondary weight `-0xa60`, mirror weight `-0xa58`, and mirror output
+  cursor `-0xa50`. These are decompile-level source/output operations for SI
+  Eqs. 150-156, not final chemistry labels. The x64 constructor
   descriptors feeding this path are now also materialized:
   `get_offdiagonal_exchange_scaling` builds a local-shell-by-atom matrix from
   `pg_fock_offdiag_l`, and `get_charge_exchange_fraction_scaling` builds the
@@ -1859,6 +1862,16 @@ population state it needs, not another isolated parameter table.
   Production Rust exposes these as fused scalar primitives with finite-value
   validation; they intentionally remain decompile-level assembly operations
   until the surrounding descriptor indices assign the BO/MFX source labels.
+- [x] Added reviewed tail-slot role extraction for the same outlined worker.
+  The regenerated report and production Rust now pin the local slots consumed
+  by the tail store: `-0xa38 -> %r9` primary-weight cursor,
+  `-0xa30 -> %r8` primary-output base, `-0xa60 -> %rsi` diagonal-secondary
+  weight base, `-0xa58 -> %rsi` mirror-weight base, `-0xa50 -> %r14`
+  mirror-output cursor, plus the `-0xa00/%rcx` primary index and
+  `-0xa08/%rdi` diagonal compare index. This is the mechanical bridge from
+  hidden descriptor flow to `gxtb_get_kfock_outlined_worker_store_pair`; the
+  next step is still assigning the output descriptors (`var_720`, `var_728`,
+  `var_760`) to chemistry-specific BO/MFX source fields.
 - [x] Added the first safe Rust source-field primitive from that report:
   `gxtb_source_field_elementwise_product` ports the direct decompiled
   `var_760h -> iStack_920` elementwise product stores with shape/finite-value

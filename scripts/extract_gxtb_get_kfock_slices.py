@@ -230,12 +230,31 @@ class KfockSourceSetupEvent:
 
 
 @dataclass(frozen=True)
+class KfockOutlinedWorkerTailSlotRole:
+    role: str
+    local_stack_slot: str
+    register: str
+    evidence_lines: tuple[int, ...]
+    evidence: str
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "role": self.role,
+            "local_stack_slot": self.local_stack_slot,
+            "register": self.register,
+            "evidence_lines": list(self.evidence_lines),
+            "evidence": compact(self.evidence, 480),
+        }
+
+
+@dataclass(frozen=True)
 class KfockSliceReport:
     hadamard_clusters: tuple[KfockCluster, ...]
     onsite_fx_symv_lines: tuple[int, ...]
     get_gons: GonsReport
     source_setup_events: tuple[KfockSourceSetupEvent, ...]
     outlined_worker_semantic_operations: tuple[GonsSemanticOperation, ...]
+    outlined_worker_tail_slots: tuple[KfockOutlinedWorkerTailSlotRole, ...]
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -244,6 +263,9 @@ class KfockSliceReport:
             "outlined_worker_semantic_operations": [
                 operation.to_json()
                 for operation in self.outlined_worker_semantic_operations
+            ],
+            "outlined_worker_tail_slots": [
+                slot.to_json() for slot in self.outlined_worker_tail_slots
             ],
             "hadamard_clusters": [cluster.to_json() for cluster in self.hadamard_clusters],
             "onsite_fx_symv_lines": list(self.onsite_fx_symv_lines),
@@ -360,6 +382,16 @@ class KfockSliceReport:
                         for operation in self.outlined_worker_semantic_operations
                     )
                     if self.outlined_worker_semantic_operations
+                    else "none found"
+                ),
+                "- Tail slot roles: "
+                + (
+                    "; ".join(
+                        f"`{slot.role}` {slot.local_stack_slot}->{slot.register} "
+                        f"lines={','.join(str(line) for line in slot.evidence_lines)}"
+                        for slot in self.outlined_worker_tail_slots
+                    )
+                    if self.outlined_worker_tail_slots
                     else "none found"
                 ),
                 "",
@@ -1196,6 +1228,205 @@ def extract_kfock_outlined_worker_asm_semantic_operations(
     return tuple(operations)
 
 
+def extract_kfock_outlined_worker_tail_slot_roles(
+    worker_asm_source: str,
+) -> tuple[KfockOutlinedWorkerTailSlotRole, ...]:
+    lines = strip_ansi(worker_asm_source).splitlines()
+    if not lines:
+        return ()
+
+    tail_anchor = find_first_line(
+        lines,
+        lambda line: "movq" in line
+        and "-0xa50(%rbp)" in line
+        and "%r14" in line
+        and line.find("-0xa50(%rbp)") < line.rfind("%r14"),
+    )
+
+    def slot_load_line(stack_slot: str, register: str) -> int | None:
+        return find_first_line(
+            lines,
+            lambda line: "movq" in line
+            and f"{stack_slot}(%rbp)" in line
+            and register in line
+            and line.find(f"{stack_slot}(%rbp)") < line.rfind(register),
+            start=max((tail_anchor or 1) - 1, 0),
+        )
+
+    def first_after(
+        start_line: int | None,
+        predicate,
+        window: int = 36,
+    ) -> int | None:
+        if start_line is None:
+            return None
+        return find_first_line(lines, predicate, start=start_line, end=start_line + window)
+
+    def primary_output_consumers(start_line: int | None):
+        diagonal_add = first_after(
+            start_line,
+            lambda candidate: "vaddsd" in candidate and "0x8(%r8,%rcx,8)" in candidate,
+        )
+        diagonal_store = first_after(
+            diagonal_add,
+            lambda candidate: "vmovsd" in candidate
+            and "%xmm0" in candidate
+            and "0x8(%r8,%rcx,8)" in candidate,
+        )
+        offdiag_add = first_after(
+            diagonal_store,
+            lambda candidate: "vaddsd" in candidate and "0x8(%r8,%rcx,8)" in candidate,
+        )
+        offdiag_store = first_after(
+            offdiag_add,
+            lambda candidate: "vmovsd" in candidate
+            and "%xmm0" in candidate
+            and "0x8(%r8,%rcx,8)" in candidate,
+        )
+        return (
+            line
+            for line in (diagonal_add, diagonal_store, offdiag_add, offdiag_store)
+            if line is not None
+        )
+
+    roles: list[KfockOutlinedWorkerTailSlotRole] = []
+
+    role_specs = [
+        (
+            "mirror_output_cursor",
+            "-0xa50",
+            "%r14",
+            lambda start: (
+                line
+                for line in [
+                    first_after(
+                        start,
+                        lambda candidate: "vfmadd213sd" in candidate and "(%r14)" in candidate,
+                    ),
+                    first_after(
+                        start,
+                        lambda candidate: "vmovsd" in candidate and "%xmm5" in candidate and "(%r14)" in candidate,
+                    ),
+                ]
+                if line is not None
+            ),
+        ),
+        (
+            "primary_weight_cursor",
+            "-0xa38",
+            "%r9",
+            lambda start: (
+                line
+                for line in [
+                    first_after(
+                        start,
+                        lambda candidate: "vmulsd" in candidate
+                        and "(%r9)" in candidate
+                        and "%xmm5" in candidate,
+                    )
+                ]
+                if line is not None
+            ),
+        ),
+        (
+            "diagonal_compare_index",
+            "-0xa08",
+            "%rdi",
+            lambda start: (
+                line
+                for line in [
+                    first_after(
+                        start,
+                        lambda candidate: "cmpq" in candidate
+                        and "%rdi" in candidate
+                        and "%rcx" in candidate,
+                    )
+                ]
+                if line is not None
+            ),
+        ),
+        (
+            "primary_output_base",
+            "-0xa30",
+            "%r8",
+            primary_output_consumers,
+        ),
+        (
+            "primary_index",
+            "-0xa00",
+            "%rcx",
+            lambda start: (
+                line
+                for line in [
+                    first_after(
+                        start,
+                        lambda candidate: "cmpq" in candidate
+                        and "%rdi" in candidate
+                        and "%rcx" in candidate,
+                    ),
+                    first_after(
+                        start,
+                        lambda candidate: "vaddsd" in candidate
+                        and "0x8(%r8,%rcx,8)" in candidate,
+                    ),
+                ]
+                if line is not None
+            ),
+        ),
+        (
+            "diagonal_secondary_weight_base",
+            "-0xa60",
+            "%rsi",
+            lambda start: (
+                line
+                for line in [
+                    first_after(
+                        start,
+                        lambda candidate: "vfmadd231sd" in candidate
+                        and "0x8(%rsi,%rcx,8)" in candidate
+                        and "%xmm6" in candidate,
+                    )
+                ]
+                if line is not None
+            ),
+        ),
+        (
+            "mirror_weight_base",
+            "-0xa58",
+            "%rsi",
+            lambda start: (
+                line
+                for line in [
+                    first_after(
+                        start,
+                        lambda candidate: "vmovsd" in candidate
+                        and "0x8(%rsi,%r10)" in candidate
+                        and "%xmm1" in candidate,
+                    )
+                ]
+                if line is not None
+            ),
+        ),
+    ]
+
+    for role, stack_slot, register, consumers in role_specs:
+        load_line = slot_load_line(stack_slot, register)
+        evidence_lines = (load_line, *tuple(consumers(load_line))) if load_line else ()
+        if len(evidence_lines) < 2:
+            continue
+        roles.append(
+            KfockOutlinedWorkerTailSlotRole(
+                role=role,
+                local_stack_slot=stack_slot,
+                register=register,
+                evidence_lines=evidence_lines,
+                evidence=line_evidence(lines, evidence_lines),
+            )
+        )
+
+    return tuple(roles)
+
+
 def extract_gons_semantic_operations(
     worker_source: str,
     worker_asm_source: str | None = None,
@@ -1321,6 +1552,9 @@ def build_report(
         ),
         source_setup_events=extract_source_setup_events(get_kfock_source),
         outlined_worker_semantic_operations=extract_kfock_outlined_worker_asm_semantic_operations(
+            get_kfock_outlined_worker_asm_source or "",
+        ),
+        outlined_worker_tail_slots=extract_kfock_outlined_worker_tail_slot_roles(
             get_kfock_outlined_worker_asm_source or "",
         ),
     )
