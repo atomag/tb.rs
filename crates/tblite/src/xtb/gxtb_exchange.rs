@@ -2885,6 +2885,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
             GxtbKfockRecoveredDescriptor::Var708,
             GxtbKfockRecoveredDescriptor::Var710,
             GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var4A0,
         ],
         hidden_stack_args: &[],
         literal_selectors: &["0x3fd0000000000000"],
@@ -2895,6 +2896,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         descriptors: &[
             GxtbKfockRecoveredDescriptor::IStack920,
             GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var4A0,
         ],
         hidden_stack_args: &[
             GxtbKfockRecoveredStackArg {
@@ -2918,6 +2920,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         descriptors: &[
             GxtbKfockRecoveredDescriptor::IStack980,
             GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var4A0,
         ],
         hidden_stack_args: &[
             GxtbKfockRecoveredStackArg {
