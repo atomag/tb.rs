@@ -34,6 +34,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
     gxtb_get_kfock_hadamard_source_aliases, gxtb_get_kfock_istack920_product_source,
     gxtb_get_kfock_istack920_row_sum_source, gxtb_get_kfock_line_3297_scatter_indices,
+    gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers,
     gxtb_get_kfock_onsite_fx_source_fields,
     gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers,
     gxtb_get_kfock_outlined_worker_accumulate_main, gxtb_get_kfock_outlined_worker_accumulate_pair,
@@ -1699,6 +1700,62 @@ fn get_kfock_istack920_row_sum_source_matches_line_2505_copy() {
 }
 
 #[test]
+fn get_kfock_recovered_input_vectors_match_outlined_worker_fan_in_sources() {
+    let basis = water_qvszp_shell_shape_basis(&water_structure());
+    let var_4a8 = Array2::from_shape_fn((basis.nao, 3), |(row, col)| {
+        -0.5 + row as Real * 0.21 + col as Real * 0.17
+    });
+    let var_760 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.3 - row as Real * 0.08 + col as Real * 0.04
+    });
+    let i_stack_920 = Array2::from_shape_fn((3, basis.nao), |(row, col)| {
+        -0.7 + row as Real * 0.12 - col as Real * 0.09
+    });
+
+    let inputs = gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
+        var_4a8.view(),
+        3,
+        var_760.view(),
+        i_stack_920.view(),
+    )
+    .unwrap();
+
+    let expected_800 = gxtb_get_kfock_var4a8_current_column_source(var_4a8.view(), 3).unwrap();
+    let expected_860 = gxtb_get_kfock_var760_diagonal_source(var_760.view()).unwrap();
+    let expected_8c0 = gxtb_get_kfock_istack920_row_sum_source(i_stack_920.view()).unwrap();
+    for index in 0..basis.nao {
+        assert_close(
+            inputs.i_stack_800[index],
+            expected_800[index],
+            0.0,
+            &format!("outlined worker fan-in iStack_800({index})"),
+        );
+        assert_close(
+            inputs.i_stack_860[index],
+            expected_860[index],
+            0.0,
+            &format!("outlined worker fan-in iStack_860({index})"),
+        );
+        assert_close(
+            inputs.i_stack_8c0[index],
+            expected_8c0[index],
+            1.0e-15,
+            &format!("outlined worker fan-in iStack_8c0({index})"),
+        );
+    }
+
+    assert!(
+        gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
+            var_4a8.view(),
+            0,
+            var_760.view(),
+            i_stack_920.view(),
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn get_kfock_recovered_source_vectors_feed_three_onsite_fx_symv_calls() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -3314,6 +3371,13 @@ fn get_kfock_recovered_source_stage_composes_line1468_product_and_onsite_sources
         i_stack_920_source_factor.view(),
     )
     .unwrap();
+    let expected_inputs = gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
+        var_4a8.view(),
+        2,
+        expected_var_760.view(),
+        expected_i_stack_920.view(),
+    )
+    .unwrap();
     let expected_vectors = gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
         var_4a8.view(),
         2,
@@ -3341,6 +3405,24 @@ fn get_kfock_recovered_source_stage_composes_line1468_product_and_onsite_sources
         );
     }
     for index in 0..basis.nao {
+        assert_close(
+            actual.onsite_fx_inputs.i_stack_800[index],
+            expected_inputs.i_stack_800[index],
+            0.0,
+            &format!("composed source stage iStack_800({index})"),
+        );
+        assert_close(
+            actual.onsite_fx_inputs.i_stack_860[index],
+            expected_inputs.i_stack_860[index],
+            0.0,
+            &format!("composed source stage iStack_860({index})"),
+        );
+        assert_close(
+            actual.onsite_fx_inputs.i_stack_8c0[index],
+            expected_inputs.i_stack_8c0[index],
+            1.0e-14,
+            &format!("composed source stage iStack_8c0({index})"),
+        );
         assert_close(
             actual.onsite_fx_vectors.i_stack_520[index],
             expected_vectors.i_stack_520[index],
@@ -3456,6 +3538,12 @@ fn get_kfock_recovered_pre_worker_stage_adds_line2524_zero_dgemm() {
         "line 2524 remains an explicit zero-scaled DGEMM inside the pre-worker stage"
     );
     for index in 0..basis.nao {
+        assert_close(
+            actual.source_stage.onsite_fx_inputs.i_stack_800[index],
+            expected_source_stage.onsite_fx_inputs.i_stack_800[index],
+            0.0,
+            &format!("pre-worker source stage iStack_800({index})"),
+        );
         assert_close(
             actual.source_stage.onsite_fx_vectors.i_stack_5e0[index],
             expected_source_stage.onsite_fx_vectors.i_stack_5e0[index],

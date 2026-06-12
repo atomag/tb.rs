@@ -2177,6 +2177,13 @@ population state it needs, not another isolated parameter table.
   still produced as the explicit `0.0 * (var_760 * var_4a0) + 0.0 *
   iStack_c20` binary event, so the reviewed setup order is preserved without
   enabling any unresolved onsite-RI/BO correction contribution.
+- [x] Retained the recovered outlined-worker fan-in source vectors:
+  `GxtbKfockOnsiteFxInputVectors` and
+  `gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers` expose the
+  pre-`onsite_fx_symv` `iStack_800`, `iStack_860`, and `iStack_8c0` vectors.
+  `GxtbKfockRecoveredSourceStage` now carries those inputs next to the
+  `iStack_520`, `iStack_580`, and `iStack_5e0` outputs, so line-2541
+  `fcn.08016cf2` fan-in can be wired without recomputing descriptor sources.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and
