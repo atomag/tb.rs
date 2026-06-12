@@ -2122,6 +2122,17 @@ pub struct GxtbKfockRecoveredSourceStage {
     pub onsite_fx_vectors: GxtbKfockOnsiteFxSourceVectors,
 }
 
+/// Recovered finite `get_kfock` source state immediately before the outlined worker.
+///
+/// This extends [`GxtbKfockRecoveredSourceStage`] with the line-2524
+/// explicit-zero DGEMM workspace. The zero-valued `iStack_c20` field is kept
+/// because it is a reviewed source-setup event in the binary control flow.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockRecoveredPreWorkerStage {
+    pub source_stage: GxtbKfockRecoveredSourceStage,
+    pub i_stack_c20_after_line2524: Array2<Real>,
+}
+
 /// Build the three recovered onsite-FX source fields from x64 `get_kfock`.
 pub fn gxtb_get_kfock_onsite_fx_source_fields(
     i_stack_800: ArrayView2<'_, Real>,
@@ -2248,6 +2259,46 @@ pub fn gxtb_get_kfock_recovered_source_stage_from_var4a0(
         var_760_after_line1468,
         i_stack_920,
         onsite_fx_vectors,
+    })
+}
+
+/// Compose recovered finite `get_kfock` setup through the line-2524 DGEMM.
+///
+/// The result is the ordered source state immediately before the line-2541
+/// `fcn.08016cf2` outlined worker call. Line 2524 remains an explicit
+/// zero-scaled source update: `0.0 * (var_760 * var_4a0) + 0.0 * iStack_c20`.
+/// Keeping the workspace present avoids erasing a binary-observed setup event
+/// while still preserving the default zero multiplier.
+pub fn gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
+    var_4a0: ArrayView2<'_, Real>,
+    var_c80: ArrayView2<'_, Real>,
+    var_760_scratch: ArrayView2<'_, Real>,
+    var_4a8: ArrayView2<'_, Real>,
+    one_based_column: usize,
+    i_stack_920_source_factor: ArrayView2<'_, Real>,
+    i_stack_c20_scratch: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+) -> Result<GxtbKfockRecoveredPreWorkerStage> {
+    let source_stage = gxtb_get_kfock_recovered_source_stage_from_var4a0(
+        var_4a0,
+        var_c80,
+        var_760_scratch,
+        var_4a8,
+        one_based_column,
+        i_stack_920_source_factor,
+        basis,
+        tensor,
+    )?;
+    let i_stack_c20_after_line2524 = gxtb_get_kfock_apply_line2524_zero_dgemm_update(
+        source_stage.var_760_after_line1468.view(),
+        var_4a0,
+        i_stack_c20_scratch,
+    )?;
+
+    Ok(GxtbKfockRecoveredPreWorkerStage {
+        source_stage,
+        i_stack_c20_after_line2524,
     })
 }
 

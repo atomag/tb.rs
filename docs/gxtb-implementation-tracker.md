@@ -2171,6 +2171,12 @@ population state it needs, not another isolated parameter table.
   Rust state. The `source_factor` remains caller-owned because the final
   BO/onsite-RI chemistry label is still unresolved; the zero-gated exchange
   branch is not enabled by this wiring.
+- [x] Added the recovered pre-worker source state:
+  `gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0` extends the source
+  stage with the line-2524 `iStack_c20` DGEMM workspace. That workspace is
+  still produced as the explicit `0.0 * (var_760 * var_4a0) + 0.0 *
+  iStack_c20` binary event, so the reviewed setup order is preserved without
+  enabling any unresolved onsite-RI/BO correction contribution.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and

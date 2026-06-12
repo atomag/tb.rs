@@ -42,6 +42,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_store_pair,
     gxtb_get_kfock_outlined_worker_store_same_index_slot,
     gxtb_get_kfock_outlined_worker_store_tail, gxtb_get_kfock_outlined_worker_tail_slot_roles,
+    gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0,
     gxtb_get_kfock_recovered_source_stage_from_var4a0, gxtb_get_kfock_source_setup_events,
     gxtb_get_kfock_var4a8_current_column_source, gxtb_get_kfock_var760_diagonal_source,
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
@@ -3368,6 +3369,110 @@ fn get_kfock_recovered_source_stage_composes_line1468_product_and_onsite_sources
         var_4a8.view(),
         2,
         wrong_product_source.view(),
+        &basis,
+        tensor.view(),
+    )
+    .is_err());
+}
+
+#[test]
+fn get_kfock_recovered_pre_worker_stage_adds_line2524_zero_dgemm() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let var_4a0 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        if row <= col {
+            0.9 + row as Real * 0.07 + col as Real * 0.04
+        } else {
+            -77.0
+        }
+    });
+    let var_c80 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        -0.15 + row as Real * 0.08 - col as Real * 0.03
+    });
+    let var_760_scratch = Array2::<Real>::from_elem((basis.nao, basis.nao), -4.0);
+    let var_4a8 = Array2::from_shape_fn((basis.nao, 2), |(row, col)| {
+        0.6 - row as Real * 0.12 + col as Real * 0.21
+    });
+    let i_stack_920_source_factor = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        -0.35 + row as Real * 0.02 + col as Real * 0.06
+    });
+    let i_stack_c20_scratch = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        5.0 + row as Real * 0.5 - col as Real * 0.25
+    });
+
+    let actual = gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+        var_4a8.view(),
+        1,
+        i_stack_920_source_factor.view(),
+        i_stack_c20_scratch.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+
+    let expected_source_stage = gxtb_get_kfock_recovered_source_stage_from_var4a0(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+        var_4a8.view(),
+        1,
+        i_stack_920_source_factor.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+    let expected_i_stack_c20 = gxtb_get_kfock_apply_line2524_zero_dgemm_update(
+        expected_source_stage.var_760_after_line1468.view(),
+        var_4a0.view(),
+        i_stack_c20_scratch.view(),
+    )
+    .unwrap();
+
+    for ((row, col), &value) in actual.source_stage.var_760_after_line1468.indexed_iter() {
+        assert_close(
+            value,
+            expected_source_stage.var_760_after_line1468[[row, col]],
+            1.0e-14,
+            &format!("pre-worker source stage var_760({row},{col})"),
+        );
+    }
+    for ((row, col), &value) in actual.i_stack_c20_after_line2524.indexed_iter() {
+        assert_close(
+            value,
+            expected_i_stack_c20[[row, col]],
+            0.0,
+            &format!("pre-worker line 2524 iStack_c20({row},{col})"),
+        );
+    }
+    assert!(
+        actual
+            .i_stack_c20_after_line2524
+            .iter()
+            .all(|value| *value == 0.0),
+        "line 2524 remains an explicit zero-scaled DGEMM inside the pre-worker stage"
+    );
+    for index in 0..basis.nao {
+        assert_close(
+            actual.source_stage.onsite_fx_vectors.i_stack_5e0[index],
+            expected_source_stage.onsite_fx_vectors.i_stack_5e0[index],
+            1.0e-14,
+            &format!("pre-worker source stage iStack_5e0({index})"),
+        );
+    }
+
+    let wrong_i_stack_c20 = Array2::<Real>::zeros((basis.nao + 1, basis.nao));
+    assert!(gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+        var_4a8.view(),
+        1,
+        i_stack_920_source_factor.view(),
+        wrong_i_stack_c20.view(),
         &basis,
         tensor.view(),
     )
