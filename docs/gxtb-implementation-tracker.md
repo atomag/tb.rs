@@ -2192,6 +2192,14 @@ population state it needs, not another isolated parameter table.
   x64. This is a descriptor-level call boundary only: paper/SI exchange
   equations whose full binary wiring is not yet proven stay implemented at
   their eventual Rust boundary with explicit named `0.0` prefactors.
+- [x] Added the scalar half of that line-2541 call boundary:
+  `GxtbKfockOutlinedWorkerCallScalars` records the decompiled
+  `var_798h._4_4_` one-based column slot, `var_878h` scale selector, and the
+  `var_720h = 1` / `var_728h = 8` descriptor values. The scale follows x64
+  lines 1277-1283: one source column selects `0.5`, while two or more source
+  columns select `1.0`. `GxtbKfockOutlinedWorkerCallState` now bundles these
+  scalars with the borrowed fan-in without executing the unresolved worker
+  loop.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and

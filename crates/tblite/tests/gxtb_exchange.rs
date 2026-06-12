@@ -38,6 +38,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_onsite_fx_source_fields,
     gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers,
     gxtb_get_kfock_outlined_worker_accumulate_main, gxtb_get_kfock_outlined_worker_accumulate_pair,
+    gxtb_get_kfock_outlined_worker_call_scalars,
+    gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage,
     gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage,
     gxtb_get_kfock_outlined_worker_flow, gxtb_get_kfock_outlined_worker_semantic_operations,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_slot,
@@ -3644,6 +3646,81 @@ fn get_kfock_pre_worker_stage_maps_line2541_outlined_worker_fan_in() {
             &format!("line 2541 fan-in iStack_8c0({index})"),
         );
     }
+}
+
+#[test]
+fn get_kfock_outlined_worker_call_state_keeps_recovered_scalar_descriptors() {
+    let singleton = gxtb_get_kfock_outlined_worker_call_scalars(1, 1).unwrap();
+    assert_eq!(singleton.one_based_column, 1);
+    assert_close(
+        singleton.var_878_scale,
+        0.5,
+        0.0,
+        "line 2541 var_878 scale for a one-column source",
+    );
+    assert_eq!(singleton.var_720_unit_stride, 1);
+    assert_eq!(singleton.var_728_byte_stride, 8);
+
+    let multi_column = gxtb_get_kfock_outlined_worker_call_scalars(3, 2).unwrap();
+    assert_eq!(multi_column.one_based_column, 2);
+    assert_close(
+        multi_column.var_878_scale,
+        1.0,
+        0.0,
+        "line 2541 var_878 scale for multi-column sources",
+    );
+    assert_eq!(multi_column.var_720_unit_stride, 1);
+    assert_eq!(multi_column.var_728_byte_stride, 8);
+
+    assert!(gxtb_get_kfock_outlined_worker_call_scalars(0, 1).is_err());
+    assert!(gxtb_get_kfock_outlined_worker_call_scalars(2, 0).is_err());
+    assert!(gxtb_get_kfock_outlined_worker_call_scalars(2, 3).is_err());
+
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let var_4a0 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        if row <= col {
+            0.2 + row as Real * 0.04 + col as Real * 0.03
+        } else {
+            -9.0
+        }
+    });
+    let var_c80 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        -0.3 + row as Real * 0.05 - col as Real * 0.01
+    });
+    let var_760_scratch = Array2::<Real>::from_elem((basis.nao, basis.nao), 2.0);
+    let var_4a8 = Array2::from_shape_fn((basis.nao, 3), |(row, col)| {
+        0.1 + row as Real * 0.07 - col as Real * 0.11
+    });
+    let i_stack_920_source_factor = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        -0.6 + row as Real * 0.02 + col as Real * 0.05
+    });
+    let i_stack_c20_scratch = Array2::<Real>::zeros((basis.nao, basis.nao));
+
+    let stage = gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+        var_4a8.view(),
+        2,
+        i_stack_920_source_factor.view(),
+        i_stack_c20_scratch.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+    let call_state =
+        gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage(&stage, var_4a8.ncols(), 2)
+            .unwrap();
+
+    assert_close(
+        call_state.fan_in.i_stack_800[0],
+        stage.source_stage.onsite_fx_inputs.i_stack_800[0],
+        0.0,
+        "line 2541 call-state fan-in source",
+    );
+    assert_eq!(call_state.scalars, multi_column);
 }
 
 #[test]
