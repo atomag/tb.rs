@@ -20,12 +20,12 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add,
-    gxtb_source_field_elementwise_product, mfx_average, mfx_fock_matrix_compact,
-    mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density, ofx_fock_from_dual_density,
-    GxtbKfockAtomHadamardTerm, GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind,
-    GxtbKfockHadamardOp, GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot,
-    GxtbKfockShellHadamardTerm, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
-    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
+    gxtb_source_field_elementwise_product, gxtb_source_field_onsite_fx_symv_columns, mfx_average,
+    mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
+    ofx_fock_from_dual_density, GxtbKfockAtomHadamardTerm, GxtbKfockHadamardCluster,
+    GxtbKfockHadamardClusterKind, GxtbKfockHadamardOp, GxtbKfockRecoveredDescriptor,
+    GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockTensorHadamardTerm,
+    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -1456,6 +1456,51 @@ fn onsite_fx_tensor_symv_matches_decompiled_worker_shell_sums() {
             expected,
             1.0e-15,
             &format!("onsite-FX symv AO {ao} shell-sum update"),
+        );
+    }
+}
+
+#[test]
+fn source_field_onsite_fx_symv_columns_matches_vector_worker_per_column() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let source = array![
+        [0.25, -0.3],
+        [0.4, 0.2],
+        [-0.1, 0.5],
+        [0.7, -0.4],
+        [-0.3, 0.9],
+        [0.9, -0.2]
+    ];
+    let mut target = array![
+        [1.0, 0.5],
+        [2.0, -1.0],
+        [3.0, 1.5],
+        [4.0, -2.0],
+        [-1.0, 0.25],
+        [0.5, -0.75]
+    ];
+    let mut expected = target.clone();
+    for column in 0..source.ncols() {
+        let source_column = source.column(column).to_vec();
+        let mut target_column = expected.column(column).to_vec();
+        gxtb_onsite_fx_tensor_symv(&mut target_column, &source_column, &basis, tensor.view())
+            .unwrap();
+        for (row, value) in target_column.into_iter().enumerate() {
+            expected[[row, column]] = value;
+        }
+    }
+
+    gxtb_source_field_onsite_fx_symv_columns(&mut target, source.view(), &basis, tensor.view())
+        .unwrap();
+
+    for ((row, col), &actual) in target.indexed_iter() {
+        assert_close(
+            actual,
+            expected[[row, col]],
+            1.0e-15,
+            &format!("x64 get_kfock onsite_fx_symv source column ({row},{col})"),
         );
     }
 }

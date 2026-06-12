@@ -1637,6 +1637,11 @@ population state it needs, not another isolated parameter table.
   validation. It deliberately does not assign a paper-level formula to the two
   inputs yet; it is the reviewed matrix product source consumed by the existing
   Hadamard cluster plumbing.
+- [x] Added the safe matrix-column adapter for the decompiled `onsite_fx_symv`
+  source setup: `gxtb_source_field_onsite_fx_symv_columns` applies the recovered
+  vector worker to every AO slice, matching the `iStack_800 -> iStack_520`,
+  `iStack_860 -> iStack_580`, and `iStack_8c0 -> iStack_5e0` descriptor pattern
+  from the source-setup report.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`

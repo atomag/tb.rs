@@ -783,6 +783,40 @@ pub fn gxtb_source_field_elementwise_product(
     Ok(out)
 }
 
+/// Apply the decompiled `onsite_fx_symv` source setup to every matrix column.
+///
+/// The x64 `get_kfock` source setup copies current AO slices into temporary
+/// descriptors such as `iStack_800`, `iStack_860`, and `iStack_8c0`, calls the
+/// recovered `onsite_fx_symv` worker, then stores the output vectors in sibling
+/// descriptors (`iStack_520`, `iStack_580`, `iStack_5e0`). This helper is the
+/// safe matrix-level adapter around the already-ported vector worker.
+pub fn gxtb_source_field_onsite_fx_symv_columns(
+    target: &mut Array2<Real>,
+    source: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+) -> Result<()> {
+    if target.dim() != source.dim() || source.nrows() != basis.nao {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock onsite-FX source setup needs source/target matrices with {} AO rows and matching shape, got target={:?} source={:?}",
+            basis.nao,
+            target.dim(),
+            source.dim()
+        )));
+    }
+
+    for column in 0..source.ncols() {
+        let source_column = source.column(column).to_vec();
+        let mut target_column = target.column(column).to_vec();
+        gxtb_onsite_fx_tensor_symv(&mut target_column, &source_column, basis, tensor)?;
+        for (row, value) in target_column.into_iter().enumerate() {
+            target[[row, column]] = value;
+        }
+    }
+
+    Ok(())
+}
+
 /// Decompiled `get_kfock` Hadamard helper kind.
 ///
 /// These labels come from
