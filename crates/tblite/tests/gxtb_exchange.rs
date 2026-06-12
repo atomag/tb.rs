@@ -10,6 +10,8 @@ use tblite::basis::BasisSet;
 use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
 use tblite::xtb::gxtb_exchange::{
     gxtb_atom_hadamard_add, gxtb_bocorr_damping_matrix, gxtb_bocorr_damping_matrix_from_tables,
+    gxtb_bocorr_damping_matrix_periodic_images,
+    gxtb_bocorr_damping_matrix_periodic_images_from_tables,
     gxtb_bocorr_pair_strength_from_atom_parameters, gxtb_bocorr_pair_width_from_atom_parameters,
     gxtb_fock_charge_exchange_scaling_by_atom_shell, gxtb_fock_offdiagonal_scaling_by_atom_shell,
     gxtb_fock_onecenter_exchange_tensor_from_tables,
@@ -2117,6 +2119,26 @@ fn bocorr_damping_from_tables_uses_recovered_constructor_defaults() {
 }
 
 #[test]
+fn bocorr_periodic_table_wrapper_with_central_translation_matches_0d_tables() {
+    let structure = water_structure();
+    let translations = array![[0.0, 0.0, 0.0]];
+
+    let periodic =
+        gxtb_bocorr_damping_matrix_periodic_images_from_tables(&structure, translations.view())
+            .unwrap();
+    let finite = gxtb_bocorr_damping_matrix_from_tables(&structure).unwrap();
+
+    for ((iat, jat), &value) in periodic.indexed_iter() {
+        assert_close(
+            value,
+            finite[[iat, jat]],
+            1.0e-17,
+            &format!("table-backed periodic BO central image ({iat},{jat})"),
+        );
+    }
+}
+
+#[test]
 fn bocorr_damping_matrix_matches_decompiled_get_gbocorr_0d_formula() {
     let positions = array![[0.0, 0.0, 0.0], [1.4, 0.0, 0.0], [0.0, 1.0, 0.0]];
     let reference_distances = array![[0.0, 1.2, 1.3], [1.2, 0.0, 1.0], [1.3, 1.0, 0.0]];
@@ -2168,5 +2190,93 @@ fn bocorr_damping_matrix_matches_decompiled_get_gbocorr_0d_formula() {
         damping[[2, 1]],
         0.0,
         "BO correction symmetric writeback 1-2",
+    );
+}
+
+#[test]
+fn bocorr_periodic_images_with_central_translation_reduce_to_0d_formula() {
+    let positions = array![[0.0, 0.0, 0.0], [1.4, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let reference_distances = array![[0.0, 1.2, 1.3], [1.2, 0.0, 1.0], [1.3, 1.0, 0.0]];
+    let pair_strength = array![[0.4, 2.0, 1.5], [2.0, 0.6, 0.9], [1.5, 0.9, 0.8]];
+    let pair_width = array![[0.9, 0.5, 0.4], [0.5, 1.1, 0.7], [0.4, 0.7, 1.2]];
+    let translations = array![[0.0, 0.0, 0.0]];
+
+    let periodic = gxtb_bocorr_damping_matrix_periodic_images(
+        positions.view(),
+        translations.view(),
+        reference_distances.view(),
+        pair_strength.view(),
+        pair_width.view(),
+        0.8,
+    )
+    .unwrap();
+    let finite = gxtb_bocorr_damping_matrix(
+        positions.view(),
+        reference_distances.view(),
+        pair_strength.view(),
+        pair_width.view(),
+        0.8,
+    )
+    .unwrap();
+
+    for ((iat, jat), &value) in periodic.indexed_iter() {
+        assert_close(
+            value,
+            finite[[iat, jat]],
+            1.0e-15,
+            &format!("periodic BO central image reduces to 0D ({iat},{jat})"),
+        );
+    }
+}
+
+#[test]
+fn bocorr_periodic_images_sum_offsite_and_self_image_terms() {
+    let positions = array![[0.0, 0.0, 0.0], [1.4, 0.0, 0.0]];
+    let reference_distances = array![[0.0, 1.2], [1.2, 0.0]];
+    let pair_strength = array![[0.4, 2.0], [2.0, 0.6]];
+    let pair_width = array![[0.9, 0.5], [0.5, 1.1]];
+    let translations = array![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [-2.0, 0.0, 0.0]];
+    let kq = 0.8;
+    let damp = |distance: Real, reference: Real, strength: Real, width: Real| {
+        0.5 * strength * (1.0 + libm::erf(-kq * (distance - reference) / width))
+    };
+
+    let periodic = gxtb_bocorr_damping_matrix_periodic_images(
+        positions.view(),
+        translations.view(),
+        reference_distances.view(),
+        pair_strength.view(),
+        pair_width.view(),
+        kq,
+    )
+    .unwrap();
+
+    let offsite = damp(1.4, 1.2, 2.0, 0.5) + damp(0.6, 1.2, 2.0, 0.5) + damp(3.4, 1.2, 2.0, 0.5);
+    let self_0 = 2.0 * damp(2.0, 0.0, 0.4, 0.9);
+    let self_1 = 2.0 * damp(2.0, 0.0, 0.6, 1.1);
+
+    assert_close(
+        periodic[[0, 1]],
+        offsite,
+        1.0e-15,
+        "periodic BO offsite pair sums central and translated images",
+    );
+    assert_close(
+        periodic[[1, 0]],
+        offsite,
+        1.0e-15,
+        "periodic BO offsite symmetric image sum",
+    );
+    assert_close(
+        periodic[[0, 0]],
+        self_0,
+        1.0e-15,
+        "periodic BO self-image damping for atom 0 skips only central self",
+    );
+    assert_close(
+        periodic[[1, 1]],
+        self_1,
+        1.0e-15,
+        "periodic BO self-image damping for atom 1 skips only central self",
     );
 }

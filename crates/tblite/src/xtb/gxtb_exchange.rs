@@ -472,6 +472,46 @@ pub fn gxtb_bocorr_damping_matrix_from_tables(structure: &Structure) -> Result<A
     )
 }
 
+/// Build the periodic-image g-xTB BO-correction damping matrix from recovered tables.
+///
+/// Translation vectors are explicit because the x64 `get_gbocorr_3d` image
+/// enumeration/cutoff policy is not fully recovered yet. The pair tables and
+/// damping scalar are the same recovered constructor data as the finite
+/// `get_gbocorr_0d` wrapper.
+pub fn gxtb_bocorr_damping_matrix_periodic_images_from_tables(
+    structure: &Structure,
+    translations: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    if structure.positions.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB periodic BO correction needs {} positions, got {}",
+            structure.natoms,
+            structure.positions.len()
+        )));
+    }
+
+    let mut positions = Array2::zeros((structure.natoms, 3));
+    for (iat, position) in structure.positions.iter().enumerate() {
+        positions[[iat, 0]] = position.x;
+        positions[[iat, 1]] = position.y;
+        positions[[iat, 2]] = position.z;
+    }
+
+    let reference_distances = gxtb_mfx_reference_distances_from_tables(structure)?;
+    let atom_parameters = gxtb_mfx_atom_parameters_from_tables(structure)?;
+    let pair_strength = gxtb_bocorr_pair_strength_from_atom_parameters(&atom_parameters)?;
+    let pair_width = gxtb_bocorr_pair_width_from_atom_parameters(&atom_parameters)?;
+
+    gxtb_bocorr_damping_matrix_periodic_images(
+        positions.view(),
+        translations,
+        reference_distances.view(),
+        pair_strength.view(),
+        pair_width.view(),
+        GXTB_BOCORR_DAMPING_STEEPNESS,
+    )
+}
+
 /// Build the decompiled g-xTB BO-correction damping matrix.
 ///
 /// The x64 `get_bocorr_kmatrix` path dispatches to `get_gbocorr_0d` for finite
@@ -533,6 +573,103 @@ pub fn gxtb_bocorr_damping_matrix(
             let value = 0.5 * strength * (1.0 + libm::erf(argument));
             damping[[iat, jat]] = value;
             damping[[jat, iat]] = value;
+        }
+    }
+
+    Ok(damping)
+}
+
+/// Build the periodic-image g-xTB BO-correction damping matrix.
+///
+/// The closed x64 dispatcher calls a separate `get_gbocorr_3d` branch when
+/// periodic-image flags are set. The clean arithmetic body still needs better
+/// slicing, but the pair kernel follows the recovered `get_gbocorr_0d` damping
+/// form over explicit lattice translations. The central self image
+/// (`iat == jat`, translation zero) is skipped; all other atom/image pairs are
+/// accumulated into the atom-pair damping matrix.
+pub fn gxtb_bocorr_damping_matrix_periodic_images(
+    positions: ArrayView2<'_, Real>,
+    translations: ArrayView2<'_, Real>,
+    reference_distances: ArrayView2<'_, Real>,
+    pair_strength: ArrayView2<'_, Real>,
+    pair_width: ArrayView2<'_, Real>,
+    kq: Real,
+) -> Result<Array2<Real>> {
+    let nat = positions.nrows();
+    if positions.ncols() != 3 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB periodic BO correction positions must have shape nat x 3, got {:?}",
+            positions.dim()
+        )));
+    }
+    if translations.ncols() != 3 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB periodic BO correction translations must have shape nimg x 3, got {:?}",
+            translations.dim()
+        )));
+    }
+    validate_bocorr_pair_matrix("reference distances", reference_distances, nat)?;
+    validate_bocorr_pair_matrix("pair strength", pair_strength, nat)?;
+    validate_bocorr_pair_matrix("pair width", pair_width, nat)?;
+    if !kq.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB periodic BO correction kq must be finite, got {kq}"
+        )));
+    }
+    for iat in 0..nat {
+        for axis in 0..3 {
+            let value = positions[[iat, axis]];
+            if !value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB periodic BO correction position ({iat},{axis}) must be finite, got {value}"
+                )));
+            }
+        }
+    }
+    for itrans in 0..translations.nrows() {
+        for axis in 0..3 {
+            let value = translations[[itrans, axis]];
+            if !value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB periodic BO correction translation ({itrans},{axis}) must be finite, got {value}"
+                )));
+            }
+        }
+    }
+
+    let mut damping = Array2::zeros((nat, nat));
+    for iat in 0..nat {
+        for jat in 0..nat {
+            let reference_distance = reference_distances[[iat, jat]];
+            let strength = pair_strength[[iat, jat]];
+            let width = pair_width[[iat, jat]];
+            if width <= 0.0 {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB periodic BO correction width ({iat},{jat}) must be positive, got {width}"
+                )));
+            }
+
+            let mut value = 0.0;
+            for itrans in 0..translations.nrows() {
+                let tx = translations[[itrans, 0]];
+                let ty = translations[[itrans, 1]];
+                let tz = translations[[itrans, 2]];
+                if iat == jat && tx == 0.0 && ty == 0.0 && tz == 0.0 {
+                    continue;
+                }
+                let dx = positions[[iat, 0]] - positions[[jat, 0]] + tx;
+                let dy = positions[[iat, 1]] - positions[[jat, 1]] + ty;
+                let dz = positions[[iat, 2]] - positions[[jat, 2]] + tz;
+                let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+                let argument = -kq * (distance - reference_distance) / width;
+                value += 0.5 * strength * (1.0 + libm::erf(argument));
+            }
+            if !value.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB periodic BO correction damping({iat},{jat}) is invalid: {value}"
+                )));
+            }
+            damping[[iat, jat]] = value;
         }
     }
 

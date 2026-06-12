@@ -1507,6 +1507,15 @@ population state it needs, not another isolated parameter table.
 - [x] Recovered x64 BO constructor pair matrices: arithmetic `pa_fock_cscale`
   for `strength_AB`, geometric `pa_fock_crad` for `width_AB`, and
   `__NLITPACK_46 = 1.8897261246204404` as the finite-system BO erf scalar.
+- [x] Added the periodic-image BO damping kernel
+  `gxtb_bocorr_damping_matrix_periodic_images` plus a table-backed wrapper.
+  The helper applies the recovered 0D erf damping form over explicit
+  translations, skips only the central self image, and is tested to reduce
+  exactly to the finite table-backed matrix when only the central translation is
+  supplied. This is the safe Rust pair-kernel building block for
+  `get_gbocorr_3d`; the binary image enumeration/cutoff policy still needs a
+  better decompile slice or dedicated periodic fixture before full parity can
+  be claimed.
 - [x] Implemented the decompiled `onsite_ri_hadamard_add` same-shell AO block
   primitive with the recovered `epsilon(1.0)` absolute-value skip threshold.
 - [x] Recovered and implemented the x64 Fock constructor atom-shell descriptor
