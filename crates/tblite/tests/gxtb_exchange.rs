@@ -22,8 +22,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
-    gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_dgemm,
-    gxtb_source_field_dsymm, gxtb_source_field_elementwise_product,
+    gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
+    gxtb_source_field_dgemm, gxtb_source_field_dsymm, gxtb_source_field_elementwise_product,
     gxtb_source_field_onsite_fx_symv_columns, mfx_average, mfx_fock_matrix_compact,
     mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density, ofx_fock_from_dual_density,
     GxtbKfockAtomHadamardTerm, GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind,
@@ -1528,6 +1528,24 @@ fn source_field_elementwise_product_matches_decompiled_var760_to_istack920_store
 }
 
 #[test]
+fn source_field_daxpy_matches_closed_wrap_daxpy_contract() {
+    let xvec = array![1.0, -2.0, 0.5, 4.0];
+    let yvec = array![0.25, 3.0, -1.0, 0.75];
+
+    let actual = gxtb_source_field_daxpy(xvec.view(), yvec.view(), 0.25).unwrap();
+    let expected = array![0.5, 2.5, -0.875, 1.75];
+
+    for (index, (&value, &expected_value)) in actual.iter().zip(expected.iter()).enumerate() {
+        assert_close(
+            value,
+            expected_value,
+            1.0e-15,
+            &format!("x64 get_kfock wrap_daxpy source vector index {index}"),
+        );
+    }
+}
+
+#[test]
 fn source_field_dgemm_matches_ref_tblite_wrap_dgemm_contract() {
     let amat = array![[1.0, -2.0, 0.5], [0.25, 3.0, -4.0]];
     let bmat = array![[0.5, 4.0], [-1.5, -2.0], [0.125, 0.75]];
@@ -1928,7 +1946,7 @@ fn get_kfock_source_setup_contract_records_decompiled_event_sequence() {
 
     assert_eq!(
         events.iter().map(|event| event.line).collect::<Vec<_>>(),
-        vec![1468, 1529, 1582, 2084, 2254, 2505, 2524, 2541, 3220, 3244],
+        vec![1468, 1529, 1582, 2084, 2254, 2505, 2524, 2541, 3211, 3220, 3244, 3283,],
         "x64 get_kfock source setup event lines"
     );
     assert_eq!(
@@ -1942,8 +1960,10 @@ fn get_kfock_source_setup_contract_records_decompiled_event_sequence() {
             GxtbKfockSourceSetupKind::OnsiteFxSymv,
             GxtbKfockSourceSetupKind::BlasDgemm,
             GxtbKfockSourceSetupKind::OutlinedWorker,
+            GxtbKfockSourceSetupKind::BlasDaxpy,
             GxtbKfockSourceSetupKind::BlasDsymm,
             GxtbKfockSourceSetupKind::BlasDgemm,
+            GxtbKfockSourceSetupKind::BlasDaxpy,
         ],
         "x64 get_kfock source setup event kinds"
     );
@@ -1977,16 +1997,50 @@ fn get_kfock_source_setup_contract_records_decompiled_event_sequence() {
     );
     assert_eq!(
         events[8].literal_selectors,
+        &["0x3fd0000000000000"],
+        "line 3211 daxpy keeps 0.25 scale literal"
+    );
+    assert!(
+        events[8]
+            .descriptors
+            .contains(&GxtbKfockRecoveredDescriptor::IStack520),
+        "line 3211 daxpy keeps the iStack_520 scale source"
+    );
+    assert!(
+        events[8]
+            .descriptors
+            .contains(&GxtbKfockRecoveredDescriptor::IStack700),
+        "line 3211 daxpy keeps the destination descriptor"
+    );
+    assert_eq!(
+        events[9].literal_selectors,
         &["obj.__NLITPACK_0.0.3.a"],
         "line 3220 dsymm literal selectors"
     );
     assert_eq!(
-        events[9].descriptors,
+        events[10].descriptors,
         &[
             GxtbKfockRecoveredDescriptor::IStack980,
             GxtbKfockRecoveredDescriptor::Var760,
         ],
         "line 3244 dgemm descriptors"
+    );
+    assert_eq!(
+        events[11].literal_selectors,
+        &["0x3fe0000000000000"],
+        "line 3283 daxpy keeps 0.5 scale literal"
+    );
+    assert!(
+        events[11]
+            .descriptors
+            .contains(&GxtbKfockRecoveredDescriptor::IStack580),
+        "line 3283 daxpy keeps the iStack_580 scale source"
+    );
+    assert!(
+        events[11]
+            .descriptors
+            .contains(&GxtbKfockRecoveredDescriptor::IStack670),
+        "line 3283 daxpy keeps the explicit descriptor argument"
     );
 }
 
@@ -2019,7 +2073,7 @@ fn get_kfock_source_setup_contract_keeps_hidden_stack_evidence() {
         "line 2541 outlined worker must retain the third onsite-FX source descriptor"
     );
     assert_eq!(
-        events[8].hidden_stack_args[0].value, "obj.__NLITPACK_1.0.3.a",
+        events[9].hidden_stack_args[0].value, "obj.__NLITPACK_1.0.3.a",
         "line 3220 dsymm keeps the non-default literal stack value"
     );
 }

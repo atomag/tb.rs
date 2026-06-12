@@ -46,7 +46,9 @@ STACK_ARG_ASSIGN_RE = re.compile(
 RETURN_ADDRESS_RE = re.compile(r"^0x80[0-9a-fA-F]{5,}$")
 OBJECT_SLOT_RE = re.compile(r"\+\s*(0x[0-9a-fA-F]+)")
 NLITPACK_RE = re.compile(r"obj\.__NLITPACK_[A-Za-z0-9_.]+")
-BLAS_RE = re.compile(r"\btblite_blas_level3_mp_wrap_(dsymm|dgemm)_\b")
+BLAS_LEVEL3_RE = re.compile(r"\btblite_blas_level3_mp_wrap_(dsymm|dgemm)_\b")
+BLAS_LEVEL1_RE = re.compile(r"\btblite_blas_level1_mp_wrap_(daxpy)_\b")
+DAXPY_DESCRIPTOR_RE = re.compile(r"\b((?:iStack|var)_[0-9A-Za-z]+h?)\b")
 KFOCK_OUTLINED_WORKER_RE = re.compile(r"\bfcn\.08016cf2\s*\(")
 KFOCK_ELEMENTWISE_PRODUCT_TARGETS = ("iStack_920",)
 KFOCK_ELEMENTWISE_PRODUCT_SOURCES = ("var_760h",)
@@ -400,6 +402,16 @@ def extract_hidden_stack_args(context: str) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(latest_by_offset.items(), key=lambda item: offset_sort_key(item[0])))
 
 
+def extract_daxpy_descriptors(call_text: str, setup_context: str) -> tuple[str, ...]:
+    descriptors = list(STACK_DESCRIPTOR_RE.findall(call_text))
+    descriptors.extend(DAXPY_DESCRIPTOR_RE.findall(setup_context))
+    return unique_sorted(tuple(descriptors))
+
+
+def extract_scalar_literals(context: str) -> tuple[str, ...]:
+    return unique_sorted((*NLITPACK_RE.findall(context), *HEX_FLOAT_RE.findall(context)))
+
+
 def collect_call_block(lines: list[str], start: int) -> tuple[str, int]:
     block = [lines[start]]
     end = start
@@ -416,21 +428,39 @@ def extract_source_setup_events(source: str, context_before: int = 16) -> tuple[
     index = 0
     while index < len(lines):
         line = lines[index]
-        blas_match = BLAS_RE.search(line)
+        blas_level3_match = BLAS_LEVEL3_RE.search(line)
+        blas_level1_match = BLAS_LEVEL1_RE.search(line)
         helper_match = HELPER_RE.search(line)
         worker_match = KFOCK_OUTLINED_WORKER_RE.search(line)
-        if blas_match is not None:
+        if blas_level3_match is not None:
             call_text, end = collect_call_block(lines, index)
             setup_start = max(previous_event_end + 1, index - context_before)
             setup_context = "\n".join(lines[setup_start : end + 1])
             events.append(
                 KfockSourceSetupEvent(
                     line=index + 1,
-                    kind=f"blas_{blas_match.group(1)}",
+                    kind=f"blas_{blas_level3_match.group(1)}",
                     text=call_text,
                     descriptors=unique_sorted(STACK_DESCRIPTOR_RE.findall(call_text)),
                     hidden_stack_args=extract_hidden_stack_args(setup_context),
-                    literal_selectors=unique_sorted(NLITPACK_RE.findall(call_text)),
+                    literal_selectors=extract_scalar_literals(call_text),
+                )
+            )
+            previous_event_end = end
+            index = end + 1
+            continue
+        if blas_level1_match is not None:
+            call_text, end = collect_call_block(lines, index)
+            setup_start = max(previous_event_end + 1, index - max(context_before, 24))
+            setup_context = "\n".join(lines[setup_start : end + 1])
+            events.append(
+                KfockSourceSetupEvent(
+                    line=index + 1,
+                    kind=f"blas_{blas_level1_match.group(1)}",
+                    text=setup_context,
+                    descriptors=extract_daxpy_descriptors(call_text, setup_context),
+                    hidden_stack_args=extract_hidden_stack_args(setup_context),
+                    literal_selectors=extract_scalar_literals(setup_context),
                 )
             )
             previous_event_end = end

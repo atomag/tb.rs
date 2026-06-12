@@ -210,6 +210,20 @@ sym.tblite_exchange_fock_mp_onsite_fx_symv(iVar49, iVar36, iVar23, iVar47, iVar5
 sym.tblite_exchange_fock_mp_onsite_fx_symv
           (iVar23, iVar36, iVar49 + 0x58, iVar49 + 0xa0, iVar49 + 0xe8, iVar49 + 0x130);
 tblite_blas_level3_mp_wrap_dgemm_(&var_760h, iVar36, &iStack_c20, 0, 0, obj.__NLITPACK_0.0.3.a);
+auVar10._0_8_ = *(uint64_t *)(iStack_520 + uVar44 * 8);
+auVar56 = vmulsd_avx(ZEXT816(0x3fd0000000000000), auVar10);
+uStack_c8 = auVar56._0_8_;
+iStack_700 = iVar36;
+uStack_688 = uStack_730;
+*(undefined8 *)((int64_t)piVar31 + -8) = 0x8016255;
+tblite_blas_level1_mp_wrap_daxpy_();
+auVar11._0_8_ = *(uint64_t *)(iStack_580 + uVar44 * 8);
+auVar56 = vmulsd_avx(ZEXT816(0x3fe0000000000000), auVar11);
+uStack_c0 = auVar56._0_8_;
+iStack_670 = iVar36;
+uStack_638 = uVar13;
+*(undefined8 *)((int64_t)piVar31 + -8) = 0x801646c;
+tblite_blas_level1_mp_wrap_daxpy_(&iStack_670);
 *(int64_t **)((int64_t)piVar31 + -0x50) = &var_760h;
 *(int64_t **)((int64_t)piVar31 + -0x48) = &iStack_800;
 *(int64_t **)((int64_t)piVar31 + -0x40) = &iStack_860;
@@ -357,6 +371,8 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
                 "elementwise_product",
                 "onsite_fx_symv",
                 "blas_dgemm",
+                "blas_daxpy",
+                "blas_daxpy",
                 "outlined_worker",
             ),
         )
@@ -380,10 +396,15 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         self.assertEqual(events[3].descriptors, ("iStack_920", "var_760h"))
         self.assertEqual(events[5].descriptors, ("iStack_c20", "var_760h"))
         self.assertEqual(events[5].literal_selectors, ("obj.__NLITPACK_0.0.3.a",))
-        self.assertIn(("-0x50", "&var_760h"), events[6].hidden_stack_args)
-        self.assertIn(("-0x48", "&iStack_800"), events[6].hidden_stack_args)
-        self.assertIn(("-0x40", "&iStack_860"), events[6].hidden_stack_args)
-        self.assertIn(("-0x38", "&iStack_8c0"), events[6].hidden_stack_args)
+        self.assertEqual(events[6].descriptors, ("iStack_520", "iStack_700"))
+        self.assertEqual(events[6].literal_selectors, ("0x3fd0000000000000",))
+        self.assertIn("iStack_670", events[7].descriptors)
+        self.assertIn("iStack_580", events[7].descriptors)
+        self.assertEqual(events[7].literal_selectors, ("0x3fe0000000000000",))
+        self.assertIn(("-0x50", "&var_760h"), events[8].hidden_stack_args)
+        self.assertIn(("-0x48", "&iStack_800"), events[8].hidden_stack_args)
+        self.assertIn(("-0x40", "&iStack_860"), events[8].hidden_stack_args)
+        self.assertIn(("-0x38", "&iStack_8c0"), events[8].hidden_stack_args)
 
     def test_writes_reviewable_json_and_markdown(self) -> None:
         module = load_module()
