@@ -544,6 +544,70 @@ def one_center_exchange_value_entry() -> dict[str, Any]:
     }
 
 
+def spin_polarization_entry() -> dict[str, Any]:
+    module = load_sibling_module("extract_gxtb_spin_data")
+    obj = module.read_archive_member(module.DEFAULT_ARCHIVE, module.DEFAULT_MEMBER)
+    sections = module.parse_elf_sections(obj)
+    symbols = module.parse_elf_symbols(obj, sections)
+    module.validate_symbol_sizes(symbols)
+    if module.MAX_ELEM != SUPPORTED_MAX_ELEM:
+        raise ValueError(
+            f"spin-polarization MAX_ELEM is {module.MAX_ELEM}, expected {SUPPORTED_MAX_ELEM}"
+        )
+    tables = [
+        table_record(
+            "SPIN_CONSTANTS_WB97MV",
+            "element_channel",
+            module.MAX_ELEM * module.N_CHANNELS,
+            symbol=module.SPIN_CONSTANTS_SYMBOL,
+            channels=module.N_CHANNELS,
+        )
+    ]
+
+    return {
+        "family": "spin-polarization",
+        "source": f"{relative(module.DEFAULT_ARCHIVE)}:{module.DEFAULT_MEMBER}",
+        "supported_elements": module.MAX_ELEM,
+        "table_count": len(tables),
+        "tables": tables,
+        "channels": module.N_CHANNELS,
+    }
+
+
+def spin_polarization_value_entry() -> dict[str, Any]:
+    module = load_sibling_module("extract_gxtb_spin_data")
+    obj = module.read_archive_member(module.DEFAULT_ARCHIVE, module.DEFAULT_MEMBER)
+    sections = module.parse_elf_sections(obj)
+    symbols = module.parse_elf_symbols(obj, sections)
+    module.validate_symbol_sizes(symbols)
+    values = module.read_f64_array(
+        obj,
+        sections,
+        symbols,
+        module.SPIN_CONSTANTS_SYMBOL,
+        module.MAX_ELEM * module.N_CHANNELS,
+    )
+    table_records = [
+        table_record(
+            "SPIN_CONSTANTS_WB97MV",
+            "element_channel",
+            len(values),
+            symbol=module.SPIN_CONSTANTS_SYMBOL,
+            channels=module.N_CHANNELS,
+            values=chunked(values, module.N_CHANNELS),
+        )
+    ]
+
+    return {
+        "family": "spin-polarization",
+        "source": f"{relative(module.DEFAULT_ARCHIVE)}:{module.DEFAULT_MEMBER}",
+        "supported_elements": module.MAX_ELEM,
+        "table_count": len(table_records),
+        "tables": table_records,
+        "channels": module.N_CHANNELS,
+    }
+
+
 def coverage_manifest() -> list[dict[str, Any]]:
     entries = [
         closed_eeqbc2025_entry(),
@@ -553,6 +617,7 @@ def coverage_manifest() -> list[dict[str, Any]]:
         qvszp_basis_entry(),
         qvszp_effective_charge_entry(),
         repulsion_entry(),
+        spin_polarization_entry(),
         xtb_module_entry(),
     ]
     return sorted(entries, key=lambda entry: entry["family"])
@@ -567,6 +632,7 @@ def all_element_value_cache() -> dict[str, Any]:
         qvszp_basis_value_entry(),
         qvszp_effective_charge_value_entry(),
         repulsion_value_entry(),
+        spin_polarization_value_entry(),
         xtb_module_value_entry(),
     ]
     return {

@@ -43,6 +43,7 @@ class GxtbTableCoverageTests(unittest.TestCase):
                 "q-vszp-basis",
                 "q-vszp-effective-charge",
                 "repulsion",
+                "spin-polarization",
                 "xtb-module",
             },
         )
@@ -90,6 +91,11 @@ class GxtbTableCoverageTests(unittest.TestCase):
             families["one-center-exchange"]["tables"][0]["total_values"],
             103 * 10,
         )
+        self.assertEqual(families["spin-polarization"]["channels"], 10)
+        self.assertEqual(
+            families["spin-polarization"]["tables"][0]["total_values"],
+            103 * 10,
+        )
 
     def test_all_element_value_cache_materializes_every_table_family(self) -> None:
         module = load_module()
@@ -108,6 +114,7 @@ class GxtbTableCoverageTests(unittest.TestCase):
                 "q-vszp-basis",
                 "q-vszp-effective-charge",
                 "repulsion",
+                "spin-polarization",
                 "xtb-module",
             },
         )
@@ -156,6 +163,10 @@ class GxtbTableCoverageTests(unittest.TestCase):
         onecenter = families["one-center-exchange"]["tables"][0]
         self.assertEqual(len(onecenter["values"]), 103)
         self.assertEqual(len(onecenter["values"][0]), 10)
+
+        spin = families["spin-polarization"]["tables"][0]
+        self.assertEqual(len(spin["values"]), 103)
+        self.assertEqual(len(spin["values"][0]), 10)
 
         d4s_rev = {table["name"]: table for table in families["d4s-rev"]["tables"]}
         self.assertEqual(len(d4s_rev["REFN"]["values"]), 103)

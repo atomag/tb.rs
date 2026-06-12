@@ -32,7 +32,7 @@ Principles:
   The ignored cache materializes every currently recovered table family for
   `Z=1..103`, including xTB-module ACP/H0/TB/Fock tables, repulsion plus the
   pair-radius triangle, closed/open EEQBC2025, q-vSZP parameters and basis,
-  one-center exchange, and D4S-rev data.
+  one-center exchange, spin-polarization W0 constants, and D4S-rev data.
 
 ## Status Snapshot: 2026-06-11
 
@@ -1623,11 +1623,18 @@ population state it needs, not another isolated parameter table.
   symbol extents, emits all 103 element rows, and is tested byte-for-byte
   against `gxtb_onecxints_data.rs`. The generated Rust now points at the
   archive/member source instead of a temporary recovered object.
+- [x] Added the matching x64 archive extractor for g-xTB spin-polarization W0
+  constants: `scripts/extract_gxtb_spin_data.py` reads
+  `src_tblite_data_spin.f90.o`, validates the 103x10
+  `spin_constants_wb97mv` symbol plus the 4x4 angular `lidx` map, emits
+  `gxtb_spin_data.rs`, and is tested byte-for-byte against the checked-in
+  Rust module. The generated module documents SI Eq. 120/121 and the
+  ss/sp/sd/sf/pp/pd/pf/dd/df/ff channel order.
 - [x] Added `scripts/gxtb_table_coverage.py` as the consolidated all-element
   manifest for g-xTB extraction work. It delegates back to the owning extractors
   and guards xTB-module, repulsion, closed EEQBC2025, open EEQBC2025, q-vSZP
-  effective-charge, q-vSZP basis, and one-center exchange table families at
-  Z=1..103.
+  effective-charge, q-vSZP basis, one-center exchange, and spin-polarization
+  table families at Z=1..103.
   The manifest now emits individual table records with shape, source symbol,
   total value count, and per-table element extent, so ACP, H0, TB/Fock,
   repulsion, EEQBC, q-vSZP, and one-center exchange coverage can be audited
@@ -1638,7 +1645,8 @@ population state it needs, not another isolated parameter table.
   closed/open EEQBC2025, q-vSZP effective-charge, the full q-vSZP basis
   (`318` shells / `1598` primitives), repulsion including the upper-triangular
   pair vdW table, xTB-module ACP/H0/TB/Fock tables, one-center exchange rows,
-  and the closed x64 D4S-rev model/reference tables. D4S-rev coverage validates
+  spin-polarization W0 rows, and the closed x64 D4S-rev model/reference tables.
+  D4S-rev coverage validates
   the separate `dftd4_model_reference_d4srev` object plus tanh, covalent-radius,
   R4/R2, pair-weight, hardness, effective-charge, and Pauling-EN data objects;
   the cache reshapes `REFN`, 7-reference arrays, 23-frequency polarizabilities,
@@ -1649,9 +1657,9 @@ population state it needs, not another isolated parameter table.
   ARM64 helper cache, or reference Fortran sources.
 - [x] Regenerated the all-element value cache on 2026-06-12 with
   `python3 scripts/gxtb_table_coverage.py --values-out tmp/gxtb_tables/all_element_tables.json > tmp/gxtb_tables/coverage_manifest.json`.
-  The manifest covers 8 families at Z=1..103: closed/open EEQBC2025, D4S-rev,
-  one-center exchange, q-vSZP basis/effective-charge, repulsion, and the
-  xTB-module tables.
+  The manifest covers 9 families at Z=1..103: closed/open EEQBC2025, D4S-rev,
+  one-center exchange, spin-polarization, q-vSZP basis/effective-charge,
+  repulsion, and the xTB-module tables.
 - [x] Added cached g-xTB stdout shell populations to the water reference
   fixture and a molecule-level parity gate:
   `gxtb_water_stdout_shell_populations_reconstruct_binary_shell_charges`
@@ -1671,6 +1679,12 @@ population state it needs, not another isolated parameter table.
   `gxtb_water_cation_stdout_shell_populations_reconstruct_open_shell_charges`
   checks cached artifacts, total charge, total magnetization, per-shell
   magnetization sums, and charge reconstruction from H0 reference occupations.
+- [x] Implemented `GxtbSpinPolarization::from_gxtb_tables`, which builds the
+  SI Eq. 121 onsite `W_l,l',A` matrices from the extracted all-element
+  WB97M-V W0 table and g-xTB `pa_wll_scale`. The water-cation fixture now
+  exercises SI Eq. 120/124 against binary stdout shell magnetizations and
+  manually evaluated O/H reference constants, producing a real open-shell
+  pre-SCF spin-polarization energy/potential gate before full SCF wiring.
 - [x] Added `scripts/extract_qvszp_basis_data.py` and the generated production
   module `xtb::qvszp_basis_data`. `gxtb_qvszp_basis_table()` now returns the
   complete source-backed `basisq_gxtb` table for Z=1..103, with tests proving

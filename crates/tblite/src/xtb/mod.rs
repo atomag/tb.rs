@@ -20,6 +20,8 @@ pub mod gxtb_exchange;
 pub(crate) mod gxtb_onecxints_data;
 pub mod gxtb_param_data;
 pub mod gxtb_shell_tb;
+pub mod gxtb_spin;
+pub(crate) mod gxtb_spin_data;
 pub mod gxtb_xtb_param_data;
 pub mod h0;
 pub mod ipea1;

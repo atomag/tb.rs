@@ -9,6 +9,7 @@ use tblite::basis::r#type::{BasisSet, Cgto};
 use tblite::scf::{build_integral_bundle_for_structure, potential::ScfPotentialScratch};
 use tblite::wavefunction::Wavefunction;
 use tblite::xtb::gxtb::{GxtbModel, GxtbPrescfInput, GxtbRepulsionInput};
+use tblite::xtb::gxtb_spin::GxtbSpinPolarization;
 use tblite::xtb::h0::CoreHamiltonian;
 
 const MCTC_BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
@@ -960,6 +961,56 @@ fn gxtb_water_cation_stdout_shell_populations_reconstruct_open_shell_charges() {
         &reference.parsed.mulliken_charges,
         2.0e-6,
         "g-XTB water cation stdout shell populations reconstruct Mulliken atom charges",
+    );
+}
+
+#[test]
+fn gxtb_water_cation_spin_polarization_from_stdout_shell_magnetization() {
+    let fixture: GxtbReferenceFixture =
+        load_fixture(&gxtb_fixture_root("water_cation").join("fixture.json"));
+    let reference = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "reference")
+        .expect("missing g-xTB water cation reference run");
+    let (structure, _model, _state, basis) =
+        gxtb_prescf_h0_basis_for_structure_and_charge(gxtb_water_structure_bohr(), 1.0);
+
+    let mut shell_magnetizations = vec![0.0; basis.nsh];
+    for iat in 0..structure.natoms {
+        let row = &reference.parsed.shell_magnetizations[iat];
+        assert_eq!(row.shell_magnetizations.len(), basis.nsh_at[iat]);
+        let offset = basis.ish_at[iat];
+        for (local_shell, &magnetization) in row.shell_magnetizations.iter().enumerate() {
+            shell_magnetizations[offset + local_shell] = magnetization;
+        }
+    }
+
+    let spin = GxtbSpinPolarization::from_gxtb_tables(&structure, &basis)
+        .expect("build g-xTB spin-polarization model");
+    let energy = spin
+        .energy_from_shell_magnetizations(&shell_magnetizations)
+        .expect("evaluate g-xTB spin-polarization energy");
+    let potential = spin
+        .potential_from_shell_magnetizations(&shell_magnetizations)
+        .expect("evaluate g-xTB spin-polarization shell potential");
+
+    assert_close(
+        energy,
+        -0.031_552_780_484_407_11,
+        1.0e-14,
+        "g-XTB SI Eq. 120 spin-polarization energy from stdout shell magnetizations",
+    );
+    assert_slice_close(
+        &potential,
+        &[
+            -0.025_808_022_866_658_984,
+            -0.054_111_527_705_917_206,
+            -0.001_503_408_402_190_930_6,
+            -0.001_503_408_402_190_930_6,
+        ],
+        1.0e-14,
+        "g-XTB SI Eq. 124 magnetization-channel shell potential",
     );
 }
 
