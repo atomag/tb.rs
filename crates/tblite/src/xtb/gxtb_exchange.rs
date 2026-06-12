@@ -2392,6 +2392,32 @@ pub fn gxtb_source_field_dsymm(
     Ok(out)
 }
 
+/// Apply the recovered line-2524 explicit-zero DGEMM source update.
+///
+/// The x64 finite `get_kfock` branch calls
+/// `wrap_dgemm(var_760h, var_4a0h, iStack_c20, transa=absent,
+/// transb=absent, alpha=0.0, beta=absent)`. Since `wrap_dgemm` defaults an
+/// absent `beta` to `0.0`, this evaluates the full descriptor-shaped operation
+/// as `0.0 * (var_760 * var_4a0) + 0.0 * iStack_c20`. Keeping that explicit
+/// multiplication here follows the paper/SI implementation policy for
+/// binary-inactive or zero-scaled terms: validate and preserve the equation
+/// shape instead of replacing it with an unlabeled zero fill.
+pub fn gxtb_get_kfock_apply_line2524_zero_dgemm_update(
+    var_760: ArrayView2<'_, Real>,
+    var_4a0: ArrayView2<'_, Real>,
+    i_stack_c20: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    gxtb_source_field_dgemm(
+        var_760,
+        var_4a0,
+        i_stack_c20,
+        GxtbSourceFieldTranspose::None,
+        GxtbSourceFieldTranspose::None,
+        0.0,
+        0.0,
+    )
+}
+
 /// Source fields produced by the recovered late `get_kfock` DSYMM/DGEMM segment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockDsymmDgemmSourceFields {
