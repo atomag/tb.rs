@@ -1631,9 +1631,11 @@ population state it needs, not another isolated parameter table.
   construction, normal production `BasisSet` lowering, and H0-adapted q-vSZP
   lowering are implemented. Injected-state H0 source-block parity is now
   covered for the first water O-H/H-H raw overlap values, and production
-  pre-SCF now matches the binary water normal/H0 qeff fixture. Remaining
-  q-vSZP work is CN derivatives/periodic policy and binary basis export checks,
-  not decompiling another q-vSZP implementation.
+  pre-SCF now matches the binary water normal/H0 qeff fixture. The local
+  effective-charge response `dqeff/dq`, `dqeff/dCN`, and `dqeff/dq_EEQBC` is
+  implemented from the same source/binary formula. Remaining q-vSZP work is
+  Cartesian CN/basis derivatives, periodic policy, and binary basis export
+  checks, not decompiling another q-vSZP implementation.
 - [ ] g-xTB Hamiltonian parity. Real scalar H0 tables, `get_shpoly2`,
   `get_shpoly4`, `get_rad`, `get_diat_scale`, `new_gxtb_h0spec` angular
   scaling, q-vSZP shell mapping, `CoreHamiltonian::new_gxtb` defaults, initial

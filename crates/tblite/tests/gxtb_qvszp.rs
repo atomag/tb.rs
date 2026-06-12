@@ -12,10 +12,11 @@ use tblite::xtb::gxtb_xtb_param_data;
 use tblite::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_basis_table,
     gxtb_qvszp_effective_charge_parameters, parse_qvszp_basis_table, qvszp_coordination_numbers,
-    qvszp_effective_charge, qvszp_effective_charges, qvszp_gxtb_contraction_coefficient,
-    qvszp_gxtb_contraction_coefficients, qvszp_primitive_gaussian_normalization,
-    qvszp_shell_normalization_factor, qvszp_standalone_scaling_factor, QvszpDescriptorState,
-    QvszpEffectiveChargeParameters, QvszpStandaloneScalingParameters,
+    qvszp_effective_charge, qvszp_effective_charge_derivatives, qvszp_effective_charges,
+    qvszp_gxtb_contraction_coefficient, qvszp_gxtb_contraction_coefficients,
+    qvszp_primitive_gaussian_normalization, qvszp_shell_normalization_factor,
+    qvszp_standalone_scaling_factor, QvszpDescriptorState, QvszpEffectiveChargeParameters,
+    QvszpStandaloneScalingParameters,
 };
 
 #[test]
@@ -27,9 +28,9 @@ fn qvszp_effective_charge_applies_binary_quadratic_and_cn_charge_terms() {
         k3: -0.5,
     };
 
-    let charge = 0.25;
-    let coordination_number = 2.25;
-    let eeqbc_charge = -0.1;
+    let charge: Real = 0.25;
+    let coordination_number: Real = 2.25;
+    let eeqbc_charge: Real = -0.1;
     let actual = qvszp_effective_charge(charge, coordination_number, eeqbc_charge, parameters);
     let expected: Real = 1.2 * (charge - (-0.3) * charge * charge)
         + 0.4 * ((coordination_number + 1.0e-12).sqrt() - 1.0e-6)
@@ -38,6 +39,75 @@ fn qvszp_effective_charge_applies_binary_quadratic_and_cn_charge_terms() {
     assert!(
         (actual - expected).abs() < 1.0e-14,
         "q-vSZP qeff mismatch: actual={actual}, expected={expected}"
+    );
+}
+
+#[test]
+fn qvszp_effective_charge_derivatives_follow_binary_formula() {
+    let parameters = QvszpEffectiveChargeParameters {
+        k0: 1.2,
+        k1: -0.3,
+        k2: 0.4,
+        k3: -0.5,
+    };
+    let charge: Real = 0.25;
+    let coordination_number: Real = 2.25;
+    let eeqbc_charge: Real = -0.1;
+
+    let actual =
+        qvszp_effective_charge_derivatives(charge, coordination_number, eeqbc_charge, parameters)
+            .expect("q-vSZP derivative inputs are valid");
+
+    assert_close(
+        actual.charge,
+        parameters.k0 * (1.0 - 2.0 * parameters.k1 * charge),
+        1.0e-15,
+        "dqeff/dq",
+    );
+    assert_close(
+        actual.coordination_number,
+        0.5 * parameters.k2 / (coordination_number + 1.0e-12).sqrt() + parameters.k3 * eeqbc_charge,
+        1.0e-15,
+        "dqeff/dCN",
+    );
+    assert_close(
+        actual.eeqbc_charge,
+        parameters.k3 * coordination_number,
+        1.0e-15,
+        "dqeff/dq_EEQBC",
+    );
+
+    let step = 1.0e-6;
+    let finite_charge =
+        (qvszp_effective_charge(charge + step, coordination_number, eeqbc_charge, parameters)
+            - qvszp_effective_charge(charge - step, coordination_number, eeqbc_charge, parameters))
+            / (2.0 * step);
+    let finite_cn =
+        (qvszp_effective_charge(charge, coordination_number + step, eeqbc_charge, parameters)
+            - qvszp_effective_charge(charge, coordination_number - step, eeqbc_charge, parameters))
+            / (2.0 * step);
+    let finite_eeqbc =
+        (qvszp_effective_charge(charge, coordination_number, eeqbc_charge + step, parameters)
+            - qvszp_effective_charge(charge, coordination_number, eeqbc_charge - step, parameters))
+            / (2.0 * step);
+
+    assert_close(
+        actual.charge,
+        finite_charge,
+        1.0e-10,
+        "finite diff dqeff/dq",
+    );
+    assert_close(
+        actual.coordination_number,
+        finite_cn,
+        1.0e-10,
+        "finite diff dqeff/dCN",
+    );
+    assert_close(
+        actual.eeqbc_charge,
+        finite_eeqbc,
+        1.0e-10,
+        "finite diff dqeff/dq_EEQBC",
     );
 }
 
