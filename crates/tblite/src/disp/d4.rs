@@ -72,6 +72,22 @@ pub const GXTB_D4SREV_A2: Real = 0.0;
 /// the ATM path for a specific mode, call `new_d4srev_dispersion` with `s9 = 0`
 /// at that call site. Keep the equation-level parameter nonzero here.
 pub const GXTB_D4SREV_S9: Real = 1.826_410_691;
+/// Current released-binary wiring scale for the SI Eq. 161 two-body term.
+///
+/// `from_gxtb` and `new_d4srev_dispersion` implement the paper equation. The
+/// cached x64/ARM g-xTB executable constructs the D4S-rev object, but its
+/// printed `dispersion energy` is not the full self-consistent pair contribution
+/// from SI Eq. 161. Keep the term in production Rust and multiply it by zero in
+/// this binary-wired constructor until the executable's SCF component wiring is
+/// recovered and parity-tested.
+pub const GXTB_D4SREV_BINARY_PAIR_SCALE: Real = 0.0;
+/// Current released-binary wiring scale for the SI Eq. 161 ATM term.
+///
+/// SI Sec. 1.17 explicitly states the DFT-revD4 charge dependency and ATM term
+/// were still subject to future changes. The equation path remains implemented;
+/// this scale records that the current binary-compatible g-xTB path keeps the
+/// three-body contribution disabled by multiplication, not by deleting code.
+pub const GXTB_D4SREV_BINARY_THREE_BODY_SCALE: Real = 0.0;
 
 //============================================================================
 // Backward Compatibility: D4Parameters
@@ -619,6 +635,24 @@ impl D4Dispersion {
             GXTB_D4SREV_S8,
             GXTB_D4SREV_A1,
             GXTB_D4SREV_S9,
+        )
+    }
+
+    /// Create DFT-revD4 dispersion for the currently observed g-xTB binary path.
+    ///
+    /// This constructor is intentionally separate from `from_gxtb`: the SI
+    /// Eq. 161 two-body and ATM formulas are implemented and available, while
+    /// this runtime path applies named zero multipliers to terms that the
+    /// released executable has not yet exposed as its printed dispersion
+    /// component. When decompile/parity work recovers the missing SCF wiring,
+    /// update the scale constants and fixtures instead of changing the formula.
+    pub fn from_gxtb_binary_wired(structure: &Structure) -> Self {
+        Self::new_d4srev_dispersion(
+            structure,
+            GXTB_D4SREV_BINARY_PAIR_SCALE * GXTB_D4SREV_S6,
+            GXTB_D4SREV_BINARY_PAIR_SCALE * GXTB_D4SREV_S8,
+            GXTB_D4SREV_A1,
+            GXTB_D4SREV_BINARY_THREE_BODY_SCALE * GXTB_D4SREV_S9,
         )
     }
 
