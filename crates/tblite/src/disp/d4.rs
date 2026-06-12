@@ -28,18 +28,18 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn reset_d4_nonsc_call_counts_for_tests() {
+pub(crate) fn reset_d4_nonsc_call_counts_for_tests() {
     D4_NONSC_ATOMWISE_ENERGY_CALLS.with(|calls| calls.set(0));
     D4_NONSC_DERIVATIVE_CALLS.with(|calls| calls.set(0));
 }
 
 #[cfg(test)]
-fn d4_nonsc_atomwise_energy_call_count_for_tests() -> usize {
+pub(crate) fn d4_nonsc_atomwise_energy_call_count_for_tests() -> usize {
     D4_NONSC_ATOMWISE_ENERGY_CALLS.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
-fn d4_nonsc_derivative_call_count_for_tests() -> usize {
+pub(crate) fn d4_nonsc_derivative_call_count_for_tests() -> usize {
     D4_NONSC_DERIVATIVE_CALLS.with(std::cell::Cell::get)
 }
 

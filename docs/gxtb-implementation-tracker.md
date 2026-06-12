@@ -1800,6 +1800,12 @@ population state it needs, not another isolated parameter table.
   and ATM terms with their equation number, named multiplier, and binary-parity
   reason, matching the AES/exchange convention for paper-implemented terms
   that remain disabled by multiplication in the released-binary path.
+- [x] Routed the public finite g-xTB classical-energy path through the
+  calculator-owned D4S-rev dispersion object. The default object is still
+  `D4Dispersion::from_gxtb_binary_wired`, so SI Eq. 161 pair/ATM terms evaluate
+  with named zero multipliers for binary parity, but the public calculator no
+  longer omits the D4S-rev constructor path because its current contribution is
+  zero.
 - [x] Added the water fixture gate
   `gxtb_water_d4srev_full_theory_and_binary_wiring_are_separated`. With cached
   final Mulliken charges, the full SI D4S-rev expression gives about
@@ -2351,9 +2357,10 @@ population state it needs, not another isolated parameter table.
 - [x] D4S-rev table-backed model path and tblite constructor.
 - [ ] Wire D4S-rev into the public g-xTB calculator with recovered damping
   parameters and molecule-level parity fixtures against the binary/exported
-  charge state. The internal prepared SCF runtime now owns the binary-wired
-  D4S-rev object; this remaining item is specifically the public
-  `CalculatorBuilder::gxtb` orchestration and end-to-end molecule parity layer.
+  charge state. The internal prepared SCF runtime and public finite
+  `CalculatorBuilder::gxtb` classical-energy path now both evaluate the
+  binary-wired D4S-rev object; the remaining work is the end-to-end molecule
+  parity layer against exported binary charges/energies.
 - [x] SCF dense Fock contribution plumbing.
 - [x] Prepared pre-SCF one-electron matrix hook into SCF geometry: when a
   `GxtbPreparedPreScfComponents` bundle is installed, `PreparedSinglepointScfState`
