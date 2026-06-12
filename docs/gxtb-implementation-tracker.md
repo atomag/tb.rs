@@ -1598,11 +1598,21 @@ population state it needs, not another isolated parameter table.
   `gxtb_get_kfock_hadamard_cluster_add` applies caller-supplied shell, atom,
   onsite-FX, and onsite-RI terms through the existing safe primitives while
   rejecting helper terms not present in the selected decompiled cluster.
+- [x] Added typed recovered call-contract metadata for those three clusters:
+  each call now records the reviewed x64 source descriptor, target descriptor,
+  exchange-object slot (`0x4c`, `0x350`, `0x1a0`, or `0x290`), and literal
+  selectors from `get_kfock_call_slices.md`. This keeps the next source-field
+  implementation tied to the decompiled call setup while source matrix
+  formulas remain explicit.
 - [x] Hardened the `get_kfock` slice extractor for the `get_gons` wrapper:
   it now reports all four zeroed output descriptors, worker pointer bindings
   (`arg_10h`, `arg_18h`, `arg_20h`, `arg_28h`), and the worker `+0.5`/`-0.5`
   literals from the x64 Rizin worker body before Rust wiring consumes those
   source fields.
+- [x] Extended `scripts/extract_gxtb_get_kfock_slices.py` so every Hadamard
+  call also carries immediate hidden stack arguments and explicit descriptors,
+  with return-address stores filtered out. The regenerated report now exposes
+  the per-call source/slot contract used by the Rust metadata.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`

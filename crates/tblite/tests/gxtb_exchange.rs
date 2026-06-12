@@ -22,9 +22,9 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, mfx_average,
     mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
     ofx_fock_from_dual_density, GxtbKfockAtomHadamardTerm, GxtbKfockHadamardCluster,
-    GxtbKfockHadamardClusterKind, GxtbKfockHadamardOp, GxtbKfockShellHadamardTerm,
-    GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
-    GxtbOfxDenseFock,
+    GxtbKfockHadamardClusterKind, GxtbKfockHadamardOp, GxtbKfockRecoveredDescriptor,
+    GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockTensorHadamardTerm,
+    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -1676,6 +1676,75 @@ fn get_kfock_hadamard_cluster_wrapper_follows_decompiled_helper_sets() {
     assert!(
         gxtb_get_kfock_hadamard_cluster_add(&mut target, &basis, &invalid_cluster2).is_err(),
         "cluster 2 must reject an atom Hadamard term because the x64 slice has no atom helper there"
+    );
+}
+
+#[test]
+fn get_kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
+    let cluster1 = GxtbKfockHadamardClusterKind::Cluster1.recovered_call_contract();
+    assert_eq!(cluster1.len(), 4);
+    assert_eq!(cluster1[0].op, GxtbKfockHadamardOp::Shell);
+    assert_eq!(
+        cluster1[0].source,
+        Some(GxtbKfockRecoveredDescriptor::Var760)
+    );
+    assert_eq!(
+        cluster1[0].target,
+        Some(GxtbKfockRecoveredDescriptor::IStack920)
+    );
+    assert_eq!(
+        cluster1[0].object_slot,
+        Some(GxtbKfockRecoveredObjectSlot::ShellScale0x4c)
+    );
+
+    assert_eq!(cluster1[1].op, GxtbKfockHadamardOp::Atom);
+    assert_eq!(
+        cluster1[1].source,
+        Some(GxtbKfockRecoveredDescriptor::Var760)
+    );
+    assert_eq!(
+        cluster1[1].object_slot,
+        Some(GxtbKfockRecoveredObjectSlot::AtomBocorr0x350)
+    );
+    assert_eq!(cluster1[1].literal_selectors, &["obj.__NLITPACK_2.0.3.a"]);
+
+    assert_eq!(cluster1[2].op, GxtbKfockHadamardOp::OnsiteFx);
+    assert_eq!(
+        cluster1[2].object_slot,
+        Some(GxtbKfockRecoveredObjectSlot::OnsiteFx0x1a0)
+    );
+    assert_eq!(
+        cluster1[2].literal_selectors,
+        &["obj.__NLITPACK_0.0.3.a", "obj.__NLITPACK_3.0.3.a"]
+    );
+
+    assert_eq!(cluster1[3].op, GxtbKfockHadamardOp::OnsiteRi);
+    assert_eq!(
+        cluster1[3].object_slot,
+        Some(GxtbKfockRecoveredObjectSlot::OnsiteRi0x290)
+    );
+    assert_eq!(cluster1[3].literal_selectors, &["obj.__NLITPACK_4.0.3.a"]);
+
+    let cluster2 = GxtbKfockHadamardClusterKind::Cluster2.recovered_call_contract();
+    assert_eq!(
+        cluster2.iter().map(|call| call.source).collect::<Vec<_>>(),
+        vec![
+            Some(GxtbKfockRecoveredDescriptor::IStackBc0),
+            Some(GxtbKfockRecoveredDescriptor::IStackB60),
+            Some(GxtbKfockRecoveredDescriptor::IStackB00),
+        ],
+        "x64 lines 2882-2932 source descriptors"
+    );
+
+    let cluster3 = GxtbKfockHadamardClusterKind::Cluster3.recovered_call_contract();
+    assert_eq!(
+        cluster3.iter().map(|call| call.source).collect::<Vec<_>>(),
+        vec![
+            Some(GxtbKfockRecoveredDescriptor::IStackAa0),
+            Some(GxtbKfockRecoveredDescriptor::IStackA40),
+            Some(GxtbKfockRecoveredDescriptor::IStack9e0),
+        ],
+        "x64 lines 3120-3175 source descriptors"
     );
 }
 

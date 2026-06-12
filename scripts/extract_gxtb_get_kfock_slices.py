@@ -40,6 +40,10 @@ HELPER_RE = re.compile(
     r"onsite_ri_hadamard_add|onsite_fx_symv)\b"
 )
 STACK_DESCRIPTOR_RE = re.compile(r"&((?:var|uStack|iStack|pcStack|piStack)_[0-9A-Za-z]+h?)")
+STACK_ARG_ASSIGN_RE = re.compile(
+    r"\*\([^)]+\)\s*\(\(int64_t\)piVar31\s*\+\s*(-(?:0x[0-9a-fA-F]+|\d+))\)\s*=\s*([^;]+);"
+)
+RETURN_ADDRESS_RE = re.compile(r"^0x80[0-9a-fA-F]{5,}$")
 OBJECT_SLOT_RE = re.compile(r"\+\s*(0x[0-9a-fA-F]+)")
 NLITPACK_RE = re.compile(r"obj\.__NLITPACK_[A-Za-z0-9_.]+")
 GONS_WORKER_RE = re.compile(r"\b(fcn\.[0-9a-fA-F]+)\s*\(")
@@ -73,6 +77,8 @@ class KfockCall:
     stack_descriptors: tuple[str, ...]
     object_slots: tuple[str, ...]
     literal_selectors: tuple[str, ...]
+    explicit_descriptors: tuple[str, ...]
+    hidden_stack_args: tuple[tuple[str, str], ...]
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -81,6 +87,11 @@ class KfockCall:
             "stack_descriptors": list(self.stack_descriptors),
             "object_slots": list(self.object_slots),
             "literal_selectors": list(self.literal_selectors),
+            "explicit_descriptors": list(self.explicit_descriptors),
+            "hidden_stack_args": [
+                {"offset": offset, "value": value}
+                for offset, value in self.hidden_stack_args
+            ],
             "text": compact(self.text, 480),
         }
 
@@ -222,6 +233,31 @@ class KfockSliceReport:
                         if cluster.literal_selectors
                         else "none"
                     ),
+                    "- calls:",
+                ]
+            )
+            for call in cluster.calls:
+                hidden_args = (
+                    ", ".join(
+                        f"`{offset}` = `{value}`" for offset, value in call.hidden_stack_args
+                    )
+                    if call.hidden_stack_args
+                    else "none"
+                )
+                descriptors = (
+                    ", ".join(f"`{value}`" for value in call.explicit_descriptors)
+                    if call.explicit_descriptors
+                    else "none"
+                )
+                lines.extend(
+                    [
+                        f"  - line {call.line} `{call.helper}`",
+                        f"    - hidden stack args: {hidden_args}",
+                        f"    - explicit descriptors: {descriptors}",
+                    ]
+                )
+            lines.extend(
+                [
                     "",
                 ]
             )
@@ -251,6 +287,24 @@ def known_exchange_slots(values: list[str] | tuple[str, ...]) -> tuple[str, ...]
     return tuple(slot for slot in unique_sorted(values) if slot in EXCHANGE_OBJECT_SLOTS)
 
 
+def normalize_expr(value: str) -> str:
+    return " ".join(value.split())
+
+
+def offset_sort_key(offset: str) -> int:
+    return int(offset, 0)
+
+
+def extract_hidden_stack_args(context: str) -> tuple[tuple[str, str], ...]:
+    latest_by_offset: dict[str, str] = {}
+    for offset, value in STACK_ARG_ASSIGN_RE.findall(context):
+        value = normalize_expr(value)
+        if RETURN_ADDRESS_RE.match(value):
+            continue
+        latest_by_offset[offset] = value
+    return tuple(sorted(latest_by_offset.items(), key=lambda item: offset_sort_key(item[0])))
+
+
 def collect_call_block(lines: list[str], start: int) -> tuple[str, int]:
     block = [lines[start]]
     end = start
@@ -263,6 +317,7 @@ def collect_call_block(lines: list[str], start: int) -> tuple[str, int]:
 def extract_calls(source: str, context_before: int = 24) -> list[KfockCall]:
     lines = strip_ansi(source).splitlines()
     calls: list[KfockCall] = []
+    previous_call_end = -1
     for index, line in enumerate(lines):
         match = HELPER_RE.search(line)
         if match is None:
@@ -270,6 +325,8 @@ def extract_calls(source: str, context_before: int = 24) -> list[KfockCall]:
         helper = match.group(1)
         call_text, end = collect_call_block(lines, index)
         context = "\n".join(lines[max(0, index - context_before) : end + 1])
+        setup_start = max(previous_call_end + 1, index - 16)
+        setup_context = "\n".join(lines[setup_start : end + 1])
         calls.append(
             KfockCall(
                 line=index + 1,
@@ -278,8 +335,11 @@ def extract_calls(source: str, context_before: int = 24) -> list[KfockCall]:
                 stack_descriptors=unique_sorted(STACK_DESCRIPTOR_RE.findall(context)),
                 object_slots=known_exchange_slots(OBJECT_SLOT_RE.findall(context)),
                 literal_selectors=unique_sorted(NLITPACK_RE.findall(context)),
+                explicit_descriptors=unique_sorted(STACK_DESCRIPTOR_RE.findall(call_text)),
+                hidden_stack_args=extract_hidden_stack_args(setup_context),
             )
         )
+        previous_call_end = end
     return calls
 
 

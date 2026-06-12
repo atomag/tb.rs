@@ -206,6 +206,38 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         self.assertIn("0x290", report.hadamard_clusters[0].object_slots)
         self.assertIn("iStack_920", report.hadamard_clusters[0].stack_descriptors)
         self.assertIn("var_760h", report.hadamard_clusters[0].stack_descriptors)
+        self.assertEqual(
+            report.hadamard_clusters[0].calls[0].explicit_descriptors,
+            ("var_760h",),
+        )
+        self.assertEqual(
+            report.hadamard_clusters[0].calls[0].hidden_stack_args,
+            (("-0x10", "&iStack_920"),),
+        )
+        self.assertIn(
+            ("-0x30", "iStack_d0 + 0x350"),
+            report.hadamard_clusters[0].calls[1].hidden_stack_args,
+        )
+        self.assertIn(
+            ("-0x28", "&var_760h"),
+            report.hadamard_clusters[0].calls[1].hidden_stack_args,
+        )
+        self.assertIn(
+            ("-0x20", "obj.__NLITPACK_2.0.3.a"),
+            report.hadamard_clusters[0].calls[1].hidden_stack_args,
+        )
+        self.assertIn(
+            ("-0x18", "&iStack_920"),
+            report.hadamard_clusters[0].calls[1].hidden_stack_args,
+        )
+        self.assertIn(
+            ("-0x10", "obj.__NLITPACK_3.0.3.a"),
+            report.hadamard_clusters[0].calls[2].hidden_stack_args,
+        )
+        self.assertIn(
+            ("-0x20", "iStack_d0 + 0x290"),
+            report.hadamard_clusters[0].calls[3].hidden_stack_args,
+        )
         self.assertEqual(report.onsite_fx_symv_lines, (2,))
         self.assertEqual(report.get_gons.worker, "fcn.0804d862")
         self.assertEqual(
@@ -252,6 +284,11 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
 
         self.assertEqual(payload["name"], "gxtb_get_kfock")
         self.assertIn("hadamard_clusters", payload)
+        self.assertEqual(
+            payload["hadamard_clusters"][0]["calls"][0]["hidden_stack_args"][0]["offset"],
+            "-0x10",
+        )
+        self.assertIn("hidden stack args", markdown)
         self.assertEqual(payload["get_gons"]["worker_constants"][0]["value"], 0.5)
         self.assertIn("Cluster 1", markdown)
         self.assertIn("positive half", markdown)
