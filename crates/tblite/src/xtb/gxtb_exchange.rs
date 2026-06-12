@@ -3813,6 +3813,67 @@ pub fn gxtb_get_kfock_outlined_worker_store_offdiagonal_slot(
     Ok(main)
 }
 
+/// Apply one same-index slot update from recovered scalar source inputs.
+///
+/// This is the next composition boundary for `fcn.08016cf2`: source-term
+/// reduction (`0x1bc55f0..0x1bc563e`), accumulator update, and diagonal tail
+/// writeback are all ported, while descriptor iteration and chemistry labels
+/// remain outside the helper.
+pub fn gxtb_get_kfock_outlined_worker_store_same_index_source_slot(
+    primary_output: ArrayViewMut1<'_, Real>,
+    primary_index: usize,
+    primary_weight: Real,
+    diagonal_secondary_weight: Real,
+    main_accumulator: Real,
+    secondary_accumulator: Real,
+    source_input: GxtbKfockOutlinedWorkerSameIndexSourceInput,
+    main_weight: Real,
+    secondary_weight: Real,
+) -> Result<GxtbKfockOutlinedWorkerAccumulatorResult> {
+    let source_terms = gxtb_get_kfock_outlined_worker_same_index_source_terms(source_input)?;
+    gxtb_get_kfock_outlined_worker_store_same_index_slot(
+        primary_output,
+        primary_index,
+        primary_weight,
+        diagonal_secondary_weight,
+        main_accumulator,
+        secondary_accumulator,
+        source_terms.main,
+        main_weight,
+        source_terms.secondary,
+        secondary_weight,
+    )
+}
+
+/// Apply one off-diagonal slot update from recovered scalar source inputs.
+///
+/// This composes the off-diagonal source reduction at `0x1bc5a10..0x1bc5a4b`
+/// with the already recovered negative accumulator and paired tail writeback.
+pub fn gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slot(
+    primary_output: ArrayViewMut1<'_, Real>,
+    mirror_output: ArrayViewMut1<'_, Real>,
+    primary_index: usize,
+    mirror_index: usize,
+    primary_weight: Real,
+    mirror_weight: Real,
+    main_accumulator: Real,
+    source_input: GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
+    main_weight: Real,
+) -> Result<Real> {
+    let main_term = gxtb_get_kfock_outlined_worker_offdiagonal_source_term(source_input)?;
+    gxtb_get_kfock_outlined_worker_store_offdiagonal_slot(
+        primary_output,
+        mirror_output,
+        primary_index,
+        mirror_index,
+        primary_weight,
+        mirror_weight,
+        main_accumulator,
+        main_term,
+        main_weight,
+    )
+}
+
 fn validate_kfock_outlined_worker_scalar(label: &str, value: Real) -> Result<()> {
     if !value.is_finite() {
         return Err(Error::InvalidInput(format!(
