@@ -2317,6 +2317,11 @@ population state it needs, not another isolated parameter table.
   `gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases` turns
   those alias groups into `GxtbKfockHadamardDescriptorSources` without assigning
   final onsite-RI/BO chemistry labels.
+- [x] Extended the host-side `get_kfock` slicer so generated JSON/Markdown
+  reports emit the same Hadamard source-alias groups. The report now records
+  the cluster-2 `iStack_d0` source group and cluster-3 `var_4a8h` source group
+  with evidence lines, keeping the production Rust alias helper reproducible
+  from regenerated x64 decompile output.
 - [x] Composed the recovered Hadamard alias groups through the full finite
   cluster sequence. `gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases`
   now applies clusters 1, 2, and 3 in the x64 order from the alias inputs and

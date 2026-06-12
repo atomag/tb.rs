@@ -311,6 +311,26 @@ class KfockSourceSetupEvent:
 
 
 @dataclass(frozen=True)
+class KfockHadamardSourceAlias:
+    cluster: str
+    descriptors: tuple[str, ...]
+    source_base: str
+    pointer_expression: str
+    evidence_lines: tuple[int, ...]
+    evidence: str
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "cluster": self.cluster,
+            "descriptors": list(self.descriptors),
+            "source_base": self.source_base,
+            "pointer_expression": self.pointer_expression,
+            "evidence_lines": list(self.evidence_lines),
+            "evidence": compact(self.evidence, 480),
+        }
+
+
+@dataclass(frozen=True)
 class KfockOutlinedWorkerTailSlotRole:
     role: str
     local_stack_slot: str
@@ -351,6 +371,7 @@ class KfockOutlinedWorkerSourceOperandRole:
 @dataclass(frozen=True)
 class KfockSliceReport:
     hadamard_clusters: tuple[KfockCluster, ...]
+    hadamard_source_aliases: tuple[KfockHadamardSourceAlias, ...]
     onsite_fx_symv_lines: tuple[int, ...]
     get_gons: GonsReport
     source_setup_events: tuple[KfockSourceSetupEvent, ...]
@@ -373,6 +394,9 @@ class KfockSliceReport:
                 slot.to_json() for slot in self.outlined_worker_tail_slots
             ],
             "hadamard_clusters": [cluster.to_json() for cluster in self.hadamard_clusters],
+            "hadamard_source_aliases": [
+                alias.to_json() for alias in self.hadamard_source_aliases
+            ],
             "onsite_fx_symv_lines": list(self.onsite_fx_symv_lines),
             "get_gons": self.get_gons.to_json(),
         }
@@ -534,6 +558,22 @@ class KfockSliceReport:
                 "",
             ]
         )
+        lines.extend(
+            [
+                "",
+                "## Hadamard Source Aliases",
+                "",
+            ]
+        )
+        if not self.hadamard_source_aliases:
+            lines.append("- none found")
+        for alias in self.hadamard_source_aliases:
+            lines.append(
+                f"- `{alias.cluster}` descriptors "
+                + ", ".join(f"`{descriptor}`" for descriptor in alias.descriptors)
+                + f" <- `{alias.source_base}` via `{alias.pointer_expression}` "
+                + f"lines={','.join(str(line) for line in alias.evidence_lines)}"
+            )
         lines.extend(
             [
                 "",
@@ -834,6 +874,46 @@ def cluster_hadamard_calls(calls: list[KfockCall], max_line_gap: int = 40) -> tu
             )
         )
     return tuple(out)
+
+
+def extract_hadamard_source_aliases(source: str) -> tuple[KfockHadamardSourceAlias, ...]:
+    lines = strip_ansi(source).splitlines()
+    if not lines:
+        return ()
+
+    def alias(
+        cluster: str,
+        descriptors: tuple[str, ...],
+        source_base: str,
+        pointer_expression: str,
+        evidence_lines: tuple[int, ...],
+    ) -> KfockHadamardSourceAlias:
+        bounded_lines = tuple(line for line in evidence_lines if 1 <= line <= len(lines))
+        return KfockHadamardSourceAlias(
+            cluster=cluster,
+            descriptors=descriptors,
+            source_base=source_base,
+            pointer_expression=pointer_expression,
+            evidence_lines=evidence_lines,
+            evidence=line_evidence(lines, bounded_lines) if bounded_lines else "",
+        )
+
+    return (
+        alias(
+            "cluster2",
+            ("iStack_bc0", "iStack_b60", "iStack_b00"),
+            "iStack_d0",
+            "(loop_index - lower_bound) * stride + base",
+            (2863, 2907, 2921),
+        ),
+        alias(
+            "cluster3",
+            ("iStack_aa0", "iStack_a40", "iStack_9e0"),
+            "var_4a8h",
+            "(loop_index - 1) * stride + base",
+            (3102, 3112, 3144, 3152),
+        ),
+    )
 
 
 def decode_hex_float(hex_value: str) -> float:
@@ -1990,6 +2070,7 @@ def build_report(
     calls = extract_calls(get_kfock_source)
     return KfockSliceReport(
         hadamard_clusters=cluster_hadamard_calls(calls),
+        hadamard_source_aliases=extract_hadamard_source_aliases(get_kfock_source),
         onsite_fx_symv_lines=tuple(call.line for call in calls if call.helper == "onsite_fx_symv"),
         get_gons=extract_get_gons(
             get_gons_source,
