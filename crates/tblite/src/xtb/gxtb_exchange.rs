@@ -824,6 +824,20 @@ pub enum GxtbSourceFieldTranspose {
     Transpose,
 }
 
+/// Symmetric-matrix side selector matching BLAS `dsymm`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbSourceFieldSymmSide {
+    Left,
+    Right,
+}
+
+/// Symmetric-matrix storage selector matching BLAS `uplo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbSourceFieldTriangle {
+    Upper,
+    Lower,
+}
+
 /// Safe Rust source-field port of `ref/tblite` `wrap_dgemm`.
 ///
 /// The open wrapper defaults to `transa='n'`, `transb='n'`, `alpha=1`, and
@@ -892,6 +906,113 @@ pub fn gxtb_source_field_dgemm(
     Ok(out)
 }
 
+/// Safe Rust source-field port of the closed g-xTB `wrap_dsymm` call.
+///
+/// The x64 decompile of `tblite_blas_level3_mp_wrap_dsymm_.a` shows defaults
+/// `side='l'`, `uplo='u'`, `alpha=1`, `beta=0`, followed by a BLAS `dsymm`
+/// call. This keeps that source-field primitive available to the recovered
+/// `get_kfock` pipeline as `C = alpha * A_sym * B + beta * C` for
+/// [`GxtbSourceFieldSymmSide::Left`] or
+/// `C = alpha * B * A_sym + beta * C` for
+/// [`GxtbSourceFieldSymmSide::Right`].
+pub fn gxtb_source_field_dsymm(
+    symmat: ArrayView2<'_, Real>,
+    bmat: ArrayView2<'_, Real>,
+    cmat: ArrayView2<'_, Real>,
+    side: GxtbSourceFieldSymmSide,
+    triangle: GxtbSourceFieldTriangle,
+    alpha: Real,
+    beta: Real,
+) -> Result<Array2<Real>> {
+    if !alpha.is_finite() || !beta.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field dsymm needs finite alpha/beta, got alpha={alpha} beta={beta}"
+        )));
+    }
+    let (m, n) = bmat.dim();
+    if cmat.dim() != (m, n) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field dsymm needs B/C matrices with the same shape, got B={:?} C={:?}",
+            bmat.dim(),
+            cmat.dim()
+        )));
+    }
+    let sym_extent = match side {
+        GxtbSourceFieldSymmSide::Left => m,
+        GxtbSourceFieldSymmSide::Right => n,
+    };
+    if symmat.dim() != (sym_extent, sym_extent) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field dsymm shape mismatch: side={side:?} needs symmetric A=({sym_extent}, {sym_extent}), got A={:?}, B={:?}, C={:?}",
+            symmat.dim(),
+            bmat.dim(),
+            cmat.dim()
+        )));
+    }
+
+    let mut out = Array2::zeros((m, n));
+    for row in 0..m {
+        for col in 0..n {
+            let c_value = cmat[[row, col]];
+            if !c_value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB get_kfock source-field dsymm C({row},{col}) must be finite, got {c_value}"
+                )));
+            }
+
+            let mut acc = 0.0;
+            match side {
+                GxtbSourceFieldSymmSide::Left => {
+                    for inner in 0..m {
+                        let (a_value, a_row, a_col) =
+                            source_field_sym_value(symmat, triangle, row, inner);
+                        if !a_value.is_finite() {
+                            return Err(Error::InvalidInput(format!(
+                                "g-xTB get_kfock source-field dsymm A({a_row},{a_col}) must be finite, got {a_value}"
+                            )));
+                        }
+                        let b_value = bmat[[inner, col]];
+                        if !b_value.is_finite() {
+                            return Err(Error::InvalidInput(format!(
+                                "g-xTB get_kfock source-field dsymm B({inner},{col}) must be finite, got {b_value}"
+                            )));
+                        }
+                        acc += a_value * b_value;
+                    }
+                }
+                GxtbSourceFieldSymmSide::Right => {
+                    for inner in 0..n {
+                        let b_value = bmat[[row, inner]];
+                        if !b_value.is_finite() {
+                            return Err(Error::InvalidInput(format!(
+                                "g-xTB get_kfock source-field dsymm B({row},{inner}) must be finite, got {b_value}"
+                            )));
+                        }
+                        let (a_value, a_row, a_col) =
+                            source_field_sym_value(symmat, triangle, inner, col);
+                        if !a_value.is_finite() {
+                            return Err(Error::InvalidInput(format!(
+                                "g-xTB get_kfock source-field dsymm A({a_row},{a_col}) must be finite, got {a_value}"
+                            )));
+                        }
+                        acc += b_value * a_value;
+                    }
+                }
+            }
+
+            let value = alpha * acc + beta * c_value;
+            if !value.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB get_kfock source-field dsymm result({row},{col}) is invalid: {value}"
+                )));
+            }
+            out[[row, col]] = value;
+        }
+    }
+
+    Ok(out)
+}
+
 fn source_field_op_shape(
     matrix: ArrayView2<'_, Real>,
     transpose: GxtbSourceFieldTranspose,
@@ -912,6 +1033,31 @@ fn source_field_op_value(
         GxtbSourceFieldTranspose::None => matrix[[row, col]],
         GxtbSourceFieldTranspose::Transpose => matrix[[col, row]],
     }
+}
+
+fn source_field_sym_value(
+    matrix: ArrayView2<'_, Real>,
+    triangle: GxtbSourceFieldTriangle,
+    row: usize,
+    col: usize,
+) -> (Real, usize, usize) {
+    let (source_row, source_col) = match triangle {
+        GxtbSourceFieldTriangle::Upper => {
+            if row <= col {
+                (row, col)
+            } else {
+                (col, row)
+            }
+        }
+        GxtbSourceFieldTriangle::Lower => {
+            if row >= col {
+                (row, col)
+            } else {
+                (col, row)
+            }
+        }
+    };
+    (matrix[[source_row, source_col]], source_row, source_col)
 }
 
 /// Decompiled `get_kfock` Hadamard helper kind.
