@@ -4764,6 +4764,40 @@ pub struct GxtbKfockHadamardScaleInputs<'a> {
     pub onsite_ri_prefactor: Real,
 }
 
+/// Per-cluster scale/tensor sources for recovered `get_kfock` Hadamard helpers.
+///
+/// The x64 finite branch does not use one shared hidden helper object for every
+/// Hadamard cluster: cluster 1 reads the primary exchange object, cluster 2
+/// reads the current `iStack_d0`/secondary object family, and cluster 3 reads
+/// the current `var_4a8`/tertiary object family. Keeping those scale views
+/// separate is required before the decompiled producer chain can be wired
+/// without collapsing distinct onsite-FX/onsite-RI sources into one tensor.
+#[derive(Debug, Clone)]
+pub struct GxtbKfockHadamardClusterScaleSet<'a> {
+    pub cluster1: GxtbKfockHadamardScaleInputs<'a>,
+    pub cluster2: GxtbKfockHadamardScaleInputs<'a>,
+    pub cluster3: GxtbKfockHadamardScaleInputs<'a>,
+}
+
+impl<'a> GxtbKfockHadamardClusterScaleSet<'a> {
+    /// Reproduce the older collapsed call path when all clusters share scales.
+    pub fn from_shared(scales: &GxtbKfockHadamardScaleInputs<'a>) -> Self {
+        Self {
+            cluster1: scales.clone(),
+            cluster2: scales.clone(),
+            cluster3: scales.clone(),
+        }
+    }
+
+    fn get(&self, kind: GxtbKfockHadamardClusterKind) -> &GxtbKfockHadamardScaleInputs<'a> {
+        match kind {
+            GxtbKfockHadamardClusterKind::Cluster1 => &self.cluster1,
+            GxtbKfockHadamardClusterKind::Cluster2 => &self.cluster2,
+            GxtbKfockHadamardClusterKind::Cluster3 => &self.cluster3,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GxtbKfockShellHadamardTerm<'a> {
     pub source: ArrayView2<'a, Real>,
@@ -4898,6 +4932,26 @@ pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases<'a>(
     inputs: GxtbKfockHadamardAliasInputs<'a>,
     scales: &GxtbKfockHadamardScaleInputs<'a>,
 ) -> Result<()> {
+    let scale_set = GxtbKfockHadamardClusterScaleSet::from_shared(scales);
+    gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_cluster_scales(
+        target, basis, inputs, &scale_set,
+    )
+}
+
+/// Apply recovered finite `get_kfock` Hadamard clusters with distinct scale sources.
+///
+/// This is the preferred decompile-backed entry point for the cluster sequence:
+/// it preserves both descriptor aliasing and the x64 evidence that each cluster
+/// can read scale/tensor state from a different hidden object base. Runtime
+/// chemistry remains gated by
+/// [`GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE`] until the
+/// upstream source producers are wired into the SCC exchange object.
+pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_cluster_scales<'a>(
+    target: &mut Array2<Real>,
+    basis: &BasisSet,
+    inputs: GxtbKfockHadamardAliasInputs<'a>,
+    scales: &GxtbKfockHadamardClusterScaleSet<'a>,
+) -> Result<()> {
     let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases(inputs);
     let clusters = [
         GxtbKfockHadamardClusterKind::Cluster1,
@@ -4905,7 +4959,9 @@ pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases<'a>(
         GxtbKfockHadamardClusterKind::Cluster3,
     ]
     .into_iter()
-    .map(|kind| gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(kind, &sources, scales))
+    .map(|kind| {
+        gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(kind, &sources, scales.get(kind))
+    })
     .collect::<Result<Vec<_>>>()?;
 
     for cluster in clusters {

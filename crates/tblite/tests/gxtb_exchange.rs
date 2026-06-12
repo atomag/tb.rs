@@ -32,6 +32,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases,
+    gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_cluster_scales,
     gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
     gxtb_get_kfock_hadamard_source_aliases, gxtb_get_kfock_istack920_product_source,
     gxtb_get_kfock_istack920_row_sum_source, gxtb_get_kfock_line_3297_scatter_indices,
@@ -72,16 +73,16 @@ use tblite::xtb::gxtb_exchange::{
     mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
     ofx_fock_from_dual_density, GxtbGetGonsOutputViewsMut, GxtbKfockAtomHadamardTerm,
     GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind,
-    GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs,
-    GxtbKfockLine3297ScatterIndexInput, GxtbKfockOutlinedWorkerAccumulatorResult,
-    GxtbKfockOutlinedWorkerExpandedSlot, GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot,
-    GxtbKfockOutlinedWorkerOffdiagonalSourceInput, GxtbKfockOutlinedWorkerSameIndexExpandedSlot,
-    GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockOutlinedWorkerTailBranch,
-    GxtbKfockOutlinedWorkerTailIndexInput, GxtbKfockOutlinedWorkerTailLoopInput,
-    GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm,
-    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
-    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
-    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GxtbKfockHadamardClusterScaleSet, GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp,
+    GxtbKfockHadamardScaleInputs, GxtbKfockLine3297ScatterIndexInput,
+    GxtbKfockOutlinedWorkerAccumulatorResult, GxtbKfockOutlinedWorkerExpandedSlot,
+    GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot, GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
+    GxtbKfockOutlinedWorkerSameIndexExpandedSlot, GxtbKfockOutlinedWorkerSameIndexSourceInput,
+    GxtbKfockOutlinedWorkerTailBranch, GxtbKfockOutlinedWorkerTailIndexInput,
+    GxtbKfockOutlinedWorkerTailLoopInput, GxtbKfockRecoveredDescriptor,
+    GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind,
+    GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
+    GxtbOfxDenseFock, GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
     GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -3975,6 +3976,205 @@ fn get_kfock_hadamard_alias_sequence_applies_recovered_cluster_order() {
             expected[[row, col]],
             1.0e-10,
             &format!("alias-driven recovered cluster sequence F({row},{col})"),
+        );
+    }
+}
+
+#[test]
+fn get_kfock_hadamard_alias_sequence_accepts_cluster_specific_scale_sources() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let var_760 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.19 + (row * 3 + col) as Real
+    });
+    let cluster2_i_stack_d0 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        -0.31 + (row * 5 + col) as Real
+    });
+    let cluster3_var_4a8 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.43 - (row * 7 + col) as Real
+    });
+
+    let shell_scale_1 = Array2::from_shape_fn((basis.nsh, basis.nsh), |(row_shell, col_shell)| {
+        0.02 + (row_shell * 2 + col_shell) as Real
+    });
+    let shell_scale_2 = Array2::from_shape_fn((basis.nsh, basis.nsh), |(row_shell, col_shell)| {
+        -0.04 + (row_shell * 3 + col_shell) as Real
+    });
+    let shell_scale_3 = Array2::from_shape_fn((basis.nsh, basis.nsh), |(row_shell, col_shell)| {
+        0.06 - (row_shell * 5 + col_shell) as Real
+    });
+    let atom_scale_1 = Array2::from_shape_fn(
+        (structure.natoms, structure.natoms),
+        |(row_atom, col_atom)| -0.03 + (row_atom * 3 + col_atom) as Real,
+    );
+    let atom_scale_2 = Array2::from_elem((structure.natoms, structure.natoms), 0.71);
+    let atom_scale_3 = Array2::from_elem((structure.natoms, structure.natoms), -0.73);
+
+    let max_local_shells = basis.nsh_at.iter().copied().max().unwrap();
+    let make_tensor = |base: Real| {
+        let mut tensor = Array4::zeros((
+            max_local_shells,
+            max_local_shells,
+            structure.natoms,
+            structure.natoms,
+        ));
+        for atom_a in 0..structure.natoms {
+            for local_a in 0..basis.nsh_at[atom_a] {
+                for atom_b in 0..structure.natoms {
+                    for local_b in 0..basis.nsh_at[atom_b] {
+                        tensor[[local_b, local_a, atom_b, atom_a]] = base
+                            + (100 * atom_b) as Real
+                            + (10 * atom_a) as Real
+                            + local_b as Real
+                            + 0.1 * local_a as Real;
+                    }
+                }
+            }
+        }
+        tensor
+    };
+    let fx_tensor_1 = make_tensor(0.11);
+    let fx_tensor_2 = make_tensor(-0.17);
+    let fx_tensor_3 = make_tensor(0.23);
+    let ri_tensor_1 = make_tensor(-0.29);
+    let ri_tensor_2 = make_tensor(0.31);
+    let ri_tensor_3 = make_tensor(-0.37);
+
+    let scales = GxtbKfockHadamardClusterScaleSet {
+        cluster1: GxtbKfockHadamardScaleInputs {
+            shell_scale: shell_scale_1.view(),
+            atom_scale: atom_scale_1.view(),
+            onsite_fx_tensor: fx_tensor_1.view(),
+            onsite_ri_tensor: ri_tensor_1.view(),
+            shell_prefactor: 0.13,
+            atom_prefactor: -0.17,
+            onsite_fx_prefactor: 0.19,
+            onsite_ri_prefactor: -0.23,
+        },
+        cluster2: GxtbKfockHadamardScaleInputs {
+            shell_scale: shell_scale_2.view(),
+            atom_scale: atom_scale_2.view(),
+            onsite_fx_tensor: fx_tensor_2.view(),
+            onsite_ri_tensor: ri_tensor_2.view(),
+            shell_prefactor: -0.31,
+            atom_prefactor: 0.0,
+            onsite_fx_prefactor: 0.37,
+            onsite_ri_prefactor: -0.41,
+        },
+        cluster3: GxtbKfockHadamardScaleInputs {
+            shell_scale: shell_scale_3.view(),
+            atom_scale: atom_scale_3.view(),
+            onsite_fx_tensor: fx_tensor_3.view(),
+            onsite_ri_tensor: ri_tensor_3.view(),
+            shell_prefactor: 0.43,
+            atom_prefactor: 0.0,
+            onsite_fx_prefactor: -0.47,
+            onsite_ri_prefactor: 0.53,
+        },
+    };
+    let alias_inputs = GxtbKfockHadamardAliasInputs {
+        var_760: Some(var_760.view()),
+        cluster2_current_i_stack_d0: Some(cluster2_i_stack_d0.view()),
+        cluster3_current_var_4a8: Some(cluster3_var_4a8.view()),
+    };
+
+    let mut actual = Array2::zeros((basis.nao, basis.nao));
+    gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_cluster_scales(
+        &mut actual,
+        &basis,
+        alias_inputs,
+        &scales,
+    )
+    .unwrap();
+
+    let mut expected = Array2::zeros((basis.nao, basis.nao));
+    gxtb_shell_hadamard_add(
+        &mut expected,
+        var_760.view(),
+        &basis,
+        shell_scale_1.view(),
+        0.13,
+    )
+    .unwrap();
+    gxtb_atom_hadamard_add(
+        &mut expected,
+        var_760.view(),
+        &basis,
+        atom_scale_1.view(),
+        -0.17,
+    )
+    .unwrap();
+    gxtb_onsite_fx_tensor_hadamard_add(
+        &mut expected,
+        var_760.view(),
+        &basis,
+        fx_tensor_1.view(),
+        0.19,
+    )
+    .unwrap();
+    gxtb_onsite_ri_tensor_hadamard_add(
+        &mut expected,
+        var_760.view(),
+        &basis,
+        ri_tensor_1.view(),
+        -0.23,
+    )
+    .unwrap();
+    gxtb_onsite_fx_tensor_hadamard_add(
+        &mut expected,
+        cluster2_i_stack_d0.view(),
+        &basis,
+        fx_tensor_2.view(),
+        0.37,
+    )
+    .unwrap();
+    gxtb_onsite_ri_tensor_hadamard_add(
+        &mut expected,
+        cluster2_i_stack_d0.view(),
+        &basis,
+        ri_tensor_2.view(),
+        -0.41,
+    )
+    .unwrap();
+    gxtb_shell_hadamard_add(
+        &mut expected,
+        cluster2_i_stack_d0.view(),
+        &basis,
+        shell_scale_2.view(),
+        -0.31,
+    )
+    .unwrap();
+    gxtb_shell_hadamard_add(
+        &mut expected,
+        cluster3_var_4a8.view(),
+        &basis,
+        shell_scale_3.view(),
+        0.43,
+    )
+    .unwrap();
+    gxtb_onsite_fx_tensor_hadamard_add(
+        &mut expected,
+        cluster3_var_4a8.view(),
+        &basis,
+        fx_tensor_3.view(),
+        -0.47,
+    )
+    .unwrap();
+    gxtb_onsite_ri_tensor_hadamard_add(
+        &mut expected,
+        cluster3_var_4a8.view(),
+        &basis,
+        ri_tensor_3.view(),
+        0.53,
+    )
+    .unwrap();
+
+    for ((row, col), &value) in actual.indexed_iter() {
+        assert_close(
+            value,
+            expected[[row, col]],
+            1.0e-10,
+            &format!("cluster-specific recovered alias sequence F({row},{col})"),
         );
     }
 }

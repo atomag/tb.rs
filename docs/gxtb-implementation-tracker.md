@@ -2331,6 +2331,16 @@ population state it needs, not another isolated parameter table.
   now prevalidates all three recovered clusters before mutating the AO target,
   so missing late aliases such as cluster-3 `var_4a8` cannot leave a partially
   written exchange correction.
+- [x] Split the recovered Hadamard alias sequence by per-cluster scale/tensor
+  sources. `GxtbKfockHadamardClusterScaleSet` and
+  `gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_cluster_scales`
+  now let clusters 1, 2, and 3 use distinct shell, atom, onsite-FX, and
+  onsite-RI scale views, matching the x64 hidden-object evidence that the
+  later clusters do not all read the same exchange-object slots. The older
+  shared-scale helper delegates through this path for compatibility, and the
+  branch remains under
+  `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until
+  the source-producer chain is binary-wired.
 - [x] Ported the x64 line-3297 scalar scatter descriptor-index formula.
   `gxtb_get_kfock_line_3297_scatter_indices` now evaluates the checked element
   index from lines 3286-3297: outer descriptor stride from the current
