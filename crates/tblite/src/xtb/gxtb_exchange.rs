@@ -19,7 +19,10 @@ use crate::xtb::gxtb_param_data;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::{Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView4, ArrayViewMut1};
+use ndarray::{
+    Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView4, ArrayViewMut1,
+    ArrayViewMut2,
+};
 
 /// Recovered g-xTB base Fock exchange fraction `alpha`.
 const GXTB_MFX_FOCK_EXCHANGE_FRACTION: Real = 0.15;
@@ -960,6 +963,18 @@ pub struct GxtbGetGonsCompletedSourceFields {
     pub normalized_negative_scaled_lhs_auxiliary: Option<Array2<Real>>,
 }
 
+/// Explicit output views for the recovered finite `get_gons` store block.
+///
+/// These are intentionally named after the reviewed source-field stores, not
+/// final BO/onsite-RI descriptors. The final descriptor aliases are still
+/// resolved by the surrounding `get_kfock` wiring.
+pub struct GxtbGetGonsOutputViewsMut<'a> {
+    pub scaled_auxiliary_complement: ArrayViewMut2<'a, Real>,
+    pub negative_scaled_lhs_auxiliary: ArrayViewMut2<'a, Real>,
+    pub normalized_scaled_auxiliary_complement: Option<ArrayViewMut2<'a, Real>>,
+    pub normalized_negative_scaled_lhs_auxiliary: Option<ArrayViewMut2<'a, Real>>,
+}
+
 /// Rust-like semantic operation emitted by the x64 `get_gons` slicer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GxtbGetGonsSemanticOperation {
@@ -1386,6 +1401,103 @@ pub fn gxtb_get_gons_completed_source_fields(
         normalized_scaled_auxiliary_complement,
         normalized_negative_scaled_lhs_auxiliary,
     })
+}
+
+/// Write the recovered finite `get_gons` source fields into explicit outputs.
+///
+/// The x64 worker stores the two unnormalized fields for all angular momenta
+/// and stores the two normalized fields only on the `l > 0` branch. This helper
+/// ports only that safe write boundary. Callers still own descriptor aliasing
+/// to final BO/onsite-RI chemistry and must zero any wrapper outputs before
+/// calling, matching the recovered `get_gons` wrapper contract.
+pub fn gxtb_get_gons_write_completed_source_fields(
+    fields: &GxtbGetGonsCompletedSourceFields,
+    mut outputs: GxtbGetGonsOutputViewsMut<'_>,
+) -> Result<()> {
+    let shape = fields.scaled_auxiliary_complement.dim();
+    if fields.negative_scaled_lhs_auxiliary.dim() != shape {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_gons completed fields need matching source shapes, got {:?} and {:?}",
+            shape,
+            fields.negative_scaled_lhs_auxiliary.dim()
+        )));
+    }
+
+    validate_gons_output_shape(
+        "scaled_auxiliary_complement",
+        outputs.scaled_auxiliary_complement.dim(),
+        shape,
+    )?;
+    validate_gons_output_shape(
+        "negative_scaled_lhs_auxiliary",
+        outputs.negative_scaled_lhs_auxiliary.dim(),
+        shape,
+    )?;
+
+    outputs
+        .scaled_auxiliary_complement
+        .assign(&fields.scaled_auxiliary_complement);
+    outputs
+        .negative_scaled_lhs_auxiliary
+        .assign(&fields.negative_scaled_lhs_auxiliary);
+
+    match (
+        fields.normalized_scaled_auxiliary_complement.as_ref(),
+        outputs.normalized_scaled_auxiliary_complement.as_mut(),
+    ) {
+        (Some(source), Some(target)) => {
+            validate_gons_output_shape(
+                "normalized_scaled_auxiliary_complement",
+                target.dim(),
+                shape,
+            )?;
+            target.assign(source);
+        }
+        (Some(_), None) => {
+            return Err(Error::InvalidInput(
+                "g-xTB get_gons l>0 normalized_scaled_auxiliary_complement output is missing"
+                    .to_string(),
+            ));
+        }
+        (None, _) => {}
+    }
+
+    match (
+        fields.normalized_negative_scaled_lhs_auxiliary.as_ref(),
+        outputs.normalized_negative_scaled_lhs_auxiliary.as_mut(),
+    ) {
+        (Some(source), Some(target)) => {
+            validate_gons_output_shape(
+                "normalized_negative_scaled_lhs_auxiliary",
+                target.dim(),
+                shape,
+            )?;
+            target.assign(source);
+        }
+        (Some(_), None) => {
+            return Err(Error::InvalidInput(
+                "g-xTB get_gons l>0 normalized_negative_scaled_lhs_auxiliary output is missing"
+                    .to_string(),
+            ));
+        }
+        (None, _) => {}
+    }
+
+    Ok(())
+}
+
+fn validate_gons_output_shape(
+    label: &str,
+    actual: (usize, usize),
+    expected: (usize, usize),
+) -> Result<()> {
+    if actual != expected {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_gons {label} output needs shape {:?}, got {:?}",
+            expected, actual
+        )));
+    }
+    Ok(())
 }
 
 /// Safe Rust source-field port of the closed g-xTB `wrap_daxpy` call.
