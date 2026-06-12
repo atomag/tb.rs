@@ -26,9 +26,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_apply_recovered_quarter_scatter_add, gxtb_get_kfock_hadamard_cluster_add,
     gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
-    gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_accumulate_main,
-    gxtb_get_kfock_outlined_worker_accumulate_pair, gxtb_get_kfock_outlined_worker_flow,
-    gxtb_get_kfock_outlined_worker_semantic_operations,
+    gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
+    gxtb_get_kfock_hadamard_source_aliases, gxtb_get_kfock_onsite_fx_source_fields,
+    gxtb_get_kfock_outlined_worker_accumulate_main, gxtb_get_kfock_outlined_worker_accumulate_pair,
+    gxtb_get_kfock_outlined_worker_flow, gxtb_get_kfock_outlined_worker_semantic_operations,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_slot,
     gxtb_get_kfock_outlined_worker_store_pair,
     gxtb_get_kfock_outlined_worker_store_same_index_slot,
@@ -43,11 +44,12 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_source_field_onsite_fx_symv_columns, gxtb_source_field_scaled_column_daxpy, mfx_average,
     mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
     ofx_fock_from_dual_density, GxtbGetGonsOutputViewsMut, GxtbKfockAtomHadamardTerm,
-    GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind, GxtbKfockHadamardDescriptorSources,
-    GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs, GxtbKfockRecoveredDescriptor,
-    GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind,
-    GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
-    GxtbOfxDenseFock, GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind,
+    GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs,
+    GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm,
+    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
+    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
+    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
     GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -2741,6 +2743,80 @@ fn get_kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
         ],
         "x64 lines 3120-3175 source descriptors"
     );
+}
+
+#[test]
+fn get_kfock_hadamard_alias_sources_follow_decompiled_cluster_pointer_groups() {
+    let var_760 = array![[1.0, 2.0], [3.0, 4.0]];
+    let cluster2_i_stack_d0 = array![[5.0, 6.0], [7.0, 8.0]];
+    let cluster3_var_4a8 = array![[9.0, 10.0], [11.0, 12.0]];
+
+    let aliases = gxtb_get_kfock_hadamard_source_aliases();
+    assert_eq!(aliases.len(), 2);
+    assert_eq!(
+        aliases[0].descriptors,
+        &[
+            GxtbKfockRecoveredDescriptor::IStackBc0,
+            GxtbKfockRecoveredDescriptor::IStackB60,
+            GxtbKfockRecoveredDescriptor::IStackB00,
+        ],
+        "x64 lines 2863/2907/2921 compute cluster-2 descriptors from the same iStack_d0 slice"
+    );
+    assert_eq!(
+        aliases[0].source_base,
+        GxtbKfockRecoveredDescriptor::IStackD0
+    );
+    assert_eq!(aliases[0].evidence_lines, &[2863, 2907, 2921]);
+    assert_eq!(
+        aliases[1].descriptors,
+        &[
+            GxtbKfockRecoveredDescriptor::IStackAa0,
+            GxtbKfockRecoveredDescriptor::IStackA40,
+            GxtbKfockRecoveredDescriptor::IStack9e0,
+        ],
+        "x64 lines 3112/3144/3152 assign cluster-3 descriptors from the same var_4a8 slice"
+    );
+    assert_eq!(aliases[1].source_base, GxtbKfockRecoveredDescriptor::Var4A8);
+    assert_eq!(aliases[1].evidence_lines, &[3102, 3112, 3144, 3152]);
+
+    let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases(
+        GxtbKfockHadamardAliasInputs {
+            var_760: Some(var_760.view()),
+            cluster2_current_i_stack_d0: Some(cluster2_i_stack_d0.view()),
+            cluster3_current_var_4a8: Some(cluster3_var_4a8.view()),
+        },
+    );
+
+    assert_close(
+        sources.var_760.unwrap()[[1, 0]],
+        var_760[[1, 0]],
+        0.0,
+        "cluster-1 var_760 source stays explicit",
+    );
+    for (name, source) in [
+        ("iStack_bc0", sources.i_stack_bc0.unwrap()),
+        ("iStack_b60", sources.i_stack_b60.unwrap()),
+        ("iStack_b00", sources.i_stack_b00.unwrap()),
+    ] {
+        assert_close(
+            source[[0, 1]],
+            cluster2_i_stack_d0[[0, 1]],
+            0.0,
+            &format!("cluster-2 alias source {name}"),
+        );
+    }
+    for (name, source) in [
+        ("iStack_aa0", sources.i_stack_aa0.unwrap()),
+        ("iStack_a40", sources.i_stack_a40.unwrap()),
+        ("iStack_9e0", sources.i_stack_9e0.unwrap()),
+    ] {
+        assert_close(
+            source[[1, 1]],
+            cluster3_var_4a8[[1, 1]],
+            0.0,
+            &format!("cluster-3 alias source {name}"),
+        );
+    }
 }
 
 #[test]

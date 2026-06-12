@@ -2089,6 +2089,15 @@ population state it needs, not another isolated parameter table.
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0`. This
   keeps the implementation surface visible without silently enabling an
   unresolved source-producer alias chain.
+- [x] Added recovered source-alias groups for the later Hadamard clusters.
+  `gxtb_get_kfock_hadamard_source_aliases` now records that x64 lines
+  2863/2907/2921 compute cluster-2 descriptors `iStack_bc0`, `iStack_b60`,
+  and `iStack_b00` from the same current `iStack_d0` slice, while lines
+  3102/3112/3144/3152 feed cluster-3 descriptors `iStack_aa0`, `iStack_a40`,
+  and `iStack_9e0` from the same current `var_4a8` slice.
+  `gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases` turns
+  those alias groups into `GxtbKfockHadamardDescriptorSources` without assigning
+  final onsite-RI/BO chemistry labels.
 - [x] Promoted the `fcn.08016cf2` source-worker hidden stack descriptors into
   typed metadata. The generated `get_kfock` report now records the full line
   2541 descriptor set (`var_760h`, `iStack_800`, `iStack_860`, `iStack_8c0`,
