@@ -45,8 +45,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_same_index_source_terms,
     gxtb_get_kfock_outlined_worker_semantic_operations,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_slot,
+    gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slot,
     gxtb_get_kfock_outlined_worker_store_pair,
     gxtb_get_kfock_outlined_worker_store_same_index_slot,
+    gxtb_get_kfock_outlined_worker_store_same_index_source_slot,
     gxtb_get_kfock_outlined_worker_store_tail, gxtb_get_kfock_outlined_worker_tail_slot_roles,
     gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0,
     gxtb_get_kfock_recovered_source_stage_from_var4a0, gxtb_get_kfock_source_setup_events,
@@ -4398,6 +4400,134 @@ fn get_kfock_outlined_worker_slot_helpers_compose_accumulators_and_tail_writebac
         expected_offdiag_main.mul_add(1.5, -0.5),
         0.0,
         "off-diagonal fcn.08016cf2 composed mirror writeback",
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_source_slot_helpers_compose_source_terms_and_writeback() {
+    let same_input = GxtbKfockOutlinedWorkerSameIndexSourceInput {
+        primary_source: 1.4,
+        primary_weight: -0.25,
+        left_column_scale: 0.8,
+        left_source: -1.5,
+        right_column_scale: -0.6,
+        right_source: 2.25,
+        quadratic_column_scale: 0.7,
+        quadratic_source: -0.4,
+        diagonal_source: 1.2,
+        secondary_source: -0.9,
+        curvature_scale: 0.5,
+    };
+    let same_terms = gxtb_get_kfock_outlined_worker_same_index_source_terms(same_input).unwrap();
+    let mut expected_primary = array![10.0, 1.25, 30.0];
+    let expected_same = gxtb_get_kfock_outlined_worker_store_same_index_slot(
+        expected_primary.view_mut(),
+        1,
+        -0.4,
+        0.75,
+        1.5,
+        -0.75,
+        same_terms.main,
+        0.5,
+        same_terms.secondary,
+        1.25,
+    )
+    .unwrap();
+
+    let mut actual_primary = array![10.0, 1.25, 30.0];
+    let actual_same = gxtb_get_kfock_outlined_worker_store_same_index_source_slot(
+        actual_primary.view_mut(),
+        1,
+        -0.4,
+        0.75,
+        1.5,
+        -0.75,
+        same_input,
+        0.5,
+        1.25,
+    )
+    .unwrap();
+
+    assert_close(
+        actual_same.main,
+        expected_same.main,
+        0.0,
+        "same-index source-slot composed main accumulator",
+    );
+    assert_close(
+        actual_same.secondary,
+        expected_same.secondary,
+        0.0,
+        "same-index source-slot composed secondary accumulator",
+    );
+    assert_close(
+        actual_primary[1],
+        expected_primary[1],
+        0.0,
+        "same-index source-slot composed primary writeback",
+    );
+
+    let offdiag_input = GxtbKfockOutlinedWorkerOffdiagonalSourceInput {
+        left_column_scale: -1.1,
+        left_source: 0.75,
+        right_column_scale: 0.3,
+        right_source: -2.0,
+        mixed_source: 1.25,
+        mixed_weight: -0.8,
+        quadratic_column_scale: 0.6,
+        quadratic_source: -0.5,
+        diagonal_source: 1.75,
+        curvature_scale: -0.2,
+    };
+    let offdiag_term =
+        gxtb_get_kfock_outlined_worker_offdiagonal_source_term(offdiag_input).unwrap();
+    let mut expected_primary = array![10.0, 1.25, 30.0];
+    let mut expected_mirror = array![0.5, -0.5, 2.5];
+    let expected_offdiag = gxtb_get_kfock_outlined_worker_store_offdiagonal_slot(
+        expected_primary.view_mut(),
+        expected_mirror.view_mut(),
+        1,
+        1,
+        -0.4,
+        1.5,
+        1.5,
+        offdiag_term,
+        0.5,
+    )
+    .unwrap();
+
+    let mut actual_primary = array![10.0, 1.25, 30.0];
+    let mut actual_mirror = array![0.5, -0.5, 2.5];
+    let actual_offdiag = gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slot(
+        actual_primary.view_mut(),
+        actual_mirror.view_mut(),
+        1,
+        1,
+        -0.4,
+        1.5,
+        1.5,
+        offdiag_input,
+        0.5,
+    )
+    .unwrap();
+
+    assert_close(
+        actual_offdiag,
+        expected_offdiag,
+        0.0,
+        "off-diagonal source-slot composed main accumulator",
+    );
+    assert_close(
+        actual_primary[1],
+        expected_primary[1],
+        0.0,
+        "off-diagonal source-slot composed primary writeback",
+    );
+    assert_close(
+        actual_mirror[1],
+        expected_mirror[1],
+        0.0,
+        "off-diagonal source-slot composed mirror writeback",
     );
 }
 

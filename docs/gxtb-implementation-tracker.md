@@ -2216,6 +2216,14 @@ population state it needs, not another isolated parameter table.
   scalar arithmetic and finite checks only; descriptor-to-chemistry labels and
   branch activation remain zero-gated until the surrounding worker index
   mapping is complete.
+- [x] Composed those source terms through the recovered slot writeback:
+  `gxtb_get_kfock_outlined_worker_store_same_index_source_slot` and
+  `gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slot` now reduce
+  recovered scalar source inputs, apply the pinned accumulator FMA order, and
+  write back through the existing tail-store helpers. The only missing layer
+  before a full worker loop is the descriptor/index iteration that maps
+  `var_760h/iStack_800/iStack_860/iStack_8c0` and `var_720h/var_728h` onto
+  these per-slot source inputs and outputs.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and
