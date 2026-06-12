@@ -21,6 +21,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_gons_store_destinations, gxtb_get_gons_wrapper_contract,
     gxtb_get_gons_write_completed_source_fields,
     gxtb_get_gons_zero_and_write_completed_source_fields,
+    gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero,
     gxtb_get_kfock_apply_line2524_zero_dgemm_update, gxtb_get_kfock_apply_recovered_daxpy_updates,
     gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
     gxtb_get_kfock_apply_recovered_quarter_scatter_add,
@@ -4217,6 +4218,70 @@ fn get_kfock_hadamard_current_source_views_follow_recovered_pointer_arithmetic()
         },
     )
     .is_err());
+}
+
+#[test]
+fn get_kfock_cluster2_post_hadamard_copy_moves_i_stack920_then_zeroes_source() {
+    let mut i_stack_d0_data = vec![-1.0; 40];
+    let mut i_stack_920 = array![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]];
+    let descriptor = GxtbKfockHadamardCluster2SourceDescriptorInput {
+        outer_index: 4,
+        outer_lower_bound: 2,
+        outer_stride: 12,
+        rows: 2,
+        cols: 3,
+        row_stride: 1,
+        col_stride: 2,
+    };
+
+    gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero(
+        &mut i_stack_d0_data,
+        descriptor,
+        &mut i_stack_920,
+    )
+    .unwrap();
+
+    for row in 0..2 {
+        for col in 0..3 {
+            assert_close(
+                i_stack_d0_data[24 + row + col * 2],
+                (row * 3 + col + 1) as Real,
+                0.0,
+                &format!("post-cluster2 copy iStack_d0({row},{col})"),
+            );
+            assert_close(
+                i_stack_920[[row, col]],
+                0.0,
+                0.0,
+                &format!("post-cluster2 zero iStack_920({row},{col})"),
+            );
+        }
+    }
+
+    let mut wrong_shape = array![[1.0, 2.0, 3.0]];
+    assert!(gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero(
+        &mut i_stack_d0_data,
+        descriptor,
+        &mut wrong_shape,
+    )
+    .is_err());
+    assert_eq!(
+        wrong_shape,
+        array![[1.0, 2.0, 3.0]],
+        "shape rejection must not zero the source"
+    );
+
+    let mut nonfinite = array![[1.0, Real::NAN, 3.0], [4.0, 5.0, 6.0]];
+    assert!(gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero(
+        &mut i_stack_d0_data,
+        descriptor,
+        &mut nonfinite,
+    )
+    .is_err());
+    assert!(
+        nonfinite[[0, 1]].is_nan(),
+        "finite validation must happen before zeroing iStack_920"
+    );
 }
 
 #[test]

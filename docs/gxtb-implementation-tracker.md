@@ -2380,6 +2380,14 @@ population state it needs, not another isolated parameter table.
   composes those views with the existing pre-worker alias shape check. The next
   missing layer is the producer of the flat current-source data, not the
   descriptor pointer arithmetic.
+- [x] Ported the first flat current-source producer after cluster 2:
+  `gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero` copies
+  `iStack_920` into the selected current `iStack_d0` source view using the same
+  recovered descriptor arithmetic, then zeroes `iStack_920` as in the following
+  x64 loop. The helper validates shape and finite source values before any
+  mutation, so rejected copies cannot erase the scratch source. The host slicer
+  now emits this as `post_hadamard_source_updates` in
+  `tmp/decomp/revng/prescf/rizin_exchange/reports/get_kfock_call_slices.*`.
 - [x] Ported the x64 line-3297 scalar scatter descriptor-index formula.
   `gxtb_get_kfock_line_3297_scatter_indices` now evaluates the checked element
   index from lines 3286-3297: outer descriptor stride from the current

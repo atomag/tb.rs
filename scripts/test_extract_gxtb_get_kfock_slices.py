@@ -92,6 +92,12 @@ sym.tblite_exchange_fock_mp_onsite_fx_hadamard_add
 sym.tblite_exchange_fock_mp_onsite_ri_hadamard_add(iVar28, iVar43, iVar46, iVar49, iVar42, iVar27);
 sym.tblite_exchange_fock_mp_shell_hadamard_add
           (iVar23 + 0x4c, iVar23 + 0xa0, iVar23 + 0x130, iVar55 + 0x140, (int64_t)&iStack_b00, 0x805c788);
+uStack_e8 = *(uint64_t *)(iVar55 + 0x3f8);
+iVar49 = *(int64_t *)(iVar55 + 0x420) * *(int64_t *)(iVar55 + 0x418);
+iVar47 = *(int64_t *)(iVar55 + 0x418) * iVar52 + *(int64_t *)(iVar55 + 0x3b0);
+iVar53 = iVar47 - iVar49;
+auVar84._0_8_ = _intel_fast_memcpy(iVar47, iStack_920, iStack_118);
+auVar85._0_8_ = _intel_fast_memset(iStack_920, 0, iStack_100);
 
 
 
@@ -398,6 +404,24 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
                 ("0xbfe0000000000000", -0.5, "negative half"),
             ),
         )
+
+    def test_extracts_post_hadamard_source_updates(self) -> None:
+        module = load_module()
+
+        report = module.build_report(GET_KFOCK_FIXTURE, GET_GONS_FIXTURE)
+        updates = report.post_hadamard_source_updates
+
+        self.assertEqual(tuple(update.kind for update in updates), ("copy", "zero"))
+        self.assertEqual(updates[0].after_cluster, "cluster2")
+        self.assertEqual(updates[0].source, "iStack_920")
+        self.assertEqual(updates[0].target, "current iStack_d0")
+        self.assertEqual(
+            updates[0].pointer_expression,
+            "(outer_index - lower_bound) * stride + base",
+        )
+        self.assertEqual(updates[1].after_cluster, "cluster2")
+        self.assertEqual(updates[1].source, "iStack_920")
+        self.assertEqual(updates[1].target, "zero")
 
     def test_extracts_get_gons_worker_arithmetic_fragments(self) -> None:
         module = load_module()

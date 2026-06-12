@@ -333,6 +333,28 @@ class KfockHadamardSourceAlias:
 
 
 @dataclass(frozen=True)
+class KfockPostHadamardSourceUpdate:
+    after_cluster: str
+    kind: str
+    source: str
+    target: str
+    pointer_expression: str
+    evidence_lines: tuple[int, ...]
+    evidence: str
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "after_cluster": self.after_cluster,
+            "kind": self.kind,
+            "source": self.source,
+            "target": self.target,
+            "pointer_expression": self.pointer_expression,
+            "evidence_lines": list(self.evidence_lines),
+            "evidence": compact(self.evidence, 480),
+        }
+
+
+@dataclass(frozen=True)
 class KfockOutlinedWorkerTailSlotRole:
     role: str
     local_stack_slot: str
@@ -374,6 +396,7 @@ class KfockOutlinedWorkerSourceOperandRole:
 class KfockSliceReport:
     hadamard_clusters: tuple[KfockCluster, ...]
     hadamard_source_aliases: tuple[KfockHadamardSourceAlias, ...]
+    post_hadamard_source_updates: tuple[KfockPostHadamardSourceUpdate, ...]
     onsite_fx_symv_lines: tuple[int, ...]
     get_gons: GonsReport
     source_setup_events: tuple[KfockSourceSetupEvent, ...]
@@ -398,6 +421,9 @@ class KfockSliceReport:
             "hadamard_clusters": [cluster.to_json() for cluster in self.hadamard_clusters],
             "hadamard_source_aliases": [
                 alias.to_json() for alias in self.hadamard_source_aliases
+            ],
+            "post_hadamard_source_updates": [
+                update.to_json() for update in self.post_hadamard_source_updates
             ],
             "onsite_fx_symv_lines": list(self.onsite_fx_symv_lines),
             "get_gons": self.get_gons.to_json(),
@@ -575,6 +601,21 @@ class KfockSliceReport:
                 + ", ".join(f"`{descriptor}`" for descriptor in alias.descriptors)
                 + f" <- `{alias.source_base}` via `{alias.pointer_expression}` "
                 + f"lines={','.join(str(line) for line in alias.evidence_lines)}"
+            )
+        lines.extend(
+            [
+                "",
+                "## Post-Hadamard Source Updates",
+                "",
+            ]
+        )
+        if not self.post_hadamard_source_updates:
+            lines.append("- none found")
+        for update in self.post_hadamard_source_updates:
+            lines.append(
+                f"- after `{update.after_cluster}` `{update.kind}` `{update.source}` -> "
+                f"`{update.target}` via `{update.pointer_expression}` "
+                + f"lines={','.join(str(line) for line in update.evidence_lines)}"
             )
         lines.extend(
             [
@@ -964,6 +1005,69 @@ def extract_hadamard_source_aliases(source: str) -> tuple[KfockHadamardSourceAli
             (3102, 3112, 3144, 3152),
         ),
     )
+
+
+def extract_post_hadamard_source_updates(
+    source: str,
+) -> tuple[KfockPostHadamardSourceUpdate, ...]:
+    clean = strip_ansi(source)
+    lines = clean.splitlines()
+    if not lines:
+        return ()
+
+    def update(
+        kind: str,
+        source_name: str,
+        target: str,
+        pointer_expression: str,
+        evidence_lines: tuple[int, ...],
+    ) -> KfockPostHadamardSourceUpdate:
+        bounded_lines = tuple(line for line in evidence_lines if 1 <= line <= len(lines))
+        return KfockPostHadamardSourceUpdate(
+            after_cluster="cluster2",
+            kind=kind,
+            source=source_name,
+            target=target,
+            pointer_expression=pointer_expression,
+            evidence_lines=evidence_lines,
+            evidence=line_evidence(lines, bounded_lines) if bounded_lines else "",
+        )
+
+    updates: list[KfockPostHadamardSourceUpdate] = []
+    has_cluster2_current_offset = all(
+        token in clean
+        for token in (
+            "iVar55 + 0x140",
+            "iStack_b00",
+            "iVar55 + 0x3f8",
+            "iVar55 + 0x420",
+            "iVar55 + 0x418",
+            "iVar55 + 0x3b0",
+            "_intel_fast_memcpy",
+            "iStack_920",
+        )
+    )
+    if has_cluster2_current_offset:
+        updates.append(
+            update(
+                "copy",
+                "iStack_920",
+                "current iStack_d0",
+                "(outer_index - lower_bound) * stride + base",
+                (2934, 2938, 2940, 2951, 2968, 2986),
+            )
+        )
+    if has_cluster2_current_offset and "_intel_fast_memset" in clean:
+        updates.append(
+            update(
+                "zero",
+                "iStack_920",
+                "zero",
+                "full iStack_920 scratch descriptor",
+                (3003, 3013, 3029, 3048, 3061, 3070),
+            )
+        )
+    return tuple(updates)
 
 
 def decode_hex_float(hex_value: str) -> float:
@@ -2121,6 +2225,7 @@ def build_report(
     return KfockSliceReport(
         hadamard_clusters=cluster_hadamard_calls(calls),
         hadamard_source_aliases=extract_hadamard_source_aliases(get_kfock_source),
+        post_hadamard_source_updates=extract_post_hadamard_source_updates(get_kfock_source),
         onsite_fx_symv_lines=tuple(call.line for call in calls if call.helper == "onsite_fx_symv"),
         get_gons=extract_get_gons(
             get_gons_source,

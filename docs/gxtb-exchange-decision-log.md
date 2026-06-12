@@ -44,12 +44,19 @@ Current source-label guard:
   may select cluster-2 and cluster-3 current source views from caller-owned flat
   data using the recovered pointer arithmetic, but the flat data itself remains
   an explicit producer input until the surrounding source loop is recovered.
+- `gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero` ports only the
+  recovered post-cluster2 data movement: copy `iStack_920` into the current
+  `iStack_d0` source descriptor, then zero `iStack_920`. It must validate the
+  source before zeroing so a rejected copy cannot destroy the scratch source.
 - The recovered Hadamard branch remains binary-inactive through
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until the
   BO/onsite-RI source-producer chain is wired and parity-tested.
 
 ## Recent Decision Entries
 
+- current slice: the post-cluster2 `iStack_920 -> current iStack_d0` copy and
+  following `iStack_920` zero loop are now emitted by the slicer report and
+  ported as a checked safe Rust boundary.
 - current slice: cluster-2 `iStack_d0` and cluster-3 `var_4a8` current source
   descriptors now use checked x64 pointer arithmetic to build safe ndarray
   views before entering the pre-worker Hadamard alias bridge.

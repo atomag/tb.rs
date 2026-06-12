@@ -4787,6 +4787,38 @@ pub fn gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view<'a>(
     data: &'a [Real],
     input: GxtbKfockHadamardCluster2SourceDescriptorInput,
 ) -> Result<ArrayView2<'a, Real>> {
+    let base_offset = gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_base_offset(input)?;
+
+    gxtb_get_kfock_hadamard_current_source_view(
+        data,
+        "g-xTB get_kfock cluster-2 iStack_d0 current source",
+        base_offset,
+        input.rows,
+        input.cols,
+        input.row_stride,
+        input.col_stride,
+    )
+}
+
+fn gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view_mut<'a>(
+    data: &'a mut [Real],
+    input: GxtbKfockHadamardCluster2SourceDescriptorInput,
+) -> Result<ArrayViewMut2<'a, Real>> {
+    let base_offset = gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_base_offset(input)?;
+    gxtb_get_kfock_hadamard_current_source_view_mut(
+        data,
+        "g-xTB get_kfock cluster-2 iStack_d0 current source",
+        base_offset,
+        input.rows,
+        input.cols,
+        input.row_stride,
+        input.col_stride,
+    )
+}
+
+fn gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_base_offset(
+    input: GxtbKfockHadamardCluster2SourceDescriptorInput,
+) -> Result<usize> {
     if input.outer_stride <= 0 {
         return Err(Error::InvalidInput(format!(
             "g-xTB get_kfock cluster-2 iStack_d0 outer stride must be positive, got {}",
@@ -4814,19 +4846,9 @@ pub fn gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view<'a>(
             input.outer_stride
         ))
     })?;
-    let base_offset = checked_nonnegative_descriptor_value(
+    checked_nonnegative_descriptor_value(
         "g-xTB get_kfock cluster-2 iStack_d0 source offset",
         base_offset,
-    )?;
-
-    gxtb_get_kfock_hadamard_current_source_view(
-        data,
-        "g-xTB get_kfock cluster-2 iStack_d0 current source",
-        base_offset,
-        input.rows,
-        input.cols,
-        input.row_stride,
-        input.col_stride,
     )
 }
 
@@ -4875,6 +4897,43 @@ pub fn gxtb_get_kfock_hadamard_cluster3_current_var4a8_view<'a>(
         input.row_stride,
         input.col_stride,
     )
+}
+
+/// Apply the recovered post-cluster2 copy/reset source update.
+///
+/// Immediately after the x64 cluster-2 Hadamard helpers, lines after 2932 copy
+/// the current `iStack_920` matrix into the selected current `iStack_d0` source
+/// descriptor. The following loop zeroes `iStack_920` before cluster 3 uses its
+/// own current `var_4a8` source. This helper ports that data-movement boundary
+/// only; the chemistry labels for the copied matrix remain owned by the
+/// surrounding recovered source chain.
+pub fn gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero(
+    i_stack_d0_data: &mut [Real],
+    descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    i_stack_920: &mut Array2<Real>,
+) -> Result<()> {
+    if i_stack_920.dim() != (descriptor.rows, descriptor.cols) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock post-cluster2 copy needs iStack_920 shape {:?}, got {:?}",
+            (descriptor.rows, descriptor.cols),
+            i_stack_920.dim()
+        )));
+    }
+    for ((row, col), &value) in i_stack_920.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock post-cluster2 iStack_920 source ({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+
+    let mut target =
+        gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view_mut(i_stack_d0_data, descriptor)?;
+    for ((row, col), &value) in i_stack_920.indexed_iter() {
+        target[[row, col]] = value;
+    }
+    i_stack_920.fill(0.0);
+    Ok(())
 }
 
 /// Build Hadamard alias inputs from recovered pre-worker and current-source descriptors.
@@ -4953,6 +5012,53 @@ fn gxtb_get_kfock_hadamard_current_source_view<'a>(
         &data[base_offset..],
     )
     .map_err(|err| Error::InvalidInput(format!("{label} shape is invalid: {err}")))
+}
+
+fn gxtb_get_kfock_hadamard_current_source_view_mut<'a>(
+    data: &'a mut [Real],
+    label: &str,
+    base_offset: usize,
+    rows: usize,
+    cols: usize,
+    row_stride: isize,
+    col_stride: isize,
+) -> Result<ArrayViewMut2<'a, Real>> {
+    if rows == 0 || cols == 0 {
+        return Err(Error::InvalidInput(format!(
+            "{label} dimensions must be nonzero, got {rows}x{cols}"
+        )));
+    }
+    let row_stride = checked_positive_descriptor_value(&format!("{label} row stride"), row_stride)?;
+    let col_stride =
+        checked_positive_descriptor_value(&format!("{label} column stride"), col_stride)?;
+    let max_row_offset = (rows - 1).checked_mul(row_stride).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "{label} row offset overflow: {} * {row_stride}",
+            rows - 1
+        ))
+    })?;
+    let max_col_offset = (cols - 1).checked_mul(col_stride).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "{label} column offset overflow: {} * {col_stride}",
+            cols - 1
+        ))
+    })?;
+    let max_offset = base_offset
+        .checked_add(max_row_offset)
+        .and_then(|value| value.checked_add(max_col_offset))
+        .ok_or_else(|| Error::InvalidInput(format!("{label} max offset overflow")))?;
+    if max_offset >= data.len() {
+        return Err(Error::InvalidInput(format!(
+            "{label} view reaches element {max_offset}, outside data length {}",
+            data.len()
+        )));
+    }
+
+    ArrayViewMut2::from_shape(
+        (rows, cols).strides((row_stride, col_stride)),
+        &mut data[base_offset..],
+    )
+    .map_err(|err| Error::InvalidInput(format!("{label} mutable shape is invalid: {err}")))
 }
 
 fn checked_nonnegative_descriptor_value(label: &str, value: isize) -> Result<usize> {
