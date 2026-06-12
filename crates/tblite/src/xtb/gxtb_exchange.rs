@@ -2037,6 +2037,14 @@ pub struct GxtbKfockOnsiteFxSourceFields {
     pub i_stack_5e0: Array2<Real>,
 }
 
+/// Recovered single-column onsite-FX source vectors before the finite clusters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockOnsiteFxSourceVectors {
+    pub i_stack_520: Array1<Real>,
+    pub i_stack_580: Array1<Real>,
+    pub i_stack_5e0: Array1<Real>,
+}
+
 /// Build the three recovered onsite-FX source fields from x64 `get_kfock`.
 pub fn gxtb_get_kfock_onsite_fx_source_fields(
     i_stack_800: ArrayView2<'_, Real>,
@@ -2054,6 +2062,70 @@ pub fn gxtb_get_kfock_onsite_fx_source_fields(
     gxtb_source_field_onsite_fx_symv_columns(&mut i_stack_5e0, i_stack_8c0, basis, tensor)?;
 
     Ok(GxtbKfockOnsiteFxSourceFields {
+        i_stack_520,
+        i_stack_580,
+        i_stack_5e0,
+    })
+}
+
+/// Build the three recovered single-column onsite-FX source vectors.
+///
+/// This composes the source producers recovered from the x64 finite
+/// `get_kfock` setup:
+/// - lines 1487-1495/1510-1512: `var_4a8 -> iStack_800`,
+/// - lines 1543-1550/1564-1566: `var_760` diagonal -> `iStack_860`,
+/// - lines 2274-2490: `iStack_920` row sum -> `iStack_8c0`,
+/// then applies the three `onsite_fx_symv` calls at lines 1529, 1582, and
+/// 2505. It is a source-stage wiring boundary only; the downstream
+/// BO/onsite-RI Hadamard chemistry branch stays zero-gated until the remaining
+/// source tensors and scalar selectors are assigned.
+pub fn gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
+    var_4a8: ArrayView2<'_, Real>,
+    one_based_column: usize,
+    var_760: ArrayView2<'_, Real>,
+    i_stack_920: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+) -> Result<GxtbKfockOnsiteFxSourceVectors> {
+    let source_800 = gxtb_get_kfock_var4a8_current_column_source(var_4a8, one_based_column)?;
+    let source_860 = gxtb_get_kfock_var760_diagonal_source(var_760)?;
+    let source_8c0 = gxtb_get_kfock_istack920_row_sum_source(i_stack_920)?;
+
+    let mut i_stack_520 = Array1::zeros(basis.nao);
+    let mut i_stack_580 = Array1::zeros(basis.nao);
+    let mut i_stack_5e0 = Array1::zeros(basis.nao);
+    gxtb_onsite_fx_tensor_symv(
+        i_stack_520
+            .as_slice_mut()
+            .expect("owned ndarray vector is contiguous"),
+        source_800
+            .as_slice()
+            .expect("owned ndarray vector is contiguous"),
+        basis,
+        tensor,
+    )?;
+    gxtb_onsite_fx_tensor_symv(
+        i_stack_580
+            .as_slice_mut()
+            .expect("owned ndarray vector is contiguous"),
+        source_860
+            .as_slice()
+            .expect("owned ndarray vector is contiguous"),
+        basis,
+        tensor,
+    )?;
+    gxtb_onsite_fx_tensor_symv(
+        i_stack_5e0
+            .as_slice_mut()
+            .expect("owned ndarray vector is contiguous"),
+        source_8c0
+            .as_slice()
+            .expect("owned ndarray vector is contiguous"),
+        basis,
+        tensor,
+    )?;
+
+    Ok(GxtbKfockOnsiteFxSourceVectors {
         i_stack_520,
         i_stack_580,
         i_stack_5e0,
