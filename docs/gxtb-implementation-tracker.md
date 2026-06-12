@@ -2184,6 +2184,14 @@ population state it needs, not another isolated parameter table.
   `GxtbKfockRecoveredSourceStage` now carries those inputs next to the
   `iStack_520`, `iStack_580`, and `iStack_5e0` outputs, so line-2541
   `fcn.08016cf2` fan-in can be wired without recomputing descriptor sources.
+- [x] Added the typed line-2541 outlined-worker fan-in boundary:
+  `GxtbKfockOutlinedWorkerFanIn` and
+  `gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage` borrow
+  `var_760h`, `iStack_800`, `iStack_860`, and `iStack_8c0` directly from
+  `GxtbKfockRecoveredPreWorkerStage` in the hidden stack order recovered from
+  x64. This is a descriptor-level call boundary only: paper/SI exchange
+  equations whose full binary wiring is not yet proven stay implemented at
+  their eventual Rust boundary with explicit named `0.0` prefactors.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and

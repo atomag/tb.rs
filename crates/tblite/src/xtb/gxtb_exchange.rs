@@ -2147,6 +2147,21 @@ pub struct GxtbKfockRecoveredPreWorkerStage {
     pub i_stack_c20_after_line2524: Array2<Real>,
 }
 
+/// Borrowed hidden-stack fan-in passed to the x64 line-2541 outlined worker.
+///
+/// This is the descriptor boundary immediately before `fcn.08016cf2`: the
+/// reviewed binary passes `var_760h`, `iStack_800`, `iStack_860`, and
+/// `iStack_8c0` as the first four hidden stack arguments. The full worker
+/// contribution remains gated at the downstream exchange-term boundary until
+/// the output descriptors and paper-level chemistry labels are complete.
+#[derive(Debug, Clone, Copy)]
+pub struct GxtbKfockOutlinedWorkerFanIn<'a> {
+    pub var_760: ArrayView2<'a, Real>,
+    pub i_stack_800: ArrayView1<'a, Real>,
+    pub i_stack_860: ArrayView1<'a, Real>,
+    pub i_stack_8c0: ArrayView1<'a, Real>,
+}
+
 /// Build the three recovered onsite-FX source fields from x64 `get_kfock`.
 pub fn gxtb_get_kfock_onsite_fx_source_fields(
     i_stack_800: ArrayView2<'_, Real>,
@@ -2379,6 +2394,23 @@ pub fn gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
         source_stage,
         i_stack_c20_after_line2524,
     })
+}
+
+/// Expose the line-2541 `fcn.08016cf2` hidden fan-in from pre-worker state.
+///
+/// The returned views intentionally borrow the descriptor-level state rather
+/// than allocating or recomputing it. This helper only maps the already
+/// reviewed setup into the worker call order; it does not execute the worker
+/// and does not enable the inactive recovered `get_kfock` Hadamard branch.
+pub fn gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage<'a>(
+    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+) -> GxtbKfockOutlinedWorkerFanIn<'a> {
+    GxtbKfockOutlinedWorkerFanIn {
+        var_760: stage.source_stage.var_760_after_line1468.view(),
+        i_stack_800: stage.source_stage.onsite_fx_inputs.i_stack_800.view(),
+        i_stack_860: stage.source_stage.onsite_fx_inputs.i_stack_860.view(),
+        i_stack_8c0: stage.source_stage.onsite_fx_inputs.i_stack_8c0.view(),
+    }
 }
 
 /// Matrix transpose selector matching `ref/tblite` `wrap_dgemm` flags.

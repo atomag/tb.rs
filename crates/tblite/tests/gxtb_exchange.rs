@@ -38,6 +38,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_onsite_fx_source_fields,
     gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers,
     gxtb_get_kfock_outlined_worker_accumulate_main, gxtb_get_kfock_outlined_worker_accumulate_pair,
+    gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage,
     gxtb_get_kfock_outlined_worker_flow, gxtb_get_kfock_outlined_worker_semantic_operations,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_slot,
     gxtb_get_kfock_outlined_worker_store_pair,
@@ -3565,6 +3566,84 @@ fn get_kfock_recovered_pre_worker_stage_adds_line2524_zero_dgemm() {
         tensor.view(),
     )
     .is_err());
+}
+
+#[test]
+fn get_kfock_pre_worker_stage_maps_line2541_outlined_worker_fan_in() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let var_4a0 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        if row <= col {
+            0.7 - row as Real * 0.02 + col as Real * 0.05
+        } else {
+            -11.0
+        }
+    });
+    let var_c80 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.1 + row as Real * 0.03 - col as Real * 0.04
+    });
+    let var_760_scratch = Array2::<Real>::from_elem((basis.nao, basis.nao), 6.0);
+    let var_4a8 = Array2::from_shape_fn((basis.nao, 2), |(row, col)| {
+        -0.2 + row as Real * 0.09 + col as Real * 0.14
+    });
+    let i_stack_920_source_factor = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.45 + row as Real * 0.01 - col as Real * 0.07
+    });
+    let i_stack_c20_scratch = Array2::<Real>::from_elem((basis.nao, basis.nao), -3.0);
+
+    let stage = gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+        var_4a8.view(),
+        2,
+        i_stack_920_source_factor.view(),
+        i_stack_c20_scratch.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+    let fan_in = gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage(&stage);
+
+    assert_eq!(
+        gxtb_get_kfock_outlined_worker_flow().inputs,
+        &[
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::IStack800,
+            GxtbKfockRecoveredDescriptor::IStack860,
+            GxtbKfockRecoveredDescriptor::IStack8c0,
+        ],
+        "line 2541 hidden descriptor fan-in order"
+    );
+    for ((row, col), &value) in fan_in.var_760.indexed_iter() {
+        assert_close(
+            value,
+            stage.source_stage.var_760_after_line1468[[row, col]],
+            0.0,
+            &format!("line 2541 fan-in var_760({row},{col})"),
+        );
+    }
+    for index in 0..basis.nao {
+        assert_close(
+            fan_in.i_stack_800[index],
+            stage.source_stage.onsite_fx_inputs.i_stack_800[index],
+            0.0,
+            &format!("line 2541 fan-in iStack_800({index})"),
+        );
+        assert_close(
+            fan_in.i_stack_860[index],
+            stage.source_stage.onsite_fx_inputs.i_stack_860[index],
+            0.0,
+            &format!("line 2541 fan-in iStack_860({index})"),
+        );
+        assert_close(
+            fan_in.i_stack_8c0[index],
+            stage.source_stage.onsite_fx_inputs.i_stack_8c0[index],
+            0.0,
+            &format!("line 2541 fan-in iStack_8c0({index})"),
+        );
+    }
 }
 
 #[test]
