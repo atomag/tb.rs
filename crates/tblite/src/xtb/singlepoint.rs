@@ -1095,6 +1095,8 @@ fn compute_singlepoint_energies_fortran(
             _shell_tb_runtime,
             _gxtb_spin_polarization,
             _dense_fock,
+            _gxtb_dispersion,
+            _gxtb_dispersion_cache,
         ) = runtime.scf.borrow_parts();
         let geometry = geometry.ok_or_else(|| {
             Error::InvalidInput("missing prepared SCF geometry for per-atom energies".to_string())
@@ -2175,6 +2177,8 @@ mod runtime_guard_tests {
             shell_tb_runtime,
             gxtb_spin,
             dense_exchange,
+            gxtb_dispersion,
+            gxtb_dispersion_cache,
         ) = runtime.scf.borrow_parts();
         assert_eq!(
             cn.unwrap(),
@@ -2186,6 +2190,8 @@ mod runtime_guard_tests {
         assert!(shell_tb_runtime.is_some());
         assert!(gxtb_spin.is_some());
         assert!(dense_exchange.is_some());
+        assert!(gxtb_dispersion.is_some());
+        assert!(gxtb_dispersion_cache.is_some());
         assert!(geometry.is_some());
     }
 
@@ -2634,7 +2640,7 @@ mod tests {
         let result = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime).unwrap();
         assert!(result.converged);
 
-        let (_, _, _, _, geometry, _, _, _, _, _) = runtime.scf.borrow_parts();
+        let (_, _, _, _, geometry, _, _, _, _, _, _, _) = runtime.scf.borrow_parts();
         let geometry = geometry.expect("expected prepared SCF geometry");
         let direct_qsh = dense_fortran_style_qsh(&wfn, &geometry.integrals.overlap);
 
