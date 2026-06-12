@@ -17,7 +17,9 @@ use crate::repulsion::gxtb::{
     GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
 use crate::xtb::acp::{AcpModel, AcpParameters};
-use crate::xtb::gxtb_exchange::{GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbOfxDenseFock};
+use crate::xtb::gxtb_exchange::{
+    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
+};
 use crate::xtb::gxtb_shell_tb::{GxtbShellTbEnergy, GxtbShellTbRuntime};
 use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
 use crate::xtb::qvszp::{
@@ -1338,6 +1340,49 @@ impl GxtbModel {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
         GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
+    }
+
+    /// Build the verified dense g-xTB exchange contribution.
+    ///
+    /// This composes SI Sec. 1.15 MFX and SI Sec. 1.16 OFX through the same
+    /// dense-Fock hook. The decompiled `get_kfock` onsite-RI/BO branch is not
+    /// included here; it remains a separate recovery target before strict full
+    /// exchange parity can be enabled.
+    pub fn mfx_ofx_dense_fock_from_pre_scf_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        state: &GxtbPreScfState,
+        reference_distances: ArrayView2<'_, Real>,
+        parameters: GxtbMfxKernelParameters,
+        fock_exchange_fraction: Real,
+    ) -> Result<GxtbMfxOfxDenseFock> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+        GxtbMfxOfxDenseFock::from_gxtb_tables(
+            structure,
+            basis,
+            reference_distances,
+            parameters,
+            fock_exchange_fraction,
+        )
+    }
+
+    /// Build the verified dense g-xTB exchange contribution with defaults.
+    ///
+    /// This is the current production-ready exchange constructor for the
+    /// recovered paper terms: MFX uses the x64-recovered default kernel and
+    /// reference-distance route, and OFX uses the recovered one-center table
+    /// scaled by `alpha = 0.15`.
+    pub fn mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        state: &GxtbPreScfState,
+    ) -> Result<GxtbMfxOfxDenseFock> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
     }
 
     /// Add first- and second-order g-xTB shell-TB potentials to SCC scratch.
