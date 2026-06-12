@@ -184,6 +184,38 @@ if (0 < (int64_t)uVar4) {
 uVar4 = *(uint64_t *)(arg_20h + 0x60);
 """
 
+GET_KFOCK_SOURCE_SETUP_FIXTURE = """
+tblite_blas_level3_mp_wrap_dsymm_(iVar47, &var_c80h, &var_760h, 0, 0, 0);
+*(int64_t *)((int64_t)piVar31 + -0x20) = iStack_d0 + 0x1a0;
+*(int64_t **)((int64_t)piVar31 + -0x18) = &iStack_800;
+*(int64_t **)((int64_t)piVar31 + -0x10) = &iStack_520;
+sym.tblite_exchange_fock_mp_onsite_fx_symv
+          (iVar49, iVar23, iVar36 + 0x58, iVar36 + 0xa0, iVar36 + 0xe8, iVar36 + 0x130);
+*(int64_t *)((int64_t)piVar31 + -0x20) = iStack_d0 + 0x1a0;
+*(int64_t **)((int64_t)piVar31 + -0x18) = &iStack_860;
+*(int64_t **)((int64_t)piVar31 + -0x10) = &iStack_580;
+sym.tblite_exchange_fock_mp_onsite_fx_symv(iVar49, iVar36, iVar23, iVar47, iVar53, iVar43);
+*(int64_t *)(iStack_920 + iVar23 + uVar39 * 8) =
+    *(uint64_t *)(var_760h + iVar53 + uVar39 * 8) * *(uint64_t *)(iVar42 + uVar39 * 8);
+*(int64_t *)(var_450h + -0x20) = iStack_d0 + 0x1a0;
+*(int64_t **)((int64_t)piVar31 + -0x18) = &iStack_8c0;
+*(int64_t **)((int64_t)piVar31 + -0x10) = &iStack_5e0;
+sym.tblite_exchange_fock_mp_onsite_fx_symv
+          (iVar23, iVar36, iVar49 + 0x58, iVar49 + 0xa0, iVar49 + 0xe8, iVar49 + 0x130);
+tblite_blas_level3_mp_wrap_dgemm_(&var_760h, iVar36, &iStack_c20, 0, 0, obj.__NLITPACK_0.0.3.a);
+*(int64_t **)((int64_t)piVar31 + -0x50) = &var_760h;
+*(int64_t **)((int64_t)piVar31 + -0x48) = &iStack_800;
+*(int64_t **)((int64_t)piVar31 + -0x40) = &iStack_860;
+*(int64_t **)((int64_t)piVar31 + -0x38) = &iStack_8c0;
+*(int64_t *)((int64_t)piVar31 + -0x30) = (int64_t)&var_798h + 4;
+*(int64_t **)((int64_t)piVar31 + -0x28) = &var_878h;
+*(int64_t **)((int64_t)piVar31 + -0x20) = &var_720h;
+*(int64_t **)((int64_t)piVar31 + -0x18) = &var_760h;
+*(int64_t **)((int64_t)piVar31 + -0x10) = &var_728h;
+fcn.08016cf2((int64_t)&var_798h, auVar69._0_8_, (int64_t)&var_4b0h, (int64_t)&var_4b8h,
+             (int64_t)&iStack_d0, (int64_t)&var_4a8h);
+"""
+
 
 class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
     def test_extracts_hadamard_clusters_and_gons_worker(self) -> None:
@@ -273,6 +305,53 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             ("arg_10h", "arg_18h"),
         )
 
+    def test_extracts_source_setup_events_before_hadamard_clusters(self) -> None:
+        module = load_module()
+
+        report = module.build_report(
+            GET_KFOCK_SOURCE_SETUP_FIXTURE,
+            GET_GONS_FIXTURE,
+            GET_GONS_WORKER_FIXTURE,
+        )
+
+        events = report.source_setup_events
+        self.assertEqual(
+            tuple(event.kind for event in events),
+            (
+                "blas_dsymm",
+                "onsite_fx_symv",
+                "onsite_fx_symv",
+                "elementwise_product",
+                "onsite_fx_symv",
+                "blas_dgemm",
+                "outlined_worker",
+            ),
+        )
+        self.assertEqual(events[0].descriptors, ("var_760h", "var_c80h"))
+        self.assertEqual(
+            events[1].hidden_stack_args,
+            (
+                ("-0x20", "iStack_d0 + 0x1a0"),
+                ("-0x18", "&iStack_800"),
+                ("-0x10", "&iStack_520"),
+            ),
+        )
+        self.assertEqual(
+            events[2].hidden_stack_args,
+            (
+                ("-0x20", "iStack_d0 + 0x1a0"),
+                ("-0x18", "&iStack_860"),
+                ("-0x10", "&iStack_580"),
+            ),
+        )
+        self.assertEqual(events[3].descriptors, ("iStack_920", "var_760h"))
+        self.assertEqual(events[5].descriptors, ("iStack_c20", "var_760h"))
+        self.assertEqual(events[5].literal_selectors, ("obj.__NLITPACK_0.0.3.a",))
+        self.assertIn(("-0x50", "&var_760h"), events[6].hidden_stack_args)
+        self.assertIn(("-0x48", "&iStack_800"), events[6].hidden_stack_args)
+        self.assertIn(("-0x40", "&iStack_860"), events[6].hidden_stack_args)
+        self.assertIn(("-0x38", "&iStack_8c0"), events[6].hidden_stack_args)
+
     def test_writes_reviewable_json_and_markdown(self) -> None:
         module = load_module()
         report = module.build_report(GET_KFOCK_FIXTURE, GET_GONS_FIXTURE, GET_GONS_WORKER_FIXTURE)
@@ -284,11 +363,13 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
 
         self.assertEqual(payload["name"], "gxtb_get_kfock")
         self.assertIn("hadamard_clusters", payload)
+        self.assertIn("source_setup_events", payload)
         self.assertEqual(
             payload["hadamard_clusters"][0]["calls"][0]["hidden_stack_args"][0]["offset"],
             "-0x10",
         )
         self.assertIn("hidden stack args", markdown)
+        self.assertIn("Source Setup Events", markdown)
         self.assertEqual(payload["get_gons"]["worker_constants"][0]["value"], 0.5)
         self.assertIn("Cluster 1", markdown)
         self.assertIn("positive half", markdown)

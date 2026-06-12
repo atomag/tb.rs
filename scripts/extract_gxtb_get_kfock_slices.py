@@ -41,11 +41,15 @@ HELPER_RE = re.compile(
 )
 STACK_DESCRIPTOR_RE = re.compile(r"&((?:var|uStack|iStack|pcStack|piStack)_[0-9A-Za-z]+h?)")
 STACK_ARG_ASSIGN_RE = re.compile(
-    r"\*\([^)]+\)\s*\(\(int64_t\)piVar31\s*\+\s*(-(?:0x[0-9a-fA-F]+|\d+))\)\s*=\s*([^;]+);"
+    r"\*\([^)]+\)\s*\((?:\(int64_t\)piVar31|var_450h)\s*\+\s*(-(?:0x[0-9a-fA-F]+|\d+))\)\s*=\s*([^;]+);"
 )
 RETURN_ADDRESS_RE = re.compile(r"^0x80[0-9a-fA-F]{5,}$")
 OBJECT_SLOT_RE = re.compile(r"\+\s*(0x[0-9a-fA-F]+)")
 NLITPACK_RE = re.compile(r"obj\.__NLITPACK_[A-Za-z0-9_.]+")
+BLAS_RE = re.compile(r"\btblite_blas_level3_mp_wrap_(dsymm|dgemm)_\b")
+KFOCK_OUTLINED_WORKER_RE = re.compile(r"\bfcn\.08016cf2\s*\(")
+KFOCK_ELEMENTWISE_PRODUCT_TARGETS = ("iStack_920",)
+KFOCK_ELEMENTWISE_PRODUCT_SOURCES = ("var_760h",)
 GONS_WORKER_RE = re.compile(r"\b(fcn\.[0-9a-fA-F]+)\s*\(")
 GONS_OUTPUT_RE = re.compile(r"&((?:arg_10h|arg_18h|arg_20h|arg_28h))")
 GONS_DESCRIPTOR_RE = re.compile(r"\b(arg_10h|arg_18h|arg_20h|arg_28h)\b")
@@ -151,14 +155,39 @@ class GonsReport:
 
 
 @dataclass(frozen=True)
+class KfockSourceSetupEvent:
+    line: int
+    kind: str
+    text: str
+    descriptors: tuple[str, ...]
+    hidden_stack_args: tuple[tuple[str, str], ...]
+    literal_selectors: tuple[str, ...]
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "line": self.line,
+            "kind": self.kind,
+            "descriptors": list(self.descriptors),
+            "hidden_stack_args": [
+                {"offset": offset, "value": value}
+                for offset, value in self.hidden_stack_args
+            ],
+            "literal_selectors": list(self.literal_selectors),
+            "text": compact(self.text, 480),
+        }
+
+
+@dataclass(frozen=True)
 class KfockSliceReport:
     hadamard_clusters: tuple[KfockCluster, ...]
     onsite_fx_symv_lines: tuple[int, ...]
     get_gons: GonsReport
+    source_setup_events: tuple[KfockSourceSetupEvent, ...]
 
     def to_json(self) -> dict[str, object]:
         return {
             "name": "gxtb_get_kfock",
+            "source_setup_events": [event.to_json() for event in self.source_setup_events],
             "hadamard_clusters": [cluster.to_json() for cluster in self.hadamard_clusters],
             "onsite_fx_symv_lines": list(self.onsite_fx_symv_lines),
             "get_gons": self.get_gons.to_json(),
@@ -213,9 +242,44 @@ class KfockSliceReport:
                 else "none found"
             ),
             "",
-            "## Hadamard Clusters",
+            "## Source Setup Events",
             "",
         ]
+        if not self.source_setup_events:
+            lines.append("- none found")
+        for event in self.source_setup_events:
+            hidden_args = (
+                ", ".join(
+                    f"`{offset}` = `{value}`" for offset, value in event.hidden_stack_args
+                )
+                if event.hidden_stack_args
+                else "none"
+            )
+            descriptors = (
+                ", ".join(f"`{descriptor}`" for descriptor in event.descriptors)
+                if event.descriptors
+                else "none"
+            )
+            literals = (
+                ", ".join(f"`{literal}`" for literal in event.literal_selectors)
+                if event.literal_selectors
+                else "none"
+            )
+            lines.extend(
+                [
+                    f"- line {event.line} `{event.kind}`",
+                    f"  - descriptors: {descriptors}",
+                    f"  - hidden stack args: {hidden_args}",
+                    f"  - literal selectors: {literals}",
+                ]
+            )
+        lines.extend(
+            [
+                "",
+                "## Hadamard Clusters",
+                "",
+            ]
+        )
         if not self.hadamard_clusters:
             lines.append("- none found")
         for index, cluster in enumerate(self.hadamard_clusters, start=1):
@@ -312,6 +376,114 @@ def collect_call_block(lines: list[str], start: int) -> tuple[str, int]:
         end += 1
         block.append(lines[end])
     return "\n".join(block), end
+
+
+def extract_source_setup_events(source: str, context_before: int = 16) -> tuple[KfockSourceSetupEvent, ...]:
+    lines = strip_ansi(source).splitlines()
+    events: list[KfockSourceSetupEvent] = []
+    previous_event_end = -1
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        blas_match = BLAS_RE.search(line)
+        helper_match = HELPER_RE.search(line)
+        worker_match = KFOCK_OUTLINED_WORKER_RE.search(line)
+        if blas_match is not None:
+            call_text, end = collect_call_block(lines, index)
+            setup_start = max(previous_event_end + 1, index - context_before)
+            setup_context = "\n".join(lines[setup_start : end + 1])
+            events.append(
+                KfockSourceSetupEvent(
+                    line=index + 1,
+                    kind=f"blas_{blas_match.group(1)}",
+                    text=call_text,
+                    descriptors=unique_sorted(STACK_DESCRIPTOR_RE.findall(call_text)),
+                    hidden_stack_args=extract_hidden_stack_args(setup_context),
+                    literal_selectors=unique_sorted(NLITPACK_RE.findall(call_text)),
+                )
+            )
+            previous_event_end = end
+            index = end + 1
+            continue
+        if helper_match is not None and helper_match.group(1) == "onsite_fx_symv":
+            call_text, end = collect_call_block(lines, index)
+            setup_start = max(previous_event_end + 1, index - context_before)
+            setup_context = "\n".join(lines[setup_start : end + 1])
+            events.append(
+                KfockSourceSetupEvent(
+                    line=index + 1,
+                    kind="onsite_fx_symv",
+                    text=call_text,
+                    descriptors=unique_sorted(STACK_DESCRIPTOR_RE.findall(setup_context)),
+                    hidden_stack_args=extract_hidden_stack_args(setup_context),
+                    literal_selectors=unique_sorted(NLITPACK_RE.findall(setup_context)),
+                )
+            )
+            previous_event_end = end
+            index = end + 1
+            continue
+        if is_kfock_elementwise_product(lines, index):
+            block = kfock_elementwise_product_context(lines, index)
+            events.append(
+                KfockSourceSetupEvent(
+                    line=index + 1,
+                    kind="elementwise_product",
+                    text=block,
+                    descriptors=unique_sorted(
+                        tuple(
+                            descriptor
+                            for descriptor in (
+                                *KFOCK_ELEMENTWISE_PRODUCT_TARGETS,
+                                *KFOCK_ELEMENTWISE_PRODUCT_SOURCES,
+                            )
+                            if descriptor in block
+                        )
+                    ),
+                    hidden_stack_args=(),
+                    literal_selectors=unique_sorted(NLITPACK_RE.findall(block)),
+                )
+            )
+            previous_event_end = index + 1
+            index += 1
+            continue
+        if worker_match is not None:
+            call_text, end = collect_call_block(lines, index)
+            setup_start = max(previous_event_end + 1, index - context_before)
+            setup_context = "\n".join(lines[setup_start : end + 1])
+            events.append(
+                KfockSourceSetupEvent(
+                    line=index + 1,
+                    kind="outlined_worker",
+                    text=call_text,
+                    descriptors=unique_sorted(STACK_DESCRIPTOR_RE.findall(call_text)),
+                    hidden_stack_args=extract_hidden_stack_args(setup_context),
+                    literal_selectors=unique_sorted(NLITPACK_RE.findall(setup_context)),
+                )
+            )
+            previous_event_end = end
+            index = end + 1
+            continue
+        index += 1
+    return tuple(events)
+
+
+def is_kfock_elementwise_product(lines: list[str], index: int) -> bool:
+    line = lines[index]
+    if "*(" not in line or "=" not in line:
+        return False
+    if not any(f"{target} +" in line for target in KFOCK_ELEMENTWISE_PRODUCT_TARGETS):
+        return False
+    block = kfock_elementwise_product_context(lines, index)
+    return (
+        any(source in block for source in KFOCK_ELEMENTWISE_PRODUCT_SOURCES)
+        and ("vmul" in block or "*" in block)
+    )
+
+
+def kfock_elementwise_product_context(lines: list[str], index: int) -> str:
+    start = max(0, index - 8)
+    end = min(len(lines), index + 3)
+    return "\n".join(lines[start:end])
 
 
 def extract_calls(source: str, context_before: int = 24) -> list[KfockCall]:
@@ -449,6 +621,7 @@ def build_report(
         hadamard_clusters=cluster_hadamard_calls(calls),
         onsite_fx_symv_lines=tuple(call.line for call in calls if call.helper == "onsite_fx_symv"),
         get_gons=extract_get_gons(get_gons_source, get_gons_worker_source),
+        source_setup_events=extract_source_setup_events(get_kfock_source),
     )
 
 

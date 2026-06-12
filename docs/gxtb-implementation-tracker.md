@@ -1622,6 +1622,15 @@ population state it needs, not another isolated parameter table.
   call also carries immediate hidden stack arguments and explicit descriptors,
   with return-address stores filtered out. The regenerated report now exposes
   the per-call source/slot contract used by the Rust metadata.
+- [x] Extended the same `get_kfock` slicer with structured source-setup events
+  before the Hadamard clusters. The regenerated x64 report now records the
+  finite-branch BLAS setup (`dsymm`/`dgemm`), the three `onsite_fx_symv`
+  source/output descriptor triples (`iStack_800 -> iStack_520`,
+  `iStack_860 -> iStack_580`, `iStack_8c0 -> iStack_5e0`), direct
+  `var_760h -> iStack_920` product stores, and the `fcn.08016cf2` outlined
+  worker handoff with all hidden stack descriptors. This is still evidence,
+  not a chemistry formula; the next Rust step is to map these source fields
+  onto the existing safe Hadamard primitives and paper-level MFX/OFX terms.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`
