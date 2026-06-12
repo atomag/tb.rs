@@ -40,6 +40,30 @@ class GenerateGxtbReferenceFixturesTests(unittest.TestCase):
             ("--gxtb", "--sp", "--json", "--pop", "--wbo"),
         )
 
+    def test_water_cation_fixture_spec_records_charge_and_spin(self) -> None:
+        module = load_module()
+
+        water_cation = module.MOLECULES["water_cation"]
+
+        self.assertEqual(water_cation.name, "water_cation")
+        self.assertEqual(water_cation.charge, 1)
+        self.assertEqual(water_cation.unpaired, 1)
+        self.assertEqual(water_cation.xyz_file, "water.xyz")
+        self.assertEqual(
+            water_cation.runs[0].args,
+            (
+                "--gxtb",
+                "--sp",
+                "--json",
+                "--pop",
+                "--wbo",
+                "--chrg",
+                "1",
+                "--uhf",
+                "1",
+            ),
+        )
+
     def test_parse_shell_populations_from_stdout_block(self) -> None:
         module = load_module()
         stdout = """
@@ -87,6 +111,46 @@ Wiberg/Mayer (AO) data.
         module = load_module()
 
         self.assertEqual(module.parse_shell_populations("normal xtb output"), [])
+
+    def test_parse_shell_magnetizations_from_open_shell_stdout_block(self) -> None:
+        module = load_module()
+        stdout = """
+Atomic and shell magnetization (in atomic units):
+------------------------------------------------------
+     #    Z                m          m(s)       m(p)
+------------------------------------------------------
+     1    8 O       1.184646      0.025435   1.159212
+     2    1 H      -0.092323     -0.092323
+     3    1 H      -0.092323     -0.092323
+------------------------------------------------------
+"""
+
+        self.assertEqual(
+            module.parse_shell_magnetizations(stdout),
+            [
+                {
+                    "atom": 1,
+                    "atomic_number": 8,
+                    "symbol": "O",
+                    "magnetization": 1.184646,
+                    "shell_magnetizations": [0.025435, 1.159212],
+                },
+                {
+                    "atom": 2,
+                    "atomic_number": 1,
+                    "symbol": "H",
+                    "magnetization": -0.092323,
+                    "shell_magnetizations": [-0.092323],
+                },
+                {
+                    "atom": 3,
+                    "atomic_number": 1,
+                    "symbol": "H",
+                    "magnetization": -0.092323,
+                    "shell_magnetizations": [-0.092323],
+                },
+            ],
+        )
 
 
 if __name__ == "__main__":

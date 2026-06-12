@@ -1,0 +1,157 @@
+{
+  "binary": {
+    "path": "ref/xtb-gxtb/gxtb_arm64_parity_test/bin/xtb",
+    "version": "6.7.1 (30c6303)"
+  },
+  "input": {
+    "charge": 1,
+    "coordinate_unit": "angstrom",
+    "sha256": "7b36e801f2dec793f586d3a0453bcd002820ecdde7b98906ed9ecb570e082690",
+    "unpaired": 1,
+    "xyz_file": "water.xyz"
+  },
+  "method": "gxtb",
+  "name": "water_cation",
+  "notes": [
+    "Open-shell water cation final-WFN population fixture uses `--chrg 1 --uhf 1` to exercise charged/spin shell populations."
+  ],
+  "runs": [
+    {
+      "arguments": [
+        "--gxtb",
+        "--sp",
+        "--json",
+        "--pop",
+        "--wbo",
+        "--chrg",
+        "1",
+        "--uhf",
+        "1",
+        "../water.xyz"
+      ],
+      "artifacts": [
+        {
+          "bytes": 45,
+          "path": "reference/charges",
+          "sha256": "429510327f3a304154a3ac106242638d92cbf8d1c76773284347f582b952f15d"
+        },
+        {
+          "bytes": 108,
+          "path": "reference/stderr.txt",
+          "sha256": "bf5c9cdf23d8dc7f60f20a1cdf60b45c7cc958ef85a6fe89265db432612f6da9"
+        },
+        {
+          "bytes": 12511,
+          "path": "reference/stdout.txt",
+          "sha256": "4ecb01ea90f3715c1b6cc5b53b326c03d7c72bb3a6b5edcd2c4dfa9556af855e"
+        },
+        {
+          "bytes": 102,
+          "path": "reference/wbo",
+          "sha256": "6d8943cd35de79a57772ce84d2cf1b0cd70c0c40309858d0cbb89614ea462402"
+        },
+        {
+          "bytes": 1160,
+          "path": "reference/xtbrestart",
+          "sha256": "47dcc7d4f1fc9335a252f35467bc33bb20dce6cbe44162d4f295399a9ad4bfd0"
+        },
+        {
+          "bytes": 365,
+          "path": "reference/xtbtopo.mol",
+          "sha256": "46206daffd68d118f65618573f7eeff41301c36d1e05f5e882223b18bcb17adf"
+        }
+      ],
+      "expected_failure": false,
+      "name": "reference",
+      "parsed": {
+        "core_increment_energy_hartree": -69.4274172207,
+        "dispersion_energy_hartree": 9.6653576483532e-08,
+        "electronic_energy_hartree": -6.5225598853611,
+        "gradient_norm_hartree_per_bohr": 0.185071466191,
+        "homo_lumo_gap_ev": 24.708208428005,
+        "mulliken_charges": [
+          0.12799108,
+          0.43600446,
+          0.43600446
+        ],
+        "scf_cycles": 9,
+        "shell_magnetizations": [
+          {
+            "atom": 1,
+            "atomic_number": 8,
+            "magnetization": 1.184646,
+            "shell_magnetizations": [
+              0.025435,
+              1.159212
+            ],
+            "symbol": "O"
+          },
+          {
+            "atom": 2,
+            "atomic_number": 1,
+            "magnetization": -0.092323,
+            "shell_magnetizations": [
+              -0.092323
+            ],
+            "symbol": "H"
+          },
+          {
+            "atom": 3,
+            "atomic_number": 1,
+            "magnetization": -0.092323,
+            "shell_magnetizations": [
+              -0.092323
+            ],
+            "symbol": "H"
+          }
+        ],
+        "shell_populations": [
+          {
+            "atom": 1,
+            "atomic_number": 8,
+            "charge": 0.127991,
+            "shell_populations": [
+              1.806288,
+              4.065721
+            ],
+            "symbol": "O"
+          },
+          {
+            "atom": 2,
+            "atomic_number": 1,
+            "charge": 0.436004,
+            "shell_populations": [
+              0.563996
+            ],
+            "symbol": "H"
+          },
+          {
+            "atom": 3,
+            "atomic_number": 1,
+            "charge": 0.436004,
+            "shell_populations": [
+              0.563996
+            ],
+            "symbol": "H"
+          }
+        ],
+        "total_energy_hartree": -75.949977009407,
+        "wbo": [
+          {
+            "atom_i": 1,
+            "atom_j": 2,
+            "value": 0.7960495044283165
+          },
+          {
+            "atom_i": 1,
+            "atom_j": 3,
+            "value": 0.796049504428317
+          }
+        ]
+      },
+      "return_code": 0,
+      "signal": null
+    }
+  ],
+  "schema_version": 1
+}

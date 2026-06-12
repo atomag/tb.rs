@@ -1457,8 +1457,9 @@ population state it needs, not another isolated parameter table.
   orchestration.
 - **Waiting for parity before broadening:** component-level binary fixtures for
   later SCC/Fock terms. Isolated repulsion energy, repulsion charge potential,
-  component `H_EHT + H_ACP`, and water/methane final-WFN shell populations are
-  already gated.
+  component `H_EHT + H_ACP`, neutral water/methane final-WFN shell populations,
+  and the open-shell water-cation population/magnetization fixture are already
+  gated.
 
 ### Recommended Sequence
 
@@ -1498,8 +1499,10 @@ population state it needs, not another isolated parameter table.
    populations now reconstruct the water binary shell-charge fixture through
    `q_sh = n0_sh - p_sh`, tying SCC shell populations to g-xTB H0 reference
    occupations. Methane adds the same final-WFN population gate for a carbon
-   `s/p` split and four hydrogen shells. Add charged/spin WFN population
-   fixtures before treating the SCF shell-potential path as stable.
+   `s/p` split and four hydrogen shells. The water cation now exercises
+   `--chrg 1 --uhf 1` and gates the shell magnetization table as well as charge
+   populations. Add more charged/spin molecule diversity before treating the
+   SCF shell-potential path as stable.
 6. **Add anisotropic electrostatics using existing multipole infrastructure.**
    Use SI Sec. 1.11 with all energy terms through quadrupole-quadrupole, but
    only add Fock contributions for the lower multipole order documented by the
@@ -1662,6 +1665,12 @@ population state it needs, not another isolated parameter table.
   The existing methane shell-TB LLDB potential fixtures remain separate because
   they were captured at a slightly different SCF point than the final stdout
   population table.
+- [x] Added a charged/open-shell water-cation fixture generated with
+  `--chrg 1 --uhf 1`. The fixture parser now also captures the binary
+  "Atomic and shell magnetization" table, and
+  `gxtb_water_cation_stdout_shell_populations_reconstruct_open_shell_charges`
+  checks cached artifacts, total charge, total magnetization, per-shell
+  magnetization sums, and charge reconstruction from H0 reference occupations.
 - [x] Added `scripts/extract_qvszp_basis_data.py` and the generated production
   module `xtb::qvszp_basis_data`. `gxtb_qvszp_basis_table()` now returns the
   complete source-backed `basisq_gxtb` table for Z=1..103, with tests proving

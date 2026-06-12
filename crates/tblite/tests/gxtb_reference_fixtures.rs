@@ -50,6 +50,8 @@ struct GxtbParsedOutput {
     scf_cycles: Option<usize>,
     mulliken_charges: Vec<Real>,
     shell_populations: Vec<GxtbShellPopulation>,
+    #[serde(default)]
+    shell_magnetizations: Vec<GxtbShellMagnetization>,
     wbo: Vec<GxtbWbo>,
 }
 
@@ -60,6 +62,15 @@ struct GxtbShellPopulation {
     symbol: String,
     charge: Real,
     shell_populations: Vec<Real>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbShellMagnetization {
+    atom: usize,
+    atomic_number: usize,
+    symbol: String,
+    magnetization: Real,
+    shell_magnetizations: Vec<Real>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -358,6 +369,18 @@ fn gxtb_prescf_h0_basis_for_structure(
     tblite::xtb::gxtb::GxtbPreScfState,
     BasisSet,
 ) {
+    gxtb_prescf_h0_basis_for_structure_and_charge(structure, 0.0)
+}
+
+fn gxtb_prescf_h0_basis_for_structure_and_charge(
+    structure: Structure,
+    total_charge: Real,
+) -> (
+    Structure,
+    GxtbModel,
+    tblite::xtb::gxtb::GxtbPreScfState,
+    BasisSet,
+) {
     let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
     let positions = model
         .positions_from_structure(&structure)
@@ -370,7 +393,7 @@ fn gxtb_prescf_h0_basis_for_structure(
                 positions: positions.view(),
                 translations: translations.view(),
                 external_potential: None,
-                total_charge: 0.0,
+                total_charge,
             },
             &mut cache,
         )
@@ -779,6 +802,164 @@ fn gxtb_methane_stdout_shell_populations_reconstruct_mulliken_charges() {
         &reference.parsed.mulliken_charges,
         2.0e-6,
         "g-xTB methane stdout shell populations reconstruct Mulliken atom charges",
+    );
+}
+
+#[test]
+fn gxtb_water_cation_stdout_shell_populations_reconstruct_open_shell_charges() {
+    let root = gxtb_fixture_root("water_cation");
+    let fixture = load_fixture(&root.join("fixture.json"));
+
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.name, "water_cation");
+    assert_eq!(fixture.method, "gxtb");
+    assert_eq!(fixture.input.charge, 1);
+    assert_eq!(fixture.input.unpaired, 1);
+    assert_eq!(fixture.input.xyz_file, "water.xyz");
+    assert!(root.join(&fixture.input.xyz_file).is_file());
+
+    let reference = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "reference")
+        .expect("missing g-XTB water cation reference run");
+    assert_eq!(reference.return_code, 0);
+    assert!(!reference.expected_failure);
+    let artifact_names: Vec<_> = reference
+        .artifacts
+        .iter()
+        .map(|artifact| artifact.path.as_str())
+        .collect();
+    for expected in [
+        "reference/stdout.txt",
+        "reference/stderr.txt",
+        "reference/charges",
+        "reference/wbo",
+        "reference/xtbrestart",
+        "reference/xtbtopo.mol",
+    ] {
+        assert!(
+            artifact_names.contains(&expected),
+            "missing cached g-XTB water cation artifact {expected}"
+        );
+    }
+    for artifact in &reference.artifacts {
+        assert!(
+            root.join(&artifact.path).is_file(),
+            "missing {}",
+            artifact.path
+        );
+        assert_eq!(
+            fs::metadata(root.join(&artifact.path)).unwrap().len(),
+            artifact.bytes,
+            "byte count mismatch for {}",
+            artifact.path
+        );
+        assert_eq!(
+            artifact.sha256.len(),
+            64,
+            "sha256 digest should be recorded for {}",
+            artifact.path
+        );
+    }
+    assert_close(
+        reference.parsed.total_energy_hartree.unwrap(),
+        -75.949977009407,
+        1.0e-12,
+        "g-XTB water cation total energy",
+    );
+    assert_slice_close(
+        &reference.parsed.mulliken_charges,
+        &[0.12799108, 0.43600446, 0.43600446],
+        1.0e-8,
+        "g-XTB water cation Mulliken charges",
+    );
+    assert_close(
+        reference.parsed.mulliken_charges.iter().sum(),
+        1.0,
+        1.0e-8,
+        "g-XTB water cation total Mulliken charge",
+    );
+    assert_eq!(reference.parsed.shell_magnetizations.len(), 3);
+    assert_slice_close(
+        &reference
+            .parsed
+            .shell_magnetizations
+            .iter()
+            .map(|row| row.magnetization)
+            .collect::<Vec<_>>(),
+        &[1.184646, -0.092323, -0.092323],
+        1.0e-12,
+        "g-XTB water cation atom magnetizations",
+    );
+    assert_close(
+        reference
+            .parsed
+            .shell_magnetizations
+            .iter()
+            .map(|row| row.magnetization)
+            .sum(),
+        1.0,
+        1.0e-6,
+        "g-XTB water cation total magnetization",
+    );
+    for (iat, row) in reference.parsed.shell_magnetizations.iter().enumerate() {
+        assert_eq!(row.atom, iat + 1, "water cation magnetization atom index");
+        assert_eq!(
+            row.atomic_number, reference.parsed.shell_populations[iat].atomic_number,
+            "water cation magnetization atomic number"
+        );
+        assert_eq!(
+            row.symbol, reference.parsed.shell_populations[iat].symbol,
+            "water cation magnetization symbol"
+        );
+        assert_eq!(
+            row.shell_magnetizations.len(),
+            reference.parsed.shell_populations[iat]
+                .shell_populations
+                .len(),
+            "water cation magnetization shell count for atom {iat}"
+        );
+        assert_close(
+            row.shell_magnetizations.iter().sum(),
+            row.magnetization,
+            1.0e-6,
+            &format!("water cation shell magnetization sum for atom {iat}"),
+        );
+    }
+
+    let (structure, _model, _state, basis) =
+        gxtb_prescf_h0_basis_for_structure_and_charge(gxtb_water_structure_bohr(), 1.0);
+    let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0 defaults");
+    assert_eq!(reference.parsed.shell_populations.len(), structure.natoms);
+
+    let mut reconstructed_qat = Vec::with_capacity(structure.natoms);
+    for iat in 0..structure.natoms {
+        let row = &reference.parsed.shell_populations[iat];
+        assert_eq!(row.atom, iat + 1, "water cation stdout atom index");
+        assert_eq!(
+            row.atomic_number, basis.atomic_numbers[iat],
+            "water cation stdout atomic number"
+        );
+        assert_eq!(
+            row.shell_populations.len(),
+            basis.nsh_at[iat],
+            "water cation stdout shell count for atom {iat}"
+        );
+
+        let atom_type = basis.atom_types[iat];
+        let mut atom_charge = 0.0;
+        for local_shell in 0..basis.nsh_at[iat] {
+            atom_charge += h0.refocc[[local_shell, atom_type]] - row.shell_populations[local_shell];
+        }
+        reconstructed_qat.push(atom_charge);
+    }
+
+    assert_slice_close(
+        &reconstructed_qat,
+        &reference.parsed.mulliken_charges,
+        2.0e-6,
+        "g-XTB water cation stdout shell populations reconstruct Mulliken atom charges",
     );
 }
 

@@ -65,6 +65,13 @@ METHANE_RUNS = (
     ReferenceRun("reference", ("--gxtb", "--sp", "--json", "--pop", "--wbo")),
 )
 
+WATER_CATION_RUNS = (
+    ReferenceRun(
+        "reference",
+        ("--gxtb", "--sp", "--json", "--pop", "--wbo", "--chrg", "1", "--uhf", "1"),
+    ),
+)
+
 MOLECULES = {
     "water": MoleculeFixture(
         name="water",
@@ -84,6 +91,17 @@ MOLECULES = {
         notes=(
             "Methane final-WFN population fixture complements the LLDB shell-TB potential fixtures, which were captured at a slightly different SCF point.",
         ),
+    ),
+    "water_cation": MoleculeFixture(
+        name="water_cation",
+        xyz_file="water.xyz",
+        xyz_text=WATER_XYZ,
+        runs=WATER_CATION_RUNS,
+        notes=(
+            "Open-shell water cation final-WFN population fixture uses `--chrg 1 --uhf 1` to exercise charged/spin shell populations.",
+        ),
+        charge=1,
+        unpaired=1,
     ),
 }
 
@@ -159,15 +177,12 @@ def parse_wbo(path: Path) -> list[dict[str, float | int]]:
     return entries
 
 
-def parse_shell_populations(stdout: str) -> list[dict[str, object]]:
-    """Parse g-xTB's per-atom shell population table from stdout.
-
-    The binary prints one row per atom after the SCF orbital block.  The number
-    of shell-population columns is element dependent, so rows are parsed by
-    fixed leading fields followed by a variable list of floats.
-    """
-
-    marker = "Atomic charges and shell populations"
+def parse_atom_shell_table(
+    stdout: str,
+    marker: str,
+    total_key: str,
+    shell_key: str,
+) -> list[dict[str, object]]:
     start = stdout.find(marker)
     if start < 0:
         return []
@@ -195,11 +210,36 @@ def parse_shell_populations(stdout: str) -> list[dict[str, object]]:
                 "atom": int(match.group(1)),
                 "atomic_number": int(match.group(2)),
                 "symbol": match.group(3),
-                "charge": parse_float(match.group(4)),
-                "shell_populations": populations,
+                total_key: parse_float(match.group(4)),
+                shell_key: populations,
             }
         )
     return entries
+
+
+def parse_shell_populations(stdout: str) -> list[dict[str, object]]:
+    """Parse g-xTB's per-atom shell population table from stdout.
+
+    The binary prints one row per atom after the SCF orbital block.  The number
+    of shell-population columns is element dependent, so rows are parsed by
+    fixed leading fields followed by a variable list of floats.
+    """
+
+    return parse_atom_shell_table(
+        stdout,
+        "Atomic charges and shell populations",
+        "charge",
+        "shell_populations",
+    )
+
+
+def parse_shell_magnetizations(stdout: str) -> list[dict[str, object]]:
+    return parse_atom_shell_table(
+        stdout,
+        "Atomic and shell magnetization",
+        "magnetization",
+        "shell_magnetizations",
+    )
 
 
 def parse_version(stdout: str) -> str | None:
@@ -230,6 +270,7 @@ def parse_output(run_dir: Path, stdout: str) -> dict[str, object]:
         "scf_cycles": parse_scf_cycles(stdout),
         "mulliken_charges": parse_charges(run_dir / "charges"),
         "shell_populations": parse_shell_populations(stdout),
+        "shell_magnetizations": parse_shell_magnetizations(stdout),
         "wbo": parse_wbo(run_dir / "wbo"),
     }
 
