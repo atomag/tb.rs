@@ -1631,6 +1631,12 @@ population state it needs, not another isolated parameter table.
   worker handoff with all hidden stack descriptors. This is still evidence,
   not a chemistry formula; the next Rust step is to map these source fields
   onto the existing safe Hadamard primitives and paper-level MFX/OFX terms.
+- [x] Added the first safe Rust source-field primitive from that report:
+  `gxtb_source_field_elementwise_product` ports the direct decompiled
+  `var_760h -> iStack_920` elementwise product stores with shape/finite-value
+  validation. It deliberately does not assign a paper-level formula to the two
+  inputs yet; it is the reviewed matrix product source consumed by the existing
+  Hadamard cluster plumbing.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`

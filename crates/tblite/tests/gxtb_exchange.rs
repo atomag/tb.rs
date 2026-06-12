@@ -19,12 +19,13 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
-    gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, mfx_average,
-    mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
-    ofx_fock_from_dual_density, GxtbKfockAtomHadamardTerm, GxtbKfockHadamardCluster,
-    GxtbKfockHadamardClusterKind, GxtbKfockHadamardOp, GxtbKfockRecoveredDescriptor,
-    GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockTensorHadamardTerm,
-    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
+    gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add,
+    gxtb_source_field_elementwise_product, mfx_average, mfx_fock_matrix_compact,
+    mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density, ofx_fock_from_dual_density,
+    GxtbKfockAtomHadamardTerm, GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind,
+    GxtbKfockHadamardOp, GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot,
+    GxtbKfockShellHadamardTerm, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
+    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -1455,6 +1456,23 @@ fn onsite_fx_tensor_symv_matches_decompiled_worker_shell_sums() {
             expected,
             1.0e-15,
             &format!("onsite-FX symv AO {ao} shell-sum update"),
+        );
+    }
+}
+
+#[test]
+fn source_field_elementwise_product_matches_decompiled_var760_to_istack920_store() {
+    let lhs = array![[1.0, -2.0, 0.5], [0.25, 3.0, -4.0]];
+    let rhs = array![[0.5, 4.0, -1.5], [-2.0, 0.125, 0.75]];
+
+    let source = gxtb_source_field_elementwise_product(lhs.view(), rhs.view()).unwrap();
+
+    for ((row, col), &actual) in source.indexed_iter() {
+        assert_close(
+            actual,
+            lhs[[row, col]] * rhs[[row, col]],
+            1.0e-15,
+            &format!("x64 get_kfock var_760h -> iStack_920 product ({row},{col})"),
         );
     }
 }

@@ -740,6 +740,49 @@ pub fn ofx_dual_density(
     Ok((density.dot(&overlap) + overlap.dot(&density)) * 0.5)
 }
 
+/// Build a decompiled `get_kfock` source field by elementwise matrix product.
+///
+/// The x64 source-setup slice records direct stores into `iStack_920` where
+/// values loaded from `var_760h` are multiplied by a second same-shaped matrix
+/// before the recovered Hadamard clusters consume `iStack_920`. This helper
+/// ports only that proven source-field primitive; the caller still owns the
+/// paper-level meaning of each input matrix.
+pub fn gxtb_source_field_elementwise_product(
+    lhs: ArrayView2<'_, Real>,
+    rhs: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    if lhs.dim() != rhs.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field product needs same-shaped matrices, got {:?} and {:?}",
+            lhs.dim(),
+            rhs.dim()
+        )));
+    }
+
+    let mut out = Array2::zeros(lhs.dim());
+    for (((row, col), &lhs_value), &rhs_value) in lhs.indexed_iter().zip(rhs.iter()) {
+        if !lhs_value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock source-field lhs({row},{col}) must be finite, got {lhs_value}"
+            )));
+        }
+        if !rhs_value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock source-field rhs({row},{col}) must be finite, got {rhs_value}"
+            )));
+        }
+        let value = lhs_value * rhs_value;
+        if !value.is_finite() {
+            return Err(Error::Numerical(format!(
+                "g-xTB get_kfock source-field product({row},{col}) is invalid: {value}"
+            )));
+        }
+        out[[row, col]] = value;
+    }
+
+    Ok(out)
+}
+
 /// Decompiled `get_kfock` Hadamard helper kind.
 ///
 /// These labels come from
