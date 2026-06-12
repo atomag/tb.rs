@@ -1747,6 +1747,21 @@ pub fn gxtb_get_kfock_apply_var4a0_line3211_daxpy_update(
     gxtb_source_field_scaled_column_daxpy(var_760, var_4a0, i_stack_520_scales, 0.25)
 }
 
+/// Apply the recovered x64 line-3283 DAXPY update from `var_4a0h`.
+///
+/// After the late `var_4a0h` DSYMM/DGEMM segment, finite `get_kfock` builds an
+/// `iStack_628` destination descriptor, loads one scale per column from
+/// `iStack_580`, multiplies it by the literal `0.5`, and calls `wrap_daxpy`
+/// with an `iStack_670` descriptor rooted at `var_4a0h`. The following
+/// `iStack_5e0` scalar scatter remains a separate recovered operation.
+pub fn gxtb_get_kfock_apply_var4a0_line3283_daxpy_update(
+    i_stack_628: &mut Array2<Real>,
+    var_4a0: ArrayView2<'_, Real>,
+    i_stack_580_scales: ArrayView1<'_, Real>,
+) -> Result<()> {
+    gxtb_source_field_scaled_column_daxpy(i_stack_628, var_4a0, i_stack_580_scales, 0.5)
+}
+
 /// Build the recovered `iStack_800` source vector from the current `var_4a8` column.
 ///
 /// The finite x64 `get_kfock` branch stores `var_798h._4_4_` as a one-based
@@ -2982,6 +2997,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
             GxtbKfockRecoveredDescriptor::IStack628,
             GxtbKfockRecoveredDescriptor::IStack670,
             GxtbKfockRecoveredDescriptor::IStackD0,
+            GxtbKfockRecoveredDescriptor::Var4A0,
             GxtbKfockRecoveredDescriptor::Var4B8,
         ],
         hidden_stack_args: &[],
