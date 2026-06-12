@@ -992,14 +992,16 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
                 ("primary_output_base", "-0xa30", ("iStack_d0",)),
                 ("mirror_output_cursor", "-0xa50", ("iStack_d0",)),
                 ("diagonal_secondary_weight_base", "-0xa60", ("iStack_d0",)),
-                ("primary_weight_cursor", "-0xa38", ()),
+                ("primary_weight_cursor", "-0xa38", ("iStack_d0",)),
                 ("diagonal_compare_index", "-0xa08", ()),
                 ("primary_index", "-0xa00", ()),
-                ("mirror_weight_base", "-0xa58", ()),
+                ("mirror_weight_base", "-0xa58", ("iStack_d0",)),
             ],
         )
         self.assertIn("-0xb20", roles[0].source_expression)
         self.assertIn("primary_output_base + 8", roles[1].source_expression)
+        self.assertIn("iStack_d0 mixed weight base", roles[3].source_expression)
+        self.assertIn("iStack_d0 mirror weight base", roles[6].source_expression)
         self.assertEqual(roles[0].evidence_lines, (3, 4, 5))
         self.assertEqual(roles[1].evidence_lines, (7, 10, 12))
         self.assertNotIn(

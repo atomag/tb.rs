@@ -3805,9 +3805,15 @@ const GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_SEED_ROLES: [GxtbKfockOutlinedWorkerT
     GxtbKfockOutlinedWorkerTailSlotSeedRole {
         role: "primary_weight_cursor",
         local_stack_slot: "-0xa38",
-        source_expression: "unresolved mixed weight base 0x8 + -0xab8 + row/column offset",
-        source_descriptors: &[],
-        evidence_addresses: &["0x1bc521a", "0x1bc53d7"],
+        source_expression: "iStack_d0 mixed weight base 0x8 + -0xab8 + row/column offset",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        evidence_addresses: &[
+            "0x1bc4e1a",
+            "0x1bc4f51",
+            "0x1bc5164",
+            "0x1bc521a",
+            "0x1bc53d7",
+        ],
     },
     GxtbKfockOutlinedWorkerTailSlotSeedRole {
         role: "diagonal_compare_index",
@@ -3826,9 +3832,15 @@ const GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_SEED_ROLES: [GxtbKfockOutlinedWorkerT
     GxtbKfockOutlinedWorkerTailSlotSeedRole {
         role: "mirror_weight_base",
         local_stack_slot: "-0xa58",
-        source_expression: "unresolved mirror weight base (-0xab0) + row offset",
-        source_descriptors: &[],
-        evidence_addresses: &["0x1bc51f5", "0x1bc5231"],
+        source_expression: "iStack_d0 mirror weight base (-0xab0) + row offset",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        evidence_addresses: &[
+            "0x1bc4e1a",
+            "0x1bc510a",
+            "0x1bc5145",
+            "0x1bc51f5",
+            "0x1bc5231",
+        ],
     },
 ];
 

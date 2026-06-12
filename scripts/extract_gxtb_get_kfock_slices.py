@@ -2572,9 +2572,9 @@ def extract_kfock_outlined_worker_tail_slot_seed_roles(
         role(
             "primary_weight_cursor",
             "-0xa38",
-            "unresolved mixed weight base 0x8 + -0xab8 + row/column offset",
-            (),
-            ("0x1bc521a", "0x1bc53d7"),
+            "iStack_d0 mixed weight base 0x8 + -0xab8 + row/column offset",
+            ("iStack_d0",),
+            ("0x1bc4e1a", "0x1bc4f51", "0x1bc5164", "0x1bc521a", "0x1bc53d7"),
         ),
         role(
             "diagonal_compare_index",
@@ -2593,9 +2593,9 @@ def extract_kfock_outlined_worker_tail_slot_seed_roles(
         role(
             "mirror_weight_base",
             "-0xa58",
-            "unresolved mirror weight base (-0xab0) + row offset",
-            (),
-            ("0x1bc51f5", "0x1bc5231"),
+            "iStack_d0 mirror weight base (-0xab0) + row offset",
+            ("iStack_d0",),
+            ("0x1bc4e1a", "0x1bc510a", "0x1bc5145", "0x1bc51f5", "0x1bc5231"),
         ),
     )
     return tuple(candidate for candidate in candidates if candidate is not None)

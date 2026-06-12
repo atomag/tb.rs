@@ -5709,12 +5709,12 @@ fn get_kfock_outlined_worker_tail_slot_seed_roles_keep_descriptor_ancestry_expli
             &[GxtbKfockRecoveredDescriptor::IStackD0][..],
             &[GxtbKfockRecoveredDescriptor::IStackD0][..],
             &[GxtbKfockRecoveredDescriptor::IStackD0][..],
+            &[GxtbKfockRecoveredDescriptor::IStackD0][..],
             &[][..],
             &[][..],
-            &[][..],
-            &[][..],
+            &[GxtbKfockRecoveredDescriptor::IStackD0][..],
         ],
-        "only proven iStack_d0 output/secondary bases get descriptor ancestry"
+        "proven output and weight bases get iStack_d0 descriptor ancestry"
     );
     assert!(
         roles[0].source_expression.contains("-0xb20"),
@@ -5723,6 +5723,18 @@ fn get_kfock_outlined_worker_tail_slot_seed_roles_keep_descriptor_ancestry_expli
     assert_eq!(
         roles[1].source_expression, "primary_output_base + 8",
         "mirror output cursor is seeded from the adjacent primary output cursor"
+    );
+    assert!(
+        roles[3]
+            .source_expression
+            .contains("iStack_d0 mixed weight base"),
+        "primary weight cursor must retain its recovered iStack_d0 descriptor arithmetic"
+    );
+    assert!(
+        roles[6]
+            .source_expression
+            .contains("iStack_d0 mirror weight base"),
+        "mirror weight base must retain its recovered iStack_d0 descriptor arithmetic"
     );
     assert!(
         roles.iter().all(|role| !role

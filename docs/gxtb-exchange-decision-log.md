@@ -93,11 +93,12 @@ Current source-label guard:
   explain this gap instead of assuming `Var728` ownership from the caller setup
   alone.
 - `gxtb_get_kfock_outlined_worker_tail_slot_seed_roles` is the reviewed bridge
-  from body-local seed assignments into the tail slots. It proves only the
-  `IStackD0` ancestry for `primary_output_base`, `mirror_output_cursor`, and
-  `diagonal_secondary_weight_base`; the primary/mirror weight bases remain
-  unresolved mixed arithmetic and must not be labeled BO, onsite-RI, onsite-FX,
-  or `Var728` without a later slice.
+  from body-local seed assignments into the tail slots. It proves `IStackD0`
+  ancestry for `primary_output_base`, `mirror_output_cursor`,
+  `diagonal_secondary_weight_base`, `primary_weight_cursor`, and
+  `mirror_weight_base`; the primary/mirror weight bases remain mixed pointer
+  arithmetic and must not be labeled BO, onsite-RI, onsite-FX, or `Var728`
+  without a later slice.
 - The recovered Hadamard branch remains binary-inactive through
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until the
   BO/onsite-RI source-producer chain is wired and parity-tested.
@@ -124,9 +125,9 @@ Current source-label guard:
 - current slice: the slicer and Rust metadata now expose 13 `fcn.08016cf2`
   entry-prologue loads, making the missing `Var728` callee load an explicit
   tracked gap.
-- current slice: tail-slot seed roles now split proven `IStackD0` output cursor
-  ancestry from unresolved primary/mirror weight bases, keeping `Var728` out of
-  the proven worker-body seed sources.
+- current slice: tail-slot seed roles now extend proven `IStackD0` ancestry to
+  the primary/mirror weight bases while keeping their chemistry labels
+  unresolved and keeping `Var728` out of the proven worker-body seed sources.
 - current slice: the post-cluster3 `var_4a0h` late-BLAS/scatter sequence is now
   one safe Rust boundary that returns the line-3211 intermediate, the line-3220
   overwritten `var_760`, the line-3244 `iStack_980`, and the line-3283/3297
