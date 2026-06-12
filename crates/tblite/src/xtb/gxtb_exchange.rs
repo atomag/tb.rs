@@ -242,6 +242,73 @@ pub fn gxtb_mfx_reference_distances_from_tables(structure: &Structure) -> Result
     Ok(reference_distances)
 }
 
+/// Build the decompiled g-xTB BO-correction damping matrix.
+///
+/// The x64 `get_bocorr_kmatrix` path dispatches to `get_gbocorr_0d` for finite
+/// systems. The outlined loop at `0x8054fe9` computes, for each off-diagonal
+/// atom pair, `0.5 * strength_AB * (1 + erf(-kq * (R_AB - R0_AB) / width_AB))`
+/// and writes both symmetric atom-pair slots. This branch is not printed as a
+/// separate equation in SI Secs. 1.15-1.16, so this helper keeps all pair
+/// matrices explicit until the `new_exchange_fock` constructor pair-combining
+/// descriptors are fully named.
+pub fn gxtb_bocorr_damping_matrix(
+    positions: ArrayView2<'_, Real>,
+    reference_distances: ArrayView2<'_, Real>,
+    pair_strength: ArrayView2<'_, Real>,
+    pair_width: ArrayView2<'_, Real>,
+    kq: Real,
+) -> Result<Array2<Real>> {
+    let nat = positions.nrows();
+    if positions.ncols() != 3 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB BO correction positions must have shape nat x 3, got {:?}",
+            positions.dim()
+        )));
+    }
+    validate_bocorr_pair_matrix("reference distances", reference_distances, nat)?;
+    validate_bocorr_pair_matrix("pair strength", pair_strength, nat)?;
+    validate_bocorr_pair_matrix("pair width", pair_width, nat)?;
+    if !kq.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB BO correction kq must be finite, got {kq}"
+        )));
+    }
+    for iat in 0..nat {
+        for axis in 0..3 {
+            let value = positions[[iat, axis]];
+            if !value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB BO correction position ({iat},{axis}) must be finite, got {value}"
+                )));
+            }
+        }
+    }
+
+    let mut damping = Array2::zeros((nat, nat));
+    for iat in 1..nat {
+        for jat in 0..iat {
+            let distance = ((positions[[iat, 0]] - positions[[jat, 0]]).powi(2)
+                + (positions[[iat, 1]] - positions[[jat, 1]]).powi(2)
+                + (positions[[iat, 2]] - positions[[jat, 2]]).powi(2))
+            .sqrt();
+            let reference_distance = reference_distances[[iat, jat]];
+            let strength = pair_strength[[iat, jat]];
+            let width = pair_width[[iat, jat]];
+            if width <= 0.0 {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB BO correction width ({iat},{jat}) must be positive, got {width}"
+                )));
+            }
+            let argument = -kq * (distance - reference_distance) / width;
+            let value = 0.5 * strength * (1.0 + libm::erf(argument));
+            damping[[iat, jat]] = value;
+            damping[[jat, iat]] = value;
+        }
+    }
+
+    Ok(damping)
+}
+
 /// Screened range-separated Mulliken Fock kernel from g-xTB SI Eq. 149.
 pub fn mfx_screened_gamma(
     distance: Real,
@@ -1048,6 +1115,27 @@ fn validate_square_same_shape(
             density.dim(),
             gamma.dim()
         )));
+    }
+    Ok(())
+}
+
+fn validate_bocorr_pair_matrix(
+    label: &str,
+    matrix: ArrayView2<'_, Real>,
+    nat: usize,
+) -> Result<()> {
+    if matrix.dim() != (nat, nat) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB BO correction {label} must have shape ({nat}, {nat}), got {:?}",
+            matrix.dim()
+        )));
+    }
+    for ((iat, jat), value) in matrix.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB BO correction {label} ({iat},{jat}) must be finite, got {value}"
+            )));
+        }
     }
     Ok(())
 }

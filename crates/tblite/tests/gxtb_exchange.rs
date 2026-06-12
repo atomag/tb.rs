@@ -9,9 +9,9 @@ use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
 use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
 use tblite::xtb::gxtb_exchange::{
-    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
-    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
-    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_bocorr_damping_matrix, gxtb_mfx_ao_gamma_from_tables,
+    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
+    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral, mfx_average,
     mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
     ofx_fock_from_dual_density, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
@@ -1004,5 +1004,60 @@ fn mfx_ofx_dense_fock_default_constructor_uses_recovered_exchange_tables() {
         expected_lambda.lambda()[[1, 2]],
         1.0e-16,
         "model combined dense exchange OFX Lambda with recovered defaults",
+    );
+}
+
+#[test]
+fn bocorr_damping_matrix_matches_decompiled_get_gbocorr_0d_formula() {
+    let positions = array![[0.0, 0.0, 0.0], [1.4, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let reference_distances = array![[0.0, 1.2, 1.3], [1.2, 0.0, 1.0], [1.3, 1.0, 0.0]];
+    let pair_strength = array![[0.0, 2.0, 1.5], [2.0, 0.0, 0.9], [1.5, 0.9, 0.0]];
+    let pair_width = array![[1.0, 0.5, 0.4], [0.5, 1.0, 0.7], [0.4, 0.7, 1.0]];
+
+    let damping = gxtb_bocorr_damping_matrix(
+        positions.view(),
+        reference_distances.view(),
+        pair_strength.view(),
+        pair_width.view(),
+        0.8,
+    )
+    .unwrap();
+
+    assert_close(damping[[0, 0]], 0.0, 0.0, "BO correction diagonal");
+    assert_close(
+        damping[[1, 0]],
+        0.650_874_005_204_417_3,
+        1.0e-15,
+        "BO correction 0D pair 1-0 follows 0.5*cscale*(1+erf(-kq*(R-R0)/crad))",
+    );
+    assert_close(
+        damping[[2, 0]],
+        1.202_892_068_135_944_5,
+        1.0e-15,
+        "BO correction 0D pair 2-0 with distance below R0",
+    );
+    assert_close(
+        damping[[2, 1]],
+        0.109_909_241_859_544_8,
+        1.0e-15,
+        "BO correction 0D pair 2-1",
+    );
+    assert_close(
+        damping[[0, 1]],
+        damping[[1, 0]],
+        0.0,
+        "BO correction symmetric writeback 0-1",
+    );
+    assert_close(
+        damping[[0, 2]],
+        damping[[2, 0]],
+        0.0,
+        "BO correction symmetric writeback 0-2",
+    );
+    assert_close(
+        damping[[1, 2]],
+        damping[[2, 1]],
+        0.0,
+        "BO correction symmetric writeback 1-2",
     );
 }
