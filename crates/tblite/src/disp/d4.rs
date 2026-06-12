@@ -46,7 +46,9 @@ fn d4_nonsc_derivative_call_count_for_tests() -> usize {
 // Re-exports from dftd4
 pub use dftd4::damping::RationalDampingParameters;
 pub use dftd4::dispersion::RealspaceCutoff;
-pub use dftd4::model::{dzeta, weight_cn, zeta, D4Model, D4QMod, D4SModel, DispersionModel};
+pub use dftd4::model::{
+    dzeta, weight_cn, zeta, D4Model, D4QMod, D4SModel, DispersionModel, GxtbD4SRevModel,
+};
 
 //============================================================================
 // Backward Compatibility: D4Parameters
@@ -504,6 +506,8 @@ pub enum D4DispersionModel {
     D4(D4Model),
     /// Smooth D4S model.
     D4S(D4SModel),
+    /// g-xTB D4S-rev model.
+    D4SRev(GxtbD4SRevModel),
 }
 
 impl D4DispersionModel {
@@ -511,6 +515,7 @@ impl D4DispersionModel {
         match self {
             Self::D4(model) => model,
             Self::D4S(model) => model,
+            Self::D4SRev(model) => model,
         }
     }
 
@@ -518,6 +523,7 @@ impl D4DispersionModel {
         match self {
             Self::D4(model) => Some(model),
             Self::D4S(_) => None,
+            Self::D4SRev(_) => None,
         }
     }
 }
@@ -643,6 +649,42 @@ impl D4Dispersion {
         Self {
             params: D4Parameters::new(s6, s8, param),
             model: D4DispersionModel::D4S(model),
+            param,
+            cutoff,
+        }
+    }
+
+    /// Create a new instance of g-xTB self-consistent D4S-rev dispersion.
+    ///
+    /// g-xTB SI Sec. 1.17 Eq. 170 defines the DFT-revD4 BJ damping without an
+    /// `a2` shift, so the Rust constructor pins `a2 = 0`. The SI Eq. 161 ATM
+    /// term is controlled by `s9`; pass `s9 = 0` for the currently inactive
+    /// g-xTB binary-compatible path instead of omitting the term from code.
+    pub fn new_d4srev_dispersion(
+        structure: &Structure,
+        s6: Real,
+        s8: Real,
+        a1: Real,
+        s9: Real,
+    ) -> Self {
+        let model = GxtbD4SRevModel::new(structure);
+        let param = RationalDampingParameters {
+            s6,
+            s8,
+            s9,
+            a1,
+            a2: 0.0,
+            alp: 16.0,
+        };
+        let cutoff = RealspaceCutoff {
+            cn: 30.0,
+            disp2: 50.0,
+            disp3: 25.0,
+        };
+
+        Self {
+            params: D4Parameters::new(s6, s8, param),
+            model: D4DispersionModel::D4SRev(model),
             param,
             cutoff,
         }
