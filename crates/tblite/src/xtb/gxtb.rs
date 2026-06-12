@@ -28,6 +28,7 @@ use crate::xtb::qvszp::{
     QvszpBasisTable, QvszpEffectiveChargeParameters,
 };
 use crate::{scf::potential::ScfPotentialScratch, wavefunction::Wavefunction};
+use mctc::data::{covalent_radius_full, electronegativity};
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, ArrayView2};
@@ -48,6 +49,9 @@ const REPULSION_FOURTH_ORDER: Real = 0.011607795128002491;
 const INTERNAL_CN_KCN: Real = 2.068;
 const INTERNAL_CN_CUTOFF: Real = 25.0;
 const INTERNAL_CN_EPSILON: Real = 1.0e-12;
+const D4S_REV_CN_CUTOFF: Real = 30.0;
+const D4S_REV_CN_RADIUS_SCALE: Real = 4.0 / 3.0;
+const D4S_REV_CN_MAX_ATOMIC_NUMBER: usize = 103;
 
 /// Atom indexing used by the g-xTB model for a fixed element sequence.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -687,6 +691,120 @@ fn gxtb_internal_erf_count(distance: Real, covalent_radius: Real) -> Real {
     0.5 * (1.0 + libm::erf(-INTERNAL_CN_KCN * (distance - covalent_radius) / covalent_radius))
 }
 
+/// D4S-rev coordination numbers for self-consistent DFT-revD4.
+///
+/// g-xTB SI Sec. 1.17 states that DFT-revD4 uses a modified Eq. 47 CN with a
+/// unique steepness and the sum of scaled Pyykko covalent radii. The closed x64
+/// `new_d4srev_dispersion` constructor initializes the D4S-rev CN cutoff to
+/// `30 bohr`, and dispatches through the same D4 `erf` CN kernel with
+/// Head-Gordon electronegativity weighting used by D4S. The D4S-rev reference
+/// model tables extracted from the x64 objects cover elements `Z = 1..103`, so
+/// this producer rejects later elements instead of silently falling back to the
+/// generic D4 tables.
+pub fn gxtb_d4s_rev_coordination_numbers(
+    structure: &Structure,
+    translations: ArrayView2<'_, Real>,
+) -> Result<Array1<Real>> {
+    if structure.natoms != structure.elements.len() || structure.natoms != structure.positions.len()
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB D4S-rev CN needs matching atom/element/position counts: natoms={}, elements={}, positions={}",
+            structure.natoms,
+            structure.elements.len(),
+            structure.positions.len()
+        )));
+    }
+    if translations.ncols() != 3 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB D4S-rev CN translations must have 3 columns, got {}",
+            translations.ncols()
+        )));
+    }
+    if !translations.iter().all(|value| value.is_finite()) {
+        return Err(Error::InvalidInput(
+            "g-xTB D4S-rev CN translations contain non-finite values".to_string(),
+        ));
+    }
+
+    let atomic_numbers = structure
+        .elements
+        .iter()
+        .map(|element| element.atomic_number() as usize)
+        .collect::<Vec<_>>();
+    let max_atomic_number = atomic_numbers.iter().copied().max().unwrap_or(0);
+    let mut rcov = vec![0.0; max_atomic_number + 1];
+    let mut en = vec![0.0; max_atomic_number + 1];
+
+    for (iat, &atomic_number) in atomic_numbers.iter().enumerate() {
+        if atomic_number == 0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB D4S-rev CN requires one-based atomic numbers, got {atomic_number} at atom {iat}"
+            )));
+        }
+        if atomic_number > D4S_REV_CN_MAX_ATOMIC_NUMBER {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB D4S-rev CN tables cover elements 1..={D4S_REV_CN_MAX_ATOMIC_NUMBER}, got Z={atomic_number} at atom {iat}"
+            )));
+        }
+
+        let radius = D4S_REV_CN_RADIUS_SCALE * covalent_radius_full(atomic_number);
+        let en_value = electronegativity(atomic_number);
+        if !radius.is_finite() || radius <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB D4S-rev covalent radius for atom {iat} with Z={atomic_number} is invalid: {radius}"
+            )));
+        }
+        if !en_value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB D4S-rev electronegativity for atom {iat} with Z={atomic_number} is invalid: {en_value}"
+            )));
+        }
+        rcov[atomic_number] = radius;
+        en[atomic_number] = en_value;
+    }
+
+    let mut xyz = Array2::zeros((3, structure.natoms));
+    for (iat, position) in structure.positions.iter().enumerate() {
+        if !position.x.is_finite() || !position.y.is_finite() || !position.z.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB D4S-rev CN position for atom {iat} contains a non-finite value"
+            )));
+        }
+        xyz[[0, iat]] = position.x;
+        xyz[[1, iat]] = position.y;
+        xyz[[2, iat]] = position.z;
+    }
+
+    let ntranslations = translations.nrows().max(1);
+    let mut trans = Array2::zeros((3, ntranslations));
+    for itr in 0..translations.nrows() {
+        trans[[0, itr]] = translations[[itr, 0]];
+        trans[[1, itr]] = translations[[itr, 1]];
+        trans[[2, itr]] = translations[[itr, 2]];
+    }
+
+    let mut coordination_numbers = Array1::zeros(structure.natoms);
+    dftd4::get_coordination_number(
+        structure.natoms,
+        &atomic_numbers,
+        &xyz,
+        &trans,
+        D4S_REV_CN_CUTOFF,
+        &rcov,
+        &en,
+        &mut coordination_numbers,
+        None,
+        None,
+    );
+
+    if !coordination_numbers.iter().all(|value| value.is_finite()) {
+        return Err(Error::InvalidInput(
+            "g-xTB D4S-rev CN produced non-finite values".to_string(),
+        ));
+    }
+    Ok(coordination_numbers)
+}
+
 /// Geometry-sized working storage for g-xTB model components.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbModelCache {
@@ -1041,6 +1159,48 @@ impl GxtbModel {
         let internal_coordination_numbers =
             internal_coordination_numbers.as_slice().ok_or_else(|| {
                 Error::InvalidInput("g-xTB internal coordination numbers are not contiguous".into())
+            })?;
+
+        self.pre_scf_state_from_solved_eeqbc(
+            positions.view(),
+            translations,
+            qvszp_coordination_numbers,
+            internal_coordination_numbers,
+            d4s_rev_coordination_numbers,
+            cache,
+        )
+    }
+
+    /// Build the g-xTB pre-SCF state with all source-backed CN channels.
+    ///
+    /// SI Sec. 1.4 separates the q-vSZP, EEQBC, DFT-revD4, and internal
+    /// H0/TB/repulsion/Mulliken-Fock CN parametrizations. This helper consumes
+    /// solved EEQBC charges from the cache and computes the remaining three
+    /// geometry-derived channels with their dedicated producers, making it the
+    /// production pre-SCF boundary for finite and explicit-image inputs.
+    pub fn pre_scf_state_from_solved_eeqbc_with_source_coordination_numbers(
+        &self,
+        structure: &Structure,
+        translations: ArrayView2<'_, Real>,
+        cache: &GxtbModelCache,
+    ) -> Result<GxtbPreScfState> {
+        let positions = self.positions_from_structure(structure)?;
+        let qvszp_coordination_numbers = qvszp_coordination_numbers(structure)?;
+        let qvszp_coordination_numbers =
+            qvszp_coordination_numbers.as_slice().ok_or_else(|| {
+                Error::InvalidInput("g-xTB q-vSZP coordination numbers are not contiguous".into())
+            })?;
+        let internal_coordination_numbers =
+            gxtb_internal_coordination_numbers(structure, translations)?;
+        let internal_coordination_numbers =
+            internal_coordination_numbers.as_slice().ok_or_else(|| {
+                Error::InvalidInput("g-xTB internal coordination numbers are not contiguous".into())
+            })?;
+        let d4s_rev_coordination_numbers =
+            gxtb_d4s_rev_coordination_numbers(structure, translations)?;
+        let d4s_rev_coordination_numbers =
+            d4s_rev_coordination_numbers.as_slice().ok_or_else(|| {
+                Error::InvalidInput("g-xTB D4S-rev coordination numbers are not contiguous".into())
             })?;
 
         self.pre_scf_state_from_solved_eeqbc(
