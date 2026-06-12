@@ -26,6 +26,68 @@ DEFAULT_OUTPUT = REPO_ROOT / "crates/tblite/src/xtb/gxtb_xtb_param_data.rs"
 MAX_ELEM = 103
 MAX_SHELL = 4
 
+I32_TABLES = {
+    "ACP_NCHANNELS": ("tblite_xtb_gxtb_mp_pa_nacp_", MAX_ELEM, "usize"),
+    "ACP_ANGULAR": ("tblite_xtb_gxtb_mp_pa_l_acp_", MAX_ELEM * MAX_SHELL, "usize"),
+    "NSHELL": ("tblite_xtb_gxtb_mp_pa_nshell_", MAX_ELEM, "usize"),
+}
+
+F64_SCALAR_TABLES = {
+    "AES_DIPOLE_SCALE": ("tblite_xtb_gxtb_mp_pa_aes_dip_scale_", MAX_ELEM),
+    "CN_AVERAGE": ("tblite_xtb_gxtb_mp_pa_cn_average_", MAX_ELEM),
+    "CN_RCOV": ("tblite_xtb_gxtb_mp_pa_cn_rcov_", MAX_ELEM),
+    "SHELL_INCREMENT": ("tblite_xtb_gxtb_mp_pa_increment_", MAX_ELEM),
+    "H0_QVSZP_K0_SCALE": ("tblite_xtb_gxtb_mp_pa_h0_qvszp_k0_scal_", MAX_ELEM),
+    "H0_QVSZP_K2_SCALE": ("tblite_xtb_gxtb_mp_pa_h0_qvszp_k2_scal_", MAX_ELEM),
+    "H0_QVSZP_K3_SCALE": ("tblite_xtb_gxtb_mp_pa_h0_qvszp_k3_scal_", MAX_ELEM),
+    "H0_SHPOLY2_ATOM": ("tblite_xtb_gxtb_mp_pa_h0_shpoly2_", MAX_ELEM),
+    "H0_DIPOLE_SCALE": ("tblite_xtb_gxtb_mp_pa_h0_dip_scale_", MAX_ELEM),
+    "HUBBARD_PARAMETER": ("tblite_xtb_gxtb_mp_pa_hubbard_parameter_", MAX_ELEM),
+    "FOCK_COEFFICIENT_SCALE": ("tblite_xtb_gxtb_mp_pa_fock_cscale_", MAX_ELEM),
+    "FOCK_COEFFICIENT_RADIUS": ("tblite_xtb_gxtb_mp_pa_fock_crad_", MAX_ELEM),
+    "REP_ZEFF": ("tblite_xtb_gxtb_mp_pa_rep_zeff_", MAX_ELEM),
+    "REP_ROFFSET": ("tblite_xtb_gxtb_mp_pa_rep_roffset_", MAX_ELEM),
+    "REP_Q": ("tblite_xtb_gxtb_mp_pa_rep_q_", MAX_ELEM),
+    "REP_K1": ("tblite_xtb_gxtb_mp_pa_rep_k1_", MAX_ELEM),
+    "REP_CN": ("tblite_xtb_gxtb_mp_pa_rep_cn_", MAX_ELEM),
+    "REP_ALPHA": ("tblite_xtb_gxtb_mp_pa_rep_alpha_", MAX_ELEM),
+    "REP_RVDW_SCALE": ("tblite_xtb_gxtb_mp_pa_rvdw_scale_", MAX_ELEM),
+    "TB1_IPEA_CN": ("tblite_xtb_gxtb_mp_pa_tb1_ipea_cn_", MAX_ELEM),
+    "TB2_HUBBARD_CN": ("tblite_xtb_gxtb_mp_pa_tb2_hubbard_cn_", MAX_ELEM),
+    "TB3_HUBBARD_DERIVS": ("tblite_xtb_gxtb_mp_pa_tb3_hubbard_derivs_", MAX_ELEM),
+    "WLL_SCALE": ("tblite_xtb_gxtb_mp_pa_wll_scale_", MAX_ELEM),
+}
+
+F64_SHELL_TABLES = {
+    "ACP_EXPONENT": ("tblite_xtb_gxtb_mp_ps_acp_exp_", MAX_ELEM * MAX_SHELL),
+    "ACP_LEVEL": ("tblite_xtb_gxtb_mp_ps_acp_level_", MAX_ELEM * MAX_SHELL),
+    "H0_SELFENERGY": ("tblite_xtb_gxtb_mp_ps_h0_selfenergy_", MAX_ELEM * MAX_SHELL),
+    "H0_CN_SHIFT": ("tblite_xtb_gxtb_mp_ps_h0_selfenergy_cn_", MAX_ELEM * MAX_SHELL),
+    "H0_REFERENCE_OCC": ("tblite_xtb_gxtb_mp_ps_reference_occ_", MAX_ELEM * MAX_SHELL),
+    "H0_QVSZP_EXP_SCALE": ("tblite_xtb_gxtb_mp_ps_h0_qvszp_exp_scal_", MAX_ELEM * MAX_SHELL),
+    "FOCK_AVERAGE_EXPONENT": ("tblite_xtb_gxtb_mp_ps_fock_avg_exp_", MAX_ELEM * MAX_SHELL),
+    "FOCK_SHELL_HUBBARD": ("tblite_xtb_gxtb_mp_ps_fock_shell_hubbard_", MAX_ELEM * MAX_SHELL),
+    "TB1_SHELL_IPEA": ("tblite_xtb_gxtb_mp_ps_tb1_ipea_", MAX_ELEM * MAX_SHELL),
+    "TB1_ZEFFSH": ("tblite_xtb_gxtb_mp_ps_tb1_zeffsh_", MAX_ELEM * MAX_SHELL),
+    "TB2_SHELL_HUBBARD": ("tblite_xtb_gxtb_mp_ps_tb2_shell_hubbard_", MAX_ELEM * MAX_SHELL),
+}
+
+F64_THREE_TABLES = {
+    "H0_DIAT_SCALE": ("tblite_xtb_gxtb_mp_ps_h0_diat_scale_", MAX_ELEM * 3),
+}
+
+F64_GLOBAL_TABLES = {
+    "H0_SHPOLY2_GLOBAL": ("tblite_xtb_gxtb_mp_pg_h0_shpoly2_", MAX_SHELL),
+    "H0_KSHELL_GLOBAL": ("tblite_xtb_gxtb_mp_pg_h0_kshell_", MAX_SHELL),
+    "FOCK_OFFDIAGONAL_ANGULAR_SCALE": (
+        "tblite_xtb_gxtb_mp_pg_fock_offdiag_l_",
+        MAX_SHELL,
+    ),
+    "FOCK_CHARGE_EXCHANGE_SCALE": ("tblite_xtb_gxtb_mp_pg_fock_kq_", MAX_SHELL),
+    "TB3_KSHELL_GLOBAL": ("tblite_xtb_gxtb_mp_pg_tb3_kshell_", MAX_SHELL),
+    "TB4_KSHELL_GLOBAL": ("tblite_xtb_gxtb_mp_pg_tb4_kshell_", MAX_SHELL),
+}
+
 
 @dataclass(frozen=True)
 class Section:
@@ -243,44 +305,58 @@ def rust_global_array(name: str, values: list[float], ty: str = "Real") -> str:
     return f"pub const {name}: [{ty}; MAX_SHELL] = [{formatted}];\n"
 
 
+def rust_symbol_manifest() -> str:
+    symbols = sorted(expected_parameter_symbols())
+    body = "\n".join(f'    "{symbol}",' for symbol in symbols)
+    return (
+        "/// Exact x86_64 `tblite_xtb_gxtb` parameter symbols covered by this module.\n"
+        f"pub const EXTRACTED_XTB_PARAMETER_SYMBOLS: [&str; {len(symbols)}] = [\n"
+        f"{body}\n"
+        "];\n"
+    )
+
+
+def expected_parameter_symbols() -> set[str]:
+    symbols: set[str] = set()
+    for table in (
+        I32_TABLES,
+        F64_SCALAR_TABLES,
+        F64_SHELL_TABLES,
+        F64_THREE_TABLES,
+        F64_GLOBAL_TABLES,
+    ):
+        symbols.update(symbol for symbol, *_ in table.values())
+    return symbols
+
+
+def discover_parameter_table_symbols(symbols: dict[str, Symbol]) -> set[str]:
+    prefixes = (
+        "tblite_xtb_gxtb_mp_pa_",
+        "tblite_xtb_gxtb_mp_ps_",
+        "tblite_xtb_gxtb_mp_pg_",
+    )
+    return {name for name in symbols if name.startswith(prefixes)}
+
+
+def verify_parameter_symbol_coverage(symbols: dict[str, Symbol]) -> None:
+    discovered = discover_parameter_table_symbols(symbols)
+    expected = expected_parameter_symbols()
+    missing = sorted(discovered - expected)
+    stale = sorted(expected - discovered)
+    messages = []
+    if missing:
+        messages.append("unmapped parameter symbols: " + ", ".join(missing))
+    if stale:
+        messages.append("mapped symbols missing from archive: " + ", ".join(stale))
+    if messages:
+        raise ValueError("; ".join(messages))
+
+
 def generate(archive: Path, member: str) -> str:
     obj = read_archive_member(archive, member)
     sections = parse_elf_sections(obj)
     symbols = parse_elf_symbols(obj, sections)
-
-    i32_tables = {
-        "ACP_NCHANNELS": ("tblite_xtb_gxtb_mp_pa_nacp_", MAX_ELEM, "usize"),
-        "ACP_ANGULAR": ("tblite_xtb_gxtb_mp_pa_l_acp_", MAX_ELEM * MAX_SHELL, "usize"),
-        "NSHELL": ("tblite_xtb_gxtb_mp_pa_nshell_", MAX_ELEM, "usize"),
-    }
-    f64_scalar_tables = {
-        "CN_AVERAGE": ("tblite_xtb_gxtb_mp_pa_cn_average_", MAX_ELEM),
-        "CN_RCOV": ("tblite_xtb_gxtb_mp_pa_cn_rcov_", MAX_ELEM),
-        "SHELL_INCREMENT": ("tblite_xtb_gxtb_mp_pa_increment_", MAX_ELEM),
-        "H0_QVSZP_K0_SCALE": ("tblite_xtb_gxtb_mp_pa_h0_qvszp_k0_scal_", MAX_ELEM),
-        "H0_QVSZP_K2_SCALE": ("tblite_xtb_gxtb_mp_pa_h0_qvszp_k2_scal_", MAX_ELEM),
-        "H0_QVSZP_K3_SCALE": ("tblite_xtb_gxtb_mp_pa_h0_qvszp_k3_scal_", MAX_ELEM),
-        "H0_SHPOLY2_ATOM": ("tblite_xtb_gxtb_mp_pa_h0_shpoly2_", MAX_ELEM),
-        "H0_DIPOLE_SCALE": ("tblite_xtb_gxtb_mp_pa_h0_dip_scale_", MAX_ELEM),
-        "HUBBARD_PARAMETER": ("tblite_xtb_gxtb_mp_pa_hubbard_parameter_", MAX_ELEM),
-        "FOCK_COEFFICIENT_SCALE": ("tblite_xtb_gxtb_mp_pa_fock_cscale_", MAX_ELEM),
-        "FOCK_COEFFICIENT_RADIUS": ("tblite_xtb_gxtb_mp_pa_fock_crad_", MAX_ELEM),
-        "TB1_IPEA_CN": ("tblite_xtb_gxtb_mp_pa_tb1_ipea_cn_", MAX_ELEM),
-        "TB2_HUBBARD_CN": ("tblite_xtb_gxtb_mp_pa_tb2_hubbard_cn_", MAX_ELEM),
-    }
-    f64_shell_tables = {
-        "ACP_EXPONENT": ("tblite_xtb_gxtb_mp_ps_acp_exp_", MAX_ELEM * MAX_SHELL),
-        "ACP_LEVEL": ("tblite_xtb_gxtb_mp_ps_acp_level_", MAX_ELEM * MAX_SHELL),
-        "H0_SELFENERGY": ("tblite_xtb_gxtb_mp_ps_h0_selfenergy_", MAX_ELEM * MAX_SHELL),
-        "H0_CN_SHIFT": ("tblite_xtb_gxtb_mp_ps_h0_selfenergy_cn_", MAX_ELEM * MAX_SHELL),
-        "H0_REFERENCE_OCC": ("tblite_xtb_gxtb_mp_ps_reference_occ_", MAX_ELEM * MAX_SHELL),
-        "H0_QVSZP_EXP_SCALE": ("tblite_xtb_gxtb_mp_ps_h0_qvszp_exp_scal_", MAX_ELEM * MAX_SHELL),
-        "FOCK_AVERAGE_EXPONENT": ("tblite_xtb_gxtb_mp_ps_fock_avg_exp_", MAX_ELEM * MAX_SHELL),
-        "FOCK_SHELL_HUBBARD": ("tblite_xtb_gxtb_mp_ps_fock_shell_hubbard_", MAX_ELEM * MAX_SHELL),
-        "TB1_SHELL_IPEA": ("tblite_xtb_gxtb_mp_ps_tb1_ipea_", MAX_ELEM * MAX_SHELL),
-        "TB1_ZEFFSH": ("tblite_xtb_gxtb_mp_ps_tb1_zeffsh_", MAX_ELEM * MAX_SHELL),
-        "TB2_SHELL_HUBBARD": ("tblite_xtb_gxtb_mp_ps_tb2_shell_hubbard_", MAX_ELEM * MAX_SHELL),
-    }
+    verify_parameter_symbol_coverage(symbols)
 
     out: list[str] = [
         "// This file is part of tb.rs.",
@@ -305,9 +381,11 @@ def generate(archive: Path, member: str) -> str:
         "/// the stored levels directly.",
         "pub const ACP_COEFFICIENT_CN_SCALE: Real = 0.0;",
         "",
+        rust_symbol_manifest(),
+        "",
     ]
 
-    for const_name, (symbol, count, ty) in i32_tables.items():
+    for const_name, (symbol, count, ty) in I32_TABLES.items():
         values = read_i32_array(obj, sections, symbols, symbol, count)
         if ty == "usize":
             usize_values = [int(value) for value in values]
@@ -319,75 +397,30 @@ def generate(archive: Path, member: str) -> str:
             raise AssertionError(ty)
         out.append("")
 
-    for const_name, (symbol, count) in f64_scalar_tables.items():
+    for const_name, (symbol, count) in F64_SCALAR_TABLES.items():
         out.append(rust_scalar_array(const_name, read_f64_array(obj, sections, symbols, symbol, count), "Real"))
         out.append("")
 
-    for const_name, (symbol, count) in f64_shell_tables.items():
+    for const_name, (symbol, count) in F64_SHELL_TABLES.items():
         out.append(rust_shell_array(const_name, read_f64_array(obj, sections, symbols, symbol, count), "Real"))
         out.append("")
 
-    out.append(
-        rust_three_array(
-            "H0_DIAT_SCALE",
-            read_f64_array(
-                obj,
-                sections,
-                symbols,
-                "tblite_xtb_gxtb_mp_ps_h0_diat_scale_",
-                MAX_ELEM * 3,
-            ),
+    for const_name, (symbol, count) in F64_THREE_TABLES.items():
+        out.append(
+            rust_three_array(
+                const_name,
+                read_f64_array(obj, sections, symbols, symbol, count),
+            )
         )
-    )
-    out.append("")
-    out.append(
-        rust_global_array(
-            "H0_SHPOLY2_GLOBAL",
-            read_f64_array(
-                obj,
-                sections,
-                symbols,
-                "tblite_xtb_gxtb_mp_pg_h0_shpoly2_",
-                MAX_SHELL,
-            ),
+        out.append("")
+
+    for const_name, (symbol, count) in F64_GLOBAL_TABLES.items():
+        out.append(
+            rust_global_array(
+                const_name,
+                read_f64_array(obj, sections, symbols, symbol, count),
+            )
         )
-    )
-    out.append(
-        rust_global_array(
-            "H0_KSHELL_GLOBAL",
-            read_f64_array(
-                obj,
-                sections,
-                symbols,
-                "tblite_xtb_gxtb_mp_pg_h0_kshell_",
-                MAX_SHELL,
-            ),
-        )
-    )
-    out.append(
-        rust_global_array(
-            "FOCK_OFFDIAGONAL_ANGULAR_SCALE",
-            read_f64_array(
-                obj,
-                sections,
-                symbols,
-                "tblite_xtb_gxtb_mp_pg_fock_offdiag_l_",
-                MAX_SHELL,
-            ),
-        )
-    )
-    out.append(
-        rust_global_array(
-            "FOCK_CHARGE_EXCHANGE_SCALE",
-            read_f64_array(
-                obj,
-                sections,
-                symbols,
-                "tblite_xtb_gxtb_mp_pg_fock_kq_",
-                MAX_SHELL,
-            ),
-        )
-    )
 
     return "\n".join(out)
 

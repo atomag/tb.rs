@@ -1499,11 +1499,22 @@ population state it needs, not another isolated parameter table.
   builders: `pg_fock_offdiag_l` for offdiagonal exchange scaling and
   `pg_fock_kq` for charge-exchange fraction scaling, both with local-shell by
   atom orientation and zero-filled unused slots.
+- [x] Expanded `scripts/extract_gxtb_xtb_tables.py` to cover every current x64
+  `tblite_xtb_gxtb_mp_pa_`, `ps_`, and `pg_` parameter symbol for all 103
+  supported element indices, including AES, TB3/TB4, WLL, and the x64 repulsion
+  table copies. The generated module now carries an
+  `EXTRACTED_XTB_PARAMETER_SYMBOLS` manifest and the script test fails if any
+  compiled parameter table is left unmapped.
+- [x] Recovered and implemented `new_exchange_fock` onsite-RI tensor slot
+  `0x288` as `gxtb_fock_onsite_ri_scaling_tensor_from_tables`: rank-4 ndarray
+  layout `(local_shell_B, local_shell_A, atom_B, atom_A)`, geometric average of
+  the `pg_fock_offdiag_l` atom-shell descriptor, and zero-filled unused
+  atom-local shell slots.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
-  from `get_kfock`, including the BO scalar-vector source for
-  `gxtb_onsite_ri_hadamard_add` and periodic `get_gbocorr_3d`; unignore the
-  water `get_kfock` cache fixture, and attach dense exchange to the full SCC
-  iterator.
+  from `get_kfock`, including the AO application of slot `0x288`, the BO
+  scalar-vector source for `gxtb_onsite_ri_hadamard_add`, periodic
+  `get_gbocorr_3d`; unignore the water `get_kfock` cache fixture, and attach
+  dense exchange to the full SCC iterator.
 - [ ] D4S-rev dispersion path.
 - [x] SCF dense Fock contribution plumbing.
 - [ ] `CalculatorBuilder::gxtb` runnable integration.
