@@ -2100,6 +2100,12 @@ population state it needs, not another isolated parameter table.
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0`. This
   keeps the implementation surface visible without silently enabling an
   unresolved source-producer alias chain.
+- [x] Tightened that exchange inactive-branch policy at the runtime object:
+  `GxtbMfxOfxDenseFock::inactive_exchange_terms()` now exposes the recovered
+  `get_kfock` Hadamard clusters with their explicit `0.0` multiplier and
+  source-producer reason, and the dense-Fock add/energy methods route through
+  the same inactive branch hook. This mirrors the AES/D4S-rev pattern for
+  paper/decompile-backed terms that are implemented but not yet binary-wired.
 - [x] Added recovered source-alias groups for the later Hadamard clusters.
   `gxtb_get_kfock_hadamard_source_aliases` now records that x64 lines
   2863/2907/2921 compute cluster-2 descriptors `iStack_bc0`, `iStack_b60`,
