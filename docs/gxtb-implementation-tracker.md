@@ -2317,6 +2317,12 @@ population state it needs, not another isolated parameter table.
   `gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases` turns
   those alias groups into `GxtbKfockHadamardDescriptorSources` without assigning
   final onsite-RI/BO chemistry labels.
+- [x] Composed the recovered Hadamard alias groups through the full finite
+  cluster sequence. `gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases`
+  now applies clusters 1, 2, and 3 in the x64 order from the alias inputs and
+  reviewed call contracts. This removes another caller-side orchestration layer
+  from the zero-gated recovered `get_kfock` branch while keeping the
+  source-producer chemistry labels and binary activation unresolved.
 - [x] Ported the x64 line-3297 scalar scatter descriptor-index formula.
   `gxtb_get_kfock_line_3297_scatter_indices` now evaluates the checked element
   index from lines 3286-3297: outer descriptor stride from the current

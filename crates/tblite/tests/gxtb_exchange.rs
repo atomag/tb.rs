@@ -31,6 +31,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_apply_var4a0_line3283_daxpy_update, gxtb_get_kfock_hadamard_cluster_add,
     gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors,
     gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
+    gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases,
     gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
     gxtb_get_kfock_hadamard_source_aliases, gxtb_get_kfock_istack920_product_source,
     gxtb_get_kfock_istack920_row_sum_source, gxtb_get_kfock_line_3297_scatter_indices,
@@ -3817,6 +3818,163 @@ fn get_kfock_hadamard_alias_sources_follow_decompiled_cluster_pointer_groups() {
             cluster3_var_4a8[[1, 1]],
             0.0,
             &format!("cluster-3 alias source {name}"),
+        );
+    }
+}
+
+#[test]
+fn get_kfock_hadamard_alias_sequence_applies_recovered_cluster_order() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let var_760 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.2 + (row * 3 + col) as Real
+    });
+    let cluster2_i_stack_d0 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        -0.4 + (row * 5 + col) as Real
+    });
+    let cluster3_var_4a8 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.7 - (row * 7 + col) as Real
+    });
+    let shell_scale = Array2::from_shape_fn((basis.nsh, basis.nsh), |(row_shell, col_shell)| {
+        0.03 + (row_shell * 2 + col_shell) as Real
+    });
+    let atom_scale = Array2::from_shape_fn(
+        (structure.natoms, structure.natoms),
+        |(row_atom, col_atom)| -0.02 + (row_atom * 3 + col_atom) as Real,
+    );
+    let mut fx_tensor = Array4::zeros((2, 2, structure.natoms, structure.natoms));
+    let mut ri_tensor = Array4::zeros((2, 2, structure.natoms, structure.natoms));
+    for atom_a in 0..structure.natoms {
+        for local_a in 0..basis.nsh_at[atom_a] {
+            for atom_b in 0..structure.natoms {
+                for local_b in 0..basis.nsh_at[atom_b] {
+                    fx_tensor[[local_b, local_a, atom_b, atom_a]] = 0.11
+                        + (10 * atom_b) as Real
+                        + atom_a as Real
+                        + 0.1 * local_b as Real
+                        + 0.01 * local_a as Real;
+                    ri_tensor[[local_b, local_a, atom_b, atom_a]] = -0.13
+                        + (20 * atom_b) as Real
+                        + atom_a as Real
+                        + 0.2 * local_b as Real
+                        + 0.02 * local_a as Real;
+                }
+            }
+        }
+    }
+    let scales = GxtbKfockHadamardScaleInputs {
+        shell_scale: shell_scale.view(),
+        atom_scale: atom_scale.view(),
+        onsite_fx_tensor: fx_tensor.view(),
+        onsite_ri_tensor: ri_tensor.view(),
+        shell_prefactor: 0.17,
+        atom_prefactor: -0.19,
+        onsite_fx_prefactor: 0.23,
+        onsite_ri_prefactor: -0.29,
+    };
+    let alias_inputs = GxtbKfockHadamardAliasInputs {
+        var_760: Some(var_760.view()),
+        cluster2_current_i_stack_d0: Some(cluster2_i_stack_d0.view()),
+        cluster3_current_var_4a8: Some(cluster3_var_4a8.view()),
+    };
+
+    let mut actual = Array2::zeros((basis.nao, basis.nao));
+    gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases(
+        &mut actual,
+        &basis,
+        alias_inputs,
+        &scales,
+    )
+    .unwrap();
+
+    let mut expected = Array2::zeros((basis.nao, basis.nao));
+    gxtb_shell_hadamard_add(
+        &mut expected,
+        var_760.view(),
+        &basis,
+        shell_scale.view(),
+        0.17,
+    )
+    .unwrap();
+    gxtb_atom_hadamard_add(
+        &mut expected,
+        var_760.view(),
+        &basis,
+        atom_scale.view(),
+        -0.19,
+    )
+    .unwrap();
+    gxtb_onsite_fx_tensor_hadamard_add(
+        &mut expected,
+        var_760.view(),
+        &basis,
+        fx_tensor.view(),
+        0.23,
+    )
+    .unwrap();
+    gxtb_onsite_ri_tensor_hadamard_add(
+        &mut expected,
+        var_760.view(),
+        &basis,
+        ri_tensor.view(),
+        -0.29,
+    )
+    .unwrap();
+    gxtb_onsite_fx_tensor_hadamard_add(
+        &mut expected,
+        cluster2_i_stack_d0.view(),
+        &basis,
+        fx_tensor.view(),
+        0.23,
+    )
+    .unwrap();
+    gxtb_onsite_ri_tensor_hadamard_add(
+        &mut expected,
+        cluster2_i_stack_d0.view(),
+        &basis,
+        ri_tensor.view(),
+        -0.29,
+    )
+    .unwrap();
+    gxtb_shell_hadamard_add(
+        &mut expected,
+        cluster2_i_stack_d0.view(),
+        &basis,
+        shell_scale.view(),
+        0.17,
+    )
+    .unwrap();
+    gxtb_shell_hadamard_add(
+        &mut expected,
+        cluster3_var_4a8.view(),
+        &basis,
+        shell_scale.view(),
+        0.17,
+    )
+    .unwrap();
+    gxtb_onsite_fx_tensor_hadamard_add(
+        &mut expected,
+        cluster3_var_4a8.view(),
+        &basis,
+        fx_tensor.view(),
+        0.23,
+    )
+    .unwrap();
+    gxtb_onsite_ri_tensor_hadamard_add(
+        &mut expected,
+        cluster3_var_4a8.view(),
+        &basis,
+        ri_tensor.view(),
+        -0.29,
+    )
+    .unwrap();
+
+    for ((row, col), &value) in actual.indexed_iter() {
+        assert_close(
+            value,
+            expected[[row, col]],
+            1.0e-10,
+            &format!("alias-driven recovered cluster sequence F({row},{col})"),
         );
     }
 }
