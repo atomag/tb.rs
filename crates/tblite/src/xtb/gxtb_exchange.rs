@@ -2109,6 +2109,19 @@ pub struct GxtbKfockOnsiteFxSourceVectors {
     pub i_stack_5e0: Array1<Real>,
 }
 
+/// Recovered single-column inputs to the three onsite-FX source-vector calls.
+///
+/// These are also the first four fan-in descriptors named by the x64 line-2541
+/// outlined worker metadata, after `var_760h`: `iStack_800`, `iStack_860`, and
+/// `iStack_8c0`. Keeping them explicit avoids recomputing descriptor sources
+/// when the worker body is wired.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockOnsiteFxInputVectors {
+    pub i_stack_800: Array1<Real>,
+    pub i_stack_860: Array1<Real>,
+    pub i_stack_8c0: Array1<Real>,
+}
+
 /// Recovered finite `get_kfock` source stage up to the onsite-FX vectors.
 ///
 /// This is still a descriptor-level assembly product, not an enabled chemistry
@@ -2119,6 +2132,7 @@ pub struct GxtbKfockOnsiteFxSourceVectors {
 pub struct GxtbKfockRecoveredSourceStage {
     pub var_760_after_line1468: Array2<Real>,
     pub i_stack_920: Array2<Real>,
+    pub onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors,
     pub onsite_fx_vectors: GxtbKfockOnsiteFxSourceVectors,
 }
 
@@ -2156,6 +2170,24 @@ pub fn gxtb_get_kfock_onsite_fx_source_fields(
     })
 }
 
+/// Build the three recovered single-column inputs to the onsite-FX source calls.
+///
+/// This ports the source producers visible before x64 calls 1529, 1582, and
+/// 2505 without applying the onsite-FX tensor. These vectors are the explicit
+/// descriptor sources that later feed the outlined worker fan-in.
+pub fn gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
+    var_4a8: ArrayView2<'_, Real>,
+    one_based_column: usize,
+    var_760: ArrayView2<'_, Real>,
+    i_stack_920: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockOnsiteFxInputVectors> {
+    Ok(GxtbKfockOnsiteFxInputVectors {
+        i_stack_800: gxtb_get_kfock_var4a8_current_column_source(var_4a8, one_based_column)?,
+        i_stack_860: gxtb_get_kfock_var760_diagonal_source(var_760)?,
+        i_stack_8c0: gxtb_get_kfock_istack920_row_sum_source(i_stack_920)?,
+    })
+}
+
 /// Build the three recovered single-column onsite-FX source vectors.
 ///
 /// This composes the source producers recovered from the x64 finite
@@ -2175,9 +2207,12 @@ pub fn gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
 ) -> Result<GxtbKfockOnsiteFxSourceVectors> {
-    let source_800 = gxtb_get_kfock_var4a8_current_column_source(var_4a8, one_based_column)?;
-    let source_860 = gxtb_get_kfock_var760_diagonal_source(var_760)?;
-    let source_8c0 = gxtb_get_kfock_istack920_row_sum_source(i_stack_920)?;
+    let inputs = gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
+        var_4a8,
+        one_based_column,
+        var_760,
+        i_stack_920,
+    )?;
 
     let mut i_stack_520 = Array1::zeros(basis.nao);
     let mut i_stack_580 = Array1::zeros(basis.nao);
@@ -2186,7 +2221,8 @@ pub fn gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
         i_stack_520
             .as_slice_mut()
             .expect("owned ndarray vector is contiguous"),
-        source_800
+        inputs
+            .i_stack_800
             .as_slice()
             .expect("owned ndarray vector is contiguous"),
         basis,
@@ -2196,7 +2232,8 @@ pub fn gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
         i_stack_580
             .as_slice_mut()
             .expect("owned ndarray vector is contiguous"),
-        source_860
+        inputs
+            .i_stack_860
             .as_slice()
             .expect("owned ndarray vector is contiguous"),
         basis,
@@ -2206,7 +2243,8 @@ pub fn gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
         i_stack_5e0
             .as_slice_mut()
             .expect("owned ndarray vector is contiguous"),
-        source_8c0
+        inputs
+            .i_stack_8c0
             .as_slice()
             .expect("owned ndarray vector is contiguous"),
         basis,
@@ -2246,18 +2284,59 @@ pub fn gxtb_get_kfock_recovered_source_stage_from_var4a0(
         var_760_after_line1468.view(),
         i_stack_920_source_factor,
     )?;
-    let onsite_fx_vectors = gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
+    let onsite_fx_inputs = gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
         var_4a8,
         one_based_column,
         var_760_after_line1468.view(),
         i_stack_920.view(),
+    )?;
+
+    let mut i_stack_520 = Array1::zeros(basis.nao);
+    let mut i_stack_580 = Array1::zeros(basis.nao);
+    let mut i_stack_5e0 = Array1::zeros(basis.nao);
+    gxtb_onsite_fx_tensor_symv(
+        i_stack_520
+            .as_slice_mut()
+            .expect("owned ndarray vector is contiguous"),
+        onsite_fx_inputs
+            .i_stack_800
+            .as_slice()
+            .expect("owned ndarray vector is contiguous"),
         basis,
         tensor,
     )?;
+    gxtb_onsite_fx_tensor_symv(
+        i_stack_580
+            .as_slice_mut()
+            .expect("owned ndarray vector is contiguous"),
+        onsite_fx_inputs
+            .i_stack_860
+            .as_slice()
+            .expect("owned ndarray vector is contiguous"),
+        basis,
+        tensor,
+    )?;
+    gxtb_onsite_fx_tensor_symv(
+        i_stack_5e0
+            .as_slice_mut()
+            .expect("owned ndarray vector is contiguous"),
+        onsite_fx_inputs
+            .i_stack_8c0
+            .as_slice()
+            .expect("owned ndarray vector is contiguous"),
+        basis,
+        tensor,
+    )?;
+    let onsite_fx_vectors = GxtbKfockOnsiteFxSourceVectors {
+        i_stack_520,
+        i_stack_580,
+        i_stack_5e0,
+    };
 
     Ok(GxtbKfockRecoveredSourceStage {
         var_760_after_line1468,
         i_stack_920,
+        onsite_fx_inputs,
         onsite_fx_vectors,
     })
 }
