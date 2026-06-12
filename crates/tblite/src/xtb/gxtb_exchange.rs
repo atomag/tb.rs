@@ -943,6 +943,21 @@ pub fn gxtb_source_field_elementwise_product(
     Ok(out)
 }
 
+/// Build the recovered `iStack_920` product source from `var_760`.
+///
+/// x64 `get_kfock` has two direct elementwise-product store blocks at lines
+/// 2084 and 2254 where the current `var_760` row is multiplied by a companion
+/// source row and stored into `iStack_920`. The companion descriptor differs
+/// between optimized branches, so callers keep that source explicit; this
+/// helper names the recovered destination and ports only the reviewed
+/// `iStack_920[row,col] = var_760[row,col] * source[row,col]` semantics.
+pub fn gxtb_get_kfock_istack920_product_source(
+    var_760: ArrayView2<'_, Real>,
+    source_factor: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    gxtb_source_field_elementwise_product(var_760, source_factor)
+}
+
 /// Recovered source products from the closed finite `get_gons` worker.
 ///
 /// The x64 worker `fcn.0804d862` loads one scalar from the second wrapper
