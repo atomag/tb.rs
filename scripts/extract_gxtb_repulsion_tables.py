@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import pathlib
 import struct
+import subprocess
 
 
 TABLES = [
@@ -47,8 +48,15 @@ def format_real(value: float) -> str:
     return text
 
 
+def table_length_name(name: str, values: tuple[float, ...]) -> str:
+    expected = MAX_ELEM_PAIR if name == "VDW_RAD_PAIR" else MAX_ELEM
+    if len(values) != expected:
+        raise ValueError(f"{name} has {len(values)} values, expected {expected}")
+    return "MAX_ELEM_PAIR" if expected == MAX_ELEM_PAIR else "MAX_ELEM"
+
+
 def render_table(name: str, source: str, offset: int, values: tuple[float, ...]) -> list[str]:
-    len_name = "MAX_ELEM_PAIR" if len(values) == MAX_ELEM_PAIR else "MAX_ELEM"
+    len_name = table_length_name(name, values)
     lines = [
         f"/// Binary table `{source}` at virtual/file offset `0x{offset:08x}`.",
         f"pub const {name}: [Real; {len_name}] = [",
@@ -59,6 +67,23 @@ def render_table(name: str, source: str, offset: int, values: tuple[float, ...])
         lines.append(f"    {formatted},")
     lines.append("];")
     return lines
+
+
+def rustfmt_module(content: str) -> str:
+    try:
+        result = subprocess.run(
+            ["rustfmt", "--edition", "2021"],
+            input=content.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("rustfmt is required to generate g-xTB repulsion tables") from exc
+    if result.returncode != 0:
+        stderr = result.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"rustfmt failed while generating g-xTB repulsion tables: {stderr}")
+    return result.stdout.decode("utf-8")
 
 
 def render(binary: pathlib.Path) -> str:
@@ -81,7 +106,7 @@ def render(binary: pathlib.Path) -> str:
             lines.append("")
         lines.extend(render_table(name, source, offset, read_table(binary, offset, length)))
     lines.append("")
-    return "\n".join(lines)
+    return rustfmt_module("\n".join(lines))
 
 
 def main() -> None:

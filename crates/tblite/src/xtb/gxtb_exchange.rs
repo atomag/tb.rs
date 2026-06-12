@@ -13,7 +13,7 @@ use crate::xtb::gxtb_param_data;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::{Array2, Array4, ArrayView2, ArrayView4};
+use ndarray::{Array2, Array3, Array4, ArrayView2, ArrayView4};
 
 /// Recovered g-xTB base Fock exchange fraction `alpha`.
 const GXTB_MFX_FOCK_EXCHANGE_FRACTION: Real = 0.15;
@@ -1064,6 +1064,49 @@ pub fn gxtb_onecenter_exchange_integral(
         .copied()
 }
 
+/// Build `new_exchange_fock` one-center exchange tensor slot `0x208`.
+///
+/// The x86_64 `add_exchange` path calls `get_onecenter_exchange_ints` before
+/// `new_exchange_fock`; the constructor then copies that rank-3 descriptor into
+/// object slot `0x208`. The recovered descriptor layout is
+/// `(local inner shell, local outer shell, atom)`, and the values are the raw
+/// unscaled one-center exchange integrals `Lambda0[Z,l_inner,l_outer]`. The
+/// later AO `Lambda` builder applies the SI Eq. 155 Fock-exchange fraction
+/// separately.
+pub fn gxtb_fock_onecenter_exchange_tensor_from_tables(
+    structure: &Structure,
+    basis: &BasisSet,
+) -> Result<Array3<Real>> {
+    let (max_shells, nat) = validate_gxtb_fock_onecenter_tensor_inputs(structure, basis)?;
+
+    let mut shell_angular = Vec::with_capacity(basis.nsh);
+    for ish in 0..basis.nsh {
+        shell_angular.push(shell_angular_from_ao_count(basis.nao_sh[ish], ish)?);
+    }
+
+    let mut tensor = Array3::zeros((max_shells, max_shells, nat));
+    for atom in 0..nat {
+        let z = structure.elements[atom].atomic_number() as usize;
+        let shell_start = basis.ish_at[atom];
+        for local_outer in 0..basis.nsh_at[atom] {
+            let outer_shell = shell_start + local_outer;
+            let outer_l = shell_angular[outer_shell];
+            for local_inner in 0..basis.nsh_at[atom] {
+                let inner_shell = shell_start + local_inner;
+                let inner_l = shell_angular[inner_shell];
+                let value = gxtb_onecenter_exchange_integral(z, inner_l, outer_l).ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB one-center exchange slot 0x208 table does not cover atom {atom} with Z={z}, l_inner={inner_l}, l_outer={outer_l}"
+                    ))
+                })?;
+                tensor[[local_inner, local_outer, atom]] = value;
+            }
+        }
+    }
+
+    Ok(tensor)
+}
+
 /// Build the AO-resolved OFX `Lambda` matrix from the recovered one-center table.
 ///
 /// The returned matrix is already scaled by the base Fock-exchange fraction
@@ -1684,6 +1727,52 @@ fn validate_gxtb_fock_atom_shell_descriptor(
             descriptor.dim()
         )));
     }
+    Ok((max_shells, nat))
+}
+
+fn validate_gxtb_fock_onecenter_tensor_inputs(
+    structure: &Structure,
+    basis: &BasisSet,
+) -> Result<(usize, usize)> {
+    if structure.natoms == 0 {
+        return Err(Error::InvalidInput(
+            "g-xTB one-center exchange slot 0x208 needs at least one atom".to_string(),
+        ));
+    }
+    if structure.elements.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB one-center exchange slot 0x208 needs {} elements, got {}",
+            structure.natoms,
+            structure.elements.len()
+        )));
+    }
+
+    let (max_shells, nat) = validate_gxtb_fock_atom_shell_basis(basis, "slot 0x208")?;
+    if nat != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB one-center exchange slot 0x208 basis has {nat} atoms, structure has {}",
+            structure.natoms
+        )));
+    }
+    for atom in 0..nat {
+        let z = structure.elements[atom].atomic_number() as usize;
+        if z == 0 || z > gxtb_onecxints_data::MAX_ELEM {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB one-center exchange slot 0x208 table does not cover atom {atom} with Z={z}"
+            )));
+        }
+        let shell_start = basis.ish_at[atom];
+        for local_shell in 0..basis.nsh_at[atom] {
+            let ish = shell_start + local_shell;
+            let angular = shell_angular_from_ao_count(basis.nao_sh[ish], ish)?;
+            if angular >= gxtb_onecxints_data::MAX_ANGULAR {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB one-center exchange slot 0x208 supports s/p/d/f shells; shell {ish} has l={angular}"
+                )));
+            }
+        }
+    }
+
     Ok((max_shells, nat))
 }
 

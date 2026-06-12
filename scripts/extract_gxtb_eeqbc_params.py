@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import subprocess
 import tempfile
@@ -24,6 +25,7 @@ DEFAULT_XTB_SHARE = (
 )
 DEFAULT_JSON_OUT = ROOT / "tmp" / "gxtb_h0_dump" / "lldb" / "gxtb_eeqbc_direct_params.json"
 DEFAULT_RUST_OUT = ROOT / "crates" / "tblite" / "src" / "multicharge" / "eeqbc2025_gxtb_param.rs"
+SUPPORTED_MAX_ELEM = 103
 
 PARAM_SYMBOLS = {
     "avg_cn": "___multicharge_param_eeqbc2025_MOD_get_eeqbc_avg_cn_num",
@@ -84,6 +86,7 @@ def symbol_addresses(nm: str, xtb: Path) -> dict[str, int]:
 
 
 def build_lldb_commands(xtb_share: Path, addresses: dict[str, int], max_elem: int) -> str:
+    validate_supported_max_elem(max_elem)
     lines = [
         "breakpoint set --name main",
         f"settings set target.env-vars XTBPATH={xtb_share}",
@@ -119,6 +122,7 @@ def run_lldb(args: argparse.Namespace, addresses: dict[str, int]) -> str:
 
 
 def parse_lldb_values(stdout: str, max_elem: int) -> dict[str, list[float]]:
+    validate_supported_max_elem(max_elem)
     raw_values = [
         float(value)
         for value in re.findall(r"\(double\) \$\d+ = ([^\n]+)", stdout)
@@ -135,7 +139,42 @@ def parse_lldb_values(stdout: str, max_elem: int) -> dict[str, list[float]]:
     return arrays
 
 
+def validate_supported_max_elem(max_elem: int) -> None:
+    if max_elem != SUPPORTED_MAX_ELEM:
+        raise ValueError(
+            f"g-xTB EEQBC2025 extraction must cover all {SUPPORTED_MAX_ELEM} supported elements, "
+            f"got --max-elem {max_elem}"
+        )
+
+
+def validate_extracted_arrays(arrays: dict[str, list[float]], max_elem: int) -> None:
+    validate_supported_max_elem(max_elem)
+    expected_names = set(PARAM_SYMBOLS)
+    names = set(arrays)
+    missing = sorted(expected_names - names)
+    extra = sorted(names - expected_names)
+    messages = []
+    if missing:
+        messages.append("missing table(s): " + ", ".join(missing))
+    if extra:
+        messages.append("unexpected table(s): " + ", ".join(extra))
+    for name in sorted(expected_names & names):
+        values = arrays[name]
+        if len(values) != max_elem:
+            messages.append(f"{name} has {len(values)} values, expected {max_elem}")
+            continue
+        bad = next(
+            (index for index, value in enumerate(values, start=1) if not math.isfinite(value)),
+            None,
+        )
+        if bad is not None:
+            messages.append(f"{name} has non-finite value at atomic number {bad}")
+    if messages:
+        raise ValueError("; ".join(messages))
+
+
 def rust_source(arrays: dict[str, list[float]], max_elem: int) -> str:
+    validate_extracted_arrays(arrays, max_elem)
     lines = [
         "// This file is generated from the closed g-xTB ARM64 binary EEQBC2025 scalar helpers.",
         "// Regenerate with `python3 scripts/extract_gxtb_eeqbc_params.py`.",
@@ -193,9 +232,11 @@ def rust_source(arrays: dict[str, list[float]], max_elem: int) -> str:
 
 def main() -> None:
     args = parse_args()
+    validate_supported_max_elem(args.max_elem)
     addresses = symbol_addresses(args.nm, args.xtb.resolve())
     stdout = run_lldb(args, addresses)
     arrays = parse_lldb_values(stdout, args.max_elem)
+    validate_extracted_arrays(arrays, args.max_elem)
 
     payload = {
         "symbols": PARAM_SYMBOLS,

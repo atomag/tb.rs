@@ -1513,11 +1513,26 @@ population state it needs, not another isolated parameter table.
   `generate()` now returns rustfmt-normalized Rust and the tests compare it
   byte-for-byte against `gxtb_xtb_param_data.rs`, so the checked-in all-element
   table module cannot lag behind the extractor.
+- [x] Added the same exact-extent guard to the closed EEQBC2025 helper extractor:
+  all nine helper-return arrays must contain every one of the 103 supported
+  elements before `eeqbc2025_gxtb_param.rs` can be emitted. The cached LLDB JSON
+  dump is tested for complete key/length coverage and byte-for-byte regeneration
+  of the checked-in Rust table.
+- [x] Hardened the ARM64 repulsion table extractor so element tables must have
+  exactly 103 values and the pair vdW table must have `103*104/2` values. The
+  renderer now rustfmt-normalizes output and is tested byte-for-byte against
+  `gxtb_param_data.rs`, preventing accidental partial table refreshes.
 - [x] Recovered and implemented `new_exchange_fock` onsite-RI tensor slot
   `0x288` as `gxtb_fock_onsite_ri_scaling_tensor_from_tables`: rank-4 ndarray
   layout `(local_shell_B, local_shell_A, atom_B, atom_A)`, geometric average of
   the `pg_fock_offdiag_l` atom-shell descriptor, and zero-filled unused
   atom-local shell slots.
+- [x] Recovered and implemented `new_exchange_fock` one-center exchange tensor
+  slot `0x208` as `gxtb_fock_onecenter_exchange_tensor_from_tables`: rank-3
+  ndarray layout `(local inner shell, local outer shell, atom)`, raw unscaled
+  `Lambda0[Z,l_inner,l_outer]` values from `tblite_data_onecxints`, and
+  zero-filled unused atom-local shell slots. The AO `Lambda` path still owns the
+  SI Eq. 155 `alpha` scaling.
 - [x] Implemented the decompiled slot `0x288` AO application as
   `gxtb_onsite_ri_tensor_hadamard_add`: each scalar is read as
   `(local_shell_B, local_shell_A, atom_B, atom_A)`, multiplied by the caller
