@@ -994,6 +994,23 @@ pub struct GxtbGetGonsWrapperContract {
     pub scalar_constants: &'static [GxtbGetGonsScalarConstant],
 }
 
+/// Source memory load recovered from the x64 `get_gons` worker ASM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbGetGonsSourceLoad {
+    pub name: &'static str,
+    pub value_register: &'static str,
+    pub base_register: &'static str,
+    pub index_register: &'static str,
+    /// Immediate stack/local origin of the source base register before the load.
+    ///
+    /// As with store destinations, this is decompiler evidence for later
+    /// descriptor aliasing, not a final onsite-RI/BO chemistry label.
+    pub base_origin: &'static str,
+    /// Immediate arithmetic origin of the source index register before the load.
+    pub index_origin: &'static str,
+    pub evidence_lines: &'static [usize],
+}
+
 /// Store destination recovered from the x64 `get_gons` worker ASM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GxtbGetGonsStoreDestination {
@@ -1057,6 +1074,36 @@ const GXTB_GET_GONS_WRAPPER_CONTRACT: GxtbGetGonsWrapperContract = GxtbGetGonsWr
     worker_pointer_bindings: &GXTB_GET_GONS_WORKER_POINTER_BINDINGS,
     scalar_constants: &GXTB_GET_GONS_SCALAR_CONSTANTS,
 };
+
+const GXTB_GET_GONS_SOURCE_LOADS: [GxtbGetGonsSourceLoad; 3] = [
+    GxtbGetGonsSourceLoad {
+        name: "lhs_source",
+        value_register: "xmm13",
+        base_register: "rdx",
+        index_register: "rsi",
+        base_origin: "var_38h",
+        index_origin: "var_90h * rax",
+        evidence_lines: &[562],
+    },
+    GxtbGetGonsSourceLoad {
+        name: "rhs_source",
+        value_register: "xmm19",
+        base_register: "rdi",
+        index_register: "r8",
+        base_origin: "var_c0h",
+        index_origin: "var_98h * rax",
+        evidence_lines: &[563],
+    },
+    GxtbGetGonsSourceLoad {
+        name: "auxiliary_source",
+        value_register: "xmm16",
+        base_register: "r11",
+        index_register: "r12",
+        base_origin: "var_b8h",
+        index_origin: "(r9 + r10) * rax",
+        evidence_lines: &[573],
+    },
+];
 
 const GXTB_GET_GONS_STORE_DESTINATIONS: [GxtbGetGonsStoreDestination; 4] = [
     GxtbGetGonsStoreDestination {
@@ -1170,6 +1217,17 @@ pub fn gxtb_get_gons_semantic_operations() -> &'static [GxtbGetGonsSemanticOpera
 /// decompile contract that future safe Rust source-field wiring must preserve.
 pub fn gxtb_get_gons_wrapper_contract() -> &'static GxtbGetGonsWrapperContract {
     &GXTB_GET_GONS_WRAPPER_CONTRACT
+}
+
+/// Reviewed x64 source loads for the first recovered `get_gons` ASM block.
+///
+/// These are the three memory operands feeding the scalar sequence that later
+/// stores `scaled_auxiliary_complement` and
+/// `negative_scaled_lhs_auxiliary`. The names match the safe Rust source-field
+/// helper inputs and remain register-origin metadata until the wrapper output
+/// descriptors are assigned to final BO/onsite-RI chemistry.
+pub fn gxtb_get_gons_source_loads() -> &'static [GxtbGetGonsSourceLoad] {
+    &GXTB_GET_GONS_SOURCE_LOADS
 }
 
 /// Reviewed x64 store destinations for the first recovered `get_gons` ASM block.
