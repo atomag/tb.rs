@@ -41,7 +41,9 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_call_scalars,
     gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage,
     gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage,
-    gxtb_get_kfock_outlined_worker_flow, gxtb_get_kfock_outlined_worker_semantic_operations,
+    gxtb_get_kfock_outlined_worker_flow, gxtb_get_kfock_outlined_worker_offdiagonal_source_term,
+    gxtb_get_kfock_outlined_worker_same_index_source_terms,
+    gxtb_get_kfock_outlined_worker_semantic_operations,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_slot,
     gxtb_get_kfock_outlined_worker_store_pair,
     gxtb_get_kfock_outlined_worker_store_same_index_slot,
@@ -61,10 +63,11 @@ use tblite::xtb::gxtb_exchange::{
     ofx_fock_from_dual_density, GxtbGetGonsOutputViewsMut, GxtbKfockAtomHadamardTerm,
     GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster, GxtbKfockHadamardClusterKind,
     GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs,
-    GxtbKfockLine3297ScatterIndexInput, GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot,
-    GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm,
-    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
-    GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GxtbKfockLine3297ScatterIndexInput, GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
+    GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockRecoveredDescriptor,
+    GxtbKfockRecoveredObjectSlot, GxtbKfockShellHadamardTerm, GxtbKfockSourceSetupKind,
+    GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
+    GxtbOfxDenseFock, GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
     GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -4151,6 +4154,78 @@ fn get_kfock_outlined_worker_accumulators_match_recovered_x64_fma_order() {
         (-2.25_f64).mul_add(0.5, 1.5),
         0.0,
         "off-diagonal fcn.08016cf2 main accumulator",
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_source_terms_match_recovered_scalar_loop_formulas() {
+    let same = gxtb_get_kfock_outlined_worker_same_index_source_terms(
+        GxtbKfockOutlinedWorkerSameIndexSourceInput {
+            primary_source: 1.4,
+            primary_weight: -0.25,
+            left_column_scale: 0.8,
+            left_source: -1.5,
+            right_column_scale: -0.6,
+            right_source: 2.25,
+            quadratic_column_scale: 0.7,
+            quadratic_source: -0.4,
+            diagonal_source: 1.2,
+            secondary_source: -0.9,
+            curvature_scale: 0.5,
+        },
+    )
+    .unwrap();
+
+    let primary_product = 1.4 * -0.25;
+    let same_linear = 0.8_f64.mul_add(-1.5, primary_product) + -0.6 * 2.25;
+    let same_quadratic = 1.2_f64.mul_add(1.2, 0.7 * -0.4);
+    assert_close(
+        same.main,
+        0.5_f64.mul_add(same_quadratic, same_linear),
+        0.0,
+        "same-index fcn.08016cf2 recovered main source term",
+    );
+    assert_close(
+        same.secondary,
+        (1.2 * 0.5_f64).mul_add(-0.9, primary_product),
+        0.0,
+        "same-index fcn.08016cf2 recovered secondary source term",
+    );
+
+    let offdiag = gxtb_get_kfock_outlined_worker_offdiagonal_source_term(
+        GxtbKfockOutlinedWorkerOffdiagonalSourceInput {
+            left_column_scale: -1.1,
+            left_source: 0.75,
+            right_column_scale: 0.3,
+            right_source: -2.0,
+            mixed_source: 1.25,
+            mixed_weight: -0.8,
+            quadratic_column_scale: 0.6,
+            quadratic_source: -0.5,
+            diagonal_source: 1.75,
+            curvature_scale: -0.2,
+        },
+    )
+    .unwrap();
+
+    let offdiag_linear = -1.1 * 0.75 + 1.25 * -0.8 + 0.3 * -2.0;
+    let offdiag_quadratic = 0.6 * -0.5 + 1.75 * 1.75;
+    assert_close(
+        offdiag,
+        (-0.2_f64).mul_add(offdiag_quadratic, offdiag_linear),
+        0.0,
+        "off-diagonal fcn.08016cf2 recovered main source term",
+    );
+
+    assert!(
+        gxtb_get_kfock_outlined_worker_offdiagonal_source_term(
+            GxtbKfockOutlinedWorkerOffdiagonalSourceInput {
+                diagonal_source: Real::INFINITY,
+                ..GxtbKfockOutlinedWorkerOffdiagonalSourceInput::default()
+            },
+        )
+        .is_err(),
+        "recovered source-term reducers reject non-finite source values"
     );
 }
 

@@ -2997,6 +2997,53 @@ pub struct GxtbKfockOutlinedWorkerAccumulatorResult {
     pub secondary: Real,
 }
 
+/// Recovered scalar sources feeding one same-index `fcn.08016cf2` slot.
+///
+/// These fields name the arithmetic at x64 `0x1bc55f0..0x1bc563e` without
+/// assigning final chemistry labels to the source descriptors. The companion
+/// reducer returns the main term consumed by the negative accumulator and the
+/// secondary term consumed only by the diagonal/same-index path.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GxtbKfockOutlinedWorkerSameIndexSourceInput {
+    pub primary_source: Real,
+    pub primary_weight: Real,
+    pub left_column_scale: Real,
+    pub left_source: Real,
+    pub right_column_scale: Real,
+    pub right_source: Real,
+    pub quadratic_column_scale: Real,
+    pub quadratic_source: Real,
+    pub diagonal_source: Real,
+    pub secondary_source: Real,
+    pub curvature_scale: Real,
+}
+
+/// Recovered scalar sources feeding one off-diagonal `fcn.08016cf2` slot.
+///
+/// The x64 loop at `0x1bc5a10..0x1bc5a4b` forms a linear source sum, adds the
+/// scaled quadratic/diagonal source, then feeds the result to the negative main
+/// accumulator. Descriptor ownership stays explicit at the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GxtbKfockOutlinedWorkerOffdiagonalSourceInput {
+    pub left_column_scale: Real,
+    pub left_source: Real,
+    pub right_column_scale: Real,
+    pub right_source: Real,
+    pub mixed_source: Real,
+    pub mixed_weight: Real,
+    pub quadratic_column_scale: Real,
+    pub quadratic_source: Real,
+    pub diagonal_source: Real,
+    pub curvature_scale: Real,
+}
+
+/// Recovered main/secondary source terms before accumulator weights are applied.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockOutlinedWorkerSourceTerms {
+    pub main: Real,
+    pub secondary: Real,
+}
+
 const GXTB_KFOCK_OUTLINED_WORKER_FLOW: GxtbKfockOutlinedWorkerFlow = GxtbKfockOutlinedWorkerFlow {
     line: 2541,
     inputs: &[
@@ -3396,6 +3443,105 @@ pub fn gxtb_get_kfock_outlined_worker_semantic_operations(
 pub fn gxtb_get_kfock_outlined_worker_tail_slot_roles(
 ) -> &'static [GxtbKfockOutlinedWorkerTailSlotRole] {
     &GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_ROLES
+}
+
+/// Form the recovered same-index source terms before accumulator weighting.
+///
+/// This is the scalar reduction from the non-vectorized x64 same-index loop:
+/// `0x1bc55f0..0x1bc563e`. In compact Rust form:
+/// `primary_product = primary_source * primary_weight`,
+/// `linear = primary_product + left_column_scale * left_source
+///          + right_column_scale * right_source`,
+/// `quadratic = quadratic_column_scale * quadratic_source
+///             + diagonal_source^2`,
+/// `main = curvature_scale * quadratic + linear`, and
+/// `secondary = curvature_scale * diagonal_source * secondary_source
+///              + primary_product`.
+pub fn gxtb_get_kfock_outlined_worker_same_index_source_terms(
+    input: GxtbKfockOutlinedWorkerSameIndexSourceInput,
+) -> Result<GxtbKfockOutlinedWorkerSourceTerms> {
+    for (label, value) in [
+        ("primary_source", input.primary_source),
+        ("primary_weight", input.primary_weight),
+        ("left_column_scale", input.left_column_scale),
+        ("left_source", input.left_source),
+        ("right_column_scale", input.right_column_scale),
+        ("right_source", input.right_source),
+        ("quadratic_column_scale", input.quadratic_column_scale),
+        ("quadratic_source", input.quadratic_source),
+        ("diagonal_source", input.diagonal_source),
+        ("secondary_source", input.secondary_source),
+        ("curvature_scale", input.curvature_scale),
+    ] {
+        validate_kfock_outlined_worker_scalar(label, value)?;
+    }
+
+    let primary_product = input.primary_source * input.primary_weight;
+    let linear = input
+        .left_column_scale
+        .mul_add(input.left_source, primary_product)
+        + input.right_column_scale * input.right_source;
+    let quadratic = input.diagonal_source.mul_add(
+        input.diagonal_source,
+        input.quadratic_column_scale * input.quadratic_source,
+    );
+    let main = input.curvature_scale.mul_add(quadratic, linear);
+    let secondary = (input.diagonal_source * input.curvature_scale)
+        .mul_add(input.secondary_source, primary_product);
+    for (label, value) in [
+        ("same_index_primary_product", primary_product),
+        ("same_index_linear_source", linear),
+        ("same_index_quadratic_source", quadratic),
+        ("same_index_main_source_term", main),
+        ("same_index_secondary_source_term", secondary),
+    ] {
+        validate_kfock_outlined_worker_scalar(label, value)?;
+    }
+
+    Ok(GxtbKfockOutlinedWorkerSourceTerms { main, secondary })
+}
+
+/// Form the recovered off-diagonal main source term before accumulator weighting.
+///
+/// This ports the scalar arithmetic at x64 `0x1bc5a10..0x1bc5a4b` up to the
+/// value later consumed by `gxtb_get_kfock_outlined_worker_accumulate_main`.
+/// The output is still a decompiled source term; final paper-level labels stay
+/// outside this primitive until the descriptor index mapping is complete.
+pub fn gxtb_get_kfock_outlined_worker_offdiagonal_source_term(
+    input: GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
+) -> Result<Real> {
+    for (label, value) in [
+        ("left_column_scale", input.left_column_scale),
+        ("left_source", input.left_source),
+        ("right_column_scale", input.right_column_scale),
+        ("right_source", input.right_source),
+        ("mixed_source", input.mixed_source),
+        ("mixed_weight", input.mixed_weight),
+        ("quadratic_column_scale", input.quadratic_column_scale),
+        ("quadratic_source", input.quadratic_source),
+        ("diagonal_source", input.diagonal_source),
+        ("curvature_scale", input.curvature_scale),
+    ] {
+        validate_kfock_outlined_worker_scalar(label, value)?;
+    }
+
+    let linear = input.left_column_scale * input.left_source
+        + input.mixed_source * input.mixed_weight
+        + input.right_column_scale * input.right_source;
+    let quadratic = input.diagonal_source.mul_add(
+        input.diagonal_source,
+        input.quadratic_column_scale * input.quadratic_source,
+    );
+    let main = input.curvature_scale.mul_add(quadratic, linear);
+    for (label, value) in [
+        ("offdiagonal_linear_source", linear),
+        ("offdiagonal_quadratic_source", quadratic),
+        ("offdiagonal_main_source_term", main),
+    ] {
+        validate_kfock_outlined_worker_scalar(label, value)?;
+    }
+
+    Ok(main)
 }
 
 /// Apply the recovered negative fused main-accumulator update.

@@ -2207,6 +2207,15 @@ population state it needs, not another isolated parameter table.
   `var_720h`/`var_728h` descriptor scalars from that stage metadata, avoiding a
   possible mismatch between the fan-in vectors and separately supplied loop
   scalars.
+- [x] Ported the first non-tail scalar reductions from `fcn.08016cf2`:
+  `gxtb_get_kfock_outlined_worker_same_index_source_terms` maps the x64
+  same-index loop at `0x1bc55f0..0x1bc563e` into explicit main and secondary
+  source terms, and `gxtb_get_kfock_outlined_worker_offdiagonal_source_term`
+  maps the off-diagonal loop at `0x1bc5a10..0x1bc5a4b` into the main source
+  term consumed by the negative accumulator. These helpers port the reviewed
+  scalar arithmetic and finite checks only; descriptor-to-chemistry labels and
+  branch activation remain zero-gated until the surrounding worker index
+  mapping is complete.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and
