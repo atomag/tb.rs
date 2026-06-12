@@ -1206,9 +1206,13 @@ compatible.
    `D4Dispersion::from_gxtb(structure)` with the x64 call-site parameters
    `s6 = 1.0`, `s8 = 8.5302496868`, `a1 = 0.5395219242`, `a2 = 0`, and
    `s9 = 1.826410691`, plus the lower-level
-   `new_d4srev_dispersion(structure, s6, s8, a1, s9)`. The lower-level form is
-   used when a binary-parity path must zero-scale an implemented paper term
-   instead of removing it from the implementation.
+   `new_d4srev_dispersion(structure, s6, s8, a1, s9)`. The current
+   released-binary path is represented by
+   `D4Dispersion::from_gxtb_binary_wired(structure)`, which multiplies the SI
+   Eq. 161 two-body and ATM scales by named zero constants. This follows the
+   SI statement that the DFT-revD4 charge dependency and ATM term were still
+   subject to future changes and avoids deleting implemented equations merely
+   because the executable has not exposed their SCF/printed-energy wiring.
 
 11. **SCF integration**
 

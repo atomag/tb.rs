@@ -1697,9 +1697,20 @@ population state it needs, not another isolated parameter table.
   constructor uses the SI Sec. 1.17 Eq. 161/Eq. 170 global parameters recovered
   from the x64 `add_dispersion` call site:
   `s6 = 1.0`, `s8 = 8.5302496868`, `a1 = 0.5395219242`, `a2 = 0`, and
-  `s9 = 1.826410691`. The lower-level constructor remains explicit so parity
-  modes can zero-scale an implemented paper term, for example by passing
-  `s9 = 0`, without deleting the term from the code.
+  `s9 = 1.826410691`. `D4Dispersion::from_gxtb_binary_wired(structure)` is now
+  the current released-binary path and uses named zero multipliers
+  `GXTB_D4SREV_BINARY_PAIR_SCALE = 0` and
+  `GXTB_D4SREV_BINARY_THREE_BODY_SCALE = 0`. This keeps the full SI Eq. 161
+  implementation available while making it explicit that terms not yet exposed
+  by the executable are disabled by multiplication, not by removing code.
+- [x] Added the water fixture gate
+  `gxtb_water_d4srev_full_theory_and_binary_wiring_are_separated`. With cached
+  final Mulliken charges, the full SI D4S-rev expression gives about
+  `-5.6281392594e-3 Eh`, while the released binary prints
+  `9.6653576484e-8 Eh` for the `dispersion energy` component. The test therefore
+  requires the binary-wired D4S-rev constructor to evaluate to zero and asserts
+  that the paper-full term remains separate from the currently printed binary
+  component until decompile recovers the missing runtime wiring.
 - [x] Added cached g-xTB stdout shell populations to the water reference
   fixture and a molecule-level parity gate:
   `gxtb_water_stdout_shell_populations_reconstruct_binary_shell_charges`

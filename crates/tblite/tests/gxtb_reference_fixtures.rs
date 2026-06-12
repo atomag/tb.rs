@@ -6,6 +6,10 @@ use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use ndarray::{array, Array1, Array2};
 use tblite::basis::r#type::{BasisSet, Cgto};
+use tblite::container::ContainerCache;
+use tblite::context::Context;
+use tblite::disp::d4::D4Dispersion;
+use tblite::disp::r#type::DispersionType;
 use tblite::scf::{build_integral_bundle_for_structure, potential::ScfPotentialScratch};
 use tblite::wavefunction::Wavefunction;
 use tblite::xtb::gxtb::{GxtbModel, GxtbPrescfInput, GxtbRepulsionInput};
@@ -604,6 +608,57 @@ fn gxtb_water_reference_fixture_is_cached_and_parseable() {
     assert_eq!(molden_default.return_code, -11);
     assert!(molden_default.expected_failure);
     assert_eq!(molden_default.signal.as_deref(), Some("SIGSEGV"));
+}
+
+#[test]
+fn gxtb_water_d4srev_full_theory_and_binary_wiring_are_separated() {
+    let root = fixture_root();
+    let fixture = load_fixture(&root.join("fixture.json"));
+    let reference = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "reference")
+        .expect("missing g-xTB water reference run");
+    let expected = reference
+        .parsed
+        .dispersion_energy_hartree
+        .expect("missing cached g-xTB dispersion energy");
+    let structure = gxtb_water_structure_bohr();
+    let ctx = Context::default();
+    let mut wfn = Wavefunction::default();
+    wfn.qat = vec![Array1::from_vec(reference.parsed.mulliken_charges.clone())];
+
+    let full_theory = {
+        let d4 = D4Dispersion::from_gxtb(&structure);
+        let mut cache = ContainerCache::new();
+        d4.update(&structure, &mut cache)
+            .expect("update full g-xTB D4S-rev cache");
+        d4.get_engrad_nonsc(&ctx, &structure, &mut cache)
+            .expect("evaluate full g-xTB D4S-rev non-SCF energy")
+            + d4.get_energy(&ctx, &structure, &mut cache, &wfn)
+                .expect("evaluate full g-xTB D4S-rev self-consistent energy")
+    };
+    let binary_wired = {
+        let d4 = D4Dispersion::from_gxtb_binary_wired(&structure);
+        let mut cache = ContainerCache::new();
+        d4.update(&structure, &mut cache)
+            .expect("update binary-wired g-xTB D4S-rev cache");
+        d4.get_engrad_nonsc(&ctx, &structure, &mut cache)
+            .expect("evaluate binary-wired g-xTB D4S-rev non-SCF energy")
+            + d4.get_energy(&ctx, &structure, &mut cache, &wfn)
+                .expect("evaluate binary-wired g-xTB D4S-rev self-consistent energy")
+    };
+
+    assert_close(
+        binary_wired,
+        0.0,
+        1.0e-15,
+        "current binary-wired g-xTB D4S-rev contribution",
+    );
+    assert!(
+        (full_theory - expected).abs() > 1.0e-4,
+        "full SI D4S-rev should remain separate from the current binary printed dispersion component: full={full_theory}, printed={expected}"
+    );
 }
 
 #[test]
