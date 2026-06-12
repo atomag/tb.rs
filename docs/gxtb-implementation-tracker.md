@@ -427,7 +427,12 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   `target_block += scalar_shell * source_block`, skipping shell scales below the
   recovered `epsilon(1.0)` threshold. Remaining BO work is mapping the
   `get_kfock` scalar source into that primitive, the periodic `get_gbocorr_3d`
-  path, then unignoring the full water `get_kfock` cache parity fixture.
+  path, then unignoring the full water `get_kfock` cache parity fixture. The
+  x64 constructor descriptors feeding this path are now also materialized:
+  `get_offdiagonal_exchange_scaling` builds a local-shell-by-atom matrix from
+  `pg_fock_offdiag_l`, and `get_charge_exchange_fraction_scaling` builds the
+  matching descriptor from `pg_fock_kq`; both preserve the x64 first-index
+  local-shell, second-index atom layout and zero unused atom-shell slots.
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the component/pre-SCF
   boundary for EEQBC, q-vSZP, repulsion, H0, ACP, and later SCF terms.
 - Fast x64 Rizin caller slices for `new_gxtb_calculator`, `add_basis`,
@@ -547,8 +552,11 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    decompiled onsite-RI/BO sub-kernel, finite-system `get_gbocorr_0d`, is now
    implemented as a tested table-backed damping-matrix helper, including
    constructor pair matrices and the recovered erf scalar. The
-   `onsite_ri_hadamard_add` same-shell AO block primitive is also in Rust. The
-   next exchange step is mapping the `get_kfock` BO scalar source into that
+   `onsite_ri_hadamard_add` same-shell AO block primitive is also in Rust, and
+   the constructor atom-shell descriptors from `pg_fock_offdiag_l` and
+   `pg_fock_kq` now match the x64 local-shell-by-atom layout. The next exchange
+   step is building the `new_exchange_fock` onsite-RI tensor at slot `0x288`
+   from those descriptors and mapping its `get_kfock` use into the Rust
    primitive, then fixture-gating the finite branch, unignoring the water
    `get_kfock` cache parity fixture, wiring dense exchange into SCC, and
    continuing anisotropic
@@ -1487,6 +1495,10 @@ population state it needs, not another isolated parameter table.
   `__NLITPACK_46 = 1.8897261246204404` as the finite-system BO erf scalar.
 - [x] Implemented the decompiled `onsite_ri_hadamard_add` same-shell AO block
   primitive with the recovered `epsilon(1.0)` absolute-value skip threshold.
+- [x] Recovered and implemented the x64 Fock constructor atom-shell descriptor
+  builders: `pg_fock_offdiag_l` for offdiagonal exchange scaling and
+  `pg_fock_kq` for charge-exchange fraction scaling, both with local-shell by
+  atom orientation and zero-filled unused slots.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector source for
   `gxtb_onsite_ri_hadamard_add` and periodic `get_gbocorr_3d`; unignore the

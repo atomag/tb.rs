@@ -11,6 +11,7 @@ use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
 use tblite::xtb::gxtb_exchange::{
     gxtb_bocorr_damping_matrix, gxtb_bocorr_damping_matrix_from_tables,
     gxtb_bocorr_pair_strength_from_atom_parameters, gxtb_bocorr_pair_width_from_atom_parameters,
+    gxtb_fock_charge_exchange_scaling_by_atom_shell, gxtb_fock_offdiagonal_scaling_by_atom_shell,
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
     gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
     gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
@@ -334,6 +335,91 @@ fn gxtb_mfx_constructor_atom_tables_follow_structure_order() {
         gxtb_xtb_param_data::FOCK_COEFFICIENT_RADIUS[0],
         0.0,
         "H2 pa_fock_crad in water atom order",
+    );
+}
+
+#[test]
+fn gxtb_fock_constructor_shell_scaling_descriptors_follow_x64_layout() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+
+    let offdiagonal = gxtb_fock_offdiagonal_scaling_by_atom_shell(&basis).unwrap();
+    let charge_exchange = gxtb_fock_charge_exchange_scaling_by_atom_shell(&basis).unwrap();
+
+    assert_eq!(offdiagonal.dim(), (2, 3));
+    assert_eq!(charge_exchange.dim(), (2, 3));
+    assert_close(
+        offdiagonal[[0, 0]],
+        0.05,
+        0.0,
+        "O(s) pg_fock_offdiag_l descriptor entry",
+    );
+    assert_close(
+        offdiagonal[[1, 0]],
+        2.5,
+        0.0,
+        "O(p) pg_fock_offdiag_l descriptor entry",
+    );
+    assert_close(
+        offdiagonal[[0, 1]],
+        0.05,
+        0.0,
+        "H1(s) pg_fock_offdiag_l descriptor entry",
+    );
+    assert_close(
+        offdiagonal[[1, 1]],
+        0.0,
+        0.0,
+        "unused H1 shell slot stays zero like the x64 descriptor",
+    );
+    assert_close(
+        offdiagonal[[0, 2]],
+        0.05,
+        0.0,
+        "H2(s) pg_fock_offdiag_l descriptor entry",
+    );
+    assert_close(
+        offdiagonal[[1, 2]],
+        0.0,
+        0.0,
+        "unused H2 shell slot stays zero like the x64 descriptor",
+    );
+
+    assert_close(
+        charge_exchange[[0, 0]],
+        1.1,
+        0.0,
+        "O(s) pg_fock_kq descriptor entry",
+    );
+    assert_close(
+        charge_exchange[[1, 0]],
+        0.55,
+        0.0,
+        "O(p) pg_fock_kq descriptor entry",
+    );
+    assert_close(
+        charge_exchange[[0, 1]],
+        1.1,
+        0.0,
+        "H1(s) pg_fock_kq descriptor entry",
+    );
+    assert_close(
+        charge_exchange[[1, 1]],
+        0.0,
+        0.0,
+        "unused H1 charge-exchange shell slot stays zero",
+    );
+    assert_close(
+        charge_exchange[[0, 2]],
+        1.1,
+        0.0,
+        "H2(s) pg_fock_kq descriptor entry",
+    );
+    assert_close(
+        charge_exchange[[1, 2]],
+        0.0,
+        0.0,
+        "unused H2 charge-exchange shell slot stays zero",
     );
 }
 
