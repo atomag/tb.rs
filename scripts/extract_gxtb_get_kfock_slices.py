@@ -115,6 +115,7 @@ class KfockCall:
     line: int
     helper: str
     text: str
+    object_expression: str | None
     stack_descriptors: tuple[str, ...]
     object_slots: tuple[str, ...]
     literal_selectors: tuple[str, ...]
@@ -125,6 +126,7 @@ class KfockCall:
         return {
             "line": self.line,
             "helper": self.helper,
+            "object_expression": self.object_expression,
             "stack_descriptors": list(self.stack_descriptors),
             "object_slots": list(self.object_slots),
             "literal_selectors": list(self.literal_selectors),
@@ -617,6 +619,7 @@ class KfockSliceReport:
                 lines.extend(
                     [
                         f"  - line {call.line} `{call.helper}`",
+                        f"    - object expression: `{call.object_expression or 'none'}`",
                         f"    - hidden stack args: {hidden_args}",
                         f"    - explicit descriptors: {descriptors}",
                     ]
@@ -687,6 +690,47 @@ def collect_call_block(lines: list[str], start: int) -> tuple[str, int]:
         end += 1
         block.append(lines[end])
     return "\n".join(block), end
+
+
+def split_call_arguments(call_text: str) -> tuple[str, ...]:
+    start = call_text.find("(")
+    end = call_text.rfind(")")
+    if start < 0 or end <= start:
+        return ()
+    arguments: list[str] = []
+    depth = 0
+    argument_start = start + 1
+    for index in range(start + 1, end):
+        char = call_text[index]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(depth - 1, 0)
+        elif char == "," and depth == 0:
+            arguments.append(normalize_expr(call_text[argument_start:index]))
+            argument_start = index + 1
+    tail = normalize_expr(call_text[argument_start:end])
+    if tail:
+        arguments.append(tail)
+    return tuple(arguments)
+
+
+def extract_hadamard_object_expression(
+    helper: str,
+    call_text: str,
+    hidden_stack_args: tuple[tuple[str, str], ...],
+) -> str | None:
+    hidden_by_offset = dict(hidden_stack_args)
+    if helper == "shell_hadamard_add":
+        arguments = split_call_arguments(call_text)
+        return arguments[0] if arguments else None
+    if helper == "atom_hadamard_add":
+        return hidden_by_offset.get("-0x30")
+    if helper == "onsite_fx_hadamard_add":
+        return hidden_by_offset.get("-0x30")
+    if helper == "onsite_ri_hadamard_add":
+        return hidden_by_offset.get("-0x20")
+    return None
 
 
 def extract_source_setup_events(source: str, context_before: int = 16) -> tuple[KfockSourceSetupEvent, ...]:
@@ -828,16 +872,22 @@ def extract_calls(source: str, context_before: int = 24) -> list[KfockCall]:
         context = "\n".join(lines[max(0, index - context_before) : end + 1])
         setup_start = max(previous_call_end + 1, index - 16)
         setup_context = "\n".join(lines[setup_start : end + 1])
+        hidden_stack_args = extract_hidden_stack_args(setup_context)
         calls.append(
             KfockCall(
                 line=index + 1,
                 helper=helper,
                 text=call_text,
+                object_expression=extract_hadamard_object_expression(
+                    helper,
+                    call_text,
+                    hidden_stack_args,
+                ),
                 stack_descriptors=unique_sorted(STACK_DESCRIPTOR_RE.findall(context)),
                 object_slots=known_exchange_slots(OBJECT_SLOT_RE.findall(context)),
                 literal_selectors=unique_sorted(NLITPACK_RE.findall(context)),
                 explicit_descriptors=unique_sorted(STACK_DESCRIPTOR_RE.findall(call_text)),
-                hidden_stack_args=extract_hidden_stack_args(setup_context),
+                hidden_stack_args=hidden_stack_args,
             )
         )
         previous_call_end = end

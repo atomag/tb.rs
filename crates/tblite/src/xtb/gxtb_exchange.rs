@@ -4501,88 +4501,115 @@ fn validate_kfock_outlined_worker_scalar(label: &str, value: Real) -> Result<()>
 /// Reviewed decompiled call contract for one Hadamard helper invocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GxtbKfockRecoveredCallContract {
+    /// 1-based line in `get_kfock_call_slices.md` for this helper call.
+    pub evidence_line: usize,
     pub op: GxtbKfockHadamardOp,
     pub source: Option<GxtbKfockRecoveredDescriptor>,
     pub target: Option<GxtbKfockRecoveredDescriptor>,
     pub object_slot: Option<GxtbKfockRecoveredObjectSlot>,
+    /// Decompiled object/temporary expression feeding the helper scale slot.
+    ///
+    /// This preserves x64 source identity such as `iVar43 + 0x1a0` versus
+    /// `iStack_3c0 + 0x1a0`; it is not a final chemistry label.
+    pub object_expression: Option<&'static str>,
     pub literal_selectors: &'static [&'static str],
 }
 
 const GXTB_KFOCK_CLUSTER1_CONTRACT: [GxtbKfockRecoveredCallContract; 4] = [
     GxtbKfockRecoveredCallContract {
+        evidence_line: 2648,
         op: GxtbKfockHadamardOp::Shell,
         source: Some(GxtbKfockRecoveredDescriptor::Var760),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
         object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellScale0x4c),
+        object_expression: Some("iVar47 + 0x4c"),
         literal_selectors: &[],
     },
     GxtbKfockRecoveredCallContract {
+        evidence_line: 2662,
         op: GxtbKfockHadamardOp::Atom,
         source: Some(GxtbKfockRecoveredDescriptor::Var760),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
         object_slot: Some(GxtbKfockRecoveredObjectSlot::AtomBocorr0x350),
+        object_expression: Some("iVar43 + 0x350"),
         literal_selectors: &["obj.__NLITPACK_2.0.3.a"],
     },
     GxtbKfockRecoveredCallContract {
+        evidence_line: 2672,
         op: GxtbKfockHadamardOp::OnsiteFx,
         source: Some(GxtbKfockRecoveredDescriptor::Var760),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
         object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteFx0x1a0),
+        object_expression: Some("iVar43 + 0x1a0"),
         literal_selectors: &["obj.__NLITPACK_0.0.3.a", "obj.__NLITPACK_3.0.3.a"],
     },
     GxtbKfockRecoveredCallContract {
+        evidence_line: 2682,
         op: GxtbKfockHadamardOp::OnsiteRi,
         source: Some(GxtbKfockRecoveredDescriptor::Var760),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
         object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteRi0x290),
+        object_expression: Some("iVar43 + 0x290"),
         literal_selectors: &["obj.__NLITPACK_4.0.3.a"],
     },
 ];
 
 const GXTB_KFOCK_CLUSTER2_CONTRACT: [GxtbKfockRecoveredCallContract; 3] = [
     GxtbKfockRecoveredCallContract {
+        evidence_line: 2882,
         op: GxtbKfockHadamardOp::OnsiteFx,
         source: Some(GxtbKfockRecoveredDescriptor::IStackBc0),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
         object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteFx0x1a0),
+        object_expression: Some("iStack_d0 + 0x1a0"),
         literal_selectors: &["obj.__NLITPACK_0.0.3.a"],
     },
     GxtbKfockRecoveredCallContract {
+        evidence_line: 2911,
         op: GxtbKfockHadamardOp::OnsiteRi,
         source: Some(GxtbKfockRecoveredDescriptor::IStackB60),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
         object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteRi0x290),
+        object_expression: Some("iVar55 + 0x290"),
         literal_selectors: &["obj.__NLITPACK_4.0.3.a"],
     },
     GxtbKfockRecoveredCallContract {
+        evidence_line: 2932,
         op: GxtbKfockHadamardOp::Shell,
         source: Some(GxtbKfockRecoveredDescriptor::IStackB00),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
         object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellScale0x4c),
+        object_expression: Some("iVar23 + 0x4c"),
         literal_selectors: &[],
     },
 ];
 
 const GXTB_KFOCK_CLUSTER3_CONTRACT: [GxtbKfockRecoveredCallContract; 3] = [
     GxtbKfockRecoveredCallContract {
+        evidence_line: 3120,
         op: GxtbKfockHadamardOp::Shell,
         source: Some(GxtbKfockRecoveredDescriptor::IStackAa0),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
         object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellScale0x4c),
+        object_expression: Some("iVar53 + 0x4c"),
         literal_selectors: &[],
     },
     GxtbKfockRecoveredCallContract {
+        evidence_line: 3148,
         op: GxtbKfockHadamardOp::OnsiteFx,
         source: Some(GxtbKfockRecoveredDescriptor::IStackA40),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
         object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteFx0x1a0),
+        object_expression: Some("iStack_3c0 + 0x1a0"),
         literal_selectors: &["obj.__NLITPACK_0.0.3.a"],
     },
     GxtbKfockRecoveredCallContract {
+        evidence_line: 3175,
         op: GxtbKfockHadamardOp::OnsiteRi,
         source: Some(GxtbKfockRecoveredDescriptor::IStack9e0),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
         object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteRi0x290),
+        object_expression: Some("iVar28"),
         literal_selectors: &["obj.__NLITPACK_4.0.3.a"],
     },
 ];

@@ -318,9 +318,17 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             report.hadamard_clusters[0].calls[0].hidden_stack_args,
             (("-0x10", "&iStack_920"),),
         )
+        self.assertEqual(
+            report.hadamard_clusters[0].calls[0].object_expression,
+            "iVar47 + 0x4c",
+        )
         self.assertIn(
             ("-0x30", "iStack_d0 + 0x350"),
             report.hadamard_clusters[0].calls[1].hidden_stack_args,
+        )
+        self.assertEqual(
+            report.hadamard_clusters[0].calls[1].object_expression,
+            "iStack_d0 + 0x350",
         )
         self.assertIn(
             ("-0x28", "&var_760h"),
@@ -338,9 +346,31 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             ("-0x10", "obj.__NLITPACK_3.0.3.a"),
             report.hadamard_clusters[0].calls[2].hidden_stack_args,
         )
+        self.assertEqual(
+            report.hadamard_clusters[0].calls[2].object_expression,
+            "iStack_d0 + 0x1a0",
+        )
         self.assertIn(
             ("-0x20", "iStack_d0 + 0x290"),
             report.hadamard_clusters[0].calls[3].hidden_stack_args,
+        )
+        self.assertEqual(
+            report.hadamard_clusters[0].calls[3].object_expression,
+            "iStack_d0 + 0x290",
+        )
+        self.assertEqual(
+            [
+                call.object_expression
+                for call in report.hadamard_clusters[1].calls
+            ],
+            ["iStack_d0 + 0x1a0", "iVar55 + 0x290", "iVar23 + 0x4c"],
+        )
+        self.assertEqual(
+            [
+                call.object_expression
+                for call in report.hadamard_clusters[2].calls
+            ],
+            ["iVar53 + 0x4c", "iStack_d0 + 0x1a0", "iStack_d0 + 0x290"],
         )
         self.assertEqual(report.onsite_fx_symv_lines, (2,))
         self.assertEqual(report.get_gons.worker, "fcn.0804d862")
@@ -765,7 +795,12 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             payload["hadamard_clusters"][0]["calls"][0]["hidden_stack_args"][0]["offset"],
             "-0x10",
         )
+        self.assertEqual(
+            payload["hadamard_clusters"][0]["calls"][0]["object_expression"],
+            "iVar47 + 0x4c",
+        )
         self.assertIn("hidden stack args", markdown)
+        self.assertIn("object expression", markdown)
         self.assertIn("Source Setup Events", markdown)
         self.assertEqual(payload["get_gons"]["worker_constants"][0]["value"], 0.5)
         self.assertEqual(

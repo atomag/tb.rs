@@ -2341,6 +2341,15 @@ population state it needs, not another isolated parameter table.
   branch remains under
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until
   the source-producer chain is binary-wired.
+- [x] Pinned the exact x64 object expressions for each recovered Hadamard
+  helper call. `GxtbKfockRecoveredCallContract` now carries both
+  `evidence_line` and `object_expression`, distinguishing cluster-1 primary
+  object reads (`iVar43`/`iVar47`) from cluster-2 (`iStack_d0`, `iVar55`,
+  `iVar23`) and cluster-3 (`iVar53`, `iStack_3c0`, `iVar28`) scale/tensor
+  sources. `scripts/extract_gxtb_get_kfock_slices.py` regenerates the same
+  object-expression field into `get_kfock_call_slices.json` and Markdown, so
+  later source-producer wiring can be checked mechanically instead of inferred
+  from coarse slots like `0x1a0` or `0x290`.
 - [x] Ported the x64 line-3297 scalar scatter descriptor-index formula.
   `gxtb_get_kfock_line_3297_scatter_indices` now evaluates the checked element
   index from lines 3286-3297: outer descriptor stride from the current

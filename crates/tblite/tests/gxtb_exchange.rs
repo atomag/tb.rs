@@ -3281,6 +3281,14 @@ fn get_kfock_hadamard_cluster_builder_uses_recovered_descriptor_sources() {
 fn get_kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
     let cluster1 = GxtbKfockHadamardClusterKind::Cluster1.recovered_call_contract();
     assert_eq!(cluster1.len(), 4);
+    assert_eq!(
+        cluster1
+            .iter()
+            .map(|call| call.evidence_line)
+            .collect::<Vec<_>>(),
+        vec![2648, 2662, 2672, 2682],
+        "x64 lines 2648-2682 cluster-1 helper calls"
+    );
     assert_eq!(cluster1[0].op, GxtbKfockHadamardOp::Shell);
     assert_eq!(
         cluster1[0].source,
@@ -3294,6 +3302,7 @@ fn get_kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
         cluster1[0].object_slot,
         Some(GxtbKfockRecoveredObjectSlot::ShellScale0x4c)
     );
+    assert_eq!(cluster1[0].object_expression, Some("iVar47 + 0x4c"));
 
     assert_eq!(cluster1[1].op, GxtbKfockHadamardOp::Atom);
     assert_eq!(
@@ -3305,6 +3314,7 @@ fn get_kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
         Some(GxtbKfockRecoveredObjectSlot::AtomBocorr0x350)
     );
     assert_eq!(cluster1[1].literal_selectors, &["obj.__NLITPACK_2.0.3.a"]);
+    assert_eq!(cluster1[1].object_expression, Some("iVar43 + 0x350"));
 
     assert_eq!(cluster1[2].op, GxtbKfockHadamardOp::OnsiteFx);
     assert_eq!(
@@ -3315,6 +3325,7 @@ fn get_kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
         cluster1[2].literal_selectors,
         &["obj.__NLITPACK_0.0.3.a", "obj.__NLITPACK_3.0.3.a"]
     );
+    assert_eq!(cluster1[2].object_expression, Some("iVar43 + 0x1a0"));
 
     assert_eq!(cluster1[3].op, GxtbKfockHadamardOp::OnsiteRi);
     assert_eq!(
@@ -3322,8 +3333,17 @@ fn get_kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
         Some(GxtbKfockRecoveredObjectSlot::OnsiteRi0x290)
     );
     assert_eq!(cluster1[3].literal_selectors, &["obj.__NLITPACK_4.0.3.a"]);
+    assert_eq!(cluster1[3].object_expression, Some("iVar43 + 0x290"));
 
     let cluster2 = GxtbKfockHadamardClusterKind::Cluster2.recovered_call_contract();
+    assert_eq!(
+        cluster2
+            .iter()
+            .map(|call| call.evidence_line)
+            .collect::<Vec<_>>(),
+        vec![2882, 2911, 2932],
+        "x64 lines 2882-2932 cluster-2 helper calls"
+    );
     assert_eq!(
         cluster2.iter().map(|call| call.source).collect::<Vec<_>>(),
         vec![
@@ -3333,8 +3353,28 @@ fn get_kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
         ],
         "x64 lines 2882-2932 source descriptors"
     );
+    assert_eq!(
+        cluster2
+            .iter()
+            .map(|call| call.object_expression)
+            .collect::<Vec<_>>(),
+        vec![
+            Some("iStack_d0 + 0x1a0"),
+            Some("iVar55 + 0x290"),
+            Some("iVar23 + 0x4c"),
+        ],
+        "x64 cluster-2 helper object expressions"
+    );
 
     let cluster3 = GxtbKfockHadamardClusterKind::Cluster3.recovered_call_contract();
+    assert_eq!(
+        cluster3
+            .iter()
+            .map(|call| call.evidence_line)
+            .collect::<Vec<_>>(),
+        vec![3120, 3148, 3175],
+        "x64 lines 3120-3175 cluster-3 helper calls"
+    );
     assert_eq!(
         cluster3.iter().map(|call| call.source).collect::<Vec<_>>(),
         vec![
@@ -3343,6 +3383,18 @@ fn get_kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
             Some(GxtbKfockRecoveredDescriptor::IStack9e0),
         ],
         "x64 lines 3120-3175 source descriptors"
+    );
+    assert_eq!(
+        cluster3
+            .iter()
+            .map(|call| call.object_expression)
+            .collect::<Vec<_>>(),
+        vec![
+            Some("iVar53 + 0x4c"),
+            Some("iStack_3c0 + 0x1a0"),
+            Some("iVar28"),
+        ],
+        "x64 cluster-3 helper object expressions"
     );
 }
 
