@@ -2083,6 +2083,12 @@ population state it needs, not another isolated parameter table.
   `get_gons` and `get_gbocorr_3d` decompiles are still wrapper/control-flow
   heavy, so their arithmetic bodies need better slicing before any production
   Rust port.
+- [x] Promoted the first source producer before those setup events:
+  `gxtb_get_kfock_var4a8_current_column_source` ports the x64
+  `var_4a8 -> iStack_800` copy at lines 1487-1495/1510-1512 and preserves the
+  one-based `var_798h._4_4_` loop-index convention before the line-1529
+  `onsite_fx_symv` call. The harder `iStack_860`/`iStack_8c0` scratch producers
+  remain explicit until their lower-bound/stride formulas are pinned.
 - [x] Added contract-driven Hadamard cluster construction from recovered
   descriptor workspaces. `GxtbKfockHadamardDescriptorSources`,
   `GxtbKfockHadamardScaleInputs`, and

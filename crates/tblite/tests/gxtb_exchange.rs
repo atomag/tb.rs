@@ -35,9 +35,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_store_pair,
     gxtb_get_kfock_outlined_worker_store_same_index_slot,
     gxtb_get_kfock_outlined_worker_store_tail, gxtb_get_kfock_outlined_worker_tail_slot_roles,
-    gxtb_get_kfock_source_setup_events, gxtb_mfx_ao_gamma_from_tables,
-    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
-    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_get_kfock_source_setup_events, gxtb_get_kfock_var4a8_current_column_source,
+    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
+    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
+    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
@@ -1604,6 +1605,31 @@ fn get_kfock_onsite_fx_source_fields_match_recovered_descriptor_triples() {
             &format!("line 2505 iStack_8c0 -> iStack_5e0 source field ({row},{col})"),
         );
     }
+}
+
+#[test]
+fn get_kfock_var4a8_current_column_source_matches_line_1529_copy() {
+    let var_4a8 = array![
+        [0.1, -0.2, 0.3],
+        [1.4, 1.5, -1.6],
+        [-2.7, 2.8, 2.9],
+        [3.1, -3.2, 3.3]
+    ];
+
+    let source = gxtb_get_kfock_var4a8_current_column_source(var_4a8.view(), 2).unwrap();
+
+    assert_eq!(source.len(), var_4a8.nrows());
+    for row in 0..var_4a8.nrows() {
+        assert_close(
+            source[row],
+            var_4a8[[row, 1]],
+            0.0,
+            &format!("x64 get_kfock line 1529 iStack_800 source row {row}"),
+        );
+    }
+
+    assert!(gxtb_get_kfock_var4a8_current_column_source(var_4a8.view(), 0).is_err());
+    assert!(gxtb_get_kfock_var4a8_current_column_source(var_4a8.view(), 4).is_err());
 }
 
 #[test]
