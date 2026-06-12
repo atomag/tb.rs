@@ -968,6 +968,78 @@ pub struct GxtbGetGonsSemanticOperation {
     pub evidence_lines: &'static [usize],
 }
 
+/// Descriptor pointer binding recovered from the x64 `get_gons` worker call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbGetGonsWorkerPointerBinding {
+    pub descriptor: &'static str,
+    pub local: &'static str,
+    pub pointer_type: &'static str,
+}
+
+/// Scalar literal recovered from the x64 `get_gons` worker body.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbGetGonsScalarConstant {
+    pub hex: &'static str,
+    pub value: Real,
+    pub label: &'static str,
+}
+
+/// Wrapper-level contract for the decompiled finite `get_gons` helper.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbGetGonsWrapperContract {
+    pub worker: &'static str,
+    pub output_descriptors: &'static [&'static str],
+    pub zeroed_descriptors: &'static [&'static str],
+    pub worker_pointer_bindings: &'static [GxtbGetGonsWorkerPointerBinding],
+    pub scalar_constants: &'static [GxtbGetGonsScalarConstant],
+}
+
+const GXTB_GET_GONS_OUTPUT_DESCRIPTORS: [&str; 4] = ["arg_10h", "arg_18h", "arg_20h", "arg_28h"];
+
+const GXTB_GET_GONS_WORKER_POINTER_BINDINGS: [GxtbGetGonsWorkerPointerBinding; 4] = [
+    GxtbGetGonsWorkerPointerBinding {
+        descriptor: "arg_10h",
+        local: "piVar4",
+        pointer_type: "int32_t **",
+    },
+    GxtbGetGonsWorkerPointerBinding {
+        descriptor: "arg_18h",
+        local: "puVar51",
+        pointer_type: "uint64_t **",
+    },
+    GxtbGetGonsWorkerPointerBinding {
+        descriptor: "arg_20h",
+        local: "piVar11",
+        pointer_type: "int64_t **",
+    },
+    GxtbGetGonsWorkerPointerBinding {
+        descriptor: "arg_28h",
+        local: "piVar52",
+        pointer_type: "int64_t **",
+    },
+];
+
+const GXTB_GET_GONS_SCALAR_CONSTANTS: [GxtbGetGonsScalarConstant; 2] = [
+    GxtbGetGonsScalarConstant {
+        hex: "0x3fe0000000000000",
+        value: 0.5,
+        label: "positive half",
+    },
+    GxtbGetGonsScalarConstant {
+        hex: "0xbfe0000000000000",
+        value: -0.5,
+        label: "negative half",
+    },
+];
+
+const GXTB_GET_GONS_WRAPPER_CONTRACT: GxtbGetGonsWrapperContract = GxtbGetGonsWrapperContract {
+    worker: "fcn.0804d862",
+    output_descriptors: &GXTB_GET_GONS_OUTPUT_DESCRIPTORS,
+    zeroed_descriptors: &GXTB_GET_GONS_OUTPUT_DESCRIPTORS,
+    worker_pointer_bindings: &GXTB_GET_GONS_WORKER_POINTER_BINDINGS,
+    scalar_constants: &GXTB_GET_GONS_SCALAR_CONSTANTS,
+};
+
 const GXTB_GET_GONS_SEMANTIC_OPERATIONS: [GxtbGetGonsSemanticOperation; 9] = [
     GxtbGetGonsSemanticOperation {
         name: "positive_half_scale",
@@ -1028,6 +1100,19 @@ const GXTB_GET_GONS_SEMANTIC_OPERATIONS: [GxtbGetGonsSemanticOperation; 9] = [
 /// generated C into the crate.
 pub fn gxtb_get_gons_semantic_operations() -> &'static [GxtbGetGonsSemanticOperation] {
     &GXTB_GET_GONS_SEMANTIC_OPERATIONS
+}
+
+/// Reviewed x64 wrapper contract for `get_gons`.
+///
+/// This mirrors
+/// `tmp/decomp/revng/prescf/rizin_exchange/reports/get_kfock_call_slices.json`
+/// `get_gons`: the wrapper zeroes `arg_10h`, `arg_18h`, `arg_20h`, and
+/// `arg_28h`, then calls `fcn.0804d862` with those four descriptors bound to
+/// the recovered local pointer variables. The descriptor-to-chemistry mapping
+/// remains intentionally unresolved; this API records only the reviewed
+/// decompile contract that future safe Rust source-field wiring must preserve.
+pub fn gxtb_get_gons_wrapper_contract() -> &'static GxtbGetGonsWrapperContract {
+    &GXTB_GET_GONS_WRAPPER_CONTRACT
 }
 
 /// Angular post-normalization recovered from the closed x64 `get_gons` worker.
