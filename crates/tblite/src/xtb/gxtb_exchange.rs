@@ -817,6 +817,103 @@ pub fn gxtb_source_field_onsite_fx_symv_columns(
     Ok(())
 }
 
+/// Matrix transpose selector matching `ref/tblite` `wrap_dgemm` flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbSourceFieldTranspose {
+    None,
+    Transpose,
+}
+
+/// Safe Rust source-field port of `ref/tblite` `wrap_dgemm`.
+///
+/// The open wrapper defaults to `transa='n'`, `transb='n'`, `alpha=1`, and
+/// `beta=0`, then calls BLAS `dgemm` as `C = alpha * op(A) * op(B) + beta * C`.
+/// The closed g-xTB `get_kfock` source setup calls the same wrapper before
+/// later Hadamard helpers, so this routine keeps a source-field equivalent in
+/// production Rust without using external LAPACK/BLAS.
+pub fn gxtb_source_field_dgemm(
+    amat: ArrayView2<'_, Real>,
+    bmat: ArrayView2<'_, Real>,
+    cmat: ArrayView2<'_, Real>,
+    transa: GxtbSourceFieldTranspose,
+    transb: GxtbSourceFieldTranspose,
+    alpha: Real,
+    beta: Real,
+) -> Result<Array2<Real>> {
+    if !alpha.is_finite() || !beta.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field dgemm needs finite alpha/beta, got alpha={alpha} beta={beta}"
+        )));
+    }
+    let (m, k_a) = source_field_op_shape(amat, transa);
+    let (k_b, n) = source_field_op_shape(bmat, transb);
+    if k_a != k_b || cmat.dim() != (m, n) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field dgemm shape mismatch: op(A)=({m}, {k_a}), op(B)=({k_b}, {n}), C={:?}",
+            cmat.dim()
+        )));
+    }
+
+    let mut out = Array2::zeros((m, n));
+    for row in 0..m {
+        for col in 0..n {
+            let c_value = cmat[[row, col]];
+            if !c_value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB get_kfock source-field dgemm C({row},{col}) must be finite, got {c_value}"
+                )));
+            }
+            let mut acc = 0.0;
+            for inner in 0..k_a {
+                let a_value = source_field_op_value(amat, transa, row, inner);
+                let b_value = source_field_op_value(bmat, transb, inner, col);
+                if !a_value.is_finite() {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB get_kfock source-field dgemm op(A)({row},{inner}) must be finite, got {a_value}"
+                    )));
+                }
+                if !b_value.is_finite() {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB get_kfock source-field dgemm op(B)({inner},{col}) must be finite, got {b_value}"
+                    )));
+                }
+                acc += a_value * b_value;
+            }
+            let value = alpha * acc + beta * c_value;
+            if !value.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB get_kfock source-field dgemm result({row},{col}) is invalid: {value}"
+                )));
+            }
+            out[[row, col]] = value;
+        }
+    }
+
+    Ok(out)
+}
+
+fn source_field_op_shape(
+    matrix: ArrayView2<'_, Real>,
+    transpose: GxtbSourceFieldTranspose,
+) -> (usize, usize) {
+    match transpose {
+        GxtbSourceFieldTranspose::None => matrix.dim(),
+        GxtbSourceFieldTranspose::Transpose => (matrix.ncols(), matrix.nrows()),
+    }
+}
+
+fn source_field_op_value(
+    matrix: ArrayView2<'_, Real>,
+    transpose: GxtbSourceFieldTranspose,
+    row: usize,
+    col: usize,
+) -> Real {
+    match transpose {
+        GxtbSourceFieldTranspose::None => matrix[[row, col]],
+        GxtbSourceFieldTranspose::Transpose => matrix[[col, row]],
+    }
+}
+
 /// Decompiled `get_kfock` Hadamard helper kind.
 ///
 /// These labels come from
