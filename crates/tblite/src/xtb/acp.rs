@@ -22,7 +22,7 @@ use crate::integral::overlap::{overlap_cgto, MAXL, MSAO};
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
-use ndarray::{Array2, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView2};
 
 /// Global atomic correction potential parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -267,6 +267,44 @@ impl AcpModel {
         Ok(weights)
     }
 
+    /// Expand SI Eq. 80 `dc_ACP/dCN_A` derivatives to auxiliary columns.
+    ///
+    /// This is the CN-dependent part of the ACP gradient/potential chain:
+    /// `dH_ACP/dCN_A = S_ACP diag(dc_ACP/dCN_A) S_ACP^T`. The Cartesian
+    /// gradient path still has to multiply this scalar response by the chosen
+    /// CN derivative and by the explicit binary-compatibility gradient wiring.
+    pub fn auxiliary_weight_cn_derivatives(&self, structure: &Structure) -> Result<Array2<Real>> {
+        if structure.natoms != structure.elements.len()
+            || structure.natoms != structure.positions.len()
+        {
+            return Err(Error::InvalidInput(
+                "ACP structure atom count is inconsistent".to_string(),
+            ));
+        }
+
+        let naux = self.auxiliary_count(structure)?;
+        let mut derivatives = Array2::zeros((structure.natoms, naux));
+        let mut aux_offset = 0usize;
+        for aux_atom in 0..structure.natoms {
+            let element =
+                self.element_parameters(structure.elements[aux_atom].atomic_number() as usize)?;
+            for channel in &element.channels {
+                let derivative = acp_scaled_projector_coefficient_cn_derivative(
+                    channel.coefficient,
+                    element.average_coordination_number,
+                    self.parameters.global.coefficient_cn_scale,
+                )?;
+                let naux_channel = MSAO[channel.angular];
+                for aux_func in 0..naux_channel {
+                    derivatives[[aux_atom, aux_offset + aux_func]] = derivative;
+                }
+                aux_offset += naux_channel;
+            }
+        }
+
+        Ok(derivatives)
+    }
+
     fn validate_inputs(
         &self,
         structure: &Structure,
@@ -362,6 +400,31 @@ pub fn acp_scaled_projector_coefficient(
         * (1.0 + coefficient_cn_scale * coordination_number / average_coordination_number))
 }
 
+/// Derivative of SI Eq. 80 with respect to the atom coordination number.
+///
+/// `d c_ACP(CN_A) / d CN_A = c_ACP,0 * k_ACP,CN / CN_avg,A`.
+pub fn acp_scaled_projector_coefficient_cn_derivative(
+    coefficient: Real,
+    average_coordination_number: Real,
+    coefficient_cn_scale: Real,
+) -> Result<Real> {
+    if !coefficient.is_finite()
+        || !average_coordination_number.is_finite()
+        || !coefficient_cn_scale.is_finite()
+    {
+        return Err(Error::InvalidInput(
+            "ACP coefficient derivative inputs must be finite".to_string(),
+        ));
+    }
+    if average_coordination_number <= 0.0 {
+        return Err(Error::InvalidInput(
+            "ACP average coordination number must be positive".to_string(),
+        ));
+    }
+
+    Ok(coefficient * coefficient_cn_scale / average_coordination_number)
+}
+
 /// Build `H_ACP = S_ACP S_ACP^T` from an AO-by-auxiliary overlap matrix.
 ///
 /// This is the reduced g-xTB ACP Hamiltonian in SI Eq. 78c after moving from the
@@ -434,6 +497,65 @@ pub fn acp_energy(
         energy += value * density[[row, col]];
     }
     Ok(energy)
+}
+
+/// Contract `dH_ACP/dCN_A` with an AO density matrix.
+///
+/// With `H_ACP = S_ACP diag(c_ACP) S_ACP^T`, SI Eq. 75c gives
+/// `dE_ACP/dCN_A = sum_r dc_r/dCN_A * sum_mu,nu S_mu,r P_mu,nu S_nu,r`.
+/// The `weight_derivatives_by_atom` matrix is atom-by-auxiliary and is usually
+/// produced by [`AcpModel::auxiliary_weight_cn_derivatives`].
+pub fn acp_energy_cn_derivative_from_weighted_overlap(
+    overlap: ArrayView2<'_, Real>,
+    weight_derivatives_by_atom: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+) -> Result<Array1<Real>> {
+    if density.nrows() != density.ncols() || density.nrows() != overlap.nrows() {
+        return Err(Error::InvalidInput(format!(
+            "ACP CN derivative needs density shape {:?} compatible with overlap shape {:?}",
+            density.dim(),
+            overlap.dim()
+        )));
+    }
+    if weight_derivatives_by_atom.ncols() != overlap.ncols() {
+        return Err(Error::InvalidInput(format!(
+            "ACP CN derivative needs {} auxiliary derivative columns, got {}",
+            overlap.ncols(),
+            weight_derivatives_by_atom.ncols()
+        )));
+    }
+    if !overlap.iter().all(|value| value.is_finite())
+        || !density.iter().all(|value| value.is_finite())
+        || !weight_derivatives_by_atom
+            .iter()
+            .all(|value| value.is_finite())
+    {
+        return Err(Error::InvalidInput(
+            "ACP CN derivative inputs must be finite".to_string(),
+        ));
+    }
+
+    let mut derivative = Array1::zeros(weight_derivatives_by_atom.nrows());
+    for aux in 0..overlap.ncols() {
+        let mut density_projection = 0.0;
+        for row in 0..overlap.nrows() {
+            let left = overlap[[row, aux]];
+            if left == 0.0 {
+                continue;
+            }
+            for col in 0..overlap.nrows() {
+                density_projection += left * density[[row, col]] * overlap[[col, aux]];
+            }
+        }
+        if density_projection == 0.0 {
+            continue;
+        }
+        for atom in 0..weight_derivatives_by_atom.nrows() {
+            derivative[atom] += weight_derivatives_by_atom[[atom, aux]] * density_projection;
+        }
+    }
+
+    Ok(derivative)
 }
 
 fn validate_global(global: AcpGlobalParameters) -> Result<()> {
