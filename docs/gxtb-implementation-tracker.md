@@ -260,7 +260,10 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   corresponding `dZeff/dq` charge-potential derivative. The default g-xTB table
   route remains the decompiled-linear law because x64 `libxtb.a` and the ARM64
   parity dylib expose `pa_rep_q` but no `pa_rep_q2` symbol/table in the current
-  binary artifacts.
+  binary artifacts. That binary route now keeps the Eq. 53 quadratic slot as
+  the named `GXTB_REPULSION_EQ53_BINARY_INACTIVE_QUADRATIC_SCALE = 0.0`
+  multiplier, so the full equation shape is present without silently enabling
+  an unrecovered term.
   The same no-OCR recheck confirms Eq. 54 is single-exponential on paper, while
   current Rust keeps the second exponential branch recovered from the binary;
   this is a separate closed-implementation extension until isolated repulsion
@@ -483,6 +486,9 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   The same-index and off-diagonal per-slot skeletons are also available as
   safe Rust helpers: they compose the recovered accumulator FMA sequence with
   the tail writer while keeping all source terms, weights, and indices explicit.
+  The late source setup also has the reviewed x64 line 3220/3244
+  `DSYMM -> DGEMM` reducer: `var_760 = symm(var_4a0) * iStack_920` followed by
+  `iStack_980 = var_760 * var_4a0`, both with recovered `alpha=1, beta=0`.
   These are decompile-level source/output operations for SI Eqs. 150-156, not
   final chemistry labels. The x64 constructor
   descriptors feeding this path are now also materialized:

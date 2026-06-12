@@ -18,7 +18,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_fock_onsite_fx_scaling_tensor_from_tables, gxtb_fock_onsite_ri_scaling_tensor_from_tables,
     gxtb_get_gons_angular_normalization, gxtb_get_gons_completed_source_fields,
     gxtb_get_gons_semantic_operations, gxtb_get_gons_source_products,
-    gxtb_get_kfock_apply_recovered_daxpy_updates, gxtb_get_kfock_hadamard_cluster_add,
+    gxtb_get_kfock_apply_recovered_daxpy_updates,
+    gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment, gxtb_get_kfock_hadamard_cluster_add,
     gxtb_get_kfock_onsite_fx_source_fields, gxtb_get_kfock_outlined_worker_accumulate_main,
     gxtb_get_kfock_outlined_worker_accumulate_pair, gxtb_get_kfock_outlined_worker_flow,
     gxtb_get_kfock_outlined_worker_semantic_operations,
@@ -1994,6 +1995,45 @@ fn source_field_dsymm_matches_x64_wrap_dsymm_right_lower_contract() {
             expected[[row, col]],
             1.0e-15,
             &format!("x64 wrap_dsymm right/lower source field ({row},{col})"),
+        );
+    }
+}
+
+#[test]
+fn get_kfock_recovered_dsymm_dgemm_segment_applies_line_3220_3244_defaults() {
+    let symmetric_upper = array![[2.0, 0.5, -0.25], [99.0, 1.5, 0.75], [88.0, 77.0, 0.8]];
+    let i_stack_920 = array![[0.5, -1.0], [1.5, 0.25], [-0.75, 2.0]];
+    let var_760_scratch = array![[9.0, 8.0], [7.0, 6.0], [5.0, 4.0]];
+    let dgemm_rhs = array![[0.2, -1.0, 0.4], [1.1, 0.3, -0.2]];
+    let i_stack_980_scratch = array![[3.0, 4.0, 5.0], [6.0, 7.0, 8.0], [9.0, 10.0, 11.0]];
+
+    let actual = gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment(
+        symmetric_upper.view(),
+        i_stack_920.view(),
+        var_760_scratch.view(),
+        dgemm_rhs.view(),
+        i_stack_980_scratch.view(),
+    )
+    .unwrap();
+
+    let symmetric = array![[2.0, 0.5, -0.25], [0.5, 1.5, 0.75], [-0.25, 0.75, 0.8]];
+    let expected_var_760 = symmetric.dot(&i_stack_920);
+    let expected_i_stack_980 = expected_var_760.dot(&dgemm_rhs);
+
+    for ((row, col), &value) in actual.var_760_after_line_3220.indexed_iter() {
+        assert_close(
+            value,
+            expected_var_760[[row, col]],
+            1.0e-15,
+            &format!("x64 get_kfock line 3220 DSYMM var_760({row},{col})"),
+        );
+    }
+    for ((row, col), &value) in actual.i_stack_980_after_line_3244.indexed_iter() {
+        assert_close(
+            value,
+            expected_i_stack_980[[row, col]],
+            1.0e-15,
+            &format!("x64 get_kfock line 3244 DGEMM iStack_980({row},{col})"),
         );
     }
 }

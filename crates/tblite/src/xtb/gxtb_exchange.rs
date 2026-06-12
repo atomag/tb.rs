@@ -1557,6 +1557,57 @@ pub fn gxtb_source_field_dsymm(
     Ok(out)
 }
 
+/// Source fields produced by the recovered late `get_kfock` DSYMM/DGEMM segment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockDsymmDgemmSourceFields {
+    pub var_760_after_line_3220: Array2<Real>,
+    pub i_stack_980_after_line_3244: Array2<Real>,
+}
+
+/// Apply x64 `get_kfock` source setup lines 3220 and 3244.
+///
+/// The reviewed decompile has:
+/// - line 3220:
+///   `wrap_dsymm(var_4a0h, iStack_920, var_760h, ..., alpha=1, beta=0)`
+/// - line 3244:
+///   `wrap_dgemm(var_760h, var_4a0h, iStack_980, ..., alpha=1, beta=0)`
+///
+/// This reducer keeps all descriptors explicit, because `var_4a0h`/`iStack_920`
+/// still need final chemistry labels. It only fixes the recovered BLAS-like
+/// source-field order in safe Rust, using the same pure Rust wrappers as the
+/// smaller primitive tests.
+pub fn gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment(
+    line_3220_symmetric: ArrayView2<'_, Real>,
+    i_stack_920: ArrayView2<'_, Real>,
+    var_760_scratch: ArrayView2<'_, Real>,
+    line_3244_rhs: ArrayView2<'_, Real>,
+    i_stack_980_scratch: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockDsymmDgemmSourceFields> {
+    let var_760_after_line_3220 = gxtb_source_field_dsymm(
+        line_3220_symmetric,
+        i_stack_920,
+        var_760_scratch,
+        GxtbSourceFieldSymmSide::Left,
+        GxtbSourceFieldTriangle::Upper,
+        1.0,
+        0.0,
+    )?;
+    let i_stack_980_after_line_3244 = gxtb_source_field_dgemm(
+        var_760_after_line_3220.view(),
+        line_3244_rhs,
+        i_stack_980_scratch,
+        GxtbSourceFieldTranspose::None,
+        GxtbSourceFieldTranspose::None,
+        1.0,
+        0.0,
+    )?;
+
+    Ok(GxtbKfockDsymmDgemmSourceFields {
+        var_760_after_line_3220,
+        i_stack_980_after_line_3244,
+    })
+}
+
 fn source_field_op_shape(
     matrix: ArrayView2<'_, Real>,
     transpose: GxtbSourceFieldTranspose,

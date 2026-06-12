@@ -8,6 +8,15 @@
 use mctc::env::Real;
 use ndarray::{Array1, Array2, ArrayView2};
 
+/// g-xTB SI Eq. 53 quadratic effective-charge term weight for the decompiled binary path.
+///
+/// The paper equation is `Zeff(q) = Zeff0 * (1 - kq*q + kq2*q^2)`. Current
+/// x64/ARM64 binaries expose only the linear `pa_rep_q` table and the recovered
+/// `get_scaled_zeff` helper uses no quadratic table. Keep the full Eq. 53 code
+/// shape below, but multiply the binary-path quadratic contribution by this
+/// named zero until a real `kq2` table or enabled binary branch is recovered.
+const GXTB_REPULSION_EQ53_BINARY_INACTIVE_QUADRATIC_SCALE: Real = 0.0;
+
 /// Inverse-distance polynomial parameters for one g-xTB repulsion pair.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbRepulsionInverseKernel {
@@ -118,7 +127,11 @@ impl<'a> GxtbRepulsionChargeLaw<'a> {
                     .get(element)
                     .copied()
                     .expect("missing g-xTB repulsion charge-scaling parameter");
-                (zeff, q_scale, 0.0)
+                (
+                    zeff,
+                    q_scale,
+                    GXTB_REPULSION_EQ53_BINARY_INACTIVE_QUADRATIC_SCALE,
+                )
             }
             Self::Eq53Quadratic {
                 rep_zeff,
@@ -488,6 +501,7 @@ mod tests {
         scaled_effective_charges, update_repulsion_cache, GxtbRepulsionCache,
         GxtbRepulsionChargeLaw, GxtbRepulsionDamping, GxtbRepulsionInverseKernel,
         GxtbRepulsionPair, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
+        GXTB_REPULSION_EQ53_BINARY_INACTIVE_QUADRATIC_SCALE,
     };
     use mctc::env::Real;
     use ndarray::{array, Array2};
@@ -521,6 +535,35 @@ mod tests {
                 "scaled charge mismatch: actual={actual}, expected={expected}"
             );
         }
+    }
+
+    #[test]
+    fn decompiled_linear_charge_law_keeps_eq53_quadratic_term_explicitly_zero_weighted() {
+        let mut rep_zeff = vec![0.0; 1];
+        let mut rep_q = vec![0.0; 1];
+        rep_zeff[0] = 1.5;
+        rep_q[0] = 0.2;
+        let charge_law = GxtbRepulsionChargeLaw::decompiled_linear(&rep_zeff, &rep_q);
+        let charge: Real = 0.5;
+
+        let (zeff, q_scale, q2_scale) = charge_law.parameters(0);
+        assert_eq!(
+            q2_scale,
+            GXTB_REPULSION_EQ53_BINARY_INACTIVE_QUADRATIC_SCALE
+        );
+        assert_eq!(GXTB_REPULSION_EQ53_BINARY_INACTIVE_QUADRATIC_SCALE, 0.0);
+
+        let expected = zeff
+            * (1.0 - q_scale * charge
+                + GXTB_REPULSION_EQ53_BINARY_INACTIVE_QUADRATIC_SCALE * charge * charge);
+        let expected_derivative =
+            zeff * (-q_scale + 2.0 * GXTB_REPULSION_EQ53_BINARY_INACTIVE_QUADRATIC_SCALE * charge);
+
+        assert!((charge_law.scaled_effective_charge(0, charge) - expected).abs() < 1.0e-14);
+        assert!(
+            (charge_law.scaled_effective_charge_derivative(0, charge) - expected_derivative).abs()
+                < 1.0e-14
+        );
     }
 
     #[test]
