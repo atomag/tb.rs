@@ -100,7 +100,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_source_field_onsite_fx_symv_columns, gxtb_source_field_scaled_column_daxpy, mfx_average,
     mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
     ofx_fock_from_dual_density, GxtbGetGonsOutputViewsMut, GxtbKfockAtomHadamardTerm,
-    GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster,
+    GxtbKfockCluster1ScaleFields, GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster,
     GxtbKfockHadamardCluster2SourceDescriptorInput, GxtbKfockHadamardCluster3SourceDescriptorInput,
     GxtbKfockHadamardClusterKind, GxtbKfockHadamardClusterScaleSet,
     GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs,
@@ -4069,6 +4069,82 @@ fn get_kfock_hadamard_recovered_literals_build_cluster_scale_set() {
 }
 
 #[test]
+fn get_kfock_cluster1_scale_fields_from_tables_map_known_object_slots() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let fields = GxtbKfockCluster1ScaleFields::from_gxtb_tables(&structure, &basis).unwrap();
+    let expected_bocorr = gxtb_bocorr_damping_matrix_from_tables(&structure).unwrap();
+    let expected_fx = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let expected_ri = gxtb_fock_onsite_ri_scaling_tensor_from_tables(&basis).unwrap();
+
+    assert_eq!(fields.atom_bocorr_0x350.dim(), expected_bocorr.dim());
+    assert_eq!(fields.onsite_fx_0x1a0.dim(), expected_fx.dim());
+    assert_eq!(fields.onsite_ri_0x290.dim(), expected_ri.dim());
+    assert_close(
+        fields.atom_bocorr_0x350[[0, 1]],
+        expected_bocorr[[0, 1]],
+        0.0,
+        "cluster1 atom BO scale slot 0x350",
+    );
+    assert_close(
+        fields.onsite_fx_0x1a0[[1, 0, 0, 0]],
+        expected_fx[[1, 0, 0, 0]],
+        0.0,
+        "cluster1 onsite-FX tensor slot 0x1a0",
+    );
+    assert_close(
+        fields.onsite_ri_0x290[[0, 0, 2, 1]],
+        expected_ri[[0, 0, 2, 1]],
+        0.0,
+        "cluster1 onsite-RI tensor slot 0x290",
+    );
+
+    let shell_scale = Array2::from_elem((basis.nsh, basis.nsh), 0.07);
+    let inputs = fields
+        .cluster1_scale_inputs_from_recovered_literals(&basis, shell_scale.view())
+        .unwrap();
+    assert_close(
+        inputs.shell_scale[[0, 0]],
+        0.07,
+        0.0,
+        "explicit unresolved cluster1 shell scale slot 0x4c",
+    );
+    assert_close(
+        inputs.atom_prefactor,
+        -4.0,
+        0.0,
+        "cluster1 BO prefactor from recovered literals",
+    );
+    assert_close(
+        inputs.onsite_fx_prefactor,
+        0.5,
+        0.0,
+        "cluster1 onsite-FX prefactor from recovered literals",
+    );
+    assert_close(
+        inputs.onsite_ri_prefactor,
+        -2.0,
+        0.0,
+        "cluster1 onsite-RI prefactor from recovered literals",
+    );
+    assert_close(
+        inputs.atom_scale[[0, 1]],
+        expected_bocorr[[0, 1]],
+        0.0,
+        "cluster1 scale inputs use BO scale slot 0x350",
+    );
+
+    let wrong_shell_scale = Array2::zeros((basis.nsh - 1, basis.nsh));
+    let err = fields
+        .cluster1_scale_inputs_from_recovered_literals(&basis, wrong_shell_scale.view())
+        .expect_err("wrong shell-scale shape must be rejected before cluster assembly");
+    assert!(
+        err.to_string().contains("shell scale slot 0x4c"),
+        "shape error should identify unresolved shell-scale slot 0x4c: {err}"
+    );
+}
+
+#[test]
 fn get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
     let log_path = repo_root().join("docs/gxtb-exchange-decision-log.md");
     let log = fs::read_to_string(&log_path).unwrap_or_else(|err| {
@@ -4119,6 +4195,12 @@ fn get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
     assert!(
         log.contains("Do not rewrite these object expressions from slot names alone"),
         "decision log must warn against replacing recovered object expressions with coarse slots"
+    );
+    assert!(
+        log.contains(
+            "`GxtbKfockCluster1ScaleFields` owns cluster-1 slots `0x350`, `0x1a0`, and `0x290`, while shell-scale slot `0x4c` remains explicit"
+        ),
+        "decision log must pin the cluster-1 known-scale-field boundary"
     );
     for expected_row in [
         "| `__NLITPACK_1.0.3.a` | `Real` | `1.0` | shell Hadamard prefactor for clusters 1, 2, and 3 |",

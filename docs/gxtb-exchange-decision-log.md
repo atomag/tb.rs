@@ -44,6 +44,7 @@ Current source-label guard:
   may select cluster-2 and cluster-3 current source views from caller-owned flat
   data using the recovered pointer arithmetic, but the flat data itself remains
   an explicit producer input until the surrounding source loop is recovered.
+- `GxtbKfockCluster1ScaleFields` owns cluster-1 slots `0x350`, `0x1a0`, and `0x290`, while shell-scale slot `0x4c` remains explicit. The owned fields are the table-backed BO scale matrix, onsite-FX tensor, and onsite-RI tensor; do not treat this as recovery of the constructor descriptor family behind `iVar47 + 0x4c`.
 - `gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero` ports only the
   recovered post-cluster2 data movement: copy `iStack_920` into the current
   `iStack_d0` source descriptor, then zero `iStack_920`. It must validate the
@@ -126,6 +127,10 @@ Current literal guard:
   `GxtbKfockHadamardClusterScaleSet::from_recovered_literal_prefactors`, keeping
   the cluster-1 onsite-FX `-1` auxiliary selector as metadata rather than a
   real-valued multiplier.
+- current slice: `GxtbKfockCluster1ScaleFields` now collects the known
+  table-backed cluster-1 scale slots `0x350`, `0x1a0`, and `0x290` and attaches
+  recovered cluster-1 literal prefactors only when the still-unresolved shell
+  scale slot `0x4c` is supplied explicitly and shape-checked.
 - current slice: the x64 slicer and Rust exchange module now expose the
   post-cluster3 `fcn.0801667b` caller contract after the line-3297 scatter;
   this is the next worker-body recovery target, not an enabled chemistry term.

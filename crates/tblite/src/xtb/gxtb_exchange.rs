@@ -6159,6 +6159,96 @@ pub struct GxtbKfockHadamardScaleViews<'a> {
     pub onsite_ri_tensor: ArrayView4<'a, Real>,
 }
 
+/// Table-backed cluster-1 scale fields with unresolved shell-scale input.
+///
+/// The reviewed `get_kfock` cluster-1 calls read BO, onsite-FX, and onsite-RI
+/// scales from the primary exchange object as `iVar43 + 0x350`,
+/// `iVar43 + 0x1a0`, and `iVar43 + 0x290`. Those slots have existing
+/// table-backed Rust builders. The shell scale is passed as `iVar47 + 0x4c`
+/// and remains an explicit caller input because the constructor descriptor
+/// family around `0x4c` still needs a separate ownership slice.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockCluster1ScaleFields {
+    pub atom_bocorr_0x350: Array2<Real>,
+    pub onsite_fx_0x1a0: Array4<Real>,
+    pub onsite_ri_0x290: Array4<Real>,
+}
+
+impl GxtbKfockCluster1ScaleFields {
+    /// Build known cluster-1 scale slots from recovered g-xTB tables.
+    pub fn from_gxtb_tables(structure: &Structure, basis: &BasisSet) -> Result<Self> {
+        let fields = Self {
+            atom_bocorr_0x350: gxtb_bocorr_damping_matrix_from_tables(structure)?,
+            onsite_fx_0x1a0: gxtb_fock_onsite_fx_scaling_tensor_from_tables(structure, basis)?,
+            onsite_ri_0x290: gxtb_fock_onsite_ri_scaling_tensor_from_tables(basis)?,
+        };
+        fields.validate_against_basis(basis)?;
+        Ok(fields)
+    }
+
+    /// Return cluster-1 scale views, keeping shell-scale slot `0x4c` explicit.
+    pub fn cluster1_scale_views<'a>(
+        &'a self,
+        basis: &BasisSet,
+        shell_scale_0x4c: ArrayView2<'a, Real>,
+    ) -> Result<GxtbKfockHadamardScaleViews<'a>> {
+        self.validate_against_basis(basis)?;
+        if shell_scale_0x4c.dim() != (basis.nsh, basis.nsh) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB cluster-1 shell scale slot 0x4c must have shape ({}, {}), got {:?}",
+                basis.nsh,
+                basis.nsh,
+                shell_scale_0x4c.dim()
+            )));
+        }
+        Ok(GxtbKfockHadamardScaleViews {
+            shell_scale: shell_scale_0x4c,
+            atom_scale: self.atom_bocorr_0x350.view(),
+            onsite_fx_tensor: self.onsite_fx_0x1a0.view(),
+            onsite_ri_tensor: self.onsite_ri_0x290.view(),
+        })
+    }
+
+    /// Attach recovered cluster-1 x64 literal prefactors to the known scale slots.
+    pub fn cluster1_scale_inputs_from_recovered_literals<'a>(
+        &'a self,
+        basis: &BasisSet,
+        shell_scale_0x4c: ArrayView2<'a, Real>,
+    ) -> Result<GxtbKfockHadamardScaleInputs<'a>> {
+        let views = self.cluster1_scale_views(basis, shell_scale_0x4c)?;
+        Ok(gxtb_get_kfock_hadamard_recovered_literal_prefactors()
+            .cluster1
+            .with_scale_views(views))
+    }
+
+    fn validate_against_basis(&self, basis: &BasisSet) -> Result<()> {
+        let (max_shells, nat) =
+            validate_gxtb_fock_atom_shell_basis(basis, "cluster-1 scale fields")?;
+        if self.atom_bocorr_0x350.dim() != (nat, nat) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB cluster-1 BO scale slot 0x350 must have shape ({nat}, {nat}), got {:?}",
+                self.atom_bocorr_0x350.dim()
+            )));
+        }
+        let expected_tensor_shape = (max_shells, max_shells, nat, nat);
+        if self.onsite_fx_0x1a0.dim() != expected_tensor_shape {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB cluster-1 onsite-FX tensor slot 0x1a0 must have shape {:?}, got {:?}",
+                expected_tensor_shape,
+                self.onsite_fx_0x1a0.dim()
+            )));
+        }
+        if self.onsite_ri_0x290.dim() != expected_tensor_shape {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB cluster-1 onsite-RI tensor slot 0x290 must have shape {:?}, got {:?}",
+                expected_tensor_shape,
+                self.onsite_ri_0x290.dim()
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Recovered literal prefactors for one `get_kfock` Hadamard cluster.
 ///
 /// These values come from the x64 `src_tblite_exchange_fock.f90.o` rodata
