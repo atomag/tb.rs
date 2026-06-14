@@ -3448,6 +3448,22 @@ pub struct GxtbKfockOutlinedWorkerSourceOperandRole {
     pub evidence_addresses: &'static [&'static str],
 }
 
+/// Recovered source-base role for one `fcn.08016cf2` scalar operand.
+///
+/// This is the next layer below the operand expressions: it records which
+/// pre-loop local stack slot/expression feeds the register used by the scalar
+/// source loop. These base roles are still worker plumbing for the SI
+/// Eqs. 150-156 dense MFX/OFX full-Fock boundary, not BO/onsite-RI/onsite-FX
+/// chemistry labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockOutlinedWorkerSourceBaseRole {
+    pub branch: GxtbKfockOutlinedWorkerTailBranch,
+    pub field: &'static str,
+    pub base_register: &'static str,
+    pub base_expression: &'static str,
+    pub evidence_addresses: &'static [&'static str],
+}
+
 /// Recovered local-stack slot role feeding the `fcn.08016cf2` tail store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GxtbKfockOutlinedWorkerTailSlotRole {
@@ -4127,6 +4143,142 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_OPERAND_ROLES: [GxtbKfockOutlinedWorkerS
     },
 ];
 
+const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_BASE_ROLES: [GxtbKfockOutlinedWorkerSourceBaseRole; 19] = [
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "primary_source",
+        base_register: "%r9",
+        base_expression: "-0x930 + row offset",
+        evidence_addresses: &["0x1bc559d", "0x1bc55a4", "0x1bc55f0"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "primary_weight",
+        base_register: "%rdi",
+        base_expression: "-0x920 + column offset",
+        evidence_addresses: &["0x1bc5564", "0x1bc5595", "0x1bc55f6"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "left_source",
+        base_register: "%r11",
+        base_expression: "-0x9c8",
+        evidence_addresses: &["0x1bc55d6", "0x1bc5605"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "right_source",
+        base_register: "%r10",
+        base_expression: "-0x9b0",
+        evidence_addresses: &["0x1bc55cf", "0x1bc5624"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "quadratic_source",
+        base_register: "%r12",
+        base_expression: "-0x9d0",
+        evidence_addresses: &["0x1bc55dd", "0x1bc55fe"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "diagonal_source",
+        base_register: "%rdx",
+        base_expression: "-0x900 + outer-source offset",
+        evidence_addresses: &["0x1bc5551", "0x1bc5589", "0x1bc55cc", "0x1bc5611"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "secondary_source",
+        base_register: "%r15",
+        base_expression: "-0x928 + row offset",
+        evidence_addresses: &["0x1bc556f", "0x1bc5599", "0x1bc562a"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "left_column_scale",
+        base_register: "%xmm3",
+        base_expression: "-0x910 outer-source scale * var_878",
+        evidence_addresses: &["0x1bc5579", "0x1bc558d"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "right_column_scale",
+        base_register: "%xmm15",
+        base_expression: "-0x968 outer-source scale * var_878",
+        evidence_addresses: &["0x1bc54b9", "0x1bc5583"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "quadratic_column_scale",
+        base_register: "%xmm2",
+        base_expression: "-0x908 outer-source scale",
+        evidence_addresses: &["0x1bc5543", "0x1bc5558"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "left_source",
+        base_register: "%r11",
+        base_expression: "-0x9c8",
+        evidence_addresses: &["0x1bc59ed", "0x1bc5a10"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "right_source",
+        base_register: "%r10",
+        base_expression: "-0x9b0",
+        evidence_addresses: &["0x1bc59e6", "0x1bc5a38"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "left_column_scale",
+        base_register: "%xmm1",
+        base_expression: "-0x910 outer-source scale * var_878",
+        evidence_addresses: &["0x1bc5972", "0x1bc59a4"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "right_column_scale",
+        base_register: "%xmm2",
+        base_expression: "-0x968 outer-source scale * var_878",
+        evidence_addresses: &["0x1bc54b9", "0x1bc59ae"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "mixed_source",
+        base_register: "%r9",
+        base_expression: "-0x920 + row offset",
+        evidence_addresses: &["0x1bc5990", "0x1bc59b6", "0x1bc5a1e"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "mixed_weight",
+        base_register: "%rdi",
+        base_expression: "-0x930 + column offset",
+        evidence_addresses: &["0x1bc599a", "0x1bc59ba", "0x1bc5a25"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "quadratic_source",
+        base_register: "%r12",
+        base_expression: "-0x9d0",
+        evidence_addresses: &["0x1bc59f4", "0x1bc5a17"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "diagonal_source",
+        base_register: "%r15",
+        base_expression: "-0x900 + outer-source offset",
+        evidence_addresses: &["0x1bc5985", "0x1bc59aa", "0x1bc59ce", "0x1bc5a2c"],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "quadratic_column_scale",
+        base_register: "%xmm0",
+        base_expression: "-0x908 outer-source scale",
+        evidence_addresses: &["0x1bc5964", "0x1bc5979"],
+    },
+];
+
 const GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_ROLES: [GxtbKfockOutlinedWorkerTailSlotRole; 7] = [
     GxtbKfockOutlinedWorkerTailSlotRole {
         role: "mirror_output_cursor",
@@ -4651,6 +4803,18 @@ pub fn gxtb_get_kfock_outlined_worker_semantic_operations(
 pub fn gxtb_get_kfock_outlined_worker_source_operand_roles(
 ) -> &'static [GxtbKfockOutlinedWorkerSourceOperandRole] {
     &GXTB_KFOCK_OUTLINED_WORKER_SOURCE_OPERAND_ROLES
+}
+
+/// Reviewed source-base setup for `fcn.08016cf2` scalar source operands.
+///
+/// The source operand roles say what each inner-loop load reads; these records
+/// add where the corresponding register base was prepared just before the
+/// scalar loops. This is still a pre-descriptor bridge for the dense MFX/OFX
+/// full-Fock worker under SI Eqs. 150-156, so no BO/onsite-RI/onsite-FX label
+/// may be inferred from this table alone.
+pub fn gxtb_get_kfock_outlined_worker_source_base_roles(
+) -> &'static [GxtbKfockOutlinedWorkerSourceBaseRole] {
+    &GXTB_KFOCK_OUTLINED_WORKER_SOURCE_BASE_ROLES
 }
 
 /// Expand same-index `fcn.08016cf2` source views into scalar loop inputs.
