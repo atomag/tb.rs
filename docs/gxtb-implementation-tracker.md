@@ -62,6 +62,13 @@ Principles:
   strides. The backing source data still has no final BO/onsite-RI chemistry
   label, and the zero-gated exchange branch remains disabled until that label
   is recovered.
+- Implementation log: the reviewed x64 product block also now has a named
+  `var_4a0h`-backed source/pre-worker path. The clean C seeds the RHS cursor
+  from `var_4a0h` data plus descriptor strides before storing
+  `iStack_920 = var_760 * var_4a0`; Rust exposes that as
+  `gxtb_get_kfock_recovered_source_stage_with_var4a0_source_factor()` and the
+  matching pre-worker helper. This is still a recovered setup boundary, not a
+  nonzero dense exchange activation.
 
 ## Status Update: 2026-06-12
 
@@ -2588,6 +2595,15 @@ population state it needs, not another isolated parameter table.
   pre-worker wrappers now accept this descriptor-selected source factor, so the
   next slice can recover the actual source backing data/BO label instead of
   re-solving the descriptor layout.
+- [x] Promoted the recovered `var_4a0h` RHS backing for the same product
+  blocks. The reviewed x64 C loads the source cursor from `var_4a0h` data and
+  strides before the `iStack_920` stores, so
+  `gxtb_get_kfock_recovered_source_stage_with_var4a0_source_factor()` and
+  `gxtb_get_kfock_recovered_pre_worker_stage_with_var4a0_source_factor()`
+  compose the already verified source/pre-worker stages with `var_4a0` as the
+  product RHS. This removes another caller-owned matrix from the recovered
+  setup path, but the final BO/onsite-RI label and nonzero branch activation
+  are still future parity work.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`

@@ -83,13 +83,15 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_and_source_factor_descriptor,
     gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_spin_slice,
     gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0,
+    gxtb_get_kfock_recovered_pre_worker_stage_with_var4a0_source_factor,
     gxtb_get_kfock_recovered_source_stage_from_density_overlap_and_source_factor_descriptor,
     gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice,
-    gxtb_get_kfock_recovered_source_stage_from_var4a0, gxtb_get_kfock_source_setup_events,
-    gxtb_get_kfock_var4a8_current_column_source, gxtb_get_kfock_var760_diagonal_source,
-    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
-    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
-    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_get_kfock_recovered_source_stage_from_var4a0,
+    gxtb_get_kfock_recovered_source_stage_with_var4a0_source_factor,
+    gxtb_get_kfock_source_setup_events, gxtb_get_kfock_var4a8_current_column_source,
+    gxtb_get_kfock_var760_diagonal_source, gxtb_mfx_ao_gamma_from_tables,
+    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
+    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
@@ -4105,6 +4107,62 @@ fn get_kfock_recovered_source_stage_composes_line1468_product_and_onsite_sources
 }
 
 #[test]
+fn get_kfock_recovered_source_stage_uses_var4a0_as_decompiled_product_factor() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let var_4a0 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.75 + row as Real * 0.031 - col as Real * 0.027
+    });
+    let var_c80 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        -0.2 + row as Real * 0.04 + col as Real * 0.06
+    });
+    let var_760_scratch = Array2::<Real>::from_elem((basis.nao, basis.nao), -3.5);
+    let var_4a8 = Array2::from_shape_fn((basis.nao, 2), |(row, col)| {
+        0.35 + row as Real * 0.09 - col as Real * 0.15
+    });
+
+    let actual = gxtb_get_kfock_recovered_source_stage_with_var4a0_source_factor(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+        var_4a8.view(),
+        2,
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+    let expected = gxtb_get_kfock_recovered_source_stage_from_var4a0(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+        var_4a8.view(),
+        2,
+        var_4a0.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+
+    for ((row, col), &value) in actual.i_stack_920.indexed_iter() {
+        assert_close(
+            value,
+            expected.i_stack_920[[row, col]],
+            1.0e-14,
+            &format!("var_4a0-backed source stage iStack_920({row},{col})"),
+        );
+    }
+    for index in 0..basis.nao {
+        assert_close(
+            actual.onsite_fx_vectors.i_stack_5e0[index],
+            expected.onsite_fx_vectors.i_stack_5e0[index],
+            1.0e-14,
+            &format!("var_4a0-backed source stage iStack_5e0({index})"),
+        );
+    }
+}
+
+#[test]
 fn get_kfock_recovered_pre_worker_stage_adds_line2524_zero_dgemm() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -4212,6 +4270,67 @@ fn get_kfock_recovered_pre_worker_stage_adds_line2524_zero_dgemm() {
         tensor.view(),
     )
     .is_err());
+}
+
+#[test]
+fn get_kfock_recovered_pre_worker_stage_uses_var4a0_as_decompiled_product_factor() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let var_4a0 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        -0.1 + row as Real * 0.02 + col as Real * 0.05
+    });
+    let var_c80 = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.45 - row as Real * 0.07 + col as Real * 0.03
+    });
+    let var_760_scratch = Array2::<Real>::from_elem((basis.nao, basis.nao), 8.0);
+    let var_4a8 = Array2::from_shape_fn((basis.nao, 3), |(row, col)| {
+        -0.25 + row as Real * 0.08 + col as Real * 0.12
+    });
+    let i_stack_c20_scratch = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        4.0 - row as Real * 0.4 + col as Real * 0.3
+    });
+
+    let actual = gxtb_get_kfock_recovered_pre_worker_stage_with_var4a0_source_factor(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+        var_4a8.view(),
+        1,
+        i_stack_c20_scratch.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+    let expected = gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
+        var_4a0.view(),
+        var_c80.view(),
+        var_760_scratch.view(),
+        var_4a8.view(),
+        1,
+        var_4a0.view(),
+        i_stack_c20_scratch.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+
+    for ((row, col), &value) in actual.source_stage.i_stack_920.indexed_iter() {
+        assert_close(
+            value,
+            expected.source_stage.i_stack_920[[row, col]],
+            1.0e-14,
+            &format!("var_4a0-backed pre-worker iStack_920({row},{col})"),
+        );
+    }
+    for ((row, col), &value) in actual.i_stack_c20_after_line2524.indexed_iter() {
+        assert_close(
+            value,
+            expected.i_stack_c20_after_line2524[[row, col]],
+            0.0,
+            &format!("var_4a0-backed pre-worker iStack_c20({row},{col})"),
+        );
+    }
 }
 
 #[test]
