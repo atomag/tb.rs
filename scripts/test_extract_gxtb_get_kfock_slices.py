@@ -1261,6 +1261,66 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             ],
         )
 
+    def test_extracts_kfock_outlined_worker_source_view_descriptor_roles_from_asm(
+        self,
+    ) -> None:
+        module = load_module()
+
+        roles = module.extract_kfock_outlined_worker_source_view_descriptor_roles(
+            GET_KFOCK_OUTLINED_WORKER_ASM_FIXTURE
+            + "\n"
+            + GET_KFOCK_OUTLINED_WORKER_SOURCE_BASE_SEED_ASM_FIXTURE
+            + "\n"
+            + GET_KFOCK_OUTLINED_WORKER_MIXED_SOURCE_BASE_SEED_ASM_FIXTURE
+        )
+
+        role_map = {(role.branch, role.field): role for role in roles}
+        self.assertEqual(len(roles), 19)
+        self.assertEqual(
+            role_map[("same_index", "primary_source")].local_stack_slot,
+            "-0x930",
+        )
+        self.assertEqual(
+            role_map[("same_index", "primary_source")].source_descriptors,
+            ("var_4a8h",),
+        )
+        self.assertEqual(
+            role_map[("same_index", "primary_weight")].value_offset_rule,
+            "source_index + 1",
+        )
+        self.assertEqual(
+            role_map[("same_index", "left_column_scale")].source_descriptors,
+            ("iStack_800",),
+        )
+        self.assertEqual(
+            role_map[("same_index", "left_column_scale")].value_offset_rule,
+            "outer_source_index",
+        )
+        self.assertEqual(
+            role_map[("off_diagonal", "mixed_source")].source_descriptors,
+            ("iStack_d0",),
+        )
+        self.assertEqual(
+            role_map[("off_diagonal", "mixed_source")].value_offset_rule,
+            "source_index + 1",
+        )
+        self.assertEqual(
+            role_map[("off_diagonal", "mixed_weight")].source_descriptors,
+            ("var_4a8h",),
+        )
+        self.assertEqual(
+            role_map[("off_diagonal", "diagonal_source")].source_descriptors,
+            ("var_760h", "var_720h"),
+        )
+        self.assertNotIn(
+            "var_728h",
+            [
+                descriptor
+                for role in roles
+                for descriptor in role.source_descriptors
+            ],
+        )
+
     def test_writes_reviewable_json_and_markdown(self) -> None:
         module = load_module()
         report = module.build_report(
@@ -1337,11 +1397,16 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             ],
             "-0x930",
         )
+        self.assertEqual(
+            payload["outlined_worker_source_view_descriptor_roles"][0]["field"],
+            "primary_source",
+        )
         self.assertIn("Tail slot roles", markdown)
         self.assertIn("Tail slot seed roles", markdown)
         self.assertIn("Source base roles", markdown)
         self.assertIn("Source base seed roles", markdown)
         self.assertIn("Mixed source base seed roles", markdown)
+        self.assertIn("Source view descriptor roles", markdown)
         self.assertIn("Outlined Worker", markdown)
         self.assertEqual(payload["post_cluster3_worker_call"]["worker"], "fcn.0801667b")
         self.assertIn("Post-Cluster3 Worker Call", markdown)

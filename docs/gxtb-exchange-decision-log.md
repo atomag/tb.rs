@@ -122,6 +122,12 @@ Current source-label guard:
   hidden `var_760h`/`var_720h` pair. `var_728h` remains caller-hidden only, and
   these records still do not assign BO, onsite-RI, onsite-FX, or final MFX
   labels for the SI Eqs. 150-156 dense exchange worker.
+- `gxtb_get_kfock_outlined_worker_source_view_descriptor_roles` owns only the merged source-view descriptor plan for SI Eqs. 150-156.
+  It joins source operand offset rules, source-base stack slots, and seed
+  descriptor ancestry for all 19 recovered `fcn.08016cf2` source fields. This
+  is the handoff to future safe value producers; it still does not execute the
+  dense exchange contribution or promote any slot to BO, onsite-RI, onsite-FX,
+  or final MFX ownership.
 - `gxtb_get_kfock_outlined_worker_tail_weights_from_views` owns only the recovered `fcn.08016cf2` tail-store weight offsets. The primary weight uses the
   raw `%r9` cursor, diagonal secondary weight uses
   `primary_register_index + 1` from `0x8(%rsi,%rcx,8)`, and mirror weight uses

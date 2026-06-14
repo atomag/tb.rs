@@ -98,6 +98,14 @@ Principles:
   onsite-RI/onsite-FX labels; the next slice should connect these
   descriptor-backed bases into source-view producer/value assembly and parity
   fixtures.
+- Implementation log: `gxtb_get_kfock_outlined_worker_source_view_descriptor_roles()`
+  now merges operand offset rules, source-base stack slots, and seed descriptor
+  ancestry for all 19 recovered `fcn.08016cf2` source fields. This is the
+  source-view descriptor plan for the SI Eqs. 150-156 dense MFX/OFX worker; it
+  still stops before executing the exchange contribution or assigning BO/
+  onsite-RI/onsite-FX labels. The next implementation slice should use this
+  plan to build safe value producers from the recovered pre-worker stage and
+  cache parity fixtures for the source vectors.
 - Implementation log: the `fcn.08016cf2` tail-store weight offsets are also
   lowered into safe Rust view selection. `gxtb_get_kfock_outlined_worker_tail_weights_from_views()`
   reads the primary weight from the raw `%r9` cursor, applies the recovered

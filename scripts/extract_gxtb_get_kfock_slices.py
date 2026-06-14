@@ -519,6 +519,32 @@ class KfockOutlinedWorkerSourceBaseSeedRole:
 
 
 @dataclass(frozen=True)
+class KfockOutlinedWorkerSourceViewDescriptorRole:
+    branch: str
+    field: str
+    local_stack_slot: str
+    base_expression: str
+    source_descriptors: tuple[str, ...]
+    value_offset_rule: str
+    evidence_addresses: tuple[str, ...]
+    evidence_lines: tuple[int, ...]
+    evidence: str
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "branch": self.branch,
+            "field": self.field,
+            "local_stack_slot": self.local_stack_slot,
+            "base_expression": self.base_expression,
+            "source_descriptors": list(self.source_descriptors),
+            "value_offset_rule": self.value_offset_rule,
+            "evidence_addresses": list(self.evidence_addresses),
+            "evidence_lines": list(self.evidence_lines),
+            "evidence": compact(self.evidence, 480),
+        }
+
+
+@dataclass(frozen=True)
 class KfockSliceReport:
     hadamard_clusters: tuple[KfockCluster, ...]
     hadamard_source_aliases: tuple[KfockHadamardSourceAlias, ...]
@@ -536,6 +562,9 @@ class KfockSliceReport:
     ]
     outlined_worker_mixed_source_base_seed_roles: tuple[
         KfockOutlinedWorkerSourceBaseSeedRole, ...
+    ]
+    outlined_worker_source_view_descriptor_roles: tuple[
+        KfockOutlinedWorkerSourceViewDescriptorRole, ...
     ]
     outlined_worker_tail_slots: tuple[KfockOutlinedWorkerTailSlotRole, ...]
     outlined_worker_tail_slot_seed_roles: tuple[KfockOutlinedWorkerTailSlotSeedRole, ...]
@@ -565,6 +594,10 @@ class KfockSliceReport:
             "outlined_worker_mixed_source_base_seed_roles": [
                 role.to_json()
                 for role in self.outlined_worker_mixed_source_base_seed_roles
+            ],
+            "outlined_worker_source_view_descriptor_roles": [
+                role.to_json()
+                for role in self.outlined_worker_source_view_descriptor_roles
             ],
             "outlined_worker_tail_slots": [
                 slot.to_json() for slot in self.outlined_worker_tail_slots
@@ -801,6 +834,18 @@ class KfockSliceReport:
                         for role in self.outlined_worker_mixed_source_base_seed_roles
                     )
                     if self.outlined_worker_mixed_source_base_seed_roles
+                    else "none found"
+                ),
+                "- Source view descriptor roles: "
+                + (
+                    "; ".join(
+                        f"`{role.branch}.{role.field}` slot={role.local_stack_slot} "
+                        f"descriptors={','.join(role.source_descriptors)} "
+                        f"offset={role.value_offset_rule} "
+                        f"from {role.base_expression}"
+                        for role in self.outlined_worker_source_view_descriptor_roles
+                    )
+                    if self.outlined_worker_source_view_descriptor_roles
                     else "none found"
                 ),
                 "",
@@ -2716,6 +2761,76 @@ def extract_kfock_outlined_worker_mixed_source_base_seed_roles(
     return tuple(candidate for candidate in candidates if candidate is not None)
 
 
+def extract_kfock_outlined_worker_source_view_descriptor_roles(
+    worker_asm_source: str,
+) -> tuple[KfockOutlinedWorkerSourceViewDescriptorRole, ...]:
+    source_base_roles = extract_kfock_outlined_worker_source_base_roles(
+        worker_asm_source
+    )
+    source_operand_roles = extract_kfock_outlined_worker_source_operand_roles(
+        worker_asm_source
+    )
+    seed_roles = (
+        extract_kfock_outlined_worker_source_base_seed_roles(worker_asm_source)
+        + extract_kfock_outlined_worker_mixed_source_base_seed_roles(
+            worker_asm_source
+        )
+    )
+    if not source_base_roles or not source_operand_roles or not seed_roles:
+        return ()
+
+    operand_by_field = {
+        (role.branch, role.field): role for role in source_operand_roles
+    }
+    seed_by_slot = {role.local_stack_slot: role for role in seed_roles}
+    local_stack_slot_pattern = re.compile(r"-0x[0-9a-f]+")
+
+    def value_offset_rule(
+        role: KfockOutlinedWorkerSourceOperandRole,
+    ) -> str:
+        if role.field.endswith("_column_scale"):
+            return "outer_source_index"
+        if role.operand_expression.startswith("0x8("):
+            return "source_index + 1"
+        return "source_index"
+
+    descriptor_roles: list[KfockOutlinedWorkerSourceViewDescriptorRole] = []
+    for base_role in source_base_roles:
+        local_stack_slot_match = local_stack_slot_pattern.search(
+            base_role.base_expression
+        )
+        if local_stack_slot_match is None:
+            continue
+        local_stack_slot = local_stack_slot_match.group(0)
+        seed_role = seed_by_slot.get(local_stack_slot)
+        operand_role = operand_by_field.get((base_role.branch, base_role.field))
+        if seed_role is None or operand_role is None:
+            continue
+        evidence_lines = tuple(
+            sorted(set(base_role.evidence_lines + seed_role.evidence_lines))
+        )
+        descriptor_roles.append(
+            KfockOutlinedWorkerSourceViewDescriptorRole(
+                branch=base_role.branch,
+                field=base_role.field,
+                local_stack_slot=local_stack_slot,
+                base_expression=base_role.base_expression,
+                source_descriptors=seed_role.source_descriptors,
+                value_offset_rule=value_offset_rule(operand_role),
+                evidence_addresses=base_role.evidence_addresses
+                + seed_role.evidence_addresses,
+                evidence_lines=evidence_lines,
+                evidence=line_evidence(
+                    strip_ansi(worker_asm_source).splitlines(), evidence_lines
+                )
+                if evidence_lines
+                else "",
+            )
+        )
+
+    return tuple(descriptor_roles)
+
+
 def extract_kfock_outlined_worker_tail_slot_roles(
     worker_asm_source: str,
 ) -> tuple[KfockOutlinedWorkerTailSlotRole, ...]:
@@ -3386,6 +3501,11 @@ def build_report(
         ),
         outlined_worker_mixed_source_base_seed_roles=(
             extract_kfock_outlined_worker_mixed_source_base_seed_roles(
+                get_kfock_outlined_worker_asm_source or "",
+            )
+        ),
+        outlined_worker_source_view_descriptor_roles=(
+            extract_kfock_outlined_worker_source_view_descriptor_roles(
                 get_kfock_outlined_worker_asm_source or "",
             )
         ),

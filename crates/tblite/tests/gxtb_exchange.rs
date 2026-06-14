@@ -68,6 +68,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_source_base_roles,
     gxtb_get_kfock_outlined_worker_source_base_seed_roles,
     gxtb_get_kfock_outlined_worker_source_operand_roles,
+    gxtb_get_kfock_outlined_worker_source_view_descriptor_roles,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_slot,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slice_from_recovered_indices,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slot,
@@ -4358,6 +4359,12 @@ fn get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
         ),
         "decision log must pin the outlined-worker mixed source-base seed boundary"
     );
+    assert!(
+        log.contains(
+            "`gxtb_get_kfock_outlined_worker_source_view_descriptor_roles` owns only the merged source-view descriptor plan for SI Eqs. 150-156"
+        ),
+        "decision log must pin the outlined-worker source-view descriptor-plan boundary"
+    );
     for expected_row in [
         "| `__NLITPACK_1.0.3.a` | `Real` | `1.0` | shell Hadamard prefactor for clusters 1, 2, and 3 |",
         "| `__NLITPACK_2.0.3.a` | `Real` | `-4.0` | cluster-1 atom BO-correction prefactor |",
@@ -7138,6 +7145,126 @@ fn get_kfock_outlined_worker_mixed_source_base_seed_roles_pin_descriptor_ancestr
             .all(|role| !role.seed_expression.contains("BO")
                 && !role.seed_expression.contains("onsite")),
         "mixed source-base seed roles must stay below chemistry labels",
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_source_view_descriptor_roles_merge_base_and_seed_ancestry() {
+    let roles = gxtb_get_kfock_outlined_worker_source_view_descriptor_roles();
+
+    assert_eq!(
+        roles.len(),
+        gxtb_get_kfock_outlined_worker_source_base_roles().len(),
+        "source-view descriptor roles should cover every recovered source-base role",
+    );
+
+    let role_for = |branch: GxtbKfockOutlinedWorkerTailBranch, field: &str| {
+        roles
+            .iter()
+            .find(|role| role.branch == branch && role.field == field)
+            .unwrap_or_else(|| panic!("missing source-view descriptor role for {branch:?}.{field}"))
+    };
+
+    let same_primary_source = role_for(
+        GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        "primary_source",
+    );
+    assert_eq!(same_primary_source.local_stack_slot, "-0x930");
+    assert_eq!(
+        same_primary_source.source_descriptors,
+        &[GxtbKfockRecoveredDescriptor::Var4A8],
+    );
+    assert_eq!(same_primary_source.value_offset_rule, "source_index");
+
+    let same_primary_weight = role_for(
+        GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        "primary_weight",
+    );
+    assert_eq!(same_primary_weight.local_stack_slot, "-0x920");
+    assert_eq!(
+        same_primary_weight.source_descriptors,
+        &[GxtbKfockRecoveredDescriptor::IStackD0],
+    );
+    assert_eq!(same_primary_weight.value_offset_rule, "source_index + 1");
+
+    let same_left_scale = role_for(
+        GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        "left_column_scale",
+    );
+    assert_eq!(same_left_scale.local_stack_slot, "-0x910");
+    assert_eq!(
+        same_left_scale.source_descriptors,
+        &[GxtbKfockRecoveredDescriptor::IStack800],
+    );
+    assert_eq!(same_left_scale.value_offset_rule, "outer_source_index");
+
+    let off_mixed_source = role_for(
+        GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        "mixed_source",
+    );
+    assert_eq!(off_mixed_source.local_stack_slot, "-0x920");
+    assert_eq!(
+        off_mixed_source.source_descriptors,
+        &[GxtbKfockRecoveredDescriptor::IStackD0],
+    );
+    assert_eq!(off_mixed_source.value_offset_rule, "source_index + 1");
+
+    let off_mixed_weight = role_for(
+        GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        "mixed_weight",
+    );
+    assert_eq!(off_mixed_weight.local_stack_slot, "-0x930");
+    assert_eq!(
+        off_mixed_weight.source_descriptors,
+        &[GxtbKfockRecoveredDescriptor::Var4A8],
+    );
+    assert_eq!(off_mixed_weight.value_offset_rule, "source_index");
+
+    let off_diagonal_source = role_for(
+        GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        "diagonal_source",
+    );
+    assert_eq!(off_diagonal_source.local_stack_slot, "-0x900");
+    assert_eq!(
+        off_diagonal_source.source_descriptors,
+        &[
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var720,
+        ],
+    );
+    assert_eq!(off_diagonal_source.value_offset_rule, "source_index + 1");
+
+    let off_quadratic_scale = role_for(
+        GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        "quadratic_column_scale",
+    );
+    assert_eq!(off_quadratic_scale.local_stack_slot, "-0x908");
+    assert_eq!(
+        off_quadratic_scale.source_descriptors,
+        &[GxtbKfockRecoveredDescriptor::IStack860],
+    );
+    assert_eq!(off_quadratic_scale.value_offset_rule, "outer_source_index");
+
+    for base_role in gxtb_get_kfock_outlined_worker_source_base_roles() {
+        let planned = role_for(base_role.branch, base_role.field);
+        assert_eq!(
+            planned.base_expression, base_role.base_expression,
+            "source-view descriptor plan must preserve recovered base expression for {:?}.{}",
+            base_role.branch, base_role.field,
+        );
+    }
+    assert!(
+        roles.iter().all(|role| !role
+            .source_descriptors
+            .contains(&GxtbKfockRecoveredDescriptor::Var728)),
+        "source-view descriptor roles still must not promote caller-hidden Var728",
+    );
+    assert!(
+        roles
+            .iter()
+            .all(|role| !role.base_expression.contains("BO")
+                && !role.base_expression.contains("onsite")),
+        "source-view descriptor roles remain below chemistry labels",
     );
 }
 
