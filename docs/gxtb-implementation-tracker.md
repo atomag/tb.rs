@@ -19,6 +19,33 @@ Principles:
   why the weight is zero for binary parity. Do not replace those terms with
   simplified placeholders.
 
+## Status Update: 2026-06-14
+
+- Public finite water now has an active molecule-level guard for the
+  charge-state repulsion energy boundary. A red public singlepoint test showed
+  that adding the decompiled live `repulsion/get_energy` scalar shifted the
+  printed water total by `+0.41187 Eh`, almost exactly the isolated
+  repulsion-energy fixture. The current binary-compatible public path keeps the
+  live SI Sec. 1.6 charge potential in SCC/Fock assembly, but excludes the
+  matching scalar from the printed molecule SCF energy. `TB_DEBUG_ENERGY=1`
+  still reports the scalar beside the other terms so the isolated decompiled
+  `get_energy` fixture remains inspectable.
+- The remaining public water mismatch is now the smaller but chemically
+  important charge-response gap: Rust water ends near Mulliken charges
+  `[-0.401843, 0.200922, 0.200922]`, while the cached binary fixture reports
+  `[-0.65530845, 0.32765423, 0.32765423]`. The active public guard therefore
+  uses a `2.0e-4 Eh` energy tolerance that catches the old repulsion scalar
+  double-counting but does not claim final parity.
+- A strict full `get_kfock` water call-2 cache test now exists as an ignored
+  diagnostic in `xtb::gxtb_exchange`: current MFX+OFX gives AO `(0,0) =
+  -0.094157 Eh`, while the binary `get_kfock` cache is `-0.479443 Eh`. This
+  confirms the next implementation target is the recovered finite
+  `get_kfock` Hadamard/source-producer branch, not another H0/q-vSZP or
+  shell-TB rewrite. The missing layer is the semantic producer that maps SCF
+  density/overlap/basis into the recovered `var_4a0`, `var_c80`, `var_4a8`,
+  source-factor, and per-cluster scale descriptors; the low-level safe
+  Hadamard/source helpers already exist.
+
 ## Status Update: 2026-06-12
 
 - Finite `g-xTB` singlepoint runtime preparation now builds the full
@@ -69,12 +96,13 @@ Principles:
   target before SCF charge-state repulsion is wired.
 - The prepared g-xTB SCF runtime now carries a real `GxtbModel` plus cache and
   adds SI Sec. 1.6 repulsion through the current `wfn%qat` charge state at the
-  SCC potential and SCF energy boundaries. The one-iteration water regression
-  seeds the isolated binary repulsion charge vector and proves both `vat/vsh`
-  and the matching energy include the live charge-state term. To avoid
-  double-counting, the singlepoint pre-SCF classical subtotal now keeps only
-  `E_incr` plus non-SCF interactions; the finite pre-SCF repulsion remains a
-  named public diagnostic/component, not a final-energy addend.
+  SCC potential boundary. The isolated binary repulsion fixtures still prove
+  both the `vat/vsh` potential delta and the matching decompiled `get_energy`
+  scalar, but public molecule energy excludes that scalar for current binary
+  parity. To avoid double-counting, the singlepoint pre-SCF classical subtotal
+  now keeps only `E_incr` plus non-SCF interactions; the finite pre-SCF
+  repulsion and live `get_energy` scalar remain named diagnostics/components,
+  not final-energy addends.
 - The g-xTB spin-polarization term is now wired beyond the table/helper layer:
   direct SCC potential construction and prepared g-xTB SCF runtime construction
   install `GxtbSpinPolarization`, the magnetization-channel shell potential is
@@ -2527,7 +2555,11 @@ population state it needs, not another isolated parameter table.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`
-  cache fixture, and compare the full finite-branch dense exchange cache.
+  cache fixture, and compare the full finite-branch dense exchange cache. The
+  ignored water call-2 test currently shows the default MFX+OFX branch is short
+  by `3.8528565368477485e-1 Eh` at AO `(0,0)`, so the next slice must map
+  density/overlap/basis into the recovered `get_kfock` source descriptors
+  rather than retuning MFX/OFX.
 - [x] D4S-rev table-backed model path and tblite constructor.
 - [ ] Wire D4S-rev into the public g-xTB calculator with recovered damping
   parameters and molecule-level parity fixtures against the binary/exported
@@ -2556,10 +2588,13 @@ population state it needs, not another isolated parameter table.
 - [x] g-xTB SCF charge-state repulsion is wired through the prepared runtime:
   `PreparedSinglepointScfState` installs `GxtbModel`/cache, the SCC potential
   update adds `repulsion_charge_potential_from_pre_scf_state_with_charges` from
-  current `wfn%qat`, and SCF energy adds the matching `repulsion_energy`.
-  Singlepoint pre-SCF energy now excludes the prepared EEQBC repulsion scalar
-  so final energies do not count both the diagnostic pre-SCF charge state and
-  the live SCC charge state.
+  current `wfn%qat`. The matching decompiled `repulsion_energy` scalar remains
+  available through isolated fixtures and `TB_DEBUG_ENERGY`, but the public
+  molecule SCF energy excludes it because the cached g-xTB binary stdout does
+  not add that scalar to printed electronic/total energies. Singlepoint
+  pre-SCF energy also excludes the prepared EEQBC repulsion scalar, so final
+  energies do not count either diagnostic pre-SCF or live SCC repulsion
+  scalars.
 - [x] Finite `CalculatorBuilder::gxtb` runnable integration. The public builder
   uses `gxtb` naming, lowers the H0-adapted q-vSZP basis through the prepared
   substrate, computes public classical energy from prepared g-xTB components,

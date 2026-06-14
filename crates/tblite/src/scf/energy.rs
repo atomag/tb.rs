@@ -116,12 +116,17 @@ pub(crate) fn compute_scf_energy_fortran(
     if hamiltonian.is_gxtb() {
         e_aes += compute_gxtb_aes_energy(wfn, structure, gxtb_aes, multipole_input)?;
     }
-    let e_gxtb_repulsion = if hamiltonian.is_gxtb() {
+    let debug_energy = std::env::var_os("TB_DEBUG_ENERGY").is_some();
+    let e_gxtb_repulsion = if hamiltonian.is_gxtb() && debug_energy {
         compute_gxtb_repulsion_energy(wfn, gxtb_pre_scf_components, gxtb_model, gxtb_model_cache)?
     } else {
         0.0
     };
     let e_entropy = electronic_entropy_correction(wfn, kt);
+    // The closed g-xTB binary calls the decompiled repulsion get_potential path
+    // during SCC, but its printed electronic and total energies do not add the
+    // matching get_energy scalar. Keep the scalar available in debug output and
+    // isolated fixtures, while excluding it from public molecule energies.
     let total = e_electronic
         + e_coulomb
         + e_shell_tb
@@ -131,13 +136,12 @@ pub(crate) fn compute_scf_energy_fortran(
         + e_interactions
         + e_spin
         + e_gxtb_spin
-        + e_gxtb_repulsion
         + e_field
         + e_aes
         + e_axc
         + e_entropy;
 
-    if std::env::var("TB_DEBUG_ENERGY").is_ok() {
+    if debug_energy {
         eprintln!(
             "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_shell_tb={:.16e} e_3rd={:.16e} e_dense_fock={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_gxtb_spin={:.16e} e_gxtb_rep={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
             iter,

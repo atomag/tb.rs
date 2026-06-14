@@ -631,6 +631,62 @@ fn gxtb_water_reference_fixture_is_cached_and_parseable() {
 }
 
 #[test]
+fn gxtb_public_water_singlepoint_excludes_live_repulsion_scalar_from_binary_energy_boundary() {
+    let root = fixture_root();
+    let fixture = load_fixture(&root.join("fixture.json"));
+    let reference = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "reference")
+        .expect("missing g-xTB water reference run");
+    let expected_total = reference
+        .parsed
+        .total_energy_hartree
+        .expect("missing cached g-xTB water total energy");
+    let expected_electronic = reference
+        .parsed
+        .electronic_energy_hartree
+        .expect("missing cached g-xTB water electronic energy");
+    let structure = gxtb_water_structure_bohr();
+    let public = CalculatorBuilder::gxtb(&structure).expect("build public g-xTB calculator");
+
+    let result = public
+        .single_point(&structure, None)
+        .expect("run public g-xTB water singlepoint");
+    let charges = result
+        .wfn
+        .qat
+        .first()
+        .expect("public g-xTB water Mulliken charges");
+
+    eprintln!(
+        "g-xTB water parity probe: total={:.16e}, scf={:.16e}, classical={:.16e}, iterations={}, charges={:?}",
+        result.energy,
+        result.scf_energy,
+        result.classical_energy,
+        result.iterations,
+        charges
+    );
+
+    assert!(
+        result.converged,
+        "public g-xTB water should converge before binary parity comparison"
+    );
+    assert_close(
+        result.energy,
+        expected_total,
+        2.0e-4,
+        "public g-xTB water total energy after excluding live repulsion scalar",
+    );
+    assert_close(
+        result.scf_energy,
+        expected_electronic,
+        2.0e-4,
+        "public g-xTB water electronic energy after excluding live repulsion scalar",
+    );
+}
+
+#[test]
 fn gxtb_water_d4srev_full_theory_and_binary_wiring_are_separated() {
     let root = fixture_root();
     let fixture = load_fixture(&root.join("fixture.json"));

@@ -1822,7 +1822,7 @@ mod tests {
     }
 
     #[test]
-    fn gxtb_repulsion_participates_in_driver_current_charge_potential_and_energy() {
+    fn gxtb_repulsion_participates_in_driver_current_charge_potential_not_printed_energy() {
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
             vec![
@@ -1996,10 +1996,14 @@ mod tests {
                 &mut energy_cache,
             )
             .unwrap();
+        assert!(
+            repulsion_energy.abs() > 0.4,
+            "driver g-xTB live repulsion scalar should remain available as a diagnostic"
+        );
         assert_close(
-            "driver g-xTB current-charge repulsion SCF energy",
+            "driver g-xTB SCF energy excludes live current-charge repulsion scalar",
             result.energy,
-            base_energy + shell_tb_energy.total + dense_exchange_energy + repulsion_energy,
+            base_energy + shell_tb_energy.total + dense_exchange_energy,
             1.0e-12,
         );
     }
