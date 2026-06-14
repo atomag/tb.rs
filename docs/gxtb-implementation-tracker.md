@@ -89,10 +89,15 @@ Principles:
   fan-in-derived slots only. `gxtb_get_kfock_outlined_worker_source_base_seed_roles()`
   maps `-0x9c8`/`-0x968` to `iStack_8c0`, `-0x9b0`/`-0x910` to
   `iStack_800`, and `-0x9d0`/`-0x908` to `iStack_860`, matching the x64 seed
-  stores before the scalar source loops. The mixed cursor bases
-  `-0x930`, `-0x920`, `-0x928`, and `-0x900` are deliberately still unresolved;
-  the next decompile slice should chase their `var_720h`/`var_760h` descriptor
-  arithmetic before any chemistry label is assigned.
+  stores before the scalar source loops. This remains a fan-in-only contract.
+- Implementation log: the mixed cursor source-base seed slice is now pinned as
+  `gxtb_get_kfock_outlined_worker_mixed_source_base_seed_roles()`. It maps
+  `-0x930` to `var_4a8h`, `-0x920` to `iStack_d0`, and `-0x928`/`-0x900` to
+  the hidden `var_760h`/`var_720h` pair. This recovers descriptor ancestry for
+  the SI Eqs. 150-156 dense MFX/OFX source-vector plumbing, not final BO/
+  onsite-RI/onsite-FX labels; the next slice should connect these
+  descriptor-backed bases into source-view producer/value assembly and parity
+  fixtures.
 - Implementation log: the `fcn.08016cf2` tail-store weight offsets are also
   lowered into safe Rust view selection. `gxtb_get_kfock_outlined_worker_tail_weights_from_views()`
   reads the primary weight from the raw `%r9` cursor, applies the recovered

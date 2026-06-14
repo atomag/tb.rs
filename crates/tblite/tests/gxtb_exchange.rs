@@ -58,6 +58,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_entry_load_roles,
     gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage,
     gxtb_get_kfock_outlined_worker_flow,
+    gxtb_get_kfock_outlined_worker_mixed_source_base_seed_roles,
     gxtb_get_kfock_outlined_worker_offdiagonal_source_inputs_from_views,
     gxtb_get_kfock_outlined_worker_offdiagonal_source_term,
     gxtb_get_kfock_outlined_worker_same_index_source_inputs_from_views,
@@ -4351,6 +4352,12 @@ fn get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
         ),
         "decision log must pin the outlined-worker source-base seed boundary"
     );
+    assert!(
+        log.contains(
+            "`gxtb_get_kfock_outlined_worker_mixed_source_base_seed_roles` owns only the recovered mixed cursor descriptor ancestry for `-0x930`, `-0x920`, `-0x928`, and `-0x900`"
+        ),
+        "decision log must pin the outlined-worker mixed source-base seed boundary"
+    );
     for expected_row in [
         "| `__NLITPACK_1.0.3.a` | `Real` | `1.0` | shell Hadamard prefactor for clusters 1, 2, and 3 |",
         "| `__NLITPACK_2.0.3.a` | `Real` | `-4.0` | cluster-1 atom BO-correction prefactor |",
@@ -7063,6 +7070,74 @@ fn get_kfock_outlined_worker_source_base_seed_roles_pin_fan_in_ancestry() {
             .all(|role| !role.seed_expression.contains("BO")
                 && !role.seed_expression.contains("onsite")),
         "source-base seed roles must stay below chemistry labels",
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_mixed_source_base_seed_roles_pin_descriptor_ancestry() {
+    let roles = gxtb_get_kfock_outlined_worker_mixed_source_base_seed_roles();
+
+    assert_eq!(
+        roles.len(),
+        4,
+        "mixed source-base seed roles cover the four non-fan-in cursor bases",
+    );
+
+    let role_for = |slot: &str| {
+        roles
+            .iter()
+            .find(|role| role.local_stack_slot == slot)
+            .unwrap_or_else(|| panic!("missing mixed source-base seed role for {slot}"))
+    };
+
+    assert_eq!(
+        role_for("-0x930").source_descriptors,
+        &[GxtbKfockRecoveredDescriptor::Var4A8],
+        "primary/mixed weight base is traced through the explicit var_4a8 descriptor",
+    );
+    assert_eq!(
+        role_for("-0x920").source_descriptors,
+        &[GxtbKfockRecoveredDescriptor::IStackD0],
+        "primary/mixed source base is traced through the explicit iStack_d0 descriptor",
+    );
+    assert_eq!(
+        role_for("-0x928").source_descriptors,
+        &[
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var720,
+        ],
+        "secondary-source base is traced through hidden var_760/var_720 descriptor arithmetic",
+    );
+    assert_eq!(
+        role_for("-0x900").source_descriptors,
+        &[
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var720,
+        ],
+        "diagonal-source base is traced through hidden var_760/var_720 descriptor arithmetic",
+    );
+    assert!(
+        role_for("-0x930").seed_expression.contains("var_4a8")
+            && role_for("-0x920").seed_expression.contains("iStack_d0")
+            && role_for("-0x900")
+                .seed_expression
+                .contains("var_720/var_760"),
+        "mixed source-base seed expressions must name only recovered descriptors",
+    );
+    assert!(role_for("-0x930").evidence_addresses.contains(&"0x1bc5440"));
+    assert!(role_for("-0x928").evidence_addresses.contains(&"0x1bc547b"));
+    assert!(
+        roles.iter().all(|role| !role
+            .source_descriptors
+            .contains(&GxtbKfockRecoveredDescriptor::Var728)),
+        "Var728 remains caller-hidden only; no mixed source-base seed owns it yet",
+    );
+    assert!(
+        roles
+            .iter()
+            .all(|role| !role.seed_expression.contains("BO")
+                && !role.seed_expression.contains("onsite")),
+        "mixed source-base seed roles must stay below chemistry labels",
     );
 }
 

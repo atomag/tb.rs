@@ -3468,9 +3468,9 @@ pub struct GxtbKfockOutlinedWorkerSourceBaseRole {
 ///
 /// This connects the source-base slots below to the hidden fan-in descriptors
 /// proven by the x64 entry/seed block. It is still only source-vector plumbing
-/// underneath the SI Eqs. 150-156 dense exchange Fock equations; mixed output
-/// cursor slots and BO/onsite-RI/onsite-FX chemistry labels stay unresolved
-/// until their own slice proves descriptor ancestry.
+/// underneath the SI Eqs. 150-156 dense exchange Fock equations; BO/onsite-RI/
+/// onsite-FX chemistry labels stay unresolved until their own slice proves
+/// descriptor ancestry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GxtbKfockOutlinedWorkerSourceBaseSeedRole {
     pub local_stack_slot: &'static str,
@@ -4355,6 +4355,93 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_BASE_SEED_ROLES:
     },
 ];
 
+const GXTB_KFOCK_OUTLINED_WORKER_MIXED_SOURCE_BASE_SEED_ROLES:
+    [GxtbKfockOutlinedWorkerSourceBaseSeedRole; 4] = [
+    GxtbKfockOutlinedWorkerSourceBaseSeedRole {
+        local_stack_slot: "-0x930",
+        seed_expression:
+            "var_4a8 current base (-0xc30) + var_4a8 outer-source stride (-0x8e8) + row offset",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::Var4A8],
+        evidence_addresses: &[
+            "0x1bc4ca0",
+            "0x1bc4d92",
+            "0x1bc4dae",
+            "0x1bc53be",
+            "0x1bc53ff",
+            "0x1bc5406",
+            "0x1bc5440",
+        ],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseSeedRole {
+        local_stack_slot: "-0x920",
+        seed_expression:
+            "iStack_d0 mixed source base (-0xc18) + iStack_d0 outer-source stride (-0x8f0) + row offset",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        evidence_addresses: &[
+            "0x1bc4c3b",
+            "0x1bc4e1a",
+            "0x1bc4f19",
+            "0x1bc4f2a",
+            "0x1bc5098",
+            "0x1bc541c",
+            "0x1bc5452",
+            "0x1bc546b",
+            "0x1bc5470",
+        ],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseSeedRole {
+        local_stack_slot: "-0x928",
+        seed_expression:
+            "var_720/var_760 mixed base (-0xbb8) + var_760 outer-source stride (-0x8e0) + row offset",
+        source_descriptors: &[
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var720,
+        ],
+        evidence_addresses: &[
+            "0x1bc4c80",
+            "0x1bc4c8e",
+            "0x1bc4e21",
+            "0x1bc4e5d",
+            "0x1bc4e98",
+            "0x1bc4e9b",
+            "0x1bc4e9f",
+            "0x1bc50a6",
+            "0x1bc50c2",
+            "0x1bc5369",
+            "0x1bc5377",
+            "0x1bc5394",
+            "0x1bc5477",
+            "0x1bc547b",
+        ],
+    },
+    GxtbKfockOutlinedWorkerSourceBaseSeedRole {
+        local_stack_slot: "-0x900",
+        seed_expression:
+            "var_720/var_760 mixed base (-0xbb8) + var_760 row stride (-0x8e0) + outer-source offset",
+        source_descriptors: &[
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var720,
+        ],
+        evidence_addresses: &[
+            "0x1bc4c80",
+            "0x1bc4c8e",
+            "0x1bc4e21",
+            "0x1bc4e5d",
+            "0x1bc4e98",
+            "0x1bc4e9b",
+            "0x1bc4e9f",
+            "0x1bc50a6",
+            "0x1bc50c2",
+            "0x1bc5369",
+            "0x1bc5373",
+            "0x1bc5394",
+            "0x1bc53b0",
+            "0x1bc53b4",
+            "0x1bc53b7",
+        ],
+    },
+];
+
 const GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_ROLES: [GxtbKfockOutlinedWorkerTailSlotRole; 7] = [
     GxtbKfockOutlinedWorkerTailSlotRole {
         role: "mirror_output_cursor",
@@ -4896,12 +4983,25 @@ pub fn gxtb_get_kfock_outlined_worker_source_base_roles(
 /// Reviewed source-base seed ancestry for `fcn.08016cf2`.
 ///
 /// These records chase the six fan-in-derived source bases back to
-/// `iStack_800`, `iStack_860`, and `iStack_8c0`. The mixed output cursor
-/// bases are intentionally absent until their descriptor arithmetic is sliced
-/// with the same evidence level.
+/// `iStack_800`, `iStack_860`, and `iStack_8c0`. They intentionally exclude
+/// the mixed cursor bases so the fan-in ancestry cannot be confused with the
+/// descriptor arithmetic recovered for the SI Eqs. 150-156 dense MFX/OFX
+/// source-vector plumbing.
 pub fn gxtb_get_kfock_outlined_worker_source_base_seed_roles(
 ) -> &'static [GxtbKfockOutlinedWorkerSourceBaseSeedRole] {
     &GXTB_KFOCK_OUTLINED_WORKER_SOURCE_BASE_SEED_ROLES
+}
+
+/// Reviewed mixed source-base seed ancestry for `fcn.08016cf2`.
+///
+/// These records recover only the four non-fan-in cursor bases used by the
+/// outlined dense MFX/OFX worker under SI Eqs. 150-156: `-0x930`, `-0x920`,
+/// `-0x928`, and `-0x900`. The decompile proves descriptor ancestry
+/// (`Var4A8`, `IStackD0`, and the hidden `Var760`/`Var720` pair), but it still
+/// does not assign BO, onsite-RI, onsite-FX, or final MFX chemistry labels.
+pub fn gxtb_get_kfock_outlined_worker_mixed_source_base_seed_roles(
+) -> &'static [GxtbKfockOutlinedWorkerSourceBaseSeedRole] {
+    &GXTB_KFOCK_OUTLINED_WORKER_MIXED_SOURCE_BASE_SEED_ROLES
 }
 
 /// Expand same-index `fcn.08016cf2` source views into scalar loop inputs.

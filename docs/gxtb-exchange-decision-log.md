@@ -114,8 +114,14 @@ Current source-label guard:
 - `gxtb_get_kfock_outlined_worker_source_base_seed_roles` owns only the fan-in-derived source-base descriptor ancestry proved by the `fcn.08016cf2` seed block.
   It maps `-0x9c8`/`-0x968` to `iStack_8c0`, `-0x9b0`/`-0x910` to
   `iStack_800`, and `-0x9d0`/`-0x908` to `iStack_860`. The mixed cursor bases
-  `-0x930`, `-0x920`, `-0x928`, and `-0x900` remain outside this contract until
-  their descriptor arithmetic is sliced with equivalent address evidence.
+  remain outside this fan-in-only contract so source-vector descriptor
+  arithmetic cannot be confused with direct fan-in ownership.
+- `gxtb_get_kfock_outlined_worker_mixed_source_base_seed_roles` owns only the recovered mixed cursor descriptor ancestry for `-0x930`, `-0x920`, `-0x928`, and `-0x900`.
+  It maps `-0x930` to explicit `var_4a8h` descriptor arithmetic, `-0x920` to
+  explicit `iStack_d0` descriptor arithmetic, and `-0x928`/`-0x900` to the
+  hidden `var_760h`/`var_720h` pair. `var_728h` remains caller-hidden only, and
+  these records still do not assign BO, onsite-RI, onsite-FX, or final MFX
+  labels for the SI Eqs. 150-156 dense exchange worker.
 - `gxtb_get_kfock_outlined_worker_tail_weights_from_views` owns only the recovered `fcn.08016cf2` tail-store weight offsets. The primary weight uses the
   raw `%r9` cursor, diagonal secondary weight uses
   `primary_register_index + 1` from `0x8(%rsi,%rcx,8)`, and mirror weight uses

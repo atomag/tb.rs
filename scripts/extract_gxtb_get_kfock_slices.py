@@ -534,6 +534,9 @@ class KfockSliceReport:
     outlined_worker_source_base_seed_roles: tuple[
         KfockOutlinedWorkerSourceBaseSeedRole, ...
     ]
+    outlined_worker_mixed_source_base_seed_roles: tuple[
+        KfockOutlinedWorkerSourceBaseSeedRole, ...
+    ]
     outlined_worker_tail_slots: tuple[KfockOutlinedWorkerTailSlotRole, ...]
     outlined_worker_tail_slot_seed_roles: tuple[KfockOutlinedWorkerTailSlotSeedRole, ...]
     post_cluster3_worker_semantic_operations: tuple[GonsSemanticOperation, ...]
@@ -558,6 +561,10 @@ class KfockSliceReport:
             "outlined_worker_source_base_seed_roles": [
                 role.to_json()
                 for role in self.outlined_worker_source_base_seed_roles
+            ],
+            "outlined_worker_mixed_source_base_seed_roles": [
+                role.to_json()
+                for role in self.outlined_worker_mixed_source_base_seed_roles
             ],
             "outlined_worker_tail_slots": [
                 slot.to_json() for slot in self.outlined_worker_tail_slots
@@ -783,6 +790,17 @@ class KfockSliceReport:
                         for role in self.outlined_worker_source_base_seed_roles
                     )
                     if self.outlined_worker_source_base_seed_roles
+                    else "none found"
+                ),
+                "- Mixed source base seed roles: "
+                + (
+                    "; ".join(
+                        f"`{role.local_stack_slot}` from {role.seed_expression} "
+                        f"descriptors={','.join(role.source_descriptors)} "
+                        f"addrs={','.join(role.evidence_addresses)}"
+                        for role in self.outlined_worker_mixed_source_base_seed_roles
+                    )
+                    if self.outlined_worker_mixed_source_base_seed_roles
                     else "none found"
                 ),
                 "",
@@ -2634,6 +2652,70 @@ def extract_kfock_outlined_worker_source_base_seed_roles(
     return tuple(candidate for candidate in candidates if candidate is not None)
 
 
+def extract_kfock_outlined_worker_mixed_source_base_seed_roles(
+    worker_asm_source: str,
+) -> tuple[KfockOutlinedWorkerSourceBaseSeedRole, ...]:
+    lines = strip_ansi(worker_asm_source).splitlines()
+    if not lines:
+        return ()
+
+    def address_line(address: str) -> int | None:
+        bare_address = address.removeprefix("0x")
+        return find_first_line(
+            lines, lambda line: address in line or bare_address in line
+        )
+
+    def role(
+        local_stack_slot: str,
+        seed_expression: str,
+        source_descriptors: tuple[str, ...],
+        evidence_addresses: tuple[str, ...],
+    ) -> KfockOutlinedWorkerSourceBaseSeedRole | None:
+        evidence_lines = tuple(
+            line
+            for address in evidence_addresses
+            if (line := address_line(address)) is not None
+        )
+        if not evidence_lines:
+            return None
+        return KfockOutlinedWorkerSourceBaseSeedRole(
+            local_stack_slot=local_stack_slot,
+            seed_expression=seed_expression,
+            source_descriptors=source_descriptors,
+            evidence_addresses=evidence_addresses,
+            evidence_lines=evidence_lines,
+            evidence=line_evidence(lines, evidence_lines),
+        )
+
+    candidates = (
+        role(
+            "-0x930",
+            "var_4a8 current base (-0xc30) + var_4a8 outer-source stride (-0x8e8) + row offset",
+            ("var_4a8h",),
+            ("0x1bc4ca0", "0x1bc4d92", "0x1bc4dae", "0x1bc53be", "0x1bc53ff", "0x1bc5406", "0x1bc5440"),
+        ),
+        role(
+            "-0x920",
+            "iStack_d0 mixed source base (-0xc18) + iStack_d0 outer-source stride (-0x8f0) + row offset",
+            ("iStack_d0",),
+            ("0x1bc4c3b", "0x1bc4e1a", "0x1bc4f19", "0x1bc4f2a", "0x1bc5098", "0x1bc541c", "0x1bc5452", "0x1bc546b", "0x1bc5470"),
+        ),
+        role(
+            "-0x928",
+            "var_720/var_760 mixed base (-0xbb8) + var_760 outer-source stride (-0x8e0) + row offset",
+            ("var_760h", "var_720h"),
+            ("0x1bc4c80", "0x1bc4c8e", "0x1bc4e21", "0x1bc4e5d", "0x1bc4e98", "0x1bc4e9b", "0x1bc4e9f", "0x1bc50a6", "0x1bc50c2", "0x1bc5369", "0x1bc5377", "0x1bc5394", "0x1bc5477", "0x1bc547b"),
+        ),
+        role(
+            "-0x900",
+            "var_720/var_760 mixed base (-0xbb8) + var_760 row stride (-0x8e0) + outer-source offset",
+            ("var_760h", "var_720h"),
+            ("0x1bc4c80", "0x1bc4c8e", "0x1bc4e21", "0x1bc4e5d", "0x1bc4e98", "0x1bc4e9b", "0x1bc4e9f", "0x1bc50a6", "0x1bc50c2", "0x1bc5369", "0x1bc5373", "0x1bc5394", "0x1bc53b0", "0x1bc53b4", "0x1bc53b7"),
+        ),
+    )
+    return tuple(candidate for candidate in candidates if candidate is not None)
+
+
 def extract_kfock_outlined_worker_tail_slot_roles(
     worker_asm_source: str,
 ) -> tuple[KfockOutlinedWorkerTailSlotRole, ...]:
@@ -3299,6 +3381,11 @@ def build_report(
         ),
         outlined_worker_source_base_seed_roles=(
             extract_kfock_outlined_worker_source_base_seed_roles(
+                get_kfock_outlined_worker_asm_source or "",
+            )
+        ),
+        outlined_worker_mixed_source_base_seed_roles=(
+            extract_kfock_outlined_worker_mixed_source_base_seed_roles(
                 get_kfock_outlined_worker_asm_source or "",
             )
         ),
