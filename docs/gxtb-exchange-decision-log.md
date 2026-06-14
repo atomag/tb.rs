@@ -101,6 +101,11 @@ Current source-label guard:
   `mirror_weight_base`; the primary/mirror weight bases remain mixed pointer
   arithmetic and must not be labeled BO, onsite-RI, onsite-FX, or `Var728`
   without a later slice.
+- `gxtb_get_kfock_outlined_worker_same_index_source_inputs_from_views` and `gxtb_get_kfock_outlined_worker_offdiagonal_source_inputs_from_views` own only the recovered `fcn.08016cf2` source-vector element offsets. Same-index
+  `primary_weight`, `diagonal_source`, and `secondary_source` use the x64
+  `0x8(...)` element `+1` offset; off-diagonal `mixed_source` and
+  `diagonal_source` use the same offset. These helpers do not own descriptor
+  selection, source-vector backing storage, or BO/onsite-RI/onsite-FX labels.
 - The recovered Hadamard branch remains binary-inactive through
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until the
   BO/onsite-RI source-producer chain is wired and parity-tested.
@@ -161,6 +166,10 @@ Current literal guard:
 - current slice: tail-slot seed roles now extend proven `IStackD0` ancestry to
   the primary/mirror weight bases while keeping their chemistry labels
   unresolved and keeping `Var728` out of the proven worker-body seed sources.
+- current slice: same-index and off-diagonal `fcn.08016cf2` source-view
+  expanders now apply the recovered `0x8(...)` element offsets to only the
+  affected scalar operands, leaving descriptor selection and final chemistry
+  labels explicit.
 - current slice: the post-cluster3 `var_4a0h` late-BLAS/scatter sequence is now
   one safe Rust boundary that returns the line-3211 intermediate, the line-3220
   overwritten `var_760`, the line-3244 `iStack_980`, and the line-3283/3297

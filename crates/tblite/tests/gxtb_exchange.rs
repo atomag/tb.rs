@@ -56,7 +56,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage,
     gxtb_get_kfock_outlined_worker_entry_load_roles,
     gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage,
-    gxtb_get_kfock_outlined_worker_flow, gxtb_get_kfock_outlined_worker_offdiagonal_source_term,
+    gxtb_get_kfock_outlined_worker_flow,
+    gxtb_get_kfock_outlined_worker_offdiagonal_source_inputs_from_views,
+    gxtb_get_kfock_outlined_worker_offdiagonal_source_term,
+    gxtb_get_kfock_outlined_worker_same_index_source_inputs_from_views,
     gxtb_get_kfock_outlined_worker_same_index_source_terms,
     gxtb_get_kfock_outlined_worker_semantic_operations,
     gxtb_get_kfock_outlined_worker_serial_hidden_stack_roles,
@@ -108,8 +111,9 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockHadamardScaleViews, GxtbKfockLine3297ScatterIndexInput,
     GxtbKfockOutlinedWorkerAccumulatorResult, GxtbKfockOutlinedWorkerExpandedSlot,
     GxtbKfockOutlinedWorkerHiddenStackRoleKind, GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot,
-    GxtbKfockOutlinedWorkerOffdiagonalSourceInput, GxtbKfockOutlinedWorkerSameIndexExpandedSlot,
-    GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockOutlinedWorkerTailBranch,
+    GxtbKfockOutlinedWorkerOffdiagonalSourceInput, GxtbKfockOutlinedWorkerOffdiagonalSourceViews,
+    GxtbKfockOutlinedWorkerSameIndexExpandedSlot, GxtbKfockOutlinedWorkerSameIndexSourceInput,
+    GxtbKfockOutlinedWorkerSameIndexSourceViews, GxtbKfockOutlinedWorkerTailBranch,
     GxtbKfockOutlinedWorkerTailIndexInput, GxtbKfockOutlinedWorkerTailLoopInput,
     GxtbKfockPostCluster3WorkerSliceDescriptorInput,
     GxtbKfockPostCluster3WorkerX64DescriptorFields, GxtbKfockRecoveredDescriptor,
@@ -4310,6 +4314,12 @@ fn get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
         ),
         "decision log must pin the shell arg4 descriptor-view arithmetic"
     );
+    assert!(
+        log.contains(
+            "`gxtb_get_kfock_outlined_worker_same_index_source_inputs_from_views` and `gxtb_get_kfock_outlined_worker_offdiagonal_source_inputs_from_views` own only the recovered `fcn.08016cf2` source-vector element offsets"
+        ),
+        "decision log must pin the outlined-worker source-view offset boundary"
+    );
     for expected_row in [
         "| `__NLITPACK_1.0.3.a` | `Real` | `1.0` | shell Hadamard prefactor for clusters 1, 2, and 3 |",
         "| `__NLITPACK_2.0.3.a` | `Real` | `-4.0` | cluster-1 atom BO-correction prefactor |",
@@ -6789,6 +6799,128 @@ fn get_kfock_outlined_worker_source_operand_roles_pin_scalar_field_loads() {
         .unwrap();
     assert_eq!(offdiag_curvature.operand_expression, "%xmm8");
     assert!(offdiag_curvature.evidence_addresses.contains(&"0x1bc5a3f"));
+}
+
+#[test]
+fn get_kfock_outlined_worker_source_views_apply_decompiled_operand_offsets() {
+    let same_primary_source = array![10.0, 11.0, 12.0];
+    let same_primary_weight = array![100.0, 101.0, 102.0, 103.0];
+    let same_left_source = array![20.0, 21.0, 22.0];
+    let same_right_source = array![30.0, 31.0, 32.0];
+    let same_quadratic_source = array![40.0, 41.0, 42.0];
+    let same_diagonal_source = array![200.0, 201.0, 202.0, 203.0];
+    let same_secondary_source = array![300.0, 301.0, 302.0, 303.0];
+
+    let same = gxtb_get_kfock_outlined_worker_same_index_source_inputs_from_views(
+        GxtbKfockOutlinedWorkerSameIndexSourceViews {
+            source_count: 3,
+            primary_source: same_primary_source.view(),
+            primary_weight: same_primary_weight.view(),
+            left_column_scale: 0.8,
+            left_source: same_left_source.view(),
+            right_column_scale: -0.6,
+            right_source: same_right_source.view(),
+            quadratic_column_scale: 0.7,
+            quadratic_source: same_quadratic_source.view(),
+            diagonal_source: same_diagonal_source.view(),
+            secondary_source: same_secondary_source.view(),
+            curvature_scale: 0.5,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(same.len(), 3);
+    assert_eq!(
+        same[0],
+        GxtbKfockOutlinedWorkerSameIndexSourceInput {
+            primary_source: 10.0,
+            primary_weight: 101.0,
+            left_column_scale: 0.8,
+            left_source: 20.0,
+            right_column_scale: -0.6,
+            right_source: 30.0,
+            quadratic_column_scale: 0.7,
+            quadratic_source: 40.0,
+            diagonal_source: 201.0,
+            secondary_source: 301.0,
+            curvature_scale: 0.5,
+        },
+        "same-index source view must apply the recovered 0x8 offsets"
+    );
+    assert_eq!(same[2].primary_source, 12.0);
+    assert_eq!(same[2].primary_weight, 103.0);
+    assert_eq!(same[2].diagonal_source, 203.0);
+    assert_eq!(same[2].secondary_source, 303.0);
+
+    let offdiag_left_source = array![1.0, 2.0, 3.0];
+    let offdiag_right_source = array![4.0, 5.0, 6.0];
+    let offdiag_mixed_source = array![50.0, 51.0, 52.0, 53.0];
+    let offdiag_mixed_weight = array![-1.0, -2.0, -3.0];
+    let offdiag_quadratic_source = array![7.0, 8.0, 9.0];
+    let offdiag_diagonal_source = array![60.0, 61.0, 62.0, 63.0];
+
+    let offdiag = gxtb_get_kfock_outlined_worker_offdiagonal_source_inputs_from_views(
+        GxtbKfockOutlinedWorkerOffdiagonalSourceViews {
+            source_count: 3,
+            left_column_scale: -1.1,
+            left_source: offdiag_left_source.view(),
+            right_column_scale: 0.3,
+            right_source: offdiag_right_source.view(),
+            mixed_source: offdiag_mixed_source.view(),
+            mixed_weight: offdiag_mixed_weight.view(),
+            quadratic_column_scale: 0.6,
+            quadratic_source: offdiag_quadratic_source.view(),
+            diagonal_source: offdiag_diagonal_source.view(),
+            curvature_scale: -0.2,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(offdiag.len(), 3);
+    assert_eq!(
+        offdiag[0],
+        GxtbKfockOutlinedWorkerOffdiagonalSourceInput {
+            left_column_scale: -1.1,
+            left_source: 1.0,
+            right_column_scale: 0.3,
+            right_source: 4.0,
+            mixed_source: 51.0,
+            mixed_weight: -1.0,
+            quadratic_column_scale: 0.6,
+            quadratic_source: 7.0,
+            diagonal_source: 61.0,
+            curvature_scale: -0.2,
+        },
+        "off-diagonal source view must apply the recovered 0x8 offsets"
+    );
+    assert_eq!(offdiag[2].mixed_source, 53.0);
+    assert_eq!(offdiag[2].diagonal_source, 63.0);
+
+    let short_primary_weight = array![100.0, 101.0, 102.0];
+    let err = gxtb_get_kfock_outlined_worker_same_index_source_inputs_from_views(
+        GxtbKfockOutlinedWorkerSameIndexSourceViews {
+            primary_weight: short_primary_weight.view(),
+            ..GxtbKfockOutlinedWorkerSameIndexSourceViews {
+                source_count: 3,
+                primary_source: same_primary_source.view(),
+                primary_weight: same_primary_weight.view(),
+                left_column_scale: 0.8,
+                left_source: same_left_source.view(),
+                right_column_scale: -0.6,
+                right_source: same_right_source.view(),
+                quadratic_column_scale: 0.7,
+                quadratic_source: same_quadratic_source.view(),
+                diagonal_source: same_diagonal_source.view(),
+                secondary_source: same_secondary_source.view(),
+                curvature_scale: 0.5,
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("primary_weight"),
+        "undersized recovered offset views should report the failing field: {err}"
+    );
 }
 
 #[test]

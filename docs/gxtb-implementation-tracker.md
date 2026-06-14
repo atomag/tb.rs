@@ -69,6 +69,13 @@ Principles:
   `gxtb_get_kfock_recovered_source_stage_with_var4a0_source_factor()` and the
   matching pre-worker helper. This is still a recovered setup boundary, not a
   nonzero dense exchange activation.
+- Implementation log: `fcn.08016cf2` now has safe source-view expanders for the
+  recovered scalar loop operands. Same-index expansion applies the decompiled
+  element `+1` offset only to `primary_weight`, `diagonal_source`, and
+  `secondary_source`; off-diagonal expansion applies it only to `mixed_source`
+  and `diagonal_source`. This removes one source of descriptor churn while
+  keeping the backing descriptors and BO/onsite-RI/onsite-FX chemistry labels
+  explicit for the next parity-backed slice.
 
 ## Status Update: 2026-06-12
 
