@@ -6150,6 +6150,93 @@ pub struct GxtbKfockHadamardScaleInputs<'a> {
     pub onsite_ri_prefactor: Real,
 }
 
+/// Scale and tensor views before recovered x64 literal prefactors are applied.
+#[derive(Debug, Clone)]
+pub struct GxtbKfockHadamardScaleViews<'a> {
+    pub shell_scale: ArrayView2<'a, Real>,
+    pub atom_scale: ArrayView2<'a, Real>,
+    pub onsite_fx_tensor: ArrayView4<'a, Real>,
+    pub onsite_ri_tensor: ArrayView4<'a, Real>,
+}
+
+/// Recovered literal prefactors for one `get_kfock` Hadamard cluster.
+///
+/// These values come from the x64 `src_tblite_exchange_fock.f90.o` rodata
+/// entries referenced by the helper calls:
+/// `__NLITPACK_1.0.3.a = 1.0`, `__NLITPACK_2.0.3.a = -4.0`,
+/// `__NLITPACK_0.0.3.a = 0.5`, and `__NLITPACK_4.0.3.a = -2.0`.
+/// Cluster-1 onsite-FX also passes `__NLITPACK_3.0.3.a = -1` as a recovered
+/// integer selector; it is tracked here as selector metadata, not as a `Real`
+/// multiplier for the safe AO helper.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockHadamardLiteralPrefactors {
+    pub shell_prefactor: Real,
+    pub atom_prefactor: Option<Real>,
+    pub onsite_fx_prefactor: Real,
+    pub onsite_ri_prefactor: Real,
+    pub onsite_fx_aux_selector: Option<i32>,
+}
+
+impl GxtbKfockHadamardLiteralPrefactors {
+    fn with_scale_views<'a>(
+        self,
+        views: GxtbKfockHadamardScaleViews<'a>,
+    ) -> GxtbKfockHadamardScaleInputs<'a> {
+        GxtbKfockHadamardScaleInputs {
+            shell_scale: views.shell_scale,
+            atom_scale: views.atom_scale,
+            onsite_fx_tensor: views.onsite_fx_tensor,
+            onsite_ri_tensor: views.onsite_ri_tensor,
+            shell_prefactor: self.shell_prefactor,
+            atom_prefactor: self.atom_prefactor.unwrap_or(0.0),
+            onsite_fx_prefactor: self.onsite_fx_prefactor,
+            onsite_ri_prefactor: self.onsite_ri_prefactor,
+        }
+    }
+}
+
+/// Recovered literal-prefactor set for the three finite `get_kfock` clusters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockHadamardClusterLiteralPrefactorSet {
+    pub cluster1: GxtbKfockHadamardLiteralPrefactors,
+    pub cluster2: GxtbKfockHadamardLiteralPrefactors,
+    pub cluster3: GxtbKfockHadamardLiteralPrefactors,
+}
+
+/// Return x64 literal Hadamard prefactors recovered from `get_kfock`.
+///
+/// Evidence anchors:
+/// - cluster 1: `0x0801539b`, `0x08015418`, `0x08015445`,
+///   `0x08015453`, and `0x080154a0`.
+/// - cluster 2: `0x08015998`, `0x080159d9`, and `0x08015b28`.
+/// - cluster 3: `0x08015fea`, `0x0801607c`, and `0x080160dd`.
+pub fn gxtb_get_kfock_hadamard_recovered_literal_prefactors(
+) -> GxtbKfockHadamardClusterLiteralPrefactorSet {
+    GxtbKfockHadamardClusterLiteralPrefactorSet {
+        cluster1: GxtbKfockHadamardLiteralPrefactors {
+            shell_prefactor: 1.0,
+            atom_prefactor: Some(-4.0),
+            onsite_fx_prefactor: 0.5,
+            onsite_ri_prefactor: -2.0,
+            onsite_fx_aux_selector: Some(-1),
+        },
+        cluster2: GxtbKfockHadamardLiteralPrefactors {
+            shell_prefactor: 1.0,
+            atom_prefactor: None,
+            onsite_fx_prefactor: 0.5,
+            onsite_ri_prefactor: -2.0,
+            onsite_fx_aux_selector: None,
+        },
+        cluster3: GxtbKfockHadamardLiteralPrefactors {
+            shell_prefactor: 1.0,
+            atom_prefactor: None,
+            onsite_fx_prefactor: 0.5,
+            onsite_ri_prefactor: -2.0,
+            onsite_fx_aux_selector: None,
+        },
+    }
+}
+
 /// Decompiled object/source labels for one cluster's scale and tensor inputs.
 ///
 /// These labels are recovered x64 expressions such as `iVar43 + 0x1a0` or
@@ -6205,6 +6292,20 @@ impl<'a> GxtbKfockHadamardClusterScaleSet<'a> {
             cluster1: scales.clone(),
             cluster2: scales.clone(),
             cluster3: scales.clone(),
+        }
+    }
+
+    /// Attach recovered x64 literal prefactors to per-cluster scale views.
+    pub fn from_recovered_literal_prefactors(
+        cluster1: GxtbKfockHadamardScaleViews<'a>,
+        cluster2: GxtbKfockHadamardScaleViews<'a>,
+        cluster3: GxtbKfockHadamardScaleViews<'a>,
+    ) -> Self {
+        let prefactors = gxtb_get_kfock_hadamard_recovered_literal_prefactors();
+        Self {
+            cluster1: prefactors.cluster1.with_scale_views(cluster1),
+            cluster2: prefactors.cluster2.with_scale_views(cluster2),
+            cluster3: prefactors.cluster3.with_scale_views(cluster3),
         }
     }
 
