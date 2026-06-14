@@ -3479,6 +3479,23 @@ pub struct GxtbKfockOutlinedWorkerSourceBaseSeedRole {
     pub evidence_addresses: &'static [&'static str],
 }
 
+/// Descriptor ancestry for one recovered `fcn.08016cf2` source-view field.
+///
+/// This is the source-view planning layer underneath the dense MFX/OFX Fock
+/// equations in SI Eqs. 150-156. It merges the recovered operand offset rule,
+/// source-base stack slot, and seed descriptor ancestry so value producers can
+/// be wired without guessing final BO, onsite-RI, onsite-FX, or MFX labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+    pub branch: GxtbKfockOutlinedWorkerTailBranch,
+    pub field: &'static str,
+    pub local_stack_slot: &'static str,
+    pub base_expression: &'static str,
+    pub source_descriptors: &'static [GxtbKfockRecoveredDescriptor],
+    pub value_offset_rule: &'static str,
+    pub evidence_addresses: &'static [&'static str],
+}
+
 /// Recovered local-stack slot role feeding the `fcn.08016cf2` tail store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GxtbKfockOutlinedWorkerTailSlotRole {
@@ -4442,6 +4459,190 @@ const GXTB_KFOCK_OUTLINED_WORKER_MIXED_SOURCE_BASE_SEED_ROLES:
     },
 ];
 
+const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
+    [GxtbKfockOutlinedWorkerSourceViewDescriptorRole; 19] = [
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "primary_source",
+        local_stack_slot: "-0x930",
+        base_expression: "-0x930 + row offset",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::Var4A8],
+        value_offset_rule: "source_index",
+        evidence_addresses: &["0x1bc559d", "0x1bc55a4", "0x1bc55f0"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "primary_weight",
+        local_stack_slot: "-0x920",
+        base_expression: "-0x920 + column offset",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        value_offset_rule: "source_index + 1",
+        evidence_addresses: &["0x1bc5564", "0x1bc5595", "0x1bc55f6"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "left_source",
+        local_stack_slot: "-0x9c8",
+        base_expression: "-0x9c8",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack8c0],
+        value_offset_rule: "source_index",
+        evidence_addresses: &["0x1bc55d6", "0x1bc5605"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "right_source",
+        local_stack_slot: "-0x9b0",
+        base_expression: "-0x9b0",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack800],
+        value_offset_rule: "source_index",
+        evidence_addresses: &["0x1bc55cf", "0x1bc5624"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "quadratic_source",
+        local_stack_slot: "-0x9d0",
+        base_expression: "-0x9d0",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack860],
+        value_offset_rule: "source_index",
+        evidence_addresses: &["0x1bc55dd", "0x1bc55fe"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "diagonal_source",
+        local_stack_slot: "-0x900",
+        base_expression: "-0x900 + outer-source offset",
+        source_descriptors: &[
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var720,
+        ],
+        value_offset_rule: "source_index + 1",
+        evidence_addresses: &["0x1bc5551", "0x1bc5589", "0x1bc55cc", "0x1bc5611"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "secondary_source",
+        local_stack_slot: "-0x928",
+        base_expression: "-0x928 + row offset",
+        source_descriptors: &[
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var720,
+        ],
+        value_offset_rule: "source_index + 1",
+        evidence_addresses: &["0x1bc556f", "0x1bc5599", "0x1bc562a"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "left_column_scale",
+        local_stack_slot: "-0x910",
+        base_expression: "-0x910 outer-source scale * var_878",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack800],
+        value_offset_rule: "outer_source_index",
+        evidence_addresses: &["0x1bc5579", "0x1bc558d"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "right_column_scale",
+        local_stack_slot: "-0x968",
+        base_expression: "-0x968 outer-source scale * var_878",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack8c0],
+        value_offset_rule: "outer_source_index",
+        evidence_addresses: &["0x1bc54b9", "0x1bc5583"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+        field: "quadratic_column_scale",
+        local_stack_slot: "-0x908",
+        base_expression: "-0x908 outer-source scale",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack860],
+        value_offset_rule: "outer_source_index",
+        evidence_addresses: &["0x1bc5543", "0x1bc5558"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "left_source",
+        local_stack_slot: "-0x9c8",
+        base_expression: "-0x9c8",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack8c0],
+        value_offset_rule: "source_index",
+        evidence_addresses: &["0x1bc59ed", "0x1bc5a10"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "right_source",
+        local_stack_slot: "-0x9b0",
+        base_expression: "-0x9b0",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack800],
+        value_offset_rule: "source_index",
+        evidence_addresses: &["0x1bc59e6", "0x1bc5a38"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "left_column_scale",
+        local_stack_slot: "-0x910",
+        base_expression: "-0x910 outer-source scale * var_878",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack800],
+        value_offset_rule: "outer_source_index",
+        evidence_addresses: &["0x1bc5972", "0x1bc59a4"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "right_column_scale",
+        local_stack_slot: "-0x968",
+        base_expression: "-0x968 outer-source scale * var_878",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack8c0],
+        value_offset_rule: "outer_source_index",
+        evidence_addresses: &["0x1bc54b9", "0x1bc59ae"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "mixed_source",
+        local_stack_slot: "-0x920",
+        base_expression: "-0x920 + row offset",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        value_offset_rule: "source_index + 1",
+        evidence_addresses: &["0x1bc5990", "0x1bc59b6", "0x1bc5a1e"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "mixed_weight",
+        local_stack_slot: "-0x930",
+        base_expression: "-0x930 + column offset",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::Var4A8],
+        value_offset_rule: "source_index",
+        evidence_addresses: &["0x1bc599a", "0x1bc59ba", "0x1bc5a25"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "quadratic_source",
+        local_stack_slot: "-0x9d0",
+        base_expression: "-0x9d0",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack860],
+        value_offset_rule: "source_index",
+        evidence_addresses: &["0x1bc59f4", "0x1bc5a17"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "diagonal_source",
+        local_stack_slot: "-0x900",
+        base_expression: "-0x900 + outer-source offset",
+        source_descriptors: &[
+            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockRecoveredDescriptor::Var720,
+        ],
+        value_offset_rule: "source_index + 1",
+        evidence_addresses: &["0x1bc5985", "0x1bc59aa", "0x1bc59ce", "0x1bc5a2c"],
+    },
+    GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
+        branch: GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+        field: "quadratic_column_scale",
+        local_stack_slot: "-0x908",
+        base_expression: "-0x908 outer-source scale",
+        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack860],
+        value_offset_rule: "outer_source_index",
+        evidence_addresses: &["0x1bc5964", "0x1bc5979"],
+    },
+];
+
 const GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_ROLES: [GxtbKfockOutlinedWorkerTailSlotRole; 7] = [
     GxtbKfockOutlinedWorkerTailSlotRole {
         role: "mirror_output_cursor",
@@ -5002,6 +5203,17 @@ pub fn gxtb_get_kfock_outlined_worker_source_base_seed_roles(
 pub fn gxtb_get_kfock_outlined_worker_mixed_source_base_seed_roles(
 ) -> &'static [GxtbKfockOutlinedWorkerSourceBaseSeedRole] {
     &GXTB_KFOCK_OUTLINED_WORKER_MIXED_SOURCE_BASE_SEED_ROLES
+}
+
+/// Reviewed source-view descriptor plan for `fcn.08016cf2`.
+///
+/// This merges operand offsets, source-base slots, and seed ancestry for the
+/// SI Eqs. 150-156 dense MFX/OFX worker. It is the handoff point for future
+/// safe value producers, not a claim that BO, onsite-RI, onsite-FX, or final
+/// MFX chemistry ownership has been recovered.
+pub fn gxtb_get_kfock_outlined_worker_source_view_descriptor_roles(
+) -> &'static [GxtbKfockOutlinedWorkerSourceViewDescriptorRole] {
+    &GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES
 }
 
 /// Expand same-index `fcn.08016cf2` source views into scalar loop inputs.
