@@ -45,6 +45,15 @@ Principles:
   density/overlap/basis into the recovered `var_4a0`, `var_c80`, `var_4a8`,
   source-factor, and per-cluster scale descriptors; the low-level safe
   Hadamard/source helpers already exist.
+- Implementation log: the first binary-register-to-decompiled-descriptor
+  source bridge is now locked down. The ARM64 `mfx-get-kfock` fixture records
+  `x3 = density` and `x4 = overlap`; the x64 decompile maps those to
+  `arg4 -> var_4a8h` and `arg5 -> var_4a0h`. Safe Rust helpers now compose
+  the recovered source and pre-worker stages with
+  `density spin slice -> var_4a8/var_c80` and `overlap -> var_4a0`, while
+  leaving the unresolved `iStack_920` source factor explicit. Active tests in
+  `crates/tblite/tests/gxtb_exchange.rs` pin this against
+  `water/mfx_get_kfock_call2.json`.
 
 ## Status Update: 2026-06-12
 
@@ -2552,6 +2561,15 @@ population state it needs, not another isolated parameter table.
   This composes x64 field lowering, current-slice selection, and the recovered
   symmetric update, but it is not a generic raw-memory descriptor parser and it
   does not yet recover the full optimized row-loop cursor lattice.
+- [x] Added the first density/overlap source-producer bridge for finite
+  `get_kfock`. `gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice()`
+  and `gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_spin_slice()`
+  encode the runtime/decompile role mapping `density -> var_4a8/var_c80` and
+  `overlap -> var_4a0` without enabling the zero-gated Hadamard branch. The
+  bridge intentionally still requires an explicit `iStack_920` source factor;
+  the next implementation slice must recover that factor's BO/onsite-RI source
+  from the decompiled worker/cached descriptors before full water cache parity
+  can be unignored.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`

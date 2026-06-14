@@ -78,7 +78,9 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_post_cluster3_worker_scales,
     gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value,
     gxtb_get_kfock_post_cluster3_worker_update_from_x64_descriptor_fields,
+    gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_spin_slice,
     gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0,
+    gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice,
     gxtb_get_kfock_recovered_source_stage_from_var4a0, gxtb_get_kfock_source_setup_events,
     gxtb_get_kfock_var4a8_current_column_source, gxtb_get_kfock_var760_diagonal_source,
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
@@ -964,6 +966,164 @@ fn mfx_compact_matches_gxtb_binary_get_kfock_offsite_cache() {
             );
         }
     }
+}
+
+#[test]
+fn get_kfock_density_overlap_fixture_maps_binary_register_roles_to_source_stage() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    assert!(
+        fixture.source.note.contains("x3 is density, x4 is overlap"),
+        "fixture must pin the ARM64 register role evidence"
+    );
+
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = matrix_from_rows(&fixture.density, "binary get_kfock density");
+    let overlap = matrix_from_rows(&fixture.overlap, "binary get_kfock overlap");
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let var_760_scratch = Array2::<Real>::from_elem((fixture.nao, fixture.nao), -9.0);
+    let i_stack_920_source_factor =
+        Array2::from_shape_fn((fixture.nao, fixture.nao), |(row, col)| {
+            0.55 + row as Real * 0.03 - col as Real * 0.02
+        });
+    let one_based_density_column = 2;
+
+    let actual = gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice(
+        density.view(),
+        overlap.view(),
+        var_760_scratch.view(),
+        one_based_density_column,
+        i_stack_920_source_factor.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+
+    let expected = gxtb_get_kfock_recovered_source_stage_from_var4a0(
+        overlap.view(),
+        density.view(),
+        var_760_scratch.view(),
+        density.view(),
+        one_based_density_column,
+        i_stack_920_source_factor.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+
+    assert_eq!(actual.source_column_count, density.ncols());
+    assert_eq!(actual.one_based_column, one_based_density_column);
+    assert_close(
+        actual.onsite_fx_inputs.i_stack_800[0],
+        density[[0, one_based_density_column - 1]],
+        0.0,
+        "binary register x3 density feeds decompiled var_4a8 current-column source",
+    );
+    for ((row, col), &value) in actual.var_760_after_line1468.indexed_iter() {
+        assert_close(
+            value,
+            expected.var_760_after_line1468[[row, col]],
+            1.0e-14,
+            &format!("density/overlap source-stage var_760({row},{col})"),
+        );
+    }
+    for ((row, col), &value) in actual.i_stack_920.indexed_iter() {
+        assert_close(
+            value,
+            expected.i_stack_920[[row, col]],
+            1.0e-14,
+            &format!("density/overlap source-stage iStack_920({row},{col})"),
+        );
+    }
+    for index in 0..fixture.nao {
+        assert_close(
+            actual.onsite_fx_vectors.i_stack_520[index],
+            expected.onsite_fx_vectors.i_stack_520[index],
+            1.0e-14,
+            &format!("density/overlap source-stage iStack_520({index})"),
+        );
+        assert_close(
+            actual.onsite_fx_vectors.i_stack_580[index],
+            expected.onsite_fx_vectors.i_stack_580[index],
+            1.0e-14,
+            &format!("density/overlap source-stage iStack_580({index})"),
+        );
+        assert_close(
+            actual.onsite_fx_vectors.i_stack_5e0[index],
+            expected.onsite_fx_vectors.i_stack_5e0[index],
+            1.0e-14,
+            &format!("density/overlap source-stage iStack_5e0({index})"),
+        );
+    }
+}
+
+#[test]
+fn get_kfock_density_overlap_fixture_maps_binary_register_roles_to_pre_worker_stage() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = matrix_from_rows(&fixture.density, "binary get_kfock density");
+    let overlap = matrix_from_rows(&fixture.overlap, "binary get_kfock overlap");
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let var_760_scratch = Array2::<Real>::from_elem((fixture.nao, fixture.nao), 4.0);
+    let i_stack_920_source_factor =
+        Array2::from_shape_fn((fixture.nao, fixture.nao), |(row, col)| {
+            -0.35 + row as Real * 0.015 + col as Real * 0.025
+        });
+    let i_stack_c20_scratch = Array2::from_shape_fn((fixture.nao, fixture.nao), |(row, col)| {
+        2.0 + row as Real * 0.2 - col as Real * 0.1
+    });
+    let one_based_density_column = 1;
+
+    let actual = gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_spin_slice(
+        density.view(),
+        overlap.view(),
+        var_760_scratch.view(),
+        one_based_density_column,
+        i_stack_920_source_factor.view(),
+        i_stack_c20_scratch.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+    let expected = gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
+        overlap.view(),
+        density.view(),
+        var_760_scratch.view(),
+        density.view(),
+        one_based_density_column,
+        i_stack_920_source_factor.view(),
+        i_stack_c20_scratch.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+
+    for ((row, col), &value) in actual.source_stage.var_760_after_line1468.indexed_iter() {
+        assert_close(
+            value,
+            expected.source_stage.var_760_after_line1468[[row, col]],
+            1.0e-14,
+            &format!("density/overlap pre-worker var_760({row},{col})"),
+        );
+    }
+    for ((row, col), &value) in actual.i_stack_c20_after_line2524.indexed_iter() {
+        assert_close(
+            value,
+            expected.i_stack_c20_after_line2524[[row, col]],
+            0.0,
+            &format!("density/overlap pre-worker iStack_c20({row},{col})"),
+        );
+    }
+    assert!(
+        actual
+            .i_stack_c20_after_line2524
+            .iter()
+            .all(|value| *value == 0.0),
+        "line 2524 remains the decompiled explicit-zero DGEMM after role mapping"
+    );
 }
 
 #[test]
