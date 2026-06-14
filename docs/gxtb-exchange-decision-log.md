@@ -111,6 +111,11 @@ Current source-label guard:
   offset` and off-diagonal `mixed_source` using `%r9` from `-0x920 + row
   offset`. This bridges operand loads to the next descriptor-mapping slice, but
   it still must not be read as a BO, onsite-RI, onsite-FX, or final MFX label.
+- `gxtb_get_kfock_outlined_worker_source_base_seed_roles` owns only the fan-in-derived source-base descriptor ancestry proved by the `fcn.08016cf2` seed block.
+  It maps `-0x9c8`/`-0x968` to `iStack_8c0`, `-0x9b0`/`-0x910` to
+  `iStack_800`, and `-0x9d0`/`-0x908` to `iStack_860`. The mixed cursor bases
+  `-0x930`, `-0x920`, `-0x928`, and `-0x900` remain outside this contract until
+  their descriptor arithmetic is sliced with equivalent address evidence.
 - `gxtb_get_kfock_outlined_worker_tail_weights_from_views` owns only the recovered `fcn.08016cf2` tail-store weight offsets. The primary weight uses the
   raw `%r9` cursor, diagonal secondary weight uses
   `primary_register_index + 1` from `0x8(%rsi,%rcx,8)`, and mirror weight uses

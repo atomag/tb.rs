@@ -280,6 +280,38 @@ GET_KFOCK_OUTLINED_WORKER_SOURCE_BASE_ASM_FIXTURE = """
  1bc5a38: 62 c2 ed 08 b9 04 f2          vfmadd231sd (%r10,%rsi,8), %xmm2, %xmm16
 """
 
+GET_KFOCK_OUTLINED_WORKER_SOURCE_BASE_SEED_ASM_FIXTURE = """
+ 1bc4c13: 4c 8b 53 18                   movq 0x18(%rbx), %r10
+ 1bc4c17: 4c 89 9d b0 f4 ff ff          movq %r11, -0xb50(%rbp)
+ 1bc4c1e: 4c 89 95 b8 f4 ff ff          movq %r10, -0xb48(%rbp)
+ 1bc4c5a: 4c 8b 7b 28                   movq 0x28(%rbx), %r15
+ 1bc4c79: 4c 89 bd c0 f4 ff ff          movq %r15, -0xb40(%rbp)
+ 1bc4ecf: 48 8b 95 c0 f4 ff ff          movq -0xb40(%rbp), %rdx
+ 1bc4ed9: 48 8b bd b0 f4 ff ff          movq -0xb50(%rbp), %rdi
+ 1bc4ee0: 48 8b 8d b8 f4 ff ff          movq -0xb48(%rbp), %rcx
+ 1bc4ee7: 48 8b 02                      movq (%rdx), %rax
+ 1bc4f20: 48 8b 37                      movq (%rdi), %rsi
+ 1bc4f35: 4c 8b 39                      movq (%rcx), %r15
+ 1bc4f38: 48 89 b5 70 f4 ff ff          movq %rsi, -0xb90(%rbp)
+ 1bc4f5b: 48 89 85 60 f4 ff ff          movq %rax, -0xba0(%rbp)
+ 1bc4f7e: 4c 89 bd 68 f4 ff ff          movq %r15, -0xb98(%rbp)
+ 1bc52a4: 4c 8b 9d 68 f4 ff ff          movq -0xb98(%rbp), %r11
+ 1bc52c3: 4c 8b 95 60 f4 ff ff          movq -0xba0(%rbp), %r10
+ 1bc52d1: 4d 8d 2c f3                   leaq (%r11,%rsi,8), %r13
+ 1bc52e1: 4d 8d 24 f2                   leaq (%r10,%rsi,8), %r12
+ 1bc52e5: 4c 89 a5 38 f6 ff ff          movq %r12, -0x9c8(%rbp)
+ 1bc52ef: 4c 89 ad 50 f6 ff ff          movq %r13, -0x9b0(%rbp)
+ 1bc5337: 48 8b 95 70 f4 ff ff          movq -0xb90(%rbp), %rdx
+ 1bc534f: 4c 8d 3c f2                   leaq (%rdx,%rsi,8), %r15
+ 1bc5353: 4c 89 bd 30 f6 ff ff          movq %r15, -0x9d0(%rbp)
+ 1bc535a: 48 8d 14 c2                   leaq (%rdx,%rax,8), %rdx
+ 1bc535e: 48 89 95 f8 f6 ff ff          movq %rdx, -0x908(%rbp)
+ 1bc5365: 4d 8d 14 c2                   leaq (%r10,%rax,8), %r10
+ 1bc537b: 4c 89 95 98 f6 ff ff          movq %r10, -0x968(%rbp)
+ 1bc5382: 4d 8d 1c c3                   leaq (%r11,%rax,8), %r11
+ 1bc538d: 4c 89 9d f0 f6 ff ff          movq %r11, -0x910(%rbp)
+"""
+
 GET_KFOCK_OUTLINED_WORKER_ENTRY_ASM_FIXTURE = """
  1bc4c0f: 4c 8b 5b 20                   movq 0x20(%rbx), %r11
  1bc4c13: 4c 8b 53 18                   movq 0x18(%rbx), %r10
@@ -1111,6 +1143,32 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             role_map[("off_diagonal", "mixed_source")].evidence_addresses,
         )
 
+    def test_extracts_kfock_outlined_worker_source_base_seed_roles_from_asm(self) -> None:
+        module = load_module()
+
+        roles = module.extract_kfock_outlined_worker_source_base_seed_roles(
+            GET_KFOCK_OUTLINED_WORKER_SOURCE_BASE_SEED_ASM_FIXTURE
+        )
+
+        role_map = {role.local_stack_slot: role for role in roles}
+        self.assertEqual(len(roles), 6)
+        self.assertEqual(role_map["-0x9c8"].source_descriptors, ("iStack_8c0",))
+        self.assertEqual(role_map["-0x9b0"].source_descriptors, ("iStack_800",))
+        self.assertEqual(role_map["-0x9d0"].source_descriptors, ("iStack_860",))
+        self.assertEqual(role_map["-0x908"].source_descriptors, ("iStack_860",))
+        self.assertEqual(role_map["-0x968"].source_descriptors, ("iStack_8c0",))
+        self.assertEqual(role_map["-0x910"].source_descriptors, ("iStack_800",))
+        self.assertIn("outer-source offset", role_map["-0x968"].seed_expression)
+        self.assertNotIn(
+            "var_720h",
+            [
+                descriptor
+                for role in roles
+                for descriptor in role.source_descriptors
+            ],
+        )
+        self.assertIn("0x1bc52e5", role_map["-0x9c8"].evidence_addresses)
+
     def test_writes_reviewable_json_and_markdown(self) -> None:
         module = load_module()
         report = module.build_report(
@@ -1123,6 +1181,8 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             + GET_KFOCK_OUTLINED_WORKER_TAIL_SEED_ASM_FIXTURE
             + "\n"
             + GET_KFOCK_OUTLINED_WORKER_SOURCE_BASE_ASM_FIXTURE
+            + "\n"
+            + GET_KFOCK_OUTLINED_WORKER_SOURCE_BASE_SEED_ASM_FIXTURE
             + "\n"
             + GET_KFOCK_OUTLINED_WORKER_ASM_FIXTURE,
         )
@@ -1173,9 +1233,14 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             payload["outlined_worker_source_base_roles"][0]["field"],
             "primary_source",
         )
+        self.assertEqual(
+            payload["outlined_worker_source_base_seed_roles"][0]["local_stack_slot"],
+            "-0x9c8",
+        )
         self.assertIn("Tail slot roles", markdown)
         self.assertIn("Tail slot seed roles", markdown)
         self.assertIn("Source base roles", markdown)
+        self.assertIn("Source base seed roles", markdown)
         self.assertIn("Outlined Worker", markdown)
         self.assertEqual(payload["post_cluster3_worker_call"]["worker"], "fcn.0801667b")
         self.assertIn("Post-Cluster3 Worker Call", markdown)

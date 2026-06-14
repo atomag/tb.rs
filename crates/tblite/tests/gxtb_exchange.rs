@@ -65,6 +65,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_semantic_operations,
     gxtb_get_kfock_outlined_worker_serial_hidden_stack_roles,
     gxtb_get_kfock_outlined_worker_source_base_roles,
+    gxtb_get_kfock_outlined_worker_source_base_seed_roles,
     gxtb_get_kfock_outlined_worker_source_operand_roles,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_slot,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slice_from_recovered_indices,
@@ -4344,6 +4345,12 @@ fn get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
         ),
         "decision log must pin the outlined-worker source-base boundary"
     );
+    assert!(
+        log.contains(
+            "`gxtb_get_kfock_outlined_worker_source_base_seed_roles` owns only the fan-in-derived source-base descriptor ancestry proved by the `fcn.08016cf2` seed block"
+        ),
+        "decision log must pin the outlined-worker source-base seed boundary"
+    );
     for expected_row in [
         "| `__NLITPACK_1.0.3.a` | `Real` | `1.0` | shell Hadamard prefactor for clusters 1, 2, and 3 |",
         "| `__NLITPACK_2.0.3.a` | `Real` | `-4.0` | cluster-1 atom BO-correction prefactor |",
@@ -6984,6 +6991,78 @@ fn get_kfock_outlined_worker_source_base_roles_pin_pre_loop_backing_slots() {
             .all(|role| !role.base_expression.contains("BO")
                 && !role.base_expression.contains("onsite")),
         "source-base roles must stay below unresolved chemistry labels",
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_source_base_seed_roles_pin_fan_in_ancestry() {
+    let roles = gxtb_get_kfock_outlined_worker_source_base_seed_roles();
+
+    assert_eq!(
+        roles.len(),
+        6,
+        "source-base seed roles cover only fan-in-derived slots with proven ancestry",
+    );
+
+    let role_for = |slot: &str| {
+        roles
+            .iter()
+            .find(|role| role.local_stack_slot == slot)
+            .unwrap_or_else(|| panic!("missing source-base seed role for {slot}"))
+    };
+
+    assert_eq!(
+        role_for("-0x9c8").source_descriptors,
+        &[GxtbKfockRecoveredDescriptor::IStack8c0],
+        "left_source base is traced through hidden fan-in iStack_8c0",
+    );
+    assert_eq!(
+        role_for("-0x9b0").source_descriptors,
+        &[GxtbKfockRecoveredDescriptor::IStack800],
+        "right_source base is traced through hidden fan-in iStack_800",
+    );
+    assert_eq!(
+        role_for("-0x9d0").source_descriptors,
+        &[GxtbKfockRecoveredDescriptor::IStack860],
+        "quadratic_source row base is traced through hidden fan-in iStack_860",
+    );
+    assert_eq!(
+        role_for("-0x908").source_descriptors,
+        &[GxtbKfockRecoveredDescriptor::IStack860],
+        "quadratic_column_scale base is traced through hidden fan-in iStack_860",
+    );
+    assert_eq!(
+        role_for("-0x968").source_descriptors,
+        &[GxtbKfockRecoveredDescriptor::IStack8c0],
+        "right_column_scale base is traced through hidden fan-in iStack_8c0",
+    );
+    assert_eq!(
+        role_for("-0x910").source_descriptors,
+        &[GxtbKfockRecoveredDescriptor::IStack800],
+        "left_column_scale base is traced through hidden fan-in iStack_800",
+    );
+    assert!(
+        role_for("-0x968")
+            .seed_expression
+            .contains("outer-source offset"),
+        "source-base seed expression must retain recovered loop-offset semantics",
+    );
+    assert!(role_for("-0x9c8").evidence_addresses.contains(&"0x1bc52e5"));
+    assert!(
+        roles.iter().all(|role| !role
+            .source_descriptors
+            .contains(&GxtbKfockRecoveredDescriptor::Var720)
+            && !role
+                .source_descriptors
+                .contains(&GxtbKfockRecoveredDescriptor::Var728)),
+        "mixed output cursor descriptors stay unresolved until a separate slice proves them",
+    );
+    assert!(
+        roles
+            .iter()
+            .all(|role| !role.seed_expression.contains("BO")
+                && !role.seed_expression.contains("onsite")),
+        "source-base seed roles must stay below chemistry labels",
     );
 }
 

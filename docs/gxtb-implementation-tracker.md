@@ -85,6 +85,14 @@ Principles:
   descriptor ownership and chemistry labels; the next slice should map these
   base slots back to `var_760h`/`iStack_800`/`iStack_860`/`iStack_8c0`/
   `iStack_d0`/`var_4a8h` where the binary proves that ancestry.
+- Implementation log: the first source-base seed slice is now pinned for the
+  fan-in-derived slots only. `gxtb_get_kfock_outlined_worker_source_base_seed_roles()`
+  maps `-0x9c8`/`-0x968` to `iStack_8c0`, `-0x9b0`/`-0x910` to
+  `iStack_800`, and `-0x9d0`/`-0x908` to `iStack_860`, matching the x64 seed
+  stores before the scalar source loops. The mixed cursor bases
+  `-0x930`, `-0x920`, `-0x928`, and `-0x900` are deliberately still unresolved;
+  the next decompile slice should chase their `var_720h`/`var_760h` descriptor
+  arithmetic before any chemistry label is assigned.
 - Implementation log: the `fcn.08016cf2` tail-store weight offsets are also
   lowered into safe Rust view selection. `gxtb_get_kfock_outlined_worker_tail_weights_from_views()`
   reads the primary weight from the raw `%r9` cursor, applies the recovered
