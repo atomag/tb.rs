@@ -3302,8 +3302,10 @@ pub enum GxtbKfockRecoveredDescriptor {
 /// Recovered x64 exchange-object slots consumed by Hadamard helpers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GxtbKfockRecoveredObjectSlot {
-    /// `new_exchange_fock` shell-pair scale slot, passed as `object + 0x4c`.
-    ShellScale0x4c,
+    /// Shell-helper extent descriptor, passed as visible arg1 `object + 0x4c`.
+    ShellExtent0x4c,
+    /// Shell-pair scale descriptor, passed as visible arg4 `object + 0x140`.
+    ShellScale0x140,
     /// BO-correction atom-pair scale slot, passed as `object + 0x350`.
     AtomBocorr0x350,
     /// Onsite-FX rank-4 tensor slot, passed as `object + 0x1a0`.
@@ -5407,7 +5409,7 @@ const GXTB_KFOCK_CLUSTER1_CONTRACT: [GxtbKfockRecoveredCallContract; 4] = [
         op: GxtbKfockHadamardOp::Shell,
         source: Some(GxtbKfockRecoveredDescriptor::Var760),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellScale0x4c),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellExtent0x4c),
         object_expression: Some("iVar47 + 0x4c"),
         literal_selectors: &[],
     },
@@ -5464,7 +5466,7 @@ const GXTB_KFOCK_CLUSTER2_CONTRACT: [GxtbKfockRecoveredCallContract; 3] = [
         op: GxtbKfockHadamardOp::Shell,
         source: Some(GxtbKfockRecoveredDescriptor::IStackB00),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellScale0x4c),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellExtent0x4c),
         object_expression: Some("iVar23 + 0x4c"),
         literal_selectors: &[],
     },
@@ -5476,7 +5478,7 @@ const GXTB_KFOCK_CLUSTER3_CONTRACT: [GxtbKfockRecoveredCallContract; 3] = [
         op: GxtbKfockHadamardOp::Shell,
         source: Some(GxtbKfockRecoveredDescriptor::IStackAa0),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellScale0x4c),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellExtent0x4c),
         object_expression: Some("iVar53 + 0x4c"),
         literal_selectors: &[],
     },
@@ -5499,6 +5501,76 @@ const GXTB_KFOCK_CLUSTER3_CONTRACT: [GxtbKfockRecoveredCallContract; 3] = [
         literal_selectors: &["obj.__NLITPACK_4.0.3.a"],
     },
 ];
+
+/// Recovered argument roles for the x64 `shell_hadamard_add` worker body.
+///
+/// The outer helper passes visible arg1 as the shell extent descriptor
+/// (`object + 0x4c`), but `fcn.08031839` loads the real shell-pair scale from
+/// visible arg4. Keeping that distinction explicit prevents the scale-label
+/// boundary from confusing the loop-extent descriptor with the numeric scale
+/// matrix consumed by the FMA loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockShellHadamardWorkerArgumentContract {
+    pub evidence_line: usize,
+    pub worker_symbol: &'static str,
+    pub shell_extent_arg1: &'static str,
+    pub shell_metadata_arg2: &'static str,
+    pub shell_metadata_arg3: &'static str,
+    pub shell_scale_arg4: &'static str,
+    pub source_arg5: GxtbKfockRecoveredDescriptor,
+    pub target_hidden_arg: GxtbKfockRecoveredDescriptor,
+    pub prefactor_arg6_literal: &'static str,
+    pub mode_hidden_arg: Option<i32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockShellHadamardWorkerArgumentContractSet {
+    pub cluster1: GxtbKfockShellHadamardWorkerArgumentContract,
+    pub cluster2: GxtbKfockShellHadamardWorkerArgumentContract,
+    pub cluster3: GxtbKfockShellHadamardWorkerArgumentContract,
+}
+
+const GXTB_KFOCK_SHELL_WORKER_CLUSTER1: GxtbKfockShellHadamardWorkerArgumentContract =
+    GxtbKfockShellHadamardWorkerArgumentContract {
+        evidence_line: 2648,
+        worker_symbol: "fcn.08031839",
+        shell_extent_arg1: "iVar47 + 0x4c",
+        shell_metadata_arg2: "iVar47 + 0xa0",
+        shell_metadata_arg3: "iVar47 + 0x130",
+        shell_scale_arg4: "iStack_d0 + 0x140",
+        source_arg5: GxtbKfockRecoveredDescriptor::Var760,
+        target_hidden_arg: GxtbKfockRecoveredDescriptor::IStack920,
+        prefactor_arg6_literal: "obj.__NLITPACK_1.0.3.a",
+        mode_hidden_arg: Some(0),
+    };
+
+const GXTB_KFOCK_SHELL_WORKER_CLUSTER2: GxtbKfockShellHadamardWorkerArgumentContract =
+    GxtbKfockShellHadamardWorkerArgumentContract {
+        evidence_line: 2932,
+        worker_symbol: "fcn.08031839",
+        shell_extent_arg1: "iVar23 + 0x4c",
+        shell_metadata_arg2: "iVar49",
+        shell_metadata_arg3: "iVar53",
+        shell_scale_arg4: "iVar55 + 0x140",
+        source_arg5: GxtbKfockRecoveredDescriptor::IStackB00,
+        target_hidden_arg: GxtbKfockRecoveredDescriptor::IStack920,
+        prefactor_arg6_literal: "obj.__NLITPACK_1.0.3.a",
+        mode_hidden_arg: Some(0),
+    };
+
+const GXTB_KFOCK_SHELL_WORKER_CLUSTER3: GxtbKfockShellHadamardWorkerArgumentContract =
+    GxtbKfockShellHadamardWorkerArgumentContract {
+        evidence_line: 3120,
+        worker_symbol: "fcn.08031839",
+        shell_extent_arg1: "iVar53 + 0x4c",
+        shell_metadata_arg2: "iVar53 + 0xa0",
+        shell_metadata_arg3: "iVar53 + 0x130",
+        shell_scale_arg4: "iStack_d0 + 0x140",
+        source_arg5: GxtbKfockRecoveredDescriptor::IStackAa0,
+        target_hidden_arg: GxtbKfockRecoveredDescriptor::IStack920,
+        prefactor_arg6_literal: "obj.__NLITPACK_1.0.3.a",
+        mode_hidden_arg: Some(0),
+    };
 
 /// Recovered `get_kfock` Hadamard cluster from the x64 finite branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5543,6 +5615,25 @@ impl GxtbKfockHadamardClusterKind {
 
     fn has_helper(self, op: GxtbKfockHadamardOp) -> bool {
         self.helper_order().contains(&op)
+    }
+}
+
+pub fn gxtb_get_kfock_shell_hadamard_worker_argument_contracts(
+) -> GxtbKfockShellHadamardWorkerArgumentContractSet {
+    GxtbKfockShellHadamardWorkerArgumentContractSet {
+        cluster1: GXTB_KFOCK_SHELL_WORKER_CLUSTER1,
+        cluster2: GXTB_KFOCK_SHELL_WORKER_CLUSTER2,
+        cluster3: GXTB_KFOCK_SHELL_WORKER_CLUSTER3,
+    }
+}
+
+fn gxtb_get_kfock_shell_hadamard_worker_argument_contract(
+    kind: GxtbKfockHadamardClusterKind,
+) -> &'static GxtbKfockShellHadamardWorkerArgumentContract {
+    match kind {
+        GxtbKfockHadamardClusterKind::Cluster1 => &GXTB_KFOCK_SHELL_WORKER_CLUSTER1,
+        GxtbKfockHadamardClusterKind::Cluster2 => &GXTB_KFOCK_SHELL_WORKER_CLUSTER2,
+        GxtbKfockHadamardClusterKind::Cluster3 => &GXTB_KFOCK_SHELL_WORKER_CLUSTER3,
     }
 }
 
@@ -6164,9 +6255,10 @@ pub struct GxtbKfockHadamardScaleViews<'a> {
 /// The reviewed `get_kfock` cluster-1 calls read BO, onsite-FX, and onsite-RI
 /// scales from the primary exchange object as `iVar43 + 0x350`,
 /// `iVar43 + 0x1a0`, and `iVar43 + 0x290`. Those slots have existing
-/// table-backed Rust builders. The shell scale is passed as `iVar47 + 0x4c`
-/// and remains an explicit caller input because the constructor descriptor
-/// family around `0x4c` still needs a separate ownership slice.
+/// table-backed Rust builders. The shell scale is passed as visible arg4
+/// `iStack_d0 + 0x140` and remains explicit because that descriptor is current
+/// workspace state, while visible arg1 `iVar47 + 0x4c` is only the shell
+/// extent descriptor for `fcn.08031839`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockCluster1ScaleFields {
     pub atom_bocorr_0x350: Array2<Real>,
@@ -6186,23 +6278,23 @@ impl GxtbKfockCluster1ScaleFields {
         Ok(fields)
     }
 
-    /// Return cluster-1 scale views, keeping shell-scale slot `0x4c` explicit.
+    /// Return cluster-1 scale views, keeping shell-scale arg4 `0x140` explicit.
     pub fn cluster1_scale_views<'a>(
         &'a self,
         basis: &BasisSet,
-        shell_scale_0x4c: ArrayView2<'a, Real>,
+        shell_scale_0x140: ArrayView2<'a, Real>,
     ) -> Result<GxtbKfockHadamardScaleViews<'a>> {
         self.validate_against_basis(basis)?;
-        if shell_scale_0x4c.dim() != (basis.nsh, basis.nsh) {
+        if shell_scale_0x140.dim() != (basis.nsh, basis.nsh) {
             return Err(Error::InvalidInput(format!(
-                "g-xTB cluster-1 shell scale slot 0x4c must have shape ({}, {}), got {:?}",
+                "g-xTB cluster-1 shell scale arg4 slot 0x140 must have shape ({}, {}), got {:?}",
                 basis.nsh,
                 basis.nsh,
-                shell_scale_0x4c.dim()
+                shell_scale_0x140.dim()
             )));
         }
         Ok(GxtbKfockHadamardScaleViews {
-            shell_scale: shell_scale_0x4c,
+            shell_scale: shell_scale_0x140,
             atom_scale: self.atom_bocorr_0x350.view(),
             onsite_fx_tensor: self.onsite_fx_0x1a0.view(),
             onsite_ri_tensor: self.onsite_ri_0x290.view(),
@@ -6213,9 +6305,9 @@ impl GxtbKfockCluster1ScaleFields {
     pub fn cluster1_scale_inputs_from_recovered_literals<'a>(
         &'a self,
         basis: &BasisSet,
-        shell_scale_0x4c: ArrayView2<'a, Real>,
+        shell_scale_0x140: ArrayView2<'a, Real>,
     ) -> Result<GxtbKfockHadamardScaleInputs<'a>> {
-        let views = self.cluster1_scale_views(basis, shell_scale_0x4c)?;
+        let views = self.cluster1_scale_views(basis, shell_scale_0x140)?;
         Ok(gxtb_get_kfock_hadamard_recovered_literal_prefactors()
             .cluster1
             .with_scale_views(views))
@@ -6434,7 +6526,11 @@ fn gxtb_kfock_hadamard_scale_source_labels_from_contract(
     let mut labels = GxtbKfockHadamardScaleSourceLabels::default();
     for call in kind.recovered_call_contract() {
         match call.op {
-            GxtbKfockHadamardOp::Shell => labels.shell_scale = call.object_expression,
+            GxtbKfockHadamardOp::Shell => {
+                labels.shell_scale = Some(
+                    gxtb_get_kfock_shell_hadamard_worker_argument_contract(kind).shell_scale_arg4,
+                )
+            }
             GxtbKfockHadamardOp::Atom => labels.atom_scale = call.object_expression,
             GxtbKfockHadamardOp::OnsiteFx => labels.onsite_fx_tensor = call.object_expression,
             GxtbKfockHadamardOp::OnsiteRi => labels.onsite_ri_tensor = call.object_expression,
