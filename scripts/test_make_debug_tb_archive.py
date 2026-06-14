@@ -16,8 +16,10 @@ class MakeDebugTbArchiveTest(unittest.TestCase):
         self.assertEqual(archive.DEFAULT_OUTPUT, ROOT / "tb.rs.zip")
         self.assertEqual(archive.DEFAULT_PREFIX, "tb.rs")
 
-    def test_required_entries_do_not_depend_on_generated_release_reports(self) -> None:
-        self.assertIn("docs/offline-build.md", archive.REQUIRED_ENTRIES)
+    def test_required_entries_do_not_depend_on_non_build_artifacts(self) -> None:
+        self.assertNotIn("docs/offline-build.md", archive.REQUIRED_ENTRIES)
+        self.assertNotIn("papers/gxtb-paper.pdf", archive.REQUIRED_ENTRIES)
+        self.assertNotIn("ref/tblite/README.md", archive.REQUIRED_ENTRIES)
         self.assertNotIn(
             "reports/cli_parity_perf_artifacts/manifest.json",
             archive.REQUIRED_ENTRIES,
@@ -26,6 +28,55 @@ class MakeDebugTbArchiveTest(unittest.TestCase):
             "reports/perf_investigation/current_1c_diagnosis.md",
             archive.REQUIRED_ENTRIES,
         )
+
+    def test_minimal_archive_keeps_only_build_inputs_and_common_fixtures(self) -> None:
+        kept = [
+            ".cargo/config.toml",
+            "rust-toolchain.toml",
+            "Cargo.toml",
+            "Cargo.lock",
+            "app/src/main.rs",
+            "crates/tblite/src/lib.rs",
+            "crates/tblite/tests/fixtures/excitations/questdb_small.tsv",
+            "vendor/serde-1.0.228/Cargo.toml",
+            "scripts/make_debug_tb_archive.py",
+            ".github/workflows/debug-tb-package.yml",
+            "tests/parity_systems/NaCoO2_layered.poscar",
+            "tests/parity_systems/TiO2_rutile.poscar",
+            "tests/parity_systems/CeCl3.xyz",
+            "ref/tblite/src/tblite/solvation/data/alpb/param_alpb_water.fh",
+        ]
+        skipped = [
+            "papers/gxtb-paper.pdf",
+            "papers/qvszp-supporting-information.zip",
+            "reports/cli_parity_perf_artifacts/manifest.json",
+            "docs/offline-build.md",
+            "bench_data/some_case.dat",
+            "plans/current.md",
+            "ref/tblite/README.md",
+            "ref/tblite/meson.build",
+            "ref/tblite/src/tblite/context.f90",
+        ]
+
+        for path in kept:
+            self.assertFalse(archive.should_skip(path, "tb.rs.zip"), path)
+        for path in skipped:
+            self.assertTrue(archive.should_skip(path, "tb.rs.zip"), path)
+
+    def test_required_entries_match_minimal_archive_contract(self) -> None:
+        self.assertIn("rust-toolchain.toml", archive.REQUIRED_ENTRIES)
+        self.assertIn("tests/parity_systems/NaCoO2_layered.poscar", archive.REQUIRED_ENTRIES)
+        self.assertIn(
+            "ref/tblite/src/tblite/solvation/data/alpb/param_alpb_water.fh",
+            archive.REQUIRED_ENTRIES,
+        )
+        self.assertNotIn("docs/offline-build.md", archive.REQUIRED_ENTRIES)
+        self.assertNotIn("ref/tblite/README.md", archive.REQUIRED_ENTRIES)
+        self.assertNotIn("ref/tblite/meson.build", archive.REQUIRED_ENTRIES)
+        self.assertNotIn("ref/tblite/src/tblite/context.f90", archive.REQUIRED_ENTRIES)
+
+    def test_archive_size_budget_is_small_enough_for_debug_artifacts(self) -> None:
+        self.assertLessEqual(archive.MAX_ARCHIVE_BYTES, 25 * 1024 * 1024)
 
 
 class DebugTbPackageWorkflowTest(unittest.TestCase):
@@ -58,6 +109,32 @@ class DebugTbPackageWorkflowTest(unittest.TestCase):
 
         self.assertNotIn("cargo build --workspace", package_job)
         self.assertNotIn("cargo test -p tblite", package_job)
+
+    def test_workflow_validates_minimal_archive_contents(self) -> None:
+        workflow = WORKFLOW.read_text()
+
+        self.assertIn("tb.rs/rust-toolchain.toml", workflow)
+        self.assertIn("tb.rs/crates/tblite/src/lib.rs", workflow)
+        self.assertIn("tb.rs/vendor/serde-1.0.228/Cargo.toml", workflow)
+        self.assertIn(
+            "tb.rs/ref/tblite/src/tblite/solvation/data/alpb/param_alpb_water.fh",
+            workflow,
+        )
+        self.assertNotIn("tb.rs/docs/offline-build.md", workflow)
+        self.assertNotIn("tb.rs/ref/tblite/README.md", workflow)
+        self.assertNotIn("tb.rs/ref/tblite/src/tblite/context.f90", workflow)
+        self.assertIn("papers/", workflow)
+        self.assertIn("reports/", workflow)
+
+    def test_workflow_uses_nightly_for_offline_validation(self) -> None:
+        workflow = WORKFLOW.read_text()
+
+        self.assertIn("rustup toolchain install nightly", workflow)
+        self.assertIn("cargo +nightly build --workspace --locked --offline", workflow)
+        self.assertIn(
+            "cargo +nightly test -p tblite --locked --offline test_gfn2_na_co_o_layered_pbc_converges",
+            workflow,
+        )
 
 
 if __name__ == "__main__":

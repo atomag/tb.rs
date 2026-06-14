@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the tb.rs source archive from the Git index.
+"""Build the minimal tb.rs offline-build source archive from the Git index.
 
 The archive packages the staged tree so local unrelated working-tree edits do
 not leak into the debug artifact.
@@ -18,27 +18,37 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT = ROOT / "tb.rs.zip"
 DEFAULT_PREFIX = "tb.rs"
+MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
 BINARY_SUFFIXES = {".dylib", ".so", ".a", ".rlib", ".exe"}
-FORBIDDEN_PARTS = {
-    ".git",
-    "target",
-    "prebuilt",
-    "build",
-    "build_local",
+MINIMAL_ROOT_FILES = {
+    ".cargo/config.toml",
+    "rust-toolchain.toml",
+    "Cargo.toml",
+    "Cargo.lock",
+    "scripts/make_debug_tb_archive.py",
+    ".github/workflows/debug-tb-package.yml",
 }
+MINIMAL_PREFIXES = (
+    "app/",
+    "crates/",
+    "vendor/",
+    "tests/parity_systems/",
+    "ref/tblite/src/tblite/solvation/data/",
+)
 REQUIRED_ENTRIES = {
     ".cargo/config.toml",
+    "rust-toolchain.toml",
     "Cargo.toml",
     "Cargo.lock",
     "app/Cargo.toml",
     "app/src/main.rs",
+    "crates/tblite/src/lib.rs",
     "scripts/make_debug_tb_archive.py",
     ".github/workflows/debug-tb-package.yml",
     "tests/parity_systems/NaCoO2_layered.poscar",
-    "docs/offline-build.md",
-    "ref/tblite/README.md",
-    "ref/tblite/meson.build",
-    "ref/tblite/src/tblite/context.f90",
+    "tests/parity_systems/TiO2_rutile.poscar",
+    "tests/parity_systems/CeCl3.xyz",
+    "ref/tblite/src/tblite/solvation/data/alpb/param_alpb_water.fh",
 }
 
 
@@ -61,21 +71,31 @@ def index_files() -> list[str]:
     ]
 
 
-def should_skip(path: str, output_name: str) -> bool:
+def has_forbidden_payload(path: str) -> bool:
     parts = Path(path).parts
-    if path == output_name or path.endswith(".zip"):
+    if path.endswith(".zip"):
         return True
     if ".dSYM" in path:
         return True
     if Path(path).suffix in BINARY_SUFFIXES:
         return True
-    if parts[:3] == ("ref", "tblite", "build"):
-        return True
-    if parts[:3] == ("ref", "tblite", "build_local"):
-        return True
-    if any(part in {".git", "target", "prebuilt"} for part in parts):
+    if any(part in {".git", "target", "prebuilt", "build", "build_local"} for part in parts):
         return True
     return False
+
+
+def is_minimal_source_entry(path: str) -> bool:
+    if has_forbidden_payload(path):
+        return False
+    if path in MINIMAL_ROOT_FILES:
+        return True
+    return any(path.startswith(prefix) for prefix in MINIMAL_PREFIXES)
+
+
+def should_skip(path: str, output_name: str) -> bool:
+    if path == output_name:
+        return True
+    return not is_minimal_source_entry(path)
 
 
 def index_blob(path: str) -> bytes:
@@ -83,6 +103,11 @@ def index_blob(path: str) -> bytes:
 
 
 def validate_archive(path: Path, prefix: str) -> None:
+    size = path.stat().st_size
+    if size > MAX_ARCHIVE_BYTES:
+        raise SystemExit(
+            f"source archive is too large: {size} bytes > {MAX_ARCHIVE_BYTES} byte budget"
+        )
     with zipfile.ZipFile(path) as archive:
         names = set(archive.namelist())
         stripped = {
@@ -102,19 +127,10 @@ def validate_archive(path: Path, prefix: str) -> None:
             for name in stripped
         ):
             raise SystemExit("source archive is missing tblite solvation reference data")
-        forbidden = []
-        for name in names:
-            rel = name[len(prefix) + 1 :] if name.startswith(f"{prefix}/") else name
-            parts = Path(rel).parts
-            if rel.endswith(".zip") or ".dSYM" in rel or Path(rel).suffix in BINARY_SUFFIXES:
-                forbidden.append(rel)
-            elif parts[:3] in {("ref", "tblite", "build"), ("ref", "tblite", "build_local")}:
-                forbidden.append(rel)
-            elif any(part in {".git", "target", "prebuilt"} for part in parts):
-                forbidden.append(rel)
-        if forbidden:
-            preview = ", ".join(sorted(forbidden)[:20])
-            raise SystemExit(f"source archive contains forbidden entries: {preview}")
+        unexpected = sorted(rel for rel in stripped if not is_minimal_source_entry(rel))
+        if unexpected:
+            preview = ", ".join(unexpected[:20])
+            raise SystemExit(f"source archive contains non-minimal entries: {preview}")
 
 
 def parse_extra_file(value: str) -> ExtraFile:
