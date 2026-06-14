@@ -3562,6 +3562,49 @@ pub struct GxtbKfockOutlinedWorkerOffdiagonalSourceInput {
     pub curvature_scale: Real,
 }
 
+/// Source views feeding the same-index `fcn.08016cf2` scalar loop.
+///
+/// The x64 operands at `0x1bc55f0..0x1bc562a` use zero-offset loads for
+/// `primary_source`, `left_source`, `right_source`, and `quadratic_source`, but
+/// use `0x8(...)` loads for `primary_weight`, `diagonal_source`, and
+/// `secondary_source`. This view boundary encodes those fixed element `+1`
+/// offsets without assigning final BO/onsite-RI/onsite-FX chemistry labels.
+#[derive(Debug, Clone)]
+pub struct GxtbKfockOutlinedWorkerSameIndexSourceViews<'a> {
+    pub source_count: usize,
+    pub primary_source: ArrayView1<'a, Real>,
+    pub primary_weight: ArrayView1<'a, Real>,
+    pub left_column_scale: Real,
+    pub left_source: ArrayView1<'a, Real>,
+    pub right_column_scale: Real,
+    pub right_source: ArrayView1<'a, Real>,
+    pub quadratic_column_scale: Real,
+    pub quadratic_source: ArrayView1<'a, Real>,
+    pub diagonal_source: ArrayView1<'a, Real>,
+    pub secondary_source: ArrayView1<'a, Real>,
+    pub curvature_scale: Real,
+}
+
+/// Source views feeding the off-diagonal `fcn.08016cf2` scalar loop.
+///
+/// The x64 operands at `0x1bc5a10..0x1bc5a3f` use zero-offset loads for
+/// `left_source`, `right_source`, `mixed_weight`, and `quadratic_source`, but
+/// use `0x8(...)` loads for `mixed_source` and `diagonal_source`.
+#[derive(Debug, Clone)]
+pub struct GxtbKfockOutlinedWorkerOffdiagonalSourceViews<'a> {
+    pub source_count: usize,
+    pub left_column_scale: Real,
+    pub left_source: ArrayView1<'a, Real>,
+    pub right_column_scale: Real,
+    pub right_source: ArrayView1<'a, Real>,
+    pub mixed_source: ArrayView1<'a, Real>,
+    pub mixed_weight: ArrayView1<'a, Real>,
+    pub quadratic_column_scale: Real,
+    pub quadratic_source: ArrayView1<'a, Real>,
+    pub diagonal_source: ArrayView1<'a, Real>,
+    pub curvature_scale: Real,
+}
+
 /// Recovered main/secondary source terms before accumulator weights are applied.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbKfockOutlinedWorkerSourceTerms {
@@ -4543,6 +4586,207 @@ pub fn gxtb_get_kfock_outlined_worker_source_operand_roles(
     &GXTB_KFOCK_OUTLINED_WORKER_SOURCE_OPERAND_ROLES
 }
 
+/// Expand same-index `fcn.08016cf2` source views into scalar loop inputs.
+///
+/// This is the checked Rust boundary for the decompiled operand roles:
+/// `primary_weight`, `diagonal_source`, and `secondary_source` are read from
+/// element `source_index + 1` because the x64 body uses `0x8(...)` loads for
+/// those operands. All other source arrays are read at `source_index`.
+pub fn gxtb_get_kfock_outlined_worker_same_index_source_inputs_from_views(
+    views: GxtbKfockOutlinedWorkerSameIndexSourceViews<'_>,
+) -> Result<Vec<GxtbKfockOutlinedWorkerSameIndexSourceInput>> {
+    for (label, value) in [
+        ("left_column_scale", views.left_column_scale),
+        ("right_column_scale", views.right_column_scale),
+        ("quadratic_column_scale", views.quadratic_column_scale),
+        ("curvature_scale", views.curvature_scale),
+    ] {
+        validate_kfock_outlined_worker_scalar(label, value)?;
+    }
+
+    let direct_len = views.source_count;
+    let offset_len =
+        gxtb_get_kfock_outlined_worker_offset_source_len(views.source_count, "same-index")?;
+    gxtb_validate_kfock_outlined_worker_source_view_len(
+        "primary_source",
+        views.primary_source.len(),
+        direct_len,
+    )?;
+    gxtb_validate_kfock_outlined_worker_source_view_len(
+        "primary_weight",
+        views.primary_weight.len(),
+        offset_len,
+    )?;
+    gxtb_validate_kfock_outlined_worker_source_view_len(
+        "left_source",
+        views.left_source.len(),
+        direct_len,
+    )?;
+    gxtb_validate_kfock_outlined_worker_source_view_len(
+        "right_source",
+        views.right_source.len(),
+        direct_len,
+    )?;
+    gxtb_validate_kfock_outlined_worker_source_view_len(
+        "quadratic_source",
+        views.quadratic_source.len(),
+        direct_len,
+    )?;
+    gxtb_validate_kfock_outlined_worker_source_view_len(
+        "diagonal_source",
+        views.diagonal_source.len(),
+        offset_len,
+    )?;
+    gxtb_validate_kfock_outlined_worker_source_view_len(
+        "secondary_source",
+        views.secondary_source.len(),
+        offset_len,
+    )?;
+
+    let mut inputs = Vec::with_capacity(views.source_count);
+    for source_index in 0..views.source_count {
+        let offset_index = source_index + 1;
+        inputs.push(GxtbKfockOutlinedWorkerSameIndexSourceInput {
+            primary_source: gxtb_get_kfock_outlined_worker_source_view_value(
+                "primary_source",
+                views.primary_source,
+                source_index,
+            )?,
+            primary_weight: gxtb_get_kfock_outlined_worker_source_view_value(
+                "primary_weight",
+                views.primary_weight,
+                offset_index,
+            )?,
+            left_column_scale: views.left_column_scale,
+            left_source: gxtb_get_kfock_outlined_worker_source_view_value(
+                "left_source",
+                views.left_source,
+                source_index,
+            )?,
+            right_column_scale: views.right_column_scale,
+            right_source: gxtb_get_kfock_outlined_worker_source_view_value(
+                "right_source",
+                views.right_source,
+                source_index,
+            )?,
+            quadratic_column_scale: views.quadratic_column_scale,
+            quadratic_source: gxtb_get_kfock_outlined_worker_source_view_value(
+                "quadratic_source",
+                views.quadratic_source,
+                source_index,
+            )?,
+            diagonal_source: gxtb_get_kfock_outlined_worker_source_view_value(
+                "diagonal_source",
+                views.diagonal_source,
+                offset_index,
+            )?,
+            secondary_source: gxtb_get_kfock_outlined_worker_source_view_value(
+                "secondary_source",
+                views.secondary_source,
+                offset_index,
+            )?,
+            curvature_scale: views.curvature_scale,
+        });
+    }
+
+    Ok(inputs)
+}
+
+/// Expand off-diagonal `fcn.08016cf2` source views into scalar loop inputs.
+///
+/// The recovered off-diagonal operands use element `source_index + 1` for
+/// `mixed_source` and `diagonal_source` and element `source_index` for the
+/// remaining source arrays.
+pub fn gxtb_get_kfock_outlined_worker_offdiagonal_source_inputs_from_views(
+    views: GxtbKfockOutlinedWorkerOffdiagonalSourceViews<'_>,
+) -> Result<Vec<GxtbKfockOutlinedWorkerOffdiagonalSourceInput>> {
+    for (label, value) in [
+        ("left_column_scale", views.left_column_scale),
+        ("right_column_scale", views.right_column_scale),
+        ("quadratic_column_scale", views.quadratic_column_scale),
+        ("curvature_scale", views.curvature_scale),
+    ] {
+        validate_kfock_outlined_worker_scalar(label, value)?;
+    }
+
+    let direct_len = views.source_count;
+    let offset_len =
+        gxtb_get_kfock_outlined_worker_offset_source_len(views.source_count, "off-diagonal")?;
+    gxtb_validate_kfock_outlined_worker_source_view_len(
+        "left_source",
+        views.left_source.len(),
+        direct_len,
+    )?;
+    gxtb_validate_kfock_outlined_worker_source_view_len(
+        "right_source",
+        views.right_source.len(),
+        direct_len,
+    )?;
+    gxtb_validate_kfock_outlined_worker_source_view_len(
+        "mixed_source",
+        views.mixed_source.len(),
+        offset_len,
+    )?;
+    gxtb_validate_kfock_outlined_worker_source_view_len(
+        "mixed_weight",
+        views.mixed_weight.len(),
+        direct_len,
+    )?;
+    gxtb_validate_kfock_outlined_worker_source_view_len(
+        "quadratic_source",
+        views.quadratic_source.len(),
+        direct_len,
+    )?;
+    gxtb_validate_kfock_outlined_worker_source_view_len(
+        "diagonal_source",
+        views.diagonal_source.len(),
+        offset_len,
+    )?;
+
+    let mut inputs = Vec::with_capacity(views.source_count);
+    for source_index in 0..views.source_count {
+        let offset_index = source_index + 1;
+        inputs.push(GxtbKfockOutlinedWorkerOffdiagonalSourceInput {
+            left_column_scale: views.left_column_scale,
+            left_source: gxtb_get_kfock_outlined_worker_source_view_value(
+                "left_source",
+                views.left_source,
+                source_index,
+            )?,
+            right_column_scale: views.right_column_scale,
+            right_source: gxtb_get_kfock_outlined_worker_source_view_value(
+                "right_source",
+                views.right_source,
+                source_index,
+            )?,
+            mixed_source: gxtb_get_kfock_outlined_worker_source_view_value(
+                "mixed_source",
+                views.mixed_source,
+                offset_index,
+            )?,
+            mixed_weight: gxtb_get_kfock_outlined_worker_source_view_value(
+                "mixed_weight",
+                views.mixed_weight,
+                source_index,
+            )?,
+            quadratic_column_scale: views.quadratic_column_scale,
+            quadratic_source: gxtb_get_kfock_outlined_worker_source_view_value(
+                "quadratic_source",
+                views.quadratic_source,
+                source_index,
+            )?,
+            diagonal_source: gxtb_get_kfock_outlined_worker_source_view_value(
+                "diagonal_source",
+                views.diagonal_source,
+                offset_index,
+            )?,
+            curvature_scale: views.curvature_scale,
+        });
+    }
+
+    Ok(inputs)
+}
+
 /// Reviewed x64 local-stack slots consumed by the `fcn.08016cf2` tail store.
 ///
 /// This is the mechanical bridge between the hidden descriptor flow and
@@ -5366,6 +5610,48 @@ pub fn gxtb_get_kfock_outlined_worker_apply_expanded_source_slots(
     }
 
     Ok(results)
+}
+
+fn gxtb_get_kfock_outlined_worker_offset_source_len(
+    source_count: usize,
+    branch: &str,
+) -> Result<usize> {
+    if source_count == 0 {
+        return Ok(0);
+    }
+    source_count.checked_add(1).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 {branch} source_count {source_count} cannot apply recovered +1 operand offset"
+        ))
+    })
+}
+
+fn gxtb_validate_kfock_outlined_worker_source_view_len(
+    label: &str,
+    actual: usize,
+    required: usize,
+) -> Result<()> {
+    if actual < required {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 source view {label} needs at least {required} elements, got {actual}"
+        )));
+    }
+    Ok(())
+}
+
+fn gxtb_get_kfock_outlined_worker_source_view_value(
+    label: &str,
+    view: ArrayView1<'_, Real>,
+    index: usize,
+) -> Result<Real> {
+    let value = view.get(index).copied().ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 source view {label} index {index} is out of bounds for length {}",
+            view.len()
+        ))
+    })?;
+    validate_kfock_outlined_worker_scalar(label, value)?;
+    Ok(value)
 }
 
 fn validate_kfock_outlined_worker_scalar(label: &str, value: Real) -> Result<()> {
