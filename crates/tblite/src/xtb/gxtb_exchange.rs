@@ -8225,9 +8225,20 @@ mod tests {
     use crate::basis::r#type::Cgto;
     use crate::basis::BasisSet;
     use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
+    use crate::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
-    use ndarray::array;
+    use ndarray::{array, Array2};
+    use std::fs;
+    use std::path::PathBuf;
+
+    #[derive(Debug, serde::Deserialize)]
+    struct GxtbKfockFixture {
+        nao: usize,
+        density: Vec<Vec<Real>>,
+        overlap: Vec<Vec<Real>>,
+        ao_fock_cache: Vec<Vec<Real>>,
+    }
 
     fn assert_close(label: &str, actual: f64, expected: f64, tol: f64) {
         let diff = (actual - expected).abs();
@@ -8235,6 +8246,104 @@ mod tests {
             diff <= tol,
             "{label}: got {actual:.16e}, expected {expected:.16e}, diff {diff:.3e}, tol {tol:.3e}"
         );
+    }
+
+    fn gxtb_fixture_file(path: &[&str]) -> PathBuf {
+        let mut root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb");
+        for segment in path {
+            root.push(segment);
+        }
+        root
+    }
+
+    fn load_gxtb_kfock_fixture() -> GxtbKfockFixture {
+        let path = gxtb_fixture_file(&["water", "mfx_get_kfock_call2.json"]);
+        let payload = fs::read_to_string(path).expect("read g-xTB get_kfock fixture");
+        serde_json::from_str(&payload).expect("parse g-xTB get_kfock fixture")
+    }
+
+    fn matrix_from_rows(rows: &[Vec<Real>], n: usize, label: &str) -> Array2<Real> {
+        assert_eq!(rows.len(), n, "{label} row count");
+        let mut values = Vec::with_capacity(n * n);
+        for (row_idx, row) in rows.iter().enumerate() {
+            assert_eq!(row.len(), n, "{label} column count at row {row_idx}");
+            values.extend_from_slice(row);
+        }
+        Array2::from_shape_vec((n, n), values).unwrap()
+    }
+
+    fn assert_matrix_close(
+        label: &str,
+        actual: &Array2<Real>,
+        expected: &Array2<Real>,
+        tolerance: Real,
+    ) {
+        assert_eq!(actual.dim(), expected.dim(), "{label} dimensions");
+        let mut max_diff = 0.0;
+        let mut max_pos = (0, 0);
+        for row in 0..actual.nrows() {
+            for col in 0..actual.ncols() {
+                let diff = (actual[[row, col]] - expected[[row, col]]).abs();
+                if diff > max_diff {
+                    max_diff = diff;
+                    max_pos = (row, col);
+                }
+            }
+        }
+        assert!(
+            max_diff <= tolerance,
+            "{label}: max diff {max_diff:.16e} at ({}, {}), actual={:.16e}, expected={:.16e}, tolerance={tolerance:.1e}",
+            max_pos.0,
+            max_pos.1,
+            actual[[max_pos.0, max_pos.1]],
+            expected[[max_pos.0, max_pos.1]]
+        );
+    }
+
+    fn water_structure_for_binary_kfock_fixture() -> Structure {
+        Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn water_prescf_basis_for_binary_kfock_fixture() -> (Structure, GxtbModel, BasisSet) {
+        let structure = water_structure_for_binary_kfock_fixture();
+        let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+        let positions = model
+            .positions_from_structure(&structure)
+            .expect("lower water positions");
+        let translations = array![[0.0, 0.0, 0.0]];
+        let mut cache = model.new_cache();
+        model
+            .solve_eeqbc2025(
+                GxtbPrescfInput {
+                    positions: positions.view(),
+                    translations: translations.view(),
+                    external_potential: None,
+                    total_charge: 0.0,
+                },
+                &mut cache,
+            )
+            .expect("solve g-xTB EEQBC");
+        let d4s_rev_cn = [0.0, 0.0, 0.0];
+        let state = model
+            .pre_scf_state_from_solved_eeqbc_with_source_qvszp_and_internal_cn(
+                &structure,
+                translations.view(),
+                &d4s_rev_cn,
+                &cache,
+            )
+            .expect("build production g-xTB pre-SCF state");
+        let basis = model
+            .h0_qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(&structure, &state)
+            .expect("lower g-xTB H0 q-vSZP basis");
+        (structure, model, basis)
     }
 
     #[test]
@@ -8556,6 +8665,46 @@ mod tests {
             energy,
             expected_energy,
             1.0e-13,
+        );
+    }
+
+    #[test]
+    #[ignore = "strict full get_kfock cache parity waits for recovered descriptor producers that map SCF density/overlap into the Hadamard source chain"]
+    fn gxtb_default_dense_fock_matches_binary_get_kfock_water_call2_cache() {
+        let fixture = load_gxtb_kfock_fixture();
+        let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
+        assert_eq!(basis.nao(), fixture.nao, "g-xTB water AO count");
+        let density = matrix_from_rows(&fixture.density, fixture.nao, "binary get_kfock density");
+        let overlap = matrix_from_rows(&fixture.overlap, fixture.nao, "binary get_kfock overlap");
+        let expected = matrix_from_rows(
+            &fixture.ao_fock_cache,
+            fixture.nao,
+            "binary get_kfock AO Fock cache",
+        );
+        let densities = vec![density];
+        let mut actual = vec![Array2::zeros((fixture.nao, fixture.nao))];
+        let mut contribution =
+            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+                .expect("build default g-xTB MFX+OFX dense Fock");
+
+        contribution
+            .add_fock(
+                DenseFockInput {
+                    structure: &structure,
+                    basis: &basis,
+                    overlap: &overlap,
+                    density: &densities,
+                    nspin: 1,
+                },
+                &mut actual,
+            )
+            .expect("assemble default g-xTB dense Fock");
+
+        assert_matrix_close(
+            "default g-xTB dense Fock against binary get_kfock water call 2",
+            &actual[0],
+            &expected,
+            1.0e-8,
         );
     }
 
