@@ -3685,6 +3685,43 @@ pub enum GxtbKfockOutlinedWorkerExpandedSlot<'a> {
     OffDiagonal(GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot<'a>),
 }
 
+/// View-backed data for one same-index `fcn.08016cf2` source slot.
+///
+/// This is decompiled worker plumbing below the dense MFX/OFX full-Fock
+/// boundary in SI Eqs. 150-156. It recovers how the binary reads source vectors
+/// and tail weights before a diagonal writeback; it is not a standalone paper
+/// equation and does not assign BO, onsite-RI, onsite-FX, or final MFX labels.
+#[derive(Debug, Clone)]
+pub struct GxtbKfockOutlinedWorkerSameIndexSourceViewSlot<'a> {
+    pub source_views: GxtbKfockOutlinedWorkerSameIndexSourceViews<'a>,
+    pub tail_weight_indices: GxtbKfockOutlinedWorkerTailWeightIndexInput,
+    pub main_accumulator: Real,
+    pub secondary_accumulator: Real,
+    pub main_weight: Real,
+    pub secondary_weight: Real,
+}
+
+/// View-backed data for one off-diagonal `fcn.08016cf2` source slot.
+///
+/// This mirrors the off-diagonal branch of the same SI Eqs. 150-156 dense-Fock
+/// worker plumbing: source vectors and the mirror-tail weight are recovered
+/// from x64 addressing, while descriptor backing and chemistry ownership remain
+/// caller-owned until the surrounding `get_kfock` source producers are mapped.
+#[derive(Debug, Clone)]
+pub struct GxtbKfockOutlinedWorkerOffdiagonalSourceViewSlot<'a> {
+    pub source_views: GxtbKfockOutlinedWorkerOffdiagonalSourceViews<'a>,
+    pub tail_weight_indices: GxtbKfockOutlinedWorkerTailWeightIndexInput,
+    pub main_accumulator: Real,
+    pub main_weight: Real,
+}
+
+/// Branch-specific view-backed source slot in recovered tail-loop order.
+#[derive(Debug, Clone)]
+pub enum GxtbKfockOutlinedWorkerSourceViewSlot<'a> {
+    SameIndex(GxtbKfockOutlinedWorkerSameIndexSourceViewSlot<'a>),
+    OffDiagonal(GxtbKfockOutlinedWorkerOffdiagonalSourceViewSlot<'a>),
+}
+
 /// Result from one expanded source slot in recovered tail-loop order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbKfockOutlinedWorkerExpandedSlotResult {
@@ -4846,6 +4883,31 @@ pub fn gxtb_get_kfock_outlined_worker_tail_weights_from_views(
     views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
     input: GxtbKfockOutlinedWorkerTailWeightIndexInput,
 ) -> Result<GxtbKfockOutlinedWorkerTailWeights> {
+    Ok(GxtbKfockOutlinedWorkerTailWeights {
+        primary_weight: gxtb_get_kfock_outlined_worker_tail_primary_weight_from_views(
+            &views, input,
+        )?,
+        diagonal_secondary_weight:
+            gxtb_get_kfock_outlined_worker_tail_diagonal_secondary_weight_from_views(&views, input)?,
+        mirror_weight: gxtb_get_kfock_outlined_worker_tail_mirror_weight_from_views(&views, input)?,
+    })
+}
+
+fn gxtb_get_kfock_outlined_worker_tail_primary_weight_from_views(
+    views: &GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    input: GxtbKfockOutlinedWorkerTailWeightIndexInput,
+) -> Result<Real> {
+    gxtb_get_kfock_outlined_worker_source_view_value(
+        "tail primary_weight",
+        views.primary_weight.view(),
+        input.primary_weight_cursor_index,
+    )
+}
+
+fn gxtb_get_kfock_outlined_worker_tail_diagonal_secondary_weight_from_views(
+    views: &GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    input: GxtbKfockOutlinedWorkerTailWeightIndexInput,
+) -> Result<Real> {
     let diagonal_secondary_index =
         input.primary_register_index
             .checked_add(1)
@@ -4855,30 +4917,28 @@ pub fn gxtb_get_kfock_outlined_worker_tail_weights_from_views(
                     input.primary_register_index
                 ))
             })?;
+    gxtb_get_kfock_outlined_worker_source_view_value(
+        "tail diagonal_secondary_weight",
+        views.diagonal_secondary_weight.view(),
+        diagonal_secondary_index,
+    )
+}
+
+fn gxtb_get_kfock_outlined_worker_tail_mirror_weight_from_views(
+    views: &GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    input: GxtbKfockOutlinedWorkerTailWeightIndexInput,
+) -> Result<Real> {
     let mirror_weight_index = input.mirror_weight_index.checked_add(1).ok_or_else(|| {
         Error::InvalidInput(format!(
             "g-xTB fcn.08016cf2 tail mirror_weight_index {} cannot apply recovered +1 mirror-weight offset",
             input.mirror_weight_index
         ))
     })?;
-
-    Ok(GxtbKfockOutlinedWorkerTailWeights {
-        primary_weight: gxtb_get_kfock_outlined_worker_source_view_value(
-            "tail primary_weight",
-            views.primary_weight,
-            input.primary_weight_cursor_index,
-        )?,
-        diagonal_secondary_weight: gxtb_get_kfock_outlined_worker_source_view_value(
-            "tail diagonal_secondary_weight",
-            views.diagonal_secondary_weight,
-            diagonal_secondary_index,
-        )?,
-        mirror_weight: gxtb_get_kfock_outlined_worker_source_view_value(
-            "tail mirror_weight",
-            views.mirror_weight,
-            mirror_weight_index,
-        )?,
-    })
+    gxtb_get_kfock_outlined_worker_source_view_value(
+        "tail mirror_weight",
+        views.mirror_weight.view(),
+        mirror_weight_index,
+    )
 }
 
 /// Form the recovered same-index source terms before accumulator weighting.
@@ -5674,6 +5734,135 @@ pub fn gxtb_get_kfock_outlined_worker_apply_expanded_source_slots(
                         slot.mirror_weight,
                         slot.main_accumulator,
                         slot.source_inputs,
+                        slot.main_weight,
+                    )?;
+                results.push(GxtbKfockOutlinedWorkerExpandedSlotResult {
+                    tail_indices: result.tail_indices,
+                    main_accumulator: result.main_accumulator,
+                    secondary_accumulator: None,
+                });
+            }
+        }
+    }
+
+    Ok(results)
+}
+
+/// Apply view-backed source slots in the recovered `fcn.08016cf2` loop order.
+///
+/// g-xTB SI Eqs. 150-156 define dense, density-dependent MFX/OFX Fock
+/// contributions. This helper recovers only the binary worker layer underneath
+/// that equation boundary: source-vector offset selection, branch-specific
+/// tail-weight selection, accumulator updates, and writeback order. It must
+/// stay below paper-level chemistry labeling until the surrounding source
+/// producers identify which descriptor backs each source vector.
+pub fn gxtb_get_kfock_outlined_worker_apply_source_view_slots(
+    mut primary_output: ArrayViewMut1<'_, Real>,
+    mut mirror_output: ArrayViewMut1<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    source_view_slots: &[GxtbKfockOutlinedWorkerSourceViewSlot<'_>],
+) -> Result<Vec<GxtbKfockOutlinedWorkerExpandedSlotResult>> {
+    let tail_sequence = gxtb_get_kfock_outlined_worker_tail_index_sequence(loop_input)?;
+    if source_view_slots.len() != tail_sequence.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 source-view slot count {} does not match recovered tail sequence length {}",
+            source_view_slots.len(),
+            tail_sequence.len()
+        )));
+    }
+
+    for (slot_index, (source_view_slot, tail_slot)) in source_view_slots
+        .iter()
+        .zip(tail_sequence.iter())
+        .enumerate()
+    {
+        let source_branch = match source_view_slot {
+            GxtbKfockOutlinedWorkerSourceViewSlot::SameIndex(_) => {
+                GxtbKfockOutlinedWorkerTailBranch::SameIndex
+            }
+            GxtbKfockOutlinedWorkerSourceViewSlot::OffDiagonal(_) => {
+                GxtbKfockOutlinedWorkerTailBranch::OffDiagonal
+            }
+        };
+        if source_branch != tail_slot.indices.branch {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB fcn.08016cf2 source-view slot {slot_index} has branch {:?}, expected {:?} from recovered tail sequence",
+                source_branch,
+                tail_slot.indices.branch
+            )));
+        }
+
+        let tail_weight_indices = match source_view_slot {
+            GxtbKfockOutlinedWorkerSourceViewSlot::SameIndex(slot) => slot.tail_weight_indices,
+            GxtbKfockOutlinedWorkerSourceViewSlot::OffDiagonal(slot) => slot.tail_weight_indices,
+        };
+        if tail_weight_indices.primary_register_index != tail_slot.raw.primary_register_index {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB fcn.08016cf2 source-view slot {slot_index} primary_register_index {} does not match recovered tail rcx {}",
+                tail_weight_indices.primary_register_index,
+                tail_slot.raw.primary_register_index
+            )));
+        }
+    }
+
+    let mut results = Vec::with_capacity(tail_sequence.len());
+    for (source_view_slot, tail_slot) in source_view_slots.iter().zip(tail_sequence.iter()) {
+        match source_view_slot {
+            GxtbKfockOutlinedWorkerSourceViewSlot::SameIndex(slot) => {
+                let primary_weight = gxtb_get_kfock_outlined_worker_tail_primary_weight_from_views(
+                    &tail_weight_views,
+                    slot.tail_weight_indices,
+                )?;
+                let diagonal_secondary_weight =
+                    gxtb_get_kfock_outlined_worker_tail_diagonal_secondary_weight_from_views(
+                        &tail_weight_views,
+                        slot.tail_weight_indices,
+                    )?;
+                let source_inputs =
+                    gxtb_get_kfock_outlined_worker_same_index_source_inputs_from_views(
+                        slot.source_views.clone(),
+                    )?;
+                let result =
+                    gxtb_get_kfock_outlined_worker_store_same_index_source_slice_from_recovered_indices(
+                        primary_output.view_mut(),
+                        tail_slot.raw,
+                        primary_weight,
+                        diagonal_secondary_weight,
+                        slot.main_accumulator,
+                        slot.secondary_accumulator,
+                        &source_inputs,
+                        slot.main_weight,
+                        slot.secondary_weight,
+                    )?;
+                results.push(GxtbKfockOutlinedWorkerExpandedSlotResult {
+                    tail_indices: result.tail_indices,
+                    main_accumulator: result.accumulators.main,
+                    secondary_accumulator: Some(result.accumulators.secondary),
+                });
+            }
+            GxtbKfockOutlinedWorkerSourceViewSlot::OffDiagonal(slot) => {
+                let primary_weight = gxtb_get_kfock_outlined_worker_tail_primary_weight_from_views(
+                    &tail_weight_views,
+                    slot.tail_weight_indices,
+                )?;
+                let mirror_weight = gxtb_get_kfock_outlined_worker_tail_mirror_weight_from_views(
+                    &tail_weight_views,
+                    slot.tail_weight_indices,
+                )?;
+                let source_inputs =
+                    gxtb_get_kfock_outlined_worker_offdiagonal_source_inputs_from_views(
+                        slot.source_views.clone(),
+                    )?;
+                let result =
+                    gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slice_from_recovered_indices(
+                        primary_output.view_mut(),
+                        mirror_output.view_mut(),
+                        tail_slot.raw,
+                        primary_weight,
+                        mirror_weight,
+                        slot.main_accumulator,
+                        &source_inputs,
                         slot.main_weight,
                     )?;
                 results.push(GxtbKfockOutlinedWorkerExpandedSlotResult {

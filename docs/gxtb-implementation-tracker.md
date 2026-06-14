@@ -82,6 +82,15 @@ Principles:
   `+1` offset for diagonal secondary weight, and applies the recovered `+1`
   offset for mirror weight while leaving `%r10` index provenance and descriptor
   backing storage explicit.
+- Implementation log: `gxtb_get_kfock_outlined_worker_apply_source_view_slots()`
+  now composes the recovered `fcn.08016cf2` source-vector and tail-weight views
+  in the nested `%rcx/%rdi` tail-loop order. This is the decompiled worker
+  plumbing under the SI Eqs. 150-156 dense MFX/OFX full-Fock boundary: it
+  validates branch order, binds each slot's tail-weight `primary_register_index`
+  to the raw `%rcx` value, expands branch-specific source views, and selects
+  only the tail weights consumed by that branch. It still does not assign final
+  BO/onsite-RI/onsite-FX labels; the next recovered layer is the source-vector
+  producer/backing descriptor mapping.
 
 ## Status Update: 2026-06-12
 

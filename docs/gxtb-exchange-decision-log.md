@@ -111,6 +111,11 @@ Current source-label guard:
   `primary_register_index + 1` from `0x8(%rsi,%rcx,8)`, and mirror weight uses
   `mirror_weight_index + 1` from `0x8(%rsi,%r10)`. The `%r10` provenance and
   backing descriptor selection remain caller-owned.
+- `gxtb_get_kfock_outlined_worker_apply_source_view_slots` composes recovered `fcn.08016cf2` source-vector and tail-weight views for the SI Eqs. 150-156 dense MFX/OFX full-Fock boundary. It validates recovered branch order and binds
+  each slot's tail-weight `primary_register_index` to the raw `%rcx` tail
+  index before lowering through the reviewed source-slice reducers. This is a
+  source/weight plumbing bridge only; descriptor backing and BO/onsite-RI/
+  onsite-FX labels remain outside this layer.
 - The recovered Hadamard branch remains binary-inactive through
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until the
   BO/onsite-RI source-producer chain is wired and parity-tested.
