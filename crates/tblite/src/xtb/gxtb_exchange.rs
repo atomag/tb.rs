@@ -2426,6 +2426,109 @@ pub fn gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
     })
 }
 
+/// Compose the recovered finite `get_kfock` source stage from density and overlap.
+///
+/// ARM64 `mfx-get-kfock` runtime dumps record the call registers as
+/// `x3 = density` and `x4 = overlap`. The matching x64 decompile lowers those
+/// arguments to `arg4 -> var_4a8h` and `arg5 -> var_4a0h`; line 1468 then
+/// computes `var_760 = wrap_dsymm(var_4a0h, var_c80h, ...)`, where `var_c80h`
+/// is the current rank-lowered density spin slice selected from `var_4a8h`.
+/// This helper locks that descriptor-role mapping into one safe Rust boundary
+/// while keeping the still-unassigned `iStack_920` source factor explicit.
+pub fn gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice(
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    var_760_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    i_stack_920_source_factor: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+) -> Result<GxtbKfockRecoveredSourceStage> {
+    validate_gxtb_get_kfock_density_overlap_spin_slice(
+        density_spin_slice,
+        overlap,
+        basis,
+        "source stage",
+    )?;
+
+    gxtb_get_kfock_recovered_source_stage_from_var4a0(
+        overlap,
+        density_spin_slice,
+        var_760_scratch,
+        density_spin_slice,
+        one_based_density_column,
+        i_stack_920_source_factor,
+        basis,
+        tensor,
+    )
+}
+
+/// Compose recovered finite `get_kfock` pre-worker setup from density and overlap.
+///
+/// This is the pre-worker counterpart of
+/// [`gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice`]:
+/// it preserves the binary register mapping `density -> var_4a8/var_c80` and
+/// `overlap -> var_4a0`, then keeps the decompiled line-2524 zero-DGEMM
+/// workspace visible in the returned stage.
+pub fn gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_spin_slice(
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    var_760_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    i_stack_920_source_factor: ArrayView2<'_, Real>,
+    i_stack_c20_scratch: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+) -> Result<GxtbKfockRecoveredPreWorkerStage> {
+    validate_gxtb_get_kfock_density_overlap_spin_slice(
+        density_spin_slice,
+        overlap,
+        basis,
+        "pre-worker stage",
+    )?;
+
+    gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
+        overlap,
+        density_spin_slice,
+        var_760_scratch,
+        density_spin_slice,
+        one_based_density_column,
+        i_stack_920_source_factor,
+        i_stack_c20_scratch,
+        basis,
+        tensor,
+    )
+}
+
+fn validate_gxtb_get_kfock_density_overlap_spin_slice(
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    stage: &str,
+) -> Result<()> {
+    let shape = density_spin_slice.dim();
+    if shape.0 == 0 || shape.0 != shape.1 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock density/overlap {stage} needs a nonempty square density spin slice, got {:?}",
+            density_spin_slice.dim()
+        )));
+    }
+    if overlap.dim() != shape {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock density/overlap {stage} needs overlap shape {:?}, got {:?}",
+            shape,
+            overlap.dim()
+        )));
+    }
+    if shape.0 != basis.nao {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock density/overlap {stage} AO count {} does not match basis nao {}",
+            shape.0, basis.nao
+        )));
+    }
+    Ok(())
+}
+
 /// Expose the line-2541 `fcn.08016cf2` hidden fan-in from pre-worker state.
 ///
 /// The returned views intentionally borrow the descriptor-level state rather
