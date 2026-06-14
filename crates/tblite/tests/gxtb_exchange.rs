@@ -41,6 +41,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_cluster_scales,
     gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_labeled_cluster_scales,
     gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
+    gxtb_get_kfock_hadamard_recovered_literal_prefactors,
     gxtb_get_kfock_hadamard_recovered_scale_source_labels, gxtb_get_kfock_hadamard_source_aliases,
     gxtb_get_kfock_istack920_product_source,
     gxtb_get_kfock_istack920_product_source_from_factor_descriptor,
@@ -103,12 +104,13 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockHadamardCluster2SourceDescriptorInput, GxtbKfockHadamardCluster3SourceDescriptorInput,
     GxtbKfockHadamardClusterKind, GxtbKfockHadamardClusterScaleSet,
     GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs,
-    GxtbKfockLine3297ScatterIndexInput, GxtbKfockOutlinedWorkerAccumulatorResult,
-    GxtbKfockOutlinedWorkerExpandedSlot, GxtbKfockOutlinedWorkerHiddenStackRoleKind,
-    GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot, GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
-    GxtbKfockOutlinedWorkerSameIndexExpandedSlot, GxtbKfockOutlinedWorkerSameIndexSourceInput,
-    GxtbKfockOutlinedWorkerTailBranch, GxtbKfockOutlinedWorkerTailIndexInput,
-    GxtbKfockOutlinedWorkerTailLoopInput, GxtbKfockPostCluster3WorkerSliceDescriptorInput,
+    GxtbKfockHadamardScaleViews, GxtbKfockLine3297ScatterIndexInput,
+    GxtbKfockOutlinedWorkerAccumulatorResult, GxtbKfockOutlinedWorkerExpandedSlot,
+    GxtbKfockOutlinedWorkerHiddenStackRoleKind, GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot,
+    GxtbKfockOutlinedWorkerOffdiagonalSourceInput, GxtbKfockOutlinedWorkerSameIndexExpandedSlot,
+    GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockOutlinedWorkerTailBranch,
+    GxtbKfockOutlinedWorkerTailIndexInput, GxtbKfockOutlinedWorkerTailLoopInput,
+    GxtbKfockPostCluster3WorkerSliceDescriptorInput,
     GxtbKfockPostCluster3WorkerX64DescriptorFields, GxtbKfockRecoveredDescriptor,
     GxtbKfockRecoveredObjectSlot, GxtbKfockRecoveredStackArg, GxtbKfockShellHadamardTerm,
     GxtbKfockSourceFactorDescriptorInput, GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm,
@@ -3912,6 +3914,161 @@ fn get_kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
 }
 
 #[test]
+fn get_kfock_hadamard_literal_prefactors_match_x64_nlitpack_values() {
+    let literals = gxtb_get_kfock_hadamard_recovered_literal_prefactors();
+
+    assert_close(
+        literals.cluster1.shell_prefactor,
+        1.0,
+        0.0,
+        "cluster1 shell __NLITPACK_1.0.3.a",
+    );
+    assert_close(
+        literals.cluster1.atom_prefactor.unwrap(),
+        -4.0,
+        0.0,
+        "cluster1 atom __NLITPACK_2.0.3.a",
+    );
+    assert_close(
+        literals.cluster1.onsite_fx_prefactor,
+        0.5,
+        0.0,
+        "cluster1 onsite-FX __NLITPACK_0.0.3.a",
+    );
+    assert_close(
+        literals.cluster1.onsite_ri_prefactor,
+        -2.0,
+        0.0,
+        "cluster1 onsite-RI __NLITPACK_4.0.3.a",
+    );
+    assert_eq!(
+        literals.cluster1.onsite_fx_aux_selector,
+        Some(-1),
+        "cluster1 onsite-FX __NLITPACK_3.0.3.a is an i32 selector, not a Real prefactor"
+    );
+
+    for (label, cluster) in [
+        ("cluster2", literals.cluster2),
+        ("cluster3", literals.cluster3),
+    ] {
+        assert_close(
+            cluster.shell_prefactor,
+            1.0,
+            0.0,
+            &format!("{label} shell __NLITPACK_1.0.3.a"),
+        );
+        assert_eq!(
+            cluster.atom_prefactor, None,
+            "{label} has no atom Hadamard helper in the recovered x64 contract"
+        );
+        assert_close(
+            cluster.onsite_fx_prefactor,
+            0.5,
+            0.0,
+            &format!("{label} onsite-FX __NLITPACK_0.0.3.a"),
+        );
+        assert_close(
+            cluster.onsite_ri_prefactor,
+            -2.0,
+            0.0,
+            &format!("{label} onsite-RI __NLITPACK_4.0.3.a"),
+        );
+        assert_eq!(
+            cluster.onsite_fx_aux_selector, None,
+            "{label} has no recovered nonzero onsite-FX auxiliary selector"
+        );
+    }
+}
+
+#[test]
+fn get_kfock_hadamard_recovered_literals_build_cluster_scale_set() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let shell_scale_1 = Array2::from_elem((basis.nsh, basis.nsh), 0.11);
+    let shell_scale_2 = Array2::from_elem((basis.nsh, basis.nsh), -0.17);
+    let shell_scale_3 = Array2::from_elem((basis.nsh, basis.nsh), 0.23);
+    let atom_scale_1 = Array2::from_elem((structure.natoms, structure.natoms), -0.29);
+    let atom_scale_2 = Array2::from_elem((structure.natoms, structure.natoms), 0.31);
+    let atom_scale_3 = Array2::from_elem((structure.natoms, structure.natoms), -0.37);
+    let fx_tensor_1 = Array4::from_elem((2, 2, structure.natoms, structure.natoms), 0.41);
+    let fx_tensor_2 = Array4::from_elem((2, 2, structure.natoms, structure.natoms), -0.43);
+    let fx_tensor_3 = Array4::from_elem((2, 2, structure.natoms, structure.natoms), 0.47);
+    let ri_tensor_1 = Array4::from_elem((2, 2, structure.natoms, structure.natoms), -0.53);
+    let ri_tensor_2 = Array4::from_elem((2, 2, structure.natoms, structure.natoms), 0.59);
+    let ri_tensor_3 = Array4::from_elem((2, 2, structure.natoms, structure.natoms), -0.61);
+
+    let scales = GxtbKfockHadamardClusterScaleSet::from_recovered_literal_prefactors(
+        GxtbKfockHadamardScaleViews {
+            shell_scale: shell_scale_1.view(),
+            atom_scale: atom_scale_1.view(),
+            onsite_fx_tensor: fx_tensor_1.view(),
+            onsite_ri_tensor: ri_tensor_1.view(),
+        },
+        GxtbKfockHadamardScaleViews {
+            shell_scale: shell_scale_2.view(),
+            atom_scale: atom_scale_2.view(),
+            onsite_fx_tensor: fx_tensor_2.view(),
+            onsite_ri_tensor: ri_tensor_2.view(),
+        },
+        GxtbKfockHadamardScaleViews {
+            shell_scale: shell_scale_3.view(),
+            atom_scale: atom_scale_3.view(),
+            onsite_fx_tensor: fx_tensor_3.view(),
+            onsite_ri_tensor: ri_tensor_3.view(),
+        },
+    );
+
+    assert_close(
+        scales.cluster1.shell_prefactor,
+        1.0,
+        0.0,
+        "cluster1 shell prefactor",
+    );
+    assert_close(
+        scales.cluster1.atom_prefactor,
+        -4.0,
+        0.0,
+        "cluster1 atom prefactor",
+    );
+    assert_close(
+        scales.cluster1.onsite_fx_prefactor,
+        0.5,
+        0.0,
+        "cluster1 onsite-FX prefactor",
+    );
+    assert_close(
+        scales.cluster1.onsite_ri_prefactor,
+        -2.0,
+        0.0,
+        "cluster1 onsite-RI prefactor",
+    );
+    assert_close(
+        scales.cluster2.atom_prefactor,
+        0.0,
+        0.0,
+        "cluster2 inactive atom prefactor",
+    );
+    assert_close(
+        scales.cluster3.atom_prefactor,
+        0.0,
+        0.0,
+        "cluster3 inactive atom prefactor",
+    );
+    assert_close(
+        scales.cluster2.shell_scale[[0, 0]],
+        -0.17,
+        0.0,
+        "cluster2 shell scale view",
+    );
+    assert_close(
+        scales.cluster3.onsite_ri_tensor[[0, 0, 0, 0]],
+        -0.61,
+        0.0,
+        "cluster3 onsite-RI tensor view",
+    );
+}
+
+#[test]
 fn get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
     let log_path = repo_root().join("docs/gxtb-exchange-decision-log.md");
     let log = fs::read_to_string(&log_path).unwrap_or_else(|err| {
@@ -3963,6 +4120,19 @@ fn get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
         log.contains("Do not rewrite these object expressions from slot names alone"),
         "decision log must warn against replacing recovered object expressions with coarse slots"
     );
+    for expected_row in [
+        "| `__NLITPACK_1.0.3.a` | `Real` | `1.0` | shell Hadamard prefactor for clusters 1, 2, and 3 |",
+        "| `__NLITPACK_2.0.3.a` | `Real` | `-4.0` | cluster-1 atom BO-correction prefactor |",
+        "| `__NLITPACK_0.0.3.a` | `Real` | `0.5` | onsite-FX prefactor for clusters 1, 2, and 3 |",
+        "| `__NLITPACK_4.0.3.a` | `Real` | `-2.0` | onsite-RI prefactor for clusters 1, 2, and 3 |",
+        "| `__NLITPACK_3.0.3.a` | `i32` | `-1` | cluster-1 onsite-FX auxiliary selector, not a `Real` prefactor |",
+    ] {
+        assert!(
+            log.contains(expected_row),
+            "exchange decision log {} must contain recovered literal row: {expected_row}",
+            log_path.display()
+        );
+    }
 }
 
 #[test]

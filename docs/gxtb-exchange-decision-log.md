@@ -103,8 +103,29 @@ Current source-label guard:
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until the
   BO/onsite-RI source-producer chain is wired and parity-tested.
 
+Current literal guard:
+
+- `gxtb_get_kfock_hadamard_recovered_literal_prefactors` owns the reviewed
+  x64 `__NLITPACK` literal table for the recovered Hadamard helper clusters.
+  These literals come from `src_tblite_exchange_fock.f90.o` rodata and the
+  call-site anchors around `0x0801539b..0x080160dd`. Do not replace them with
+  caller-supplied tuning constants.
+
+| symbol | type | value | use |
+| --- | --- | --- | --- |
+| `__NLITPACK_1.0.3.a` | `Real` | `1.0` | shell Hadamard prefactor for clusters 1, 2, and 3 |
+| `__NLITPACK_2.0.3.a` | `Real` | `-4.0` | cluster-1 atom BO-correction prefactor |
+| `__NLITPACK_0.0.3.a` | `Real` | `0.5` | onsite-FX prefactor for clusters 1, 2, and 3 |
+| `__NLITPACK_4.0.3.a` | `Real` | `-2.0` | onsite-RI prefactor for clusters 1, 2, and 3 |
+| `__NLITPACK_3.0.3.a` | `i32` | `-1` | cluster-1 onsite-FX auxiliary selector, not a `Real` prefactor |
+
 ## Recent Decision Entries
 
+- current slice: recovered Hadamard cluster scale views now acquire x64
+  literal prefactors through
+  `GxtbKfockHadamardClusterScaleSet::from_recovered_literal_prefactors`, keeping
+  the cluster-1 onsite-FX `-1` auxiliary selector as metadata rather than a
+  real-valued multiplier.
 - current slice: the x64 slicer and Rust exchange module now expose the
   post-cluster3 `fcn.0801667b` caller contract after the line-3297 scatter;
   this is the next worker-body recovery target, not an enabled chemistry term.

@@ -2604,6 +2604,16 @@ population state it needs, not another isolated parameter table.
   product RHS. This removes another caller-owned matrix from the recovered
   setup path, but the final BO/onsite-RI label and nonzero branch activation
   are still future parity work.
+- [x] Anchored the recovered finite `get_kfock` Hadamard literal prefactors.
+  `gxtb_get_kfock_hadamard_recovered_literal_prefactors()` records the x64
+  `__NLITPACK` values read from `src_tblite_exchange_fock.f90.o`: shell `1.0`,
+  cluster-1 atom `-4.0`, onsite-FX `0.5`, onsite-RI `-2.0`, plus the
+  cluster-1 onsite-FX integer auxiliary selector `-1`. The new
+  `GxtbKfockHadamardScaleViews` boundary and
+  `GxtbKfockHadamardClusterScaleSet::from_recovered_literal_prefactors()`
+  attach those literals to per-cluster scale/tensor views, replacing arbitrary
+  caller-side prefactors without turning on the still-unwired recovered
+  Hadamard contribution.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`
