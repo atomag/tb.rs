@@ -18,27 +18,6 @@ jobs:
         run: |
           python3 scripts/make_debug_tb_archive.py --output tb.rs.zip
 
-      - name: Validate archive contents
-        run: |
-          python3 scripts/make_debug_tb_archive.py --output tb.rs.zip --check
-          unzip -l tb.rs.zip | grep -F 'tb.rs/Cargo.toml'
-          unzip -l tb.rs.zip | grep -F 'tb.rs/app/Cargo.toml'
-          unzip -l tb.rs.zip | grep -F 'tb.rs/app/src/main.rs'
-          unzip -l tb.rs.zip | grep -F 'tb.rs/docs/offline-build.md'
-          unzip -l tb.rs.zip | grep -F 'tb.rs/ref/tblite/README.md'
-          unzip -l tb.rs.zip | grep -F 'tb.rs/ref/tblite/src/tblite/context.f90'
-          if unzip -l tb.rs.zip | grep -E 'tb\.rs/(target/|prebuilt/|ref/tblite/build/|ref/tblite/build_local/|.*\.(dylib|so|a|rlib|exe)$|.*\.dSYM/)'; then
-            echo "tb.rs.zip contains binary/build artifacts" >&2
-            exit 1
-          fi
-
-      - name: Verify packaged source compiles offline
-        run: |
-          rm -rf /tmp/tb_rs_offline
-          unzip -q tb.rs.zip -d /tmp/tb_rs_offline
-          cd /tmp/tb_rs_offline/tb.rs
-          CARGO_NET_OFFLINE=true cargo build --workspace --locked --offline
-
       - name: Record checksum
         run: sha256sum tb.rs.zip > tb.rs.zip.sha256
 
@@ -50,3 +29,42 @@ jobs:
             tb.rs.zip
             tb.rs.zip.sha256
           if-no-files-found: error
+
+  validate:
+    name: Validate offline source package
+    runs-on: ubuntu-latest
+    needs: package
+    steps:
+      - name: Download source package
+        uses: actions/download-artifact@v4
+        with:
+          name: tb.rs
+
+      - name: Validate archive contents
+        run: |
+          sha256sum -c tb.rs.zip.sha256
+          unzip -l tb.rs.zip | grep -F 'tb.rs/Cargo.toml'
+          unzip -l tb.rs.zip | grep -F 'tb.rs/app/Cargo.toml'
+          unzip -l tb.rs.zip | grep -F 'tb.rs/app/src/main.rs'
+          unzip -l tb.rs.zip | grep -F 'tb.rs/tests/parity_systems/NaCoO2_layered.poscar'
+          unzip -l tb.rs.zip | grep -F 'tb.rs/docs/offline-build.md'
+          unzip -l tb.rs.zip | grep -F 'tb.rs/ref/tblite/README.md'
+          unzip -l tb.rs.zip | grep -F 'tb.rs/ref/tblite/src/tblite/context.f90'
+          if unzip -l tb.rs.zip | grep -E 'tb\.rs/(target/|prebuilt/|ref/tblite/build/|ref/tblite/build_local/|.*\.(dylib|so|a|rlib|exe)$|.*\.dSYM/)'; then
+            echo "tb.rs.zip contains binary/build artifacts" >&2
+            exit 1
+          fi
+          rm -rf /tmp/tb_rs_offline
+          unzip -q tb.rs.zip -d /tmp/tb_rs_offline
+          cd /tmp/tb_rs_offline/tb.rs
+          python3 scripts/make_debug_tb_archive.py --output "$GITHUB_WORKSPACE/tb.rs.zip" --check
+
+      - name: Verify packaged source compiles offline
+        run: |
+          cd /tmp/tb_rs_offline/tb.rs
+          CARGO_NET_OFFLINE=true cargo build --workspace --locked --offline
+
+      - name: Run packaged GFN2 convergence regression
+        run: |
+          cd /tmp/tb_rs_offline/tb.rs
+          CARGO_NET_OFFLINE=true cargo test -p tblite --locked --offline test_gfn2_na_co_o_layered_pbc_converges -- --nocapture

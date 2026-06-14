@@ -1001,7 +1001,11 @@ mod tests {
                 structure.total_charge,
             )
             .expect("prepare finite g-xTB components");
-        let expected_classical = components.atomic_increment_energy + components.repulsion_energy;
+        assert!(
+            components.repulsion_energy.abs() > 1.0e-8,
+            "test must exercise a non-zero diagnostic pre-SCF repulsion component"
+        );
+        let expected_classical = components.atomic_increment_energy;
         let calc = XtbCalculator::gxtb(&structure)
             .expect("build finite g-xTB calculator")
             .with_max_iter(1);
@@ -1015,7 +1019,7 @@ mod tests {
         assert!(result.scf_energy.is_finite());
         assert!(
             (result.classical_energy - expected_classical).abs() <= 1.0e-12,
-            "g-xTB single-point classical energy must come from prepared pre-SCF components"
+            "g-xTB single-point classical energy must use the prepared atomic increment without double-counting diagnostic pre-SCF repulsion"
         );
     }
 
@@ -1289,6 +1293,52 @@ mod tests {
             result.energy,
             ref_energy,
             (result.energy - ref_energy).abs()
+        );
+    }
+
+    /// Regression coverage for a layered sodium cobalt oxide PBC GFN2 case.
+    ///
+    /// The fixture is a compact P6_3/mmc-style NaCoO2 cell: 2 formula units,
+    /// closed-shell neutral electron count, and transition-metal oxide bonding.
+    #[test]
+    fn test_gfn2_na_co_o_layered_pbc_converges() {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems/NaCoO2_layered.poscar");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        assert_ne!(structure.periodic, PeriodicBoundary::None);
+
+        let calc = CalculatorBuilder::gfn2(&structure).unwrap();
+        let result = calc.single_point(&structure, None).unwrap();
+
+        eprintln!(
+            "NaCoO2 layered PBC total energy: {:.12}, scf: {:.12}, classical: {:.12}, converged: {}, iterations: {}",
+            result.energy,
+            result.scf_energy,
+            result.classical_energy,
+            result.converged,
+            result.iterations
+        );
+
+        assert!(
+            result.energy.is_finite(),
+            "NaCoO2 total energy is not finite"
+        );
+        assert!(
+            result.scf_energy.is_finite(),
+            "NaCoO2 SCF energy is not finite"
+        );
+        assert!(
+            result.classical_energy.is_finite(),
+            "NaCoO2 classical energy is not finite"
+        );
+        assert!(
+            result.converged,
+            "GFN2 SCF did not converge for layered NaCoO2 PBC within the default iteration budget"
+        );
+        assert!(
+            result.iterations <= 250,
+            "NaCoO2 convergence should fit the default GFN2 iteration budget, got {} iterations",
+            result.iterations
         );
     }
 

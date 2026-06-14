@@ -34,6 +34,7 @@ REQUIRED_ENTRIES = {
     "app/src/main.rs",
     "scripts/make_debug_tb_archive.py",
     ".github/workflows/debug-tb-package.yml",
+    "tests/parity_systems/NaCoO2_layered.poscar",
     "docs/offline-build.md",
     "ref/tblite/README.md",
     "ref/tblite/meson.build",
