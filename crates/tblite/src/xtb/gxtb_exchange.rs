@@ -2440,6 +2440,35 @@ pub fn gxtb_get_kfock_recovered_source_stage_from_var4a0(
     })
 }
 
+/// Compose the recovered source stage with `var_4a0h` as the `iStack_920`
+/// product RHS.
+///
+/// The x64 optimized product blocks seed the second product cursor from
+/// `var_4a0h` data and strides before storing
+/// `iStack_920 = var_760 * var_4a0`. This helper names that recovered backing
+/// source while still leaving the final BO/onsite-RI chemistry label and branch
+/// activation to the caller.
+pub fn gxtb_get_kfock_recovered_source_stage_with_var4a0_source_factor(
+    var_4a0: ArrayView2<'_, Real>,
+    var_c80: ArrayView2<'_, Real>,
+    var_760_scratch: ArrayView2<'_, Real>,
+    var_4a8: ArrayView2<'_, Real>,
+    one_based_column: usize,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+) -> Result<GxtbKfockRecoveredSourceStage> {
+    gxtb_get_kfock_recovered_source_stage_from_var4a0(
+        var_4a0,
+        var_c80,
+        var_760_scratch,
+        var_4a8,
+        one_based_column,
+        var_4a0,
+        basis,
+        tensor,
+    )
+}
+
 /// Compose recovered finite `get_kfock` setup through the line-2524 DGEMM.
 ///
 /// The result is the ordered source state immediately before the line-2541
@@ -2465,6 +2494,44 @@ pub fn gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
         var_4a8,
         one_based_column,
         i_stack_920_source_factor,
+        basis,
+        tensor,
+    )?;
+    let i_stack_c20_after_line2524 = gxtb_get_kfock_apply_line2524_zero_dgemm_update(
+        source_stage.var_760_after_line1468.view(),
+        var_4a0,
+        i_stack_c20_scratch,
+    )?;
+
+    Ok(GxtbKfockRecoveredPreWorkerStage {
+        source_stage,
+        i_stack_c20_after_line2524,
+    })
+}
+
+/// Compose the recovered pre-worker setup with `var_4a0h` as the `iStack_920`
+/// product RHS.
+///
+/// This extends
+/// [`gxtb_get_kfock_recovered_source_stage_with_var4a0_source_factor`] with the
+/// reviewed line-2524 zero-DGEMM workspace, preserving binary setup order
+/// without enabling the unresolved exchange contribution.
+pub fn gxtb_get_kfock_recovered_pre_worker_stage_with_var4a0_source_factor(
+    var_4a0: ArrayView2<'_, Real>,
+    var_c80: ArrayView2<'_, Real>,
+    var_760_scratch: ArrayView2<'_, Real>,
+    var_4a8: ArrayView2<'_, Real>,
+    one_based_column: usize,
+    i_stack_c20_scratch: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+) -> Result<GxtbKfockRecoveredPreWorkerStage> {
+    let source_stage = gxtb_get_kfock_recovered_source_stage_with_var4a0_source_factor(
+        var_4a0,
+        var_c80,
+        var_760_scratch,
+        var_4a8,
+        one_based_column,
         basis,
         tensor,
     )?;
