@@ -89,10 +89,11 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice,
     gxtb_get_kfock_recovered_source_stage_from_var4a0,
     gxtb_get_kfock_recovered_source_stage_with_var4a0_source_factor,
-    gxtb_get_kfock_source_setup_events, gxtb_get_kfock_var4a8_current_column_source,
-    gxtb_get_kfock_var760_diagonal_source, gxtb_mfx_ao_gamma_from_tables,
-    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
-    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_get_kfock_shell_hadamard_worker_argument_contracts, gxtb_get_kfock_source_setup_events,
+    gxtb_get_kfock_var4a8_current_column_source, gxtb_get_kfock_var760_diagonal_source,
+    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
+    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
+    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
@@ -3815,7 +3816,7 @@ fn get_kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
     );
     assert_eq!(
         cluster1[0].object_slot,
-        Some(GxtbKfockRecoveredObjectSlot::ShellScale0x4c)
+        Some(GxtbKfockRecoveredObjectSlot::ShellExtent0x4c)
     );
     assert_eq!(cluster1[0].object_expression, Some("iVar47 + 0x4c"));
 
@@ -3981,6 +3982,61 @@ fn get_kfock_hadamard_literal_prefactors_match_x64_nlitpack_values() {
 }
 
 #[test]
+fn get_kfock_shell_hadamard_worker_contract_identifies_real_scale_arg4() {
+    let contracts = gxtb_get_kfock_shell_hadamard_worker_argument_contracts();
+
+    assert_eq!(contracts.cluster1.evidence_line, 2648);
+    assert_eq!(contracts.cluster1.worker_symbol, "fcn.08031839");
+    assert_eq!(
+        contracts.cluster1.shell_extent_arg1, "iVar47 + 0x4c",
+        "cluster1 visible arg1 is the shell loop extent descriptor"
+    );
+    assert_eq!(
+        contracts.cluster1.shell_scale_arg4, "iStack_d0 + 0x140",
+        "cluster1 real shell-pair scale is loaded from wrapper arg4"
+    );
+    assert_eq!(
+        contracts.cluster1.source_arg5,
+        GxtbKfockRecoveredDescriptor::Var760
+    );
+    assert_eq!(
+        contracts.cluster1.target_hidden_arg,
+        GxtbKfockRecoveredDescriptor::IStack920
+    );
+    assert_eq!(
+        contracts.cluster1.prefactor_arg6_literal,
+        "obj.__NLITPACK_1.0.3.a"
+    );
+    assert_eq!(contracts.cluster1.mode_hidden_arg, Some(0));
+
+    assert_eq!(
+        contracts.cluster2.shell_extent_arg1, "iVar23 + 0x4c",
+        "cluster2 visible arg1 remains the extent descriptor"
+    );
+    assert_eq!(
+        contracts.cluster2.shell_scale_arg4, "iVar55 + 0x140",
+        "cluster2 real shell scale comes from the current secondary object"
+    );
+    assert_eq!(
+        contracts.cluster3.shell_extent_arg1, "iVar53 + 0x4c",
+        "cluster3 visible arg1 remains the extent descriptor"
+    );
+    assert_eq!(
+        contracts.cluster3.shell_scale_arg4, "iStack_d0 + 0x140",
+        "cluster3 real shell scale comes from current iStack_d0 slot 0x140"
+    );
+
+    let labels = gxtb_get_kfock_hadamard_recovered_scale_source_labels();
+    assert_eq!(
+        labels.cluster1.shell_scale,
+        Some("iStack_d0 + 0x140"),
+        "scale labels must name the real arg4 scale descriptor, not arg1 +0x4c"
+    );
+    assert_eq!(labels.cluster2.shell_scale, Some("iVar55 + 0x140"));
+    assert_eq!(labels.cluster3.shell_scale, Some("iStack_d0 + 0x140"));
+}
+
+#[test]
 fn get_kfock_hadamard_recovered_literals_build_cluster_scale_set() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -4107,7 +4163,7 @@ fn get_kfock_cluster1_scale_fields_from_tables_map_known_object_slots() {
         inputs.shell_scale[[0, 0]],
         0.07,
         0.0,
-        "explicit unresolved cluster1 shell scale slot 0x4c",
+        "explicit unresolved cluster1 shell scale arg4 slot 0x140",
     );
     assert_close(
         inputs.atom_prefactor,
@@ -4139,8 +4195,8 @@ fn get_kfock_cluster1_scale_fields_from_tables_map_known_object_slots() {
         .cluster1_scale_inputs_from_recovered_literals(&basis, wrong_shell_scale.view())
         .expect_err("wrong shell-scale shape must be rejected before cluster assembly");
     assert!(
-        err.to_string().contains("shell scale slot 0x4c"),
-        "shape error should identify unresolved shell-scale slot 0x4c: {err}"
+        err.to_string().contains("shell scale arg4 slot 0x140"),
+        "shape error should identify unresolved shell-scale arg4 slot 0x140: {err}"
     );
 }
 
@@ -4198,7 +4254,7 @@ fn get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
     );
     assert!(
         log.contains(
-            "`GxtbKfockCluster1ScaleFields` owns cluster-1 slots `0x350`, `0x1a0`, and `0x290`, while shell-scale slot `0x4c` remains explicit"
+            "`GxtbKfockCluster1ScaleFields` owns cluster-1 slots `0x350`, `0x1a0`, and `0x290`, while shell-scale arg4 slot `0x140` remains explicit"
         ),
         "decision log must pin the cluster-1 known-scale-field boundary"
     );

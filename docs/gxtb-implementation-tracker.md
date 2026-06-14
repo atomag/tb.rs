@@ -2619,10 +2619,13 @@ population state it needs, not another isolated parameter table.
   primary exchange-object scale slots: BO atom-pair damping `0x350`,
   onsite-FX tensor `0x1a0`, and onsite-RI tensor `0x290`. The bridge can build
   cluster-1 `GxtbKfockHadamardScaleInputs` with recovered literal prefactors,
-  but it requires the shell-scale slot `0x4c` as an explicit shape-checked
-  input because the `iVar47 + 0x4c` constructor descriptor family is not yet
-  recovered. This moves real BO/onsite-RI scale data toward the recovered
-  Hadamard path without guessing the remaining shell descriptor.
+  but it requires the shell-scale arg4 slot `0x140` as an explicit
+  shape-checked input. A follow-up `fcn.08031839` slice corrected the earlier
+  coarse wording: `iVar47 + 0x4c` is the shell-helper visible arg1 extent
+  descriptor, while the real shell-pair scale is loaded from visible arg4
+  (`iStack_d0 + 0x140` for clusters 1 and 3, `iVar55 + 0x140` for cluster 2).
+  This moves real BO/onsite-RI scale data toward the recovered Hadamard path
+  without guessing the remaining current shell-scale descriptor backing.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`
