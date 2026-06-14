@@ -128,6 +128,12 @@ Current source-label guard:
   is the handoff to future safe value producers; it still does not execute the
   dense exchange contribution or promote any slot to BO, onsite-RI, onsite-FX,
   or final MFX ownership.
+- `gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_pre_worker_stage` owns only fan-in-backed source vectors and outer-source scales.
+  It lowers `-0x9c8`/`-0x968` from `iStack_8c0`,
+  `-0x9b0`/`-0x910` from `iStack_800`, and `-0x9d0`/`-0x908` from
+  `iStack_860`, applying recovered `var_878` only to the `-0x910` and
+  `-0x968` scalar reads. Current `var_4a8`, current `iStack_d0`, and mixed
+  `var_760` source-window producers remain explicit future work.
 - `gxtb_get_kfock_outlined_worker_tail_weights_from_views` owns only the recovered `fcn.08016cf2` tail-store weight offsets. The primary weight uses the
   raw `%r9` cursor, diagonal secondary weight uses
   `primary_register_index + 1` from `0x8(%rsi,%rcx,8)`, and mirror weight uses

@@ -20,7 +20,7 @@ use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{
-    Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView4, ArrayViewMut1,
+    s, Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView4, ArrayViewMut1,
     ArrayViewMut2, ShapeBuilder,
 };
 
@@ -2244,6 +2244,28 @@ pub struct GxtbKfockOutlinedWorkerCallState<'a> {
     pub scalars: GxtbKfockOutlinedWorkerCallScalars,
 }
 
+/// Fan-in-backed source views for the `fcn.08016cf2` scalar source loops.
+///
+/// This is the first value-producing layer below SI Eqs. 150-156. It only
+/// lowers source fields whose descriptor ownership is already recovered from
+/// the pre-worker stage: `-0x9c8`/`-0x968` from `iStack_8c0`,
+/// `-0x9b0`/`-0x910` from `iStack_800`, and `-0x9d0`/`-0x908` from
+/// `iStack_860`. The current `var_4a8`, current `iStack_d0`, and mixed
+/// `var_760` views remain caller-owned until their source-window producers are
+/// proved separately.
+#[derive(Debug, Clone)]
+pub struct GxtbKfockOutlinedWorkerFanInSourceViewCache<'a> {
+    pub row_offset_index: usize,
+    pub outer_source_index: usize,
+    pub source_count: usize,
+    pub left_source_i_stack_8c0: ArrayView1<'a, Real>,
+    pub right_source_i_stack_800: ArrayView1<'a, Real>,
+    pub quadratic_source_i_stack_860: ArrayView1<'a, Real>,
+    pub left_column_scale_i_stack_800: Real,
+    pub right_column_scale_i_stack_8c0: Real,
+    pub quadratic_column_scale_i_stack_860: Real,
+}
+
 /// Build the three recovered onsite-FX source fields from x64 `get_kfock`.
 pub fn gxtb_get_kfock_onsite_fx_source_fields(
     i_stack_800: ArrayView2<'_, Real>,
@@ -2769,6 +2791,140 @@ pub fn gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage<'a>(
             stage.source_stage.one_based_column,
         )?,
     })
+}
+
+/// Select fan-in-backed source vectors from the recovered pre-worker stage.
+///
+/// The x64 seed block for `fcn.08016cf2` builds row-offset views
+/// `-0x9c8`, `-0x9b0`, and `-0x9d0`, plus outer-source scalar reads
+/// `-0x968`, `-0x910`, and `-0x908`. The `-0x968`/`-0x910` scalar reads are
+/// multiplied by the recovered `var_878` scale, while `-0x908` is not. This is
+/// value plumbing for the SI Eqs. 150-156 dense exchange worker, not final
+/// BO/onsite-RI/onsite-FX/MFX labeling.
+pub fn gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_pre_worker_stage<'a>(
+    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    row_offset_index: usize,
+    outer_source_index: usize,
+    source_count: usize,
+) -> Result<GxtbKfockOutlinedWorkerFanInSourceViewCache<'a>> {
+    let call_state = gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage(stage)?;
+    gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_call_state(
+        call_state,
+        row_offset_index,
+        outer_source_index,
+        source_count,
+    )
+}
+
+fn gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_call_state<'a>(
+    call_state: GxtbKfockOutlinedWorkerCallState<'a>,
+    row_offset_index: usize,
+    outer_source_index: usize,
+    source_count: usize,
+) -> Result<GxtbKfockOutlinedWorkerFanInSourceViewCache<'a>> {
+    let left_source_i_stack_8c0 = gxtb_get_kfock_outlined_worker_fan_in_window(
+        "-0x9c8 iStack_8c0 row-offset source",
+        call_state.fan_in.i_stack_8c0,
+        row_offset_index,
+        source_count,
+    )?;
+    let right_source_i_stack_800 = gxtb_get_kfock_outlined_worker_fan_in_window(
+        "-0x9b0 iStack_800 row-offset source",
+        call_state.fan_in.i_stack_800,
+        row_offset_index,
+        source_count,
+    )?;
+    let quadratic_source_i_stack_860 = gxtb_get_kfock_outlined_worker_fan_in_window(
+        "-0x9d0 iStack_860 row-offset source",
+        call_state.fan_in.i_stack_860,
+        row_offset_index,
+        source_count,
+    )?;
+    let left_column_scale_i_stack_800 = call_state.scalars.var_878_scale
+        * gxtb_get_kfock_outlined_worker_fan_in_scalar(
+            "-0x910 iStack_800 outer-source scale",
+            call_state.fan_in.i_stack_800,
+            outer_source_index,
+        )?;
+    let right_column_scale_i_stack_8c0 = call_state.scalars.var_878_scale
+        * gxtb_get_kfock_outlined_worker_fan_in_scalar(
+            "-0x968 iStack_8c0 outer-source scale",
+            call_state.fan_in.i_stack_8c0,
+            outer_source_index,
+        )?;
+    let quadratic_column_scale_i_stack_860 = gxtb_get_kfock_outlined_worker_fan_in_scalar(
+        "-0x908 iStack_860 outer-source scale",
+        call_state.fan_in.i_stack_860,
+        outer_source_index,
+    )?;
+
+    for (label, value) in [
+        (
+            "-0x910 iStack_800 outer-source scale * var_878",
+            left_column_scale_i_stack_800,
+        ),
+        (
+            "-0x968 iStack_8c0 outer-source scale * var_878",
+            right_column_scale_i_stack_8c0,
+        ),
+        (
+            "-0x908 iStack_860 outer-source scale",
+            quadratic_column_scale_i_stack_860,
+        ),
+    ] {
+        validate_kfock_outlined_worker_scalar(label, value)?;
+    }
+
+    Ok(GxtbKfockOutlinedWorkerFanInSourceViewCache {
+        row_offset_index,
+        outer_source_index,
+        source_count,
+        left_source_i_stack_8c0,
+        right_source_i_stack_800,
+        quadratic_source_i_stack_860,
+        left_column_scale_i_stack_800,
+        right_column_scale_i_stack_8c0,
+        quadratic_column_scale_i_stack_860,
+    })
+}
+
+fn gxtb_get_kfock_outlined_worker_fan_in_window<'a>(
+    label: &str,
+    source: ArrayView1<'a, Real>,
+    start: usize,
+    count: usize,
+) -> Result<ArrayView1<'a, Real>> {
+    let end = start.checked_add(count).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 {label} row-offset window overflows: {start} + {count}"
+        ))
+    })?;
+    if end > source.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 {label} row-offset window {start}..{end} exceeds length {}",
+            source.len()
+        )));
+    }
+    let view = source.slice_move(s![start..end]);
+    for (offset, value) in view.iter().enumerate() {
+        validate_kfock_outlined_worker_scalar(&format!("{label}[{}]", start + offset), *value)?;
+    }
+    Ok(view)
+}
+
+fn gxtb_get_kfock_outlined_worker_fan_in_scalar(
+    label: &str,
+    source: ArrayView1<'_, Real>,
+    index: usize,
+) -> Result<Real> {
+    let value = source.get(index).copied().ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 {label} outer-source index {index} exceeds length {}",
+            source.len()
+        ))
+    })?;
+    validate_kfock_outlined_worker_scalar(label, value)?;
+    Ok(value)
 }
 
 /// Build Hadamard alias inputs from the recovered pre-worker source stage.

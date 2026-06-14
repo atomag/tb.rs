@@ -106,6 +106,14 @@ Principles:
   onsite-RI/onsite-FX labels. The next implementation slice should use this
   plan to build safe value producers from the recovered pre-worker stage and
   cache parity fixtures for the source vectors.
+- Implementation log: `gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_pre_worker_stage()`
+  now builds the fan-in-owned source-vector cache from the recovered
+  pre-worker stage. It covers `iStack_8c0` row-offset/outer-source slots
+  `-0x9c8`/`-0x968`, `iStack_800` slots `-0x9b0`/`-0x910`, and
+  `iStack_860` slots `-0x9d0`/`-0x908`, including the recovered `var_878`
+  scale on `-0x910` and `-0x968`. The current `var_4a8`, current
+  `iStack_d0`, and mixed `var_760` source-window producers remain the next
+  decompile-backed value slice before full source-view slot assembly.
 - Implementation log: the `fcn.08016cf2` tail-store weight offsets are also
   lowered into safe Rust view selection. `gxtb_get_kfock_outlined_worker_tail_weights_from_views()`
   reads the primary weight from the raw `%r9` cursor, applies the recovered

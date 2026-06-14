@@ -57,6 +57,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage,
     gxtb_get_kfock_outlined_worker_entry_load_roles,
     gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage,
+    gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_pre_worker_stage,
     gxtb_get_kfock_outlined_worker_flow,
     gxtb_get_kfock_outlined_worker_mixed_source_base_seed_roles,
     gxtb_get_kfock_outlined_worker_offdiagonal_source_inputs_from_views,
@@ -114,10 +115,10 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockHadamardCluster2SourceDescriptorInput, GxtbKfockHadamardCluster3SourceDescriptorInput,
     GxtbKfockHadamardClusterKind, GxtbKfockHadamardClusterScaleSet,
     GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs,
-    GxtbKfockHadamardScaleViews, GxtbKfockLine3297ScatterIndexInput,
-    GxtbKfockOutlinedWorkerAccumulatorResult, GxtbKfockOutlinedWorkerExpandedSlot,
-    GxtbKfockOutlinedWorkerHiddenStackRoleKind, GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot,
-    GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
+    GxtbKfockHadamardScaleViews, GxtbKfockLine3297ScatterIndexInput, GxtbKfockOnsiteFxInputVectors,
+    GxtbKfockOnsiteFxSourceVectors, GxtbKfockOutlinedWorkerAccumulatorResult,
+    GxtbKfockOutlinedWorkerExpandedSlot, GxtbKfockOutlinedWorkerHiddenStackRoleKind,
+    GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot, GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
     GxtbKfockOutlinedWorkerOffdiagonalSourceViewSlot,
     GxtbKfockOutlinedWorkerOffdiagonalSourceViews, GxtbKfockOutlinedWorkerSameIndexExpandedSlot,
     GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockOutlinedWorkerSameIndexSourceViewSlot,
@@ -126,11 +127,11 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockOutlinedWorkerTailLoopInput, GxtbKfockOutlinedWorkerTailWeightIndexInput,
     GxtbKfockOutlinedWorkerTailWeightViews, GxtbKfockPostCluster3WorkerSliceDescriptorInput,
     GxtbKfockPostCluster3WorkerX64DescriptorFields, GxtbKfockRecoveredDescriptor,
-    GxtbKfockRecoveredObjectSlot, GxtbKfockRecoveredStackArg, GxtbKfockShellHadamardTerm,
-    GxtbKfockShellScaleArg4DescriptorInput, GxtbKfockSourceFactorDescriptorInput,
-    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
-    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
-    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GxtbKfockRecoveredObjectSlot, GxtbKfockRecoveredPreWorkerStage, GxtbKfockRecoveredSourceStage,
+    GxtbKfockRecoveredStackArg, GxtbKfockShellHadamardTerm, GxtbKfockShellScaleArg4DescriptorInput,
+    GxtbKfockSourceFactorDescriptorInput, GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm,
+    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
+    GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
     GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -4365,6 +4366,12 @@ fn get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
         ),
         "decision log must pin the outlined-worker source-view descriptor-plan boundary"
     );
+    assert!(
+        log.contains(
+            "`gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_pre_worker_stage` owns only fan-in-backed source vectors and outer-source scales"
+        ),
+        "decision log must pin the outlined-worker fan-in source-view cache boundary"
+    );
     for expected_row in [
         "| `__NLITPACK_1.0.3.a` | `Real` | `1.0` | shell Hadamard prefactor for clusters 1, 2, and 3 |",
         "| `__NLITPACK_2.0.3.a` | `Real` | `-4.0` | cluster-1 atom BO-correction prefactor |",
@@ -7265,6 +7272,80 @@ fn get_kfock_outlined_worker_source_view_descriptor_roles_merge_base_and_seed_an
             .all(|role| !role.base_expression.contains("BO")
                 && !role.base_expression.contains("onsite")),
         "source-view descriptor roles remain below chemistry labels",
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_fan_in_source_view_cache_uses_pre_worker_vectors() {
+    let stage = GxtbKfockRecoveredPreWorkerStage {
+        source_stage: GxtbKfockRecoveredSourceStage {
+            source_column_count: 1,
+            one_based_column: 1,
+            var_760_after_line1468: Array2::zeros((2, 2)),
+            i_stack_920: Array2::zeros((2, 2)),
+            onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors {
+                i_stack_800: array![10.0, 11.0, 12.0, 13.0, 14.0],
+                i_stack_860: array![20.0, 21.0, 22.0, 23.0, 24.0],
+                i_stack_8c0: array![30.0, 31.0, 32.0, 33.0, 34.0],
+            },
+            onsite_fx_vectors: GxtbKfockOnsiteFxSourceVectors {
+                i_stack_520: array![0.0, 0.0],
+                i_stack_580: array![0.0, 0.0],
+                i_stack_5e0: array![0.0, 0.0],
+            },
+        },
+        i_stack_c20_after_line2524: Array2::zeros((2, 2)),
+    };
+
+    let cache = gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_pre_worker_stage(
+        &stage, 1, 3, 2,
+    )
+    .unwrap();
+
+    assert_eq!(cache.row_offset_index, 1);
+    assert_eq!(cache.outer_source_index, 3);
+    assert_eq!(cache.source_count, 2);
+    assert_eq!(cache.left_source_i_stack_8c0.to_vec(), vec![31.0, 32.0]);
+    assert_eq!(cache.right_source_i_stack_800.to_vec(), vec![11.0, 12.0]);
+    assert_eq!(
+        cache.quadratic_source_i_stack_860.to_vec(),
+        vec![21.0, 22.0]
+    );
+    assert_close(
+        cache.left_column_scale_i_stack_800,
+        6.5,
+        0.0,
+        "left column scale uses -0x910 iStack_800 outer source times recovered var_878",
+    );
+    assert_close(
+        cache.right_column_scale_i_stack_8c0,
+        16.5,
+        0.0,
+        "right column scale uses -0x968 iStack_8c0 outer source times recovered var_878",
+    );
+    assert_close(
+        cache.quadratic_column_scale_i_stack_860,
+        23.0,
+        0.0,
+        "quadratic column scale uses -0x908 iStack_860 outer source without var_878",
+    );
+
+    let row_err = gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_pre_worker_stage(
+        &stage, 4, 1, 2,
+    )
+    .unwrap_err();
+    assert!(
+        row_err.to_string().contains("-0x9c8") && row_err.to_string().contains("row-offset"),
+        "row-offset bounds errors should name the recovered fan-in slot: {row_err}",
+    );
+
+    let outer_err = gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_pre_worker_stage(
+        &stage, 0, 9, 1,
+    )
+    .unwrap_err();
+    assert!(
+        outer_err.to_string().contains("-0x910") && outer_err.to_string().contains("outer-source"),
+        "outer-source bounds errors should name the recovered fan-in slot: {outer_err}",
     );
 }
 
