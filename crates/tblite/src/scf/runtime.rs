@@ -11,7 +11,7 @@ use crate::scf::dense_fock::DenseFockContribution;
 use crate::scf::geometry::{build_gfn2_third_order_interaction, build_scf_geometry_cache};
 use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
-use crate::xtb::gxtb::GxtbPreparedPreScfComponents;
+use crate::xtb::gxtb::{GxtbModel, GxtbModelCache, GxtbPreparedPreScfComponents};
 use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock;
 use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
@@ -58,6 +58,8 @@ pub(crate) struct PreparedSinglepointScfState {
     gxtb_dispersion: Option<D4Dispersion>,
     gxtb_dispersion_cache: Option<ContainerCache>,
     gxtb_pre_scf_components: Option<GxtbPreparedPreScfComponents>,
+    gxtb_model: Option<GxtbModel>,
+    gxtb_model_cache: Option<GxtbModelCache>,
     dense_fock: Option<Box<dyn DenseFockContribution>>,
     dense_fock_auto_gxtb: bool,
     h0_metadata: H0PreparedMetadata,
@@ -157,6 +159,9 @@ impl PreparedSinglepointScfState {
         Option<&'a GxtbAnisotropicElectrostatics>,
         Option<&'a mut GxtbShellTbRuntime>,
         Option<&'a GxtbSpinPolarization>,
+        Option<&'a GxtbPreparedPreScfComponents>,
+        Option<&'a GxtbModel>,
+        Option<&'a mut GxtbModelCache>,
         Option<&'a mut dyn DenseFockContribution>,
         Option<&'a dyn DispersionType>,
         Option<&'a mut ContainerCache>,
@@ -172,6 +177,9 @@ impl PreparedSinglepointScfState {
             gxtb_spin_polarization,
             gxtb_dispersion,
             gxtb_dispersion_cache,
+            gxtb_pre_scf_components,
+            gxtb_model,
+            gxtb_model_cache,
             dense_fock,
             dense_fock_auto_gxtb: _,
             geometry,
@@ -187,6 +195,9 @@ impl PreparedSinglepointScfState {
             gxtb_aes.as_ref(),
             gxtb_shell_tb_runtime.as_mut(),
             gxtb_spin_polarization.as_ref(),
+            gxtb_pre_scf_components.as_ref(),
+            gxtb_model.as_ref(),
+            gxtb_model_cache.as_mut(),
             dense_fock
                 .as_deref_mut()
                 .map(|contribution| contribution as &mut dyn DenseFockContribution),
@@ -241,6 +252,9 @@ impl PreparedSinglepointScfState {
                 self.gxtb_aes = Some(GxtbAnisotropicElectrostatics::from_gxtb_tables(structure)?);
                 self.gxtb_spin_polarization =
                     Some(GxtbSpinPolarization::from_gxtb_tables(structure, basis)?);
+                let model = GxtbModel::from_gxtb_tables(structure)?;
+                self.gxtb_model_cache = Some(model.new_cache());
+                self.gxtb_model = Some(model);
                 self.gxtb_dispersion = Some(D4Dispersion::from_gxtb_binary_wired(structure));
                 let dispersion = self
                     .gxtb_dispersion
@@ -262,6 +276,8 @@ impl PreparedSinglepointScfState {
                 self.gxtb_spin_polarization = None;
                 self.gxtb_dispersion = None;
                 self.gxtb_dispersion_cache = None;
+                self.gxtb_model = None;
+                self.gxtb_model_cache = None;
                 if self.dense_fock_auto_gxtb {
                     self.dense_fock = None;
                     self.dense_fock_auto_gxtb = false;
@@ -924,7 +940,7 @@ mod tests {
             acp_max > 1.0e-12,
             "water fixture must exercise a non-zero ACP contribution"
         );
-        let (_, _, _, _, geometry, _, _, _, _, _, _, _) = prepared.borrow_parts();
+        let (_, _, _, _, geometry, _, _, _, _, _, _, _, _, _, _) = prepared.borrow_parts();
         let geometry = geometry.expect("prepared geometry should be available");
         assert_eq!(
             geometry.h0_matrix.dim(),

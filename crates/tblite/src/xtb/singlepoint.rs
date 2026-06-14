@@ -966,10 +966,13 @@ fn prepare_classical_prescf(
                     "g-xTB classical pre-SCF energy requires prepared g-xTB components".to_string(),
                 )
             })?;
-            let repulsion_energy = components.repulsion_energy;
             let atomic_increment_energy = components.atomic_increment_energy;
-            let mut total_energies =
-                &components.atomic_increment_energies + &components.repulsion_energies;
+            // Charge-dependent SI Sec. 1.6 repulsion is now evaluated in the
+            // SCC loop from the current `wfn%qat` state. Keep the pre-SCF
+            // EEQBC repulsion component available for diagnostics/public
+            // component reporting, but do not add it to final singlepoint
+            // energy here.
+            let mut total_energies = components.atomic_increment_energies.clone();
 
             calc.interactions
                 .update(mol, &mut runtime.interaction_cache)?;
@@ -991,9 +994,9 @@ fn prepare_classical_prescf(
 
             if std::env::var("TB_DEBUG_CLASSICAL").is_ok() {
                 eprintln!(
-                    "DBG_CLASSICAL_GXTB increment={:.12} repulsion={:.12} interactions={:.12} total={:.12}",
+                    "DBG_CLASSICAL_GXTB increment={:.12} prescf_repulsion_diagnostic={:.12} interactions={:.12} total={:.12}",
                     atomic_increment_energy,
-                    repulsion_energy,
+                    components.repulsion_energy,
                     interaction_energy,
                     total_energy
                 );
@@ -1156,6 +1159,9 @@ fn compute_singlepoint_energies_fortran(
             _gxtb_aes,
             _shell_tb_runtime,
             _gxtb_spin_polarization,
+            _gxtb_pre_scf_components,
+            _gxtb_model,
+            _gxtb_model_cache,
             _dense_fock,
             _gxtb_dispersion,
             _gxtb_dispersion_cache,
@@ -2224,6 +2230,9 @@ mod runtime_guard_tests {
             gxtb_aes,
             shell_tb_runtime,
             gxtb_spin,
+            gxtb_pre_scf_components,
+            gxtb_model,
+            gxtb_model_cache,
             dense_exchange,
             gxtb_dispersion,
             gxtb_dispersion_cache,
@@ -2256,13 +2265,16 @@ mod runtime_guard_tests {
         assert!(gxtb_aes.is_some());
         assert!(shell_tb_runtime.is_some());
         assert!(gxtb_spin.is_some());
+        assert!(gxtb_pre_scf_components.is_some());
+        assert!(gxtb_model.is_some());
+        assert!(gxtb_model_cache.is_some());
         assert!(dense_exchange.is_some());
         assert!(gxtb_dispersion.is_some());
         assert!(gxtb_dispersion_cache.is_some());
     }
 
     #[test]
-    fn test_gxtb_classical_prescf_uses_prepared_atomic_increment_and_repulsion() {
+    fn test_gxtb_classical_prescf_uses_prepared_atomic_increment_without_repulsion_double_count() {
         use crate::container::InteractionList;
         use crate::coulomb::effective::EffectiveCoulomb;
         use crate::disp::d4::D4Dispersion;
@@ -2284,9 +2296,12 @@ mod runtime_guard_tests {
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
             .expect("prepare finite g-xTB components");
-        let expected_classical = components.atomic_increment_energy + components.repulsion_energy;
-        let expected_atomwise =
-            &components.atomic_increment_energies + &components.repulsion_energies;
+        assert!(
+            components.repulsion_energy.abs() > 1.0e-8,
+            "test must exercise a non-zero prepared repulsion component"
+        );
+        let expected_classical = components.atomic_increment_energy;
+        let expected_atomwise = components.atomic_increment_energies.clone();
         let basis = components.h0_basis.clone();
         let gfn1_params = Gfn1Parameters::default();
         let calc = XtbCalculator {
@@ -2318,7 +2333,7 @@ mod runtime_guard_tests {
 
         assert!(
             (actual_classical - expected_classical).abs() <= 1.0e-12,
-            "g-xTB classical pre-SCF energy must use atomic increment + charge-dependent repulsion: actual={actual_classical:.16e}, expected={expected_classical:.16e}"
+            "g-xTB classical pre-SCF energy must not double-count charge-dependent repulsion after the SCF wfn%qat repulsion hook: actual={actual_classical:.16e}, expected={expected_classical:.16e}"
         );
         let cached_classical = runtime
             .classical_prescf
@@ -2783,7 +2798,7 @@ mod tests {
         let result = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime).unwrap();
         assert!(result.converged);
 
-        let (_, _, _, _, geometry, _, _, _, _, _, _, _) = runtime.scf.borrow_parts();
+        let (_, _, _, _, geometry, _, _, _, _, _, _, _, _, _, _) = runtime.scf.borrow_parts();
         let geometry = geometry.expect("expected prepared SCF geometry");
         let direct_qsh = dense_fortran_style_qsh(&wfn, &geometry.integrals.overlap);
 
