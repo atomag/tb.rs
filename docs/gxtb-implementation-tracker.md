@@ -67,6 +67,14 @@ Principles:
   `[-0.4610768114, 0.2305384057, 0.2305384057]`, not the pre-SCF EEQBC
   repulsion scalar. This avoids reusing that fixture as a classical pre-SCF
   target before SCF charge-state repulsion is wired.
+- The prepared g-xTB SCF runtime now carries a real `GxtbModel` plus cache and
+  adds SI Sec. 1.6 repulsion through the current `wfn%qat` charge state at the
+  SCC potential and SCF energy boundaries. The one-iteration water regression
+  seeds the isolated binary repulsion charge vector and proves both `vat/vsh`
+  and the matching energy include the live charge-state term. To avoid
+  double-counting, the singlepoint pre-SCF classical subtotal now keeps only
+  `E_incr` plus non-SCF interactions; the finite pre-SCF repulsion remains a
+  named public diagnostic/component, not a final-energy addend.
 - The g-xTB spin-polarization term is now wired beyond the table/helper layer:
   direct SCC potential construction and prepared g-xTB SCF runtime construction
   install `GxtbSpinPolarization`, the magnetization-channel shell potential is
@@ -2545,6 +2553,13 @@ population state it needs, not another isolated parameter table.
   `repulsion_energy.json` target remains documented as a later isolated
   `get_energy` charge-state fixture. Do not reuse that fixture as the pre-SCF
   scalar; wire it through the SCF `wfn%qat` potential/energy path instead.
+- [x] g-xTB SCF charge-state repulsion is wired through the prepared runtime:
+  `PreparedSinglepointScfState` installs `GxtbModel`/cache, the SCC potential
+  update adds `repulsion_charge_potential_from_pre_scf_state_with_charges` from
+  current `wfn%qat`, and SCF energy adds the matching `repulsion_energy`.
+  Singlepoint pre-SCF energy now excludes the prepared EEQBC repulsion scalar
+  so final energies do not count both the diagnostic pre-SCF charge state and
+  the live SCC charge state.
 - [x] Finite `CalculatorBuilder::gxtb` runnable integration. The public builder
   uses `gxtb` naming, lowers the H0-adapted q-vSZP basis through the prepared
   substrate, computes public classical energy from prepared g-xTB components,

@@ -13,6 +13,9 @@ use crate::scf::geometry::gfn2_shell_hubbard_derivs;
 use crate::scf::shell_coulomb::shell_coulomb_energy as legacy_shell_coulomb_energy;
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
+use crate::xtb::gxtb::{
+    GxtbModel, GxtbModelCache, GxtbPreparedPreScfComponents, GxtbRepulsionInput,
+};
 use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
 use crate::xtb::gxtb_spin::GxtbSpinPolarization;
@@ -33,6 +36,9 @@ pub(crate) fn compute_scf_energy_fortran(
     spin_polarization: Option<&SpinPolarization>,
     gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
     gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
+    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
+    gxtb_model: Option<&GxtbModel>,
+    gxtb_model_cache: Option<&mut GxtbModelCache>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     interactions: Option<&InteractionList>,
@@ -110,6 +116,11 @@ pub(crate) fn compute_scf_energy_fortran(
     if hamiltonian.is_gxtb() {
         e_aes += compute_gxtb_aes_energy(wfn, structure, gxtb_aes, multipole_input)?;
     }
+    let e_gxtb_repulsion = if hamiltonian.is_gxtb() {
+        compute_gxtb_repulsion_energy(wfn, gxtb_pre_scf_components, gxtb_model, gxtb_model_cache)?
+    } else {
+        0.0
+    };
     let e_entropy = electronic_entropy_correction(wfn, kt);
     let total = e_electronic
         + e_coulomb
@@ -120,6 +131,7 @@ pub(crate) fn compute_scf_energy_fortran(
         + e_interactions
         + e_spin
         + e_gxtb_spin
+        + e_gxtb_repulsion
         + e_field
         + e_aes
         + e_axc
@@ -127,7 +139,7 @@ pub(crate) fn compute_scf_energy_fortran(
 
     if std::env::var("TB_DEBUG_ENERGY").is_ok() {
         eprintln!(
-            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_shell_tb={:.16e} e_3rd={:.16e} e_dense_fock={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_gxtb_spin={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
+            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_shell_tb={:.16e} e_3rd={:.16e} e_dense_fock={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_gxtb_spin={:.16e} e_gxtb_rep={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
             iter,
             total,
             e_electronic,
@@ -139,6 +151,7 @@ pub(crate) fn compute_scf_energy_fortran(
             e_interactions,
             e_spin,
             e_gxtb_spin,
+            e_gxtb_repulsion,
             e_field,
             e_aes,
             e_axc,
@@ -147,6 +160,35 @@ pub(crate) fn compute_scf_energy_fortran(
     }
 
     Ok(total)
+}
+
+pub(crate) fn compute_gxtb_repulsion_energy(
+    wfn: &Wavefunction,
+    components: Option<&GxtbPreparedPreScfComponents>,
+    model: Option<&GxtbModel>,
+    cache: Option<&mut GxtbModelCache>,
+) -> Result<f64> {
+    let (Some(components), Some(model), Some(cache)) = (components, model, cache) else {
+        return Ok(0.0);
+    };
+    let charges = wfn
+        .qat
+        .first()
+        .and_then(|values| values.as_slice())
+        .ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB repulsion energy requires contiguous atom charges".to_string(),
+            )
+        })?;
+    model.repulsion_energy(
+        GxtbRepulsionInput {
+            positions: components.state.positions(),
+            translations: components.state.translations(),
+            coordination_numbers: components.state.coordination_numbers().internal(),
+            charges,
+        },
+        cache,
+    )
 }
 
 pub(crate) fn electronic_entropy_correction(wfn: &Wavefunction, kt: f64) -> f64 {
@@ -334,6 +376,9 @@ mod tests {
             &h0,
             &structure,
             &basis,
+            None,
+            None,
+            None,
             None,
             None,
             None,

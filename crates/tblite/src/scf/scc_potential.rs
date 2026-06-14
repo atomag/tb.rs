@@ -16,6 +16,7 @@ use crate::scf::runtime::{prepare_disp_vat_buffer, ScfScratch};
 use crate::scf::shell_coulomb::shell_coulomb_potential as legacy_shell_coulomb_potential;
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
+use crate::xtb::gxtb::{GxtbModel, GxtbModelCache, GxtbPreparedPreScfComponents};
 use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
 use crate::xtb::gxtb_spin::GxtbSpinPolarization;
@@ -287,6 +288,9 @@ pub(crate) fn update_scc_potential_for_fock(
     spin_polarization: Option<&SpinPolarization>,
     gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
     gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
+    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
+    gxtb_model: Option<&GxtbModel>,
+    gxtb_model_cache: Option<&mut GxtbModelCache>,
     shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
@@ -322,6 +326,16 @@ pub(crate) fn update_scc_potential_for_fock(
     if let Some(runtime) = shell_tb_runtime {
         runtime.add_potential_into(basis, wfn, scc_potential)?;
     }
+    add_gxtb_repulsion_potential_terms(
+        hamiltonian,
+        wfn,
+        structure,
+        gxtb_pre_scf_components,
+        gxtb_model,
+        gxtb_model_cache,
+        scc_potential,
+        disp_vat,
+    )?;
     if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
         let ctx = Context::default();
         prepare_disp_vat_buffer(disp_vat, structure.natoms);
@@ -338,6 +352,50 @@ pub(crate) fn update_scc_potential_for_fock(
         ElectricField::from_vector(field).apply_potential(structure, scc_potential)?;
     }
     prepare_shell_potential_for_fock(scc_potential, basis, structure);
+    Ok(())
+}
+
+pub(crate) fn add_gxtb_repulsion_potential_terms(
+    hamiltonian: &CoreHamiltonian,
+    wfn: &Wavefunction,
+    structure: &Structure,
+    components: Option<&GxtbPreparedPreScfComponents>,
+    model: Option<&GxtbModel>,
+    cache: Option<&mut GxtbModelCache>,
+    potential: &mut ScfPotentialScratch,
+    atom_buffer: &mut ndarray::Array1<f64>,
+) -> Result<()> {
+    if !hamiltonian.is_gxtb() {
+        return Ok(());
+    }
+    let (Some(components), Some(model), Some(cache)) = (components, model, cache) else {
+        return Ok(());
+    };
+    let charges = wfn
+        .qat
+        .first()
+        .and_then(|values| values.as_slice())
+        .ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB repulsion potential requires contiguous atom charges".to_string(),
+            )
+        })?;
+
+    prepare_disp_vat_buffer(atom_buffer, structure.natoms);
+    let buffer = atom_buffer.as_slice_mut().ok_or_else(|| {
+        Error::InvalidInput(
+            "g-xTB repulsion potential scratch buffer is not contiguous".to_string(),
+        )
+    })?;
+    model.repulsion_charge_potential_from_pre_scf_state_with_charges(
+        &components.state,
+        charges,
+        cache,
+        buffer,
+    )?;
+    for (iat, value) in buffer.iter().copied().enumerate().take(structure.natoms) {
+        potential.vat[[iat, 0]] += value;
+    }
     Ok(())
 }
 
@@ -709,6 +767,9 @@ mod tests {
             &wfn,
             &structure,
             &basis,
+            None,
+            None,
+            None,
             None,
             None,
             None,

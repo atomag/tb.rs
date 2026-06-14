@@ -43,6 +43,7 @@ use crate::wavefunction::fermi::{
     fermi_occupation_at_slice, fermi_tail_selected_count, get_fermi_occupation_at,
 };
 use crate::wavefunction::{apply_fermi_occupation, Wavefunction, OCC_TAIL_CUTOFF};
+use crate::xtb::gxtb::{GxtbModel, GxtbModelCache, GxtbPreparedPreScfComponents};
 use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
 use crate::xtb::gxtb_spin::GxtbSpinPolarization;
@@ -302,23 +303,26 @@ pub fn scf_iterate_with_cn_dispersion(
         structure,
         basis,
         hamiltonian,
-        None,
-        None,
+        None, // coulomb
+        None, // spin_polarization
         &mut settings_owned,
-        None,
+        None, // shell_cache
         cn,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        None, // shell_selfenergy
+        None, // multipole
+        None, // third_order
+        None, // geometry_cache
+        None, // gxtb_aes
+        None, // gxtb_pre_scf_components
+        None, // gxtb_model
+        None, // gxtb_model_cache
+        None, // shell_tb_runtime
+        None, // gxtb_spin_polarization
+        None, // dense_fock
+        None, // interactions
         dispersion,
         dcache,
-        None,
+        None, // icache
     )
 }
 
@@ -351,6 +355,9 @@ pub(crate) fn scf_iterate_prepared_gfn2(
         None,
         None,
         None,
+        None,
+        None,
+        None,
         dispersion,
         dcache,
         None,
@@ -371,6 +378,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     third_order: Option<&ThirdOrderInteraction>,
     geometry_cache: Option<&ScfGeometryCache>,
     gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
+    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
+    gxtb_model: Option<&GxtbModel>,
+    mut gxtb_model_cache: Option<&mut GxtbModelCache>,
     mut shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
     gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
     mut dense_fock: Option<&mut dyn DenseFockContribution>,
@@ -676,6 +686,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 generic_spin_polarization,
                 gxtb_spin_polarization,
                 gxtb_aes,
+                gxtb_pre_scf_components,
+                gxtb_model,
+                gxtb_model_cache.as_deref_mut(),
                 shell_tb_runtime.as_deref_mut(),
                 cn,
                 third_order,
@@ -1191,6 +1204,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 generic_spin_polarization,
                 gxtb_spin_polarization,
                 gxtb_aes,
+                gxtb_pre_scf_components,
+                gxtb_model,
+                gxtb_model_cache.as_deref_mut(),
                 cn,
                 third_order,
                 interactions,
@@ -1441,6 +1457,9 @@ pub(crate) fn run_prepared_coulomb_scf(
         gxtb_aes,
         shell_tb_runtime,
         gxtb_spin_polarization,
+        gxtb_pre_scf_components,
+        gxtb_model,
+        gxtb_model_cache,
         dense_fock,
         prepared_dispersion,
         prepared_dcache,
@@ -1464,6 +1483,9 @@ pub(crate) fn run_prepared_coulomb_scf(
         third_order,
         geometry,
         gxtb_aes,
+        gxtb_pre_scf_components,
+        gxtb_model,
+        gxtb_model_cache,
         shell_tb_runtime,
         gxtb_spin_polarization,
         dense_fock,
@@ -1491,6 +1513,7 @@ mod tests {
     use crate::scf::geometry::build_scf_geometry_cache;
     use crate::scf::runtime::PreparedSinglepointScfState;
     use crate::scf::scc_potential::build_scc_potential_with_coulomb;
+    use crate::xtb::gxtb::{GxtbModel, GxtbRepulsionInput};
     use crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock;
     use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
     use mctc::io::Element;
@@ -1641,8 +1664,23 @@ mod tests {
             .prepare(&structure, &basis, &h0, &coulomb_model)
             .expect("prepare g-xTB SCF geometry");
         {
-            let (_, _, _, _, _, _, gxtb_aes, _, gxtb_spin, dense_exchange, gxtb_dispersion, _) =
-                prepared.borrow_parts();
+            let (
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                gxtb_aes,
+                _,
+                gxtb_spin,
+                _gxtb_pre_scf_components,
+                gxtb_model,
+                gxtb_model_cache,
+                dense_exchange,
+                gxtb_dispersion,
+                _,
+            ) = prepared.borrow_parts();
             assert!(
                 gxtb_aes.is_some(),
                 "prepared g-xTB SCF state should install AES"
@@ -1654,6 +1692,14 @@ mod tests {
             assert!(
                 dense_exchange.is_some(),
                 "prepared g-xTB SCF state should install default MFX/OFX dense exchange"
+            );
+            assert!(
+                gxtb_model.is_some(),
+                "prepared g-xTB SCF state should install repulsion model"
+            );
+            assert!(
+                gxtb_model_cache.is_some(),
+                "prepared g-xTB SCF state should install repulsion cache"
             );
             assert!(
                 gxtb_dispersion.is_some(),
@@ -1736,6 +1782,9 @@ mod tests {
             None,
             None,
             Some(&gxtb_aes),
+            None,
+            None,
+            None,
             Some(&coordination_numbers),
             None,
             None,
@@ -1768,6 +1817,189 @@ mod tests {
             "driver g-xTB shell-TB + dense exchange SCF energy",
             result.energy,
             base_energy + shell_tb_energy.total + dense_exchange_energy,
+            1.0e-12,
+        );
+    }
+
+    #[test]
+    fn gxtb_repulsion_participates_in_driver_current_charge_potential_and_energy() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+        let components = model
+            .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+            .expect("prepare finite g-xTB components");
+        let basis = components.h0_basis.clone();
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
+        let coordination_numbers = components.state.coordination_numbers().internal().to_vec();
+
+        let mut restart = Wavefunction::new(&basis, &structure).unwrap();
+        restart.initialize_occupation(reference_electron_count(&h0, &basis, &structure), 1);
+        restart.qat[0] = array![
+            -0.46107681143380896,
+            0.23053840571690604,
+            0.23053840571690604
+        ];
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 1;
+        settings.mixer = MixerSettings::None;
+        settings.initial_guess = InitialGuess::Restart {
+            path: "in-memory".to_string(),
+        };
+        settings.restart_wfn = Some(restart.clone());
+
+        let coulomb_model = EffectiveCoulomb::from_gfn1();
+        let mut prepared = PreparedSinglepointScfState::default();
+        prepared.set_cn(Some(coordination_numbers.clone()));
+        prepared.set_gxtb_pre_scf_components(Some(components.clone()));
+        prepared
+            .prepare(&structure, &basis, &h0, &coulomb_model)
+            .expect("prepare g-xTB SCF geometry");
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            None,
+            None,
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run one g-xTB repulsion SCF iteration");
+
+        let mut expected_runtime =
+            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+                .unwrap();
+        let gxtb_aes = GxtbAnisotropicElectrostatics::from_gxtb_tables(&structure).unwrap();
+        let mut expected_scratch = ScfScratch::new(&structure, &basis, basis.nao(), 1);
+        let mut expected_multipole_input = MultipoleInputScratch::default();
+        build_scc_potential_with_coulomb(
+            &h0,
+            &restart,
+            &structure,
+            &basis,
+            None,
+            None,
+            None,
+            None,
+            Some(&gxtb_aes),
+            Some(&coordination_numbers),
+            None,
+            None,
+            &mut expected_scratch.scc_potential,
+            &mut expected_multipole_input,
+        )
+        .unwrap();
+        expected_runtime
+            .add_potential_into(&basis, &restart, &mut expected_scratch.scc_potential)
+            .unwrap();
+        let mut repulsion_cache = model.new_cache();
+        let mut repulsion_vat = vec![0.0; structure.natoms];
+        model
+            .repulsion_charge_potential_from_pre_scf_state_with_charges(
+                &components.state,
+                restart.qat[0].as_slice().unwrap(),
+                &mut repulsion_cache,
+                &mut repulsion_vat,
+            )
+            .expect("evaluate current-charge g-xTB repulsion potential");
+        for (iat, value) in repulsion_vat.iter().copied().enumerate() {
+            expected_scratch.scc_potential.vat[[iat, 0]] += value;
+        }
+        prepare_shell_potential_for_fock(&mut expected_scratch.scc_potential, &basis, &structure);
+
+        for iat in 0..structure.natoms {
+            assert_close(
+                "driver g-xTB repulsion atom potential",
+                result.final_potential.vat[[iat, 0]],
+                expected_scratch.scc_potential.vat[[iat, 0]],
+                1.0e-12,
+            );
+        }
+        for ish in 0..basis.nsh {
+            assert_close(
+                "driver g-xTB repulsion shell potential",
+                result.final_potential.vsh[[ish, 0]],
+                expected_scratch.scc_potential.vsh[[ish, 0]],
+                1.0e-12,
+            );
+        }
+
+        let mut base_multipole_input = MultipoleInputScratch::default();
+        let base_energy = compute_scf_energy_fortran(
+            1,
+            &components.one_electron.hamiltonian,
+            &result.wavefunction,
+            &h0,
+            &structure,
+            &basis,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&gxtb_aes),
+            None,
+            None,
+            None,
+            Some(&coordination_numbers),
+            None,
+            None,
+            result.wavefunction.kt,
+            None,
+            None,
+            None,
+            &mut base_multipole_input,
+            None,
+            None,
+            0.0,
+        )
+        .unwrap();
+        let mut shell_tb_runtime =
+            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+                .unwrap();
+        let shell_tb_energy = shell_tb_runtime
+            .energy(&basis, &result.wavefunction)
+            .unwrap();
+        let mut dense_exchange =
+            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+        let dense_exchange_energy = dense_exchange
+            .energy(DenseFockInput {
+                structure: &structure,
+                basis: &basis,
+                overlap: &components.integrals.overlap,
+                density: &result.wavefunction.density,
+                nspin: result.wavefunction.nspin,
+            })
+            .unwrap();
+        let mut energy_cache = model.new_cache();
+        let repulsion_energy = model
+            .repulsion_energy(
+                GxtbRepulsionInput {
+                    positions: components.state.positions(),
+                    translations: components.state.translations(),
+                    coordination_numbers: components.state.coordination_numbers().internal(),
+                    charges: result.wavefunction.qat[0].as_slice().unwrap(),
+                },
+                &mut energy_cache,
+            )
+            .unwrap();
+        assert_close(
+            "driver g-xTB current-charge repulsion SCF energy",
+            result.energy,
+            base_energy + shell_tb_energy.total + dense_exchange_energy + repulsion_energy,
             1.0e-12,
         );
     }
@@ -1900,6 +2132,9 @@ mod tests {
             None,
             None,
             Some(&gxtb_aes),
+            None,
+            None,
+            None,
             Some(&coordination_numbers),
             None,
             None,
@@ -2029,6 +2264,9 @@ mod tests {
             None,
             None,
             Some(&gxtb_aes),
+            None,
+            None,
+            None,
             Some(&coordination_numbers),
             None,
             None,
@@ -2223,6 +2461,9 @@ mod tests {
             None,
             None,
             Some(&gxtb_aes),
+            None,
+            None,
+            None,
             Some(&coordination_numbers),
             None,
             None,
