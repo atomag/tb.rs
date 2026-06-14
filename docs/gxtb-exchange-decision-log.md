@@ -106,6 +106,11 @@ Current source-label guard:
   `0x8(...)` element `+1` offset; off-diagonal `mixed_source` and
   `diagonal_source` use the same offset. These helpers do not own descriptor
   selection, source-vector backing storage, or BO/onsite-RI/onsite-FX labels.
+- `gxtb_get_kfock_outlined_worker_tail_weights_from_views` owns only the recovered `fcn.08016cf2` tail-store weight offsets. The primary weight uses the
+  raw `%r9` cursor, diagonal secondary weight uses
+  `primary_register_index + 1` from `0x8(%rsi,%rcx,8)`, and mirror weight uses
+  `mirror_weight_index + 1` from `0x8(%rsi,%r10)`. The `%r10` provenance and
+  backing descriptor selection remain caller-owned.
 - The recovered Hadamard branch remains binary-inactive through
   `GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE = 0.0` until the
   BO/onsite-RI source-producer chain is wired and parity-tested.
@@ -170,6 +175,10 @@ Current literal guard:
   expanders now apply the recovered `0x8(...)` element offsets to only the
   affected scalar operands, leaving descriptor selection and final chemistry
   labels explicit.
+- current slice: `gxtb_get_kfock_outlined_worker_tail_weights_from_views`
+  lowers the tail-store weight operand offsets from `0x1bc64f3..0x1bc6540`
+  into checked view reads while keeping the off-diagonal mirror-weight index
+  provenance unresolved.
 - current slice: the post-cluster3 `var_4a0h` late-BLAS/scatter sequence is now
   one safe Rust boundary that returns the line-3211 intermediate, the line-3220
   overwritten `var_760`, the line-3244 `iStack_980`, and the line-3283/3297

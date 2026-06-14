@@ -76,6 +76,12 @@ Principles:
   and `diagonal_source`. This removes one source of descriptor churn while
   keeping the backing descriptors and BO/onsite-RI/onsite-FX chemistry labels
   explicit for the next parity-backed slice.
+- Implementation log: the `fcn.08016cf2` tail-store weight offsets are also
+  lowered into safe Rust view selection. `gxtb_get_kfock_outlined_worker_tail_weights_from_views()`
+  reads the primary weight from the raw `%r9` cursor, applies the recovered
+  `+1` offset for diagonal secondary weight, and applies the recovered `+1`
+  offset for mirror weight while leaving `%r10` index provenance and descriptor
+  backing storage explicit.
 
 ## Status Update: 2026-06-12
 

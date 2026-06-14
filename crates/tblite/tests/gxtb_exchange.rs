@@ -76,6 +76,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_tail_index_sequence,
     gxtb_get_kfock_outlined_worker_tail_indices, gxtb_get_kfock_outlined_worker_tail_slot_roles,
     gxtb_get_kfock_outlined_worker_tail_slot_seed_roles,
+    gxtb_get_kfock_outlined_worker_tail_weights_from_views,
     gxtb_get_kfock_post_cluster3_worker_apply_diagonal_scale,
     gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update,
     gxtb_get_kfock_post_cluster3_worker_call_contract,
@@ -115,6 +116,7 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockOutlinedWorkerSameIndexExpandedSlot, GxtbKfockOutlinedWorkerSameIndexSourceInput,
     GxtbKfockOutlinedWorkerSameIndexSourceViews, GxtbKfockOutlinedWorkerTailBranch,
     GxtbKfockOutlinedWorkerTailIndexInput, GxtbKfockOutlinedWorkerTailLoopInput,
+    GxtbKfockOutlinedWorkerTailWeightIndexInput, GxtbKfockOutlinedWorkerTailWeightViews,
     GxtbKfockPostCluster3WorkerSliceDescriptorInput,
     GxtbKfockPostCluster3WorkerX64DescriptorFields, GxtbKfockRecoveredDescriptor,
     GxtbKfockRecoveredObjectSlot, GxtbKfockRecoveredStackArg, GxtbKfockShellHadamardTerm,
@@ -4320,6 +4322,12 @@ fn get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
         ),
         "decision log must pin the outlined-worker source-view offset boundary"
     );
+    assert!(
+        log.contains(
+            "`gxtb_get_kfock_outlined_worker_tail_weights_from_views` owns only the recovered `fcn.08016cf2` tail-store weight offsets"
+        ),
+        "decision log must pin the outlined-worker tail-weight offset boundary"
+    );
     for expected_row in [
         "| `__NLITPACK_1.0.3.a` | `Real` | `1.0` | shell Hadamard prefactor for clusters 1, 2, and 3 |",
         "| `__NLITPACK_2.0.3.a` | `Real` | `-4.0` | cluster-1 atom BO-correction prefactor |",
@@ -6596,6 +6604,64 @@ fn get_kfock_outlined_worker_tail_slot_seed_roles_keep_descriptor_ancestry_expli
             .source_descriptors
             .contains(&GxtbKfockRecoveredDescriptor::Var728)),
         "Var728 remains caller-hidden only; no tail seed source owns it yet"
+    );
+}
+
+#[test]
+fn get_kfock_outlined_worker_tail_weight_views_apply_recovered_store_offsets() {
+    let primary_weight = array![10.0, 11.0, 12.0, 13.0];
+    let diagonal_secondary_weight = array![20.0, 21.0, 22.0, 23.0, 24.0];
+    let mirror_weight = array![30.0, 31.0, 32.0, 33.0, 34.0];
+
+    let weights = gxtb_get_kfock_outlined_worker_tail_weights_from_views(
+        GxtbKfockOutlinedWorkerTailWeightViews {
+            primary_weight: primary_weight.view(),
+            diagonal_secondary_weight: diagonal_secondary_weight.view(),
+            mirror_weight: mirror_weight.view(),
+        },
+        GxtbKfockOutlinedWorkerTailWeightIndexInput {
+            primary_weight_cursor_index: 2,
+            primary_register_index: 3,
+            mirror_weight_index: 2,
+        },
+    )
+    .unwrap();
+
+    assert_close(
+        weights.primary_weight,
+        12.0,
+        0.0,
+        "fcn.08016cf2 tail primary weight cursor",
+    );
+    assert_close(
+        weights.diagonal_secondary_weight,
+        24.0,
+        0.0,
+        "fcn.08016cf2 tail diagonal secondary 0x8 offset",
+    );
+    assert_close(
+        weights.mirror_weight,
+        33.0,
+        0.0,
+        "fcn.08016cf2 tail mirror weight 0x8 offset",
+    );
+
+    let err = gxtb_get_kfock_outlined_worker_tail_weights_from_views(
+        GxtbKfockOutlinedWorkerTailWeightViews {
+            primary_weight: primary_weight.view(),
+            diagonal_secondary_weight: diagonal_secondary_weight.view(),
+            mirror_weight: array![30.0, 31.0, 32.0].view(),
+        },
+        GxtbKfockOutlinedWorkerTailWeightIndexInput {
+            primary_weight_cursor_index: 2,
+            primary_register_index: 3,
+            mirror_weight_index: 2,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("mirror_weight"),
+        "tail weight view selector should name the failing recovered operand: {err}"
     );
 }
 

@@ -3508,6 +3508,36 @@ pub struct GxtbKfockOutlinedWorkerTailLoopSlot {
     pub indices: GxtbKfockOutlinedWorkerTailIndices,
 }
 
+/// Explicit indices for the recovered `fcn.08016cf2` tail weight operands.
+///
+/// `primary_weight_cursor_index` is the element-normalized `%r9` cursor loaded
+/// with `(%r9)`. `primary_register_index` is the raw `%rcx` value used by the
+/// diagonal branch `0x8(%rsi,%rcx,8)`. `mirror_weight_index` is the
+/// element-normalized `%r10` component used by the off-diagonal branch
+/// `0x8(%rsi,%r10)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockOutlinedWorkerTailWeightIndexInput {
+    pub primary_weight_cursor_index: usize,
+    pub primary_register_index: usize,
+    pub mirror_weight_index: usize,
+}
+
+/// Explicit tail weight views for the recovered `fcn.08016cf2` store block.
+#[derive(Debug, Clone)]
+pub struct GxtbKfockOutlinedWorkerTailWeightViews<'a> {
+    pub primary_weight: ArrayView1<'a, Real>,
+    pub diagonal_secondary_weight: ArrayView1<'a, Real>,
+    pub mirror_weight: ArrayView1<'a, Real>,
+}
+
+/// Scalar weights selected for one recovered `fcn.08016cf2` tail slot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockOutlinedWorkerTailWeights {
+    pub primary_weight: Real,
+    pub diagonal_secondary_weight: Real,
+    pub mirror_weight: Real,
+}
+
 /// Scalar store result from the recovered `fcn.08016cf2` tail.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbKfockOutlinedWorkerStoreResult {
@@ -4803,6 +4833,52 @@ pub fn gxtb_get_kfock_outlined_worker_tail_slot_roles(
 pub fn gxtb_get_kfock_outlined_worker_tail_slot_seed_roles(
 ) -> &'static [GxtbKfockOutlinedWorkerTailSlotSeedRole] {
     &GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_SEED_ROLES
+}
+
+/// Select scalar tail weights from explicit views using recovered store offsets.
+///
+/// The tail store at `0x1bc64f3..0x1bc6540` reads primary weight from the
+/// `%r9` cursor without an extra offset, reads diagonal secondary weight as
+/// `0x8(%rsi,%rcx,8)`, and reads mirror weight as `0x8(%rsi,%r10)`.
+/// This helper keeps `%r10` provenance caller-owned while making the two
+/// recovered element `+1` offsets explicit and bounds-checked.
+pub fn gxtb_get_kfock_outlined_worker_tail_weights_from_views(
+    views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    input: GxtbKfockOutlinedWorkerTailWeightIndexInput,
+) -> Result<GxtbKfockOutlinedWorkerTailWeights> {
+    let diagonal_secondary_index =
+        input.primary_register_index
+            .checked_add(1)
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB fcn.08016cf2 tail primary_register_index {} cannot apply recovered +1 diagonal-secondary offset",
+                    input.primary_register_index
+                ))
+            })?;
+    let mirror_weight_index = input.mirror_weight_index.checked_add(1).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 tail mirror_weight_index {} cannot apply recovered +1 mirror-weight offset",
+            input.mirror_weight_index
+        ))
+    })?;
+
+    Ok(GxtbKfockOutlinedWorkerTailWeights {
+        primary_weight: gxtb_get_kfock_outlined_worker_source_view_value(
+            "tail primary_weight",
+            views.primary_weight,
+            input.primary_weight_cursor_index,
+        )?,
+        diagonal_secondary_weight: gxtb_get_kfock_outlined_worker_source_view_value(
+            "tail diagonal_secondary_weight",
+            views.diagonal_secondary_weight,
+            diagonal_secondary_index,
+        )?,
+        mirror_weight: gxtb_get_kfock_outlined_worker_source_view_value(
+            "tail mirror_weight",
+            views.mirror_weight,
+            mirror_weight_index,
+        )?,
+    })
 }
 
 /// Form the recovered same-index source terms before accumulator weighting.
