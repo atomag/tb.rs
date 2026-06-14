@@ -867,6 +867,67 @@ pub struct GxtbPreparedPreScfComponents {
     pub repulsion_energy: Real,
 }
 
+/// Named finite g-xTB classical energy subtotal.
+///
+/// Main-text Eq. 13 / SI Eq. 15 separates the frozen atomic increment and
+/// charge-dependent repulsion from the density-dependent SCF terms. The public
+/// calculator also evaluates the binary-wired D4S-rev object and any extra
+/// non-SCF interactions at this boundary; keeping the scalars named prevents
+/// fixture tests from inferring component meaning from one anonymous subtotal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbClassicalEnergyComponents {
+    /// Main-text Eq. 13 / SI Eq. 15 frozen-core atomic increment.
+    pub atomic_increment_energy: Real,
+    /// SI Sec. 1.6 charge-dependent g-xTB repulsion from the finite pre-SCF
+    /// charge state. This is not the later SCF `wfn%qat` charge-state
+    /// contribution captured by the isolated binary `get_energy` fixture.
+    pub repulsion_energy: Real,
+    /// D4S-rev non-SCF contribution. Current binary wiring uses named zero
+    /// scales for SI Eq. 161 pair/ATM terms.
+    pub dispersion_energy: Real,
+    /// Additional calculator-owned non-SCF interaction contribution.
+    pub interaction_energy: Real,
+    /// Sum of the named finite classical components.
+    pub total_energy: Real,
+}
+
+impl GxtbClassicalEnergyComponents {
+    pub fn new(
+        atomic_increment_energy: Real,
+        repulsion_energy: Real,
+        dispersion_energy: Real,
+        interaction_energy: Real,
+    ) -> Result<Self> {
+        for (label, value) in [
+            ("atomic increment", atomic_increment_energy),
+            ("repulsion", repulsion_energy),
+            ("dispersion", dispersion_energy),
+            ("interaction", interaction_energy),
+        ] {
+            if !value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB classical {label} energy is non-finite: {value}"
+                )));
+            }
+        }
+        let total_energy =
+            atomic_increment_energy + repulsion_energy + dispersion_energy + interaction_energy;
+        if !total_energy.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB classical total energy is non-finite: {total_energy}"
+            )));
+        }
+
+        Ok(Self {
+            atomic_increment_energy,
+            repulsion_energy,
+            dispersion_energy,
+            interaction_energy,
+            total_energy,
+        })
+    }
+}
+
 /// Energy components from contracting the paper-level one-electron matrix.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbOneElectronEnergy {

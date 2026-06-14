@@ -682,6 +682,93 @@ fn gxtb_water_d4srev_full_theory_and_binary_wiring_are_separated() {
 }
 
 #[test]
+fn gxtb_public_water_classical_components_pin_prescf_and_binary_repulsion_gap() {
+    let root = fixture_root();
+    let fixture = load_fixture(&root.join("fixture.json"));
+    let repulsion_fixture: GxtbRepulsionEnergyFixture =
+        load_json(&root.join("repulsion_energy.json"));
+    let reference = fixture
+        .runs
+        .iter()
+        .find(|run| run.name == "reference")
+        .expect("missing g-xTB water reference run");
+    let expected_atomic_increment = reference
+        .parsed
+        .core_increment_energy_hartree
+        .expect("missing cached g-xTB core increment energy");
+    let structure = gxtb_water_structure_bohr();
+    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let prepared = model
+        .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
+        .expect("prepare finite g-xTB components");
+    let public = CalculatorBuilder::gxtb(&structure).expect("build public g-xTB calculator");
+    let public_xtb = public
+        .as_any()
+        .downcast_ref::<XtbCalculator>()
+        .expect("public g-xTB calculator should downcast to XtbCalculator");
+
+    let components = public_xtb
+        .compute_gxtb_classical_energy_components(&structure)
+        .expect("compute public g-xTB classical components");
+    let direct_classical = public_xtb
+        .compute_classical_energy(&structure)
+        .expect("compute public g-xTB classical energy");
+
+    assert_close(
+        components.atomic_increment_energy,
+        expected_atomic_increment,
+        1.0e-12,
+        "public g-xTB water atomic increment component",
+    );
+    assert_close(
+        components.atomic_increment_energy,
+        prepared.atomic_increment_energy,
+        1.0e-12,
+        "public g-xTB water prepared atomic increment component",
+    );
+    assert_close(
+        components.repulsion_energy,
+        prepared.repulsion_energy,
+        1.0e-12,
+        "public g-xTB water pre-SCF repulsion component",
+    );
+    assert_close(
+        components.dispersion_energy,
+        0.0,
+        1.0e-15,
+        "public g-xTB water binary-wired D4S-rev component",
+    );
+    assert_close(
+        components.interaction_energy,
+        0.0,
+        1.0e-15,
+        "public g-xTB water extra interaction component",
+    );
+    assert_close(
+        components.total_energy,
+        direct_classical,
+        1.0e-12,
+        "public g-xTB water named classical subtotal",
+    );
+    assert_slice_close(
+        &repulsion_fixture.repulsion_charges,
+        &[
+            -0.46107681143380896,
+            0.23053840571690604,
+            0.23053840571690604,
+        ],
+        1.0e-14,
+        "binary isolated get_energy water charge-state fixture",
+    );
+    assert!(
+        (components.repulsion_energy - repulsion_fixture.total_energy).abs() > 1.0e-4,
+        "isolated binary get_energy fixture captures a later charge-state target and must not be conflated with pre-SCF repulsion: prescf={}, binary_live={}",
+        components.repulsion_energy,
+        repulsion_fixture.total_energy
+    );
+}
+
+#[test]
 fn gxtb_water_stdout_shell_populations_reconstruct_binary_shell_charges() {
     let root = fixture_root();
     let fixture = load_fixture(&root.join("fixture.json"));

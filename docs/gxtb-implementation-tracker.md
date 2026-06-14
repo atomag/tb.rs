@@ -58,6 +58,15 @@ Principles:
   boundary (`--chrg 0 --uhf 1`) while leaving the actual g-xTB spin
   energy/potential constants in `GxtbSpinPolarization`. This is runnable finite
   orchestration, not a claim of full end-to-end binary parity yet.
+- The public finite g-xTB classical energy API now returns named components
+  rather than only an anonymous subtotal: SI Eq. 15 atomic increment, finite
+  pre-SCF charge-state repulsion, current binary-wired D4S-rev zero-scaled
+  contribution, and any extra non-SCF interactions. The water fixture pins the
+  atomic increment against printed binary output and separately records that
+  `repulsion_energy.json` is an isolated later `get_energy` call at
+  `[-0.4610768114, 0.2305384057, 0.2305384057]`, not the pre-SCF EEQBC
+  repulsion scalar. This avoids reusing that fixture as a classical pre-SCF
+  target before SCF charge-state repulsion is wired.
 - The g-xTB spin-polarization term is now wired beyond the table/helper layer:
   direct SCC potential construction and prepared g-xTB SCF runtime construction
   install `GxtbSpinPolarization`, the magnetization-channel shell potential is
@@ -2530,6 +2539,12 @@ population state it needs, not another isolated parameter table.
   `E_incr` atomwise vector plus charge-dependent g-xTB repulsion atomwise
   vector. This explicitly bypasses generic GFN-style repulsion and non-SC D4
   placeholders for g-xTB.
+- [x] Public finite g-xTB classical components are named and fixture-pinned:
+  atomic increment matches the printed water binary core increment, repulsion
+  matches the finite prepared pre-SCF charge state, and the cached
+  `repulsion_energy.json` target remains documented as a later isolated
+  `get_energy` charge-state fixture. Do not reuse that fixture as the pre-SCF
+  scalar; wire it through the SCF `wfn%qat` potential/energy path instead.
 - [x] Finite `CalculatorBuilder::gxtb` runnable integration. The public builder
   uses `gxtb` naming, lowers the H0-adapted q-vSZP basis through the prepared
   substrate, computes public classical energy from prepared g-xTB components,

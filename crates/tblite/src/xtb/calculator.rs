@@ -25,7 +25,7 @@ use crate::solvation::{
 };
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
-use crate::xtb::gxtb::GxtbModel;
+use crate::xtb::gxtb::{GxtbClassicalEnergyComponents, GxtbModel};
 use crate::xtb::h0::CoreHamiltonian;
 use crate::xtb::optimization::{xtb_optimize, OptimizationResult, OptimizationSettings};
 use crate::xtb::{Gfn1Parameters, Ipea1Parameters};
@@ -125,6 +125,51 @@ impl XtbCalculator {
             solvation_model_label: None,
             spin_polarization,
         })
+    }
+
+    /// Compute the named finite g-xTB classical components.
+    ///
+    /// This follows the same preparation as `CalculatorBuilder::gxtb`: solve
+    /// EEQBC2025, derive the finite pre-SCF state, evaluate SI Eq. 15 atomic
+    /// increments plus SI Sec. 1.6 repulsion, then evaluate the currently
+    /// binary-wired D4S-rev object and any calculator-owned non-SCF
+    /// interactions. Periodic structures intentionally remain rejected by the
+    /// finite pre-SCF constructor.
+    pub fn compute_gxtb_classical_energy_components(
+        &self,
+        structure: &Structure,
+    ) -> Result<GxtbClassicalEnergyComponents> {
+        if !matches!(self.method.as_str(), "g-xTB" | "gxtb") {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB classical components requested from {} calculator",
+                self.method
+            )));
+        }
+
+        let model = GxtbModel::from_gxtb_tables(structure)?;
+        let prepared = model.prepare_finite_pre_scf_components_with_gxtb_defaults(
+            structure,
+            structure.total_charge,
+        )?;
+
+        let ctx = Context::default();
+        let mut icache = ContainerCache::new();
+        self.interactions.update(structure, &mut icache)?;
+        let interaction_energy =
+            self.interactions
+                .get_engrad_nonsc(&ctx, structure, &mut icache, None, None)?;
+        let mut dcache = ContainerCache::new();
+        self.dispersion.update(structure, &mut dcache)?;
+        let dispersion_energy = self
+            .dispersion
+            .get_engrad_nonsc(&ctx, structure, &mut dcache)?;
+
+        GxtbClassicalEnergyComponents::new(
+            prepared.atomic_increment_energy,
+            prepared.repulsion_energy,
+            dispersion_energy,
+            interaction_energy,
+        )
     }
 
     /// Create a new GFN2-xTB calculator
@@ -616,32 +661,13 @@ impl Calculator for XtbCalculator {
 
     fn compute_classical_energy(&self, structure: &Structure) -> Result<Real> {
         if matches!(self.method.as_str(), "g-xTB" | "gxtb") {
-            let model = GxtbModel::from_gxtb_tables(structure)?;
-            let prepared = model.prepare_finite_pre_scf_components_with_gxtb_defaults(
-                structure,
-                structure.total_charge,
-            )?;
-
-            let ctx = Context::default();
-            let mut icache = ContainerCache::new();
-            self.interactions.update(structure, &mut icache)?;
-            let interaction_energy =
-                self.interactions
-                    .get_engrad_nonsc(&ctx, structure, &mut icache, None, None)?;
-            let mut dcache = ContainerCache::new();
-            self.dispersion.update(structure, &mut dcache)?;
-            let dispersion_energy =
-                self.dispersion
-                    .get_engrad_nonsc(&ctx, structure, &mut dcache)?;
-
             // The default g-xTB dispersion object is D4S-rev with SI Eq. 161
             // pair/ATM branches multiplied by named zero scales for current
             // binary parity. Evaluate it here anyway so paper terms are
             // disabled by multiplication, not by omitting the constructor path.
-            return Ok(prepared.atomic_increment_energy
-                + prepared.repulsion_energy
-                + dispersion_energy
-                + interaction_energy);
+            return Ok(self
+                .compute_gxtb_classical_energy_components(structure)?
+                .total_energy);
         }
 
         let repulsion_energy = self.repulsion.get_energy(structure);
@@ -912,6 +938,46 @@ mod tests {
             d4_nonsc_atomwise_energy_call_count_for_tests(),
             1,
             "g-xTB classical energy must evaluate its D4S-rev object instead of omitting the zero-scaled SI Eq. 161 path"
+        );
+    }
+
+    #[test]
+    fn test_gxtb_classical_energy_components_expose_binary_wired_subtotal() {
+        use crate::xtb::gxtb::GxtbModel;
+
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let prepared = model
+            .prepare_finite_pre_scf_components_with_gxtb_defaults(
+                &structure,
+                structure.total_charge,
+            )
+            .expect("prepare finite g-xTB components");
+        let calc = XtbCalculator::gxtb(&structure).expect("build finite g-xTB calculator");
+
+        let components = calc
+            .compute_gxtb_classical_energy_components(&structure)
+            .expect("compute named g-xTB classical energy components");
+
+        assert!(
+            (components.atomic_increment_energy - prepared.atomic_increment_energy).abs() < 1.0e-12
+        );
+        assert!((components.repulsion_energy - prepared.repulsion_energy).abs() < 1.0e-12);
+        assert_eq!(components.dispersion_energy, 0.0);
+        assert_eq!(components.interaction_energy, 0.0);
+        assert!(
+            (components.total_energy
+                - (prepared.atomic_increment_energy + prepared.repulsion_energy))
+                .abs()
+                < 1.0e-12
         );
     }
 
