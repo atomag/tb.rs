@@ -477,6 +477,28 @@ class KfockOutlinedWorkerSourceOperandRole:
 
 
 @dataclass(frozen=True)
+class KfockOutlinedWorkerSourceBaseRole:
+    branch: str
+    field: str
+    base_register: str
+    base_expression: str
+    evidence_addresses: tuple[str, ...]
+    evidence_lines: tuple[int, ...]
+    evidence: str
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "branch": self.branch,
+            "field": self.field,
+            "base_register": self.base_register,
+            "base_expression": self.base_expression,
+            "evidence_addresses": list(self.evidence_addresses),
+            "evidence_lines": list(self.evidence_lines),
+            "evidence": compact(self.evidence, 480),
+        }
+
+
+@dataclass(frozen=True)
 class KfockSliceReport:
     hadamard_clusters: tuple[KfockCluster, ...]
     hadamard_source_aliases: tuple[KfockHadamardSourceAlias, ...]
@@ -488,6 +510,7 @@ class KfockSliceReport:
     outlined_worker_semantic_operations: tuple[GonsSemanticOperation, ...]
     outlined_worker_entry_load_roles: tuple[KfockOutlinedWorkerEntryLoadRole, ...]
     outlined_worker_source_operand_roles: tuple[KfockOutlinedWorkerSourceOperandRole, ...]
+    outlined_worker_source_base_roles: tuple[KfockOutlinedWorkerSourceBaseRole, ...]
     outlined_worker_tail_slots: tuple[KfockOutlinedWorkerTailSlotRole, ...]
     outlined_worker_tail_slot_seed_roles: tuple[KfockOutlinedWorkerTailSlotSeedRole, ...]
     post_cluster3_worker_semantic_operations: tuple[GonsSemanticOperation, ...]
@@ -505,6 +528,9 @@ class KfockSliceReport:
             ],
             "outlined_worker_source_operand_roles": [
                 role.to_json() for role in self.outlined_worker_source_operand_roles
+            ],
+            "outlined_worker_source_base_roles": [
+                role.to_json() for role in self.outlined_worker_source_base_roles
             ],
             "outlined_worker_tail_slots": [
                 slot.to_json() for slot in self.outlined_worker_tail_slots
@@ -708,6 +734,17 @@ class KfockSliceReport:
                         for role in self.outlined_worker_source_operand_roles
                     )
                     if self.outlined_worker_source_operand_roles
+                    else "none found"
+                ),
+                "- Source base roles: "
+                + (
+                    "; ".join(
+                        f"`{role.branch}.{role.field}` {role.base_register} "
+                        f"from {role.base_expression} "
+                        f"addrs={','.join(role.evidence_addresses)}"
+                        for role in self.outlined_worker_source_base_roles
+                    )
+                    if self.outlined_worker_source_base_roles
                     else "none found"
                 ),
                 "",
@@ -2311,6 +2348,178 @@ def extract_kfock_outlined_worker_source_operand_roles(
     )
 
 
+def extract_kfock_outlined_worker_source_base_roles(
+    worker_asm_source: str,
+) -> tuple[KfockOutlinedWorkerSourceBaseRole, ...]:
+    lines = strip_ansi(worker_asm_source).splitlines()
+    if not lines:
+        return ()
+
+    def address_line(address: str) -> int | None:
+        bare_address = address.removeprefix("0x")
+        return find_first_line(
+            lines, lambda line: address in line or bare_address in line
+        )
+
+    def role(
+        branch: str,
+        field: str,
+        base_register: str,
+        base_expression: str,
+        evidence_addresses: tuple[str, ...],
+    ) -> KfockOutlinedWorkerSourceBaseRole:
+        evidence_lines = tuple(
+            line
+            for address in evidence_addresses
+            if (line := address_line(address)) is not None
+        )
+        return KfockOutlinedWorkerSourceBaseRole(
+            branch=branch,
+            field=field,
+            base_register=base_register,
+            base_expression=base_expression,
+            evidence_addresses=evidence_addresses,
+            evidence_lines=evidence_lines,
+            evidence=line_evidence(lines, evidence_lines) if evidence_lines else "",
+        )
+
+    return (
+        role(
+            "same_index",
+            "primary_source",
+            "%r9",
+            "-0x930 + row offset",
+            ("0x1bc559d", "0x1bc55a4", "0x1bc55f0"),
+        ),
+        role(
+            "same_index",
+            "primary_weight",
+            "%rdi",
+            "-0x920 + column offset",
+            ("0x1bc5564", "0x1bc5595", "0x1bc55f6"),
+        ),
+        role(
+            "same_index",
+            "left_source",
+            "%r11",
+            "-0x9c8",
+            ("0x1bc55d6", "0x1bc5605"),
+        ),
+        role(
+            "same_index",
+            "right_source",
+            "%r10",
+            "-0x9b0",
+            ("0x1bc55cf", "0x1bc5624"),
+        ),
+        role(
+            "same_index",
+            "quadratic_source",
+            "%r12",
+            "-0x9d0",
+            ("0x1bc55dd", "0x1bc55fe"),
+        ),
+        role(
+            "same_index",
+            "diagonal_source",
+            "%rdx",
+            "-0x900 + outer-source offset",
+            ("0x1bc5551", "0x1bc5589", "0x1bc55cc", "0x1bc5611"),
+        ),
+        role(
+            "same_index",
+            "secondary_source",
+            "%r15",
+            "-0x928 + row offset",
+            ("0x1bc556f", "0x1bc5599", "0x1bc562a"),
+        ),
+        role(
+            "same_index",
+            "left_column_scale",
+            "%xmm3",
+            "-0x910 outer-source scale * var_878",
+            ("0x1bc5579", "0x1bc558d"),
+        ),
+        role(
+            "same_index",
+            "right_column_scale",
+            "%xmm15",
+            "-0x968 outer-source scale * var_878",
+            ("0x1bc54b9", "0x1bc5583"),
+        ),
+        role(
+            "same_index",
+            "quadratic_column_scale",
+            "%xmm2",
+            "-0x908 outer-source scale",
+            ("0x1bc5543", "0x1bc5558"),
+        ),
+        role(
+            "off_diagonal",
+            "left_source",
+            "%r11",
+            "-0x9c8",
+            ("0x1bc59ed", "0x1bc5a10"),
+        ),
+        role(
+            "off_diagonal",
+            "right_source",
+            "%r10",
+            "-0x9b0",
+            ("0x1bc59e6", "0x1bc5a38"),
+        ),
+        role(
+            "off_diagonal",
+            "left_column_scale",
+            "%xmm1",
+            "-0x910 outer-source scale * var_878",
+            ("0x1bc5972", "0x1bc59a4"),
+        ),
+        role(
+            "off_diagonal",
+            "right_column_scale",
+            "%xmm2",
+            "-0x968 outer-source scale * var_878",
+            ("0x1bc54b9", "0x1bc59ae"),
+        ),
+        role(
+            "off_diagonal",
+            "mixed_source",
+            "%r9",
+            "-0x920 + row offset",
+            ("0x1bc5990", "0x1bc59b6", "0x1bc5a1e"),
+        ),
+        role(
+            "off_diagonal",
+            "mixed_weight",
+            "%rdi",
+            "-0x930 + column offset",
+            ("0x1bc599a", "0x1bc59ba", "0x1bc5a25"),
+        ),
+        role(
+            "off_diagonal",
+            "quadratic_source",
+            "%r12",
+            "-0x9d0",
+            ("0x1bc59f4", "0x1bc5a17"),
+        ),
+        role(
+            "off_diagonal",
+            "diagonal_source",
+            "%r15",
+            "-0x900 + outer-source offset",
+            ("0x1bc5985", "0x1bc59aa", "0x1bc59ce", "0x1bc5a2c"),
+        ),
+        role(
+            "off_diagonal",
+            "quadratic_column_scale",
+            "%xmm0",
+            "-0x908 outer-source scale",
+            ("0x1bc5964", "0x1bc5979"),
+        ),
+    )
+
+
 def extract_kfock_outlined_worker_tail_slot_roles(
     worker_asm_source: str,
 ) -> tuple[KfockOutlinedWorkerTailSlotRole, ...]:
@@ -2969,6 +3178,9 @@ def build_report(
             get_kfock_outlined_worker_asm_source or "",
         ),
         outlined_worker_source_operand_roles=extract_kfock_outlined_worker_source_operand_roles(
+            get_kfock_outlined_worker_asm_source or "",
+        ),
+        outlined_worker_source_base_roles=extract_kfock_outlined_worker_source_base_roles(
             get_kfock_outlined_worker_asm_source or "",
         ),
         outlined_worker_tail_slots=extract_kfock_outlined_worker_tail_slot_roles(

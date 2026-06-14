@@ -76,6 +76,15 @@ Principles:
   and `diagonal_source`. This removes one source of descriptor churn while
   keeping the backing descriptors and BO/onsite-RI/onsite-FX chemistry labels
   explicit for the next parity-backed slice.
+- Implementation log: the decompile slicer and Rust metadata now expose the
+  `fcn.08016cf2` source-base register/local-stack map as
+  `gxtb_get_kfock_outlined_worker_source_base_roles()`. This pins the pre-loop
+  setup feeding source operand registers, for example same-index
+  `primary_source` as `%r9` from `-0x930 + row offset` and off-diagonal
+  `mixed_source` as `%r9` from `-0x920 + row offset`. It is still below final
+  descriptor ownership and chemistry labels; the next slice should map these
+  base slots back to `var_760h`/`iStack_800`/`iStack_860`/`iStack_8c0`/
+  `iStack_d0`/`var_4a8h` where the binary proves that ancestry.
 - Implementation log: the `fcn.08016cf2` tail-store weight offsets are also
   lowered into safe Rust view selection. `gxtb_get_kfock_outlined_worker_tail_weights_from_views()`
   reads the primary weight from the raw `%r9` cursor, applies the recovered

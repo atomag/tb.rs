@@ -106,6 +106,11 @@ Current source-label guard:
   `0x8(...)` element `+1` offset; off-diagonal `mixed_source` and
   `diagonal_source` use the same offset. These helpers do not own descriptor
   selection, source-vector backing storage, or BO/onsite-RI/onsite-FX labels.
+- `gxtb_get_kfock_outlined_worker_source_base_roles` owns only the recovered `fcn.08016cf2` pre-loop source-base register/local-stack mapping. It records
+  facts such as same-index `primary_source` using `%r9` from `-0x930 + row
+  offset` and off-diagonal `mixed_source` using `%r9` from `-0x920 + row
+  offset`. This bridges operand loads to the next descriptor-mapping slice, but
+  it still must not be read as a BO, onsite-RI, onsite-FX, or final MFX label.
 - `gxtb_get_kfock_outlined_worker_tail_weights_from_views` owns only the recovered `fcn.08016cf2` tail-store weight offsets. The primary weight uses the
   raw `%r9` cursor, diagonal secondary weight uses
   `primary_register_index + 1` from `0x8(%rsi,%rcx,8)`, and mirror weight uses

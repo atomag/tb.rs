@@ -64,6 +64,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_outlined_worker_same_index_source_terms,
     gxtb_get_kfock_outlined_worker_semantic_operations,
     gxtb_get_kfock_outlined_worker_serial_hidden_stack_roles,
+    gxtb_get_kfock_outlined_worker_source_base_roles,
     gxtb_get_kfock_outlined_worker_source_operand_roles,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_slot,
     gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slice_from_recovered_indices,
@@ -4337,6 +4338,12 @@ fn get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
         ),
         "decision log must pin the outlined-worker source/weight composition boundary"
     );
+    assert!(
+        log.contains(
+            "`gxtb_get_kfock_outlined_worker_source_base_roles` owns only the recovered `fcn.08016cf2` pre-loop source-base register/local-stack mapping"
+        ),
+        "decision log must pin the outlined-worker source-base boundary"
+    );
     for expected_row in [
         "| `__NLITPACK_1.0.3.a` | `Real` | `1.0` | shell Hadamard prefactor for clusters 1, 2, and 3 |",
         "| `__NLITPACK_2.0.3.a` | `Real` | `-4.0` | cluster-1 atom BO-correction prefactor |",
@@ -6874,6 +6881,110 @@ fn get_kfock_outlined_worker_source_operand_roles_pin_scalar_field_loads() {
         .unwrap();
     assert_eq!(offdiag_curvature.operand_expression, "%xmm8");
     assert!(offdiag_curvature.evidence_addresses.contains(&"0x1bc5a3f"));
+}
+
+#[test]
+fn get_kfock_outlined_worker_source_base_roles_pin_pre_loop_backing_slots() {
+    let roles = gxtb_get_kfock_outlined_worker_source_base_roles();
+    assert_eq!(
+        roles.len(),
+        19,
+        "source-base roles cover reviewed array operands plus non-literal scale bases",
+    );
+
+    let same_primary = roles
+        .iter()
+        .find(|role| {
+            role.branch == GxtbKfockOutlinedWorkerTailBranch::SameIndex
+                && role.field == "primary_source"
+        })
+        .unwrap();
+    assert_eq!(same_primary.base_register, "%r9");
+    assert_eq!(same_primary.base_expression, "-0x930 + row offset");
+    assert!(same_primary.evidence_addresses.contains(&"0x1bc55a4"));
+
+    let same_secondary = roles
+        .iter()
+        .find(|role| {
+            role.branch == GxtbKfockOutlinedWorkerTailBranch::SameIndex
+                && role.field == "secondary_source"
+        })
+        .unwrap();
+    assert_eq!(same_secondary.base_register, "%r15");
+    assert_eq!(same_secondary.base_expression, "-0x928 + row offset");
+
+    let offdiag_mixed_source = roles
+        .iter()
+        .find(|role| {
+            role.branch == GxtbKfockOutlinedWorkerTailBranch::OffDiagonal
+                && role.field == "mixed_source"
+        })
+        .unwrap();
+    assert_eq!(offdiag_mixed_source.base_register, "%r9");
+    assert_eq!(offdiag_mixed_source.base_expression, "-0x920 + row offset");
+    assert!(offdiag_mixed_source
+        .evidence_addresses
+        .contains(&"0x1bc59b6"));
+
+    let offdiag_mixed_weight = roles
+        .iter()
+        .find(|role| {
+            role.branch == GxtbKfockOutlinedWorkerTailBranch::OffDiagonal
+                && role.field == "mixed_weight"
+        })
+        .unwrap();
+    assert_eq!(offdiag_mixed_weight.base_register, "%rdi");
+    assert_eq!(
+        offdiag_mixed_weight.base_expression,
+        "-0x930 + column offset",
+    );
+
+    let offdiag_diagonal = roles
+        .iter()
+        .find(|role| {
+            role.branch == GxtbKfockOutlinedWorkerTailBranch::OffDiagonal
+                && role.field == "diagonal_source"
+        })
+        .unwrap();
+    assert_eq!(offdiag_diagonal.base_register, "%r15");
+    assert_eq!(
+        offdiag_diagonal.base_expression,
+        "-0x900 + outer-source offset",
+    );
+
+    let offdiag_left_scale = roles
+        .iter()
+        .find(|role| {
+            role.branch == GxtbKfockOutlinedWorkerTailBranch::OffDiagonal
+                && role.field == "left_column_scale"
+        })
+        .unwrap();
+    assert_eq!(offdiag_left_scale.base_register, "%xmm1");
+    assert_eq!(
+        offdiag_left_scale.base_expression,
+        "-0x910 outer-source scale * var_878",
+    );
+
+    let offdiag_right_scale = roles
+        .iter()
+        .find(|role| {
+            role.branch == GxtbKfockOutlinedWorkerTailBranch::OffDiagonal
+                && role.field == "right_column_scale"
+        })
+        .unwrap();
+    assert_eq!(offdiag_right_scale.base_register, "%xmm2");
+    assert_eq!(
+        offdiag_right_scale.base_expression,
+        "-0x968 outer-source scale * var_878",
+    );
+
+    assert!(
+        roles
+            .iter()
+            .all(|role| !role.base_expression.contains("BO")
+                && !role.base_expression.contains("onsite")),
+        "source-base roles must stay below unresolved chemistry labels",
+    );
 }
 
 #[test]
