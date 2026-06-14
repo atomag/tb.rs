@@ -5530,6 +5530,20 @@ pub struct GxtbKfockShellHadamardWorkerArgumentContractSet {
     pub cluster3: GxtbKfockShellHadamardWorkerArgumentContract,
 }
 
+/// Descriptor fields for the shell-helper visible arg4 real scale matrix.
+///
+/// `fcn.08031839` reads shell-scale values as
+/// `data + outer_stride * (outer_shell - 1) + inner_stride * inner_shell`.
+/// The base pointer is represented by the start of `data[base_offset..]`, and
+/// strides are element-normalized rather than byte counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockShellScaleArg4DescriptorInput {
+    pub base_offset: usize,
+    pub shells: usize,
+    pub outer_stride: isize,
+    pub inner_stride: isize,
+}
+
 const GXTB_KFOCK_SHELL_WORKER_CLUSTER1: GxtbKfockShellHadamardWorkerArgumentContract =
     GxtbKfockShellHadamardWorkerArgumentContract {
         evidence_line: 2648,
@@ -5625,6 +5639,22 @@ pub fn gxtb_get_kfock_shell_hadamard_worker_argument_contracts(
         cluster2: GXTB_KFOCK_SHELL_WORKER_CLUSTER2,
         cluster3: GXTB_KFOCK_SHELL_WORKER_CLUSTER3,
     }
+}
+
+/// Select the recovered shell-helper arg4 scale matrix view.
+pub fn gxtb_get_kfock_shell_scale_arg4_view<'a>(
+    data: &'a [Real],
+    input: GxtbKfockShellScaleArg4DescriptorInput,
+) -> Result<ArrayView2<'a, Real>> {
+    gxtb_get_kfock_hadamard_current_source_view(
+        data,
+        "g-xTB get_kfock shell scale arg4 descriptor",
+        input.base_offset,
+        input.shells,
+        input.shells,
+        input.outer_stride,
+        input.inner_stride,
+    )
 }
 
 fn gxtb_get_kfock_shell_hadamard_worker_argument_contract(
