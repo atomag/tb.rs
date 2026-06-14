@@ -2626,6 +2626,15 @@ population state it needs, not another isolated parameter table.
   (`iStack_d0 + 0x140` for clusters 1 and 3, `iVar55 + 0x140` for cluster 2).
   This moves real BO/onsite-RI scale data toward the recovered Hadamard path
   without guessing the remaining current shell-scale descriptor backing.
+- [x] Lowered the shell-helper arg4 scale descriptor arithmetic into safe Rust.
+  `GxtbKfockShellScaleArg4DescriptorInput` and
+  `gxtb_get_kfock_shell_scale_arg4_view()` select the `nsh x nsh` shell-pair
+  scale view used by `fcn.08031839` as
+  `base + outer_stride * outer_shell + inner_stride * inner_shell`, with the
+  x64 field roles traced to arg4 field 10 for the outer stride and field 7 for
+  the inner stride. This is a view-selection boundary only; backing data for
+  `iStack_d0 + 0x140` / `iVar55 + 0x140` remains a source-producer parity
+  target.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`

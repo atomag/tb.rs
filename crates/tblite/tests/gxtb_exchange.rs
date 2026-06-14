@@ -89,11 +89,11 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice,
     gxtb_get_kfock_recovered_source_stage_from_var4a0,
     gxtb_get_kfock_recovered_source_stage_with_var4a0_source_factor,
-    gxtb_get_kfock_shell_hadamard_worker_argument_contracts, gxtb_get_kfock_source_setup_events,
-    gxtb_get_kfock_var4a8_current_column_source, gxtb_get_kfock_var760_diagonal_source,
-    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent,
-    gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
-    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_get_kfock_shell_hadamard_worker_argument_contracts, gxtb_get_kfock_shell_scale_arg4_view,
+    gxtb_get_kfock_source_setup_events, gxtb_get_kfock_var4a8_current_column_source,
+    gxtb_get_kfock_var760_diagonal_source, gxtb_mfx_ao_gamma_from_tables,
+    gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
+    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
@@ -114,9 +114,10 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockPostCluster3WorkerSliceDescriptorInput,
     GxtbKfockPostCluster3WorkerX64DescriptorFields, GxtbKfockRecoveredDescriptor,
     GxtbKfockRecoveredObjectSlot, GxtbKfockRecoveredStackArg, GxtbKfockShellHadamardTerm,
-    GxtbKfockSourceFactorDescriptorInput, GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm,
-    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
-    GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GxtbKfockShellScaleArg4DescriptorInput, GxtbKfockSourceFactorDescriptorInput,
+    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
+    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
+    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
     GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -4037,6 +4038,51 @@ fn get_kfock_shell_hadamard_worker_contract_identifies_real_scale_arg4() {
 }
 
 #[test]
+fn get_kfock_shell_scale_arg4_view_follows_worker_stride_arithmetic() {
+    let data = (0..64)
+        .map(|index| -3.0 + index as Real * 0.25)
+        .collect::<Vec<_>>();
+    let view = gxtb_get_kfock_shell_scale_arg4_view(
+        &data,
+        GxtbKfockShellScaleArg4DescriptorInput {
+            base_offset: 5,
+            shells: 3,
+            outer_stride: 7,
+            inner_stride: 2,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(view.dim(), (3, 3));
+    for outer in 0..3 {
+        for inner in 0..3 {
+            let expected_index = 5 + outer * 7 + inner * 2;
+            assert_close(
+                view[[outer, inner]],
+                data[expected_index],
+                0.0,
+                &format!("shell arg4 scale view ({outer},{inner})"),
+            );
+        }
+    }
+
+    let err = gxtb_get_kfock_shell_scale_arg4_view(
+        &data,
+        GxtbKfockShellScaleArg4DescriptorInput {
+            base_offset: 60,
+            shells: 3,
+            outer_stride: 2,
+            inner_stride: 2,
+        },
+    )
+    .expect_err("out-of-bounds shell scale descriptor must reject");
+    assert!(
+        err.to_string().contains("shell scale arg4"),
+        "error should identify shell scale arg4 descriptor: {err}"
+    );
+}
+
+#[test]
 fn get_kfock_hadamard_recovered_literals_build_cluster_scale_set() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -4257,6 +4303,12 @@ fn get_kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
             "`GxtbKfockCluster1ScaleFields` owns cluster-1 slots `0x350`, `0x1a0`, and `0x290`, while shell-scale arg4 slot `0x140` remains explicit"
         ),
         "decision log must pin the cluster-1 known-scale-field boundary"
+    );
+    assert!(
+        log.contains(
+            "`gxtb_get_kfock_shell_scale_arg4_view` selects `fcn.08031839` scale values with outer stride from visible arg4 field 10 and inner stride from field 7"
+        ),
+        "decision log must pin the shell arg4 descriptor-view arithmetic"
     );
     for expected_row in [
         "| `__NLITPACK_1.0.3.a` | `Real` | `1.0` | shell Hadamard prefactor for clusters 1, 2, and 3 |",

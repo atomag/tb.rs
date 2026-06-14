@@ -45,6 +45,7 @@ Current source-label guard:
   data using the recovered pointer arithmetic, but the flat data itself remains
   an explicit producer input until the surrounding source loop is recovered.
 - `GxtbKfockCluster1ScaleFields` owns cluster-1 slots `0x350`, `0x1a0`, and `0x290`, while shell-scale arg4 slot `0x140` remains explicit. The owned fields are the table-backed BO scale matrix, onsite-FX tensor, and onsite-RI tensor. `iVar47 + 0x4c` is the visible arg1 shell-extent descriptor for `fcn.08031839`, not the real-valued shell-pair scale matrix.
+- `gxtb_get_kfock_shell_scale_arg4_view` selects `fcn.08031839` scale values with outer stride from visible arg4 field 10 and inner stride from field 7. The helper owns only safe ndarray view selection from already lowered descriptor fields; it does not claim ownership of the current `iStack_d0 + 0x140` backing data.
 - `gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero` ports only the
   recovered post-cluster2 data movement: copy `iStack_920` into the current
   `iStack_d0` source descriptor, then zero `iStack_920`. It must validate the
@@ -134,6 +135,9 @@ Current literal guard:
   table-backed cluster-1 scale slots `0x350`, `0x1a0`, and `0x290` and attaches
   recovered cluster-1 literal prefactors only when the still-unresolved shell
   scale arg4 slot `0x140` is supplied explicitly and shape-checked.
+- current slice: `GxtbKfockShellScaleArg4DescriptorInput` and
+  `gxtb_get_kfock_shell_scale_arg4_view` lower the `fcn.08031839` arg4
+  descriptor arithmetic into a checked strided `nsh x nsh` ndarray view.
 - current slice: the x64 slicer and Rust exchange module now expose the
   post-cluster3 `fcn.0801667b` caller contract after the line-3297 scatter;
   this is the next worker-body recovery target, not an enabled chemistry term.
