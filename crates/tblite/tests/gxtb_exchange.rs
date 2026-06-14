@@ -42,7 +42,9 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_labeled_cluster_scales,
     gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
     gxtb_get_kfock_hadamard_recovered_scale_source_labels, gxtb_get_kfock_hadamard_source_aliases,
-    gxtb_get_kfock_istack920_product_source, gxtb_get_kfock_istack920_row_sum_source,
+    gxtb_get_kfock_istack920_product_source,
+    gxtb_get_kfock_istack920_product_source_from_factor_descriptor,
+    gxtb_get_kfock_istack920_row_sum_source, gxtb_get_kfock_istack920_source_factor_view,
     gxtb_get_kfock_line_3297_scatter_indices,
     gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers,
     gxtb_get_kfock_onsite_fx_source_fields,
@@ -78,8 +80,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_post_cluster3_worker_scales,
     gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value,
     gxtb_get_kfock_post_cluster3_worker_update_from_x64_descriptor_fields,
+    gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_and_source_factor_descriptor,
     gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_spin_slice,
     gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0,
+    gxtb_get_kfock_recovered_source_stage_from_density_overlap_and_source_factor_descriptor,
     gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice,
     gxtb_get_kfock_recovered_source_stage_from_var4a0, gxtb_get_kfock_source_setup_events,
     gxtb_get_kfock_var4a8_current_column_source, gxtb_get_kfock_var760_diagonal_source,
@@ -105,9 +109,9 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockOutlinedWorkerTailLoopInput, GxtbKfockPostCluster3WorkerSliceDescriptorInput,
     GxtbKfockPostCluster3WorkerX64DescriptorFields, GxtbKfockRecoveredDescriptor,
     GxtbKfockRecoveredObjectSlot, GxtbKfockRecoveredStackArg, GxtbKfockShellHadamardTerm,
-    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm, GxtbMfxDenseFock,
-    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
-    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GxtbKfockSourceFactorDescriptorInput, GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm,
+    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
+    GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
     GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
@@ -1059,6 +1063,75 @@ fn get_kfock_density_overlap_fixture_maps_binary_register_roles_to_source_stage(
 }
 
 #[test]
+fn get_kfock_density_overlap_source_stage_accepts_descriptor_selected_istack920_factor() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = matrix_from_rows(&fixture.density, "binary get_kfock density");
+    let overlap = matrix_from_rows(&fixture.overlap, "binary get_kfock overlap");
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let var_760_scratch = Array2::<Real>::from_elem((fixture.nao, fixture.nao), 1.5);
+    let descriptor = GxtbKfockSourceFactorDescriptorInput {
+        base_offset: 11,
+        rows: fixture.nao,
+        cols: fixture.nao,
+        row_stride: 3,
+        col_stride: 19,
+    };
+    let mut source_factor_data = vec![-101.0; 128];
+    let i_stack_920_source_factor =
+        Array2::from_shape_fn((fixture.nao, fixture.nao), |(row, col)| {
+            let value = 0.45 + row as Real * 0.015 - col as Real * 0.03;
+            source_factor_data[descriptor.base_offset
+                + row * descriptor.row_stride as usize
+                + col * descriptor.col_stride as usize] = value;
+            value
+        });
+    let one_based_density_column = 2;
+
+    let actual =
+        gxtb_get_kfock_recovered_source_stage_from_density_overlap_and_source_factor_descriptor(
+            density.view(),
+            overlap.view(),
+            var_760_scratch.view(),
+            one_based_density_column,
+            &source_factor_data,
+            descriptor,
+            &basis,
+            tensor.view(),
+        )
+        .unwrap();
+    let expected = gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice(
+        density.view(),
+        overlap.view(),
+        var_760_scratch.view(),
+        one_based_density_column,
+        i_stack_920_source_factor.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+
+    for ((row, col), &value) in actual.i_stack_920.indexed_iter() {
+        assert_close(
+            value,
+            expected.i_stack_920[[row, col]],
+            1.0e-14,
+            &format!("descriptor-selected density/overlap iStack_920({row},{col})"),
+        );
+    }
+    for index in 0..fixture.nao {
+        assert_close(
+            actual.onsite_fx_vectors.i_stack_5e0[index],
+            expected.onsite_fx_vectors.i_stack_5e0[index],
+            1.0e-14,
+            &format!("descriptor-selected density/overlap iStack_5e0({index})"),
+        );
+    }
+}
+
+#[test]
 fn get_kfock_density_overlap_fixture_maps_binary_register_roles_to_pre_worker_stage() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -1124,6 +1197,80 @@ fn get_kfock_density_overlap_fixture_maps_binary_register_roles_to_pre_worker_st
             .all(|value| *value == 0.0),
         "line 2524 remains the decompiled explicit-zero DGEMM after role mapping"
     );
+}
+
+#[test]
+fn get_kfock_density_overlap_pre_worker_accepts_descriptor_selected_istack920_factor() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = matrix_from_rows(&fixture.density, "binary get_kfock density");
+    let overlap = matrix_from_rows(&fixture.overlap, "binary get_kfock overlap");
+    let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let var_760_scratch = Array2::<Real>::from_elem((fixture.nao, fixture.nao), -2.0);
+    let i_stack_c20_scratch = Array2::from_shape_fn((fixture.nao, fixture.nao), |(row, col)| {
+        -1.0 + row as Real * 0.11 + col as Real * 0.07
+    });
+    let descriptor = GxtbKfockSourceFactorDescriptorInput {
+        base_offset: 7,
+        rows: fixture.nao,
+        cols: fixture.nao,
+        row_stride: 5,
+        col_stride: 17,
+    };
+    let mut source_factor_data = vec![73.0; 122];
+    let i_stack_920_source_factor =
+        Array2::from_shape_fn((fixture.nao, fixture.nao), |(row, col)| {
+            let value = -0.2 + row as Real * 0.02 + col as Real * 0.01;
+            source_factor_data[descriptor.base_offset
+                + row * descriptor.row_stride as usize
+                + col * descriptor.col_stride as usize] = value;
+            value
+        });
+    let one_based_density_column = 1;
+
+    let actual =
+        gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_and_source_factor_descriptor(
+            density.view(),
+            overlap.view(),
+            var_760_scratch.view(),
+            one_based_density_column,
+            &source_factor_data,
+            descriptor,
+            i_stack_c20_scratch.view(),
+            &basis,
+            tensor.view(),
+        )
+        .unwrap();
+    let expected = gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_spin_slice(
+        density.view(),
+        overlap.view(),
+        var_760_scratch.view(),
+        one_based_density_column,
+        i_stack_920_source_factor.view(),
+        i_stack_c20_scratch.view(),
+        &basis,
+        tensor.view(),
+    )
+    .unwrap();
+
+    for ((row, col), &value) in actual.source_stage.i_stack_920.indexed_iter() {
+        assert_close(
+            value,
+            expected.source_stage.i_stack_920[[row, col]],
+            1.0e-14,
+            &format!("descriptor-selected density/overlap pre-worker iStack_920({row},{col})"),
+        );
+    }
+    for ((row, col), &value) in actual.i_stack_c20_after_line2524.indexed_iter() {
+        assert_close(
+            value,
+            expected.i_stack_c20_after_line2524[[row, col]],
+            0.0,
+            &format!("descriptor-selected density/overlap pre-worker iStack_c20({row},{col})"),
+        );
+    }
 }
 
 #[test]
@@ -2093,6 +2240,65 @@ fn get_kfock_istack920_product_source_names_recovered_elementwise_stores() {
 
     let nonfinite = array![[1.0, Real::NAN, 3.0], [4.0, 5.0, 6.0]];
     assert!(gxtb_get_kfock_istack920_product_source(var_760.view(), nonfinite.view()).is_err());
+}
+
+#[test]
+fn get_kfock_istack920_source_factor_descriptor_selects_decompiled_var4a0_operand_view() {
+    let var_760 = array![
+        [0.25, -1.5, 2.0, 0.75],
+        [3.0, -4.0, 0.125, -0.5],
+        [1.25, 0.5, -2.5, 4.0]
+    ];
+    let descriptor = GxtbKfockSourceFactorDescriptorInput {
+        base_offset: 5,
+        rows: var_760.nrows(),
+        cols: var_760.ncols(),
+        row_stride: 2,
+        col_stride: 7,
+    };
+    let mut backing = vec![-99.0; 34];
+    let expected_source = Array2::from_shape_fn(var_760.dim(), |(row, col)| {
+        let value = 0.5 + row as Real * 1.25 - col as Real * 0.375;
+        backing[descriptor.base_offset
+            + row * descriptor.row_stride as usize
+            + col * descriptor.col_stride as usize] = value;
+        value
+    });
+
+    let source = gxtb_get_kfock_istack920_source_factor_view(&backing, descriptor).unwrap();
+    for ((row, col), &actual) in source.indexed_iter() {
+        assert_close(
+            actual,
+            expected_source[[row, col]],
+            1.0e-15,
+            &format!("x64 get_kfock var_4a0h source-factor view ({row},{col})"),
+        );
+    }
+
+    let i_stack_920 = gxtb_get_kfock_istack920_product_source_from_factor_descriptor(
+        var_760.view(),
+        &backing,
+        descriptor,
+    )
+    .unwrap();
+    for ((row, col), &actual) in i_stack_920.indexed_iter() {
+        assert_close(
+            actual,
+            var_760[[row, col]] * expected_source[[row, col]],
+            1.0e-15,
+            &format!("x64 get_kfock descriptor-selected iStack_920 ({row},{col})"),
+        );
+    }
+
+    let mut too_short = backing.clone();
+    too_short.truncate(30);
+    assert!(gxtb_get_kfock_istack920_source_factor_view(&too_short, descriptor).is_err());
+
+    let zero_stride = GxtbKfockSourceFactorDescriptorInput {
+        row_stride: 0,
+        ..descriptor
+    };
+    assert!(gxtb_get_kfock_istack920_source_factor_view(&backing, zero_stride).is_err());
 }
 
 #[test]

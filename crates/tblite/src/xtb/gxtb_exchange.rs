@@ -958,6 +958,60 @@ pub fn gxtb_get_kfock_istack920_product_source(
     gxtb_source_field_elementwise_product(var_760, source_factor)
 }
 
+/// Descriptor for the x64 `get_kfock` RHS source-factor view used by the
+/// `var_760h -> iStack_920` elementwise-product stores.
+///
+/// The reviewed line-2084/2254 stores multiply each `var_760` element by a
+/// same-shaped source operand rooted in the `var_4a0h` descriptor chain. This
+/// type lowers only the already recovered Fortran descriptor arithmetic into a
+/// Rust slice view; it is not yet the paper-level onsite-RI/BO chemistry label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockSourceFactorDescriptorInput {
+    pub base_offset: usize,
+    pub rows: usize,
+    pub cols: usize,
+    pub row_stride: isize,
+    pub col_stride: isize,
+}
+
+/// Select the decompiled RHS source-factor view for the recovered
+/// `iStack_920 = var_760 * source_factor` product.
+///
+/// This ports the descriptor-selection part of the x64 line-2084/2254 product
+/// blocks while keeping the final BO/onsite-RI meaning explicit. The returned
+/// view may be strided; callers that consume it through
+/// [`gxtb_get_kfock_istack920_product_source`] get the finite-value checks at
+/// the multiplication boundary.
+pub fn gxtb_get_kfock_istack920_source_factor_view<'a>(
+    data: &'a [Real],
+    input: GxtbKfockSourceFactorDescriptorInput,
+) -> Result<ArrayView2<'a, Real>> {
+    gxtb_get_kfock_hadamard_current_source_view(
+        data,
+        "g-xTB get_kfock iStack_920 source-factor descriptor",
+        input.base_offset,
+        input.rows,
+        input.cols,
+        input.row_stride,
+        input.col_stride,
+    )
+}
+
+/// Build `iStack_920` from `var_760` and a descriptor-selected source factor.
+///
+/// This removes one more caller-side ambiguity from the decompile-to-Rust path:
+/// the caller still provides the backing source data, but the x64 descriptor
+/// offsets/strides now decide which AO block is multiplied into `iStack_920`.
+pub fn gxtb_get_kfock_istack920_product_source_from_factor_descriptor(
+    var_760: ArrayView2<'_, Real>,
+    source_factor_data: &[Real],
+    source_factor: GxtbKfockSourceFactorDescriptorInput,
+) -> Result<Array2<Real>> {
+    let source_factor =
+        gxtb_get_kfock_istack920_source_factor_view(source_factor_data, source_factor)?;
+    gxtb_get_kfock_istack920_product_source(var_760, source_factor)
+}
+
 /// Recovered source products from the closed finite `get_gons` worker.
 ///
 /// The x64 worker `fcn.0804d862` loads one scalar from the second wrapper
@@ -2463,6 +2517,37 @@ pub fn gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice(
     )
 }
 
+/// Compose the recovered finite `get_kfock` source stage from density/overlap
+/// and a descriptor-selected `iStack_920` source factor.
+///
+/// This is the same runtime/decompile role mapping as
+/// [`gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice`],
+/// but the second operand of the line-2084/2254 product is selected with the
+/// recovered x64 descriptor arithmetic instead of being supplied as a
+/// pre-shaped matrix.
+pub fn gxtb_get_kfock_recovered_source_stage_from_density_overlap_and_source_factor_descriptor(
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    var_760_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    source_factor_data: &[Real],
+    source_factor: GxtbKfockSourceFactorDescriptorInput,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+) -> Result<GxtbKfockRecoveredSourceStage> {
+    let source_factor =
+        gxtb_get_kfock_istack920_source_factor_view(source_factor_data, source_factor)?;
+    gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice(
+        density_spin_slice,
+        overlap,
+        var_760_scratch,
+        one_based_density_column,
+        source_factor,
+        basis,
+        tensor,
+    )
+}
+
 /// Compose recovered finite `get_kfock` pre-worker setup from density and overlap.
 ///
 /// This is the pre-worker counterpart of
@@ -2494,6 +2579,38 @@ pub fn gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_spin_slice
         density_spin_slice,
         one_based_density_column,
         i_stack_920_source_factor,
+        i_stack_c20_scratch,
+        basis,
+        tensor,
+    )
+}
+
+/// Compose recovered finite `get_kfock` pre-worker setup from density/overlap
+/// and a descriptor-selected `iStack_920` source factor.
+///
+/// This keeps the binary `density -> var_4a8/var_c80` and
+/// `overlap -> var_4a0` mapping, lowers the source-factor descriptor through
+/// [`gxtb_get_kfock_istack920_source_factor_view`], and then preserves the
+/// explicit line-2524 zero-DGEMM workspace.
+pub fn gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_and_source_factor_descriptor(
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    var_760_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    source_factor_data: &[Real],
+    source_factor: GxtbKfockSourceFactorDescriptorInput,
+    i_stack_c20_scratch: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+) -> Result<GxtbKfockRecoveredPreWorkerStage> {
+    let source_factor =
+        gxtb_get_kfock_istack920_source_factor_view(source_factor_data, source_factor)?;
+    gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_spin_slice(
+        density_spin_slice,
+        overlap,
+        var_760_scratch,
+        one_based_density_column,
+        source_factor,
         i_stack_c20_scratch,
         basis,
         tensor,

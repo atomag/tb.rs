@@ -54,6 +54,14 @@ Principles:
   leaving the unresolved `iStack_920` source factor explicit. Active tests in
   `crates/tblite/tests/gxtb_exchange.rs` pin this against
   `water/mfx_get_kfock_call2.json`.
+- Implementation log: the next `get_kfock` source-factor boundary is now
+  descriptor-selected instead of passed as an already-shaped matrix.
+  `GxtbKfockSourceFactorDescriptorInput` and the descriptor-backed source and
+  pre-worker wrappers lower the reviewed x64 line-2084/2254
+  `var_760h -> iStack_920` RHS source view from base offset plus row/column
+  strides. The backing source data still has no final BO/onsite-RI chemistry
+  label, and the zero-gated exchange branch remains disabled until that label
+  is recovered.
 
 ## Status Update: 2026-06-12
 
@@ -2570,6 +2578,16 @@ population state it needs, not another isolated parameter table.
   the next implementation slice must recover that factor's BO/onsite-RI source
   from the decompiled worker/cached descriptors before full water cache parity
   can be unignored.
+- [x] Lowered the `iStack_920` source-factor descriptor for that bridge into
+  safe Rust. `GxtbKfockSourceFactorDescriptorInput`,
+  `gxtb_get_kfock_istack920_source_factor_view()`, and
+  `gxtb_get_kfock_istack920_product_source_from_factor_descriptor()` select the
+  x64 line-2084/2254 RHS source block by base offset plus row/column strides,
+  then feed it through the existing finite-checked product
+  `iStack_920 = var_760 * source_factor`. The density/overlap source-stage and
+  pre-worker wrappers now accept this descriptor-selected source factor, so the
+  next slice can recover the actual source backing data/BO label instead of
+  re-solving the descriptor layout.
 - [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
   from `get_kfock`, including the BO scalar-vector/source fields for the
   Hadamard helpers, periodic `get_gbocorr_3d`; unignore the water `get_kfock`
