@@ -296,6 +296,7 @@ pub(crate) fn update_scc_potential_for_fock(
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
     interactions: Option<&crate::container::InteractionList>,
+    include_stabilizers: bool,
     dispersion: Option<&dyn DispersionType>,
     external_electric_field: Option<[f64; 3]>,
     dcache: Option<&mut ContainerCache>,
@@ -346,7 +347,14 @@ pub(crate) fn update_scc_potential_for_fock(
     }
     if let (Some(interactions), Some(icache)) = (interactions, icache) {
         let ctx = Context::default();
-        interactions.get_potential(&ctx, structure, icache, wfn, scc_potential)?;
+        interactions.get_potential_for_scf(
+            &ctx,
+            structure,
+            icache,
+            wfn,
+            scc_potential,
+            include_stabilizers,
+        )?;
     }
     if let Some(field) = external_electric_field {
         ElectricField::from_vector(field).apply_potential(structure, scc_potential)?;
@@ -780,6 +788,7 @@ mod tests {
             Some(&prepared_runtime.third_order),
             Some(&prepared_runtime.multipole),
             Some(&interactions),
+            true,
             None,
             None,
             None,

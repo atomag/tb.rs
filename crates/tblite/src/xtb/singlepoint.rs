@@ -152,7 +152,7 @@ fn xtb_singlepoint_with_runtime_impl(
     }
 
     // 3. Setup and run SCF (including SC-coupled D4 potential + energy).
-    let scf_result = run_scf(mol, calc, wfn, &accuracy, runtime)?;
+    let scf_result = run_scf_with_temperature_annealing(mol, calc, wfn, &accuracy, runtime)?;
 
     // 4. Compute total energy
     // Follow Fortran tblite directly: no additional post-SCF atomic shift is applied.
@@ -164,6 +164,7 @@ fn xtb_singlepoint_with_runtime_impl(
             xtb_calc,
             wfn,
             accuracy.electronic_temperature,
+            scf_result.include_stabilizers,
             runtime,
         )?
     } else {
@@ -282,6 +283,7 @@ pub struct ScfResult {
     pub iterations: usize,
     pub energy: Real,
     pub final_potential: ScfPotentialScratch,
+    pub include_stabilizers: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -390,6 +392,237 @@ pub enum AtomEnergyMode {
     Atomwise,
 }
 
+/// Default high electronic temperature for staged SCF annealing.
+///
+/// The value is in Hartree and corresponds to about 1579 K. It is deliberately
+/// above the ordinary 300 K Fermi smearing, but still small on the scale of
+/// valence-level splittings.
+pub const SCF_ANNEAL_DEFAULT_START_TEMPERATURE_AU: Real = 0.005;
+
+/// Default maximum number of SCF cycles for each non-final annealing stage.
+pub const SCF_ANNEAL_DEFAULT_STAGE_ITERATIONS: usize = 250;
+
+/// Non-final annealing stages are only electronic warm-starts for the final
+/// target-temperature SCF. Stop them once they are stable enough to seed the
+/// final physical stage instead of spending iterations on production-level
+/// convergence at the wrong electronic temperature.
+pub const SCF_ANNEAL_BOOTSTRAP_ENERGY_THRESHOLD: Real = 1.0e-5;
+
+/// Loose density threshold paired with `SCF_ANNEAL_BOOTSTRAP_ENERGY_THRESHOLD`.
+///
+/// The final stage still uses `AccuracySettings::density_threshold`; this value
+/// is only for non-final bootstrap stages that are discarded except for their
+/// wavefunction.
+pub const SCF_ANNEAL_BOOTSTRAP_DENSITY_THRESHOLD: Real = 1.0e-3;
+
+/// Compact grammar advertised by the CLI for electronic-temperature annealing.
+pub const SCF_TEMPERATURE_ANNEAL_SPEC: &str =
+    "auto, fallback, off, START_HA[:STAGES[:STAGE_ITERATIONS]], or fallback:START_HA[:STAGES[:STAGE_ITERATIONS]]";
+
+/// Execution policy for staged electronic-temperature annealing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScfTemperatureAnnealMode {
+    /// Always perform non-final annealing stages before the final target-temperature stage.
+    Always,
+    /// First try the target-temperature SCF. Anneal only if that stage fails
+    /// to converge within the requested iteration budget.
+    Fallback,
+}
+
+/// Staged electronic-temperature annealing settings for SCF warm-starts.
+///
+/// `stages` is the number of high-temperature non-final stages before the final
+/// target-temperature stage. For example, `stages = 1` yields
+/// `[start_temperature, target_temperature]`, while `stages = 3` yields two
+/// additional geometrically spaced intermediate temperatures before the target.
+/// The final stage always uses `AccuracySettings::max_iterations`; only
+/// non-final stages are limited by `stage_iterations`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScfTemperatureAnneal {
+    /// First elevated electronic temperature in Hartree.
+    pub start_temperature: Real,
+    /// Number of non-final annealing stages.
+    pub stages: usize,
+    /// Maximum iterations for every non-final annealing stage.
+    pub stage_iterations: usize,
+    /// Whether to always anneal or only anneal after target-SCF failure.
+    pub mode: ScfTemperatureAnnealMode,
+}
+
+impl ScfTemperatureAnneal {
+    /// Conservative default staged anneal.
+    pub fn auto() -> Self {
+        Self {
+            start_temperature: SCF_ANNEAL_DEFAULT_START_TEMPERATURE_AU,
+            stages: 1,
+            stage_iterations: SCF_ANNEAL_DEFAULT_STAGE_ITERATIONS,
+            mode: ScfTemperatureAnnealMode::Always,
+        }
+    }
+
+    /// Default fallback policy that tries the target SCF before annealing.
+    pub fn fallback() -> Self {
+        Self {
+            mode: ScfTemperatureAnnealMode::Fallback,
+            ..Self::auto()
+        }
+    }
+
+    /// Construct and validate custom annealing settings.
+    pub fn new(start_temperature: Real, stages: usize, stage_iterations: usize) -> Result<Self> {
+        Self::new_with_mode(
+            start_temperature,
+            stages,
+            stage_iterations,
+            ScfTemperatureAnnealMode::Always,
+        )
+    }
+
+    /// Construct and validate custom annealing settings with an explicit policy.
+    pub fn new_with_mode(
+        start_temperature: Real,
+        stages: usize,
+        stage_iterations: usize,
+        mode: ScfTemperatureAnnealMode,
+    ) -> Result<Self> {
+        if !start_temperature.is_finite() || start_temperature <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "temperature anneal start must be a finite positive Hartree value, got {start_temperature}"
+            )));
+        }
+        if stages == 0 {
+            return Err(Error::InvalidInput(
+                "temperature anneal stages must be at least 1".to_string(),
+            ));
+        }
+        if stage_iterations == 0 {
+            return Err(Error::InvalidInput(
+                "temperature anneal stage iterations must be at least 1".to_string(),
+            ));
+        }
+        Ok(Self {
+            start_temperature,
+            stages,
+            stage_iterations,
+            mode,
+        })
+    }
+
+    /// Parse an optional CLI-style annealing specification.
+    pub fn from_optional_spec(
+        spec: Option<&str>,
+        target_temperature: Real,
+    ) -> Result<Option<Self>> {
+        match spec {
+            Some(spec) => Self::from_spec(spec, target_temperature),
+            None => Ok(None),
+        }
+    }
+
+    /// Parse a CLI-style annealing specification.
+    ///
+    /// `off`/`none` return `Ok(None)`, `auto` returns the conservative default,
+    /// and explicit specs use Hartree units.
+    pub fn from_spec(spec: &str, target_temperature: Real) -> Result<Option<Self>> {
+        let spec = spec.trim();
+        if spec.is_empty() || spec.eq_ignore_ascii_case("off") || spec.eq_ignore_ascii_case("none")
+        {
+            return Ok(None);
+        }
+        let settings = if spec.eq_ignore_ascii_case("auto") {
+            Self::auto()
+        } else if spec.eq_ignore_ascii_case("fallback") || spec.eq_ignore_ascii_case("adaptive") {
+            Self::fallback()
+        } else {
+            let lower = spec.to_ascii_lowercase();
+            let (mode, body) = if lower.starts_with("fallback:") {
+                (
+                    ScfTemperatureAnnealMode::Fallback,
+                    &spec["fallback:".len()..],
+                )
+            } else if lower.starts_with("adaptive:") {
+                (
+                    ScfTemperatureAnnealMode::Fallback,
+                    &spec["adaptive:".len()..],
+                )
+            } else {
+                (ScfTemperatureAnnealMode::Always, spec)
+            };
+            let fields: Vec<&str> = body.split(':').collect();
+            if fields.is_empty() || fields.len() > 3 || fields[0].trim().is_empty() {
+                return Err(Error::InvalidInput(format!(
+                    "invalid temperature anneal specification; use {SCF_TEMPERATURE_ANNEAL_SPEC}"
+                )));
+            }
+            let start_temperature = fields[0].trim().parse::<Real>().map_err(|err| {
+                Error::InvalidInput(format!(
+                    "invalid temperature anneal start '{}': {err}",
+                    fields[0]
+                ))
+            })?;
+            let stages = if fields.len() >= 2 && !fields[1].trim().is_empty() {
+                fields[1].trim().parse::<usize>().map_err(|err| {
+                    Error::InvalidInput(format!(
+                        "invalid temperature anneal stages '{}': {err}",
+                        fields[1]
+                    ))
+                })?
+            } else {
+                1
+            };
+            let stage_iterations = if fields.len() >= 3 && !fields[2].trim().is_empty() {
+                fields[2].trim().parse::<usize>().map_err(|err| {
+                    Error::InvalidInput(format!(
+                        "invalid temperature anneal stage iterations '{}': {err}",
+                        fields[2]
+                    ))
+                })?
+            } else {
+                SCF_ANNEAL_DEFAULT_STAGE_ITERATIONS
+            };
+            Self::new_with_mode(start_temperature, stages, stage_iterations, mode)?
+        };
+
+        settings.validate_for_target(target_temperature)?;
+        Ok(Some(settings))
+    }
+
+    fn validate_for_target(self, target_temperature: Real) -> Result<()> {
+        if !target_temperature.is_finite() || target_temperature < 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "final electronic temperature must be finite and non-negative, got {target_temperature}"
+            )));
+        }
+        if self.start_temperature <= target_temperature {
+            return Err(Error::InvalidInput(format!(
+                "temperature anneal start ({}) must exceed the final electronic temperature ({target_temperature})",
+                self.start_temperature
+            )));
+        }
+        Ok(())
+    }
+
+    /// Geometric temperature schedule ending exactly at `target_temperature`.
+    pub fn schedule(self, target_temperature: Real) -> Result<Vec<Real>> {
+        self.validate_for_target(target_temperature)?;
+        let target_floor = if target_temperature > 0.0 {
+            target_temperature
+        } else {
+            1.0e-12
+        };
+        let ratio = (target_floor / self.start_temperature).powf(1.0 / self.stages as Real);
+
+        let mut temperatures = Vec::with_capacity(self.stages + 1);
+        let mut temperature = self.start_temperature;
+        for _ in 0..self.stages {
+            temperatures.push(temperature);
+            temperature *= ratio;
+        }
+        temperatures.push(target_temperature);
+        Ok(temperatures)
+    }
+}
+
 /// Accuracy settings for single-point calculation
 #[derive(Debug, Clone)]
 pub struct AccuracySettings {
@@ -409,6 +642,10 @@ pub struct AccuracySettings {
     pub eigensolver: ScfEigensolver,
     /// Electronic temperature in Hartree.
     pub electronic_temperature: Real,
+    /// Optional staged electronic-temperature annealing before the final target-temperature SCF.
+    pub temperature_anneal: Option<ScfTemperatureAnneal>,
+    /// Include SCF-only stabilizer interactions in this SCF run.
+    pub include_stabilizers: bool,
     /// Optional override for the xTB SCF mixer damping.
     pub mixer_damping: Option<Real>,
     /// Optional explicit SCF mixer settings. `None` preserves native tblite Broyden defaults.
@@ -437,6 +674,8 @@ impl Default for AccuracySettings {
             initial_guess: None,
             eigensolver: ScfEigensolver::default(),
             electronic_temperature: DEFAULT_ELECTRONIC_TEMPERATURE_AU,
+            temperature_anneal: None,
+            include_stabilizers: false,
             mixer_damping: None,
             mixer: None,
             atom_energy_mode: AtomEnergyMode::Off,
@@ -445,6 +684,98 @@ impl Default for AccuracySettings {
             scf_progress: None,
         }
     }
+}
+
+/// Run SCF iterations, optionally with staged electronic-temperature annealing.
+///
+/// The annealing path reuses the wavefunction from each non-final stage as the
+/// restart wavefunction for the next stage, while constructing a fresh SCF mixer
+/// for each stage. The returned energy and final potential always come from the
+/// final target-temperature stage.
+fn run_scf_with_temperature_annealing(
+    mol: &Structure,
+    calc: &dyn Calculator,
+    wfn: &mut Wavefunction,
+    accuracy: &AccuracySettings,
+    runtime: &mut SinglepointRuntime,
+) -> Result<ScfResult> {
+    let Some(anneal) = accuracy.temperature_anneal else {
+        return run_scf(mol, calc, wfn, accuracy, runtime);
+    };
+
+    let mut total_iterations = 0usize;
+    if anneal.mode == ScfTemperatureAnnealMode::Fallback {
+        let probe_accuracy = scf_accuracy_for_temperature(
+            accuracy,
+            accuracy.electronic_temperature,
+            accuracy.max_iterations,
+            accuracy.compute_gradient,
+            false,
+            false,
+        );
+        let probe_result = run_scf(mol, calc, wfn, &probe_accuracy, runtime)?;
+        if probe_result.converged {
+            return Ok(probe_result);
+        }
+        total_iterations = total_iterations.saturating_add(probe_result.iterations);
+    }
+
+    let temperatures = anneal.schedule(accuracy.electronic_temperature)?;
+    let Some((&target_temperature, stage_temperatures)) = temperatures.split_last() else {
+        return Err(Error::InvalidInput(
+            "empty temperature anneal schedule".to_string(),
+        ));
+    };
+
+    for temperature in stage_temperatures.iter().copied() {
+        let stage_accuracy = scf_accuracy_for_temperature(
+            accuracy,
+            temperature,
+            anneal.stage_iterations,
+            false,
+            true,
+            true,
+        );
+        let stage_result = run_scf(mol, calc, wfn, &stage_accuracy, runtime)?;
+        total_iterations = total_iterations.saturating_add(stage_result.iterations);
+    }
+
+    let final_accuracy = scf_accuracy_for_temperature(
+        accuracy,
+        target_temperature,
+        accuracy.max_iterations,
+        accuracy.compute_gradient,
+        false,
+        false,
+    );
+    let mut final_result = run_scf(mol, calc, wfn, &final_accuracy, runtime)?;
+    final_result.iterations = total_iterations.saturating_add(final_result.iterations);
+    Ok(final_result)
+}
+
+fn scf_accuracy_for_temperature(
+    accuracy: &AccuracySettings,
+    electronic_temperature: Real,
+    max_iterations: usize,
+    compute_gradient: bool,
+    bootstrap_stage: bool,
+    include_stabilizers: bool,
+) -> AccuracySettings {
+    let mut stage_accuracy = accuracy.clone();
+    stage_accuracy.temperature_anneal = None;
+    stage_accuracy.electronic_temperature = electronic_temperature;
+    stage_accuracy.max_iterations = max_iterations;
+    stage_accuracy.compute_gradient = compute_gradient;
+    stage_accuracy.include_stabilizers = include_stabilizers;
+    if bootstrap_stage {
+        stage_accuracy.energy_threshold = stage_accuracy
+            .energy_threshold
+            .max(SCF_ANNEAL_BOOTSTRAP_ENERGY_THRESHOLD);
+        stage_accuracy.density_threshold = stage_accuracy
+            .density_threshold
+            .max(SCF_ANNEAL_BOOTSTRAP_DENSITY_THRESHOLD);
+    }
+    stage_accuracy
 }
 
 /// Run SCF iterations
@@ -495,6 +826,7 @@ fn run_scf(
     scf_settings.collect_info = false;
     scf_settings.external_electric_field = accuracy.external_electric_field;
     scf_settings.symmetrize_blocks = accuracy.symmetrize_blocks;
+    scf_settings.include_stabilizers = accuracy.include_stabilizers;
     scf_settings.progress_callback = accuracy.scf_progress.clone();
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
     let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
@@ -541,6 +873,7 @@ fn run_scf(
                 iterations: scf_result.iterations,
                 energy: scf_result.energy,
                 final_potential: scf_result.final_potential,
+                include_stabilizers: accuracy.include_stabilizers,
             })
         }
         Err(err) => {
@@ -1136,6 +1469,7 @@ fn compute_singlepoint_energies_fortran(
     calc: &XtbCalculator,
     wfn: &Wavefunction,
     kt: Real,
+    include_stabilizers: bool,
     runtime: &mut SinglepointRuntime,
 ) -> Result<Array1<Real>> {
     let mut energies = runtime
@@ -1221,10 +1555,13 @@ fn compute_singlepoint_energies_fortran(
     eelec += &calc
         .dispersion
         .get_energy_energies(&ctx, mol, &mut runtime.dispersion_cache, wfn)?;
-    eelec +=
-        &calc
-            .interactions
-            .get_energy_energies(&ctx, mol, &mut runtime.interaction_cache, wfn)?;
+    eelec += &calc.interactions.get_energy_energies_for_scf(
+        &ctx,
+        mol,
+        &mut runtime.interaction_cache,
+        wfn,
+        include_stabilizers,
+    )?;
 
     energies += &eelec;
     Ok(energies)
@@ -1439,13 +1776,14 @@ fn compute_final_derivatives(
     debug_print_sigma_snapshot("after_dispersion", &sigma);
 
     let interactions_started = timing.as_ref().map(|_| Instant::now());
-    xtb_calc.interactions.get_gradient(
+    xtb_calc.interactions.get_gradient_for_scf(
         &ctx,
         mol,
         &mut runtime.interaction_cache,
         wfn,
         &mut gradient,
         &mut sigma,
+        accuracy.include_stabilizers,
     )?;
     if let (Some(stats), Some(started)) = (timing.as_mut(), interactions_started) {
         stats.interactions_time += started.elapsed();
@@ -2481,6 +2819,121 @@ mod tests {
             }
         }
         qsh
+    }
+
+    #[test]
+    fn temperature_anneal_parser_accepts_fallback_mode() {
+        let parsed = ScfTemperatureAnneal::from_spec(
+            "fallback:0.006:2:17",
+            DEFAULT_ELECTRONIC_TEMPERATURE_AU,
+        )
+        .unwrap()
+        .expect("fallback anneal spec");
+        assert_eq!(parsed.mode, ScfTemperatureAnnealMode::Fallback);
+        assert_eq!(parsed.start_temperature, 0.006);
+        assert_eq!(parsed.stages, 2);
+        assert_eq!(parsed.stage_iterations, 17);
+
+        let mixed_case = ScfTemperatureAnneal::from_spec(
+            "Fallback:0.006:2:17",
+            DEFAULT_ELECTRONIC_TEMPERATURE_AU,
+        )
+        .unwrap()
+        .expect("mixed-case fallback anneal spec");
+        assert_eq!(mixed_case.mode, ScfTemperatureAnnealMode::Fallback);
+    }
+
+    #[test]
+    fn temperature_anneal_auto_schedule_stages_then_returns_target() {
+        let schedule = ScfTemperatureAnneal::auto()
+            .schedule(DEFAULT_ELECTRONIC_TEMPERATURE_AU)
+            .unwrap();
+        assert_eq!(schedule.len(), 2);
+        assert!((schedule[0] - SCF_ANNEAL_DEFAULT_START_TEMPERATURE_AU).abs() < 1.0e-15);
+        assert!((schedule[1] - DEFAULT_ELECTRONIC_TEMPERATURE_AU).abs() < 1.0e-15);
+    }
+
+    #[test]
+    fn temperature_anneal_rejects_invalid_settings() {
+        assert!(ScfTemperatureAnneal::new(-0.1, 1, 10).is_err());
+        assert!(ScfTemperatureAnneal::new(0.0, 1, 10).is_err());
+        assert!(ScfTemperatureAnneal::new(0.005, 0, 10).is_err());
+        assert!(ScfTemperatureAnneal::new(0.005, 1, 0).is_err());
+        assert!(
+            ScfTemperatureAnneal::from_spec("0.0005", DEFAULT_ELECTRONIC_TEMPERATURE_AU).is_err()
+        );
+    }
+
+    #[test]
+    fn temperature_anneal_runs_nonfinal_and_final_scf_stages() {
+        use std::sync::{Arc, Mutex};
+
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let seen_max_iterations = Arc::new(Mutex::new(Vec::new()));
+        let callback_seen = Arc::clone(&seen_max_iterations);
+
+        let result = xtb_singlepoint(
+            &structure,
+            &calc,
+            &mut wfn,
+            AccuracySettings {
+                max_iterations: 40,
+                temperature_anneal: Some(ScfTemperatureAnneal::new(0.002, 1, 1).unwrap()),
+                scf_progress: Some(ScfProgressCallback::new(move |progress| {
+                    callback_seen.lock().unwrap().push(progress.max_iterations);
+                })),
+                ..AccuracySettings::default()
+            },
+        )
+        .expect("temperature annealing should run a water single point");
+
+        assert!(result.converged);
+        let seen = seen_max_iterations.lock().unwrap();
+        assert!(seen.contains(&1));
+        assert!(seen.contains(&40));
+    }
+
+    #[test]
+    fn scf_accuracy_for_temperature_loosens_only_bootstrap_stages() {
+        let mut accuracy = AccuracySettings::default();
+        accuracy.temperature_anneal = Some(ScfTemperatureAnneal::auto());
+        accuracy.energy_threshold = 1.0e-8;
+        accuracy.density_threshold = 1.0e-7;
+        accuracy.compute_gradient = true;
+
+        let bootstrap = scf_accuracy_for_temperature(&accuracy, 0.004, 17, false, true, true);
+        assert!(bootstrap.temperature_anneal.is_none());
+        assert_eq!(bootstrap.electronic_temperature, 0.004);
+        assert_eq!(bootstrap.max_iterations, 17);
+        assert!(!bootstrap.compute_gradient);
+        assert!(bootstrap.include_stabilizers);
+        assert_eq!(
+            bootstrap.energy_threshold,
+            SCF_ANNEAL_BOOTSTRAP_ENERGY_THRESHOLD
+        );
+        assert_eq!(
+            bootstrap.density_threshold,
+            SCF_ANNEAL_BOOTSTRAP_DENSITY_THRESHOLD
+        );
+
+        let final_stage = scf_accuracy_for_temperature(&accuracy, 0.001, 23, true, false, false);
+        assert!(final_stage.temperature_anneal.is_none());
+        assert_eq!(final_stage.electronic_temperature, 0.001);
+        assert_eq!(final_stage.max_iterations, 23);
+        assert!(final_stage.compute_gradient);
+        assert!(!final_stage.include_stabilizers);
+        assert_eq!(final_stage.energy_threshold, accuracy.energy_threshold);
+        assert_eq!(final_stage.density_threshold, accuracy.density_threshold);
     }
 
     fn two_water_structure(distance_bohr: Real) -> Structure {
