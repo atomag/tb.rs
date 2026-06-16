@@ -21,8 +21,12 @@ use crate::wavefunction::Wavefunction;
 
 // Re-export from submodules
 pub use cache::{ContainerCache, InteractionCacheList, InteractionResults};
-pub use interaction::InteractionType;
+pub use interaction::{InteractionRole, InteractionType};
 pub use list::{ContainerList, ContainerNode};
+
+fn include_for_scf(interaction: &dyn InteractionType, include_stabilizers: bool) -> bool {
+    include_stabilizers || interaction.role() != InteractionRole::ScfStabilizer
+}
 
 /// Container type for storing interaction data
 #[derive(Debug, Clone)]
@@ -195,9 +199,23 @@ impl InteractionList {
         cache: &mut ContainerCache,
         wavefunction: &Wavefunction,
     ) -> Result<Real> {
+        self.get_energy_for_scf(ctx, structure, cache, wavefunction, true)
+    }
+
+    pub fn get_energy_for_scf(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+        include_stabilizers: bool,
+    ) -> Result<Real> {
         let cache_list = self.require_cache_list(cache)?;
         let mut energy = 0.0;
         for (interaction, child_cache) in self.into_iter().zip(cache_list.list.iter_mut()) {
+            if !include_for_scf(interaction.as_ref(), include_stabilizers) {
+                continue;
+            }
             energy += interaction.get_energy(ctx, structure, child_cache, wavefunction)?;
         }
         Ok(energy)
@@ -224,9 +242,23 @@ impl InteractionList {
         cache: &mut ContainerCache,
         wavefunction: &Wavefunction,
     ) -> Result<Array1<Real>> {
+        self.get_energy_energies_for_scf(ctx, structure, cache, wavefunction, true)
+    }
+
+    pub fn get_energy_energies_for_scf(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+        include_stabilizers: bool,
+    ) -> Result<Array1<Real>> {
         let cache_list = self.require_cache_list(cache)?;
         let mut energies = Array1::zeros(structure.natoms);
         for (interaction, child_cache) in self.into_iter().zip(cache_list.list.iter_mut()) {
+            if !include_for_scf(interaction.as_ref(), include_stabilizers) {
+                continue;
+            }
             energies +=
                 &interaction.get_energy_energies(ctx, structure, child_cache, wavefunction)?;
         }
@@ -241,8 +273,23 @@ impl InteractionList {
         wavefunction: &Wavefunction,
         potential: &mut ScfPotentialScratch,
     ) -> Result<()> {
+        self.get_potential_for_scf(ctx, structure, cache, wavefunction, potential, true)
+    }
+
+    pub fn get_potential_for_scf(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+        potential: &mut ScfPotentialScratch,
+        include_stabilizers: bool,
+    ) -> Result<()> {
         let cache_list = self.require_cache_list(cache)?;
         for (interaction, child_cache) in self.into_iter().zip(cache_list.list.iter_mut()) {
+            if !include_for_scf(interaction.as_ref(), include_stabilizers) {
+                continue;
+            }
             interaction.get_potential(ctx, structure, child_cache, wavefunction, potential)?;
         }
         Ok(())
@@ -257,8 +304,24 @@ impl InteractionList {
         gradient: &mut Array2<Real>,
         sigma: &mut Array2<Real>,
     ) -> Result<()> {
+        self.get_gradient_for_scf(ctx, structure, cache, wavefunction, gradient, sigma, true)
+    }
+
+    pub fn get_gradient_for_scf(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        wavefunction: &Wavefunction,
+        gradient: &mut Array2<Real>,
+        sigma: &mut Array2<Real>,
+        include_stabilizers: bool,
+    ) -> Result<()> {
         let cache_list = self.require_cache_list(cache)?;
         for (interaction, child_cache) in self.into_iter().zip(cache_list.list.iter_mut()) {
+            if !include_for_scf(interaction.as_ref(), include_stabilizers) {
+                continue;
+            }
             interaction.get_gradient(ctx, structure, child_cache, wavefunction, gradient, sigma)?;
         }
         Ok(())
@@ -292,11 +355,16 @@ mod tests {
         label: &'static str,
         potential: Real,
         energy: Real,
+        role: InteractionRole,
     }
 
     impl InteractionType for DummyInteraction {
         fn label(&self) -> &'static str {
             self.label
+        }
+
+        fn role(&self) -> InteractionRole {
+            self.role
         }
 
         fn variable_info(&self) -> PotentialInfo {
@@ -324,6 +392,31 @@ mod tests {
         ) -> Result<()> {
             for atom in 0..structure.natoms {
                 potential.vat[[atom, 0]] += self.potential;
+            }
+            Ok(())
+        }
+
+        fn get_energy(
+            &self,
+            _ctx: &Context,
+            _structure: &Structure,
+            _cache: &mut ContainerCache,
+            _wavefunction: &Wavefunction,
+        ) -> Result<Real> {
+            Ok(self.energy)
+        }
+
+        fn get_gradient(
+            &self,
+            _ctx: &Context,
+            structure: &Structure,
+            _cache: &mut ContainerCache,
+            _wavefunction: &Wavefunction,
+            gradient: &mut Array2<Real>,
+            _sigma: &mut Array2<Real>,
+        ) -> Result<()> {
+            for atom in 0..structure.natoms {
+                gradient[[atom, 0]] += self.potential;
             }
             Ok(())
         }
@@ -428,11 +521,13 @@ mod tests {
             label: "a",
             potential: 1.0,
             energy: 2.0,
+            role: InteractionRole::Hamiltonian,
         }));
         interactions.push(Box::new(DummyInteraction {
             label: "b",
             potential: 3.0,
             energy: 4.0,
+            role: InteractionRole::Hamiltonian,
         }));
         let mut cache = ContainerCache::new();
 
@@ -454,5 +549,79 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].label.as_deref(), Some("a"));
         assert_eq!(results[1].label.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn scf_interaction_filter_skips_stabilizers_when_disabled() {
+        let structure = test_structure();
+        let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
+        let wavefunction = Wavefunction::new(&basis, &structure).unwrap();
+        let ctx = Context::default();
+
+        let mut interactions = InteractionList::new();
+        interactions.push(Box::new(DummyInteraction {
+            label: "hamiltonian",
+            potential: 1.0,
+            energy: 2.0,
+            role: InteractionRole::Hamiltonian,
+        }));
+        interactions.push(Box::new(DummyInteraction {
+            label: "stabilizer",
+            potential: 10.0,
+            energy: 20.0,
+            role: InteractionRole::ScfStabilizer,
+        }));
+
+        let mut cache = ContainerCache::new();
+        let hamiltonian_energy = interactions
+            .get_energy_for_scf(&ctx, &structure, &mut cache, &wavefunction, false)
+            .unwrap();
+        assert_eq!(hamiltonian_energy, 2.0);
+
+        let full_energy = interactions
+            .get_energy_for_scf(&ctx, &structure, &mut cache, &wavefunction, true)
+            .unwrap();
+        assert_eq!(full_energy, 22.0);
+
+        let mut potential = ScfPotentialScratch::new(&structure, &basis, 1);
+        interactions
+            .get_potential_for_scf(
+                &ctx,
+                &structure,
+                &mut cache,
+                &wavefunction,
+                &mut potential,
+                false,
+            )
+            .unwrap();
+        assert_eq!(potential.vat[[0, 0]], 1.0);
+
+        let mut full_potential = ScfPotentialScratch::new(&structure, &basis, 1);
+        interactions
+            .get_potential_for_scf(
+                &ctx,
+                &structure,
+                &mut cache,
+                &wavefunction,
+                &mut full_potential,
+                true,
+            )
+            .unwrap();
+        assert_eq!(full_potential.vat[[0, 0]], 11.0);
+
+        let mut gradient = Array2::zeros((structure.natoms, 3));
+        let mut sigma = Array2::zeros((3, 3));
+        interactions
+            .get_gradient_for_scf(
+                &ctx,
+                &structure,
+                &mut cache,
+                &wavefunction,
+                &mut gradient,
+                &mut sigma,
+                false,
+            )
+            .unwrap();
+        assert_eq!(gradient[[0, 0]], 1.0);
     }
 }

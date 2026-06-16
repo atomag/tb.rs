@@ -62,6 +62,7 @@ pub mod external;
 pub mod fit;
 pub mod io;
 pub mod lapack;
+pub mod localization;
 pub mod mesh;
 pub mod multicharge;
 pub mod optimize;

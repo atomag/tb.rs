@@ -13,11 +13,24 @@ use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
 
+/// Role of an interaction in the SCF cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteractionRole {
+    /// Physical Hamiltonian contribution, active in all SCF and final property paths.
+    Hamiltonian,
+    /// SCF-only stabilizer contribution that can be enabled for bootstrap stages.
+    ScfStabilizer,
+}
+
 /// Calculator-owned interaction contract mirroring the upstream container
 /// lifecycle used inside xTB.
 pub trait InteractionType {
     fn label(&self) -> &'static str {
         "interaction"
+    }
+
+    fn role(&self) -> InteractionRole {
+        InteractionRole::Hamiltonian
     }
 
     fn variable_info(&self) -> PotentialInfo {

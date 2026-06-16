@@ -42,6 +42,7 @@ pub(crate) fn compute_scf_energy_fortran(
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     interactions: Option<&InteractionList>,
+    include_stabilizers: bool,
     kt: f64,
     dispersion: Option<&dyn DispersionType>,
     dcache: Option<&mut ContainerCache>,
@@ -87,7 +88,7 @@ pub(crate) fn compute_scf_energy_fortran(
     };
     let e_interactions = if let (Some(interactions), Some(icache)) = (interactions, icache) {
         let ctx = Context::default();
-        interactions.get_energy(&ctx, structure, icache, wfn)?
+        interactions.get_energy_for_scf(&ctx, structure, icache, wfn, include_stabilizers)?
     } else {
         0.0
     };
@@ -392,6 +393,7 @@ mod tests {
             None,
             None,
             None,
+            true,
             0.0,
             None,
             None,

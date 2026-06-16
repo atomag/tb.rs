@@ -17,12 +17,17 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{anyhow, Context, Result};
 use mctc::env::Real;
 use mctc::io::{
-    read_structure, write_structure, CoordinateUnit, FileType, PeriodicBoundary, Structure,
+    read_structure_from_str, write_structure, CoordinateUnit, FileType, PeriodicBoundary, Structure,
 };
 use tblite::basis::BasisSet;
 use tblite::calculator::Calculator;
+use tblite::container::InteractionRole;
 use tblite::io::cube::{write_density_cube as write_density_cube_stream, CubeGrid};
 use tblite::io::numpy::{save_npz_archive, NpzArray};
+use tblite::localization::{
+    parse_shell_localization_u_comment, ShellLocalizationU, ShellLocalizationUInput,
+    SHELL_LOCALIZATION_U_HAMILTONIAN_KEY, SHELL_LOCALIZATION_U_STABILIZER_KEY,
+};
 use tblite::properties::{
     AtomicPolarizabilityMethod, ExcitationMethod, ExcitationRequest, PolarizabilityMethod,
     PolarizabilityRequest, PropertyRequest, PropertyResult,
@@ -31,7 +36,10 @@ use tblite::scf::{InitialGuess, MixerSettings, ScfEigensolver};
 use tblite::wavefunction::{save_wavefunction, Wavefunction};
 use tblite::xtb::calculator::XtbCalculator;
 use tblite::xtb::optimization::{xtb_optimize, OptimizationSettings};
-use tblite::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
+use tblite::xtb::singlepoint::{
+    xtb_singlepoint, AccuracySettings, ScfTemperatureAnneal, SinglepointResult,
+    SCF_TEMPERATURE_ANNEAL_SPEC,
+};
 
 /// tb.rs - Extended Tight-Binding Quantum Chemistry
 struct Cli {
@@ -49,6 +57,7 @@ enum Commands {
         iterations: Option<usize>,
         accuracy: Option<Real>,
         etemp: Option<Real>,
+        temperature_anneal: Option<String>,
         mix_damp: Option<Real>,
         mixer: RunMixer,
         mix_mem: Option<usize>,
@@ -228,6 +237,7 @@ impl Cli {
                 iterations: opt_arg(matches, "iterations"),
                 accuracy: opt_arg(matches, "accuracy"),
                 etemp: opt_arg(matches, "etemp"),
+                temperature_anneal: opt_string(matches, "temperature_anneal"),
                 mix_damp: opt_arg(matches, "mix_damp"),
                 mixer: RunMixer::parse(str_arg(matches, "mixer")),
                 mix_mem: opt_arg(matches, "mix_mem"),
@@ -416,6 +426,8 @@ fn run_cmd() -> ClapCommand {
         .arg(
             Arg::new("unpaired")
                 .long("spin")
+                .alias("uhf")
+                .alias("unpaired")
                 .help("Number of unpaired electrons")
                 .default_value("0")
                 .value_parser(value_parser!(usize)),
@@ -440,6 +452,15 @@ fn run_cmd() -> ClapCommand {
                 .long("electronic-temperature")
                 .help("Electronic Fermi occupation temperature in Hartree")
                 .value_parser(value_parser!(Real)),
+        )
+        .arg(
+            Arg::new("temperature_anneal")
+                .long("temperature-anneal")
+                .alias("scf-temperature-anneal")
+                .help(format!(
+                    "Staged SCF electronic-temperature annealing: {SCF_TEMPERATURE_ANNEAL_SPEC}"
+                ))
+                .value_parser(value_parser!(String)),
         )
         .arg(
             Arg::new("mix_damp")
@@ -712,8 +733,10 @@ fn charge_arg() -> Arg {
     Arg::new("charge")
         .short('c')
         .long("charge")
+        .alias("chrg")
         .help("Charge of the system")
         .default_value("0")
+        .allow_hyphen_values(true)
         .value_parser(value_parser!(i32))
 }
 
@@ -721,6 +744,7 @@ fn unpaired_arg() -> Arg {
     Arg::new("unpaired")
         .short('U')
         .long("unpaired")
+        .alias("uhf")
         .help("Number of unpaired electrons")
         .default_value("0")
         .value_parser(value_parser!(usize))
@@ -794,6 +818,10 @@ where
     matches.get_one::<T>(name).copied()
 }
 
+fn opt_string(matches: &ArgMatches, name: &str) -> Option<String> {
+    matches.get_one::<String>(name).cloned()
+}
+
 fn path_arg(matches: &ArgMatches, name: &str) -> PathBuf {
     matches
         .get_one::<PathBuf>(name)
@@ -826,6 +854,7 @@ fn run() -> Result<()> {
             iterations,
             accuracy,
             etemp,
+            temperature_anneal,
             mix_damp,
             mixer,
             mix_mem,
@@ -860,10 +889,12 @@ fn run() -> Result<()> {
                 .map(|_| cube_grid_settings(cube_spacing, cube_padding))
                 .transpose()?;
 
-            let mut structure = read_input_structure(&input)
+            let input_structure = read_input_structure_with_comment(&input)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
+            let u_input =
+                parse_poscar_shell_localization_u_input(input_structure.comment.as_deref())?;
+            let mut structure = input_structure.structure;
             apply_electronic_state(&mut structure, charge, unpaired);
-            let calculator = build_calculator(method, &structure, spin_pol)?;
             let mut settings = accuracy_settings(Accuracy::Normal);
             settings.initial_guess = Some(run_initial_guess(guess, restart.as_ref())?);
             settings.eigensolver = map_solver(solver);
@@ -872,8 +903,19 @@ fn run() -> Result<()> {
             if let Some(kt) = etemp {
                 settings.electronic_temperature = kt;
             }
+            settings.temperature_anneal = ScfTemperatureAnneal::from_optional_spec(
+                temperature_anneal.as_deref(),
+                settings.electronic_temperature,
+            )
+            .map_err(|err| anyhow!("{err}"))?;
             apply_mixer_opts(&mut settings, mixer, mix_mem, mix_min, mix_max);
             settings.symmetrize_blocks = scf_symmetrize_blocks;
+            validate_poscar_shell_localization_u_for_singlepoint(
+                &u_input,
+                grad.is_some(),
+                &settings,
+            )?;
+            let calculator = build_calculator(method, &structure, spin_pol, &u_input)?;
             let export_wavefunction =
                 wfn.is_some() || density.is_some() || cube.is_some() || restart.is_some();
             let export_basis = density.is_some() || cube.is_some();
@@ -948,12 +990,16 @@ fn run() -> Result<()> {
             output,
         } => {
             println!("Running single-point energy calculation...");
-            let mut structure = read_input_structure(&input)
+            let input_structure = read_input_structure_with_comment(&input)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
+            let u_input =
+                parse_poscar_shell_localization_u_input(input_structure.comment.as_deref())?;
+            let mut structure = input_structure.structure;
             apply_electronic_state(&mut structure, charge, unpaired);
-            let calculator = build_calculator(method, &structure, spin_pol)?;
             let mut settings = accuracy_settings(accuracy);
             settings.initial_guess = Some(map_initial_guess(guess));
+            validate_poscar_shell_localization_u_for_singlepoint(&u_input, false, &settings)?;
+            let calculator = build_calculator(method, &structure, spin_pol, &u_input)?;
             let result = run_singlepoint(calculator.as_ref(), &structure, false, &settings)?;
             print_result_summary(&result, false);
             if let Some(out) = output {
@@ -975,10 +1021,19 @@ fn run() -> Result<()> {
             output,
         } => {
             println!("Running geometry optimization...");
-            let mut structure = read_input_structure(&input)
+            let input_structure = read_input_structure_with_comment(&input)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
+            let u_input =
+                parse_poscar_shell_localization_u_input(input_structure.comment.as_deref())?;
+            reject_poscar_shell_localization_u_for_gradient_workflow(&u_input, "optimize")?;
+            let mut structure = input_structure.structure;
             apply_electronic_state(&mut structure, charge, unpaired);
-            let calculator = build_calculator(method, &structure, spin_pol)?;
+            let calculator = build_calculator(
+                method,
+                &structure,
+                spin_pol,
+                &ShellLocalizationUInput::default(),
+            )?;
             let mut optimization = OptimizationSettings {
                 max_cycles,
                 optimize_cell: structure.periodic != PeriodicBoundary::None && !fixed_cell,
@@ -1018,14 +1073,23 @@ fn run() -> Result<()> {
             output,
         } => {
             println!("Running frequency calculation (finite-difference Hessian)...");
-            let structure = read_input_structure(&input)
+            let input_structure = read_input_structure_with_comment(&input)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
+            let u_input =
+                parse_poscar_shell_localization_u_input(input_structure.comment.as_deref())?;
+            reject_poscar_shell_localization_u_for_gradient_workflow(&u_input, "frequencies")?;
+            let structure = input_structure.structure;
             if structure.periodic != PeriodicBoundary::None {
                 return Err(anyhow!(
                     "frequency workflow is only implemented for non-periodic systems"
                 ));
             }
-            let calculator = build_calculator(method, &structure, false)?;
+            let calculator = build_calculator(
+                method,
+                &structure,
+                false,
+                &ShellLocalizationUInput::default(),
+            )?;
             let hessian = finite_difference_hessian(calculator.as_ref(), &structure, step_size)?;
             print_hessian_summary(&hessian);
             if let Some(out) = output {
@@ -1044,10 +1108,19 @@ fn run() -> Result<()> {
             states,
             output,
         } => {
-            let mut structure = read_input_structure(&input)
+            let input_structure = read_input_structure_with_comment(&input)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
+            let u_input =
+                parse_poscar_shell_localization_u_input(input_structure.comment.as_deref())?;
+            if u_input.has_stabilizer_terms() {
+                return Err(anyhow!(
+                    "POSCAR {} terms are SCF bootstrap-only and are not supported by property workflows",
+                    SHELL_LOCALIZATION_U_STABILIZER_KEY
+                ));
+            }
+            let mut structure = input_structure.structure;
             apply_electronic_state(&mut structure, charge, unpaired);
-            let calculator = build_calculator(method, &structure, spin_pol)?;
+            let calculator = build_calculator(method, &structure, spin_pol, &u_input)?;
             let request = property_request(kind, field, states)?;
             let result = calculator
                 .compute_property(&structure, request)
@@ -1071,14 +1144,23 @@ fn run() -> Result<()> {
             trajectory,
         } => {
             println!("Running molecular dynamics simulation...");
-            let mut structure = read_input_structure(&input)
+            let input_structure = read_input_structure_with_comment(&input)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
+            let u_input =
+                parse_poscar_shell_localization_u_input(input_structure.comment.as_deref())?;
+            reject_poscar_shell_localization_u_for_gradient_workflow(&u_input, "dynamics")?;
+            let mut structure = input_structure.structure;
             if structure.periodic != PeriodicBoundary::None {
                 return Err(anyhow!(
                     "MD is currently implemented only for non-periodic systems"
                 ));
             }
-            let calculator = build_calculator(method, &structure, false)?;
+            let calculator = build_calculator(
+                method,
+                &structure,
+                false,
+                &ShellLocalizationUInput::default(),
+            )?;
             run_molecular_dynamics(
                 calculator.as_ref(),
                 &mut structure,
@@ -1093,15 +1175,73 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-fn read_input_structure(path: &Path) -> mctc::env::Result<Structure> {
-    read_structure(path, None, input_coordinate_unit(path))
+struct InputStructure {
+    structure: Structure,
+    comment: Option<String>,
 }
 
-fn input_coordinate_unit(path: &Path) -> CoordinateUnit {
-    match FileType::from_path(path) {
-        Ok(FileType::Turbomole) => CoordinateUnit::Bohr,
+fn read_input_structure_with_comment(path: &Path) -> Result<InputStructure> {
+    let file_type = FileType::from_path(path).map_err(|err| anyhow!("{err}"))?;
+    let content = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read input file {}", path.display()))?;
+    let comment = if matches!(file_type, FileType::Poscar) {
+        content.lines().next().map(str::to_string)
+    } else {
+        None
+    };
+    let structure = read_structure_from_str(&content, file_type, input_coordinate_unit(file_type))
+        .map_err(|err| anyhow!("{err}"))?;
+    Ok(InputStructure { structure, comment })
+}
+
+fn input_coordinate_unit(file_type: FileType) -> CoordinateUnit {
+    match file_type {
+        FileType::Turbomole => CoordinateUnit::Bohr,
         _ => CoordinateUnit::Angstrom,
     }
+}
+
+fn parse_poscar_shell_localization_u_input(
+    comment: Option<&str>,
+) -> Result<ShellLocalizationUInput> {
+    comment
+        .map(parse_shell_localization_u_comment)
+        .transpose()
+        .map_err(|err| anyhow!("{err}"))
+        .map(Option::unwrap_or_default)
+}
+
+fn validate_poscar_shell_localization_u_for_singlepoint(
+    input: &ShellLocalizationUInput,
+    compute_gradient: bool,
+    settings: &AccuracySettings,
+) -> Result<()> {
+    if input.has_hamiltonian_terms() && compute_gradient {
+        return Err(anyhow!(
+            "POSCAR {} terms do not support analytic final gradients yet",
+            SHELL_LOCALIZATION_U_HAMILTONIAN_KEY
+        ));
+    }
+    if input.has_stabilizer_terms() && settings.temperature_anneal.is_none() {
+        return Err(anyhow!(
+            "POSCAR {} terms require --temperature-anneal because they are only active in bootstrap SCF stages; use {} for final Hamiltonian terms",
+            SHELL_LOCALIZATION_U_STABILIZER_KEY,
+            SHELL_LOCALIZATION_U_HAMILTONIAN_KEY
+        ));
+    }
+    Ok(())
+}
+
+fn reject_poscar_shell_localization_u_for_gradient_workflow(
+    input: &ShellLocalizationUInput,
+    workflow: &str,
+) -> Result<()> {
+    if input.is_empty() {
+        return Ok(());
+    }
+    Err(anyhow!(
+        "POSCAR shell-localization U terms are not supported by {workflow} because analytic gradients are not implemented"
+    ))
 }
 
 fn apply_electronic_state(structure: &mut Structure, charge: i32, unpaired: usize) {
@@ -1227,47 +1367,76 @@ fn build_calculator(
     method: Method,
     structure: &Structure,
     spin_pol: bool,
+    u_input: &ShellLocalizationUInput,
 ) -> Result<Box<dyn Calculator>> {
     match method {
         Method::Gfn2 => {
             let calc = XtbCalculator::new_gfn2(structure)
                 .map_err(|err| anyhow!("failed to build GFN2-xTB calculator: {err}"))?;
-            let calc = if spin_pol {
-                calc.with_spin_polarization(structure)
-            } else {
-                calc
-            };
+            let calc = install_xtb_options(calc, "GFN2-xTB", structure, spin_pol, u_input)?;
             Ok(Box::new(calc))
         }
         Method::Gfn1 => {
             let calc = XtbCalculator::new_gfn1(structure)
                 .map_err(|err| anyhow!("failed to build GFN1-xTB calculator: {err}"))?;
-            let calc = if spin_pol {
-                calc.with_spin_polarization(structure)
-            } else {
-                calc
-            };
+            let calc = install_xtb_options(calc, "GFN1-xTB", structure, spin_pol, u_input)?;
             Ok(Box::new(calc))
         }
         Method::Ipea1 => {
             let calc = XtbCalculator::new_ipea1(structure)
                 .map_err(|err| anyhow!("failed to build IPEA1-xTB calculator: {err}"))?;
-            let calc = if spin_pol {
-                calc.with_spin_polarization(structure)
-            } else {
-                calc
-            };
+            let calc = install_xtb_options(calc, "IPEA1-xTB", structure, spin_pol, u_input)?;
             Ok(Box::new(calc))
         }
         Method::Ceh => {
             if spin_pol {
                 return Err(anyhow!("CEH method does not support spin polarization"));
             }
+            if !u_input.is_empty() {
+                return Err(anyhow!(
+                    "CEH method does not support POSCAR shell-localization U terms"
+                ));
+            }
             let calc = tblite::ceh::CehCalculator::new(structure)
                 .map_err(|err| anyhow!("failed to build CEH calculator: {err}"))?;
             Ok(Box::new(calc))
         }
     }
+}
+
+fn install_xtb_options(
+    mut calc: XtbCalculator,
+    label: &str,
+    structure: &Structure,
+    spin_pol: bool,
+    u_input: &ShellLocalizationUInput,
+) -> Result<XtbCalculator> {
+    if spin_pol {
+        calc = calc.with_spin_polarization(structure);
+    }
+    if !u_input.hamiltonian.is_empty() {
+        let interaction = ShellLocalizationU::with_role(
+            structure,
+            &calc.basis,
+            u_input.hamiltonian.clone(),
+            InteractionRole::Hamiltonian,
+        )
+        .map_err(|err| anyhow!("failed to install {label} shell-localization U: {err}"))?;
+        calc = calc.with_interaction(Box::new(interaction));
+    }
+    if !u_input.stabilizer.is_empty() {
+        let interaction = ShellLocalizationU::with_role(
+            structure,
+            &calc.basis,
+            u_input.stabilizer.clone(),
+            InteractionRole::ScfStabilizer,
+        )
+        .map_err(|err| {
+            anyhow!("failed to install {label} shell-localization U stabilizer: {err}")
+        })?;
+        calc = calc.with_interaction(Box::new(interaction));
+    }
+    Ok(calc)
 }
 
 fn accuracy_settings(level: Accuracy) -> AccuracySettings {
@@ -1517,7 +1686,7 @@ fn run_singlepoint_detailed(
 
     if needs_xtb {
         return Err(anyhow!(
-            "--restart, --wfn, --density, and --cube currently require an xTB calculator"
+            "--restart, --wfn, --density, --cube, and --temperature-anneal currently require an xTB calculator"
         ));
     }
 
@@ -1552,6 +1721,7 @@ fn run_singlepoint_detailed(
 
 fn requires_xtb_calculator(settings: &AccuracySettings) -> bool {
     matches!(settings.initial_guess, Some(InitialGuess::Restart { .. }))
+        || settings.temperature_anneal.is_some()
 }
 
 fn print_result_summary(result: &SinglepointResult, show_gradient: bool) {
@@ -2177,6 +2347,55 @@ mod tests {
     }
 
     #[test]
+    fn poscar_comment_u_parser_accepts_shell_specs_and_ev_units() {
+        let input = tblite::localization::parse_shell_localization_u_comment(
+            "NaCoO2 tb.u.hamiltonian=Co:d:0.50eV:0.764:0.05,Ni:p:0.01",
+        )
+        .expect("POSCAR tb.u.hamiltonian comment should parse");
+        let terms = &input.hamiltonian;
+
+        assert_eq!(terms.len(), 2);
+        assert!(input.stabilizer.is_empty());
+        assert_eq!(terms[0].atomic_number, 27);
+        assert_eq!(terms[0].angular, 2);
+        assert!(
+            (terms[0].u - 0.50 / tblite::localization::SHELL_LOCALIZATION_U_EV_PER_HARTREE).abs()
+                < 1.0e-14
+        );
+        assert_eq!(terms[0].target_charge, 0.764);
+        assert_eq!(terms[0].width, Some(0.05));
+        assert_eq!(terms[1].atomic_number, 28);
+        assert_eq!(terms[1].angular, 1);
+        assert_eq!(terms[1].target_charge, 0.0);
+    }
+
+    #[test]
+    fn poscar_stabilizer_u_allows_final_gradient_when_annealed() {
+        let input = tblite::localization::parse_shell_localization_u_comment(
+            "NaCoO2 tb.u.stabilizer=Co:d:0.05:0.7:0.02",
+        )
+        .unwrap();
+        let mut settings = AccuracySettings::default();
+        settings.temperature_anneal =
+            ScfTemperatureAnneal::from_spec("auto", settings.electronic_temperature).unwrap();
+
+        validate_poscar_shell_localization_u_for_singlepoint(&input, true, &settings).unwrap();
+    }
+
+    #[test]
+    fn poscar_hamiltonian_u_rejects_final_gradient() {
+        let input = tblite::localization::parse_shell_localization_u_comment(
+            "NaCoO2 tb.u.hamiltonian=Co:d:0.05:0.7:0.02",
+        )
+        .unwrap();
+        let settings = AccuracySettings::default();
+
+        assert!(
+            validate_poscar_shell_localization_u_for_singlepoint(&input, true, &settings).is_err()
+        );
+    }
+
+    #[test]
     fn run_scf_opts() {
         let parsed = Cli::try_parse_from([
             "tb",
@@ -2188,6 +2407,8 @@ mod tests {
             "0.001",
             "--electronic-temperature",
             "0.005",
+            "--temperature-anneal",
+            "fallback:0.010:2:25",
             "--mixer-damping",
             "0.165",
             "--mixer",
@@ -2205,6 +2426,7 @@ mod tests {
             Commands::Run {
                 mix_damp,
                 etemp,
+                temperature_anneal,
                 mixer,
                 mix_mem,
                 scf_symmetrize_blocks,
@@ -2212,9 +2434,34 @@ mod tests {
             } => {
                 assert_eq!(mix_damp, Some(0.165));
                 assert_eq!(etemp, Some(0.005));
+                assert_eq!(temperature_anneal.as_deref(), Some("fallback:0.010:2:25"));
                 assert_eq!(mixer, RunMixer::AdaptiveBroyden);
                 assert_eq!(mix_mem, Some(12));
                 assert!(scf_symmetrize_blocks);
+            }
+            _ => panic!("expected run command"),
+        }
+    }
+
+    #[test]
+    fn run_accepts_xtb_charge_and_uhf_aliases() {
+        let cli = Cli::try_parse_from([
+            "tb",
+            "run",
+            "tests/parity_systems/CeCl3.xyz",
+            "--chrg",
+            "-1",
+            "--uhf",
+            "1",
+        ])
+        .expect("tb run should accept xTB-style charge and UHF aliases");
+
+        match cli.command {
+            Commands::Run {
+                charge, unpaired, ..
+            } => {
+                assert_eq!(charge, -1);
+                assert_eq!(unpaired, 1);
             }
             _ => panic!("expected run command"),
         }
@@ -2234,11 +2481,11 @@ mod tests {
     #[test]
     fn coord_inputs_are_interpreted_as_bohr() {
         assert!(matches!(
-            input_coordinate_unit(Path::new("molecule.coord")),
+            input_coordinate_unit(FileType::Turbomole),
             CoordinateUnit::Bohr
         ));
         assert!(matches!(
-            input_coordinate_unit(Path::new("molecule.xyz")),
+            input_coordinate_unit(FileType::Xyz),
             CoordinateUnit::Angstrom
         ));
     }

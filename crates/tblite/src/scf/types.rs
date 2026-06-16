@@ -68,6 +68,8 @@ pub struct ScfSettings {
     pub external_electric_field: Option<[f64; 3]>,
     /// Project equivalent disconnected AO-block state variables during SCF.
     pub symmetrize_blocks: bool,
+    /// Include SCF-only stabilizer interactions in this SCF run.
+    pub include_stabilizers: bool,
     /// Optional callback for per-iteration SCF convergence progress.
     pub progress_callback: Option<ScfProgressCallback>,
 }
@@ -126,6 +128,7 @@ impl Default for ScfSettings {
             restart_wfn: None,
             external_electric_field: None,
             symmetrize_blocks: false,
+            include_stabilizers: false,
             progress_callback: None,
         }
     }
