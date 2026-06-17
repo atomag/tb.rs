@@ -2183,6 +2183,7 @@ fn debug_print_h0_density_inputs_if_requested(
 #[cfg(test)]
 mod runtime_guard_tests {
     use super::*;
+    use crate::localization::{ShellLocalizationU, ShellLocalizationUTerm};
     use mctc::io::Element;
     use nalgebra::Point3;
 
@@ -2356,6 +2357,76 @@ mod runtime_guard_tests {
 
         assert_eq!(atomwise.energies.len(), structure.natoms);
         assert!(atomwise.energies.iter().all(|value| value.is_finite()));
+    }
+
+    fn co_structure(distance_bohr: Real) -> Structure {
+        Structure::new(
+            vec![
+                Element::from_symbol("C").unwrap(),
+                Element::from_symbol("O").unwrap(),
+            ],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(distance_bohr, 0.0, 0.0),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn co_energy_gradient_with_optional_shell_u(
+        distance_bohr: Real,
+        with_shell_u: bool,
+    ) -> (Real, Array2<Real>) {
+        let structure = co_structure(distance_bohr);
+        let mut calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        if with_shell_u {
+            let term = ShellLocalizationUTerm::new(8, 1, 0.10, 0.0)
+                .unwrap()
+                .with_width(0.10)
+                .unwrap();
+            let interaction = ShellLocalizationU::new(&structure, &calc.basis, vec![term]).unwrap();
+            calc = calc.with_interaction(Box::new(interaction));
+        }
+
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let result = xtb_singlepoint(
+            &structure,
+            &calc,
+            &mut wfn,
+            AccuracySettings {
+                compute_gradient: true,
+                max_iterations: 400,
+                energy_threshold: 1.0e-8,
+                density_threshold: 1.0e-6,
+                ..AccuracySettings::default()
+            },
+        )
+        .unwrap();
+        (result.energy, result.gradient.expect("gradient requested"))
+    }
+
+    #[test]
+    fn shell_localization_u_hamiltonian_gradient_matches_energy_finite_difference() {
+        let bohr_per_angstrom = 1.889_725_988_6;
+        let distance = 1.15 * bohr_per_angstrom;
+        let step = 1.0e-3 * bohr_per_angstrom;
+
+        let (_, gradient_with_u) = co_energy_gradient_with_optional_shell_u(distance, true);
+        let (_, gradient_without_u) = co_energy_gradient_with_optional_shell_u(distance, false);
+
+        let (plus_with_u, _) = co_energy_gradient_with_optional_shell_u(distance + step, true);
+        let (minus_with_u, _) = co_energy_gradient_with_optional_shell_u(distance - step, true);
+        let (plus_without_u, _) = co_energy_gradient_with_optional_shell_u(distance + step, false);
+        let (minus_without_u, _) = co_energy_gradient_with_optional_shell_u(distance - step, false);
+
+        let finite_difference =
+            ((plus_with_u - plus_without_u) - (minus_with_u - minus_without_u)) / (2.0 * step);
+        let analytic = gradient_with_u[[1, 0]] - gradient_without_u[[1, 0]];
+
+        assert!(
+            (finite_difference - analytic).abs() < 1.0e-6,
+            "Hamiltonian shell-localization U gradient mismatch: finite-difference={finite_difference:.16e}, analytic={analytic:.16e}"
+        );
     }
 
     #[test]
