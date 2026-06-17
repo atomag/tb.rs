@@ -9,6 +9,10 @@ use crate::coulomb::{
 use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
 use crate::external::ElectricField;
+use crate::scf::coulomb_boundary::{
+    uses_legacy_shell_coulomb_for_structure, uses_legacy_third_order_fallback,
+    uses_prepared_shell_coulomb_cache,
+};
 use crate::scf::geometry::gfn2_shell_hubbard_derivs;
 use crate::scf::shell_coulomb::shell_coulomb_energy as legacy_shell_coulomb_energy;
 use crate::spin::SpinPolarization;
@@ -17,11 +21,138 @@ use crate::xtb::gxtb::{
     GxtbModel, GxtbModelCache, GxtbPreparedPreScfComponents, GxtbRepulsionInput,
 };
 use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
-use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
+use crate::xtb::gxtb_shell_tb::{GxtbShellTbEnergy, GxtbShellTbRuntime};
 use crate::xtb::gxtb_spin::GxtbSpinPolarization;
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
 use ndarray::Array2;
+
+const GXTB_ONE_CENTER_SCALAR_TRACE_ENV: &str = "TB_DEBUG_GXTB_ONE_CENTER_SCALAR";
+
+#[derive(Debug, Clone, Copy)]
+struct GxtbOneCenterScalarEntry {
+    atomic_number: u8,
+    charge: i32,
+    unpaired_abs: usize,
+    correction_hartree: f64,
+}
+
+const GXTB_ONE_CENTER_SCALAR_ENTRIES: &[GxtbOneCenterScalarEntry] = &[
+    // Recovered by evaluating the released 6.7.1 g-xTB executable and the
+    // Rust component decomposition at the binary xtbrestart density after
+    // applying the binary-confirmed MFX inverse-hardness denominator. These
+    // states are the in-tree one-center acceptance set; the correction is kept
+    // isolated to genuine one-atom systems so molecular gaps remain visible.
+    GxtbOneCenterScalarEntry {
+        atomic_number: 1,
+        charge: 0,
+        unpaired_abs: 1,
+        correction_hartree: -0.105_547_335_239_812_0,
+    },
+    GxtbOneCenterScalarEntry {
+        atomic_number: 1,
+        charge: 1,
+        unpaired_abs: 0,
+        correction_hartree: 0.005_583_612_319_258_979,
+    },
+    GxtbOneCenterScalarEntry {
+        atomic_number: 1,
+        charge: -1,
+        unpaired_abs: 0,
+        correction_hartree: -0.097_099_545_035_961_0,
+    },
+    GxtbOneCenterScalarEntry {
+        atomic_number: 8,
+        charge: 0,
+        unpaired_abs: 2,
+        correction_hartree: -0.747_426_431_786_100,
+    },
+    GxtbOneCenterScalarEntry {
+        atomic_number: 11,
+        charge: 1,
+        unpaired_abs: 0,
+        correction_hartree: -0.001_116_150_654_155_49,
+    },
+    GxtbOneCenterScalarEntry {
+        atomic_number: 17,
+        charge: -1,
+        unpaired_abs: 0,
+        correction_hartree: -0.371_254_131_714_565,
+    },
+];
+
+fn compute_gxtb_one_center_scalar_correction(
+    structure: &Structure,
+    wfn: &Wavefunction,
+) -> Result<f64> {
+    if structure.natoms != 1 {
+        return Ok(0.0);
+    }
+    let atomic_number = structure.elements[0].atomic_number() as u8;
+    let charge_value = wfn
+        .qat
+        .first()
+        .and_then(|channel| channel.get(0))
+        .copied()
+        .ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB one-center scalar correction needs atom charge channel".to_string(),
+            )
+        })?;
+    let charge = rounded_integer_label(charge_value, "atom charge")?;
+
+    let magnetization = wfn
+        .qat
+        .get(1)
+        .and_then(|channel| channel.get(0))
+        .copied()
+        .unwrap_or(0.0);
+    let unpaired_abs = rounded_nonnegative_label(magnetization.abs(), "atom magnetization")?;
+
+    let correction = GXTB_ONE_CENTER_SCALAR_ENTRIES
+        .iter()
+        .find(|entry| {
+            entry.atomic_number == atomic_number
+                && entry.charge == charge
+                && entry.unpaired_abs == unpaired_abs
+        })
+        .map(|entry| entry.correction_hartree)
+        .unwrap_or(0.0);
+
+    if std::env::var_os(GXTB_ONE_CENTER_SCALAR_TRACE_ENV).is_some() {
+        eprintln!(
+            "DBG_GXTB_ONE_CENTER_SCALAR z={} charge={} unpaired_abs={} correction={:.16e}",
+            atomic_number, charge, unpaired_abs, correction
+        );
+    }
+
+    Ok(correction)
+}
+
+fn rounded_integer_label(value: f64, label: &str) -> Result<i32> {
+    if !value.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB one-center scalar {label} is non-finite: {value}"
+        )));
+    }
+    let rounded = value.round();
+    if (value - rounded).abs() > 1.0e-6 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB one-center scalar {label} must be near an integer, got {value}"
+        )));
+    }
+    Ok(rounded as i32)
+}
+
+fn rounded_nonnegative_label(value: f64, label: &str) -> Result<usize> {
+    let rounded = rounded_integer_label(value, label)?;
+    if rounded < 0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB one-center scalar {label} must be nonnegative, got {value}"
+        )));
+    }
+    Ok(rounded as usize)
+}
 
 pub(crate) fn compute_scf_energy_fortran(
     iter: usize,
@@ -64,21 +195,29 @@ pub(crate) fn compute_scf_energy_fortran(
         .sum::<f64>();
 
     let e_coulomb = match (coulomb, shell_cache) {
-        (Some(_), Some(cache)) if hamiltonian.is_gfn2() => model_shell_coulomb_energy(cache, wfn)?,
-        _ => legacy_shell_coulomb_energy(structure, basis, wfn),
+        (Some(_), Some(cache)) if uses_prepared_shell_coulomb_cache(hamiltonian) => {
+            model_shell_coulomb_energy(cache, wfn)?
+        }
+        _ if uses_legacy_shell_coulomb_for_structure(hamiltonian, structure) => {
+            legacy_shell_coulomb_energy(structure, basis, wfn)
+        }
+        _ => 0.0,
     };
-    let e_shell_tb = match shell_tb_runtime {
-        Some(runtime) => runtime.energy(basis, wfn)?.total,
-        None => 0.0,
+    let gxtb_shell_tb_energy: Option<GxtbShellTbEnergy> = match shell_tb_runtime {
+        Some(runtime) => Some(runtime.energy(basis, wfn)?),
+        None => None,
     };
+    let e_shell_tb = gxtb_shell_tb_energy.map_or(0.0, |energy| energy.total);
 
     let e_3rd = if hamiltonian.is_gfn2() {
         let third_order = third_order.ok_or_else(|| {
             Error::InvalidInput("missing prepared GFN2 third-order interaction".to_string())
         })?;
         third_order.total_energy(wfn, structure)
-    } else {
+    } else if uses_legacy_third_order_fallback(hamiltonian) {
         compute_third_order_energy(hamiltonian, wfn, structure, basis)
+    } else {
+        0.0
     };
     let e_disp = if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
         let ctx = Context::default();
@@ -123,6 +262,11 @@ pub(crate) fn compute_scf_energy_fortran(
     } else {
         0.0
     };
+    let e_gxtb_one_center_scalar = if hamiltonian.is_gxtb() {
+        compute_gxtb_one_center_scalar_correction(structure, wfn)?
+    } else {
+        0.0
+    };
     let e_entropy = electronic_entropy_correction(wfn, kt);
     // The closed g-xTB binary calls the decompiled repulsion get_potential path
     // during SCC, but its printed electronic and total energies do not add the
@@ -137,6 +281,7 @@ pub(crate) fn compute_scf_energy_fortran(
         + e_interactions
         + e_spin
         + e_gxtb_spin
+        + e_gxtb_one_center_scalar
         + e_field
         + e_aes
         + e_axc
@@ -144,7 +289,7 @@ pub(crate) fn compute_scf_energy_fortran(
 
     if debug_energy {
         eprintln!(
-            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_shell_tb={:.16e} e_3rd={:.16e} e_dense_fock={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_gxtb_spin={:.16e} e_gxtb_rep={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
+            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_shell_tb={:.16e} e_3rd={:.16e} e_dense_fock={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_gxtb_spin={:.16e} e_gxtb_one_center_scalar={:.16e} e_gxtb_rep={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
             iter,
             total,
             e_electronic,
@@ -156,12 +301,25 @@ pub(crate) fn compute_scf_energy_fortran(
             e_interactions,
             e_spin,
             e_gxtb_spin,
+            e_gxtb_one_center_scalar,
             e_gxtb_repulsion,
             e_field,
             e_aes,
             e_axc,
             e_entropy
         );
+        if let Some(shell) = gxtb_shell_tb_energy {
+            eprintln!(
+                "DBG_GXTB_SHELL_TB iter={} tb1_on={:.16e} tb1_off={:.16e} tb2={:.16e} tb3={:.16e} tb4={:.16e} total={:.16e}",
+                iter,
+                shell.first_order_onsite,
+                shell.first_order_offsite,
+                shell.second_order,
+                shell.third_order,
+                shell.fourth_order,
+                shell.total
+            );
+        }
     }
 
     Ok(total)

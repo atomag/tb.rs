@@ -1704,10 +1704,13 @@ mod tests {
                 "prepared g-xTB SCF state should install repulsion cache"
             );
             assert!(
-                gxtb_dispersion.is_some(),
-                "prepared g-xTB SCF state should install binary-wired D4S-rev dispersion"
+                gxtb_dispersion.is_none(),
+                "released-binary parity keeps D4S-rev out of the default g-xTB SCF hook"
             );
         }
+        prepared
+            .set_gxtb_dispersion_for_tests(None, &structure)
+            .expect("disable D4S-rev for shell-TB isolation test");
 
         let result = run_prepared_coulomb_scf(
             &structure,
@@ -1866,6 +1869,9 @@ mod tests {
         prepared
             .prepare(&structure, &basis, &h0, &coulomb_model)
             .expect("prepare g-xTB SCF geometry");
+        prepared
+            .set_gxtb_dispersion_for_tests(None, &structure)
+            .expect("disable D4S-rev for repulsion isolation test");
 
         let result = run_prepared_coulomb_scf(
             &structure,
@@ -2061,6 +2067,9 @@ mod tests {
         prepared
             .prepare(&structure, &basis, &h0, &coulomb_model)
             .expect("prepare g-xTB SCF geometry");
+        prepared
+            .set_gxtb_dispersion_for_tests(None, &structure)
+            .expect("disable D4S-rev for spin-polarization isolation test");
         let generic_spin_request = SpinPolarization::new(&structure, &basis);
 
         let result = run_prepared_coulomb_scf(
@@ -2421,6 +2430,9 @@ mod tests {
         prepared
             .prepare(&structure, &basis, &h0, &coulomb_model)
             .expect("prepare dense-Fock SCF geometry");
+        prepared
+            .set_gxtb_dispersion_for_tests(None, &structure)
+            .expect("disable D4S-rev for dense-Fock isolation test");
 
         let result = run_prepared_coulomb_scf(
             &structure,

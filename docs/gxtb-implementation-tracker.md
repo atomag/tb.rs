@@ -19,6 +19,34 @@ Principles:
   why the weight is zero for binary parity. Do not replace those terms with
   simplified placeholders.
 
+## Status Update: 2026-06-16
+
+- Installed `radare2` 6.1.6 and added the repeatable host-side recovery script
+  `scripts/extract_gxtb_r2pipe_recovery.py`. It uses `r2pipe` to read the x64
+  statically linked `ref/xtb-gxtb/gxtb_x64/bin/xtb` symbol/string tables, emits
+  bounded per-function radare2 views, and dumps block-data objects under
+  `tmp/gxtb_r2pipe_recovery/out`. Raw extraction output remains outside
+  production Rust.
+- The refreshed r2pipe pass captured 371 recovery-target symbol matches, 307
+  string matches, 21 function views, and 34 block-data objects. The clean x64
+  symbol/string views contain `rep_q`, but still no `rep_q2` or `kq2` hit. This
+  strengthens the current SI Eq. 53 audit: the full quadratic paper form stays
+  implemented, while the binary-parity charge law keeps
+  `GXTB_REPULSION_EQ53_BINARY_INACTIVE_QUADRATIC_SCALE = 0.0` until a real
+  anonymous field or enabled branch is found.
+- Source availability is now separated by component. EEQBC2025 is open-source
+  and already implemented/tested from `ref/multicharge`, including finite and
+  periodic charge solves. ACP and D4S-rev source paths appear in the closed x64
+  debug/symbol metadata, but the local public `ref/tblite`/`ref/dftd4`
+  checkouts do not contain those g-xTB modules; keep using the g-xTB paper plus
+  closed-binary recovery for those deltas. Existing Rust ACP and D4S-rev modules
+  already carry the full SI Eq. 80 and Eq. 161 paths with explicit
+  binary-parity gates.
+- Current recovery priority is unchanged: strict `get_kfock` parity still needs
+  BO/onsite source-producer ownership for the recovered Hadamard branch. The
+  r2pipe cache now gives a reproducible x64 symbol/function baseline before
+  continuing with Rizin/rz-ghidra slices for source-view producers.
+
 ## Status Update: 2026-06-14
 
 - Public finite water now has an active molecule-level guard for the

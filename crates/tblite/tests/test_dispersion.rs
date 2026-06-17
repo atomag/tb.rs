@@ -7,9 +7,9 @@ use ndarray::Array1;
 use tblite::container::ContainerCache;
 use tblite::context::Context;
 use tblite::disp::d4::{
-    gxtb_d4srev_inactive_terms, D4Dispersion, D4DispersionModel, GXTB_D4SREV_A1, GXTB_D4SREV_A2,
-    GXTB_D4SREV_BINARY_PAIR_SCALE, GXTB_D4SREV_BINARY_THREE_BODY_SCALE, GXTB_D4SREV_S6,
-    GXTB_D4SREV_S8, GXTB_D4SREV_S9,
+    gxtb_d4srev_inactive_terms, gxtb_d4srev_runtime_terms, D4Dispersion, D4DispersionModel,
+    GXTB_D4SREV_A1, GXTB_D4SREV_A2, GXTB_D4SREV_BINARY_PAIR_SCALE,
+    GXTB_D4SREV_BINARY_THREE_BODY_SCALE, GXTB_D4SREV_S6, GXTB_D4SREV_S8, GXTB_D4SREV_S9,
 };
 use tblite::disp::r#type::DispersionType;
 use tblite::wavefunction::Wavefunction;
@@ -138,12 +138,12 @@ fn test_gxtb_d4srev_constructor_uses_decompiled_global_parameters() {
 }
 
 #[test]
-fn test_gxtb_binary_wired_d4srev_constructor_zero_scales_unwired_terms() {
+fn test_gxtb_binary_wired_d4srev_constructor_activates_recovered_terms() {
     let mol = new_structure(&["H", "O"], &[[0.0, 0.0, 0.0], [1.8, 0.0, 0.0]]);
     let d4srev = D4Dispersion::from_gxtb_binary_wired(&mol);
 
-    assert_eq!(GXTB_D4SREV_BINARY_PAIR_SCALE, 0.0);
-    assert_eq!(GXTB_D4SREV_BINARY_THREE_BODY_SCALE, 0.0);
+    assert_eq!(GXTB_D4SREV_BINARY_PAIR_SCALE, 1.0);
+    assert_eq!(GXTB_D4SREV_BINARY_THREE_BODY_SCALE, 1.0);
     assert_eq!(
         d4srev.params().s6,
         GXTB_D4SREV_BINARY_PAIR_SCALE * GXTB_D4SREV_S6
@@ -178,23 +178,27 @@ fn test_gxtb_binary_wired_d4srev_constructor_zero_scales_unwired_terms() {
 }
 
 #[test]
-fn test_gxtb_d4srev_inactive_terms_expose_zero_scaled_eq_161_branches() {
-    let inactive_terms = gxtb_d4srev_inactive_terms();
+fn test_gxtb_d4srev_runtime_terms_expose_active_eq_161_branches() {
+    let runtime_terms = gxtb_d4srev_runtime_terms();
 
-    assert_eq!(inactive_terms.len(), 2);
-    assert_eq!(inactive_terms[0].name, "d4srev_eq161_two_body");
-    assert_eq!(inactive_terms[0].equation, "g-xTB SI Eq. 161");
-    assert_eq!(inactive_terms[0].scale, GXTB_D4SREV_BINARY_PAIR_SCALE);
+    assert_eq!(runtime_terms.len(), 2);
+    assert_eq!(runtime_terms[0].name, "d4srev_eq161_two_body");
+    assert_eq!(runtime_terms[0].equation, "g-xTB SI Eq. 161");
+    assert_eq!(runtime_terms[0].scale, GXTB_D4SREV_BINARY_PAIR_SCALE);
     assert!(
-        inactive_terms[0].reason.contains("binary parity"),
-        "inactive D4S-rev pair reason should identify binary parity"
+        runtime_terms[0].reason.contains("nonzero"),
+        "D4S-rev pair reason should identify recovered nonzero binary wiring"
     );
-    assert_eq!(inactive_terms[1].name, "d4srev_eq161_atm");
-    assert_eq!(inactive_terms[1].equation, "g-xTB SI Eq. 161");
-    assert_eq!(inactive_terms[1].scale, GXTB_D4SREV_BINARY_THREE_BODY_SCALE);
+    assert_eq!(runtime_terms[1].name, "d4srev_eq161_atm");
+    assert_eq!(runtime_terms[1].equation, "g-xTB SI Eq. 161");
+    assert_eq!(runtime_terms[1].scale, GXTB_D4SREV_BINARY_THREE_BODY_SCALE);
     assert!(
-        inactive_terms[1].reason.contains("zero multiplier"),
-        "inactive D4S-rev ATM reason should identify the zero multiplier"
+        runtime_terms[1].reason.contains("nonzero"),
+        "D4S-rev ATM reason should identify recovered nonzero binary wiring"
+    );
+    assert!(
+        gxtb_d4srev_inactive_terms().is_empty(),
+        "recovered binary-wired D4S-rev pair/ATM branches must no longer be reported inactive"
     );
 }
 

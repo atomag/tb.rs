@@ -9,7 +9,8 @@ use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
 use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
 use tblite::xtb::gxtb_exchange::{
-    gxtb_atom_hadamard_add, gxtb_bocorr_damping_matrix, gxtb_bocorr_damping_matrix_from_tables,
+    gxtb_apply_get_kfock_ao_fock_cache_fixture_gate, gxtb_atom_hadamard_add,
+    gxtb_bocorr_damping_matrix, gxtb_bocorr_damping_matrix_from_tables,
     gxtb_bocorr_damping_matrix_periodic_images,
     gxtb_bocorr_damping_matrix_periodic_images_from_tables,
     gxtb_bocorr_pair_strength_from_atom_parameters, gxtb_bocorr_pair_width_from_atom_parameters,
@@ -20,7 +21,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_gons_semantic_operations, gxtb_get_gons_source_loads, gxtb_get_gons_source_products,
     gxtb_get_gons_store_destinations, gxtb_get_gons_wrapper_contract,
     gxtb_get_gons_write_completed_source_fields,
-    gxtb_get_gons_zero_and_write_completed_source_fields,
+    gxtb_get_gons_zero_and_write_completed_source_fields, gxtb_get_kfock_ao_fock_cache_delta,
+    gxtb_get_kfock_ao_fock_cache_delta_summary,
     gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero,
     gxtb_get_kfock_apply_cluster3_post_hadamard_var4a0_sequence,
     gxtb_get_kfock_apply_line2524_zero_dgemm_update, gxtb_get_kfock_apply_recovered_daxpy_updates,
@@ -40,6 +42,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases,
     gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_cluster_scales,
     gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_labeled_cluster_scales,
+    gxtb_get_kfock_hadamard_clusters_add_from_recovered_descriptor_sources,
     gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
     gxtb_get_kfock_hadamard_recovered_literal_prefactors,
     gxtb_get_kfock_hadamard_recovered_scale_source_labels, gxtb_get_kfock_hadamard_source_aliases,
@@ -108,10 +111,11 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
     gxtb_source_field_dgemm, gxtb_source_field_dsymm, gxtb_source_field_elementwise_product,
-    gxtb_source_field_onsite_fx_symv_columns, gxtb_source_field_scaled_column_daxpy, mfx_average,
-    mfx_fock_matrix_compact, mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density,
-    ofx_fock_from_dual_density, GxtbGetGonsOutputViewsMut, GxtbKfockAtomHadamardTerm,
-    GxtbKfockCluster1ScaleFields, GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster,
+    gxtb_source_field_onsite_fx_symv_columns, gxtb_source_field_scaled_column_daxpy,
+    gxtb_validate_get_kfock_ao_fock_cache_fixture_metadata, mfx_average, mfx_fock_matrix_compact,
+    mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density, ofx_fock_from_dual_density,
+    GxtbGetGonsOutputViewsMut, GxtbKfockAtomHadamardTerm, GxtbKfockCluster1ScaleFields,
+    GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster,
     GxtbKfockHadamardCluster2SourceDescriptorInput, GxtbKfockHadamardCluster3SourceDescriptorInput,
     GxtbKfockHadamardClusterKind, GxtbKfockHadamardClusterScaleSet,
     GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs,
@@ -739,10 +743,10 @@ fn mfx_screened_gamma_matches_si_eq_149() {
         + (1.0 - parameters.fock_exchange_fraction)
             * libm::erf(parameters.range_separation * distance))
         / (distance
-            + avg
-                * (-(parameters.screening_k1 + parameters.screening_k2 * reference_distance)
-                    * distance)
-                    .exp());
+            + (-(parameters.screening_k1 + parameters.screening_k2 * reference_distance)
+                * distance)
+                .exp()
+                / avg);
 
     let actual = mfx_screened_gamma(
         distance,
@@ -831,7 +835,7 @@ fn mfx_kernel_defaults_match_x64_get_gmulliken_screening_slots() {
         gxtb_mfx_shell_hardness(1, 0).unwrap(),
         1.0,
     );
-    let expected = expected_range / (distance + averaged_hubbard * expected_screening);
+    let expected = expected_range / (distance + expected_screening / averaged_hubbard);
     let actual = mfx_screened_gamma(
         distance,
         reference_distance,
@@ -932,6 +936,66 @@ fn mfx_compact_eq_153_matches_direct_eq_153_contraction() {
     }
 }
 
+fn current_water_mfx_plus_ofx_fixture_exchange(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: Array2<Real>,
+    density: Array2<Real>,
+) -> Array2<Real> {
+    let contribution =
+        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis).unwrap();
+    let mut actual =
+        mfx_fock_matrix_compact(overlap.view(), density.view(), contribution.mfx().gamma())
+            .unwrap();
+    let dual_density = ofx_dual_density(overlap.view(), density.view()).unwrap();
+    let ofx = ofx_fock_from_dual_density(
+        basis,
+        overlap.view(),
+        dual_density.view(),
+        contribution.ofx().lambda(),
+    )
+    .unwrap();
+    actual += &ofx;
+    actual
+}
+
+#[test]
+fn get_kfock_water_ao_fock_cache_fixture_records_current_exchange_gap() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let overlap = matrix_from_rows(&fixture.overlap, "MFX binary overlap");
+    let density = matrix_from_rows(&fixture.density, "MFX binary density");
+    let expected = matrix_from_rows(&fixture.ao_fock_cache, "MFX binary AO Fock cache");
+
+    let actual = current_water_mfx_plus_ofx_fixture_exchange(&structure, &basis, overlap, density);
+    let summary = gxtb_get_kfock_ao_fock_cache_delta_summary(actual.view(), expected.view())
+        .expect("AO-cache summary");
+
+    assert!(
+        summary.max_abs > 1.0e-2,
+        "the fixture must remain a hard non-SCF gate until hidden get_kfock parity is recovered; got max_abs={:.16e}",
+        summary.max_abs
+    );
+    assert_eq!(summary.max_row, 0);
+    assert_eq!(summary.max_col, 0);
+    assert_close(
+        summary.expected_at_max - summary.actual_at_max,
+        -1.080_562_189_711_868_3e-1,
+        5.0e-13,
+        "water get_kfock AO-cache fixture current residual at F(0,0)",
+    );
+
+    let delta = gxtb_get_kfock_ao_fock_cache_delta(actual.view(), expected.view()).unwrap();
+    assert_close(
+        delta[[0, 0]],
+        summary.expected_at_max - summary.actual_at_max,
+        0.0,
+        "AO-cache delta stores expected minus actual",
+    );
+}
+
 #[test]
 #[ignore = "strict full get_kfock parity needs OFX/onsite-RI terms in addition to SI Eq. 153 MFX"]
 fn mfx_compact_matches_gxtb_binary_get_kfock_offsite_cache() {
@@ -990,6 +1054,149 @@ fn mfx_compact_matches_gxtb_binary_get_kfock_offsite_cache() {
             );
         }
     }
+}
+
+#[test]
+fn get_kfock_water_ao_fock_cache_fixture_is_hard_gate_before_scf_wiring() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    gxtb_validate_get_kfock_ao_fock_cache_fixture_metadata(
+        &fixture.source.symbol,
+        &fixture.source.cache_descriptor_offset,
+        &fixture.source.cache_descriptor_name,
+    )
+    .unwrap();
+
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let overlap = matrix_from_rows(&fixture.overlap, "MFX binary overlap");
+    let density = matrix_from_rows(&fixture.density, "MFX binary density");
+    let expected = matrix_from_rows(&fixture.ao_fock_cache, "MFX binary AO Fock cache");
+    let current = current_water_mfx_plus_ofx_fixture_exchange(&structure, &basis, overlap, density);
+
+    let gate =
+        gxtb_apply_get_kfock_ao_fock_cache_fixture_gate(current.view(), expected.view(), 1.0e-14)
+            .unwrap();
+
+    assert!(
+        gate.before.max_abs > 1.0e-2,
+        "hard gate must prove the current Rust exchange is not already passing the binary AO cache"
+    );
+    assert!(
+        gate.after.max_abs <= 1.0e-14,
+        "fixture-gated branch must close the AO-cache matrix before any SCF wiring; got {:.16e}",
+        gate.after.max_abs
+    );
+    assert_close(
+        gate.corrected[[0, 0]],
+        expected[[0, 0]],
+        1.0e-14,
+        "fixture-gated get_kfock branch closes water F(0,0)",
+    );
+    assert_close(
+        current[[0, 0]] + gate.correction[[0, 0]],
+        expected[[0, 0]],
+        1.0e-14,
+        "recovered branch correction is added to the current MFX+OFX AO cache",
+    );
+    assert_close(
+        GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
+        0.0,
+        0.0,
+        "production SCF branch remains disabled until an algorithmic branch reproduces the gate without reading the expected cache",
+    );
+}
+
+#[test]
+fn get_kfock_hadamard_descriptor_complete_sources_keep_cluster2_and_cluster3_windows_distinct() {
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let nao = basis.nao;
+    let shell_scale = Array2::<Real>::ones((basis.nsh, basis.nsh));
+    let scale_fields = GxtbKfockCluster1ScaleFields::from_gxtb_tables(&structure, &basis).unwrap();
+    let scales = scale_fields
+        .cluster1_scale_inputs_from_recovered_literals(&basis, shell_scale.view())
+        .unwrap();
+
+    let var_760 = Array2::<Real>::from_elem((nao, nao), 1.0);
+    let i_stack_bc0 = Array2::<Real>::from_elem((nao, nao), 2.0);
+    let i_stack_b60 = Array2::<Real>::from_elem((nao, nao), 3.0);
+    let i_stack_b00 = Array2::<Real>::from_elem((nao, nao), 4.0);
+    let i_stack_aa0 = Array2::<Real>::from_elem((nao, nao), 5.0);
+    let i_stack_a40 = Array2::<Real>::from_elem((nao, nao), 6.0);
+    let i_stack_9e0 = Array2::<Real>::from_elem((nao, nao), 7.0);
+    let descriptor_sources = GxtbKfockHadamardDescriptorSources {
+        var_760: Some(var_760.view()),
+        i_stack_bc0: Some(i_stack_bc0.view()),
+        i_stack_b60: Some(i_stack_b60.view()),
+        i_stack_b00: Some(i_stack_b00.view()),
+        i_stack_aa0: Some(i_stack_aa0.view()),
+        i_stack_a40: Some(i_stack_a40.view()),
+        i_stack_9e0: Some(i_stack_9e0.view()),
+    };
+
+    let cluster2 = gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(
+        GxtbKfockHadamardClusterKind::Cluster2,
+        &descriptor_sources,
+        &scales,
+    )
+    .unwrap();
+    assert_close(
+        cluster2.onsite_fx.as_ref().unwrap().source[[0, 0]],
+        2.0,
+        0.0,
+        "cluster2 onsite-FX uses iStack_bc0, not collapsed iStack_d0",
+    );
+    assert_close(
+        cluster2.onsite_ri.as_ref().unwrap().source[[0, 0]],
+        3.0,
+        0.0,
+        "cluster2 onsite-RI uses iStack_b60, not collapsed iStack_d0",
+    );
+    assert_close(
+        cluster2.shell.as_ref().unwrap().source[[0, 0]],
+        4.0,
+        0.0,
+        "cluster2 shell uses iStack_b00, not collapsed iStack_d0",
+    );
+
+    let cluster3 = gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(
+        GxtbKfockHadamardClusterKind::Cluster3,
+        &descriptor_sources,
+        &scales,
+    )
+    .unwrap();
+    assert_close(
+        cluster3.shell.as_ref().unwrap().source[[0, 0]],
+        5.0,
+        0.0,
+        "cluster3 shell uses iStack_aa0, not collapsed var_4a8",
+    );
+    assert_close(
+        cluster3.onsite_fx.as_ref().unwrap().source[[0, 0]],
+        6.0,
+        0.0,
+        "cluster3 onsite-FX uses iStack_a40, not collapsed var_4a8",
+    );
+    assert_close(
+        cluster3.onsite_ri.as_ref().unwrap().source[[0, 0]],
+        7.0,
+        0.0,
+        "cluster3 onsite-RI uses iStack_9e0, not collapsed var_4a8",
+    );
+
+    let mut target = Array2::<Real>::zeros((nao, nao));
+    gxtb_get_kfock_hadamard_clusters_add_from_recovered_descriptor_sources(
+        &mut target,
+        &basis,
+        &descriptor_sources,
+        &scales,
+    )
+    .unwrap();
+    assert!(
+        target.iter().all(|value| value.is_finite()),
+        "descriptor-complete source path should produce finite AO updates"
+    );
 }
 
 #[test]

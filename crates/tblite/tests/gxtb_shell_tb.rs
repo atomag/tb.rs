@@ -13,7 +13,7 @@ use tblite::xtb::gxtb_shell_tb::{
     GXTB_TB1_CN_SQRT_EPS, GXTB_TB1_CN_SQRT_SHIFT, GXTB_TB1_DAMPING_STRENGTH, GXTB_TB1_ERF_SCALE,
     GXTB_TB2_AVERAGE_MODE, GXTB_TB2_CN_SQRT_EPS, GXTB_TB2_CN_SQRT_SHIFT, GXTB_TB2_GEXP,
     GXTB_TB2_SCREENING_KX, GXTB_TB3_CONSTRUCTOR_RANGE, GXTB_TB3_KERNEL_STRENGTH,
-    GXTB_TB3_SCREENING_EXPONENT,
+    GXTB_TB3_SCREENING_EXPONENT, GXTB_TB4_GLOBAL_SECOND_DERIVATIVE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -157,6 +157,33 @@ fn gxtb_tb2_shell_hardness_uses_decompiled_tables_and_si_eq_102() {
 
     assert_eq!(gxtb_tb2_base_shell_hardness(8, 2), None);
     assert_eq!(gxtb_tb2_shell_hardness(0, 0, 0.0), None);
+}
+
+#[test]
+fn gxtb_tb1_discontinuity_gate_matches_binary_half_weighted_constructor() {
+    let q = 0.375;
+    let minus = (q - GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
+    let plus = (q + GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
+    let expected_switch =
+        1.0 + 0.5 * GXTB_TB1_DAMPING_STRENGTH * (libm::erf(minus) + libm::erf(plus));
+    let expected_derivative = 0.5
+        * GXTB_TB1_DAMPING_STRENGTH
+        * GXTB_TB1_ERF_SCALE
+        * 1.1283791670955126
+        * ((-minus * minus).exp() + (-plus * plus).exp());
+
+    assert_close(
+        gxtb_tb1_discontinuity_switch(q),
+        expected_switch,
+        1.0e-15,
+        "binary half-weighted TB1 discontinuity switch",
+    );
+    assert_close(
+        gxtb_tb1_discontinuity_derivative(q),
+        expected_derivative,
+        1.0e-15,
+        "binary half-weighted TB1 discontinuity derivative",
+    );
 }
 
 #[test]
@@ -554,12 +581,12 @@ fn gxtb_tb4_energy_and_atom_potential_follow_si_eqs_140_143() {
         .expect("build g-xTB fourth-order atom TB model");
 
     let expected_hydrogen_parameter =
-        gxtb_xtb_param_data::TB3_HUBBARD_DERIVS[0] * gxtb_xtb_param_data::TB4_KSHELL_GLOBAL[0];
+        GXTB_TB4_GLOBAL_SECOND_DERIVATIVE * gxtb_xtb_param_data::TB4_KSHELL_GLOBAL[0];
     assert_close(
         tb4.atom_hubbard_derivatives()[0],
         expected_hydrogen_parameter,
         1.0e-15,
-        "H TB4 atom Hubbard derivative from extracted tables",
+        "H TB4 atom Hubbard second derivative from binary get_hubbard_second_derivs_",
     );
 
     let expected_energy = atomic_charges

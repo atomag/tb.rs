@@ -306,7 +306,10 @@ def read_keyed_debug(path: Path, prefix: str) -> Dict[int, Dict[str, float]]:
                     spin_idx = int(value)
                 else:
                     field_name = f"spin{spin_idx}_{key}" if spin_idx is not None else key
-                    fields[field_name] = parse_debug_number(value)
+                    try:
+                        fields[field_name] = parse_debug_number(value)
+                    except ValueError:
+                        continue
             except ValueError as exc:
                 raise RuntimeError(f"failed to parse token '{value}' in line: {line}") from exc
         if "iter" not in fields:
@@ -862,6 +865,15 @@ class CompareScfCyclesParserTests(unittest.TestCase):
                 "spin1_p22",
             ],
         )
+
+    def test_read_keyed_debug_skips_nonnumeric_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "debug.log"
+            log_path.write_text(
+                "DBG_D4_CACHE iter=0 storage=kernel cn_norm=4.0 k11=-7.0e-5\n"
+            )
+            parsed = read_keyed_debug(log_path, "DBG_D4_CACHE")
+            self.assertEqual(parsed, {0: {"cn_norm": 4.0, "k11": -7.0e-5}})
 
 
 def main() -> int:

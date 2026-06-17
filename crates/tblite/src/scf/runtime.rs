@@ -255,15 +255,18 @@ impl PreparedSinglepointScfState {
                 let model = GxtbModel::from_gxtb_tables(structure)?;
                 self.gxtb_model_cache = Some(model.new_cache());
                 self.gxtb_model = Some(model);
-                self.gxtb_dispersion = Some(D4Dispersion::from_gxtb_binary_wired(structure));
-                let dispersion = self
-                    .gxtb_dispersion
-                    .as_ref()
-                    .expect("g-xTB D4S-rev dispersion must be installed");
-                let cache = self
-                    .gxtb_dispersion_cache
-                    .get_or_insert_with(ContainerCache::new);
-                dispersion.update(structure, cache)?;
+                // The released g-xTB executable constructs the D4S-rev machinery, but
+                // its public `--gxtb --sp --verbose` energy reports only a tiny
+                // non-self-consistent dispersion subtotal. Coupling the recovered
+                // Rust D4S-rev object through the SCF driver currently injects an
+                // O(1e-2 Eh) water term and is therefore not binary-parity clean.
+                //
+                // Keep the calculator-owned D4S-rev object available for named
+                // classical diagnostics and explicit tests, but leave the default
+                // SCF dispersion hook empty until the executable's public energy
+                // wiring is recovered.
+                self.gxtb_dispersion = None;
+                self.gxtb_dispersion_cache = None;
                 if self.dense_fock_auto_gxtb || self.dense_fock.is_none() {
                     self.dense_fock = Some(Box::new(
                         GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
@@ -784,17 +787,10 @@ impl Drop for RestartWavefunctionGuard<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::basis::r#type::Cgto;
     use crate::basis::BasisSet;
-    use crate::disp::d4::{
-        GXTB_D4SREV_A1, GXTB_D4SREV_A2, GXTB_D4SREV_BINARY_PAIR_SCALE,
-        GXTB_D4SREV_BINARY_THREE_BODY_SCALE, GXTB_D4SREV_S6, GXTB_D4SREV_S8, GXTB_D4SREV_S9,
-    };
-    use crate::disp::r#type::DispersionType;
     use crate::xtb::gxtb::GxtbModel;
     use mctc::io::Element;
     use nalgebra::Point3;
-    use ndarray::array;
 
     #[test]
     fn test_ensure_scc_potential_reuses_matching_buffer_without_reset() {
@@ -838,68 +834,35 @@ mod tests {
     }
 
     #[test]
-    fn prepared_gxtb_state_installs_binary_wired_d4srev_dispersion_and_cache() {
+    fn prepared_gxtb_state_leaves_d4srev_scf_coupling_disabled_by_default() {
         let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::from_atom_cgtos(
-            &structure,
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
             vec![
-                vec![Cgto {
-                    angular: 0,
-                    nprim: 1,
-                    exponents: vec![1.1],
-                    coefficients: vec![1.0],
-                    gamma: 0.0,
-                }],
-                vec![Cgto {
-                    angular: 0,
-                    nprim: 1,
-                    exponents: vec![0.9],
-                    coefficients: vec![1.0],
-                    gamma: 0.0,
-                }],
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
             ],
         )
         .unwrap();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let components = model
+            .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+            .expect("prepare finite g-xTB pre-SCF components");
+        let basis = components.h0_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
         let coulomb = EffectiveCoulomb::from_gfn1();
         let mut prepared = PreparedSinglepointScfState::default();
-        prepared.set_cn(Some(vec![0.4, 0.7]));
+        prepared.set_cn(Some(
+            components.state.coordination_numbers().internal().to_vec(),
+        ));
 
         prepared
             .prepare(&structure, &basis, &h0, &coulomb)
-            .expect("prepare g-xTB state with binary-wired D4S-rev");
+            .expect("prepare g-xTB state with default binary-parity SCF hooks");
 
-        let (dispersion, mut cache) = prepared
-            .gxtb_dispersion_for_tests()
-            .expect("prepared g-xTB state should own D4S-rev dispersion");
-        assert_eq!(
-            dispersion.params().s6,
-            GXTB_D4SREV_BINARY_PAIR_SCALE * GXTB_D4SREV_S6
-        );
-        assert_eq!(
-            dispersion.params().s8,
-            GXTB_D4SREV_BINARY_PAIR_SCALE * GXTB_D4SREV_S8
-        );
-        assert_eq!(
-            dispersion.param.s9,
-            GXTB_D4SREV_BINARY_THREE_BODY_SCALE * GXTB_D4SREV_S9
-        );
-        assert_eq!(dispersion.param.a1, GXTB_D4SREV_A1);
-        assert_eq!(dispersion.param.a2, GXTB_D4SREV_A2);
-        assert!(cache.raw.is_some(), "D4S-rev cache should be initialized");
-
-        let ctx = crate::context::Context::default();
-        let mut wfn = Wavefunction::default();
-        wfn.qat = vec![array![0.05, -0.05]];
-        assert_eq!(
-            dispersion
-                .get_energy(&ctx, &structure, &mut cache, &wfn)
-                .expect("binary-wired D4S-rev energy should evaluate"),
-            0.0
+        assert!(
+            prepared.gxtb_dispersion_for_tests().is_none(),
+            "released-binary parity keeps D4S-rev out of the default SCF hook; explicit tests may install it with set_gxtb_dispersion_for_tests"
         );
     }
 

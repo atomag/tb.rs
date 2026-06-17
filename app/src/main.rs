@@ -1,7 +1,7 @@
 //! tb - Command-line interface for tb.rs tight-binding calculations
 //!
 //! This is the main entry point for the tb.rs quantum chemistry package,
-//! implementing tight-binding calculations with GFN1-xTB, GFN2-xTB, and IPEA1-xTB methods.
+//! implementing tight-binding calculations with GFN1-xTB, GFN2-xTB, IPEA1-xTB, and g-xTB methods.
 
 use clap::{
     builder::PossibleValuesParser, value_parser, Arg, ArgAction, ArgMatches, Command as ClapCommand,
@@ -139,6 +139,8 @@ enum Method {
     Gfn1,
     /// IPEA1-xTB method for ionization potentials and electron affinities
     Ipea1,
+    /// g-xTB method
+    Gxtb,
     /// CEH (Charge Extended Hückel) method
     Ceh,
 }
@@ -313,13 +315,14 @@ impl Cli {
 }
 
 impl Method {
-    const VALUES: &'static [&'static str] = &["gfn2", "gfn1", "ipea1", "ceh"];
+    const VALUES: &'static [&'static str] = &["gfn2", "gfn1", "ipea1", "gxtb", "ceh"];
 
     fn parse(value: &str) -> Self {
         match value {
             "gfn2" => Self::Gfn2,
             "gfn1" => Self::Gfn1,
             "ipea1" => Self::Ipea1,
+            "gxtb" => Self::Gxtb,
             "ceh" => Self::Ceh,
             _ => unreachable!("clap validated method value '{value}'"),
         }
@@ -1362,6 +1365,16 @@ fn build_calculator(
             let calc = XtbCalculator::new_ipea1(structure)
                 .map_err(|err| anyhow!("failed to build IPEA1-xTB calculator: {err}"))?;
             let calc = install_xtb_options(calc, "IPEA1-xTB", structure, spin_pol, u_input)?;
+            Ok(Box::new(calc))
+        }
+        Method::Gxtb => {
+            let calc = XtbCalculator::gxtb(structure)
+                .map_err(|err| anyhow!("failed to build g-xTB calculator: {err}"))?;
+            let calc = if spin_pol {
+                calc.with_spin_polarization(structure)
+            } else {
+                calc
+            };
             Ok(Box::new(calc))
         }
         Method::Ceh => {
@@ -2448,6 +2461,23 @@ mod tests {
 
         match cli.command {
             Commands::Run { mixer, .. } => assert_eq!(mixer, RunMixer::Auto),
+            _ => panic!("expected run command"),
+        }
+    }
+
+    #[test]
+    fn run_accepts_public_gxtb_method() {
+        let cli = Cli::try_parse_from([
+            "tb",
+            "run",
+            "tests/parity_systems/water.xyz",
+            "--method",
+            "gxtb",
+        ])
+        .expect("tb run should accept the public g-xTB method");
+
+        match cli.command {
+            Commands::Run { method, .. } => assert!(matches!(method, Method::Gxtb)),
             _ => panic!("expected run command"),
         }
     }

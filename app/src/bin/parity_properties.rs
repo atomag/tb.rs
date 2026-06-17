@@ -61,6 +61,7 @@ struct Cli {
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum Method {
     Gfn2,
+    Gxtb,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -146,6 +147,7 @@ fn run() -> Result<()> {
 fn map_method(method: Method) -> FixtureMethod {
     match method {
         Method::Gfn2 => FixtureMethod::Gfn2,
+        Method::Gxtb => FixtureMethod::Gxtb,
     }
 }
 
@@ -218,6 +220,19 @@ mod tests {
             .expect("default parity_properties invocation should parse");
 
         assert!(matches!(cli.solver, Solver::Sygvd));
+    }
+
+    #[test]
+    fn parity_properties_accepts_gxtb_method() {
+        let cli = Cli::try_parse_from([
+            "parity_properties",
+            "tests/parity_systems/water.xyz",
+            "--method",
+            "gxtb",
+        ])
+        .expect("parity_properties should accept g-xTB fixture generation");
+
+        assert!(matches!(cli.method, Method::Gxtb));
     }
 
     #[test]

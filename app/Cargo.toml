@@ -16,6 +16,10 @@ name = "parity_properties"
 path = "src/bin/parity_properties.rs"
 required-features = ["parity-tools"]
 
+[[bin]]
+name = "gxtb_parity_probe"
+path = "src/bin/gxtb_parity_probe.rs"
+
 [dependencies]
 mctc.workspace = true
 dftd4.workspace = true

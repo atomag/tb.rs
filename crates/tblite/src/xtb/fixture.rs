@@ -31,6 +31,7 @@ pub enum FixtureMethod {
     Gfn2,
     Gfn1,
     Ipea1,
+    Gxtb,
 }
 
 /// Initial guess used for fixture generation.
@@ -424,6 +425,7 @@ fn build_calculator(
         FixtureMethod::Gfn2 => XtbCalculator::new_gfn2(structure)?,
         FixtureMethod::Gfn1 => XtbCalculator::new_gfn1(structure)?,
         FixtureMethod::Ipea1 => XtbCalculator::new_ipea1(structure)?,
+        FixtureMethod::Gxtb => XtbCalculator::gxtb(structure)?,
     };
     let calc = match request.dispersion {
         FixtureDispersion::Default => calc,
@@ -610,6 +612,7 @@ fn build_d4_state_fixture(
         FixtureDispersion::Default => match request.method {
             FixtureMethod::Gfn2 => D4Dispersion::from_gfn2(structure),
             FixtureMethod::Gfn1 | FixtureMethod::Ipea1 => D4Dispersion::from_gfn1(structure),
+            FixtureMethod::Gxtb => D4Dispersion::from_gxtb_binary_wired(structure),
         },
         FixtureDispersion::D4 => D4Dispersion::from_gfn2(structure),
         FixtureDispersion::D4S => {
