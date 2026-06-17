@@ -74,53 +74,56 @@ pub const GXTB_D4SREV_A2: Real = 0.0;
 pub const GXTB_D4SREV_S9: Real = 1.826_410_691;
 /// Current released-binary wiring scale for the SI Eq. 161 two-body term.
 ///
-/// `from_gxtb` and `new_d4srev_dispersion` implement the paper equation. The
-/// cached x64/ARM g-xTB executable constructs the D4S-rev object, but its
-/// printed `dispersion energy` is not the full self-consistent pair contribution
-/// from SI Eq. 161. Keep the term in production Rust and multiply it by zero in
-/// this binary-wired constructor until the executable's SCF component wiring is
-/// recovered and parity-tested.
-pub const GXTB_D4SREV_BINARY_PAIR_SCALE: Real = 0.0;
+/// The closed x64 `tblite_xtb_gxtb_mp_add_dispersion_` call forwards nonzero
+/// Eq. 161 pair constants into `tblite_disp_d4_mp_new_d4srev_dispersion_`, so
+/// binary-wired Rust must keep the two-body contribution active.
+pub const GXTB_D4SREV_BINARY_PAIR_SCALE: Real = 1.0;
 /// Current released-binary wiring scale for the SI Eq. 161 ATM term.
 ///
-/// SI Sec. 1.17 explicitly states the DFT-revD4 charge dependency and ATM term
-/// were still subject to future changes. The equation path remains implemented;
-/// this scale records that the current binary-compatible g-xTB path keeps the
-/// three-body contribution disabled by multiplication, not by deleting code.
-pub const GXTB_D4SREV_BINARY_THREE_BODY_SCALE: Real = 0.0;
+/// The same constructor call forwards a nonzero `s9`, hence the executable path
+/// activates the three-body ATM branch as well.
+pub const GXTB_D4SREV_BINARY_THREE_BODY_SCALE: Real = 1.0;
 
-/// Runtime-visible g-xTB D4S-rev term that is implemented but zero-scaled.
-///
-/// `D4Dispersion::from_gxtb` keeps the full SI Sec. 1.17 Eq. 161 paper
-/// expression available. `D4Dispersion::from_gxtb_binary_wired` is the current
-/// executable-parity route and applies the named zero multipliers below until
-/// the released binary's self-consistent D4S-rev wiring is recovered.
+/// Runtime-visible g-xTB D4S-rev term and its executable-parity scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GxtbD4SRevInactiveTerm {
+pub struct GxtbD4SRevRuntimeTerm {
     pub name: &'static str,
     pub equation: &'static str,
     pub scale: Real,
     pub reason: &'static str,
 }
 
-const GXTB_D4SREV_INACTIVE_TERMS: [GxtbD4SRevInactiveTerm; 2] = [
-    GxtbD4SRevInactiveTerm {
+/// Backward-compatible alias for older tests and callers that tracked inactive
+/// D4S-rev branches before the binary call-site recovery.
+pub type GxtbD4SRevInactiveTerm = GxtbD4SRevRuntimeTerm;
+
+const GXTB_D4SREV_RUNTIME_TERMS: [GxtbD4SRevRuntimeTerm; 2] = [
+    GxtbD4SRevRuntimeTerm {
         name: "d4srev_eq161_two_body",
         equation: "g-xTB SI Eq. 161",
         scale: GXTB_D4SREV_BINARY_PAIR_SCALE,
-        reason: "The full two-body D4S-rev pair expression is implemented in from_gxtb, but the current binary-wired constructor keeps it inactive for binary parity with a named zero multiplier.",
+        reason: "The released g-xTB executable forwards nonzero D4S-rev pair parameters; from_gxtb_binary_wired therefore keeps the pair contribution active for binary parity.",
     },
-    GxtbD4SRevInactiveTerm {
+    GxtbD4SRevRuntimeTerm {
         name: "d4srev_eq161_atm",
         equation: "g-xTB SI Eq. 161",
         scale: GXTB_D4SREV_BINARY_THREE_BODY_SCALE,
-        reason: "The full ATM D4S-rev expression is implemented in from_gxtb, but the current binary-wired constructor applies a named zero multiplier until the released executable wiring is recovered.",
+        reason: "The released g-xTB executable forwards a nonzero D4S-rev ATM scale; from_gxtb_binary_wired therefore keeps the ATM contribution active for binary parity.",
     },
 ];
 
-/// D4S-rev paper terms that are present in Rust but zero-scaled in binary mode.
+/// D4S-rev paper terms that are active in the recovered binary-wired path.
+pub fn gxtb_d4srev_runtime_terms() -> &'static [GxtbD4SRevRuntimeTerm] {
+    &GXTB_D4SREV_RUNTIME_TERMS
+}
+
+/// D4S-rev paper terms that remain zero-scaled in binary mode.
+///
+/// The recovered binary-wired D4S-rev path has no inactive Eq. 161 pair/ATM
+/// branch left. This function is retained so older diagnostics do not imply a
+/// missing contribution by failing to compile.
 pub fn gxtb_d4srev_inactive_terms() -> &'static [GxtbD4SRevInactiveTerm] {
-    &GXTB_D4SREV_INACTIVE_TERMS
+    &[]
 }
 
 //============================================================================
@@ -674,12 +677,10 @@ impl D4Dispersion {
 
     /// Create DFT-revD4 dispersion for the currently observed g-xTB binary path.
     ///
-    /// This constructor is intentionally separate from `from_gxtb`: the SI
-    /// Eq. 161 two-body and ATM formulas are implemented and available, while
-    /// this runtime path applies named zero multipliers to terms that the
-    /// released executable has not yet exposed as its printed dispersion
-    /// component. When decompile/parity work recovers the missing SCF wiring,
-    /// update the scale constants and fixtures instead of changing the formula.
+    /// This constructor is intentionally separate from `from_gxtb` so binary
+    /// call-site recovery can adjust executable-parity scales without changing
+    /// the equation-level paper constructor. The recovered released executable
+    /// forwards nonzero pair and ATM constants, so the scale constants are one.
     pub fn from_gxtb_binary_wired(structure: &Structure) -> Self {
         Self::new_d4srev_dispersion(
             structure,

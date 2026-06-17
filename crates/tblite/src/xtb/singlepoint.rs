@@ -33,6 +33,7 @@ use ndarray::{Array1, Array2, Array3};
 use std::time::{Duration, Instant};
 
 const DEFAULT_ELECTRONIC_TEMPERATURE_AU: f64 = 300.0 * 3.166_808_578_545_117e-6;
+const GXTB_ELECTRONIC_TEMPERATURE_AU: f64 = 0.0;
 
 /// Perform a single-point energy calculation
 ///
@@ -820,7 +821,8 @@ fn run_scf(
     if let Some(initial_guess) = accuracy.initial_guess.as_ref() {
         scf_settings.initial_guess = initial_guess.clone();
     }
-    scf_settings.temperature = accuracy.electronic_temperature;
+    let electronic_temperature = effective_electronic_temperature(xtb_calc, accuracy);
+    scf_settings.temperature = electronic_temperature;
     scf_settings.eigensolver = accuracy.eigensolver;
     scf_settings.build_xmat = accuracy.compute_gradient;
     scf_settings.collect_info = false;
@@ -867,7 +869,7 @@ fn run_scf(
     match scf_result {
         Ok(scf_result) => {
             *wfn = scf_result.wavefunction;
-            wfn.kt = accuracy.electronic_temperature;
+            wfn.kt = electronic_temperature;
             Ok(ScfResult {
                 converged: scf_result.status.is_fully_converged(),
                 iterations: scf_result.iterations,
@@ -886,6 +888,14 @@ fn run_scf(
             }
             Err(err)
         }
+    }
+}
+
+fn effective_electronic_temperature(xtb_calc: &XtbCalculator, accuracy: &AccuracySettings) -> Real {
+    if xtb_calc.h0.is_gxtb() {
+        GXTB_ELECTRONIC_TEMPERATURE_AU
+    } else {
+        accuracy.electronic_temperature
     }
 }
 
@@ -1274,6 +1284,36 @@ fn debug_exit_in_runtime_stage(stage: &str) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static GXTB_PRESCF_REPULSION_SCALAR_OVERRIDE: std::cell::Cell<Option<bool>> =
+        std::cell::Cell::new(None);
+}
+
+#[cfg(test)]
+pub(crate) fn set_gxtb_prescf_repulsion_scalar_for_tests(value: Option<bool>) {
+    GXTB_PRESCF_REPULSION_SCALAR_OVERRIDE.with(|slot| slot.set(value));
+}
+
+fn gxtb_include_prescf_repulsion_scalar() -> bool {
+    #[cfg(test)]
+    {
+        let override_value = GXTB_PRESCF_REPULSION_SCALAR_OVERRIDE.with(|slot| slot.get());
+        if let Some(value) = override_value {
+            return value;
+        }
+    }
+
+    std::env::var("TB_GXTB_INCLUDE_REPULSION_SCALAR")
+        .map(|value| {
+            matches!(
+                value.as_str(),
+                "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON"
+            )
+        })
+        .unwrap_or(false)
+}
+
 fn prepare_classical_prescf(
     mol: &Structure,
     calc: &XtbCalculator,
@@ -1300,12 +1340,28 @@ fn prepare_classical_prescf(
                 )
             })?;
             let atomic_increment_energy = components.atomic_increment_energy;
-            // Charge-dependent SI Sec. 1.6 repulsion is now evaluated in the
-            // SCC loop from the current `wfn%qat` state. Keep the pre-SCF
-            // EEQBC repulsion component available for diagnostics/public
-            // component reporting, but do not add it to final singlepoint
-            // energy here.
+            // Charge-dependent SI Sec. 1.6 repulsion is still unresolved at the
+            // final single-point scalar boundary. Keep the pre-SCF EEQBC
+            // repulsion component available for diagnostics and parity
+            // experiments, but exclude it by default to avoid double-counting
+            // against the current SCF charge-state path.
+            let include_repulsion_scalar = gxtb_include_prescf_repulsion_scalar();
             let mut total_energies = components.atomic_increment_energies.clone();
+            if include_repulsion_scalar {
+                total_energies += &components.repulsion_energies;
+            }
+
+            calc.dispersion.update(mol, &mut runtime.dispersion_cache)?;
+            let dispersion_energy =
+                calc.dispersion
+                    .get_engrad_nonsc(&ctx, mol, &mut runtime.dispersion_cache)?;
+            let dispersion_energies = calc.dispersion.get_engrad_nonsc_energies(
+                &ctx,
+                mol,
+                &mut runtime.dispersion_cache,
+            )?;
+            debug_assert!((dispersion_energies.sum() - dispersion_energy).abs() <= 1.0e-8);
+            total_energies += &dispersion_energies;
 
             calc.interactions
                 .update(mol, &mut runtime.interaction_cache)?;
@@ -1327,9 +1383,11 @@ fn prepare_classical_prescf(
 
             if std::env::var("TB_DEBUG_CLASSICAL").is_ok() {
                 eprintln!(
-                    "DBG_CLASSICAL_GXTB increment={:.12} prescf_repulsion_diagnostic={:.12} interactions={:.12} total={:.12}",
+                    "DBG_CLASSICAL_GXTB increment={:.12} d4srev_nonsc={:.12} prescf_repulsion_diagnostic={:.12} prescf_repulsion_included={} interactions={:.12} total={:.12}",
                     atomic_increment_energy,
+                    dispersion_energy,
                     components.repulsion_energy,
+                    include_repulsion_scalar,
                     interaction_energy,
                     total_energy
                 );
@@ -2709,8 +2767,6 @@ mod runtime_guard_tests {
             components.repulsion_energy.abs() > 1.0e-8,
             "test must exercise a non-zero prepared repulsion component"
         );
-        let expected_classical = components.atomic_increment_energy;
-        let expected_atomwise = components.atomic_increment_energies.clone();
         let basis = components.h0_basis.clone();
         let gfn1_params = Gfn1Parameters::default();
         let calc = XtbCalculator {
@@ -2729,6 +2785,21 @@ mod runtime_guard_tests {
             solvation_model_label: None,
             spin_polarization: None,
         };
+        let ctx = crate::context::Context::default();
+        let mut dcache = crate::container::ContainerCache::new();
+        calc.dispersion
+            .update(&structure, &mut dcache)
+            .expect("update binary-wired D4S-rev dispersion");
+        let dispersion_energies = calc
+            .dispersion
+            .get_engrad_nonsc_energies(&ctx, &structure, &mut dcache)
+            .expect("evaluate binary-wired D4S-rev atomwise energies");
+        assert!(
+            dispersion_energies.sum().abs() > 1.0e-12,
+            "test must exercise active binary-wired D4S-rev dispersion"
+        );
+        let expected_classical = components.atomic_increment_energy + dispersion_energies.sum();
+        let expected_atomwise = &components.atomic_increment_energies + &dispersion_energies;
         let mut runtime = build_singlepoint_runtime(
             &structure,
             &calc,
@@ -3234,6 +3305,31 @@ mod tests {
             Error::InvalidInput(msg) => assert!(msg.contains("electron/spin parity mismatch")),
             other => panic!("expected InvalidInput, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn test_gxtb_singlepoint_uses_zero_electronic_temperature() {
+        let mut oxygen =
+            Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+        oxygen.num_unpaired = 2;
+        let gxtb_calc = XtbCalculator::gxtb(&oxygen).unwrap();
+        let mut accuracy = AccuracySettings::default();
+        accuracy.electronic_temperature = 1.0e-3;
+        assert_eq!(
+            effective_electronic_temperature(&gxtb_calc, &accuracy),
+            GXTB_ELECTRONIC_TEMPERATURE_AU
+        );
+
+        let hydrogen = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.8, 0.0, 0.0)],
+        )
+        .unwrap();
+        let gfn2_calc = XtbCalculator::new_gfn2(&hydrogen).unwrap();
+        assert_eq!(
+            effective_electronic_temperature(&gfn2_calc, &accuracy),
+            accuracy.electronic_temperature
+        );
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 pub(crate) mod block_solver;
 pub mod convergence;
+pub(crate) mod coulomb_boundary;
 pub(crate) mod debug;
 pub(crate) mod dense_fock;
 pub(crate) mod driver;

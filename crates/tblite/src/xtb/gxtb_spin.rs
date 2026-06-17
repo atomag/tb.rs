@@ -18,6 +18,9 @@ use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::Array2;
 
+/// Environment flag used by the parity probe to emit g-xTB spin scalar/potential traces.
+pub const GXTB_SPIN_TRACE_ENV: &str = "TB_DEBUG_GXTB_SPIN";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbSpinPolarization {
     atom_shell_offsets: Vec<usize>,
@@ -121,13 +124,42 @@ impl GxtbSpinPolarization {
     /// Evaluate SI Eq. 120 from the wavefunction magnetization channel.
     pub fn energy(&self, wfn: &Wavefunction) -> Result<Real> {
         if wfn.nspin < 2 || wfn.qsh.len() < 2 {
+            if std::env::var_os(GXTB_SPIN_TRACE_ENV).is_some() {
+                eprintln!("DBG_GXTB_SPIN energy=0.0000000000000000e0 magnetization_norm=0.0000000000000000e0 magnetization_max_abs=0.0000000000000000e0");
+            }
             return Ok(0.0);
         }
-        self.energy_from_shell_magnetizations(wfn.qsh[1].as_slice().ok_or_else(|| {
+        let magnetizations = wfn.qsh[1].as_slice().ok_or_else(|| {
             Error::InvalidInput(
                 "g-xTB spin-polarization shell magnetization storage is not contiguous".to_string(),
             )
-        })?)
+        })?;
+        let energy = self.energy_from_shell_magnetizations(magnetizations)?;
+        if std::env::var_os(GXTB_SPIN_TRACE_ENV).is_some() {
+            let norm = magnetizations
+                .iter()
+                .map(|value| value * value)
+                .sum::<Real>()
+                .sqrt();
+            let max_abs =
+                magnetizations.iter().fold(
+                    0.0,
+                    |acc, value| {
+                        if value.abs() > acc {
+                            value.abs()
+                        } else {
+                            acc
+                        }
+                    },
+                );
+            eprintln!(
+                "DBG_GXTB_SPIN energy={:.16e} magnetization_norm={:.16e} magnetization_max_abs={:.16e}",
+                energy,
+                norm,
+                max_abs
+            );
+        }
+        Ok(energy)
     }
 
     /// Add the SI Eq. 124 shell potential to the magnetization channel.
@@ -159,6 +191,35 @@ impl GxtbSpinPolarization {
                         .to_string(),
                 )
             })?)?;
+        if std::env::var_os(GXTB_SPIN_TRACE_ENV).is_some() {
+            let norm = shifts
+                .iter()
+                .map(|value| value * value)
+                .sum::<Real>()
+                .sqrt();
+            let max_abs =
+                shifts.iter().fold(
+                    0.0,
+                    |acc, value| {
+                        if value.abs() > acc {
+                            value.abs()
+                        } else {
+                            acc
+                        }
+                    },
+                );
+            eprintln!(
+                "DBG_GXTB_SPIN_POTENTIAL norm={:.16e} max_abs={:.16e} head={}",
+                norm,
+                max_abs,
+                shifts
+                    .iter()
+                    .take(16)
+                    .map(|value| format!("{value:.16e}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+        }
         for (ish, shift) in shifts.into_iter().enumerate() {
             potential.vsh[[ish, 1]] += shift;
         }

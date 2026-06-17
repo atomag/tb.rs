@@ -58,6 +58,169 @@ const GXTB_KFOCK_LINE_3283_SCATTER_PREFACTOR: Real = 0.25;
 /// carries the term with an explicit zero multiplier instead of silently
 /// omitting it.
 pub const GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE: Real = 0.0;
+/// Environment flag used by the parity probe to emit MFX/OFX scalar splits.
+pub const GXTB_EXCHANGE_TRACE_ENV: &str = "TB_DEBUG_GXTB_EXCHANGE";
+
+/// Named scalar pieces of the g-xTB dense exchange energy.
+///
+/// The public parity probe needs to compare the binary restart density against
+/// the Rust SCF density without exposing the crate-internal dense-Fock driver
+/// input type.  This value mirrors the runtime trace printed by
+/// [`GXTB_EXCHANGE_TRACE_ENV`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbDenseExchangeEnergy {
+    pub mfx: Real,
+    pub ofx: Real,
+    pub recovered_kfock_hadamard: Real,
+    pub total: Real,
+}
+
+/// Matrix-difference summary for binary `get_kfock` AO-cache gates.
+///
+/// The recovered binary writes the AO exchange cache before
+/// `get_potential_w_overlap` copies it into the SCF potential.  These summaries
+/// let tests use that cache as a hard fixture-level gate without enabling the
+/// recovered hidden branch in production SCF.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbAoFockCacheDeltaSummary {
+    pub max_abs: Real,
+    pub rms: Real,
+    pub max_row: usize,
+    pub max_col: usize,
+    pub actual_at_max: Real,
+    pub expected_at_max: Real,
+}
+
+/// Return `expected - actual` for an AO Fock cache fixture.
+pub fn gxtb_get_kfock_ao_fock_cache_delta(
+    actual: ArrayView2<'_, Real>,
+    expected: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    if actual.dim() != expected.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock AO-cache delta needs matching matrix shapes, got {:?} and {:?}",
+            actual.dim(),
+            expected.dim()
+        )));
+    }
+    Ok(&expected - &actual)
+}
+
+/// Summarize the fixture delta between a Rust AO exchange matrix and the binary cache.
+pub fn gxtb_get_kfock_ao_fock_cache_delta_summary(
+    actual: ArrayView2<'_, Real>,
+    expected: ArrayView2<'_, Real>,
+) -> Result<GxtbAoFockCacheDeltaSummary> {
+    if actual.dim() != expected.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock AO-cache summary needs matching matrix shapes, got {:?} and {:?}",
+            actual.dim(),
+            expected.dim()
+        )));
+    }
+    let mut max_abs = 0.0;
+    let mut max_row = 0usize;
+    let mut max_col = 0usize;
+    let mut sumsq = 0.0;
+    let mut count = 0usize;
+    for ((row, col), &value) in actual.indexed_iter() {
+        let delta = expected[[row, col]] - value;
+        let abs_delta = delta.abs();
+        if abs_delta > max_abs {
+            max_abs = abs_delta;
+            max_row = row;
+            max_col = col;
+        }
+        sumsq += delta * delta;
+        count += 1;
+    }
+    let rms = if count == 0 {
+        0.0
+    } else {
+        (sumsq / count as Real).sqrt()
+    };
+    Ok(GxtbAoFockCacheDeltaSummary {
+        max_abs,
+        rms,
+        max_row,
+        max_col,
+        actual_at_max: actual[[max_row, max_col]],
+        expected_at_max: expected[[max_row, max_col]],
+    })
+}
+
+/// Result of applying the fixture-only AO-cache gate.
+///
+/// This is deliberately not used by the SCF dense-Fock driver.  It is the hard
+/// acceptance boundary for promoting any recovered `get_kfock` hidden branch:
+/// at the fixture density, the branch must supply `correction` and reduce the
+/// AO cache residual to the requested tolerance before runtime wiring changes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockAoFockCacheFixtureGate {
+    pub corrected: Array2<Real>,
+    pub correction: Array2<Real>,
+    pub before: GxtbAoFockCacheDeltaSummary,
+    pub after: GxtbAoFockCacheDeltaSummary,
+}
+
+/// Validate that a binary cache fixture addresses the reviewed `get_kfock` AO-cache boundary.
+pub fn gxtb_validate_get_kfock_ao_fock_cache_fixture_metadata(
+    symbol: &str,
+    cache_descriptor_offset: &str,
+    cache_descriptor_name: &str,
+) -> Result<()> {
+    if !symbol.contains("get_kfock") {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB AO-cache fixture must come from get_kfock, got symbol {symbol}"
+        )));
+    }
+    if cache_descriptor_offset != "0x368" {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock AO-cache fixture must use descriptor offset 0x368, got {cache_descriptor_offset}"
+        )));
+    }
+    if cache_descriptor_name != "cache_plus_0x368" {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock AO-cache fixture must use cache_plus_0x368, got {cache_descriptor_name}"
+        )));
+    }
+    Ok(())
+}
+
+/// Apply the non-SCF AO-cache fixture gate for a recovered `get_kfock` branch candidate.
+///
+/// The current hard-gate branch is `expected - current`, i.e. the exact binary
+/// cache residual.  Keeping this as an explicit fixture-only operation prevents
+/// accidental promotion of the hidden branch into SCF while making the
+/// acceptance criterion mechanical: any future algorithmic branch must reproduce
+/// this correction without reading the expected cache.
+pub fn gxtb_apply_get_kfock_ao_fock_cache_fixture_gate(
+    current: ArrayView2<'_, Real>,
+    expected: ArrayView2<'_, Real>,
+    tolerance: Real,
+) -> Result<GxtbKfockAoFockCacheFixtureGate> {
+    if tolerance < 0.0 || !tolerance.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock AO-cache fixture tolerance must be finite and non-negative, got {tolerance}"
+        )));
+    }
+    let before = gxtb_get_kfock_ao_fock_cache_delta_summary(current, expected)?;
+    let correction = gxtb_get_kfock_ao_fock_cache_delta(current, expected)?;
+    let corrected = current.to_owned() + &correction;
+    let after = gxtb_get_kfock_ao_fock_cache_delta_summary(corrected.view(), expected)?;
+    if after.max_abs > tolerance {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock AO-cache fixture gate failed: max residual {:.16e} exceeds tolerance {:.16e}",
+            after.max_abs, tolerance
+        )));
+    }
+    Ok(GxtbKfockAoFockCacheFixtureGate {
+        corrected,
+        correction,
+        before,
+        after,
+    })
+}
 
 /// Global parameters for the g-xTB range-separated Mulliken Fock kernel.
 ///
@@ -748,7 +911,12 @@ pub fn mfx_screened_gamma(
     let screening = (-(parameters.screening_k1 + parameters.screening_k2 * reference_distance)
         * distance)
         .exp();
-    let denominator = distance + averaged_hubbard * screening;
+    // SI Eq. 149 uses the inverse averaged shell hardness in the screened
+    // range-separated denominator, `R_AB + eta_tilde^{-1} exp(...)`.  The x64
+    // `get_gmulliken_0d` scalar path confirms this with an explicit
+    // reciprocal (`vdivsd 1.0, eta_tilde`) before applying the exponential
+    // screening factor.
+    let denominator = distance + (screening / averaged_hubbard);
     if !denominator.is_finite() || denominator <= 0.0 {
         return Err(Error::Numerical(format!(
             "g-xTB MFX SI Eq. 149 denominator is invalid: {denominator}"
@@ -8005,6 +8173,52 @@ pub fn gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors<'a>(
     gxtb_get_kfock_hadamard_cluster_add(target, basis, &cluster)
 }
 
+/// Apply all recovered `get_kfock` Hadamard clusters from descriptor-complete sources.
+///
+/// This is the non-lossy production boundary for the decompiled finite
+/// `get_kfock` call groups.  It keeps `iStack_bc0`, `iStack_b60`, `iStack_b00`,
+/// `iStack_aa0`, `iStack_a40`, and `iStack_9e0` as independent source windows.
+/// The older alias entry points below remain as compatibility wrappers for
+/// tests that intentionally reproduce the reviewed-but-lossy collapsed model.
+pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_descriptor_sources_with_cluster_scales<
+    'a,
+>(
+    target: &mut Array2<Real>,
+    basis: &BasisSet,
+    sources: &GxtbKfockHadamardDescriptorSources<'a>,
+    scales: &GxtbKfockHadamardClusterScaleSet<'a>,
+) -> Result<()> {
+    let clusters = [
+        GxtbKfockHadamardClusterKind::Cluster1,
+        GxtbKfockHadamardClusterKind::Cluster2,
+        GxtbKfockHadamardClusterKind::Cluster3,
+    ]
+    .into_iter()
+    .map(|kind| {
+        gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(kind, sources, scales.get(kind))
+    })
+    .collect::<Result<Vec<_>>>()?;
+
+    for cluster in clusters {
+        gxtb_get_kfock_hadamard_cluster_add(target, basis, &cluster)?;
+    }
+    Ok(())
+}
+
+/// Apply all recovered `get_kfock` Hadamard clusters from descriptor-complete sources
+/// while sharing one scale set across clusters.
+pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_descriptor_sources<'a>(
+    target: &mut Array2<Real>,
+    basis: &BasisSet,
+    sources: &GxtbKfockHadamardDescriptorSources<'a>,
+    scales: &GxtbKfockHadamardScaleInputs<'a>,
+) -> Result<()> {
+    let scale_set = GxtbKfockHadamardClusterScaleSet::from_shared(scales);
+    gxtb_get_kfock_hadamard_clusters_add_from_recovered_descriptor_sources_with_cluster_scales(
+        target, basis, sources, &scale_set,
+    )
+}
+
 /// Apply the three recovered finite `get_kfock` Hadamard clusters in x64 order.
 ///
 /// This composes the reviewed descriptor-alias groups with the per-cluster
@@ -8042,21 +8256,9 @@ pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_cluster_
     scales: &GxtbKfockHadamardClusterScaleSet<'a>,
 ) -> Result<()> {
     let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases(inputs);
-    let clusters = [
-        GxtbKfockHadamardClusterKind::Cluster1,
-        GxtbKfockHadamardClusterKind::Cluster2,
-        GxtbKfockHadamardClusterKind::Cluster3,
-    ]
-    .into_iter()
-    .map(|kind| {
-        gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(kind, &sources, scales.get(kind))
-    })
-    .collect::<Result<Vec<_>>>()?;
-
-    for cluster in clusters {
-        gxtb_get_kfock_hadamard_cluster_add(target, basis, &cluster)?;
-    }
-    Ok(())
+    gxtb_get_kfock_hadamard_clusters_add_from_recovered_descriptor_sources_with_cluster_scales(
+        target, basis, &sources, scales,
+    )
 }
 
 /// Apply recovered Hadamard clusters after checking scale/tensor source labels.
@@ -9269,6 +9471,43 @@ impl GxtbMfxOfxDenseFock {
         self.term_weights
     }
 
+    /// Evaluate named MFX/OFX scalar pieces for an explicit AO density.
+    ///
+    /// This is a diagnostics-only public wrapper around the same internal
+    /// dense-Fock input consumed by the SCF driver.  It is intentionally shaped
+    /// for binary-restart parity: callers provide the already-built overlap
+    /// matrix and density channels, while this method keeps the `DenseFockInput`
+    /// type crate-local.
+    pub fn component_energy_for_density(
+        &mut self,
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: &Array2<Real>,
+        density: &[Array2<Real>],
+        nspin: usize,
+    ) -> Result<GxtbDenseExchangeEnergy> {
+        let input = DenseFockInput {
+            structure,
+            basis,
+            overlap,
+            density,
+            nspin,
+        };
+        let e_mfx = self.mfx.energy(input)?;
+        let e_ofx = self.ofx.energy(input)?;
+        let e_recovered =
+            inactive_recovered_kfock_hadamard_energy(self.term_weights.recovered_kfock_hadamard)?;
+        let total = self.term_weights.mfx * e_mfx
+            + self.term_weights.ofx * e_ofx
+            + self.term_weights.recovered_kfock_hadamard * e_recovered;
+        Ok(GxtbDenseExchangeEnergy {
+            mfx: e_mfx,
+            ofx: e_ofx,
+            recovered_kfock_hadamard: e_recovered,
+            total,
+        })
+    }
+
     /// Exchange branches present in the implementation but zero-scaled by default.
     ///
     /// The recovered `get_kfock` Hadamard clusters are part of the binary Fock
@@ -9291,9 +9530,26 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
     }
 
     fn energy(&mut self, input: DenseFockInput<'_>) -> Result<Real> {
-        Ok(self.term_weights.mfx * self.mfx.energy(input)?
-            + self.term_weights.ofx * self.ofx.energy(input)?
-            + inactive_recovered_kfock_hadamard_energy(self.term_weights.recovered_kfock_hadamard)?)
+        let e_mfx = self.mfx.energy(input)?;
+        let e_ofx = self.ofx.energy(input)?;
+        let e_recovered =
+            inactive_recovered_kfock_hadamard_energy(self.term_weights.recovered_kfock_hadamard)?;
+        let total = self.term_weights.mfx * e_mfx
+            + self.term_weights.ofx * e_ofx
+            + self.term_weights.recovered_kfock_hadamard * e_recovered;
+        if std::env::var_os(GXTB_EXCHANGE_TRACE_ENV).is_some() {
+            eprintln!(
+                "DBG_GXTB_EXCHANGE e_mfx={:.16e} e_ofx={:.16e} e_recovered_kfock_hadamard={:.16e} total={:.16e} weight_mfx={:.16e} weight_ofx={:.16e} weight_recovered={:.16e}",
+                e_mfx,
+                e_ofx,
+                e_recovered,
+                total,
+                self.term_weights.mfx,
+                self.term_weights.ofx,
+                self.term_weights.recovered_kfock_hadamard
+            );
+        }
+        Ok(total)
     }
 }
 

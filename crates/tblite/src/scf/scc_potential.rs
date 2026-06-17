@@ -9,6 +9,10 @@ use crate::coulomb::{
 use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
 use crate::external::ElectricField;
+use crate::scf::coulomb_boundary::{
+    uses_legacy_shell_coulomb_for_structure, uses_legacy_third_order_fallback,
+    uses_prepared_shell_coulomb_cache,
+};
 use crate::scf::fock::prepare_shell_potential_for_fock;
 use crate::scf::geometry::prepare_gfn2_scf_runtime;
 use crate::scf::potential::{materialize_ao_overlap_potential, Potential, ScfPotentialScratch};
@@ -119,16 +123,17 @@ pub fn build_scc_potential_with_coulomb(
     potential.reset();
 
     match (coulomb, shell_cache) {
-        (Some(_), Some(cache)) if hamiltonian.is_gfn2() => {
+        (Some(_), Some(cache)) if uses_prepared_shell_coulomb_cache(hamiltonian) => {
             model_shell_coulomb_potential_into(cache, wfn, potential.vsh.column_mut(0))?;
         }
-        _ => {
+        _ if uses_legacy_shell_coulomb_for_structure(hamiltonian, structure) => {
             let vsh = legacy_shell_coulomb_potential(structure, basis, wfn);
             let ncopy = basis.nsh.min(vsh.len());
             for ish in 0..ncopy {
                 potential.vsh[[ish, 0]] += vsh[ish];
             }
         }
+        _ => {}
     }
 
     if hamiltonian.is_gfn2() {
@@ -136,7 +141,7 @@ pub fn build_scc_potential_with_coulomb(
             Error::InvalidInput("missing prepared GFN2 third-order interaction".to_string())
         })?;
         third_order.potential(wfn, structure, potential);
-    } else {
+    } else if uses_legacy_third_order_fallback(hamiltonian) {
         let max_z = structure
             .elements
             .iter()

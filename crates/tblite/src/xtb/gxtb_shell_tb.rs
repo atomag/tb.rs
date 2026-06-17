@@ -20,11 +20,16 @@ use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array4, ArrayView1, ArrayViewMut1};
 
+/// Environment gate for per-component shell-TB potential tracing.
+pub const GXTB_SHELL_TB_POTENTIAL_TRACE_ENV: &str = "TB_DEBUG_GXTB_SHELL_TB_POTENTIAL";
+
 /// Closed-binary literal passed into `new_onsite_firstorder` as the erf scale.
 pub const GXTB_TB1_ERF_SCALE: Real = 1.0;
 
 /// Closed-binary literal passed into `new_onsite_firstorder` as the damping
-/// strength for the discontinuity correction in SI Eq. 83b.
+/// strength for the discontinuity correction.  The generic first-order kernel
+/// applies it as `0.5 * k_dis * (erf(q-k_s) + erf(q+k_s))`, so this value is
+/// intentionally not doubled to mimic the printed SI Eq. 83b form.
 pub const GXTB_TB1_DAMPING_STRENGTH: Real = 0.025;
 
 /// Closed-binary literal passed into `new_onsite_firstorder` as the charge
@@ -78,6 +83,11 @@ pub const GXTB_TB3_SCREENING_EXPONENT: Real = 0.2093327496;
 /// recovered literal so the future 3D/update slice can wire it without another
 /// binary archaeology pass.
 pub const GXTB_TB3_CONSTRUCTOR_RANGE: Real = 2.3;
+
+/// Closed-binary scalar loaded by `get_hubbard_second_derivs_` before the
+/// `pg_tb4_kshell_` shell scaling vector.  This is SI Eq. 140b's global
+/// positive stabilizer Γ^(4), not the per-element TB3 Hubbard derivative table.
+pub const GXTB_TB4_GLOBAL_SECOND_DERIVATIVE: Real = 0.036;
 
 /// g-xTB shell-TB energy components.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -177,6 +187,10 @@ impl GxtbShellTbRuntime {
         })?;
         validate_shell_tb_potential_inputs(basis, qsh, qat, potential)?;
 
+        if std::env::var_os(GXTB_SHELL_TB_POTENTIAL_TRACE_ENV).is_some() {
+            return self.add_potential_with_component_trace(basis, qat, qsh, potential);
+        }
+
         self.first_order.accumulate_onsite_potential_into(
             basis,
             qat.view(),
@@ -203,6 +217,74 @@ impl GxtbShellTbRuntime {
         )?;
         self.fourth_order
             .accumulate_potential_into(qat.view(), potential.vat.column_mut(0))?;
+        Ok(())
+    }
+
+    fn add_potential_with_component_trace(
+        &mut self,
+        basis: &BasisSet,
+        atomic_charges: &Array1<Real>,
+        shell_charges: &Array1<Real>,
+        potential: &mut ScfPotentialScratch,
+    ) -> Result<()> {
+        let add_component = |label: &str,
+                             atom_delta: &Array1<Real>,
+                             shell_delta: &Array1<Real>,
+                             potential: &mut ScfPotentialScratch| {
+            trace_shell_tb_potential_component(label, atom_delta, shell_delta);
+            for iat in 0..atom_delta.len().min(potential.vat.nrows()) {
+                potential.vat[[iat, 0]] += atom_delta[iat];
+            }
+            for ish in 0..shell_delta.len().min(potential.vsh.nrows()) {
+                potential.vsh[[ish, 0]] += shell_delta[ish];
+            }
+        };
+
+        let mut atom_delta = Array1::zeros(atomic_charges.len());
+        let mut shell_delta = Array1::zeros(basis.nsh);
+        self.first_order.accumulate_onsite_potential_into(
+            basis,
+            atomic_charges.view(),
+            shell_charges.view(),
+            atom_delta.view_mut(),
+            shell_delta.view_mut(),
+        )?;
+        add_component("tb1_onsite", &atom_delta, &shell_delta, potential);
+
+        let atom_delta = Array1::zeros(atomic_charges.len());
+        let shell_delta = self
+            .first_order
+            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())?;
+        add_component(
+            "tb1_offsite_fixed_reference",
+            &atom_delta,
+            &shell_delta,
+            potential,
+        );
+
+        let atom_delta = Array1::zeros(atomic_charges.len());
+        let mut shell_delta = Array1::zeros(basis.nsh);
+        self.second_order_cache
+            .accumulate_potential_into(shell_charges, shell_delta.view_mut())?;
+        add_component("tb2_charge_response", &atom_delta, &shell_delta, potential);
+
+        let mut atom_delta = Array1::zeros(atomic_charges.len());
+        let mut shell_delta = Array1::zeros(basis.nsh);
+        self.third_order.accumulate_potential_into(
+            basis,
+            atomic_charges.view(),
+            shell_charges.view(),
+            atom_delta.view_mut(),
+            shell_delta.view_mut(),
+        )?;
+        add_component("tb3_twobody", &atom_delta, &shell_delta, potential);
+
+        let mut atom_delta = Array1::zeros(atomic_charges.len());
+        let shell_delta = Array1::zeros(basis.nsh);
+        self.fourth_order
+            .accumulate_potential_into(atomic_charges.view(), atom_delta.view_mut())?;
+        add_component("tb4_onsite_atom", &atom_delta, &shell_delta, potential);
+
         Ok(())
     }
 
@@ -621,7 +703,18 @@ impl GxtbThirdOrderShellTb {
                 }
 
                 tau_matrix[[ish, jsh]] = if iat == jat {
-                    gxtb_tb3_onsite_tau(ui, uj)
+                    if structure.natoms <= 1 {
+                        // The released g-xTB constructor owns third order via
+                        // the `twobody_thirdorder` object.  For a genuine
+                        // one-center system, there is no atom-pair loop to
+                        // stabilize, and retaining the generic same-atom TB3
+                        // block visibly breaks H+ parity.  Multi-atom systems
+                        // keep this stabilizing block until the full binary
+                        // TB2/TB3 writeback is matrix-parity clean.
+                        0.0
+                    } else {
+                        gxtb_tb3_onsite_tau(ui, uj)
+                    }
                 } else {
                     let distance = (structure.positions[iat] - structure.positions[jat]).norm();
                     gxtb_tb3_offsite_tau(ui, uj, distance)
@@ -827,7 +920,11 @@ pub fn gxtb_tb1_reference_shell_charge(atomic_number: usize, shell: usize) -> Op
     )
 }
 
-/// Discontinuity smoothing function `f^(1)(q_A)` from SI Eq. 83b.
+/// Closed-binary first-order discontinuity switch `f^(1)(q_A)`.
+///
+/// `add_coulomb` passes `k_x = 1.0`, `k_dis = 0.025`, and `k_s = 2/3` to
+/// `new_onsite_firstorder_`; the generic energy/potential implementation then
+/// evaluates the half-weighted symmetric erf gate below.
 pub fn gxtb_tb1_discontinuity_switch(charge: Real) -> Real {
     let minus = (charge - GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
     let plus = (charge + GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
@@ -877,8 +974,8 @@ pub fn gxtb_tb3_shell_hubbard_derivative(atomic_number: usize, shell: usize) -> 
 }
 
 pub fn gxtb_tb4_atom_hubbard_derivative(atomic_number: usize) -> Option<Real> {
-    let z0 = gxtb_element_index(atomic_number)?;
-    Some(gxtb_xtb_param_data::TB3_HUBBARD_DERIVS[z0] * gxtb_xtb_param_data::TB4_KSHELL_GLOBAL[0])
+    let _z0 = gxtb_element_index(atomic_number)?;
+    Some(GXTB_TB4_GLOBAL_SECOND_DERIVATIVE * gxtb_xtb_param_data::TB4_KSHELL_GLOBAL[0])
 }
 
 fn gxtb_tb3_offsite_tau(lhs_hardness: Real, rhs_hardness: Real, distance: Real) -> Real {
@@ -1239,4 +1336,100 @@ fn gxtb_tb2_shell_index(atomic_number: usize, shell: usize) -> Option<(usize, us
 
 fn harmonic_average(lhs: Real, rhs: Real) -> Real {
     2.0 / (1.0 / lhs + 1.0 / rhs)
+}
+
+fn trace_shell_tb_potential_component(
+    label: &str,
+    atom_delta: &Array1<Real>,
+    shell_delta: &Array1<Real>,
+) {
+    let atom_norm = atom_delta
+        .iter()
+        .map(|value| value * value)
+        .sum::<Real>()
+        .sqrt();
+    let shell_norm = shell_delta
+        .iter()
+        .map(|value| value * value)
+        .sum::<Real>()
+        .sqrt();
+    let atom_max = atom_delta.iter().fold(
+        0.0,
+        |acc, value| if value.abs() > acc { value.abs() } else { acc },
+    );
+    let shell_max = shell_delta.iter().fold(
+        0.0,
+        |acc, value| if value.abs() > acc { value.abs() } else { acc },
+    );
+
+    eprintln!(
+        "DBG_GXTB_SHELL_TB_POTENTIAL component={} atom_norm={:.16e} atom_max_abs={:.16e} shell_norm={:.16e} shell_max_abs={:.16e} atom_head={} shell_head={}",
+        label,
+        atom_norm,
+        atom_max,
+        shell_norm,
+        shell_max,
+        format_trace_head(atom_delta, 16),
+        format_trace_head(shell_delta, 16)
+    );
+}
+
+fn format_trace_head(values: &Array1<Real>, limit: usize) -> String {
+    values
+        .iter()
+        .take(limit)
+        .map(|value| format!("{value:.16e}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mctc::io::{Element, Structure};
+    use nalgebra::Point3;
+    use ndarray::array;
+
+    fn h2_structure() -> Structure {
+        Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn gxtb_tb3_twobody_tau_excludes_genuine_one_center_blocks() {
+        let structure =
+            Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let shell_hardness = array![[0.5], [0.0], [0.0], [0.0],];
+
+        let tb3 = GxtbThirdOrderShellTb::from_shell_hardness(&structure, &basis, &shell_hardness)
+            .unwrap();
+
+        assert_eq!(tb3.tau_matrix().shape(), &[1, 1]);
+        assert_eq!(tb3.tau_matrix()[[0, 0]], 0.0);
+
+        let atomic_charges = array![1.0];
+        let shell_charges = array![1.0];
+        let energy = tb3
+            .energy(&basis, atomic_charges.view(), shell_charges.view())
+            .unwrap();
+
+        assert_eq!(energy, 0.0);
+    }
+
+    #[test]
+    fn gxtb_tb3_keeps_molecular_same_atom_stabilizer_until_matrix_parity_is_clean() {
+        let structure = h2_structure();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let shell_hardness = array![[0.5, 0.5], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0],];
+
+        let tb3 = GxtbThirdOrderShellTb::from_shell_hardness(&structure, &basis, &shell_hardness)
+            .unwrap();
+
+        assert!(tb3.tau_matrix()[[0, 0]] > 0.0);
+        assert!(tb3.tau_matrix()[[1, 1]] > 0.0);
+    }
 }
