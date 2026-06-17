@@ -910,11 +910,7 @@ fn run() -> Result<()> {
             .map_err(|err| anyhow!("{err}"))?;
             apply_mixer_opts(&mut settings, mixer, mix_mem, mix_min, mix_max);
             settings.symmetrize_blocks = scf_symmetrize_blocks;
-            validate_poscar_shell_localization_u_for_singlepoint(
-                &u_input,
-                grad.is_some(),
-                &settings,
-            )?;
+            validate_poscar_shell_localization_u_for_singlepoint(&u_input, &settings)?;
             let calculator = build_calculator(method, &structure, spin_pol, &u_input)?;
             let export_wavefunction =
                 wfn.is_some() || density.is_some() || cube.is_some() || restart.is_some();
@@ -998,7 +994,7 @@ fn run() -> Result<()> {
             apply_electronic_state(&mut structure, charge, unpaired);
             let mut settings = accuracy_settings(accuracy);
             settings.initial_guess = Some(map_initial_guess(guess));
-            validate_poscar_shell_localization_u_for_singlepoint(&u_input, false, &settings)?;
+            validate_poscar_shell_localization_u_for_singlepoint(&u_input, &settings)?;
             let calculator = build_calculator(method, &structure, spin_pol, &u_input)?;
             let result = run_singlepoint(calculator.as_ref(), &structure, false, &settings)?;
             print_result_summary(&result, false);
@@ -1025,15 +1021,10 @@ fn run() -> Result<()> {
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
             let u_input =
                 parse_poscar_shell_localization_u_input(input_structure.comment.as_deref())?;
-            reject_poscar_shell_localization_u_for_gradient_workflow(&u_input, "optimize")?;
+            validate_poscar_shell_localization_u_for_gradient_workflow(&u_input, "optimize")?;
             let mut structure = input_structure.structure;
             apply_electronic_state(&mut structure, charge, unpaired);
-            let calculator = build_calculator(
-                method,
-                &structure,
-                spin_pol,
-                &ShellLocalizationUInput::default(),
-            )?;
+            let calculator = build_calculator(method, &structure, spin_pol, &u_input)?;
             let mut optimization = OptimizationSettings {
                 max_cycles,
                 optimize_cell: structure.periodic != PeriodicBoundary::None && !fixed_cell,
@@ -1077,19 +1068,14 @@ fn run() -> Result<()> {
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
             let u_input =
                 parse_poscar_shell_localization_u_input(input_structure.comment.as_deref())?;
-            reject_poscar_shell_localization_u_for_gradient_workflow(&u_input, "frequencies")?;
+            validate_poscar_shell_localization_u_for_gradient_workflow(&u_input, "frequencies")?;
             let structure = input_structure.structure;
             if structure.periodic != PeriodicBoundary::None {
                 return Err(anyhow!(
                     "frequency workflow is only implemented for non-periodic systems"
                 ));
             }
-            let calculator = build_calculator(
-                method,
-                &structure,
-                false,
-                &ShellLocalizationUInput::default(),
-            )?;
+            let calculator = build_calculator(method, &structure, false, &u_input)?;
             let hessian = finite_difference_hessian(calculator.as_ref(), &structure, step_size)?;
             print_hessian_summary(&hessian);
             if let Some(out) = output {
@@ -1148,19 +1134,14 @@ fn run() -> Result<()> {
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
             let u_input =
                 parse_poscar_shell_localization_u_input(input_structure.comment.as_deref())?;
-            reject_poscar_shell_localization_u_for_gradient_workflow(&u_input, "dynamics")?;
+            validate_poscar_shell_localization_u_for_gradient_workflow(&u_input, "dynamics")?;
             let mut structure = input_structure.structure;
             if structure.periodic != PeriodicBoundary::None {
                 return Err(anyhow!(
                     "MD is currently implemented only for non-periodic systems"
                 ));
             }
-            let calculator = build_calculator(
-                method,
-                &structure,
-                false,
-                &ShellLocalizationUInput::default(),
-            )?;
+            let calculator = build_calculator(method, &structure, false, &u_input)?;
             run_molecular_dynamics(
                 calculator.as_ref(),
                 &mut structure,
@@ -1213,15 +1194,8 @@ fn parse_poscar_shell_localization_u_input(
 
 fn validate_poscar_shell_localization_u_for_singlepoint(
     input: &ShellLocalizationUInput,
-    compute_gradient: bool,
     settings: &AccuracySettings,
 ) -> Result<()> {
-    if input.has_hamiltonian_terms() && compute_gradient {
-        return Err(anyhow!(
-            "POSCAR {} terms do not support analytic final gradients yet",
-            SHELL_LOCALIZATION_U_HAMILTONIAN_KEY
-        ));
-    }
     if input.has_stabilizer_terms() && settings.temperature_anneal.is_none() {
         return Err(anyhow!(
             "POSCAR {} terms require --temperature-anneal because they are only active in bootstrap SCF stages; use {} for final Hamiltonian terms",
@@ -1232,16 +1206,18 @@ fn validate_poscar_shell_localization_u_for_singlepoint(
     Ok(())
 }
 
-fn reject_poscar_shell_localization_u_for_gradient_workflow(
+fn validate_poscar_shell_localization_u_for_gradient_workflow(
     input: &ShellLocalizationUInput,
     workflow: &str,
 ) -> Result<()> {
-    if input.is_empty() {
-        return Ok(());
+    if input.has_stabilizer_terms() {
+        return Err(anyhow!(
+            "POSCAR {} terms are SCF bootstrap-only and are not supported by {workflow} workflows; use {} for a final Hamiltonian term",
+            SHELL_LOCALIZATION_U_STABILIZER_KEY,
+            SHELL_LOCALIZATION_U_HAMILTONIAN_KEY
+        ));
     }
-    Err(anyhow!(
-        "POSCAR shell-localization U terms are not supported by {workflow} because analytic gradients are not implemented"
-    ))
+    Ok(())
 }
 
 fn apply_electronic_state(structure: &mut Structure, charge: i32, unpaired: usize) {
@@ -2379,20 +2355,18 @@ mod tests {
         settings.temperature_anneal =
             ScfTemperatureAnneal::from_spec("auto", settings.electronic_temperature).unwrap();
 
-        validate_poscar_shell_localization_u_for_singlepoint(&input, true, &settings).unwrap();
+        validate_poscar_shell_localization_u_for_singlepoint(&input, &settings).unwrap();
     }
 
     #[test]
-    fn poscar_hamiltonian_u_rejects_final_gradient() {
+    fn poscar_hamiltonian_u_allows_final_gradient() {
         let input = tblite::localization::parse_shell_localization_u_comment(
             "NaCoO2 tb.u.hamiltonian=Co:d:0.05:0.7:0.02",
         )
         .unwrap();
         let settings = AccuracySettings::default();
 
-        assert!(
-            validate_poscar_shell_localization_u_for_singlepoint(&input, true, &settings).is_err()
-        );
+        validate_poscar_shell_localization_u_for_singlepoint(&input, &settings).unwrap();
     }
 
     #[test]
